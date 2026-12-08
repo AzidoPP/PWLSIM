@@ -74,9 +74,10 @@ struct DiscreteNet {
                         std::vector<int32_t>& out) const;
     // a fresh start: every combinational output consistent with its inputs, delays ignored
     void fresh_start(std::vector<int32_t>& gv) const;
-    // a fresh start: comparator bits from the sign of their inputs at z in configuration a; true if a bit changed
+    // a fresh start: comparator bits from the sign of their inputs at z in configuration a; true if a bit changed.
+    // margin (per trigger): a continued run changes only a bit its input contradicts by more than the margin
     bool comparator_levels(const std::vector<TriggerDef>& triggers, const Alg& a, const double* z,
-                           std::vector<int32_t>& gv) const;
+                           std::vector<int32_t>& gv, const std::vector<double>* margin = nullptr) const;
     // register writes of the clocked blocks from the left limit z (all read before any write); Jz rows of the
     // registers Fr J[r] + Fu c J; each vector of vecs mapped the same way
     // rounding (a vector over the states, or null): raised to the arithmetic rounding bound of each register written,

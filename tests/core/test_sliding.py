@@ -13,6 +13,9 @@ are integrated numerically (marked numeric) -- both backends agree and the energ
 Checks: end states against the reference, the two backends equal (1e-12), energy balance (1e-9), the 'sliding'
 event entries (lam in [0, 1]), Result paths on sliding pieces (integral_wave = integral, split shares add up to the
 span, Fourier dc = avg), the steady state (period-2 attractor, the same on both backends).
+With slope compensation (comparator on i_L plus a sawtooth): a threshold touched once per period is no sliding
+(the alternation must be adjacent in time), and a continued run whose comparator bit contradicts its input reads
+the comparator (the steady state equals the transient's mean).
 
 usage: python -B -m tests.core.test_sliding"""
 from __future__ import annotations
@@ -51,6 +54,25 @@ def boost(be):
     c.R('R1', 'o', '0', 20.0)
     c.Clock('ck', T, duty=0.5)
     c.Comparator('pk', 'L1.i', I)
+    c.Latch('q', 'ck', 'pk', dominant='reset')
+    return P.Simulator(c, T, {}, backend=be)
+
+
+def buck_comp(be, D, h):
+    """the buck with slope compensation: comparator on i_L plus a sawtooth m_a (t mod T), m_a = V_in / (2 L),
+    threshold I + m_a D T, hysteresis h; the load of the period-1 orbit at duty D"""
+    ma = VIN / (2 * L)
+    vo = D * VIN
+    c = P.Circuit()
+    c.V('Vin', 'in', '0', VIN)
+    c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
+    c.D('D1', '0', 'sw', 0.0, 0.0, float('inf'))
+    c.L('L1', 'sw', 'o', L)
+    c.C('C1', 'o', '0', C)
+    c.R('R1', 'o', '0', vo / (I - vo * (1 - D) * T / L / 2))
+    c.V('Vr', 'r', '0', P.PWL([0.0, T], [0.0, ma * T], period=T))
+    c.Clock('ck', T, duty=0.5)
+    c.Comparator('pk', {'L1.i': 1.0, 'Vr.v': 1.0}, I + ma * D * T, hysteresis=h)
     c.Latch('q', 'ck', 'pk', dominant='reset')
     return P.Simulator(c, T, {}, backend=be)
 
@@ -165,9 +187,44 @@ def test_steady_state():
     print('[PASS] steady state with sliding: period-2 attractor, multiplier %.6f, both backends' % res['cpp'][0])
 
 
+def test_touch_once_per_period():
+    """slope compensation without hysteresis: the settled orbit touches the threshold once per period (on, off at
+    once); the touches of successive periods are a period apart, not a still alternation (no refusal, no segment
+    formed from them), and the backends agree"""
+    out = {}
+    for be in ('python', 'cpp'):
+        sim = buck_comp(be, 0.6, 0.0)
+        r = sim.transient(3e-3, nsamp=2)
+        out[be] = (end_state(sim, r), r.avg('v(o)'))
+    d = max(float(np.max(np.abs(out['python'][0] - out['cpp'][0]))), abs(out['python'][1] - out['cpp'][1]))
+    assert d <= 1e-9 * VIN, out
+    assert abs(out['cpp'][0][1] - 0.6 * VIN) <= 0.02 * VIN, out
+    print('[PASS] threshold touched once per period (slope compensation, no hysteresis): runs, backends agree (%.1e)'
+          % d)
+
+
+def test_continued_start_comparator():
+    """a continued run whose gate vector contradicts its state (the comparator bit set while its input is far
+    below the lower threshold) reads the comparator from its input; the orbit solver's iterates carry such gate
+    vectors: the steady state is the converter's orbit, not the rest state with the latch held in reset"""
+    for be in ('python', 'cpp'):
+        sim = buck_comp(be, 0.75, 0.02)
+        r = sim.transient(3e-3, nsamp=2)
+        r = sim.transient(3e-3 + 20 * T, t0=3e-3, x0=r.x1, key0=r.final_key, gv0=r.final_gv,
+                          pending0=r.final_pending, suppress0=r.final_suppress, nsamp=2)
+        vo_tr = r.avg('v(o)')
+        s = sim.steady_state()
+        assert abs(s.avg('v(o)') - vo_tr) <= 2e-3 * vo_tr, (be, s.avg('v(o)'), vo_tr, s.info.get('gv0'))
+        # at rest with the comparator bit set: its input (0) is far below the lower threshold
+        r0 = sim.transient(T, x0=np.zeros(len(sim.state_names)), gv0={'ck': 1, 'pk': 1, 'q': 0}, nsamp=2)
+        assert r0.value('L1.i', 'end') > 0.1, (be, r0.value('L1.i', 'end'))
+    print('[PASS] continued run reads contradicted comparator bits: steady state equals the transient, both backends')
+
+
 def main():
     failed = 0
-    for test in (test_buck_transient, test_boost_numeric, test_steady_state):
+    for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
+                 test_continued_start_comparator):
         try:
             test()
         except Exception as e:  # noqa: BLE001

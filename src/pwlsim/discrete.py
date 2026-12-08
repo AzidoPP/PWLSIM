@@ -699,16 +699,19 @@ class DiscreteNet(object):
         """the sampled blocks with an active edge of their clock bit from prev to gv"""
         return [bi for bi, b in enumerate(self.blocks) if edge_active(b.edge, prev[b.clock], gv[b.clock])]
 
-    def comparator_levels(self, triggers, a, z, gv):
+    def comparator_levels(self, triggers, a, z, gv, tol=None):
         """a fresh start: every comparator bit from the sign of its input in configuration a at z (1 above
-        +hysteresis / 2, 0 below -hysteresis / 2, its init inside the band); returns whether a bit changed"""
+        +hysteresis / 2, 0 below -hysteresis / 2, its init inside the band); returns whether a bit changed.
+        tol(i): a margin for trigger i (a continued run: only a bit its input contradicts by more than the guard's
+        event tolerance changes; a comparator that has just fired stays)"""
         if not self.comparators:
             return False
         Yz = a.Y @ z
         changed = False
         for k, bit in enumerate(self.comparators):
             on, off = triggers[2 * k], triggers[2 * k + 1]
-            v = 1 if on.coef @ Yz + on.const > 0.0 else (0 if off.coef @ Yz + off.const < 0.0 else gv[bit])
+            m_on, m_off = (0.0, 0.0) if tol is None else (tol(2 * k), tol(2 * k + 1))
+            v = 1 if on.coef @ Yz + on.const > m_on else (0 if off.coef @ Yz + off.const < -m_off else gv[bit])
             if v != gv[bit]:
                 gv[bit] = v
                 changed = True

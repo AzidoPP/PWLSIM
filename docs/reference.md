@@ -61,7 +61,9 @@ Python path taken.
   periodic) are held at their declared values like conserved quantities (`info['conserved']`, 'register ...').
 - Sliding: a zero-hysteresis comparator whose action reverses its own input at the threshold (a reset-dominant latch
   whose set input is still asserted, a bang-bang loop without delay) is integrated as a Filippov sliding segment
-  (`pwlsim.sliding`): the guard is held at zero with z' = (1 - lam) f_A + lam f_B, lam = c f_A / (c f_A - c f_B);
+  (`pwlsim.sliding`), entered after two alternating firings of the comparator's triggers adjacent in time (the state
+  still between them: its rate times the dwell within 1e-6 of its scale; a threshold touched once per period is not
+  sliding): the guard is held at zero with z' = (1 - lam) f_A + lam f_B, lam = c f_A / (c f_A - c f_B);
   exact linear flow where the two configurations differ by source terms only, error-controlled numerical integration
   (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1, other guards and scheduled
   instants.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
@@ -69,6 +71,10 @@ Python path taken.
   of lam).  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
   that is not attractive.
+- Comparator bits at a run start: a fresh start reads every comparator from its input; a continued run (`gv0` given)
+  keeps its bits except one that its input contradicts at the left limit by more than the guard's event tolerance (a
+  gate vector carried over from another state, as an orbit solver's iterate): that bit takes its input's level and the
+  logic settles on it.  A comparator that has just fired is within its tolerance and keeps its bit.
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
   element, card, device parameter or run argument: the rules of `pwlsim/validate.py`, applied where the input enters

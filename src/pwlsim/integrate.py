@@ -641,6 +641,20 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         if gv0 is None:
             prev, gv = left_limit_bits(disc, ops, triggers, key, z, gv, t0)
         else:
+            if disc.comparators:
+                # a continued run: a comparator bit its input contradicts at the left limit by more than the guard's
+                # event tolerance (a gate vector carried over from another state, as an orbit solver's iterate) takes
+                # the level of its input, and the logic network settles on it, as at a fresh start
+                zc_ = z if z_left0 is None else z_left0
+                ac_ = ops.configuration(key)
+                tolc_ = event_tolerance(ac_.Cabs @ np.abs(zc_), guard_floor(ac_), None)
+                rowc_ = {e_[1]: i_ for e_, i_ in ac_.ev_row.items() if e_[0] == EV_TRIG}
+                prevc_ = gv.copy()
+                if disc.comparator_levels(triggers, ac_, zc_, gv,
+                                          tol=lambda i_: float(tolc_[rowc_[i_]]) if i_ in rowc_ else 0.0):
+                    disc.settle(t0, prevc_, gv, pending, dlog, np.zeros(n + np0) if jac else None, deferred,
+                                withdrawn)
+                    key = tuple(ops.scheduled_key(key, gv))
             if z_left0 is not None:
                 # a continued run at a source knot: the comparators take the knot's jump and the logic network
                 # settles before the edges at t0 act (inside a run an instant applies its source events before its
@@ -846,7 +860,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             t_last = t
             idx, kinds, els = count_crossing_labels(ev, a, suppress, recent, ev_count, ops)
             sliding.step(recent[-1], z, np.maximum(scales.maximum, np.abs(z[:n])) if scales.maximum is not None
-                         else np.abs(z[:n]), t, n)
+                         else np.abs(z[:n]), t, n, a.M)
             check_event_limits(n_ev, ev_lim, n_per_run, options, run_state, ev_count, t0, t1, same, t, recent,
                 describe, key, cluster_kind(n_times, t - t_first, tol_t))
             if src is not None and src.next_time <= t + tol_t:
@@ -1428,14 +1442,15 @@ class SlidingWatch:
     threshold (a reset-dominant latch whose set input is still asserted, a bang-bang loop without delay) fires its
     on / off triggers in alternation, each time as soon as its guard has left the arming band, while the state does
     not move.  Event steps that consist of one trigger firing each, alternating between two triggers, with every
-    state within SLIDING_STATE_FRACTION of its scale (state_scale_vector) of the previous step: after SLIDING_ENTRY
+    state within SLIDING_STATE_FRACTION of its scale (state_scale_vector) of the previous step and its rate times the
+    dwell since the previous step within the same fraction (adjacent in time): after SLIDING_ENTRY
     of them the run enters a Filippov sliding segment (enter_sliding: the two configurations of the alternation, the
     trigger's guard); where none can be formed (a guard that is not the same function in both configurations, a
     surface that is not attractive) the alternation goes on and after SLIDING_ALTERNATIONS it is refused
     (ChatteringError naming the pair and the reason; cpp: integrate.cpp SlidingWatch).  A relaxation oscillator
     alternates too, but its state moves by its swing between the firings.  steps: the last event steps (key before
     and after, gates, suppressed triggers, the fired trigger ids, the sensitivity before the event)."""
-    __slots__ = ('prev', 'prev2', 'count', 'z', 'steps', 'reason')
+    __slots__ = ('prev', 'prev2', 'count', 'z', 't', 'steps', 'reason')
 
     def __init__(self):
         self.reset()
@@ -1445,17 +1460,26 @@ class SlidingWatch:
         self.prev = self.prev2 = None
         self.count = 0
         self.z = None
+        self.t = None
         self.steps = []
 
-    def step(self, labels, z, scale, t, n):
+    def step(self, labels, z, scale, t, n, M):
+        """one event step at t with the state z; M: the matrix of the configuration that was active before it"""
         name = labels[0][1] if (len(labels) == 1 and labels[0][0] == EVENT_NAMES[EV_TRIG]) else None
         zs = np.array(z[:n], float)
         still = False
         if name is not None and self.z is not None and name != self.prev and name == self.prev2:
             pos = scale > 0.0
-            still = not pos.any() or float(np.max(np.abs(zs[pos] - self.z[pos]) / scale[pos])) <= SLIDING_STATE_FRACTION
+            if not pos.any():
+                still = True
+            elif float(np.max(np.abs(zs[pos] - self.z[pos]) / scale[pos])) <= SLIDING_STATE_FRACTION:
+                # the ends agree; the dwell between the firings must be short as well: the state's rate times the
+                # dwell is within the same fraction (a periodic orbit touching the threshold once per period
+                # returns to the same state after a whole period)
+                rate = np.abs(np.asarray(M[:n] @ np.asarray(z, float), float).ravel()[:n])
+                still = float(np.max(rate[pos] * (t - self.t) / scale[pos])) <= SLIDING_STATE_FRACTION
         self.count = self.count + 1 if still else 0
-        self.prev2, self.prev, self.z = self.prev, name, zs
+        self.prev2, self.prev, self.z, self.t = self.prev, name, zs, t
         if self.count >= SLIDING_ALTERNATIONS:
             raise ChatteringError(
                 'sliding at t = %.12g s: the triggers %s and %s fire in alternation %d times while no state moves by '

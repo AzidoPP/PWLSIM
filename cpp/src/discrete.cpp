@@ -391,7 +391,7 @@ void DiscreteNet::fresh_start(std::vector<int32_t>& gv) const {
 }
 
 bool DiscreteNet::comparator_levels(const std::vector<TriggerDef>& triggers, const Alg& a, const double* z,
-                                    std::vector<int32_t>& gv) const {
+                                    std::vector<int32_t>& gv, const std::vector<double>* margin) const {
     if (comparators.empty()) return false;
     const int32_t n_out = a.Y.rows, N = a.Y.cols;
     std::vector<double> Yz(n_out, 0.0);
@@ -411,7 +411,8 @@ bool DiscreteNet::comparator_levels(const std::vector<TriggerDef>& triggers, con
             gon += on.coef[i] * Yz[i];
             goff += off.coef[i] * Yz[i];
         }
-        const int32_t v = gon > 0.0 ? 1 : (goff < 0.0 ? 0 : gv[bit]);
+        const double m_on = margin ? (*margin)[2 * k] : 0.0, m_off = margin ? (*margin)[2 * k + 1] : 0.0;
+        const int32_t v = gon > m_on ? 1 : (goff < -m_off ? 0 : gv[bit]);
         if (v != gv[bit]) {
             gv[bit] = v;
             changed = true;

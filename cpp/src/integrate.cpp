@@ -2373,7 +2373,8 @@ void StateScales::state_scale_vector(const CompiledNet& net, std::vector<double>
 namespace {
 
 // python integrate.SlidingWatch: one trigger firing per event step, alternating between two triggers, every state
-// within SLIDING_STATE_FRACTION of its scale (running maximum) of the previous step: after SLIDING_ENTRY of them a
+// within SLIDING_STATE_FRACTION of its scale (running maximum) of the previous step and its rate times the dwell
+// since the previous step within the same fraction (adjacent in time): after SLIDING_ENTRY of them a
 // Filippov sliding segment is entered (enter_sliding); where none can be formed the alternation goes on and after
 // SLIDING_ALTERNATIONS it is refused (ChatteringError naming the reason)
 constexpr int32_t SLIDING_ENTRY = 2;
@@ -2398,6 +2399,7 @@ struct SlidingWatch {
     int32_t count = 0;
     std::vector<double> z;
     bool has_z = false;
+    double t_prev = 0.0;
     std::vector<SlidingStep> steps;
     std::string reason = "no sliding segment was formed";
 
@@ -2420,8 +2422,9 @@ struct SlidingWatch {
                !(s1.key_before == s1.key_after);
     }
 
+    // one event step at t with the state zz; M_top: the state rows of the configuration active before it
     void step(const std::vector<std::pair<std::string, std::string>>& labels, const std::vector<double>& zz,
-              const std::vector<double>& maximum, double t, int32_t n) {
+              const std::vector<double>& maximum, double t, int32_t n, const Matrix& M_top) {
         const bool trig = labels.size() == 1 && labels[0].first == event_kind_name(EV_TRIG);
         bool still = false;
         if (trig && has_z && has_prev && has_prev2 && labels[0].second != prev && labels[0].second == prev2) {
@@ -2431,7 +2434,20 @@ struct SlidingWatch {
                                            std::abs(zz[i]));
                 if (sc > 0.0 && std::abs(zz[i] - z[i]) / sc > SLIDING_STATE_FRACTION) still = false;
             }
+            // the ends agree; the dwell between the firings must be short as well: the state's rate times the dwell
+            // is within the same fraction (a periodic orbit touching the threshold once per period returns to the
+            // same state after a whole period)
+            const double dwell = t - t_prev;
+            for (int32_t i = 0; i < n && still && i < M_top.rows; ++i) {
+                const double sc = std::max((i < static_cast<int32_t>(maximum.size())) ? maximum[i] : 0.0,
+                                           std::abs(zz[i]));
+                if (!(sc > 0.0)) continue;
+                double f = 0.0;
+                for (int32_t j = 0; j < M_top.cols && j < static_cast<int32_t>(zz.size()); ++j) f += M_top(i, j) * zz[j];
+                if (std::abs(f) * dwell / sc > SLIDING_STATE_FRACTION) still = false;
+            }
         }
+        t_prev = t;
         count = still ? count + 1 : 0;
         prev2 = prev;
         has_prev2 = has_prev;
@@ -2602,6 +2618,30 @@ RunOutput run_core(
     std::vector<double> zero_grad(jac ? static_cast<size_t>(n + np0) : 0, 0.0);
     const std::vector<double>* zero_grad_ptr = jac ? &zero_grad : nullptr;
     if (disc) {
+        if (gv0_or_null && !disc->comparators.empty()) {
+            // a continued run: a comparator bit its input contradicts at the left limit by more than the guard's event
+            // tolerance (a gate vector carried over from another state, as an orbit solver's iterate) takes the level
+            // of its input, and the logic network settles on it, as at a fresh start (python: integrate.run_core)
+            const double* zc = z_left0.empty() ? z.data() : z_left0.data();
+            auto ac = cache.lookup(key);
+            const int32_t nr = ac->Cev.rows;
+            std::vector<double> S(nr), fl(nr), tolc(nr);
+            for (int32_t i = 0; i < nr; ++i) {
+                S[i] = abs_dot_n(N, ac->Cabs.row(i), zc);
+                fl[i] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[ac->ev_sk[i]] : 0.0;
+            }
+            if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tolc.data());
+            std::vector<double> margin(triggers.size(), 0.0);
+            for (size_t i = 0; i < ac->ev_id.size(); ++i) {
+                const EventId& e = ac->ev_id[i];
+                if (e.kind == EV_TRIG && e.el >= 0 && static_cast<size_t>(e.el) < margin.size()) margin[e.el] = tolc[i];
+            }
+            std::vector<int32_t> prevc = gv;
+            if (disc->comparator_levels(triggers, *ac, zc, gv, &margin)) {
+                disc->settle(t0, prevc, gv, pending, dlog, zero_grad_ptr, clocked, withdrawn);
+                key = make_scheduled_key(net, key, gv.data());
+            }
+        }
         if (gv0_or_null && !z_left0.empty()) {
             // a continued run at a source knot: the comparators take the knot's jump and the logic network settles
             // before the edges at t0 act (inside a run an instant applies its source events before its gate edges)
@@ -3195,7 +3235,7 @@ RunOutput run_core(
                 }
                 ++ev_count[lbl];
             }
-            sliding.step(step_labels, z, scales.maximum, t, n);
+            sliding.step(step_labels, z, scales.maximum, t, n, a->M_top);
             recent.push_back(std::move(step_labels));
 
             if (static_cast<double>(n_ev) > ev_lim) {
