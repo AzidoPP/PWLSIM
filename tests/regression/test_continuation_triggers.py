@@ -9,9 +9,10 @@ X1  transient continuation: Result.final_gv is the gate vector at t_end+ (the sc
     with dead time (edges at t = kT).
 X2  delayed comparator longer than T/2 on an unstable period-1 orbit (clocked PCM buck, D = 0.705, no
     slope compensation, multiplier -m2/m1 = -2.39): (a) the closed-form orbit is a periodic solution of
-    the netlist; (b) from the default start the transient settles to no period-1 orbit
-    (UnstableOrbitError) and Newton (orbit='any') raises StructureError, a ConvergenceError, with the
-    detected cycle; (c) continuation() in the delay from 0.05 T reaches the closed form on four paths
+    the netlist; (b) from the default start the transient settles to no period-1 orbit: the plain
+    solve returns the periodic attractor (period 2 / 3, info['attractor']) or names the drift of a
+    current that escapes the comparator (UnstableOrbitError, attractor 'drift'), and Newton
+    (orbit='any') raises StructureError, a ConvergenceError, with the detected cycle; (c) continuation() in the delay from 0.05 T reaches the closed form on four paths
     (failed steps halved, shooting origin carried); (d) steady_state(homotopy=...) in the delay; (e)
     steady_state(record=False) with a shifted shooting origin returns x0 at t = 0 (= record=True).  The
     unstable orbit is solved with orbit='any' throughout.
@@ -174,16 +175,26 @@ def test_x2_delays():
         U.check('X2a td %.2f T phi %.1f T: closed-form orbit closes over T' % (td_f, phi_f), tr.value('L.i', 'end'),
                 r['il0'], rtol=2e-9)
         # the period-1 orbit is unstable (multiplier -m2/m1 = -2.39): the transient from the default start never
-        # settles to it (UnstableOrbitError, a ConvergenceError), and Newton's route (orbit='any') from that start
-        # meets a discrete structure that cycles (StructureError with the cycle)
-        err = None
+        # settles to it; the plain solve returns the attractor it settles to instead (td 0.6 T phi 0: period 2;
+        # td 1.3 T: period 3), or, where the current escapes above i_pk at full duty (phi 0.5 T: no comparator crossing
+        # any more, i_L grows by a fixed amount per period), UnstableOrbitError naming the drift; Newton's route
+        # (orbit='any') from that start meets a discrete structure that cycles (StructureError with the cycle)
+        want = {(0.6, 0.0): 2, (0.6, 0.5): 'drift', (1.3, 0.0): 3}[(td_f, phi_f)]
+        err, res = None, None
         try:
-            sim.steady_state()
+            res = sim.steady_state()
         except P.PWLError as e_:
             err = e_
-        U.check_true('X2b td %.2f T phi %.1f T: default start -> UnstableOrbitError (a ConvergenceError)'
-                     % (td_f, phi_f), isinstance(err, P.UnstableOrbitError) and isinstance(err, P.ConvergenceError),
-                     type(err).__name__)
+        if want == 'drift':
+            U.check_true('X2b td %.2f T phi %.1f T: default start -> UnstableOrbitError (a ConvergenceError) naming '
+                         'the drift' % (td_f, phi_f), isinstance(err, P.UnstableOrbitError) and
+                         isinstance(err, P.ConvergenceError) and err.attractor == 'drift' and 'L.i' in str(err),
+                         '%s %s' % (type(err).__name__, getattr(err, 'attractor', None)))
+        else:
+            att = res.info.get('attractor') if res is not None else None
+            U.check_true('X2b td %.2f T phi %.1f T: default start -> the period-%d attractor, stable'
+                         % (td_f, phi_f, want), att is not None and att['periods'] == want and
+                         res.info['floquet']['stability'] == 'stable', '%s %s' % (type(err).__name__, att))
         err = None
         try:
             sim.steady_state(orbit='any')

@@ -2115,7 +2115,6 @@ def local_newton(o, tol, max_iter, evaluate, jac, correction, failed, cnt, hist,
         ehist.append(eN)
         modes.append('local')
         if o.get('drift', 0.0) > 0.0:
-            cnt['drift'] = (o['drift'], o)          # evolve_orbit's diagnosis of a state without a periodic orbit
             return None
         s = measure_scales(o['ms'], dxN)
         if r <= tol and eN <= tol:
@@ -2163,7 +2162,43 @@ def escape_start(J, X, X_seed, ms, held=None):
     return X + side * ESCAPE_DISPLACEMENT * s * du, side
 
 
-DRIFT_ATTEMPTS = 3              # evolve_orbit: consecutive local attempts drifting alike before 'no periodic orbit'
+def steady_drift(seq, sc_):
+    """the period-end states of an evolution block (seq: (x, pending, gates) per period) advance by one increment
+    per period (every scaled increment within 1/10 of the last one's largest component, same gates, at least two
+    increments): a drift along a direction of multiplier 1, no periodic orbit within the switching pattern (the
+    evolution leaves the drift only where the state reaches another pattern)"""
+    if len(seq) < 3 or any(s_[2] != seq[-1][2] for s_ in seq):
+        return False
+    d = np.diff(np.array([s_[0] for s_ in seq], float), axis=0) / sc_
+    m = float(np.max(np.abs(d[-1])))
+    return m > 0.0 and float(np.max(np.abs(d - d[-1]))) <= 0.1 * m
+
+
+def aperiodic_note(seq, last, n, names=None):
+    """(kind, text): the evidence of an evolution that settles on no periodic pattern within its budget, from the
+    period-end states of the last block in the scales of the last evaluation: kind 'drift' (steady_drift: the
+    message names the increment per period and the states that carry it) or 'aperiodic' (their spread, the closest
+    k-period repetition, k = 1..8)"""
+    if len(seq) < 4 or last is None or not n:
+        return 'aperiodic', ''
+    sc_ = last['sc'][:n]
+    xs = np.array([s_[0] for s_ in seq], float) / sc_
+    if steady_drift(seq, sc_):
+        d = xs[-1] - xs[-2]
+        worst = np.argsort(-np.abs(d), kind='stable')[:4]
+        return 'drift', ('; no periodic orbit: the period-end states advance by one increment per period (a drift '
+                         'along a direction of multiplier 1 within one switching pattern), largest scaled '
+                         'increments: %s' % ', '.join('%s %.2e' % (names[i] if names is not None else str(i), d[i])
+                                                     for i in worst))
+    spread = float(np.max(xs.max(axis=0) - xs.min(axis=0)))
+    ks = [k for k in range(1, 9) if 2 * k <= len(xs)]
+    dist = [float(np.max(np.abs(xs[k:] - xs[:-k]))) for k in ks]
+    kb = int(np.argmin(dist))
+    return 'aperiodic', (
+        '; no periodic pattern: the period-end states of the last %d periods spread over %.2e of their scale, the '
+        'closest k-period repetition is k = %d with %.2e (k = 1: %.2e), none within the pattern tolerance for k = '
+        '2..8 (a non-periodic attractor, a periodic one beyond 8 periods, or an approach slower than the budget): '
+        'transient() shows it' % (len(seq), spread, ks[kb], dist[kb], dist[0]))
 
 
 def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, failed, subharmonic, pattern,
@@ -2172,18 +2207,15 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
     them (first_block: after the first block, for a start next to an unstable orbit, where the local Newton would
     return to it) a local Newton attempt (local_newton) from the evolved state; the first orbit it converges to
     that is acceptable (orbit='any': any orbit) is the result.  An orbit met on the way that is not acceptable is
-    passed by (counted, search['met']).  Raises ConvergenceError when DRIFT_ATTEMPTS consecutive local attempts find
-    the residual drifting along a direction of multiplier 1 by the same amount per period (to 10 %: the state has
-    no periodic orbit within its switching pattern; the message names the largest scaled residuals, names: the
-    state names), UnstableOrbitError when the budget of periods is spent or the period-end states of a block have
-    settled on a period-k pattern, k >= 2 (pattern(seq, last evaluation)); it names that pattern.  Returns
-    (X, o, eN)."""
+    passed by (counted, search['met']).  Raises UnstableOrbitError when the budget of periods is spent or the
+    period-end states of a block have settled on a period-k pattern, k >= 2 (pattern(seq, last evaluation)); it
+    names that pattern (subharmonic = k), else the evidence of aperiodic_note (attractor = 'drift' | 'aperiodic';
+    names: the state names).  Returns (X, o, eN)."""
     hist, ehist, modes = trace
     X, key, gv, pss, sp = state
     used = 0
     last = None
     seq = []
-    drifts = []
     attempt = not first_block
     while True:
         o = None
@@ -2196,22 +2228,7 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
         if o is not None:
             used += 1
             last = o
-            cnt.pop('drift', None)
             res = local(o, hist, ehist, modes)
-            drifts = drifts + [cnt['drift']] if (res is None and 'drift' in cnt) else []
-            if len(drifts) >= DRIFT_ATTEMPTS and all(abs(d_[0] - drifts[-1][0]) <= 0.1 * drifts[-1][0]
-                                                    for d_ in drifts[-DRIFT_ATTEMPTS:]):
-                cnt['evolve'] += used
-                od = drifts[-1][1]
-                sc_ = od['sc'][:n_states]
-                worst = np.argsort(-np.abs(od['F'][:n_states]) / sc_, kind='stable')[:4]
-                raise ConvergenceError(
-                    'steady state: no periodic orbit: at %d consecutive local Newton attempts of the time evolution '
-                    'the period map has a direction of multiplier 1 (J - I singular to rounding) along which the '
-                    'state drifts by %.2e of its scale per period; largest scaled residuals: %s -- no periodic orbit '
-                    'within this switching pattern' % (DRIFT_ATTEMPTS, drifts[-1][0], ', '.join(
-                        '%s %.2e' % (names[i] if names is not None else str(i), abs(od['F'][i]) / sc_[i])
-                        for i in worst)))
             if res is not None:
                 fl = stability(res[1])
                 if orbit == 'any' or orbit_acceptable(fl):
@@ -2229,6 +2246,7 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
             # reaches no period-1 orbit)
             cnt['evolve'] += used
             sub = (sub[0], sub[1], len(seq)) if sub is not None else subharmonic(last)
+            kind, note = (None, '') if sub else aperiodic_note(seq, last, n_states, names)
             err = UnstableOrbitError(
                 'steady state: no stable or neutral orbit reached by %d periods of time evolution %s%s -- '
                 "steady_state(orbit='any') returns the orbit Newton reaches whatever its stability%s"
@@ -2241,9 +2259,10 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
                                                                        for g_ in sorted(search['grazing_orbits']))))
                        if search['grazing'] else '')) if search['met'] else '',
                    ('; the transient approaches a period-%d pattern (%d-period residual %.1e after %d periods): '
-                    'steady_state(nper=%d)' % (sub[0], sub[0], sub[1], sub[2], sub[0]) if sub else '')))
+                    'steady_state(nper=%d)' % (sub[0], sub[0], sub[1], sub[2], sub[0]) if sub else note)))
             err.unstable = list(search['left'])
             err.subharmonic = sub[0] if sub else None
+            err.attractor = kind
             err.periods = used
             raise err
         seq = []

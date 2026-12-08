@@ -103,9 +103,12 @@ def test_p1_p2():
     for c in (0, 1):
         idx = [3 * c, 3 * c + 1, 3 * c + 2]
         nb = [inf2[i]['configs_built'] for i in idx]
+        # the first point of a chain builds the configurations, unless its worker solved another chain before (one
+        # Simulator per worker: its cache is already warm, nb[0] = 0); later points build fewer than the first did or
+        # none
         U.check_true('P2 chain %d: later points reuse the configuration cache (configurations built per '
                      'point %s, cache size at the end %d)' % (c, nb, inf2[idx[-1]]['cache']),
-                     sum(nb[1:]) < nb[0], '')
+                     sum(nb[1:]) < nb[0] or sum(nb) == 0, '')
         its = [r2[i]['it'] for i in idx]
         print('  chain %d Newton iterations %s, cpu %s s' % (c, its, ['%.3f' % inf2[i]['cpu_s'] for i in idx]))
 

@@ -44,7 +44,6 @@ constexpr double BORDER_PROBE_TOLERANCES = 64.0;
 constexpr double BORDER_INNER_RATIO = 16.0;
 constexpr double BORDER_SINGULAR_GROWTH = 2.0;
 constexpr double BORDER_EQUAL_RTOL = 1e-6;
-constexpr int32_t DRIFT_ATTEMPTS = 3;      // python periodic.DRIFT_ATTEMPTS
 
 // python periodic.probe_direction
 std::vector<double> probe_direction(int32_t n, const std::vector<double>& sc, const Matrix* cons_x,
@@ -1168,6 +1167,29 @@ struct DrivenCtx {
         std::vector<int32_t> gv;
     };
 
+    // python periodic.steady_drift: the period-end states of an evolution block advance by one increment per period
+    // (every scaled increment within 1/10 of the last one's largest component, same gates, at least two increments)
+    bool steady_drift(const std::vector<PatternEntry>& seq, const std::vector<double>& sc_) const {
+        if (seq.size() < 3) return false;
+        for (const auto& s : seq) {
+            if (s.gv != seq.back().gv) return false;
+        }
+        const size_t m = seq.back().x.size();
+        std::vector<double> last(m);
+        double big = 0.0;
+        for (size_t i = 0; i < m; ++i) {
+            last[i] = (seq.back().x[i] - seq[seq.size() - 2].x[i]) / sc_[i];
+            big = std::max(big, std::abs(last[i]));
+        }
+        if (!(big > 0.0)) return false;
+        for (size_t k = 1; k < seq.size(); ++k) {
+            for (size_t i = 0; i < m; ++i) {
+                if (std::abs((seq[k].x[i] - seq[k - 1].x[i]) / sc_[i] - last[i]) > 0.1 * big) return false;
+            }
+        }
+        return true;
+    }
+
     // python periodic.pattern_distance
     double pattern_distance(const std::vector<PatternEntry>& seq, int32_t pp, const std::vector<double>& sc_) const {
         if (static_cast<size_t>(2 * pp) > seq.size()) return INF;
@@ -1327,9 +1349,6 @@ struct DrivenCtx {
 
     // ---- the orbit search (python periodic: driven_newton_trial, polish_step, local_newton, escape_start,
     // evolve_orbit)
-    bool has_drift = false;                  // the last local Newton attempt stopped on a neutral drift
-    double drift_value = 0.0;
-    DrivenEval drift_eval{};
     int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
     std::vector<std::vector<double>> search_grazing_orbits{};
 
@@ -1425,13 +1444,7 @@ struct DrivenCtx {
             hist.push_back(o.r);
             ehist.push_back(eN);
             modes.push_back("local");
-            if (drift > 0.0) {
-                // evolve's diagnosis of a state without a periodic orbit (python cnt['drift'])
-                has_drift = true;
-                drift_value = drift;
-                drift_eval = o;
-                return false;
-            }
+            if (drift > 0.0) return false;
             const auto s = measure_scales(o.ms, dxN);
             if (o.r <= popts.tol && eN <= popts.tol) {
                 double e_ = eN;
@@ -1518,7 +1531,59 @@ struct DrivenCtx {
         return Xd;
     }
 
-    [[noreturn]] void raise_unstable(const PeriodicInfo& search, int32_t used, const SubharmRes& sub) {
+    // python periodic.aperiodic_note: (kind 'drift' | 'aperiodic', text) the evidence of an evolution that settles on
+    // no periodic pattern within its budget
+    std::pair<std::string, std::string> aperiodic_note(const std::vector<PatternEntry>& seq,
+                                                       const DrivenEval* last) const {
+        if (seq.size() < 4 || last == nullptr || n == 0) return {"aperiodic", ""};
+        const size_t L = seq.size();
+        if (steady_drift(seq, last->sc)) {
+            std::vector<double> d(n);
+            for (int32_t i = 0; i < n; ++i) d[i] = (seq[L - 1].x[i] - seq[L - 2].x[i]) / last->sc[i];
+            std::vector<int32_t> ord(n);
+            std::iota(ord.begin(), ord.end(), 0);
+            std::stable_sort(ord.begin(), ord.end(),
+                             [&](int32_t a, int32_t b) { return std::abs(d[a]) > std::abs(d[b]); });
+            if (ord.size() > 4) ord.resize(4);
+            std::ostringstream os;
+            os << "; no periodic orbit: the period-end states advance by one increment per period (a drift along a "
+                  "direction of multiplier 1 within one switching pattern), largest scaled increments: ";
+            for (size_t k = 0; k < ord.size(); ++k) os << (k ? ", " : "") << net.x_names[ord[k]] << " " << fmt_e(d[ord[k]], 2);
+            return {"drift", os.str()};
+        }
+        double spread = 0.0;
+        for (int32_t i = 0; i < n; ++i) {
+            double lo = INF, hi = -INF;
+            for (const auto& s : seq) {
+                lo = std::min(lo, s.x[i] / last->sc[i]);
+                hi = std::max(hi, s.x[i] / last->sc[i]);
+            }
+            spread = std::max(spread, hi - lo);
+        }
+        int32_t kb = 1;
+        double db = INF, d1 = INF;
+        for (int32_t k = 1; k <= 8 && static_cast<size_t>(2 * k) <= L; ++k) {
+            double d = 0.0;
+            for (size_t j = static_cast<size_t>(k); j < L; ++j) {
+                for (int32_t i = 0; i < n; ++i) d = std::max(d, std::abs(seq[j].x[i] - seq[j - k].x[i]) / last->sc[i]);
+            }
+            if (k == 1) d1 = d;
+            if (d < db) {
+                db = d;
+                kb = k;
+            }
+        }
+        std::ostringstream os;
+        os << "; no periodic pattern: the period-end states of the last " << L << " periods spread over "
+           << fmt_e(spread, 2) << " of their scale, the closest k-period repetition is k = " << kb << " with "
+           << fmt_e(db, 2) << " (k = 1: " << fmt_e(d1, 2) << "), none within the pattern tolerance for k = 2..8 (a "
+           << "non-periodic attractor, a periodic one beyond 8 periods, or an approach slower than the budget): "
+              "transient() shows it";
+        return {"aperiodic", os.str()};
+    }
+
+    [[noreturn]] void raise_unstable(const PeriodicInfo& search, int32_t used, const SubharmRes& sub,
+                                     const std::pair<std::string, std::string>& note = {}) {
         std::ostringstream os;
         os << "steady state: no stable or neutral orbit reached by " << used << " periods of time evolution ";
         if (!search.search_left.empty()) {
@@ -1545,13 +1610,16 @@ struct DrivenCtx {
         if (sub.found) {
             os << "; the transient approaches a period-" << sub.p << " pattern (" << sub.p << "-period residual "
                << fmt_e(sub.residual, 1) << " after " << sub.len << " periods): steady_state(nper=" << sub.p << ")";
+        } else {
+            os << note.second;
         }
-        raise_unstable_msg(search, used, os.str(), sub.found ? sub.p : -1);
+        raise_unstable_msg(search, used, os.str(), sub.found ? sub.p : -1, sub.found ? "" : note.first);
     }
 
     [[noreturn]] void raise_unstable_msg(const PeriodicInfo& search, int32_t used, const std::string& msg,
-                                         int32_t subharmonic = -1) {
+                                         int32_t subharmonic = -1, const std::string& attractor = "") {
         ErrorInfo err;
+        err.attractor = attractor;
         err.status = PWL_ERR_CONVERGENCE;
         err.message = msg;
         std::ostringstream js;
@@ -1593,7 +1661,6 @@ struct DrivenCtx {
         bool has_last = false;
         DrivenEval last;
         std::vector<PatternEntry> seq;
-        std::vector<std::pair<double, DrivenEval>> drifts;     // consecutive local attempts stopped on a drift
         bool attempt = !first_block;
         while (true) {
             if (attempt) {
@@ -1612,41 +1679,7 @@ struct DrivenCtx {
                     std::vector<double> Xr;
                     DrivenEval orr;
                     double er = 0.0;
-                    has_drift = false;
                     const bool converged = local_newton(o, Xr, orr, er, hist, ehist, modes);
-                    if (!converged && has_drift) {
-                        drifts.emplace_back(drift_value, drift_eval);
-                    } else {
-                        drifts.clear();
-                    }
-                    if (static_cast<int32_t>(drifts.size()) >= DRIFT_ATTEMPTS) {
-                        const double last_d = drifts.back().first;
-                        bool alike = true;
-                        for (size_t q = drifts.size() - DRIFT_ATTEMPTS; q < drifts.size(); ++q) {
-                            if (std::abs(drifts[q].first - last_d) > 0.1 * last_d) alike = false;
-                        }
-                        if (alike) {
-                            cnt_evolve += used;
-                            const DrivenEval& od = drifts.back().second;
-                            std::vector<int32_t> ord(n);
-                            std::iota(ord.begin(), ord.end(), 0);
-                            std::stable_sort(ord.begin(), ord.end(), [&](int32_t a, int32_t b) {
-                                return std::abs(od.F[a]) / od.sc[a] > std::abs(od.F[b]) / od.sc[b];
-                            });
-                            if (ord.size() > 4) ord.resize(4);
-                            std::ostringstream os;
-                            os << "steady state: no periodic orbit: at " << DRIFT_ATTEMPTS
-                               << " consecutive local Newton attempts of the time evolution the period map has a "
-                                  "direction of multiplier 1 (J - I singular to rounding) along which the state drifts by "
-                               << fmt_e(last_d, 2) << " of its scale per period; largest scaled residuals: ";
-                            for (size_t k = 0; k < ord.size(); ++k) {
-                                os << (k ? ", " : "") << net.x_names[ord[k]] << " "
-                                   << fmt_e(std::abs(od.F[ord[k]]) / od.sc[ord[k]], 2);
-                            }
-                            os << " -- no periodic orbit within this switching pattern";
-                            throw PwlException(PWL_ERR_CONVERGENCE, os.str());
-                        }
-                    }
                     if (converged) {
                         const auto fl = stability(orr);
                         if (popts.orbit_any || orbit_acceptable(fl)) {
@@ -1681,7 +1714,9 @@ struct DrivenCtx {
             if (used >= budget || sub.found) {
                 cnt_evolve += used;
                 if (!sub.found && popts.diagnose_subharmonics) sub = diagnose_subharmonic(has_last ? &last : nullptr);
-                raise_unstable(search, used, sub);
+                raise_unstable(search, used, sub,
+                               sub.found ? std::pair<std::string, std::string>{}
+                                         : aperiodic_note(seq, has_last ? &last : nullptr));
             }
             seq.clear();
             const int32_t blk = std::min(EVOLVE_BLOCK, budget - used);

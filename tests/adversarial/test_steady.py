@@ -68,14 +68,13 @@ def pcm_above_half_duty():
       against the closed form (the exact monodromy and the reported |mu|), closure by a transient, stability
       'unstable' above D = 0.5;
     - the plain solve from the circuit's start (i = 3 A, 3 initial periods) is defined for every D: D = 0.3 the stable
-      orbit; above D = 0.5 a named statement: UnstableOrbitError or StructureError naming the period-k pattern the
-      time evolution settles to (D 0.6, 0.65: k = 4; 0.7: k = 6), whose orbit steady_state(nper=k) returns stable
-      (multiplier 0: the diode clamps the falling current) through the closed-form cycle of the 1-D map; or the
-      sliding the evolution reaches (D 0.55 from the left unstable orbit, D >= 0.75 at once: a start current within
-      m1 x pulse width of I_pk makes the set pulse and the reset race; ChatteringError / UnstableOrbitError naming
-      'sliding')."""
+      orbit; above D = 0.5 the periodic attractor the time evolution settles to (D 0.55 .. 0.65: period 4; 0.7:
+      period 6), returned as that orbit with info['attractor'] naming it, stable (multiplier 0: the diode clamps the
+      falling current), through the closed-form cycle of the 1-D map; or the sliding the evolution reaches (D >= 0.75
+      at once: a start current within m1 x pulse width of I_pk makes the set pulse and the reset race;
+      ChatteringError naming 'sliding')."""
     Vin, L, T, Ipk = 10.0, 10e-6, 1e-5, 5.0
-    plain = {0.3: 'stable', 0.55: 'sliding', 0.6: 4, 0.65: 4, 0.7: 6, 0.75: 'sliding', 0.8: 'sliding', 0.9: 'sliding'}
+    plain = {0.3: 'stable', 0.55: 4, 0.6: 4, 0.65: 4, 0.7: 6, 0.75: 'sliding', 0.8: 'sliding', 0.9: 'sliding'}
     out = []
     for D, want in plain.items():
         f, a, b = _pcm_map(D)
@@ -97,13 +96,14 @@ def pcm_above_half_duty():
             assert r.info['floquet']['stability'] == 'stable' and abs(H.state(sim, r.x0, 'L1.i') - iv) <= 1e-9
             out.append('D %g: stable valley' % D)
             continue
-        err = expect_error('plain solve D %g' % D, (P.ConvergenceError, P.ChatteringError), sim.steady_state, tol=1e-11)
         if want == 'sliding':
-            assert 'sliding' in str(err) and isinstance(err, (P.ChatteringError, P.UnstableOrbitError)), err
+            err = expect_error('plain solve D %g' % D, (P.ChatteringError,), sim.steady_state, tol=1e-11)
+            assert 'sliding' in str(err), err
             out.append('D %g: %s (sliding)' % (D, type(err).__name__))
             continue
-        assert isinstance(err, (P.UnstableOrbitError, P.StructureError)) and err.subharmonic == want, err
-        rk = sim.steady_state(tol=1e-11, nper=want)
+        rk = sim.steady_state(tol=1e-11)
+        att = rk.info.get('attractor')
+        assert att is not None and att['periods'] == want and att['kind'] == 'period-%d' % want, att
         assert rk.info['floquet']['stability'] == 'stable', rk.info['floquet']
         ik = H.state(sim, rk.x0, 'L1.i')
         # the cycle of the exact map through the orbit's start
@@ -111,9 +111,40 @@ def pcm_above_half_duty():
         assert abs(f(cyc[-1]) - ik) <= 1e-9 and len(set(round(v, 9) for v in cyc)) == want, (D, cyc)
         e4 = closure(sim, rk, nper=want, scale=Ipk)
         assert e4 <= 1e-11, e4
-        out.append('D %g: %s, period-%d orbit stable through %s' % (D, type(err).__name__, want,
-                                                                     ', '.join('%.4f' % v for v in cyc)))
+        out.append('D %g: attractor period-%d, stable through %s' % (D, want, ', '.join('%.4f' % v for v in cyc)))
     return '; '.join(out)
+
+
+def _pcm_rc(be, hyst):
+    """buck 12 V -> R 4 Ohm || C 100 uF, L 22 uH, 100 kHz clock with a 50 % pulse setting a reset-dominant latch,
+    comparator i_L = 2.8 A (hysteresis hyst) resetting it"""
+    c = P.Circuit()
+    c.V('Vin', 'in', '0', 12.0)
+    c.SW('S1', 'in', 'sw', 0.0, INF, 'q')
+    c.D('D1', '0', 'sw', 0.0, 0.0, INF)
+    c.L('L1', 'sw', 'o', 22e-6)
+    c.C('C1', 'o', '0', 100e-6)
+    c.R('R1', 'o', '0', 4.0)
+    c.Clock('ck', 1e-5, duty=0.5)
+    c.Comparator('pk', 'L1.i', 2.8, hysteresis=hyst)
+    c.Latch('q', 'ck', 'pk', dominant='reset')
+    return P.Simulator(c, 1e-5, {}, backend=be)
+
+
+def pcm_wide_set_pulse():
+    """peak-current buck whose set pulse is half the period wide (_pcm_rc).  Hysteresis 20 mV: the time evolution
+    settles on no periodic pattern (a band around a period-2 pattern, the 2-period repetition about 1e-2 of the
+    current's scale, the 1-period one 0.6): UnstableOrbitError with attractor 'aperiodic' and the evidence in the
+    message.  Hysteresis 0: while the set pulse lasts a current reaching 2.8 A slides along the threshold (the
+    comparator resets, the latch sets again at once): the transient names the sliding (ChatteringError) until the
+    sliding dynamics exist (STATUS row 'Exact sliding')."""
+    sim = _pcm_rc(BE, 0.02)
+    err = expect_error('hysteresis 20 mV, plain solve', (P.UnstableOrbitError,), sim.steady_state, max_transient=500)
+    assert err.attractor == 'aperiodic' and 'closest k-period repetition' in str(err), err
+    sim = _pcm_rc(BE, 0.0)
+    err = expect_error('hysteresis 0, transient', (P.ChatteringError,), sim.transient, 5e-4)
+    assert 'sliding' in str(err), err
+    return 'hysteresis 20 mV: aperiodic named; hysteresis 0: sliding named'
 
 
 def pcm_period_two():
@@ -560,7 +591,7 @@ def globalisation_floor_independence():
         ''.join(c_[0] for c_ in m0), type(e).__name__ if e is not None else 'not checked on this backend')
 
 
-TESTS = [pcm_above_half_duty, pcm_period_two, ccm_dcm_boundary, drift_to_dcm, tiny_excursion_state,
+TESTS = [pcm_above_half_duty, pcm_wide_set_pulse, pcm_period_two, ccm_dcm_boundary, drift_to_dcm, tiny_excursion_state,
          lossless_tank_orbit, resonant_lossless_tank_refused, relaxation_oscillator, burst_orbit, coexisting_orbits,
          globalisation_floor_independence, floquet_non_finite_refused, hysteretic_walk]
 

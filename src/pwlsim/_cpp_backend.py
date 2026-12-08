@@ -1092,6 +1092,7 @@ def _raise_cpp_error(lib, eng, rc: int) -> None:
                 u['x0'] = np.asarray(u['x0'], dtype=np.float64)
             err.unstable = list(unstable)
             err.periods = int(data.get('periods', 0))
+            err.attractor = data.get('attractor')
         else:
             err = ConvergenceError(msg)
         err.engine_errors = int(data.get('engine_errors', 0))

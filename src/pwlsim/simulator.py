@@ -10,7 +10,7 @@ from . import record as _record_mod
 from . import result as _result_mod
 from .config import ConfigurationCache, ConfigurationView, fill_chunk_powers
 from .constants import EVENT_NAMES, current_tunables
-from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError
+from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
 from .events import (
     ResolutionPolicy, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
     start_configuration, track_diode_currents, try_configuration,
@@ -1030,7 +1030,12 @@ class Simulator:
         fails too, the ConvergenceError carries engine_errors / last_engine_error / subharmonic of
         both attempts (subharmonic: the direct solve's diagnosis) and is chained to the
         continuation's error.  The outermost call reports the phase 'warm' (x0 given) or
-        'cold' to the registered phase hook (set_phase_hook; no effect on the solve)."""
+        'cold' to the registered phase hook (set_phase_hook; no effect on the solve).
+        Periodic attractor: when the time evolution leaves the unstable orbits of the requested period and settles on
+        a period-k pattern, the result is that period-k orbit, info['attractor'] names it (_steady_state_attractor);
+        an evolution that settles on no periodic pattern within max_transient periods raises UnstableOrbitError
+        (aperiodic=True when no period-k pattern up to the pattern search's limit was found: the transient is the
+        analysis of such an attractor)."""
         x0_ = kw['x0'] if 'x0' in kw else (args[0] if args else None)
         aperiodic = kw.pop('aperiodic', 'refuse')
         snap = kw.pop('snap', None)
@@ -1062,7 +1067,7 @@ class Simulator:
         clock = self.instrument.clock
         tok = clock.enter('cold' if x0_ is None else 'warm')
         try:
-            out = self._steady_state_entry(*args, homotopy=homotopy, **kw)
+            out = self._steady_state_attractor(args, homotopy, kw)
         finally:
             clock.leave(tok)
             if src_info is not None:
@@ -1080,6 +1085,32 @@ class Simulator:
         if isinstance(info, dict):
             info['tol_event'] = float(self.timing.tolerance)
             info['settings'] = dict(getattr(self, '_tunables_used', None) or current_tunables())
+        return out
+
+    def _steady_state_attractor(self, args, homotopy, kw):
+        """The orbit the plain call returns is the circuit's periodic attractor: when the time evolution from the
+        start leaves the unstable period-nper orbits and settles on a period-k pattern (k a multiple of nper,
+        UnstableOrbitError.subharmonic), the result is the period-k orbit, solved from the same start as an orbit of
+        k periods; info['attractor'] = dict(kind='period-k' (k in periods T), periods=k, base_nper, left (largest
+        multipliers of the period-nper orbits left on the way)).  orbit='any' and symmetry=True solve the orbit of
+        the requested period only."""
+        try:
+            return self._steady_state_entry(*args, homotopy=homotopy, **kw)
+        except UnstableOrbitError as err:
+            base = kw.get('nper') or 1
+            k = getattr(err, 'subharmonic', None)
+            if (kw.get('orbit', 'stable') == 'any' or kw.get('symmetry') or not k or k <= base or k % base
+                    or len(args) > 15):
+                raise
+            left = [float(o_['mu_max']) for o_ in (getattr(err, 'unstable', None) or [])
+                    if isinstance(o_, dict) and 'mu_max' in o_]
+            try:
+                out = self._steady_state_entry(*args, homotopy=homotopy, **dict(kw, nper=int(k)))
+            except PWLError as err2:
+                raise err2 from err
+        info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
+        if isinstance(info, dict):
+            info['attractor'] = dict(kind='period-%d' % int(k), periods=int(k), base_nper=int(base), left=left)
         return out
 
     def _steady_state_entry(self, *args, homotopy=None, **kw):

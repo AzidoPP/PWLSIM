@@ -318,6 +318,7 @@ struct ErrorInfo {
     std::string n_init_retry_error;
     // UnstableOrbitError payload (a ConvergenceError): JSON array of the unstable orbits left (empty: not this kind)
     std::string unstable_json;
+    std::string attractor;      // "aperiodic": the evolution settled on no period-k pattern (empty: not stated)
     // EventDensityError payload
     int32_t ev_count = 0;
     double periods = 0.0;
@@ -337,6 +338,7 @@ struct ErrorInfo {
         last_engine_error.clear();
         n_init_retry_error.clear();
         unstable_json.clear();
+        attractor.clear();
         ev_count = 0;
         periods = 0.0;
         ev_limit = 0;

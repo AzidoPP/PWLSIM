@@ -59,9 +59,12 @@ class UnstableOrbitError(ConvergenceError):
     within the transient budget; or the autonomous solver reached an unstable orbit.  steady_state(orbit='any')
     returns the orbit Newton reaches whatever its stability.  Attributes: unstable = [dict(mu_max, mu_top, x0 at the
     shooting origin, ...)] of the unstable orbits left or met, periods (time evolution spent), subharmonic (k when
-    the transient approaches a period-k pattern)."""
+    the transient approaches a period-k pattern), attractor (when the evolution spent its budget without a period-k
+    pattern, k = 2..8: 'drift' when its period-end states advance by one increment per period, else 'aperiodic';
+    None otherwise)."""
     unstable = ()
     periods = 0
+    attractor = None
 
 
 class StructureError(ConvergenceError):

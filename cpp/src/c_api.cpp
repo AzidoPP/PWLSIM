@@ -606,6 +606,8 @@ std::string serialize_error_info_json(const pwlsim::ErrorInfo& err) {
     os << ",\"n_init_retry_error\":";
     if (!err.n_init_retry_error.empty()) write_json_str(os, err.n_init_retry_error); else os << "null";
     os << ",\"unstable\":" << (err.unstable_json.empty() ? "null" : err.unstable_json);
+    os << ",\"attractor\":";
+    if (!err.attractor.empty()) write_json_str(os, err.attractor); else os << "null";
     os << ",\"ev_count\":" << err.ev_count;
     os << ",\"periods\":";
     write_json_num(os, err.periods);
