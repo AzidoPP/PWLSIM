@@ -321,6 +321,39 @@ def _ideal_contact(lines, ids, nodes, name, a, b, logic, ron, roff):
     lines.append(f"{name} {mid} {b} V = {logic} ? {voltage(ron)} : {voltage(roff)}")
 
 
+def _ideal_off_isolates(deck):
+    """whether some node of the deck has no path to ground through the branches that keep the transient Jacobian of
+    ngspice regular (resistors, inductors, capacitors, voltage-defined sources and outputs, PWL charge forms, diodes
+    and switches with a finite r_off) once the ideal-off branches (r_off = inf) block: the deck that needs the node
+    shunt"""
+    if not any(d.kind in ("d", "s", "w") and dict(d.params).get("roff") == math.inf for d in deck.elements):
+        return False
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    ground = find("0")
+    parent[find("gnd")] = ground
+    for d in deck.elements:
+        for n in d.nodes:
+            find(n)
+        p = dict(d.params)
+        joins = d.kind in ("r", "l", "c", "v", "e", "h", "cq") or (
+            d.kind in ("d", "s", "w") and p.get("roff") != math.inf)
+        if d.kind == "r" and d.values and d.values[0] == math.inf:
+            joins = False
+        if joins and len(d.nodes) >= 2:
+            ra, rb = find(d.nodes[0]), find(d.nodes[1])
+            if ra != rb:
+                parent[ra] = rb
+    g = find("0")
+    return any(find(n) != g for n in list(parent))
+
+
 RSHUNT_PER_EDGE = 2e7          # (tol) ohm: the node shunt of a deck with ideal-off branches is this over the clock
                                # edge fraction (1e12 ohm at the ladder's first level, doubled per level)
 MODE_BLOCK_RELAXATION = 1e-3   # (tol) relaxation time of the mode-block forms per unit of the clock edge width
@@ -660,12 +693,12 @@ def write_ngspice(value, *, period=None, gates=None, tran_stop=None, clock_edge_
         lines.extend(extra)
         models.extend(discrete_models)
     lines.extend(models)
-    if not (a and a.kind == "ac") and any(d.kind in ("d", "s", "w") and dict(d.params).get("roff") == math.inf
-                                          for d in deck.elements):
-        # an ideal-off branch (roff = inf) leaves a node between two blocking branches without a DC path, and the
-        # Jacobian of the branch-current diode / contact form is singular there while Newton passes through such a
+    if not (a and a.kind == "ac") and _ideal_off_isolates(deck):
+        # an ideal-off branch (roff = inf) leaves a node between two blocking branches without a path to ground, and
+        # the Jacobian of the branch-current diode / contact form is singular there while Newton passes through such a
         # configuration ('timestep too small' at the initial point): a shunt from every node to ground, refined with
-        # the ladder like the clock edges
+        # the ladder like the clock edges -- only in such a deck (the shunt's conductance is an error of the deck that
+        # the ladder removes at first order: it would widen the error bar of every other deck)
         lines.append(f".option rshunt={number(RSHUNT_PER_EDGE / clock_edge_fraction)}")
     lines.extend(_charge_initials(deck, node))
     if a and a.kind == "tran":
