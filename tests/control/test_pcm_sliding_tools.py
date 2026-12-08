@@ -11,6 +11,10 @@ ten times that tool's bar.  About 15 minutes with all three tools.
 
 usage: python -B -m tests.control.test_pcm_sliding_tools
 """
+import shutil
+import tempfile
+from pathlib import Path
+
 from ._checks import Skip, main
 from tests.xval import pcm_sliding as S
 from tests.xval.metrics import PASS
@@ -23,7 +27,13 @@ def _judge(check, name):
         print(f"SKIP {tool}: {why}", flush=True)
     if not tools:
         raise Skip("no reference tool: " + "; ".join(skipped.values()))
-    rows = S.compare(S.grid()[name], tools, TMP / "pcm-sliding-test")
+    # a fresh work folder per run (the SIMPLIS bridge never reuses an output directory), removed afterwards
+    TMP.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="pcm-sliding-", dir=TMP))
+    try:
+        rows = S.compare(S.grid()[name], tools, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     bad = []
     for r in rows:
         ok = r["verdict"] in PASS or (len(tools) == 1 and r["verdict"] == "SINGLE" and r["d_E"] <= 10 * r["d_ref"])
