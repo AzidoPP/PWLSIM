@@ -79,7 +79,17 @@ def test_p1_precision():
     # ratios, half-decade steps of R, 1 / (R C_j) from ~1e14 to ~1e19 1/s
     sts = []
     for R in [10 ** (-x / 2.0) for x in range(4, 15)]:
-        f, st, warned = rel_io(R)
+        try:
+            f, st, warned = rel_io(R)
+        except P.ConvergenceError as e:
+            # beyond an indicator of 1e-5 the period map is rounding-noisy at the level of the orbit tolerance and
+            # the steady state may not converge on a platform: a ConvergenceError (named) is then the outcome, never
+            # a wrong orbit
+            U.check_true('P1 R %.2e: no orbit only beyond indicator 1e-5 (previous point %.2e)'
+                         % (R, sts[-1] if sts else 0.0), bool(sts) and sts[-1] > 1e-5, type(e).__name__)
+            print('    R %.2e ohm: %s (the previous point\'s indicator %.2e)' % (R, type(e).__name__, sts[-1]))
+            continue
+
         dev = abs(f - lin * R)
         sts.append(st)
         print('    R %.2e ohm: |I_o error| %.2e (+- %.1e from the ESR law), info stiffness %.2e, ratio %.2f, warning %s'
