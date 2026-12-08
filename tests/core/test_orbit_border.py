@@ -245,9 +245,52 @@ def test_grazing_orbit():
     print('[PASS] grazing orbit:\n   ' + '\n   '.join(report))
 
 
+def touch_circuit(kind, d, backend):
+    """an RC low-pass of a 1 kHz sine whose output peak (exact for the linear circuit) touches a bound at H = peak
+    (1 + d): a Limiter with its output fed back through 0.5 ohm ('limiter'), or an ideal diode clamp to H ('clamp')"""
+    T = 1e-3
+    tau = 0.4 * T / (2 * np.pi) * 3
+    pk = 1.0 / np.sqrt(1 + (2 * np.pi / T * tau) ** 2)
+    H = pk * (1.0 + d)
+    c = P.Circuit()
+    c.V('Vs', 's', '0', P.Sine(1.0, 1 / T))
+    c.R('Rs', 's', 'a', 1.0)
+    c.C('C', 'a', '0', tau)
+    if kind == 'limiter':
+        c.Limiter('lim', 'v(a)', -H, H)
+        c.E('El', 'o', '0', 'lim.y0')
+        c.R('Rf', 'o', 'a', 0.5)
+    else:
+        c.V('Vh', 'h', '0', H)
+        c.D('Dc', 'a', 'h', 0.0, 0.0, float('inf'))
+    return P.Simulator(c, T, {}, backend=backend)
+
+
+def test_touch_borders():
+    """borders from the orbit's own record (periodic.border_candidates): a peak that touches a limiter bound or an
+    ideal clamp exactly (d = 0; the record shows the guard's interior maximum at zero or a tangent contact) is
+    classified on its border on both backends: its sides are reported (two determined sides, both stable) and the
+    label is 'stable'; well inside (d = 1e-3) the orbit is smooth (no sides)"""
+    out = []
+    for kind in ('limiter', 'clamp'):
+        for be in BACKENDS:
+            r = touch_circuit(kind, 0.0, be).steady_state(orbit='any', route='newton')
+            fl = r.info['floquet']
+            sides = fl.get('sides') or []
+            assert len(sides) == 2 and all(s['stability'] == 'stable' for s in sides), (kind, be, fl)
+            # (the sides agree within the resolution of their one-sided derivatives here: the realized side's
+            # multiplier is reported, within that resolution of the larger side's)
+            mx = max(s['mu_max'] for s in sides)
+            assert fl['stability'] == 'stable' and abs(fl['mu_max'] - mx) <= 1e-3 * mx, (kind, be, fl)
+            r2 = touch_circuit(kind, 1e-3, be).steady_state(orbit='any', route='newton')
+            assert not r2.info['floquet'].get('sides'), (kind, be, r2.info['floquet'])
+            out.append('%s %s sides %s' % (kind, be, ['%.6g' % s['mu_max'] for s in sides]))
+    print('[PASS] touch borders: ' + '; '.join(out))
+
+
 def main():
     failed = 0
-    for test in (test_saltation_against_differences, test_grazing_orbit):
+    for test in (test_saltation_against_differences, test_grazing_orbit, test_touch_borders):
         try:
             test()
         except AssertionError as e:
