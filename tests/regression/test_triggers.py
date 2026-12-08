@@ -17,8 +17,11 @@ T3  self-oscillating current-fed parallel-resonant push-pull (choke, centre-tapp
     steady_state_autonomous with the overlap turn-off pending at the section.  References: (a) Newton
     from a rough start = long transient, (b) time-based gating at the orbit's switching instants,
     (c) ngspice 46 with its own self-oscillating XSPICE gate logic (comparators, edge pulses,
-    set/reset flip-flop, 200 ns digital delay), two maximum time steps (error decreasing with the
-    step).
+    set/reset flip-flop, 200 ns digital delay), maximum steps T/10000 ... T/40000: the orbit within 2e-4 from
+    T/20000 on; ngspice
+    switches at the first time point past each threshold crossing plus its fixed digital delay (a detection error of
+    up to one step, first order and not monotone in the step); replayed by the engine at ngspice's own switching
+    instants, the difference (ngspice's integration error) falls at Gear 2's order (t3_replay).
 """
 import os
 import math
@@ -140,7 +143,7 @@ Q = dict(Vin=24.0, Rin=20e-3, Lin=500e-6, Lk=0.1e-6, Lm=50e-6, Np=5.0, Ns=50.0, 
          roff=1e8, coss=1e-9, bd_vf=0.7, bd_ron=10e-3, bd_roff=1e8, RL=2000.0, Vh=1.0, td=200e-9)
 
 
-def cfpp(q=Q, triggers=True, T=1 / 24e3, gates=None):
+def cfpp(q=Q, triggers=True, T=1 / 24e3, gates=None, steps=400):
     ckt = P.Circuit('CF-PRPP')
     ckt.V('Vin', 'in', '0', q['Vin'])
     ckt.R('Rin', 'in', 'in1', q['Rin'])
@@ -154,7 +157,7 @@ def cfpp(q=Q, triggers=True, T=1 / 24e3, gates=None):
     ckt.mosfet('Q1', 'd1', '0', 'g1', q['ron'], q['coss'], body, roff=q['roff'])
     ckt.mosfet('Q2', 'd2', '0', 'g2', q['ron'], q['coss'], body, roff=q['roff'])
     ckt.R('RL', 's1', '0', q['RL'])
-    sim = P.Simulator(ckt, T, gates or {'g1': 0, 'g2': 0}, steps=400)
+    sim = P.Simulator(ckt, T, gates or {'g1': 0, 'g2': 0}, steps=steps)
     if triggers:
         Vh, td = q['Vh'], q['td']
         # Cr.v = v(d1) - v(d2): positive while Q2 conducts
@@ -217,21 +220,97 @@ def cfpp_spice(q, x, h0, T_est, nper, nsave, name, tmax_div):
     w('Ag2 [h hd] g2 nand1')
     w('.model nand1 d_nand(rise_delay=1e-12 fall_delay=1e-12 input_load=1e-12)')
     w('Adac [g1 g2] [ag1 ag2] dac1')
-    w('.model dac1 dac_bridge(out_low=0 out_high=1 out_undef=0.5 input_load=1e-12 t_rise=1e-11 '
-      't_fall=1e-11)')
+    w('.model dac1 dac_bridge(out_low=0 out_high=1 out_undef=0.5 input_load=1e-12 t_rise=1e-12 '
+      't_fall=1e-12)')
     w('.model SWG SW(Ron=%.15g Roff=%.15g Vt=0.5 Vh=0)' % (q['ron'], q['roff']))
     w('.model DBD SW(Ron=%.15g Roff=%.15g Vt=%.15g Vh=1e-4)' % (q['bd_ron'], q['bd_roff'], q['bd_vf']))
     w('.options reltol=1e-7 abstol=1e-12 vntol=1e-9 chgtol=1e-18 method=gear maxord=2 itl4=200')
     t_end = nper * T_est
     w('.control')
     w('set filetype=ascii')
+    w('set wr_singlescale')
+    w('option numdgt=15')
     w('tran %.6g %.15g %.15g %.6g uic' % (T_est / tmax_div, t_end, t_end - nsave * T_est, T_est / tmax_div))
     w('let vcr = v(d1) - v(d2)')
-    w('wrdata %s.dat vcr i(Lin) v(s1)' % name)
+    w('wrdata %s.dat vcr i(Lin) v(s1) v(ag1) v(ag2) i(Lk1) i(Lk2) i(Lm) v(d1) v(d2)' % name)    # T3_COLUMNS
     w('quit')
     w('.endc')
     w('.end')
     return '\n'.join(L) + '\n'
+
+
+T3_DIVS = (10000, 20000, 40000)    # ngspice maximum steps T / div of the ladder (at T/80000 the replay difference
+                                    # reaches ngspice's floor, ~4e-9 of the input current: reltol 1e-7 / the 1 ps ramps)
+T3_ORBIT_DIV = 20000                # the orbit is compared within 2e-4 from this step on (T/10000: prl 2.4e-4)
+T3_COLUMNS = ('vcr', 'Lin.i', 'v(s1)', 'ag1', 'ag2', 'Lk1.i', 'Lk2.i', 'Lm.i', 'Q1.coss.v', 'Q2.coss.v')
+T3_ORDER = 1.5                      # Gear 2 (global error ~ h^2): asserted with half an order of margin
+T3_DIGITAL = 6.5e-12                # ngspice's fixed delay from the time point past the threshold to the switch:
+                                    # adc_bridge, d_inverter, d_and, d_dff set + its output rise / fall delay (added
+                                    # to the set delay, ngspice 46 manual 8.4 d_dff), d_or / d_nand (1 ps each) and
+                                    # half the 1 ps dac_bridge ramp (the switch's Vt = 0.5)
+
+
+def t3_replay(q, t, ng, div):
+    """ngspice's run over its saved window replayed by the engine with time-based gates at ngspice's own switching
+    instants (the 0.5 crossings of the dac_bridge ramps, linear between their breakpoints), from ngspice's state at the
+    window start.  ngspice detects a comparator crossing only at its next analog time point (adc_bridge has no crossing
+    location, ngspice 46 manual 8.3.2: 'no ramping time or delay is associated with the adc_bridge'; the same holds for
+    a SW switch): checked here as a fixed delay T3_DIGITAL (or td + T3_DIGITAL) from that time point to every
+    switching instant.  That detection error is up to one step at every crossing and depends on where the step grid
+    falls, so ngspice's orbit differs from the engine's by a first-order term that is not monotone between two step
+    sizes; with the switching instants taken from ngspice, what is left is ngspice's integration error (Gear 2) and
+    quadrature of its printed points.  Returns the relative differences {end state, mean input current, mean load
+    power} (the end state: largest difference over the states relative to each state's largest magnitude in the
+    window)."""
+    span = t[-1] - t[0]
+    T_sim = 2.0 * t[-1]
+    gates, edges = {}, {}
+    for g, col in (('g1', 'ag1'), ('g2', 'ag2')):
+        a = ng[col]
+        on = a > 0.5
+        j = np.nonzero(on[1:] != on[:-1])[0]
+        tx = t[j] + (0.5 - a[j]) / (a[j + 1] - a[j]) * (t[j + 1] - t[j])
+        edges[g] = list(zip(tx, on[j + 1]))
+        iv, start = [], (0.0 if on[0] else None)
+        for tt, up in edges[g]:
+            if up:
+                start = tt
+            else:
+                iv.append((start, tt))
+                start = None
+        if start is not None:
+            iv.append((start, T_sim))
+        gates[g] = iv
+    # detection: the time point past each threshold crossing of v_Cr, then the switching instants it causes
+    vcr, Vh, td = ng['vcr'], q['Vh'], q['td']
+    lags = []
+    for sign, g_on, g_off in ((+1, 'g1', 'g2'), (-1, 'g2', 'g1')):
+        # +1: v_Cr falls through +Vh (zc_f: g1 on, g2 off after td); -1: rises through -Vh (zc_r: g2 on, g1 off)
+        k = np.nonzero((sign * vcr[:-1] > Vh) & (sign * vcr[1:] <= Vh))[0]
+        for t_det in t[k + 1]:
+            ons = [tt for tt, up in edges[g_on] if up and tt >= t_det]
+            offs = [tt for tt, up in edges[g_off] if not up and tt >= t_det + td]
+            if ons and ons[0] < t_det + td:
+                lags.append(ons[0] - t_det)
+            if offs and offs[0] < t_det + 2 * td:
+                lags.append(offs[0] - t_det - td)
+    lags = np.array(lags)
+    U.check_true('T3 ngspice (T/%d): every switching instant = the time point past the threshold + %.1f ps (+ td), '
+                 'within the 1 ps dac ramp (%d instants, %.2f ... %.2f ps)'
+                 % (div, T3_DIGITAL * 1e12, len(lags), lags.min() * 1e12, lags.max() * 1e12),
+                 len(lags) >= 8 and np.all(np.abs(lags - T3_DIGITAL) <= 0.5e-12))
+    sim = cfpp(q, triggers=False, T=T_sim, gates=gates, steps=int(400 * T_sim / span))
+    x0 = {nm: float(ng[nm][0]) for nm in ('Lin.i', 'Lk1.i', 'Lk2.i', 'Lm.i', 'Q1.coss.v', 'Q2.coss.v')}
+    x0['Cr.v'] = float(vcr[0])
+    r = sim.transient(t[-1], t0=t[0], x0=x0, record=True, nsamp=20)
+    x1 = r.state('end')
+    st = max(abs(x1[nm] - (ng[nm][-1] if nm != 'Cr.v' else vcr[-1])) /
+             np.max(np.abs(ng[nm] if nm != 'Cr.v' else vcr)) for nm in list(x0))
+    iin = abs(np.trapz(ng['Lin.i'], t) / span / r.avg('Lin.i') - 1)
+    prl = abs(np.trapz(ng['v(s1)'] ** 2, t) / span / q['RL'] / r.power('RL') - 1)
+    print('    replay at ngspice\'s switching instants (T/%d): end state %.2e, input current %.2e, load power %.2e'
+          % (div, st, iin, prl))
+    return dict(state=st, iin=iin, prl=prl)
 
 
 def test_t3_cfpp():
@@ -294,8 +373,8 @@ def test_t3_cfpp():
     xs = mid.state('end')
     if U.skip_without('ngspice', 'T3 vs ngspice self-oscillating'):
         return
-    errs = []
-    for div in (20000, 50000):
+    rep = []
+    for div in T3_DIVS:
         name = 'v2_cfpp_%d' % div
         cir = os.path.join(U.SPICE_DIR, name + '.cir')
         os.makedirs(U.SPICE_DIR, exist_ok=True)
@@ -303,8 +382,12 @@ def test_t3_cfpp():
             fh.write(cfpp_spice(q, xs, 1, Tp, 40, 3, name, div))
         t0 = time.perf_counter()
         out, err = U.run_ngspice(cir, timeout=1800)
-        d = np.loadtxt(os.path.join(U.SPICE_DIR, name + '.dat'))
-        t, vcr, iin, vs = d[:, 0], d[:, 1], d[:, 3], d[:, 5]
+        dat = os.path.join(U.SPICE_DIR, name + '.dat')
+        d = np.loadtxt(dat)
+        os.remove(dat)
+        t = d[:, 0]
+        ng = dict(zip(T3_COLUMNS, d[:, 1:].T))
+        vcr, iin, vs = ng['vcr'], ng['Lin.i'], ng['v(s1)']
         k = np.nonzero((vcr[:-1] > q['Vh']) & (vcr[1:] <= q['Vh']))[0]
         tc = t[k] + (q['Vh'] - vcr[k]) / (vcr[k + 1] - vcr[k]) * (t[k + 1] - t[k])
         a_, b_ = tc[-2], tc[-1]
@@ -312,15 +395,21 @@ def test_t3_cfpp():
         tavg = lambda y: np.trapz(y[m], t[m]) / (t[m][-1] - t[m][0])
         e = dict(period=(b_ - a_) / Tp - 1, peak=vcr[m].max() / res.peak('Cr.v')['max'] - 1,
                  iin=tavg(iin) / res.avg('Lin.i') - 1, prl=tavg(vs ** 2) / q['RL'] / res.power('RL') - 1)
-        errs.append(e)
-        print('  ngspice (max step T/%d, %.1f s): period %.9e s, rel. differences %s'
-              % (div, time.perf_counter() - t0, b_ - a_, ', '.join('%s %+.2e' % kv for kv in e.items())))
+        print('  ngspice (max step T/%d, %d points saved, %.1f s): period %.9e s, rel. differences %s'
+              % (div, len(t), time.perf_counter() - t0, b_ - a_, ', '.join('%s %+.2e' % kv for kv in e.items())))
         for k_, v_ in e.items():
-            U.check_true('T3 vs ngspice self-oscillating (T/%d): %s within 2e-4' % (div, k_), abs(v_) < 2e-4,
-                         '%+.2e' % v_)
-    U.check_true('T3 vs ngspice: differences decrease with the ngspice step (T/20000 -> T/50000)',
-                 all(abs(errs[1][k_]) < abs(errs[0][k_]) for k_ in ('period', 'peak', 'prl')),
-                 str([(k_, '%.1e -> %.1e' % (abs(errs[0][k_]), abs(errs[1][k_]))) for k_ in errs[0]]))
+            if div >= T3_ORBIT_DIV:
+                U.check_true('T3 vs ngspice self-oscillating (T/%d): %s within 2e-4' % (div, k_), abs(v_) < 2e-4,
+                             '%+.2e' % v_)
+        rep.append(t3_replay(q, t, ng, div))
+    # the ladder: the replay differences (ngspice's own integration error, the switching instants being the same)
+    # must fall with the step at the order of Gear 2
+    for k_ in rep[0]:
+        es = [r_[k_] for r_ in rep]
+        orders = [math.log(es[j] / es[j + 1], 2) / math.log(T3_DIVS[j + 1] / T3_DIVS[j], 2) for j in range(len(es) - 1)]
+        U.check_true('T3 vs ngspice at its own switching instants, %s: difference falls at order >= %g per step '
+                     'halving (%s)' % (k_, T3_ORDER, ' -> '.join('%.1e' % v_ for v_ in es)),
+                     all(o_ >= T3_ORDER for o_ in orders), 'orders %s' % ['%.2f' % o_ for o_ in orders])
 
 
 if __name__ == '__main__':
