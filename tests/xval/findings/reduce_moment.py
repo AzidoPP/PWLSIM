@@ -23,7 +23,7 @@ def main():
     import pwlsim as P
     from tests.xval.cases import Case,as_time_deck
     from tests.xval.compare import compare,save
-    from tests.xval.run_all import NG,SI
+    from pwlx import toolpaths as TP
     import math
     metrics=[]; cases=[]
     for R in (1e4,1e6,1e7):
@@ -34,8 +34,8 @@ def main():
             rms=math.sqrt(.25*(1+2*tau/T*math.expm1(-T/tau)-tau/(2*T)*math.expm1(-2*T/tau)))
             case=Case("reduction",f"R{R:g}-bias{bias:g}",as_time_deck(s,"tran"),"leak.v",
                       {("leak.v","rms"):rms},lambda:s.transient(T,nsamp=31))
-            exes={"ngspice":a.ngspice or NG,"simplis":a.simplis or SI}
-            cs,ms=compare(case,{n:v if v.is_file() else None for n,v in exes.items()},out/case.name)
+            exes={"ngspice":a.ngspice or TP.ngspice(),"simplis":a.simplis or TP.simplis()}
+            cs,ms=compare(case,{n:Path(v) if v and Path(v).is_file() else None for n,v in exes.items()},out/case.name)
             cases.append(cs);metrics.extend(ms)
             print(case.name,[(m["tool"],m["engine"],m["external"],m["theory"]) for m in ms if m["theory"]],flush=True)
     save(out/"metrics.csv",metrics);save(out/"cases.csv",cases)

@@ -24,12 +24,13 @@ def main():
     import pwlsim as P
     from pwlx import simplis_bridge as B
     import pwlx.netlist as N
-    from tests.xval.run_all import NG,SI
+    from pwlx import toolpaths as TP
     from tests.xval.solvers import _ngraw
     from tests.xval.compare import save
     rows=[]
-    si=args.simplis or SI;ng=args.ngspice or NG
-    if si.is_file():
+    si=args.simplis or TP.simplis();ng=args.ngspice or TP.ngspice()
+    si=Path(si) if si else None;ng=Path(ng) if ng else None
+    if si is not None and si.is_file():
         before=B.run((here/"alias-bridge.ckt").read_text(),out/"si-aliased",exe=si,timeout=20,raise_on_error=False)
         rows.append(dict(case="aliased independent sources",tool="SIMPLIS",ok=before.ok,
                          value=str(before.errors)))
@@ -39,7 +40,7 @@ def main():
         value=float(after.waves("v(o)")[-1])
         assert not before.ok and abs(value-6)<1e-10
         rows.append(dict(case="separate native user/gate nodes",tool="SIMPLIS",ok=after.ok,value=value))
-    if ng.is_file():
+    if ng is not None and ng.is_file():
         original=(here/"native-charge-ic.cir").read_text()
         c=P.Circuit();c.L("L1","x",0,.37);c.CQ("C1","x",0,[(-2.,-.65),(-1.,-.2),(1.,.2),(2.,.65)],v0=1.)
         for label,text in [("behavioral-Q",original),("charge-integrator",N.write_ngspice(c,tran_stop=1.))]:
