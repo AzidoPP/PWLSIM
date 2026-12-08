@@ -8,11 +8,13 @@ X1  transient continuation: Result.final_gv is the gate vector at t_end+ (the sc
     long transient: clocked PCM buck with slope compensation (blocks of T and of 1.7 T), full bridge
     with dead time (edges at t = kT).
 X2  delayed comparator longer than T/2 on an unstable period-1 orbit (clocked PCM buck, D = 0.705, no
-    slope compensation): (a) the closed-form orbit is a periodic solution of the netlist; (b) the
-    default start raises StructureError, a ConvergenceError, with the detected cycle; (c)
-    continuation() in the delay from 0.05 T reaches the closed form on four paths (failed steps halved, shooting origin carried); (d) steady_state(homotopy=...) in
-    the delay; (e) steady_state(record=False) with a shifted shooting origin returns x0 at t = 0
-    (= record=True).
+    slope compensation, multiplier -m2/m1 = -2.39): (a) the closed-form orbit is a periodic solution of
+    the netlist; (b) from the default start the transient settles to no period-1 orbit
+    (UnstableOrbitError) and Newton (orbit='any') raises StructureError, a ConvergenceError, with the
+    detected cycle; (c) continuation() in the delay from 0.05 T reaches the closed form on four paths
+    (failed steps halved, shooting origin carried); (d) steady_state(homotopy=...) in the delay; (e)
+    steady_state(record=False) with a shifted shooting origin returns x0 at t = 0 (= record=True).  The
+    unstable orbit is solved with orbit='any' throughout.
 X3  steady_state_autonomous accepts on the residual AND the Newton correction: hysteretic buck into
     C_o || R_L (tau 145 and 1449 periods): charge balance avg i_L = avg v_o / R_L to 1e-8, the error
     estimate <= tol; self-oscillating current-fed push-pull with an RC output (tau 376 periods)
@@ -131,7 +133,11 @@ def test_x1_continuation():
     x, e, tr = chained(sim, [Tb] * 6)
     U.check_true('X1 full bridge: final_gv at t = kT = schedule at 0+', np.array_equal(tr.final_gv, sim._gv_vec(None)),
                  '%s vs %s' % (list(tr.final_gv), list(sim._gv_vec(None))))
-    U.check('X1 full bridge: 6 chained periods vs one 6 T transient, input energy', e, one.energy('Vin'), rtol=1e-11)
+    # the integrals of this circuit (C_oss with 10 mOhm, body diodes with 1e9 ohm) resolve to about 30 x
+    # info['stiffness'] = 30 eps |lambda|max h (3.3e-12 here): splitting the same run at T / 2, T or 3 T, or
+    # running it on the other backend, moves the input energy by 3e-12 .. 3e-11
+    U.check('X1 full bridge: 6 chained periods vs one 6 T transient, input energy', e, one.energy('Vin'),
+            rtol=30 * one.info['stiffness'])
     rel = float(np.max(np.abs(x - one.x1) / np.maximum(np.abs(one.x1), 1e-3 * np.max(np.abs(one.x1)))))
     U.check('X1 full bridge: chained vs one, max rel state', rel, 0.0, atol=1e-10)
     # the raw dict of record=False carries the same vector ('gv' = 'gv_next'), chaining raw dicts is exact too
@@ -167,25 +173,39 @@ def test_x2_delays():
         tr = sim.transient(T, x0={'L.i': r['il0']}, pending0=[(tp, 'g', 0) for tp in r['pend']], record=True)
         U.check('X2a td %.2f T phi %.1f T: closed-form orbit closes over T' % (td_f, phi_f), tr.value('L.i', 'end'),
                 r['il0'], rtol=2e-9)
+        # the period-1 orbit is unstable (multiplier -m2/m1 = -2.39): the transient from the default start never
+        # settles to it (UnstableOrbitError, a ConvergenceError), and Newton's route (orbit='any') from that start
+        # meets a discrete structure that cycles (StructureError with the cycle)
         err = None
         try:
             sim.steady_state()
         except P.PWLError as e_:
             err = e_
-        U.check_true('X2b td %.2f T phi %.1f T: default start -> StructureError (a ConvergenceError), cycle found'
-                     % (td_f, phi_f), isinstance(err, P.StructureError) and isinstance(err, P.ConvergenceError)
-                     and err.cycle is not None and err.cycle >= 2 and len(err.structures) > 0,
-                     '%s cycle %s' % (type(err).__name__, getattr(err, 'cycle', None)))
-    # continuation in the delay from 0.05 T (the four paths of the verification)
+        U.check_true('X2b td %.2f T phi %.1f T: default start -> UnstableOrbitError (a ConvergenceError)'
+                     % (td_f, phi_f), isinstance(err, P.UnstableOrbitError) and isinstance(err, P.ConvergenceError),
+                     type(err).__name__)
+        err = None
+        try:
+            sim.steady_state(orbit='any')
+        except P.PWLError as e_:
+            err = e_
+        U.check_true("X2b td %.2f T phi %.1f T: default start, orbit='any' -> StructureError (a ConvergenceError), "
+                     "cycle found" % (td_f, phi_f), isinstance(err, P.StructureError) and
+                     isinstance(err, P.ConvergenceError) and err.cycle is not None and err.cycle >= 2 and
+                     len(err.structures) > 0, '%s cycle %s' % (type(err).__name__, getattr(err, 'cycle', None)))
+    # continuation in the delay from 0.05 T (the four paths of the verification); every solve of the unstable
+    # orbit with orbit='any'
     for phi_f, td_f, steps in ((0.5, 0.6, None), (0.0, 0.6, None), (0.5, 0.6, 1), (0.5, 0.68, 2)):
         td, phi = td_f * T, phi_f * T
         sim = pcm(0.05 * T, phi, ipk)
-        r0 = sim.steady_state()
+        r0 = sim.steady_state(orbit='any')
+        U.check('X2c td 0.05 T phi %.1f T: Floquet multiplier |mu| = m2/m1' % phi_f, r0.info['floquet']['mu_max'],
+                M2 / M1, rtol=1e-9)
 
         def set_td(v, sim=sim):
             sim.triggers[0].delay = v
         t0 = time.perf_counter()
-        res = P.continuation(sim, set_td, td, start=0.05 * T, x0=r0.x0, key0=r0.key_start, steps=steps)
+        res = P.continuation(sim, set_td, td, start=0.05 * T, x0=r0.x0, key0=r0.key_start, steps=steps, orbit='any')
         path = res.info['continuation']
         print('  continuation phi %.1f T, 0.05 T -> %.2f T, steps %s: %d solves (%d failed, halved), %.2f s'
               % (phi_f, td_f, steps, len(path), sum(1 for p_ in path if not p_['ok']), time.perf_counter() - t0))
@@ -199,12 +219,12 @@ def test_x2_delays():
 
     def set_td2(v, sim=sim):
         sim.triggers[0].delay = v
-    res = sim.steady_state(homotopy=dict(param=set_td2, start=0.05 * T, target=td))
+    res = sim.steady_state(homotopy=dict(param=set_td2, start=0.05 * T, target=td), orbit='any')
     pcm_check('X2d homotopy in the delay (0.05 T -> 0.6 T)', res, pcm_orbit(td, phi, ipk))
     # record=False with a shifted shooting origin
     sim = pcm(0.05 * T, 0.5 * T, ipk)
-    ra = sim.steady_state()
-    xb, kb, ib = sim.steady_state(record=False)
+    ra = sim.steady_state(orbit='any')
+    xb, kb, ib = sim.steady_state(record=False, orbit='any')
     U.check_true('X2e the shooting origin is shifted (on edge of the trigger-driven gate)',
                  abs(ra.info['origin'] - 0.5 * T) < 1e-15 and abs(ib['origin'] - 0.5 * T) < 1e-15,
                  '%.6g T' % (ra.info['origin'] / T))
@@ -215,7 +235,8 @@ def test_x2_delays():
                  tuple(kb) == tuple(ra.key_start), '%s %s %s' % (ib['gv0'], ib['pending'], kb))
     st = ib['origin_state']
     xo, ko, io = sim.steady_state(record=False, origin=('auto', ib['origin']), x0=st['x0'], key0=st['key0'],
-                                  gv0=st['gv0'], pending0=st['pending0'] or None, suppress0=st['suppress0'] or None)
+                                  gv0=st['gv0'], pending0=st['pending0'] or None, suppress0=st['suppress0'] or None,
+                                  orbit='any')
     U.check_true("X2e warm restart from info['origin_state'] with origin=('auto', s): 0-1 iterations",
                  io['iterations'] <= 1 and abs(float(xo[0]) / float(xb[0]) - 1) < 1e-10,
                  '%d it., x0 rel %.1e' % (io['iterations'], abs(float(xo[0]) / float(xb[0]) - 1)))

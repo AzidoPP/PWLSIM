@@ -16,7 +16,7 @@ from tests.support.engine import environment
 from tests.support.paths import REPO, TMP
 
 HERE = Path(__file__).resolve().parent
-EACH = ('test_near_ideal', 'test_starts')
+EACH = ('test_continuation_triggers', 'test_near_ideal', 'test_starts', 'test_triggers')
 
 
 def main():
