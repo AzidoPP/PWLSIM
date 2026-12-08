@@ -19,13 +19,16 @@ the settling residual (change of the v(o) mean between the two halves of the win
 Each tool runs a refinement ladder (tests/xval/README.md); its bar is 2 x the last refinement difference plus its
 print / round-off allowance, and the acceptance rule is metrics.three_way_verdict (engine: C++ backend, second
 route: Python backend).
-* h > 0: the tool's own ladder (ngspice: max step T/512 / 2^k with the xval tolerance and clock-edge ladder;
-  SIMPLIS: output points 2001 x 2^k over the window; PLECS: radau 1e-11 / 1e-12, max step T/256 / T/512).
-* h = 0: no tool integrates the sliding segment (SIMPLIS: HYSTWD must be positive, its event loop aborts with
-  'No advance in the time variable'; PLECS: the Comparator ends in 'consecutive zero-crossings'; ngspice: chatters
-  at its logic-delay scale, ~1e4 events per period).  Each tool runs the deck with a hysteresis ladder
-  h_k = H_LADDER[0] / 2^k (combined with its level-k settings): the chattering limit h -> 0 is the Filippov
-  solution, the error is first order in h, and the last difference is the bar.
+* h > 0: the tool's own ladder (ngspice: max step T/512 / 2^k with the xval tolerance and clock-edge ladder, the
+  ideal switch and diode at R_ON_NGSPICE, one trapezoidal retry; SIMPLIS: output points 2001 x 2^k over the window;
+  PLECS: radau 1e-11 / 1e-12, max step T/256 / T/512).  A finer level that fails ends the ladder: the last two
+  levels give the bar and the row is uncertified.
+* h = 0: no tool integrates the sliding segment.  As written, SIMPLIS chatters inside its HYSTWD of 2.8 nA
+  (simplis_discrete: 1e-9 x |IT|; the manual requires HYSTWD > 0): ~0.2 us of sliding per 30 s and ~1 GB of output;
+  PLECS's Comparator chatters at its zero-crossing resolution (no 'consecutive zero-crossings' stop within 120 s,
+  3 periods unfinished); ngspice stops with 'Timestep too small' at the first sliding instant.  Each tool runs the
+  deck with a hysteresis ladder h_k = H_LADDER[k] (with its level-k settings): the chattering limit h -> 0 is the
+  Filippov solution, the error is first order in h, and the last difference is the bar.
 
 usage: python -B -m tests.xval.pcm_sliding [--points a,b] [--tools ngspice,simplis,plecs] [--out CSV]
 """
@@ -195,13 +198,11 @@ def _simplis(exe, p, hyst, level, folder, t_end, timeout):
 
 
 PLECS_LEVELS = ({"reltol": 1e-11, "abstol": 1e-12, "steps": 256}, {"reltol": 1e-12, "abstol": 1e-13, "steps": 512})
-PLECS_EXTRA = {}                # further model settings of plecs_model.build_model (e.g. max_zc)
-
 
 def _plecs(session, p, hyst, level, folder, t_end, timeout):
     from .plecs_model import SETTINGS, build_model
     cfg = PLECS_LEVELS[min(level, len(PLECS_LEVELS) - 1)]
-    settings = dict(SETTINGS, reltol=cfg["reltol"], abstol=cfg["abstol"], **PLECS_EXTRA)
+    settings = dict(SETTINGS, reltol=cfg["reltol"], abstol=cfg["abstol"])
     stem = "pcm_" + re.sub(r"[^a-z0-9_]", "_", f"{p['name']}_{level}".lower())
     text, labels = build_model(deck(p, hyst, t_end), stem, NAMES, duration=t_end, settings=settings)
     folder.mkdir(parents=True, exist_ok=True)
