@@ -465,11 +465,45 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         n_init, (x0, key0, gv0, pending0, suppress0), settled)
     products = shoot.products
 
+    def probe(XX, jac_, oo):
+        """(signature, J or None) of the map at XX from the discrete start of oo (classify_orbit); the run does not
+        move the running state maxima of the solve"""
+        saved = None if tracked.maximum is None else tracked.maximum.copy()
+        try:
+            op, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, oo['key_start'], oo['gv0'], oo['pss'], jac_,
+                                                              oo['sp0'])
+        except PWLError:
+            return None
+        finally:
+            tracked.maximum = saved
+        sig = (op['pattern'], tuple(kn), np.asarray(gn, np.int8).tobytes(), tuple(psn))
+        if not jac_ or op['jac_bad'] or Ft is None or any(p_[3] is None for p_ in pe):
+            return sig, None
+        Jx = op['Jz'][:n]
+        if sym is not None:
+            Jx = St @ Jx
+        rows = [Jx]
+        if pe:
+            rows.append(np.array([p_[3] for p_ in pe]).reshape(len(pe), len(XX)))
+        return sig, np.vstack(rows)
+
     def stability(oo):
-        J_ = oo['J'] if oo['J'] is not None else jac(oo)
-        cons = oo.get('conserved')
-        return floquet_report(np.asarray(J_), oo['sc'], products, half_wave=sym is not None,
-                              held=cons[0] if cons is not None else None)
+        """classify_orbit of the evaluation oo (once per evaluation)"""
+        if oo.get('floquet') is None:
+            cons = oo.get('conserved')
+            held_ = cons[0] if cons is not None else None
+
+            def report(J_):
+                return floquet_report(np.asarray(J_), oo['sc'], products, half_wave=sym is not None, held=held_)
+            rough = bool(oo['jac_bad'] or oo.get('jac_nonsmooth', False))
+            J0 = None if oo['jac_bad'] else jac(oo)
+            sig0 = (oo['pattern'], tuple(oo['key_next']), np.asarray(oo['gv_next'], np.int8).tobytes(),
+                    tuple((gi, v) for (_, gi, v, _) in oo['pend_end']))
+            fl = classify_orbit(J0, rough, sig0, np.asarray(oo['X_start'], float), n, oo['sc'], tol, report,
+                                lambda XX, j_: probe(XX, j_, oo), shoot.constraint_rows(oo['key_start']), held_)
+            oo['floquet_J'] = fl.pop('_J_worst', None)
+            oo['floquet'] = fl
+        return oo['floquet']
 
     def local(oo, hist_, ehist_, modes_):
         return local_newton(oo, tol, max_iter, evaluate, jac, correction, failed, cnt, hist_, ehist_, modes_,
@@ -479,8 +513,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         pp = period_pattern(seq_, oo['sc'][:n] if oo is not None else scales()[:n], n, tol)
         return (pp[0] * nper, pp[1]) if pp else None
 
-    search = dict(route=route, orbit=orbit, left=[], met=0, side=0, evolve_periods=0, local_attempts=0,
-                  local_steps=0)
+    search = dict(route=route, orbit=orbit, left=[], met=0, grazing=0, grazing_orbits=[], side=0, evolve_periods=0,
+                  local_attempts=0, local_steps=0)
     X_seed = np.array(X, float)
     if route == 'evolve':
         tracked.tracking = True
@@ -495,17 +529,19 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             evaluate, jac, correction, failed, plain, subharmonic, (X, key, gv, pss, sp),
             (tol, max_iter, max_transient, verbose), settled)
         fl = stability(o)
-        if orbit == 'stable' and fl['stability'] == 'unstable':
+        if orbit == 'stable' and not orbit_acceptable(fl):
             # leave the unstable orbit: displaced along its unstable direction on the side of the start state, then
             # time evolution with local Newton attempts (evolve_orbit)
             search['left'].append(dict(mu_max=fl['mu_max'], mu_top=fl['mu_top'], origin=org['s'],
-                                       x0=np.array(X[:n], float), iterations=len(hist) - 1))
+                                       x0=np.array(X[:n], float), iterations=len(hist) - 1,
+                                       stability=fl['stability']))
             if settled.on:
                 settled.unmark()
                 settled.gave_up = True
             cons = o.get('conserved')
-            Xd, side = escape_start(np.asarray(o['J'] if o['J'] is not None else jac(o)), X, X_seed, o['ms'],
-                                    held=cons[0] if cons is not None else None)
+            # a grazing orbit is left along the growing direction of its worst side
+            Jl = o['floquet_J'] if o.get('floquet_J') is not None else (o['J'] if o['J'] is not None else jac(o))
+            Xd, side = escape_start(np.asarray(Jl), X, X_seed, o['ms'], held=cons[0] if cons is not None else None)
             search['side'] = side
             tracked.tracking = True
             try:
@@ -668,6 +704,31 @@ def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, s
 
     X, o, e = iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_jac, policy, section,
         net, hist, ehist, (X, key, gv, pss, sp), (tol, max_iter, max_transient, verbose))
+
+    def probe(XX, jac_):
+        saved = None if tracked.maximum is None else tracked.maximum.copy()
+        try:
+            op, Xe, kn, gn, psn, pe, spn = run_sec(XX, o['key_start'], o['gv0'], o['pss'], jac_, o['sp0'])
+        except PWLError:
+            return None
+        finally:
+            tracked.maximum = saved
+        sig = (op['pattern'], tuple(kn), np.asarray(gn, np.int8).tobytes(), tuple(psn))
+        if not jac_ or op['jac_bad'] or psn != tuple(o['pss']) or any(p_[3] is None for p_ in pe):
+            return sig, None
+        rows = [op['Jz'][:n]]
+        if pe:
+            rows.append(np.array([p_[3] for p_ in pe]).reshape(len(pe), len(XX)))
+        return sig, np.vstack(rows)
+
+    if o.get('J') is not None or o['jac_bad']:
+        sig0 = (o['pattern'], tuple(o['key']), np.asarray(o['gv'], np.int8).tobytes(),
+                tuple((gi, v) for (_, gi, v, _) in o['pe']))
+        o['floquet'] = classify_orbit(
+            o.get('J'), bool(o['jac_bad'] or o.get('jac_nonsmooth', False)), sig0, np.asarray(o['X_start'], float),
+            n, o['sc'], tol, lambda J_: floquet_report(np.asarray(J_), o['sc'], shoot.products), probe,
+            shoot.constraint_rows(o['key_start']))
+        o['floquet'].pop('_J_worst', None)
     return record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outcomes, discrete, shoot,
         policy, make_result, (hist, ehist, cnt), (now, t_start, sj0, tol, record, nsamp, t_max, si, nper, orbit))
 
@@ -837,13 +898,14 @@ def pattern_distance(seq, pp, sc_, n):
 
 def period_pattern(seq, sc_, n, tol):
     """(p, p-map distance) of the period-p pattern (p = 2..8 maps) the sequence of period-end states has settled
-    to: its p-map distance within max(1e3 tol, 1e-4) of the scales and the 1-map distance 100 times larger; None"""
+    to: its p-map distance within max(1e3 tol, 1e-4) of the scales and the 1-map distance 100 times larger and
+    100 times tol (a 1-map distance at the level of tol is a period-1 orbit whose p-map distance is rounding); None"""
     d1 = pattern_distance(seq, 1, sc_, n)
     for pp in range(2, 9):
         if 2 * pp > len(seq):
             break
         dp = pattern_distance(seq, pp, sc_, n)
-        if dp <= max(1e3 * tol, 1e-4) and d1 > 100.0 * max(dp, 1e-300):
+        if dp <= max(1e3 * tol, 1e-4) and d1 > 100.0 * max(dp, tol):
             return pp, dp
     return None
 
@@ -884,6 +946,130 @@ def floquet_report(J, sc, products, half_wave=False, held=None):
     mu_max = float(mod[0])
     stability = 'unstable' if mu_max > 1.0 + bound else ('neutral' if mu_max >= 1.0 - bound else 'stable')
     return dict(mu_max=mu_max, stability=stability, mu_top=[float(v) for v in mod[:4]], bound=float(bound), held=p)
+
+
+# The border test of an orbit (classify_orbit).  The period map of a switched circuit is piecewise smooth: its pieces
+# are the start states that share one switching pattern (the configurations in the order visited).  Where a contact
+# of the orbit is fragile -- a guard touching zero without crossing, a zero-duration contact, simultaneous events
+# whose order flips -- the orbit sits on a border between pieces and the map has one-sided derivatives only.
+BORDER_PROBE_TOLERANCES = 64.0   # outer probe distance in Newton tolerances (measure of the shooting scales)
+BORDER_INNER_RATIO = 16.0        # outer / inner probe distance; one-sided Jacobians are extrapolated in sqrt(distance)
+BORDER_SINGULAR_GROWTH = 2.0     # |J_inner| / |J_outer| above it: the one-sided derivative grows without bound
+BORDER_EQUAL_RTOL = 1e-6         # one-sided Jacobians equal to this (scaled, relative): the map is smooth across
+
+
+def probe_direction(n, sc, cons_x=None, held=None):
+    """the fixed probe direction of the border test in the scaled coordinates x / sc: a pseudo-random vector (a 64-bit
+    linear congruential sequence, the same in both backends) with the scaled constraint rows of the start
+    configuration (C' dx = 0) and the held quantities removed, max norm 1"""
+    v = np.empty(n)
+    s = 0x2545F4914F6CDD1D
+    for i in range(n):
+        s = (s * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+        v[i] = ((s >> 11) * 2.0 ** -53) * 2.0 - 1.0
+    rows = []
+    S = np.asarray(sc, float)[:n]
+    for C in (cons_x, held):
+        if C is not None and C.shape[0]:
+            rows.append(np.asarray(C, float)[:, :n] * S[None, :])
+    if rows:
+        C = np.vstack(rows)
+        _, sv, Vt = np.linalg.svd(C, full_matrices=False)
+        B = Vt[sv > (sv[0] if sv.size else 0.0) * 1e-12]
+        v = v - B.T @ (B @ v)
+    m = float(np.max(np.abs(v))) if n else 0.0
+    return v / m if m > 0.0 else v
+
+
+def orbit_acceptable(fl):
+    """whether a plain solve may return an orbit of this stability report: stable or neutral; on a border
+    ('grazing') only when every side is stable or neutral (a side with a growing direction is left by arbitrarily
+    small perturbations on that side)"""
+    if fl['stability'] == 'grazing':
+        return all(s_['stability'] in ('stable', 'neutral') for s_ in fl['sides'])
+    return fl['stability'] != 'unstable'
+
+
+GRAZING_ORBITS_LISTED = 8        # distinct grazing orbits an orbit search names in its report
+
+
+def note_grazing(seen, fl):
+    """add the one-sided largest multipliers of a grazing orbit (descending) to seen unless an entry equal to 1e-6
+    (relative) is there; at most GRAZING_ORBITS_LISTED entries"""
+    v = sorted((float(s_['mu_max']) for s_ in fl['sides']), key=lambda m_: -np.inf if m_ != m_ else m_,
+               reverse=True)
+    for w in seen:
+        if len(w) == len(v) and all((a == b) or abs(a - b) <= 1e-6 * max(1.0, abs(a)) for a, b in zip(w, v)):
+            return
+    if len(seen) < GRAZING_ORBITS_LISTED:
+        seen.append(v)
+
+
+def classify_orbit(J0, rough, sig0, X, n, sc, tol, report, probe, cons_x=None, held=None):
+    """stability report of a converged orbit X (Newton unknowns: states, then pending action times) with the border
+    test.  J0: the exact monodromy of the realized pattern sig0 (None: not available); rough: the realized run had
+    a tangent guard or simultaneous events whose orders disagree.  report(J) -> floquet_report dict; probe(X', jac)
+    -> (signature, J or None) of the map at X' (None when the run fails).
+
+    The map is probed at X +- d, d = BORDER_PROBE_TOLERANCES tol sc u (u: probe_direction, states only).  Both
+    probes in the pattern of X (and the realized run smooth): the orbit is inside its piece to its own resolution,
+    the report of J0.  Otherwise it is on a border: each side's Jacobian is the limit of the exact Jacobian of the
+    map at X + s d' as d' -> 0 on that side, extrapolated from d' = d and d / BORDER_INNER_RATIO in sqrt(|d'|) (the
+    duration of a contact grows as the square root of its depth); a side whose Jacobian grows by more than
+    BORDER_SINGULAR_GROWTH between the two probes has an unbounded derivative (multiplier inf).  Sides equal to
+    BORDER_EQUAL_RTOL: the map is differentiable across the border, the ordinary report.  Else stability 'grazing'
+    with sides = [{side, stability, mu_max, mu_top, singular}], mu_max the largest of the sides; orbit_acceptable
+    decides whether a plain solve returns it."""
+    N_ = len(X)
+    S = np.asarray(sc, float)[:N_]
+    u = probe_direction(n, S, cons_x, held)
+    rho = BORDER_PROBE_TOLERANCES * tol
+    d = np.zeros(N_)
+    d[:n] = rho * S[:n] * u
+    plus, minus = probe(X + d, False), probe(X - d, False)
+    if not rough and plus is not None and minus is not None and plus[0] == sig0 and minus[0] == sig0 \
+            and J0 is not None:
+        return report(J0)
+
+    def scaled(J):
+        return np.asarray(J, float) * (S[None, :] / S[:, None])
+
+    sides, Js = [], []
+    for side in (1, -1):
+        outer, inner = probe(X + side * d, True), probe(X + side * d / BORDER_INNER_RATIO, True)
+        if outer is None or inner is None or outer[1] is None or inner[1] is None:
+            sides.append(dict(side=side, stability='undetermined', mu_max=float('nan'), mu_top=[], singular=False))
+            Js.append(None)
+            continue
+        Jo, Ji = np.asarray(outer[1], float), np.asarray(inner[1], float)
+        if outer[0] == inner[0]:
+            go, gi = float(np.max(np.abs(scaled(Jo)))), float(np.max(np.abs(scaled(Ji))))
+            if gi > BORDER_SINGULAR_GROWTH * max(go, 1.0):
+                sides.append(dict(side=side, stability='unstable', mu_max=float('inf'), mu_top=[float('inf')],
+                                  singular=True))
+                Js.append(None)
+                continue
+            r_ = float(np.sqrt(BORDER_INNER_RATIO))
+            J = (r_ * Ji - Jo) / (r_ - 1.0)
+        else:
+            J = Ji                           # the outer probe crossed a further border: the inner one alone
+        f_ = report(J)
+        sides.append(dict(side=side, stability=f_['stability'], mu_max=f_['mu_max'], mu_top=f_['mu_top'],
+                          singular=False))
+        Js.append(J)
+    if Js[0] is not None and Js[1] is not None:
+        A, B = scaled(Js[0]), scaled(Js[1])
+        if float(np.max(np.abs(A - B))) <= BORDER_EQUAL_RTOL * max(1.0, float(np.max(np.abs(A)))):
+            return report(J0) if (J0 is not None and not rough) else report(0.5 * (Js[0] + Js[1]))
+    def size(k):                         # an undetermined side counts as the largest
+        m_ = sides[k]['mu_max']
+        return np.inf if m_ != m_ else m_
+    worst = max(range(2), key=size)
+    fl = report(Js[worst]) if Js[worst] is not None else dict(
+        mu_max=sides[worst]['mu_max'], mu_top=sides[worst]['mu_top'], bound=0.0, held=0)
+    fl = dict(fl, mu_max=float(size(worst)), stability='grazing', sides=sides, probe=float(rho))
+    fl['_J_worst'] = Js[worst]
+    return fl
 
 
 def register_residual(F, oo, n):
@@ -1387,7 +1573,7 @@ def diagnose_section_subharmonic(policy, n, run_sec, tol, nper, o_list):
                 if 2 * pp > len(seq):
                     break
                 dp = dist(pp)
-                if d1 > 100.0 * max(dp, 1e-300):
+                if d1 > 100.0 * max(dp, tol):
                     if dp <= max(1e3 * tol, 1e-4):
                         return (pp * nper, dp, len(seq)), None
                     emerging = emerging or pp
@@ -1961,10 +2147,13 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
             res = local(o, hist, ehist, modes)
             if res is not None:
                 fl = stability(res[1])
-                if orbit == 'any' or fl['stability'] != 'unstable':
+                if orbit == 'any' or orbit_acceptable(fl):
                     cnt['evolve'] += used
                     return res
                 search['met'] += 1
+                if fl['stability'] == 'grazing':
+                    search['grazing'] += 1
+                    note_grazing(search['grazing_orbits'], fl)
             X, key, gv, sp = o['X_end'], o['key_next'], o['gv_next'], o['sp_next']
             pss = tuple((gi, v) for (_, gi, v, _) in o['pend_end'])
         sub = pattern(seq, last) if len(seq) >= 16 else None
@@ -1978,7 +2167,12 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
                 "steady_state(orbit='any') returns the orbit Newton reaches whatever its stability%s"
                 % (used, ('from the unstable orbit left along its unstable direction (largest multiplier %.6g)'
                           % search['left'][0]['mu_max']) if search['left'] else 'from the start state',
-                   ('; unstable orbits met on the way: %d' % search['met']) if search['met'] else '',
+                   ('; unstable orbits met on the way: %d%s' % (
+                       search['met'], (' (%d of them grazing: on a border of the period map with a growing side; '
+                                       'one-sided largest multipliers of the distinct ones: %s)'
+                                       % (search['grazing'], '; '.join(' / '.join('%.6g' % m_ for m_ in g_)
+                                                                       for g_ in sorted(search['grazing_orbits']))))
+                       if search['grazing'] else '')) if search['met'] else '',
                    ('; the transient approaches a period-%d pattern (%d-period residual %.1e after %d periods): '
                     'steady_state(nper=%d)' % (sub[0], sub[0], sub[1], sub[2], sub[0]) if sub else '')))
             err.unstable = list(search['left'])
@@ -2198,15 +2392,17 @@ def record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outc
     if e == e and e > max(1e3 * tol, 1e-6):
         warnings.warn('autonomous steady state: residual %.2e converged but the Newton error '
                       'estimate is %.2e (non-smooth Poincare map)' % (hist[-1], e))
-    if o.get('J') is not None:
-        # the Poincare map's monodromy (the phase direction is projected out by the section)
-        info['floquet'] = floquet_report(np.asarray(o['J']), o['sc'], shoot.products)
-        if orbit == 'stable' and info['floquet']['stability'] == 'unstable':
+    if o.get('floquet') is not None:
+        # the Poincare map's monodromy (the phase direction is projected out by the section), with the border test
+        info['floquet'] = o['floquet']
+        if orbit == 'stable' and not orbit_acceptable(info['floquet']):
             err = UnstableOrbitError(
-                'autonomous steady state: the orbit Newton reached is unstable (largest Floquet multiplier |mu| = '
+                'autonomous steady state: the orbit Newton reached is %s (largest Floquet multiplier |mu| = '
                 '%.6g): a solution of the periodic equations that a transient leaves -- '
                 "steady_state_autonomous(orbit='any') returns it; a transient from the start state shows where the "
-                'circuit goes' % info['floquet']['mu_max'])
+                'circuit goes' % ('unstable' if info['floquet']['stability'] == 'unstable' else
+                                  'grazing (on a border of the Poincare map) with a growing side',
+                                  info['floquet']['mu_max']))
             err.unstable = [dict(mu_max=info['floquet']['mu_max'], mu_top=info['floquet']['mu_top'],
                                  x0=np.array(X[:n], float), period=Tp)]
             err.subharmonic = None

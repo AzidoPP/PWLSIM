@@ -2588,7 +2588,27 @@ std::string serialize_periodic_info_json(
         }
         os << "],\"bound\":";
         write_json_num(os, info.floquet_bound);
-        os << ",\"held\":" << info.floquet_held << "}";
+        os << ",\"held\":" << info.floquet_held;
+        if (info.floquet_stability == "grazing") {
+            os << ",\"sides\":[";
+            for (size_t k = 0; k < info.floquet_sides.size(); ++k) {
+                const auto& s_ = info.floquet_sides[k];
+                if (k > 0) os << ",";
+                os << "{\"side\":" << s_.side << ",\"stability\":";
+                write_json_str(os, s_.stability);
+                os << ",\"mu_max\":";
+                write_json_num(os, s_.mu_max);
+                os << ",\"mu_top\":[";
+                for (size_t i = 0; i < s_.mu_top.size(); ++i) {
+                    if (i > 0) os << ",";
+                    write_json_num(os, s_.mu_top[i]);
+                }
+                os << "],\"singular\":" << (s_.singular ? "true" : "false") << "}";
+            }
+            os << "],\"probe\":";
+            write_json_num(os, info.floquet_probe);
+        }
+        os << "}";
     }
     if (autonomous) {
         os << ",\"period\":";
@@ -2635,9 +2655,21 @@ std::string serialize_periodic_info_json(
                     if (i > 0) os << ",";
                     write_json_num(os, L.x0[i]);
                 }
-                os << "],\"iterations\":" << L.iterations << "}";
+                os << "],\"iterations\":" << L.iterations << ",\"stability\":";
+                write_json_str(os, L.stability);
+                os << "}";
             }
-            os << "],\"met\":" << info.search_met << ",\"side\":" << info.search_side
+            os << "],\"met\":" << info.search_met << ",\"grazing\":" << info.search_grazing << ",\"grazing_orbits\":[";
+            for (size_t q = 0; q < info.search_grazing_orbits.size(); ++q) {
+                if (q > 0) os << ",";
+                os << "[";
+                for (size_t i = 0; i < info.search_grazing_orbits[q].size(); ++i) {
+                    if (i > 0) os << ",";
+                    write_json_num(os, info.search_grazing_orbits[q][i]);
+                }
+                os << "]";
+            }
+            os << "],\"side\":" << info.search_side
                << ",\"evolve_periods\":" << info.search_evolve_periods
                << ",\"local_attempts\":" << info.search_local_attempts
                << ",\"local_steps\":" << info.search_local_steps << "}";

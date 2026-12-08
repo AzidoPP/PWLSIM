@@ -29,11 +29,200 @@ struct FloquetSummary {
     std::vector<double> mu_top;
     double bound = 0.0;
     int32_t held = 0;             // multipliers of held conserved quantities left out (1 by construction)
+    std::vector<PeriodicInfo::FloquetSideInfo> sides;   // stability 'grazing': the one-sided reports
+    double probe = 0.0;
+    bool has_J_worst = false;     // 'grazing': the one-sided Jacobian of the side with the largest multiplier
+    Matrix J_worst;
 };
 FloquetSummary floquet_summary(const Matrix& J, const std::vector<double>& sc, int32_t products, bool half_wave,
                                const HeldQuantities* held = nullptr);
 Matrix deflate_held(const Matrix& Js, const Matrix& C, const std::vector<double>& s, Matrix& Q);
 void floquet_report(const FloquetSummary& f, PeriodicInfo& info);
+
+// python periodic: the border test of an orbit (classify_orbit)
+constexpr double BORDER_PROBE_TOLERANCES = 64.0;
+constexpr double BORDER_INNER_RATIO = 16.0;
+constexpr double BORDER_SINGULAR_GROWTH = 2.0;
+constexpr double BORDER_EQUAL_RTOL = 1e-6;
+
+// python periodic.probe_direction
+std::vector<double> probe_direction(int32_t n, const std::vector<double>& sc, const Matrix* cons_x,
+                                    const Matrix* held) {
+    std::vector<double> v(static_cast<size_t>(n));
+    uint64_t st = 0x2545F4914F6CDD1DULL;
+    for (int32_t i = 0; i < n; ++i) {
+        st = st * 6364136223846793005ULL + 1442695040888963407ULL;
+        v[i] = (static_cast<double>(st >> 11) * 0x1.0p-53) * 2.0 - 1.0;
+    }
+    int32_t m = 0;
+    for (const Matrix* C : {cons_x, held}) if (C && C->rows > 0) m += C->rows;
+    if (m > 0 && n > 0) {
+        Matrix Cs(m, n, 0.0);
+        int32_t r0 = 0;
+        for (const Matrix* C : {cons_x, held}) {
+            if (!C || C->rows == 0) continue;
+            for (int32_t k = 0; k < C->rows; ++k) {
+                for (int32_t j = 0; j < n && j < C->cols; ++j) Cs(r0 + k, j) = (*C)(k, j) * sc[j];
+            }
+            r0 += C->rows;
+        }
+        Matrix U, Vt;
+        std::vector<double> sv;
+        if (BlasLapack::instance().svd(Cs, true, false, &U, &sv, &Vt)) {
+            const double cut = (sv.empty() ? 0.0 : sv[0]) * 1e-12;
+            for (size_t k = 0; k < sv.size(); ++k) {
+                if (!(sv[k] > cut)) continue;
+                double dot = 0.0;
+                for (int32_t j = 0; j < n; ++j) dot += Vt(static_cast<int32_t>(k), j) * v[j];
+                for (int32_t j = 0; j < n; ++j) v[j] -= dot * Vt(static_cast<int32_t>(k), j);
+            }
+        }
+    }
+    double mx = 0.0;
+    for (double x : v) mx = std::max(mx, std::abs(x));
+    if (mx > 0.0) for (double& x : v) x /= mx;
+    return v;
+}
+
+// python periodic.orbit_acceptable
+bool orbit_acceptable(const FloquetSummary& f) {
+    if (f.stability == "grazing") {
+        for (const auto& s_ : f.sides) if (s_.stability != "stable" && s_.stability != "neutral") return false;
+        return true;
+    }
+    return f.stability != "unstable";
+}
+
+// python periodic.note_grazing
+constexpr size_t GRAZING_ORBITS_LISTED = 8;
+void note_grazing(std::vector<std::vector<double>>& seen, const FloquetSummary& f) {
+    std::vector<double> v;
+    for (const auto& s_ : f.sides) v.push_back(s_.mu_max);
+    std::sort(v.begin(), v.end(), [](double a, double b) {
+        const double a_ = a != a ? -INF : a, b_ = b != b ? -INF : b;
+        return a_ > b_;
+    });
+    for (const auto& w : seen) {
+        if (w.size() != v.size()) continue;
+        bool same = true;
+        for (size_t k = 0; k < v.size() && same; ++k) {
+            same = (w[k] == v[k]) || std::abs(w[k] - v[k]) <= 1e-6 * std::max(1.0, std::abs(w[k]));
+        }
+        if (same) return;
+    }
+    if (seen.size() < GRAZING_ORBITS_LISTED) seen.push_back(std::move(v));
+}
+
+// a probe of the map (python classify_orbit's probe): signature, and the Jacobian when asked and defined
+template <class Sig>
+struct BorderProbe {
+    bool ok = false;
+    Sig sig;
+    bool has_J = false;
+    Matrix J;
+};
+
+// python periodic.classify_orbit
+template <class Sig, class Report, class Probe>
+FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, const std::vector<double>& X,
+                              int32_t n, const std::vector<double>& sc, double tol, Report report, Probe probe,
+                              const Matrix* cons_x, const Matrix* held) {
+    const int32_t N_ = static_cast<int32_t>(X.size());
+    const auto u = probe_direction(n, sc, cons_x, held);
+    const double rho = BORDER_PROBE_TOLERANCES * tol;
+    std::vector<double> d(static_cast<size_t>(N_), 0.0);
+    for (int32_t i = 0; i < n; ++i) d[i] = rho * sc[i] * u[i];
+    auto shifted = [&](double f_) {
+        std::vector<double> Y = X;
+        for (int32_t i = 0; i < N_; ++i) Y[i] += f_ * d[i];
+        return Y;
+    };
+    const BorderProbe<Sig> plus = probe(shifted(1.0), false), minus = probe(shifted(-1.0), false);
+    if (!rough && plus.ok && minus.ok && plus.sig == sig0 && minus.sig == sig0 && J0) return report(*J0);
+    auto scaled_max = [&](const Matrix& J) {
+        double m = 0.0;
+        for (int32_t i = 0; i < J.rows; ++i) {
+            for (int32_t j = 0; j < J.cols; ++j) m = std::max(m, std::abs(J(i, j) * (sc[j] / sc[i])));
+        }
+        return m;
+    };
+    std::vector<PeriodicInfo::FloquetSideInfo> sides;
+    std::vector<Matrix> Js(2);
+    std::vector<bool> hasJ(2, false);
+    for (int32_t k = 0; k < 2; ++k) {
+        const int32_t side = k == 0 ? 1 : -1;
+        const BorderProbe<Sig> outer = probe(shifted(side), true);
+        const BorderProbe<Sig> inner = probe(shifted(side / BORDER_INNER_RATIO), true);
+        PeriodicInfo::FloquetSideInfo si;
+        si.side = side;
+        if (!outer.ok || !inner.ok || !outer.has_J || !inner.has_J) {
+            si.stability = "undetermined";
+            si.mu_max = std::numeric_limits<double>::quiet_NaN();
+            sides.push_back(si);
+            continue;
+        }
+        Matrix J;
+        if (outer.sig == inner.sig) {
+            const double go = scaled_max(outer.J), gi = scaled_max(inner.J);
+            if (gi > BORDER_SINGULAR_GROWTH * std::max(go, 1.0)) {
+                si.stability = "unstable";
+                si.mu_max = INF;
+                si.mu_top = {INF};
+                si.singular = true;
+                sides.push_back(si);
+                continue;
+            }
+            const double r_ = std::sqrt(BORDER_INNER_RATIO);
+            J.resize(inner.J.rows, inner.J.cols);
+            for (int32_t i = 0; i < J.rows; ++i) {
+                for (int32_t j = 0; j < J.cols; ++j) J(i, j) = (r_ * inner.J(i, j) - outer.J(i, j)) / (r_ - 1.0);
+            }
+        } else {
+            J = inner.J;
+        }
+        const FloquetSummary f_ = report(J);
+        si.stability = f_.stability;
+        si.mu_max = f_.mu_max;
+        si.mu_top = f_.mu_top;
+        sides.push_back(si);
+        Js[k] = std::move(J);
+        hasJ[k] = true;
+    }
+    if (hasJ[0] && hasJ[1]) {
+        double diff = 0.0;
+        for (int32_t i = 0; i < Js[0].rows; ++i) {
+            for (int32_t j = 0; j < Js[0].cols; ++j) {
+                diff = std::max(diff, std::abs((Js[0](i, j) - Js[1](i, j)) * (sc[j] / sc[i])));
+            }
+        }
+        if (diff <= BORDER_EQUAL_RTOL * std::max(1.0, scaled_max(Js[0]))) {
+            if (J0 && !rough) return report(*J0);
+            Matrix Jm(Js[0].rows, Js[0].cols);
+            for (int32_t i = 0; i < Jm.rows; ++i) {
+                for (int32_t j = 0; j < Jm.cols; ++j) Jm(i, j) = 0.5 * (Js[0](i, j) + Js[1](i, j));
+            }
+            return report(Jm);
+        }
+    }
+    auto size = [&](int32_t k) {
+        const double m_ = sides[k].mu_max;
+        return (m_ != m_) ? INF : m_;
+    };
+    const int32_t worst = size(1) > size(0) ? 1 : 0;
+    FloquetSummary fl;
+    if (hasJ[worst]) {
+        fl = report(Js[worst]);
+        fl.has_J_worst = true;
+        fl.J_worst = Js[worst];
+    } else {
+        fl.mu_top = sides[worst].mu_top;
+    }
+    fl.mu_max = size(worst);
+    fl.stability = "grazing";
+    fl.sides = std::move(sides);
+    fl.probe = rho;
+    return fl;
+}
 
 namespace {
 
@@ -377,6 +566,19 @@ struct DrivenEval {
     bool has_J = false;
     Matrix J;
     std::shared_ptr<HeldQuantities> hold;   // conserved quantities held in the Newton steps of this orbit
+    bool has_floquet = false;               // classify_orbit of this evaluation (once)
+    FloquetSummary floquet;
+};
+
+// the signature of one map for the border test (python: pattern, key, gates and pending actions at its end)
+struct BorderSig {
+    std::vector<ConfigKey> pattern;
+    ConfigKey key;
+    std::vector<int32_t> gv;
+    std::vector<std::pair<int32_t, int32_t>> psn;
+    bool operator==(const BorderSig& o) const {
+        return pattern == o.pattern && key == o.key && gv == o.gv && psn == o.psn;
+    }
 };
 
 struct DrivenCtx {
@@ -955,7 +1157,7 @@ struct DrivenCtx {
         for (int32_t pp = 2; pp <= 8; ++pp) {
             if (static_cast<size_t>(2 * pp) > seq.size()) break;
             const double dp = pattern_distance(seq, pp, sc_);
-            if (dp <= std::max(1e3 * popts.tol, 1e-4) && d1 > 100.0 * std::max(dp, 1e-300)) {
+            if (dp <= std::max(1e3 * popts.tol, 1e-4) && d1 > 100.0 * std::max(dp, popts.tol)) {
                 return {true, pp, dp, static_cast<int32_t>(seq.size())};
             }
         }
@@ -1014,13 +1216,78 @@ struct DrivenCtx {
         return std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache.options().h_base)));
     }
 
+    // python solve_driven_orbit probe: signature and Jacobian of the map at XX from the discrete start of oo; the run
+    // does not move the running state maxima of the solve
+    BorderProbe<BorderSig> probe_map(const DrivenEval& oo, const std::vector<double>& XX, bool jac_) {
+        BorderProbe<BorderSig> out;
+        const std::vector<double> saved = scales.maximum;
+        RunOutput op;
+        std::vector<double> Xs, Fx, Ft, Xe;
+        bool has_Ft = false;
+        ConfigKey kn;
+        std::vector<int32_t> gn;
+        std::vector<PendingAction> pe;
+        std::vector<std::pair<int32_t, int32_t>> psn;
+        std::vector<EventId> spn;
+        try {
+            run_map(XX, &oo.oo.key_start, oo.gv0, oo.pss, jac_, oo.sp0, op, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn,
+                    spn);
+        } catch (const PwlException& err) {
+            scales.maximum = saved;
+            if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
+            return out;
+        }
+        scales.maximum = saved;
+        out.ok = true;
+        out.sig = BorderSig{op.pattern, kn, gn, psn};
+        bool grads = true;
+        for (const auto& pa : pe) {
+            if (!pa.has_dtdx || pa.dtdx.size() != XX.size()) grads = false;
+        }
+        if (!jac_ || op.jac_bad || !has_Ft || !grads) return out;
+        const int32_t N_ = static_cast<int32_t>(XX.size());
+        out.J.resize(N_, N_);
+        if (sym && sym->active) {
+            if (n > 0) {
+                BlasLapack::instance().gemm(false, false, n, N_, n, 1.0, sym->St.ptr(), n, op.Jz.ptr(), op.Jz.cols, 0.0,
+                                            out.J.ptr(), N_);
+            }
+        } else {
+            for (int32_t r = 0; r < n; ++r) std::memcpy(out.J.row(r), op.Jz.row(r), static_cast<size_t>(N_) * sizeof(double));
+        }
+        for (size_t k = 0; k < pe.size(); ++k) {
+            std::memcpy(out.J.row(n + static_cast<int32_t>(k)), pe[k].dtdx.data(), static_cast<size_t>(N_) * sizeof(double));
+        }
+        out.has_J = true;
+        return out;
+    }
+
+    // python solve_driven_orbit stability: classify_orbit of the evaluation (once per evaluation)
     FloquetSummary stability(DrivenEval& oo) {
-        return floquet_summary(ensure_jac(oo), oo.sc, products(), sym && sym->active, oo.hold.get());
+        if (oo.has_floquet) return oo.floquet;
+        const bool half = sym && sym->active;
+        auto report = [&](const Matrix& J_) {
+            return floquet_summary(J_, oo.sc, products(), half, oo.hold.get());
+        };
+        const bool rough = oo.oo.jac_bad || oo.oo.jac_nonsmooth;
+        const Matrix* J0 = oo.oo.jac_bad ? nullptr : &ensure_jac(oo);
+        std::vector<std::pair<int32_t, int32_t>> ps0;
+        for (const auto& pa : oo.pend_end) ps0.emplace_back(pa.gate, pa.value);
+        const BorderSig sig0{oo.oo.pattern, oo.key_next, oo.gv_next, ps0};
+        auto a = cache.lookup(oo.oo.key_start);
+        const Matrix* cons = (a->cons.valid && a->cons.x.rows > 0) ? &a->cons.x : nullptr;
+        const Matrix* held = (oo.hold && oo.hold->C.rows > 0) ? &oo.hold->C : nullptr;
+        oo.floquet = classify_orbit(J0, rough, sig0, oo.X_start, n, oo.sc, popts.tol, report,
+                                    [&](const std::vector<double>& XX, bool j_) { return probe_map(oo, XX, j_); },
+                                    cons, held);
+        oo.has_floquet = true;
+        return oo.floquet;
     }
 
     // ---- the orbit search (python periodic: driven_newton_trial, polish_step, local_newton, escape_start,
     // evolve_orbit)
-    int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0;
+    int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
+    std::vector<std::vector<double>> search_grazing_orbits{};
 
     struct TrialOut {
         double lam = 1.0;
@@ -1137,8 +1404,8 @@ struct DrivenCtx {
     // largest multiplier, real part after the phase that makes its largest measure component real positive), unit in
     // the measure; side towards X_seed (+1 when orthogonal)
     std::vector<double> escape_start(DrivenEval& o, const std::vector<double>& X, const std::vector<double>& X_seed,
-                                     int32_t& side) {
-        const Matrix& J = ensure_jac(o);
+                                     int32_t& side, const Matrix* J_side = nullptr) {
+        const Matrix& J = J_side ? *J_side : ensure_jac(o);
         const int32_t N_ = J.rows;
         std::vector<double> s = o.ms;
         for (auto& v : s) if (!(v > 0.0)) v = 1.0;
@@ -1200,7 +1467,20 @@ struct DrivenCtx {
         } else {
             os << "from the start state";
         }
-        if (search_met > 0) os << "; unstable orbits met on the way: " << search_met;
+        if (search_met > 0) {
+            os << "; unstable orbits met on the way: " << search_met;
+            if (search_grazing > 0) {
+                os << " (" << search_grazing << " of them grazing: on a border of the period map with a growing side; "
+                   << "one-sided largest multipliers of the distinct ones: ";
+                auto listed = search_grazing_orbits;
+                std::sort(listed.begin(), listed.end());
+                for (size_t q = 0; q < listed.size(); ++q) {
+                    os << (q ? "; " : "");
+                    for (size_t k = 0; k < listed[q].size(); ++k) os << (k ? " / " : "") << fmt_g(listed[q][k], 6);
+                }
+                os << ")";
+            }
+        }
         os << " -- steady_state(orbit='any') returns the orbit Newton reaches whatever its stability";
         if (sub.found) {
             os << "; the transient approaches a period-" << sub.p << " pattern (" << sub.p << "-period residual "
@@ -1215,15 +1495,21 @@ struct DrivenCtx {
         err.status = PWL_ERR_CONVERGENCE;
         err.message = msg;
         std::ostringstream js;
+        // JSON numbers (an unbounded one-sided multiplier of a grazing orbit is inf)
+        auto jnum = [](double v) -> std::string {
+            if (std::isinf(v)) return v > 0 ? "1e309" : "-1e309";
+            if (std::isnan(v)) return "null";
+            return pyfmt::repr(v);
+        };
         js << "[";
         for (size_t q = 0; q < search.search_left.size(); ++q) {
             const auto& L = search.search_left[q];
             if (q) js << ",";
-            js << "{\"mu_max\":" << pyfmt::repr(L.mu_max) << ",\"mu_top\":[";
-            for (size_t i = 0; i < L.mu_top.size(); ++i) js << (i ? "," : "") << pyfmt::repr(L.mu_top[i]);
+            js << "{\"mu_max\":" << jnum(L.mu_max) << ",\"mu_top\":[";
+            for (size_t i = 0; i < L.mu_top.size(); ++i) js << (i ? "," : "") << jnum(L.mu_top[i]);
             js << "],\"origin\":" << pyfmt::repr(L.origin) << ",\"x0\":[";
             for (size_t i = 0; i < L.x0.size(); ++i) js << (i ? "," : "") << pyfmt::repr(L.x0[i]);
-            js << "],\"iterations\":" << L.iterations << "}";
+            js << "],\"iterations\":" << L.iterations << ",\"stability\":\"" << L.stability << "\"}";
         }
         js << "]";
         err.unstable_json = js.str();
@@ -1267,7 +1553,7 @@ struct DrivenCtx {
                     double er = 0.0;
                     if (local_newton(o, Xr, orr, er, hist, ehist, modes)) {
                         const auto fl = stability(orr);
-                        if (popts.orbit_any || fl.stability != "unstable") {
+                        if (popts.orbit_any || orbit_acceptable(fl)) {
                             cnt_evolve += used;
                             X_out = std::move(Xr);
                             o_out = std::move(orr);
@@ -1275,6 +1561,10 @@ struct DrivenCtx {
                             return;
                         }
                         ++search_met;
+                        if (fl.stability == "grazing") {
+                            ++search_grazing;
+                            note_grazing(search_grazing_orbits, fl);
+                        }
                     }
                     X = o.X_end;
                     key = o.key_next;
@@ -1511,6 +1801,8 @@ void floquet_report(const FloquetSummary& f, PeriodicInfo& info) {
     info.floquet_mu_top = f.mu_top;
     info.floquet_bound = f.bound;
     info.floquet_held = f.held;
+    info.floquet_sides = f.sides;
+    info.floquet_probe = f.probe;
 }
 
 // python periodic.register_residual: the entries of the registers whose period residual is within the arithmetic
@@ -2593,20 +2885,22 @@ PeriodicOutput solve_driven_orbit(
     // the start state, then time evolution with local Newton attempts (python solve_driven_orbit)
     if (!popts.orbit_any) {
         const auto fl = ctx.stability(o);
-        if (fl.stability == "unstable") {
+        if (!orbit_acceptable(fl)) {
             PeriodicInfo::LeftOrbit L;
             L.mu_max = fl.mu_max;
             L.mu_top = fl.mu_top;
             L.origin = ctx.s;
             L.x0.assign(X.begin(), X.begin() + n);
             L.iterations = static_cast<int32_t>(hist.size()) - 1;
+            L.stability = fl.stability;
             search.search_left.push_back(std::move(L));
             if (ctx.settle_mode) {
                 ctx.unmark();
                 ctx.gave_up = true;
             }
             int32_t side = 0;
-            auto Xd = ctx.escape_start(o, X, X_seed, side);
+            // a grazing orbit is left along the growing direction of its worst side
+            auto Xd = ctx.escape_start(o, X, X_seed, side, fl.has_J_worst ? &fl.J_worst : nullptr);
             search.search_side = side;
             DrivenEval o_ = o;
             ctx.evolve(Xd, true, o_.key_next, o_.gv0, o_.pss, o_.sp0, popts.max_transient - ctx.cnt_transient, true,
@@ -2680,6 +2974,8 @@ PeriodicOutput solve_driven_orbit(
     info.has_search = true;
     info.search_left = std::move(search.search_left);
     info.search_met = ctx.search_met;
+    info.search_grazing = ctx.search_grazing;
+    info.search_grazing_orbits = ctx.search_grazing_orbits;
     info.search_side = search.search_side;
     info.search_evolve_periods = ctx.cnt_evolve;
     info.search_local_attempts = ctx.cnt_local;
@@ -3141,7 +3437,7 @@ PeriodicOutput solve_section_core(
                     for (int32_t pp = 2; pp <= 8; ++pp) {
                         if (static_cast<size_t>(2 * pp) > seq.size()) break;
                         double dp = dist_p(pp);
-                        if (d1 > 100.0 * std::max(dp, 1e-300)) {
+                        if (d1 > 100.0 * std::max(dp, popts.tol)) {
                             if (dp <= std::max(1e3 * popts.tol, 1e-4)) {
                                 sub = {true, pp * popts.nper, dp, static_cast<int32_t>(seq.size())};
                                 return true;
@@ -3401,22 +3697,70 @@ PeriodicOutput solve_section_core(
                                                 " converged but the Newton error estimate is " + fmt_e(e, 2) +
                                                 " (non-smooth Poincare map)"});
     }
-    if (o.has_J) {
-        // the Poincare map's monodromy (the phase direction is projected out by the section)
+    if (o.has_J || o.oo.jac_bad) {
+        // the Poincare map's monodromy (the phase direction is projected out by the section), with the border test
+        // (python periodic.solve_section_orbit)
         const int32_t products = std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache->options().h_base)));
-        const auto fl = floquet_summary(o.J, o.sc, products, false);
+        auto report = [&](const Matrix& J_) { return floquet_summary(J_, o.sc, products, false); };
+        auto probe = [&](const std::vector<double>& XX, bool jac_) {
+            BorderProbe<BorderSig> out;
+            const std::vector<double> saved = scales.maximum;
+            RunOutput op;
+            std::vector<double> Xe;
+            ConfigKey kn;
+            std::vector<int32_t> gn;
+            std::vector<std::pair<int32_t, int32_t>> psn;
+            std::vector<PendingAction> pe;
+            std::vector<EventId> spn;
+            try {
+                run_sec(XX, true, o.oo.key_start, o.gv0, o.pss, jac_, o.sp0, op, Xe, kn, gn, psn, pe, spn);
+            } catch (const PwlException& err) {
+                scales.maximum = saved;
+                if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
+                return out;
+            }
+            scales.maximum = saved;
+            out.ok = true;
+            out.sig = BorderSig{op.pattern, kn, gn, psn};
+            bool grads = true;
+            for (const auto& pa : pe) if (!pa.has_dtdx || pa.dtdx.size() != XX.size()) grads = false;
+            if (!jac_ || op.jac_bad || psn != o.pss || !grads) return out;
+            const int32_t N_ = static_cast<int32_t>(XX.size());
+            out.J.resize(N_, N_);
+            for (int32_t r = 0; r < n; ++r) std::memcpy(out.J.row(r), op.Jz.row(r), static_cast<size_t>(N_) * sizeof(double));
+            for (size_t k = 0; k < pe.size(); ++k) {
+                std::memcpy(out.J.row(n + static_cast<int32_t>(k)), pe[k].dtdx.data(), static_cast<size_t>(N_) * sizeof(double));
+            }
+            out.has_J = true;
+            return out;
+        };
+        std::vector<std::pair<int32_t, int32_t>> ps0;
+        for (const auto& pa : o.pe) ps0.emplace_back(pa.gate, pa.value);
+        const BorderSig sig0{o.oo.pattern, o.key, o.oo.gv, ps0};
+        auto a0 = cache->lookup(o.oo.key_start);
+        const Matrix* cons = (a0->cons.valid && a0->cons.x.rows > 0) ? &a0->cons.x : nullptr;
+        const auto fl = classify_orbit(o.has_J ? &o.J : nullptr, o.oo.jac_bad || o.oo.jac_nonsmooth, sig0, o.X_start,
+                                       n, o.sc, popts.tol, report, probe, cons, nullptr);
         floquet_report(fl, info);
-        if (!popts.orbit_any && fl.stability == "unstable") {
+        if (!popts.orbit_any && !orbit_acceptable(fl)) {
             // python periodic.record_section_solution: refused, the orbit carried by the error
             ErrorInfo err;
             err.status = PWL_ERR_CONVERGENCE;
-            err.message = "autonomous steady state: the orbit Newton reached is unstable (largest Floquet multiplier "
+            err.message = "autonomous steady state: the orbit Newton reached is " +
+                          std::string(fl.stability == "unstable" ? "unstable"
+                                      : "grazing (on a border of the Poincare map) with a growing side") +
+                          " (largest Floquet multiplier "
                           "|mu| = " + fmt_g(fl.mu_max, 6) + "): a solution of the periodic equations that a transient "
                           "leaves -- steady_state_autonomous(orbit='any') returns it; a transient from the start "
                           "state shows where the circuit goes";
+            auto jnum = [](double v) -> std::string {
+                if (std::isinf(v)) return v > 0 ? "1e309" : "-1e309";
+                if (std::isnan(v)) return "null";
+                return pyfmt::repr(v);
+            };
             std::ostringstream js;
-            js << "[{\"mu_max\":" << pyfmt::repr(fl.mu_max) << ",\"mu_top\":[";
-            for (size_t i = 0; i < fl.mu_top.size(); ++i) js << (i ? "," : "") << pyfmt::repr(fl.mu_top[i]);
+            js << "[{\"mu_max\":" << jnum(fl.mu_max) << ",\"mu_top\":[";
+            for (size_t i = 0; i < fl.mu_top.size(); ++i) js << (i ? "," : "") << jnum(fl.mu_top[i]);
             js << "],\"x0\":[";
             for (int32_t i = 0; i < n; ++i) js << (i ? "," : "") << pyfmt::repr(X[i]);
             js << "],\"period\":" << pyfmt::repr(Tp) << "}]";

@@ -1040,6 +1040,18 @@ def _decode_structures(raw_list):
     return out
 
 
+def _floquet_sides(info):
+    """info['floquet'] of a grazing orbit as the Python solver writes it: an undetermined side's multiplier is nan
+    (JSON null)"""
+    fl = info.get('floquet')
+    if fl and 'sides' in fl:
+        for s_ in fl['sides']:
+            if s_.get('mu_max') is None:
+                s_['mu_max'] = float('nan')
+        if fl.get('mu_max') is None:
+            fl['mu_max'] = float('nan')
+
+
 def _raise_cpp_error(lib, eng, rc: int) -> None:
     import json
     from .errors import (
@@ -2615,6 +2627,7 @@ class CppEngine:
         info = json.loads(info_json.value.decode('utf-8')) if info_json.value else {}
         if 'conserved' in info:
             info['conserved'] = [(str(k), float(v)) for k, v in info['conserved']]
+        _floquet_sides(info)
         search = info.get('orbit_search')
         if search is not None:
             # periodic.solve_driven_orbit info['orbit_search'] (route / orbit as asked)
@@ -2686,6 +2699,7 @@ class CppEngine:
         info = json.loads(info_json.value.decode('utf-8')) if info_json.value else {}
         if 'conserved' in info:
             info['conserved'] = [(str(k), float(v)) for k, v in info['conserved']]
+        _floquet_sides(info)
         warns = self._postprocess_info(info)
         self._emit_warnings(warns)
 

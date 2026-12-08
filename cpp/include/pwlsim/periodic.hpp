@@ -111,6 +111,17 @@ struct PeriodicInfo {
     std::vector<double> floquet_mu_top;
     double floquet_bound = 0.0;
     int32_t floquet_held = 0;
+    // an orbit on a border of the period map (stability 'grazing', python periodic.classify_orbit): the one-sided
+    // reports and the probe distance
+    struct FloquetSideInfo {
+        int32_t side = 0;
+        std::string stability;
+        double mu_max = 0.0;
+        std::vector<double> mu_top;
+        bool singular = false;
+    };
+    std::vector<FloquetSideInfo> floquet_sides;
+    double floquet_probe = 0.0;
     // the orbit search (python info['orbit_search']): the unstable orbits left (mu_max, mu_top, x0 at the shooting
     // origin, iterations of the Newton run that reached it), unstable orbits met by the evolution, displacement side
     bool has_search = false;
@@ -120,9 +131,12 @@ struct PeriodicInfo {
         double origin = 0.0;
         std::vector<double> x0;
         int32_t iterations = 0;
+        std::string stability;
     };
     std::vector<LeftOrbit> search_left;
     int32_t search_met = 0;
+    int32_t search_grazing = 0;                 // of the orbits met: grazing ones with a growing side
+    std::vector<std::vector<double>> search_grazing_orbits;   // the distinct ones: one-sided largest multipliers
     int32_t search_side = 0;
     int32_t search_evolve_periods = 0;
     int32_t search_local_attempts = 0;
