@@ -5,7 +5,7 @@ xval,corpus,ac_lowpass,ok,ok,ok,ok,ok,IN,1,0,0,0,0,0,0,0,0
 xval,corpus,cccs,ok,ok,ok,ok,ok,IN,6,0,0,0,0,0,0,0,0
 xval,corpus,ccvs,ok,ok,ok,ok,ok,IN,6,0,0,0,0,0,0,0,0
 xval,corpus,charge_capacitor,ok,ok,ok,ok,ok,IN,13,0,0,0,0,0,0,0,0
-xval,corpus,charge_diode,ok,ok,ok,ok,UnsupportedModel,IN,17,0,0,0,0,0,0,0,0
+xval,corpus,charge_diode,ok,ok,ok,ok,ok,IN,17,0,0,0,0,0,0,0,0
 xval,corpus,clocked_switch,ok,ok,ok,ok,ok,IN,16,0,0,0,0,0,0,0,0
 xval,corpus,constant_switch,ok,ok,ok,ok,ok,IN,16,0,0,0,0,0,0,0,0
 xval,corpus,coupled_negative,ok,ok,ok,ok,ok,IN,12,0,0,0,0,0,0,0,0
@@ -56,7 +56,7 @@ xval,analytic,boost-ccm-lossy,ok,ok,ok,ok,ok,IN,38,0,0,0,0,0,0,0,0
 xval,analytic,bridge-filter-rc-1.5,ok,ok,ok,ok,ok,IN,59,0,0,0,0,0,0,0,0
 xval,analytic,buck-ccm-lossy,ok,ok,ok,ok,ok,IN,38,0,0,0,0,0,0,0,0
 xval,analytic,class-e-exact-q8,ok,ok,ok,ok,ok,IN,29,0,0,0,0,0,0,0,0
-xval,analytic,diode-rectangular-recovery,ok,ok,ok,ok,UnsupportedModel,IN,39,0,0,0,0,0,0,0,0
+xval,analytic,diode-rectangular-recovery,ok,ok,ok,ok,ok,IN,39,0,0,0,0,0,0,0,0
 xval,analytic,grazing-diode-touch,ok,ok,ok,ok,ok,NEAR,22,1,0,0,0,0,0,0,0
 xval,analytic,grounded-rc-drop-2pow-40,ok,ok,ok,ok,ok,IN,11,0,0,0,0,0,0,0,0
 xval,analytic,ideal-freewheel-two-element-reduced,ok,ok,ok,ok,ok,IN,18,0,0,0,0,0,0,0,0
@@ -73,7 +73,7 @@ xval,periodic,llc-halfbridge,ok,ok,ok,ok,ok,IN,70,0,0,0,0,0,0,0,0
 xval,periodic,psfb-capacitor-input,ok,ok,ok,ok,ok,IN,72,0,0,0,0,0,0,0,0
 xval,periodic,psfb-rectifier,ok,ok,ok,ok,uncertified,IN,61,0,0,0,0,0,0,0,0
 xval,device,charge-capacitor,ok,ok,ok,ok,ok,IN,13,0,0,0,0,0,0,0,0
-xval,device,diode-rectangular-recovery,ok,ok,ok,ok,UnsupportedModel,IN,39,0,0,0,0,0,0,0,0
+xval,device,diode-rectangular-recovery,ok,ok,ok,ok,ok,IN,39,0,0,0,0,0,0,0,0
 xval,device,saturating-inductor,ok,ok,ok,ok,ok,IN,7,0,0,0,0,0,0,0,0
 xval,writer,arbitrary-ac-list,ok,ok,ok,ok,ok,IN,1,0,0,0,0,0,0,0,0
 xval,writer,reserved-gate-name,ok,ok,ok,ok,ok,IN,16,0,0,0,0,0,0,0,0
@@ -145,18 +145,18 @@ threeway,elements,triac_dimmer,-80.89361007648711,-80.89361007648711,-80.8936100
 threeway,elements,relay_contact,4.960349831999543,4.960349831999543,4.96030089892,4.96035,4.96034983203,IN,,,,,,,,,
 threeway,elements,logic_counter_oneshot,0.011893774487706728,0.011893774487706728,0.011893719842,0.0118937700002,0.0118937744877,IN,,,,,,,,,
 threeway,elements,logic_deadtime,-0.4997705741999206,-0.4997705741999206,-0.499770932606,-0.4997706,-0.4997705742,IN,,,,,,,,,
-threeway,elements,coupled_near_unity,0.696734745943622,0.6967347459341221,0.696734746701,0.6967347,0.696734745955,IN,,,,,,,,,
+threeway,elements,coupled_near_unity,0.696734745943622,0.6967347459341221,0.696734746701,0.6967347,not run,IN,,,,,,,,,
 threeway,elements,reset_integrator,0.44999999999999823,0.44999999999999823,0.450005923699,0.44999999999,0.45,IN,,,,,,,,,
 threeway,elements,reset_integrator_start_edge,0.6500000000000009,0.6500000000000009,0.650005923691,0.649999999989,0.65,IN,,,,,,,,,
 threeway,elements,seg_pwlr_sweep,0.39800995024875613,0.39800995024875613,0.398009950246,0.398009999998,0.398009950249,IN,,,,,,,,,
 threeway,elements,seg_pwlmap_sine,3.8042260651806163,3.8042260651806163,3.80422606518,3.80422,3.80422606518,IN,,,,,,,,,
 threeway,elements,seg_limiter_sine,1.0,1.0,1.0,0.9999985,1.0,IN,,,,,,,,,
-threeway,elements,seg_lq_saturation,0.046489528076785525,0.046489528076785525,0.0464887401,0.0464895300005,0.0464895280768,IN,,,,,,,,,
+threeway,elements,seg_lq_saturation,0.046489528076785525,0.046489528076785525,0.0464887375583,0.0464895300005,0.0464895280768,IN,,,,,,,,,
 threeway,elements,dev_nmos_sat_saturation,7.0,7.0,6.99999999999,7.000003,7.0,IN,,,,,,,,,
 threeway,elements,dev_njfet_saturation,4.5,4.5,4.5,4.5,4.5,IN,,,,,,,,,
 threeway,elements,seg_ratelimiter_ramp,1.2,1.2,1.19999999313,1.2,1.2,IN,,,,,,,,,
 threeway,elements,seg_ratelimiter_start,0.19999999999999996,0.19999999999999996,0.2,0.2,0.2,IN,,,,,,,,,
 threeway,elements,seg_clampint_step,0.4999999999999998,0.4999999999999998,0.500023421667,0.500000000006,0.5,IN,,,,,,,,,
-threeway,elements,dev_mosfet_coss_card,96.70367982308949,96.70367982308949,96.7050525204,96.7036799993,96.7037588501,IN,,,,,,,,,
+threeway,elements,dev_mosfet_coss_card,96.70367982308949,96.70367982308949,96.7056831532,96.7036799993,96.7036798231,IN,,,,,,,,,
 threeway,elements,dev_nmos_sat_linear,0.09090909090909091,0.09090909090909091,0.0909090909091,0.09091074,0.0909090909091,IN,,,,,,,,,
 engine-only,elements,tests/test_elements.py (closed forms),pass,,,,,ENGINE-ONLY,,,,,,,,,

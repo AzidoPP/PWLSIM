@@ -5,7 +5,7 @@ corpus,ac_lowpass,ok,ok,ok,1,ok,1,ok,1,0,0,0,0,0,0,0,0,1,IN
 corpus,cccs,ok,ok,ok,6,ok,6,ok,6,0,0,0,0,0,0,0,0,6,IN
 corpus,ccvs,ok,ok,ok,6,ok,6,ok,6,0,0,0,0,0,0,0,0,6,IN
 corpus,charge_capacitor,ok,ok,ok,12,ok,12,ok,12,0,0,0,0,0,0,0,0,13,IN
-corpus,charge_diode,ok,ok,ok,16,ok,16,UnsupportedModel,0,0,0,0,0,0,0,0,0,17,IN
+corpus,charge_diode,ok,ok,ok,16,ok,16,ok,16,0,0,0,0,0,0,0,0,17,IN
 corpus,clocked_switch,ok,ok,ok,15,ok,15,ok,15,0,0,0,0,0,0,0,0,16,IN
 corpus,constant_switch,ok,ok,ok,15,ok,15,ok,15,0,0,0,0,0,0,0,0,16,IN
 corpus,coupled_negative,ok,ok,ok,12,ok,12,ok,12,0,0,0,0,0,0,0,0,12,IN
@@ -56,7 +56,7 @@ analytic,boost-ccm-lossy,ok,ok,ok,37,ok,37,ok,37,0,0,0,0,0,0,0,0,38,IN
 analytic,bridge-filter-rc-1.5,ok,ok,ok,58,ok,58,ok,58,0,0,0,0,0,0,0,0,59,IN
 analytic,buck-ccm-lossy,ok,ok,ok,37,ok,37,ok,37,0,0,0,0,0,0,0,0,38,IN
 analytic,class-e-exact-q8,ok,ok,ok,28,ok,28,ok,28,0,0,0,0,0,0,0,0,29,IN
-analytic,diode-rectangular-recovery,ok,ok,ok,38,ok,38,UnsupportedModel,0,0,0,0,0,0,0,0,0,39,IN
+analytic,diode-rectangular-recovery,ok,ok,ok,38,ok,38,ok,36,0,0,0,0,0,0,0,0,39,IN
 analytic,grazing-diode-touch,ok,ok,ok,22,ok,22,ok,22,0,0,0,0,0,0,0,1,22,NEAR
 analytic,grounded-rc-drop-2pow-40,ok,ok,ok,11,ok,11,ok,11,0,0,0,0,0,0,0,0,11,IN
 analytic,ideal-freewheel-two-element-reduced,ok,ok,ok,17,ok,17,ok,17,0,0,0,0,0,0,0,0,18,IN
@@ -73,7 +73,7 @@ periodic,llc-halfbridge,ok,ok,ok,69,ok,69,ok,69,0,0,0,0,0,0,0,0,70,IN
 periodic,psfb-capacitor-input,ok,ok,ok,71,ok,71,ok,71,0,0,0,0,0,0,0,0,72,IN
 periodic,psfb-rectifier,ok,ok,ok,60,ok,60,uncertified,60,0,0,0,0,0,0,0,0,61,IN
 device,charge-capacitor,ok,ok,ok,12,ok,12,ok,12,0,0,0,0,0,0,0,0,13,IN
-device,diode-rectangular-recovery,ok,ok,ok,38,ok,38,UnsupportedModel,0,0,0,0,0,0,0,0,0,39,IN
+device,diode-rectangular-recovery,ok,ok,ok,38,ok,38,ok,36,0,0,0,0,0,0,0,0,39,IN
 device,saturating-inductor,ok,ok,ok,6,ok,6,ok,6,0,0,0,0,0,0,0,0,7,IN
 writer,arbitrary-ac-list,ok,ok,ok,1,ok,1,ok,1,0,0,0,0,0,0,0,0,1,IN
 writer,reserved-gate-name,ok,ok,ok,15,ok,15,ok,15,0,0,0,0,0,0,0,0,16,IN

@@ -12,19 +12,19 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 
 | step | exit code | minutes | note |
 |---|---|---|---|
-| xval-corpus | 0 | 2.1 |  |
-| xval-analytic | 0 | 2.1 |  |
-| xval-periodic | 0 | 2.1 |  |
-| xval-device | 0 | 0.1 |  |
+| xval-corpus | 0 | 1.8 |  |
+| xval-analytic | 0 | 1.8 |  |
+| xval-periodic | 0 | 1.9 |  |
+| xval-device | 0 | 0.2 |  |
 | xval-writer | 0 | 0.1 |  |
-| xval-smallsignal | 0 | 13.8 |  |
-| xval-general | 0 | 7.4 |  |
-| route-corpus | 0 | 0.0 | engine only, Python backend |
-| route-analytic | 0 | 0.2 | engine only, Python backend |
+| xval-smallsignal | 0 | 14.3 |  |
+| xval-general | 0 | 6.4 |  |
+| route-corpus | 0 | 0.1 | engine only, Python backend |
+| route-analytic | 0 | 0.1 | engine only, Python backend |
 | route-periodic | 0 | 0.1 | engine only, Python backend |
 | route-device | 0 | 0.0 | engine only, Python backend |
 | route-writer | 0 | 0.0 | engine only, Python backend |
-| route-general | 0 | 4.2 | engine only, Python backend |
+| route-general | 0 | 2.5 | engine only, Python backend |
 | threeway | 0 | 2.5 | exit 1 = a case not passed |
 | element-tests | 0 | 0.0 | engine-only closed forms |
 | acceptance-test | 0 | 0.0 | the verdict function on hand-made cases |
@@ -34,14 +34,14 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 
 | group | cases | with ngspice | with SIMPLIS | with PLECS | IN | NEAR | NOREF | SINGLE | NO-ROUTE | UNRESOLVED | ROUTE-OUT | OUT | ENGINE-ERROR |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| corpus | 51 | 51 | 51 | 50 | 51 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| analytic | 15 | 15 | 15 | 14 | 14 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| corpus | 51 | 51 | 51 | 51 | 51 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| analytic | 15 | 15 | 15 | 15 | 14 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | periodic | 7 | 7 | 7 | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| device | 3 | 3 | 3 | 2 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| device | 3 | 3 | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | writer | 2 | 2 | 2 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | smallsignal | 2 | 0 | 2 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
 | general | 14 | 14 | 13 | 13 | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| total | 94 | 92 | 93 | 90 | 90 | 1 | 0 | 0 | 2 | 0 | 0 | 1 | 0 |
+| total | 94 | 92 | 93 | 93 | 90 | 1 | 0 | 0 | 2 | 0 | 0 | 1 | 0 |
 
 ## xval corpus, per quantity
 
@@ -101,7 +101,7 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | dtf_step | 1.7852516352 | 1.7852516352000003 | 1.7852516352000003 | 1.78525014523 +- 3.19e-06 | 1.785252 +- 1.79e-06 | 1.7852516352 +- 1.79e-12 | 2.22e-16 | 4.68e-06 | IN |
 | zoh_sine | 0.15643446504023087 | 0.15643446504023137 | 0.15643446504023137 | 0.156455592566 +- 4.22e-05 | 0.1564345 +- 9.88e-07 | 0.15643446504 +- 9.88e-13 | 5e-16 | 6.34e-05 | IN |
 | adc_ramp | 0.75 | 0.75 | 0.75 | 0.749999790074 +- 7e-07 | 0.75 +- 7.5e-07 | 0.75 +- 7.5e-13 | 0 | 9.1e-07 | IN |
-| sampled_pi_buck |  | 3.7455193011458308 | 3.7455193012969783 | 3.74464950828 +- 0.00171 | 3.74551900002 +- 5.3e-06 | 3.74551930108 +- 1.42e-11 | 3.01e-07 | 0.00258 | IN |
+| sampled_pi_buck |  | 3.7455193011458308 | 3.7455193012969783 | 3.74464950828 +- 0.00171 | 3.74551900002 +- 5.3e-06 | 3.74551930108 +- 7.52e-12 | 3.01e-07 | 0.00258 | IN |
 | digital_buck_adc |  | 8.476309331474505 | 8.476309331550855 | 8.47609029252 +- 0.000157 | 8.47630899991 +- 8.48e-06 | 8.47630933152 +- 8.76e-12 | 3.32e-07 | 0.000375 | IN |
 | pcm_buck | 0.15723402181657395 | 0.1572340221249564 | 0.1572340219026418 | 0.169988927751 +- 0.0239 | 0.157233999857 +- 3.22e-06 | 0.157234021816 +- 8.99e-12 | 3.08e-10 | 0.0366 | IN |
 | pwm_natural | 0.6674373755548556 | 0.6674373755621136 | 0.6674373755621136 | 0.667396051739 +- 0.000157 | 0.667437399983 +- 9.88e-07 | 0.667437375554 +- 1.03e-12 | 7.26e-12 | 0.000198 | IN |
@@ -112,19 +112,19 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | relay_contact | 4.960349832031633 | 4.960349831999543 | 4.960349831999543 | 4.96030089892 +- 8.37e-05 | 4.96035 +- 4.96e-06 | 4.96034983203 +- 4.97e-12 | 3.21e-11 | 0.000133 | IN |
 | logic_counter_oneshot | 0.011893774487706711 | 0.011893774487706728 | 0.011893774487706728 | 0.011893719842 +- 3.26e-07 | 0.0118937700002 +- 2.64e-07 | 0.0118937744877 +- 2.64e-13 | 1.73e-17 | 3.81e-07 | IN |
 | logic_deadtime | -0.4997705741999206 | -0.4997705741999206 | -0.4997705741999206 | -0.499770932606 +- 1.97e-06 | -0.4997706 +- 5e-07 | -0.4997705742 +- 5.04e-13 | 0 | 2.33e-06 | IN |
-| coupled_near_unity | 0.6967347459600441 | 0.696734745943622 | 0.6967347459341221 | 0.696734746701 +- 4.47e-09 | 0.6967347 +- 6.97e-07 | 0.696734745955 +- 8.64e-13 | 1.64e-11 | 7.43e-07 | IN |
+| coupled_near_unity | 0.6967347459600441 | 0.696734745943622 | 0.6967347459341221 | 0.696734746701 +- 4.47e-09 | 0.6967347 +- 6.97e-07 | not run | 1.64e-11 | 7.43e-07 | IN |
 | reset_integrator | 0.45 | 0.44999999999999823 | 0.44999999999999823 | 0.450005923699 +- 1.17e-05 | 0.44999999999 +- 1.2e-06 | 0.45 +- 1.22e-12 | 1.78e-15 | 1.77e-05 | IN |
 | reset_integrator_start_edge | 0.65 | 0.6500000000000009 | 0.6500000000000009 | 0.650005923691 +- 1.17e-05 | 0.649999999989 +- 1.2e-06 | 0.65 +- 1.2e-12 | 8.88e-16 | 1.77e-05 | IN |
 | seg_pwlr_sweep | 0.3980099502487563 | 0.39800995024875613 | 0.39800995024875613 | 0.398009950246 +- 5.97e-11 | 0.398009999998 +- 1.99e-06 | 0.398009950249 +- 1.99e-12 | 1.67e-16 | 2.04e-06 | IN |
 | seg_pwlmap_sine | 3.8042260651806146 | 3.8042260651806163 | 3.8042260651806163 | 3.80422606518 +- 1.2e-10 | 3.80422 +- 4e-06 | 3.80422606518 +- 4e-12 | 1.78e-15 | 1.01e-05 | IN |
 | seg_limiter_sine | 1.0 | 1.0 | 1.0 | 1.0 +- 3e-11 | 0.9999985 +- 1e-06 | 1.0 +- 1e-12 | 0 | 2.5e-06 | IN |
-| seg_lq_saturation | 0.04648952807678449 | 0.046489528076785525 | 0.046489528076785525 | 0.0464887401 +- 5.71e-06 | 0.0464895300005 +- 2e-06 | 0.0464895280768 +- 2e-12 | 1.03e-15 | 6.49e-06 | IN |
+| seg_lq_saturation | 0.04648952807678449 | 0.046489528076785525 | 0.046489528076785525 | 0.0464887375583 +- 5.12e-06 | 0.0464895300005 +- 2e-06 | 0.0464895280768 +- 2e-12 | 1.03e-15 | 5.91e-06 | IN |
 | dev_nmos_sat_saturation | 7.0 | 7.0 | 7.0 | 6.99999999999 +- 2.24e-10 | 7.000003 +- 7e-06 | 7.0 +- 7e-12 | 0 | 1e-05 | IN |
 | dev_njfet_saturation | 4.5 | 4.5 | 4.5 | 4.5 +- 1.44e-10 | 4.5 +- 4.5e-06 | 4.5 +- 4.5e-12 | 0 | 4.5e-06 | IN |
 | seg_ratelimiter_ramp | 1.2 | 1.2 | 1.2 | 1.19999999313 +- 1.38e-08 | 1.2 +- 1.5e-06 | 1.2 +- 1.53e-12 | 0 | 1.5e-06 | IN |
 | seg_ratelimiter_start | 0.2 | 0.19999999999999996 | 0.19999999999999996 | 0.2 +- 1.5e-11 | 0.2 +- 5e-07 | 0.2 +- 5.05e-13 | 5.55e-17 | 5e-07 | IN |
 | seg_clampint_step | 0.5 | 0.4999999999999998 | 0.4999999999999998 | 0.500023421667 +- 4.68e-05 | 0.500000000006 +- 1e-06 | 0.5 +- 1.07e-12 | 2.22e-16 | 7.03e-05 | IN |
-| dev_mosfet_coss_card | 96.70367982308963 | 96.70367982308949 | 96.70367982308949 | 96.7050525204 +- 0.00896 | 96.7036799993 +- 9.67e-05 | 96.7037588501 +- 0.000601 | 1.42e-13 | 0.0103 | IN |
+| dev_mosfet_coss_card | 96.70367982308963 | 96.70367982308949 | 96.70367982308949 | 96.7056831532 +- 0.0119 | 96.7036799993 +- 9.67e-05 | 96.7036798231 +- 1.49e-10 | 1.42e-13 | 0.0139 | IN |
 | dev_nmos_sat_linear | 0.09090909090909091 | 0.09090909090909091 | 0.09090909090909091 | 0.0909090909091 +- 2.74e-12 | 0.09091074 +- 9.09e-08 | 0.0909090909091 +- 9.09e-14 | 0 | 9.09e-08 | IN |
 
 ## Failed quantities (OUT / ROUTE-OUT / ENGINE-ERROR) and unresolved discrete outcomes
@@ -146,11 +146,10 @@ Deviations relative to the largest |trace| of the signal (complex quantities: dB
 
 | case | references | quantities |
 |---|---|---|
-| analytic/diode-rectangular-recovery | ngspice,simplis | 39 |
+| analytic/diode-rectangular-recovery | ngspice,simplis | 2 |
 | analytic/llc-above-np | ngspice,plecs | 1 |
 | analytic/multiplier-charge-domain-ratio-200 | plecs,simplis | 1 |
-| corpus/charge_diode | ngspice,simplis | 17 |
-| device/diode-rectangular-recovery | ngspice,simplis | 39 |
+| device/diode-rectangular-recovery | ngspice,simplis | 2 |
 | general/g2-cap-across-sine | ngspice,simplis | 16 |
 | general/g6a-sffm-rc | ngspice,plecs | 11 |
 | writer/arbitrary-ac-list | ngspice,plecs | 1 |

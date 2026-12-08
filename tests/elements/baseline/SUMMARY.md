@@ -2,14 +2,14 @@
 
 | group | cases | with ngspice | with SIMPLIS | with PLECS | IN | NEAR | OUT | ROUTE-OUT | ENGINE-ERROR | UNRESOLVED | NO-ROUTE | SINGLE | NOREF |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| corpus | 51 | 51 | 51 | 50 | 51 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| analytic | 15 | 15 | 15 | 14 | 14 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| corpus | 51 | 51 | 51 | 51 | 51 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| analytic | 15 | 15 | 15 | 15 | 14 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | periodic | 7 | 7 | 7 | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| device | 3 | 3 | 3 | 2 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| device | 3 | 3 | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | writer | 2 | 2 | 2 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | smallsignal | 2 | 0 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
 | general | 14 | 14 | 13 | 13 | 13 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| total | 94 | 92 | 93 | 90 | 90 | 1 | 1 | 0 | 0 | 0 | 2 | 0 | 0 |
+| total | 94 | 92 | 93 | 93 | 90 | 1 | 1 | 0 | 0 | 0 | 2 | 0 | 0 |
 
 ### Quantities (one row per case, signal and quantity; plus one event row per case)
 
@@ -37,9 +37,6 @@ acceptance rule (metrics.three_way_verdict): centre = closed form, else median o
 
 ### Tools that did not return a value
 
-- corpus/charge_diode plecs: UnsupportedModel
-- analytic/diode-rectangular-recovery plecs: UnsupportedModel
-- device/diode-rectangular-recovery plecs: UnsupportedModel
 - smallsignal/closed-type-III ngspice: N/A requested SIMPLIS-FX
 - smallsignal/open-PWM ngspice: N/A requested SIMPLIS-FX
 - general/g2-cap-across-sine plecs: ValueError
