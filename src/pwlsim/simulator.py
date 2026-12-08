@@ -705,8 +705,8 @@ class Simulator:
     def _update_scales(self, z):
         return update_scales(self.net.n, self.scales, self.net.w_diag, self.net.L_min, self.net.C_max, z)
 
-    def _start_config(self, z, key, Jz):
-        return start_configuration(self.resolution_policy, self._start_config_core, z, key, Jz)
+    def _start_config(self, z, key, Jz, exact=True):
+        return start_configuration(self.resolution_policy, self._start_config_core, z, key, Jz, exact)
 
     def _start_config_core(self, z, key, Jz):
         return consistent_start(self.net.n, self.net.nsw, self.net.nd, self.net.d_el, self.run_state,

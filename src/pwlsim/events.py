@@ -446,14 +446,16 @@ def unresolved_contacts(configuration, crossing, start, limit, state_scale=None)
             yield i
 
 
-def start_configuration(policy, start, z, key, Jz):
+def start_configuration(policy, start, z, key, Jz, exact=True):
     """consistent configuration and state at the start of a run: the instantaneous solver decides the configuration
     including the state jumps the start state needs (policy.allow_jump: an impulse through an ideal pair is admissible
     only in its conducting direction, lcp module docstring), and `start` projects onto the constraints of the
     configurations it enters, iterated to a fixed point.  Such a start state is only an initial value (warm start,
     Newton iterate), never a state reached during a run, where a jump beyond the allowance is not admissible."""
     policy.allow_jump = True
-    policy.exact = True
+    # exact: the start state carries no event-location error (a time instant, not a section crossing located by the
+    # event search: there the start is the state of a located event and keeps the band of the instant)
+    policy.exact = bool(exact)
     try:
         return start(z, key, Jz)
     finally:

@@ -641,10 +641,11 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         if gv0 is None:
             prev, gv = left_limit_bits(disc, ops, triggers, key, z, gv, t0)
         else:
-            if disc.comparators:
+            if disc.comparators and section is None:
                 # a continued run: a comparator bit its input contradicts at the left limit by more than the guard's
                 # event tolerance (a gate vector carried over from another state, as an orbit solver's iterate) takes
-                # the level of its input, and the logic network settles on it, as at a fresh start
+                # the level of its input, and the logic network settles on it, as at a fresh start (a section start
+                # is a located crossing: its bits are the crossing's)
                 zc_ = z if z_left0 is None else z_left0
                 ac_ = ops.configuration(key)
                 tolc_ = event_tolerance(ac_.Cabs @ np.abs(zc_), guard_floor(ac_), None)
@@ -670,7 +671,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 prev[gi_] = 1 - v_
         disc.settle(t0, prev, gv, pending, dlog, np.zeros(n + np0) if jac else None, deferred, withdrawn)
         key = tuple(ops.scheduled_key(key, gv))
-    z, key, Jz = ops.start(z, key, Jz)
+    z, key, Jz = ops.start(z, key, Jz, section is None)     # a section start is a located crossing: not exact
     a0 = ops.configuration(key)
     x_start = z[:n].copy()
     # the state is carried as z_start + (sum of the exact increments of all sub-steps and

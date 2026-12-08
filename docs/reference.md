@@ -74,7 +74,8 @@ Python path taken.
 - Comparator bits at a run start: a fresh start reads every comparator from its input; a continued run (`gv0` given)
   keeps its bits except one that its input contradicts at the left limit by more than the guard's event tolerance (a
   gate vector carried over from another state, as an orbit solver's iterate): that bit takes its input's level and the
-  logic settles on it.  A comparator that has just fired is within its tolerance and keeps its bit.
+  logic settles on it.  A comparator that has just fired is within its tolerance and keeps its bit; a run that starts
+  at a section crossing keeps the crossing's bits.
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
   element, card, device parameter or run argument: the rules of `pwlsim/validate.py`, applied where the input enters
@@ -211,7 +212,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   width w is crossed that fast when w < |du/dt| tol_t) are crossed at one instant located to the event-time
   resolution: a sample within that resolution of a located crossing may fall on either side of it (an error up to the
   segment's rise), every other sample is exact (`tests/core/test_segments.py` narrow_segment: w 1e-6 .. 1e-9, input
-  amplitudes 1 .. 1e6).  A run start is exact: its state carries no location error, so its configuration is decided
+  amplitudes 1 .. 1e6).  A run start at a time instant is exact (a start at a section crossing, located by the event
+  search, keeps the band of the instant): its state carries no location error, so its configuration is decided
   with the arithmetic bound of the guard values (lcp resolution 'exact'), and a crossing ahead of the start, however
   close, is a later instant -- the sample at the start reads the segment its input is on.
 - Junction / output capacitances are PWL q(v) tables of the reverse voltage; `add_diode` connects them cathode →

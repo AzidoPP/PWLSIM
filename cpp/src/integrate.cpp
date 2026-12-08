@@ -348,7 +348,7 @@ static ConfigKey consistent_start(
     const CompiledNet& net, ConfigurationCache& cache, const RunOptions& opts,
     double time_tol, StateScales& scales, RunState& run_state,
     IntervalState& interval_state, IntegrateStats& stats,
-    double* z, ConfigKey key, Matrix* Jz) {
+    double* z, ConfigKey key, Matrix* Jz, bool exact) {
     const int32_t n = net.n;
     const int32_t nsw = net.nsw;
     const int32_t nd = net.nd;
@@ -357,7 +357,9 @@ static ConfigKey consistent_start(
     run_state.start_energy.clear();
 
     interval_state.resolution.allow_jump = true;
-    interval_state.resolution.exact = true;          // the start state is exact (python: events.start_configuration)
+    // exact: the start state carries no event-location error (a section start is a located crossing: not exact;
+    // python: events.start_configuration)
+    interval_state.resolution.exact = exact;
     struct RestoreJump {
         bool& f;
         bool& e;
@@ -2622,7 +2624,7 @@ RunOutput run_core(
     std::vector<double> zero_grad(jac ? static_cast<size_t>(n + np0) : 0, 0.0);
     const std::vector<double>* zero_grad_ptr = jac ? &zero_grad : nullptr;
     if (disc) {
-        if (gv0_or_null && !disc->comparators.empty()) {
+        if (gv0_or_null && !disc->comparators.empty() && section < 0) {
             // a continued run: a comparator bit its input contradicts at the left limit by more than the guard's event
             // tolerance (a gate vector carried over from another state, as an orbit solver's iterate) takes the level
             // of its input, and the logic network settles on it, as at a fresh start (python: integrate.run_core)
@@ -2671,7 +2673,7 @@ RunOutput run_core(
 
     run_state.track_increments = false;
     key = consistent_start(net, cache, opts, timing.tolerance, scales, run_state, interval_state, stats,
-                           z.data(), std::move(key), jac ? &Jz : nullptr);
+                           z.data(), std::move(key), jac ? &Jz : nullptr, section < 0);
     auto a0 = cache.lookup(key);
     std::vector<double> x_start(z.data(), z.data() + n);
     std::vector<double> z_start = z;
