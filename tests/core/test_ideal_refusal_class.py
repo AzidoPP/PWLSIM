@@ -6,8 +6,8 @@ transient reaches an instant that needs an impulsive transition: an ideal switch
 refused.  The instantaneous solver of both backends looks for a configuration consistent without a jump, then for
 one that needs a jump and has consistent pair verdicts at its projected state, and when neither exists returns the
 first configuration that needs a jump (lcp._search): the refusal is then always SingularConfigError 'requires a state
-jump', whatever the pair verdicts at the rounding level of the projected state decide (they used to make one backend
-report ConsistencyError 'undecidable' on one platform and the other on the other).
+jump', whatever the pair verdicts at the rounding level of the projected state decide (verdicts at that level differ
+between backends and platforms).
 
 usage: python -B -m tests.core.test_ideal_refusal_class"""
 from __future__ import annotations
