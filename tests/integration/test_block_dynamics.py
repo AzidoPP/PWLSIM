@@ -23,7 +23,7 @@ from pwlsim import kernels as K  # noqa: E402
 from pwlsim.config import fill_chunk_powers  # noqa: E402
 from tests.support.circuits import greinacher  # noqa: E402
 
-rng = np.random.default_rng(20261202)
+rng = np.random.default_rng(130363)
 
 
 def stable(n):

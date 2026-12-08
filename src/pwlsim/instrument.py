@@ -141,9 +141,9 @@ class PhaseClock:
                               | stop (the march fails with a 'creep stop' ConvergenceError naming the criterion)
           PWLSIM_CREEP_CAP_S  wall-clock cap of the caller's solve [s] (the driver's watchdog, e.g. 480 / 900); 0: the
                               projection criterion is off
-          PWLSIM_CREEP_K      projection factor (default 20 = the S5 value): stop when the time the march needs to reach
+          PWLSIM_CREEP_K      projection factor (default 20): stop when the time the march needs to reach
                               the target at the progress rate of its last two successful steps exceeds K x the cap time left
-          PWLSIM_CREEP_NTARGET  stop after this many failed attempts AT the target value (default 5 = the S5 value; 0 = off)
+          PWLSIM_CREEP_NTARGET  stop after this many failed attempts AT the target value (default 5; 0 = off)
           PWLSIM_CREEP_LOG    JSON-lines file: one line per march (path, decisions, outcome) in observe and stop mode
           PWLSIM_CREEP_TAG    free text copied into every log line (the driver's '<job id>|<point key>')"""
         mode = (os.environ.get('PWLSIM_CREEP') or 'off').strip().lower()

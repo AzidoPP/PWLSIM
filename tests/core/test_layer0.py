@@ -133,7 +133,7 @@ def main():
     print(f"OpenBLAS: {lib.pwl_blas_loaded_path().decode()} (ILP64={lib.pwl_blas_is_ilp64()})")
     assert lib.pwl_blas_is_ilp64() == 1
 
-    rng = np.random.default_rng(20261203)
+    rng = np.random.default_rng(104729)
 
     # 1. expm_e: compact top-rows, multi-level dyadic, and large SCC block-partitioned
     for (n_top, m, use_blk) in [(4, 3, 0), (10, 4, 1), (22, 6, 1)]:

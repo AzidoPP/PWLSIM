@@ -925,39 +925,6 @@ class Result(object):
         out[0] = abs(cf[0].real)
         return out
 
-    def fourier_v2_affected(self, expr, nmax, T=None):
-        """Was fourier(expr, nmax, T) / harmonic_rms(expr, nmax) of engine v1 / v2 (md5 up to
-        4ce4a97b) wrong for this Result?  Replays the v1/v2 per-piece decision (batched resolvent
-        solve; fallback when it raised LinAlgError or max_{k,i} |(M - jkw) X - rhs| > 1e-8 max |rhs|
-        over k = 1..nmax) -- the fallback returned wrong coefficients for every harmonic of that
-        piece (and emitted numpy ComplexWarning 'Casting complex values to real discards the
-        imaginary part').  Returns dict(affected, fallback_pieces, pieces).  The decision does not
-        depend on the expression (expr is accepted for symmetry with fourier()), only on the pieces
-        of the Result, nmax and T: call it with the nmax of the original call on a Result of the
-        same operating point."""
-        T = self.span if T is None else T
-        w = 2 * math.pi / T
-        N = self.observations.dimension
-        ks = np.arange(1, nmax + 1)
-        I = np.eye(N)
-        nfb = npc = 0
-        for p in self.pieces:
-            tau = p.tb - p.ta
-            if tau <= 0 or nmax < 1:
-                continue
-            npc += 1
-            a = self._algs[p.aid]
-            Ms = a.M[None, :, :] - 1j * (ks * w)[:, None, None] * I[None, :, :]
-            rhs = np.exp(-1j * ks * w * tau)[:, None] * p.zb[None, :] - p.za[None, :]
-            try:
-                X = np.linalg.solve(Ms, rhs[:, :, None])[:, :, 0]
-                bad = np.abs(np.einsum('kij,kj->ki', Ms, X) - rhs).max() > \
-                    1e-8 * max(np.abs(rhs).max(), 1e-300)
-            except np.linalg.LinAlgError:
-                bad = True
-            nfb += int(bool(bad))
-        return dict(affected=nfb > 0, fallback_pieces=nfb, pieces=npc)
-
     # ------------------------------------------------------------------ events / states
     @property
     def sw_names(self):

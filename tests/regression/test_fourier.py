@@ -2,8 +2,7 @@
 """pwlsim -- Result.fourier / harmonic_rms and expm_e with complex input.
 
 Result.fourier evaluates each piece by the resolvent (M - jkw) X = rhs and falls back to the E-form, expm_e of the
-complex matrix [[M - jkw, z_a], [0, 0]], where the resolvent is not accurate (Result.fourier_v2_affected reports the
-pieces where the simpler residual test accepts a fallback).
+complex matrix [[M - jkw, z_a], [0, 0]], where the resolvent's error bound exceeds the tolerance.
 
 References are independent of the code path under test:
 F1  expm_e: complex scalar / 2x2 rotation generator (closed forms), stacked input; real input bit-identical to the
@@ -13,8 +12,8 @@ F2  undamped LC tank whose frequency is exactly 3 w (M - 3jw singular), one-peri
 F3  frozen converter netlists (tests/regression/frozen/*.json): a 10-stage full bridge (FB, 36 V, 0.5 kV), Greinacher (16S, 48 V, 10 kV, shift 0.35 T) and the FB control, Greinacher variant of the LCC tank (48 V, 0.5 kV), tapped primary with the idle section through 1e9 / 1e6 ohm.  Reference: the
     exact identity of a linear capacitor c_k(i_C) = j k w C c_k(v_C) (periodic orbit), Parseval (sum_k 2|c_k|^2 <= AC
     mean square of the exact time integral), the FFT of 2^16 uniform samples of the event-refined waveform, the
-    stored harmonic rms values, and the consistency of fourier_v2_affected (its fallback count is a rounding-level
-    threshold decision, not stored).
+    stored harmonic rms values, and both sides of the resolvent / E-form decision (all pieces by the E-form within the
+    two error bounds).
 F4  method='eform' / 'resolvent', info=True; no numpy ComplexWarning anywhere.
 """
 import json
@@ -158,13 +157,13 @@ def test_f3_study_circuits():
         t0 = time.perf_counter()
         (cf, inf), ncw = fourier_nowarn(res, expr, nmax, info=True)
         tf = time.perf_counter() - t0
-        # which pieces take the E-form fallback is a threshold decision on the rounding of the resolvent residual (it
-        # differs between platforms: the count is not a stored expectation); determined: the report is consistent and
-        # the coefficients meet the independent references below whichever path each piece took
-        aff = res.fourier_v2_affected(expr, nmax)
-        U.check_true('F3 %s: fourier_v2_affected consistent (%d of %d pieces take the fallback)' % (
-            name, aff['fallback_pieces'], aff['pieces']),
-            0 <= aff['fallback_pieces'] <= aff['pieces'] and aff['affected'] == (aff['fallback_pieces'] > 0))
+        # both sides of the per-(piece, harmonic) decision between the resolvent and the E-form: every piece by the
+        # E-form gives the same coefficients within the two error bounds
+        ce, ine = fourier_nowarn(res, expr, nmax, info=True, method='eform')[0]
+        dev = float(np.max(np.abs(cf[1:] - ce[1:])))
+        bnd = (inf['error_bound'] + ine['error_bound']) * inf['scale']
+        U.check_true('F3 %s: auto (E-form %d of %d) = all E-form within the error bounds (%.1e <= %.1e)'
+                     % (name, inf['eform'], inf['evaluations'], dev, bnd), dev <= bnd)
         print('    fourier(%s, %d): %.3f s, E-form %d of %d, error bound %.2e of S, S/T %.4g'
               % (expr, nmax, tf, inf['eform'], inf['evaluations'], inf['error_bound'], inf['scale']))
         U.check_true('F3 %s: no ComplexWarning' % name, ncw == 0)
