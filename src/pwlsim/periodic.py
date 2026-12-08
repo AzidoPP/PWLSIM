@@ -497,15 +497,15 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
 
             def report(J_):
                 return floquet_report(np.asarray(J_), oo['sc'], products, half_wave=sym is not None, held=held_)
-            rough = bool(oo['jac_bad'] or oo.get('jac_nonsmooth', False))
-            J0 = None if oo['jac_bad'] else jac(oo)
+            exact = use_exact and not oo['jac_bad'] and all(p_[3] is not None for p_ in oo['pend_end'])
+            J0 = jac(oo)
             sig0 = (oo['pattern'], tuple(oo['key_next']), np.asarray(oo['gv_next'], np.int8).tobytes(),
                     tuple((gi, v) for (_, gi, v, _) in oo['pend_end']))
             Xs_ = np.asarray(oo['X_start'], float)
             z0 = np.concatenate([Xs_[:n], np.asarray(oo['z'], float)[n:]])
             rows, resting = start_rows(shoot.lookup(oo['key_start']), z0, n)
-            fl = classify_orbit(J0, rough, sig0, Xs_, n, oo['sc'], tol, report, lambda XX, j_: probe(XX, j_, oo),
-                                rows, held_, generator_states | resting)
+            fl = classify_orbit(J0, exact, bool(oo.get('jac_nonsmooth', False)), sig0, Xs_, n, oo['sc'], tol, report,
+                                lambda XX, j_: probe(XX, j_, oo), rows, held_, generator_states | resting)
             oo['floquet_J'] = fl.pop('_J_worst', None)
             oo['floquet'] = fl
         return oo['floquet']
@@ -726,14 +726,19 @@ def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, s
             rows.append(np.array([p_[3] for p_ in pe]).reshape(len(pe), len(XX)))
         return sig, np.vstack(rows)
 
-    if o.get('J') is not None or o['jac_bad']:
+    exact = not o['jac_bad'] and all(p_[3] is not None for p_ in o['pe'])
+    try:
+        J0 = o['J'] if (exact and o.get('J') is not None) else fd_jac(o)
+    except PWLError:
+        J0 = None
+    if J0 is not None:
         sig0 = (o['pattern'], tuple(o['key']), np.asarray(o['gv'], np.int8).tobytes(),
                 tuple((gi, v) for (_, gi, v, _) in o['pe']))
         Xs_ = np.asarray(o['X_start'], float)
         z0 = np.concatenate([Xs_[:n], np.asarray(o['z'], float)[n:]])
         rows, resting = start_rows(shoot.lookup(o['key_start']), z0, n)
         o['floquet'] = classify_orbit(
-            o.get('J'), bool(o['jac_bad'] or o.get('jac_nonsmooth', False)), sig0, Xs_, n, o['sc'], tol,
+            J0, exact, bool(o.get('jac_nonsmooth', False)), sig0, Xs_, n, o['sc'], tol,
             lambda J_: floquet_report(np.asarray(J_), o['sc'], shoot.products), probe, rows, None,
             np.array([k_ == 'G' for k_ in net.x_kind], bool) | resting)
         o['floquet'].pop('_J_worst', None)
@@ -1013,10 +1018,10 @@ def start_rows(a, z, n):
 
 def orbit_acceptable(fl):
     """whether a plain solve may return an orbit of this stability report: stable or neutral; on a border
-    ('grazing') only when every side is stable or neutral (a side with a growing direction is left by arbitrarily
-    small perturbations on that side)"""
+    ('grazing') only when every determined side is stable or neutral (a side with a growing direction is left by
+    arbitrarily small perturbations on that side)"""
     if fl['stability'] == 'grazing':
-        return all(s_['stability'] in ('stable', 'neutral') for s_ in fl['sides'])
+        return all(s_['stability'] in ('stable', 'neutral', 'undetermined') for s_ in fl['sides'])
     return fl['stability'] != 'unstable'
 
 
@@ -1035,22 +1040,24 @@ def note_grazing(seen, fl):
         seen.append(v)
 
 
-def classify_orbit(J0, rough, sig0, X, n, sc, tol, report, probe, cons_x=None, held=None, fixed=None):
+def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, cons_x=None, held=None, fixed=None):
     """stability report of a converged orbit X (Newton unknowns: states, then pending action times) with the border
-    test.  J0: the exact monodromy of the realized pattern sig0 (None: not available); rough: the realized run had
-    a tangent guard or simultaneous events whose orders disagree.  report(J) -> floquet_report dict; probe(X', jac)
-    -> (signature, J or None) of the map at X' (None when the run fails).
+    test.  J0: the solver's monodromy of the realized pattern sig0, exact (saltation matrices) when exact, else its
+    finite-difference Jacobian (a tangent guard on the orbit); nonsmooth: the realized run had simultaneous events
+    whose orders disagree.  report(J) -> floquet_report dict; probe(X', jac) -> (signature, J or None) of the map at
+    X' (J: its exact Jacobian, None when the run has none), None when the run fails.
 
     The map is probed at X +- d, d = BORDER_PROBE_TOLERANCES tol sc u (u: probe_direction, states only).  Both
-    probes in the pattern of X (a probe whose run raises an engine error counts as no evidence) and the realized run
-    smooth: the orbit is inside its piece to its own resolution, the report of J0.  Otherwise it is on a border: each
-    side's Jacobian is the limit of the exact Jacobian of the
-    map at X + s d' as d' -> 0 on that side, extrapolated from d' = d and d / BORDER_INNER_RATIO in sqrt(|d'|) (the
-    duration of a contact grows as the square root of its depth); a side whose Jacobian grows by more than
-    BORDER_SINGULAR_GROWTH between the two probes has an unbounded derivative (multiplier inf).  Sides equal to
-    BORDER_EQUAL_RTOL: the map is differentiable across the border, the ordinary report.  Else stability 'grazing'
-    with sides = [{side, stability, mu_max, mu_top, singular}], mu_max the largest of the sides; orbit_acceptable
-    decides whether a plain solve returns it."""
+    probes in the pattern of X (a probe whose run raises an engine error counts as no evidence) and no disagreeing
+    orders: the orbit is inside its piece to its own resolution, the report of J0.  Otherwise it is on a border:
+    each side's Jacobian is the limit of the exact Jacobian of the map at X + s d' as d' -> 0 on that side,
+    extrapolated from d' = d and d / BORDER_INNER_RATIO in sqrt(|d'|) (the duration of a contact grows as the
+    square root of its depth); a side whose Jacobian grows by more than BORDER_SINGULAR_GROWTH between the two
+    probes has an unbounded derivative (multiplier inf).  A side without exact Jacobians (a tangent guard on it) takes
+    the exact J0 when the realized pattern is that side's, else it is 'undetermined' (it does not decide
+    orbit_acceptable).  No side determined, or the sides equal to BORDER_EQUAL_RTOL (the map is differentiable across
+    the border): the report of J0 (of the sides' mean when J0 is not exact).  Else stability 'grazing' with sides =
+    [{side, stability, mu_max, mu_top, singular}], mu_max the largest determined side's."""
     N_ = len(X)
     S = np.asarray(sc, float)[:N_]
     u = probe_direction(n, S, cons_x, held, fixed)
@@ -1058,8 +1065,7 @@ def classify_orbit(J0, rough, sig0, X, n, sc, tol, report, probe, cons_x=None, h
     d = np.zeros(N_)
     d[:n] = rho * S[:n] * u
     plus, minus = probe(X + d, False), probe(X - d, False)
-    # a probe whose run fails gives no evidence of a border
-    if not rough and J0 is not None and (plus is None or plus[0] == sig0) and (minus is None or minus[0] == sig0):
+    if not nonsmooth and (plus is None or plus[0] == sig0) and (minus is None or minus[0] == sig0):
         return report(J0)
 
     def scaled(J):
@@ -1068,37 +1074,40 @@ def classify_orbit(J0, rough, sig0, X, n, sc, tol, report, probe, cons_x=None, h
     sides, Js = [], []
     for side in (1, -1):
         outer, inner = probe(X + side * d, True), probe(X + side * d / BORDER_INNER_RATIO, True)
-        if outer is None or inner is None or outer[1] is None or inner[1] is None:
+        if inner is not None and inner[1] is None and exact and inner[0] == sig0:
+            J = np.asarray(J0, float)        # the realized side: its exact monodromy at the orbit
+        elif outer is None or inner is None or outer[1] is None or inner[1] is None:
             sides.append(dict(side=side, stability='undetermined', mu_max=float('nan'), mu_top=[], singular=False))
             Js.append(None)
             continue
-        Jo, Ji = np.asarray(outer[1], float), np.asarray(inner[1], float)
-        if outer[0] == inner[0]:
-            go, gi = float(np.max(np.abs(scaled(Jo)))), float(np.max(np.abs(scaled(Ji))))
-            if gi > BORDER_SINGULAR_GROWTH * max(go, 1.0):
-                sides.append(dict(side=side, stability='unstable', mu_max=float('inf'), mu_top=[float('inf')],
-                                  singular=True))
-                Js.append(None)
-                continue
-            r_ = float(np.sqrt(BORDER_INNER_RATIO))
-            J = (r_ * Ji - Jo) / (r_ - 1.0)
         else:
-            J = Ji                           # the outer probe crossed a further border: the inner one alone
+            Jo, Ji = np.asarray(outer[1], float), np.asarray(inner[1], float)
+            if outer[0] == inner[0]:
+                go, gi = float(np.max(np.abs(scaled(Jo)))), float(np.max(np.abs(scaled(Ji))))
+                if gi > BORDER_SINGULAR_GROWTH * max(go, 1.0):
+                    sides.append(dict(side=side, stability='unstable', mu_max=float('inf'), mu_top=[float('inf')],
+                                      singular=True))
+                    Js.append(None)
+                    continue
+                r_ = float(np.sqrt(BORDER_INNER_RATIO))
+                J = (r_ * Ji - Jo) / (r_ - 1.0)
+            else:
+                J = Ji                       # the outer probe crossed a further border: the inner one alone
         f_ = report(J)
         sides.append(dict(side=side, stability=f_['stability'], mu_max=f_['mu_max'], mu_top=f_['mu_top'],
                           singular=False))
         Js.append(J)
+    determined = [k for k in range(2) if sides[k]['stability'] != 'undetermined']
+    if not determined:
+        return report(J0)
     if Js[0] is not None and Js[1] is not None:
         A, B = scaled(Js[0]), scaled(Js[1])
         if float(np.max(np.abs(A - B))) <= BORDER_EQUAL_RTOL * max(1.0, float(np.max(np.abs(A)))):
-            return report(J0) if (J0 is not None and not rough) else report(0.5 * (Js[0] + Js[1]))
-    def size(k):                         # an undetermined side counts as the largest
-        m_ = sides[k]['mu_max']
-        return np.inf if m_ != m_ else m_
-    worst = max(range(2), key=size)
+            return report(J0) if exact else report(0.5 * (Js[0] + Js[1]))
+    worst = max(determined, key=lambda k: sides[k]['mu_max'])
     fl = report(Js[worst]) if Js[worst] is not None else dict(
         mu_max=sides[worst]['mu_max'], mu_top=sides[worst]['mu_top'], bound=0.0, held=0)
-    fl = dict(fl, mu_max=float(size(worst)), stability='grazing', sides=sides, probe=float(rho))
+    fl = dict(fl, mu_max=float(sides[worst]['mu_max']), stability='grazing', sides=sides, probe=float(rho))
     fl['_J_worst'] = Js[worst]
     return fl
 

@@ -111,7 +111,9 @@ const Matrix* start_rows(const Alg& a, const std::vector<double>& z, int32_t n, 
 // python periodic.orbit_acceptable
 bool orbit_acceptable(const FloquetSummary& f) {
     if (f.stability == "grazing") {
-        for (const auto& s_ : f.sides) if (s_.stability != "stable" && s_.stability != "neutral") return false;
+        for (const auto& s_ : f.sides) {
+            if (s_.stability != "stable" && s_.stability != "neutral" && s_.stability != "undetermined") return false;
+        }
         return true;
     }
     return f.stability != "unstable";
@@ -148,9 +150,10 @@ struct BorderProbe {
 
 // python periodic.classify_orbit
 template <class Sig, class Report, class Probe>
-FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, const std::vector<double>& X,
-                              int32_t n, const std::vector<double>& sc, double tol, Report report, Probe probe,
-                              const Matrix* cons_x, const Matrix* held, const std::vector<char>& fixed) {
+FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, const Sig& sig0,
+                              const std::vector<double>& X, int32_t n, const std::vector<double>& sc, double tol,
+                              Report report, Probe probe, const Matrix* cons_x, const Matrix* held,
+                              const std::vector<char>& fixed) {
     const int32_t N_ = static_cast<int32_t>(X.size());
     const auto u = probe_direction(n, sc, cons_x, held, fixed);
     const double rho = BORDER_PROBE_TOLERANCES * tol;
@@ -163,7 +166,7 @@ FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, con
     };
     const BorderProbe<Sig> plus = probe(shifted(1.0), false), minus = probe(shifted(-1.0), false);
     // a probe whose run fails gives no evidence of a border
-    if (!rough && J0 && (!plus.ok || plus.sig == sig0) && (!minus.ok || minus.sig == sig0)) return report(*J0);
+    if (!nonsmooth && (!plus.ok || plus.sig == sig0) && (!minus.ok || minus.sig == sig0)) return report(J0);
     auto scaled_max = [&](const Matrix& J) {
         double m = 0.0;
         for (int32_t i = 0; i < J.rows; ++i) {
@@ -180,14 +183,15 @@ FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, con
         const BorderProbe<Sig> inner = probe(shifted(side / BORDER_INNER_RATIO), true);
         PeriodicInfo::FloquetSideInfo si;
         si.side = side;
-        if (!outer.ok || !inner.ok || !outer.has_J || !inner.has_J) {
+        Matrix J;
+        if (inner.ok && !inner.has_J && exact && inner.sig == sig0) {
+            J = J0;                          // the realized side: its exact monodromy at the orbit
+        } else if (!outer.ok || !inner.ok || !outer.has_J || !inner.has_J) {
             si.stability = "undetermined";
             si.mu_max = std::numeric_limits<double>::quiet_NaN();
             sides.push_back(si);
             continue;
-        }
-        Matrix J;
-        if (outer.sig == inner.sig) {
+        } else if (outer.sig == inner.sig) {
             const double go = scaled_max(outer.J), gi = scaled_max(inner.J);
             if (gi > BORDER_SINGULAR_GROWTH * std::max(go, 1.0)) {
                 si.stability = "unstable";
@@ -203,7 +207,7 @@ FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, con
                 for (int32_t j = 0; j < J.cols; ++j) J(i, j) = (r_ * inner.J(i, j) - outer.J(i, j)) / (r_ - 1.0);
             }
         } else {
-            J = inner.J;
+            J = inner.J;                     // the outer probe crossed a further border: the inner one alone
         }
         const FloquetSummary f_ = report(J);
         si.stability = f_.stability;
@@ -213,6 +217,9 @@ FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, con
         Js[k] = std::move(J);
         hasJ[k] = true;
     }
+    std::vector<int32_t> determined;
+    for (int32_t k = 0; k < 2; ++k) if (sides[k].stability != "undetermined") determined.push_back(k);
+    if (determined.empty()) return report(J0);
     if (hasJ[0] && hasJ[1]) {
         double diff = 0.0;
         for (int32_t i = 0; i < Js[0].rows; ++i) {
@@ -221,7 +228,7 @@ FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, con
             }
         }
         if (diff <= BORDER_EQUAL_RTOL * std::max(1.0, scaled_max(Js[0]))) {
-            if (J0 && !rough) return report(*J0);
+            if (exact) return report(J0);
             Matrix Jm(Js[0].rows, Js[0].cols);
             for (int32_t i = 0; i < Jm.rows; ++i) {
                 for (int32_t j = 0; j < Jm.cols; ++j) Jm(i, j) = 0.5 * (Js[0](i, j) + Js[1](i, j));
@@ -229,11 +236,8 @@ FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, con
             return report(Jm);
         }
     }
-    auto size = [&](int32_t k) {
-        const double m_ = sides[k].mu_max;
-        return (m_ != m_) ? INF : m_;
-    };
-    const int32_t worst = size(1) > size(0) ? 1 : 0;
+    int32_t worst = determined[0];
+    for (int32_t k : determined) if (sides[k].mu_max > sides[worst].mu_max) worst = k;
     FloquetSummary fl;
     if (hasJ[worst]) {
         fl = report(Js[worst]);
@@ -242,7 +246,7 @@ FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, con
     } else {
         fl.mu_top = sides[worst].mu_top;
     }
-    fl.mu_max = size(worst);
+    fl.mu_max = sides[worst].mu_max;
     fl.stability = "grazing";
     fl.sides = std::move(sides);
     fl.probe = rho;
@@ -1294,8 +1298,13 @@ struct DrivenCtx {
         auto report = [&](const Matrix& J_) {
             return floquet_summary(J_, oo.sc, products(), half, oo.hold.get());
         };
-        const bool rough = oo.oo.jac_bad || oo.oo.jac_nonsmooth;
-        const Matrix* J0 = oo.oo.jac_bad ? nullptr : &ensure_jac(oo);
+        bool exact = use_exact && !oo.oo.jac_bad;
+        for (const auto& pa : oo.pend_end) {
+            if (!pa.has_dtdx || static_cast<int32_t>(pa.dtdx.size()) != n + static_cast<int32_t>(oo.pss.size())) {
+                exact = false;
+            }
+        }
+        const Matrix& J0 = ensure_jac(oo);
         std::vector<std::pair<int32_t, int32_t>> ps0;
         for (const auto& pa : oo.pend_end) ps0.emplace_back(pa.gate, pa.value);
         const BorderSig sig0{oo.oo.pattern, oo.key_next, oo.gv_next, ps0};
@@ -1308,7 +1317,7 @@ struct DrivenCtx {
         }
         const Matrix* cons = start_rows(*a, z0, n, fixed);
         const Matrix* held = (oo.hold && oo.hold->C.rows > 0) ? &oo.hold->C : nullptr;
-        oo.floquet = classify_orbit(J0, rough, sig0, oo.X_start, n, oo.sc, popts.tol, report,
+        oo.floquet = classify_orbit(J0, exact, oo.oo.jac_nonsmooth, sig0, oo.X_start, n, oo.sc, popts.tol, report,
                                     [&](const std::vector<double>& XX, bool j_) { return probe_map(oo, XX, j_); },
                                     cons, held, fixed);
         oo.has_floquet = true;
@@ -3728,7 +3737,15 @@ PeriodicOutput solve_section_core(
                                                 " converged but the Newton error estimate is " + fmt_e(e, 2) +
                                                 " (non-smooth Poincare map)"});
     }
-    if (o.has_J || o.oo.jac_bad) {
+    bool exact_sec = !o.oo.jac_bad;
+    for (const auto& pa : o.pe) if (!pa.has_dtdx || pa.dtdx.size() != o.X_start.size()) exact_sec = false;
+    const Matrix* J0_sec = nullptr;
+    try {
+        J0_sec = &ensure_sec_jac(o);
+    } catch (const PwlException& err) {
+        if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
+    }
+    if (J0_sec) {
         // the Poincare map's monodromy (the phase direction is projected out by the section), with the border test
         // (python periodic.solve_section_orbit)
         const int32_t products = std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache->options().h_base)));
@@ -3776,8 +3793,8 @@ PeriodicOutput solve_section_core(
             fixed[i] = net.x_kind_code[i] == 6 ? 1 : 0;      // generator states
         }
         const Matrix* cons = start_rows(*a0, z0, n, fixed);
-        const auto fl = classify_orbit(o.has_J ? &o.J : nullptr, o.oo.jac_bad || o.oo.jac_nonsmooth, sig0, o.X_start,
-                                       n, o.sc, popts.tol, report, probe, cons, nullptr, fixed);
+        const auto fl = classify_orbit(*J0_sec, exact_sec, o.oo.jac_nonsmooth, sig0, o.X_start, n, o.sc, popts.tol,
+                                       report, probe, cons, nullptr, fixed);
         floquet_report(fl, info);
         if (!popts.orbit_any && !orbit_acceptable(fl)) {
             // python periodic.record_section_solution: refused, the orbit carried by the error
