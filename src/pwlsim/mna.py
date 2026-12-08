@@ -430,7 +430,17 @@ class _Net(object):
                     addout(nm + '.i', unit(nn + self.br[e.name][j], dim))
                 continue
             a, b = nid.get(e.n1, -1), nid.get(e.n2, -1)
-            addout(e.name + '.v', vsel(a, b))
+            if k == 'V':
+                # an ideal voltage source's voltage is its value (input and generator terms), not the node difference
+                # computed from the states: in a loop of capacitors through the source the two agree only to the
+                # rounding of the loop constraint, and v i would then differ from v times the source's charge
+                row = unit(n + ui[e.name], self.N)
+                for (e2, gi, off, g) in self.gen_list:
+                    if e2 is e:
+                        row[off:off + g.dim] += g.c
+                addout(e.name + '.v', None, row)
+            else:
+                addout(e.name + '.v', vsel(a, b))
             if k == 'R':
                 if e.val == 0.0:
                     addout(e.name + '.i', unit(nn + self.br[e.name], dim))

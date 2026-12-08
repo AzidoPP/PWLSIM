@@ -41,6 +41,11 @@ public:
     void quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const;
     void quad_many_indexed(const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
                            int32_t nrows, std::vector<double>& out) const;
+    void quad_many_core(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const;
+    void quad_many_indexed_core(const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
+                                int32_t nrows, std::vector<double>& out) const;
+    // a product with a row that is constant over the interval, from the first moments (record.cpp)
+    bool constant_product(const double* ra, const double* rb, double& out) const;
 
     double partial_integral(const double* row_N, double dt) const;
     // partial_integral at several offsets (ascending runs are continued step by step, see record.cpp)

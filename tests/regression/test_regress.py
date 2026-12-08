@@ -415,8 +415,12 @@ def c5_slow_states():
                   % (ntau, x0), r.avg('Co.v'), Vstar, rtol=max(10 * ripple, 1e-7),
                   note='%d it, error estimate %.1e' % (r.info['iterations'],
                                                         r.info['error_estimate']))
-            true('C5   ... charge balance <i_L> = <v_o>/R', abs(cb) < 1e-9,
-                 '%.1e' % cb)
+            # identity of a periodic orbit: <i_L> - <v_o>/R = C (v(T) - v(0)) / T, so the relative charge balance is
+            # (tau / T) (v(T) - v(0)) / <v_o>, bounded by (tau / T) x the reported period residual x its scale
+            # (max |v_o| over the period) / <v_o>: the balance checks the identity at the residual the solve reached
+            bound = ntau * r.info['residual'] * r.peak('Co.v')['max'] / r.avg('Co.v') + 1e-12
+            true('C5   ... charge balance <i_L> = <v_o>/R within (tau/T) x residual (%.1e)' % bound,
+                 abs(cb) <= bound, '%.1e' % cb)
 
 
 def c6_grazing():

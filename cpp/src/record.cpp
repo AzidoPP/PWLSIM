@@ -466,8 +466,38 @@ void FactoredPiece::lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vec
     for (int32_t r = 0; r < nrows; ++r) out[r] *= dur;
 }
 
+// python _FactoredPiece.quad_rows: a row without dynamic coordinates (a DC source's voltage, a constant input) is
+// constant over the interval: int c y dt = c int y dt from the first moments (lin), not through the second-moment
+// factor (whose rounding in stiff intervals is not that of the first moments).  Returns true with the value.
+bool FactoredPiece::constant_product(const double* ra, const double* rb, double& out) const {
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    auto is_const = [&](const double* r) {
+        for (int32_t k : bf.active) if (r[k] != 0.0) return false;
+        return true;
+    };
+    const int32_t N = static_cast<int32_t>(za.size());
+    auto value = [&](const double* r) {
+        double v = 0.0;
+        for (int32_t j = 0; j < N; ++j) v += r[j] * za[j];
+        return v;
+    };
+    if (is_const(ra)) {
+        out = value(ra) * lin_one(rb);
+        return true;
+    }
+    if (is_const(rb)) {
+        out = value(rb) * lin_one(ra);
+        return true;
+    }
+    return false;
+}
+
 double FactoredPiece::quad_one(const double* row_a_N, const double* row_b_N_or_null) const {
     if (sliding) return sliding_quad(row_a_N, row_b_N_or_null);
+    {
+        double v = 0.0;
+        if (duration() > 0.0 && constant_product(row_a_N, row_b_N_or_null ? row_b_N_or_null : row_a_N, v)) return v;
+    }
     const int32_t N = alg->M.rows;
     Matrix Ya(1, N);
     std::memcpy(Ya.ptr(), row_a_N, static_cast<size_t>(N) * sizeof(double));
@@ -488,6 +518,15 @@ void FactoredPiece::quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::v
         for (int32_t k = 0; k < Ya.rows; ++k) out[k] = sliding_quad(Ya.row(k), Yb_or_null ? Yb_or_null->row(k) : nullptr);
         return;
     }
+    quad_many_core(Ya, Yb_or_null, out);
+    if (duration() <= 0.0) return;
+    for (int32_t k = 0; k < Ya.rows; ++k) {
+        double v = 0.0;
+        if (constant_product(Ya.row(k), Yb_or_null ? Yb_or_null->row(k) : Ya.row(k), v)) out[k] = v;
+    }
+}
+
+void FactoredPiece::quad_many_core(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const {
     timers::Scoped tm_(timers::P_QUAD);
     const int32_t nrows = Ya.rows;
     out.assign(nrows, 0.0);
@@ -593,6 +632,20 @@ void FactoredPiece::quad_many_indexed(
             out[k] = sliding_quad(Y.row(rows_a[k]), rows_b_or_null ? Y.row(rows_b_or_null[k]) : nullptr);
         return;
     }
+    quad_many_indexed_core(Y, rows_a, rows_b_or_null, nrows, out);
+    if (duration() <= 0.0) return;
+    // products with a constant row from the first moments (constant_product)
+    for (int32_t k = 0; k < nrows; ++k) {
+        double v = 0.0;
+        const double* ra = Y.row(rows_a[k]);
+        const double* rb = rows_b_or_null ? Y.row(rows_b_or_null[k]) : ra;
+        if (constant_product(ra, rb, v)) out[k] = v;
+    }
+}
+
+void FactoredPiece::quad_many_indexed_core(
+    const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
+    int32_t nrows, std::vector<double>& out) const {
     timers::Scoped tm_(timers::P_QUADX);
     out.assign(nrows, 0.0);
     const double dur = tb - ta;

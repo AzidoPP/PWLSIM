@@ -229,12 +229,28 @@ class _FactoredPiece(_Piece):
         return duration * (self._observe(row) @ mean)
 
     def quad_rows(self, Ya, Yb=None):
-        _, factor = self._basis()
+        mean, factor = self._basis()
         a = self._observe(Ya)
         b = a if Yb is None else self._observe(Yb)
         left = a @ factor
         right = left if Yb is None else b @ factor
         result = np.einsum('ij,ij->i', left, right)
+        # a factor that is constant over the interval (no dynamic coordinate: a DC source's voltage, a constant input)
+        # multiplies the other row's first moment: int c y dt = c int y dt from the first moments themselves, not
+        # through the second-moment factor (whose rounding in stiff intervals is not that of the first moments: the
+        # source's v i would differ from v times its charge)
+        const_a = ~np.any(a[:, :-2] != 0.0, axis=1)
+        const_b = const_a if Yb is None else ~np.any(b[:, :-2] != 0.0, axis=1)
+        exact = const_a | const_b
+        if exact.any() and self.tb > self.ta:
+            Ya2 = np.atleast_2d(Ya)
+            Yb2 = Ya2 if Yb is None else np.atleast_2d(Yb)
+            for i in np.flatnonzero(exact):
+                # the same first moment as lin (with its refinement), per unit time
+                if const_a[i]:
+                    result[i] = a[i, -2] * self.lin(Yb2[i]) / (self.tb - self.ta)
+                else:
+                    result[i] = b[i, -2] * self.lin(Ya2[i]) / (self.tb - self.ta)
         # Re-express branch directions if projection substantially amplifies
         # rounding of the shared factor. The threshold is in bits of precision.
         left_scale = np.max(np.abs(a) @ np.abs(factor), axis=1)
@@ -242,7 +258,7 @@ class _FactoredPiece(_Piece):
         right_scale = left_scale if Yb is None else np.max(np.abs(b) @ np.abs(factor), axis=1)
         right_signal = left_signal if Yb is None else np.max(np.abs(right), axis=1)
         refine = EXTRAS['refine_moments']
-        for i in np.flatnonzero(((left_scale > 32 * left_signal) | (right_scale > 32 * right_signal)) & refine):
+        for i in np.flatnonzero(((left_scale > 32 * left_signal) | (right_scale > 32 * right_signal)) & refine & ~exact):
             first, second = a[i], b[i]
             if Yb is not None and left_scale[i] * right_signal[i] < right_scale[i] * left_signal[i]:
                 first, second = second, first
