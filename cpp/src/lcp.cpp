@@ -722,8 +722,12 @@ ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKe
     }
     if (nd == 0 && ncq == 0 && net.nmode() == 0) return key;
     Solver solver(p, z);
-    std::vector<int32_t> resolution(nd, RES_INSTANT);
-    for (int32_t stage : {RES_INSTANT, RES_EXACT, RES_WINDOW}) {
+    // an exact state (a run start) is decided with the arithmetic bound from the first stage: a crossing ahead of it
+    // within the event-time tolerance is a later instant, located by its event function (python: lcp.solve_instant)
+    std::vector<int32_t> resolution(nd, p.exact ? RES_EXACT : RES_INSTANT);
+    const std::vector<int32_t> stages = p.exact ? std::vector<int32_t>{RES_EXACT, RES_WINDOW}
+                                                : std::vector<int32_t>{RES_INSTANT, RES_EXACT, RES_WINDOW};
+    for (int32_t stage : stages) {
         const Evaluation* ev = nullptr;
         ConfigKey k;
         try {

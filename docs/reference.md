@@ -208,9 +208,12 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   `RAMP_FORM_CONDITION` (1e3; `segments.ramp_condition`: a narrow steep segment next to gentle ones) is built in its
   segment form, every term bounded by its segment's rise: its values are exact to the rounding of the rise.
   Breakpoints crossed within the event-time tolerance tol_t = `TOL_EVENT_ABS` + `TOL_EVENT_REL` T (a segment of
-  width w is crossed that fast when w < |du/dt| tol_t) are crossed at one instant: a sample within tol_t of that
-  instant may report the far side of the segment (an error up to its rise), every other sample is exact
-  (`tests/core/test_segments.py` narrow_segment: w 1e-6 .. 1e-9, input amplitudes 1 .. 1e6).
+  width w is crossed that fast when w < |du/dt| tol_t) are crossed at one instant located to the event-time
+  resolution: a sample within that resolution of a located crossing may fall on either side of it (an error up to the
+  segment's rise), every other sample is exact (`tests/core/test_segments.py` narrow_segment: w 1e-6 .. 1e-9, input
+  amplitudes 1 .. 1e6).  A run start is exact: its state carries no location error, so its configuration is decided
+  with the arithmetic bound of the guard values (lcp resolution 'exact'), and a crossing ahead of the start, however
+  close, is a later instant -- the sample at the start reads the segment its input is on.
 - Junction / output capacitances are PWL q(v) tables of the reverse voltage; `add_diode` connects them cathode →
   anode (a table connected anode → cathode extends its first segment into reverse bias).
 - Event-dense circuits (PWL C_oss ringing with a loop inductance) cost ~0.5 ms per event; above `max_events_period`

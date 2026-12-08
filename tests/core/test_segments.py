@@ -181,7 +181,8 @@ def narrow_segment(be):
     segments' rises -- the samples equal the closed form to 1e-12 of the rise (rounding) wherever the input does not
     cross both breakpoints within the event-time tolerance tol_t of the sample.  A crossing of the whole segment
     within tol_t is one instant (the time resolution of the event search, docs/reference.md): a sample within tol_t
-    of it may read the far side, an error up to the rise and no more.  Refused by name: a segment narrower than
+    of it may read the far side, an error up to the rise and no more.  The run start is exact (u(0) = 0: the sample at
+    t = 0 is the map's value at 0 for every amplitude, the crossing of w after it a later instant).  Refused by name: a segment narrower than
     SEGMENT_MIN_RELATIVE_WIDTH of the breakpoint span (w = 1e-11 here; [1, 1 + 1e-10, 2]), and a Limiter whose limits
     are that close; [1, 1 + 1e-8, 2] is accepted"""
     worst, at_crossing = 0.0, 0.0
@@ -189,7 +190,7 @@ def narrow_segment(be):
     for w in (1e-6, 1e-8, 1e-9):
         xs, ys = np.array([-1.0, 0.0, w, 1.0]), np.array([0.0, 0.0, 1.0, 1.0])
         assert ramp_condition(xs, ys) > RAMP_FORM_CONDITION
-        for A in (1.0, 1e2, 1e6):
+        for A in (1.0, 1e2, 1e4, 1e5, 1e6):
             c = P.Circuit()
             c.V('Vs', 'a', '0', P.Sine(A, 1.0))
             c.R('Rs', 'a', '0', 1.0)
@@ -200,9 +201,10 @@ def narrow_segment(be):
             t, y = r.samples('v(o)')
             ref = np.interp(A * np.sin(2 * np.pi * t), xs, ys)
             near = np.zeros(t.shape, bool)
-            for tc in (0.0, 0.5, 1.0):                      # the input crosses [0, w] there
+            for tc in (0.5, 1.0):                           # the input crosses [0, w] there (t = 0: the exact start)
                 near |= np.abs(t - tc) <= tol_t + w / (2 * np.pi * A)
             err = np.abs(y - ref)
+            assert t[0] == 0.0 and err[0] <= 1e-12, (be, w, A, y[0])
             assert np.max(err[~near]) <= 1e-12, (be, w, A, float(np.max(err[~near])))
             assert np.max(err[near], initial=0.0) <= 1.0 + 1e-12, (be, w, A, err[near])
             worst = max(worst, float(np.max(err[~near])))

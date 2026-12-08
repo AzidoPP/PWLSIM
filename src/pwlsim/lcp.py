@@ -274,11 +274,13 @@ class InstantProblem(object):
     during a run, whether the constraints of a can be enforced at z without a state jump (the strict test of the
     projection); impulses(key, z, zp) -> {diode index: forward charge} of the conducting ideal pairs for the jump
     z -> zp and {diode index: forward flux} of the blocking ideal pairs (r_off = inf); active: the network has active
-    elements (non-uniqueness checks); stats: InstantStats."""
+    elements (non-uniqueness checks); stats: InstantStats; exact: the state is exact (a run start), every pair starts
+    at the resolution 'exact'."""
     __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
-                 '_memo')
+                 'exact', '_memo')
 
-    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats):
+    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False):
+        self.exact = exact
         self.lookup = lookup
         self.net = net
         self.viq = viq
@@ -608,9 +610,11 @@ def solve_instant(problem, z, key):
     key = tuple(key)
     if nd == 0 and ncq == 0 and net.nmode == 0:
         return key
-    resolution = np.zeros(nd, dtype=int)
+    # an exact state (a run start) is decided with the arithmetic bound from the first stage: a crossing ahead of it
+    # within the event-time tolerance is a later instant, located by its event function
+    resolution = np.full(nd, RES_EXACT if problem.exact else RES_INSTANT, dtype=int)
     found = None
-    for stage in (RES_INSTANT, RES_EXACT, RES_WINDOW):
+    for stage in ((RES_EXACT, RES_WINDOW) if problem.exact else (RES_INSTANT, RES_EXACT, RES_WINDOW)):
         try:
             found = _criss_cross(problem, z, key, resolution)
         except _Cycle as cyc:

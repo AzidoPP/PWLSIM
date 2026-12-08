@@ -335,6 +335,7 @@ ConfigKey resolve_configuration(
     p.viq = viq;
     p.time_tol = time_tol;
     p.allow_jump = policy.allow_jump;
+    p.exact = policy.exact;
     p.active = policy.active;
     p.jump_ok = policy.jump_ok;
     InstantStats local;

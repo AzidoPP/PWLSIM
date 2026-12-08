@@ -52,8 +52,11 @@ class _Event(object):
 
 class ResolutionPolicy:
     """Mode of the configuration resolution: allow_jump = the instantaneous solver decides state jumps (run start,
-    source step)."""
+    source step); exact = the state is exact (a run start: no event-location error), the pairs are decided with the
+    arithmetic bound (resolution 'exact', lcp module docstring) -- a crossing ahead of the start, however close, is a
+    later instant located by its event function, not part of the start."""
     allow_jump = False
+    exact = False
 
 
 # Read flat pickles of the combined policy and propagation handoff.
@@ -450,7 +453,9 @@ def start_configuration(policy, start, z, key, Jz):
     configurations it enters, iterated to a fixed point.  Such a start state is only an initial value (warm start,
     Newton iterate), never a state reached during a run, where a jump beyond the allowance is not admissible."""
     policy.allow_jump = True
+    policy.exact = True
     try:
         return start(z, key, Jz)
     finally:
         policy.allow_jump = False
+        policy.exact = False

@@ -357,10 +357,12 @@ static ConfigKey consistent_start(
     run_state.start_energy.clear();
 
     interval_state.resolution.allow_jump = true;
+    interval_state.resolution.exact = true;          // the start state is exact (python: events.start_configuration)
     struct RestoreJump {
         bool& f;
-        ~RestoreJump() { f = false; }
-    } guard_jump{interval_state.resolution.allow_jump};
+        bool& e;
+        ~RestoreJump() { f = false; e = false; }
+    } guard_jump{interval_state.resolution.allow_jump, interval_state.resolution.exact};
 
     const ConfigKey key_in = key;
     const double* viq = scales.has_viq ? scales.viq.data() : nullptr;

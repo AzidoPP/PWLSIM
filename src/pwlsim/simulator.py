@@ -597,7 +597,8 @@ class Simulator:
             stats = self.instrument.stats['lcp'] = InstantStats()
         problem = InstantProblem(self._try_lookup_strict, self.net, self.scales.viq, self.timing.tolerance,
                                  bool(jump or self.resolution_policy.allow_jump), self._jump_ok, self._impulses,
-                                 self._network_active(), stats)
+                                 self._network_active(), stats,
+                                 exact=bool(getattr(self.resolution_policy, 'exact', False)))
         return solve_instant(problem, z, key)
 
     def _try_lookup_strict(self, k):

@@ -12,10 +12,12 @@
 namespace pwlsim {
 
 // mode of the configuration resolution: allow_jump = the instantaneous solver decides state jumps (run start,
-// source step); active = active elements (non-uniqueness checks); jump_ok = the strict projection test of the current
-// run (set by run_core); lcp_stats = the run's solver counters
+// source step); exact = the state is exact (a run start: the pairs are decided with the arithmetic bound, a crossing
+// ahead of the start is a later instant); active = active elements (non-uniqueness checks); jump_ok = the strict
+// projection test of the current run (set by run_core); lcp_stats = the run's solver counters
 struct ResolutionPolicy {
     bool allow_jump = false;
+    bool exact = false;
     bool active = false;
     std::function<bool(const Alg&, const double*)> jump_ok;
     InstantStats* lcp_stats = nullptr;
