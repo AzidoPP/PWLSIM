@@ -52,7 +52,7 @@ def _gate_wave(timing, period, edge_fraction=2e-5):
 def _device_names(elements, allocator, steady=False):
     targets = {}
     for d in elements:
-        kind = {"d": "b", "cq": "b", "xf": "e"}.get(d.kind, d.kind)
+        kind = {"d": "b", "cq": "g", "xf": "e"}.get(d.kind, d.kind)
         if kind == "r" and d.values[0] == 0:
             kind = "v"
         if d.kind in ("s", "w"):
@@ -298,6 +298,44 @@ def _diode(lines, ids, nodes, d, name, a, k):
         lines.append(f"{name} {a} {k} I = max({on},{off})")
     else:
         lines.append(f"{name} {a} {k} I = {test} ? {on} : {off}")
+
+
+CHARGE_RATE_OHM = .1           # (tol) ohm: volts per ampere of the charge form's rate node (_charge_capacitor), so
+                               # Newton tests the charge-form current to vntol / CHARGE_RATE_OHM amperes.  Measured
+                               # on full and half bridges with PWL C_oss and junction curves and on kV curves held
+                               # by a source through ps steps, Gear 2 at reltol 1.6e-5 ... 2.5e-7 (abstol, vntol
+                               # scaled as in the xval ladder): 0.03 ... 0.3 ohm run all of them; at 1 ohm Newton
+                               # stalls on the rate node through a bridge commutation, at 1e-3 ohm the loose current
+                               # test leaves noise in the source branch at ps steps ('timestep too small').
+
+
+def _charge_capacitor(lines, ids, nodes, d, name, a, b, ic):
+    """PWL charge capacitor q(v) = C_min v + r(v): a native capacitor C_min (the smallest incremental capacitance of
+    the table) and r, whose slopes are the table's less C_min, in ngspice's charge form (ngspice 46 manual 3.3.9:
+    C ... Q = expression is expanded into these three cards): a B current source drives y = r(v(a,b)) / scale
+    through an inductor of CHARGE_RATE_OHM x scale henry, whose voltage CHARGE_RATE_OHM x dr/dt a G source of gain
+    1 / CHARGE_RATE_OHM returns as dr/dt between the pins (scale: the largest slope of r).  Both parts are current
+    (Norton) branches: no capacitor current is a solution unknown.  The charge form differentiates the B source's
+    value, so its round-off between Newton iterations (r' times the round-off of the pin voltage) returns as
+    current noise / step; the native part carries C_min exactly, so a curve that flattens at high voltage (junction,
+    C_oss) adds no noise there, where the pin round-off is largest.  The inductor's IC is r at the initial voltage
+    (ngspice's own expansion, y = q in coulombs through 1 H, starts the inductor at zero current)."""
+    vv, qq = np.array(d.values).reshape(-1, 2).T
+    linear = float(min(np.diff(qq)/np.diff(vv)))
+    lines.append(f"{ids.allocate('linear_'+d.name, 'c')} {a} {b} {number(linear)} IC={number(ic)}")
+    qq = qq - linear*vv
+    slopes = np.diff(qq)/np.diff(vv)
+    scale = float(max(slopes))
+    if scale <= 0.:
+        return
+    j = int(np.clip(np.searchsorted(vv, ic)-1, 0, len(vv)-2))
+    init = (qq[j]+slopes[j]*(ic-vv[j]))/scale
+    rate = nodes.allocate("charge_"+d.name)
+    xy = ",".join(f"{number(v)},{number(q/scale)}" for v, q in zip(vv, qq))
+    lines.extend([f"{ids.allocate('charge_'+d.name, 'b')} 0 {rate} I = pwl(v({a},{b}),{xy})",
+                  f"{ids.allocate('charge_'+d.name, 'l')} {rate} 0 {number(CHARGE_RATE_OHM*scale)} "
+                  f"IC={number(init)}",
+                  f"{name} {a} {b} {rate} 0 {number(1./CHARGE_RATE_OHM)}"])
 
 
 def _ideal_contact(lines, ids, nodes, name, a, b, logic, ron, roff):
@@ -575,21 +613,7 @@ def write_ngspice(value, *, period=None, gates=None, tran_stop=None, clock_edge_
         elif d.kind in ("c", "l"):
             lines.append(f"{head} {number(diag.get(d.name, d.values[0]))} IC={number(ic)}")
         elif d.kind == "cq":
-            # Integrate terminal current explicitly. A behavioral Q capacitor
-            # in ngspice 46 can start at zero charge despite an applied node IC.
-            vv, qq=np.array(d.values).reshape(-1,2).T
-            slopes=np.diff(qq)/np.diff(vv)
-            scale=float(max(slopes))
-            j=int(np.clip(np.searchsorted(vv,ic)-1,0,len(vv)-2))
-            init=(qq[j]+slopes[j]*(ic-vv[j]))/scale
-            state=node_ids.allocate("charge_"+d.name)
-            mid=node_ids.allocate("cqport_"+d.name)
-            sensor=dev_ids.allocate("cqport_"+d.name,"v")
-            xy=",".join(f"{number(q/scale)},{number(v)}" for v,q in zip(vv,qq))
-            lines.extend([f"{sensor} {nd[0]} {mid} DC 0",
-                          f"{nm} {mid} {nd[1]} V = pwl(v({state}),{xy})",
-                          f"{dev_ids.allocate('flux_'+d.name,'f')} 0 {state} {sensor} 1",
-                          f"{dev_ids.allocate('qstate_'+d.name,'c')} {state} 0 {number(scale)} IC={number(init)}"])
+            _charge_capacitor(lines, dev_ids, node_ids, d, nm, *nd[:2], ic)
         elif d.kind == "k":
             M = np.reshape(d.values, (len(d.refs), len(d.refs)))
             for j, first in enumerate(d.refs):

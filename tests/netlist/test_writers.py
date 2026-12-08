@@ -107,7 +107,7 @@ def external_native_cards():
     assert re.search(r"L1 A 0 0\.004 IC=0\.2", ng)
     assert re.search(r"L2 a_2 0 0\.009 IC=0\.0", ng)
     kval = float(re.search(r"(?im)^K\S* L1 L2 (\S+)", ng)[1])
-    assert " V = pwl(v(charge_" in ng and " I = max(" in ng
+    assert re.search(r"(?m)^b\S* 0 charge_\S+ I = pwl\(v\(a_2,0\),", ng) and " I = max(" in ng
     assert re.search(r"(?im)^e\S* \S+ 0 A 0 -2\.0", ng) and re.search(r"(?im)^f\S* A 0 v\S* 2\.0", ng)
     assert " r=0" in ng and ".tran " in ng and ng.endswith(".end\n")
     assert "M-L1-L2 -0.003" in si and "PWLC" in si and "VPWLR" in si and "N_WIND=2" in si
