@@ -192,6 +192,31 @@ void SimResult::eval_expr_row(const Alg& alg, const double* coef, double c0, std
     r_out[net->n + net->ic] += c0;
 }
 
+void SimResult::eval_piece_row(const FactoredPiece& p, const double* coef, double c0, std::vector<double>& r_out) const {
+    eval_expr_row(*p.alg, coef, c0, r_out);
+    if (!p.sliding) return;
+    std::vector<double> rb;
+    eval_expr_row(*p.alg_B, coef, c0, rb);
+    r_out.insert(r_out.end(), rb.begin(), rb.end());
+}
+
+const Matrix& SimResult::piece_Y(const FactoredPiece& p) const {
+    if (!p.sliding) return p.alg->Y;
+    std::lock_guard<std::mutex> lk(pair_mtx_);
+    auto it = pair_Y_.find(&p);
+    if (it != pair_Y_.end()) return it->second;
+    const Matrix& A = p.alg->Y;
+    const Matrix& B = p.alg_B->Y;
+    Matrix P(A.rows, 2 * A.cols, 0.0);
+    for (int32_t i = 0; i < A.rows; ++i) {
+        for (int32_t j = 0; j < A.cols; ++j) {
+            P(i, j) = A(i, j);
+            P(i, A.cols + j) = B(i, j);
+        }
+    }
+    return pair_Y_.emplace(&p, std::move(P)).first->second;
+}
+
 double SimResult::integral_expr(const double* coef, double c0) const {
     ExtrasScope extras_scope_(refine_moments(), refine_samples());
     int32_t single = single_pure_output(coef, c0);
@@ -202,7 +227,7 @@ double SimResult::integral_expr(const double* coef, double c0) const {
     std::vector<double> r;
     double acc = 0.0;
     for (const auto& p : pieces) {
-        eval_expr_row(*p->alg, coef, c0, r);
+        eval_piece_row(*p,coef, c0, r);
         acc += p->lin_one(r.data());
     }
     return acc;
@@ -223,7 +248,7 @@ double SimResult::integral_sq_expr(const double* coef, double c0) const {
     std::vector<double> r;
     double acc = 0.0;
     for (const auto& p : pieces) {
-        eval_expr_row(*p->alg, coef, c0, r);
+        eval_piece_row(*p,coef, c0, r);
         acc += p->quad_one(r.data(), nullptr);
     }
     return acc;
@@ -244,8 +269,8 @@ double SimResult::integral_prod_expr(
     std::vector<double> ra, rb;
     double acc = 0.0;
     for (const auto& p : pieces) {
-        eval_expr_row(*p->alg, coef_a, c0_a, ra);
-        eval_expr_row(*p->alg, coef_b, c0_b, rb);
+        eval_piece_row(*p,coef_a, c0_a, ra);
+        eval_piece_row(*p,coef_b, c0_b, rb);
         acc += p->quad_one(ra.data(), rb.data());
     }
     return acc;
@@ -277,7 +302,7 @@ double SimResult::energy_element(const std::string& el_name) const {
     std::vector<double> tmp;
     const int32_t np = static_cast<int32_t>(vr.size());
     for (const auto& p : pieces) {
-        p->quad_many_indexed(p->alg->Y, vr.data(), ir.data(), np, tmp);
+        p->quad_many_indexed(piece_Y(*p),vr.data(), ir.data(), np, tmp);
         for (double v : tmp) acc += v;
     }
     return acc;
@@ -304,7 +329,7 @@ void SimResult::ensure_I1() const {
     I1_.assign(n_out, 0.0);
     std::vector<double> tmp;
     for (const auto& p : pieces) {
-        p->lin_many(p->alg->Y, tmp);
+        p->lin_many(piece_Y(*p),tmp);
         for (int32_t i = 0; i < n_out; ++i) I1_[i] += tmp[i];
     }
     has_I1_ = true;
@@ -319,7 +344,7 @@ void SimResult::ensure_I2() const {
     I2_.assign(n_out, 0.0);
     std::vector<double> tmp;
     for (const auto& p : pieces) {
-        p->quad_many(p->alg->Y, nullptr, tmp);
+        p->quad_many(piece_Y(*p),nullptr, tmp);
         for (int32_t i = 0; i < n_out; ++i) I2_[i] += tmp[i];
     }
     has_I2_ = true;
@@ -340,7 +365,7 @@ void SimResult::ensure_vi() const {
     std::vector<double> tmp;
     if (npairs > 0) {
         for (const auto& p : pieces) {
-            p->quad_many_indexed(p->alg->Y, vr.data(), ir.data(), npairs, tmp);
+            p->quad_many_indexed(piece_Y(*p),vr.data(), ir.data(), npairs, tmp);
             for (int32_t i = 0; i < npairs; ++i) vi_pair_acc[i] += tmp[i];
         }
     }
@@ -450,7 +475,7 @@ void SimResult::wave(const double* coef, double c0, bool include_events,
     for (const auto& blk : samples) {
         const int32_t ns = static_cast<int32_t>(blk.t.size());
         if (ns == 0) continue;
-        eval_expr_row(*blk.alg, coef, c0, r);
+        eval_piece_row(*pieces[blk.piece_idx],coef, c0, r);
         const auto& piece = *pieces[blk.piece_idx];
         std::vector<double> dur(ns), y_blk(ns);
         for (int32_t i = 0; i < ns; ++i) dur[i] = blk.t[i] - piece.ta;
@@ -464,7 +489,7 @@ void SimResult::wave(const double* coef, double c0, bool include_events,
         double durs[2];
         double vals[2];
         for (const auto& piece : pieces) {
-            eval_expr_row(*piece->alg, coef, c0, r);
+            eval_piece_row(*piece,coef, c0, r);
             durs[0] = 0.0;
             durs[1] = piece->tb - piece->ta;
             std::memcpy(st.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
@@ -508,7 +533,7 @@ void SimResult::integral_wave(const double* coef, double c0,
     std::vector<double> tot(np + 1, 0.0);
     std::vector<double> r;
     for (size_t k = 0; k < np; ++k) {
-        eval_expr_row(*pieces[k]->alg, coef, c0, r);
+        eval_piece_row(*pieces[k],coef, c0, r);
         tot[k + 1] = tot[k] + pieces[k]->lin_one(r.data());
     }
     for (const auto& blk : samples) {
@@ -516,7 +541,7 @@ void SimResult::integral_wave(const double* coef, double c0,
             throw PwlException(PWL_ERR_PWL, "run recorded without integrals");
         }
         const auto& piece = *pieces[blk.piece_idx];
-        eval_expr_row(*blk.alg, coef, c0, r);
+        eval_piece_row(*pieces[blk.piece_idx],coef, c0, r);
         const size_t nb = blk.t.size();
         std::vector<double> dts(nb), part(nb);
         for (size_t q = 0; q < nb; ++q) dts[q] = blk.t[q] - piece.ta;
@@ -679,7 +704,7 @@ double SimResult::value(const double* coef, double c0, double t) const {
     double dt = t - piece.ta;
     std::vector<double> z_at, r;
     state_at_piece(piece, dt, z_at, nullptr);
-    eval_expr_row(*piece.alg, coef, c0, r);
+    eval_piece_row(piece, coef, c0, r);
     double val = 0.0;
     piece.output_values(r.data(), &dt, z_at.data(), 1, &val);
     return val;
@@ -709,18 +734,25 @@ PeakResult SimResult::peak_sampled(const double* coef, double c0, int32_t ncand)
     std::vector<double> tt, yy;
     std::vector<int32_t> pp;
     std::vector<double> r;
+    // the value of a row at a state: the averaged output inside a sliding segment
+    auto value_at = [&](const FactoredPiece& pc, const double* z) {
+        if (!pc.sliding) return dot_n(N, r.data(), z);
+        double v = 0.0, dummy = 0.0;
+        pc.output_values(r.data(), &dummy, z, 1, &v);
+        return v;
+    };
     for (const auto& blk : samples) {
-        eval_expr_row(*blk.alg, coef, c0, r);
+        eval_piece_row(*pieces[blk.piece_idx], coef, c0, r);
         for (size_t i = 0; i < blk.t.size(); ++i) {
             tt.push_back(blk.t[i]);
-            yy.push_back(dot_n(N, r.data(), blk.Z.row(static_cast<int32_t>(i))));
+            yy.push_back(value_at(*pieces[blk.piece_idx], blk.Z.row(static_cast<int32_t>(i))));
             pp.push_back(blk.piece_idx);
         }
     }
     for (size_t k = 0; k < pieces.size(); ++k) {
-        eval_expr_row(*pieces[k]->alg, coef, c0, r);
-        tt.push_back(pieces[k]->ta); yy.push_back(dot_n(N, r.data(), pieces[k]->za.data())); pp.push_back(static_cast<int32_t>(k));
-        tt.push_back(pieces[k]->tb); yy.push_back(dot_n(N, r.data(), pieces[k]->zb.data())); pp.push_back(static_cast<int32_t>(k));
+        eval_piece_row(*pieces[k], coef, c0, r);
+        tt.push_back(pieces[k]->ta); yy.push_back(value_at(*pieces[k], pieces[k]->za.data())); pp.push_back(static_cast<int32_t>(k));
+        tt.push_back(pieces[k]->tb); yy.push_back(value_at(*pieces[k], pieces[k]->zb.data())); pp.push_back(static_cast<int32_t>(k));
     }
     PeakResult out;
     if (tt.empty()) return out;
@@ -744,6 +776,12 @@ PeakResult SimResult::peak_sampled(const double* coef, double c0, int32_t ncand)
             seen.insert(tag);
             if (static_cast<int32_t>(seen.size()) > ncand) break;
             const auto& p = *pieces[k];
+            if (p.sliding) {
+                // (no derivative refinement inside a sliding segment: its sampled values)
+                const double v = yy[j];
+                if (sgn * v > sgn * best_v) { best_v = v; best_t = tt[j]; has_t = true; }
+                continue;
+            }
             const Alg& a = *p.alg;
             eval_expr_row(a, coef, c0, r);
             std::fill(rd.begin(), rd.end(), 0.0);
@@ -804,6 +842,27 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
     std::vector<double> r(N), rd(N);
 
     for (const auto& piece : pieces) {
+        if (piece->sliding) {
+            // the averaged output on the quadrature nodes and the ends of the segment (python: Result._peak_exact)
+            std::vector<double> r2;
+            eval_piece_row(*piece, coef, c0, r2);
+            const int32_t nq = piece->Zq.rows;
+            std::vector<double> times(static_cast<size_t>(nq) + 2), states(static_cast<size_t>(nq + 2) * N), vals(nq + 2);
+            times[0] = 0.0;
+            std::copy(piece->za.begin(), piece->za.end(), states.begin());
+            for (int32_t k = 0; k < nq; ++k) {
+                times[k + 1] = piece->tq[k];
+                std::copy(piece->Zq.row(k), piece->Zq.row(k) + N, states.begin() + static_cast<size_t>(k + 1) * N);
+            }
+            times[nq + 1] = piece->duration();
+            std::copy(piece->zb.begin(), piece->zb.end(), states.begin() + static_cast<size_t>(nq + 1) * N);
+            piece->output_values(r2.data(), times.data(), states.data(), nq + 2, vals.data());
+            for (int32_t k = 0; k < nq + 2; ++k) {
+                if (vals[k] > out.max) { out.max = vals[k]; out.t_max = piece->ta + times[k]; }
+                if (vals[k] < out.min) { out.min = vals[k]; out.t_min = piece->ta + times[k]; }
+            }
+            continue;
+        }
         const auto& a = *piece->alg;
         eval_expr_row(a, coef, c0, r);
         // rd = r @ M = r[:n] @ M_top
@@ -966,7 +1025,7 @@ std::vector<std::complex<double>> SimResult::fourier(
     double S = 0.0;
     for (size_t pi = 0; pi < np; ++pi) {
         const auto& p = *pieces[pi];
-        eval_expr_row(*p.alg, coef, c0, rows[pi]);
+        eval_piece_row(p, coef, c0, rows[pi]);
         double tau = p.duration();
         if (tau > 0.0) {
             double dot_abs = 0.0;
@@ -1009,6 +1068,31 @@ std::vector<std::complex<double>> SimResult::fourier(
         const auto& p = *pieces[pi];
         const double tau = p.duration();
         if (tau <= 0.0 || nk == 0) continue;
+        if (p.sliding) {
+            // quadrature of the averaged output over the segment (python: _SlidingPiece.fourier_terms)
+            n_eval += nk;
+            const auto& r2 = rows[pi];
+            std::vector<double> yq(p.Zq.rows, 0.0);
+            for (int32_t k = 0; k < p.Zq.rows; ++k) {
+                double ya = 0.0, yb = 0.0;
+                for (int32_t c = 0; c < N; ++c) {
+                    ya += r2[c] * p.Zq(k, c);
+                    yb += r2[N + c] * p.Zq(k, c);
+                }
+                yq[k] = (1.0 - p.lq[k]) * ya + p.lq[k] * yb;
+            }
+            for (int32_t ki = 0; ki < nk; ++ki) {
+                const double w_k = kw[ki];
+                std::complex<double> acc(0.0, 0.0);
+                for (int32_t k = 0; k < p.Zq.rows; ++k) {
+                    const double ang = -w_k * p.tq[k];
+                    acc += p.wq[k] * yq[k] * std::complex<double>(std::cos(ang), std::sin(ang));
+                }
+                const double ang0 = -w_k * (p.ta - t0);
+                out[ki + 1] += std::complex<double>(std::cos(ang0), std::sin(ang0)) * acc;
+            }
+            continue;
+        }
         const auto& a = *p.alg;
         const int32_t aid = a.id;
         n_eval += nk;
@@ -1176,6 +1260,27 @@ AuditResult SimResult::audit(double rtol) const {
 
     std::vector<double> Ij(nd, 0.0), rev(nd, 0.0), fwd(nd, 0.0), q_lin;
     for (const auto& p : pieces) {
+        if (p->sliding) {
+            // a sliding segment: each configuration of the pair over its share of the time
+            for (int which = 0; which < 2; ++which) {
+                const Alg& a = which == 0 ? *p->alg : *p->alg_B;
+                for (int32_t j = 0; j < nd; ++j) {
+                    if (!a.key[nsw + j]) continue;
+                    double q = 0.0;
+                    for (int32_t k = 0; k < p->Zq.rows; ++k) {
+                        const double w = p->wq[k] * (which == 0 ? 1.0 - p->lq[k] : p->lq[k]);
+                        q += w * dot_n(N, a.Ydi.row(j), p->Zq.row(k));
+                    }
+                    if (net->d_xq[j] < 0) {
+                        if (q < 0.0) rev[j] += -q;
+                        else fwd[j] += q;
+                    }
+                    Ij[j] = std::max(Ij[j], std::max(dot_n(N, a.Ydi.row(j), p->za.data()),
+                                                     dot_n(N, a.Ydi.row(j), p->zb.data())));
+                }
+            }
+            continue;
+        }
         const auto& a = *p->alg;
         bool any_on = false;
         for (int32_t j = 0; j < nd; ++j) if (a.key[nsw + j]) { any_on = true; break; }
@@ -1252,13 +1357,15 @@ AuditResult SimResult::audit(double rtol) const {
     };
 
     for (const auto& blk : samples) {
-        const auto& a = *blk.alg;
+        const auto& pc = *pieces[blk.piece_idx];
         for (size_t s = 0; s < blk.t.size(); ++s) {
-            chk_state(a, blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
+            chk_state(*pc.alg, blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
+            if (pc.sliding) chk_state(*pc.alg_B, blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
         }
     }
     for (const auto& p : pieces) {
         chk_state(*p->alg, p->ta, p->za.data());
+        if (p->sliding) chk_state(*p->alg_B, p->ta, p->za.data());
     }
 
     for (int32_t j = 0; j < nd; ++j) {
@@ -1290,6 +1397,27 @@ SplitResult SimResult::split(const std::string& sw_or_diode_name) const {
     int32_t ir = net->swl_irow[sw_idx];
     SplitResult out;
     for (const auto& p : pieces) {
+        if (p->sliding) {
+            // a sliding segment: each configuration of the pair over its share of the time
+            const int32_t Nn = static_cast<int32_t>(p->za.size());
+            for (int which = 0; which < 2; ++which) {
+                const Alg& a = which == 0 ? *p->alg : *p->alg_B;
+                SplitStateStats& st = a.key[sw_idx] ? out.on : out.off;
+                for (int32_t k = 0; k < p->Zq.rows; ++k) {
+                    const double w = p->wq[k] * (which == 0 ? 1.0 - p->lq[k] : p->lq[k]);
+                    double iv = 0.0, vv = 0.0;
+                    for (int32_t j = 0; j < Nn; ++j) {
+                        iv += a.Y(ir, j) * p->Zq(k, j);
+                        vv += a.Y(vr, j) * p->Zq(k, j);
+                    }
+                    st.t += w;
+                    st.int_i += w * iv;
+                    st.int_i2 += w * iv * iv;
+                    st.int_vi += w * vv * iv;
+                }
+            }
+            continue;
+        }
         const auto& a = *p->alg;
         SplitStateStats& st = a.key[sw_idx] ? out.on : out.off;
         st.t += p->duration();

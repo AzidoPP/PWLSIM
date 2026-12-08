@@ -2375,15 +2375,27 @@ int32_t pwl_result_events_data(
             if (out_is_gate) out_is_gate[i] = (ev.kind == "gate") ? 1 : 0;
             if (out_piece_idx) out_piece_idx[i] = ev.piece_idx;
             if (ns > 0) {
-                if (out_vb) std::memcpy(out_vb + i * ns, ev.v_before.data(), ns * sizeof(double));
-                if (out_ib) std::memcpy(out_ib + i * ns, ev.i_before.data(), ns * sizeof(double));
-                if (out_va) std::memcpy(out_va + i * ns, ev.v_after.data(), ns * sizeof(double));
-                if (out_ia) std::memcpy(out_ia + i * ns, ev.i_after.data(), ns * sizeof(double));
-                if (out_didt) std::memcpy(out_didt + i * ns, ev.didt_before.data(), ns * sizeof(double));
-                if (out_dvdt) std::memcpy(out_dvdt + i * ns, ev.dvdt_before.data(), ns * sizeof(double));
+                // (a 'sliding' entry has no port values: zeros)
+                auto put = [&](double* dst, const std::vector<double>& src) {
+                    if (!dst) return;
+                    if (src.size() >= ns) std::memcpy(dst + i * ns, src.data(), ns * sizeof(double));
+                    else std::fill(dst + i * ns, dst + (i + 1) * ns, 0.0);
+                };
+                put(out_vb, ev.v_before);
+                put(out_ib, ev.i_before);
+                put(out_va, ev.v_after);
+                put(out_ia, ev.i_after);
+                put(out_didt, ev.didt_before);
+                put(out_dvdt, ev.dvdt_before);
             }
             if (i > 0) os << ",";
-            os << "{\"c\":[";
+            os << "{\"k\":";
+            write_json_str(os, ev.kind);
+            if (ev.kind == "sliding") {
+                os << ",\"te\":" << std::setprecision(17) << ev.t_end << ",\"lmin\":" << ev.lam_min
+                   << ",\"lmax\":" << ev.lam_max << ",\"num\":" << (ev.numeric ? "true" : "false");
+            }
+            os << ",\"c\":[";
             for (size_t j = 0; j < ev.changes.size(); ++j) {
                 if (j > 0) os << ",";
                 os << "[";

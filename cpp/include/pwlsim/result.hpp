@@ -197,6 +197,12 @@ private:
     std::shared_ptr<const Matrix> mesh_step(const Alg& alg, double step) const;
 
     void eval_expr_row(const Alg& alg, const double* coef, double c0, std::vector<double>& r_out) const;
+    // the expression row of a piece: N long, or 2N (configuration A's row, then B's) for a sliding piece
+    void eval_piece_row(const FactoredPiece& p, const double* coef, double c0, std::vector<double>& r_out) const;
+    // the output matrix of a piece: its configuration's Y, or [Y_A | Y_B] (n_out x 2N) for a sliding piece
+    const Matrix& piece_Y(const FactoredPiece& p) const;
+    mutable std::map<const FactoredPiece*, Matrix> pair_Y_;
+    mutable std::mutex pair_mtx_;
     int32_t single_pure_output(const double* coef, double c0) const noexcept;
     std::shared_ptr<const Dyn> get_piece_dyn(const FactoredPiece& piece) const;
     void state_at_piece(const FactoredPiece& piece, double tau, std::vector<double>& z_out,

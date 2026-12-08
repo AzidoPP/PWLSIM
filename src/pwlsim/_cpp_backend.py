@@ -1605,6 +1605,11 @@ def _make_cpp_result_cls():
                 if p.get('qrr'):
                     ent['qrr'] = {str(dn): dict(Qrr=float(q['Qrr']), t_rr=float(q['t_rr']))
                                   for dn, q in p['qrr'].items()}
+                if p.get('k') == 'sliding':
+                    # a sliding segment (python record._Rec.sliding): its span and range of lam, no port values
+                    ent = dict(t=float(et[i]), kind='sliding', piece=int(ep[i]), changes=[], triggered=[],
+                               t_end=float(p['te']), lam_min=float(p['lmin']), lam_max=float(p['lmax']),
+                               numeric=bool(p['num']))
                 ev_list.append(ent)
             self.events = ev_list
 

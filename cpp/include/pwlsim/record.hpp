@@ -62,6 +62,25 @@ public:
     int32_t canon_levels = 0;
     int32_t canon_chunk = 0;
 
+    // a Filippov sliding segment (python: record._SlidingPiece): alg is configuration A, alg_B the other one of the
+    // pair; rows of expressions are 2N long (A's row, then B's: eval_piece_row); outputs are the averages
+    // (1 - lam) y_A + lam y_B, squares / products the averages of the squares / products; integrals by composite
+    // Gauss-Legendre quadrature on the nodes tq (weights wq, states Zq, lam lq) from the segment's flow
+    bool sliding = false;
+    bool numeric = false;
+    std::shared_ptr<const Alg> alg_B;
+    std::vector<double> tq, wq, lq;
+    Matrix Zq;
+    SlidingMode mode;
+    std::function<void(double, double*)> flow;
+    void init_sliding(const SlidingMode& m, std::shared_ptr<const Alg> a_B,
+                      const std::function<void(double, double*)>& fl);
+    double sliding_lam(const double* z) const { return mode.lam(z); }
+    // averaged integral / mean-square integral of pair rows (2N each; b null: square of a)
+    double sliding_lin(const double* row2N) const;
+    double sliding_quad(const double* a2N, const double* b2N) const;
+    double sliding_partial(const double* row2N, double dt) const;
+
 private:
     struct RotatedEntry {
         Matrix projection; // k x k
@@ -150,6 +169,11 @@ struct RecordedEvent {
     std::vector<double> didt_before;
     std::vector<double> dvdt_before;
     std::vector<EventQrr> qrr;
+    // a 'sliding' entry: the segment's end and the range of lam, numerically integrated or exact
+    double t_end = 0.0;
+    double lam_min = 0.0;
+    double lam_max = 0.0;
+    bool numeric = false;
 };
 
 class Recorder : public RecorderSink {
@@ -180,6 +204,10 @@ public:
                   const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) override;
 
     void on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) override;
+
+    void on_sliding(const SlidingMode& mode, const std::shared_ptr<const Alg>& a_A,
+                    const std::shared_ptr<const Alg>& a_B, double t_a, double t_b, const double* z_a,
+                    const double* z_b, const std::function<void(double, double*)>& flow) override;
 
     std::shared_ptr<const CompiledNet> net;
     std::shared_ptr<ConfigurationCache> cache;
