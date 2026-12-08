@@ -55,7 +55,7 @@ Python path taken.
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
   element, card, device parameter or run argument: the rules of `pwlsim/validate.py`, applied where the input enters
   its layer, the same on both backends; a `ValueError` as well).
-- Open engine items: `STATUS.md` in the engine worktree.
+- Open engine items: `STATUS.md` at the source tree root.
 
 ## Precision profiles of the output extras
 

@@ -1,4 +1,4 @@
-"""G1 (general-engine design D2): controlled sources as core elements.
+"""Controlled sources as core elements.
 
 Circuit.E / G / F / H write their control (a linear expression over outputs, or the SPICE forms) into the branch
 row of the source when the network is compiled (mna._Net.control_rows).  The same rows written by the public

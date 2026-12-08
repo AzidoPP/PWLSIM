@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pwlsim"
-version = "0.7.0"
+dynamic = ["version"]
 description = "Exact piecewise-linear circuit engine (pwlsim) and its device, netlist, control, analysis, small-signal, statistics and sweep layers (pwlx)"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,9 @@ dependencies = ["numpy", "scipy"]
 
 [project.optional-dependencies]
 test = ["mpmath", "psutil"]
+
+[tool.setuptools.dynamic]
+version = {attr = "pwlsim.constants.PACKAGE_VERSION"}
 
 [tool.setuptools]
 package-dir = {"" = "src"}

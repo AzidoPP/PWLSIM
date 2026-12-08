@@ -389,8 +389,8 @@ def coexisting_orbits():
     along its unstable eigenvector; methods: the plain solve (n_init 0 and 3), route='evolve', orbit='any', a 400 /
     4000-period transient, PLECS steady-state analysis (init cycles 0 / 3 / 20; Cq as the Saturable Capacitor and as
     a charge integrator with a v(q) look-up) and SIMPLIS POP (from the initial conditions, after 3 / 20 periods).
-    The plain solve and route='evolve' return the transient's orbit from every start but one: B's exact unstable
-    state, which has no side (plain small; evolve and transient large).  PLECS and SIMPLIS return the orbit their
+    The plain solve (route 'evolve') returns the transient's orbit from every start; from the unstable orbit's own
+    state the side is decided by rounding (rows 'undetermined', tests/core/test_orbit_choice.py).  PLECS and SIMPLIS return the orbit their
     own shooting iteration reaches: the unstable one from most starts within 0.03 of it, and from (0, 1.2) / (0, 1.8)
     also the large or the unstable orbit where the transient settles to the small one; warm-up periods change the
     answer without making it the transient's.  Failures are rows with orbit 'none' and the tool's message."""

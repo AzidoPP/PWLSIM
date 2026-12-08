@@ -143,8 +143,8 @@ def publish(tagged,merged,out,tagged_rechecks=None,merged_rechecks=None):
     write(out/"measurements.csv",metrics); write(out/"case_results.csv",cases)
     write(out/"spectrum.csv",spectra);write(out/"findings/evidence.csv",evidence)
     if f_replays:write(out/"findings/analytic_replay.csv",f_replays)
-    line=["# External cross-validation results","",f"The tagged engine was tested from I ({env['I'].get('commit','')[:12]}). "
-          f"The integrated engine was tested at M commit **{env['M'].get('commit','unknown')}**. "
+    line=["# External cross-validation results","",f"The tagged engine was pwlsim {env['I'].get('engine_version','unknown')}. "
+          f"The integrated engine was pwlsim **{env['M'].get('engine_version','unknown')}**. "
           "Both used the proposed writers. The integrated library was exported from Git into I's scratch directory before execution.",
           "",f"External executables reported **{env['I']['ngspice_version']}** and **SIMPLIS 8.40 Rel-20.40.0**. "
           "All measurements are from real batch executions. [Method and reproducible commands](README.md) · "

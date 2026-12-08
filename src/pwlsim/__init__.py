@@ -68,7 +68,8 @@ from .constants import (
     _SHOOT_FLOOR,
     _NI_KG, _NI_THG, _PIV_TIE, _RTOL_G, _RTOL_R, _STIFF_WARN, _THETA,
 )
-from .errors import (
+__version__ = PACKAGE_VERSION
+from .errors import (  # noqa: E402
     ChatteringError, ConsistencyError, ConvergenceError, EventDensityError, InputError,
     PWLError, SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
 )

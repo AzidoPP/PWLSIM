@@ -204,8 +204,8 @@ def part_a():
     co2 = [ln for ln in d2.text.splitlines() if ln.startswith("Co ")][0]
     check_true("project=False without x0: element initial value", co2.endswith("IC=%s" % SB.fnum(p["D"] * p["Vin"])),
                co2)
-    # pop['convergence'] is written as CONVERGENCE= on the .POP line (1.1.0; 1.0.0 refused it): SIMPLIS 8.40 accepts
-    # 1e-14 ... 1e-6 there (spice/fix_simplis/exp/x01_pop_rule.py), the bridge refuses values outside
+    # pop['convergence'] is written as CONVERGENCE= on the .POP line: SIMPLIS 8.40 accepts 1e-14 ... 1e-6 there, the
+    # bridge refuses values outside
     dconv = SB.export(ckt, T, gates, "pop", pop=dict(convergence=1e-12))
     popl = [ln for ln in dconv.text.splitlines() if ln.startswith(".POP")][0]
     check_true("pop convergence 1e-12 written on the .POP line", popl.endswith("CONVERGENCE=1e-12"), popl)

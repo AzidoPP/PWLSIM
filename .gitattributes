@@ -1,0 +1,8 @@
+# one line-end convention: LF in the repository and in the working tree
+* text=auto eol=lf
+*.dll binary
+*.so binary
+*.npz binary
+*.png binary
+*.pdf binary
+*.pkl binary

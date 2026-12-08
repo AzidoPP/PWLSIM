@@ -120,7 +120,7 @@ def test_public_elements_and_transformer_loading(check):
     """A 1:2 ideal transformer reflects a 4 ohm load as 1 ohm into a unit source."""
     c = P.Circuit()
     for name in ("E", "F", "G", "H"):
-        check.equal(hasattr(c, name), True)            # core controlled sources since G1 (tests/core/test_controlled_core.py)
+        check.equal(hasattr(c, name), True)            # core controlled sources (tests/core/test_controlled_core.py)
     try:
         c.V("time", "p", "0", lambda t: t)
     except (TypeError, ValueError):

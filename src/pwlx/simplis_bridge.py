@@ -44,7 +44,7 @@ import warnings
 
 import numpy as np
 
-__version__ = "1.1.0"
+from pwlsim.constants import PACKAGE_VERSION as __version__  # noqa: E402  (the package version)
 
 # run() defaults that a sweep can change for all runs it makes (e.g. RUN_DEFAULTS['keep_tables'] = False)
 RUN_DEFAULTS = dict(keep_tables=True)

@@ -1,9 +1,9 @@
 circuit,start,method,amplitude,orbit,note
-A,"(0, 0) (i0 0.000000, q0 0.000000)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
-A,"(0, 0) (i0 0.000000, q0 0.000000)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
+A,"(0, 0) (i0 0.000000, q0 0.000000)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 1 periods"
+A,"(0, 0) (i0 0.000000, q0 0.000000)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 1 periods"
 A,"(0, 0) (i0 0.000000, q0 0.000000)",engine route=evolve n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 1 periods"
 A,"(0, 0) (i0 0.000000, q0 0.000000)",engine orbit=any n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
-A,"(0, 0) (i0 0.000000, q0 0.000000)",engine transient 400 T,0.0724,small,last-period closure 4.8e-09
+A,"(0, 0) (i0 0.000000, q0 0.000000)",engine transient 400 T,0.0724,small,last-period closure 4.1e-10
 A,"(0, 0) (i0 0.000000, q0 0.000000)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),0.0724,small,v(b) period closure 4.8e-14
 A,"(0, 0) (i0 0.000000, q0 0.000000)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),0.0724,small,v(b) period closure 4.8e-14
 A,"(0, 0) (i0 0.000000, q0 0.000000)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),0.0724,small,v(b) period closure 4.8e-14
@@ -13,11 +13,11 @@ A,"(0, 0) (i0 0.000000, q0 0.000000)",PLECS steady-state InitCycles 20 (Cq charg
 A,"(0, 0) (i0 0.000000, q0 0.000000)",SIMPLIS POP from IC,0.0724,small,v(b) period closure 0.0e+00
 A,"(0, 0) (i0 0.000000, q0 0.000000)",SIMPLIS POP after 3 periods,0.0724,small,v(b) period closure 0.0e+00
 A,"(0, 0) (i0 0.000000, q0 0.000000)",SIMPLIS POP after 20 periods,0.0724,small,v(b) period closure 0.0e+00
-A,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
-A,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
+A,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
+A,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine route=evolve n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine orbit=any n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
-A,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine transient 400 T,0.0724,small,last-period closure 6.5e-08
+A,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine transient 400 T,0.0724,small,last-period closure 6.1e-09
 A,"(0, 1.2) (i0 0.000000, q0 1.200000)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.2687,large,v(b) period closure 1.5e-12
 A,"(0, 1.2) (i0 0.000000, q0 1.200000)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_a1_i3_a1_i3/Cq:C1' is forced to jump from 7.06508e-12 to 0. See also: PLECS Documentation > Using PLECS > Error Messages
 A,"(0, 1.2) (i0 0.000000, q0 1.200000)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),0.0724,small,v(b) period closure 4.8e-14
@@ -27,11 +27,11 @@ A,"(0, 1.2) (i0 0.000000, q0 1.200000)",PLECS steady-state InitCycles 20 (Cq cha
 A,"(0, 1.2) (i0 0.000000, q0 1.200000)",SIMPLIS POP from IC,0.0724,small,v(b) period closure 0.0e+00
 A,"(0, 1.2) (i0 0.000000, q0 1.200000)",SIMPLIS POP after 3 periods,0.0724,small,v(b) period closure 0.0e+00
 A,"(0, 1.2) (i0 0.000000, q0 1.200000)",SIMPLIS POP after 20 periods,0.0724,small,v(b) period closure 0.0e+00
-A,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
-A,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
+A,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
+A,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine route=evolve n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine orbit=any n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [], side +0, evolve 0 periods"
-A,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine transient 400 T,0.0724,small,last-period closure 8.4e-08
+A,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine transient 400 T,0.0724,small,last-period closure 7.0e-09
 A,"(0, 1.8) (i0 0.000000, q0 1.800000)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_a2_i0_a2_i0/Cq:C1' is forced to jump from -4.15767 to 0. See also: PLECS Documentation > Using PLECS > Error Messages Error: State d
 A,"(0, 1.8) (i0 0.000000, q0 1.800000)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_a2_i3_a2_i3/Cq:C1' is forced to jump from 1.15058e-12 to 0. See also: PLECS Documentation > Using PLECS > Error Messages
 A,"(0, 1.8) (i0 0.000000, q0 1.800000)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),0.0724,small,v(b) period closure 4.9e-14
@@ -41,11 +41,11 @@ A,"(0, 1.8) (i0 0.000000, q0 1.800000)",PLECS steady-state InitCycles 20 (Cq cha
 A,"(0, 1.8) (i0 0.000000, q0 1.800000)",SIMPLIS POP from IC,3.2687,large,v(b) period closure 0.0e+00
 A,"(0, 1.8) (i0 0.000000, q0 1.800000)",SIMPLIS POP after 3 periods,0.0724,small,v(b) period closure 0.0e+00
 A,"(0, 1.8) (i0 0.000000, q0 1.800000)",SIMPLIS POP after 20 periods,0.0724,small,v(b) period closure 0.0e+00
-A,"saddle (i0 -1.362188, q0 -1.143213)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side +1, evolve 26 periods"
-A,"saddle (i0 -1.362188, q0 -1.143213)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side +1, evolve 26 periods"
-A,"saddle (i0 -1.362188, q0 -1.143213)",engine route=evolve n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 131 periods"
+A,"saddle (i0 -1.362188, q0 -1.143213)",engine steady_state n_init=0,,undetermined,"start on the unstable orbit to its printed digits: the side the time evolution leaves it on is decided by rounding (differs between platforms); determined: a stable orbit, the same for the plain solve, route=evolve and the transient"
+A,"saddle (i0 -1.362188, q0 -1.143213)",engine steady_state n_init=3,,undetermined,"start on the unstable orbit to its printed digits: the side the time evolution leaves it on is decided by rounding (differs between platforms); determined: a stable orbit, the same for the plain solve, route=evolve and the transient"
+A,"saddle (i0 -1.362188, q0 -1.143213)",engine route=evolve n_init=0,,undetermined,"start on the unstable orbit to its printed digits: the side the time evolution leaves it on is decided by rounding (differs between platforms); determined: a stable orbit, the same for the plain solve, route=evolve and the transient"
 A,"saddle (i0 -1.362188, q0 -1.143213)",engine orbit=any n_init=0,3.1306,unstable,"unstable |mu| 1.3168; route newton, left [], side +0, evolve 0 periods"
-A,"saddle (i0 -1.362188, q0 -1.143213)",engine transient 400 T,0.0724,small,last-period closure 1.7e-05
+A,"saddle (i0 -1.362188, q0 -1.143213)",engine transient 400 T,,undetermined,"start on the unstable orbit to its printed digits: the side the time evolution leaves it on is decided by rounding (differs between platforms); determined: a stable orbit, the same for the plain solve, route=evolve and the transient"
 A,"saddle (i0 -1.362188, q0 -1.143213)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 4.1e-10
 A,"saddle (i0 -1.362188, q0 -1.143213)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 6.9e-14
 A,"saddle (i0 -1.362188, q0 -1.143213)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 6.9e-14
@@ -55,11 +55,11 @@ A,"saddle (i0 -1.362188, q0 -1.143213)",PLECS steady-state InitCycles 20 (Cq cha
 A,"saddle (i0 -1.362188, q0 -1.143213)",SIMPLIS POP from IC,3.1306,unstable,v(b) period closure 0.0e+00
 A,"saddle (i0 -1.362188, q0 -1.143213)",SIMPLIS POP after 3 periods,3.1306,unstable,v(b) period closure 0.0e+00
 A,"saddle (i0 -1.362188, q0 -1.143213)",SIMPLIS POP after 20 periods,3.1306,unstable,v(b) period closure 0.0e+00
-A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",engine steady_state n_init=0,3.2687,large,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side -1, evolve 78 periods"
-A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",engine steady_state n_init=3,3.2687,large,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side -1, evolve 78 periods"
+A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",engine steady_state n_init=0,3.2687,large,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 79 periods"
+A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",engine steady_state n_init=3,3.2687,large,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 79 periods"
 A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",engine route=evolve n_init=0,3.2687,large,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 79 periods"
 A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",engine orbit=any n_init=0,3.1306,unstable,"unstable |mu| 1.3168; route newton, left [], side +0, evolve 0 periods"
-A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",engine transient 400 T,3.2687,large,last-period closure 1.8e-09
+A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",engine transient 400 T,3.2687,large,last-period closure 2.1e-09
 A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 4.1e-10
 A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 4.1e-10
 A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),3.2687,large,v(b) period closure 9.4e-13
@@ -69,11 +69,11 @@ A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",PLECS steady-state InitCycles 20
 A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",SIMPLIS POP from IC,3.1306,unstable,v(b) period closure 0.0e+00
 A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",SIMPLIS POP after 3 periods,3.2687,large,v(b) period closure 0.0e+00
 A,"saddle +0.01 v (i0 -1.353314, q0 -1.153213)",SIMPLIS POP after 20 periods,3.2687,large,v(b) period closure 0.0e+00
-A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side +1, evolve 26 periods"
-A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side +1, evolve 26 periods"
+A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
+A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",engine route=evolve n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",engine orbit=any n_init=0,3.1306,unstable,"unstable |mu| 1.3168; route newton, left [], side +0, evolve 0 periods"
-A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",engine transient 400 T,0.0724,small,last-period closure 1.4e-07
+A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",engine transient 400 T,0.0724,small,last-period closure 1.4e-08
 A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 4.1e-10
 A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 4.1e-10
 A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_a5_i20_a5_i20/Cq:C1' is forced to jump from -1.3585e-12 to 0. See also: PLECS Documentation > Using PLECS > Error Messages
@@ -83,11 +83,11 @@ A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",PLECS steady-state InitCycles 20
 A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",SIMPLIS POP from IC,3.1306,unstable,v(b) period closure 0.0e+00
 A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",SIMPLIS POP after 3 periods,3.1306,unstable,v(b) period closure 0.0e+00
 A,"saddle -0.01 v (i0 -1.371061, q0 -1.133213)",SIMPLIS POP after 20 periods,0.0724,small,v(b) period closure 0.0e+00
-A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",engine steady_state n_init=0,3.2687,large,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side -1, evolve 78 periods"
-A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",engine steady_state n_init=3,3.2687,large,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side -1, evolve 78 periods"
+A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",engine steady_state n_init=0,3.2687,large,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
+A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",engine steady_state n_init=3,3.2687,large,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",engine route=evolve n_init=0,3.2687,large,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",engine orbit=any n_init=0,3.1306,unstable,"unstable |mu| 1.3168; route newton, left [], side +0, evolve 0 periods"
-A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",engine transient 400 T,3.2687,large,last-period closure 3.4e-10
+A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",engine transient 400 T,3.2687,large,last-period closure 5.0e-10
 A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_a6_i0_a6_i0/Cq:C1' is forced to jump from 0.207709 to 0. See also: PLECS Documentation > Using PLECS > Error Messages Error: State d
 A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_a6_i3_a6_i3/Cq:C1' is forced to jump from 0.00961828 to 0. See also: PLECS Documentation > Using PLECS > Error Messages Error: State
 A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),3.2687,large,v(b) period closure 1.4e-12
@@ -97,11 +97,11 @@ A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",PLECS steady-state InitCycles 20
 A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",SIMPLIS POP from IC,3.2687,large,v(b) period closure 0.0e+00
 A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",SIMPLIS POP after 3 periods,3.2687,large,v(b) period closure 0.0e+00
 A,"saddle +0.03 v (i0 -1.335567, q0 -1.173213)",SIMPLIS POP after 20 periods,3.2687,large,v(b) period closure 0.0e+00
-A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side +1, evolve 26 periods"
-A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route newton, left [|mu| 1.3168], side +1, evolve 26 periods"
+A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",engine steady_state n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
+A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",engine steady_state n_init=3,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",engine route=evolve n_init=0,0.0724,small,"stable |mu| 0.9528; route evolve, left [], side +0, evolve 27 periods"
 A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",engine orbit=any n_init=0,3.1306,unstable,"unstable |mu| 1.3168; route newton, left [], side +0, evolve 0 periods"
-A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",engine transient 400 T,0.0724,small,last-period closure 1.3e-07
+A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",engine transient 400 T,0.0724,small,last-period closure 1.1e-08
 A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 4.1e-10
 A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.1306,unstable,v(b) period closure 4.2e-10
 A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),0.0724,small,v(b) period closure 4.8e-14
@@ -111,11 +111,11 @@ A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",PLECS steady-state InitCycles 20
 A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",SIMPLIS POP from IC,3.2687,large,v(b) period closure 0.0e+00
 A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",SIMPLIS POP after 3 periods,3.2687,large,v(b) period closure 0.0e+00
 A,"saddle -0.03 v (i0 -1.388809, q0 -1.113213)",SIMPLIS POP after 20 periods,0.0724,small,v(b) period closure 0.0e+00
-B,"(0, 0) (i0 0.000000, q0 0.000000)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
-B,"(0, 0) (i0 0.000000, q0 0.000000)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
+B,"(0, 0) (i0 0.000000, q0 0.000000)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 1 periods"
+B,"(0, 0) (i0 0.000000, q0 0.000000)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 1 periods"
 B,"(0, 0) (i0 0.000000, q0 0.000000)",engine route=evolve n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 1 periods"
 B,"(0, 0) (i0 0.000000, q0 0.000000)",engine orbit=any n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
-B,"(0, 0) (i0 0.000000, q0 0.000000)",engine transient 4000 T,0.0725,small,last-period closure 5.0e-09
+B,"(0, 0) (i0 0.000000, q0 0.000000)",engine transient 4000 T,0.0725,small,last-period closure 4.4e-10
 B,"(0, 0) (i0 0.000000, q0 0.000000)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),0.0725,small,v(b) period closure 5.4e-14
 B,"(0, 0) (i0 0.000000, q0 0.000000)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),0.0725,small,v(b) period closure 5.5e-14
 B,"(0, 0) (i0 0.000000, q0 0.000000)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),0.0725,small,v(b) period closure 5.4e-14
@@ -125,11 +125,11 @@ B,"(0, 0) (i0 0.000000, q0 0.000000)",PLECS steady-state InitCycles 20 (Cq charg
 B,"(0, 0) (i0 0.000000, q0 0.000000)",SIMPLIS POP from IC,0.0725,small,v(b) period closure 0.0e+00
 B,"(0, 0) (i0 0.000000, q0 0.000000)",SIMPLIS POP after 3 periods,0.0725,small,v(b) period closure 0.0e+00
 B,"(0, 0) (i0 0.000000, q0 0.000000)",SIMPLIS POP after 20 periods,0.0725,small,v(b) period closure 0.0e+00
-B,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
-B,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
+B,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 53 periods"
+B,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 53 periods"
 B,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine route=evolve n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 53 periods"
 B,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine orbit=any n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
-B,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine transient 4000 T,0.0725,small,last-period closure 5.5e-08
+B,"(0, 1.2) (i0 0.000000, q0 1.200000)",engine transient 4000 T,0.0725,small,last-period closure 5.7e-09
 B,"(0, 1.2) (i0 0.000000, q0 1.200000)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.3125,large,v(b) period closure 6.1e-11
 B,"(0, 1.2) (i0 0.000000, q0 1.200000)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
 B,"(0, 1.2) (i0 0.000000, q0 1.200000)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
@@ -139,11 +139,11 @@ B,"(0, 1.2) (i0 0.000000, q0 1.200000)",PLECS steady-state InitCycles 20 (Cq cha
 B,"(0, 1.2) (i0 0.000000, q0 1.200000)",SIMPLIS POP from IC,,none,error: SIMPLIS 5019 Periodic Operating-Pt Analysis: Unable to find a periodic operating point after 100 attempts. Check your input file for errors. A change in the initial condition may be necessary. The voltages of the following capacitors and th
 B,"(0, 1.2) (i0 0.000000, q0 1.200000)",SIMPLIS POP after 3 periods,0.0725,small,v(b) period closure 0.0e+00
 B,"(0, 1.2) (i0 0.000000, q0 1.200000)",SIMPLIS POP after 20 periods,0.0725,small,v(b) period closure 0.0e+00
-B,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
-B,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
+B,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 79 periods"
+B,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 79 periods"
 B,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine route=evolve n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 79 periods"
 B,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine orbit=any n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [], side +0, evolve 0 periods"
-B,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine transient 4000 T,0.0725,small,last-period closure 8.1e-08
+B,"(0, 1.8) (i0 0.000000, q0 1.800000)",engine transient 4000 T,0.0725,small,last-period closure 7.7e-09
 B,"(0, 1.8) (i0 0.000000, q0 1.800000)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_b2_i0_b2_i0/Cq:C1' is forced to jump from -1.47871 to 0. See also: PLECS Documentation > Using PLECS > Error Messages Error: State d
 B,"(0, 1.8) (i0 0.000000, q0 1.800000)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_b2_i3_b2_i3/Cq:C1' is forced to jump from -6.32661e-12 to 0. See also: PLECS Documentation > Using PLECS > Error Messages
 B,"(0, 1.8) (i0 0.000000, q0 1.800000)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_b2_i20_b2_i20/Cq:C1' is forced to jump from 3.00021e-12 to 0. See also: PLECS Documentation > Using PLECS > Error Messages
@@ -153,11 +153,11 @@ B,"(0, 1.8) (i0 0.000000, q0 1.800000)",PLECS steady-state InitCycles 20 (Cq cha
 B,"(0, 1.8) (i0 0.000000, q0 1.800000)",SIMPLIS POP from IC,3.3125,large,v(b) period closure 0.0e+00
 B,"(0, 1.8) (i0 0.000000, q0 1.800000)",SIMPLIS POP after 3 periods,3.0883,unstable,v(b) period closure 0.0e+00
 B,"(0, 1.8) (i0 0.000000, q0 1.800000)",SIMPLIS POP after 20 periods,3.3125,large,v(b) period closure 0.0e+00
-B,"saddle (i0 -1.789537, q0 -0.106907)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side +1, evolve 104 periods"
-B,"saddle (i0 -1.789537, q0 -0.106907)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side +1, evolve 104 periods"
-B,"saddle (i0 -1.789537, q0 -0.106907)",engine route=evolve n_init=0,3.3125,large,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 131 periods"
+B,"saddle (i0 -1.789537, q0 -0.106907)",engine steady_state n_init=0,,undetermined,"start on the unstable orbit to its printed digits: the side the time evolution leaves it on is decided by rounding (differs between platforms); determined: a stable orbit, the same for the plain solve, route=evolve and the transient"
+B,"saddle (i0 -1.789537, q0 -0.106907)",engine steady_state n_init=3,,undetermined,"start on the unstable orbit to its printed digits: the side the time evolution leaves it on is decided by rounding (differs between platforms); determined: a stable orbit, the same for the plain solve, route=evolve and the transient"
+B,"saddle (i0 -1.789537, q0 -0.106907)",engine route=evolve n_init=0,,undetermined,"start on the unstable orbit to its printed digits: the side the time evolution leaves it on is decided by rounding (differs between platforms); determined: a stable orbit, the same for the plain solve, route=evolve and the transient"
 B,"saddle (i0 -1.789537, q0 -0.106907)",engine orbit=any n_init=0,3.0883,unstable,"unstable |mu| 1.4971; route newton, left [], side +0, evolve 0 periods"
-B,"saddle (i0 -1.789537, q0 -0.106907)",engine transient 4000 T,3.3125,large,last-period closure 3.4e-09
+B,"saddle (i0 -1.789537, q0 -0.106907)",engine transient 4000 T,,undetermined,"start on the unstable orbit to its printed digits: the side the time evolution leaves it on is decided by rounding (differs between platforms); determined: a stable orbit, the same for the plain solve, route=evolve and the transient"
 B,"saddle (i0 -1.789537, q0 -0.106907)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
 B,"saddle (i0 -1.789537, q0 -0.106907)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 9.0e-14
 B,"saddle (i0 -1.789537, q0 -0.106907)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 9.0e-14
@@ -167,11 +167,11 @@ B,"saddle (i0 -1.789537, q0 -0.106907)",PLECS steady-state InitCycles 20 (Cq cha
 B,"saddle (i0 -1.789537, q0 -0.106907)",SIMPLIS POP from IC,3.0883,unstable,v(b) period closure 0.0e+00
 B,"saddle (i0 -1.789537, q0 -0.106907)",SIMPLIS POP after 3 periods,3.0883,unstable,v(b) period closure 0.0e+00
 B,"saddle (i0 -1.789537, q0 -0.106907)",SIMPLIS POP after 20 periods,3.0883,unstable,v(b) period closure 0.0e+00
-B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",engine steady_state n_init=0,3.3125,large,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side -1, evolve 52 periods"
-B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",engine steady_state n_init=3,3.3125,large,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side -1, evolve 52 periods"
+B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",engine steady_state n_init=0,3.3125,large,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 105 periods"
+B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",engine steady_state n_init=3,3.3125,large,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 105 periods"
 B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",engine route=evolve n_init=0,3.3125,large,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 105 periods"
 B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",engine orbit=any n_init=0,3.0883,unstable,"unstable |mu| 1.4971; route newton, left [], side +0, evolve 0 periods"
-B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",engine transient 4000 T,3.3125,large,last-period closure 6.2e-10
+B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",engine transient 4000 T,3.3125,large,last-period closure 2.7e-09
 B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.7e-11
 B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
 B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_b4_i20_b4_i20/Cq:C1' is forced to jump from -1.27201e-12 to 0. See also: PLECS Documentation > Using PLECS > Error Messages
@@ -181,11 +181,11 @@ B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",PLECS steady-state InitCycles 20
 B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",SIMPLIS POP from IC,3.0883,unstable,v(b) period closure 0.0e+00
 B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",SIMPLIS POP after 3 periods,3.0883,unstable,v(b) period closure 0.0e+00
 B,"saddle +0.01 v (i0 -1.791198, q0 -0.116907)",SIMPLIS POP after 20 periods,0.0725,small,v(b) period closure 0.0e+00
-B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side +1, evolve 104 periods"
-B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side +1, evolve 104 periods"
+B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 79 periods"
+B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 79 periods"
 B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",engine route=evolve n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 79 periods"
 B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",engine orbit=any n_init=0,3.0883,unstable,"unstable |mu| 1.4971; route newton, left [], side +0, evolve 0 periods"
-B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",engine transient 4000 T,0.0725,small,last-period closure 6.6e-08
+B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",engine transient 4000 T,0.0725,small,last-period closure 5.6e-09
 B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.6e-11
 B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
 B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
@@ -195,11 +195,11 @@ B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",PLECS steady-state InitCycles 20
 B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",SIMPLIS POP from IC,3.0883,unstable,v(b) period closure 0.0e+00
 B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",SIMPLIS POP after 3 periods,3.0883,unstable,v(b) period closure 0.0e+00
 B,"saddle -0.01 v (i0 -1.787876, q0 -0.096907)",SIMPLIS POP after 20 periods,3.3125,large,v(b) period closure 0.0e+00
-B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",engine steady_state n_init=0,3.3125,large,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side -1, evolve 52 periods"
-B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",engine steady_state n_init=3,3.3125,large,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side -1, evolve 52 periods"
+B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",engine steady_state n_init=0,3.3125,large,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 53 periods"
+B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",engine steady_state n_init=3,3.3125,large,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 53 periods"
 B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",engine route=evolve n_init=0,3.3125,large,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 53 periods"
 B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",engine orbit=any n_init=0,3.0883,unstable,"unstable |mu| 1.4971; route newton, left [], side +0, evolve 0 periods"
-B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",engine transient 4000 T,3.3125,large,last-period closure 2.5e-09
+B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",engine transient 4000 T,3.3125,large,last-period closure 4.7e-09
 B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
 B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
 B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),,none,error: PLECS: Simulation error: Error: State discontinuity after switching. The voltage across capacitor 'xv_orbit_b6_i20_b6_i20/Cq:C1' is forced to jump from -1.26109e-12 to 0. See also: PLECS Documentation > Using PLECS > Error Messages
@@ -209,11 +209,11 @@ B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",PLECS steady-state InitCycles 20
 B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",SIMPLIS POP from IC,3.0883,unstable,v(b) period closure 0.0e+00
 B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",SIMPLIS POP after 3 periods,3.3125,large,v(b) period closure 0.0e+00
 B,"saddle +0.03 v (i0 -1.794520, q0 -0.136907)",SIMPLIS POP after 20 periods,3.3125,large,v(b) period closure 0.0e+00
-B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side +1, evolve 104 periods"
-B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route newton, left [|mu| 1.4971], side +1, evolve 104 periods"
+B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",engine steady_state n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 105 periods"
+B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",engine steady_state n_init=3,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 105 periods"
 B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",engine route=evolve n_init=0,0.0725,small,"stable |mu| 0.9952; route evolve, left [], side +0, evolve 105 periods"
 B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",engine orbit=any n_init=0,3.0883,unstable,"unstable |mu| 1.4971; route newton, left [], side +0, evolve 0 periods"
-B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",engine transient 4000 T,0.0725,small,last-period closure 8.0e-08
+B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",engine transient 4000 T,0.0725,small,last-period closure 7.5e-09
 B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",PLECS steady-state InitCycles 0 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
 B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",PLECS steady-state InitCycles 3 (Cq Saturable Capacitor),3.0883,unstable,v(b) period closure 3.8e-11
 B,"saddle -0.03 v (i0 -1.784554, q0 -0.076907)",PLECS steady-state InitCycles 20 (Cq Saturable Capacitor),3.3125,large,v(b) period closure 6.1e-11

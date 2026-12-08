@@ -6,7 +6,7 @@ separately; OUT / ROUTE-OUT / ENGINE-ERROR fail; SINGLE (one usable reference to
 no second engine route), NOREF (no tool value) and UNRESOLVED (the tools disagree on a discrete outcome)
 are neither passed nor failed. Error bars: tests/xval/README.md, section Acceptance rule.
 
-Tree: `cdeca3c57ce9ea69d288cccf320238a4402c79c4` (engine backend cpp); ngspice `ngspice-46 : Circuit level simulation program`; SIMPLIS `simplis (SIMetrix 8.40)`; PLECS `PLECS 5.0.6`.
+Engine backend cpp; ngspice `ngspice-46 : Circuit level simulation program`; SIMPLIS `simplis (SIMetrix 8.40)`; PLECS `PLECS 5.0.6`.
 
 ## Steps
 

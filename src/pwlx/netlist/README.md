@@ -1,6 +1,6 @@
 # Circuit netlists for pwlsim
 
-`pwlx.netlist` reads a documented SPICE-style subset, flattens hierarchy, runs time-domain or phasor analyses, and writes decks for cross-checking. Put the directory containing `pwlsim` and `pwlx` on `PYTHONPATH`. The engine and its existing NumPy/SciPy environment are sufficient.
+`pwlx.netlist` reads a documented SPICE-style subset, flattens hierarchy, runs time-domain or phasor analyses, and writes decks for cross-checking. It is part of the installed `pwlsim` package (`import pwlx.netlist`; installation: the README at the source tree root); NumPy and SciPy are its only dependencies.
 
 | Call | Returns |
 |---|---|

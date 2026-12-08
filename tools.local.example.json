@@ -3,5 +3,6 @@
   "ngspice": "<path to ngspice_con.exe>",
   "simplis": "<path to simplis.exe (<SIMetrix install>/bin)>",
   "plecs_rpc": "<PLECS XML-RPC URL, e.g. http://127.0.0.1:1080/RPC2>",
-  "plecs_server": "<path to PLECS_server.exe>"
+  "plecs_server": "<path to PLECS_server.exe>",
+  "mingw_bin": "<folder with g++.exe / cmake.exe / ninja.exe of MinGW-w64, for build.ps1 (environment PWLSIM_MINGW_BIN, else PATH)>"
 }

@@ -4,24 +4,41 @@ param(
     [switch]$Portable
 )
 
+# The MinGW-w64 tools (g++, cmake, ninja): the folder named by the environment variable PWLSIM_MINGW_BIN, else the
+# key "mingw_bin" of the tool configuration (PWLSIM_TOOLS_CONFIG, else tools.local.json at the source tree root), else
+# PATH.
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 Push-Location -LiteralPath $root
 try {
-    $mingw64 = "D:\apps\mingw64\bin"
+    $mingw = $env:PWLSIM_MINGW_BIN
+    if (-not $mingw) {
+        $config = if ($env:PWLSIM_TOOLS_CONFIG) { $env:PWLSIM_TOOLS_CONFIG } else { Join-Path $root "tools.local.json" }
+        if (Test-Path -LiteralPath $config) {
+            $value = (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).mingw_bin
+            if ($value -and -not $value.StartsWith("<")) { $mingw = $value }
+        }
+    }
     $origPath = $env:PATH
-    if (Test-Path $mingw64) {
-        $env:PATH = "$mingw64;$origPath"
+    if ($mingw) {
+        if (-not (Test-Path -LiteralPath $mingw)) { throw "MinGW folder not found: $mingw" }
+        $env:PATH = "$mingw;$origPath"
     }
 
     if ($Clean -and (Test-Path $BuildDir)) {
         Remove-Item -Recurse -Force $BuildDir
     }
 
-    $cmakeExe = if (Test-Path "$mingw64\cmake.exe") { "$mingw64\cmake.exe" } else { "cmake" }
-    $gccExe = if (Test-Path "$mingw64\gcc.exe") { "$mingw64\gcc.exe" } else { "gcc" }
-    $gxxExe = if (Test-Path "$mingw64\g++.exe") { "$mingw64\g++.exe" } else { "g++" }
-    $ninjaExe = if (Test-Path "$mingw64\ninja.exe") { "$mingw64\ninja.exe" } else { $null }
+    function Find-Tool([string]$name) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd) { return $cmd.Source }
+        return $null
+    }
+    $cmakeExe = Find-Tool "cmake.exe"
+    $gxxExe = Find-Tool "g++.exe"
+    $ninjaExe = Find-Tool "ninja.exe"
+    if (-not $cmakeExe) { throw "cmake not found (PWLSIM_MINGW_BIN, tools.local.json mingw_bin, PATH)" }
+    if (-not $gxxExe) { throw "g++ not found (PWLSIM_MINGW_BIN, tools.local.json mingw_bin, PATH)" }
 
     $cfgArgs = @(
         "-S", ".",

@@ -92,7 +92,8 @@ def results(run, xr, cover, three, steps):
     env = read(run / "environment.csv")
     if env:
         e = env[0]
-        lines += [f"Tree: `{e.get('commit', '?')}` (engine backend {e.get('backend', '?')}); ngspice "
+        lines += [f"Engine `pwlsim {e.get('engine_version', '?')}` (backend {e.get('backend', '?')}; Python "
+                  f"{e.get('python', '?')}, numpy {e.get('numpy', '?')}, scipy {e.get('scipy', '?')}); ngspice "
                   f"`{e.get('ngspice_version', '?')}`; SIMPLIS `{e.get('simplis', '?')}`; PLECS `{e.get('plecs_version', '?')}`.", ""]
     lines += ["## Steps", "", "| step | exit code | minutes | note |", "|---|---|---|---|"]
     for s in steps:
