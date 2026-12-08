@@ -1,5 +1,6 @@
 """Generate ngspice text. All exported values and signed currents use SI units."""
 import math
+import re
 from collections import defaultdict
 
 import numpy as np
@@ -539,8 +540,32 @@ def _charge_initials(deck, aliases):
     return lines
 
 
-def write_ngspice(value, *, period=None, gates=None, tran_stop=None, clock_edge_fraction=2e-5):
-    """Return a flat ngspice deck. tran_stop explicitly selects a target transient for POP data."""
+_REPEAT = re.compile(r"PWL\(([^()]*)\) r=(\S+)")
+
+
+def _explicit(law, until):
+    """A repeating PWL law 'PWL(t0 v0 ... tn vn) r=c' written as the explicit table of the same waveform up to
+    `until` (the cycle (c, tn] appended at tn, 2 tn - c, ...).  ngspice 46 stops a repeated table with 'Timestep too
+    small' at a repeat instant late in a run, the step below one ulp of the time (a sawtooth table repeated from
+    mid-cycle: at its 108th repeat, 1.095 ms, step 1.4e-19 s, with gear and trap alike); the explicit table runs (every
+    corner at its own decimal time, no repeat arithmetic)."""
+    def table(m):
+        nums = [float(x) for x in m[1].split()]
+        pts, c = list(zip(nums[::2], nums[1::2])), float(m[2])
+        tn = pts[-1][0]
+        cycle = [(t - c, v) for t, v in pts if t > c]
+        out, k = list(pts), 0
+        while out[-1][0] < until:
+            out.extend((tn + k * (tn - c) + tau, v) for tau, v in cycle)
+            k += 1
+        return "PWL(" + " ".join(f"{number(t)} {number(v)}" for t, v in out) + ")"
+    return _REPEAT.sub(table, law)
+
+
+def write_ngspice(value, *, period=None, gates=None, tran_stop=None, clock_edge_fraction=2e-5, explicit_until=None):
+    """Return a flat ngspice deck. tran_stop explicitly selects a target transient for POP data.  explicit_until
+    (seconds): every repeating PWL (r=) of the deck -- source tables, clocks, gate and window waves -- is written as
+    its explicit table up to that time (_explicit)."""
     steady = isinstance(value, Deck) and bool(value.analysis) and value.analysis.kind == "steady"
     if steady:
         # the periodic steady state the tool approaches by a long transient: held aperiodic sources are DC at
@@ -732,4 +757,6 @@ def write_ngspice(value, *, period=None, gates=None, tran_stop=None, clock_edge_
     if a and a.kind == "ac":
         mode, count, lo, hi = target_grid(a, "ngspice")
         lines.append(f".ac {mode.lower()} {count} {number(lo)} {number(hi)}")
+    if explicit_until is not None:
+        lines = [_explicit(line, float(explicit_until)) for line in lines]
     return "\n".join([*lines, ".end", ""])

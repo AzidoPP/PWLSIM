@@ -198,8 +198,36 @@ def target_diagnostics():
     return 0
 
 
+def ngspice_explicit_repeats():
+    """explicit_until writes every repeating PWL (a sawtooth source table repeated from mid-cycle, a clock) as its
+    explicit table: no r= left, the same waveform as the repeating law up to that time"""
+    text=("Vr s 0 PWL(0 0 10u 1) R=0\nRload s 0 1\nAck CLOCK 10u 0 0.5\nAq LATCH ack apk\n"
+          "Apk COMP s 0 VT=0.5 VH=0.01\nS1 s 0 aq msw\n.model msw SW(ron=1 roff=1meg)\n.period 10u\n.tran 2.2m")
+    d=elaborate(parse(text))
+    until=2.2e-3
+    rep,exp=logical(write_ngspice(d)),logical(write_ngspice(d,explicit_until=until))
+    assert not any(" r=" in l for l in exp), [l for l in exp if " r=" in l]
+    laws=[(a,b) for a,b in zip(rep,exp) if " r=" in a]
+    assert len(laws)>=2 and len(rep)==len(exp), (len(laws),len(rep),len(exp))
+    times=np.linspace(0.,until,20011)
+    worst=0.
+    for a,b in laws:
+        xy=list(map(float,re.search(r"PWL\(([^)]+)\)",a)[1].split()))
+        r=float(re.search(r"r=(\S+)",a)[1])
+        tt,yy=np.array(xy[::2]),np.array(xy[1::2])
+        local=np.where(times<=tt[-1],times,r+(times-r)%(tt[-1]-r))
+        xe=list(map(float,re.search(r"PWL\(([^)]+)\)",b)[1].split()))
+        te,ye=np.array(xe[::2]),np.array(xe[1::2])
+        assert te[-1]>=until and np.all(np.diff(te)>0)
+        # equal up to the rounding of the times (a few ulp of `until`) on the steepest ramp of the law
+        slope=np.max(np.abs(np.diff(yy)/np.diff(tt)))
+        tol=slope*8*np.finfo(float).eps*until
+        worst=max(worst,close(np.interp(times,te,ye),np.interp(local,tt,yy),scale=1.,tol=tol))
+    return worst
+
+
 TESTS=[foreign_pulse_shapes,foreign_sine_and_pwl,ngspice_recovery_law,ngspice_ideal_contacts,
-       reserved_node_and_control_sensor,differential_charge_ic,target_diagnostics]
+       reserved_node_and_control_sensor,differential_charge_ic,target_diagnostics,ngspice_explicit_repeats]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))
