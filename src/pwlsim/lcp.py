@@ -410,8 +410,15 @@ def _criss_cross(problem, z, start, resolution):
                 stats.pivots += 1
                 continue
             if status == ST_SINGULAR:
-                # no pair state within two pivots makes it regular: the singularity is not the pairs' (a loop of
-                # ideal switches, a source loop): the configuration's own SingularConfigError names its elements
+                # no pair state within two pivots makes it regular (e.g. an inductor current that a chain of ideal
+                # diodes carries: every configuration with one of them open is a cut-set): the configurations of all
+                # pairs by fewest changes (_search); only when none of them is consistent the singularity is not the
+                # pairs' (a loop of ideal switches, a source loop) and the configuration's own SingularConfigError names
+                # its elements
+                if 0 < nd <= LCP_SEARCH_PAIRS:
+                    found = _search(problem, z, key, list(range(nd)), resolution)
+                    if found is not None:
+                        return found
                 try:
                     problem.lookup(key)
                 except SingularConfigError as err:

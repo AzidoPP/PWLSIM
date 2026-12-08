@@ -288,8 +288,19 @@ public:
                     continue;
                 }
                 if (ev.status == ST_SINGULAR) {
-                    // no pair state within two pivots makes it regular: the singularity is not the pairs' (python
-                    // lcp._criss_cross): the configuration's own SingularConfigError names its elements
+                    // no pair state within two pivots makes it regular (python lcp._criss_cross): the configurations
+                    // of all pairs by fewest changes; only when none is consistent the singularity is not the pairs'
+                    // and the configuration's own SingularConfigError names its elements
+                    if (nd > 0 && nd <= LCP_SEARCH_PAIRS) {
+                        std::vector<int32_t> all(nd);
+                        std::iota(all.begin(), all.end(), 0);
+                        ConfigKey k2;
+                        const Evaluation* ev2 = nullptr;
+                        if (search(key, all, resolution, k2, &ev2)) {
+                            *out_ev = ev2;
+                            return k2;
+                        }
+                    }
                     try {
                         p_.cache->lookup(key);
                     } catch (const PwlException& e) {
