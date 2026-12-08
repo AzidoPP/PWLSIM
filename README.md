@@ -113,8 +113,9 @@ border and only one-sided monodromies exist: `sides` lists each side's multiplie
 side whose derivative grows without bound has multiplier inf).  No border in reach: the orbit's own monodromy.  Sides that agree within the resolution of the one-sided derivatives are one
 smooth orbit; otherwise the label is the sides' common class when both agree (`'stable'`, `'neutral'`,
 `'unstable'`) and `'grazing'` when they differ or one is undetermined.  A side whose probe runs cannot start (no
-admissible start state there) is listed as `'inadmissible'` and left out of the class.  Acceptable: `'stable'`, `'neutral'`, or
-`'grazing'` with every side stable or neutral.  Without `nper`, an evolution that settles on a period-k pattern instead returns that
+admissible start state there) is listed as `'inadmissible'` and left out of the class.  Acceptable: `'stable'`,
+`'neutral'`, or `'grazing'` with no growing side (every side stable, neutral, undetermined -- no one-sided Jacobian
+there -- or inadmissible).  Without `nper`, an evolution that settles on a period-k pattern instead returns that
 period-k orbit (`info['attractor']`, e.g. `'period-4'` of a peak-current loop above D = 0.5).  No acceptable orbit and no pattern
 within `max_transient` periods: `UnstableOrbitError` (a `ConvergenceError`) naming the orbits met (grazing ones by
 their one-sided multipliers) and the evidence: `attractor='drift'` (the state advances by one increment per period)

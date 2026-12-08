@@ -1303,10 +1303,12 @@ def border_candidates_at_start(guards, n, sc, generators):
 def orbit_acceptable(fl):
     """whether a plain solve may return an orbit of this stability report: stable or neutral; on a border
     ('grazing': one-sided derivatives that differ beyond their resolution) exactly when every side is stable or
-    neutral (a side with a growing direction is left by arbitrarily small perturbations on that side; an
-    undetermined side is not known to hold the orbit; an inadmissible side has no start state to leave by)"""
+    neutral, undetermined or inadmissible (a side with a growing direction is left by arbitrarily small
+    perturbations on that side; an undetermined side -- no one-sided Jacobian there, e.g. a pending action whose
+    timing the probe changes -- gives no evidence of growth and does not decide; an inadmissible side has no start
+    state to leave by)"""
     if fl['stability'] == 'grazing':
-        return all(s_['stability'] in ('stable', 'neutral', 'inadmissible') for s_ in fl['sides'])
+        return all(s_['stability'] in ('stable', 'neutral', 'undetermined', 'inadmissible') for s_ in fl['sides'])
     return fl['stability'] != 'unstable'
 
 
@@ -1348,8 +1350,10 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
     N_ = len(X)
     S = np.asarray(sc, float)[:N_]
     rho = BORDER_PROBE_TOLERANCES * tol
+    reach = []          # per direction: its candidate's distance (None: the fixed direction, no record)
     if candidates is None:
         dirs = [probe_direction(n, S, cons_x, held, fixed)]
+        reach = [None]
     else:
         # the borders the orbit's own record shows within the probe radius (border_candidates), nearest first
         # A candidate is probed only when the probe along its direction (the gradient with the start constraints and
@@ -1372,13 +1376,16 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
                 continue
             if not any(np.allclose(w, w0) or np.allclose(w, -w0) for w0 in dirs):
                 dirs.append(w)
+                reach.append(dist)
     d = None
-    for u in dirs:
+    d_reach = None
+    for k_, u in enumerate(dirs):
         d_ = np.zeros(N_)
         d_[:n] = rho * S[:n] * u
         plus, minus = probe(X + d_, False), probe(X - d_, False)
         if (plus is not None and plus[0] != sig0) or (minus is not None and minus[0] != sig0):
             d = d_
+            d_reach = reach[k_] if k_ < len(reach) else None
             break
     if d is None:
         if not nonsmooth:
@@ -1421,9 +1428,9 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
                 J = (r_ * Ji - Jo) / (r_ - 1.0)
                 # resolution of the one-sided derivative: the correction the extrapolation made to the inner probe
                 res.append(float(np.max(np.abs(scaled(J - Ji)))))
-            elif inner[0] == sig0:
-                # the border lies between the probes (the inner one still in the orbit's pattern): the side beyond
-                # it is the outer probe's
+            elif inner[0] == sig0 and d_reach is not None:
+                # a border from the orbit's record that the inner probe did not cross (the band of the instant moves
+                # the crossing out, or the border lies between the probes): the side beyond it is the outer probe's
                 J = Jo
                 res.append(0.0)
             else:

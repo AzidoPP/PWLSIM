@@ -460,7 +460,8 @@ std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::p
 bool orbit_acceptable(const FloquetSummary& f) {
     if (f.stability == "grazing") {
         for (const auto& s_ : f.sides) {
-            if (s_.stability != "stable" && s_.stability != "neutral" && s_.stability != "inadmissible") return false;
+            if (s_.stability != "stable" && s_.stability != "neutral" && s_.stability != "undetermined" &&
+                s_.stability != "inadmissible") return false;
         }
         return true;
     }
@@ -508,6 +509,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
     // python classify_orbit: the borders of the orbit's own record (nearest first) or, without a record, the fixed
     // pseudo-random direction
     std::vector<std::vector<double>> dirs;
+    std::vector<double> reach;           // per direction: its candidate's distance (empty: the fixed direction)
     if (!candidates) {
         dirs.push_back(probe_direction(n, sc, cons_x, held, fixed));
     } else {
@@ -543,7 +545,10 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
                 }
                 if (same || opp) { dup = true; break; }
             }
-            if (!dup) dirs.push_back(std::move(w));
+            if (!dup) {
+                dirs.push_back(std::move(w));
+                reach.push_back(cv.dist);
+            }
         }
     }
     std::vector<double> d(static_cast<size_t>(N_), 0.0);
@@ -553,13 +558,16 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
         return Y;
     };
     bool found = false;
-    for (const auto& u : dirs) {
+    bool by_record = false;              // the border found along a candidate of the orbit's record
+    for (size_t k_ = 0; k_ < dirs.size(); ++k_) {
+        const auto& u = dirs[k_];
         std::fill(d.begin(), d.end(), 0.0);
         for (int32_t i = 0; i < n; ++i) d[i] = rho * sc[i] * u[i];
         const BorderProbe<Sig> plus = probe(shifted(1.0), false), minus = probe(shifted(-1.0), false);
         // a probe whose run fails gives no evidence of a border
         if ((plus.ok && !(plus.sig == sig0)) || (minus.ok && !(minus.sig == sig0))) {
             found = true;
+            by_record = k_ < reach.size();
             break;
         }
     }
@@ -625,9 +633,10 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
                 for (int32_t j = 0; j < J.cols; ++j) J(i, j) = (r_ * inner.J(i, j) - outer.J(i, j)) / (r_ - 1.0);
             }
             res[k] = scaled_diff(J, inner.J);
-        } else if (inner.sig == sig0) {
-            // the border lies between the probes (the inner one still in the orbit's pattern): the side beyond it is
-            // the outer probe's (python classify_orbit)
+        } else if (inner.sig == sig0 && by_record) {
+            // a border from the orbit's record that the inner probe did not cross (the band of the instant moves the
+            // crossing out, or the border lies between the probes): the side beyond it is the outer probe's (python
+            // classify_orbit)
             J = outer.J;
             res[k] = 0.0;
         } else {
