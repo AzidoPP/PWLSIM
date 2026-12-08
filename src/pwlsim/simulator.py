@@ -514,7 +514,7 @@ class Simulator:
     near_ideal = True      # near-ideal diode tolerances (_NI_* constants); False: the plain _RTOL_G tolerances
     _ss_mode0 = 'newton'   # initial mode of steady_state ('newton', 'ptc' or 'picard'; private)
     _ss_subharmonic = True  # a failed steady_state checks the transient for a period-k pattern
-    steady_start = 'direct'  # steady_state: 'settled' = Newton from a settled switching pattern (plain
+    steady_start = 'direct'  # steady_state route 'newton': 'settled' = Newton from a settled switching pattern (plain
                            # periods until two consecutive periods visit the same configurations in the same order,
                            # again when an accepted iterate changes the pattern; quantities conserved along the
                            # settled pattern are held); 'direct' = Newton at once (the default: production ladders of

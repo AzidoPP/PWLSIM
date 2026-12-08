@@ -47,13 +47,17 @@ constexpr double BORDER_EQUAL_RTOL = 1e-6;
 
 // python periodic.probe_direction
 std::vector<double> probe_direction(int32_t n, const std::vector<double>& sc, const Matrix* cons_x,
-                                    const Matrix* held) {
+                                    const Matrix* held, const std::vector<char>& fixed) {
     std::vector<double> v(static_cast<size_t>(n));
     uint64_t st = 0x2545F4914F6CDD1DULL;
     for (int32_t i = 0; i < n; ++i) {
         st = st * 6364136223846793005ULL + 1442695040888963407ULL;
         v[i] = (static_cast<double>(st >> 11) * 0x1.0p-53) * 2.0 - 1.0;
     }
+    auto zero_fixed = [&]() {
+        for (int32_t i = 0; i < n && i < static_cast<int32_t>(fixed.size()); ++i) if (fixed[i]) v[i] = 0.0;
+    };
+    zero_fixed();
     int32_t m = 0;
     for (const Matrix* C : {cons_x, held}) if (C && C->rows > 0) m += C->rows;
     if (m > 0 && n > 0) {
@@ -77,11 +81,31 @@ std::vector<double> probe_direction(int32_t n, const std::vector<double>& sc, co
                 for (int32_t j = 0; j < n; ++j) v[j] -= dot * Vt(static_cast<int32_t>(k), j);
             }
         }
+        zero_fixed();
     }
     double mx = 0.0;
     for (double x : v) mx = std::max(mx, std::abs(x));
     if (mx > 0.0) for (double& x : v) x /= mx;
     return v;
+}
+
+// python periodic.start_rows: the constraint rows of the start configuration (null without) and the states that
+// enter one of its guards resting at zero at the start state z (added to fixed)
+const Matrix* start_rows(const Alg& a, const std::vector<double>& z, int32_t n, std::vector<char>& fixed) {
+    const int32_t ne = a.Cev.rows;
+    for (int32_t i = 0; i < ne; ++i) {
+        const double* c = a.Cev.row(i);
+        const double* ca = a.Cabs.row(i);
+        double g = 0.0, s = 0.0;
+        for (int32_t j = 0; j < a.Cev.cols; ++j) {
+            g += c[j] * z[j];
+            s += ca[j] * std::abs(z[j]);
+        }
+        if (std::abs(g) <= RESOLUTION_RELATIVE_TOLERANCE * s) {
+            for (int32_t j = 0; j < n; ++j) if (c[j] != 0.0) fixed[j] = 1;
+        }
+    }
+    return (a.cons.valid && a.cons.x.rows > 0) ? &a.cons.x : nullptr;
 }
 
 // python periodic.orbit_acceptable
@@ -126,9 +150,9 @@ struct BorderProbe {
 template <class Sig, class Report, class Probe>
 FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, const std::vector<double>& X,
                               int32_t n, const std::vector<double>& sc, double tol, Report report, Probe probe,
-                              const Matrix* cons_x, const Matrix* held) {
+                              const Matrix* cons_x, const Matrix* held, const std::vector<char>& fixed) {
     const int32_t N_ = static_cast<int32_t>(X.size());
-    const auto u = probe_direction(n, sc, cons_x, held);
+    const auto u = probe_direction(n, sc, cons_x, held, fixed);
     const double rho = BORDER_PROBE_TOLERANCES * tol;
     std::vector<double> d(static_cast<size_t>(N_), 0.0);
     for (int32_t i = 0; i < n; ++i) d[i] = rho * sc[i] * u[i];
@@ -138,7 +162,8 @@ FloquetSummary classify_orbit(const Matrix* J0, bool rough, const Sig& sig0, con
         return Y;
     };
     const BorderProbe<Sig> plus = probe(shifted(1.0), false), minus = probe(shifted(-1.0), false);
-    if (!rough && plus.ok && minus.ok && plus.sig == sig0 && minus.sig == sig0 && J0) return report(*J0);
+    // a probe whose run fails gives no evidence of a border
+    if (!rough && J0 && (!plus.ok || plus.sig == sig0) && (!minus.ok || minus.sig == sig0)) return report(*J0);
     auto scaled_max = [&](const Matrix& J) {
         double m = 0.0;
         for (int32_t i = 0; i < J.rows; ++i) {
@@ -1275,11 +1300,17 @@ struct DrivenCtx {
         for (const auto& pa : oo.pend_end) ps0.emplace_back(pa.gate, pa.value);
         const BorderSig sig0{oo.oo.pattern, oo.key_next, oo.gv_next, ps0};
         auto a = cache.lookup(oo.oo.key_start);
-        const Matrix* cons = (a->cons.valid && a->cons.x.rows > 0) ? &a->cons.x : nullptr;
+        std::vector<double> z0(oo.oo.z);
+        for (int32_t i = 0; i < n; ++i) z0[i] = oo.X_start[i];
+        std::vector<char> fixed(static_cast<size_t>(n), 0);
+        for (int32_t i = 0; i < n && i < static_cast<int32_t>(net.x_kind_code.size()); ++i) {
+            fixed[i] = net.x_kind_code[i] == 6 ? 1 : 0;      // generator states
+        }
+        const Matrix* cons = start_rows(*a, z0, n, fixed);
         const Matrix* held = (oo.hold && oo.hold->C.rows > 0) ? &oo.hold->C : nullptr;
         oo.floquet = classify_orbit(J0, rough, sig0, oo.X_start, n, oo.sc, popts.tol, report,
                                     [&](const std::vector<double>& XX, bool j_) { return probe_map(oo, XX, j_); },
-                                    cons, held);
+                                    cons, held, fixed);
         oo.has_floquet = true;
         return oo.floquet;
     }
@@ -3738,9 +3769,15 @@ PeriodicOutput solve_section_core(
         for (const auto& pa : o.pe) ps0.emplace_back(pa.gate, pa.value);
         const BorderSig sig0{o.oo.pattern, o.key, o.oo.gv, ps0};
         auto a0 = cache->lookup(o.oo.key_start);
-        const Matrix* cons = (a0->cons.valid && a0->cons.x.rows > 0) ? &a0->cons.x : nullptr;
+        std::vector<double> z0(o.oo.z);
+        for (int32_t i = 0; i < n; ++i) z0[i] = o.X_start[i];
+        std::vector<char> fixed(static_cast<size_t>(n), 0);
+        for (int32_t i = 0; i < n && i < static_cast<int32_t>(net.x_kind_code.size()); ++i) {
+            fixed[i] = net.x_kind_code[i] == 6 ? 1 : 0;      // generator states
+        }
+        const Matrix* cons = start_rows(*a0, z0, n, fixed);
         const auto fl = classify_orbit(o.has_J ? &o.J : nullptr, o.oo.jac_bad || o.oo.jac_nonsmooth, sig0, o.X_start,
-                                       n, o.sc, popts.tol, report, probe, cons, nullptr);
+                                       n, o.sc, popts.tol, report, probe, cons, nullptr, fixed);
         floquet_report(fl, info);
         if (!popts.orbit_any && !orbit_acceptable(fl)) {
             // python periodic.record_section_solution: refused, the orbit carried by the error

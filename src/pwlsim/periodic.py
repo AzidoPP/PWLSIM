@@ -1,6 +1,6 @@
 import numpy as np
 import warnings
-from .constants import INF, MACHINE_EPSILON, _SHOOT_FLOOR
+from .constants import INF, MACHINE_EPSILON, RESOLUTION_RELATIVE_TOLERANCE, _SHOOT_FLOOR
 from .conserved import conservation_graph, held_quantities
 from .errors import (
     ConvergenceError, EventDensityError, InputError, PWLError, StructureError, SymmetryError, UnstableOrbitError,
@@ -465,6 +465,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         n_init, (x0, key0, gv0, pending0, suppress0), settled)
     products = shoot.products
 
+    generator_states = np.array([k_ == 'G' for k_ in net.x_kind], bool)
+
     def probe(XX, jac_, oo):
         """(signature, J or None) of the map at XX from the discrete start of oo (classify_orbit); the run does not
         move the running state maxima of the solve"""
@@ -499,8 +501,11 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             J0 = None if oo['jac_bad'] else jac(oo)
             sig0 = (oo['pattern'], tuple(oo['key_next']), np.asarray(oo['gv_next'], np.int8).tobytes(),
                     tuple((gi, v) for (_, gi, v, _) in oo['pend_end']))
-            fl = classify_orbit(J0, rough, sig0, np.asarray(oo['X_start'], float), n, oo['sc'], tol, report,
-                                lambda XX, j_: probe(XX, j_, oo), shoot.constraint_rows(oo['key_start']), held_)
+            Xs_ = np.asarray(oo['X_start'], float)
+            z0 = np.concatenate([Xs_[:n], np.asarray(oo['z'], float)[n:]])
+            rows, resting = start_rows(shoot.lookup(oo['key_start']), z0, n)
+            fl = classify_orbit(J0, rough, sig0, Xs_, n, oo['sc'], tol, report, lambda XX, j_: probe(XX, j_, oo),
+                                rows, held_, generator_states | resting)
             oo['floquet_J'] = fl.pop('_J_worst', None)
             oo['floquet'] = fl
         return oo['floquet']
@@ -724,10 +729,13 @@ def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, s
     if o.get('J') is not None or o['jac_bad']:
         sig0 = (o['pattern'], tuple(o['key']), np.asarray(o['gv'], np.int8).tobytes(),
                 tuple((gi, v) for (_, gi, v, _) in o['pe']))
+        Xs_ = np.asarray(o['X_start'], float)
+        z0 = np.concatenate([Xs_[:n], np.asarray(o['z'], float)[n:]])
+        rows, resting = start_rows(shoot.lookup(o['key_start']), z0, n)
         o['floquet'] = classify_orbit(
-            o.get('J'), bool(o['jac_bad'] or o.get('jac_nonsmooth', False)), sig0, np.asarray(o['X_start'], float),
-            n, o['sc'], tol, lambda J_: floquet_report(np.asarray(J_), o['sc'], shoot.products), probe,
-            shoot.constraint_rows(o['key_start']))
+            o.get('J'), bool(o['jac_bad'] or o.get('jac_nonsmooth', False)), sig0, Xs_, n, o['sc'], tol,
+            lambda J_: floquet_report(np.asarray(J_), o['sc'], shoot.products), probe, rows, None,
+            np.array([k_ == 'G' for k_ in net.x_kind], bool) | resting)
         o['floquet'].pop('_J_worst', None)
     return record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outcomes, discrete, shoot,
         policy, make_result, (hist, ehist, cnt), (now, t_start, sj0, tol, record, nsamp, t_max, si, nper, orbit))
@@ -958,15 +966,18 @@ BORDER_SINGULAR_GROWTH = 2.0     # |J_inner| / |J_outer| above it: the one-sided
 BORDER_EQUAL_RTOL = 1e-6         # one-sided Jacobians equal to this (scaled, relative): the map is smooth across
 
 
-def probe_direction(n, sc, cons_x=None, held=None):
+def probe_direction(n, sc, cons_x=None, held=None, fixed=None):
     """the fixed probe direction of the border test in the scaled coordinates x / sc: a pseudo-random vector (a 64-bit
-    linear congruential sequence, the same in both backends) with the scaled constraint rows of the start
-    configuration (C' dx = 0) and the held quantities removed, max norm 1"""
+    linear congruential sequence, the same in both backends), 0 on the fixed states (the generator states of the
+    time-varying sources: their waveform is an input, not a state of the circuit to perturb), with the scaled
+    constraint rows of the start configuration (C' dx = 0) and the held quantities removed, max norm 1"""
     v = np.empty(n)
     s = 0x2545F4914F6CDD1D
     for i in range(n):
         s = (s * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
         v[i] = ((s >> 11) * 2.0 ** -53) * 2.0 - 1.0
+    if fixed is not None:
+        v[np.asarray(fixed, bool)[:n]] = 0.0
     rows = []
     S = np.asarray(sc, float)[:n]
     for C in (cons_x, held):
@@ -977,8 +988,27 @@ def probe_direction(n, sc, cons_x=None, held=None):
         _, sv, Vt = np.linalg.svd(C, full_matrices=False)
         B = Vt[sv > (sv[0] if sv.size else 0.0) * 1e-12]
         v = v - B.T @ (B @ v)
+        if fixed is not None:
+            v[np.asarray(fixed, bool)[:n]] = 0.0
     m = float(np.max(np.abs(v))) if n else 0.0
     return v / m if m > 0.0 else v
+
+
+def start_rows(a, z, n):
+    """what the probe direction of the border test keeps fixed at the start of the map: (rows, resting) with rows the
+    constraint rows of the start configuration a (C' dx = 0; a probe off them is projected back by the start) and
+    resting the states that enter a guard of a which is zero at the start state z within the resolution band
+    RESOLUTION_RELATIVE_TOLERANCE of its terms (the start rests on that boundary: a perturbation of any size across
+    it changes the configuration of the start instant -- a property of the shooting origin, not a border of the
+    orbit's map -- so these states are not probed)"""
+    rows = np.asarray(a.cons_x, float)[:, :n] if a.cons_x is not None and a.cons_x.shape[0] else None
+    resting = np.zeros(n, bool)
+    if a.Cev.shape[0]:
+        g = a.Cev @ z
+        sel = np.abs(g) <= RESOLUTION_RELATIVE_TOLERANCE * (a.Cabs @ np.abs(z))
+        if sel.any():
+            resting = np.any(a.Cev[sel][:, :n] != 0.0, axis=0)
+    return rows, resting
 
 
 def orbit_acceptable(fl):
@@ -1005,15 +1035,16 @@ def note_grazing(seen, fl):
         seen.append(v)
 
 
-def classify_orbit(J0, rough, sig0, X, n, sc, tol, report, probe, cons_x=None, held=None):
+def classify_orbit(J0, rough, sig0, X, n, sc, tol, report, probe, cons_x=None, held=None, fixed=None):
     """stability report of a converged orbit X (Newton unknowns: states, then pending action times) with the border
     test.  J0: the exact monodromy of the realized pattern sig0 (None: not available); rough: the realized run had
     a tangent guard or simultaneous events whose orders disagree.  report(J) -> floquet_report dict; probe(X', jac)
     -> (signature, J or None) of the map at X' (None when the run fails).
 
     The map is probed at X +- d, d = BORDER_PROBE_TOLERANCES tol sc u (u: probe_direction, states only).  Both
-    probes in the pattern of X (and the realized run smooth): the orbit is inside its piece to its own resolution,
-    the report of J0.  Otherwise it is on a border: each side's Jacobian is the limit of the exact Jacobian of the
+    probes in the pattern of X (a probe whose run raises an engine error counts as no evidence) and the realized run
+    smooth: the orbit is inside its piece to its own resolution, the report of J0.  Otherwise it is on a border: each
+    side's Jacobian is the limit of the exact Jacobian of the
     map at X + s d' as d' -> 0 on that side, extrapolated from d' = d and d / BORDER_INNER_RATIO in sqrt(|d'|) (the
     duration of a contact grows as the square root of its depth); a side whose Jacobian grows by more than
     BORDER_SINGULAR_GROWTH between the two probes has an unbounded derivative (multiplier inf).  Sides equal to
@@ -1022,13 +1053,13 @@ def classify_orbit(J0, rough, sig0, X, n, sc, tol, report, probe, cons_x=None, h
     decides whether a plain solve returns it."""
     N_ = len(X)
     S = np.asarray(sc, float)[:N_]
-    u = probe_direction(n, S, cons_x, held)
+    u = probe_direction(n, S, cons_x, held, fixed)
     rho = BORDER_PROBE_TOLERANCES * tol
     d = np.zeros(N_)
     d[:n] = rho * S[:n] * u
     plus, minus = probe(X + d, False), probe(X - d, False)
-    if not rough and plus is not None and minus is not None and plus[0] == sig0 and minus[0] == sig0 \
-            and J0 is not None:
+    # a probe whose run fails gives no evidence of a border
+    if not rough and J0 is not None and (plus is None or plus[0] == sig0) and (minus is None or minus[0] == sig0):
         return report(J0)
 
     def scaled(J):

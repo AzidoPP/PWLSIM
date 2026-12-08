@@ -1,4 +1,4 @@
-﻿"""A periodic steady state of a circuit with a conserved quantity holds that quantity at the value of the user's
+"""A periodic steady state of a circuit with a conserved quantity holds that quantity at the value of the user's
 initial state, on both backends.
 
 The period map of a circuit with a node group no element can carry current into (in the configurations the orbit
@@ -51,7 +51,8 @@ def _solve(ckt, gates, be, x0, start=None):
     sim = P.Simulator(ckt, T, gates, backend=be)
     if start is not None:
         sim.steady_start = start          # 'settled' / 'direct'
-    r = sim.steady_state(tol=1e-9, x0=x0)
+    # the settled start is a start mode of route 'newton' (the time evolution of route 'evolve' settles by itself)
+    r = sim.steady_state(tol=1e-9, x0=x0, route='newton' if start == 'settled' else None)
     other = 'cpp' if be == 'python' else 'python'
     assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % be
     return sim, r
