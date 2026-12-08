@@ -61,6 +61,15 @@ def attempt(fn, *a, **k):
         return None, '%s: %s' % (type(e).__name__, str(e)[:240])
 
 
+def raised(fn, *a, **k):
+    """the exception fn(*a, **k) raises, else None"""
+    try:
+        fn(*a, **k)
+    except Exception as e:  # noqa
+        return e
+    return None
+
+
 # =============================================================================================
 # circuits (same topology as the verification scripts)
 # =============================================================================================
@@ -711,13 +720,13 @@ def m3_api():
     ck.L('L1', 'c', 'd', 1e-4)
     ck.R('R2', 'd', '0', 50.0)
     ck.D('D1', 'c', '0', vf=0.7, ron=0.1, roff=1e9)
-    r, e = attempt(ck.set, 'D1', 0.3)
-    true('m3 set("D1", 0.3) raises PWLError (was silently ignored)', e is not None and 'PWLError' in e,
-         e or '')
+    # input errors are InputError, a subclass of PWLError: the class is checked, not the class name in the message
+    x = raised(ck.set, 'D1', 0.3)
+    true('m3 set("D1", 0.3) raises PWLError (was silently ignored)', isinstance(x, P.PWLError), repr(x))
     ck.set('D1', vf=0.3)
     true('m3 set("D1", vf=0.3) changes vf', ck['D1'].p['vf'] == 0.3)
-    r, e = attempt(ck.set, 'nope', 1.0)
-    true('m3 set() of an unknown element raises PWLError', e is not None and 'PWLError' in e, e or '')
+    x = raised(ck.set, 'nope', 1.0)
+    true('m3 set() of an unknown element raises PWLError', isinstance(x, P.PWLError), repr(x))
     T = 1e-5
     sim = P.Simulator(ck, T, P.pwm(T, 0.5, 0.0, 0.0, 'g', None))
     res = sim.transient(2e-5)
@@ -730,12 +739,16 @@ def m3_api():
     r, e = attempt(res.switching, 'Q9')
     true('m3 switching() of an unknown element raises PWLError', e is not None and 'PWLError' in e,
          e or '')
-    # missing gate schedule entry -> warning naming the switch
+    # a schedule entry for a gate the circuit does not have is refused at once, naming it and the circuit's gates;
+    # a gate missing from the schedule -> warning naming the switch
     ck2 = P.Circuit('api2')
     ck2.V('V1', 'a', '0', 10.0)
     ck2.SW('S1', 'a', 'b', ron=1.0, roff=1e9, gate='g')
     ck2.R('R1', 'b', '0', 100.0)
-    sim2 = P.Simulator(ck2, T, {'G': [(0.0, 5e-6)]})
+    x = raised(P.Simulator, ck2, T, {'G': [(0.0, 5e-6)]})
+    true("m3 schedule names an unknown gate 'G' -> InputError naming it and the circuit's gate 'g'",
+         isinstance(x, P.InputError) and "'G'" in str(x) and "'g'" in str(x), repr(x))
+    sim2 = P.Simulator(ck2, T, {})
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter('always')
         sim2.transient(T)
