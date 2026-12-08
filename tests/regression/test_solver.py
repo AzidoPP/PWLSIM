@@ -16,7 +16,8 @@ P3  SRC: SRC-DCM with the gate released by a state trigger on the tank current (
     fires on the dwell ringing right after turn-on in every other half period -> period-2 attractor.  The period-1
     solve raises ConvergenceError that names the period-2 pattern (attribute subharmonic = 2); steady_state(nper=2)
     converges; its mean output power equals the mean of the two periods of a 60-period transient.
-P4  current-fed converter (frozen current-fed design A, autonomous orbit at 4 kV, sink stepped): at 4.75 kV the default n_init = 5
+P4  current-fed converter (frozen current-fed design A, autonomous orbit at 4 kV, sink stepped; its orbits are unstable,
+    |mu| 1.04 .. 1.07, and every solve uses orbit='any'): at 4.75 kV the default n_init = 5
     transient periods collapse the oscillation and the solve retries from x0 without them (= n_init = 0 orbit);
     at 5 kV even n_init = 0 fails, continuation(..., section='on1') reaches the orbit (re-solve from it: 1
     iteration, period to 1e-10); steady_state_autonomous(nper=2) on that period-1 orbit: two section crossings
@@ -197,7 +198,10 @@ def test_p4_autonomous():
     print('P4 current-fed converter: autonomous orbit after a step of the output sink (current-fed design A)')
     d = FX.load('current_fed_ninit')
     o4 = d['states']['orbit4']
-    kw = dict(gv0=o4['gv0'], pending0=o4['pending'], key0=tuple(o4['key']), t_max=d['states']['t_max'])
+    # the orbits of this converter at 4 / 4.75 kV are unstable: a complex multiplier pair of modulus 1.037 / 1.074
+    # (finite differences of the section-to-section map of plain transients, perturbations of 1e-6 and 1e-7 of
+    # each state's scale on both sides of the orbit), so they are solved with orbit='any'
+    kw = dict(gv0=o4['gv0'], pending0=o4['pending'], key0=tuple(o4['key']), t_max=d['states']['t_max'], orbit='any')
     x4 = np.array(o4['x0'])
     sim = FX.load_sim(d, P)
     sim.ckt.set('Vo', 4750.0)
@@ -228,14 +232,15 @@ def test_p4_autonomous():
                                                                                 r5.power('Vo')))
     U.check_true('P4 continuation reached 5 kV', path[-1] == (5000.0, True) and sim.ckt['Vo'].val == 5000.0)
     o = sim.steady_state_autonomous('on1', x0=r5.x0, key0=r5.info['key'], gv0=r5.info['gv0'],
-                                    pending0=r5.info['pending'], n_init=0, t_max=6 * r5.info['period'])
+                                    pending0=r5.info['pending'], n_init=0, t_max=6 * r5.info['period'], orbit='any')
     U.check_true('P4 re-solve from the 5 kV orbit: <= 1 iteration', o.info['iterations'] <= 1)
     U.check('P4 re-solve: period', o.info['period'], r5.info['period'], rtol=1e-10)
     U.check_true('P4 continuation requires start for autonomous orbits',
                  raises_pwl(lambda: P.continuation(sim, 'Vo', 5000.0, x0=x4, section='on1', **kc)))
     # period-2 solve of the (period-1) orbit: two section crossings per map; the same orbit traversed twice
     o2 = sim.steady_state_autonomous('on1', x0=r5.x0, key0=r5.info['key'], gv0=r5.info['gv0'],
-                                     pending0=r5.info['pending'], n_init=0, t_max=6 * r5.info['period'], nper=2)
+                                     pending0=r5.info['pending'], n_init=0, t_max=6 * r5.info['period'], nper=2,
+                                     orbit='any')
     U.check('P4 nper=2 on a period-1 orbit: period = 2 x period-1', o2.info['period'], 2 * r5.info['period'],
             rtol=1e-10)
     U.check('P4 nper=2: output power = period-1 orbit', o2.power('Vo'), r5.power('Vo'), rtol=1e-9)
