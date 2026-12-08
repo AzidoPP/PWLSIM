@@ -96,9 +96,11 @@ def test_stiff_vs_mpmath():
             continue
         err = np.max(np.abs(xs - xr) / np.array([abs(xr[0]) + 1e-3, V, V]))
         worst = max(worst, err)
-    # the same trajectory with scipy.linalg.expm steps of the same length (for comparison)
+    # the same trajectory with scipy.linalg.expm steps of the same length (for comparison); the step length is
+    # that of the run's single configuration, realized on demand (the C++ backend keeps its configurations in
+    # its own cache, so the Python-side list of built configurations is empty there)
     from scipy.linalg import expm as sexpm
-    d = sim._alg_list[0].dyn
+    d = sim._dyn(sim._alg(res.final_key))
     Mn = np.zeros((4, 4))
     Mn[:3, :3] = A
     Mn[:3, 3] = b
@@ -212,10 +214,6 @@ def test_hv_esr():
     print('  ESR current rms %.4f A, capacitor at %.1f V: |c||z|/|y| = %.1e'
           % (irms, float(v0), 2 * float(v0) / ESR / irms))
     U.check('ESR loss over a period vs closed form', res.energy('ESR'), Eref, rtol=1e-7)
-    W_only = sum(p.W[0, 0] * 0 + (sim._alg_list[p.aid].Y[sim.net.out_index['ESR.i']] @ p.W @
-                                   sim._alg_list[p.aid].Y[sim.net.out_index['ESR.i']]) * ESR
-                 for p in res.pieces)
-    print('  (Gramian-only evaluation would give %.6e, rel. error %.1e)' % (W_only, abs(W_only / Eref - 1)))
     b = res.balance()
     U.check_true('HV ESR energy balance', b['rel'] < 1e-6, 'rel %.2e' % b['rel'])
 
@@ -302,9 +300,8 @@ def test_random_vs_ivp():
         i_pwl = np.array([xs[sim.net.x_names.index('L%d.i' % m)] for m in range(nL)])
         ev = np.abs(v_pwl - v_ref).max() / np.abs(v_ref).max()
         ei = np.abs(i_pwl - i_ref).max() / np.abs(i_ref).max()
-        print('  seed %d: eigenvalue range %.2e..%.2e 1/s' % (
-            seed, np.abs(np.linalg.eigvals(sim._alg_list[0].A)).min(),
-            np.abs(np.linalg.eigvals(sim._alg_list[0].A)).max()))
+        lam = np.abs(np.linalg.eigvals(sim.configuration(res.final_key).A))
+        print('  seed %d: eigenvalue range %.2e..%.2e 1/s (configuration at t_end)' % (seed, lam.min(), lam.max()))
         U.check('random seed %d: node voltages at t_end (max rel)' % seed, ev, 0.0, atol=1e-9)
         U.check('random seed %d: inductor currents at t_end (max rel)' % seed, ei, 0.0, atol=1e-9)
         U.check('random seed %d: switch energy int g v^2 dt' % seed, res.energy('S1'), x[-1],
@@ -433,8 +430,9 @@ def test_chattering_guard():
     sim = P.Simulator(ckt, 1e-3, {'g': 0})
     sim.add_trigger('on', 'C.v - 5', 'g', 1, direction=+1)
     sim.add_trigger('off', 'C.v - 5', 'g', 0, direction=-1)
+    # the error names the sliding and the trigger pair that fires in alternation (its class is the chattering)
     expect_error('sliding mode v = 5 V', lambda: sim.transient(1e-3), P.ChatteringError,
-                 ['chattering'])
+                 ['sliding', 'triggers on and off', 'alternation'])
 
 
 # ------------------------------------------------------------------------------ API
