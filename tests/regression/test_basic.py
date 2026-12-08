@@ -430,9 +430,14 @@ def test_chattering_guard():
     sim = P.Simulator(ckt, 1e-3, {'g': 0})
     sim.add_trigger('on', 'C.v - 5', 'g', 1, direction=+1)
     sim.add_trigger('off', 'C.v - 5', 'g', 0, direction=-1)
-    # the error names the sliding and the trigger pair that fires in alternation (its class is the chattering)
-    expect_error('sliding mode v = 5 V', lambda: sim.transient(1e-3), P.ChatteringError,
-                 ['sliding', 'triggers on and off', 'alternation'])
+    # the trigger pair that fires in alternation is a sliding mode: one Filippov segment from the crossing at 5 us
+    # holds v = 5 V (the switch on for the share 1 A / 5 A of the time)
+    res = sim.transient(1e-3)
+    seg = [e for e in res.events if e.get('kind') == 'sliding']
+    U.check('sliding mode v = 5 V: one segment', len(seg), 1, atol=0)
+    U.check('sliding mode v = 5 V: start', seg[0]['t'], 5e-6, rtol=1e-9)
+    U.check('sliding mode v = 5 V: end value', res.value('C.v', 'end'), 5.0, rtol=1e-12)
+    U.check('sliding mode v = 5 V: switch share', min(seg[0]['lam_min'], 1 - seg[0]['lam_min']), 0.2, rtol=1e-9)
 
 
 # ------------------------------------------------------------------------------ API
