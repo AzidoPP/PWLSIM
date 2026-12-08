@@ -947,8 +947,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             if sliding.ready():
                 # the segment starts at the first crossing of the alternation (its located state on the surface; the
                 # reversals after it are the chattering of the ideal loop within the event resolution)
-                s1_ = sliding.steps[-2]
-                seg, why = enter_sliding(ops, sliding.steps, s1_['z'], Jz, n)
+                pair_ = sliding.entry_pair()
+                s1_ = pair_[0]
+                seg, why = enter_sliding(ops, pair_, s1_['z'], Jz, n)
                 sliding.reason = why
                 if seg is not None:
                     run_state.increments += s1_['z'] - z
@@ -961,7 +962,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     if src is not None and src.next_time < t_stop_:
                         t_stop_ = max(src.next_time, t)
                     t, z, Jz, key, gv_slide, suppress, interval_state.armed_in = slide_segment(
-                        seg, sliding.steps, t, t_stop_, z, Jz, z_start, run_state, rec, ops)
+                        seg, pair_, t, t_stop_, z, Jz, z_start, run_state, rec, ops)
                     gv[:] = gv_slide
                     sliding.reset()
             continue
@@ -1435,6 +1436,7 @@ def check_edge_density(timing, options, t0, t1):
 SLIDING_ENTRY = 2                  # alternating firings of one trigger pair (state still) that enter a sliding segment
 SLIDING_ALTERNATIONS = 16          # ... and that are refused when no sliding segment can be formed
 SLIDING_STATE_FRACTION = 1e-6      # still: no state moved by more than this fraction of its scale between them
+SLIDING_FIRST_DWELLS = 4.0         # the crossing before the ready pair starts the alternation within this many dwells
 
 
 class SlidingWatch:
@@ -1495,9 +1497,22 @@ class SlidingWatch:
         """the last two steps alternate A -> B -> A on single triggers with the state still"""
         if self.count < SLIDING_ENTRY - 1 or len(self.steps) < 2:
             return False
-        s1, s2 = self.steps[-2], self.steps[-1]
+        return self._pair(self.steps[-2], self.steps[-1])
+
+    @staticmethod
+    def _pair(s1, s2):
         return (len(s1['ids']) == 1 and len(s2['ids']) == 1 and s1['key_after'] == s2['key_before']
                 and s2['key_after'] == s1['key_before'] and s1['key_before'] != s1['key_after'])
+
+    def entry_pair(self):
+        """the two steps a segment is entered from: the first crossing of the alternation and its reversal -- the
+        step before the ready pair when it starts the same alternation within a few dwells of it, else the ready
+        pair"""
+        if len(self.steps) >= 3:
+            s0, s1, s2 = self.steps[-3:]
+            if self._pair(s0, s1) and (s1['t'] - s0['t']) <= SLIDING_FIRST_DWELLS * max(s2['t'] - s1['t'], 0.0):
+                return [s0, s1]
+        return self.steps[-2:]
 
 
 def enter_sliding(ops, steps, z, Jz, n):

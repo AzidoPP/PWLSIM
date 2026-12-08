@@ -2382,6 +2382,7 @@ namespace {
 constexpr int32_t SLIDING_ENTRY = 2;
 constexpr int32_t SLIDING_ALTERNATIONS = 16;
 constexpr double SLIDING_STATE_FRACTION = 1e-6;
+constexpr double SLIDING_FIRST_DWELLS = 4.0;     // the crossing before the ready pair starts the alternation
 
 struct SlidingStep {
     ConfigKey key_before, key_after;
@@ -2416,12 +2417,13 @@ struct SlidingWatch {
         steps.push_back(std::move(st));
         if (steps.size() > 3) steps.erase(steps.begin());
     }
-    bool ready() const {
-        if (count < SLIDING_ENTRY - 1 || steps.size() < 2) return false;
-        const auto& s1 = steps[steps.size() - 2];
-        const auto& s2 = steps.back();
+    static bool pair(const SlidingStep& s1, const SlidingStep& s2) {
         return s1.has_id && s2.has_id && s1.key_after == s2.key_before && s2.key_after == s1.key_before &&
                !(s1.key_before == s1.key_after);
+    }
+    bool ready() const {
+        if (count < SLIDING_ENTRY - 1 || steps.size() < 2) return false;
+        return pair(steps[steps.size() - 2], steps.back());
     }
 
     // one event step at t with the state zz; M_top: the state rows of the configuration active before it
@@ -2904,8 +2906,18 @@ RunOutput run_core(
         return -1;
     };
     auto slide_segment = [&](double t_stop_s) -> bool {
-        const SlidingStep& s1 = sliding.steps[sliding.steps.size() - 2];
-        const SlidingStep& s2 = sliding.steps.back();
+        // python SlidingWatch.entry_pair: the first crossing of the alternation and its reversal
+        const size_t ns_ = sliding.steps.size();
+        size_t i1 = ns_ - 2;
+        if (ns_ >= 3) {
+            const SlidingStep& p0 = sliding.steps[ns_ - 3];
+            const SlidingStep& p1 = sliding.steps[ns_ - 2];
+            const SlidingStep& p2 = sliding.steps[ns_ - 1];
+            if (SlidingWatch::pair(p0, p1) &&
+                (p1.t - p0.t) <= SLIDING_FIRST_DWELLS * std::max(p2.t - p1.t, 0.0)) i1 = ns_ - 3;
+        }
+        const SlidingStep& s1 = sliding.steps[i1];
+        const SlidingStep& s2 = sliding.steps[i1 + 1];
         auto a1 = cache.lookup(s1.key_before);
         auto a2 = cache.lookup(s1.key_after);
         const int32_t r1 = row_of(*a1, s1.id), r2 = row_of(*a2, s2.id);
