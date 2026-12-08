@@ -542,6 +542,21 @@ def _search(problem, z, key, pairs, resolution):
                         if net.nmode and mode_departures(net, a, zc, problem.time_tolerance):
                             continue
                         return cand, a, zc, sign, level
+    # no configuration is consistent without a jump and none that needs one has consistent verdicts at its projected
+    # state: when a configuration of the pools needs a state jump during the run (a switch closed onto a charged
+    # capacitor), the instant needs an impulsive transition, which a run does not enter -- the first such
+    # configuration (fewest changes) is returned and the run's strict projection reports the required jump.  The
+    # verdicts of the pairs after an impulse the run refuses decide nothing about the refusal: with this the class of
+    # the refusal does not depend on pair verdicts at the rounding of the projected state
+    for pool in sets:
+        if not pool or len(pool) > LCP_SEARCH_PAIRS:
+            continue
+        for size in range(0, len(pool) + 1):
+            for comb in itertools.combinations(pool, size):
+                cand = _flip(key, nsw, comb)
+                status, a, zc, sign, level, _ = problem.evaluate(cand, z)
+                if status == ST_JUMP:
+                    return cand, a, zc, sign, level
     return None
 
 

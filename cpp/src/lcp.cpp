@@ -464,6 +464,33 @@ public:
                 }
             }
         }
+        // python lcp._search: no configuration consistent without a jump and none needing one with consistent verdicts
+        // at its projected state: the first configuration of the pools that needs a state jump during the run (fewest
+        // changes); the run's strict projection reports the required jump, whatever the pair verdicts after it
+        for (const auto& pool : sets) {
+            const int32_t m = static_cast<int32_t>(pool.size());
+            if (m == 0 || m > LCP_SEARCH_PAIRS) continue;
+            for (int32_t size = 0; size <= m; ++size) {
+                std::vector<int32_t> idx(size);
+                std::iota(idx.begin(), idx.end(), 0);
+                while (true) {
+                    ConfigKey cand = start;
+                    for (int32_t i : idx) cand.vals[net_.nsw + pool[i]] ^= 1;
+                    const Evaluation& ev = evaluate(cand, nullptr);
+                    if (ev.status == ST_JUMP) {
+                        out = cand;
+                        *out_ev = &ev;
+                        return true;
+                    }
+                    if (size == 0) break;
+                    int32_t i = size - 1;
+                    while (i >= 0 && idx[i] == i + m - size) --i;
+                    if (i < 0) break;
+                    ++idx[i];
+                    for (int32_t j = i + 1; j < size; ++j) idx[j] = idx[j - 1] + 1;
+                }
+            }
+        }
         return false;
     }
 
