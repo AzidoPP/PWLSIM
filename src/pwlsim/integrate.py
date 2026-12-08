@@ -48,6 +48,7 @@ class RunState:
     busy = False
     density_abort = None
     source_jumps = ()           # [(t, J)] constraint projections at source steps of the current run
+    border_log = None           # a list: the run records its intervals / events / instants (periodic.border_candidates)
 
 
 class StateScales:
@@ -792,6 +793,11 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     z, Jz = ops.project(a, z, Jz, False, t)
         start = z
         t_in = t
+        blog = getattr(run_state, 'border_log', None)
+        if blog is not None and Jz is not None:
+            # the border test's record of the orbit (periodic.border_candidates): every interval's configuration,
+            # start and sensitivity
+            blog.append(('piece', a, t, z.copy(), Jz.copy()))
         t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_stop, Jz, rec, suppress)
         if t > t_in and (not pattern or pattern[-1] != tuple(key)):
             pattern.append(tuple(key))     # configurations with a dwell (not the passage of a cascade)
@@ -807,6 +813,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             for contact in unresolved_contacts(a, ev, start, min(d.h, t_stop - t), ssv):
                 ev.crossed[contact] = False
                 suppress.add(a.ev_id[contact])
+                if blog is not None and Jz is not None:
+                    # a tangent contact of a guard with zero: a border of the period map at the orbit
+                    blog.append(('contact', a, t, z.copy(), Jz.copy(), [int(contact)]))
             if not ev.crossed.any() and t < t_stop:
                 continue
             if not ev.crossed.any():
@@ -821,6 +830,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             # ------------------------------------------------ state event(s)
             n_ev += 1
             key_pre, Jz_pre, z_pre, t_pre = tuple(key), (None if Jz is None else Jz.copy()), z.copy(), t
+            if blog is not None and Jz is not None:
+                blog.append(('event', a, t, z.copy(), Jz.copy(), [int(i_) for i_ in np.flatnonzero(ev.crossed)]))
             if t - t_last <= 4.0 * tol_t:
                 same += 1
                 if t != t_last:
@@ -941,6 +952,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     sliding.reset()
             continue
         # ---------------------------------------------------- reached t_stop
+        if blog is not None:
+            blog.append(('instant', t))
         if t >= t1:
             break
         # the scheduled changes of the instant (source events, edges, delayed actions, the register writes they

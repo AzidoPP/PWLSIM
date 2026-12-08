@@ -1283,7 +1283,8 @@ class Simulator:
                 origin=origin, suppress0=suppress0, nper=nper, orbit=orbit, route=route,
             )
         shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
-                              max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec)
+                              max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec,
+                              self.run_state)
         discrete = DiscreteOrbit(self._gv_vec, self._pend_list, self._pend_public,
                 self._supp_ids, self._struct_desc, self._structure_error)
         outcomes = OrbitOutput(self._sample_times, self._warn_stiff, self.configuration_count)
