@@ -4,10 +4,11 @@ LinAlgError, SRC trigger-released SRC, current-fed converter n_init collapse, se
 orbits) and the precision indicator of stiff propagation.
 
 P1  precision of the propagation in stiff circuits: the frozen Greinacher netlist with a series resistance
-    R = 1e-4 .. 1e-6 ohm of the pump capacitor (R - C_j loop |lambda| ~ 1 / (R C_j) up to 2.6e17 1/s): the deviation of
-    I_o from the R -> 0 limit grows like eps |lambda|max h, which info['stiffness'] bounds (the error stays below 30 x the
-    indicator, a pessimistic bound: the error can be far smaller where the stiff modes are hardly excited)
-    and warns about above 1e-6; the tapped-primary converter netlist with an idle winding through 1e9 ohm (|lambda| 3.3e16): the end state
+    R = 1e-2 .. 1e-7 ohm (half-decade grid) of the pump capacitor (R - C_j loop |lambda| ~ 1 / (R C_j) up to 2.6e18 1/s):
+    the deviation of I_o from the R -> 0 limit plus the physical ESR law a R (a measured at R = 0.2 ... 0.025 ohm, its
+    spread carried as an allowance) grows like eps |lambda|max h; info['stiffness'] is an upper bound of it with the
+    factor 30, not a two-sided estimate (the error can be far smaller where the stiff modes are hardly excited), it
+    grows as R falls, and warns above 1e-6; the tapped-primary converter netlist with an idle winding through 1e9 ohm (|lambda| 3.3e16): the end state
     of the longest piece vs a 60-digit mpmath exponential of the same matrix within 30 x info['stiffness'].
 P2  steady_state(homotopy=...) and continuation() treat every failure class of a solve as a failed solve / step
     (numpy LinAlgError, ConsistencyError, SingularConfigError ...), not only ConvergenceError: a solve forced to raise
@@ -59,19 +60,35 @@ def test_p1_precision():
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         io0 = sim.steady_state(tol=1e-9).avg('Vo.i')
-    lin = -6.54e-7 / 0.1                        # physical ESR effect per ohm (test_drift D1)
-    for R in (1e-2, 1e-4, 1e-5, 1e-6):
+
+    def rel_io(R):
         se = FX.load_sim(with_esr(d, 'C1', R), P)
         with warnings.catch_warnings(record=True) as wl:
             warnings.simplefilter('always')
             re = se.steady_state(tol=1e-9)
-        st = re.info['stiffness']
-        dev = abs((re.avg('Vo.i') - io0) / io0 - lin * R)
-        warned = any('stiff configurations' in str(w.message) for w in wl)
-        print('    R %.0e ohm: |I_o error| %.2e, info stiffness %.2e, ratio %.2f, warning %s' % (R, dev, st, dev / st,
-                                                                                            warned))
-        U.check_true('P1 R %.0e: error within 30 x info stiffness (a bound, not an estimate)' % R, dev <= 30 * st)
-        U.check_true('P1 R %.0e: warning iff stiffness > 1e-6' % R, warned == (st > 1e-6))
+        return ((re.avg('Vo.i') - io0) / io0, re.info['stiffness'],
+                any('stiff configurations' in str(w.message) for w in wl))
+    # the physical ESR effect a R (+ O(R^2)), from R = 0.2 ... 0.025 ohm where the R - C_j loop is not stiff
+    # (indicator ~2e-9): a = the mean of f(R) / R; its uncertainty u_a = the spread of f(R) / R over these points
+    # (rounding, convergence tolerance and any R^2 term together), carried into every point below as u_a R
+    lin_pts = [rel_io(R)[0] / R for R in (2e-1, 1e-1, 5e-2, 2.5e-2)]
+    lin, u_lin = float(np.mean(lin_pts)), float(np.max(lin_pts) - np.min(lin_pts))
+    print('    physical ESR effect per ohm %.6e (spread %.1e over R = 0.2 ... 0.025 ohm)' % (lin, u_lin))
+    # the indicator is an upper bound (with the factor 30 of the engine's warning and HELD_ROUNDING_FACTOR), not a
+    # two-sided estimate (the error is small where the stiff modes are not excited): checked on a grid of stiffness
+    # ratios, half-decade steps of R, 1 / (R C_j) from ~1e14 to ~1e19 1/s
+    sts = []
+    for R in [10 ** (-x / 2.0) for x in range(4, 15)]:
+        f, st, warned = rel_io(R)
+        dev = abs(f - lin * R)
+        sts.append(st)
+        print('    R %.2e ohm: |I_o error| %.2e (+- %.1e from the ESR law), info stiffness %.2e, ratio %.2f, warning %s'
+              % (R, dev, u_lin * R, st, dev / st, warned))
+        U.check_true('P1 R %.2e: error within 30 x info stiffness (an upper bound)' % R, dev <= 30 * st + u_lin * R,
+                     '%.2e <= %.2e' % (dev, 30 * st + u_lin * R))
+        U.check_true('P1 R %.2e: warning iff stiffness > 1e-6' % R, warned == (st > 1e-6))
+    U.check_true('P1 the indicator grows as R falls (stiffness ratio 1 / (R C_j) rising)',
+                 all(b > a for a, b in zip(sts, sts[1:])), str(['%.2e' % s for s in sts]))
     # direct check against a 60-digit exponential (tapped-primary converter, idle winding through 1e9 ohm)
     import mpmath as mp
     d = FX.load('idle_winding_roff1e+09')
