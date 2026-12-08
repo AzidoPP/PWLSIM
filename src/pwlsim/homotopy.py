@@ -94,7 +94,7 @@ def _continuation_core(sim, param, target, start=None, x0=None, key0=None, steps
             kk['gv0'] = sim._start_gates(kk.get('x0'), kk['gv0'], t_org)
         try:
             if section is None:
-                out = sim.steady_state(record=rec_, **kk)
+                out = sim.steady_state(record=rec_, **dict(kk, attractor=False))     # one branch: no period change
             else:
                 kk.setdefault('n_init', 0)
                 tm = t_max_user if t_max_user is not None else 10.0 * sim.T

@@ -106,8 +106,8 @@ Stability (`info['floquet']`): the period map of a switched circuit is piecewise
 zero-duration contact, simultaneous events whose order flips) the orbit lies on a border and only one-sided
 monodromies exist: stability `'grazing'` with `sides` (each side's multipliers, extrapolated from two probes; a side
 whose derivative grows without bound has multiplier inf).  Acceptable: `'stable'`, `'neutral'`, or `'grazing'` with
-every side stable or neutral.  An evolution that settles on a period-k pattern instead returns that period-k orbit
-(`info['attractor']`, e.g. `'period-4'` of a peak-current loop above D = 0.5).  No acceptable orbit and no pattern
+every side stable or neutral.  Without `nper`, an evolution that settles on a period-k pattern instead returns that
+period-k orbit (`info['attractor']`, e.g. `'period-4'` of a peak-current loop above D = 0.5).  No acceptable orbit and no pattern
 within `max_transient` periods: `UnstableOrbitError` (a `ConvergenceError`) naming the orbits met (grazing ones by
 their one-sided multipliers) and the evidence: `attractor='drift'` (the state advances by one increment per period)
 or `'aperiodic'` (spread of the period-end states, closest k-period repetition; the transient is the analysis of such

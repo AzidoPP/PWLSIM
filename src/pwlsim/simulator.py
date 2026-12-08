@@ -1031,12 +1031,16 @@ class Simulator:
         both attempts (subharmonic: the direct solve's diagnosis) and is chained to the
         continuation's error.  The outermost call reports the phase 'warm' (x0 given) or
         'cold' to the registered phase hook (set_phase_hook; no effect on the solve).
-        Periodic attractor: when the time evolution leaves the unstable orbits of the requested period and settles on
-        a period-k pattern, the result is that period-k orbit, info['attractor'] names it (_steady_state_attractor);
+        Periodic attractor (no nper given, attractor=True, the default): when the time evolution leaves the unstable orbits of the base period and
+        settles on a period-k pattern, the result is that period-k orbit, info['attractor'] names it
+        (_steady_state_attractor); with nper given, the orbit of that period or UnstableOrbitError naming the pattern;
         an evolution that settles on no periodic pattern within max_transient periods raises UnstableOrbitError
         (aperiodic=True when no period-k pattern up to the pattern search's limit was found: the transient is the
         analysis of such an attractor)."""
         x0_ = kw['x0'] if 'x0' in kw else (args[0] if args else None)
+        # no period requested: the attractor's is taken (attractor=False: the base period only, e.g. on a
+        # continuation path, which follows one branch)
+        follow = kw.pop('attractor', True) and kw.get('nper') is None and len(args) <= 15
         aperiodic = kw.pop('aperiodic', 'refuse')
         snap = kw.pop('snap', None)
         self._check()
@@ -1067,7 +1071,8 @@ class Simulator:
         clock = self.instrument.clock
         tok = clock.enter('cold' if x0_ is None else 'warm')
         try:
-            out = self._steady_state_attractor(args, homotopy, kw)
+            out = self._steady_state_attractor(args, homotopy, kw) if follow else \
+                self._steady_state_entry(*args, homotopy=homotopy, **kw)
         finally:
             clock.leave(tok)
             if src_info is not None:
@@ -1092,15 +1097,14 @@ class Simulator:
         start leaves the unstable period-nper orbits and settles on a period-k pattern (k a multiple of nper,
         UnstableOrbitError.subharmonic), the result is the period-k orbit, solved from the same start as an orbit of
         k periods; info['attractor'] = dict(kind='period-k' (k in periods T), periods=k, base_nper, left (largest
-        multipliers of the period-nper orbits left on the way)).  orbit='any' and symmetry=True solve the orbit of
-        the requested period only."""
+        multipliers of the period-nper orbits left on the way)).  Only when no nper was given (steady_state); with
+        orbit='any' and symmetry=True the orbit of the base period is solved."""
         try:
             return self._steady_state_entry(*args, homotopy=homotopy, **kw)
         except UnstableOrbitError as err:
             base = kw.get('nper') or 1
             k = getattr(err, 'subharmonic', None)
-            if (kw.get('orbit', 'stable') == 'any' or kw.get('symmetry') or not k or k <= base or k % base
-                    or len(args) > 15):
+            if kw.get('orbit', 'stable') == 'any' or kw.get('symmetry') or not k or k <= base or k % base:
                 raise
             left = [float(o_['mu_max']) for o_ in (getattr(err, 'unstable', None) or [])
                     if isinstance(o_, dict) and 'mu_max' in o_]
