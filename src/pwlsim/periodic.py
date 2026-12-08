@@ -511,8 +511,18 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         return oo['floquet']
 
     def local(oo, hist_, ehist_, modes_):
-        return local_newton(oo, tol, max_iter, evaluate, jac, correction, failed, cnt, hist_, ehist_, modes_,
-                            settled)
+        # the time evolution keeps every quantity conserved by the configurations it visits: the local attempt holds
+        # those of the evaluated period's switching pattern at the iterate's value (orbit-only quantities such as the
+        # charge of a node isolated by a switch that stays open), whatever the start mode; a step that leaves the
+        # pattern is rejected by local_newton
+        prev = (settled.sig, settled.configs)
+        settled.mark(pattern_signature(oo, oo['pss'], oo['gv0'], oo['sp0']))
+        try:
+            rehold(oo)
+            return local_newton(oo, tol, max_iter, evaluate, jac, correction, failed, cnt, hist_, ehist_, modes_,
+                                settled)
+        finally:
+            settled.sig, settled.configs = prev
 
     def pattern(seq_, oo):
         pp = period_pattern(seq_, oo['sc'][:n] if oo is not None else scales()[:n], n, tol)
@@ -560,6 +570,10 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     search['evolve_periods'] = cnt['evolve']
     search['local_attempts'] = cnt['local']
     search['local_steps'] = cnt['local_steps']
+    pattern_settled = settled.configs is not None
+    if route == 'evolve' or search['left']:
+        # an orbit reached by the time evolution: the quantities it holds are those of its own switching pattern
+        settled.mark(pattern_signature(o, o['pss'], o['gv0'], o['sp0']))
     if settled.configs is not None and pattern_signature(o, o['pss'], o['gv0'], o['sp0']) != settled.sig:
         # a solution reached where the pattern is not compared (a transient block) may have left
         # the settled pattern; the quantities held along it are then not conserved on the solution's orbit: hold
@@ -578,7 +592,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                 picard_steps=cnt['picard'], newton_steps=cnt['newton'],
                 newton_failures=cnt['newton_fail'], transient_periods=cnt['transient'],
                 structure_changes=cnt['struct'], settle_periods=cnt['settle'], pattern_changes=cnt['resettle'],
-                start=settled.mode, pattern_settled=settled.configs is not None,
+                start=settled.mode, pattern_settled=pattern_settled,
                 start_jumps=instrument.stats.get('start_jumps', 0) - sj0,
                 cpu_s=now() - t_start,
                 configs=outcomes.configuration_count(), events_per_period=o['n_ev'],

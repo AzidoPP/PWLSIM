@@ -51,8 +51,9 @@ def _solve(ckt, gates, be, x0, start=None):
     sim = P.Simulator(ckt, T, gates, backend=be)
     if start is not None:
         sim.steady_start = start          # 'settled' / 'direct'
-    # the settled start is a start mode of route 'newton' (the time evolution of route 'evolve' settles by itself)
-    r = sim.steady_state(tol=1e-9, x0=x0, route='newton' if start == 'settled' else None)
+    r = sim.steady_state(tol=1e-9, x0=x0)
+    if start is not None:
+        assert r.info.get('start') == start, r.info.get('start')
     other = 'cpp' if be == 'python' else 'python'
     assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % be
     return sim, r
@@ -110,29 +111,33 @@ def test_structural_only():
 
 def test_orbit_conserved():
     """the same ideal switch never closed by the gate schedule: m floats along this orbit only
-    (conserved in the configurations the orbit visits, not in every configuration).  Newton starts from a settled
-    switching pattern (Simulator.steady_start = 'settled'; the default 'direct' does not hold it): the pattern's
-    configurations are the visited
-    set of the solution, so the charge of m is held (at the start's value: the first iterate of a warm start is taken
-    as settled) and both backends give the same orbit -- the floating probe's orbit with the same charge, 3.4e-3 C
-    (without the holding the singular Newton system leaves the choice to the rounding)."""
-    xs = {}
+    (conserved in the configurations the orbit visits, not in every configuration).  The default call (route
+    'evolve') returns the orbit the circuit's own transient settles to, which keeps the charge of m: its local Newton
+    attempts hold the quantities conserved along the evaluated period's switching pattern at the iterate's value, with
+    either start mode (steady_start 'direct' / 'settled'), and info['conserved'] reports the charge.  Reference: a
+    300-period transient from the same start (the orbit's slowest mode decays by 1e-9 within it), both backends."""
     x0 = {'C1.v': 1000.0, 'C2.v': 2000.0}
     q0 = C2 * 2000.0 - C1 * 1000.0
+    xs = {}
     for be in ('python', 'cpp'):
-        sim, r = _solve(floating(True), {'clk': [(0.0, 0.5 * T)], 'g2': []}, be, x0, start='settled')
-        held = r.info.get('conserved')
-        assert held and held[0][0] == 'charge of node group [m] (along the orbit)', '%s: held %r' % (be, held)
-        x = np.asarray(r.x0, float)
-        q = C2 * x[sim.state_names.index('C2.v')] - C1 * x[sim.state_names.index('C1.v')]
-        assert abs(q - q0) <= 1e-12 * abs(q0) and abs(held[0][1] - q0) <= 1e-12 * abs(q0), \
-            '%s: charge %r, held %r, start %r' % (be, q, held, q0)
-        assert r.info.get('pattern_settled') is True and r.info.get('start') == 'settled', r.info
-        xs[be] = x
-    d = float(np.max(np.abs(xs['cpp'] - xs['python']) / np.maximum(np.abs(xs['python']), 1e-3)))
-    assert d <= 1e-9, '%r %r' % (xs['python'], xs['cpp'])
-    print('[PASS] ideal ground switch never closed: charge of m held along the orbit at %.6g, backends agree (%.1e)'
-          % (q0, d))
+        for start in ('direct', 'settled'):
+            sim, r = _solve(floating(True), {'clk': [(0.0, 0.5 * T)], 'g2': []}, be, x0, start=start)
+            held = r.info.get('conserved')
+            assert held and held[0][0] == 'charge of node group [m] (along the orbit)', \
+                '%s %s: held %r' % (be, start, held)
+            x = np.asarray(r.x0, float)
+            q = C2 * x[sim.state_names.index('C2.v')] - C1 * x[sim.state_names.index('C1.v')]
+            assert abs(q - q0) <= 1e-12 * abs(q0) and abs(held[0][1] - q0) <= 1e-12 * abs(q0), \
+                '%s %s: charge %r, held %r, start %r' % (be, start, q, held, q0)
+            xs[(be, start)] = x
+        tr = sim.transient(300 * T, x0=x0, nsamp=2)
+        d_tr = float(np.max(np.abs(np.asarray(tr.x1, float) - xs[(be, 'direct')]) / np.abs(xs[(be, 'direct')])))
+        assert d_tr <= 1e-6, '%s: orbit %r, transient end %r' % (be, xs[(be, 'direct')], tr.x1)
+    ref = xs[('python', 'direct')]
+    d = max(float(np.max(np.abs(v - ref) / np.maximum(np.abs(ref), 1e-3))) for v in xs.values())
+    assert d <= 1e-9, xs
+    print('[PASS] ideal ground switch never closed: the default call holds the charge of m at %.6g (both start modes, '
+          'both backends agree to %.1e, the 300-period transient ends on the orbit)' % (q0, d))
 
 
 def main():

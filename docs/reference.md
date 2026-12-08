@@ -46,7 +46,15 @@ Python path taken.
   constraint manifold); conserved quantities (floating node groups, inductor loops) are held at the user's value in
   periodic steady state (`info['conserved']`).
 - Periodic steady state: Newton shooting with the exact monodromy (simultaneous transitions composed over their
-  orders), optional settled-pattern start (`steady_start`), continuation (`homotopy=`), autonomous orbits
+  orders).  `route` decides which orbit is returned: `'evolve'` (default with `orbit='stable'`) the orbit the circuit's
+  own time evolution from the start settles to (plain periods with local Newton attempts that hold every quantity
+  conserved along the evaluated period's switching pattern at the iterate's value, so the result keeps what the
+  transient keeps, e.g. the charge of a node isolated by a switch that stays open); `'newton'` (default with
+  `orbit='any'`) the orbit of the globalised Newton iteration from the start.  `steady_start` decides how route
+  `'newton'` starts: `'direct'` from the start state, holding the structural conserved quantities only; `'settled'`
+  after plain periods until the switching pattern repeats, holding also the quantities conserved along that pattern.
+  Route `'evolve'` holds the pattern's quantities with either start mode.  Without `nper` an evolution that settles on
+  a period-k pattern returns that period-k orbit (`info['attractor']`).  Continuation (`homotopy=`), autonomous orbits
   (`steady_state_autonomous`), sources with their own period (`nper`).  Held registers are converged when their period
   residual is within the arithmetic rounding of their own map (an exact fixed point of the discrete map); registers
   circulating in a ring (a block without input whose update copies its registers in a cycle: every code word is

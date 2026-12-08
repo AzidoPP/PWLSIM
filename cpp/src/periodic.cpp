@@ -1679,7 +1679,28 @@ struct DrivenCtx {
                     std::vector<double> Xr;
                     DrivenEval orr;
                     double er = 0.0;
-                    const bool converged = local_newton(o, Xr, orr, er, hist, ehist, modes);
+                    // python evolve local(): the attempt holds the quantities conserved along the evaluated period's
+                    // switching pattern at the iterate's value (the time evolution keeps them), whatever the start
+                    // mode; the previous pattern state is restored afterwards
+                    const bool sv_has = has_sig, sv_on = settled_on;
+                    const PatternSig sv_sig = sig_settled;
+                    const auto sv_q = orbit_q;
+                    mark(signature(o.oo, o.pss, o.gv0, o.sp0));
+                    rehold(o);
+                    bool converged = false;
+                    try {
+                        converged = local_newton(o, Xr, orr, er, hist, ehist, modes);
+                    } catch (...) {
+                        has_sig = sv_has;
+                        settled_on = sv_on;
+                        sig_settled = sv_sig;
+                        orbit_q = sv_q;
+                        throw;
+                    }
+                    has_sig = sv_has;
+                    settled_on = sv_on;
+                    sig_settled = sv_sig;
+                    orbit_q = sv_q;
                     if (converged) {
                         const auto fl = stability(orr);
                         if (popts.orbit_any || orbit_acceptable(fl)) {
@@ -3043,6 +3064,13 @@ PeriodicOutput solve_driven_orbit(
     }
     }   // route 'newton'
 
+    // python periodic.solve_driven_orbit: an orbit reached by the time evolution holds the quantities of its own
+    // switching pattern (info pattern_settled keeps the settling phase's verdict)
+    const bool pattern_settled = ctx.settled_on;
+    if (popts.route_evolve || !search.search_left.empty()) {
+        ctx.mark(DrivenCtx::signature(o.oo, o.pss, o.gv0, o.sp0));
+    }
+
     // python periodic.solve_driven_orbit: a solution reached where the pattern is not compared
     // (a transient block) may have left the settled pattern; the quantities held along it are then not conserved on
     // the solution's orbit: hold the structural ones only, and the solution stands only if r stays <= tol
@@ -3079,7 +3107,7 @@ PeriodicOutput solve_driven_orbit(
     info.settle_periods = ctx.cnt_settle;
     info.pattern_changes = ctx.cnt_resettle;
     info.settle_mode = ctx.settle_mode;
-    info.pattern_settled = ctx.settled_on;
+    info.pattern_settled = pattern_settled;
     ctx.held_vals.clear();                       // only the quantities held at the solution
     ctx.make_hold(o.oo, true);
     info.conserved.assign(ctx.held_vals.begin(), ctx.held_vals.end());

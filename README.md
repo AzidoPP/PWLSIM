@@ -100,6 +100,10 @@ From a start state (`x0`, else the default state after `n_init` plain periods):
   result; another one is left: displaced by 1e-3 along its growing eigenvector on the side of the start, then the
   evolution above.  Which stable orbit this is follows Newton's basin, not the transient's.
 - `orbit='any'`: the orbit whatever its stability (unstable orbits for boundary and saddle-node analysis).
+- `steady_start` (`'direct'` / `'settled'`) is the start of route `'newton'`: from the start state holding the
+  structural conserved quantities, or after plain periods until the switching pattern repeats, holding also the
+  quantities conserved along that pattern.  Route `'evolve'` holds the quantities of each evaluated period's pattern
+  (at the iterate's value) in either mode, so its orbit keeps every quantity the transient keeps (`info['conserved']`).
 
 Stability (`info['floquet']`): the period map of a switched circuit is piecewise smooth.  Each orbit is probed at
 +-64 tol along a fixed direction; where its switching pattern changes within that distance (a guard touching zero, a
