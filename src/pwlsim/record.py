@@ -594,6 +594,35 @@ class _SlidingPiece(object):
     def state(self, tau):
         return np.asarray(self.flow(tau), float)
 
+    def _nodes(self, t0, t1):
+        """Gauss-Legendre nodes / weights on [t0, t1] (offsets in the segment), states and lam there"""
+        x, w = np.polynomial.legendre.leggauss(SLIDING_QUAD_POINTS)
+        m = max(1, int(math.ceil(SLIDING_QUAD_INTERVALS * (t1 - t0) / max(self.tb - self.ta, 1e-300))))
+        edges = np.linspace(t0, t1, m + 1)
+        h = np.diff(edges)
+        tq = (edges[:-1, None] + 0.5 * h[:, None] * (x[None, :] + 1.0)).ravel()
+        wq = (0.5 * h[:, None] * w[None, :]).ravel()
+        Z = np.array([self.flow(t_) for t_ in tq]) if len(tq) else np.zeros((0, len(self.za)))
+        return tq, wq, Z, np.array([self.mode.lam(z_) for z_ in Z])
+
+    def partial_integral(self, r, duration):
+        """int_0^duration of the averaged output of row r"""
+        if duration <= 0.0:
+            return 0.0
+        _, wq, Z, lq = self._nodes(0.0, float(duration))
+        rA, rB = self._rows(r)
+        return float(wq @ ((1.0 - lq) * (Z @ rA) + lq * (Z @ rB)))
+
+    def fourier_terms(self, r, kw):
+        """int_0^tau y e^{-j kw s} ds of the averaged output (rows of r) for every kw"""
+        rA, rB = self._rows(r)
+        y = (1.0 - self.lq) * (self.Zq @ rA) + self.lq * (self.Zq @ rB)
+        return np.exp(-1j * np.outer(kw, self.tq)) @ (self.wq * y)
+
+    def share(self, which):
+        """int (1 - lam) dt (which 0: configuration A) or int lam dt (which 1: B) over the segment"""
+        return float(self.wq @ (1.0 - self.lq if which == 0 else self.lq))
+
 
 class RecordingSession:
     """Interval callbacks bound to the compiled circuit and its current recording policies."""

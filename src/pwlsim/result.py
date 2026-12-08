@@ -411,7 +411,7 @@ class Result(object):
             tot[k + 1] = tot[k] + p.lin(r)
         ts, ys = [], []
         for (aid, tt, Zs, Ic, ip) in self.samples_raw:
-            if Ic is None:
+            if Ic is None and not getattr(self.pieces[ip], 'sliding', False):
                 raise PWLError('run recorded without integrals')
             r = c @ self._algs[aid].Y
             piece = self.pieces[ip]
@@ -440,6 +440,18 @@ class Result(object):
         rv, ri = layout.outputs[name + '.v'], layout.outputs[name + '.i']
         out = {s: dict(t=0.0, int_i=0.0, int_i2=0.0, int_vi=0.0) for s in ('on', 'off')}
         for p in self.pieces:
+            if getattr(p, 'sliding', False):
+                # a sliding segment: each configuration of the pair over its share of the time
+                for which, sub in enumerate(self._algs[p.aid].aids):
+                    a = self._algs[sub]
+                    o = out['on' if a.key[j] else 'off']
+                    wl = p.wq * (1.0 - p.lq if which == 0 else p.lq)
+                    vi, ii = p.Zq @ a.Y[rv], p.Zq @ a.Y[ri]
+                    o['t'] += float(wl.sum())
+                    o['int_i'] += float(wl @ ii)
+                    o['int_i2'] += float(wl @ (ii * ii))
+                    o['int_vi'] += float(wl @ (vi * ii))
+                continue
             a = self._algs[p.aid]
             o = out['on' if a.key[j] else 'off']
             Y = a.Y
@@ -495,7 +507,10 @@ class Result(object):
         sequence of steps z <- z + P[k-1] z (chunks of standard steps) and z <- z + E[l] z (binary sub-steps),
         and two times of the same piece share the state after their common prefix of that sequence.  Those
         prefix states are kept in a trie and reused: the same operations on the same operands in the same order,
-        so the result is bit-identical to the plain composition (the returned array is shared: read-only)."""
+        so the result is bit-identical to the plain composition (the returned array is shared: read-only).
+        A sliding piece: its segment's flow."""
+        if getattr(p, 'sliding', False):
+            return p.state(tau)
         a = self._algs[p.aid]
         inputs = getattr(self.pieces, 'peak_inputs', None)
         if inputs is not None:
@@ -567,12 +582,15 @@ class Result(object):
         for (aid, ts, Zs, Ic, ip) in self.samples_raw:
             r = c @ self._algs[aid].Y
             tt.append(np.asarray(ts, dtype=float))
-            yy.append(np.asarray(Zs) @ r + c0)
+            sp_ = self.pieces[ip]
+            yy.append((sp_.output_values(r, None, np.asarray(Zs)) if getattr(sp_, 'sliding', False) else
+                       np.asarray(Zs) @ r) + c0)
             pp.append(np.full(len(ts), ip))
         for k, p in enumerate(self.pieces):
             r = c @ self._algs[p.aid].Y
             tt.append(np.array([p.ta, p.tb]))
-            yy.append(np.array([p.za @ r, p.zb @ r]) + c0)
+            yy.append((p.output_values(r, None, np.stack([p.za, p.zb])) if getattr(p, 'sliding', False) else
+                       np.array([p.za @ r, p.zb @ r])) + c0)
             pp.append(np.array([k, k]))
         t = np.concatenate(tt)
         y = np.concatenate(yy)
@@ -592,6 +610,10 @@ class Result(object):
                 if len(seen) > ncand:
                     break
                 p = self.pieces[k]
+                if getattr(p, 'sliding', False):
+                    if sgn * float(y[j]) > sgn * best_v:
+                        best_v, best_t = float(y[j]), float(t[j])
+                    continue
                 a = self._algs[p.aid]
                 r = c @ a.Y
                 r[ic] += c0
@@ -810,6 +832,8 @@ class Result(object):
         piece = self.pieces[0] if which == 'start' else self.pieces[-1]
         row = c @ self._algs[piece.aid].Y
         row[self.observations.constant_column] += c0
+        if which == 'start' and getattr(piece, 'sliding', False):
+            return float(piece.output_values(row, np.array([0.0]), piece.za[None, :])[0])
         if which == 'start':
             return float(row @ piece.za)
         evaluate = getattr(piece, 'output_values', None)
@@ -858,6 +882,9 @@ class Result(object):
             r[ic] += c0
             tau = p.tb - p.ta
             rows.append(r)
+            if getattr(p, 'sliding', False):
+                Sp.append(float(p.wq @ np.abs(p.output_values(r, None, p.Zq))) if tau > 0 else 0.0)
+                continue
             Sp.append(tau * 0.5 * (np.abs(r) @ (np.abs(p.za) + np.abs(p.zb))) if tau > 0 else 0.0)
         S = float(sum(Sp))
         lim = FOURIER_RELATIVE_TOLERANCE * S
@@ -866,6 +893,11 @@ class Result(object):
         for p, r, s_p in zip(self.pieces, rows, Sp):
             tau = p.tb - p.ta
             if tau <= 0 or nk == 0:
+                continue
+            if getattr(p, 'sliding', False):
+                # quadrature of the averaged output over the segment (its own error control)
+                n_eval += nk
+                out[1:] += np.exp(-1j * kw * (p.ta - self.t0)) * p.fourier_terms(r, kw)
                 continue
             a = self._algs[p.aid]
             za, zb = p.za, p.zb
@@ -967,10 +999,11 @@ class Result(object):
             if kinds is not None and ev['kind'] not in kinds:
                 continue
             vals = {}
-            for j, nm in enumerate(names):
-                if elements is None or nm in elements:
-                    vals[nm] = (ev['v_before'][j], ev['i_before'][j], ev['v_after'][j],
-                                ev['i_after'][j], ev['didt_before'][j])
+            if 'v_before' in ev:            # (a 'sliding' entry has the segment's span and lam range instead)
+                for j, nm in enumerate(names):
+                    if elements is None or nm in elements:
+                        vals[nm] = (ev['v_before'][j], ev['i_before'][j], ev['v_after'][j],
+                                    ev['i_after'][j], ev['didt_before'][j])
             rows.append((ev['t'], ev['kind'], ev['changes'], vals))
         return rows
 
