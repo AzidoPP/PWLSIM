@@ -1131,34 +1131,40 @@ class Simulator:
     def _steady_state_core(self, x0=None, key0=None, tol=1e-9, max_iter=300, n_init=3, nsamp=1000,
                            record=True, verbose=False, jacobian='exact', max_transient=3000,
                            gv0=None, pending0=None, symmetry=False, origin='auto',
-                           suppress0=None, nper=1, orbit='stable', route='newton'):
+                           suppress0=None, nper=1, orbit='stable', route=None):
         """periodic steady state x(T) = x(0) by shooting.
 
         What is returned.  A circuit can have several periodic orbits (a hardening resonance at one drive frequency,
         a converter on two branches of its load curve), stable ones and unstable ones between them.  From a start
         state (x0, else the default state after n_init plain periods):
-        - route='newton' (default): the globalised Newton iteration below runs from the start.  When the orbit it
-          converges to is stable or neutral (largest Floquet multiplier |mu| <= 1 within the rounding bound of the
-          monodromy), that orbit is the result.  When it is unstable, the solve leaves it: the start of a time
-          evolution is the orbit displaced by 1e-3 (in the globalisation measure) along its unstable direction
-          (eigenvector of the largest multiplier), on the side of the start state; the result is the first stable or
-          neutral orbit that evolution reaches (route 'evolve' from there).  So the result is never an unstable
-          orbit; which stable one it is depends on the start and on Newton's path (the basin of the start under
-          Newton), not on the basin of the start under the circuit's own time evolution -- that is NOT guaranteed.
-        - route='evolve' (exact, costlier): time evolution from the start (plain periods), and before every block
-          of 25 periods a local Newton attempt from the evolved state with full steps that must each contract the
-          correction by at least 1/2 (the state lies in the region where Newton converges to the orbit next to
-          it); the first stable or neutral orbit reached this way is the result: the orbit the circuit settles to
-          from the start, found long before the transient itself has decayed along its slow modes.
-        - orbit='any': route 'newton' returns the orbit Newton converges to whatever its stability (an unstable
-          orbit is a legitimate object of analysis: boundaries, saddle-node points); route 'evolve' the first orbit
-          its local Newton converges to.
-        No stable or neutral orbit within max_transient periods of evolution: UnstableOrbitError (a
-        ConvergenceError; it carries the unstable orbits left or met and the period-k pattern the transient
-        approaches, when there is one).  info['floquet'] = dict(mu_max, stability 'stable' | 'neutral' |
-        'unstable', mu_top, bound) of the result's exact monodromy; info['orbit_search'] = dict(route, orbit, left
-        (the unstable orbits left or met: mu_max, mu_top, x0 at the shooting origin), side (+1 / -1 of the
-        displacement, 0 without), evolve_periods, local_attempts, local_steps).
+        - route='evolve' (the default with orbit='stable'): the orbit the circuit's own time evolution from the
+          start settles to.  Plain periods from the start, and before every block of 25 periods (the first one
+          before any period) a local Newton attempt from the evolved state with full steps that must each contract
+          the correction by at least 1/2 (the state lies in the region where Newton converges to the orbit next to
+          it); the first acceptable orbit reached this way is the result, found long before the transient itself
+          has decayed along its slow modes.  From a start next to an orbit (a warm start) the first local attempt
+          converges at once; where several stable orbits coexist the result is the one the transient from that
+          start reaches, the same on both backends.
+        - route='newton' (the default with orbit='any'): the globalised Newton iteration below runs from the
+          start.  An acceptable orbit it converges to is the result; an orbit that is not acceptable is left: the
+          start of a time evolution is the orbit displaced by 1e-3 (in the globalisation measure) along its growing
+          direction (eigenvector of the largest multiplier, of the worst side of a grazing orbit), on the side of
+          the start state, and the result is the first acceptable orbit that evolution reaches.  Which stable orbit
+          this is depends on Newton's path (its basin of the start), not on the circuit's time evolution.
+        - orbit='any': the orbit the route converges to whatever its stability (an unstable orbit is a legitimate
+          object of analysis: boundaries, saddle-node points).
+        Acceptable (periodic.orbit_acceptable): stability 'stable' or 'neutral' (largest Floquet multiplier |mu| <= 1
+        within the rounding bound of the monodromy), or 'grazing' with every side stable or neutral.  'grazing': the
+        orbit lies on a border of the piecewise smooth period map (a fragile contact: a guard touching zero, a
+        zero-duration contact, simultaneous events whose order flips; periodic.classify_orbit), where only
+        one-sided monodromies exist; info['floquet']['sides'] lists them.
+        No acceptable orbit within max_transient periods of evolution: UnstableOrbitError (a ConvergenceError; it
+        carries the orbits left or met, the grazing ones named by their one-sided multipliers, and the period-k
+        pattern the transient approaches, when there is one).  info['floquet'] = dict(mu_max, stability 'stable' |
+        'neutral' | 'unstable' | 'grazing', mu_top, bound, held[, sides, probe]); info['orbit_search'] = dict(route,
+        orbit, left (the orbits left: mu_max, mu_top, x0 at the shooting origin, stability), met, grazing,
+        grazing_orbits, side (+1 / -1 of the displacement, 0 without), evolve_periods, local_attempts,
+        local_steps).
 
         Convergence test: besides the period residual r = max_i |F_i| / scale_i, F = x(T) - x(0)
         (accumulated from the exact sub-step increments, so that it is accurate also along slow
@@ -1224,6 +1230,8 @@ class Simulator:
         nper = _V.integer('steady_state', 'nper', nper, lo=1)
         if orbit not in ('stable', 'any'):
             raise InputError("steady_state: orbit must be 'stable' or 'any'")
+        if route is None:
+            route = 'newton' if orbit == 'any' else 'evolve'
         if route not in ('newton', 'evolve'):
             raise InputError("steady_state: route must be 'newton' or 'evolve'")
         self._check()

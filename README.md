@@ -91,22 +91,26 @@ JSON file named by `PWLSIM_TOOLS_CONFIG`, else `tools.local.json` at the source 
 ## Periodic steady state: what `steady_state` returns
 
 From a start state (`x0`, else the default state after `n_init` plain periods):
-- `route='newton'` (default): globalised Newton (affine covariant damping, every decision in a floor-free measure:
-  the unknowns in the circuit scale of their class).  A stable or neutral orbit it reaches is the result.  An unstable
-  one is left: displaced by 1e-3 along its unstable eigenvector on the side of the start, then time evolution with a
-  local Newton attempt before every 25 periods; the first stable or neutral orbit is the result.  Not guaranteed:
-  that this is the orbit the circuit's own transient from the start settles to (Newton's basin is not the
-  transient's).
-- `route='evolve'`: time evolution from the start with the same local Newton attempts (full steps that each
-  contract the correction by half): the orbit the transient from the start settles to, found before its slow modes
-  have decayed.
-- `orbit='any'`: Newton's orbit whatever its stability (unstable orbits for boundary and saddle-node analysis).
+- `route='evolve'` (the default): the orbit the circuit's own transient from the start settles to -- time evolution
+  with a local Newton attempt (full steps that each contract the correction by half) before every block of 25
+  periods, the first one before any period, so that a warm start converges at once.  Where several stable orbits
+  coexist the result is the one the transient from that start reaches, on both backends.
+- `route='newton'` (the default with `orbit='any'`): globalised Newton (affine covariant damping, every decision in a
+  floor-free measure: the unknowns in the circuit scale of their class).  An acceptable orbit it reaches is the
+  result; another one is left: displaced by 1e-3 along its growing eigenvector on the side of the start, then the
+  evolution above.  Which stable orbit this is follows Newton's basin, not the transient's.
+- `orbit='any'`: the orbit whatever its stability (unstable orbits for boundary and saddle-node analysis).
 
-No stable or neutral orbit within `max_transient` periods: `UnstableOrbitError` (a `ConvergenceError`) naming the
-period-k pattern or the sliding the evolution reaches.  `info['floquet']` (stability of the result) and
-`info['orbit_search']` (orbits left, displacement side, evolution periods, local Newton attempts) report it.  Tests:
-`tests/adversarial/test_steady.py`.  `steady_state_autonomous` refuses an unstable orbit (`orbit='any'` returns
-it).
+Stability (`info['floquet']`): the period map of a switched circuit is piecewise smooth.  Each orbit is probed at
++-64 tol along a fixed direction; where its switching pattern changes within that distance (a guard touching zero, a
+zero-duration contact, simultaneous events whose order flips) the orbit lies on a border and only one-sided
+monodromies exist: stability `'grazing'` with `sides` (each side's multipliers, extrapolated from two probes; a side
+whose derivative grows without bound has multiplier inf).  Acceptable: `'stable'`, `'neutral'`, or `'grazing'` with
+every side stable or neutral.  No acceptable orbit within `max_transient` periods: `UnstableOrbitError` (a
+`ConvergenceError`) naming the orbits met (grazing ones by their one-sided multipliers) and the period-k pattern or
+the sliding the evolution reaches.  `info['orbit_search']` reports the search.  Tests:
+`tests/adversarial/test_steady.py`, `tests/core/test_orbit_border.py`.  `steady_state_autonomous` refuses an orbit
+that is not acceptable (`orbit='any'` returns it).
 
 ## Public engine views for add-on modules
 
