@@ -70,11 +70,12 @@ def pcm_above_half_duty():
     - the plain solve from the circuit's start (i = 3 A, 3 initial periods) is defined for every D: D = 0.3 the stable
       orbit; above D = 0.5 the periodic attractor the time evolution settles to (D 0.55 .. 0.65: period 4; 0.7:
       period 6), returned as that orbit with info['attractor'] naming it, stable (multiplier 0: the diode clamps the
-      falling current), through the closed-form cycle of the 1-D map; or the sliding the evolution reaches (D >= 0.75
-      at once: a start current within m1 x pulse width of I_pk makes the set pulse and the reset race;
-      ChatteringError naming 'sliding')."""
+      falling current), through the closed-form cycle of the 1-D map.  D >= 0.75: the cycle passes I_pk at the start
+      of a set pulse, where the current slides on I_pk while the pulse lasts (a Filippov segment, event 'sliding'):
+      D 0.75 period 3, D 0.8 / 0.9 period 6 (3, 5, 0, 2, 4, 1 A at D 0.8: 3 A reaches I_pk exactly at the period
+      end, a border of the map: stability 'grazing' with acceptable sides)."""
     Vin, L, T, Ipk = 10.0, 10e-6, 1e-5, 5.0
-    plain = {0.3: 'stable', 0.55: 4, 0.6: 4, 0.65: 4, 0.7: 6, 0.75: 'sliding', 0.8: 'sliding', 0.9: 'sliding'}
+    plain = {0.3: 'stable', 0.55: 4, 0.6: 4, 0.65: 4, 0.7: 6, 0.75: 3, 0.8: 6, 0.9: 6}
     out = []
     for D, want in plain.items():
         f, a, b = _pcm_map(D)
@@ -96,15 +97,12 @@ def pcm_above_half_duty():
             assert r.info['floquet']['stability'] == 'stable' and abs(H.state(sim, r.x0, 'L1.i') - iv) <= 1e-9
             out.append('D %g: stable valley' % D)
             continue
-        if want == 'sliding':
-            err = expect_error('plain solve D %g' % D, (P.ChatteringError,), sim.steady_state, tol=1e-11)
-            assert 'sliding' in str(err), err
-            out.append('D %g: %s (sliding)' % (D, type(err).__name__))
-            continue
         rk = sim.steady_state(tol=1e-11)
         att = rk.info.get('attractor')
         assert att is not None and att['periods'] == want and att['kind'] == 'period-%d' % want, att
-        assert rk.info['floquet']['stability'] == 'stable', rk.info['floquet']
+        assert rk.info['floquet']['stability'] in ('stable', 'grazing'), rk.info['floquet']
+        if D >= 0.75:
+            assert any(e.get('kind') == 'sliding' for e in rk.events), 'D %g: no sliding segment' % D
         ik = H.state(sim, rk.x0, 'L1.i')
         # the cycle of the exact map through the orbit's start
         cyc = _pcm_cycle(f, ik, want)
@@ -136,15 +134,20 @@ def pcm_wide_set_pulse():
     settles on no periodic pattern (a band around a period-2 pattern, the 2-period repetition about 1e-2 of the
     current's scale, the 1-period one 0.6): UnstableOrbitError with attractor 'aperiodic' and the evidence in the
     message.  Hysteresis 0: while the set pulse lasts a current reaching 2.8 A slides along the threshold (the
-    comparator resets, the latch sets again at once): the transient names the sliding (ChatteringError) until the
-    sliding dynamics exist (STATUS row 'Exact sliding')."""
+    comparator resets, the latch sets again at once): the transient runs through Filippov sliding segments (events
+    'sliding', lam in [0, 1]) and the plain steady state returns the period-2 attractor (one segment per two
+    periods), stable (tests/core/test_sliding.py checks the segments against an independent reference)."""
     sim = _pcm_rc(BE, 0.02)
     err = expect_error('hysteresis 20 mV, plain solve', (P.UnstableOrbitError,), sim.steady_state, max_transient=500)
     assert err.attractor == 'aperiodic' and 'closest k-period repetition' in str(err), err
     sim = _pcm_rc(BE, 0.0)
-    err = expect_error('hysteresis 0, transient', (P.ChatteringError,), sim.transient, 5e-4)
-    assert 'sliding' in str(err), err
-    return 'hysteresis 20 mV: aperiodic named; hysteresis 0: sliding named'
+    tr = sim.transient(5e-4, nsamp=10)
+    sl = [e for e in tr.events if e.get('kind') == 'sliding']
+    assert sl and all(0.0 <= e['lam_min'] <= e['lam_max'] <= 1.0 for e in sl), sl
+    r = sim.steady_state()
+    att = r.info.get('attractor')
+    assert att is not None and att['periods'] == 2 and r.info['floquet']['stability'] == 'stable', r.info
+    return 'hysteresis 20 mV: aperiodic named; hysteresis 0: %d sliding segments in 0.5 ms, period-2 attractor' % len(sl)
 
 
 def pcm_period_two():
