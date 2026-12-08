@@ -1168,7 +1168,7 @@ def check_conserved_residual(r_held, span, tol, held, what='steady state'):
     (other rounding: jumps / projections at configuration changes): measured conserved_residual / span 5.2 (P_under,
     Python; 4.2 C++), <= 0.5 on the other t_ports ports and <= 4e-3 over ron 0.1 mOhm .. 1 Ohm of
     tests/core/test_held_residual.py, hence the factor 30 (also the measured worst case of the per-step indicator,
-    README_pwlsim sec. 3.7).  A held quantity that is not conserved (a conduction
+    docs/reference.md, info['stiffness']).  A held quantity that is not conserved (a conduction
     path the conservation graph does not see, an orbit leaving the configurations the quantity was found for) leaves
     a component C F that is not rounding; removing it from r would report an orbit that is not periodic as converged.
     Accepted: r_held <= max(tol, HELD_ROUNDING_FACTOR * span); above, ConvergenceError naming the held quantities.  Not detectable by any measure: a non-conservation below the rounding scale (a leak whose rate is

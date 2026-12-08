@@ -548,7 +548,7 @@ void build_stiff_warning(const char* what, double s, std::vector<WarningItem>& o
        << ": the relative precision of the propagation can be as poor as about this level "
           "(a pessimistic bound of the rounding of the doubling chain of e^{M h}: measured "
           "errors 1e-9 ... 30 x this value, the small ones where the stiff modes are not "
-          "excited; README_pwlsim sec. 3.7) -- e.g. an off-resistance of 1e9 ohm in series "
+          "excited; docs/reference.md, info['stiffness']) -- e.g. an off-resistance of 1e9 ohm in series "
           "with a small inductance, or a micro-ohm resistance in a pF capacitor loop; "
           "moderate values (R_off <= 1e6..1e8 ohm, ESR >= 1 mOhm) remove it";
     out.push_back({"UserWarning", os.str()});

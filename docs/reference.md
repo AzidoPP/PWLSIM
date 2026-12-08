@@ -178,6 +178,10 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
 
 ## Known limits (engine)
 
+- `info['stiffness']` = eps x the largest |lambda|max h over the propagated configurations: an upper bound, not an
+  estimate, of the relative error of the propagation (measured errors stay below 30 x it and are far smaller where
+  the stiff modes are not excited); a warning is given above 1e-6.
+
 - Near-ideal diodes (V_F ≪ 1e-3 of the circuit voltage, r_on·C_j ≲ 1e-15 s) can miss a turn-off or leave a
   configuration unresolved; the audit (`Result.audit()`) flags each case.  Use physical r_d /
   V_F values (the ideal end of a range as a small but finite value, e.g. V_F ≥ 1e-3 of V) or check the audit.

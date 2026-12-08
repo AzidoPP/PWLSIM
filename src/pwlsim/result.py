@@ -677,7 +677,7 @@ class Result(object):
         recovery) i >= 0.  Allowed: rtol of the circuit voltage / current scale or 10x the
         engine's event-detection band (1e-7 of the sum of the absolute terms of the diode
         voltage / current expression; for the current of a conducting near-ideal diode 1e3 x
-        the reduced event tolerance of README_pwlsim sec. 3.4, with the diode's largest on-state current over
+        the reduced event tolerance of the near-ideal knees (docs/reference.md, `_NI_KG`), with the diode's largest on-state current over
         the record as its scale), whichever is larger.  reverse_charge = largest charge conducted in
         the reverse direction by a conducting diode without stored charge (sum of the negative exact
         integrals of its current over its 'on' pieces), relative to the charge it conducts forward
