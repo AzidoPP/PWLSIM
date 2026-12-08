@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """test_near_ideal: near-ideal diodes, start jumps, ConvergenceError attributes and input errors of pwlsim.
 
-Reference values marked "stored" are in test_near_ideal.expected.json (orbits, currents and energies of a
-reference engine on the same circuits; numbers only).
+Reference values marked "stored" are in test_near_ideal.expected.json (orbits and currents of a reference engine on
+the same circuits; numbers only).
 
 N1  near-ideal 3-diode Cockcroft-Walton ladder on the LCC tank (fixture cw3_ron0.001: r_on 1 mOhm = the default
     of Circuit.D, V_F 0): no reverse charge on the orbit; I_o(r_on) for r_on = 0.1 ohm ... 0.1 mOhm is linear in
@@ -16,10 +16,12 @@ N4  near-ideal normalised SRC-DCM (V_in 1 V, V_F 1e-3 ... 5e-5 with R_on = V_F /
     the stored value to 1e-9.
 N5  PRC tank (ideal series L, shunt C), FB rectifier of V_F = 0 / r_on 1 mOhm diodes with C_j 0.1 / 1 / 10 pF into a
     voltage sink; ngspice started on the engine orbit (12 periods, max step T/16000): no silent error (deviation
-    > 1e-6 => the audit fails), deviation below 3e-5; J equal to the stored value to 1e-9; at 1 pF the audit
-    reports the sliding diode D1, whose stored orbit passes the audit while it is > 1e-5 off.
-N3  circuits without near-ideal diodes give the stored orbits bit for bit: fixtures fb_tank_jump, lcc_tau_f188k,
-    doubler_jump_0p4171, dcx_warm, cw3_ron10 and the Greinacher half-bridge workload W2 (cold start and a V_in step).
+    > 1e-6 => the audit fails), deviation below 3e-5; the stored orbits (1 / 10 pF; none at 0.1 pF) are farther
+    from ngspice (2.2e-5 / 1.2e-4) than this engine's; at 1 pF the audit reports the sliding diode D1, whose stored
+    orbit passes the audit while it is > 1e-5 off ngspice.
+N3  circuits without near-ideal diodes, fixtures fb_tank_jump, lcc_tau_f188k, doubler_jump_0p4171, dcx_warm, cw3_ron10
+    and the Greinacher half-bridge workload (cold start and a V_in step): the orbit closes under a one-period
+    transient, and the stored orbit is the same orbit (one Newton step of the period map from it lands on this one).
 A1  ConvergenceError attributes engine_errors / last_engine_error / subharmonic at every raise site: class
     defaults (also StructureError); homotopy 'failed too' (attributes of both attempts, chained to the continuation's
     error); a failed continuation; a failed autonomous solve.
@@ -36,15 +38,17 @@ J1  start jumps of the ordinary start projection: ideal clamp (C1 = 2 nF to grou
     resistive energy (C1 + C2) 4.3^2 / 2 and warned; start_jump_energy adds the diode threshold loss
     V_F dQ = 0.7 V x 12.9 nC; their sum = the dissipation of the regularised relaxation (r_on 1e-7 ohm, 10 ps window,
     minus V_F i_L t of the inductor current); an ideal switch closed at t = 0 between 2 nF at 10.01 V and 1 nF at
-    10 V: C1 C2 / (C1 + C2) dV^2 / 2; a consistent start: nothing reported, end state and event times as stored.
-J2  start jumps of the diode resolution at warm starts (fixtures prc_vin_warm, lcc_warm, dcx_warm: body diodes with
-    r_on = 0 jumped): info['start_jumps'] equal to the stored ones; the total of info['start_jump_energy'] = the
-    r_on -> 0 limit of the energy dissipated by the relaxation with the jumped body diodes regularised (r_on 1e-6 /
-    1e-7 ohm, 1 ps window, stored energies; Richardson extrapolation in r_on), and its V_F dQ part = V_F x the
-    relaxation charge.
+    10 V: C1 C2 / (C1 + C2) dV^2 / 2; a consistent start: nothing reported, clamp / release instants and end state
+    = closed form.
+J2  start jumps at warm starts (fixtures prc_vin_warm, lcc_warm, dcx_warm: V_in stepped, so the C_oss loop with the
+    input source is broken, and body diodes with r_on = 0 jump): the reported resistive and V_F dQ energies = energy
+    conservation over the jump (impulsive charges by KCL from the states before and after it); the total of
+    info['start_jump_energy'] = the r_on -> 0 limit of the dissipation of the relaxation with the jumped body diodes
+    regularised (r_on 1e-6 / 1e-7 ohm, 1 ps window, Richardson extrapolation in r_on; the regularised circuit's own
+    start jump of the C_oss loop counted), and its V_F dQ part = V_F x the relaxation charge.
 S1  sim.stats has drift_max / near_ideal before the first event.
-Run: PYTHONIOENCODING=utf-8 python tests/regression/test_near_ideal.py   (~1-2 min; ngspice parts skipped without
-ngspice)"""
+Run: python -B -m tests.regression.run_each tests.regression.test_near_ideal   (~1-2 min; ngspice parts skipped
+without ngspice)"""
 import copy
 import json
 import math
@@ -80,7 +84,7 @@ def quiet(f, *a, **k):
         return f(*a, **k)
 
 
-def t20(PM, ron):
+def cw3_ladder(PM, ron):
     d = copy.deepcopy(FX.load('cw3_ron0.001'))
     for e in d['circuit']['elements']:
         if e['kind'] == 'D' and not e['name'].endswith('.bd'):
@@ -162,7 +166,7 @@ def ngspice_io(d, res, sim, ron, nper=30, tmax_div=16000):
     if NGSPICE is None:
         return None
     os.makedirs(SPICE_DIR, exist_ok=True)
-    cir = os.path.join(SPICE_DIR, 't20cw3_ron%.0e_%d.cir' % (ron, tmax_div))
+    cir = os.path.join(SPICE_DIR, 'cw3_ron%.0e_%d.cir' % (ron, tmax_div))
     dat = to_ngspice(d, res.x0, sim.net.x_names, nper, cir, tmax_div=tmax_div)
     p = subprocess.run([str(NGSPICE), '-b', os.path.basename(cir)], cwd=os.path.dirname(cir), capture_output=True,
                        text=True, timeout=1800, errors='replace')
@@ -179,11 +183,11 @@ def ngspice_io(d, res, sim, ron, nper=30, tmax_div=16000):
 
 
 # ------------------------------------------------------------------ N1
-def test_n1_t20_near_ideal():
+def test_n1_near_ideal():
     print('N1 near-ideal CW3 ladder (fixture cw3_ron0.001), r_on 0.1 ohm ... 0.1 mOhm')
     io = {}
     for ron in (1e-1, 1e-2, 1e-3, 1e-4):
-        d, sim = t20(P, ron)
+        d, sim = cw3_ladder(P, ron)
         res = quiet(sim.steady_state, tol=1e-9, nsamp=64)
         io[ron] = res.avg('Vo.i')
         au = res.info['complementarity']
@@ -229,12 +233,12 @@ def test_n1_t20_near_ideal():
 # ------------------------------------------------------------------ N2
 def test_n2_tight():
     print('N2 tightest near-ideal event tolerances at r_on 0.1 mOhm')
-    d, sim = t20(P, 1e-4)
+    d, sim = cw3_ladder(P, 1e-4)
     r0 = quiet(sim.steady_state, tol=1e-9, nsamp=64)
     old = (P._NI_KG, P._NI_THG)
     try:
         P._NI_KG, P._NI_THG = 1e1, 1e-7
-        d, sim = t20(P, 1e-4)
+        d, sim = cw3_ladder(P, 1e-4)
         r1 = quiet(sim.steady_state, tol=1e-9, nsamp=64)
     finally:
         P._NI_KG, P._NI_THG = old
@@ -335,11 +339,12 @@ def test_n5_prc_cj():
         r = quiet(s.steady_state)
         au = r.info['complementarity']
         J = r.avg('Vo.i') * kJ
+        # stored: the orbit of a reference engine (none at 0.1 pF, where that engine found no orbit); at 1 and 10 pF
+        # it is off ngspice by 2.2e-5 / 1.2e-4 while this engine's orbit is within 7e-6, so the stored J is compared
+        # with ngspice (below), not used as the expected value
         stored = REF['N5']['%.0e' % cj]
-        U.check_true('N5 C_j %.0e: a stored orbit exists' % cj, stored is not None)
+        U.check_true('N5 C_j %.0e: solves (J %.9f)' % (cj, J), np.isfinite(J))
         ok3 = None if stored is None else stored['audit_ok']
-        if stored is not None:
-            U.check('N5 C_j %.0e: orbit = stored (J)' % cj, J, stored['J'], rtol=1e-9)
         io = ngspice_prc(s, r, cj)
         if io is None:
             U.skip('N5 C_j %.0e ngspice cross-check' % cj, U.TP.skip_reason('ngspice') or 'ngspice run produced no output')
@@ -353,26 +358,62 @@ def test_n5_prc_cj():
                      abs(dev) <= 1e-6 or not au['ok'])
         U.check_true('N5 C_j %.0e: deviation from ngspice below 3e-5' % cj,
                      abs(dev) < 3e-5, '%.2e' % dev)
+        if stored is not None:
+            dev_s = stored['J'] / Js - 1.0
+            print('    C_j %.0e: stored orbit J %.9f, stored / ngspice - 1 = %+.2e' % (cj, stored['J'], dev_s))
+            U.check_true('N5 C_j %.0e: the stored orbit is farther from ngspice than this engine\'s (%.1e vs %.1e)'
+                         % (cj, abs(dev_s), abs(dev)), abs(dev_s) > abs(dev))
         if cj == 1e-12:
             U.check_true('N5 C_j 1e-12: the audit reports the sliding diode (reverse charge > 1e-6)',
                          au['reverse_charge'] > 1e-6 and au['reverse_diode'] == 'D1', str(au['reverse_charge']))
             if ok3 is not None:
-                U.check_true('N5 C_j 1e-12: the stored orbit passes the audit while %.1e off' % dev,
-                             ok3 and abs(dev) > 1e-5)
+                U.check_true('N5 C_j 1e-12: the stored orbit passes the audit while %.1e off ngspice' % dev_s,
+                             ok3 and abs(dev_s) > 1e-5)
 
 
 # ------------------------------------------------------------------ N3
-def test_n3_bit_identity():
-    print('N3 circuits without near-ideal diodes: bit-identical to the stored orbits')
+def same_orbit(tag, sim, res, x_stored, tol=1e-9):
+    """the orbit res and a stored orbit x_stored of the same circuit, in the circuit scales of the states:
+    (a) a one-period transient from res closes to tol (the steady-state contract);
+    (b) the stored orbit is this orbit: with F the period map (one-period transients) and J its Jacobian (finite
+        differences, steps 1e-6 of the scales), the Newton step x_s + (I - J)^-1 (F(x_s) - x_s) from the stored
+        orbit lands on res to 1 % of their distance (+ 1e-12): their difference is the stored orbit's own
+        non-closure, x_s - x* = (I - J)^-1 (x_s - F(x_s)) to first order.  A stored orbit of another engine is
+        compared by this instead of bit for bit: both are approximations of the same fixed point."""
+    sc = np.asarray(sim._scales(), float)
+    key = res.key_start
+
+    def F(x):
+        return np.asarray(quiet(sim.transient, sim.T, x0=x, key0=key, record=False)['x'], float)
+    xc, xs = np.asarray(res.x0, float), np.asarray(x_stored, float)
+    cc = float(np.max(np.abs(F(xc) - xc) / sc))
+    fs = F(xs)
+    n = len(xs)
+    J = np.zeros((n, n))
+    for k in range(n):
+        dx = np.zeros(n)
+        dx[k] = 1e-6 * sc[k]
+        J[:, k] = (F(xs + dx) - fs) / dx[k]
+    xn = xs + np.linalg.solve(np.eye(n) - J, fs - xs)
+    dist = float(np.max(np.abs(xs - xc) / sc))
+    miss = float(np.max(np.abs(xn - xc) / sc))
+    print('    %s: closure %.1e; stored orbit: closure %.1e, distance %.2e, after one Newton step %.1e'
+          % (tag, cc, float(np.max(np.abs(fs - xs) / sc)), dist, miss))
+    U.check_true('%s: a one-period transient from the orbit closes to %.0e (%.1e)' % (tag, tol, cc), cc <= tol)
+    U.check_true('%s: the stored orbit is this orbit (Newton step from it lands here: %.1e of the distance %.1e)'
+                 % (tag, miss / max(dist, 1e-300), dist), miss <= 0.01 * dist + 1e-12)
+
+
+def test_n3_stored_orbits():
+    print('N3 circuits without near-ideal diodes: the stored orbits')
     for name in ('fb_tank_jump', 'lcc_tau_f188k', 'doubler_jump_0p4171', 'dcx_warm', 'cw3_ron10'):
         d = FX.load(name)
         st = d['states']
         kw = dict(x0=np.array(st['x0']), key0=tuple(st['key0'])) if st.get('x0') is not None and 'key0' in st else {}
-        r = quiet(FX.load_sim(d, P).steady_state, tol=1e-9, **kw)
-        ref = REF['N3'][name]
-        U.check_true('N3 %s: orbit bit-identical to the stored one' % name,
-                     np.array_equal(r.x0, np.array(ref['x0'])) and r.info['iterations'] == ref['iterations'])
-    # W2 Greinacher (half bridge, 20 uH + 10 nF, C_j), cold start and a V_in step
+        sim = FX.load_sim(d, P)
+        r = quiet(sim.steady_state, tol=1e-9, **kw)
+        same_orbit('N3 %s' % name, sim, r, REF['N3'][name]['x0'])
+    # Greinacher workload (half bridge, 20 uH + 10 nF, C_j), cold start and a V_in step
     for PM in (P,):
         T = 1 / 50e3
         ck = PM.Circuit('Greinacher')
@@ -392,11 +433,10 @@ def test_n3_bit_identity():
         ck.R('Rload', 'd1', '0', 200e3)
         s = PM.Simulator(ck, T, PM.halfbridge(T, dead=0.0, phase=T / 4))
         rc = quiet(s.steady_state)
+        same_orbit('N3 Greinacher cold start', s, rc, REF['N3_greinacher']['cold'])
         ck.set('Vin', 900.0)
         rw = quiet(s.steady_state, x0=rc.x0, key0=rc.key_start)
-    U.check_true('N3 W2 Greinacher: cold and warm orbits bit-identical to the stored ones',
-                 np.array_equal(rc.x0, np.array(REF['N3_W2']['cold'])) and
-                 np.array_equal(rw.x0, np.array(REF['N3_W2']['warm'])))
+        same_orbit('N3 Greinacher after the V_in step', s, rw, REF['N3_greinacher']['warm'])
 
 
 # ------------------------------------------------------------------ A1
@@ -563,6 +603,26 @@ def clamp(PM, va0, ron=0.0, il0=1.0):
     return PM.Simulator(ckt, 40e-6, None, steps=400)
 
 
+def clamp_closed_form(va0, il0, t_end, C=3e-9, L=10e-6, vf=0.7):
+    """clamp() with a consistent start (v_a > -V_F): node a carries C1 + C2 = C (C2 to a fixed source), L from a to
+    ground with i_L(0) = il0.  (1) LC swing v = va0 cos wt + (v'(0) / w) sin wt, v'(0) = -il0 / C, until v_a = -V_F
+    at t1; (2) clamped: v_a = -V_F, i_L falls at V_F / L, the diode current i_L reaches 0 at t2 = t1 + i_L(t1) L / V_F;
+    (3) LC swing v_a = -V_F cos w(t - t2) >= -V_F, i_L = -V_F / (w L) sin w(t - t2): the diode stays off, touching
+    the clamp with zero current every 2 pi / w"""
+    from scipy.optimize import brentq
+    w = 1.0 / math.sqrt(L * C)
+    dv0 = -il0 / C
+    v1 = lambda t: va0 * math.cos(w * t) + dv0 / w * math.sin(w * t)
+    i1 = lambda t: -C * (-va0 * w * math.sin(w * t) + dv0 * math.cos(w * t))
+    t_hit = np.linspace(0.0, 2 * math.pi / w, 20001)
+    k = int(np.argmax([v1(t) + vf < 0 for t in t_hit]))
+    t1 = brentq(lambda t: v1(t) + vf, t_hit[k - 1], t_hit[k], xtol=1e-22, rtol=1e-15)
+    t2 = t1 + i1(t1) * L / vf
+    tau = t_end - t2
+    return dict(t1=t1, t2=t2, period=2 * math.pi / w, v=-vf * math.cos(w * tau), i=-vf / (w * L) * math.sin(w * tau),
+                i_amp=vf / (w * L))
+
+
 def test_j1_start_jumps():
     print('J1 start jumps of the ordinary start projection')
     with warnings.catch_warnings(record=True) as wl:
@@ -598,20 +658,83 @@ def test_j1_start_jumps():
     U.check_true('J1 switch closed at t = 0 between 10.01 V / 10 V: one jump reported and warned', len(j) == 1 and
                  any('impulsive' in str(w.message) for w in wl), str(j))
     U.check('J1 its energy C1 C2 / (C1 + C2) dV^2 / 2', j[0][1], 0.5 * (2e-9 * 1e-9 / 3e-9) * 0.01 ** 2, rtol=1e-9)
-    # consistent start: nothing reported, end state and event times as stored
+    # consistent start: nothing reported, end state and event times = closed form
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter('always')
         r = clamp(P, -0.5, il0=0.2).transient(20e-6, nsamp=200)
     U.check_true('J1 consistent start: no jump, no warning', not r.info['start_jumps'] and
                  not any('impulsive' in str(w.message) for w in wl))
-    ref = REF['J1_consistent']
-    U.check_true('J1 consistent start: end state and event times bit-equal to the stored ones',
-                 np.array_equal(r.x1, np.array(ref['x1'])) and [e['t'] for e in r.events] == ref['event_times'])
+    cf = clamp_closed_form(-0.5, 0.2, 20e-6)
+    ev = [e['t'] for e in r.events]
+    print('    consistent start: events %s; closed form: clamp %.15e s, release %.15e s, then grazing contacts '
+          '(i = 0, v_a = -V_F) every %.6e s' % (ev, cf['t1'], cf['t2'], cf['period']))
+    U.check('J1 consistent start: clamp instant (v_a = -V_F) vs closed form', ev[0], cf['t1'], atol=1e-15)
+    U.check('J1 consistent start: release instant (i_L = 0) vs closed form', ev[1], cf['t2'], atol=1e-15)
+    # every later event can only be a grazing contact of the LC swing with the clamp (zero diode current): no state
+    # change, so the end state is the closed form either way
+    graze = [(t - cf['t2']) / cf['period'] for t in ev[2:]]
+    U.check_true('J1 consistent start: later events (if any) are the grazing contacts t2 + k 2 pi / w',
+                 all(abs(g - round(g)) < 1e-6 and round(g) >= 1 for g in graze), str(graze))
+    U.check('J1 consistent start: v_C1(20 us) vs closed form', r.x1[0], cf['v'], atol=1e-9 * 0.7)
+    U.check('J1 consistent start: v_C2(20 us) vs closed form', r.x1[1], cf['v'] - 10.0, atol=1e-9 * 0.7)
+    U.check('J1 consistent start: i_L(20 us) vs closed form', r.x1[2], cf['i'], atol=1e-9 * cf['i_amp'])
 
 
 # ------------------------------------------------------------------ J2
+def jump_by_conservation(d, names, xb, xa, ideal):
+    """resistive and V_F dQ energy of an impulsive jump from the states before (xb) and after (xa) it.  Only
+    capacitors, voltage sources and the ideal (r_on = 0) diodes `ideal` carry impulsive charge: the capacitor charges
+    C dv fix those of the sources and diodes by KCL, and the energies absorbed by all branches sum to zero
+    (Tellegen): resistive = -(dE_C + sum V q_V + sum V_F q_D), V_F dQ = sum V_F q_D.  Returns (resistive, V_F dQ,
+    relative KCL residual)."""
+    els = d['circuit']['elements']
+    sb, sa = dict(zip(names, xb)), dict(zip(names, xa))
+    nodes = sorted({n for e in els for n in (e['n1'], e['n2']) if n not in (None, '0')})
+    idx = {n: i for i, n in enumerate(nodes)}
+    b = np.zeros(len(nodes))
+    de_c = 0.0
+    unknown = [e for e in els if e['kind'] == 'V' or (e['kind'] == 'D' and e['name'] in ideal)]
+    for e in els:
+        if e['kind'] == 'C':
+            vb, va = sb[e['name'] + '.v'], sa[e['name'] + '.v']
+            q = e['val'] * (va - vb)                     # charge through the capacitor from n1 to n2
+            de_c += 0.5 * e['val'] * (va ** 2 - vb ** 2)
+            if e['n1'] in idx:
+                b[idx[e['n1']]] -= q
+            if e['n2'] in idx:
+                b[idx[e['n2']]] += q
+    A = np.zeros((len(nodes), len(unknown)))
+    for j, e in enumerate(unknown):
+        if e['n1'] in idx:
+            A[idx[e['n1']], j] += 1.0
+        if e['n2'] in idx:
+            A[idx[e['n2']], j] -= 1.0
+    q = np.linalg.lstsq(A, b, rcond=None)[0]
+    kcl = float(np.max(np.abs(A @ q - b)) / max(np.max(np.abs(b)), 1e-300))
+    e_src = sum(e['val'] * qj for e, qj in zip(unknown, q) if e['kind'] == 'V')
+    e_vf = sum(e['p']['vf'] * qj for e, qj in zip(unknown, q) if e['kind'] == 'D')
+    return -(de_c + e_src + e_vf), e_vf, kcl
+
+
+def relaxation(d, jumped, xw, kw_, ron, tw=1e-12):
+    """the warm start with the jumped diodes regularised to r_on: (total dissipation, V_F x diode charge) of the
+    relaxation = the energy of the regularised circuit's own start jump (the capacitor loops through the voltage
+    sources, which no diode regularisation removes; by conservation) + the diode dissipation over a window tw >>
+    r_on C"""
+    d2 = copy.deepcopy(d)
+    for e in d2['circuit']['elements']:
+        if e['name'] in jumped:
+            e['p']['ron'] = ron
+    sim = FX.load_sim(d2, P)
+    r = quiet(sim.transient, tw, x0=xw, key0=kw_, nsamp=4)
+    e_jump, _, kcl = jump_by_conservation(d2, sim.state_names, xw, r.x0, ())
+    e_d = sum(r.energy(n) for n in jumped)
+    vfq = sum(e['p']['vf'] * r.integral(e['name'] + '.i') for e in d2['circuit']['elements'] if e['name'] in jumped)
+    return e_jump + e_d, vfq, kcl
+
+
 def test_j2_warm_start_energy():
-    print('J2 start-jump energies of the diode resolution (warm starts) vs the stored relaxation energies')
+    print('J2 start-jump energies of the diode resolution (warm starts) vs conservation and the regularised relaxation')
     for name in ('prc_vin_warm', 'lcc_warm', 'dcx_warm'):
         d = FX.load(name)
         sim = FX.load_sim(d, P)
@@ -619,21 +742,26 @@ def test_j2_warm_start_energy():
         xw, kw_ = np.array(st['x0_warm']), tuple(st['key0_warm'])
         r = quiet(sim.transient, sim.T, x0=xw, key0=kw_, nsamp=20)
         j, je = r.info['start_jumps'], r.info['start_jump_energy']
-        ref = REF['J2'][name]
-        U.check_true('J2 %s: start_jumps (diode, resistive J) bit-equal to the stored ones' % name,
-                     [list(x) for x in j] == ref['start_jumps'] and len(j) >= 1, str(j))
+        jumped = sorted({s.strip() for x in j for s in x[0].split(',')})
+        # the warm start breaks the capacitor loop of the C_oss with the input source (V_in stepped) and needs the
+        # body diodes: one jump; its energies follow from the states before and after it (x0 of the Result)
+        e_res, e_vfq, kcl = jump_by_conservation(d, sim.state_names, xw, r.x0, jumped)
+        print('    %s: reported %s; conservation: resistive %.9e J, V_F dQ %.9e J (KCL residual %.1e)'
+              % (name, je, e_res, e_vfq, kcl))
+        U.check('J2 %s: reported resistive jump energy = conservation over the jump' % name,
+                sum(x[1] for x in je), e_res, rtol=1e-9)
+        U.check('J2 %s: reported V_F dQ = conservation over the jump' % name, sum(x[2] for x in je), e_vfq, rtol=1e-9)
         U.check_true('J2 %s: start_jump_energy has one entry per jump, total = resistive + V_F dQ' % name,
                      len(je) == len(j) and all(a[0] == b[0] and a[1] == b[1] and a[3] == a[1] + a[2]
                                                for a, b in zip(je, j)))
         e_tot = sum(x[3] for x in je)
         e_vf = sum(x[2] for x in je)
-        rel = {rreg: tuple(ref['relaxation']['%.0e' % rreg]) for rreg in (1e-6, 1e-7)}
-        (e6, q6), (e7, q7) = rel[1e-6], rel[1e-7]
+        (e6, q6, k6), (e7, q7, k7) = relaxation(d, jumped, xw, kw_, 1e-6), relaxation(d, jumped, xw, kw_, 1e-7)
         e0 = e7 + (e7 - e6) / 9.0                # linear in r_on: Richardson extrapolation to r_on = 0
         q0 = q7 + (q7 - q6) / 9.0
         print('    %s: reported resistive %.6e J + V_F dQ %.6e J = %.6e J; relaxation r_on 1e-6 / 1e-7: %.6e / '
-              '%.6e J (dev %.1e / %.1e), r_on -> 0: %.6e J' % (name, e_tot - e_vf, e_vf, e_tot, e6, e7,
-                                                              e_tot / e6 - 1, e_tot / e7 - 1, e0))
+              '%.6e J (dev %.1e / %.1e, KCL residual of its loop jump %.1e / %.1e), r_on -> 0: %.6e J'
+              % (name, e_tot - e_vf, e_vf, e_tot, e6, e7, e_tot / e6 - 1, e_tot / e7 - 1, k6, k7, e0))
         U.check_true('J2 %s: the relaxation energy tends to the reported total as r_on -> 0 (dev %.1e -> %.1e)'
                      % (name, abs(e_tot / e6 - 1), abs(e_tot / e7 - 1)),
                      abs(e_tot / e7 - 1) < 0.2 * abs(e_tot / e6 - 1) + 1e-9)
@@ -653,8 +781,8 @@ if __name__ == '__main__':
     t_all = time.perf_counter()
     print('engine', P.__file__)
     for f in (test_s1_stats, test_j1_start_jumps, test_j2_warm_start_energy, test_a3_input_errors,
-              test_a1_attributes, test_n3_bit_identity, test_n2_tight, test_n4_src_vf_sweep, test_n5_prc_cj,
-              test_a2_autonomous_period_k, test_n1_t20_near_ideal):
+              test_a1_attributes, test_n3_stored_orbits, test_n2_tight, test_n4_src_vf_sweep, test_n5_prc_cj,
+              test_a2_autonomous_period_k, test_n1_near_ideal):
         t0 = time.perf_counter()
         try:
             f()
