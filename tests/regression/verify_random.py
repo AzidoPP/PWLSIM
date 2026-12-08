@@ -29,7 +29,7 @@ import numpy as np
 from . import verify_common as V  # noqa: E402
 P = V.P
 
-B = V.Book('verify_pwlsim_random: random stress, invariance, grazing, extreme values, crash survey')
+B = V.Book('verify_random: random stress, invariance, grazing, extreme values, crash survey')
 
 
 # =============================================================================================
@@ -387,7 +387,7 @@ def r2_invariance():
                e < 1e-6)
         if e >= 1e-6:
             B.issue('major', 'LCC result not invariant under %s scaling x %g (max rel diff %.2e)'
-                    % (kind, s, e), 'verify_pwlsim_random.py R2')
+                    % (kind, s, e), 'verify_random.py R2')
 
 
 # =============================================================================================
@@ -471,7 +471,7 @@ def r4_grazing():
         if n_fail:
             B.issue('critical', 'HV LCC at 95 kHz, light-load band below the conduction boundary '
                     '(capacitor-holding regime): steady_state fails at %d of %d points [%s]'
-                    % (n_fail, len(Vos), mode), 'verify_pwlsim_random.py R4a: %s' % '; '.join(fails))
+                    % (n_fail, len(Vos), mode), 'verify_random.py R4a: %s' % '; '.join(fails))
     # ngspice reference at 8420 V, started from the candidate-fix orbit (30 periods, T/100000)
     Vo = 8420.0
     ref = out.get(('candidate fixes', Vo))
@@ -571,7 +571,7 @@ def r4b_short_excursion():
     if missed:
         B.issue('major', 'state events whose excursion is shorter than one grid step are missed '
                 '(grid = 24 points per oscillation): the diode never turns on',
-                'verify_pwlsim_random.py R4b: %d of %d cases missed (eps = 1e-3 ... 1e-5 of the peak)'
+                'verify_random.py R4b: %d of %d cases missed (eps = 1e-3 ... 1e-5 of the peak)'
                 % (missed, tested))
 
 
@@ -824,7 +824,7 @@ def r7_pwl_coss():
     if n_ok < n:
         B.issue('critical', 'HV LCC with PWL (nonlinear) C_oss(V): steady_state fails in %d of %d '
                 'variants (with/without bus resistance, with/without C_j loops, consistent/default '
-                'start)' % (n - n_ok, n), 'verify_pwlsim_random.py R7')
+                'start)' % (n - n_ok, n), 'verify_random.py R7')
 
 
 # =============================================================================================
@@ -917,12 +917,12 @@ def r8_band_diagnosis():
                             'off state is judged "at threshold and rising" (voltage band from the '
                             'global V scale) while the on state is judged "current negative" '
                             '(current band from the global I scale); %s' % tag,
-                            'verify_pwlsim_random.py R8: ' + ' | '.join(diag[:3]))
+                            'verify_random.py R8: ' + ' | '.join(diag[:3]))
 
 
 def main():
     if V.NGSPICE is None:
-        print('SKIP verify_pwlsim_random: %s' % V.TP.skip_reason('ngspice'))
+        print('SKIP verify_random: %s' % V.TP.skip_reason('ngspice'))
         return
     which = sys.argv[1:] or ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8']
     if 'r1' in which:

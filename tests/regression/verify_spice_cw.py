@@ -19,7 +19,7 @@ import numpy as np
 from . import verify_common as V  # noqa: E402
 P = V.P
 
-B = V.Book('verify_pwlsim_spice_cw: SRC-driven 3-stage Cockcroft-Walton vs ngspice')
+B = V.Book('verify_spice_cw: SRC-driven 3-stage Cockcroft-Walton vs ngspice')
 CW = [('C1', 'r1', 'n1'), ('C2', 'n2', '0'), ('C3', 'n1', 'n3'), ('C4', 'n4', 'n2'),
       ('C5', 'n3', 'n5'), ('C6', 'n6', 'n4')]
 DI = [('D1', '0', 'n1'), ('D2', 'n1', 'n2'), ('D3', 'n2', 'n3'), ('D4', 'n3', 'n4'),
@@ -96,7 +96,7 @@ def sp_metric(dat, fn, kind):
 
 def main():
     if V.NGSPICE is None:
-        print('SKIP verify_pwlsim_spice_cw: %s' % V.TP.skip_reason('ngspice'))
+        print('SKIP verify_spice_cw: %s' % V.TP.skip_reason('ngspice'))
         return
     summary = {}
     for tag, f, RL in (('cw1', 35e3, 2e6), ('cw2', 30e3, 500e3)):
@@ -181,7 +181,7 @@ def main():
                    % (tag, run, nmis, emax * 1e9, emax / T), nmis == 0 and emax < 2e-5 * T)
             summary['%s_%s' % (tag, run)] = dict(rows=rows, ngspice_s=dt)
         summary[tag] = dict(cpu=cpu, info=res.info, balance=bal, mu=mu[:6])
-    V.write_json(os.path.join(V.LOG_DIR, 'verify_pwlsim_spice_cw.json'), summary)
+    V.write_json(os.path.join(V.LOG_DIR, 'verify_spice_cw.json'), summary)
     B.summary()
 
 

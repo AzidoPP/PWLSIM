@@ -1,22 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Regression tests for the defects reported by the independent verification of pwlsim
-(tests/regression/verify_*.py).  One section per reported issue; every section first states
-the failure that was reproduced with the original engine and then checks the fixed behaviour
-against an independent reference (closed form / 40-digit mpmath / long transient / ngspice /
-exact balance laws) where one exists.
+"""Regression tests of pwlsim on the circuit classes of the verification scripts (tests/regression/verify_*.py).
+One section per circuit class; each checks the engine's behaviour against an independent reference (closed form /
+40-digit mpmath / long transient / ngspice / exact balance laws) where one exists.
 
-  C1  zero / inconsistent start with capacitor loops + inductor cut-sets ('requires a state jump')
-  C2  'no consistent diode configuration' (voltage band vs current band of one diode)
-  C3  spurious 'floating node / cut-set' error (rank test not scale invariant)
-  C4  ConvergenceError although a stable period-1 orbit exists (Newton/Picard cycling)
-  C5  wrong slow-state answer reported as converged (residual test without the Floquet factor)
+  C1  zero / inconsistent start with capacitor loops + inductor cut-sets (start projection, state jumps)
+  C2  diode configuration where the voltage band and the current band of one diode meet
+  C3  scale invariance of the floating-node / cut-set rank tests
+  C4  stable period-1 orbits at light load (globalised Newton)
+  C5  slow output states (convergence judged with the Floquet factor)
   C6  light-load / grazing regime just below the rectifier conduction boundary
   C7  nonlinear PWL C_oss (CQ) inside capacitor loops
-  M1  state events shorter than one grid step missed without warning
+  M1  state events shorter than one grid step
   m1  accuracy of transformer / loop currents (eps / rcond of the MNA solve)
-  m2  strict state-jump check at rounding level near a zero state
-  m3  API ergonomics (silently ignored inputs, messages, triggers after structural changes)
-Exit code 1 if any check fails; the last line '-- N checks, M failed' is read by run_all_pwlsim.py.
+  m2  state-jump check at rounding level near a zero state
+  m3  API: input errors, messages, triggers after structural changes
+Exit code 1 if any check fails; the last line '-- N checks, M failed' is read by tests/regression/run_all.py.
 """
 import os
 import sys
@@ -128,7 +126,7 @@ def lcc(Vo=4000.0, Vin=48.0, qv=None, rbus=0.0, cj_series=0.0, out='sink', Co=No
 
 
 def lcc_x0(sim, Vin, Vo, vo_state=None):
-    """state on the capacitor-loop constraints (the pre-fix workaround start)"""
+    """a start state on the capacitor-loop constraints (C_oss at V_in / 2, C_j at -V_o / 2)"""
     x = dict.fromkeys(sim.state_names, 0.0)
     net = sim.net
     for q in ('Q1', 'Q2', 'Q3', 'Q4'):
@@ -170,7 +168,7 @@ def src_cw(RL=2e6, cj=1e-12):
 
 
 def pushpull(RL=160e3):
-    """buck-fed current-fed push-pull of verify_pwlsim_spice_pushpull.py (star transformer as
+    """buck-fed current-fed push-pull (star transformer as
     XF + leakage L + L_m on winding 0, C_r across the drains, FB rectifier with C_j, C_o || R_L)"""
     ck = P.Circuit('buck-fed push-pull')
     ck.V('Vin', 'vin', '0', 48.0)
@@ -219,18 +217,18 @@ def c1_zero_start():
     r0, e0 = attempt(sim.steady_state, x0=lcc_x0(sim, 48.0, 4000.0))
     sim2 = P.Simulator(lcc(), T, g)
     r1, e1 = attempt(sim2.steady_state)
-    true('C1 LCC steady state from the default zero state (was SingularConfigError)', r1 is not None,
+    true('C1 LCC steady state from the default zero state', r1 is not None,
          e1 or '%d it' % r1.info['iterations'])
     if r0 is not None and r1 is not None:
         check('C1 I_o from the zero start = I_o from the loop-consistent start', r1.avg('Vo.i'),
               r0.avg('Vo.i'), rtol=1e-9)
-        # value of the ngspice-validated orbit (verify_pwlsim_spice_lcc.py op1:
+        # value of the ngspice-validated orbit at this operating point (op1:
         # pwlsim 2.191448117e-02 A, ngspice agreement 2.9e-6)
         check('C1 I_o vs the ngspice-validated op1 value 2.191448117e-02 A', r1.avg('Vo.i'),
               2.191448117e-02, rtol=1e-8)
     sim3 = P.Simulator(lcc(), T, g)
     rt, et = attempt(sim3.transient, 3 * T)
-    true('C1 transient() from the zero state (was SingularConfigError)', rt is not None, et or 'ok')
+    true('C1 transient() from the zero state', rt is not None, et or 'ok')
     # projector: energy-normalized constraint rows, C' P = I; one projection to rounding level
     net = sim3.net
     z = np.concatenate([net.x0_default, sim3._u()])
@@ -244,7 +242,7 @@ def c1_zero_start():
     v0 = a.cons_x @ x + a.cons_u @ u
     x1 = x - a.cons_P @ v0
     v1 = a.cons_x @ x1 + a.cons_u @ u
-    true('C1 one projection pass removes the violation to rounding (was 2.9e-7 of it left)',
+    true('C1 one projection pass removes the violation to rounding',
          np.abs(v1).max() <= 1e-14 * np.abs(v0).max(), '|v| %.2e -> %.2e' % (np.abs(v0).max(),
                                                                             np.abs(v1).max()))
     Tc = 1 / 35e3
@@ -304,7 +302,7 @@ def c3_scaling():
         sim = P.Simulator(lcc(scale=s), T, g)
         r, e = attempt(sim.steady_state, x0=lcc_x0(sim, 48.0, 4000.0))
         if r is None:
-            true('C3 LCC with every impedance x %g solves (x10 was SingularConfigError)' % s, False,
+            true('C3 LCC with every impedance x %g solves' % s, False,
                  e)
             continue
         io = r.avg('Vo.i') * s
@@ -316,7 +314,7 @@ def c3_scaling():
     for cj in (1e-12, 1e-13, 1e-14):
         sim = P.Simulator(src_cw(cj=cj), Tc, P.halfbridge(Tc, 0.5, 150e-9))
         r, e = attempt(sim.steady_state, x0={'Q1.coss.v': 24.0, 'Q2.coss.v': 24.0})
-        true('C3 SRC + CW with C_j = %g F solves (0.1 pF was SingularConfigError)' % cj,
+        true('C3 SRC + CW with C_j = %g F solves' % cj,
              r is not None, e or 'V_o %.6f V' % r.avg('v(n6)'))
         if r is not None:
             vos.append(r.avg('v(n6)'))
@@ -344,9 +342,9 @@ def c4_globalization():
         x0, key = r.x0, r.key_start
     sim.ckt.set('RL', 400e3)
     r, e = attempt(sim.steady_state, x0={'Qb.coss.v': 48.0})
-    true('C4 push-pull 400 k from a cold start (was ConvergenceError)', r is not None, e or 'ok')
+    true('C4 push-pull 400 k from a cold start', r is not None, e or 'ok')
     if r is not None:
-        # independent reference: verify_pwlsim_steady.py S4, 3000 periods of transient from the
+        # independent reference: 3000 periods of transient from the
         # 250 k orbit: v_Co = 4147.512210 V (printed to 6 decimals), residual 3.5e-11
         check('C4 v_Co(0) at 400 k vs the 3000-period transient 4147.512210 V',
               r.value('Co.v', 'start'), 4147.512210, atol=2e-5)
@@ -417,7 +415,7 @@ def c5_slow_states():
                   % (ntau, x0), r.avg('Co.v'), Vstar, rtol=max(10 * ripple, 1e-7),
                   note='%d it, error estimate %.1e' % (r.info['iterations'],
                                                         r.info['error_estimate']))
-            true('C5   ... charge balance <i_L> = <v_o>/R (was up to 3.3e-2)', abs(cb) < 1e-9,
+            true('C5   ... charge balance <i_L> = <v_o>/R', abs(cb) < 1e-9,
                  '%.1e' % cb)
 
 
@@ -431,17 +429,17 @@ def c6_grazing():
         sim = P.Simulator(lcc(Vo=Vo), T, g)
         r, e = attempt(sim.steady_state, x0=lcc_x0(sim, 48.0, Vo))
         if r is None:
-            true('C6 V_o = %.1f V steady state (was ConvergenceError)' % Vo, False, e)
+            true('C6 V_o = %.1f V steady state' % Vo, False, e)
             continue
         au = r.audit()
         true('C6 V_o = %.1f V: I_o %.6e A, complementarity audit clean' % (Vo, r.avg('Vo.i')),
              au['ok'], 'v excess %.1e V, i %.1e A' % (au['v_excess'], au['i_negative']))
         res[Vo] = r
     if 8420.0 in res:
-        # ngspice reference of verify_pwlsim_random.py R4a (30 periods from the orbit, T/100000)
+        # ngspice reference (30 periods from the orbit, max step T/100000)
         check('C6 I_o at 8420 V vs ngspice 2.806657835e-04 A', res[8420.0].avg('Vo.i'),
               2.806657835e-04, rtol=2e-5)
-    # transient from the 8380 V orbit into the 8420 V operating point (was PWLError)
+    # transient from the 8380 V orbit into the 8420 V operating point
     if 8380.0 in res:
         sim = P.Simulator(lcc(Vo=8420.0), T, g)
         x = dict(res[8380.0].state('start'))
@@ -452,7 +450,7 @@ def c6_grazing():
     for Vg in (8440.0, 8455.0):
         sim = P.Simulator(lcc(Vo=Vg), T, g)
         o, e = attempt(sim.transient, 200 * T, x0=lcc_x0(sim, 48.0, Vg), record=False)
-        true('C6 grazing transient 200 T at %.0f V (was PWLError)' % Vg, o is not None, e or 'ok')
+        true('C6 grazing transient 200 T at %.0f V' % Vg, o is not None, e or 'ok')
         if o is not None and Vg in res:
             r2, e2 = attempt(sim.steady_state, x0=o['x'], key0=o['key'])
             if r2 is not None:
@@ -474,7 +472,7 @@ def c7_pwl_coss():
                 r, e = attempt(sim.steady_state,
                                x0=(lcc_x0(sim, 48.0, 4000.0) if start == 'consistent' else None))
                 ok = r is not None
-                true('C7 R_bus %g, C_j %s, %s start (was SingularConfigError / PWLError)'
+                true('C7 R_bus %g, C_j %s, %s start'
                      % (rbus, 'in loops' if not cjs else 'with 5 Ohm', start), ok,
                      e or 'I_o %.9e A, %d it, %d configs, %d events/T' % (
                          r.avg('Vo.i'), r.info['iterations'], r.info['configs'],
@@ -658,7 +656,7 @@ def m1_short_excursions():
                 missed += 1
             else:
                 worst = max(worst, abs(on[0] - t_ex))
-    true('M1 all turn-ons detected (was 12 of 42 missed), excursion 2 sqrt(2 eps)/w >= 1.4e-8 s',
+    true('M1 all turn-ons detected, excursion 2 sqrt(2 eps)/w >= 1.4e-8 s',
          missed == 0, '%d of %d missed' % (missed, n))
     true('M1 turn-on times vs the exact damped solution (40-digit mpmath)', worst < 2e-13,
          'max |t - t_exact| %.1e s' % worst)
@@ -694,7 +692,7 @@ def m1_accuracy():
     t, w0 = r.wave('T1.w0.i')
     t, w1 = r.wave('T1.w1.i')
     at = np.abs(20 * w0 + 1000 * w1).max() / max(np.abs(20 * w0).max(), 1e-300)
-    true('m1 ideal-transformer ampere-turns sum N_k i_k / max N_k i_k (was 1.1e-8)', at < 1e-12,
+    true('m1 ideal-transformer ampere-turns sum N_k i_k / max N_k i_k', at < 1e-12,
          '%.1e' % at)
     b = r.balance()
     true('m1 energy balance', b['rel'] < 1e-10, 'rel %.1e' % b['rel'])
@@ -706,7 +704,7 @@ def m2_floor():
     d, gates, T, nodes = VR.random_circuit(2005, extreme=True)
     sim = P.Simulator(d.ckt, T, gates)
     r, e = attempt(sim.transient, 4 * T, nsamp=400)
-    true('m2 transient of the random extreme circuit (was a state-jump error at 1.9e-15 V)',
+    true('m2 transient of the random extreme circuit',
          r is not None, e or '%d events, balance %.1e' % (len(r.events), r.balance()['rel']))
 
 
@@ -722,7 +720,7 @@ def m3_api():
     ck.D('D1', 'c', '0', vf=0.7, ron=0.1, roff=1e9)
     # input errors are InputError, a subclass of PWLError: the class is checked, not the class name in the message
     x = raised(ck.set, 'D1', 0.3)
-    true('m3 set("D1", 0.3) raises PWLError (was silently ignored)', isinstance(x, P.PWLError), repr(x))
+    true('m3 set("D1", 0.3) raises PWLError', isinstance(x, P.PWLError), repr(x))
     ck.set('D1', vf=0.3)
     true('m3 set("D1", vf=0.3) changes vf', ck['D1'].p['vf'] == 0.3)
     x = raised(ck.set, 'nope', 1.0)
@@ -767,7 +765,7 @@ def m3_api():
     ck3.R('Rextra', 'c', '0', 1e6)
     r, e = attempt(sim3.transient, 5e-5)
     n_tr = len([ev for ev in r.events if ev['kind'] == 'state']) if r is not None else 0
-    true('m3 trigger after adding an element still fires (was ValueError: matmul)', n_tr > 0,
+    true('m3 trigger after adding an element still fires', n_tr > 0,
          e or '%d state events' % n_tr)
     if r is not None:
         # closed form: v_C = V R'/(Rs+R') (1 - exp(-t/tau)), Rs = R1 + r_on(S1) = 101 Ohm,

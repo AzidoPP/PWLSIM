@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Validation 3 and 4 of ENGINE_SPEC: full-bridge SRC (ideal parts, voltage-sink output) vs
+"""Full-bridge SRC (ideal parts, voltage-sink output) vs
 Erickson's exact SRC characteristics, PRC (current-sink output) vs PRC_analysis closed forms.
 
 Normalization: L = C = Vg = 1  ->  R0 = 1, w0 = 1, F = fs/f0, gamma = pi/F, T = 2 pi / F,

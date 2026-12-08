@@ -27,7 +27,7 @@ F_CW, RL_CW, DEAD_CW = 51275.69144099609, 20566829.22092645, 1.0640909647028016e
 
 
 def r6_case():
-    """the failing CW point of verify_pwlsim_random.r6_survey (seed 7): replay of its random
+    """the failing CW point of verify_random.r6_survey (seed 7): replay of its random
     sequence (120 LCC points, then 40 CW points)"""
     rng = random.Random(7)
     for i in range(120):

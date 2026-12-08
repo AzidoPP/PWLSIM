@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Validation 2 of ENGINE_SPEC: buck converter, CCM and DCM, averages / ripple / losses vs
+"""Buck converter, CCM and DCM, averages / ripple / losses vs
 analytic solutions including R_on, inductor resistance, diode V_F and r_d.
 
 (a) voltage-sink output: the inductor current is piecewise exponential; closed-form periodic

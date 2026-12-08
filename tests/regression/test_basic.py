@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Validation 1, 7, 8, 11 of ENGINE_SPEC plus stiffness, diagnostics, chattering guard,
-Fourier coefficients and API checks."""
+"""Series RLC step, stiffness, hard turn-on energies, quadratic integrals, random linear circuits vs solve_ivp,
+diagnostics, chattering guard, Fourier coefficients and API checks."""
 import math
 import numpy as np
 import mpmath as mp

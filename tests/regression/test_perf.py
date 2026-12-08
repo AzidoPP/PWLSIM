@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Performance of pwlsim (ENGINE_SPEC target: FB LCC with T-model transformer, Coss on 4 switches,
-FB rectifier with Cj, voltage-sink output: steady state in <= 1-2 s).  Prints a table that is
-copied into README_pwlsim.md; asserts the target."""
+"""Performance of pwlsim (target: FB LCC with T-model transformer, Coss on 4 switches,
+FB rectifier with Cj, voltage-sink output: steady state in <= 1-2 s).  Prints a table and
+asserts the target."""
 import time
 import platform
 import subprocess
@@ -72,7 +72,7 @@ def bench_lcc():
         sim.period_map(res.x0, res.key_start, jac=True)
     tj = (time.perf_counter() - t0) / n
     print('  one period: %.2f ms without, %.2f ms with exact monodromy; ngspice (same circuit,'
-          ' gear, reltol 1e-6): ~25 ms per period from the PSS (test_pwlsim_spice)' % (tp * 1e3, tj * 1e3))
+          ' gear, reltol 1e-6): ~25 ms per period from the PSS (test_spice)' % (tp * 1e3, tj * 1e3))
     print('  configuration build: %d algebraic (%.2f ms each), %d exponential sets (%.2f ms each)'
           % (sim.stats['n_alg'], 1e3 * sim.stats['t_alg'] / max(sim.stats['n_alg'], 1),
              sim.stats['n_dyn'], 1e3 * sim.stats['t_dyn'] / max(sim.stats['n_dyn'], 1)))
@@ -95,7 +95,7 @@ def bench_mult():
 
 
 def bench_small():
-    print('== small normalized circuits (test_pwlsim_resonant)')
+    print('== small normalized circuits (test_resonant)')
     import math
     from .test_resonant import src_circuit, prc_circuit
     for (nm, ckt, F) in (('SRC F=1.2 M=0.5', src_circuit(0.5), 1.2),

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Validation 5 and 6 of ENGINE_SPEC: pwlsim periodic steady state vs ngspice transient.
+"""pwlsim periodic steady state vs ngspice transient.
 
 ngspice starts from the pwlsim steady state (element IC, 'uic') and runs NPER periods; the last
 period is compared (a wrong steady state would drift).  Same linear elements; the PWL devices

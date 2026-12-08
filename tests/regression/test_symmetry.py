@@ -24,7 +24,7 @@ two halves are ~1e-15 s apart; the least-damped Floquet mode (|mu| = 0.96 in S1)
 x(0) as ~1e-8 of the magnetizing current.  The C_oss currents reproduce only to ~1e-6: while a
 switch conducts, the C_oss pair of its leg and the bus form a stiff loop (m-Ohm), whose current is
 computed from terms ~1e4 A for a current ~1e-4 A (|c||z|/|y| ~ 1e8); the quadratic integral then
-has an absolute rounding error ~eps (|c||z|)^2 T ~ 1e-13 A^2 s per period (README_pwlsim 3.7), i.e.
+has an absolute rounding error ~eps (|c||z|)^2 T ~ 1e-13 A^2 s per period (docs/reference.md, precision of the propagation), i.e.
 1e-7...2e-6 of the C_oss mean square, depending on the operating point (V_in 40 V: up to 9e-7
 between grids 200 / 300 / 400, measured) -- hence floors measured at each compared operating point.
 """

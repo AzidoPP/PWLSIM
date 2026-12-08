@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Validation 9 and 10 of ENGINE_SPEC (nonlinear charge-controlled capacitance, charge-controlled
+"""Device models (nonlinear charge-controlled capacitance, charge-controlled
 diode recovery) and the state-triggered gating (peak current mode, autonomous hysteretic
 control)."""
 import math

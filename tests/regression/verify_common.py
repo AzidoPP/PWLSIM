@@ -261,7 +261,7 @@ class Dual(object):
                 method='gear', extra_opts='', tstep_div=None):
         """write an ngspice netlist: transient from the state x0 ({pwlsim state: value}) over nper
         periods, wrdata of the last nsave periods for the ngspice vectors 'vecs'."""
-        L = ['* %s -- verify_pwlsim_common.Dual (independent device models)' % self.title]
+        L = ['* %s -- verify_common.Dual (independent device models)' % self.title]
         for ln in self.lines:
             if isinstance(ln, tuple):
                 kind, txt, st = ln
