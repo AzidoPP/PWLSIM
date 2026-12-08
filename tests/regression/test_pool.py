@@ -6,8 +6,10 @@ P1  input-voltage sweep of the FB LCC (T-model, C_oss, FB rectifier with C_j, vo
     warm starts) and the plain sequential steady states (cold, one Simulator per point) within the
     convergence tolerance.
 P2  one build per worker process: in every worker build() ran once, every point of that worker was
-    solved by the same Simulator object, and later points of a chain build (almost) no new
-    configurations (cache reuse); at most `workers` processes.
+    solved by the same Simulator object; the chain each worker solves first (worker_points 1, in
+    both the 2-worker and the in-process pool) builds at its first point exactly the configurations
+    of a cold solve on a new Simulator (> 0), and every later point of it fewer than its own cold
+    solve (cache reuse); at most `workers` processes.
 P3  a failing point (unknown element) gives a SweepFailure at its index; the other points of the
     chain are solved (warm start reset).
 P4  functions given by path ('file.py:name'), frequency points through 'T' + a gates function, a
@@ -100,15 +102,41 @@ def test_p1_p2():
                      % (pid, len(rows)), all(r['builds'] == 1 for _, r, _ in rows) and
                      len(set(r['sim_id'] for _, r, _ in rows)) == 1,
                      'builds %s' % [r['builds'] for _, r, _ in rows])
+    # configuration cache: the configurations a cold solve of each point builds on a new Simulator (cold[i]) against
+    # those built in the pool.  A chain whose first point is its worker's first point (worker_points 1) starts on the
+    # cache build() left: that point is the same cold solve on the same circuit (the configurations it builds = cold),
+    # every later point of the chain is warm-started on the cache its predecessors filled and builds fewer than its
+    # own cold solve.  Every worker solves such a chain first, whichever chains the executor gives it; a chain that
+    # starts on a cache warmed by another chain is reported only (its warm start comes from another chain's orbit).
+    cold = []
+    for p in pts:
+        sim = build()
+        n_b = sim.stats['n_alg']
+        sim.ckt.set('Vin', p['Vin'])
+        sim.steady_state()
+        cold.append(sim.stats['n_alg'] - n_b)
+    for tag, inf_ in (('2 workers', inf2), ('in-process', inf1)):
+        fresh = []
+        for c in (0, 1):
+            idx = [3 * c, 3 * c + 1, 3 * c + 2]
+            nb = [inf_[i]['configs_built'] for i in idx]
+            first = inf_[idx[0]]['worker_points'] == 1
+            print('  %s chain %d (%s): configurations built per point %s, cold solves %s, cache at the end %d'
+                  % (tag, c, 'fresh worker' if first else 'worker cache warm from another chain', nb,
+                     [cold[i] for i in idx], inf_[idx[-1]]['cache']))
+            if not first:
+                continue
+            fresh.append(inf_[idx[0]]['pid'])
+            U.check_true('P2 %s chain %d on a fresh worker: its first point builds what a cold solve on a new Simulator '
+                         'builds (%d = %d > 0)' % (tag, c, nb[0], cold[idx[0]]), nb[0] == cold[idx[0]] > 0)
+            U.check_true('P2 %s chain %d: every later point builds fewer configurations than its cold solve (%s < %s), '
+                         'saving %d' % (tag, c, nb[1:], [cold[i] for i in idx[1:]], sum(cold[i] for i in idx[1:])
+                                        - sum(nb[1:])), all(nb[k] < cold[idx[k]] for k in (1, 2)))
+        pids_ = sorted(set(d['pid'] for d in inf_))
+        U.check_true('P2 %s: every worker started on a fresh cache once (workers %s, fresh chains on %s)'
+                     % (tag, pids_, sorted(fresh)), sorted(fresh) == pids_)
     for c in (0, 1):
         idx = [3 * c, 3 * c + 1, 3 * c + 2]
-        nb = [inf2[i]['configs_built'] for i in idx]
-        # the first point of a chain builds the configurations, unless its worker solved another chain before (one
-        # Simulator per worker: its cache is already warm, nb[0] = 0); later points build fewer than the first did or
-        # none
-        U.check_true('P2 chain %d: later points reuse the configuration cache (configurations built per '
-                     'point %s, cache size at the end %d)' % (c, nb, inf2[idx[-1]]['cache']),
-                     sum(nb[1:]) < nb[0] or sum(nb) == 0, '')
         its = [r2[i]['it'] for i in idx]
         print('  chain %d Newton iterations %s, cpu %s s' % (c, its, ['%.3f' % inf2[i]['cpu_s'] for i in idx]))
 
