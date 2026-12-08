@@ -64,18 +64,19 @@ def leakage_branch_law():
 def charge_laws():
     """the charge-state diode (corpus charge_diode) is a gated switch with a charge Integrator and its charge is a
     readout; a PWL capacitor whose law (end slopes continued) is odd is a Saturable Capacitor, any other (the corpus
-    charge_capacitor, a table on v >= 0 only that bends) a charge integrator with a v(q) look-up"""
+    charge_capacitor, a table on v >= 0 only that bends) a Variable Capacitor fed its
+    differential capacitance"""
     d = _deck("charge_diode")
     text, labels = build_model(d, "xv_charge_diode", ("v(out)", "D1.q"), duration=d.analysis.values[0])
     assert "Type          Integrator" in text and "Type          Mosfet" in text and labels == ("v(out)", "D1.q")
-    for table, kind in (("(-1 -1u) (0 0) (1 1u) (2 3u)", "Lookup1D"), ("(0 0) (1 1u) (2 3u)", "Lookup1D"),
+    for table, kind in (("(-1 -1u) (0 0) (1 1u) (2 3u)", "VarCapacitor"), ("(0 0) (1 1u) (2 3u)", "VarCapacitor"),
                         ("(0 0) (1 1u) (2 2u)", "SatCapacitor"), ("(-2 -3u) (-1 -1u) (0 0) (1 1u) (2 3u)",
                                                                    "SatCapacitor")):
         flat = table.replace(")", "").replace("(", "")
         deck = N.elaborate(N.parse(f'I1 0 out 1m\n.element CQ "cq" out 0 ({flat})\n.tran 1m'))
         text, _ = build_model(deck, "xv_cq", ("v(out)",), duration=1e-3)
         assert f"Type          {kind}" in text, (table, kind)
-    return "charge-state diode as switch + charge integrator; odd q(v) Saturable Capacitor, other q(v) charge integrator"
+    return "charge-state diode as switch + charge integrator; odd q(v) Saturable Capacitor, other q(v) Variable Capacitor"
 
 
 def unreachable_is_a_row_status():

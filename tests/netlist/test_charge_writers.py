@@ -1,5 +1,5 @@
-"""Writer forms of the charge elements: the PWL charge capacitor (CQ) in ngspice and the charge-state diode (D with
-tau, reverse recovery) in PLECS.
+"""Writer forms of the charge elements: the PWL charge capacitor (CQ) in ngspice and PLECS and the charge-state diode
+(D with tau, reverse recovery) in PLECS.
 
 The ngspice check runs a half bridge with PWL charge curves on both switches and on both rectifier diodes, the
 diodes with stored charge, at the strict end of the cross-validation tolerance ladder, and compares the output
@@ -220,8 +220,38 @@ def plecs_rectangular_recovery():
     return err
 
 
+def plecs_charge_capacitor_crosses_its_breakpoints():
+    """A constant 2 mA charges a PWL capacitor (table (-1 V, -1 uC) (0, 0) (1 V, 1 uC) (2 V, 3 uC), not odd) from
+    -1.5 V for 3 ms through all its breakpoints and past the table's end: PLECS's Variable Capacitor fed the
+    differential capacitance of the segment (breakpoints located as zero crossings) follows the closed form
+    v = q^-1(q0 + I t) with the end slopes continued."""
+    from tests.xval.plecs import Session
+    session = Session()
+    ok, note = session.reachable()
+    if not ok:
+        raise Skip(note)
+    deck = N.elaborate(N.parse('I1 0 out 2m\n.element CQ "Cq" out 0 (-1 -1u 0 0 1 1u 2 3u) IC=-1.5\n.tran 3m'))
+    stem = "xv_charge_capacitor_breakpoints"
+    model, labels = build_model(deck, stem, ("v(out)",), duration=3e-3,
+                                settings=dict(SETTINGS, reltol=1e-11, abstol=1e-12))
+    work = _scratch("charge-capacitor-")
+    try:
+        path = work / f"{stem}.plecs"
+        path.write_text(model, encoding="utf-8")
+        grid = np.linspace(0., 3e-3, 3001)
+        (t, y), = session.run(path, list(labels), [{"TimeSpan": 3e-3, "RelTol": 1e-11, "AbsTol": 1e-12,
+                                                    "MaxStep": 1e-6, "OutputTimes": grid.tolist(),
+                                                    "OutputTimesOption": "range"}])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    q = -1.5e-6 + 2e-3 * t                                     # q(-1.5 V) = -1.5 uC on the first slope continued
+    exact = np.interp(q, [-1e-6, 0., 1e-6, 3e-6], [-1., 0., 1., 2.])
+    exact = np.where(q < -1e-6, q / 1e-6, np.where(q > 3e-6, 2. + (q - 3e-6) / 2e-6, exact))
+    return close(y["v(out)"], exact, scale=2.75, tol=1e-9)
+
+
 TESTS = [ngspice_charge_form_cards, ngspice_charge_curves_at_strict_tolerances, ngspice_held_curves_through_picosecond_steps,
-         plecs_charge_diode_text,
+         plecs_charge_diode_text, plecs_charge_capacitor_crosses_its_breakpoints,
          plecs_rectangular_recovery]
 
 if __name__ == "__main__":

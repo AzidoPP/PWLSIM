@@ -4,7 +4,7 @@ Every element maps to a native PLECS electrical component with the same branch l
 R / L / C, DC / sine / PWL / pulse sources, controlled sources (signal-driven sources fed by an
 ammeter or voltmeter), coupled inductors (full symmetric matrix), ideal transformers, diodes
 (Ron, Vf), gate-driven and voltage/current-sensed switches (MOSFET, Relay with hysteresis),
-saturable C (odd q(v); any other q(v) as a charge integrator driving a voltage source through a v(q) look-up) and L
+saturable C (odd q(v); any other q(v) as a Variable Capacitor fed its differential capacitance) and L
 (symmetric flux(i)), the clamped integrator (Integrator with limits) and the rate limiter (Rate Limiter). A finite
 OFF resistance becomes a parallel leakage resistor; the switched branch then gets Ron' = Ron/(1-Ron/Roff) and
 Vf' = Vf/(1-Ron/Roff), so the total branch characteristic max((v-Vf)/Ron, v/Roff) is unchanged. The charge-state
@@ -22,8 +22,6 @@ class UnsupportedModel(ValueError):
 
 
 SETTINGS = dict(solver="radau", reltol=1e-10, abstol=-1., turn_on=0., zc_step=1e-9)
-CURVE_EXTENSION = 1e6   # (tol) a PWL capacitor's v(q) look-up is extended along its end slopes by this many charge
-                        # spans on each side (beyond, the look-up would hold its end value)
 SLEW_START = 1e-14      # (tol) instant (fraction of the span) at which a rate limiter's input switches from its IC to
                         # the control: the output error is at most rate x that instant
 
@@ -209,29 +207,34 @@ class _Schematic:
                            direction="up")
 
     def charge_branch(self, p, n, values, v0, name):
-        """PWL capacitor q(v) (CQ) whose law is not odd (the Saturable Capacitor mirrors its table): the charge is an
-        Integrator of the branch current (Ammeter p -> n, x0 = q(v0)) and v(p, n) a controlled voltage source set by
-        a 1-D Look-Up of v(q).  The look-up holds its end values; the engine continues the end slopes, so the table
-        is extended along them by CURVE_EXTENSION x the charge span on each side."""
+        """PWL capacitor q(v) (CQ) whose law is not odd (the Saturable Capacitor mirrors its table): a Variable
+        Capacitor (state v, i = C dv/dt + v dC/dt) driven by [C_diff(v), 0], the differential capacitance dq/dv of
+        the segment holding v(p, n) - PLECS's own saturable-capacitor form for a differential capacitance
+        (comp/variablecapacitor, 'Saturable Capacitor Modeling').  C_diff comes from a C-Script on the voltmeter
+        reading whose zero-crossing signals v - v_k make the solver locate every breakpoint; outside the table the
+        end slopes continue, as in the engine.  The capacitor's voltage is a native state, so the element may sit in
+        capacitor loops (PLECS reduces the dependent states); a loop of capacitors through a voltage source is a
+        state/source dependence that PLECS refuses, as for linear capacitors."""
         vv, qq = (list(a) for a in zip(*sorted(zip(values[::2], values[1::2]))))
-        first, last = (qq[1] - qq[0]) / (vv[1] - vv[0]), (qq[-1] - qq[-2]) / (vv[-1] - vv[-2])
-        span = CURVE_EXTENSION * (qq[-1] - qq[0])
-        qs = [qq[0] - span, *qq, qq[-1] + span]
-        vs = [vv[0] - span / first, *vv, vv[-1] + span / last]
-        j = min(max(sum(1 for x in vv[1:-1] if x <= v0), 0), len(vv) - 2)
-        q0 = qq[j] + (qq[j + 1] - qq[j]) / (vv[j + 1] - vv[j]) * (v0 - vv[j])
-        mid = f"@charge:{name}"
-        meter = self.branch("Ammeter", p, mid, name=name + "_i", direction="up"), 3
-        source = self.branch("VoltageSource", mid, n, name=name)
-        integ = self.part("Integrator", direction="right", params={
-            "ExternalReset": 1, "InitialConditionSource": 1, "x0": _number(q0),
-            "ShowStatePort": 1, "EnableWrapping": 1, "UpperLimit": "inf", "LowerLimit": "-inf"})
-        self.signals[meter].append((integ, 1))
-        look = self.part("Lookup1D", direction="right", params={
-            "x": "[" + " ".join(map(_number, qs)) + "]", "f(x)": "[" + " ".join(map(_number, vs)) + "]"})
-        self.signals[(integ, 2)].append((look, 1))
-        self.control(source, (look, 2))
-        return source
+        slopes = [(qq[k + 1] - qq[k]) / (vv[k + 1] - vv[k]) for k in range(len(vv) - 1)]
+        cap = self.branch("VarCapacitor", p, n, name=name, params={"v_init": _number(v0)})
+        inner = vv[1:-1]
+        nl = chr(10)
+        decl = nl.join([f"static const double X[] = {{{', '.join(map(_number, inner or [0.]))}}};",
+                        f"static const double S[] = {{{', '.join(map(_number, slopes))}}};",
+                        f"#define NX {len(inner)}", ""])
+        code = nl.join(["double v = InputSignal(0,0);", "int k = 0;",
+                        "while (k < NX && v >= X[k]) k++;",
+                        "OutputSignal(0,0) = S[k];", "OutputSignal(0,1) = 0.;",
+                        "for (int j = 0; j < NX; j++) ZCSignal(j) = v - X[j];", ""])
+        params = {"NumInputs": 1, "NumOutputs": 2, "NumContStates": 0, "NumDiscStates": 0,
+                  "NumZCSignals": len(inner), "DirectFeedthrough": 1, "Ts": 0, "LangStandard": 2,
+                  "GnuExtensions": 1, "RuntimeCheck": 2, "Declarations": decl, "OutputFcn": code}
+        script = self.part("CScript", name=name + "_c", direction="right", params=params,
+                           frame="[-25, -15; 25, 15]")
+        self.signals[self.voltage(p, n)].append((script, 1))
+        self.control(cap, (script, 2))
+        return cap
 
     def charge_diode(self, p, n, params, name):
         """Charge-state diode (pwlsim D with tau): on, v = vf + ron i in both current directions, while its stored
