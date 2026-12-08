@@ -7,13 +7,13 @@ the same circuits; numbers only).
 N1  near-ideal 3-diode Cockcroft-Walton ladder on the LCC tank (fixture cw3_ron0.001: r_on 1 mOhm = the default
     of Circuit.D, V_F 0): no reverse charge on the orbit; I_o(r_on) for r_on = 0.1 ohm ... 0.1 mOhm is linear in
     r_on (r_on 1 mOhm predicted from 0.1 ohm / 10 mOhm to 1e-7, 0.1 mOhm to 1e-6); r_on 0.1 ohm equal to the stored
-    I_o; the stored orbit at r_on 1 mOhm, on which D1 conducts 1.2 % of its forward charge in reverse, is off by
+    I_o to 1e-7 (the resolution of the near-ideal event tolerances, N2); the stored orbit at r_on 1 mOhm, on which D1 conducts 1.2 % of its forward charge in reverse, is off by
     > 2 % and the audit rejects it; ngspice (independent device formulation, PWL B-source diodes) started on the
     r_on 1 mOhm orbit stays on it (I_o of periods 26-30, max step T/16000, within 5e-6).
 N2  near-ideal event tolerances: the tightest settings (floor 1e1 eps sum |c z|, knee 1e-7 I_j) agree with the
     defaults (1e2, 1e-5) at r_on 0.1 mOhm to 1e-7.
 N4  near-ideal normalised SRC-DCM (V_in 1 V, V_F 1e-3 ... 5e-5 with R_on = V_F / 10): every case solves, g equal to
-    the stored value to 1e-9.
+    the stored value to 1e-7 (the resolution of the near-ideal event tolerances, N2).
 N5  PRC tank (ideal series L, shunt C), FB rectifier of V_F = 0 / r_on 1 mOhm diodes with C_j 0.1 / 1 / 10 pF into a
     voltage sink; ngspice started on the engine orbit (12 periods, max step T/16000): no silent error (deviation
     > 1e-6 => the audit fails), deviation below 3e-5; the stored orbits (1 / 10 pF; none at 0.1 pF) are farther
@@ -201,7 +201,9 @@ def test_n1_near_ideal():
         if ron == 1e-3:
             d3, res3, sim3 = d, res, sim
         if ron == 1e-1:
-            U.check('N1 r_on 0.1 ohm: I_o = stored', io[ron], REF['N1_io_ron0.1'], rtol=1e-12)
+            # to the resolution of the near-ideal event tolerances (N2: the tightest settings move I_o by up to 1e-7);
+            # the stored value comes from a reference engine with other event tolerances (1.6e-8 apart)
+            U.check('N1 r_on 0.1 ohm: I_o = stored', io[ron], REF['N1_io_ron0.1'], rtol=1e-7)
     a_ = (io[1e-2] - io[1e-1]) / (1e-2 - 1e-1)
     for ron, rt in ((1e-3, 1e-7), (1e-4, 1e-6)):
         pred = io[1e-2] + a_ * (ron - 1e-2)
@@ -286,7 +288,9 @@ def test_n4_src_vf_sweep():
         print('    V_F %.0e: g %s, stored %.10f' % (vf, None if g is None else '%.10f' % g, g_ref))
         U.check_true('N4 V_F %.0e: solves' % vf, g is not None)
         if g is not None:
-            U.check('N4 V_F %.0e: g = stored' % vf, g, g_ref, rtol=1e-9)
+            # to the resolution of the near-ideal event tolerances (N2's bound 1e-7; the stored values come from a
+            # reference engine with other event tolerances: 3e-8 apart at V_F 5e-5, 1e-13 at the larger V_F)
+            U.check('N4 V_F %.0e: g = stored' % vf, g, g_ref, rtol=1e-7)
 
 
 # ------------------------------------------------------------------ N5

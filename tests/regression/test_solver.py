@@ -14,9 +14,9 @@ P2  steady_state(homotopy=...) and continuation() treat every failure class of a
     LinAlgError at the target is recovered by the homotopy; a failing intermediate
     step is halved.
 P3  SRC: SRC-DCM with the gate released by a state trigger on the tank current (frozen netlist): the trigger
-    fires on the dwell ringing right after turn-on in every other half period -> period-2 attractor.  The period-1
-    solve raises ConvergenceError that names the period-2 pattern (attribute subharmonic = 2); steady_state(nper=2)
-    converges; its mean output power equals the mean of the two periods of a 60-period transient.
+    fires on the dwell ringing right after turn-on in every other half period -> period-2 attractor.  The plain
+    solve returns that attractor (info['attractor'] period-2, span 2 T); steady_state(nper=2) converges to the same
+    orbit; its mean output power equals the mean of the two periods of a 60-period transient.
 P4  current-fed converter (frozen current-fed design A, autonomous orbit at 4 kV, sink stepped; its orbits are unstable,
     |mu| 1.04 .. 1.07, and every solve uses orbit='any'): at 4.75 kV the default n_init = 5
     transient periods collapse the oscillation and the solve retries from x0 without them (= n_init = 0 orbit);
@@ -162,14 +162,14 @@ def test_p3_subharmonic():
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            sim.steady_state(tol=1e-9, max_iter=20, nsamp=200)
+            ra = sim.steady_state(tol=1e-9, max_iter=20, nsamp=200)
         err = None
     except P.ConvergenceError as e:
-        err = e
-    print('    period-1 solve: %s (%.1f s)' % ('converged?!' if err is None else 'ConvergenceError', time.perf_counter() - t0))
-    U.check_true('P3 period-1 solve raises ConvergenceError naming a period-2 pattern (subharmonic %s)'
-                 % (None if err is None else err.subharmonic),
-                 err is not None and err.subharmonic == 2 and 'nper=2' in str(err))
+        ra, err = None, e
+    att = ra.info.get('attractor') if ra is not None else None
+    print('    plain solve: %s (%.1f s)' % (att if err is None else type(err).__name__, time.perf_counter() - t0))
+    U.check_true('P3 plain solve returns the period-2 attractor (info attractor %s, span 2 T)' % (att,),
+                 att is not None and att['periods'] == 2 and abs(ra.span - 2 * T) <= 1e-12 * T)
     t0 = time.perf_counter()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -189,6 +189,8 @@ def test_p3_subharmonic():
     print('    transient periods 58 / 59: P(Vo) %.6f / %.6f W; nper=2 orbit %.6f W' % (pw[0], pw[1], r2.power('Vo')))
     U.check('P3 nper=2 mean output power = mean of the transient\'s two periods', r2.power('Vo'), 0.5 * (pw[0] + pw[1]),
             rtol=1e-8)
+    if ra is not None:
+        U.check('P3 plain solve (attractor) mean output power = nper=2 orbit', ra.power('Vo'), r2.power('Vo'), rtol=1e-8)
     U.check_true('P3 the two periods differ (period 2, not 1): %.3f vs %.3f W' % (pw[0], pw[1]),
                  abs(pw[0] - pw[1]) > 1e-2 * abs(pw[0]))
 
