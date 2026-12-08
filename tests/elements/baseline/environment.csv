@@ -1,2 +1,2 @@
-ngspice_version,simplis,plecs_version,backend
-ngspice-46 : Circuit level simulation program,simplis (SIMetrix 8.40),PLECS 5.0.6,cpp
+engine_version,backend,python,numpy,scipy,ngspice_version,simplis,plecs_version
+0.8.0,cpp,3.12.14,1.26.4,1.16.3,ngspice-46 : Circuit level simulation program,simplis (SIMetrix 8.40),PLECS 5.0.6
