@@ -1,4 +1,5 @@
 #include "pwlsim/integrate.hpp"
+#include "pwlsim/sliding.hpp"
 #include "pwlsim/discrete.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/kernels.hpp"
@@ -2372,10 +2373,24 @@ void StateScales::state_scale_vector(const CompiledNet& net, std::vector<double>
 namespace {
 
 // python integrate.SlidingWatch: one trigger firing per event step, alternating between two triggers, every state
-// within SLIDING_STATE_FRACTION of its scale (running maximum) of the previous step, SLIDING_ALTERNATIONS times in a
-// row: sliding along the threshold of a zero-hysteresis comparator (no Filippov dynamics): ChatteringError
+// within SLIDING_STATE_FRACTION of its scale (running maximum) of the previous step: after SLIDING_ENTRY of them a
+// Filippov sliding segment is entered (enter_sliding); where none can be formed the alternation goes on and after
+// SLIDING_ALTERNATIONS it is refused (ChatteringError naming the reason)
+constexpr int32_t SLIDING_ENTRY = 2;
 constexpr int32_t SLIDING_ALTERNATIONS = 16;
 constexpr double SLIDING_STATE_FRACTION = 1e-6;
+
+struct SlidingStep {
+    ConfigKey key_before, key_after;
+    std::vector<int32_t> gv;
+    std::unordered_set<EventId, EventIdHash> suppress;
+    bool has_id = false;
+    EventId id{};
+    bool has_J = false;
+    Matrix Jz;
+    std::vector<double> z;
+    double t = 0.0;
+};
 
 struct SlidingWatch {
     std::string prev, prev2;
@@ -2383,6 +2398,27 @@ struct SlidingWatch {
     int32_t count = 0;
     std::vector<double> z;
     bool has_z = false;
+    std::vector<SlidingStep> steps;
+    std::string reason = "no sliding segment was formed";
+
+    void reset() {
+        prev.clear();
+        prev2.clear();
+        has_prev = has_prev2 = has_z = false;
+        count = 0;
+        steps.clear();
+    }
+    void push(SlidingStep st) {
+        steps.push_back(std::move(st));
+        if (steps.size() > 3) steps.erase(steps.begin());
+    }
+    bool ready() const {
+        if (count < SLIDING_ENTRY - 1 || steps.size() < 2) return false;
+        const auto& s1 = steps[steps.size() - 2];
+        const auto& s2 = steps.back();
+        return s1.has_id && s2.has_id && s1.key_after == s2.key_before && s2.key_after == s1.key_before &&
+               !(s1.key_before == s1.key_after);
+    }
 
     void step(const std::vector<std::pair<std::string, std::string>>& labels, const std::vector<double>& zz,
               const std::vector<double>& maximum, double t, int32_t n) {
@@ -2408,9 +2444,7 @@ struct SlidingWatch {
             os << "sliding at t = " << pyfmt::g(t, 12) << " s: the triggers " << prev2 << " and " << prev
                << " fire in alternation " << count << " times while no state moves by more than "
                << pyfmt::g(SLIDING_STATE_FRACTION) << " of its scale -- a zero-hysteresis comparator whose action "
-               << "reverses its own input at the threshold (e.g. a reset-dominant latch whose set input is still "
-               << "asserted); the engine has no sliding (Filippov) dynamics: give the comparator a hysteresis, or set "
-               << "the latch on a clock edge (a flip-flop)";
+               << "reverses its own input at the threshold, and no sliding segment can be formed: " << reason;
             throw PwlException(PWL_ERR_CHATTERING, os.str());
         }
     }
@@ -2812,6 +2846,124 @@ RunOutput run_core(
     SourceCursor src;
     const bool has_src = (srcs != nullptr) && srcs->any_active();
     if (has_src) src.start(*srcs, t0, tol_t);
+
+    // python integrate.enter_sliding / slide_segment: the sliding segment of the last two event steps of the watch
+    // (A -> B -> A on one guard), from the first crossing to its exit (at most t_stop_s); false (watch reason) when no
+    // segment can be formed
+    auto full_matrix = [&](const Alg& al) {
+        Matrix M(N, N, 0.0);
+        for (int32_t i = 0; i < al.M_top.rows; ++i)
+            for (int32_t j = 0; j < N; ++j) M(i, j) = al.M_top(i, j);
+        return M;
+    };
+    auto row_of = [](const Alg& al, const EventId& id) -> int32_t {
+        for (size_t i = 0; i < al.ev_id.size(); ++i)
+            if (al.ev_id[i] == id) return static_cast<int32_t>(i);
+        return -1;
+    };
+    auto slide_segment = [&](double t_stop_s) -> bool {
+        const SlidingStep& s1 = sliding.steps[sliding.steps.size() - 2];
+        const SlidingStep& s2 = sliding.steps.back();
+        auto a1 = cache.lookup(s1.key_before);
+        auto a2 = cache.lookup(s1.key_after);
+        const int32_t r1 = row_of(*a1, s1.id), r2 = row_of(*a2, s2.id);
+        if (r1 < 0 || r2 < 0) {
+            sliding.reason = "the alternating triggers are not guards of the two configurations";
+            return false;
+        }
+        std::vector<double> c(a1->Cev.row(r1), a1->Cev.row(r1) + N);
+        bool same = true, neg = true;
+        for (int32_t j = 0; j < N; ++j) {
+            const double v2 = a2->Cev(r2, j);
+            if (c[j] != v2) same = false;
+            if (c[j] != -v2) neg = false;
+        }
+        if (!same && !neg) {
+            sliding.reason = "the comparator input is not the same function of the state in the two configurations (an "
+                             "algebraic input that jumps with the switching): no single sliding surface";
+            return false;
+        }
+        const Matrix M1 = full_matrix(*a1), M2 = full_matrix(*a2);
+        double up1 = 0.0, up2 = 0.0;
+        for (int32_t i = 0; i < N; ++i) {
+            double f1 = 0.0, f2 = 0.0;
+            for (int32_t j = 0; j < N; ++j) {
+                f1 += M1(i, j) * s1.z[j];
+                f2 += M2(i, j) * s1.z[j];
+            }
+            up1 += c[i] * f1;
+            up2 += c[i] * f2;
+        }
+        // the step after which a configuration is active: s1 ends in a2, s2 ends in a1
+        bool a1_is_A;
+        if (up1 > 0.0 && 0.0 > up2) a1_is_A = true;
+        else if (up2 > 0.0 && 0.0 > up1) a1_is_A = false;
+        else {
+            std::ostringstream os;
+            os << "the surface is not attractive from both sides (c f = " << pyfmt::e(up1, 3) << " and "
+               << pyfmt::e(up2, 3) << ")";
+            sliding.reason = os.str();
+            return false;
+        }
+        const Matrix& MA = a1_is_A ? M1 : M2;
+        const Matrix& MB = a1_is_A ? M2 : M1;
+        const auto& algA = a1_is_A ? a1 : a2;
+        const auto& algB = a1_is_A ? a2 : a1;
+        std::vector<double> scale(N, 1.0);
+        for (int32_t i = 0; i < n && i < static_cast<int32_t>(scales.maximum.size()); ++i)
+            scale[i] = std::max(std::max(scales.maximum[i], std::abs(s1.z[i])), 1e-300);
+        SlidingMode mode;
+        std::string why;
+        if (!mode.init(MA, MB, c, s1.z, scale, why)) {
+            sliding.reason = why;
+            return false;
+        }
+        std::vector<double> zs = s1.z;
+        mode.project(zs);
+        Matrix Jent;
+        if (jac && s1.has_J) {
+            const Matrix S = mode.saltation(zs, M1);
+            Jent = Matrix(N, s1.Jz.cols, 0.0);
+            for (int32_t i = 0; i < N; ++i)
+                for (int32_t k = 0; k < N; ++k) {
+                    const double sik = S(i, k);
+                    if (sik == 0.0) continue;
+                    for (int32_t q = 0; q < s1.Jz.cols; ++q) Jent(i, q) += sik * s1.Jz(k, q);
+                }
+        }
+        // exits: every guard of A and B other than the pair's
+        std::vector<const double*> grows;
+        for (const auto& al : {algA, algB}) {
+            for (size_t i = 0; i < al->ev_id.size(); ++i) {
+                if (al->ev_id[i] == s1.id || al->ev_id[i] == s2.id) continue;
+                grows.push_back(al->Cev.row(static_cast<int32_t>(i)));
+            }
+        }
+        Matrix G(static_cast<int32_t>(grows.size()), N, 0.0);
+        for (size_t k = 0; k < grows.size(); ++k)
+            for (int32_t j = 0; j < N; ++j) G(static_cast<int32_t>(k), j) = grows[k][j];
+        SlidingMode::Segment seg = mode.propagate(zs, std::max(t_stop_s - s1.t, 0.0), G,
+                                                  (jac && s1.has_J) ? &Jent : nullptr);
+        for (int32_t q = 0; q < N; ++q) {
+            run_state.increments[q] += seg.z[q] - z[q];
+            z[q] = z_start[q] + run_state.increments[q];
+        }
+        const double t_a = s1.t;
+        t = s1.t + seg.tau;
+        if (rec) rec->on_sliding(mode, algA, algB, t_a, t, zs.data(), z.data(), seg.flow);
+        const SlidingStep& sx = seg.reason == 1 ? (a1_is_A ? s2 : s1) : (seg.reason == 2 ? (a1_is_A ? s1 : s2) : s2);
+        key = sx.key_after;
+        gv = sx.gv;
+        suppress = sx.suppress;
+        if (jac && s1.has_J) Jz = std::move(Jent);
+        auto ax = cache.lookup(key);
+        interval_state.armed_in.assign(static_cast<size_t>(ax->Cev.rows), 0);
+        for (size_t i = 0; i < ax->ev_id.size(); ++i)
+            if (ax->ev_id[i] == s1.id || ax->ev_id[i] == s2.id) interval_state.armed_in[i] = 1;
+        interval_state.has_armed_in = true;
+        scales.update(net, z.data());
+        return true;
+    };
     auto cluster_kind = [&](double t_now) -> std::string {
         std::ostringstream os;
         if (n_times <= 1) {
@@ -2974,6 +3126,14 @@ RunOutput run_core(
         if (ev_hit) {
             timers::Scoped tm_bk(timers::EV_BOOK);
             ++n_ev;
+            // the state before the event's transition (a sliding segment starts at the first crossing of an
+            // alternation, with the sensitivity before it)
+            const ConfigKey key_pre = key;
+            const std::vector<double> z_pre = z;
+            const double t_pre = t;
+            const bool has_J_pre = jac;
+            Matrix Jz_pre;
+            if (jac) Jz_pre = Jz;
             if (t - t_last <= 4.0 * tol_t) {
                 ++same;
                 if (t != t_last) ++n_times;
@@ -3449,6 +3609,29 @@ RunOutput run_core(
                     if (jac && !has_dtau_ev) run_state.jacobian_bad = true;   // sampling without a defined time
                     key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_ev ? &dtau_ev : nullptr,
                                 nullptr, nullptr);
+                }
+                {
+                    SlidingStep st;
+                    st.key_before = key_pre;
+                    st.key_after = key;
+                    st.gv = gv;
+                    st.suppress = suppress;
+                    if (idx.size() == 1 && a->ev_kind[idx[0]] == EV_TRIG) {
+                        st.has_id = true;
+                        st.id = a->ev_id[idx[0]];
+                    }
+                    st.has_J = has_J_pre;
+                    if (has_J_pre) st.Jz = Jz_pre;
+                    st.z = z_pre;
+                    st.t = t_pre;
+                    sliding.push(std::move(st));
+                }
+                if (sliding.ready()) {
+                    double t_stop_s = t1;
+                    if (ie < edges.size() && edges[ie].t < t_stop_s) t_stop_s = edges[ie].t;
+                    if (!pending.empty() && pending.front().t < t_stop_s) t_stop_s = std::max(pending.front().t, t);
+                    if (has_src && srcs && src.next_time() < t_stop_s) t_stop_s = std::max(src.next_time(), t);
+                    if (slide_segment(t_stop_s)) sliding.reset();
                 }
                 continue;
             } catch (const PwlException& err) {

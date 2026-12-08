@@ -4,10 +4,12 @@
 #include "pwlsim/events.hpp"
 #include "pwlsim/generators.hpp"
 #include "pwlsim/mna.hpp"
+#include "pwlsim/sliding.hpp"
 #include "pwlsim/types.hpp"
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -164,6 +166,12 @@ public:
                           const int32_t* gv_old_or_null, const int32_t* gv_new,
                           const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) = 0;
     virtual void on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) = 0;
+    // a Filippov sliding segment of the pair (a_A, a_B) over [t_a, t_b] (python: record._Rec.sliding)
+    virtual void on_sliding(const SlidingMode& mode, const std::shared_ptr<const Alg>& a_A,
+                            const std::shared_ptr<const Alg>& a_B, double t_a, double t_b, const double* z_a,
+                            const double* z_b, const std::function<void(double, double*)>& flow) {
+        (void)mode; (void)a_A; (void)a_B; (void)t_a; (void)t_b; (void)z_a; (void)z_b; (void)flow;
+    }
 };
 
 struct RunOutput {
