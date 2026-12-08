@@ -167,9 +167,6 @@ def plecs_deck(case):
 
 
 def _probes(deck, names):
-    for e in deck.elements:   # element laws first: they are the reason a model is not expressible
-        if e.kind == "d" and "tau" in dict(e.params):
-            raise UnsupportedModel(f"{e.name}: charge-state reverse recovery (no PLECS component with this law)")
     elements = {e.name.lower(): e for e in deck.elements}
     probes = []
     for n in names:

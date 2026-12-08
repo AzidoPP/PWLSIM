@@ -7,8 +7,9 @@ ammeter or voltmeter), coupled inductors (full symmetric matrix), ideal transfor
 saturable C (odd q(v); any other q(v) as a charge integrator driving a voltage source through a v(q) look-up) and L
 (symmetric flux(i)), the clamped integrator (Integrator with limits) and the rate limiter (Rate Limiter). A finite
 OFF resistance becomes a parallel leakage resistor; the switched branch then gets Ron' = Ron/(1-Ron/Roff) and
-Vf' = Vf/(1-Ron/Roff), so the total branch characteristic max((v-Vf)/Ron, v/Roff) is unchanged. Laws without a
-native PLECS component with the same equations (charge-state reverse recovery) raise UnsupportedModel.
+Vf' = Vf/(1-Ron/Roff), so the total branch characteristic max((v-Vf)/Ron, v/Roff) is unchanged. The charge-state
+diode (reverse recovery) is a gated switch, its forward source and a charge Integrator (_Schematic.charge_diode).
+Laws without PLECS components of the same equations raise UnsupportedModel.
 """
 from collections import defaultdict
 import json
@@ -50,6 +51,7 @@ class _Schematic:
         self.outputs = []
         self.voltages = {}
         self.current_signals = {}
+        self.charge_signals = {}       # charge-state diode name -> its stored-charge signal
         self.reset_ports = []          # (bit, Integrator part) of the RESET cards
         self.span = None               # simulation span (s), set by build_model
 
@@ -230,6 +232,50 @@ class _Schematic:
         self.signals[(integ, 2)].append((look, 1))
         self.control(source, (look, 2))
         return source
+
+    def charge_diode(self, p, n, params, name):
+        """Charge-state diode (pwlsim D with tau): on, v = vf + ron i in both current directions, while its stored
+        charge q > 0 or v > vf; off, i = v / roff; q' = i - q / tau while on, q = 0 while off, so the diode turns
+        off when q reaches zero (reverse recovery).  PLECS's Diode with Reverse Recovery is a different
+        (behavioural, Lrr-probe) law, so the diode is built from components with these equations: Ammeter p -> m,
+        MOSFET (bidirectional switch, Ron') m -> k in series with a DC source Vf' k -> n, Roff from m to n
+        (Ron' = Ron / (1 - Ron/Roff), Vf' = Vf / (1 - Ron/Roff): the on-state total is (v - vf) / ron, turn-on at
+        v = vf', where it meets v / roff); q is an Integrator (x0 = the initial charge) of gate x (i - q / tau);
+        gate = (q > 0) or (v > vf'), two Comparators (zero crossings located by the solver) and an OR."""
+        ron, roff, vf, tau = params["ron"], params["roff"], params["vf"], params["tau"]
+        q0 = float(params.get("ic", 0.))
+        if not 0. < ron < roff:
+            raise UnsupportedModel(f"{name}: charge-state diode needs 0 < ron < roff")
+        mid, inner = f"@cdiode:{name}", f"@cdiode_vf:{name}"
+        meter = self.branch("Ammeter", p, mid, name=name + "_i", direction="up"), 3
+        if math.isfinite(roff):
+            self.branch("Resistor", mid, n, name=name + "_roff", params={"R": _number(roff)})
+            ron, vf = ron / (1. - ron / roff), vf / (1. - ron / roff)
+        switch = self.branch("Mosfet", mid, inner, name=name, direction="up",
+                             params={"Ron": _number(ron), "s_init": int(q0 > 0.)})
+        self.branch("DCVoltageSource", inner, n, name=name + "_vf", params={"V": _number(vf)})
+        integ = self.part("Integrator", direction="right", params={
+            "ExternalReset": 1, "InitialConditionSource": 1, "x0": _number(q0),
+            "ShowStatePort": 1, "EnableWrapping": 1, "UpperLimit": "inf", "LowerLimit": "-inf"})
+        charge = integ, 2
+        stored = self.part("Comparator", direction="right")
+        self.signals[charge].append((stored, 1))
+        self.signals[self.constant(0.)].append((stored, 2))
+        forward = self.part("Comparator", direction="right")
+        self.signals[self.voltage(p, n)].append((forward, 1))
+        self.signals[self.constant(vf)].append((forward, 2))
+        gate = self.part("LogicalOperator", direction="right", params={"Operator": 2, "Inputs": 2})
+        self.signals[(stored, 3)].append((gate, 2))
+        self.signals[(forward, 3)].append((gate, 3))
+        self.control(switch, (gate, 1))
+        level = self.part("Gain", direction="right", params={"K": "1"})
+        self.signals[(gate, 1)].append((level, 1))
+        product = self.part("Product", direction="right", params={"IconShape": 2, "Inputs": "**", "DataType": 10})
+        self.signals[(level, 2)].append((product, 2))
+        self.signals[self.weighted_sum([(meter, 1.), (charge, -1. / tau)])].append((product, 3))
+        self.signals[(product, 1)].append((integ, 1))
+        self.charge_signals[name] = charge
+        return switch
 
     def resistor(self, p, n, value, name):
         if value == 0.:
@@ -527,6 +573,8 @@ def parse_probe(probe, elements):
         raise UnsupportedModel(f"unmapped readout {probe!r}")
     if kind == "q" and device.kind == "cq":
         return "v", *device.nodes[:2]
+    if kind == "q" and device.kind == "d" and "tau" in dict(device.params):
+        return "q", device.name
     if kind not in ("v", "i"):
         raise UnsupportedModel(f"readout {probe!r} has no PLECS equivalent")
     if len(device.nodes) != 2 and device.kind not in ("e", "f", "g", "h", "s"):
@@ -648,9 +696,9 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
             else:
                 part = graph.branch(quantity+"Source", p, n, name=name)
                 graph.control(part, graph.source(device, steady))
+        elif kind == "d" and "tau" in params:
+            graph.charge_diode(p, n, params, name)
         elif kind == "d":
-            if "tau" in params:
-                raise UnsupportedModel(f"{name}: charge-state reverse recovery")
             ron, roff, vf = params["ron"], params["roff"], params["vf"]
             if math.isfinite(roff):
                 if ron >= roff:
@@ -729,6 +777,7 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
         measured = graph.voltage(*device.nodes[2:4]) if device.kind == "s" else graph.current_signals[device.refs[0]]
         graph.control(part, graph.relay(measured, dict(device.params), current=device.kind == "w"))
     for label, item in requested:
-        source = graph.voltage(*item[1:]) if item[0] == "v" else graph.current_signals[item[1]]
+        source = (graph.voltage(*item[1:]) if item[0] == "v" else graph.charge_signals[item[1]] if item[0] == "q"
+                  else graph.current_signals[item[1]])
         graph.output(source, label)
     return graph.emit(model_name, duration, settings), tuple(graph.outputs)

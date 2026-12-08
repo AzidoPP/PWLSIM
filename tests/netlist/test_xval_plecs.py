@@ -13,7 +13,7 @@ import numpy as np
 
 from .checks import Skip, close, run
 import pwlx.netlist as N
-from tests.xval.plecs_model import UnsupportedModel, build_model
+from tests.xval.plecs_model import build_model
 from tests.xval.metrics import read_names
 
 HERE = Path(__file__).resolve().parent
@@ -61,17 +61,13 @@ def leakage_branch_law():
     return close(plecs, np.maximum((v - vf) / ron, v / roff), tol=1e-13)
 
 
-def unsupported_laws():
-    """the charge-state diode is refused; a PWL capacitor whose law (end slopes continued) is odd is a Saturable
-    Capacitor, any other (the corpus charge_capacitor, a table on v >= 0 only that bends) a charge integrator with a
-    v(q) look-up"""
+def charge_laws():
+    """the charge-state diode (corpus charge_diode) is a gated switch with a charge Integrator and its charge is a
+    readout; a PWL capacitor whose law (end slopes continued) is odd is a Saturable Capacitor, any other (the corpus
+    charge_capacitor, a table on v >= 0 only that bends) a charge integrator with a v(q) look-up"""
     d = _deck("charge_diode")
-    try:
-        build_model(d, "xv_charge_diode", ("v(out)",), duration=d.analysis.values[0])
-    except UnsupportedModel as exc:
-        assert "reverse recovery" in str(exc), exc
-    else:
-        raise AssertionError("charge_diode: expected UnsupportedModel")
+    text, labels = build_model(d, "xv_charge_diode", ("v(out)", "D1.q"), duration=d.analysis.values[0])
+    assert "Type          Integrator" in text and "Type          Mosfet" in text and labels == ("v(out)", "D1.q")
     for table, kind in (("(-1 -1u) (0 0) (1 1u) (2 3u)", "Lookup1D"), ("(0 0) (1 1u) (2 3u)", "Lookup1D"),
                         ("(0 0) (1 1u) (2 2u)", "SatCapacitor"), ("(-2 -3u) (-1 -1u) (0 0) (1 1u) (2 3u)",
                                                                    "SatCapacitor")):
@@ -79,7 +75,7 @@ def unsupported_laws():
         deck = N.elaborate(N.parse(f'I1 0 out 1m\n.element CQ "cq" out 0 ({flat})\n.tran 1m'))
         text, _ = build_model(deck, "xv_cq", ("v(out)",), duration=1e-3)
         assert f"Type          {kind}" in text, (table, kind)
-    return "charge-state diode rejected; odd q(v) Saturable Capacitor, other q(v) charge integrator"
+    return "charge-state diode as switch + charge integrator; odd q(v) Saturable Capacitor, other q(v) charge integrator"
 
 
 def unreachable_is_a_row_status():
@@ -113,7 +109,7 @@ def live_rc_against_closed_form():
     return close(obs.values["C1.v", "avg"], mean, scale=2., tol=1e-8)
 
 
-TESTS = [stored_model_texts, leakage_branch_law, unsupported_laws, unreachable_is_a_row_status,
+TESTS = [stored_model_texts, leakage_branch_law, charge_laws, unreachable_is_a_row_status,
          live_rc_against_closed_form]
 
 if __name__ == "__main__":
