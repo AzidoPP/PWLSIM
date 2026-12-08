@@ -26,6 +26,7 @@ for k in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
+from pwlsim.segments import RAMP_FORM_CONDITION, ramp_condition  # noqa: E402
 
 BACKENDS = ('python', 'cpp')
 
@@ -174,42 +175,52 @@ def segment_steady_state(be):
 
 
 def narrow_segment(be):
-    """a PWL map with a ramp of height 1 and width w at u = 0 ([-1, 0, w, 1] -> [0, 0, 1, 2 - w]) on u = 2 sin(2 pi t):
-    w = 1e-8 and 1e-9 (the narrowest accepted, SEGMENT_MIN_RELATIVE_WIDTH of the span 1) give the map to rounding
-    at every sample, the corner u = 0 included (y = 0 there); w = 1e-11 and 1e-14 are refused with InputError naming
-    the segment (the engine would cross both breakpoints as one instant and report the rise as a step at the corner);
-    a Limiter whose limits are closer than that width is refused the same way"""
-    worst = 0.0
-    for w in (1e-8, 1e-9):
-        xs, ys = [-1.0, 0.0, w, 1.0], [0.0, 0.0, 1.0, 2.0 - w]
-        c = P.Circuit()
-        c.V('Vs', 'a', '0', P.Sine(2.0, 1.0))
-        c.R('Rs', 'a', '0', 1.0)
-        c.PWLMap('m', 'v(a)', xs, ys)
-        c.E('Eo', 'o', '0', 'm.y0')
-        c.R('Ro', 'o', '0', 1.0)
-        r = P.Simulator(c, 1.0, {}, backend=be).transient(1.0, nsamp=101)
-        t, y = r.samples('v(o)')
-        u = 2.0 * np.sin(2 * np.pi * t)
-        sl = np.diff(ys) / np.diff(xs)
-        ref = np.where(u < xs[0], ys[0] + sl[0] * (u - xs[0]),
-                       np.where(u > xs[-1], ys[-1] + sl[-1] * (u - xs[-1]), np.interp(u, xs, ys)))
-        worst = max(worst, _check(be, 'narrow ramp w %g' % w, y, ref, 1e-12, scale=2.0))
-        assert abs(y[0]) <= 1e-12, (be, w, y[0])
-    for w in (1e-11, 1e-14):
-        c = P.Circuit()
+    """a PWL map with a ramp of height 1 and width w at u = 0 ([-1, 0, w, 1] -> [0, 0, 1, 1]) on u = A sin(2 pi t),
+    w = 1e-6 .. 1e-9, A = 1 .. 1e6.  The steep narrow segment next to flat ones makes the ramp sum cancel
+    (segments.ramp_condition up to 1e9): the map is built in its segment form, whose terms are bounded by their
+    segments' rises -- the samples equal the closed form to 1e-12 of the rise (rounding) wherever the input does not
+    cross both breakpoints within the event-time tolerance tol_t of the sample.  A crossing of the whole segment
+    within tol_t is one instant (the time resolution of the event search, docs/reference.md): a sample within tol_t
+    of it may read the far side, an error up to the rise and no more.  Refused by name: a segment narrower than
+    SEGMENT_MIN_RELATIVE_WIDTH of the breakpoint span (w = 1e-11 here; [1, 1 + 1e-10, 2]), and a Limiter whose limits
+    are that close; [1, 1 + 1e-8, 2] is accepted"""
+    worst, at_crossing = 0.0, 0.0
+    tol_t = 1e-12 + 1e-9                                    # TOL_EVENT_ABS + TOL_EVENT_REL x T (T = 1 s)
+    for w in (1e-6, 1e-8, 1e-9):
+        xs, ys = np.array([-1.0, 0.0, w, 1.0]), np.array([0.0, 0.0, 1.0, 1.0])
+        assert ramp_condition(xs, ys) > RAMP_FORM_CONDITION
+        for A in (1.0, 1e2, 1e6):
+            c = P.Circuit()
+            c.V('Vs', 'a', '0', P.Sine(A, 1.0))
+            c.R('Rs', 'a', '0', 1.0)
+            c.PWLMap('m', 'v(a)', xs, ys)
+            c.E('Eo', 'o', '0', 'm.y0')
+            c.R('Ro', 'o', '0', 1.0)
+            r = P.Simulator(c, 1.0, {}, backend=be).transient(1.0, nsamp=400)
+            t, y = r.samples('v(o)')
+            ref = np.interp(A * np.sin(2 * np.pi * t), xs, ys)
+            near = np.zeros(t.shape, bool)
+            for tc in (0.0, 0.5, 1.0):                      # the input crosses [0, w] there
+                near |= np.abs(t - tc) <= tol_t + w / (2 * np.pi * A)
+            err = np.abs(y - ref)
+            assert np.max(err[~near]) <= 1e-12, (be, w, A, float(np.max(err[~near])))
+            assert np.max(err[near], initial=0.0) <= 1.0 + 1e-12, (be, w, A, err[near])
+            worst = max(worst, float(np.max(err[~near])))
+            at_crossing = max(at_crossing, float(np.max(err[near], initial=0.0)))
+    for xs, ok in (([1.0, 1.0 + 1e-10, 2.0], False), ([1.0, 1.0 + 1e-8, 2.0], True), ([-1.0, 0.0, 1e-11, 1.0], False)):
         try:
-            c.PWLMap('m', '1', [-1.0, 0.0, w, 1.0], [0.0, 0.0, 1.0, 2.0 - w])
-            raise AssertionError('%s: width %g accepted' % (be, w))
+            P.Circuit().PWLMap('m', '1', xs, list(range(len(xs))))
+            assert ok, '%s: width %g at 1 accepted' % (be, xs[1] - xs[0])
         except P.InputError as e:
-            assert 'width' in str(e) and 'm' in str(e), e
+            assert not ok and 'width' in str(e) and 'm' in str(e), e
     try:
         P.Circuit().Limiter('lim', '1', 1.0, 1.0 + 1e-12)
         raise AssertionError('narrow limiter accepted')
     except P.InputError:
         pass
-    print('[PASS] %s: narrow segments: w 1e-8 / 1e-9 exact at the corner (%.1e), 1e-11 / 1e-14 and a 1e-12 limiter '
-          'refused by name' % (be, worst))
+    print('[PASS] %s: narrow segments w 1e-6 .. 1e-9, amplitudes 1 .. 1e6: samples to %.1e of the rise away from a '
+          'crossing within tol_t, at most the rise (%.3g) at one; a segment below 1e-9 of the span and a '
+          '1e-12 limiter refused by name' % (be, worst, at_crossing))
 
 
 def main():

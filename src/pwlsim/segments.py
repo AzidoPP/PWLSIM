@@ -82,7 +82,7 @@ import re
 import numpy as np
 
 from . import validate as V
-from .constants import EV_HOLD, EV_RELEASE, EV_SLEW, EV_TRACK, MACHINE_EPSILON, RESOLUTION_RELATIVE_TOLERANCE
+from .constants import EV_HOLD, EV_RELEASE, EV_SLEW, EV_TRACK, MACHINE_EPSILON, RESOLUTION_RELATIVE_TOLERANCE  # noqa: F401
 from .errors import SingularConfigError
 
 INF = math.inf
@@ -103,17 +103,19 @@ def part(kind, local, nodes, value=None, control=(), const=0.0, ic=0.0):
     return Part(kind, local, tuple(nodes), value, tuple(control), float(const), float(ic))
 
 
-SEGMENT_MIN_RELATIVE_WIDTH = 1e-9   # narrowest segment, relative to the breakpoint span (breakpoints)
+SEGMENT_MIN_RELATIVE_WIDTH = RESOLUTION_RELATIVE_TOLERANCE   # narrowest segment, relative to its own breakpoints
+RAMP_FORM_CONDITION = 1e3       # largest ramp-sum condition (digits the ramp form may lose, 3) before the segment form
 
 
 def breakpoints(name, xs, ys, what=('xs', 'ys')):
     """the breakpoints as arrays; refused (InputError): not the same length >= 2, not strictly increasing, or a
-    segment narrower than SEGMENT_MIN_RELATIVE_WIDTH of the span max(|x|) of the breakpoints.  The configuration
-    solver decides a ramp to the resolution tolerance of its instant (1e-9 .. 1e-10 of the input's scale) and the event
-    search merges crossings within the event-time tolerance: two breakpoints closer than that are crossed as one
-    instant, and the output between them (the whole rise of the narrow segment) would be reported as a step at the
-    first one -- a value off by the segment's rise at its corner (y = 1 where the map is 0 for a 1e-11 wide ramp of
-    height 1)."""
+    segment narrower than SEGMENT_MIN_RELATIVE_WIDTH of the span max(|x|) of the breakpoints.  Two resolutions
+    meet there: the configuration solver decides a pair at an instant to RESOLUTION_RELATIVE_TOLERANCE of the input's
+    magnitude (up to the span where the decision is made), and the gain of a segment, rise / width, enters the rows
+    of the element's network, whose reduction decides rank at 1e-13 x dim x the largest entry: beyond 1e9 times the
+    unit entries of the element's own network the segment would fall into that band.  The other resolution limits
+    depend on the run (docs/reference.md, segment elements): the circuit-scale floor of the decision bands and the
+    event-time tolerance -- breakpoints crossed within one event-time tolerance are crossed at one instant."""
     xs = np.atleast_1d(V.array(name, what[0], xs))
     ys = np.atleast_1d(V.array(name, what[1], ys))
     if xs.ndim != 1 or xs.shape != ys.shape or xs.size < 2:
@@ -125,28 +127,75 @@ def breakpoints(name, xs, ys, what=('xs', 'ys')):
     k = int(np.argmin(w))
     if w[k] < SEGMENT_MIN_RELATIVE_WIDTH * span:
         V.refuse(name, what[0], list(xs), 'has a segment [%r, %r] of width %.3g, below %g of the breakpoint span %.3g: '
-                 'the engine cannot resolve the two breakpoints as separate instants' % (
+                 'the engine resolves the input and the segment gain only to that fraction' % (
                      float(xs[k]), float(xs[k + 1]), float(w[k]), SEGMENT_MIN_RELATIVE_WIDTH, span))
     return xs, ys
 
 
+def ramp_condition(xs, ys):
+    """the factor by which the ramp form of f (_ramps) can amplify the rounding of its input: sum |s_k - s_(k-1)|
+    max(|x_k|, |x|max) over the interior breakpoints (each ramp term is computed from the input to eps of its
+    magnitude and weighted by its slope change) against the output's magnitude max(|y|) + |s_end| max(|x|)"""
+    slopes = np.diff(ys) / np.diff(xs)
+    span = float(np.max(np.abs(xs)))
+    terms = float(np.sum(np.abs(np.diff(slopes)))) * span + abs(float(slopes[0])) * span
+    out = float(np.max(np.abs(ys))) + max(abs(float(slopes[0])), abs(float(slopes[-1]))) * span
+    return terms / out if out > 0.0 else (0.0 if terms == 0.0 else INF)
+
+
 def _ramps(inp, xs, ys):
-    """(parts, control terms, constant) of f(u) = f(x0) + s0 (u - x0) + sum (s_k - s_(k-1)) max(0, u - x_k) of the
-    input u = v(inp[0]) - v(inp[1]): one ideal pair 'd<k>' per interior breakpoint, its current sensed by 'v<k>'"""
+    """(parts, control terms, constant) of f(u) of the input u = v(inp[0]) - v(inp[1]).
+
+    Ramp form (ramp_condition <= RAMP_FORM_CONDITION): f(u) = f(x0) + s0 (u - x0) + sum (s_k - s_(k-1))
+    max(0, u - x_k): one ideal pair 'd<k>' per interior breakpoint, its current sensed by 'v<k>'.
+
+    Segment form (otherwise: a narrow steep segment next to gentle ones, where the ramp terms cancel): f(u) = y0 +
+    s0 min(0, u - x0) + sum s_k clamp(u - x_k, 0, h_k) + s_last max(0, u - x_last), each term bounded by its segment's
+    rise, so that f loses no more digits than its input: the clamp of segment k is the node 'w<k>' driven by u - x_k
+    through 1 ohm and held between 0 and h_k = x_k+1 - x_k by the ideal pairs 'dl<k>' (to ground) and 'du<k>' (to the
+    source 'h<k>'), read by f with weight s_k; the end extensions are ramps ('dx0' below x0 with weight -s0, 'dxe'
+    above x_last).  Two pairs per segment with a slope instead of one per breakpoint."""
     slopes = np.diff(ys) / np.diff(xs)
     parts = []
-    control = [('v', inp[0], inp[1], float(slopes[0]))] if slopes[0] != 0.0 else []
-    const = float(ys[0] - slopes[0] * xs[0])
-    for k in range(1, len(xs) - 1):
-        ds = float(slopes[k] - slopes[k - 1])
-        if ds == 0.0:
+    if ramp_condition(xs, ys) <= RAMP_FORM_CONDITION:
+        control = [('v', inp[0], inp[1], float(slopes[0]))] if slopes[0] != 0.0 else []
+        const = float(ys[0] - slopes[0] * xs[0])
+        for k in range(1, len(xs) - 1):
+            ds = float(slopes[k] - slopes[k - 1])
+            if ds == 0.0:
+                continue
+            s, d, m = 's%d' % k, 'n%d' % k, 'm%d' % k
+            parts += [part('e', 'e%d' % k, (s, '0'), control=[('v', inp[0], inp[1], 1.0)], const=-float(xs[k])),
+                      part('r', 'r%d' % k, (s, d), 1.0),
+                      part('v', 'v%d' % k, (d, m), 0.0),
+                      part('d', 'd%d' % k, (m, '0'), dict(IDEAL))]
+            control.append(('i', 'v%d' % k, ds))
+        return parts, control, const
+    control, const = [], float(ys[0])
+
+    def ramp(tag, sign, x, weight):
+        # max(0, sign (u - x)) behind 1 ohm, its current sensed
+        s, d, m = 's' + tag, 'n' + tag, 'm' + tag
+        parts.extend([part('e', 'e' + tag, (s, '0'), control=[('v', inp[0], inp[1], float(sign))],
+                           const=-float(sign) * float(x)),
+                      part('r', 'r' + tag, (s, d), 1.0),
+                      part('v', 'v' + tag, (d, m), 0.0),
+                      part('d', 'd' + tag, (m, '0'), dict(IDEAL))])
+        control.append(('i', 'v' + tag, float(weight)))
+    if slopes[0] != 0.0:
+        ramp('x0', -1, xs[0], -slopes[0])
+    for k in range(len(xs) - 1):
+        if slopes[k] == 0.0:
             continue
-        s, d, m = 's%d' % k, 'n%d' % k, 'm%d' % k
-        parts += [part('e', 'e%d' % k, (s, '0'), control=[('v', inp[0], inp[1], 1.0)], const=-float(xs[k])),
-                  part('r', 'r%d' % k, (s, d), 1.0),
-                  part('v', 'v%d' % k, (d, m), 0.0),
-                  part('d', 'd%d' % k, (m, '0'), dict(IDEAL))]
-        control.append(('i', 'v%d' % k, ds))
+        a, w, h = 'a%d' % k, 'w%d' % k, 'b%d' % k
+        parts += [part('e', 'e%d' % k, (a, '0'), control=[('v', inp[0], inp[1], 1.0)], const=-float(xs[k])),
+                  part('r', 'r%d' % k, (a, w), 1.0),
+                  part('d', 'dl%d' % k, ('0', w), dict(IDEAL)),
+                  part('v', 'h%d' % k, (h, '0'), float(xs[k + 1] - xs[k])),
+                  part('d', 'du%d' % k, (w, h), dict(IDEAL))]
+        control.append(('v', w, '0', float(slopes[k])))
+    if slopes[-1] != 0.0:
+        ramp('xe', 1, xs[-1], slopes[-1])
     return parts, control, const
 
 

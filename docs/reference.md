@@ -173,6 +173,16 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
 - Near-ideal diodes (V_F ≪ 1e-3 of the circuit voltage, r_on·C_j ≲ 1e-15 s) can miss a turn-off or leave a
   configuration unresolved; the audit (`Result.audit()`) flags each case.  Use physical r_d /
   V_F values (the ideal end of a range as a small but finite value, e.g. V_F ≥ 1e-3 of V) or check the audit.
+- Segment elements (`PWLMap`, `Limiter`, `PWLR`): a segment narrower than 1e-9 of the breakpoint span
+  (`SEGMENT_MIN_RELATIVE_WIDTH`) is refused -- the instantaneous solver resolves the input to `_RTOL_R` (1e-9) of its
+  magnitude and the segment gain rise / width enters the rows of the element's network, whose reduction decides rank
+  at 1e-13 x dim x the largest entry.  An element whose ramp sum would amplify the rounding of its input by more than
+  `RAMP_FORM_CONDITION` (1e3; `segments.ramp_condition`: a narrow steep segment next to gentle ones) is built in its
+  segment form, every term bounded by its segment's rise: its values are exact to the rounding of the rise.
+  Breakpoints crossed within the event-time tolerance tol_t = `TOL_EVENT_ABS` + `TOL_EVENT_REL` T (a segment of
+  width w is crossed that fast when w < |du/dt| tol_t) are crossed at one instant: a sample within tol_t of that
+  instant may report the far side of the segment (an error up to its rise), every other sample is exact
+  (`tests/core/test_segments.py` narrow_segment: w 1e-6 .. 1e-9, input amplitudes 1 .. 1e6).
 - Junction / output capacitances are PWL q(v) tables of the reverse voltage; `add_diode` connects them cathode →
   anode (a table connected anode → cathode extends its first segment into reverse bias).
 - Event-dense circuits (PWL C_oss ringing with a loop inductance) cost ~0.5 ms per event; above `max_events_period`
