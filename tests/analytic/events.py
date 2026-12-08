@@ -82,12 +82,8 @@ def grazing(bias, diode, check):
 def sliding(check):
     sim = shunt_relay(2., 2.)
     sim.max_events_period = 32
-    try:
-        res = sim.transient(1., nsamp=67)
-    except P.ChatteringError:
-        check("zero-hysteresis exception", 1, 1)
-        return
-    check("zero-hysteresis exception", 0, 1)
+    res = sim.transient(1., nsamp=67)               # a Filippov sliding segment holds v at the threshold
+    check("sliding segment", sum(1 for e in res.events if e.get("kind") == "sliding"), 1, scale=1)
     t, v = res.wave("C.v")
     check("sliding voltage", v, np.minimum(1.8+t, 2.))
 
@@ -430,7 +426,7 @@ def cases():
     for tag, bias, diode in (("diode-touch", 1., True), ("trigger-touch", 1., False),
                              ("near-miss", 1.00002, False), ("shallow-crossing", 0.99998, False)):
         yield Case("grazing-"+tag, "i(t)=b+cos(t), sign and zero multiplicity", partial(grazing, bias, diode), 1e-9)
-    yield Case("zero-hysteresis-sliding", "opposed vector fields at v=2 require chattering handling", sliding)
+    yield Case("zero-hysteresis-sliding", "opposed vector fields at v=2: a Filippov sliding segment, v = min(1.8 + t, 2)", sliding)
     yield Case("finite-hysteresis-event-density", "Tosc=CΔv+RC log[(Vhi−1)/(Vlo−1)]", density_guard)
     for mode in ("initial", "scheduled", "resistive"):
         yield Case("capacitor-sharing-"+mode, "charge conservation and lost energy Ceq(ΔV)²/2",

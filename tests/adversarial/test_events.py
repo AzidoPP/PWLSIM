@@ -245,7 +245,8 @@ def clamp_closed_by_switch():
 
 def sliding_comparator():
     """a zero-hysteresis comparator whose bit switches a discharge path that reverses the slope of its own input at
-    the threshold (a sliding mode): ChatteringError, within 60 s"""
+    the threshold (a sliding mode): a Filippov sliding segment from the crossing at 0.5 ms holds v(a) = 0.5 V to the
+    end of the run, within 60 s"""
     c = P.Circuit()
     c.I('I1', '0', 'a', 1e-3)
     c.C('C', 'a', '0', 1e-6)
@@ -254,10 +255,14 @@ def sliding_comparator():
     c.Comparator('q', 'v(a)', 0.5)
     sim = P.Simulator(c, 1e-3, {}, backend=BE)
     t0 = time.perf_counter()
-    err = expect_error('sliding', (P.ChatteringError,), sim.transient, 2e-3, nsamp=4)
+    r = sim.transient(2e-3, nsamp=4)
     dt = time.perf_counter() - t0
     assert dt < 60.0, dt
-    return 'ChatteringError after %.2f s: %s' % (dt, str(err)[:80])
+    sl = [e for e in r.events if e.get('kind') == 'sliding']
+    assert len(sl) == 1 and abs(sl[0]['t'] - 0.5e-3) <= 1e-12 and abs(sl[0]['t_end'] - 2e-3) <= 1e-15, sl
+    va = r.value('v(a)', 'end')
+    assert abs(va - 0.5) <= 1e-12, va
+    return 'sliding segment from %.6g s, v(a) %.15g at the end, %.2f s' % (sl[0]['t'], va, dt)
 
 
 def event_accumulation():
