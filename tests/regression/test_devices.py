@@ -132,7 +132,10 @@ def test_peak_current_mode():
         ckt.V('Vo', 'o', '0', Vo)
         sim = P.Simulator(ckt, T, {'g': [(0.0, 0.95 * T)]}, steps=100)
         sim.add_trigger('peak', 'L.i', 'g', 0, direction=+1, const=-Ipk, delay=td)
-        res = sim.steady_state()
+        # D > 0.5 without slope compensation: the period-1 orbit is unstable (multiplier -m2/m1), the transient
+        # leaves it, so the default steady state (the orbit the transient settles to) is not this orbit;
+        # orbit='any' returns the period-1 orbit whatever its stability
+        res = sim.steady_state(orbit='any')
         m1, m2 = (Vin - Vo) / L, (Vo + vf) / L
         # i0 + m1 ton = Ipk + m1 td ; i0 = Ipk + m1 td - m2 (T - ton)
         # ton = tc + td, tc = (Ipk - i0)/m1  ->  linear in i0
@@ -144,6 +147,11 @@ def test_peak_current_mode():
                 rtol=1e-9)
         tsw = [e['t'] for e in res.switching('S') if e['new'] == 0][0]
         U.check('PCM Ipk=%g td=%g ns: turn-off time [s]' % (Ipk, td * 1e9), tsw, ton, atol=2e-15)
+        # i0' = i0 + m1 ton - m2 (T - ton) with ton = (Ipk - i0) / m1 + td: d i0' / d i0 = -m2 / m1
+        U.check('PCM Ipk=%g td=%g ns: Floquet multiplier |mu| = m2/m1' % (Ipk, td * 1e9),
+                res.info['floquet']['mu_max'], m2 / m1, rtol=1e-9)
+        U.check_true('PCM Ipk=%g td=%g ns: orbit reported unstable' % (Ipk, td * 1e9),
+                     res.info['floquet']['stability'] == 'unstable', res.info['floquet']['stability'])
         print('  Ipk %.1f A, delay %.0f ns: D = %.4f (> 0.5: period-1 orbit unstable for plain '
               'iteration, eigenvalue -m2/m1 = %.3f), %d Newton it.'
               % (Ipk, td * 1e9, D_, -m2 / m1, res.info['iterations']))
