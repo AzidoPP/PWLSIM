@@ -1515,6 +1515,7 @@ struct DrivenCtx {
     // python solve_driven_orbit probe: signature and Jacobian of the map at XX from the discrete start of oo; the run
     // does not move the running state maxima of the solve
     BorderProbe<BorderSig> probe_map(const DrivenEval& oo, const std::vector<double>& XX, bool jac_) {
+        timers::Scoped tm_(timers::SS_BORDER_PROBE);
         BorderProbe<BorderSig> out;
         const std::vector<double> saved = scales.maximum;
         RunOutput op;
@@ -1561,6 +1562,7 @@ struct DrivenCtx {
     // python solve_driven_orbit stability: classify_orbit of the evaluation (once per evaluation)
     FloquetSummary stability(DrivenEval& oo) {
         if (oo.has_floquet) return oo.floquet;
+        timers::Scoped tm_(timers::SS_CLASSIFY);
         const bool half = sym && sym->active;
         auto report = [&](const Matrix& J_) {
             return floquet_summary(J_, oo.sc, products(), half, oo.hold.get());
@@ -1588,6 +1590,7 @@ struct DrivenCtx {
         std::vector<RunState::BorderEntry> blog;
         bool have_log = false;
         {
+            timers::Scoped tm_b(timers::SS_BORDER_LOG);
             const std::vector<double> saved = scales.maximum;
             run_state.border_log = &blog;
             try {
@@ -1716,6 +1719,7 @@ struct DrivenCtx {
     bool local_newton(DrivenEval o, std::vector<double>& X_out, DrivenEval& o_out, double& eN_out,
                       std::vector<double>& hist, std::vector<double>& ehist, std::vector<std::string>& modes) {
         ++cnt_local;
+        timers::Scoped tm_(timers::SS_LOCAL);
         std::vector<double> X = o.X_start;
         for (int32_t k = 0; k < std::max(1, popts.max_iter); ++k) {
             const Matrix& J = ensure_jac(o);

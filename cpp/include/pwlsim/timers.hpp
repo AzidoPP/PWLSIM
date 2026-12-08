@@ -22,6 +22,8 @@ enum Id : int {
     // propagate_interval: start-of-interval scan (full / certified) and its outcomes (counts only)
     PI_SCAN_FULL, PI_SCAN_CERT, SC_QUIET, SC_ROWS, SC_CROSS, SC_FALLBACK, SC_FB_DERIV, SC_FB_CROSS, SC_FB_ARM, SC_FB_DZERO, SC_NU, SC_NUD, SC_ZROWS, DYN_EIG, DYN_LEVELS, DYN_POWERS, DYN_BUILD,
     PI_STEPS, PI_REM, PI_BISECT, EV_RESOLVE, EV_SETTLE, EV_BOOK, EV_PROJECT, PI_START, CFG_LOOKUP, ALG_LU, ALG_SOLVE, ALG_REDUCE, ALG_SSR, ALG_GUARD, SC_JET, SC_JET_FAIL, BI_JET, BI_JET_FAIL, SC_T_JET, SC_T_FINE, SC_T_COARSE, SC_T_HUMP, SC_KSUM,
+    // periodic solve: the stability classification (border-log run, border probes) and the local Newton attempts
+    SS_CLASSIFY, SS_BORDER_LOG, SS_BORDER_PROBE, SS_LOCAL,
     COUNT
 };
 
@@ -44,6 +46,7 @@ inline const char* name(int id) {
         "interval.steps", "interval.remainder", "interval.bisect", "event.resolve", "event.settle", "event.book",
         "event.project", "interval.total", "config.lookup", "alg.lu", "alg.solve", "alg.reduce", "alg.ssr", "alg.guard",
         "scan.jet", "scan.jet_fail", "bisect.jet", "bisect.jet_fail", "scan.t_jet", "scan.t_fine", "scan.t_coarse", "scan.t_hump", "scan.ksum",
+        "steady.classify", "steady.border_log_run", "steady.border_probe", "steady.local_newton",
     };
     return (id >= 0 && id < COUNT) ? names[id] : "?";
 }
