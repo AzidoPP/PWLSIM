@@ -6,14 +6,15 @@ the same circuits; numbers only).
 
 N1  near-ideal 3-diode Cockcroft-Walton ladder on the LCC tank (fixture cw3_ron0.001: r_on 1 mOhm = the default
     of Circuit.D, V_F 0): no reverse charge on the orbit; I_o(r_on) for r_on = 0.1 ohm ... 0.1 mOhm is linear in
-    r_on (r_on 1 mOhm predicted from 0.1 ohm / 10 mOhm to 1e-7, 0.1 mOhm to 1e-6); r_on 0.1 ohm equal to the stored
-    I_o to 1e-7 (the resolution of the near-ideal event tolerances, N2); the stored orbit at r_on 1 mOhm, on which D1 conducts 1.2 % of its forward charge in reverse, is off by
+    r_on (r_on 1 mOhm predicted from 0.1 ohm / 10 mOhm to 1e-7, 0.1 mOhm to 1e-6); r_on 0.1 ohm: I_o = the periodic
+    operating point of SIMPLIS on the same circuit within SIMPLIS's measured error bar plus the engine's output
+    contract (1e-9 of the current's scale; simplis_mean, check_vs_simplis); the stored orbit at r_on 1 mOhm, on which D1 conducts 1.2 % of its forward charge in reverse, is off by
     > 2 % and the audit rejects it; ngspice (independent device formulation, PWL B-source diodes) started on the
     r_on 1 mOhm orbit stays on it (I_o of periods 26-30, max step T/16000, within 5e-6).
 N2  near-ideal event tolerances: the tightest settings (floor 1e1 eps sum |c z|, knee 1e-7 I_j) agree with the
     defaults (1e2, 1e-5) at r_on 0.1 mOhm to 1e-7.
-N4  near-ideal normalised SRC-DCM (V_in 1 V, V_F 1e-3 ... 5e-5 with R_on = V_F / 10): every case solves, g equal to
-    the stored value to 1e-7 (the resolution of the near-ideal event tolerances, N2).
+N4  near-ideal normalised SRC-DCM (V_in 1 V, V_F 1e-3 ... 5e-5 with R_on = V_F / 10): every case solves, g = that of
+    the SIMPLIS periodic operating point within SIMPLIS's error bar plus the engine's output contract (as N1).
 N5  PRC tank (ideal series L, shunt C), FB rectifier of V_F = 0 / r_on 1 mOhm diodes with C_j 0.1 / 1 / 10 pF into a
     voltage sink; ngspice started on the engine orbit (12 periods, max step T/16000): no silent error (deviation
     > 1e-6 => the audit fails), deviation below 3e-5; the stored orbits (1 / 10 pF; none at 0.1 pF) are farther
@@ -47,14 +48,17 @@ J2  start jumps at warm starts (fixtures prc_vin_warm, lcc_warm, dcx_warm: V_in 
     regularised (r_on 1e-6 / 1e-7 ohm, 1 ps window, Richardson extrapolation in r_on; the regularised circuit's own
     start jump of the C_oss loop counted), and its V_F dQ part = V_F x the relaxation charge.
 S1  sim.stats has drift_max / near_ideal before the first event.
-Run: python -B -m tests.regression.run_each tests.regression.test_near_ideal   (~1-2 min; ngspice parts skipped
-without ngspice)"""
+Run: python -B -m tests.regression.run_each tests.regression.test_near_ideal   (~1-2 min without SIMPLIS, a few
+minutes more with it: 4 POP runs per SIMPLIS reference; ngspice / SIMPLIS parts skipped without the tool)"""
 import copy
 import json
 import math
 import os
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import warnings
 
@@ -121,6 +125,15 @@ def to_ngspice(d, x0, names, nper, path, tmax_div=16000, r_ideal=1e-6, reltol=1e
                                                             Lm[i, j] / math.sqrt(Lm[i, i] * Lm[j, j])))
         elif k == 'V':
             lines.append('V%s %s %s DC %.17g' % (sp(nm), a, b, v))
+        elif k == 'XF':
+            # ideal transformer: winding k > 0 an E source of winding 0's voltage x n_k / n_0 behind a 0-V current
+            # sensor, winding 0 an F source carrying -sum n_k / n_0 i_k (ampere-turn balance)
+            (a0, b0, n0), rest = v[0], v[1:]
+            for j, (ak, bk, nk) in enumerate(rest, 1):
+                x = '%s_x%d' % (sp(nm), j)
+                lines.append('E%s_%d %s %s %s %s %.17g' % (sp(nm), j, ak, x, a0, b0, nk / n0))
+                lines.append('V%s_sen%d %s %s DC 0' % (sp(nm), j, x, bk))
+                lines.append('F%s_%d %s %s V%s_sen%d %.17g' % (sp(nm), j, a0, b0, sp(nm), j, -nk / n0))
         elif k == 'SW':
             mn = 'SWM_%s' % sp(nm)
             lines.append('S%s %s %s G_%s 0 %s' % (sp(nm), a, b, p['gate'], mn))
@@ -161,18 +174,19 @@ def to_ngspice(d, x0, names, nper, path, tmax_div=16000, r_ideal=1e-6, reltol=1e
     return os.path.join(os.path.dirname(path), dat)
 
 
-def ngspice_io(d, res, sim, ron, nper=30, tmax_div=16000):
-    """per-period I_o of ngspice started on the orbit res (None without ngspice)"""
+def ngspice_periods(d, x0, names, nper, tmax_div, stem):
+    """per-period mean sink current of ngspice started on the state x0 (None without ngspice / without output)"""
     if NGSPICE is None:
         return None
     os.makedirs(SPICE_DIR, exist_ok=True)
-    cir = os.path.join(SPICE_DIR, 'cw3_ron%.0e_%d.cir' % (ron, tmax_div))
-    dat = to_ngspice(d, res.x0, sim.net.x_names, nper, cir, tmax_div=tmax_div)
+    cir = os.path.join(SPICE_DIR, '%s_%d.cir' % (stem, tmax_div))
+    dat = to_ngspice(d, x0, names, nper, cir, tmax_div=tmax_div)
     p = subprocess.run([str(NGSPICE), '-b', os.path.basename(cir)], cwd=os.path.dirname(cir), capture_output=True,
                        text=True, timeout=1800, errors='replace')
     if p.returncode != 0 or not os.path.exists(dat):
         return None
     a = np.loadtxt(dat, skiprows=1)
+    os.remove(dat)
     t, y = a[:, 0], a[:, 1]
     T = d['T']
     out = []
@@ -180,6 +194,143 @@ def ngspice_io(d, res, sim, ron, nper=30, tmax_div=16000):
         m = (t >= k * T - 1e-18) & (t <= (k + 1) * T + 1e-18)
         out.append(np.trapz(y[m], t[m]) / T)
     return np.array(out)
+
+
+SIMPLIS_LEVELS = (2001, 4002)       # printed points per period of the two refined SIMPLIS POP runs
+SIMPLIS_FILTER_K = 1000.0           # time constant of the refined runs' mean filter, in periods
+SIMPLIS_SHIFT = 0.5                 # origin shift of the invariance run, in periods
+
+
+def simplis_mean(sim, sink, stem, ics=None):
+    """Mean current of the voltage source `sink` over the periodic operating point (POP, convergence 1e-12) of SIMPLIS
+    on the same circuit: the netlist pwlx writes from sim's circuit and gate schedule; nothing of the engine's orbit is
+    passed.  ics: {capacitor: initial voltage} replacing the circuit's own (SIMPLIS refuses a start that violates KVL in
+    a loop of capacitors and voltage sources).
+
+    The current is read through a filter outside the circuit: a VCCS of the sink's current sensor and a DC source c
+    feed the node v with R = 1 ohm || C = K T, so i - c = v / R + C dv/dt and mean(i) = c + mean(v) + K (v(T) - v(0))
+    exactly.  v is continuous (the jumps of i are integrated by SIMPLIS's PWL solution), so its trapezoid mean over the
+    printed grid has a small grid error, unlike the trapezoid of the jumping current itself.  A first run (K = 1, c = 0,
+    2001 points) gives c; the refined runs (K = SIMPLIS_FILTER_K, the levels SIMPLIS_LEVELS) then print v = mean(i) - c
+    plus a ripple reduced K times, so the 7 printed significant digits resolve mean(i) far below 1e-7 of it.  The
+    end term is not taken from the printed v (its rounding would be multiplied by K): the POP ends when the relative
+    change of every state over the cycle is below POP_CONVERGENCE (SIMPLIS Reference Manual 10.2, here 1e-12), so
+    |K (v(T) - v(0))| <= K 1e-12 max |v|, and the printed end values must agree to one unit of their 7th digit.
+    Error bar (the rule of tests/xval: twice the measured difference plus a print allowance): `change` = the larger of
+    the difference of the two refined levels (output grid) and the difference of the finer level from the same run
+    with the gate schedule moved by SIMPLIS_SHIFT T (the same orbit; SIMPLIS has no tolerance of its own to refine
+    beyond POP_CONVERGENCE, so this invariance measures its internal event-time and propagation error); each printed v
+    is within half a unit of its 7th significant digit, and so is their weighted mean: allowance 0.5 x 10^(e - 6) +
+    K 1e-12 max |v|, e the decimal exponent of max |v| over the refined runs.  Returns (value, bar, change, allowance),
+    or None without SIMPLIS / without a periodic operating point."""
+    from dataclasses import replace
+    from pathlib import Path
+    import pwlx.netlist as NL
+    from pwlx.netlist.deck import Device
+    from pwlx.simplis_bridge import SimplisError
+    from tests.xval.probes import readouts, Probe
+    from tests.xval import solvers
+    if U.TP.simplis() is None:
+        return None
+    from pwlx.netlist.canonical import as_deck
+    from pwlx.netlist.deck import Analysis
+    T = sim.T
+
+    def shifted(s):
+        """the gate schedule moved by s (0 <= s < T): the same periodic orbit, another switching-cycle origin"""
+        out = {}
+        for g, sched in (sim.gates or {}).items():
+            if np.isscalar(sched):
+                out[g] = sched
+                continue
+            iv = []
+            for a, b in sched:
+                a, b = a + s, b + s
+                k = math.floor(a / T)
+                a, b = a - k * T, b - k * T
+                iv += [(a, T), (0.0, b - T)] if b > T else [(a, b)]
+            out[g] = iv
+        return out
+
+    def exported_deck(s):
+        deck = as_deck(sim.ckt, T, shifted(s))
+        deck = replace(deck, analysis=Analysis(deck.pos, 'steady', ()))
+        if ics:
+            deck = replace(deck, elements=tuple(replace(e, params=tuple((dict(e.params) | {'ic': float(ics[e.name])})
+                                                                        .items())) if e.name in ics else e
+                                                for e in deck.elements))
+        return deck, readouts(deck, [sink + '.i'])
+    deck, (exported, probes) = exported_deck(0.0)
+    filt = 'xvmean'
+    probes = probes + [Probe('Cmean.v', filt)]
+
+    def run(npt, K, c, tag, s=0.0):
+        ex = exported if s == 0.0 else exported_deck(s)[1][0]
+        ex = replace(ex, elements=(*ex.elements,
+                                         Device(deck.pos, 'g', 'Gmean', ('0', filt, probes[0].channel, '0'), (1.,)),
+                                         Device(deck.pos, 'i', 'Imean', (filt, '0'), (c,), form='dc'),
+                                         Device(deck.pos, 'r', 'Rmean', (filt, '0'), (1.,)),
+                                         Device(deck.pos, 'c', 'Cmean', (filt, '0'), (K * T,))))
+        os.makedirs(SPICE_DIR, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix='simplis_%s_%s_' % (stem, tag), dir=SPICE_DIR))   # runs never reuse one
+        try:
+            tab = solvers.simplis(U.TP.simplis(), folder, NL.write_simplis(ex), probes, npt=npt, conv=1e-12)
+        except (ValueError, SimplisError) as e:
+            print('    SIMPLIS %s (%s): %s' % (stem, tag, str(e)[:200]))
+            return None
+        finally:
+            # SIMPLIS leaves some of its files read-only
+            shutil.rmtree(folder, onexc=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))
+        t, v = tab.t - tab.t[0], tab.y['Cmean.v']
+        vmax = float(np.max(np.abs(v)))
+        ulp = 10.0 ** (math.floor(math.log10(vmax)) - 6)
+        if abs(t[-1] - T) > 1e-9 * T or abs(v[-1] - v[0]) > 1.5 * ulp:
+            print('    SIMPLIS %s (%s): table span %.12g T, v(T) - v(0) = %.2e (unit of the 7th digit %.1e): not one '
+                  'closed period' % (stem, tag, t[-1] / T, v[-1] - v[0], ulp))
+            return None
+        return c + np.trapz(v, t) / T, vmax
+    first = run(SIMPLIS_LEVELS[0], 1.0, 0.0, 'c')
+    if first is None:
+        return None
+    vals, vmax = [], 0.0
+    for npt, s in ((SIMPLIS_LEVELS[0], 0.0), (SIMPLIS_LEVELS[1], 0.0), (SIMPLIS_LEVELS[1], SIMPLIS_SHIFT * T)):
+        r = run(npt, SIMPLIS_FILTER_K, first[0], '%d_%d' % (npt, len(vals)), s)
+        if r is None:
+            return None
+        vals.append(r[0])
+        vmax = max(vmax, r[1])
+    change = max(abs(vals[1] - vals[0]), abs(vals[2] - vals[1]))
+    allowance = 0.5 * 10.0 ** (math.floor(math.log10(vmax)) - 6) + SIMPLIS_FILTER_K * 1e-12 * vmax
+    return vals[1], 2.0 * change + allowance, change, allowance
+
+
+ENGINE_OUTPUT_CONTRACT = 1e-9       # docs/reference.md 'Precision profiles': outputs to 1e-9 of the signal's scale
+
+
+def check_vs_simplis(tag, value, res, sim, stem, ics=None, factor=1.0):
+    """value (= factor x the mean of the sink current Vo.i of the orbit res) against SIMPLIS on the same circuit:
+    |value - factor I_simplis| <= factor (bar of SIMPLIS + ENGINE_OUTPUT_CONTRACT x max |Vo.i| over the orbit) -- the
+    reference's own error bar plus the engine's stated output precision; a SKIP without SIMPLIS"""
+    t0 = time.perf_counter()
+    ref = simplis_mean(sim, 'Vo', stem, ics=ics)
+    if ref is None:
+        U.skip(tag + ' vs SIMPLIS', U.TP.skip_reason('simplis') or 'SIMPLIS gave no periodic operating point')
+        return
+    io_s, bar, change, allowance = ref
+    pk = res.peak('Vo.i')
+    e_eng = ENGINE_OUTPUT_CONTRACT * max(abs(pk['max']), abs(pk['min']))
+    bound = factor * (bar + e_eng)
+    print('    %s: SIMPLIS POP %.13e (error bar %.1e = 2 x change %.1e + print / closure %.1e; %.0f s), engine contract '
+          '%.1e' % (tag, factor * io_s, factor * bar, factor * change, factor * allowance, time.perf_counter() - t0,
+                    factor * e_eng))
+    U.check_true('%s = SIMPLIS within its error bar + the engine output contract (|diff| %.2e <= %.2e)'
+                 % (tag, abs(value - factor * io_s), bound), abs(value - factor * io_s) <= bound,
+                 'rel %.1e' % (abs(value / (factor * io_s) - 1)))
+
+
+def ngspice_io(d, res, sim, ron, nper=30, tmax_div=16000):
+    """per-period I_o of ngspice started on the orbit res (None without ngspice)"""
+    return ngspice_periods(d, res.x0, sim.net.x_names, nper, tmax_div, 'cw3_ron%.0e' % ron)
 
 
 # ------------------------------------------------------------------ N1
@@ -201,9 +352,11 @@ def test_n1_near_ideal():
         if ron == 1e-3:
             d3, res3, sim3 = d, res, sim
         if ron == 1e-1:
-            # to the resolution of the near-ideal event tolerances (N2: the tightest settings move I_o by up to 1e-7);
-            # the stored value comes from a reference engine with other event tolerances (1.6e-8 apart)
-            U.check('N1 r_on 0.1 ohm: I_o = stored', io[ron], REF['N1_io_ron0.1'], rtol=1e-7)
+            # SIMPLIS on the same circuit (the high-side C_oss start at V_in: a start consistent with the loop V_in -
+            # C_oss - C_oss, which SIMPLIS requires)
+            vin = sim.ckt['Vin'].val
+            check_vs_simplis('N1 r_on 0.1 ohm: I_o', io[ron], res, sim, 'cw3_ron1e-01',
+                             ics={'Q1.coss': vin, 'Q3.coss': vin})
     a_ = (io[1e-2] - io[1e-1]) / (1e-2 - 1e-1)
     for ron, rt in ((1e-3, 1e-7), (1e-4, 1e-6)):
         pred = io[1e-2] + a_ * (ron - 1e-2)
@@ -284,13 +437,11 @@ def test_n4_src_vf_sweep():
         except P.PWLError as e:
             g = None
             print('    V_F %.0e: %s' % (vf, type(e).__name__))
-        g_ref = REF['N4_g']['%.0e' % vf]
-        print('    V_F %.0e: g %s, stored %.10f' % (vf, None if g is None else '%.10f' % g, g_ref))
+        print('    V_F %.0e: g %s' % (vf, None if g is None else '%.13f' % g))
         U.check_true('N4 V_F %.0e: solves' % vf, g is not None)
         if g is not None:
-            # to the resolution of the near-ideal event tolerances (N2's bound 1e-7; the stored values come from a
-            # reference engine with other event tolerances: 3e-8 apart at V_F 5e-5, 1e-13 at the larger V_F)
-            U.check('N4 V_F %.0e: g = stored' % vf, g, g_ref, rtol=1e-7)
+            # g = P(Vo) / M / (4 F / pi) = mean(Vo.i) / (4 F / pi) for the DC sink
+            check_vs_simplis('N4 V_F %.0e: g' % vf, g, res, sim, 'src_vf%.0e' % vf, factor=1.0 / (4 * F / math.pi))
 
 
 # ------------------------------------------------------------------ N5
@@ -317,23 +468,7 @@ def prc(PM, cj, vf=0.0, ron=1e-3, roff=1e9, M=1.0):
 
 def ngspice_prc(sim, res, cj, nper=12, tmax_div=16000):
     """J per period of ngspice started on the orbit res (None without ngspice)"""
-    if NGSPICE is None:
-        return None
-    os.makedirs(SPICE_DIR, exist_ok=True)
-    cir = os.path.join(SPICE_DIR, 'prc_cj%.0e_%d.cir' % (cj, tmax_div))
-    dat = to_ngspice(FX.dump_sim(sim), res.x0, sim.net.x_names, nper, cir, tmax_div=tmax_div)
-    p = subprocess.run([str(NGSPICE), '-b', os.path.basename(cir)], cwd=os.path.dirname(cir), capture_output=True,
-                       text=True, timeout=1800, errors='replace')
-    if p.returncode != 0 or not os.path.exists(dat):
-        return None
-    a = np.loadtxt(dat, skiprows=1)
-    t, y = a[:, 0], a[:, 1]
-    T = sim.T
-    out = []
-    for k in range(nper):
-        m = (t >= k * T - 1e-18) & (t <= (k + 1) * T + 1e-18)
-        out.append(np.trapz(y[m], t[m]) / T)
-    return np.array(out)
+    return ngspice_periods(FX.dump_sim(sim), res.x0, sim.net.x_names, nper, tmax_div, 'prc_cj%.0e' % cj)
 
 
 def test_n5_prc_cj():
