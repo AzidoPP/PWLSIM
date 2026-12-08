@@ -4,8 +4,9 @@ section (steady_state and steady_state_autonomous carry them).
 
 T1  peak-current-mode buck (D = 0.63: unstable period-1 orbit), comparator delay 50 ns; the schedule
     origin is moved so that the delayed turn-off straddles t = T.  Reference: closed form
-    (linear current slopes).  The solver moves its shooting origin to a scheduled edge of the
-    triggered gate (period-2 attractor of plain iteration) and transfers the orbit back to t = 0.
+    (linear current slopes).  The orbit is solved with orbit='any' (the transient leaves it for a
+    period-2 pattern); the solver moves its shooting origin to a scheduled edge of the triggered gate
+    and transfers the orbit back to t = 0.
 T2  ZVS-triggered resonant half bridge with dead time: clocked turn-off, turn-on when v_ds falls
     through 2 V plus 30 ns delay.  References: (a) invariance under a shift of the schedule origin
     (also with the delayed turn-on pending at t = T), (b) the same circuit with purely time-based
@@ -48,8 +49,10 @@ def test_t1_pcm():
         ckt.V('Vo', 'o', '0', Vo)
         sim = P.Simulator(ckt, T, {'g': [(phi, phi + 0.95 * T)]}, steps=100)
         sim.add_trigger('peak', 'L.i', 'g', 0, direction=+1, const=-Ipk, delay=td)
-        res = sim.steady_state()
-        s = (T - phi) % T                      # time since the clock edge at t = 0
+        # the period-1 orbit is unstable (multiplier -m2/m1 = -1.69): the transient leaves it, so it is solved with
+        # orbit='any' (the orbit Newton reaches whatever its stability)
+        res = sim.steady_state(orbit='any')
+        s = (T - phi) % T                     # time since the clock edge at t = 0
         iL0 = i0 + m1 * s if s < ton else i0 + m1 * ton - m2 * (s - ton)
         t_act = (phi + ton) % T
         U.check('T1 %s: i_L(0)' % tag, res.value('L.i', 'start'), iL0, rtol=1e-9)
