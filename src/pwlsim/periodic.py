@@ -526,7 +526,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         try:
             hist, ehist, modes = [], [], []
             X, o, eN = evolve_orbit((X, key, gv, pss, sp), max_transient, evaluate, plain, local, stability,
-                                    orbit, cnt, failed, subharmonic, pattern, n, search, (hist, ehist, modes))
+                                    orbit, cnt, failed, subharmonic, pattern, n, search, (hist, ehist, modes),
+                                    names=net.x_names)
         finally:
             tracked.tracking = False
     else:
@@ -553,7 +554,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                 X, o, eN = evolve_orbit((Xd, o['key_next'], o['gv0'], o['pss'], o['sp0']),
                                         max_transient - cnt['transient'], evaluate, plain, local, stability,
                                         orbit, cnt, failed, subharmonic, pattern, n, search, (hist, ehist, modes),
-                                        first_block=True)
+                                        first_block=True, names=net.x_names)
             finally:
                 tracked.tracking = False
     search['evolve_periods'] = cnt['evolve']
@@ -2114,6 +2115,7 @@ def local_newton(o, tol, max_iter, evaluate, jac, correction, failed, cnt, hist,
         ehist.append(eN)
         modes.append('local')
         if o.get('drift', 0.0) > 0.0:
+            cnt['drift'] = (o['drift'], o)          # evolve_orbit's diagnosis of a state without a periodic orbit
             return None
         s = measure_scales(o['ms'], dxN)
         if r <= tol and eN <= tol:
@@ -2121,7 +2123,10 @@ def local_newton(o, tol, max_iter, evaluate, jac, correction, failed, cnt, hist,
                                modes)
         _, acc, _ = driven_newton_trial(jac, evaluate, correction, failed, X, o, dxN, s, local=True)
         if acc is None:
-            return None
+            # the residual meets tol and the full step no longer contracts: the correction is at the resolution of
+            # the map (event times, rounding), the iterate is the orbit to that resolution (the main iteration's
+            # acceptance after its refinement steps)
+            return (X, o, eN) if r <= tol else None
         cnt['local_steps'] += 1
         X, o = acc['X_start'], acc
     return None
@@ -2158,20 +2163,27 @@ def escape_start(J, X, X_seed, ms, held=None):
     return X + side * ESCAPE_DISPLACEMENT * s * du, side
 
 
+DRIFT_ATTEMPTS = 3              # evolve_orbit: consecutive local attempts drifting alike before 'no periodic orbit'
+
+
 def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, failed, subharmonic, pattern,
-                 n_states, search, trace, first_block=False):
+                 n_states, search, trace, first_block=False, names=None):
     """the orbit the time evolution from state reaches: plain periods, and before each block of EVOLVE_BLOCK of
     them (first_block: after the first block, for a start next to an unstable orbit, where the local Newton would
     return to it) a local Newton attempt (local_newton) from the evolved state; the first orbit it converges to
-    that is stable or neutral (orbit='any': any orbit) is the result.  An unstable orbit met on the way is passed
-    by (counted, search['met']).  Raises UnstableOrbitError when the budget of periods is spent or the period-end
-    states of a block have settled on a period-k pattern, k >= 2 (pattern(seq, last evaluation)); it names that
-    pattern.  Returns (X, o, eN)."""
+    that is acceptable (orbit='any': any orbit) is the result.  An orbit met on the way that is not acceptable is
+    passed by (counted, search['met']).  Raises ConvergenceError when DRIFT_ATTEMPTS consecutive local attempts find
+    the residual drifting along a direction of multiplier 1 by the same amount per period (to 10 %: the state has
+    no periodic orbit within its switching pattern; the message names the largest scaled residuals, names: the
+    state names), UnstableOrbitError when the budget of periods is spent or the period-end states of a block have
+    settled on a period-k pattern, k >= 2 (pattern(seq, last evaluation)); it names that pattern.  Returns
+    (X, o, eN)."""
     hist, ehist, modes = trace
     X, key, gv, pss, sp = state
     used = 0
     last = None
     seq = []
+    drifts = []
     attempt = not first_block
     while True:
         o = None
@@ -2184,7 +2196,22 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
         if o is not None:
             used += 1
             last = o
+            cnt.pop('drift', None)
             res = local(o, hist, ehist, modes)
+            drifts = drifts + [cnt['drift']] if (res is None and 'drift' in cnt) else []
+            if len(drifts) >= DRIFT_ATTEMPTS and all(abs(d_[0] - drifts[-1][0]) <= 0.1 * drifts[-1][0]
+                                                    for d_ in drifts[-DRIFT_ATTEMPTS:]):
+                cnt['evolve'] += used
+                od = drifts[-1][1]
+                sc_ = od['sc'][:n_states]
+                worst = np.argsort(-np.abs(od['F'][:n_states]) / sc_, kind='stable')[:4]
+                raise ConvergenceError(
+                    'steady state: no periodic orbit: at %d consecutive local Newton attempts of the time evolution '
+                    'the period map has a direction of multiplier 1 (J - I singular to rounding) along which the '
+                    'state drifts by %.2e of its scale per period; largest scaled residuals: %s -- no periodic orbit '
+                    'within this switching pattern' % (DRIFT_ATTEMPTS, drifts[-1][0], ', '.join(
+                        '%s %.2e' % (names[i] if names is not None else str(i), abs(od['F'][i]) / sc_[i])
+                        for i in worst)))
             if res is not None:
                 fl = stability(res[1])
                 if orbit == 'any' or orbit_acceptable(fl):
@@ -2228,6 +2255,8 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
                     raise                    # once per public call (EventDensityError)
                 failed(err_)
                 cnt['evolve'] += used
+                if not search['left']:
+                    raise                    # the circuit's own transient from the start fails: its error
                 err = UnstableOrbitError(
                     'steady state: no stable or neutral orbit reached: the time evolution %s raised %s after %d '
                     'periods: %s' % ('from the unstable orbit left along its unstable direction (largest multiplier '

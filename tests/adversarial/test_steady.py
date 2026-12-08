@@ -376,12 +376,12 @@ def coexisting_orbits():
     0.953) and an unstable one between them (3.1306 V, multipliers 1.3168 and 0.6895).  What steady_state returns
     (Simulator._steady_state_core):
     - orbit='any' from a state next to the unstable orbit: the unstable orbit (Newton's own result, no warning);
-    - the plain solve never returns it: from starts on either side of it along its unstable eigenvector (+-1e-2,
+    - route='newton' never returns it: from starts on either side of it along its unstable eigenvector (+-1e-2,
       +-3e-2) Newton reaches it, the solve leaves it on the side of the start (info['orbit_search'] side) and returns
       the stable orbit that a 400-period transient from that start settles to;
-    - route='evolve' returns the transient's orbit from every start (those four, v(C) = 0, charges 1.2 and 1.8);
-    - the plain solve from v(C) = 0 and from charges 1.2 / 1.8 (Newton fails, the pseudo-transient continuation
-      reaches it) returns the small orbit, as the transient does.
+    - the plain solve (route 'evolve') returns the transient's orbit from every start (those four, v(C) = 0,
+      charges 1.2 and 1.8), and route='newton' from v(C) = 0 and from charges 1.2 / 1.8 (Newton fails, the
+      pseudo-transient continuation reaches it) the small orbit, as the transient does.
     Which orbit each method returns from which start is recorded in tests/core/data/orbit_choice_tools.csv (columns
     circuit, start, method, amplitude, orbit, note) for this tank (A) and a lightly damped hardening tank (B: the same
     with R1 = 0.002 Ohm; stable orbits 0.0725 / 3.3125 V with |mu| 0.995, the unstable one 3.0883 V with multiplier
@@ -410,9 +410,9 @@ def coexisting_orbits():
     for nm, x0 in starts:
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter('always')
-            r = sim.steady_state(x0=x0, n_init=0, tol=1e-10)
+            r = sim.steady_state(x0=x0, n_init=0, tol=1e-10, route='newton')
             ra = sim.steady_state(x0=x0, n_init=0, tol=1e-10, orbit='any')
-            re = sim.steady_state(x0=x0, n_init=0, tol=1e-10, route='evolve')
+            re = sim.steady_state(x0=x0, n_init=0, tol=1e-10)
         assert not any('unstable' in str(x.message) for x in w), [str(x.message) for x in w]
         s = r.info['orbit_search']
         assert ra.info['floquet']['stability'] == 'unstable', ra.info['floquet']
@@ -424,8 +424,8 @@ def coexisting_orbits():
                    % (nm, s['left'][0]['mu_max'], s['side'], got, target, gote, s['evolve_periods']))
     for q0 in (0.0, 1.2, 1.8):
         x0 = {'Cq.q': q0, 'L1.i': 0.0}
-        r = sim.steady_state(x0=x0, tol=1e-10)
-        re = sim.steady_state(x0=x0, tol=1e-10, route='evolve')
+        r = sim.steady_state(x0=x0, tol=1e-10, route='newton')
+        re = sim.steady_state(x0=x0, tol=1e-10)
         target = _settled_amplitude(sim, x0)
         got, gote = float(r.peak('v(b)')['max']), float(re.peak('v(b)')['max'])
         assert r.info['floquet']['stability'] == 'stable' and abs(got - 0.0724) < 1e-4, (q0, got)

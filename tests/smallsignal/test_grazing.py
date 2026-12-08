@@ -6,7 +6,7 @@ import pwlsim as P
 from pwlx.smallsignal import Source, Threshold, floquet, linearize
 
 
-def grazing_detector(offset=0., redundant=False, memory=True):
+def grazing_detector(offset=0., redundant=False, memory=True, orbit="stable"):
     period, duty = 1e-4, .7
     tau = np.array([.09, .32])*period
     on = np.exp(-duty*period/tau)
@@ -41,14 +41,27 @@ def grazing_detector(offset=0., redundant=False, memory=True):
         ea = np.exp(-pulse/(1e-6*(20*200/220)))
         eb = np.exp(-(period-pulse)/(200e-6))
         seed["Memory.v"] = (200/220)*eb*(1-ea)/(1-ea*eb)
-    return sim.steady_state(x0=seed, n_init=0, origin=0, tol=1e-10, nsamp=128), top/period
+    return sim.steady_state(x0=seed, n_init=0, origin=0, tol=1e-10, nsamp=128, orbit=orbit), top/period
 
 
 def test_unfired_grazing_threshold():
     """A difference of charging exponentials has a known internal maximum. Lowering
     a latching threshold just below it cuts off a finite part of the pulse. Raising
-    it leaves the fallback duty .92. A gate already off is insensitive to both."""
-    nominal, phase = grazing_detector()
+    it leaves the fallback duty .92. A gate already off is insensitive to both.
+    The threshold exactly at the maximum: the orbit lies on a border of the period map whose firing side jumps
+    by a finite amount (one-sided derivative unbounded): orbit='any' returns it classified 'grazing' with that
+    side singular and the other stable; the plain solve does not return it (UnstableOrbitError naming grazing)."""
+    nominal, phase = grazing_detector(orbit="any")
+    fl = nominal.info["floquet"]
+    assert fl["stability"] == "grazing", fl
+    assert sorted(s["singular"] for s in fl["sides"]) == [False, True], fl
+    assert [s["stability"] for s in fl["sides"] if not s["singular"]] == ["stable"], fl
+    try:
+        grazing_detector()
+    except P.UnstableOrbitError as err:
+        assert "grazing" in str(err), err
+    else:
+        raise AssertionError("the plain solve returned the grazing orbit")
     low, _ = grazing_detector(-1e-6)
     high, _ = grazing_detector(1e-6)
     assert not any(("trigger", "touch") in e["triggered"] for e in nominal.events)

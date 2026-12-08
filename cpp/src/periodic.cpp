@@ -44,6 +44,7 @@ constexpr double BORDER_PROBE_TOLERANCES = 64.0;
 constexpr double BORDER_INNER_RATIO = 16.0;
 constexpr double BORDER_SINGULAR_GROWTH = 2.0;
 constexpr double BORDER_EQUAL_RTOL = 1e-6;
+constexpr int32_t DRIFT_ATTEMPTS = 3;      // python periodic.DRIFT_ATTEMPTS
 
 // python periodic.probe_direction
 std::vector<double> probe_direction(int32_t n, const std::vector<double>& sc, const Matrix* cons_x,
@@ -1326,6 +1327,9 @@ struct DrivenCtx {
 
     // ---- the orbit search (python periodic: driven_newton_trial, polish_step, local_newton, escape_start,
     // evolve_orbit)
+    bool has_drift = false;                  // the last local Newton attempt stopped on a neutral drift
+    double drift_value = 0.0;
+    DrivenEval drift_eval{};
     int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
     std::vector<std::vector<double>> search_grazing_orbits{};
 
@@ -1421,7 +1425,13 @@ struct DrivenCtx {
             hist.push_back(o.r);
             ehist.push_back(eN);
             modes.push_back("local");
-            if (drift > 0.0) return false;
+            if (drift > 0.0) {
+                // evolve's diagnosis of a state without a periodic orbit (python cnt['drift'])
+                has_drift = true;
+                drift_value = drift;
+                drift_eval = o;
+                return false;
+            }
             const auto s = measure_scales(o.ms, dxN);
             if (o.r <= popts.tol && eN <= popts.tol) {
                 double e_ = eN;
@@ -1432,7 +1442,17 @@ struct DrivenCtx {
                 return true;
             }
             auto tr = newton_trial(o, X, dxN, s, 1.0, true);
-            if (!tr.ok) return false;
+            if (!tr.ok) {
+                // python local_newton: the residual meets tol and the full step no longer contracts: the iterate is the
+                // orbit to the resolution of the map
+                if (o.r <= popts.tol) {
+                    X_out = X;
+                    o_out = std::move(o);
+                    eN_out = eN;
+                    return true;
+                }
+                return false;
+            }
             ++cnt_local_steps;
             X = tr.acc.X_start;
             o = std::move(tr.acc);
@@ -1573,6 +1593,7 @@ struct DrivenCtx {
         bool has_last = false;
         DrivenEval last;
         std::vector<PatternEntry> seq;
+        std::vector<std::pair<double, DrivenEval>> drifts;     // consecutive local attempts stopped on a drift
         bool attempt = !first_block;
         while (true) {
             if (attempt) {
@@ -1591,7 +1612,42 @@ struct DrivenCtx {
                     std::vector<double> Xr;
                     DrivenEval orr;
                     double er = 0.0;
-                    if (local_newton(o, Xr, orr, er, hist, ehist, modes)) {
+                    has_drift = false;
+                    const bool converged = local_newton(o, Xr, orr, er, hist, ehist, modes);
+                    if (!converged && has_drift) {
+                        drifts.emplace_back(drift_value, drift_eval);
+                    } else {
+                        drifts.clear();
+                    }
+                    if (static_cast<int32_t>(drifts.size()) >= DRIFT_ATTEMPTS) {
+                        const double last_d = drifts.back().first;
+                        bool alike = true;
+                        for (size_t q = drifts.size() - DRIFT_ATTEMPTS; q < drifts.size(); ++q) {
+                            if (std::abs(drifts[q].first - last_d) > 0.1 * last_d) alike = false;
+                        }
+                        if (alike) {
+                            cnt_evolve += used;
+                            const DrivenEval& od = drifts.back().second;
+                            std::vector<int32_t> ord(n);
+                            std::iota(ord.begin(), ord.end(), 0);
+                            std::stable_sort(ord.begin(), ord.end(), [&](int32_t a, int32_t b) {
+                                return std::abs(od.F[a]) / od.sc[a] > std::abs(od.F[b]) / od.sc[b];
+                            });
+                            if (ord.size() > 4) ord.resize(4);
+                            std::ostringstream os;
+                            os << "steady state: no periodic orbit: at " << DRIFT_ATTEMPTS
+                               << " consecutive local Newton attempts of the time evolution the period map has a "
+                                  "direction of multiplier 1 (J - I singular to rounding) along which the state drifts by "
+                               << fmt_e(last_d, 2) << " of its scale per period; largest scaled residuals: ";
+                            for (size_t k = 0; k < ord.size(); ++k) {
+                                os << (k ? ", " : "") << net.x_names[ord[k]] << " "
+                                   << fmt_e(std::abs(od.F[ord[k]]) / od.sc[ord[k]], 2);
+                            }
+                            os << " -- no periodic orbit within this switching pattern";
+                            throw PwlException(PWL_ERR_CONVERGENCE, os.str());
+                        }
+                    }
+                    if (converged) {
                         const auto fl = stability(orr);
                         if (popts.orbit_any || orbit_acceptable(fl)) {
                             cnt_evolve += used;
@@ -1636,6 +1692,8 @@ struct DrivenCtx {
                     if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
                     record_err(err);
                     cnt_evolve += used;
+                    // python evolve_orbit: the circuit's own transient from the start fails: its error
+                    if (search.search_left.empty()) throw;
                     std::ostringstream os;
                     os << "steady state: no stable or neutral orbit reached: the time evolution ";
                     if (!search.search_left.empty()) {
