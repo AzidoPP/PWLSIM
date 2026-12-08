@@ -68,7 +68,7 @@ column.
 
 | tool | refinement ladder (each level against the previous) | allowance |
 |---|---|---|
-| ngspice | max step T/512 (T/4096 aliasing LC) halved per level, reltol 1.6e-5 (switching) / 1e-8 (linear) halved per level, abstol / vntol / chgtol scaled with it, Gear 2 with a trapezoidal retry; 5-8 levels until the change is <= 3e-5 of scale; finite clock edges 2e-5 T / 2^level; ideal diodes 2 uOhm / 2^level | 3e-11 x scale; steady state: + settling residual of the last three periods |
+| ngspice | max step T/512 (T/4096 aliasing LC) halved per level, reltol 1.6e-5 (switches, diodes, logic cards or PWL charge curves: `compare.PIECEWISE_KINDS`) / 1e-8 (linear) halved per level, abstol / vntol / chgtol scaled with it, Gear 2 with a trapezoidal retry; 5-8 levels until the change is <= 3e-5 of scale; finite clock edges 2e-5 T / 2^level; ideal diodes 2 uOhm / 2^level | 3e-11 x scale; steady state: + settling residual of the last three periods |
 | SIMPLIS | output grid 2001, 4002, 8004, 16008 points; POP convergence 1e-10 then 1e-12; stops when the change is <= 3e-6 of scale | 1e-6 x scale (seven printed digits) |
 | SIMPLIS-FX | two levels (1001 / 4001 points) | max(2 x change + 1e-6, 0.5 dB, 1 degree) (SIMPLIS Reference Manual 11.2) |
 | PLECS | radau, RelTol 1e-11 / AbsTol 1e-12 / MaxStep T/256 / 8192 points, then 1e-12 / 1e-13 / T/512 / 16384; AC by transient quadrature fit, 32 then 64 periods; FRA (open-loop buck) coarse / fine | 1e-12 x scale |

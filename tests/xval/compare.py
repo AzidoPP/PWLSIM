@@ -10,6 +10,12 @@ from .metrics import delta,engine_metrics,event_comparison,from_table,phase_mesh
 from .probes import readouts
 from . import solvers
 
+# element kinds whose law has breakpoints (switches, diodes, logic cards, PWL charge curves): a deck with one runs
+# ngspice on the switching tolerance ladder (solvers.ngspice, active=True); a PWL charge curve's breakpoints are
+# events like a diode's (the engine's event list names them), and ngspice's charge form steps through each as a
+# derivative jump
+PIECEWISE_KINDS=("s","w","d","a","cq")
+
 
 def restart(deck,table):
     updated=[]
@@ -96,7 +102,7 @@ def observe(case,exe,tool,folder,names):
                     break
                 if case.transform:text=case.transform(text,tool)
                 options=dict(step=None if ac else min(d.period or T,T)/steps,end=end,start=start,level=level,
-                             active=any(e.kind in ("s","w","d","a") for e in d.elements))
+                             active=any(e.kind in PIECEWISE_KINDS for e in d.elements))
                 dest=sub/str(total)
                 try:
                     table=solvers.ngspice(exe,dest,text,probes,**options)
@@ -199,7 +205,7 @@ def tool_settings(tool,case,iters,notes):
     ideal=[e.name for e in case.deck.elements if e.kind=="d" and dict(e.params).get("ron")==0]
     ron=f"ideal diode ron={max(1e-6,2e-6/2**level):g}" if ideal and (case.external or case.ng_deck) else "no ideal diode"
     if tool=="ngspice":
-        active=any(e.kind in ("s","w","d","a") for e in d.elements)
+        active=any(e.kind in PIECEWISE_KINDS for e in d.elements)
         rel=(1.6e-5 if active else 1e-8)/2**level
         method="trap retry" if notes.startswith("trapezoidal retry") else "gear2"
         return f"ngspice {method} reltol={rel:g} abstol={rel*1e-6:g} vntol={rel*.01:g} grid={iters[-1]}; {ron}"
