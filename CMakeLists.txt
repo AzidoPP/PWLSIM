@@ -18,6 +18,7 @@ add_library(pwlsim_core SHARED
     cpp/src/events.cpp
     cpp/src/lcp.cpp
     cpp/src/segments.cpp
+    cpp/src/sliding.cpp
     cpp/src/generators.cpp
     cpp/src/discrete.cpp
     cpp/src/integrate.cpp
