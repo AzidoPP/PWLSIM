@@ -973,7 +973,7 @@ def warn_stiff(what, s):
                       'of the propagation can be as poor as about this level (a pessimistic bound of '
                       'the rounding of the doubling chain of e^{M h}: measured errors 1e-9 ... 30 x '
                       'this value, the small ones where the stiff modes are not excited; docs/reference.md, '
-                      "info['stiffness']) -- e.g. an off-resistance of 1e9 ohm in series with a small '
+                      "info['stiffness']) -- e.g. an off-resistance of 1e9 ohm in series with a small "
                       'inductance, or a micro-ohm resistance in a pF capacitor loop; moderate values '
                       '(R_off <= 1e6..1e8 ohm, ESR >= 1 mOhm) remove it' % (what, s))
 
