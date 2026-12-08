@@ -59,6 +59,16 @@ Python path taken.
   residual is within the arithmetic rounding of their own map (an exact fixed point of the discrete map); registers
   circulating in a ring (a block without input whose update copies its registers in a cycle: every code word is
   periodic) are held at their declared values like conserved quantities (`info['conserved']`, 'register ...').
+- Sliding: a zero-hysteresis comparator whose action reverses its own input at the threshold (a reset-dominant latch
+  whose set input is still asserted, a bang-bang loop without delay) is integrated as a Filippov sliding segment
+  (`pwlsim.sliding`): the guard is held at zero with z' = (1 - lam) f_A + lam f_B, lam = c f_A / (c f_A - c f_B);
+  exact linear flow where the two configurations differ by source terms only, error-controlled numerical integration
+  (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1, other guards and scheduled
+  instants.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
+  products the averages (1 - lam) y_A^2 + lam y_B^2; `Result.events` has a `'sliding'` entry per segment (span, range
+  of lam).  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
+  the reason): a comparator input that is not the same function of the state in the two configurations, a surface
+  that is not attractive.
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
   element, card, device parameter or run argument: the rules of `pwlsim/validate.py`, applied where the input enters
