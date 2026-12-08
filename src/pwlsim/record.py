@@ -755,6 +755,15 @@ class _Rec(object):
         """a Filippov sliding segment of the pair (a_A, a_B): a _SlidingPiece, its Result entry (outputs of both
         configurations), the samples inside it, and an event entry 'sliding' with the range of lam"""
         context = recorder_inputs(context)
+        # the segment starts at the first crossing of the alternation: the pieces, samples and events recorded after
+        # it (the chattering reversals within the event resolution) are replaced by the segment
+        while self.pieces and self.pieces[-1].ta >= t_a:
+            self.pieces.pop()
+        np_ = len(self.pieces)
+        while self.samples and self.samples[-1][4] >= np_:
+            self.samples.pop()
+        self.events = [e for e in self.events if e['t'] < t_a]
+        self.ip = int(np.searchsorted(self.ts, t_a, side='left'))
         algs = vars(self.pieces).setdefault('sliding_algs', {})
         aidA, aidB = a_A.recording_rows()[0], a_B.recording_rows()[0]
         aid = ('sliding', aidA, aidB)

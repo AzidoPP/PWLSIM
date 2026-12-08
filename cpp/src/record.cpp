@@ -1236,6 +1236,14 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::shared_ptr<const A
                           const std::shared_ptr<const Alg>& a_B, double t_a, double t_b, const double* z_a,
                           const double* z_b, const std::function<void(double, double*)>& flow) {
     const int32_t N = net->N;
+    // the segment starts at the first crossing of the alternation: what was recorded after it (the chattering
+    // reversals within the event resolution) is replaced by the segment (python: record._Rec.sliding)
+    while (!pieces.empty() && pieces.back()->ta >= t_a) pieces.pop_back();
+    while (!samples.empty() && samples.back().piece_idx >= static_cast<int32_t>(pieces.size())) samples.pop_back();
+    events.erase(std::remove_if(events.begin(), events.end(), [&](const RecordedEvent& e) { return e.t >= t_a; }),
+                 events.end());
+    ip = 0;
+    while (ip < ts.size() && ts[ip] < t_a) ++ip;
     auto p = std::make_shared<FactoredPiece>();
     p->net = net;
     p->alg = a_A;
