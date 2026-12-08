@@ -53,7 +53,7 @@ comparator hysteresis,yes,yes,yes,Circuit.Comparator(hysteresis=); tests/core/te
 summer,yes,yes,yes,VALUE / POLY cards (netlist tests test_cards.py),CORE,VALUE / POLY cards: a linear sum of node voltages and sensed currents as a core controlled source,THREE-WAY,multi_e_dc IN; g6a-value-poly IN
 gain,yes,yes,partial,Circuit.E with a gain (tests/elements/test_elements.py),CORE,Circuit.E / G with a gain or a linear expression,THREE-WAY,"vcvs_dc IN, vcvs_dc_core IN"
 limiter,yes,yes,yes,tests/core/test_segments.py pwl_map_and_limiter; tests/devices/test_segment_devices.py,CORE,"Circuit.Limiter / device 'limiter' (signal domain, two complementarity pairs); Circuit.PWLMap / device 'pwlmap' for any PWL map",THREE-WAY,seg_limiter_sine IN; seg_pwlmap_sine IN
-multiplier approximation,yes,yes,no,not built,MISSING,not piecewise linear; refused in the core (Appendix B 6),NONE,-
+multiplier approximation,yes,yes,no,not built,MISSING,not piecewise linear; refused in the core,NONE,-
 divider approximation,yes,yes,no,not built,MISSING,as multiplier,NONE,-
 integrator,yes,yes,yes,Circuit.Integrator; tests/core/test_blocks.py; netlist tests test_cards.py,CORE,"E/F/G/H INTEG card -> Circuit.Integrator (unlimited, block state); Circuit.Integrator(lower, upper) / device 'clampint' / INTEG card with LO / HI: a mode block (block state, modes free / at a limit in the configuration key), no windup (tests/core/test_segments.py clamped_integrator, tests/core/test_segment_blocks.py)",THREE-WAY,integ_h_end IN; g6a-laplace-integ IN; seg_clampint_step IN
 differentiator,yes,yes,no,not built,MISSING,as integrator,NONE,-

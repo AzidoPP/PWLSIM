@@ -895,8 +895,8 @@ def as_waveform(value, name):
 # =============================================================================================
 # commensurability (periodic steady state with sources)
 # =============================================================================================
-COMMENSURATE_RTOL = 1e-12      # (tol) relative tolerance of a period ratio p / q (orchestrator decision B 8)
-COMMENSURATE_QMAX = 10000      # (param) largest denominator q (B 8)
+COMMENSURATE_RTOL = 1e-12      # (tol) relative tolerance of a period ratio p / q
+COMMENSURATE_QMAX = 10000      # (param) largest denominator q
 
 
 def rational_approx(r, rtol=COMMENSURATE_RTOL, qmax=COMMENSURATE_QMAX):

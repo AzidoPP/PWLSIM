@@ -7,8 +7,7 @@ compare.py) and writes, without launching any simulator:
   <out>/coverage.csv    one row per inventory entry: status of each column
 and prints the summary table and the findings list.
 
-JUDGING RULE: the owner's acceptance rule, metrics.three_way_verdict (design ENGINE_GENERAL_DESIGN_2026-12-06,
-section 5.2 and Appendix B 9). Per (case, signal, quantity):
+JUDGING RULE: the acceptance rule, metrics.three_way_verdict. Per (case, signal, quantity):
   references   every tool that returned a finite value with a finite measured error bar e_i (the row's `bar` x
                `scale`: 2 x last refinement difference + print allowance + settling residual; SIMPLIS-FX at least
                0.5 dB / 1 degree); a closed form c (bar 1e-12 |c|) if the case has one. A tool farther than 10 e_i
@@ -43,7 +42,7 @@ KIND = {"avg": "dc", "end": "dc", "Qrr": "dc", "rms": "rms", "min": "peak", "max
 FLOOR = {"dc": 1e-6, "rms": 1e-6, "peak": 1e-5, "waveform": 1e-5, "complex": 1e-6, "event": 1e-6}
 ORDER = 10.
 GROUPS = ("corpus", "analytic", "periodic", "device", "writer", "smallsignal", "general", "suite")
-RULE = ("acceptance rule (metrics.three_way_verdict, design 5.2): centre = closed form, else median of the tools; "
+RULE = ("acceptance rule (metrics.three_way_verdict): centre = closed form, else median of the tools; "
         "d_ref = max_i(|r_i - centre| + e_i); IN |E - centre| <= d_ref, NEAR <= 10 d_ref, OUT otherwise; 2 tools need "
         "the second engine route within 10 d_ref; 1 tool = SINGLE (not passed); deviations below are relative to the "
         "largest |trace| of the signal (complex: dB / degrees)")

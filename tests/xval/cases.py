@@ -84,7 +84,7 @@ def writer_checks():
 
 def general():
     """Case group of the general-engine round (time-varying sources, blocks, logic, z-domain, ...).
-    Three-way cases of the general engine's elements (design ENGINE_GENERAL_DESIGN_2026-12-06, 5.3)."""
+    Three-way cases of the general engine's elements."""
     yield from _g2_cases()
     yield from _g6a_cases()
 

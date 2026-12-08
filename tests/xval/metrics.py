@@ -204,7 +204,7 @@ def event_comparison(a,b,span,resolution):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Acceptance rule (owner rule 4; design ENGINE_GENERAL_DESIGN_2026-12-06 section 5.2 and Appendix B 9).
+# Acceptance rule.
 # One function for every three-way table: the xval corpus judge (crosscheck.py) and tests/elements/threeway.py.
 
 PASS = ("IN", "NEAR")

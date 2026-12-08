@@ -24,7 +24,7 @@
 | general | 296 | 294 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
 | total | 1816 | 1735 | 2 | 1 | 0 | 0 | 0 | 18 | 60 | 0 |
 
-acceptance rule (metrics.three_way_verdict, design 5.2): centre = closed form, else median of the tools; d_ref = max_i(|r_i - centre| + e_i); IN |E - centre| <= d_ref, NEAR <= 10 d_ref, OUT otherwise; 2 tools need the second engine route within 10 d_ref; 1 tool = SINGLE (not passed); deviations below are relative to the largest |trace| of the signal (complex: dB / degrees)
+acceptance rule (metrics.three_way_verdict): centre = closed form, else median of the tools; d_ref = max_i(|r_i - centre| + e_i); IN |E - centre| <= d_ref, NEAR <= 10 d_ref, OUT otherwise; 2 tools need the second engine route within 10 d_ref; 1 tool = SINGLE (not passed); deviations below are relative to the largest |trace| of the signal (complex: dB / degrees)
 
 ### Failed quantities (OUT, ROUTE-OUT, ENGINE-ERROR, UNRESOLVED)
 

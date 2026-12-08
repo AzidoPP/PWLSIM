@@ -1,5 +1,5 @@
 """Element three-way table: closed form, engine (two backends), ngspice, SIMPLIS and PLECS on small DC / end-value
-networks, judged by the acceptance rule (tests.xval.metrics.three_way_verdict, design 5.2).
+networks, judged by the acceptance rule (tests.xval.metrics.three_way_verdict).
 
 The cases are DATA: one row each in tests/elements/threeway_cases.csv (case, engine route, probe, quantity, closed form,
 deck with ' | ' as the line separator, note), so a re-run (rerun_baseline.ps1, -Update) keeps every element case.
