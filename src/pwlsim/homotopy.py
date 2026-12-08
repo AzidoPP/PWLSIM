@@ -42,7 +42,9 @@ def _continuation_core(sim, param, target, start=None, x0=None, key0=None, steps
     scale    'log' (positive values, ratio > 3), 'lin', or 'auto'
     kw       passed to steady_state (tol, max_iter, symmetry, ...)
     Every step starts from the previous orbit (x0, key0, gates, pending actions and suppressed
-    triggers at its shooting origin s, solved with origin=('auto', s) unless kw gives origin);
+    triggers at its shooting origin s, solved with origin=('auto', s) unless kw gives origin) and is
+    solved with route='newton' unless kw gives a route (the step follows the branch by Newton from
+    the previous orbit; orbit acceptance as in steady_state);
     a step whose solve raises any PWLError (ConvergenceError, StructureError,
     ChatteringError, SingularConfigError, an inconsistent warm start) is halved.  The last step
     is taken at exactly param = target.  Returns the Result at the target (record=True) or
@@ -81,6 +83,10 @@ def _continuation_core(sim, param, target, start=None, x0=None, key0=None, steps
         set_(v)
         t0 = clock.now()
         kk = dict(kw)
+        if section is None:
+            # a step follows the branch from the previous orbit: Newton from the warm start (route 'newton'; the
+            # time evolution of route 'evolve' would spend periods on what Newton reaches from next to the orbit)
+            kk.setdefault('route', 'newton')
         if probe:
             # direct attempt at the target: reduced budget (the march is the robust path)
             kk.setdefault('max_iter', 80)
