@@ -5,6 +5,7 @@
 #include "pwlsim/timers.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/events.hpp"
+#include "pwlsim/segments.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -132,10 +133,24 @@ std::vector<double> project_direction(std::vector<double> v, int32_t n, const st
 // scaled gradient) of every guard approach inside an interval, tangent contact, coincident / simultaneous events and
 // event near a scheduled instant within rho, nearest first
 constexpr int32_t BORDER_SAMPLES = 16;
-std::vector<std::pair<double, std::vector<double>>> border_candidates(
+constexpr double BORDER_REACH = 2.0;
+constexpr int BORDER_MAX_ITER = 40;
+constexpr double BORDER_SCREEN = 4.0;
+constexpr double BORDER_END_SCREEN = 1e3;
+
+// a border near the orbit: distance (margin over the 1-norm of g), g the scaled gradient of its quantity; raw: a guard
+// the start rests on, probed along g as it is (python: the third tuple entry)
+struct BorderCandidate {
+    double dist = 0.0;
+    std::vector<double> g;
+    bool raw = false;
+};
+
+std::vector<BorderCandidate> border_candidates(
         const std::vector<RunState::BorderEntry>& log, int32_t n, const std::vector<double>& sc, double rho,
         double t_end) {
-    std::vector<std::pair<double, std::vector<double>>> out;
+    timers::Scoped tm_(timers::SS_BORDER_CANDS);
+    std::vector<BorderCandidate> out;
     auto add = [&](double margin, const std::vector<double>& g) {
         std::vector<double> gs(static_cast<size_t>(n), 0.0);
         double w = 0.0;
@@ -143,7 +158,7 @@ std::vector<std::pair<double, std::vector<double>>> border_candidates(
             gs[i] = g[i] * sc[i];
             w += std::abs(gs[i]);
         }
-        if (w > 0.0 && margin <= rho * w) out.emplace_back(margin / w, std::move(gs));
+        if (w > 0.0 && margin <= rho * w) out.push_back({margin / w, std::move(gs), false});
     };
     auto full_M = [](const Alg& a, int32_t N) {
         Matrix M(N, N, 0.0);
@@ -152,6 +167,7 @@ std::vector<std::pair<double, std::vector<double>>> border_candidates(
         return M;
     };
     auto expm_full = [](const Matrix& M, double tau) {
+        timers::Scoped tm_e(timers::SS_BORDER_EXPM);
         Matrix R = expm_e_real(M, tau, 0)[0];
         for (int32_t i = 0; i < R.rows; ++i) R(i, i) += 1.0;
         return R;
@@ -178,6 +194,21 @@ std::vector<std::pair<double, std::vector<double>>> border_candidates(
         double acc = 0.0;
         for (size_t j = 0; j < z.size(); ++j) acc += c[j] * z[j];
         return acc;
+    };
+    // grad t of a state event entry (its first crossed row with a nonzero rate); false for anything else
+    auto time_gradient = [&](const RunState::BorderEntry* ev, std::vector<double>& out_g) {
+        if (!ev || ev->kind != 1) return false;
+        const int32_t N = ev->a->Cev.cols;
+        const std::vector<double> f = matvec(full_M(*ev->a, N), ev->z);
+        for (int32_t r_ : ev->rows) {
+            const double* c = ev->a->Cev.row(r_);
+            const double den = dotv(c, f);
+            if (den == 0.0) continue;
+            out_g = row_times(c, ev->Jz);
+            for (double& x : out_g) x = -x / den;
+            return true;
+        }
+        return false;
     };
     std::vector<double> instants;
     for (const auto& e : log) if (e.kind == 3) instants.push_back(e.t);
@@ -209,9 +240,11 @@ std::vector<std::pair<double, std::vector<double>>> border_candidates(
             if (!grads.empty()) times.emplace_back(e.t, grads[0]);
         } else if (e.kind == 0) {
             double tb = t_end;
+            const RunState::BorderEntry* nxt_ent = nullptr;
             for (size_t q = k + 1; q < log.size(); ++q) {
                 if (log[q].kind == 2) continue;
                 tb = log[q].t;
+                nxt_ent = &log[q];
                 break;
             }
             const double tau = tb - e.t;
@@ -233,32 +266,114 @@ std::vector<std::pair<double, std::vector<double>>> border_candidates(
                 if (crosses) continue;
                 size_t kmax = 0;
                 for (size_t s = 1; s < g.size(); ++s) if (g[s] > g[kmax]) kmax = s;
-                if (kmax == 0 || kmax == g.size() - 1) continue;
-                double lo = (static_cast<double>(kmax) - 1.0) * h, hi = (static_cast<double>(kmax) + 1.0) * h;
-                const double gr = 0.5 * (std::sqrt(5.0) - 1.0);
-                auto gt = [&](double x) { return dotv(c, matvec(expm_full(M, x), e.z)); };
-                double x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
-                double f1 = gt(x1), f2 = gt(x2);
-                for (int it = 0; it < 40; ++it) {
-                    if (f1 > f2) {
-                        hi = x2; x2 = x1; f2 = f1;
-                        x1 = hi - gr * (hi - lo);
-                        f1 = gt(x1);
-                    } else {
-                        lo = x1; x1 = x2; f1 = f2;
-                        x2 = lo + gr * (hi - lo);
-                        f2 = gt(x2);
+                if (kmax == g.size() - 1 && g.back() < 0.0) {
+                    // python border_candidates: the largest value at the interval's end (a scheduled instant or
+                    // another guard's event): margin -g(t_b), gradient c Phi(tau) Jz_a plus g' grad t_b at an event
+                    double sg = 0.0;
+                    for (int32_t q = 0; q < N; ++q) sg += std::abs(c[q]) * std::abs(Z.back()[q]);
+                    if (-g.back() > BORDER_END_SCREEN * rho * sg) continue;
+                    std::vector<double> row(c, c + N), nxr(static_cast<size_t>(N));
+                    for (int32_t s_ = 0; s_ < BORDER_SAMPLES; ++s_) {
+                        std::fill(nxr.begin(), nxr.end(), 0.0);
+                        for (int32_t i = 0; i < N; ++i) {
+                            if (row[i] == 0.0) continue;
+                            const double* er = E.row(i);
+                            for (int32_t q = 0; q < N; ++q) nxr[q] += row[i] * er[q];
+                        }
+                        row.swap(nxr);
                     }
+                    std::vector<double> grad = row_times(row.data(), e.Jz);
+                    std::vector<double> tg;
+                    if (time_gradient(nxt_ent, tg)) {
+                        const std::vector<double> fb = matvec(M, Z.back());
+                        const double gd = dotv(c, fb);
+                        for (size_t q = 0; q < grad.size() && q < tg.size(); ++q) grad[q] += gd * tg[q];
+                    }
+                    add(-g.back(), grad);
+                    continue;
                 }
-                const double ts = 0.5 * (lo + hi);
+                if (kmax == 0 || kmax == g.size() - 1) continue;
+                // python periodic.interior_maximum: Newton on g' = c M w(t) inside the bracket of the neighbouring
+                // samples (bisection where a step leaves it), golden section on g without a sign change of g'
+                std::vector<double> cM(static_cast<size_t>(N), 0.0), cMM(static_cast<size_t>(N), 0.0);
+                for (int32_t i = 0; i < N; ++i) {
+                    if (c[i] == 0.0) continue;
+                    for (int32_t q = 0; q < N; ++q) cM[q] += c[i] * M(i, q);
+                }
+                {
+                    // python border_candidates screen: margin bound -g(kmax) - h max |g'| (three samples) beyond
+                    // BORDER_SCREEN times the reach (gradient c E^kmax Jz at the sample): no candidate, no search
+                    double slope = 0.0;
+                    for (size_t s_ = kmax - 1; s_ <= kmax + 1; ++s_) slope = std::max(slope, std::abs(dotv(cM.data(), Z[s_])));
+                    std::vector<double> row(c, c + N), nxt(static_cast<size_t>(N));
+                    for (size_t s_ = 0; s_ < kmax; ++s_) {
+                        std::fill(nxt.begin(), nxt.end(), 0.0);
+                        for (int32_t i = 0; i < N; ++i) {
+                            if (row[i] == 0.0) continue;
+                            const double* er = E.row(i);
+                            for (int32_t q = 0; q < N; ++q) nxt[q] += row[i] * er[q];
+                        }
+                        row.swap(nxt);
+                    }
+                    const std::vector<double> gr_ = row_times(row.data(), e.Jz);
+                    double reach = 0.0;
+                    for (int32_t i = 0; i < n && i < static_cast<int32_t>(gr_.size()); ++i) reach += std::abs(gr_[i] * sc[i]);
+                    if (-g[kmax] - h * slope > BORDER_SCREEN * rho * reach) continue;
+                }
+                timers::Scoped tm_s(timers::SS_BORDER_SEARCH);
+                double lo = (static_cast<double>(kmax) - 1.0) * h, hi = (static_cast<double>(kmax) + 1.0) * h;
+                for (int32_t i = 0; i < N; ++i) {
+                    if (cM[i] == 0.0) continue;
+                    for (int32_t q = 0; q < N; ++q) cMM[q] += cM[i] * M(i, q);
+                }
+                const double d_lo = dotv(cM.data(), Z[kmax - 1]), d_hi = dotv(cM.data(), Z[kmax + 1]);
+                double ts;
+                if (d_lo > 0.0 && 0.0 > d_hi) {
+                    const double tk = static_cast<double>(kmax) * h;
+                    double t = tk;
+                    std::vector<double> w = Z[kmax];
+                    bool done = false;
+                    for (int it = 0; it < BORDER_MAX_ITER && !done; ++it) {
+                        const double d1 = dotv(cM.data(), w), d2 = dotv(cMM.data(), w);
+                        if (d1 > 0.0) lo = t;
+                        else if (d1 < 0.0) hi = t;
+                        else { done = true; break; }
+                        double t_new = d2 < 0.0 ? t - d1 / d2 : 0.5 * (lo + hi);
+                        if (!(lo < t_new && t_new < hi)) t_new = 0.5 * (lo + hi);
+                        if (std::abs(t_new - t) <= 1e-13 * h || hi - lo <= 1e-13 * h) {
+                            t = t_new;
+                            done = true;
+                            break;
+                        }
+                        t = t_new;
+                        w = matvec(expm_full(M, t - tk), Z[kmax]);
+                    }
+                    ts = t;
+                } else {
+                    const double gr = 0.5 * (std::sqrt(5.0) - 1.0);
+                    auto gt = [&](double x) { return dotv(c, matvec(expm_full(M, x), e.z)); };
+                    double x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
+                    double f1 = gt(x1), f2 = gt(x2);
+                    for (int it = 0; it < BORDER_MAX_ITER; ++it) {
+                        if (f1 > f2) {
+                            hi = x2; x2 = x1; f2 = f1;
+                            x1 = hi - gr * (hi - lo);
+                            f1 = gt(x1);
+                        } else {
+                            lo = x1; x1 = x2; f1 = f2;
+                            x2 = lo + gr * (hi - lo);
+                            f2 = gt(x2);
+                        }
+                    }
+                    ts = 0.5 * (lo + hi);
+                }
                 const Matrix Et = expm_full(M, ts);
                 const double gm = dotv(c, matvec(Et, e.z));
-                if (gm >= 0.0) continue;
-                // c Et Jz
+                // c Et Jz; a maximum at or above zero between samples that do not change sign: a touch (margin 0)
                 std::vector<double> cE(static_cast<size_t>(N), 0.0);
                 for (int32_t i = 0; i < N; ++i)
                     for (int32_t q = 0; q < N; ++q) cE[q] += c[i] * Et(i, q);
-                add(-gm, row_times(cE.data(), e.Jz));
+                add(std::max(-gm, 0.0), row_times(cE.data(), e.Jz));
             }
         }
     }
@@ -270,13 +385,15 @@ std::vector<std::pair<double, std::vector<double>>> border_candidates(
     }
     for (const auto& tg : times)
         for (double ts : instants) add(std::abs(tg.first - ts), tg.second);
-    std::stable_sort(out.begin(), out.end(), [](const auto& p, const auto& q) { return p.first < q.first; });
+    std::stable_sort(out.begin(), out.end(), [](const auto& p, const auto& q) { return p.dist < q.dist; });
     return out;
 }
 
-// python periodic.start_rows: the constraint rows of the start configuration (null without) and the states that
-// enter one of its guards resting at zero at the start state z (added to fixed)
-const Matrix* start_rows(const Alg& a, const std::vector<double>& z, int32_t n, std::vector<char>& fixed) {
+// python periodic.start_rows: the constraint rows of the start configuration (null without), the states that enter
+// one of its guards resting at zero at the start state z (added to fixed) and those guards (value, row over the
+// states) when guards is given
+const Matrix* start_rows(const Alg& a, const std::vector<double>& z, int32_t n, std::vector<char>& fixed,
+                         std::vector<std::pair<double, std::vector<double>>>* guards = nullptr) {
     const int32_t ne = a.Cev.rows;
     for (int32_t i = 0; i < ne; ++i) {
         const double* c = a.Cev.row(i);
@@ -288,9 +405,55 @@ const Matrix* start_rows(const Alg& a, const std::vector<double>& z, int32_t n, 
         }
         if (std::abs(g) <= RESOLUTION_RELATIVE_TOLERANCE * s) {
             for (int32_t j = 0; j < n; ++j) if (c[j] != 0.0) fixed[j] = 1;
+            if (guards) guards->emplace_back(g, std::vector<double>(c, c + n));
         }
     }
     return (a.cons.valid && a.cons.x.rows > 0) ? &a.cons.x : nullptr;
+}
+
+// python periodic.tracking_margins: per rate limiter tracking its input at the start, (margin, row over the states) of
+// its position check x - u against the band of the instant (segments.cpp departures): beyond it the start slews
+void tracking_margins(const CompiledNet& net, const Alg& a, const std::vector<double>& z, int32_t n, double time_tol,
+                      std::vector<std::pair<double, std::vector<double>>>& out) {
+    const int32_t N = a.Cev.cols;
+    const int32_t moff = net.moff();
+    for (int32_t j = 0; j < net.nmode(); ++j) {
+        const ModeBlock& sb = net.seg[j];
+        if (sb.kind != MODE_RATE || a.key[moff + j] != 0) continue;
+        const double* u = a.seg_u.row(j);
+        double uz = 0.0, uabs = 0.0, rate = 0.0;
+        const double* mr = a.M_top.row(sb.x);
+        for (int32_t q = 0; q < N; ++q) {
+            uz += u[q] * z[q];
+            uabs += std::abs(u[q]) * std::abs(z[q]);
+            rate += mr[q] * z[q];
+        }
+        const double d = z[sb.x] - uz;
+        const double band = RESOLUTION_RELATIVE_TOLERANCE * (std::abs(z[sb.x]) + uabs) +
+                            (std::max(sb.p[0], sb.p[1]) + std::abs(rate)) * time_tol;
+        std::vector<double> row(static_cast<size_t>(n), 0.0);
+        for (int32_t q = 0; q < n; ++q) row[q] = -u[q];
+        row[sb.x] += 1.0;
+        out.emplace_back(std::max(band - std::abs(d), 0.0), std::move(row));
+    }
+}
+
+// python periodic.border_candidates_at_start: the guards the start rests on, probed along their own rows
+std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::pair<double, std::vector<double>>>& guards,
+                                                        int32_t n, const std::vector<double>& sc,
+                                                        const std::vector<char>& generators) {
+    std::vector<BorderCandidate> out;
+    for (const auto& [val, row] : guards) {
+        std::vector<double> gs(static_cast<size_t>(n), 0.0);
+        double w = 0.0;
+        for (int32_t i = 0; i < n; ++i) {
+            if (generators[i]) continue;
+            gs[i] = row[i] * sc[i];
+            w += std::abs(gs[i]);
+        }
+        if (w > 0.0) out.push_back({std::abs(val) / w, std::move(gs), true});
+    }
+    return out;
 }
 
 // python periodic.orbit_acceptable
@@ -339,7 +502,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
                               const std::vector<double>& X, int32_t n, const std::vector<double>& sc, double tol,
                               Report report, Probe probe, const Matrix* cons_x, const Matrix* held,
                               const std::vector<char>& fixed,
-                              const std::vector<std::pair<double, std::vector<double>>>* candidates = nullptr) {
+                              const std::vector<BorderCandidate>* candidates = nullptr) {
     const int32_t N_ = static_cast<int32_t>(X.size());
     const double rho = BORDER_PROBE_TOLERANCES * tol;
     // python classify_orbit: the borders of the orbit's own record (nearest first) or, without a record, the fixed
@@ -348,11 +511,28 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
     if (!candidates) {
         dirs.push_back(probe_direction(n, sc, cons_x, held, fixed));
     } else {
+        // a candidate is probed only when the probe along its direction reaches its border to first order (python
+        // classify_orbit, BORDER_REACH)
+        // A guard the start rests on (raw) is probed along its own row as it is.
         for (const auto& cv : *candidates) {
-            std::vector<double> w = project_direction(cv.second, n, sc, cons_x, held, fixed);
+            std::vector<double> w;
+            if (cv.raw) {
+                double m_ = 0.0;
+                for (int32_t i = 0; i < n; ++i) m_ = std::max(m_, std::abs(cv.g[i]));
+                w.assign(static_cast<size_t>(n), 0.0);
+                if (m_ > 0.0) for (int32_t i = 0; i < n; ++i) w[i] = cv.g[i] / m_;
+            } else {
+                w = project_direction(cv.g, n, sc, cons_x, held, fixed);
+            }
             bool any = false;
             for (double x : w) if (x != 0.0) { any = true; break; }
             if (!any) continue;
+            double g1 = 0.0, gw = 0.0;
+            for (int32_t i = 0; i < n && i < static_cast<int32_t>(cv.g.size()); ++i) {
+                g1 += std::abs(cv.g[i]);
+                gw += cv.g[i] * w[i];
+            }
+            if (cv.dist * g1 > BORDER_REACH * rho * std::abs(gw)) continue;
             bool dup = false;
             for (const auto& w0 : dirs) {
                 bool same = true, opp = true;
@@ -437,6 +617,11 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
                 for (int32_t j = 0; j < J.cols; ++j) J(i, j) = (r_ * inner.J(i, j) - outer.J(i, j)) / (r_ - 1.0);
             }
             res[k] = scaled_diff(J, inner.J);
+        } else if (inner.sig == sig0) {
+            // the border lies between the probes (the inner one still in the orbit's pattern): the side beyond it is
+            // the outer probe's (python classify_orbit)
+            J = outer.J;
+            res[k] = 0.0;
         } else {
             J = inner.J;                     // the outer probe crossed a further border: the inner one alone
             res[k] = scaled_diff(inner.J, outer.J);
@@ -507,7 +692,6 @@ constexpr int32_t NEWTON_TRIALS = 8;               // trial evaluations of one d
 constexpr double LOCAL_CONTRACTION = 0.5;          // local Newton: every full step contracts the correction so
 constexpr double ESCAPE_DISPLACEMENT = 1e-3;       // leaving an unstable orbit: displacement in the measure
 constexpr int32_t EVOLVE_BLOCK = 25;               // evolution: plain periods between two local Newton attempts
-
 // the class scales ms of an iterate, where 0 the largest |v_i| over those unknowns (0 when that is 0 too)
 std::vector<double> measure_scales(const std::vector<double>& ms, const std::vector<double>& v) {
     std::vector<double> s = ms;
@@ -1584,7 +1768,10 @@ struct DrivenCtx {
         for (int32_t i = 0; i < n && i < static_cast<int32_t>(net.x_kind_code.size()); ++i) {
             fixed[i] = net.x_kind_code[i] == 6 ? 1 : 0;      // generator states
         }
-        const Matrix* cons = start_rows(*a, z0, n, fixed);
+        const std::vector<char> generators = fixed;
+        std::vector<std::pair<double, std::vector<double>>> rest_guards;
+        const Matrix* cons = start_rows(*a, z0, n, fixed, &rest_guards);
+        tracking_margins(net, *a, z0, n, timing.tolerance, rest_guards);
         const Matrix* held = (oo.hold && oo.hold->C.rows > 0) ? &oo.hold->C : nullptr;
         // python stability: the borders near the orbit from its own record (one run with the border log)
         std::vector<RunState::BorderEntry> blog;
@@ -1613,13 +1800,18 @@ struct DrivenCtx {
             run_state.border_log = nullptr;
             scales.maximum = saved;
         }
-        std::vector<std::pair<double, std::vector<double>>> cands;
+        std::vector<BorderCandidate> cands;
         bool use_cands = false;
         if (have_log && !blog.empty()) {
             double t_end = -INF;
             for (const auto& e : blog) if (e.kind == 3) t_end = std::max(t_end, e.t);
             if (t_end > -INF) {
-                cands = border_candidates(blog, n, oo.sc, BORDER_PROBE_TOLERANCES * popts.tol, t_end);
+                cands = border_candidates_at_start(rest_guards, n, oo.sc, generators);
+                std::vector<BorderCandidate> rec = border_candidates(blog, n, oo.sc, BORDER_PROBE_TOLERANCES * popts.tol,
+                                                                     t_end);
+                for (auto& c_ : rec) cands.push_back(std::move(c_));
+                std::stable_sort(cands.begin(), cands.end(),
+                                 [](const BorderCandidate& p, const BorderCandidate& q) { return p.dist < q.dist; });
                 use_cands = true;
             }
         }

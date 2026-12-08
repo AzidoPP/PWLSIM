@@ -105,11 +105,12 @@ From a start state (`x0`, else the default state after `n_init` plain periods):
   quantities conserved along that pattern.  Route `'evolve'` holds the quantities of each evaluated period's pattern
   (at the iterate's value) in either mode, so its orbit keeps every quantity the transient keeps (`info['conserved']`).
 
-Stability (`info['floquet']`): the period map of a switched circuit is piecewise smooth.  Each orbit is probed at
-+-64 tol along a fixed direction; where its switching pattern changes within that distance (a guard touching zero, a
-zero-duration contact, simultaneous events whose order flips) the orbit lies on a border and only one-sided
-monodromies exist: `sides` lists each side's multipliers (extrapolated from two probes; a side whose derivative grows
-without bound has multiplier inf).  Sides that agree within the resolution of the one-sided derivatives are one
+Stability (`info['floquet']`): the period map of a switched circuit is piecewise smooth.  One run along the orbit
+records where a border could lie within 64 tol (scaled start state): a guard that approaches zero inside an interval,
+a tangent contact, events that coincide or fall on a scheduled instant, a guard the start rests on.  The map is probed
+at +-64 tol along each such border's gradient that reaches it; where the switching pattern changes the orbit lies on a
+border and only one-sided monodromies exist: `sides` lists each side's multipliers (extrapolated from two probes; a
+side whose derivative grows without bound has multiplier inf).  No border in reach: the orbit's own monodromy.  Sides that agree within the resolution of the one-sided derivatives are one
 smooth orbit; otherwise the label is the sides' common class when both agree (`'stable'`, `'neutral'`,
 `'unstable'`) and `'grazing'` when they differ or one is undetermined.  Acceptable: `'stable'`, `'neutral'`, or
 `'grazing'` with every side stable or neutral.  Without `nper`, an evolution that settles on a period-k pattern instead returns that

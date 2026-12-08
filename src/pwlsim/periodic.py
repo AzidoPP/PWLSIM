@@ -505,7 +505,9 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                     tuple((gi, v) for (_, gi, v, _) in oo['pend_end']))
             Xs_ = np.asarray(oo['X_start'], float)
             z0 = np.concatenate([Xs_[:n], np.asarray(oo['z'], float)[n:]])
-            rows, resting = start_rows(shoot.lookup(oo['key_start']), z0, n)
+            a_start = shoot.lookup(oo['key_start'])
+            rows, resting, rest_guards = start_rows(a_start, z0, n)
+            rest_guards = rest_guards + tracking_margins(net, a_start, z0, n, timing.tolerance)
             # the borders near the orbit from its own record: one run with the border log
             cands = None
             rs = shoot.run_state
@@ -523,7 +525,11 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                 if blog:
                     t_end = max([e_[1] for e_ in blog if e_[0] == 'instant'], default=None)
                     if t_end is not None:
-                        cands = border_candidates(blog, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol, t_end, None)
+                        with np.errstate(over='ignore', invalid='ignore'):
+                            # a flow that overflows over a sub-step gives non-finite samples: no candidate there
+                            cands = border_candidates(blog, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol, t_end, None)
+                        cands = sorted(border_candidates_at_start(rest_guards, n, oo['sc'], generator_states) + cands,
+                                       key=lambda c_: c_[0])
             fl = classify_orbit(J0, exact, bool(oo.get('jac_nonsmooth', False)), sig0, Xs_, n, oo['sc'], tol, report,
                                 lambda XX, j_: probe(XX, j_, oo), rows, held_, generator_states | resting, cands)
             oo['floquet_J'] = fl.pop('_J_worst', None)
@@ -771,7 +777,7 @@ def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, s
                 tuple((gi, v) for (_, gi, v, _) in o['pe']))
         Xs_ = np.asarray(o['X_start'], float)
         z0 = np.concatenate([Xs_[:n], np.asarray(o['z'], float)[n:]])
-        rows, resting = start_rows(shoot.lookup(o['key_start']), z0, n)
+        rows, resting, _ = start_rows(shoot.lookup(o['key_start']), z0, n)
         o['floquet'] = classify_orbit(
             J0, exact, bool(o.get('jac_nonsmooth', False)), sig0, Xs_, n, o['sc'], tol,
             lambda J_: floquet_report(np.asarray(J_), o['sc'], shoot.products), probe, rows, None,
@@ -1036,6 +1042,55 @@ def probe_direction(n, sc, cons_x=None, held=None, fixed=None):
 
 
 BORDER_SAMPLES = 16              # border_candidates: sub-steps per interval for the maximum of a guard
+BORDER_REACH = 2.0               # classify_orbit: a candidate is probed when the probe reaches it within this factor
+
+
+BORDER_MAX_ITER = 40             # interior_maximum: iterations of the search
+BORDER_SCREEN = 4.0              # border_candidates: a guard is searched when its margin bound is within this factor
+BORDER_END_SCREEN = 1e3          # ... a guard largest at an interval's end: margin within this many rho of its scale
+
+
+def interior_maximum(M, c, Z, k, h, expm):
+    """the time of the maximum of g(t) = c e^{M t} z_a in the bracket [(k - 1) h, (k + 1) h] around the sample k
+    (Z[s] = e^{M s h} z_a, g(Z[k]) the largest sample): the root of g' = c M w(t), bracketed by the signs of g' at
+    the neighbouring samples, by Newton steps on g' (g'' = c M^2 w) kept inside the bracket, a bisection where a step
+    leaves it; one propagation e^{M dt} from the sample k per evaluation.  Without a sign change of g' at the bracket
+    ends: golden section on g."""
+    cM = c @ M
+    cMM = cM @ M
+    lo, hi = (k - 1) * h, (k + 1) * h
+    d_lo, d_hi = float(cM @ Z[k - 1]), float(cM @ Z[k + 1])
+    if d_lo > 0.0 > d_hi:
+        t, w = k * h, Z[k]
+        for _ in range(BORDER_MAX_ITER):
+            d1, d2 = float(cM @ w), float(cMM @ w)
+            if d1 > 0.0:
+                lo = t
+            elif d1 < 0.0:
+                hi = t
+            else:
+                return t
+            t_new = t - d1 / d2 if d2 < 0.0 else 0.5 * (lo + hi)
+            if not (lo < t_new < hi):
+                t_new = 0.5 * (lo + hi)
+            if abs(t_new - t) <= 1e-13 * h or hi - lo <= 1e-13 * h:
+                return t_new
+            t = t_new
+            w = expm(M * (t - k * h)) @ Z[k]
+        return t
+    gr = 0.5 * (math.sqrt(5.0) - 1.0)
+    x1, x2 = hi - gr * (hi - lo), lo + gr * (hi - lo)
+    f1, f2 = float(c @ (expm(M * x1) @ Z[0])), float(c @ (expm(M * x2) @ Z[0]))
+    for _ in range(BORDER_MAX_ITER):
+        if f1 > f2:
+            hi, x2, f2 = x2, x1, f1
+            x1 = hi - gr * (hi - lo)
+            f1 = float(c @ (expm(M * x1) @ Z[0]))
+        else:
+            lo, x1, f1 = x1, x2, f2
+            x2 = lo + gr * (hi - lo)
+            f2 = float(c @ (expm(M * x2) @ Z[0]))
+    return 0.5 * (lo + hi)
 
 
 def border_candidates(log, n, sc, rho, t_end, ncols):
@@ -1045,7 +1100,8 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
     the scaled start state (x / sc) and distance the quantity's margin over the 1-norm of that gradient (the scaled
     perturbation that reaches the border), for every quantity within rho of its border:
     - a guard that approaches zero inside an interval without crossing (its interior maximum g* < 0, margin -g*,
-      gradient c Phi(t*));
+      gradient c Phi(t*)), or whose largest value is at the interval's end (a scheduled instant or another guard's
+      event: margin -g(t_b), gradient c Phi(tau) plus g' grad t_b at an event);
     - two state events of the run, or the rows crossed at one event, whose times are within the perturbation of each
       other (margin the time difference, gradient grad t_j - grad t_i: their order flips across the border);
     - a state event within the perturbation of a scheduled instant or the period end (an edge, a delayed action).
@@ -1062,6 +1118,19 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
         w = float(np.sum(np.abs(gs)))
         if w > 0.0 and margin <= rho * w:
             out.append((margin / w, gs))
+
+    def time_gradient(ev):
+        # grad t of a state event entry (its first crossed row with a nonzero rate), None for anything else
+        if ev is None or ev[0] != 'event':
+            return None
+        _, a_, _, z_, Jz_, rows_ = ev
+        f_ = a_.M @ z_
+        for r_ in rows_:
+            c_ = np.asarray(a_.Cev[r_], float)
+            den = float(c_ @ f_)
+            if den != 0.0:
+                return -(c_ @ Jz_[:, :ncols]) / den
+        return None
 
     times = []                       # (t, gradient) of every state event
     instants = [t_ for (k_, *rest) in log if k_ == 'instant' for t_ in rest]
@@ -1092,10 +1161,12 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
         elif ent[0] == 'piece':
             _, a, ta, za, Jza = ent
             tb = t_end
+            nxt_ent = None
             for nxt in log[k + 1:]:
                 if nxt[0] == 'contact':
                     continue
                 tb = nxt[2] if nxt[0] in ('piece', 'event') else nxt[1]
+                nxt_ent = nxt
                 break
             tau = tb - ta
             if tau <= 0.0 or a.Cev.shape[0] == 0:
@@ -1111,29 +1182,38 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                 if np.any(np.sign(g[1:]) != np.sign(g[:-1])):
                     continue                                       # it crosses: an event of the run
                 kmax = int(np.argmax(g))
+                c = np.asarray(a.Cev[j], float)
+                if kmax == BORDER_SAMPLES and g[-1] < 0.0:
+                    # the largest value at the interval's end (a scheduled instant or a state event of another guard):
+                    # margin -g(t_b), gradient c Phi(tau) Jz_a plus, at a state event, g' grad t_b
+                    if -g[-1] > BORDER_END_SCREEN * rho * float(np.abs(c) @ np.abs(Z[-1])):
+                        continue
+                    row = c
+                    for _ in range(BORDER_SAMPLES):
+                        row = row @ E
+                    grad = row @ Jza[:, :ncols]
+                    tg = time_gradient(nxt_ent)
+                    if tg is not None:
+                        grad = grad + float(c @ (a.M @ Z[-1])) * tg
+                    add(-float(g[-1]), grad)
+                    continue
                 if kmax == 0 or kmax == BORDER_SAMPLES:
                     continue                                       # no interior approach
-                # the interior maximum: golden section on the exact flow in the bracket around the sample
-                c = np.asarray(a.Cev[j], float)
-                lo, hi = (kmax - 1) * h, (kmax + 1) * h
-                gr = 0.5 * (math.sqrt(5.0) - 1.0)
-                x1, x2 = hi - gr * (hi - lo), lo + gr * (hi - lo)
-                f1, f2 = float(c @ (expm(a.M * x1) @ za)), float(c @ (expm(a.M * x2) @ za))
-                for _ in range(40):
-                    if f1 > f2:
-                        hi, x2, f2 = x2, x1, f1
-                        x1 = hi - gr * (hi - lo)
-                        f1 = float(c @ (expm(a.M * x1) @ za))
-                    else:
-                        lo, x1, f1 = x1, x2, f2
-                        x2 = lo + gr * (hi - lo)
-                        f2 = float(c @ (expm(a.M * x2) @ za))
-                ts_ = 0.5 * (lo + hi)
+                # screen: the maximum exceeds the largest sample by at most h max |g'| over the bracket (g' at the
+                # three samples); a guard whose margin stays beyond BORDER_SCREEN times the reach (gradient at the
+                # sample) is no candidate and needs no search
+                cM = c @ a.M
+                slope = max(abs(float(cM @ Z[kmax + s_])) for s_ in (-1, 0, 1))
+                row = c
+                for _ in range(kmax):
+                    row = row @ E
+                if -g[kmax] - h * slope > BORDER_SCREEN * rho * float(np.sum(np.abs(scaled(row @ Jza[:, :ncols])))):
+                    continue
+                ts_ = interior_maximum(a.M, c, Z, kmax, h, expm)
                 Et = expm(a.M * ts_)
                 gm = float(c @ (Et @ za))
-                if gm >= 0.0:
-                    continue
-                add(-gm, c @ (Et @ Jza[:, :ncols]))
+                # a maximum at or above zero between samples that do not change sign: a touch (margin 0)
+                add(max(-gm, 0.0), c @ (Et @ Jza[:, :ncols]))
     times.sort(key=lambda p: p[0])
     for i_ in range(1, len(times)):
         add(times[i_][0] - times[i_ - 1][0], times[i_][1] - times[i_ - 1][1])
@@ -1167,20 +1247,57 @@ def project_direction(v, n, sc, cons_x=None, held=None, fixed=None):
 
 
 def start_rows(a, z, n):
-    """what the probe direction of the border test keeps fixed at the start of the map: (rows, resting) with rows the
-    constraint rows of the start configuration a (C' dx = 0; a probe off them is projected back by the start) and
-    resting the states that enter a guard of a which is zero at the start state z within the resolution band
-    RESOLUTION_RELATIVE_TOLERANCE of its terms (the start rests on that boundary: a perturbation of any size across
-    it changes the configuration of the start instant -- a property of the shooting origin, not a border of the
-    orbit's map -- so these states are not probed)"""
+    """what the probe direction of the border test keeps fixed at the start of the map: (rows, resting, guards) with
+    rows the constraint rows of the start configuration a (C' dx = 0; a probe off them is projected back by the
+    start), resting the states that enter a guard of a which is zero at the start state z within the resolution band
+    RESOLUTION_RELATIVE_TOLERANCE of its terms, and guards [(value, row over the states)] of those guards.  The start
+    rests on such a guard: a perturbation across it changes the configuration of the start instant.  The fixed probe
+    direction leaves these states alone; the border test probes each resting guard along its own row
+    (border_candidates_at_start)."""
     rows = np.asarray(a.cons_x, float)[:, :n] if a.cons_x is not None and a.cons_x.shape[0] else None
     resting = np.zeros(n, bool)
+    guards = []
     if a.Cev.shape[0]:
         g = a.Cev @ z
         sel = np.abs(g) <= RESOLUTION_RELATIVE_TOLERANCE * (a.Cabs @ np.abs(z))
         if sel.any():
             resting = np.any(a.Cev[sel][:, :n] != 0.0, axis=0)
-    return rows, resting
+            guards = [(float(g[j]), np.asarray(a.Cev[j][:n], float)) for j in np.flatnonzero(sel)]
+    return rows, resting, guards
+
+
+def tracking_margins(net, a, z, n, time_tolerance):
+    """per rate limiter tracking its input at the start (configuration a, state z): (margin, row over the states) of
+    its position check x - u against the band of the instant (segments.departures): a start beyond the band slews"""
+    from .segments import RATE
+    out = []
+    for j, sb in enumerate(getattr(net, 'seg', None) or ()):
+        if sb.kind != RATE or a.key[net.moff + j] != 0:
+            continue
+        u = np.asarray(a.seg_u[j], float)
+        d = z[sb.x] - u @ z
+        band = (RESOLUTION_RELATIVE_TOLERANCE * (abs(z[sb.x]) + np.abs(u) @ np.abs(z))
+                + (max(sb.p) + abs(a.M[sb.x] @ z)) * time_tolerance)
+        row = -u[:n].copy()
+        row[sb.x] += 1.0
+        out.append((max(band - abs(d), 0.0), row))
+    return out
+
+
+def border_candidates_at_start(guards, n, sc, generators):
+    """the borders the start instant rests on (start_rows guards, tracking_margins): (distance, scaled row, True) per
+    guard (value or margin, row) whose row
+    reaches a state that is not a generator state; True marks a direction that is probed as it is (not projected onto
+    the start constraints: crossing the guard changes the start configuration whose constraints they are)"""
+    S = np.asarray(sc, float)[:n]
+    out = []
+    for val, row in guards:
+        gs = np.asarray(row, float)[:n] * S
+        gs[np.asarray(generators, bool)[:n]] = 0.0
+        w = float(np.sum(np.abs(gs)))
+        if w > 0.0:
+            out.append((abs(val) / w, gs, True))
+    return out
 
 
 def orbit_acceptable(fl):
@@ -1234,10 +1351,25 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
         dirs = [probe_direction(n, S, cons_x, held, fixed)]
     else:
         # the borders the orbit's own record shows within the probe radius (border_candidates), nearest first
+        # A candidate is probed only when the probe along its direction (the gradient with the start constraints and
+        # held quantities removed, step rho) reaches its border to first order (with a factor BORDER_REACH of room):
+        # the filter of border_candidates bounds the margin by the 1-norm of the gradient, what a perturbation of
+        # max-norm rho in the most favourable direction could reach
+        # A guard the start rests on (third entry True) is probed along its own row as it is.
         dirs = []
-        for _, v in candidates:
-            w = project_direction(v, n, S, cons_x, held, fixed)
-            if np.any(w) and not any(np.allclose(w, w0) or np.allclose(w, -w0) for w0 in dirs):
+        for cand in candidates:
+            dist, v = cand[0], cand[1]
+            if len(cand) > 2 and cand[2]:
+                m_ = float(np.max(np.abs(v[:n])))
+                w = np.asarray(v[:n], float) / m_ if m_ > 0.0 else np.zeros(n)
+            else:
+                w = project_direction(v, n, S, cons_x, held, fixed)
+            if not np.any(w):
+                continue
+            g1 = float(np.sum(np.abs(v)))
+            if dist * g1 > BORDER_REACH * rho * abs(float(np.dot(v, w))):
+                continue
+            if not any(np.allclose(w, w0) or np.allclose(w, -w0) for w0 in dirs):
                 dirs.append(w)
     d = None
     for u in dirs:
@@ -1281,6 +1413,11 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
                 J = (r_ * Ji - Jo) / (r_ - 1.0)
                 # resolution of the one-sided derivative: the correction the extrapolation made to the inner probe
                 res.append(float(np.max(np.abs(scaled(J - Ji)))))
+            elif inner[0] == sig0:
+                # the border lies between the probes (the inner one still in the orbit's pattern): the side beyond
+                # it is the outer probe's
+                J = Jo
+                res.append(0.0)
             else:
                 J = Ji                       # the outer probe crossed a further border: the inner one alone
                 res.append(float(np.max(np.abs(scaled(Ji - Jo)))))

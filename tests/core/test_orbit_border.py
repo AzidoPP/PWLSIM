@@ -288,9 +288,72 @@ def test_touch_borders():
     print('[PASS] touch borders: ' + '; '.join(out))
 
 
+def edge_circuit(d, backend):
+    """a switched RC (gate on [0, T/2]) whose comparator on the capacitor closes a leak switch while v > threshold;
+    threshold = the orbit's peak at the gate edge (leak off) x (1 + d)"""
+    T, ton, tau, R, Rd, V = 1e-3, 0.5e-3, 2e-4, 1e3, 1e3, 10.0
+    Cv = tau / R
+    vinf, tau1 = V * Rd / (R + Rd), R * Rd / (R + Rd) * Cv
+    a, b = ton / tau1, (T - ton) / (Rd * Cv)
+    v_pk = vinf * (1 - np.exp(-a)) / (1 - np.exp(-a - b))
+    c = P.Circuit()
+    c.V('Vin', 'in', '0', V)
+    c.SW('S1', 'in', 'x', 0.0, INF, 'g')
+    c.R('R1', 'x', 'a', R)
+    c.C('C', 'a', '0', Cv)
+    c.R('Rd', 'a', '0', Rd)
+    c.Comparator('cmp', 'C.v', v_pk * (1.0 + d))
+    c.SW('S2', 'a', 'm', 1.0, INF, 'cmp')
+    c.R('Rm', 'm', '0', 300.0)
+    return P.Simulator(c, T, {'g': [(0.0, ton)]}, backend=backend)
+
+
+def rate_circuit(backend):
+    """two rate limiters in a chain on a cosine (the second follows the first), tracking at the shooting origin"""
+    T = 1e-2
+    c = P.Circuit()
+    c.V('Vs', 's', '0', P.Cosine(1.0, 1 / T))
+    c.R('Rs', 's', '0', 1.0)
+    c.RateLimiter('ra', 'v(s)', 10.0 / T, 10.0 / T)
+    c.RateLimiter('rb', 'ra.y0', 10.0 / T, 10.0 / T)
+    c.E('Eb', 'o', '0', 'rb.y0')
+    c.R('Ro', 'o', 'p', 1.0)
+    c.C('Co', 'p', '0', 0.1 * T)
+    return P.Simulator(c, T, {}, backend=backend)
+
+
+def test_edge_and_start_borders():
+    """borders the record shows at instants: (a) a comparator whose threshold lies 1e-11 below the capacitor's peak
+    at a gate edge fires there for a zero-length pulse; the side without the pulse (perturbed down) has the
+    multiplier of the orbit without the leak, the pulse side the leak's: the sides differ, both stable, label
+    'stable'; the side beyond a border that lies between the two probes is the outer probe's.  1e-11 above the peak
+    the comparator does not fire and the guard is largest at the gate edge (the end of an interval): the same two
+    sides.  1e-3 above: no border in reach.  (b) rate limiters
+    tracking at the shooting origin: the start rests on their position check; probed along it, the sides agree
+    (the perturbation is absorbed): smooth, sides reported"""
+    out = []
+    for be in BACKENDS:
+        fl0 = edge_circuit(1e-3, be).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
+        assert not fl0.get('sides'), (be, fl0)
+        for d in (-1e-11, 1e-11):
+            fl = edge_circuit(d, be).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
+            sides = fl.get('sides') or []
+            assert len(sides) == 2 and all(s['stability'] == 'stable' for s in sides), (be, d, fl)
+            mus = sorted(s['mu_max'] for s in sides)
+            assert fl['stability'] == 'stable' and abs(mus[0] - fl0['mu_max']) <= 1e-6 * max(1.0, fl0['mu_max']) \
+                and mus[1] > 10 * mus[0], (be, d, fl, fl0)
+            out.append('edge %g %s sides %.6g / %.6g' % (d, be, mus[0], mus[1]))
+        fr = rate_circuit(be).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
+        assert fr['stability'] == 'stable' and len(fr.get('sides') or []) == 2, (be, fr)
+        assert abs(fr['sides'][0]['mu_max'] - fr['sides'][1]['mu_max']) <= 1e-6 * max(1.0, fr['mu_max']), (be, fr)
+        out.append('rate %s sides %.6g' % (be, fr['mu_max']))
+    print('[PASS] edge and start borders: ' + '; '.join(out))
+
+
 def main():
     failed = 0
-    for test in (test_saltation_against_differences, test_grazing_orbit, test_touch_borders):
+    for test in (test_saltation_against_differences, test_grazing_orbit, test_touch_borders,
+                 test_edge_and_start_borders):
         try:
             test()
         except AssertionError as e:
