@@ -5,7 +5,8 @@ reviewer's converter (R1 4 Ohm, hysteresis 0: period-2 attractor with one slidin
 same duty with 20 mV hysteresis (relay chattering, every tool on its own ladder); slope compensation at D 0.9 with
 20 mV.  Every quantity (end state, window means and peak of a 5 ms transient from rest; the engine's steady state
 against the tools' window means) passes the acceptance rule (tests.xval.metrics.three_way_verdict: IN / NEAR, bars
-from each tool's own refinement, for hysteresis 0 the tools' hysteresis ladder).  The two backends agree to 1e-9.  A tool is left out only when it is absent
+from each tool's own refinement; for hysteresis 0 each tool's value is the first-order Richardson limit h -> 0 of
+its hysteresis ladder, its bar the change of that limit).  The two backends agree to 1e-9.  A tool is left out only when it is absent
 (pwlx.toolpaths, PLECS server not answering); with none the test is skipped, with one the engine must lie within
 ten times that tool's bar.  About 15 minutes with all three tools.
 
