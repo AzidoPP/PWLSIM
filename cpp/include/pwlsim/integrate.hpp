@@ -135,6 +135,17 @@ struct RunState {
     bool track_increments = false;
     std::vector<std::pair<double, double>> source_jumps;   // (t, J) projections at source steps of the run
     std::vector<double> register_rounding;                // per state: rounding bound of its register writes
+    // the border test's record of a run (python RunState.border_log): kind 0 interval start, 1 state event (rows
+    // crossed), 2 tangent contact (row), 3 scheduled instant; null: no record
+    struct BorderEntry {
+        int32_t kind = 0;
+        std::shared_ptr<const Alg> a;
+        double t = 0.0;
+        std::vector<double> z;
+        Matrix Jz;
+        std::vector<int32_t> rows;
+    };
+    std::vector<BorderEntry>* border_log = nullptr;
 };
 
 struct IntegrateStats {

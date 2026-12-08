@@ -3056,6 +3056,16 @@ RunOutput run_core(
             }
         }
         std::vector<double> start_z = z;
+        if (run_state.border_log && jac) {
+            // the border test's record (python run_core blog): the interval's configuration, start and sensitivity
+            RunState::BorderEntry be;
+            be.kind = 0;
+            be.a = a;
+            be.t = t;
+            be.z = z;
+            be.Jz = Jz;
+            run_state.border_log->push_back(std::move(be));
+        }
         auto [t_next, ev_hit] = propagate_interval(
             net, opts, tol_t, scales, interval_state, stats, ws,
             a, d, t, z, t_stop, jac ? &Jz : nullptr, rec,
@@ -3096,6 +3106,17 @@ RunOutput run_core(
             for (int32_t contact : unresolved_idx) {
                 ev.crossed[contact] = 0;
                 suppress.insert(a->ev_id[contact]);
+                if (run_state.border_log && jac) {
+                    // a tangent contact of a guard with zero: a border of the period map at the orbit
+                    RunState::BorderEntry be;
+                    be.kind = 2;
+                    be.a = a;
+                    be.t = t;
+                    be.z = z;
+                    be.Jz = Jz;
+                    be.rows = {contact};
+                    run_state.border_log->push_back(std::move(be));
+                }
             }
             bool any_crossed = false;
             for (uint8_t c : ev.crossed) if (c) { any_crossed = true; break; }
@@ -3134,6 +3155,17 @@ RunOutput run_core(
             const bool has_J_pre = jac;
             Matrix Jz_pre;
             if (jac) Jz_pre = Jz;
+            if (run_state.border_log && jac) {
+                RunState::BorderEntry be;
+                be.kind = 1;
+                be.a = a;
+                be.t = t;
+                be.z = z;
+                be.Jz = Jz;
+                for (int32_t i_ = 0; i_ < static_cast<int32_t>(ev.crossed.size()); ++i_)
+                    if (ev.crossed[i_]) be.rows.push_back(i_);
+                run_state.border_log->push_back(std::move(be));
+            }
             if (t - t_last <= 4.0 * tol_t) {
                 ++same;
                 if (t != t_last) ++n_times;
@@ -3644,6 +3676,12 @@ RunOutput run_core(
         }
 
         // ---- Reached t_stop
+        if (run_state.border_log) {
+            RunState::BorderEntry be;
+            be.kind = 3;
+            be.t = t;
+            run_state.border_log->push_back(std::move(be));
+        }
         if (t >= t1) break;
 
         // the scheduled changes of the instant (source events, edges, delayed actions, the register writes they
