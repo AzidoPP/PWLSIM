@@ -33,17 +33,20 @@ SLIDING_ROOT_RTOL = 1e-15   # exit time located to this fraction of the segment 
 class SlidingMode(object):
     """the Filippov sliding flow of the pair (A, B) on the guard row c (affine or numerical, see the module)"""
 
-    def __init__(self, MA, MB, c, const_col, scale):
+    def __init__(self, MA, MB, c, z, scale):
+        """MA, MB: the state matrices of the two configurations on the augmented state; c: the guard row; z: the state
+        at the entry (its constant coordinates -- rows of both matrices zero: the constant input and the DC sources --
+        fix the source term of the affine case); scale: state scale vector (absolute tolerance of the numerical
+        case)"""
         self.MA = np.asarray(MA, float)
         self.MB = np.asarray(MB, float)
         self.c = np.asarray(c, float)
-        self.ic = int(const_col)
+        z = np.asarray(z, float)
         self.scale = np.maximum(np.asarray(scale, float), 1e-300)
         D = self.MB - self.MA
-        others = np.ones(D.shape[1], bool)
-        others[self.ic] = False
-        self.affine = not np.any(D[:, others])
-        self.d0 = D[:, self.ic].copy()
+        const = ~np.any(self.MA != 0.0, axis=1) & ~np.any(self.MB != 0.0, axis=1)
+        self.affine = not np.any(D[:, ~const])
+        self.d0 = D[:, const] @ z[const]
         self.cMA = self.c @ self.MA
         self.cMB = self.c @ self.MB
         if self.affine:
