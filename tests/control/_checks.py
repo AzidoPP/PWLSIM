@@ -36,12 +36,18 @@ class Check:
             raise AssertionError(f"got {actual!r}, expected {expected!r}")
 
 
+class Skip(Exception):
+    """raised by a check that cannot run (an external tool absent): reported as SKIP, not PASS"""
+
+
 def run(functions):
     failures = 0
     for case in functions:
         check = Check()
         try:
             case(check)
+        except Skip as skip:
+            print(f"SKIP {case.__name__} {skip}", flush=True)
         except Exception as exc:
             import traceback
             failures += 1

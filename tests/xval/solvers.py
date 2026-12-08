@@ -46,7 +46,7 @@ def _ngraw(path):
 
 
 def ngspice(exe, folder, text, probes, *, step=None, end=None, start=0., level=0,active=False,
-            method="gear"):
+            method="gear", timeout=100.):
     folder.mkdir(parents=True,exist_ok=True)
     cp=columns(text,probes,"ngspice")
     rel=(1.6e-5 if active else 1e-8)/2**level
@@ -59,10 +59,10 @@ def ngspice(exe, folder, text, probes, *, step=None, end=None, start=0., level=0
     with (folder/"solver.log").open("wb") as log:
         try:
             proc=subprocess.run([str(exe),"-n","-b","-r","deck.raw","deck.cir"],cwd=folder,
-                                stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,timeout=100,
+                                stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,timeout=timeout,
                                 creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         except subprocess.TimeoutExpired as exc:
-            raise ValueError("ngspice exceeded the 100 s point timeout") from exc
+            raise ValueError(f"ngspice exceeded the {timeout:g} s point timeout") from exc
     log=(folder/"solver.log").read_text(errors="replace")
     errors=[l.strip() for l in log.splitlines() if re.search(r"(?i)error[: ]|timestep too small|simulation.*aborted|fatal",l)]
     if proc.returncode or errors:
@@ -75,17 +75,17 @@ def ngspice(exe, folder, text, probes, *, step=None, end=None, start=0., level=0
                  "singular-matrix warning" if "singular matrix" in log.lower() else "")
 
 
-def simplis(exe, folder, text, probes, npt=2001, conv=1e-11):
+def simplis(exe, folder, text, probes, npt=2001, conv=1e-11, timeout=100.):
     text=re.sub(r"PSP_NPT=\d+",f"PSP_NPT={npt}",text)
     text=re.sub(r"(?m)^(\.POP .*)$",lambda m:m[1]+f"\n+ CONVERGENCE={conv:.1e}" if "CONVERGENCE=" not in m[1] else m[1],text)
     cp=columns(text,probes,"simplis")
     num={("#"+sp[1]).lower():sp[2] for line in text.splitlines() if (sp:=line.split()) and sp[0]==".NODE_MAP"}
     select=list(dict.fromkeys(f"V({num.get(n.lower(),n)})" for _,n in cp))
     text=text.replace(".PRINT ALL",".PRINT "+" \n+ ".join(" ".join(select[i:i+8]) for i in range(0,len(select),8)))
-    run=B.run(text,str(folder),timeout=100.,exe=str(exe),raise_on_error=False)
+    run=B.run(text,str(folder),timeout=timeout,exe=str(exe),raise_on_error=False)
     if not run.ok:
         error=" / ".join(str(m["id"])+" "+" ".join(m["text"].split())[:350] for m in run.errors)
-        raise ValueError("SIMPLIS "+("100 s timeout" if run.timed_out else error or f"exit {run.returncode}, POP {run.dbg['pop_ok']}"))
+        raise ValueError("SIMPLIS "+(f"{timeout:g} s timeout" if run.timed_out else error or f"exit {run.returncode}, POP {run.dbg['pop_ok']}"))
     ac="f2" in run.tables
     tab=run.tables["f2" if ac else "t2"]
     idx={n.lower():i for i,n in enumerate(tab["names"])}

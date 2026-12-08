@@ -522,6 +522,9 @@ class _Schematic:
             '  Refine        "1"', '  InitialState  "1"', f'  ZCStepSize    "{s["zc_step"]:.17g}"',
             f'  TurnOnThreshold "{s["turn_on"]:.17g}"',
         ]
+        if s.get("max_zc") is not None:
+            # 'Max. number of consecutive zero-crossings' (PLECS default 1000, 0 disables the diagnostic)
+            lines.append(f'  MaxConsecutiveZCs "{int(s["max_zc"])}"')
         for index in range(len(self.outputs)):
             lines += ["  Terminal {", "    Type          Output", f'    Index         "{index+1}"', "  }"]
         lines += [
