@@ -322,12 +322,16 @@ class _Schematic:
                 "if (t < S && NP) { y = ev(PT, PV, NP, t, &nx); if (nx > S) nx = S; }\n"
                 "else if (t < S) { y = CV[0]; nx = S; }\n"
                 "else if (!REP) { y = ev(CT, CV, NC, t - S, &nx); if (nx < DBL_MAX) nx += S; }\n"
-                "else { double k = floor((t - S) / P), u = (t - S) - k * P;\n"
-                "  if (u >= P) { k += 1.; u -= P; }\n"
+                # the cycle index k with S + k P <= t < S + (k + 1) P as these sums round (a t on a cycle start
+                # can divide to just below the integer); the next hit is the first corner after t, at the latest
+                # the next cycle start
+                "else { double k = floor((t - S) / P), u; int j;\n"
+                "  while (S + (k + 1.) * P <= t) k += 1.;\n"
+                "  while (k > 0. && S + k * P > t) k -= 1.;\n"
+                "  u = t - (S + k * P); if (u < 0.) u = 0.;\n"
                 "  y = ev(CT, CV, NC, u, &nx);\n"
-                "  if (nx >= P || nx == DBL_MAX) nx = P;\n"
-                "  nx = S + k * P + nx;\n"
-                "  if (nx <= t) nx = S + (k + 1.) * P; }\n"
+                "  nx = S + (k + 1.) * P;\n"
+                "  for (j = 0; j < NC; ++j) if (CT[j] < P && S + k * P + CT[j] > t) { nx = S + k * P + CT[j]; break; } }\n"
                 "OutputSignal(0,0) = y;\n"
                 "if (IsMajorStep) NextSampleHit = nx;\n")
         first = prefix[0][0] if prefix and prefix[0][0] > 0 else (start if start > 0 else

@@ -110,8 +110,32 @@ def live_rc_against_closed_form():
     return close(obs.values["C1.v", "avg"], mean, scale=2., tol=1e-8)
 
 
+def live_repeating_pwl_cycle_starts():
+    """a repeating PWL source (sawtooth, R=0) over 500 cycles: the solver lands on cycle starts computed as
+    (k - 1) P + P, where (t - S) / P rounds to just below k; the source's next sample hit must still lie after t
+    (PLECS stops with 'The next sample hit must be later than the current simulation time' otherwise).  Values at
+    mid-cycle and just before the cycle ends against the law"""
+    from tests.xval.plecs import Session
+    session = Session()
+    ok, note = session.reachable()
+    if not ok:
+        raise Skip(note)
+    T, stop = 1e-5, 5e-3
+    d = N.elaborate(N.parse(f"Vr s 0 PWL(0 0 {T!r} 1) R=0\nRs s 0 1\n.tran {stop!r}"))
+    text, labels = build_model(d, "xv_pwl_cycles", ("v(s)",), duration=stop)
+    k = np.arange(1, 500)
+    times = np.sort(np.r_[(k + 0.5) * T, (k + 0.9) * T])
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "xv_pwl_cycles.plecs"
+        path.write_text(text, encoding="utf-8")
+        ((t, y),) = session.run(path, list(labels), [{"TimeSpan": stop, "MaxStep": T / 64, "RelTol": 1e-10,
+                                                       "OutputTimes": times.tolist(),
+                                                       "OutputTimesOption": "specified"}])
+    return close(y["v(s)"], (t / T) % 1.0, scale=1., tol=1e-9)
+
+
 TESTS = [stored_model_texts, leakage_branch_law, charge_laws, unreachable_is_a_row_status,
-         live_rc_against_closed_form]
+         live_rc_against_closed_form, live_repeating_pwl_cycle_starts]
 
 if __name__ == "__main__":
     if "--store" in sys.argv:
