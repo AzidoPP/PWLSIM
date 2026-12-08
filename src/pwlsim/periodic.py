@@ -983,7 +983,8 @@ def floquet_report(J, sc, products, half_wave=False, held=None):
 BORDER_PROBE_TOLERANCES = 64.0   # outer probe distance in Newton tolerances (measure of the shooting scales)
 BORDER_INNER_RATIO = 16.0        # outer / inner probe distance; one-sided Jacobians are extrapolated in sqrt(distance)
 BORDER_SINGULAR_GROWTH = 2.0     # |J_inner| / |J_outer| above it: the one-sided derivative grows without bound
-BORDER_EQUAL_RTOL = 1e-6         # one-sided Jacobians equal to this (scaled, relative): the map is smooth across
+BORDER_EQUAL_RTOL = 1e-6         # rounding floor of the side comparison (scaled, relative); the sides are equal
+                                 # within it plus the resolution of their one-sided derivatives: one smooth orbit
 
 
 def probe_direction(n, sc, cons_x=None, held=None, fixed=None):
@@ -1033,10 +1034,11 @@ def start_rows(a, z, n):
 
 def orbit_acceptable(fl):
     """whether a plain solve may return an orbit of this stability report: stable or neutral; on a border
-    ('grazing') only when every determined side is stable or neutral (a side with a growing direction is left by
-    arbitrarily small perturbations on that side)"""
+    ('grazing': one-sided derivatives that differ beyond their resolution) exactly when every side is stable or
+    neutral (a side with a growing direction is left by arbitrarily small perturbations on that side; an
+    undetermined side is not known to hold the orbit)"""
     if fl['stability'] == 'grazing':
-        return all(s_['stability'] in ('stable', 'neutral', 'undetermined') for s_ in fl['sides'])
+        return all(s_['stability'] in ('stable', 'neutral') for s_ in fl['sides'])
     return fl['stability'] != 'unstable'
 
 
@@ -1086,14 +1088,16 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
     def scaled(J):
         return np.asarray(J, float) * (S[None, :] / S[:, None])
 
-    sides, Js = [], []
+    sides, Js, res = [], [], []
     for side in (1, -1):
         outer, inner = probe(X + side * d, True), probe(X + side * d / BORDER_INNER_RATIO, True)
         if inner is not None and inner[1] is None and exact and inner[0] == sig0:
             J = np.asarray(J0, float)        # the realized side: its exact monodromy at the orbit
+            res.append(0.0)
         elif outer is None or inner is None or outer[1] is None or inner[1] is None:
             sides.append(dict(side=side, stability='undetermined', mu_max=float('nan'), mu_top=[], singular=False))
             Js.append(None)
+            res.append(float('inf'))
             continue
         else:
             Jo, Ji = np.asarray(outer[1], float), np.asarray(inner[1], float)
@@ -1103,11 +1107,15 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
                     sides.append(dict(side=side, stability='unstable', mu_max=float('inf'), mu_top=[float('inf')],
                                       singular=True))
                     Js.append(None)
+                    res.append(float('inf'))
                     continue
                 r_ = float(np.sqrt(BORDER_INNER_RATIO))
                 J = (r_ * Ji - Jo) / (r_ - 1.0)
+                # resolution of the one-sided derivative: the correction the extrapolation made to the inner probe
+                res.append(float(np.max(np.abs(scaled(J - Ji)))))
             else:
                 J = Ji                       # the outer probe crossed a further border: the inner one alone
+                res.append(float(np.max(np.abs(scaled(Ji - Jo)))))
         f_ = report(J)
         sides.append(dict(side=side, stability=f_['stability'], mu_max=f_['mu_max'], mu_top=f_['mu_top'],
                           singular=False))
@@ -1116,13 +1124,22 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
     if not determined:
         return report(J0)
     if Js[0] is not None and Js[1] is not None:
+        # the sides agree within the resolution of the one-sided derivatives (and the rounding floor): one smooth
+        # orbit; its report carries the sides so that the caller sees them
         A, B = scaled(Js[0]), scaled(Js[1])
-        if float(np.max(np.abs(A - B))) <= BORDER_EQUAL_RTOL * max(1.0, float(np.max(np.abs(A)))):
-            return report(J0) if exact else report(0.5 * (Js[0] + Js[1]))
+        floor_ = BORDER_EQUAL_RTOL * max(1.0, float(np.max(np.abs(A))))
+        if float(np.max(np.abs(A - B))) <= res[0] + res[1] + floor_:
+            fl_s = report(J0) if exact else report(0.5 * (Js[0] + Js[1]))
+            return dict(fl_s, sides=sides, probe=float(rho))
     worst = max(determined, key=lambda k: sides[k]['mu_max'])
     fl = report(Js[worst]) if Js[worst] is not None else dict(
         mu_max=sides[worst]['mu_max'], mu_top=sides[worst]['mu_top'], bound=0.0, held=0)
-    fl = dict(fl, mu_max=float(sides[worst]['mu_max']), stability='grazing', sides=sides, probe=float(rho))
+    # on a border (one-sided derivatives that differ beyond their resolution): the label is the sides' common class
+    # when both are determined and agree (a border that does not change the verdict: 'stable', 'neutral' or
+    # 'unstable'), 'grazing' when they differ or one is undetermined; the sides are listed either way (border True)
+    classes_ = set(s_['stability'] for s_ in sides)
+    label = classes_.pop() if len(classes_) == 1 and 'undetermined' not in classes_ else 'grazing'
+    fl = dict(fl, mu_max=float(sides[worst]['mu_max']), stability=label, sides=sides, probe=float(rho))
     fl['_J_worst'] = Js[worst]
     return fl
 

@@ -112,7 +112,7 @@ const Matrix* start_rows(const Alg& a, const std::vector<double>& z, int32_t n, 
 bool orbit_acceptable(const FloquetSummary& f) {
     if (f.stability == "grazing") {
         for (const auto& s_ : f.sides) {
-            if (s_.stability != "stable" && s_.stability != "neutral" && s_.stability != "undetermined") return false;
+            if (s_.stability != "stable" && s_.stability != "neutral") return false;
         }
         return true;
     }
@@ -177,6 +177,13 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
     std::vector<PeriodicInfo::FloquetSideInfo> sides;
     std::vector<Matrix> Js(2);
     std::vector<bool> hasJ(2, false);
+    std::vector<double> res(2, INF);         // resolution of each one-sided derivative (python classify_orbit res)
+    auto scaled_diff = [&](const Matrix& A, const Matrix& B) {
+        double m = 0.0;
+        for (int32_t i = 0; i < A.rows; ++i)
+            for (int32_t j = 0; j < A.cols; ++j) m = std::max(m, std::abs((A(i, j) - B(i, j)) * (sc[j] / sc[i])));
+        return m;
+    };
     for (int32_t k = 0; k < 2; ++k) {
         const int32_t side = k == 0 ? 1 : -1;
         const BorderProbe<Sig> outer = probe(shifted(side), true);
@@ -186,6 +193,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
         Matrix J;
         if (inner.ok && !inner.has_J && exact && inner.sig == sig0) {
             J = J0;                          // the realized side: its exact monodromy at the orbit
+            res[k] = 0.0;
         } else if (!outer.ok || !inner.ok || !outer.has_J || !inner.has_J) {
             si.stability = "undetermined";
             si.mu_max = std::numeric_limits<double>::quiet_NaN();
@@ -206,8 +214,10 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
             for (int32_t i = 0; i < J.rows; ++i) {
                 for (int32_t j = 0; j < J.cols; ++j) J(i, j) = (r_ * inner.J(i, j) - outer.J(i, j)) / (r_ - 1.0);
             }
+            res[k] = scaled_diff(J, inner.J);
         } else {
             J = inner.J;                     // the outer probe crossed a further border: the inner one alone
+            res[k] = scaled_diff(inner.J, outer.J);
         }
         const FloquetSummary f_ = report(J);
         si.stability = f_.stability;
@@ -227,13 +237,22 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
                 diff = std::max(diff, std::abs((Js[0](i, j) - Js[1](i, j)) * (sc[j] / sc[i])));
             }
         }
-        if (diff <= BORDER_EQUAL_RTOL * std::max(1.0, scaled_max(Js[0]))) {
-            if (exact) return report(J0);
-            Matrix Jm(Js[0].rows, Js[0].cols);
-            for (int32_t i = 0; i < Jm.rows; ++i) {
-                for (int32_t j = 0; j < Jm.cols; ++j) Jm(i, j) = 0.5 * (Js[0](i, j) + Js[1](i, j));
+        // the sides agree within the resolution of the one-sided derivatives and the rounding floor: one smooth
+        // orbit, whose report carries the sides
+        if (diff <= res[0] + res[1] + BORDER_EQUAL_RTOL * std::max(1.0, scaled_max(Js[0]))) {
+            FloquetSummary fs;
+            if (exact) {
+                fs = report(J0);
+            } else {
+                Matrix Jm(Js[0].rows, Js[0].cols);
+                for (int32_t i = 0; i < Jm.rows; ++i) {
+                    for (int32_t j = 0; j < Jm.cols; ++j) Jm(i, j) = 0.5 * (Js[0](i, j) + Js[1](i, j));
+                }
+                fs = report(Jm);
             }
-            return report(Jm);
+            fs.sides = sides;
+            fs.probe = rho;
+            return fs;
         }
     }
     int32_t worst = determined[0];
@@ -247,7 +266,10 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
         fl.mu_top = sides[worst].mu_top;
     }
     fl.mu_max = sides[worst].mu_max;
-    fl.stability = "grazing";
+    // python classify_orbit: the sides' common class when both are determined and agree, else 'grazing'
+    const bool agree = sides.size() == 2 && sides[0].stability == sides[1].stability &&
+                       sides[0].stability != "undetermined";
+    fl.stability = agree ? sides[0].stability : std::string("grazing");
     fl.sides = std::move(sides);
     fl.probe = rho;
     return fl;
