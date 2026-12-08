@@ -1,0 +1,4 @@
+I1 0 out 2m
+C1 out 0 1u
+C2 out 0 3u
+.tran 2m

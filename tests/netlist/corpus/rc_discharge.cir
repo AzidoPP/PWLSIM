@@ -1,0 +1,3 @@
+R1 out 0 1k
+C1 out 0 1u IC=4
+.tran 2m

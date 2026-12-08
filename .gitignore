@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.egg-info/
+/out/
+/tmp/
+/build_cpp/
+/build_sh/
+/build/
+/dist/
+src/pwlsim/_native/
+tools.local.json

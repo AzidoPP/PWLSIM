@@ -1,0 +1,5 @@
+case,tool,ok,value
+aliased independent sources,SIMPLIS,False,"[{'id': 5007, 'text': 'The following variable(s) cannot\nbe uniquely solved:\n    \n    I(VG_g), I(Vrail)\n\nOrigin(s) of the error usually can be traced\nto a shorted voltage source, an open-circuited\ncurrent source, a loop made up of only voltage\nsources and zero-ohm resistances, or a cutset\nmade up of only current sources.\n\nIn this context, a voltage/current source can\nbe an independent voltage/current source or a\ncontrolled voltage/current source.'}]"
+separate native user/gate nodes,SIMPLIS,True,6.0
+behavioral-Q,ngspice,False,6.938893894530344e-17
+charge-integrator,ngspice,True,0.9999999662162173

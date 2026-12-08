@@ -1,0 +1,628 @@
+"""The configuration at an instant: one complementarity solver.
+
+Formulation.  The state z = [x; u] is fixed at the instant.  Every complementarity pair j (each diode) is in one of two
+modes, and the modes of all pairs together with the scheduled switch states and the
+charge segments form the configuration sigma.  In mode sigma the engine's MNA solve gives every pair's *basic variable*
+as an affine function of z: the on-state current i_j (mode on, must be >= 0) or the off-state margin vf_j - v_j (mode
+off, must be >= 0); the variable of the other mode is zero by the branch equation of the mode.  For an ideal pair
+(r_off = inf) this is the linear complementarity problem 0 <= i_j  _|_  vf_j - v_j + r_on i_j >= 0 of the port network;
+with a finite r_off the two branch lines of the engine's diode do not meet at the threshold and the pair is a relay with
+a hysteresis of width vf R_th / r_off: inside it both modes are consistent and the mode of the starting key is kept
+(continuity).  Whether sigma is consistent is decided *lexicographically* along the trajectory sigma would follow: the
+sequence (y, y', y'', ..., y^(K)) of every basic variable, y^(k) = c_j(sigma) M_sigma^k z+, must be >=_lex 0 (first entry
+outside its zero band positive; all entries inside their bands = the pair rests on its threshold, consistent).  This is
+the leading-coefficient form of the rational complementarity problem of the instantaneous network (Laplace variable
+s = 1/eps: the k-th derivative is the coefficient of eps^k), solved level by level only on the pairs that are still tied;
+K = N (the augmented dimension: by Cayley-Hamilton, an exponential polynomial whose first N derivatives vanish is zero).
+z+ is z itself, or, when sigma's loop / cut-set constraints do not hold at z, the impulsive charge / flux redistribution
+onto them (the engine's W-metric projection).  Such a jump is a decision of this solver only where the caller allows
+jumps (run start, source step); there an ideal pair that carries an impulse in mode on must carry it forward (dQ_j >= 0)
+and an ideal pair in mode off (r_off = inf) must take the impulsive voltage in reverse (flux <= 0): level -1 of the
+ladder, judged only for jumps beyond the jump allowance.  During a run a configuration that needs a jump beyond the jump allowance is not admissible.
+
+Zero bands.  Level 0: the resolution band of the instant (rounding band _RTOL_R sum |c||z| plus the distance the value
+moves within the event-time tolerance, capped at 1e-6 of the circuit scale; the voltage band mapped onto the current of
+an on-state diode): two crossings within the event-time tolerance are the same instant.  Levels >= 1: the rounding band
+_RTOL_R |c| |M^k z|.  A pair whose decision cycles under these bands (e.g. where the caps make the bands of its two
+modes cover different time windows) is decided with the arithmetic bound 4 N eps sum |c||.| (resolution 'exact': its
+crossing is a separate instant, located by its event function, which judges the same value), and if it still cycles, a violation that
+needs more than LCP_WINDOW_FACTOR event-time tolerances to leave its band counts as resting (resolution 'window': below
+the time resolution, the event functions resolve the contact later).
+
+Algorithm (least-index criss-cross in configuration space; Klafszky / Terlaky, den Hertog / Roos / Terlaky 1993: finite
+for sufficient LCP matrices, which passive networks give).  From the starting key: r = the least violated pair; the
+diagonal pivot flips r if that configuration is admissible (non-singular; within the jump allowance during a run), else
+the exchange pivot flips r and the least s for which the pair flip is admissible; repeat until no pair is violated.  For
+a P-matrix (strictly passive port network) every diagonal pivot is admissible and this is Murty's least-index method.
+A start configuration that is not admissible is left by the least admissible single flip, else the least admissible
+pair flip.  Each pivot costs one configuration build (cached).
+The charge segments of the CQ elements and the modes of the mode blocks (state decided, segments module) are set by the
+departure ladder of every configuration visited, alternating with the pair pivots; a mode set that recurs at the instant
+is a ChatteringError naming the blocks.
+
+Reports.  No admissible pivot: ConsistencyError (no consistent configuration, with the pairs).  A cycle that the
+'exact' and 'window' resolutions do not remove, or the pivot budget: ConsistencyError (undecidable at this instant, with
+the pairs of the cycle) after the last-stage search: the configurations of the cycling pairs, then of all pairs
+(at most LCP_SEARCH_PAIRS), by fewest changes from the starting key, judged directly (counted).  In a network with
+active elements (controlled sources, blocks), a pair whose port has a negative self-sensitivity (R + R_th < 0) or no
+self-sensitivity (r = inf), or that rests on its threshold, is checked for the alternative mode: if the flipped configuration is also consistent and its trajectory differs, NonUniqueConfigError
+names the pair (genuinely non-unique; not guessed).  For passive networks the trajectory is unique (Camlibel, Heemels,
+Schumacher, linear passive complementarity systems), redundant ideal paths give several keys with one trajectory.
+"""
+import itertools
+import math
+
+import numpy as np
+
+from .constants import (INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, RESOLUTION_RELATIVE_TOLERANCE, EV_CQUP,
+                        EV_CQDN)
+from .errors import ChatteringError, ConsistencyError, NonUniqueConfigError, SingularConfigError
+from .segments import CLAMP, clamp_mode, departures as mode_departures
+
+LCP_ARITH_FACTOR = 4.0          # (arith) resolution 'exact': bound k N eps sum |c||.| of a computed guard value
+LCP_WINDOW_FACTOR = 1e3         # (tol) resolution 'window': a violation needing >= this many event-time tolerances to
+                                # leave its band is below the time resolution of the instant
+LCP_CONSTRAINT_RTOL = 1e-10     # (tol) a configuration's constraints hold at z (no projection needed) within this
+                                # relative residual (events.constraint_inconsistent)
+LCP_SEARCH_PAIRS = 12           # (budget) the last-stage search covers at most this many cycling pairs (2^12 keys)
+RES_INSTANT, RES_EXACT, RES_WINDOW = 0, 1, 2
+
+
+def pivot_budget(npairs):
+    """(budget) pivots of one criss-cross pass: a diagnostic limit, the method itself is finite"""
+    return 8 * npairs + 64
+
+
+class InstantStats(dict):
+    """counters of the instantaneous solver (a dict, also readable as attributes): solves, pivots (diagonal and
+    exchange), exchanges, exact / window (passes with the cycling pairs at the 'exact' / 'window' resolution),
+    max_level (deepest derivative level that decided a pair), jumps (start / source-step configurations entered with a
+    jump), checks (alternative modes examined in active networks), searched (instants that needed the last-stage
+    search over the cycling pairs)"""
+    FIELDS = ('solves', 'pivots', 'exchanges', 'exact', 'window', 'max_level', 'jumps', 'checks', 'searched')
+
+    def __init__(self, *args, **kw):
+        dict.__init__(self, *args, **kw)
+        for k in self.FIELDS:
+            self.setdefault(k, 0)
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    def __setattr__(self, name, value):
+        self[name] = value
+
+
+# =============================================================================================
+# verdicts of one configuration
+# =============================================================================================
+def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, resolution=None):
+    """Lexicographic verdict of every pair of configuration `key` at the state z.
+
+    rows = a.diode_rows() (M, current rows, voltage rows (with -vf), their absolute values, threshold sensitivity).
+    resolution: None (all 'instant') or an int array per pair (RES_INSTANT / RES_EXACT / RES_WINDOW).
+    Returns (sign, level, exit): sign +1 consistent, -1 violated, 0 resting on the threshold (all levels within their
+    bands); level = the level that decided (0..K; K + 1 for resting); exit = for a violation decided at a level >= 1
+    with the value inside its band, the time the value needs to leave the band (inf otherwise)."""
+    sign = np.zeros(nd, dtype=int)
+    level = np.zeros(nd, dtype=int)
+    exit_ = np.full(nd, INF)
+    if nd == 0:
+        return sign, level, exit_
+    M, current, voltage, abs_current, abs_voltage, sensitivity = rows
+    N = z.size
+    on = np.asarray(key[nsw:nsw + nd], dtype=bool)
+    rec = np.zeros(nd, dtype=bool)
+    sc = viq
+    if np.any(charge_states >= 0):
+        sel = charge_states >= 0
+        q = np.zeros(nd)
+        q[sel] = z[charge_states[sel]]
+        # recovering = stored charge beyond the floor of the q = 0 guard: the pair conducts while its charge lasts
+        rec = sel & (q > (CIRCUIT_SCALE_FLOOR * sc[2] if sc is not None else 0.0))
+    C = np.where(on[:, None], current, -voltage)              # basic variable rows: i (on), vf - v (off)
+    Cabs = np.where(on[:, None], abs_current, abs_voltage)
+    az = np.abs(z)
+    f = M @ z
+    y0 = C @ z
+    dy = C @ f
+    # level-0 band of the instant
+    dt = time_tolerance
+    ti = RESOLUTION_RELATIVE_TOLERANCE * (abs_current @ az) + (CIRCUIT_SCALE_FLOOR * sc[1] if sc is not None else 0.0)
+    tv = RESOLUTION_RELATIVE_TOLERANCE * (abs_voltage @ az) + (CIRCUIT_SCALE_FLOOR * sc[0] if sc is not None else 0.0)
+    capi = 1e-6 * sc[1] if sc is not None else 0.0
+    capv = 1e-6 * sc[0] if sc is not None else 0.0
+    bi = ti + np.minimum(np.abs(current @ f) * dt, capi)
+    bv = tv + np.minimum(np.abs(voltage @ f) * dt, capv)
+    bi = np.maximum(bi, bv * sensitivity)
+    b0 = np.where(on, bi, bv)
+    arith = LCP_ARITH_FACTOR * N * MACHINE_EPSILON
+    if resolution is not None:
+        ex = resolution == RES_EXACT
+        if ex.any():
+            b0 = np.where(ex, arith * (Cabs @ az), b0)
+    sign[y0 > b0] = 1
+    sign[y0 < -b0] = -1
+    sign[on & rec] = 1
+    tied = sign == 0
+    fk = f
+    k = 1
+    yk = dy
+    while tied.any() and k <= N:
+        idx = np.nonzero(tied)[0]
+        if k > 1:
+            yk = C[idx] @ fk
+        else:
+            yk = dy[idx]
+        ak = Cabs[idx] @ np.abs(fk)
+        bk = RESOLUTION_RELATIVE_TOLERANCE * ak
+        if resolution is not None:
+            bk = np.where(resolution[idx] == RES_EXACT, arith * ak, bk)
+        pos = yk > bk
+        neg = yk < -bk
+        sign[idx[pos]] = 1
+        sign[idx[neg]] = -1
+        level[idx[pos | neg]] = k
+        if neg.any():
+            # time to leave the band: y0 + y_k t^k / k! = -b0
+            room = np.maximum(y0[idx[neg]] + b0[idx[neg]], 0.0)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                exit_[idx[neg]] = (math.factorial(k) * room / -yk[neg]) ** (1.0 / k)
+        tied[idx[pos | neg]] = False
+        if not tied.any():
+            break
+        fk = M @ fk
+        k += 1
+    level[tied] = k
+    if resolution is not None:
+        win = (resolution == RES_WINDOW) & (sign < 0) & (level >= 1)
+        if win.any():
+            ok = win & (exit_ >= LCP_WINDOW_FACTOR * time_tolerance)
+            sign[ok] = 0
+    return sign, level, exit_
+
+
+def violated_pairs(rows, nsw, nd, charge_states, viq, time_tolerance, z, key):
+    """indices of the pairs of configuration `key` violated at z (resolution 'instant')"""
+    if nd == 0:
+        return np.zeros(0, dtype=int)
+    sign, _, _ = pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key)
+    return np.nonzero(sign < 0)[0]
+
+
+def charge_departures(a, z):
+    """CQ segment departures at a breakpoint contact from the first resolved Lie derivative of the charge guard (the
+    arithmetic bound 4 N eps sum |c z| at every order): yields (CQ index, +1 / -1)."""
+    indices = np.flatnonzero((a.ev_kind == EV_CQUP) | (a.ev_kind == EV_CQDN))
+    rows = a.Cev[indices]
+    uncertainty = (4 * z.size * MACHINE_EPSILON) * (np.abs(rows) @ np.abs(z))
+    indices = indices[np.abs(rows @ z) <= uncertainty]
+    norm = np.linalg.norm(a.M, 1)
+    if not len(indices) or norm == 0.0:
+        return
+    generator = a.M / norm
+    for i in indices:
+        derivative = a.Cev[i]
+        for _ in range(z.size):
+            derivative = derivative @ generator
+            slope = derivative @ z
+            error = (4 * z.size * MACHINE_EPSILON) * (np.abs(derivative) @ np.abs(z))
+            if abs(slope) > error:
+                if slope > 0.0:
+                    yield a.ev_el[i], 1 if a.ev_kind[i] == EV_CQUP else -1
+                break
+
+
+def constraint_residual(a, z):
+    """(residual, scale) of the constraints of configuration a at z (None without constraints)"""
+    if a.cons_x is None:
+        return None
+    n = a.cons_x.shape[1]
+    v = a.cons_x @ z[:n] + a.cons_u @ z[n:]
+    s = np.abs(a.cons_x) @ np.abs(z[:n]) + np.abs(a.cons_u) @ np.abs(z[n:])
+    return v, s
+
+
+def project_preview(a, z):
+    """z+ = the W-orthogonal projection of z onto the constraints of a (two passes, as the engine's projection; no
+    side effects)"""
+    n = a.cons_x.shape[1]
+    x, u = z[:n], z[n:]
+    v = a.cons_x @ x + a.cons_u @ u
+    d1 = a.cons_P @ v
+    d2 = a.cons_P @ (a.cons_x @ (x - d1) + a.cons_u @ u)
+    zp = z.copy()
+    zp[:n] = x - (d1 + d2)
+    return zp
+
+
+def trajectories_differ(a1, z1, a2, z2, n):
+    """whether the trajectories of configuration a1 from z1 and a2 from z2 differ beyond rounding (states and their
+    first N derivatives)"""
+    tol = RESOLUTION_RELATIVE_TOLERANCE
+    d = np.abs(z1[:n] - z2[:n])
+    if np.any(d > tol * (np.abs(z1[:n]) + np.abs(z2[:n])) + 1e-300):
+        return True
+    if n == 0:
+        return False                 # no states: no trajectory to tell apart
+    f1, f2 = z1, z2
+    for _ in range(z1.size):
+        f1 = a1.M @ f1
+        f2 = a2.M @ f2
+        if np.any(np.abs(f1[:n] - f2[:n]) > tol * (np.abs(f1[:n]) + np.abs(f2[:n])) + 1e-300 *
+                  (1.0 + np.abs(f1[:n]).max() + np.abs(f2[:n]).max())):
+            return True
+        if not (f1[:n].any() or f2[:n].any()):
+            return False
+    return False
+
+
+# =============================================================================================
+# the solver
+# =============================================================================================
+ST_SINGULAR, ST_JUMP, ST_OK = 0, 1, 2
+
+
+class InstantProblem(object):
+    """Everything the solver reads (one per call).
+
+    lookup(key) -> configuration (raises SingularConfigError); net: the compiled network; viq, time_tolerance: circuit
+    scales and event tolerance; allow_jump: jumps are decided here (run start, source step); jump_ok(a, z) -> bool:
+    during a run, whether the constraints of a can be enforced at z without a state jump (the strict test of the
+    projection); impulses(key, z, zp) -> {diode index: forward charge} of the conducting ideal pairs for the jump
+    z -> zp and {diode index: forward flux} of the blocking ideal pairs (r_off = inf); active: the network has active
+    elements (non-uniqueness checks); stats: InstantStats."""
+    __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
+                 '_memo')
+
+    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats):
+        self.lookup = lookup
+        self.net = net
+        self.viq = viq
+        self.time_tolerance = time_tolerance
+        self.allow_jump = allow_jump
+        self.jump_ok = jump_ok
+        self.impulses = impulses
+        self.active = active
+        self.stats = stats
+        self._memo = {}
+
+    def evaluate(self, key, z, resolution=None):
+        """(status, a, z+, sign, level, exit) of configuration key at z.  status: ST_SINGULAR (a None), ST_JUMP (during
+        a run the constraints of a need a state jump beyond the allowance; verdicts at the projected state, used only
+        when nothing else is admissible so that the projection reports the jump as before), ST_OK."""
+        mk = (key, None if resolution is None else resolution.tobytes())
+        memo = self._memo.get(mk)
+        if memo is not None:
+            return memo
+        try:
+            a = self.lookup(key)
+        except SingularConfigError:
+            out = self._memo[mk] = (ST_SINGULAR, None, z, None, None, None)
+            return out
+        net = self.net
+        nsw, nd = net.nsw, net.nd
+        status = ST_OK
+        zc = z
+        impulse = None
+        res = constraint_residual(a, z)
+        if res is not None and np.any(np.abs(res[0]) > LCP_CONSTRAINT_RTOL * np.maximum(res[1], 1e-300)):
+            zc = project_preview(a, z)
+            if not self.jump_ok(a, z):
+                # a jump beyond the allowance (not the rounding of an event state): decided here at a run start or a
+                # source step (the impulses must flow in the conducting direction), not admissible during a run
+                # (ST_JUMP, its verdicts with the impulses: the jump an instant needs, reported by the projection)
+                impulse = self.impulses(key, z, zc)
+                if not self.allow_jump:
+                    status = ST_JUMP
+        if nd:
+            sign, level, exit_ = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
+                                               zc, key, resolution)
+            if impulse:
+                # level -1: a conducting ideal pair carries its charge impulse forward (dQ >= 0), a blocking one
+                # takes its flux impulse in the reverse direction (forward flux <= 0); each kind relative to its total
+                for part, orient in ((impulse[0], 1.0), (impulse[1], -1.0)):
+                    qs = sum(abs(q) for q in part.values())
+                    for j, q in part.items():
+                        if abs(q) > RESOLUTION_RELATIVE_TOLERANCE * qs:
+                            sign[j] = 1 if orient * q > 0.0 else -1
+                            level[j] = -1
+        else:
+            sign = level = np.zeros(0, dtype=int)
+            exit_ = np.zeros(0)
+        out = self._memo[mk] = (status, a, zc, sign, level, exit_)
+        return out
+
+    def status(self, key, z):
+        return self.evaluate(key, z)[0]
+
+
+def _flip(key, nsw, js):
+    k = list(key)
+    for j in js:
+        k[nsw + j] ^= 1
+    return tuple(k)
+
+
+def _first_admissible(problem, z, key, minimum, pivot=None):
+    """the least-index single flip (of `pivot` only, when given), else the least pair flip (containing `pivot`), whose
+    configuration has at least status `minimum`; None if there is none"""
+    nsw, nd = problem.net.nsw, problem.net.nd
+    singles = (pivot,) if pivot is not None else range(nd)
+    for r in singles:
+        cand = _flip(key, nsw, (r,))
+        if problem.status(cand, z) >= minimum:
+            return cand, (r,)
+    if pivot is not None:
+        pairs = ((pivot, s) for s in range(nd) if s != pivot)
+    else:
+        pairs = ((r, s) for r in range(nd) for s in range(r + 1, nd))
+    for rs in pairs:
+        cand = _flip(key, nsw, rs)
+        if problem.status(cand, z) >= minimum:
+            return cand, rs
+    return None
+
+
+class _Cycle(Exception):
+    def __init__(self, pairs, singular=None):
+        Exception.__init__(self)
+        self.pairs = pairs
+        self.singular = singular        # a singular diagonal target that forced an exchange pivot inside the cycle
+
+
+def _criss_cross(problem, z, start, resolution):
+    """one pass of the least-index criss-cross from `start`; returns (key, a, z+, sign, level) or raises _Cycle /
+    ConsistencyError"""
+    net = problem.net
+    nsw, nd, ncq, nmode = net.nsw, net.nd, net.ncq, net.nmode
+    stats = problem.stats
+    key = tuple(start)
+    seen = {}
+    trail = []
+    budget = pivot_budget(nd)
+    cq_moves = 0
+    mode_seen = set()
+    res = resolution if resolution is not None and resolution.any() else None
+    forced = []                         # (trail position, singular diagonal target that forced an exchange)
+
+    def cycle(pos):
+        sing = next((k_ for p_, k_ in forced if p_ >= pos), None)
+        return _Cycle(sorted(set(trail[pos:])), sing)
+    while True:
+        status, a, zc, sign, level, _ = problem.evaluate(key, z, res)
+        if status != ST_OK:
+            # leave a configuration that is singular, or that needs a state jump during a run, by the least admissible
+            # diagonal / exchange pivot; a configuration needing a jump is kept when nothing admissible is near (the
+            # projection then reports the jump)
+            found = _first_admissible(problem, z, key, ST_OK)
+            if found is None and status == ST_SINGULAR:
+                found = _first_admissible(problem, z, key, ST_JUMP)
+            if found is not None:
+                if key in seen:
+                    raise cycle(seen[key])
+                seen[key] = len(trail)
+                key = found[0]
+                trail.extend(found[1])
+                stats.pivots += 1
+                continue
+            if status == ST_SINGULAR:
+                # no pair state within two pivots makes it regular: the singularity is not the pairs' (a loop of
+                # ideal switches, a source loop): the configuration's own SingularConfigError names its elements
+                try:
+                    problem.lookup(key)
+                except SingularConfigError as err:
+                    raise SingularConfigError('%s (no configuration of the pairs within two pivots of [%s] is '
+                                              'non-singular)' % (err, net.describe_key(key))) from None
+        if (ncq or nmode) and cq_moves < 4 * (ncq + nmode) + 8:
+            deps = list(charge_departures(a, zc)) if ncq else []
+            if deps:
+                k = list(key)
+                for c, direction in deps:
+                    k[nsw + nd + c] += direction
+                key = tuple(k)
+                cq_moves += 1
+                continue
+            deps = mode_departures(net, a, zc, problem.time_tolerance) if nmode else []
+            if deps:
+                k = list(key)
+                for j, mode in deps:
+                    k[net.moff + j] = mode
+                key = tuple(k)
+                if key in mode_seen:
+                    raise ChatteringError('the modes of %s cycle at this instant [%s]'
+                                          % ([net.seg[j].name for j, _ in deps], net.describe_key(key)))
+                mode_seen.add(key)
+                cq_moves += 1
+                continue
+        if nd == 0:
+            return key, a, zc, sign, level
+        decided = level[sign != 0]
+        if len(decided):
+            stats.max_level = max(stats.max_level, int(decided.max()))
+        viol = np.nonzero(sign < 0)[0]
+        if not len(viol):
+            return key, a, zc, sign, level
+        if key in seen:
+            raise cycle(seen[key])
+        seen[key] = len(trail)
+        if len(seen) > budget:
+            raise cycle(0)
+        # least index; a violation of the impulse level (a jump against the conducting direction) first: the jump
+        # problem is the leading level of the lexicographic problem
+        imp = viol[level[viol] < 0]
+        r = int(imp[0]) if len(imp) else int(viol[0])
+        found = _first_admissible(problem, z, key, ST_OK, r)
+        if found is not None and len(found[1]) == 1:
+            # a degenerate diagonal (criss-cross: m_rr = 0): r stays violated after its own flip -> the exchange pivot
+            # with the least s that leaves r satisfied, if there is one
+            ev = problem.evaluate(found[0], z, res)
+            if ev[3] is not None and ev[3][r] < 0:
+                for s_ in range(nd):
+                    if s_ == r:
+                        continue
+                    cand = _flip(key, nsw, (r, s_))
+                    ec = problem.evaluate(cand, z, res)
+                    if ec[0] == ST_OK and ec[3][r] >= 0:
+                        found = (cand, (r, s_))
+                        break
+        if found is None:
+            found = _first_admissible(problem, z, key, ST_JUMP, r)
+        if found is not None and len(found[1]) > 1 and problem.status(_flip(key, nsw, (r,)), z) == ST_SINGULAR:
+            forced.append((len(trail), _flip(key, nsw, (r,))))
+        if found is None:
+            # every pivot on r gives a singular configuration (e.g. an inductor cut-set without the index reduction):
+            # the configuration the instant needs is singular (SingularConfigError, as the lookup would report it)
+            name = net.d_el[r].name
+            try:
+                problem.lookup(_flip(key, nsw, (r,)))
+            except SingularConfigError as err:
+                raise SingularConfigError('%s (the instantaneous solver needs it: %s is violated in [%s] and no '
+                                          'diagonal or exchange pivot on it gives a non-singular configuration)'
+                                          % (err, name, net.describe_key(key))) from None
+            raise ConsistencyError('no consistent configuration at this state: %s is violated in [%s] and no diagonal '
+                                   'or exchange pivot on it gives a non-singular configuration' %
+                                   (name, net.describe_key(key)), [name], key, [r])
+        key = found[0]
+        trail.extend(found[1])
+        stats.pivots += 1
+        if len(found[1]) > 1:
+            stats.exchanges += 1
+
+
+def _port_passive(diode, on, d_self):
+    """certificate that the 1 x 1 pivot of a pair cannot produce a second consistent mode: in the present mode the
+    self-sensitivity d_self = -1 / (R_mode + R_th) < 0 gives the port resistance R_th, and the other mode's
+    R_other + R_th >= 0 (both branch lines of a passive port)"""
+    if not d_self < 0.0:
+        return False
+    r_mode = diode.p['ron'] if on else diode.p['roff']
+    r_other = diode.p['roff'] if on else diode.p['ron']
+    if r_other == INF:
+        return True
+    r_th = -1.0 / d_self - r_mode
+    return r_other + r_th >= 0.0
+
+
+def _search(problem, z, key, pairs, resolution):
+    """last stage, only where the criss-cross cycles under every resolution (outside the class it is proved finite
+    for; seen at cold starts of ideal-diode charge pumps where every value is zero and the derivative levels decide):
+    the configurations of the cycling pairs, then of all pairs (at most LCP_SEARCH_PAIRS), in the order of fewest
+    changes from the starting key; the first one whose own verdicts show no violated pair (with the resolution reached,
+    then with every searched pair at 'window') and no pending charge-segment departure.  When none is admissible, the
+    first one that needs a state jump during the run (ST_JUMP) and is consistent at its projected state: the instant
+    needs that jump (an ideal clamp closed onto a charged capacitor), which the strict projection of the run reports as
+    the SingularConfigError of a required jump.  Counted in stats.searched.  Returns (key, a, z+, sign, level) or
+    None."""
+    net = problem.net
+    nsw, nd = net.nsw, net.nd
+    problem.stats.searched += 1
+    sets = [sorted(pairs)]
+    if len(pairs) < nd:
+        sets.append(list(range(nd)))
+    for wanted in (ST_OK, ST_JUMP):
+        for pool in sets:
+            if not pool or len(pool) > LCP_SEARCH_PAIRS:
+                continue
+            for widen in (False, True):
+                res = resolution.copy()
+                if widen:
+                    res[np.asarray(pool, dtype=int)] = RES_WINDOW
+                for size in range(0, len(pool) + 1):
+                    for comb in itertools.combinations(pool, size):
+                        cand = _flip(key, nsw, comb)
+                        status, a, zc, sign, level, _ = problem.evaluate(cand, z, res if res.any() else None)
+                        if status != wanted or np.any(sign < 0):
+                            continue
+                        if net.ncq and any(True for _ in charge_departures(a, zc)):
+                            continue
+                        if net.nmode and mode_departures(net, a, zc, problem.time_tolerance):
+                            continue
+                        return cand, a, zc, sign, level
+    return None
+
+
+def _check_unique(problem, z, key, a, zc, sign):
+    """in networks with active elements: the alternative mode of every pair whose port is not certified passive, or
+    that rests on its threshold; NonUniqueConfigError when it is consistent with a different trajectory"""
+    net = problem.net
+    nsw, nd = net.nsw, net.nd
+    d_self = getattr(a, 'd_self', None)
+    for j in range(nd):
+        if d_self is not None and sign[j] != 0 and _port_passive(net.d_el[j], key[nsw + j], d_self[j]):
+            continue
+        cand = _flip(key, nsw, (j,))
+        status, b, zb, sb, _, _ = problem.evaluate(cand, z)
+        if status != ST_OK or np.any(sb < 0):
+            continue
+        problem.stats.checks += 1
+        if trajectories_differ(a, zc, b, zb, net.n):
+            names = [net.d_el[j].name]
+            raise NonUniqueConfigError(
+                'non-unique configuration at this state: %s is consistent in both modes with different trajectories '
+                '([%s] and [%s]); the port of %s is active (negative or undetermined self-sensitivity) and the '
+                'network equations at this instant do not decide it' % (names[0], net.describe_key(key),
+                                                                        net.describe_key(cand), names[0]),
+                names, key, [j])
+
+
+def solve_instant(problem, z, key):
+    """the consistent configuration key at the state z, starting from `key` (see the module docstring)"""
+    net = problem.net
+    nsw, nd, ncq = net.nsw, net.nd, net.ncq
+    stats = problem.stats
+    stats.solves += 1
+    key = list(key)
+    for c in range(ncq):
+        q = z[net.cq_x[c]]
+        qs = 1e-12 * max(abs(q), np.abs(net.cq_q[c]).max())
+        key[nsw + nd + c] = net.cq_segment(c, q, prev=key[nsw + nd + c], tol=qs)
+    for j, sb in enumerate(net.seg):
+        if sb.kind == CLAMP:
+            key[net.moff + j] = clamp_mode(sb, z[sb.x])
+    key = tuple(key)
+    if nd == 0 and ncq == 0 and net.nmode == 0:
+        return key
+    resolution = np.zeros(nd, dtype=int)
+    found = None
+    for stage in (RES_INSTANT, RES_EXACT, RES_WINDOW):
+        try:
+            found = _criss_cross(problem, z, key, resolution)
+        except _Cycle as cyc:
+            if cyc.singular is not None:
+                # the cycle runs through exchange pivots forced by a singular diagonal target: the configuration this
+                # instant needs is that singular one (e.g. both rectifier diodes off without the index reduction)
+                try:
+                    problem.lookup(cyc.singular)
+                except SingularConfigError as err:
+                    names = [net.d_el[j].name for j in cyc.pairs]
+                    raise SingularConfigError('%s (the instantaneous solver needs it: the pivoting among %s cycles '
+                                              'through exchanges forced by this singular configuration)'
+                                              % (err, names)) from None
+            if stage == RES_WINDOW or not cyc.pairs:
+                found = _search(problem, z, key, cyc.pairs, resolution)
+                if found is None:
+                    names = [net.d_el[j].name for j in cyc.pairs]
+                    raise ConsistencyError('the configuration at this instant is undecidable: the pivoting cycles '
+                                           'among %s under every resolution of the instant (instant bands, exact, '
+                                           'time window) and no configuration of these pairs is consistent'
+                                           % names, names, key, list(cyc.pairs))
+                break
+            if stage == RES_INSTANT:
+                stats.exact += 1
+            else:
+                stats.window += 1
+            resolution[np.asarray(cyc.pairs, dtype=int)] = stage + 1
+            continue
+        break
+    k, a, zc, sign, level = found
+    if problem.active and nd:
+        _check_unique(problem, z, k, a, zc, sign)
+    if problem.allow_jump and a is not None and a.cons_x is not None and k != key:
+        res = constraint_residual(a, z)
+        if np.any(np.abs(res[0]) > LCP_CONSTRAINT_RTOL * np.maximum(res[1], 1e-300)):
+            stats.jumps += 1
+    return k

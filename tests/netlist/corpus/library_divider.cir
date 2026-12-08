@@ -1,0 +1,6 @@
+* Divider with a section-selected sheet resistance.
+.lib "../libraries/parts.lib" typical
+Vdrive in 0 12
+Xupper in out leg count=1
+Xlower out 0 leg
+.tran 1m

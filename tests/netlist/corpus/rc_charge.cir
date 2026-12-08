@@ -1,0 +1,7 @@
+V1 in 0 4
+R1 in out 1k
+C1 out 0 1u
+.tran 2m
+.measure half CROSS V(out) 2 RISE
+.measure effective RMS VC(C1)
+.measure maximum PEAK V(out)

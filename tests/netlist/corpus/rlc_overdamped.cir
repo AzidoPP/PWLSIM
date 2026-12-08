@@ -1,0 +1,6 @@
+V1 in 0 1
+R1 in a 3
+L1 a out 1m
+C1 out 0 1m
+.ic VC(C1)=0
+.tran 2m

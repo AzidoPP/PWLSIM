@@ -1,0 +1,5 @@
+I1 0 out PWL(0 0,
++ 1 1)
+R1 out 0 2
+.tran 1
+.end

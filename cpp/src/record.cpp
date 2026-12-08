@@ -1,0 +1,1106 @@
+#include "pwlsim/record.hpp"
+#include "pwlsim/timers.hpp"
+#include "pwlsim/blas_lapack.hpp"
+#include "pwlsim/events.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace pwlsim {
+
+namespace {
+
+inline double dot_n(int32_t len, const double* a, const double* b) noexcept {
+    double s = 0.0;
+    for (int32_t i = 0; i < len; ++i) s += a[i] * b[i];
+    return s;
+}
+
+inline qreal qdot_n(int32_t len, const double* a, const double* b) noexcept {
+    qreal s = qreal(0);
+    for (int32_t i = 0; i < len; ++i) {
+        s += static_cast<qreal>(a[i]) * static_cast<qreal>(b[i]);
+    }
+    return s;
+}
+
+inline double matrix_norm1(const Matrix& A) noexcept {
+    if (A.rows == 0 || A.cols == 0) return 0.0;
+    std::vector<double> col_sum(A.cols, 0.0);
+    for (int32_t r = 0; r < A.rows; ++r) {
+        const double* rp = A.row(r);
+        for (int32_t c = 0; c < A.cols; ++c) col_sum[c] += std::abs(rp[c]);
+    }
+    return *std::max_element(col_sum.begin(), col_sum.end());
+}
+
+inline uint64_t hash_doubles(const double* p, int32_t n) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    for (int32_t i = 0; i < n; ++i) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, p + i, sizeof(bits));
+        h ^= bits;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+// Advance (z_in, I_in) by dk uniform steps of size h using compact binary exponentiation
+void advance_steps_with_integral(
+    const BlasLapack& bl, int32_t n, int32_t N, double h,
+    const Matrix& E0_top, const Matrix* psi0_top_or_null,
+    int64_t dk, const double* z_in, double* z_out, double* I_accum_or_null) {
+    if (z_out != z_in) std::memcpy(z_out, z_in, static_cast<size_t>(N) * sizeof(double));
+    if (dk <= 0) return;
+
+    if (n <= 0) {
+        if (I_accum_or_null) {
+            const double dt = static_cast<double>(dk) * h;
+            for (int32_t i = 0; i < N; ++i) I_accum_or_null[i] += dt * z_in[i];
+        }
+        return;
+    }
+
+    // Build E_acc = Phi^dk - I (n x N), and if integral desired, P_acc = int_0^{dk*h} Phi(s) ds (n x N)
+    Matrix pow_E = E0_top;
+    Matrix acc_E = Matrix::zeros(n, N);
+    Matrix tmp_E(n, N);
+
+    Matrix pow_P, acc_P, tmp_P;
+    if (I_accum_or_null && psi0_top_or_null) {
+        pow_P = *psi0_top_or_null;
+        acc_P = Matrix::zeros(n, N);
+        tmp_P.resize(n, N);
+    }
+
+    int64_t rem = dk;
+    while (rem > 0) {
+        if (rem & 1LL) {
+            if (I_accum_or_null && psi0_top_or_null) {
+                // new_acc_P = acc_P + pow_P + pow_P[:, :n] @ acc_E
+                for (size_t i = 0; i < acc_P.size(); ++i) tmp_P.data[i] = acc_P.data[i] + pow_P.data[i];
+                bl.gemm(false, false, n, N, n, 1.0, pow_P.ptr(), N, acc_E.ptr(), N, 1.0, tmp_P.ptr(), N);
+                acc_P.data.swap(tmp_P.data);
+            }
+            // new_acc_E = acc_E + pow_E + pow_E[:, :n] @ acc_E
+            for (size_t i = 0; i < acc_E.size(); ++i) tmp_E.data[i] = acc_E.data[i] + pow_E.data[i];
+            bl.gemm(false, false, n, N, n, 1.0, pow_E.ptr(), N, acc_E.ptr(), N, 1.0, tmp_E.ptr(), N);
+            acc_E.data.swap(tmp_E.data);
+        }
+        rem >>= 1;
+        if (rem > 0) {
+            if (I_accum_or_null && psi0_top_or_null) {
+                // pow_P = 2 * pow_P + pow_P[:, :n] @ pow_E
+                for (size_t i = 0; i < pow_P.size(); ++i) tmp_P.data[i] = 2.0 * pow_P.data[i];
+                bl.gemm(false, false, n, N, n, 1.0, pow_P.ptr(), N, pow_E.ptr(), N, 1.0, tmp_P.ptr(), N);
+                pow_P.data.swap(tmp_P.data);
+            }
+            // pow_E = 2 * pow_E + pow_E[:, :n] @ pow_E
+            for (size_t i = 0; i < pow_E.size(); ++i) tmp_E.data[i] = 2.0 * pow_E.data[i];
+            bl.gemm(false, false, n, N, n, 1.0, pow_E.ptr(), N, pow_E.ptr(), N, 1.0, tmp_E.ptr(), N);
+            pow_E.data.swap(tmp_E.data);
+        }
+    }
+
+    if (I_accum_or_null) {
+        std::vector<double> inc_I(n, 0.0);
+        if (psi0_top_or_null) {
+            bl.gemv(false, n, N, 1.0, acc_P.ptr(), z_in, 0.0, inc_I.data());
+            for (int32_t i = 0; i < n; ++i) I_accum_or_null[i] += inc_I[i];
+        }
+        const double dt = static_cast<double>(dk) * h;
+        for (int32_t i = n; i < N; ++i) I_accum_or_null[i] += dt * z_in[i];
+    }
+
+    std::vector<double> dz(n, 0.0);
+    bl.gemv(false, n, N, 1.0, acc_E.ptr(), z_in, 0.0, dz.data());
+    for (int32_t i = 0; i < n; ++i) z_out[i] = z_in[i] + dz[i];
+}
+
+} // namespace
+
+thread_local bool g_refine_moments = true;
+thread_local bool g_refine_samples = true;
+
+// ============================================================================
+// FactoredPiece
+// ============================================================================
+FactoredPiece::FactoredPiece(
+    std::shared_ptr<const CompiledNet> net_,
+    std::shared_ptr<const Alg> alg_,
+    std::shared_ptr<const Dyn> dyn_,
+    double ta_, double tb_,
+    const double* za_in, const double* zb_in,
+    double h_val,
+    bool canonical_peaks_,
+    int32_t canon_levels_,
+    int32_t canon_chunk_)
+    : net(std::move(net_)),
+      alg(std::move(alg_)),
+      dyn(std::move(dyn_)),
+      ta(ta_),
+      tb(tb_),
+      h(h_val),
+      canonical_peaks(canonical_peaks_),
+      canon_h(h_val),
+      canon_levels(canon_levels_),
+      canon_chunk(canon_chunk_) {
+    const int32_t N = alg->M.rows;
+    za.assign(za_in, za_in + N);
+    zb.assign(zb_in, zb_in + N);
+}
+
+void FactoredPiece::observe_row(const double* row_N, double* out_k) const {
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const int32_t na = static_cast<int32_t>(bf.active.size());
+    const int32_t N = alg->M.rows;
+    for (int32_t i = 0; i < na; ++i) {
+        out_k[i] = row_N[bf.active[i]] * bf.scale[i];
+    }
+    out_k[na] = BlasLapack::instance().dot(N, row_N, za.data());
+    out_k[na + 1] = 0.0;
+}
+
+const Matrix& FactoredPiece::ensure_inc_flow_locked() const {
+    if (!has_inc_) {
+        inc_flow_ = increment_flow(alg->M, za.data(), alg->get_balanced_flow());
+        inc_norm1_ = matrix_norm1(inc_flow_);
+        has_inc_ = true;
+    }
+    return inc_flow_;
+}
+
+const IncrementMoments& FactoredPiece::ensure_basis_locked() const {
+    if (!has_basis_) {
+        timers::Scoped tm_(timers::P_BASIS);
+        const Matrix& flow = ensure_inc_flow_locked();
+        basis_ = increment_moments(flow, std::max(0.0, tb - ta), true);
+        has_basis_ = true;
+    }
+    return basis_;
+}
+
+const QMatrix& FactoredPiece::ensure_qflow_locked() const {
+    if (!has_qflow_) {
+        timers::Scoped tm_(timers::P_QFLOW);
+        const Matrix& flow = ensure_inc_flow_locked();
+        const BalancedFlow& bf = alg->get_balanced_flow();
+        const int32_t na = static_cast<int32_t>(bf.active.size());
+        const int32_t k = flow.rows;
+        const int32_t N = alg->M.rows;
+        qflow_.resize(k, k);
+        for (int32_t r = 0; r < k; ++r) {
+            for (int32_t c = 0; c < k; ++c) {
+                qflow_(r, c) = static_cast<qreal>(flow(r, c));
+            }
+        }
+        const bool has_storage = !(alg->cons.valid && alg->cons.x.rows > 0);
+        if (has_storage && net) {
+            for (int32_t idx = 0; idx < na; ++idx) {
+                int32_t lump = bf.active[idx];
+                if (lump < static_cast<int32_t>(net->storage_out_row.size()) &&
+                    net->storage_out_row[lump] >= 0) {
+                    const double* yrow = alg->Y.row(net->storage_out_row[lump]);
+                    qreal denom = static_cast<qreal>(net->storage_mass[lump]) * static_cast<qreal>(bf.scale[idx]);
+                    if (denom != qreal(0)) {
+                        for (int32_t c = 0; c < na; ++c) {
+                            qflow_(idx, c) = static_cast<qreal>(yrow[bf.active[c]]) *
+                                              static_cast<qreal>(bf.scale[c]) / denom;
+                        }
+                        qflow_(idx, na) = qdot_n(N, yrow, za.data()) / denom;
+                        qflow_(idx, na + 1) = qreal(0);
+                    }
+                }
+            }
+        }
+        has_qflow_ = true;
+    }
+    return qflow_;
+}
+
+const std::vector<qreal>& FactoredPiece::ensure_refined_mean_locked() const {
+    if (!has_qmean_) {
+        timers::Scoped tm_(timers::P_QMEAN);
+        refined_mean_ = refined_increment_mean(ensure_qflow_locked(), std::max(0.0, tb - ta));
+        has_qmean_ = true;
+    }
+    return refined_mean_;
+}
+
+bool FactoredPiece::output_basis_direct(
+    const double* obs_row, int32_t k, bool refined,
+    Matrix& flow_out, std::vector<double>& aligned_out,
+    std::vector<CoordTransform>& transforms_out) const {
+    timers::Scoped tm_(timers::P_OBASIS);
+    transforms_out.clear();
+    bool any_dyn = false;
+    int32_t first = 0;
+    double maxabs = -1.0;
+    for (int32_t i = 0; i < k - 2; ++i) {
+        double a = std::abs(obs_row[i]);
+        if (a > 0.0) any_dyn = true;
+        if (a > maxabs) {
+            maxabs = a;
+            first = i;
+        }
+    }
+    if (!any_dyn) {
+        flow_out = ensure_inc_flow_locked();
+        aligned_out.assign(obs_row, obs_row + k);
+        return false;
+    }
+
+    const bool has_storage = !(alg->cons.valid && alg->cons.x.rows > 0) && net &&
+                             !net->storage_out_row.empty();
+    if (refined && has_storage) {
+        QMatrix qf = ensure_qflow_locked();
+        std::vector<qreal> qout(k);
+        for (int32_t i = 0; i < k; ++i) qout[i] = static_cast<qreal>(obs_row[i]);
+        observable_coordinates_quad(qf, qout.data(), k, transforms_out);
+        flow_out.resize(k, k);
+        for (int32_t r = 0; r < k; ++r) {
+            for (int32_t c = 0; c < k; ++c) {
+                flow_out(r, c) = static_cast<double>(qf(r, c));
+            }
+        }
+    } else {
+        flow_out = ensure_inc_flow_locked();
+        observable_coordinates(flow_out, obs_row, k, transforms_out);
+    }
+
+    aligned_out.assign(k, 0.0);
+    aligned_out[first] = obs_row[first];
+    aligned_out[k - 2] = obs_row[k - 2];
+    aligned_out[k - 1] = obs_row[k - 1];
+    return !transforms_out.empty();
+}
+
+std::shared_ptr<const FactoredPiece::RotatedEntry> FactoredPiece::get_rotated_entry_locked(
+    const double* obs_row, int32_t k, bool refined) const {
+    RotKey key;
+    key.refined = refined;
+    key.vec.assign(obs_row, obs_row + k);
+    key.hash = hash_doubles(obs_row, k);
+    auto it = rot_cache_.find(key);
+    if (it != rot_cache_.end()) return it->second;
+
+    auto entry = std::make_shared<RotatedEntry>();
+    Matrix flow_rot;
+    std::vector<double> aligned;
+    entry->has_transforms = output_basis_direct(obs_row, k, refined, flow_rot, aligned, entry->transforms);
+    if (entry->has_transforms) {
+        timers::Scoped tm_(timers::QROW_ROTATED);
+        IncrementMoments rot = increment_moments(flow_rot, std::max(0.0, tb - ta), true);
+        // projection = aligned @ rot.factor (1 x k) stored in 1 x k Matrix, or store whole rot.factor?
+        // Store whole factor + aligned in projection? No, only factor and aligned are needed if another output uses transforms!
+        // Actually storing rot.factor in `projection` lets `quad_rows` compute BOTH `aligned @ rot.factor` and `other @ rot.factor`!
+        entry->projection = std::move(rot.factor);
+    }
+    rot_cache_.emplace(std::move(key), entry);
+    return entry;
+}
+
+double FactoredPiece::lin_one(const double* row_N) const {
+    std::vector<double> out;
+    lin_many_ptr(row_N, 1, out);
+    return out[0];
+}
+
+void FactoredPiece::lin_many(const Matrix& rows, std::vector<double>& out) const {
+    lin_many_ptr(rows.ptr(), rows.rows, out);
+}
+
+void FactoredPiece::lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vector<double>& out) const {
+    timers::Scoped tm_(timers::P_LIN);
+    out.assign(nrows, 0.0);
+    const double dur = tb - ta;
+    if (nrows <= 0 || dur <= 0.0) return;
+
+    const int32_t N = alg->M.rows;
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const int32_t na = static_cast<int32_t>(bf.active.size());
+    const int32_t k = na + 2;
+
+    std::lock_guard<std::mutex> lk(mtx_);
+    const IncrementMoments& basis = ensure_basis_locked();
+    const double amp = std::max(1.0, inc_norm1_ * dur);
+
+    const auto& bl = BlasLapack::instance();
+    std::vector<double> obs(k);
+    std::vector<int32_t> sens_rows;
+    for (int32_t r = 0; r < nrows; ++r) {
+        const double* rp = rows_ptr + static_cast<size_t>(r) * N;
+        observe_row(rp, obs.data());
+        double avg = bl.dot(k, obs.data(), basis.mean.data());
+        double sc = 0.0;
+        for (int32_t c = 0; c < k; ++c) {
+            sc += std::abs(obs[c]) * std::abs(basis.mean[c]);
+        }
+        out[r] = avg;
+        if (sc > 32.0 * std::abs(avg) && amp * MACHINE_EPSILON * sc > 1e-10 * std::abs(avg)) {
+            sens_rows.push_back(r);
+        }
+    }
+
+    if (!sens_rows.empty() && g_refine_moments) {
+        const std::vector<qreal>& qmean = ensure_refined_mean_locked();
+        for (int32_t r : sens_rows) {
+            const double* rp = rows_ptr + static_cast<size_t>(r) * N;
+            qreal qavg = qdot_n(N, rp, za.data());
+            for (int32_t i = 0; i < na; ++i) {
+                qreal c_i = static_cast<qreal>(rp[bf.active[i]]) * static_cast<qreal>(bf.scale[i]);
+                qavg += c_i * qmean[i];
+            }
+            out[r] = static_cast<double>(qavg);
+        }
+    }
+
+    for (int32_t r = 0; r < nrows; ++r) out[r] *= dur;
+}
+
+double FactoredPiece::quad_one(const double* row_a_N, const double* row_b_N_or_null) const {
+    const int32_t N = alg->M.rows;
+    Matrix Ya(1, N);
+    std::memcpy(Ya.ptr(), row_a_N, static_cast<size_t>(N) * sizeof(double));
+    std::vector<double> out;
+    if (row_b_N_or_null) {
+        Matrix Yb(1, N);
+        std::memcpy(Yb.ptr(), row_b_N_or_null, static_cast<size_t>(N) * sizeof(double));
+        quad_many(Ya, &Yb, out);
+    } else {
+        quad_many(Ya, nullptr, out);
+    }
+    return out[0];
+}
+
+void FactoredPiece::quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const {
+    timers::Scoped tm_(timers::P_QUAD);
+    const int32_t nrows = Ya.rows;
+    out.assign(nrows, 0.0);
+    const double dur = tb - ta;
+    if (nrows <= 0 || dur <= 0.0) return;
+
+    std::vector<int32_t> idx(nrows);
+    for (int32_t i = 0; i < nrows; ++i) idx[i] = i;
+
+    if (!Yb_or_null) {
+        quad_many_indexed(Ya, idx.data(), nullptr, nrows, out);
+        return;
+    }
+
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const int32_t na = static_cast<int32_t>(bf.active.size());
+    const int32_t k = na + 2;
+    const auto& bl = BlasLapack::instance();
+
+    std::lock_guard<std::mutex> lk(mtx_);
+    const Matrix& factor = ensure_basis_locked().factor;
+    const int32_t fcols = factor.cols;
+    if (fcols <= 0) return;
+
+    Matrix a(nrows, k), b(nrows, k);
+    for (int32_t r = 0; r < nrows; ++r) {
+        observe_row(Ya.row(r), a.row(r));
+        observe_row(Yb_or_null->row(r), b.row(r));
+    }
+
+    Matrix left(nrows, fcols), right(nrows, fcols);
+    bl.gemm(false, false, nrows, fcols, k, 1.0, a.ptr(), k, factor.ptr(), fcols, 0.0, left.ptr(), fcols);
+    bl.gemm(false, false, nrows, fcols, k, 1.0, b.ptr(), k, factor.ptr(), fcols, 0.0, right.ptr(), fcols);
+
+    Matrix abs_f(k, fcols);
+    for (size_t i = 0; i < factor.size(); ++i) abs_f.data[i] = std::abs(factor.data[i]);
+    Matrix abs_a(nrows, k), abs_b(nrows, k), sc_l(nrows, fcols), sc_r(nrows, fcols);
+    for (size_t i = 0; i < a.size(); ++i) {
+        abs_a.data[i] = std::abs(a.data[i]);
+        abs_b.data[i] = std::abs(b.data[i]);
+    }
+    bl.gemm(false, false, nrows, fcols, k, 1.0, abs_a.ptr(), k, abs_f.ptr(), fcols, 0.0, sc_l.ptr(), fcols);
+    bl.gemm(false, false, nrows, fcols, k, 1.0, abs_b.ptr(), k, abs_f.ptr(), fcols, 0.0, sc_r.ptr(), fcols);
+
+    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
+    std::vector<double> rot_a(k), rot_b(k), p_a, p_b;
+    for (int32_t r = 0; r < nrows; ++r) {
+        const double* lp = left.row(r);
+        const double* rp = right.row(r);
+        out[r] = dot_n(fcols, lp, rp);
+
+        double ls = 0.0, lsig = 0.0, rs = 0.0, rsig = 0.0;
+        const double* slp = sc_l.row(r);
+        const double* srp = sc_r.row(r);
+        for (int32_t c = 0; c < fcols; ++c) {
+            ls = std::max(ls, slp[c]);
+            lsig = std::max(lsig, std::abs(lp[c]));
+            rs = std::max(rs, srp[c]);
+            rsig = std::max(rsig, std::abs(rp[c]));
+        }
+        if (g_refine_moments && (ls > 32.0 * lsig || rs > 32.0 * rsig)) {
+            const double* first = a.row(r);
+            const double* second = b.row(r);
+            if (ls * rsig < rs * lsig) std::swap(first, second);
+            bool refined = (ls * sqrt_eps > lsig) || (rs * sqrt_eps > rsig);
+            auto entry = get_rotated_entry_locked(first, k, refined);
+            if (!entry->has_transforms || entry->projection.cols <= 0) continue;
+            const int32_t pcols = entry->projection.cols;
+            p_a.resize(pcols);
+            p_b.resize(pcols);
+
+            int32_t first_idx = 0;
+            double maxabs = -1.0;
+            for (int32_t i = 0; i < k - 2; ++i) {
+                double av = std::abs(first[i]);
+                if (av > maxabs) { maxabs = av; first_idx = i; }
+            }
+            rot_a.assign(k, 0.0);
+            rot_a[first_idx] = first[first_idx];
+            rot_a[k - 2] = first[k - 2];
+            rot_a[k - 1] = first[k - 1];
+
+            rot_b.assign(second, second + k);
+            for (const auto& tr : entry->transforms) {
+                double pv = rot_b[tr.pivot];
+                for (int32_t j = 0; j < k; ++j) rot_b[j] -= pv * tr.change[j];
+            }
+            bl.gemv(true, k, pcols, 1.0, entry->projection.ptr(), rot_a.data(), 0.0, p_a.data());
+            bl.gemv(true, k, pcols, 1.0, entry->projection.ptr(), rot_b.data(), 0.0, p_b.data());
+            out[r] = dot_n(pcols, p_a.data(), p_b.data());
+        }
+    }
+
+    for (int32_t r = 0; r < nrows; ++r) out[r] *= dur;
+}
+
+void FactoredPiece::quad_many_indexed(
+    const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
+    int32_t nrows, std::vector<double>& out) const {
+    timers::Scoped tm_(timers::P_QUADX);
+    out.assign(nrows, 0.0);
+    const double dur = tb - ta;
+    if (nrows <= 0 || dur <= 0.0) return;
+
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const int32_t na = static_cast<int32_t>(bf.active.size());
+    const int32_t k = na + 2;
+    const auto& bl = BlasLapack::instance();
+
+    std::lock_guard<std::mutex> lk(mtx_);
+    const Matrix& factor = ensure_basis_locked().factor;
+    const int32_t fcols = factor.cols;
+    if (fcols <= 0) return;
+
+    Matrix a(nrows, k);
+    for (int32_t r = 0; r < nrows; ++r) {
+        observe_row(Y.row(rows_a[r]), a.row(r));
+    }
+    Matrix b;
+    if (rows_b_or_null) {
+        b.resize(nrows, k);
+        for (int32_t r = 0; r < nrows; ++r) {
+            observe_row(Y.row(rows_b_or_null[r]), b.row(r));
+        }
+    }
+
+    Matrix left(nrows, fcols), right;
+    bl.gemm(false, false, nrows, fcols, k, 1.0, a.ptr(), k, factor.ptr(), fcols, 0.0, left.ptr(), fcols);
+    if (rows_b_or_null) {
+        right.resize(nrows, fcols);
+        bl.gemm(false, false, nrows, fcols, k, 1.0, b.ptr(), k, factor.ptr(), fcols, 0.0, right.ptr(), fcols);
+    }
+
+    Matrix abs_f(k, fcols);
+    for (size_t i = 0; i < factor.size(); ++i) abs_f.data[i] = std::abs(factor.data[i]);
+    Matrix abs_a(nrows, k), sc_l(nrows, fcols);
+    for (size_t i = 0; i < a.size(); ++i) abs_a.data[i] = std::abs(a.data[i]);
+    bl.gemm(false, false, nrows, fcols, k, 1.0, abs_a.ptr(), k, abs_f.ptr(), fcols, 0.0, sc_l.ptr(), fcols);
+
+    Matrix abs_b, sc_r;
+    if (rows_b_or_null) {
+        abs_b.resize(nrows, k);
+        sc_r.resize(nrows, fcols);
+        for (size_t i = 0; i < b.size(); ++i) abs_b.data[i] = std::abs(b.data[i]);
+        bl.gemm(false, false, nrows, fcols, k, 1.0, abs_b.ptr(), k, abs_f.ptr(), fcols, 0.0, sc_r.ptr(), fcols);
+    }
+
+    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
+    std::vector<double> rot_a(k), rot_b(k), p_a, p_b;
+    for (int32_t r = 0; r < nrows; ++r) {
+        const double* lp = left.row(r);
+        const double* rp = rows_b_or_null ? right.row(r) : lp;
+        out[r] = dot_n(fcols, lp, rp);
+
+        double ls = 0.0, lsig = 0.0;
+        const double* slp = sc_l.row(r);
+        for (int32_t c = 0; c < fcols; ++c) {
+            ls = std::max(ls, slp[c]);
+            lsig = std::max(lsig, std::abs(lp[c]));
+        }
+        double rs = ls, rsig = lsig;
+        if (rows_b_or_null) {
+            rs = 0.0; rsig = 0.0;
+            const double* srp = sc_r.row(r);
+            for (int32_t c = 0; c < fcols; ++c) {
+                rs = std::max(rs, srp[c]);
+                rsig = std::max(rsig, std::abs(rp[c]));
+            }
+        }
+        if (g_refine_moments && (ls > 32.0 * lsig || rs > 32.0 * rsig)) {
+            {
+                const double ratio = std::max(ls / std::max(lsig, 1e-300), rs / std::max(rsig, 1e-300));
+                timers::count(ratio < 1e2 ? timers::QROW_R2 : ratio < 1e3 ? timers::QROW_R3 : ratio < 1e4 ? timers::QROW_R4
+                              : ratio < 1e6 ? timers::QROW_R6 : timers::QROW_RBIG);
+            }
+            const double* first = a.row(r);
+            const double* second = rows_b_or_null ? b.row(r) : first;
+            if (rows_b_or_null && ls * rsig < rs * lsig) std::swap(first, second);
+            bool refined = (ls * sqrt_eps > lsig) || (rs * sqrt_eps > rsig);
+            auto entry = get_rotated_entry_locked(first, k, refined);
+            if (!entry->has_transforms || entry->projection.cols <= 0) continue;
+            const int32_t pcols = entry->projection.cols;
+            p_a.resize(pcols);
+            p_b.resize(pcols);
+
+            int32_t first_idx = 0;
+            double maxabs = -1.0;
+            for (int32_t i = 0; i < k - 2; ++i) {
+                double av = std::abs(first[i]);
+                if (av > maxabs) { maxabs = av; first_idx = i; }
+            }
+            rot_a.assign(k, 0.0);
+            rot_a[first_idx] = first[first_idx];
+            rot_a[k - 2] = first[k - 2];
+            rot_a[k - 1] = first[k - 1];
+
+            bl.gemv(true, k, pcols, 1.0, entry->projection.ptr(), rot_a.data(), 0.0, p_a.data());
+            if (!rows_b_or_null) {
+                out[r] = dot_n(pcols, p_a.data(), p_a.data());
+            } else {
+                rot_b.assign(second, second + k);
+                for (const auto& tr : entry->transforms) {
+                    double pv = rot_b[tr.pivot];
+                    for (int32_t j = 0; j < k; ++j) rot_b[j] -= pv * tr.change[j];
+                }
+                bl.gemv(true, k, pcols, 1.0, entry->projection.ptr(), rot_b.data(), 0.0, p_b.data());
+                out[r] = dot_n(pcols, p_a.data(), p_b.data());
+            }
+        }
+    }
+
+    for (int32_t r = 0; r < nrows; ++r) out[r] *= dur;
+}
+
+double FactoredPiece::partial_integral(const double* row_N, double dt) const {
+    if (dt <= 0.0) return 0.0;
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const int32_t k = static_cast<int32_t>(bf.active.size()) + 2;
+    std::vector<double> obs(k);
+    observe_row(row_N, obs.data());
+    std::lock_guard<std::mutex> lk(mtx_);
+    const Matrix& flow = ensure_inc_flow_locked();
+    IncrementMoments mom = increment_moments(flow, dt, false);
+    return dt * dot_n(k, obs.data(), mom.mean.data());
+}
+
+void FactoredPiece::partial_integrals(const double* row_N, const double* dts, int32_t count, double* out) const {
+    // int_0^dt zeta, zeta(s) = e^{F s} zeta0, zeta0 = [0; 1; 1] (increment_flow layout).  The first offset of an
+    // ascending run takes the moments of partial_integral (Gauss / doubling) and zeta(dt) from its exponential; each
+    // later offset continues by the augmented propagator of the step s:
+    //     d/dt [I; zeta] = [zeta; F zeta]  ->  [I; zeta](dt + s) = [I; zeta](dt) + P(s) [I; zeta](dt),
+    // P(s) = e^{A s} - I, cached for up to 4 step sizes per call (a step within 2 ulps of a cached one reuses it).
+    if (count <= 0) return;
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const int32_t k = static_cast<int32_t>(bf.active.size()) + 2;
+    const int32_t m = 2 * k;
+    std::vector<double> obs(k);
+    observe_row(row_N, obs.data());
+    Matrix flow;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        flow = ensure_inc_flow_locked();
+    }
+    const auto& bl = BlasLapack::instance();
+    // augmented state v = [I (k); zeta (k)]; rows 0..m-3 dynamic, the two constant zeta words last
+    Matrix A = Matrix::zeros(m, m);
+    for (int32_t i = 0; i < k; ++i) A(i, k + i) = 1.0;
+    for (int32_t r = 0; r < k - 2; ++r)
+        for (int32_t c = 0; c < k; ++c) A(k + r, k + c) = flow(r, c);
+    Matrix gen(m, m), genf(k, k);
+    std::vector<std::pair<double, Matrix>> steps;
+    std::vector<double> v(static_cast<size_t>(m), 0.0), dv(static_cast<size_t>(m), 0.0);
+    double dt_prev = -1.0;
+    for (int32_t i = 0; i < count; ++i) {
+        const double dt = dts[i];
+        if (dt <= 0.0) {
+            out[i] = 0.0;
+            dt_prev = -1.0;
+            continue;
+        }
+        const Matrix* P = nullptr;
+        if (dt_prev > 0.0 && dt > dt_prev) {
+            const double s = dt - dt_prev;
+            for (const auto& st : steps) {
+                if (std::abs(st.first - s) <= 2.0 * MACHINE_EPSILON * s) { P = &st.second; break; }
+            }
+            if (P == nullptr && steps.size() < 4) {
+                for (size_t e = 0; e < A.size(); ++e) gen.data[e] = A.data[e] * s;
+                auto Es = expm_e_top(gen, m - 2, 1.0, 0, TAYLOR_NORM_LIMIT, false);
+                steps.emplace_back(s, std::move(Es[0]));
+                P = &steps.back().second;
+            }
+        }
+        if (P != nullptr) {
+            bl.gemv(false, m - 2, m, 1.0, P->ptr(), v.data(), 0.0, dv.data());
+            for (int32_t q = 0; q < m - 2; ++q) v[q] += dv[q];
+        } else {
+            IncrementMoments mom = increment_moments(flow, dt, false);
+            for (int32_t q = 0; q < k; ++q) v[q] = dt * mom.mean[q];
+            for (size_t e = 0; e < flow.size(); ++e) genf.data[e] = flow.data[e] * dt;
+            auto Ez = expm_e_top(genf, k - 2, 1.0, 0, TAYLOR_NORM_LIMIT, false);
+            for (int32_t r = 0; r < k - 2; ++r) v[k + r] = Ez[0](r, k - 2) + Ez[0](r, k - 1);
+            v[2 * k - 2] = 1.0;
+            v[2 * k - 1] = 1.0;
+        }
+        dt_prev = dt;
+        out[i] = dot_n(k, obs.data(), v.data());
+    }
+}
+
+void FactoredPiece::output_values(
+    const double* row_N, const double* durations, const double* states_kxN,
+    int32_t count, double* out) const {
+    if (count <= 0) return;
+    const int32_t N = alg->M.rows;
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const int32_t k = static_cast<int32_t>(bf.active.size()) + 2;
+
+    std::vector<double> mags(count);
+    std::vector<int32_t> sens;
+    for (int32_t i = 0; i < count; ++i) {
+        const double* sp = states_kxN + static_cast<size_t>(i) * N;
+        double v = 0.0, m = 0.0;
+        for (int32_t j = 0; j < N; ++j) {
+            v += sp[j] * row_N[j];
+            m += std::abs(sp[j]) * std::abs(row_N[j]);
+        }
+        out[i] = v;
+        mags[i] = m;
+        if (m > 32.0 * std::abs(v)) sens.push_back(i);
+    }
+
+    if (sens.empty() || !g_refine_samples) return;
+
+    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
+    bool refined = false;
+    for (int32_t idx : sens) {
+        if (mags[idx] * sqrt_eps > std::abs(out[idx])) { refined = true; break; }
+    }
+
+    timers::Scoped tm_refine(timers::OUTVAL_REFINE);
+    std::vector<double> obs(k), aligned;
+    observe_row(row_N, obs.data());
+    Matrix flow_rot;
+    std::vector<CoordTransform> trs;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        output_basis_direct(obs.data(), k, refined, flow_rot, aligned, trs);
+    }
+
+    const int32_t n_top = std::max<int32_t>(0, k - 2);
+    if (n_top == 0) {
+        for (int32_t idx : sens) out[idx] = aligned[0];
+        return;
+    }
+
+    // y(dt) = aligned[k-2] + sum_r aligned[r] w_r(dt), w(dt) = (e^{F dt} - I) v on the top rows, v = e_{k-2} + e_{k-1}
+    // (the rows k-2, k-1 of the E-form vanish).  A sample whose dt follows the previous one by the step of an
+    // earlier pair (to 2 ulps) continues from it, w(dt + s) = w(dt) + G(s) [w(dt); 1; 1] with G(s) = e^{F s} - I;
+    // otherwise w(dt) comes from its own exponential.  Uniform sample grids then cost one exponential per step
+    // size instead of one per sample.
+    Matrix gen(k, k);
+    std::vector<double> w(static_cast<size_t>(n_top), 0.0), u(static_cast<size_t>(k), 1.0), dw(static_cast<size_t>(n_top));
+    std::vector<std::pair<double, Matrix>> steps;   // (step, G(step)) seen in this call
+    auto exp_top = [&](double tau) -> Matrix {
+        for (size_t e = 0; e < flow_rot.size(); ++e) gen.data[e] = flow_rot.data[e] * tau;
+        auto Es = expm_e_top(gen, n_top, 1.0, 0, TAYLOR_NORM_LIMIT, false);
+        return std::move(Es[0]);
+    };
+    const auto& bl = BlasLapack::instance();
+    double dt_prev = -1.0;
+    for (int32_t idx : sens) {
+        const double dt = durations[idx];
+        bool stepped = false;
+        if (dt_prev > 0.0 && dt > dt_prev) {
+            const double s = dt - dt_prev;
+            const Matrix* G = nullptr;
+            int32_t reps = 1;
+            for (const auto& st : steps) {
+                if (std::abs(st.first - s) <= 2.0 * MACHINE_EPSILON * s) { G = &st.second; break; }
+            }
+            if (G == nullptr) {
+                // a gap of m (<= 16) cached steps (sensitive samples interleaved with plain ones on a uniform grid)
+                for (const auto& st : steps) {
+                    const double mf = std::nearbyint(s / st.first);
+                    if (mf >= 2.0 && mf <= 16.0 && std::abs(s - mf * st.first) <= 4.0 * mf * MACHINE_EPSILON * s) {
+                        G = &st.second;
+                        reps = static_cast<int32_t>(mf);
+                        break;
+                    }
+                }
+            }
+            if (G == nullptr && steps.size() < 4) {
+                steps.emplace_back(s, exp_top(s));
+                G = &steps.back().second;
+            }
+            if (G != nullptr) {
+                for (int32_t rep = 0; rep < reps; ++rep) {
+                    for (int32_t r = 0; r < n_top; ++r) u[r] = w[r];
+                    bl.gemv(false, n_top, k, 1.0, G->ptr(), u.data(), 0.0, dw.data());
+                    for (int32_t r = 0; r < n_top; ++r) w[r] += dw[r];
+                }
+                stepped = true;
+            }
+        }
+        if (!stepped) {
+            if (dt > 0.0) {
+                Matrix E_top = exp_top(dt);
+                for (int32_t r = 0; r < n_top; ++r) w[r] = E_top(r, k - 2) + E_top(r, k - 1);
+            } else {
+                std::fill(w.begin(), w.end(), 0.0);
+            }
+        }
+        dt_prev = dt;
+        double acc = aligned[k - 2];
+        for (int32_t r = 0; r < n_top; ++r) {
+            if (aligned[r] != 0.0) acc += w[r] * aligned[r];
+        }
+        out[idx] = acc;
+    }
+}
+
+// ============================================================================
+// Recorder
+// ============================================================================
+Recorder::Recorder(std::shared_ptr<const CompiledNet> net_,
+                   std::shared_ptr<ConfigurationCache> cache_,
+                   std::vector<TriggerDef> triggers_,
+                   std::vector<double> sample_times,
+                   bool store_integrals_,
+                   int32_t piece_steps_full_,
+                   bool canonical_peaks_)
+    : net(std::move(net_)),
+      cache(std::move(cache_)),
+      triggers(std::move(triggers_)),
+      ts(std::move(sample_times)),
+      store_integrals(store_integrals_),
+      piece_steps_full(piece_steps_full_),
+      canonical_peaks(canonical_peaks_) {}
+
+void Recorder::set_audit_info(const std::vector<double>& viq, bool has_viq, bool near_ideal_) {
+    viq_audit = viq;
+    has_viq_audit = has_viq;
+    near_ideal = near_ideal_;
+}
+
+void Recorder::on_begin(double t0_, double t1_, const double* z0_, const ConfigKey& key0_,
+                        const int32_t* gv0_, const ConfigKey* key_prev) {
+    t0 = t0_;
+    t1 = t1_;
+    const int32_t N = net->N;
+    const int32_t ngates = static_cast<int32_t>(net->gate_names.size());
+    z0.assign(z0_, z0_ + N);
+    z1 = z0;
+    key_start = key0_;
+    final_key = key0_;
+    if (gv0_ && ngates > 0) gv0.assign(gv0_, gv0_ + ngates);
+    else gv0.clear();
+    gv_end = gv0;
+    ip = 0;
+    pieces.clear();
+    samples.clear();
+    events.clear();
+    irr_.clear();
+
+    if (cache && net->nd > 0) {
+        auto a = cache->lookup(key0_);
+        const auto& bl = BlasLapack::instance();
+        std::vector<double> iv(net->nd, 0.0);
+        bl.gemv(false, net->nd, N, 1.0, a->Ydi.ptr(), z0_, 0.0, iv.data());
+        for (int32_t di = 0; di < net->nd; ++di) {
+            int32_t qrow = net->d_q_out_row[di];
+            if (net->d_xq[di] >= 0 && qrow >= 0) {
+                double qv = dot_n(N, a->Y.row(qrow), z0_);
+                if (qv > 0.0 && iv[di] < 0.0) {
+                    irr_.emplace(di, IrrTrack{t0_, 0.0});
+                }
+            }
+        }
+    }
+    if (key_prev && *key_prev != key0_ && cache) {
+        auto a_old = cache->lookup(*key_prev);
+        on_event(t0_, true, a_old, *key_prev, key0_, z0_, nullptr, gv0.empty() ? nullptr : gv0.data(), {});
+    }
+}
+
+bool Recorder::needs_step_grid(int32_t K, double /*t_a*/, double t_b) const {
+    if (ip >= ts.size() || ts[ip] >= t_b) return false;
+    return K <= piece_steps_full && K <= 2048;
+}
+
+void Recorder::on_piece(
+    const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
+    double t_a, double t_b, const double* z_a, const double* z_b,
+    const double* Zg_or_null, int32_t ksteps,
+    const std::vector<int32_t>& /*path*/) {
+    int32_t cl = canonical_peaks ? cache->options().levels : 0;
+    int32_t cc = canonical_peaks ? cache->options().chunk : 0;
+    // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
+    // queries fetch it from the cache again (SimResult::get_piece_dyn)
+    auto p = std::make_shared<FactoredPiece>(net, a, canonical_peaks ? d : std::shared_ptr<const Dyn>(),
+                                             t_a, t_b, z_a, z_b, d->h, canonical_peaks, cl, cc);
+    p->dyn_weak = d;
+    pieces.push_back(p);
+
+    for (auto& kv : irr_) {
+        kv.second.charge += p->lin_one(a->Ydi.row(kv.first));
+    }
+
+    auto it_end = std::lower_bound(ts.begin() + static_cast<ptrdiff_t>(ip), ts.end(), t_b);
+    size_t i1 = static_cast<size_t>(it_end - ts.begin());
+    if (i1 <= ip) return;
+
+    const int32_t nsamp = static_cast<int32_t>(i1 - ip);
+    const int32_t n = net->n;
+    const int32_t N = net->N;
+    const double h = d->h;
+    const int32_t L = d->L;
+    const auto& bl = BlasLapack::instance();
+
+    SampleBlock blk;
+    blk.aid = a->id;
+    blk.alg = a;
+    blk.piece_idx = static_cast<int32_t>(pieces.size()) - 1;
+    blk.t.assign(ts.begin() + static_cast<ptrdiff_t>(ip), ts.begin() + static_cast<ptrdiff_t>(i1));
+    blk.Z.resize(nsamp, N);
+    blk.has_Ic = store_integrals;
+    if (store_integrals) blk.Ic.assign_zeros(nsamp, N);
+
+    std::shared_ptr<const std::vector<Matrix>> ps_ptr;
+    if (store_integrals) ps_ptr = d->get_first_integrals(a->M);
+
+    if (Zg_or_null != nullptr) {
+        // Fast uniform grid lookup + dyadic sub-steps
+        std::vector<double> cs;
+        if (store_integrals) {
+            cs.resize(static_cast<size_t>(ksteps + 1) * N);
+            for (int32_t j = 0; j < N; ++j) cs[j] = Zg_or_null[j];
+            for (int32_t r = 1; r <= ksteps; ++r) {
+                const double* pr = Zg_or_null + static_cast<size_t>(r) * N;
+                const double* prev = cs.data() + static_cast<size_t>(r - 1) * N;
+                double* cur = cs.data() + static_cast<size_t>(r) * N;
+                for (int32_t j = 0; j < N; ++j) cur[j] = prev[j] + pr[j];
+            }
+        }
+        std::vector<double> inc_n(n), int_n(n);
+        for (int32_t s = 0; s < nsamp; ++s) {
+            double dl = blk.t[s] - t_a;
+            int32_t k = std::clamp(static_cast<int32_t>(std::floor(dl / h)), 0, ksteps);
+            double fr = std::clamp((dl - static_cast<double>(k) * h) / h, 0.0, 1.0 - 1e-16);
+            double* zr = blk.Z.row(s);
+            std::memcpy(zr, Zg_or_null + static_cast<size_t>(k) * N, static_cast<size_t>(N) * sizeof(double));
+            if (store_integrals && k > 0) {
+                double* ir = blk.Ic.row(s);
+                const double* cprev = cs.data() + static_cast<size_t>(k - 1) * N;
+                if (n > 0) bl.gemv(false, n, N, 1.0, (*ps_ptr)[0].ptr(), cprev, 0.0, ir);
+                for (int32_t j = n; j < N; ++j) ir[j] = h * cprev[j];
+            }
+            for (int32_t l = 1; l <= L; ++l) {
+                fr *= 2.0;
+                if (fr >= 1.0) {
+                    fr -= 1.0;
+                    if (store_integrals) {
+                        double* ir = blk.Ic.row(s);
+                        double tl = h * std::ldexp(1.0, -l);
+                        if (n > 0) {
+                            bl.gemv(false, n, N, 1.0, (*ps_ptr)[l].ptr(), zr, 0.0, int_n.data());
+                            for (int32_t j = 0; j < n; ++j) ir[j] += int_n[j];
+                        }
+                        for (int32_t j = n; j < N; ++j) ir[j] += tl * zr[j];
+                    }
+                    if (n > 0) {
+                        bl.gemv(false, n, N, 1.0, d->E(l).ptr(), zr, 0.0, inc_n.data());
+                        for (int32_t j = 0; j < n; ++j) zr[j] += inc_n[j];
+                    }
+                }
+                if (fr <= 0.0) break;
+            }
+        }
+    } else {
+        // Large-span fast path without step grid: advance cursor analytically via binary exponentiation!
+        int64_t k_max = std::max<int64_t>(0, static_cast<int64_t>(std::floor((t_b - t_a) / h)));
+        int64_t k_cur = 0;
+        std::vector<double> z_k(z_a, z_a + N);
+        std::vector<double> I_k(N, 0.0);
+        std::vector<double> inc_n(n), int_n(n);
+        const Matrix* psi0_ptr = (store_integrals && ps_ptr && !ps_ptr->empty()) ? &(*ps_ptr)[0] : nullptr;
+
+        for (int32_t s = 0; s < nsamp; ++s) {
+            double dl = blk.t[s] - t_a;
+            int64_t ks = std::clamp<int64_t>(static_cast<int64_t>(std::floor(dl / h)), 0, k_max);
+            double fr = std::clamp((dl - static_cast<double>(ks) * h) / h, 0.0, 1.0 - 1e-16);
+            if (ks > k_cur) {
+                advance_steps_with_integral(bl, n, N, h, d->E_top[0], psi0_ptr,
+                                            ks - k_cur, z_k.data(), z_k.data(),
+                                            store_integrals ? I_k.data() : nullptr);
+                k_cur = ks;
+            }
+            double* zr = blk.Z.row(s);
+            std::memcpy(zr, z_k.data(), static_cast<size_t>(N) * sizeof(double));
+            if (store_integrals) {
+                std::memcpy(blk.Ic.row(s), I_k.data(), static_cast<size_t>(N) * sizeof(double));
+            }
+            for (int32_t l = 1; l <= L; ++l) {
+                fr *= 2.0;
+                if (fr >= 1.0) {
+                    fr -= 1.0;
+                    if (store_integrals) {
+                        double* ir = blk.Ic.row(s);
+                        double tl = h * std::ldexp(1.0, -l);
+                        if (n > 0) {
+                            bl.gemv(false, n, N, 1.0, (*ps_ptr)[l].ptr(), zr, 0.0, int_n.data());
+                            for (int32_t j = 0; j < n; ++j) ir[j] += int_n[j];
+                        }
+                        for (int32_t j = n; j < N; ++j) ir[j] += tl * zr[j];
+                    }
+                    if (n > 0) {
+                        bl.gemv(false, n, N, 1.0, d->E(l).ptr(), zr, 0.0, inc_n.data());
+                        for (int32_t j = 0; j < n; ++j) zr[j] += inc_n[j];
+                    }
+                }
+                if (fr <= 0.0) break;
+            }
+        }
+    }
+
+    samples.push_back(std::move(blk));
+    ip = i1;
+}
+
+void Recorder::on_event(
+    double t, bool is_gate, const std::shared_ptr<const Alg>& a_old,
+    const ConfigKey& key_old, const ConfigKey& key_new, const double* z,
+    const int32_t* gv_old_or_null, const int32_t* gv_new,
+    const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) {
+    auto a_new = cache->lookup(key_new);
+    const int32_t n = net->n;
+    const int32_t N = net->N;
+    const int32_t nsw = net->nsw;
+    const int32_t nd = net->nd;
+    const int32_t ns = nsw + nd;
+    const auto& bl = BlasLapack::instance();
+
+    RecordedEvent ev;
+    ev.t = t;
+    ev.kind = is_gate ? "gate" : "state";
+    ev.piece_idx = static_cast<int32_t>(pieces.size());
+
+    for (int32_t j = 0; j < ns; ++j) {
+        if (key_old[j] != key_new[j]) {
+            ev.changes.push_back({net->swl_names[j], key_old[j], key_new[j]});
+        }
+    }
+    for (int32_t c = 0; c < net->ncq; ++c) {
+        int32_t jj = nsw + nd + c;
+        if (key_old[jj] != key_new[jj]) {
+            ev.changes.push_back({net->cq_els[c].name, key_old[jj], key_new[jj]});
+        }
+    }
+    for (int32_t j = 0; j < net->nmode(); ++j) {
+        int32_t jj = net->moff() + j;
+        if (key_old[jj] != key_new[jj]) {
+            ev.changes.push_back({net->seg[j].name, key_old[jj], key_new[jj]});
+        }
+    }
+    if (gv_old_or_null && gv_new) {
+        for (size_t gi = 0; gi < net->gate_names.size(); ++gi) {
+            if (gv_old_or_null[gi] != gv_new[gi]) {
+                ev.changes.push_back({"gate:" + net->gate_names[gi], gv_old_or_null[gi], gv_new[gi]});
+            }
+        }
+    }
+
+    ev.triggered.reserve(triggered_ke.size());
+    for (const auto& ke : triggered_ke) {
+        std::string ename;
+        if (ke.first == EV_DON || ke.first == EV_DOFF || ke.first == EV_QOFF || ke.first == EV_IRR) {
+            if (ke.second >= 0 && ke.second < nd) ename = net->d_names[ke.second];
+        } else if (ke.first == EV_CQUP || ke.first == EV_CQDN) {
+            if (ke.second >= 0 && ke.second < net->ncq) ename = net->cq_els[ke.second].name;
+        } else if (is_mode_event(ke.first)) {
+            if (ke.second >= 0 && ke.second < net->nmode()) ename = net->seg[ke.second].name;
+        } else if (ke.second >= 0 && ke.second < static_cast<int32_t>(triggers.size())) {
+            ename = triggers[ke.second].name;
+        }
+        ev.triggered.emplace_back(event_kind_name(ke.first), std::move(ename));
+    }
+
+    if (ns > 0) {
+        ev.v_before.resize(ns);
+        ev.i_before.resize(ns);
+        ev.v_after.resize(ns);
+        ev.i_after.resize(ns);
+        ev.didt_before.resize(ns);
+        ev.dvdt_before.resize(ns);
+
+        std::vector<double> fo(N, 0.0);
+        if (n > 0) bl.gemv(false, n, N, 1.0, a_old->M_top.ptr(), z, 0.0, fo.data());
+        for (int32_t j = 0; j < ns; ++j) {
+            int32_t vr = net->swl_vrow[j];
+            int32_t ir = net->swl_irow[j];
+            ev.v_before[j] = dot_n(N, a_old->Y.row(vr), z);
+            ev.i_before[j] = dot_n(N, a_old->Y.row(ir), z);
+            ev.v_after[j] = dot_n(N, a_new->Y.row(vr), z);
+            ev.i_after[j] = dot_n(N, a_new->Y.row(ir), z);
+            ev.didt_before[j] = dot_n(N, a_old->Y.row(ir), fo.data());
+            ev.dvdt_before[j] = dot_n(N, a_old->Y.row(vr), fo.data());
+        }
+    }
+
+    for (int32_t di = 0; di < nd; ++di) {
+        int32_t qrow = net->d_q_out_row[di];
+        if (net->d_xq[di] >= 0 && qrow >= 0) {
+            double qv = dot_n(N, a_new->Y.row(qrow), z);
+            double iv = dot_n(N, a_new->Ydi.row(di), z);
+            if (qv > 0.0 && iv < 0.0) {
+                irr_.emplace(di, IrrTrack{t, 0.0});
+            }
+        }
+    }
+
+    for (const auto& ke : triggered_ke) {
+        if (ke.first == EV_IRR) {
+            irr_.emplace(ke.second, IrrTrack{t, 0.0});
+        } else if (ke.first == EV_QOFF) {
+            auto it = irr_.find(ke.second);
+            if (it != irr_.end()) {
+                ev.qrr.push_back({net->d_names[ke.second], -it->second.charge, t - it->second.t_start});
+                irr_.erase(it);
+            } else {
+                ev.qrr.push_back({net->d_names[ke.second], 0.0, 0.0});
+            }
+        }
+    }
+
+    events.push_back(std::move(ev));
+}
+
+void Recorder::on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) {
+    t1 = t;
+    const int32_t N = net->N;
+    z1.assign(z, z + N);
+    final_key = key;
+    if (gv && !net->gate_names.empty()) {
+        gv_end.assign(gv, gv + net->gate_names.size());
+    }
+}
+
+} // namespace pwlsim

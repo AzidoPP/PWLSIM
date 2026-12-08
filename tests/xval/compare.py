@@ -1,0 +1,317 @@
+"""Convergence experiments, period settling and metric verdicts."""
+import csv
+import math
+from dataclasses import replace
+
+import numpy as np
+import pwlx.netlist as N
+
+from .metrics import delta,engine_metrics,event_comparison,from_table,phase_mesh,read_names
+from .probes import readouts
+from . import solvers
+
+
+def restart(deck,table):
+    updated=[]
+    for e in deck.elements:
+        signal=e.name+(".v" if e.kind=="c" else ".i")
+        if e.kind in ("c","l") and signal in table.y:
+            val=table.y[signal][-1]
+            e=replace(e,params=tuple((dict(e.params)|{"ic":float(val)}).items()))
+        updated.append(e)
+    return replace(deck,elements=tuple(updated))
+
+
+def ac_bundle(deck,writer,solver,exe,folder,probes,**options):
+    """Independent one-frequency jobs preserve arbitrary LIST order and multiplicity."""
+    freqs=[]; columns={p.name:[] for p in probes}
+    for j,(f,text) in enumerate(N.write_frequency_decks(deck,writer)):
+        tab=solver(exe,folder/str(j),text,probes,**options)
+        index=np.argmin(abs(tab.t-f))
+        if abs(tab.t[index]/f-1)>1e-9:raise ValueError("external single-frequency point missing")
+        freqs.append(f)
+        for n,values in columns.items():values.append(tab.y[n][index])
+    return solvers.Table(np.array(freqs),{n:np.array(v) for n,v in columns.items()},tab.detail)
+
+
+def observe(case,exe,tool,folder,names):
+    d=(case.ng_deck if tool=="ngspice" else None) or case.external or case.deck
+    ac=d.analysis.kind=="ac"; steady=d.analysis.kind=="steady"
+    T=(d.period if steady else d.analysis.values[0]) if not ac else 1.
+    exported,probes=readouts(d,names)
+    if case.tag=="D01":
+        from pwlx.netlist.deck import Device
+        from .probes import Probe
+        sense=next(p.channel for p in probes if p.name=="transfer3.i")
+        filtered="xvmean"
+        exported=replace(exported,elements=(*exported.elements,
+            Device(d.pos,"g","Gmean",("0",filtered,sense,"0"),(1.,)),
+            Device(d.pos,"r","Rmean",(filtered,"0"),(1.,)),
+            Device(d.pos,"c","Cmean",(filtered,"0"),(T,))))
+        probes.append(Probe("Cmean.v",filtered))
+    prior=None
+    cycles=16 if steady else 1
+    steps=case.points
+    history=[]
+    backup=None
+    if ac:
+        levels=2
+    elif tool=="simplis":
+        levels=4
+    else:
+        levels=(8 if case.name=="psfb-rectifier" else 7 if case.group=="periodic" else
+                6 if case.name.startswith(("peak-","bridge-filter","llc-above","class-e-")) else 5)
+    for level in range(levels):
+        sub=folder/(tool+str(level))
+        total=0; block=None; tail=0.
+        if case.external or (case.ng_deck and tool=="ngspice"):
+            original={e.name:e for e in case.deck.elements}
+            ds=[]
+            for e in exported.elements:
+                if case.name=="class-e-exact-q8" and e.kind=="s":
+                    e=replace(e,params=tuple((dict(e.params)|{"ron":.001/2**level}).items()))
+                if e.kind=="d" and e.name in original and dict(original[e.name].params)["ron"]==0:
+                    e=replace(e,params=tuple((dict(e.params)|{"ron":max(1e-6,2e-6/2**level)}).items()))
+                if case.tag=="D01" and tool=="ngspice" and e.form=="pulse":
+                    lo,hi,td,_,_,width,Tp=next(v.values for v in d.elements if v.name==e.name)
+                    edge=2e-5*Tp/2**level
+                    e=replace(e,values=(lo,hi,td-edge/2,edge,edge,width-edge,Tp))
+                if case.ng_deck and tool=="ngspice" and e.form=="pulse":
+                    lo,hi,td,_,_,width,Tp=next(v.values for v in d.elements if v.name==e.name)
+                    edge=2e-5*Tp/2**level
+                    e=replace(e,values=(lo,hi,max(0.,td-edge/2),edge,edge,width-edge,Tp))
+                ds.append(e)
+            exported=replace(exported,elements=tuple(ds))
+        if tool=="ngspice":
+            while True:
+                total+=cycles
+                start=(cycles-3)*T if steady else 0.
+                end=cycles*T
+                target=exported
+                try:
+                    text=N.write_ngspice(target,tran_stop=end if steady else None,clock_edge_fraction=2e-5/2**level)
+                except N.ExportError:
+                    if not ac or d.analysis.mode!="list":raise
+                    table=ac_bundle(target,N.write_ngspice,solvers.ngspice,exe,sub,probes,level=level)
+                    break
+                if case.transform:text=case.transform(text,tool)
+                options=dict(step=None if ac else min(d.period or T,T)/steps,end=end,start=start,level=level,
+                             active=any(e.kind in ("s","w","d","a") for e in d.elements))
+                dest=sub/str(total)
+                try:
+                    table=solvers.ngspice(exe,dest,text,probes,**options)
+                except (ValueError,TimeoutError) as first_failure:
+                    try:
+                        table=solvers.ngspice(exe,dest/"trap",text,probes,method="trap",**options)
+                    except ValueError as second_failure:
+                        if backup is None:
+                            if prior is None:raise
+                            return prior,{k:math.nan for k in prior.values},history,math.inf,(
+                                f"refinement stopped without a second curve: {second_failure}"),prior_tail
+                        obs,change,hist,st,detail,settle=backup
+                        return obs,change,hist,st,f"refinement stopped: {second_failure}",settle
+                    table.detail="trapezoidal retry: "+str(first_failure)
+                if not steady:
+                    break
+                phases=phase_mesh(T)[::8]
+                settles=[]; last={}
+                for n in names:
+                    if n!=case.probe and n not in [e.name+s for e in d.elements for s in
+                        ((".i",) if e.kind=="l" else (".v",) if e.kind in ("c","cq") else ())]:
+                        continue
+                    waves=[np.interp(phases+(cycles-k)*T,table.t,table.y[n]) for k in (3,2,1)]
+                    scale=max(np.max(np.abs(waves)),1e-12)
+                    settles.extend(delta(i,j)/scale for i,j in zip(waves,waves[1:]))
+                    last[n]=waves[-1]
+                    if block is not None:settles.append(delta(block[n],waves[-1])/scale)
+                exported=restart(exported,table)
+                closure=max(settles,default=0.)
+                if block is not None and closure <= 2e-5:
+                    tail=closure
+                    break
+                block=last
+                if total>=(256 if case.tag=="D01" else 2048):
+                    tail=closure
+                    break
+            start=(cycles-1)*T if steady else 0.
+        else:
+            options=dict(npt=2001*2**level,conv=1e-10 if level==0 else 1e-12)
+            try:
+                text=N.write_simplis(exported)
+            except N.ExportError:
+                if not ac or d.analysis.mode!="list":raise
+                table=ac_bundle(exported,N.write_simplis,solvers.simplis,exe,sub,probes,**options)
+            else:
+                if case.transform:text=case.transform(text,tool)
+                table=solvers.simplis(exe,sub,text,probes,**options)
+            start=0.
+        current=from_table(d,table,names,T,start)
+        if case.tag=="D01":
+            # R=1, C=T: integrate input = T*delta(Vfilter) + integral(Vfilter).
+            current.values["transfer3.i","avg"]=current.values["Cmean.v","avg"]+(
+                table.y["Cmean.v"][-1]-np.interp(start,table.t,table.y["Cmean.v"]))
+            current.values={k:v for k,v in current.values.items() if k[0]!="Cmean.v"}
+        if case.tag=="D07":
+            edge=.25
+            ids=np.where((table.t>edge+.001)&(table.y["D.i"]>-.30))[0]
+            if len(ids)==0:raise ValueError("diode release missing")
+            j=ids[0]; release=(table.t[j]+table.t[j-1])/2
+            t=table.t[(table.t>edge+1e-9)&(table.t<release)]
+            v=np.interp(t,table.t,table.y["D.i"])
+            current.values["D.i","trr"]=release-edge
+            current.values["D.i","Qrr"]=-np.trapz(np.r_[v[0],v,v[-1]],np.r_[edge,t,release])
+        history.append(f"{steps if tool=='ngspice' else 2001*2**level}/{total if steady and tool=='ngspice' else 1}")
+        if prior is not None:
+            changes={k:delta(v,prior.values[k]) for k,v in current.values.items()}
+            if not ac:
+                resolution=2*T/(2001*2**level if tool=="simplis" else steps)
+                eq,timing,_,_=event_comparison(current.events,prior.events,T,resolution)
+                current.event_bar=resolution/T+(timing if eq else math.inf)
+            # Test refinement on measured states and principal output. Instantaneous
+            # commutation probes are evaluated separately with event-time brackets.
+            required={case.probe,*[e.name+(".i" if e.kind=="l" else ".q" if e.kind=="cq" else ".v")
+                                    for e in d.elements if e.kind in ("l","c","cq")]}
+            state_names={e.name+(".i" if e.kind=="l" else ".v" if e.kind=="c" else ".q")
+                         for e in d.elements if e.kind in ("l","c","cq") or e.kind=="d" and "tau" in dict(e.params)}
+            stable=max((v/max(current.scales[n],1e-18) for (n,q),v in changes.items() if n in required
+                        and (q!="end" or n in state_names or (n,q) in case.theory)),default=0.)
+            backup=current,changes,list(history),stable,table.detail,tail
+            si_stable=all(v<=3e-6*max(current.scales[n],1e-30) for (n,q),v in changes.items()
+                          if q not in ("trr","Qrr","end"))
+            if ac or (tool=="simplis" and si_stable) or (tool=="ngspice" and stable<=3e-5 and tail<=2e-5) or level==levels-1:
+                return current,changes,history,stable,table.detail,tail
+        prior=current; prior_tail=tail; steps*=2
+        if steady and tool=="ngspice":cycles=8
+    raise AssertionError("refinement requires two runs")
+
+
+def _save_waves(path,values):
+    """Full-precision copy of every metric (waves and phasors included) for the cross-tool judge."""
+    np.savez_compressed(path,**{f"{n}|{q}":np.asarray(v) for (n,q),v in values.items()})
+
+
+def tool_settings(tool,case,iters,notes):
+    """Solver, tolerances, threshold and the r_on used for an ideal (r_on=0) diode, as run."""
+    if tool=="plecs":
+        return notes
+    level=len(iters)-1
+    d=(case.ng_deck if tool=="ngspice" else None) or case.external or case.deck
+    ideal=[e.name for e in case.deck.elements if e.kind=="d" and dict(e.params).get("ron")==0]
+    ron=f"ideal diode ron={max(1e-6,2e-6/2**level):g}" if ideal and (case.external or case.ng_deck) else "no ideal diode"
+    if tool=="ngspice":
+        active=any(e.kind in ("s","w","d","a") for e in d.elements)
+        rel=(1.6e-5 if active else 1e-8)/2**level
+        method="trap retry" if notes.startswith("trapezoidal retry") else "gear2"
+        return f"ngspice {method} reltol={rel:g} abstol={rel*1e-6:g} vntol={rel*.01:g} grid={iters[-1]}; {ron}"
+    pts=2001*2**level
+    return f"SIMPLIS POP conv={1e-10 if level==0 else 1e-12:g} npt={pts}; {ron}"
+
+
+def compact(value):
+    a=np.atleast_1d(value)
+    if np.iscomplexobj(a):
+        return "|".join(f"{v.real:.12g}{v.imag:+.12g}j" for v in a)
+    return "|".join(f"{v:.12g}" for v in a) if len(a)<=12 else f"maxabs={max(abs(a)):.12g}"
+
+
+def compare(case,tools,folder,engine_tag="engine"):
+    """engine_tag != "engine": a second engine route (other backend); its values go to <tag>_values.npz and
+    its status to summary[<tag>], so the primary engine record is untouched when run directories are merged."""
+    folder.mkdir(parents=True,exist_ok=True)
+    d=case.deck; ac=d.analysis.kind=="ac"
+    span=(1. if ac else d.period if d.analysis.kind=="steady" else d.analysis.values[0])
+    names=list(case.names or dict.fromkeys([*read_names(d,case.probe),*case.extra]))
+    summary=dict(group=case.group,case=case.name,triage=case.tag,span=span,engine="",ngspice="",simplis="")
+    rows=[]; refs={}
+    try:
+        res=case.native() if case.native else N.simulate(d,nsamp=384)
+        eng=engine_metrics(d,res,names,span); summary["engine"]="ok"
+        if not getattr(res,"info",{}).get("complementarity",{}).get("ok",True):
+            summary["engine"]="invalid-orbit"
+        if case.tag=="D07":
+            release=next(e for e in res.switching("D") if not e["new"])
+            eng.values["D.i","Qrr"]=release["Qrr"];eng.values["D.i","trr"]=release["t_rr"]
+    except Exception as exc:
+        eng=None; summary["engine"]=f"{type(exc).__name__}: {exc}"
+    if eng:
+        _save_waves(folder/f"{engine_tag}_values.npz",eng.values)
+    if case.theory and engine_tag=="engine":
+        _save_waves(folder/"theory_values.npz",case.theory)
+    if eng and not ac:
+        summary[engine_tag+"_raw_events"]=str(eng.events)
+    if engine_tag!="engine":
+        summary[engine_tag]=summary.pop("engine")
+        return summary,[]
+    for tool,exe in tools.items():
+        if exe is None:
+            summary[tool]="SKIP executable absent"; continue
+        if isinstance(exe,str):
+            summary[tool]=exe; continue
+        try:
+            if tool=="plecs":
+                from . import plecs
+                obs,diffs,iters,selferr,notes,tail=plecs.observe(case,exe,folder,names)
+            else:
+                obs,diffs,iters,selferr,notes,tail=observe(case,exe,tool,folder,names)
+            summary[tool]="ok"; summary[tool+"_refinement"]=",".join(iters)
+            summary[tool+"_self"]=selferr; summary[tool+"_notes"]=notes
+            summary[tool+"_settling"]=tail
+            if tool in ("ngspice","plecs") and (selferr>3e-5 or tail>2e-5 or notes.startswith("refinement stopped")):
+                summary[tool]="uncertified"
+            settings=tool_settings(tool,case,iters,notes)
+            summary[tool+"_settings"]=settings
+            refs[tool]=obs
+            _save_waves(folder/f"{tool}_values.npz",obs.values)
+            for k,v in obs.values.items():
+                name,metric=k
+                scale=max(obs.scales[name],1e-30)
+                if metric in ("trr","Qrr"):scale=max(float(abs(v)),1e-30)
+                if metric=="end" and not ((name,metric) in case.theory or name in
+                    {e.name+(".i" if e.kind=="l" else ".v" if e.kind=="c" else ".q")
+                     for e in d.elements if e.kind in ("l","c","cq") or e.kind=="d" and "tau" in dict(e.params)}):
+                    continue
+                eps={"simplis":1e-6,"plecs":1e-12}.get(tool,3e-11)
+                bar=2*diffs[k]+(eps+tail)*scale
+                err=delta(v,eng.values[k]) if eng else math.nan
+                ref=case.theory.get(k)
+                uncertified=tool in ("ngspice","plecs") and (diffs[k]/scale>3e-5 or tail>2e-5 or
+                                                notes.startswith("refinement stopped"))
+                rows.append(dict(group=case.group,case=case.name,signal=name,quantity=metric,tool=tool,
+                              engine=compact(eng.values[k]) if eng else "",external=compact(v),
+                              theory=compact(ref) if ref is not None else "",scale=scale,abs_error=err,
+                              relative=err/scale,self_delta=diffs[k]/scale,bar=bar/scale,
+                              reference_status="uncertified" if uncertified else "measured",
+                              theory_ext=delta(ref,v)/scale if ref is not None else "",
+                              theory_engine=delta(ref,eng.values[k])/scale if ref is not None and eng else "",
+                              verdict="engine-error" if not eng else "unresolved" if uncertified else
+                                      "within" if err<=bar else "above",settings=settings))
+                if metric in ("wave","phasor"):
+                    anchor=eng.values[k] if eng else ref
+                    if anchor is not None:
+                        j=int(np.argmax(abs(np.asarray(v)-anchor)))
+                        from pwlx.netlist.grids import grid
+                        axis=phase_mesh(span) if metric=="wave" else grid(d.analysis.mode,d.analysis.values,d.analysis.pos)
+                        rows[-1].update(worst_coordinate=float(axis[j]),external_at_worst=compact(v[j]),
+                                        anchor_at_worst=compact(np.broadcast_to(anchor,np.shape(v))[j]))
+            if not ac and (obs.events or (eng and eng.events) or any(e.kind in ("d","s","w","cq") for e in d.elements)):
+                resolution=2*span/int(iters[-1].split("/")[0])
+                ok,err,left,right=event_comparison(eng.events if eng else [],obs.events,span,resolution)
+                summary[tool+"_events"]=("same" if ok else "different") if eng else "engine-error"
+                summary[tool+"_event_time"]=err; summary[tool+"_event_trace"]=right
+                summary[tool+"_event_bar"]=obs.event_bar
+                summary[tool+"_engine_trace"]=left
+        except Exception as exc:
+            summary[tool]=f"{type(exc).__name__}: {exc}"
+    if "simplis" in refs and "ngspice" in refs:
+        for row in rows:
+            k=row["signal"],row["quantity"]
+            if k in refs["simplis"].values and k in refs["ngspice"].values:
+                row["external_difference"]=delta(refs["simplis"].values[k],refs["ngspice"].values[k])/row["scale"]
+    return summary,rows
+
+
+def save(path,rows):
+    if rows:
+        with path.open("w",newline="",encoding="utf-8") as f:
+            wr=csv.DictWriter(f,fieldnames=list(dict.fromkeys(k for row in rows for k in row)))
+            wr.writeheader();wr.writerows(rows)

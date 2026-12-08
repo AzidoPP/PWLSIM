@@ -1,0 +1,590 @@
+Plecs {
+  Name          "xv_stepped_buck"
+  Version       "4.7"
+  CircuitModel  "ContStateSpace"
+  StartTime     "0"
+  TimeSpan      "2.0000000000000002e-05"
+  Solver        "radau"
+  RelTol        "1e-10"
+  AbsTol        "-1"
+  Refine        "1"
+  InitialState  "1"
+  ZCStepSize    "1.0000000000000001e-09"
+  TurnOnThreshold "0"
+  Terminal {
+    Type          Output
+    Index         "1"
+  }
+  Terminal {
+    Type          Output
+    Index         "2"
+  }
+  Terminal {
+    Type          Output
+    Index         "3"
+  }
+  Terminal {
+    Type          Output
+    Index         "4"
+  }
+  Terminal {
+    Type          Output
+    Index         "5"
+  }
+  Terminal {
+    Type          Output
+    Index         "6"
+  }
+  Terminal {
+    Type          Output
+    Index         "7"
+  }
+  Schematic {
+    Location      [0, 53; 4770, 1250]
+    ZoomFactor    1
+    SliderPosition [0, 0]
+    ShowBrowser   off
+    BrowserWidth  100
+    Component {
+      Type          DCVoltageSource
+      Name          "vin"
+      Show          on
+      Position      [150, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "V"
+        Value         "12.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ammeter
+      Name          "Am_xleg_supper"
+      Show          on
+      Position      [335, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Mosfet
+      Name          "xleg_supper"
+      Show          on
+      Position      [520, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Ron"
+        Value         "0.125"
+        Show          off
+      }
+      Parameter {
+        Variable      "s_init"
+        Value         "1"
+        Show          off
+      }
+    }
+    Component {
+      Type          PulseGenerator
+      Name          "aux4"
+      Show          on
+      Position      [705, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Hi"
+        Value         "1.0"
+        Show          off
+      }
+      Parameter {
+        Variable      "Lo"
+        Value         "0.0"
+        Show          off
+      }
+      Parameter {
+        Variable      "f"
+        Value         "49999.99999999999"
+        Show          off
+      }
+      Parameter {
+        Variable      "DutyCycle"
+        Value         "0.375"
+        Show          off
+      }
+      Parameter {
+        Variable      "Delay"
+        Value         "0.0"
+        Show          off
+      }
+      Parameter {
+        Variable      "DataType"
+        Value         "10"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ammeter
+      Name          "Am_xleg_slower"
+      Show          on
+      Position      [890, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Mosfet
+      Name          "xleg_slower"
+      Show          on
+      Position      [1075, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Ron"
+        Value         "0.125"
+        Show          off
+      }
+      Parameter {
+        Variable      "s_init"
+        Value         "0"
+        Show          off
+      }
+    }
+    Component {
+      Type          PulseGenerator
+      Name          "aux7"
+      Show          on
+      Position      [1260, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Hi"
+        Value         "1.0"
+        Show          off
+      }
+      Parameter {
+        Variable      "Lo"
+        Value         "0.0"
+        Show          off
+      }
+      Parameter {
+        Variable      "f"
+        Value         "49999.99999999999"
+        Show          off
+      }
+      Parameter {
+        Variable      "DutyCycle"
+        Value         "0.625"
+        Show          off
+      }
+      Parameter {
+        Variable      "Delay"
+        Value         "7.500000000000001e-06"
+        Show          off
+      }
+      Parameter {
+        Variable      "DataType"
+        Value         "10"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ammeter
+      Name          "Am_l1"
+      Show          on
+      Position      [1445, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Inductor
+      Name          "l1"
+      Show          on
+      Position      [1630, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "L"
+        Value         "0.0001"
+        Show          off
+      }
+      Parameter {
+        Variable      "i_init"
+        Value         "0.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Capacitor
+      Name          "c1"
+      Show          on
+      Position      [1815, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "C"
+        Value         "1e-05"
+        Show          off
+      }
+      Parameter {
+        Variable      "v_init"
+        Value         "0.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Resistor
+      Name          "rload"
+      Show          on
+      Position      [2000, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "R"
+        Value         "4.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Voltmeter
+      Name          "aux12"
+      Show          on
+      Position      [2185, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Output
+      Name          "aux13"
+      Show          on
+      Position      [2370, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Output
+      Name          "aux14"
+      Show          on
+      Position      [2555, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "2"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Voltmeter
+      Name          "aux15"
+      Show          on
+      Position      [2740, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Output
+      Name          "aux16"
+      Show          on
+      Position      [2925, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "3"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Output
+      Name          "aux17"
+      Show          on
+      Position      [3110, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "4"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Voltmeter
+      Name          "aux18"
+      Show          on
+      Position      [3295, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Output
+      Name          "aux19"
+      Show          on
+      Position      [3480, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "5"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Output
+      Name          "aux20"
+      Show          on
+      Position      [3665, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "6"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Output
+      Name          "aux21"
+      Show          on
+      Position      [3850, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "7"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ground
+      Name          "aux22"
+      Show          on
+      Position      [4035, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "vin"
+      SrcTerminal   1
+      Branch {
+        DstComponent  "Am_xleg_supper"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "aux15"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "vin"
+      SrcTerminal   2
+      Branch {
+        DstComponent  "xleg_slower"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "c1"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "rload"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "aux12"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "aux18"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "aux22"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "Am_xleg_supper"
+      SrcTerminal   2
+      DstComponent  "xleg_supper"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "xleg_supper"
+      SrcTerminal   2
+      Branch {
+        DstComponent  "Am_xleg_slower"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "Am_l1"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "aux15"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "aux18"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "Am_xleg_slower"
+      SrcTerminal   2
+      DstComponent  "xleg_slower"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "Am_l1"
+      SrcTerminal   2
+      DstComponent  "l1"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "l1"
+      SrcTerminal   2
+      Branch {
+        DstComponent  "c1"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "rload"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "aux12"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux4"
+      SrcTerminal   1
+      DstComponent  "xleg_supper"
+      DstTerminal   3
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux7"
+      SrcTerminal   1
+      DstComponent  "xleg_slower"
+      DstTerminal   3
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux12"
+      SrcTerminal   3
+      Branch {
+        DstComponent  "aux13"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "aux21"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "Am_xleg_supper"
+      SrcTerminal   3
+      DstComponent  "aux14"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux15"
+      SrcTerminal   3
+      DstComponent  "aux16"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "Am_xleg_slower"
+      SrcTerminal   3
+      DstComponent  "aux17"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux18"
+      SrcTerminal   3
+      DstComponent  "aux19"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "Am_l1"
+      SrcTerminal   3
+      DstComponent  "aux20"
+      DstTerminal   1
+    }
+  }
+}

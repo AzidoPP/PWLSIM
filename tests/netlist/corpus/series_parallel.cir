@@ -1,0 +1,9 @@
+.param drive=12 ratio=1
+V1 in 0 drive
+R1 in out {2k*ratio}
+R2 out 0 4k
+R3 out gnd 4k
+.tran 1m
+.step param ratio LIN 3 1 3
+.step param drive LOG 3 1 100
+.measure voltage AVG V(out)

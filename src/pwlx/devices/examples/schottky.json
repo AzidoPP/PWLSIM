@@ -1,0 +1,11 @@
+{
+  "class": "rectifier",
+  "synthetic": true,
+  "parameters": {
+    "vf": {"value": 0.48, "unit": "V", "source": "invented majority-carrier forward intercept"},
+    "ron": {"value": 55, "unit": "mohm", "source": "invented forward slope"},
+    "roff": {"value": 8, "unit": "Mohm", "source": "invented reverse leakage"},
+    "reverse_voltage": {"value": [0, 1, 4, 12, 30, 60], "unit": "V", "source": "invented reverse bias sweep"},
+    "cj": {"value": [640, 480, 310, 190, 131, 104], "unit": "pF", "source": "invented barrier capacitance versus reverse_voltage"}
+  }
+}

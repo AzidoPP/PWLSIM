@@ -1,0 +1,7 @@
+V1 in 0 8
+S1 in out g m
+R1 out 0 3
+.model m SW(ron=1 roff=9)
+.period 1m
+.pwl_gates g (0 .125m) (.5m .625m)
+.tran 2m

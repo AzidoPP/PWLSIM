@@ -1,0 +1,4 @@
+V1 pri 0 8
+.element XF "Tideal" (pri 0 2) (sec 0 -3)
+R1 sec 0 4
+.tran 1m

@@ -1,0 +1,221 @@
+#pragma once
+
+#include "pwlsim/config.hpp"
+#include "pwlsim/events.hpp"
+#include "pwlsim/generators.hpp"
+#include "pwlsim/mna.hpp"
+#include "pwlsim/types.hpp"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace pwlsim {
+
+struct GateEdge {
+    double t = 0.0;
+    std::vector<std::pair<int32_t, int32_t>> updates;
+};
+
+// a clock bit: high on [offset + k period, offset + k period + high)
+struct ClockStream {
+    int32_t bit = 0;
+    double period = 0.0;
+    double offset = 0.0;
+    double high = 0.0;
+};
+
+struct DiscreteNet;
+
+struct GateTiming {
+    double period = 0.0;
+    double tolerance = 1e-12;
+    std::vector<int32_t> initial; // initial gate values at t = 0+
+    // Sorted edges strictly inside [0, period): (t_edge, gate_idx, value)
+    struct RawEdge {
+        double t = 0.0;
+        int32_t gate = 0;
+        int32_t value = 0;
+    };
+    std::vector<RawEdge> edges;
+    // generators of the time-varying sources (null without): anchors and the merged source event stream
+    std::shared_ptr<const SourceSet> sources;
+    // the discrete layer of the network (null without): clock streams (their edges merge with the schedule's within
+    // 1e-12 period), logic nodes, sampled blocks
+    std::shared_ptr<const DiscreteNet> discrete;
+    std::vector<ClockStream> clocks;
+
+    std::vector<int32_t> gates_at(double t) const;
+    std::vector<GateEdge> edges_inside(double t0, double t1) const;
+    std::vector<std::pair<int32_t, int32_t>> edges_at(double t) const;
+    void append_clock_edges_at(double tm, double eps, std::vector<std::pair<int32_t, int32_t>>& out) const;
+};
+
+struct PendingAction {
+    double t = 0.0;
+    int32_t gate = 0;
+    int32_t value = 0;
+    bool has_dtdx = false;
+    std::vector<double> dtdx;
+};
+
+struct RunOptions {
+    bool reduce = true;
+    bool hump = true;
+    bool scan = true;
+    bool start_fire = true;
+    bool near_ideal = true;
+    bool canonical_peaks = false;
+    int32_t max_same = 60;
+    int32_t max_cascade = 20000;
+    int32_t max_events = 200000;
+    int32_t max_events_period = 20000;
+    int32_t rec_steps_max = 20000;
+    int32_t piece_steps_full = 2048;
+    double loop_jump_rtol = 1e-6;
+    double bisect_rtol = 1e-10;
+    SearchMode search_mode = SearchMode::Plain;
+};
+
+struct StateScales {
+    double energy = 0.0;
+    bool tracking = false;
+    std::vector<double> maximum;
+    std::array<double, 4> viq{0.0, 0.0, 0.0, 0.0};
+    double signal = 0.0;          // running maximum of the block states (scale class 'signal')
+    bool has_viq = false;
+    std::vector<double> diode_maximum;
+    bool track_diode = false;
+    std::vector<uint8_t> v_src_mask;
+    std::vector<uint8_t> i_src_mask;
+
+    void init_for_run(const CompiledNet& net, const RunOptions& opts, const double* z);
+    void update(const CompiledNet& net, const double* z);
+    void energy_scale_vector(const CompiledNet& net, std::vector<double>& out) const;
+    void kind_scale_vector(const CompiledNet& net, std::vector<double>& out) const;
+    void state_scale_vector(const CompiledNet& net, std::vector<double>& out) const;
+};
+
+struct IntervalState {
+    ResolutionPolicy resolution;
+    std::vector<uint8_t> armed_at_end;
+    bool has_armed_end = false;
+    // the arming carried into the next interval from the instant it starts at (python: IntervalState.armed_in)
+    std::vector<uint8_t> armed_in;
+    bool has_armed_in = false;
+    bool has_bracket = false;
+    std::vector<double> bracket_lo;
+    std::vector<double> bracket_hi;
+    std::vector<double> event_cap;
+    bool has_event_cap = false;
+};
+
+struct StartJumpEnergy {
+    std::string element;
+    double resistive_J = 0.0;
+    double vf_J = 0.0;
+    double total_J = 0.0;
+};
+
+struct RunState {
+    bool jacobian_bad = false;
+    bool jacobian_nonsmooth = false;
+    bool busy = false;
+    bool has_density_abort = false;
+    ErrorInfo density_abort;
+    std::vector<std::pair<std::string, double>> start_jumps;
+    std::vector<std::pair<std::string, double>> start_projections;
+    std::vector<StartJumpEnergy> start_energy;
+    std::vector<double> increments;
+    bool track_increments = false;
+    std::vector<std::pair<double, double>> source_jumps;   // (t, J) projections at source steps of the run
+    std::vector<double> register_rounding;                // per state: rounding bound of its register writes
+};
+
+struct IntegrateStats {
+    int64_t n_runs = 0;
+    int64_t n_events = 0;
+    int64_t start_jumps = 0;
+    int64_t loop_jumps = 0;
+    int64_t start_fire = 0;
+    int64_t near_ideal = 0;
+    double loop_jump_max = 0.0;
+    double drift_max = 0.0;
+    double t_simulated = 0.0;
+    EventSearchStats search;
+    InstantStats lcp;            // counters of the instantaneous solver
+};
+
+class RecorderSink {
+public:
+    virtual ~RecorderSink() = default;
+    virtual void on_begin(double t0, double t1, const double* z0, const ConfigKey& key0,
+                          const int32_t* gv0, const ConfigKey* key_prev) = 0;
+    virtual bool needs_step_grid(int32_t K, double t_a, double t_b) const = 0;
+    virtual void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
+                          double t_a, double t_b, const double* z_a, const double* z_b,
+                          const double* Zg_or_null, int32_t ksteps,
+                          const std::vector<int32_t>& path) = 0;
+    virtual void on_event(double t, bool is_gate, const std::shared_ptr<const Alg>& a_old,
+                          const ConfigKey& key_old, const ConfigKey& key_new, const double* z,
+                          const int32_t* gv_old_or_null, const int32_t* gv_new,
+                          const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) = 0;
+    virtual void on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) = 0;
+};
+
+struct RunOutput {
+    std::vector<double> z;
+    std::vector<double> x;
+    ConfigKey key;
+    ConfigKey key_start;
+    std::vector<int32_t> gv;
+    Matrix Jz; // N x jcols (empty if jac == false)
+    bool has_jac = false;
+    double t = 0.0;
+    int64_t n_ev = 0;
+    std::vector<PendingAction> pending;
+    bool has_sec_hit = false;
+    std::pair<int32_t, int32_t> sec_hit{-1, -1};
+    std::vector<double> x_start;
+    std::vector<double> dx;
+    bool jac_bad = false;
+    bool jac_nonsmooth = false;
+    std::vector<EventId> suppress; // triggers (EV_TRIG)
+    std::vector<std::pair<double, double>> delayed; // (fired_t, due_t)
+    std::vector<std::pair<std::string, double>> start_jumps;
+    std::vector<StartJumpEnergy> start_jump_energy;
+    double stiffness = 0.0;
+    double stiffness_span = 0.0;      // eps * max |lambda| * (t - t0): accumulated rounding scale
+    std::vector<ConfigKey> pattern;   // the configurations of the run in the order visited
+    std::vector<std::pair<double, double>> source_jumps;   // (t, J) constraint projections at source steps
+    std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
+};
+
+RunOutput run_core(
+    const CompiledNet& net,
+    ConfigurationCache& cache,
+    const std::vector<TriggerDef>& triggers,
+    const GateTiming& timing,
+    const RunOptions& opts,
+    const double* u_vec,
+    StateScales& scales,
+    RunState& run_state,
+    IntervalState& interval_state,
+    IntegrateStats& stats,
+    const double* x0,
+    double t0,
+    double t1,
+    const ConfigKey* key0_or_null = nullptr,
+    bool jac = false,
+    RecorderSink* rec = nullptr,
+    const int32_t* gv0_or_null = nullptr,
+    const ConfigKey* key_prev_or_null = nullptr,
+    int32_t section = -1,
+    const std::vector<PendingAction>* pending0_or_null = nullptr,
+    const std::vector<EventId>* suppress0_or_null = nullptr,
+    int32_t nsec = 1);
+
+} // namespace pwlsim

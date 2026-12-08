@@ -1,0 +1,231 @@
+Plecs {
+  Name          "xv_pwl_voltage"
+  Version       "4.7"
+  CircuitModel  "ContStateSpace"
+  StartTime     "0"
+  TimeSpan      "1"
+  Solver        "radau"
+  RelTol        "1e-10"
+  AbsTol        "-1"
+  Refine        "1"
+  InitialState  "1"
+  ZCStepSize    "1.0000000000000001e-09"
+  TurnOnThreshold "0"
+  Terminal {
+    Type          Output
+    Index         "1"
+  }
+  Schematic {
+    Location      [0, 53; 1995, 1250]
+    ZoomFactor    1
+    SliderPosition [0, 0]
+    ShowBrowser   off
+    BrowserWidth  100
+    Component {
+      Type          VoltageSource
+      Name          "v1"
+      Show          on
+      Position      [150, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Constant
+      Name          "aux2"
+      Show          on
+      Position      [335, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Frame         [-25, -10; 25, 10]
+      Parameter {
+        Variable      "Value"
+        Value         "0.0"
+        Show          off
+      }
+      Parameter {
+        Variable      "DataType"
+        Value         "10"
+        Show          off
+      }
+    }
+    Component {
+      Type          CScript
+      Name          "aux3"
+      Show          on
+      Position      [520, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Frame         [-25, -15; 25, 15]
+      Parameter {
+        Variable      "NumInputs"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "NumOutputs"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "NumContStates"
+        Value         "0"
+        Show          off
+      }
+      Parameter {
+        Variable      "NumDiscStates"
+        Value         "0"
+        Show          off
+      }
+      Parameter {
+        Variable      "NumZCSignals"
+        Value         "0"
+        Show          off
+      }
+      Parameter {
+        Variable      "DirectFeedthrough"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "Ts"
+        Value         "[0,0;-2,0]"
+        Show          off
+      }
+      Parameter {
+        Variable      "LangStandard"
+        Value         "2"
+        Show          off
+      }
+      Parameter {
+        Variable      "GnuExtensions"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "RuntimeCheck"
+        Value         "2"
+        Show          off
+      }
+      Parameter {
+        Variable      "Declarations"
+        Value         "#include <float.h>\nstatic const double T[] = {0.0,1.0};\nstatic const double V[] = {0.0,1.0};\n"
+        Show          off
+      }
+      Parameter {
+        Variable      "OutputFcn"
+        Value         "double t = CurrentTime;\nunsigned int j = 0, n = sizeof(T)/sizeof(T[0]);\nwhile (j < n && t >= T[j]) ++j;\nif (!j) OutputSignal(0,0) = V[0];\nelse if (j == n) OutputSignal(0,0) = V[n-1];\nelse OutputSignal(0,0) = V[j-1] + (t - T[j-1]) * (V[j] - V[j-1]) / (T[j] - T[j-1]);\nif (IsMajorStep) NextSampleHit = j < n ? T[j] : DBL_MAX;\n"
+        Show          off
+      }
+      Parameter {
+        Variable      "StartFcn"
+        Value         "NextSampleHit = 1.0;"
+        Show          off
+      }
+    }
+    Component {
+      Type          Resistor
+      Name          "r1"
+      Show          on
+      Position      [705, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "R"
+        Value         "1.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Voltmeter
+      Name          "aux5"
+      Show          on
+      Position      [890, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Output
+      Name          "aux6"
+      Show          on
+      Position      [1075, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ground
+      Name          "aux7"
+      Show          on
+      Position      [1260, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "v1"
+      SrcTerminal   1
+      Branch {
+        DstComponent  "r1"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "aux5"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "v1"
+      SrcTerminal   2
+      Branch {
+        DstComponent  "r1"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "aux5"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "aux7"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux2"
+      SrcTerminal   1
+      DstComponent  "aux3"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux3"
+      SrcTerminal   2
+      DstComponent  "v1"
+      DstTerminal   3
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux5"
+      SrcTerminal   3
+      DstComponent  "aux6"
+      DstTerminal   1
+    }
+  }
+}

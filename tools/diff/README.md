@@ -1,0 +1,28 @@
+# Independent switched-circuit comparisons
+
+Each seed generates one connected dissipative network. The nine strata cover RC, RL, RLC, two coupled inductors, a clamp diode, two opposing clamp paths, a piecewise-linear charge table, stored-charge reverse recovery and a mixed coupled circuit. Within each stratum the seed chooses component values, initial states, gate endpoints, ideal or resistive drive, extra storage/shunt branches, a second gate and a current source. SI values place dynamics on a period scale convenient for testing. Positive load paths, bounded coupling, separated gate edges and series resistors preserve regular branch equations on every generated switch state. An open device is encoded as JSON null resistance. The design covers regular topologies without impulsive state jumps.
+
+~~~sh
+python -B -m tests.tools.test_reference
+python -B -m tools.diff.run [--engine <source tree>] --start 0 --count 384 --out out/diff
+python -B -m tools.diff.summary out/diff
+python -B -m tools.diff.run --replay tools/diff/findings/seed-N.json   # a finding written by a run
+~~~
+
+`--start` is inclusive. The output folder accepts disjoint seed batches. A completed batch CSV, including all failures, is flushed one row per circuit. The summary rejects duplicated seeds. Each discrepancy produces a finding in `tools/diff/findings` by default: one JSON file per failing seed with the original circuit, the mismatch, the minimized well-posed circuit, its replay result and the number of reduction trials. Use `--findings` for experimental or deliberately perturbed candidates to keep their records separate.
+
+## Equations and accuracy
+
+The oracle reads the serialized element list. Its unknown vector contains every node potential and every branch current. Oriented incidence supplies Kirchhoff current laws. Constitutive rows impose branch resistances, voltage and current sources, capacitor voltages from charge and inductor currents from state. Solving these rows for each state basis vector and a constant gives the affine branch outputs. Capacitor derivatives come from branch currents. For coupled inductors the entire positive-definite inductance matrix is solved against winding voltages. A conducting storage diode satisfies dq/dt = i − q/τ. The off-state charge decays with τ. Gate states and charge-table intervals determine the mode. An exhaustive search of diode combinations enforces forward complementarity at starts and gate changes.
+
+Within a mode the oracle diagonalizes the affine system. Poorly conditioned eigenvectors select a Padé matrix exponential. An independent bracket search enumerates signs over a grid sized by the fastest mode. Safeguarded secant/bisection locates the earliest upward crossing. The refined pass halves the event scan spacing and uses Padé transitions for the scan grid, root evaluations, sample times, segment endpoints and quadrature abscissas. Composite Gauss–Legendre quadrature splits at physical events and accumulates voltage, current, squared signals and instantaneous branch powers. Analytic controls cover RC moments, coupled normal modes, threshold crossing, stored-charge snap-off and ideal freewheel commutation.
+
+The comparison covers 19 uniform samples for every branch voltage/current and charge output, final states, ordered gate/device changes and trigger labels, event times, first and second integrals, and absorbed branch energies. The independent periodic state is found by repeatedly propagating full physical periods, checking decay of successive changes, then confirming closure over three refined periods. The candidate uses only public netlist and analysis entry points, with 24 nominal steps per period, event tolerance 8e−15 T and shooting tolerance 2e−13.
+
+The two reference passes must agree to 1e−11 in scaled units. Refinement can reach four halvings. The event locator also brackets extrema and checks for a surface returning inside its first scan cell. The settled orbit is checked again for matching event sequences, samples and branch energies on the refined grid. Each comparison uses the larger of four times its own observed refinement delta and a floating-point allowance of 48 eps times the worst local tableau/eigenvector condition estimate. Signal values have a floor of one in the stated SI units. Integrals have a floor of one times the period. Time errors are in periods. The method estimates numerical error and root isolation empirically. A failure to establish convergence is reported as an oracle error.
+
+## Reduction
+
+Delta debugging removes blocks of elements and then individual elements. It also contracts branches to a short, removes dependent couplings and unused schedules, and checks that the result remains grounded and connected. Each accepted edit reproduces the same failure category and named quantity. Engine exceptions preserve the analysis stage and symptom. Scalar values, period, gate endpoints, charge-table knots and mutual terms are simplified before checking the topology again. Reduction trials also confirm the periodic state from a perturbed initial state. The result is locally minimal under these deletion/contraction operations. The JSON retains the original seed and complete original input.
+
+Use `--suite mesh` for randomized spanning trees with cross-links, 3–6 storage nodes, two gates and up to two state-dependent diodes. Use `--suite commutation` for sustained-current circuits in which a candidate diode-off configuration can be singular. Separate algebraically admissible modes are enumerated at the gate. Each seed has its own reproduction file when the physical comparison fails.

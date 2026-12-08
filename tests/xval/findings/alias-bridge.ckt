@@ -1,0 +1,10 @@
+* SIMPLIS conflicting logic/rail key reproduction
+VG_g 1 0 DC 5
+Vrail 1 0 DC 8
+Sload 1 2 1 0 Msw IC=CLOSE
+Rload 2 0 3
+.MODEL Msw VCSW RON=1 ROFF=9 TH=2.5 HYSTWD=1 LOGIC=POS
+.PRINT ALL
+.OPTIONS PSP_NPT=21
+.TRAN .001 0
+.END

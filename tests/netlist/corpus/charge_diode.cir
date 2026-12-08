@@ -1,0 +1,6 @@
+V1 a 0 3
+R1 a out 2
+.model fast D (ron=.5 roff=1000 vf=.5 tau=1m)
+D1 out 0 fast
+.ic Q(D1)=0
+.tran 2m

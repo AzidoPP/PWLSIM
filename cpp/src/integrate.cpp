@@ -1,0 +1,3693 @@
+#include "pwlsim/integrate.hpp"
+#include "pwlsim/discrete.hpp"
+#include "pwlsim/blas_lapack.hpp"
+#include "pwlsim/kernels.hpp"
+#include "pwlsim/pyfmt.hpp"
+#include "pwlsim/segments.hpp"
+#include "pwlsim/timers.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <numeric>
+#include <set>
+#include <sstream>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace pwlsim {
+
+// (diag) a constraint residual above this relative size at a source step is reported as a source jump
+// (python: integrate.SOURCE_JUMP_REPORT_RTOL)
+static constexpr double SOURCE_JUMP_REPORT_RTOL = 1e-12;
+
+namespace {
+
+inline double dot_n(int32_t len, const double* a, const double* b) noexcept {
+    double s = 0.0;
+    for (int32_t i = 0; i < len; ++i) s += a[i] * b[i];
+    return s;
+}
+
+inline double abs_dot_n(int32_t len, const double* aabs, const double* x) noexcept {
+    double s = 0.0;
+    for (int32_t i = 0; i < len; ++i) s += aabs[i] * std::abs(x[i]);
+    return s;
+}
+
+inline void apply_E_top_vec(const BlasLapack& bl, int32_t n, int32_t N,
+                            const double* E_top, const double* z_in,
+                            double* inc_buf, double* dz_inout, double* z_out,
+                            const double* z_anchor) {
+    if (n > 0) {
+        bl.gemv(false, n, N, 1.0, E_top, z_in, 0.0, inc_buf);
+        if (dz_inout && z_anchor) {
+            for (int32_t i = 0; i < n; ++i) {
+                dz_inout[i] += inc_buf[i];
+                z_out[i] = z_anchor[i] + dz_inout[i];
+            }
+            for (int32_t i = n; i < N; ++i) {
+                z_out[i] = z_anchor[i] + dz_inout[i];
+            }
+        } else {
+            for (int32_t i = 0; i < n; ++i) z_out[i] = z_in[i] + inc_buf[i];
+            if (z_out != z_in) {
+                for (int32_t i = n; i < N; ++i) z_out[i] = z_in[i];
+            }
+        }
+    } else if (z_out != z_in) {
+        std::memcpy(z_out, z_in, static_cast<size_t>(N) * sizeof(double));
+    }
+}
+
+inline void apply_E_top_jac(const BlasLapack& bl, int32_t n, int32_t N,
+                            const double* E_top, Matrix& Jz) {
+    if (n <= 0 || Jz.rows == 0 || Jz.cols == 0) return;
+    const int32_t jcols = Jz.cols;
+    Matrix inc(n, jcols, 0.0);
+    bl.gemm(false, false, n, jcols, N, 1.0, E_top, N, Jz.ptr(), jcols, 0.0, inc.ptr(), jcols);
+    for (int32_t i = 0; i < n; ++i) {
+        double* dst = Jz.row(i);
+        const double* src = inc.row(i);
+        for (int32_t c = 0; c < jcols; ++c) dst[c] += src[c];
+    }
+}
+
+// Size of the first chunk of standard steps of an interval, in multiply-adds (propagate_interval).
+constexpr double CHUNK_RAMP_MACS = 16384.0;
+
+struct IntegratorWorkspace {
+    std::vector<double> inc;
+    std::vector<double> Z;
+    std::vector<double> Z_abs;
+    std::vector<double> G;
+    std::vector<double> S;
+    std::vector<double> TOL;
+    std::vector<double> Dz;
+    std::vector<double> Gr;
+    std::vector<double> Rd;
+    std::vector<double> Rz;
+    std::vector<double> Tr;
+    std::vector<double> f_top;
+    std::vector<double> tolc;
+    std::vector<double> evcap;
+    std::vector<uint8_t> supp;
+    std::vector<uint8_t> armed;
+    std::vector<uint8_t> armed_next;
+    std::vector<uint8_t> armed2;
+    std::vector<double> g_prev;
+    std::vector<double> d_prev;
+    std::vector<double> state_scale;
+    std::vector<double> grid_store; // flat (rows * N) when needed
+    // certify_scan work buffers
+    std::vector<double> sc_az, sc_dz, sc_A, sc_B, sc_TL, sc_TH, sc_Ad, sc_Bd, sc_d0, sc_g, sc_Z, sc_tmp;
+    std::vector<uint8_t> sc_have;
+    std::vector<int32_t> sc_U, sc_UD;
+    // propagate_interval per-call buffers (start values, full scan)
+    std::vector<double> pi_g0, pi_S0, pi_t0, pi_dZs, pi_Zs, pi_G, pi_Zabs, pi_S, pi_TOL;
+    // Taylor jet of the fine scan levels
+    TaylorJet jet;
+    std::vector<double> jet_us, jet_wg, jet_ws;
+    std::vector<uint8_t> pi_above;
+    std::vector<int32_t> pi_lv;
+};
+
+// Diagnostic interval trace (PWLSIM_TRACE=<file>): one line per propagated interval, appended.
+static FILE* trace_file() {
+    static FILE* fp = []() -> FILE* {
+        const char* p = std::getenv("PWLSIM_TRACE");
+        return (p && *p) ? std::fopen(p, "a") : nullptr;
+    }();
+    return fp;
+}
+
+static ConfigKey make_scheduled_key(const CompiledNet& net, const ConfigKey& key, const int32_t* gv) {
+    ConfigKey k = key;
+    for (int32_t i = 0; i < net.nsw; ++i) {
+        k.vals[i] = gv[net.sw_gate[i]] ? 1 : 0;
+    }
+    return k;
+}
+
+static ConfigKey make_initial_key(const CompiledNet& net, const double* z, const int32_t* gv) {
+    ConfigKey k;
+    k.vals.assign(static_cast<size_t>(net.key_len()), 0);
+    for (int32_t c = 0; c < net.ncq; ++c) {
+        k.vals[net.nsw + net.nd + c] = net.cq_els[c].segment(z[net.cq_els[c].x_idx]);
+    }
+    return make_scheduled_key(net, k, gv);
+}
+
+static void jump_allowance(const CompiledNet& net, const StateScales& scales,
+                           const IntervalState& interval_state, const Alg& alg,
+                           const double* x, const double* u,
+                           std::vector<double>& allow_out, std::vector<double>& sc_out) {
+    const int32_t r = alg.cons.x.rows;
+    const int32_t n = net.n;
+    const int32_t m = net.m;
+    allow_out.resize(r);
+    sc_out.resize(r);
+    if (r == 0) return;
+
+    std::vector<double> esc, ksc;
+    scales.energy_scale_vector(net, esc);
+    if (scales.has_viq) scales.kind_scale_vector(net, ksc);
+
+    std::vector<double> xm(n);
+    for (int32_t i = 0; i < n; ++i) {
+        double v = std::abs(x[i]);
+        if (!scales.maximum.empty()) v = std::max(v, scales.maximum[i]);
+        v = std::max(v, esc[i]);
+        xm[i] = v;
+    }
+
+    for (int32_t i = 0; i < r; ++i) {
+        const double* cx = alg.cons.x.row(i);
+        const double* cu = alg.cons.u.row(i);
+        double s = 0.0;
+        double fl = 0.0;
+        for (int32_t j = 0; j < n; ++j) {
+            double ac = std::abs(cx[j]);
+            s += ac * xm[j];
+            if (scales.has_viq) fl += ac * ksc[j];
+        }
+        for (int32_t j = 0; j < m; ++j) s += std::abs(cu[j]) * std::abs(u[j]);
+        sc_out[i] = s;
+        double al = 1e-8 * s + 1e-300 + CIRCUIT_SCALE_FLOOR * fl;
+        if (interval_state.has_bracket) {
+            double br_diff = 0.0;
+            for (int32_t j = 0; j < n; ++j) {
+                br_diff += cx[j] * (interval_state.bracket_hi[j] - interval_state.bracket_lo[j]);
+            }
+            al += 2.0 * std::abs(br_diff);
+        }
+        allow_out[i] = al;
+    }
+}
+
+static void project_state(const CompiledNet& net, const RunOptions& opts,
+                          const StateScales& scales, const IntervalState& interval_state,
+                          RunState& run_state, IntegrateStats& stats,
+                          const Alg& alg, double* z, Matrix* Jz,
+                          bool strict, double t = 0.0) {
+    if (!alg.cons.valid || alg.cons.x.rows == 0) return;
+    const int32_t n = net.n;
+    const int32_t m = net.m;
+    const int32_t r = alg.cons.x.rows;
+    const auto& bl = BlasLapack::instance();
+
+    std::vector<double> v(r, 0.0);
+    for (int32_t i = 0; i < r; ++i) {
+        const double* cx = alg.cons.x.row(i);
+        const double* cu = alg.cons.u.row(i);
+        v[i] = dot_n(n, cx, z) + dot_n(m, cu, z + n);
+    }
+
+    if (strict) {
+        std::vector<double> allow, sc;
+        jump_allowance(net, scales, interval_state, alg, z, z + n, allow, sc);
+        bool any_exceed = false;
+        for (int32_t i = 0; i < r; ++i) {
+            if (std::abs(v[i]) > allow[i]) { any_exceed = true; break; }
+        }
+        if (any_exceed && opts.loop_jump_rtol > 0.0) {
+            bool all_ok = true;
+            double max_rel = 0.0;
+            for (int32_t i = 0; i < r; ++i) {
+                double av = std::abs(v[i]);
+                if (av > allow[i]) {
+                    double rel = av / (sc[i] + 1e-300);
+                    if (alg.cons.kinds[i] == 0 && rel <= opts.loop_jump_rtol) {
+                        max_rel = std::max(max_rel, rel);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (all_ok) {
+                ++stats.loop_jumps;
+                stats.loop_jump_max = std::max(stats.loop_jump_max, max_rel);
+                for (int32_t i = 0; i < r; ++i) allow[i] = std::max(allow[i], std::abs(v[i]));
+                any_exceed = false;
+            }
+        }
+        if (any_exceed) {
+            int32_t worst = 0;
+            double worst_ratio = -1.0;
+            for (int32_t i = 0; i < r; ++i) {
+                double ratio = std::abs(v[i]) / allow[i];
+                if (ratio > worst_ratio) { worst_ratio = ratio; worst = i; }
+            }
+            std::ostringstream os;
+            const char* kstr = (alg.cons.kinds[worst] == 0) ? "capacitor-loop"
+                             : ((alg.cons.kinds[worst] == 1) ? "inductor cut-set" : "loop / cut-set");
+            os << "configuration [" << net.describe_key(alg.key) << "] at t = " << pyfmt::repr(t)
+               << " requires a state jump: " << kstr << " constraint on [";
+            for (size_t k = 0; k < alg.cons.names[worst].size(); ++k) {
+                if (k > 0) os << ", ";
+                os << "'" << alg.cons.names[worst][k] << "'";
+            }
+            os << "] is violated (jump energy " << pyfmt::g(0.5 * v[worst] * v[worst], 3)
+               << " J, relative " << pyfmt::e(std::abs(v[worst]) / (sc[worst] + 1e-300), 2)
+               << ") -- an inductor current would be interrupted or capacitors with different voltages "
+                  "connected without resistance; add resistance (finite roff / nonzero ron / ESR)";
+            throw PwlException(PWL_ERR_SINGULAR, os.str());
+        }
+    }
+
+    bool any_nz = false;
+    for (double val : v) if (val != 0.0) { any_nz = true; break; }
+    if (any_nz && n > 0) {
+        std::vector<double> d1(n, 0.0), xtmp(n), v2(r, 0.0), d2(n, 0.0);
+        bl.gemv(false, n, r, 1.0, alg.cons.P.ptr(), v.data(), 0.0, d1.data());
+        for (int32_t i = 0; i < n; ++i) xtmp[i] = z[i] - d1[i];
+        for (int32_t i = 0; i < r; ++i) {
+            v2[i] = dot_n(n, alg.cons.x.row(i), xtmp.data()) + dot_n(m, alg.cons.u.row(i), z + n);
+        }
+        bl.gemv(false, n, r, 1.0, alg.cons.P.ptr(), v2.data(), 0.0, d2.data());
+        for (int32_t i = 0; i < n; ++i) {
+            double dp = -(d1[i] + d2[i]);
+            z[i] += dp;
+            if (run_state.track_increments) run_state.increments[i] += dp;
+        }
+    }
+
+    if (Jz && Jz->cols > 0 && n > 0) {
+        const int32_t jcols = Jz->cols;
+        Matrix cxJ(r, jcols, 0.0);
+        bl.gemm(false, false, r, jcols, n, 1.0, alg.cons.x.ptr(), n, Jz->ptr(), jcols, 0.0, cxJ.ptr(), jcols);
+        bl.gemm(false, false, n, jcols, r, -1.0, alg.cons.P.ptr(), r, cxJ.ptr(), jcols, 1.0, Jz->ptr(), jcols);
+    }
+}
+
+// check, do not repair: the residual of the constraints of the configuration just propagated on the state
+// that arrives at a configuration change.  The configuration's tables are those of its minimal coordinates
+// (config.cpp, project_top), so the residual is the rounding of the last step; it is recorded relative to its
+// rounding scale |C'||x| + |c'||u| (stats.drift_max, a report) and the state is left as it is.  python:
+// integrate.py check_arrival.
+static void check_arrival(const CompiledNet& net, IntegrateStats& stats, const Alg& alg, const double* z) {
+    if (!alg.cons.valid || alg.cons.x.rows == 0) return;
+    const int32_t n = net.n;
+    const int32_t m = net.m;
+    const int32_t r = alg.cons.x.rows;
+    for (int32_t i = 0; i < r; ++i) {
+        const double* cx = alg.cons.x.row(i);
+        const double* cu = alg.cons.u.row(i);
+        double v = dot_n(n, cx, z) + dot_n(m, cu, z + n);
+        double sabs = 0.0;
+        for (int32_t j = 0; j < n; ++j) sabs += std::abs(cx[j]) * std::abs(z[j]);
+        for (int32_t j = 0; j < m; ++j) sabs += std::abs(cu[j]) * std::abs(z[n + j]);
+        stats.drift_max = std::max(stats.drift_max, std::abs(v) / (sabs + 1e-300));
+    }
+}
+
+// whether the constraints of `alg` can be enforced at z by the strict projection of a configuration change
+// without raising (violation within the jump allowance, or a capacitor-loop violation within loop_jump_rtol).  The
+// instantaneous solver uses it to tell a configuration that needs a state jump (not admissible during a run) from one
+// whose constraints hold to rounding.  python: integrate.strict_jump_ok
+static bool strict_jump_ok(const CompiledNet& net, const RunOptions& opts, const StateScales& scales,
+                           const IntervalState& interval_state, const Alg& alg, const double* z) {
+    if (!alg.cons.valid || alg.cons.x.rows == 0) return true;
+    const int32_t n = net.n;
+    const int32_t m = net.m;
+    const int32_t r = alg.cons.x.rows;
+    std::vector<double> allow, sc;
+    jump_allowance(net, scales, interval_state, alg, z, z + n, allow, sc);
+    bool exceed = false;
+    std::vector<double> v(r);
+    for (int32_t i = 0; i < r; ++i) {
+        v[i] = std::abs(dot_n(n, alg.cons.x.row(i), z) + dot_n(m, alg.cons.u.row(i), z + n));
+        if (v[i] > allow[i]) exceed = true;
+    }
+    if (!exceed) return true;
+    if (opts.loop_jump_rtol > 0.0) {
+        for (int32_t i = 0; i < r; ++i) {
+            if (v[i] <= allow[i]) continue;
+            if (!(alg.cons.kinds[i] == 0 && v[i] / (sc[i] + 1e-300) <= opts.loop_jump_rtol)) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+// the configuration at the start state is the instantaneous solver's decision, jumps included (the resolution
+// policy allows them here): it enters a configuration whose loop / cut-set constraints the start state violates only
+// where the ideal pairs carry their impulses forward.  This projects onto the constraints of the chosen configuration
+// and re-solves at the projected state until the configuration is stable.  A jump into a configuration the solver
+// entered by changing pair modes is reported in start_jumps (the pairs, resistive energy), a jump of the ordinary
+// start projection in start_projections; both in start_energy with the threshold loss V_F dQ.
+// python: integrate.consistent_start
+static ConfigKey consistent_start(
+    const CompiledNet& net, ConfigurationCache& cache, const RunOptions& opts,
+    double time_tol, StateScales& scales, RunState& run_state,
+    IntervalState& interval_state, IntegrateStats& stats,
+    double* z, ConfigKey key, Matrix* Jz) {
+    const int32_t n = net.n;
+    const int32_t nsw = net.nsw;
+    const int32_t nd = net.nd;
+    run_state.start_jumps.clear();
+    run_state.start_projections.clear();
+    run_state.start_energy.clear();
+
+    interval_state.resolution.allow_jump = true;
+    struct RestoreJump {
+        bool& f;
+        ~RestoreJump() { f = false; }
+    } guard_jump{interval_state.resolution.allow_jump};
+
+    const ConfigKey key_in = key;
+    const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
+    key = resolve_configuration(net, cache, interval_state.resolution, time_tol, viq, z, key);
+    auto a0 = cache.lookup(key);
+    if (a0->cons.valid && a0->cons.x.rows > 0) {
+        std::vector<double> x_b(z, z + n);
+        const int32_t r = a0->cons.x.rows;
+        std::vector<double> v0(r);
+        for (int32_t i = 0; i < r; ++i) {
+            v0[i] = dot_n(n, a0->cons.x.row(i), z) + dot_n(net.m, a0->cons.u.row(i), z + n);
+        }
+        std::vector<double> allow0, sc0;
+        jump_allowance(net, scales, interval_state, *a0, z, z + n, allow0, sc0);
+        int32_t worst = -1;
+        double worst_ratio = 1.0;
+        for (int32_t i = 0; i < r; ++i) {
+            double ratio = std::abs(v0[i]) / allow0[i];
+            if (std::abs(v0[i]) > allow0[i] && ratio > worst_ratio) {
+                worst_ratio = ratio;
+                worst = i;
+            }
+        }
+        std::string lbl;
+        bool has_lbl = false;
+        ConfigKey key_j;
+        if (worst >= 0) {
+            has_lbl = true;
+            key_j = a0->key;
+            const char* kstr = (a0->cons.kinds[worst] == 0) ? "capacitor-loop"
+                             : ((a0->cons.kinds[worst] == 1) ? "inductor cut-set" : "constraint");
+            std::ostringstream os;
+            os << kstr << " [";
+            for (size_t k = 0; k < a0->cons.names[worst].size(); ++k) {
+                if (k > 0) os << ", ";
+                os << "'" << a0->cons.names[worst][k] << "'";
+            }
+            os << "]";
+            lbl = os.str();
+        }
+
+        double e_res = 0.0;
+        for (int it = 0; it < 40; ++it) {
+            double ss = 0.0;
+            for (int32_t i = 0; i < a0->cons.x.rows; ++i) {
+                double vv = dot_n(n, a0->cons.x.row(i), z) + dot_n(net.m, a0->cons.u.row(i), z + n);
+                ss += vv * vv;
+            }
+            e_res += 0.5 * ss;
+            project_state(net, opts, scales, interval_state, run_state, stats, *a0, z, Jz, false);
+            viq = scales.has_viq ? scales.viq.data() : nullptr;
+            ConfigKey k2 = resolve_configuration(net, cache, interval_state.resolution, time_tol, viq, z, key);
+            if (k2 == key) break;
+            key = std::move(k2);
+            a0 = cache.lookup(key);
+            if (!a0->cons.valid || a0->cons.x.rows == 0) break;
+        }
+        if (has_lbl) {
+            double e_vf = 0.0;
+            try {
+                e_vf = threshold_jump_loss(net, key_j, x_b.data(), z);
+            } catch (...) {
+                e_vf = std::numeric_limits<double>::quiet_NaN();
+            }
+            std::string changed;
+            for (int32_t j = 0; j < nd; ++j) {
+                if (key_j[nsw + j] != key_in[nsw + j]) {
+                    if (!changed.empty()) changed += ", ";
+                    changed += net.d_names[j];
+                }
+            }
+            if (!changed.empty()) {
+                run_state.start_jumps.emplace_back(changed, e_res);
+                run_state.start_energy.push_back({changed, e_res, e_vf, e_res + e_vf});
+            } else {
+                run_state.start_projections.emplace_back(lbl, e_res);
+                run_state.start_energy.push_back({lbl, e_res, e_vf, e_res + e_vf});
+            }
+        }
+        scales.update(net, z);
+    }
+    if (!run_state.start_jumps.empty()) ++stats.start_jumps;
+    return key;
+}
+
+static std::string event_element_name(const CompiledNet& net, const std::vector<TriggerDef>& triggers,
+                                        int32_t kind, int32_t el) {
+    if (kind == EV_DON || kind == EV_DOFF || kind == EV_QOFF || kind == EV_IRR) {
+        return (el >= 0 && el < static_cast<int32_t>(net.d_names.size())) ? net.d_names[el] : "";
+    }
+    if (kind == EV_CQUP || kind == EV_CQDN) {
+        return (el >= 0 && el < static_cast<int32_t>(net.cq_els.size())) ? net.cq_els[el].name : "";
+    }
+    if (is_mode_event(kind)) {
+        return (el >= 0 && el < net.nmode()) ? net.seg[el].name : "";
+    }
+    return (el >= 0 && el < static_cast<int32_t>(triggers.size())) ? triggers[el].name : "";
+}
+
+static void eval_point_arming(const Alg& alg, const double* g, const double* tol,
+                              const double* scale, const double* z, uint8_t* armed_out) {
+    const int32_t nev = alg.Cev.rows;
+    const int32_t N = alg.Cev.cols;
+    for (int32_t i = 0; i < nev; ++i) {
+        bool arm = (g[i] < -tol[i]);
+        if (!arm && alg.ev_kind[i] == EV_TRIG && g[i] < -(4.0 * static_cast<double>(N) * MACHINE_EPSILON) * scale[i]) {
+            double slope = dot_n(N, alg.CevM.row(i), z);
+            if (slope > 0.0) arm = true;
+        }
+        armed_out[i] = arm ? 1 : 0;
+    }
+}
+
+// ============================================================================
+// Certified start-of-interval scan
+// ============================================================================
+// The full scan (propagate_interval, step 1) evaluates the states Zs_i = fl(z_a + fl(E_l z_a)), l = L - i,
+// i = 0..cnt-1, the event values G_ij = fl(c_j Zs_i), the tolerances TOL_ij from S_ij = fl(|c_j| |Zs_i|), runs
+// first_crossing over the rows (crossing / arming decisions) and, with the hump check, looks for a sign change
+// + -> - of D_ij = fl((CM)_j Zs_i) between consecutive rows j0..kk.  Its outcome is fully determined by the
+// results of these comparisons.  certify_scan decides each comparison from bounds instead and reports
+// SCAN_FALLBACK as soon as one of them cannot be decided; then the full scan runs.  Bounds (u = 2^-53,
+// gamma_N <= N u / (1 - N u), "exact" = exact arithmetic with the stored E_l, so no propagator error enters):
+//   dz := Emax |z_a| (1 + gN),  Emax = elementwise max_{l=1..L} |E_l|  >=  |E_l z_a| for every scan level;
+//   |Zs_i - z_a| <= (1+u)(1+gamma_N) |E_l||z_a| + u |z_a|  (bottom rows N-n are exact copies of z_a);
+//   with A_j = |c_j||z_a|, B_j = |c_j| dz:  |G_ij - g0_j| <= 1.02 B_j + 3 gamma_N A_j  (g0 = fl(c_j z_a));
+//   S_ij in [(A_j - 1.02 B_j - u A_j)(1 - gamma_N), (A_j + 1.02 B_j + u A_j)(1 + gamma_N)], and TOL is monotone
+//   in S on each branch of near_ideal_knee, which gives TOL_lo <= TOL_ij <= TOL_hi.
+// Quiet rows: a row j whose interval [g0 - dG, g0 + dG] stays on one side of every threshold it is compared with
+// (armed: < 0; unarmed: >= -TOL_lo and, unless suppressed, <= 100 TOL_lo) neither crosses nor arms at any scan
+// point; a derivative row with |d0| > dD (same bound with CM) keeps its sign, so it cannot give a + -> - pair.
+// Other rows: per-level bounds B_l (scan_rho / scan_sigma) certify the fine points; the remaining points are
+// evaluated from the scan state Zs_r itself (computed only for those levels) with an error bound against the full
+// scan's own value; each decision is taken only when value +- bound lies on one side of the threshold interval,
+// rows in order, arming carried as in first_crossing.
+// gN = 4 (N + 4) u > 3 gamma_N; every comparison gets a further slack of 4 u times its magnitudes.
+enum ScanCertStatus { SCAN_FALLBACK = 0, SCAN_QUIET = 1, SCAN_CROSS = 2 };
+
+// Off by default (measured: no net gain over the full scan);
+// PWLSIM_SCAN_CERT=1 switches it on (results are identical either way).
+static bool scan_cert_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("PWLSIM_SCAN_CERT");
+        return e && e[0] == '1';
+    }();
+    return on;
+}
+
+static int certify_scan(const Alg& a, const Dyn& d, int32_t n, int32_t N, int32_t nev,
+                        const double* z_a, const double* g0, const double* S0, const double* tolc,
+                        const double* cap, const uint8_t* armed, const uint8_t* supp,
+                        int32_t cnt, int32_t L, bool hump, int32_t j0,
+                        IntegratorWorkspace& ws, uint8_t* armed_next, int32_t& k_cross) {
+    constexpr double u = 0x1p-53;
+    const double gN = 4.0 * static_cast<double>(N + 4) * u;
+    k_cross = -1;
+    if (n <= 0 || nev <= 0 || cnt <= 0) return SCAN_FALLBACK;
+    std::lock_guard<std::mutex> lk(d.scan_mtx);
+    const double* Eabs = d.scan_eabs_get();
+    const double* rho = d.scan_rho.data();
+
+    // bounds of TOL over the scan points of row j, given the bound B of |c_j| |Zs - z_a| (see above)
+    auto tol_bounds = [&](int32_t j, double A, double Alo, double B, double& TL, double& TH) -> bool {
+        const double Slo = std::max(0.0, Alo - 1.02 * B - u * A) * (1.0 - gN);
+        const double Shi = (A + 1.02 * B + u * A) * (1.0 + gN);
+        double tlo = EVENT_RELATIVE_TOLERANCE * Slo * (1.0 - 4.0 * u);
+        double thi = EVENT_RELATIVE_TOLERANCE * Shi * (1.0 + 4.0 * u);
+        if (cap && std::isfinite(cap[j])) {
+            // near_ideal_knee(t0, S, k, c) = min(t0, max(k eps S, c^2 / t0)) <= t0: the upper bound stays thi
+            const double c = cap[j];
+            if (thi > 0.0 && tlo > 0.0 && c != 0.0) {
+                tlo = std::min(tlo, std::max((NEAR_IDEAL_NOISE_FACTOR * MACHINE_EPSILON) * Slo, (c * c) / thi))
+                      * (1.0 - 8.0 * u);
+            } else {
+                tlo = 0.0;
+            }
+        }
+        if (!(tlo >= 0.0) || !std::isfinite(thi)) return false;
+        TL = (tlo + tolc[j]) * (1.0 - 4.0 * u);
+        TH = (thi + tolc[j]) * (1.0 + 4.0 * u);
+        return true;
+    };
+
+    ws.sc_az.resize(N);
+    ws.sc_dz.resize(n);
+    for (int32_t i = 0; i < N; ++i) {
+        if (!std::isfinite(z_a[i])) return SCAN_FALLBACK;
+        ws.sc_az[i] = std::abs(z_a[i]);
+    }
+    for (int32_t k = 0; k < n; ++k) {
+        const double* er = Eabs + static_cast<size_t>(k) * N;
+        double s = 0.0;
+        for (int32_t m = 0; m < N; ++m) s += er[m] * ws.sc_az[m];
+        ws.sc_dz[k] = s * (1.0 + gN);
+    }
+    ws.sc_A.resize(nev); ws.sc_B.resize(nev); ws.sc_TL.resize(nev); ws.sc_TH.resize(nev);
+    ws.sc_Ad.resize(nev); ws.sc_Bd.resize(nev); ws.sc_d0.resize(nev);
+    ws.sc_U.clear();
+    ws.sc_UD.clear();
+    for (int32_t j = 0; j < nev; ++j) {
+        if (!std::isfinite(g0[j]) || !std::isfinite(S0[j])) return SCAN_FALLBACK;
+        const double* ca = a.Cabs.row(j);
+        double b = 0.0;
+        for (int32_t k = 0; k < n; ++k) b += ca[k] * ws.sc_dz[k];
+        const double A = S0[j] * (1.0 + gN), Alo = S0[j] * (1.0 - gN);
+        const double B = b * (1.0 + gN);
+        const double dG = 1.02 * B + gN * A;
+        double TL, TH;
+        if (!tol_bounds(j, A, Alo, B, TL, TH)) return SCAN_FALLBACK;
+        ws.sc_A[j] = A; ws.sc_B[j] = B; ws.sc_TL[j] = TL; ws.sc_TH[j] = TH;
+        const double g = g0[j];
+        const double sig = 4.0 * u * (std::abs(g) + dG + 100.0 * TH);
+        bool quiet;
+        if (armed[j]) {
+            quiet = g + dG + sig < 0.0;
+        } else {
+            quiet = (g - dG - sig >= -TL) &&
+                    ((supp && supp[j]) || g + dG + sig <= 100.0 * TL * (1.0 - 4.0 * u));
+        }
+        if (!quiet) ws.sc_U.push_back(j);
+        if (hump) {
+            const double* cm = a.CevM.row(j);
+            double d0 = 0.0, ad = 0.0, bd = 0.0;
+            for (int32_t m = 0; m < N; ++m) {
+                d0 += cm[m] * z_a[m];
+                ad += std::abs(cm[m]) * ws.sc_az[m];
+            }
+            for (int32_t k = 0; k < n; ++k) bd += std::abs(cm[k]) * ws.sc_dz[k];
+            if (!std::isfinite(d0) || !std::isfinite(ad)) return SCAN_FALLBACK;
+            const double Ad = ad * (1.0 + gN), Bd = bd * (1.0 + gN);
+            ws.sc_Ad[j] = Ad; ws.sc_Bd[j] = Bd; ws.sc_d0[j] = d0;
+            const bool zero_row = (ad == 0.0 && bd == 0.0);
+            const double dD = 1.02 * Bd + gN * Ad;
+            if (!zero_row && !(std::abs(d0) - dD - 4.0 * u * (std::abs(d0) + dD) > 0.0)) ws.sc_UD.push_back(j);
+        }
+    }
+    std::memcpy(armed_next, armed, static_cast<size_t>(nev));
+    if (ws.sc_U.empty() && ws.sc_UD.empty()) return SCAN_QUIET;
+    timers::count(timers::SC_NU, static_cast<int64_t>(ws.sc_U.size()));
+    timers::count(timers::SC_NUD, static_cast<int64_t>(ws.sc_UD.size()));
+
+    // Per row j: the coarsest level lq_j such that the quiet test holds with the bound sigma_l (max of the
+    // per-level bounds over l..L) -- then every scan point at a level >= lq_j is quiet for j.  The coarser points
+    // are evaluated from the scan state itself, Zs_r = z_a + E_l z_a (the full scan's gemv), shared by all rows j:
+    // |fl(c_j Zs_r) - G_rj| <= 5 gamma_N (A_j + B_l) < 2 gN (A_j + B_l) whatever the summation orders.
+    // Same for the derivative sign (ld_j).
+    const double* sigma = d.scan_sigma.data();
+    const int32_t lmin = L - cnt + 1;
+    auto quiet_at = [&](int32_t j, double B) -> bool {
+        const double A = ws.sc_A[j];
+        double TL, TH;
+        if (!tol_bounds(j, A, S0[j] * (1.0 - gN), B, TL, TH)) return false;
+        const double dG = 1.02 * B + gN * A, g = g0[j];
+        const double sig = 4.0 * u * (std::abs(g) + dG + 100.0 * TH);
+        if (armed[j]) return g + dG + sig < 0.0;
+        return (g - dG - sig >= -TL) && ((supp && supp[j]) || g + dG + sig <= 100.0 * TL * (1.0 - 4.0 * u));
+    };
+    auto sig_bound = [&](const double* absrow, int32_t l) -> double {
+        const double* sl = sigma + static_cast<size_t>(l) * n;
+        double s = 0.0;
+        for (int32_t k = 0; k < n; ++k) s += sl[k] * absrow[k] * ws.sc_dz[k];
+        return s * (1.0 + gN);
+    };
+    // smallest l in [lmin, L+1] with pred(l') true for all l' in [l, L] (pred monotone: true at l => true above)
+    auto coarsest = [&](auto&& pred) -> int32_t {
+        if (!pred(L)) return L + 1;
+        int32_t lo = lmin, hi = L;
+        while (lo < hi) {
+            const int32_t mid = lo + (hi - lo) / 2;
+            if (pred(mid)) hi = mid; else lo = mid + 1;
+        }
+        return lo;
+    };
+    const auto& bl = BlasLapack::instance();
+    ws.sc_Z.resize(static_cast<size_t>(cnt) * N);
+    ws.sc_have.assign(cnt, 0);
+    ws.sc_tmp.resize(std::max(n, 1));
+    auto zrow = [&](int32_t r) -> const double* {
+        double* zr = ws.sc_Z.data() + static_cast<size_t>(r) * N;
+        if (!ws.sc_have[r]) {
+            timers::count(timers::SC_ZROWS);
+            bl.gemv(false, n, N, 1.0, d.E(L - r).ptr(), z_a, 0.0, ws.sc_tmp.data());
+            for (int32_t c = 0; c < n; ++c) zr[c] = z_a[c] + ws.sc_tmp[c];
+            for (int32_t c = n; c < N; ++c) zr[c] = z_a[c] + 0.0;
+            ws.sc_have[r] = 1;
+        }
+        return zr;
+    };
+
+    const int32_t nu = static_cast<int32_t>(ws.sc_U.size());
+    std::vector<int32_t> lq(nu);
+    for (int32_t q = 0; q < nu; ++q) {
+        const int32_t j = ws.sc_U[q];
+        const double* ca = a.Cabs.row(j);
+        lq[q] = coarsest([&](int32_t l) { return quiet_at(j, std::min(ws.sc_B[j], sig_bound(ca, l))); });
+    }
+    const int32_t nud = static_cast<int32_t>(ws.sc_UD.size());
+    std::vector<int32_t> ld(nud, lmin);
+    if (hump) {
+        std::vector<uint8_t> inU(nev, 0);
+        for (int32_t j : ws.sc_U) inU[j] = 1;
+        std::vector<double> acm(n);
+        for (int32_t q = 0; q < nud; ++q) {
+            const int32_t j = ws.sc_UD[q];
+            const double* cm = a.CevM.row(j);
+            const double Ad = ws.sc_Ad[j], d0 = ws.sc_d0[j];
+            // a quiet-g row whose tangent test certainly fails never reaches the bisection (see below)
+            if (!inU[j]) {
+                const double A = ws.sc_A[j], B = ws.sc_B[j];
+                const double dG = 1.02 * B + gN * A;
+                const double dD = 1.02 * ws.sc_Bd[j] + gN * Ad;
+                const double ub = g0[j] + 3.0 * dG + (std::abs(d0) + dD) * d.h;
+                const double thr = armed[j] ? 0.0 : 100.0 * ws.sc_TL[j] * (1.0 - 4.0 * u);
+                const double sg = 8.0 * u * (std::abs(g0[j]) + 3.0 * dG + (std::abs(d0) + dD) * d.h + thr);
+                if ((!armed[j] && supp && supp[j]) || ub + sg < thr) continue;   // ld = lmin: never examined
+            }
+            for (int32_t k = 0; k < n; ++k) acm[k] = std::abs(cm[k]);
+            ld[q] = coarsest([&](int32_t l) {
+                const double Bd = std::min(ws.sc_Bd[j], sig_bound(acm.data(), l));
+                const double dD = 1.02 * Bd + gN * Ad;
+                return std::abs(d0) - dD - 4.0 * u * (std::abs(d0) + dD) > 0.0;
+            });
+        }
+    }
+
+    // first_crossing over the rows, only the non-quiet points evaluated
+    if (nu > 0) {
+        ws.sc_g.resize(static_cast<size_t>(nu) * 2);
+        for (int32_t r = 0; r < cnt; ++r) {
+            const int32_t lvl = L - r;
+            bool crossed = false, unsure = false, any = false;
+            for (int32_t q = 0; q < nu; ++q) {
+                ws.sc_g[2 * q + 1] = -1.0;            // marks "quiet at this point"
+                if (lvl >= lq[q]) continue;
+                any = true;
+                const int32_t j = ws.sc_U[q];
+                const double* zr = zrow(r);
+                const double* c = a.Cev.row(j);
+                const double* ca = a.Cabs.row(j);
+                double g = 0.0, S = 0.0;
+                for (int32_t m = 0; m < N; ++m) {
+                    g += c[m] * zr[m];
+                    S += ca[m] * std::abs(zr[m]);
+                }
+                if (!std::isfinite(g) || !std::isfinite(S)) return SCAN_FALLBACK;
+                const double* rl = rho + static_cast<size_t>(lvl) * n;
+                double bl_ = 0.0;
+                for (int32_t k = 0; k < n; ++k) bl_ += rl[k] * ca[k] * ws.sc_dz[k];
+                const double Bl = std::min(ws.sc_B[j], bl_ * (1.0 + gN));
+                const double A = ws.sc_A[j];
+                const double eps = 2.0 * gN * (A + Bl) + 4.0 * u * std::abs(g);
+                // S of the full scan at this point: within gN (S + A + B_l) of the value here
+                double TL, TH;
+                const double dS = gN * (S + A + Bl);
+                if (!tol_bounds(j, S + dS, std::max(0.0, S - dS), 0.0, TL, TH)) return SCAN_FALLBACK;
+                if (armed_next[j]) {
+                    if (g - eps >= 0.0) crossed = true;
+                    else if (!(g + eps < 0.0)) unsure = true;
+                } else {
+                    if (!(supp && supp[j])) {
+                        if (g - eps > 100.0 * TH * (1.0 + 4.0 * u)) crossed = true;
+                        else if (!(g + eps <= 100.0 * TL * (1.0 - 4.0 * u))) unsure = true;
+                    }
+                    // arming decision of this point (applied only when the row has no crossing)
+                    if (g + eps < -TH) ws.sc_g[2 * q] = 1.0;
+                    else if (g - eps >= -TL) ws.sc_g[2 * q] = 0.0;
+                    else ws.sc_g[2 * q] = 2.0;
+                    ws.sc_g[2 * q + 1] = 1.0;
+                }
+            }
+            if (!any) continue;
+            if (crossed) { k_cross = r; break; }
+            if (unsure) { timers::count(timers::SC_FB_CROSS); return SCAN_FALLBACK; }
+            for (int32_t q = 0; q < nu; ++q) {
+                if (ws.sc_g[2 * q + 1] < 0.0) continue;
+                const int32_t j = ws.sc_U[q];
+                if (ws.sc_g[2 * q] == 2.0) { timers::count(timers::SC_FB_ARM); return SCAN_FALLBACK; }
+                if (ws.sc_g[2 * q] == 1.0) armed_next[j] = 1;
+            }
+        }
+    }
+
+    // hump check of the full scan: a + -> - pair of D between consecutive rows j0..kk.  A pair is harmless when
+    // interior_maximum certainly skips it: for a row j with quiet g (all scan values in [g0 - dG, g0 + dG],
+    // arming constant) its tangent test 2 gt - max(g_i, g_i+1) < thr, gt = g_i + D_i s, s in [0, h/2], holds for
+    // every admissible value when g0 + 3 dG + 2 (|d0| + dD) h/2 < thr_lo (thr = 0 armed, 100 TOL unarmed).
+    const int32_t kk = (k_cross >= 0) ? k_cross : (cnt - 1);
+    if (hump && kk - j0 >= 1 && nud > 0) {
+        for (int32_t q = 0; q < nud; ++q) {
+            if (ld[q] <= lmin) continue;
+            const int32_t j = ws.sc_UD[q];
+            const double d0 = ws.sc_d0[j];
+            const double eps0 = 2.0 * gN * (ws.sc_Ad[j] + ws.sc_Bd[j]);
+            bool prev_pos = false;   // D of the previous row may be > 0
+            for (int32_t r = j0; r <= kk; ++r) {
+                const int32_t lvl = L - r;
+                bool may_pos, may_neg;
+                double dv = d0, eps = 0.0;
+                if (lvl >= ld[q]) {
+                    may_pos = d0 > 0.0;
+                    may_neg = d0 < 0.0;
+                } else {
+                    const double* zr = zrow(r);
+                    const double* cm = a.CevM.row(j);
+                    double s = 0.0;
+                    for (int32_t m = 0; m < N; ++m) s += cm[m] * zr[m];
+                    dv = s;
+                    if (!std::isfinite(dv)) return SCAN_FALLBACK;
+                    eps = eps0 + 4.0 * u * std::abs(dv);
+                    may_pos = dv + eps > 0.0;
+                    may_neg = dv - eps < 0.0;
+                }
+                if (r > j0 && prev_pos && may_neg) {
+                    timers::count(timers::SC_FB_DERIV);
+                    if (std::abs(dv) <= eps) timers::count(timers::SC_FB_DZERO);
+                    return SCAN_FALLBACK;
+                }
+                prev_pos = may_pos;
+            }
+        }
+    }
+    return (k_cross >= 0) ? SCAN_CROSS : SCAN_QUIET;
+}
+
+// ============================================================================
+// Interval Propagation (Scan + Binary Exponentiation Fast Path)
+// ============================================================================
+static std::pair<double, bool> propagate_interval(
+    const CompiledNet& net,
+    const RunOptions& opts,
+    double time_tol,
+    StateScales& scales,
+    IntervalState& interval_state,
+    IntegrateStats& stats,
+    IntegratorWorkspace& ws,
+    const std::shared_ptr<const Alg>& alg_ptr,
+    const std::shared_ptr<const Dyn>& dyn_ptr,
+    double t_a,
+    std::vector<double>& z_io,
+    double t_b,
+    Matrix* Jz,
+    RecorderSink* rec,
+    const std::unordered_set<EventId, EventIdHash>* suppress_set,
+    std::vector<double>& dz_end_out,
+    EventCrossing& ev_out,
+    std::vector<int32_t>& path_out) {
+    const int32_t n = net.n;
+    const int32_t N = net.N;
+    const Alg& a = *alg_ptr;
+    const Dyn& d = *dyn_ptr;
+    const auto& bl = BlasLapack::instance();
+
+    timers::Scoped tm_pi(timers::PI_START);
+    interval_state.has_armed_end = false;
+    std::vector<uint8_t> carried;
+    const bool has_carried = interval_state.has_armed_in;
+    if (has_carried) carried.swap(interval_state.armed_in);
+    interval_state.has_armed_in = false;
+    dz_end_out.assign(N, 0.0);
+    path_out.clear();
+
+    double T_int = t_b - t_a;
+    if (T_int <= 0.0) {
+        return {t_a, false};
+    }
+
+    const double h = d.h;
+    const int32_t L = d.L;
+    int64_t K = static_cast<int64_t>(T_int / h);
+    double rem = T_int - static_cast<double>(K) * h;
+    if (rem < 0.0) {
+        --K;
+        rem += h;
+    } else if (rem >= h) {
+        ++K;
+        rem -= h;
+    }
+
+    const int32_t nev = a.Cev.rows;
+    const int32_t Lb = d.bisection_levels(time_tol);
+    const bool track = !scales.maximum.empty();
+    const bool need_grid = (rec != nullptr) && rec->needs_step_grid(static_cast<int32_t>(std::min<int64_t>(K, 1000000000LL)), t_a, t_b);
+
+    std::vector<double> z_a = z_io;
+    std::vector<double> z_end(N, 0.0);
+    int64_t ksteps = 0;
+    bool has_ev = false;
+
+    if (need_grid) {
+        ws.grid_store.resize(N);
+        std::memcpy(ws.grid_store.data(), z_a.data(), static_cast<size_t>(N) * sizeof(double));
+    }
+
+    if (nev > 0) {
+        ws.tolc.resize(nev);
+        for (int32_t i = 0; i < nev; ++i) {
+            ws.tolc[i] = scales.has_viq ? (CIRCUIT_SCALE_FLOOR * scales.viq[a.ev_sk[i]]) : 0.0;
+        }
+
+        std::vector<double>& g0 = ws.pi_g0;
+        std::vector<double>& S0 = ws.pi_S0;
+        std::vector<double>& t0_ = ws.pi_t0;
+        g0.resize(nev); S0.resize(nev); t0_.resize(nev);
+        bl.gemv(false, nev, N, 1.0, a.Cev.ptr(), z_a.data(), 0.0, g0.data());
+        for (int32_t i = 0; i < nev; ++i) S0[i] = abs_dot_n(N, a.Cabs.row(i), z_a.data());
+
+        bool dtr = scales.track_diode && !a.ev_irows.empty();
+        bool has_evcap = false;
+        if (scales.track_diode) {
+            has_evcap = build_event_knees(&scales.diode_maximum, a, ws.evcap);
+            if (has_evcap) {
+                interval_state.event_cap = ws.evcap;
+                interval_state.has_event_cap = true;
+            } else {
+                interval_state.has_event_cap = false;
+            }
+        } else {
+            interval_state.has_event_cap = false;
+        }
+        const double* cap_ptr = has_evcap ? ws.evcap.data() : nullptr;
+
+        compute_event_tolerance(nev, S0.data(), ws.tolc.data(), cap_ptr, t0_.data());
+        ws.armed.resize(nev);
+        eval_point_arming(a, g0.data(), t0_.data(), S0.data(), z_a.data(), ws.armed.data());
+        if (has_carried && static_cast<int32_t>(carried.size()) == nev) {
+            // a guard that approached zero in the previous interval stays armed through the instant
+            // (python: propagate_interval, carried)
+            // while it is below its band or rising (one on zero and falling arms again below its band); trigger
+            // guards only: the instantaneous solver decides the diodes at the instant
+            for (int32_t i = 0; i < nev; ++i) {
+                if (carried[i] && !ws.armed[i] && a.ev_kind[i] == EV_TRIG &&
+                    (g0[i] < -t0_[i] || dot_n(N, a.CevM.row(i), z_a.data()) > 0.0)) ws.armed[i] = 1;
+            }
+        }
+
+        if (has_evcap) {
+            for (int32_t i = 0; i < nev; ++i) {
+                if (t0_[i] < EVENT_RELATIVE_TOLERANCE * S0[i] + ws.tolc[i]) {
+                    ++stats.near_ideal;
+                    break;
+                }
+            }
+        }
+
+        ws.supp.assign(nev, 0);
+        bool has_supp = false;
+        if (suppress_set && !suppress_set->empty()) {
+            for (const auto& fid : *suppress_set) {
+                auto it = a.ev_row.find(fid);
+                if (it != a.ev_row.end()) {
+                    ws.supp[it->second] = 1;
+                    has_supp = true;
+                }
+            }
+        }
+
+        bool any_above = false;
+        std::vector<uint8_t>& above = ws.pi_above;
+        above.assign(nev, 0);
+        for (int32_t i = 0; i < nev; ++i) {
+            if (g0[i] > UNARMED_THRESHOLD_FACTOR * t0_[i]) {
+                above[i] = 1;
+                any_above = true;
+            }
+        }
+        if (any_above && opts.start_fire) {
+            bool any_dk = false;
+            std::vector<uint8_t> dk_mask(nev, 0);
+            for (int32_t i = 0; i < nev; ++i) {
+                if (above[i] && (a.ev_kind[i] == EV_DOFF || a.ev_kind[i] == EV_DON)) {
+                    dk_mask[i] = 1;
+                    any_dk = true;
+                }
+            }
+            if (any_dk) {
+                ++stats.start_fire;
+                std::vector<int32_t> vi;
+                const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
+                violated_pairs(net, a, viq, time_tol, z_a.data(), a.key, vi);
+                std::vector<double> bi, bv;
+                constraint_bands(net, a, viq, time_tol, z_a.data(), bi, bv);
+                for (int32_t i = 0; i < nev; ++i) {
+                    if (!dk_mask[i]) continue;
+                    int32_t el = a.ev_el[i];
+                    bool is_viol = std::find(vi.begin(), vi.end(), el) != vi.end();
+                    if (!is_viol) {
+                        double bnd = (a.ev_kind[i] == EV_DOFF) ? bi[el] : bv[el];
+                        ws.tolc[i] = std::max(ws.tolc[i], 2.0 * bnd / UNARMED_THRESHOLD_FACTOR);
+                    }
+                    above[i] = 0;
+                }
+                any_above = false;
+                for (uint8_t v : above) if (v) { any_above = true; break; }
+            }
+        }
+        if (any_above) {
+            for (int32_t i = 0; i < nev; ++i) {
+                if (above[i]) { ws.supp[i] = 1; has_supp = true; }
+            }
+        }
+        const uint8_t* supp_ptr = has_supp ? ws.supp.data() : nullptr;
+
+        scales.state_scale_vector(net, ws.state_scale);
+
+        auto run_bisect = [&](const double* z_lo, const std::vector<int32_t>& p_lo, int32_t lev_lo,
+                              const double* z_hi, const std::vector<int32_t>& p_hi,
+                              const uint8_t* arm_use, const double* dz_lo, const double* dz_hi,
+                              double cap_val) {
+            timers::Scoped tm_bi(timers::PI_BISECT);
+            bisect_event(net, a, d, z_lo, p_lo, lev_lo, z_hi, p_hi, arm_use, Lb, supp_ptr,
+                         ws.tolc.data(), cap_ptr, z_a.data(), dz_lo, dz_hi, cap_val,
+                         opts.bisect_rtol, ws.state_scale,
+                         (opts.search_mode == SearchMode::Plain) ? nullptr : &stats.search,
+                         ev_out);
+            path_out = ev_out.path_hi;
+            has_ev = true;
+        };
+
+        // ---- 1. Initial dyadic scan (first step h)
+        if (opts.scan) {
+            int32_t lmin = (T_int > 0.5 * h)
+                               ? 1
+                               : std::max<int32_t>(1, static_cast<int32_t>(std::floor(std::log2(h / T_int))) + 1);
+            while (lmin <= L && h * std::ldexp(1.0, -lmin) >= T_int) ++lmin;
+            int32_t cnt = L - lmin + 1;
+            int cert = SCAN_FALLBACK;
+            if (cnt > 0 && scan_cert_enabled()) {
+                timers::Scoped tm_c(timers::PI_SCAN_CERT);
+                ws.armed_next.resize(nev);
+                int32_t kc = -1;
+                cert = certify_scan(a, d, n, N, nev, z_a.data(), g0.data(), S0.data(), ws.tolc.data(), cap_ptr,
+                                    ws.armed.data(), supp_ptr, cnt, L, opts.hump,
+                                    std::max<int32_t>(L - Lb + 1, 0), ws, ws.armed_next.data(), kc);
+                if (cert == SCAN_QUIET) {
+                    timers::count(timers::SC_QUIET);
+                    if (!ws.sc_U.empty() || !ws.sc_UD.empty()) timers::count(timers::SC_ROWS);
+                    ws.armed = ws.armed_next;
+                } else if (cert == SCAN_CROSS) {
+                    // the full scan's crossing at row kc: its bisection from the same two scan states
+                    timers::count(timers::SC_CROSS);
+                    auto scan_row = [&](int32_t r, std::vector<double>& dzr, std::vector<double>& zr) {
+                        dzr.assign(N, 0.0);
+                        zr.resize(N);
+                        if (n > 0) bl.gemv(false, n, N, 1.0, d.E(L - r).ptr(), z_a.data(), 0.0, dzr.data());
+                        for (int32_t c = 0; c < N; ++c) zr[c] = z_a[c] + dzr[c];
+                    };
+                    std::vector<double> dz_hi, z_hi;
+                    scan_row(kc, dz_hi, z_hi);
+                    if (kc == 0) {
+                        std::vector<double> zero_dz(N, 0.0);
+                        run_bisect(z_a.data(), {}, L, z_hi.data(), {L}, ws.armed_next.data(),
+                                   zero_dz.data(), dz_hi.data(), 0.0);
+                    } else {
+                        std::vector<double> dz_lo, z_lo;
+                        scan_row(kc - 1, dz_lo, z_lo);
+                        run_bisect(z_lo.data(), {L - (kc - 1)}, L - (kc - 1), z_hi.data(), {L - kc},
+                                   ws.armed_next.data(), dz_lo.data(), dz_hi.data(), 0.0);
+                    }
+                    ws.armed = ev_out.armed;
+                } else {
+                    timers::count(timers::SC_FALLBACK);
+                }
+            }
+            if (cnt > 0 && cert == SCAN_FALLBACK) {
+                timers::Scoped tm_s(timers::PI_SCAN_FULL);
+                std::vector<int32_t>& lv = ws.pi_lv;
+                lv.resize(cnt);
+                for (int32_t i = 0; i < cnt; ++i) lv[i] = L - i;
+
+                std::vector<double>& dZs = ws.pi_dZs;
+                std::vector<double>& Zs = ws.pi_Zs;
+                dZs.assign(static_cast<size_t>(cnt) * N, 0.0);
+                Zs.resize(static_cast<size_t>(cnt) * N);
+                std::vector<double>& G_init = ws.pi_G;
+                std::vector<double>& Zs_abs = ws.pi_Zabs;
+                std::vector<double>& S_init = ws.pi_S;
+                std::vector<double>& TOL_init = ws.pi_TOL;
+                G_init.resize(static_cast<size_t>(cnt) * nev);
+                Zs_abs.resize(static_cast<size_t>(cnt) * N);
+                S_init.resize(static_cast<size_t>(cnt) * nev);
+                TOL_init.resize(static_cast<size_t>(cnt) * nev);
+
+                // Rows of the levels finer than Lm (the first nf rows): Taylor jet about z_a (TaylorJet), giving
+                // the scan states and, linearly in the jet coefficients, the event values G = g0 + sum tau^k Cev u_k
+                // and their scales S = S0 + sum tau^k Cabs (sgn(z_a) u_k) (+ exact terms for the state components
+                // whose sign differs from z_a's).  Same quantities as the matrix rows up to round-off.
+                int32_t nf = 0;
+                if (n > 0 && cnt > 0 && L > d.Lm) {
+                    nf = std::min<int32_t>(cnt, L - d.Lm);
+                    timers::Scoped tm_j(timers::SC_T_JET);
+                    ws.jet.build(a, z_a.data(), ws.state_scale.data(), h * std::ldexp(1.0, -(d.Lm + 1)));
+                    if (ws.jet.ok) timers::count(timers::SC_KSUM, ws.jet.K);
+                    if (!ws.jet.ok) nf = 0;
+                    timers::count(nf > 0 ? timers::SC_JET : timers::SC_JET_FAIL);
+                }
+                if (nf > 0) {
+                    timers::Scoped tm_f(timers::SC_T_FINE);
+                    const int32_t Kj = ws.jet.K;
+                    // Wg = u Cev[:, :n]^T (K x nev), Ws = (u .* sgn(z_a)) Cabs[:, :n]^T (K x nev)
+                    ws.jet_us.resize(static_cast<size_t>(Kj) * n);
+                    for (int32_t k = 0; k < Kj; ++k) {
+                        const double* uk = ws.jet.u.data() + static_cast<size_t>(k) * n;
+                        double* us = ws.jet_us.data() + static_cast<size_t>(k) * n;
+                        for (int32_t c = 0; c < n; ++c) {
+                            us[c] = (z_a[c] > 0.0) ? uk[c] : ((z_a[c] < 0.0) ? -uk[c] : 0.0);
+                        }
+                    }
+                    ws.jet_wg.resize(static_cast<size_t>(Kj) * nev);
+                    ws.jet_ws.resize(static_cast<size_t>(Kj) * nev);
+                    bl.gemm(false, true, Kj, nev, n, 1.0, ws.jet.u.data(), n, a.Cev.ptr(), N, 0.0, ws.jet_wg.data(), nev);
+                    bl.gemm(false, true, Kj, nev, n, 1.0, ws.jet_us.data(), n, a.Cabs.ptr(), N, 0.0, ws.jet_ws.data(), nev);
+                    for (int32_t i = 0; i < nf; ++i) {
+                        const double tau = h * std::ldexp(1.0, -lv[i]);
+                        double* dzr = dZs.data() + static_cast<size_t>(i) * N;
+                        double* zr = Zs.data() + static_cast<size_t>(i) * N;
+                        ws.jet.eval(tau, dzr);
+                        for (int32_t c = 0; c < N; ++c) zr[c] = z_a[c] + dzr[c];
+                        double* gr = G_init.data() + static_cast<size_t>(i) * nev;
+                        double* sr = S_init.data() + static_cast<size_t>(i) * nev;
+                        const double* wg = ws.jet_wg.data() + static_cast<size_t>(Kj - 1) * nev;
+                        const double* wsv = ws.jet_ws.data() + static_cast<size_t>(Kj - 1) * nev;
+                        for (int32_t j = 0; j < nev; ++j) { gr[j] = wg[j]; sr[j] = wsv[j]; }
+                        for (int32_t k = Kj - 2; k >= 0; --k) {
+                            const double* wgk = ws.jet_wg.data() + static_cast<size_t>(k) * nev;
+                            const double* wsk = ws.jet_ws.data() + static_cast<size_t>(k) * nev;
+                            for (int32_t j = 0; j < nev; ++j) {
+                                gr[j] = wgk[j] + tau * gr[j];
+                                sr[j] = wsk[j] + tau * sr[j];
+                            }
+                        }
+                        for (int32_t j = 0; j < nev; ++j) {
+                            gr[j] = g0[j] + tau * gr[j];
+                            sr[j] = S0[j] + tau * sr[j];
+                        }
+                        for (int32_t c = 0; c < n; ++c) {
+                            const double za = z_a[c];
+                            const double zn = zr[c];
+                            if (za != 0.0 && (zn > 0.0) == (za > 0.0) && zn != 0.0) continue;
+                            // |z_c| term not linear in dz: replace |za| + sgn(za) dz by |zn|
+                            const double sg = (za > 0.0) ? 1.0 : ((za < 0.0) ? -1.0 : 0.0);
+                            const double corr = std::abs(zn) - std::abs(za) - sg * dzr[c];
+                            if (corr == 0.0) continue;
+                            for (int32_t j = 0; j < nev; ++j) sr[j] += a.Cabs(j, c) * corr;
+                        }
+                    }
+                }
+                timers::Scoped tm_c(timers::SC_T_COARSE);
+                for (int32_t i = nf; i < cnt; ++i) {
+                    int32_t lvl = lv[i];
+                    if (n > 0) {
+                        bl.gemv(false, n, N, 1.0, d.E(lvl).ptr(), z_a.data(), 0.0,
+                                dZs.data() + static_cast<size_t>(i) * N);
+                    }
+                    const double* dzr = dZs.data() + static_cast<size_t>(i) * N;
+                    double* zr = Zs.data() + static_cast<size_t>(i) * N;
+                    for (int32_t c = 0; c < N; ++c) zr[c] = z_a[c] + dzr[c];
+                }
+                if (cnt > nf) {
+                    const size_t o_z = static_cast<size_t>(nf) * N;
+                    const size_t o_g = static_cast<size_t>(nf) * nev;
+                    bl.gemm(false, true, cnt - nf, nev, N, 1.0, Zs.data() + o_z, N, a.Cev.ptr(), N, 0.0,
+                            G_init.data() + o_g, nev);
+                    for (size_t i = o_z; i < Zs.size(); ++i) Zs_abs[i] = std::abs(Zs[i]);
+                    bl.gemm(false, true, cnt - nf, nev, N, 1.0, Zs_abs.data() + o_z, N, a.Cabs.ptr(), N, 0.0,
+                            S_init.data() + o_g, nev);
+                }
+                for (int32_t i = 0; i < cnt; ++i) {
+                    compute_event_tolerance(nev, S_init.data() + static_cast<size_t>(i) * nev,
+                                            ws.tolc.data(), cap_ptr,
+                                            TOL_init.data() + static_cast<size_t>(i) * nev);
+                }
+
+                ws.armed_next.resize(nev);
+                int32_t k_cross = first_crossing(G_init.data(), TOL_init.data(), cnt, nev,
+                                                 ws.armed.data(), supp_ptr, ws.armed_next.data());
+
+                HumpResult hk;
+                if (opts.hump) {
+                    int32_t kk = (k_cross >= 0) ? k_cross : (cnt - 1);
+                    int32_t j0 = std::max<int32_t>(L - Lb + 1, 0);
+                    int32_t m_int = kk - j0;
+                    if (m_int >= 1) {
+                        int32_t rows_sub = m_int + 1;
+                        std::vector<double> Dr(static_cast<size_t>(rows_sub) * nev);
+                        bl.gemm(false, true, rows_sub, nev, N, 1.0,
+                                Zs.data() + static_cast<size_t>(j0) * N, N,
+                                a.CevM.ptr(), N, 0.0, Dr.data(), nev);
+                        bool any_pos_neg = false;
+                        for (int32_t r = 0; r < m_int && !any_pos_neg; ++r) {
+                            for (int32_t j = 0; j < nev; ++j) {
+                                if (Dr[static_cast<size_t>(r) * nev + j] > 0.0 &&
+                                    Dr[static_cast<size_t>(r + 1) * nev + j] < 0.0) {
+                                    any_pos_neg = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (any_pos_neg) {
+                            std::vector<uint8_t> arm0(nev);
+                            if (j0 > 0) {
+                                first_crossing(G_init.data(), TOL_init.data(), j0 + 1, nev,
+                                               ws.armed.data(), supp_ptr, arm0.data());
+                            } else {
+                                arm0 = ws.armed;
+                            }
+                            hk = interior_maximum(
+                                a, d,
+                                Zs.data() + static_cast<size_t>(j0) * N,
+                                dZs.data() + static_cast<size_t>(j0) * N,
+                                G_init.data() + static_cast<size_t>(j0) * nev,
+                                Dr.data(),
+                                TOL_init.data() + static_cast<size_t>(j0) * nev,
+                                m_int, lv.data() + j0, arm0.data(), supp_ptr, Lb);
+                            if (hk.found) hk.interval_idx += j0;
+                        }
+                    }
+                }
+
+                if (hk.found) {
+                    int32_t hi_i = hk.interval_idx;
+                    std::vector<uint8_t> ab2(nev);
+                    first_crossing(G_init.data(), TOL_init.data(), hi_i, nev,
+                                   ws.armed.data(), supp_ptr, ab2.data());
+                    std::vector<int32_t> p_lo{lv[hi_i - 1]};
+                    std::vector<int32_t> p_hi = p_lo;
+                    p_hi.insert(p_hi.end(), hk.path.begin(), hk.path.end());
+                    run_bisect(Zs.data() + static_cast<size_t>(hi_i - 1) * N, p_lo, lv[hi_i - 1],
+                               hk.z_star.data(), p_hi, ab2.data(),
+                               dZs.data() + static_cast<size_t>(hi_i - 1) * N, hk.dz_star.data(), hk.cap);
+                    ws.armed = ev_out.armed;
+                } else if (k_cross >= 0) {
+                    if (k_cross == 0) {
+                        std::vector<double> zero_dz(N, 0.0);
+                        run_bisect(z_a.data(), {}, lv[0],
+                                   Zs.data(), {lv[0]}, ws.armed_next.data(),
+                                   zero_dz.data(), dZs.data(), 0.0);
+                    } else {
+                        run_bisect(Zs.data() + static_cast<size_t>(k_cross - 1) * N, {lv[k_cross - 1]}, lv[k_cross - 1],
+                                   Zs.data() + static_cast<size_t>(k_cross) * N, {lv[k_cross]}, ws.armed_next.data(),
+                                   dZs.data() + static_cast<size_t>(k_cross - 1) * N,
+                                   dZs.data() + static_cast<size_t>(k_cross) * N, 0.0);
+                    }
+                    ws.armed = ev_out.armed;
+                } else {
+                    ws.armed = ws.armed_next;
+                }
+            }
+        }
+
+        // ---- 2. Standard steps K (vectorized chunks with reusable workspace)
+        timers::Scoped tm_st(timers::PI_STEPS);
+        std::vector<double> zk = z_a;
+        std::vector<double> dk(N, 0.0);
+        int64_t kdone = 0;
+        int32_t opt_chunk = dyn_ptr->get_power_width();
+        int32_t kc_max = d.chunk_limit(h, opt_chunk, 512);
+        // First chunk: as many steps as cost about one call overhead (CHUNK_RAMP_MACS multiply-adds for the state
+        // rows, the event rows, their scales and the derivative rows), then doubling up to the chunk width.  An
+        // interval that ends in its first steps (diode chains: most of them) does not compute and check a full chunk,
+        // nor build the power table for it.  Depends only on the dimensions, not on history.
+        int32_t kc_lim = opt_chunk;
+        {
+            const double per_step = static_cast<double>(n) * N + 3.0 * static_cast<double>(nev) * N;
+            while (kc_lim > 1 && static_cast<double>(kc_lim) * per_step > CHUNK_RAMP_MACS) kc_lim >>= 1;
+        }
+        bool has_prev_gd = false;
+
+        while (!has_ev && kdone < K) {
+            int32_t kc = static_cast<int32_t>(std::min<int64_t>(kc_lim, K - kdone));
+            auto pblk = d.get_powers(kc);
+
+            ws.inc.resize(static_cast<size_t>(kc) * n);
+            ws.Z.resize(static_cast<size_t>(kc) * N);
+            ws.Z_abs.resize(static_cast<size_t>(kc) * N);
+            ws.G.resize(static_cast<size_t>(kc) * nev);
+            ws.S.resize(static_cast<size_t>(kc) * nev);
+            ws.TOL.resize(static_cast<size_t>(kc) * nev);
+
+            // inc[s, :n] = Pk[s] @ zk for all s at once: the kc blocks are contiguous rows of the PowerBlock
+            if (n > 0) bl.gemv(false, kc * n, N, 1.0, pblk->row_block(0), zk.data(), 0.0, ws.inc.data());
+            for (int32_t s = 0; s < kc; ++s) {
+                double* inc_s = ws.inc.data() + static_cast<size_t>(s) * n;
+                double* Z_s = ws.Z.data() + static_cast<size_t>(s) * N;
+                double* Za_s = ws.Z_abs.data() + static_cast<size_t>(s) * N;
+                for (int32_t c = 0; c < n; ++c) {
+                    double v = zk[c] + inc_s[c];
+                    Z_s[c] = v;
+                    Za_s[c] = std::abs(v);
+                }
+                for (int32_t c = n; c < N; ++c) {
+                    double v = zk[c];
+                    Z_s[c] = v;
+                    Za_s[c] = std::abs(v);
+                }
+            }
+
+            bl.gemm(false, true, kc, nev, N, 1.0, ws.Z.data(), N, a.Cev.ptr(), N, 0.0, ws.G.data(), nev);
+            bl.gemm(false, true, kc, nev, N, 1.0, ws.Z_abs.data(), N, a.Cabs.ptr(), N, 0.0, ws.S.data(), nev);
+            for (int32_t s = 0; s < kc; ++s) {
+                compute_event_tolerance(nev, ws.S.data() + static_cast<size_t>(s) * nev,
+                                        ws.tolc.data(), cap_ptr,
+                                        ws.TOL.data() + static_cast<size_t>(s) * nev);
+            }
+
+            ws.armed_next.resize(nev);
+            int32_t k_cross = first_crossing(ws.G.data(), ws.TOL.data(), kc, nev,
+                                             ws.armed.data(), supp_ptr, ws.armed_next.data());
+            if (dtr) {
+                int32_t obs_rows = (k_cross >= 0) ? (k_cross + 1) : kc;
+                track_diode_currents(scales.diode_maximum, a, ws.G.data(), obs_rows);
+            }
+
+            HumpResult hk;
+            int32_t kk = (k_cross >= 0) ? k_cross : (kc - 1);
+            if (opts.hump) {
+                ws.Dz.resize(static_cast<size_t>(kk + 2) * nev);
+                if (!has_prev_gd) {
+                    bl.gemv(false, nev, N, 1.0, a.CevM.ptr(), zk.data(), 0.0, ws.Dz.data());
+                } else {
+                    std::memcpy(ws.Dz.data(), ws.d_prev.data(), static_cast<size_t>(nev) * sizeof(double));
+                }
+                bl.gemm(false, true, kk + 1, nev, N, 1.0, ws.Z.data(), N, a.CevM.ptr(), N,
+                        0.0, ws.Dz.data() + nev, nev);
+
+                bool sg = false;
+                for (int32_t r = 0; r <= kk && !sg; ++r) {
+                    const double* da = ws.Dz.data() + static_cast<size_t>(r) * nev;
+                    const double* db = da + nev;
+                    for (int32_t j = 0; j < nev; ++j) {
+                        if (da[j] > 0.0 && db[j] < 0.0) { sg = true; break; }
+                    }
+                }
+                if (sg) {
+                    ws.Gr.resize(static_cast<size_t>(kk + 2) * nev);
+                    if (!has_prev_gd) {
+                        bl.gemv(false, nev, N, 1.0, a.Cev.ptr(), zk.data(), 0.0, ws.Gr.data());
+                    } else {
+                        std::memcpy(ws.Gr.data(), ws.g_prev.data(), static_cast<size_t>(nev) * sizeof(double));
+                    }
+                    std::memcpy(ws.Gr.data() + nev, ws.G.data(), static_cast<size_t>(kk + 1) * nev * sizeof(double));
+
+                    bool bound_hit = false;
+                    for (int32_t r = 0; r <= kk && !bound_hit; ++r) {
+                        const double* da = ws.Dz.data() + static_cast<size_t>(r) * nev;
+                        const double* db = da + nev;
+                        const double* ga = ws.Gr.data() + static_cast<size_t>(r) * nev;
+                        const double* gb = ga + nev;
+                        for (int32_t j = 0; j < nev; ++j) {
+                            if (da[j] > 0.0 && db[j] < 0.0) {
+                                double s_ = (gb[j] - ga[j] - db[j] * h) / (da[j] - db[j]);
+                                if (!std::isfinite(s_)) s_ = 0.0;
+                                s_ = std::clamp(s_, 0.0, h);
+                                if (2.0 * (ga[j] + da[j] * s_) - std::max(ga[j], gb[j]) >= 0.0) {
+                                    bound_hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (bound_hit) {
+                        ws.Rz.resize(static_cast<size_t>(kk + 2) * N);
+                        ws.Rd.resize(static_cast<size_t>(kk + 2) * N);
+                        ws.Tr.resize(static_cast<size_t>(kk + 2) * nev);
+                        std::memcpy(ws.Rz.data(), zk.data(), static_cast<size_t>(N) * sizeof(double));
+                        std::memcpy(ws.Rz.data() + N, ws.Z.data(), static_cast<size_t>(kk + 1) * N * sizeof(double));
+                        std::memcpy(ws.Rd.data(), dk.data(), static_cast<size_t>(N) * sizeof(double));
+                        for (int32_t s = 0; s <= kk; ++s) {
+                            double* rdr = ws.Rd.data() + static_cast<size_t>(s + 1) * N;
+                            const double* isrc = ws.inc.data() + static_cast<size_t>(s) * n;
+                            for (int32_t c = 0; c < n; ++c) rdr[c] = dk[c] + isrc[c];
+                            for (int32_t c = n; c < N; ++c) rdr[c] = dk[c];
+                        }
+                        std::vector<double> sz_k(nev);
+                        for (int32_t j = 0; j < nev; ++j) sz_k[j] = abs_dot_n(N, a.Cabs.row(j), zk.data());
+                        compute_event_tolerance(nev, sz_k.data(), ws.tolc.data(), cap_ptr, ws.Tr.data());
+                        std::memcpy(ws.Tr.data() + nev, ws.TOL.data(), static_cast<size_t>(kk + 1) * nev * sizeof(double));
+                        std::vector<int32_t> lev0(kk + 1, 0);
+                        hk = interior_maximum(a, d, ws.Rz.data(), ws.Rd.data(), ws.Gr.data(),
+                                              ws.Dz.data(), ws.Tr.data(), kk + 1, lev0.data(),
+                                              ws.armed.data(), supp_ptr, Lb);
+                    }
+                }
+            }
+
+            int32_t kev = -1;
+            std::vector<uint8_t> ab2;
+            if (hk.found) {
+                kev = hk.interval_idx - 1;
+                if (kev > 0) {
+                    ab2.resize(nev);
+                    first_crossing(ws.G.data(), ws.TOL.data(), kev, nev, ws.armed.data(), supp_ptr, ab2.data());
+                } else {
+                    ab2 = ws.armed;
+                }
+            } else if (k_cross >= 0) {
+                kev = k_cross;
+                ab2 = ws.armed_next;
+            }
+
+            if (hk.found || k_cross >= 0) {
+                std::vector<double> z_lo(N), dz_lo(N);
+                if (kev > 0) {
+                    if (Jz) apply_E_top_jac(bl, n, N, pblk->row_block(kev - 1), *Jz);
+                    if (need_grid) {
+                        size_t old_g = ws.grid_store.size();
+                        ws.grid_store.resize(old_g + static_cast<size_t>(kev) * N);
+                        std::memcpy(ws.grid_store.data() + old_g, ws.Z.data(), static_cast<size_t>(kev) * N * sizeof(double));
+                    }
+                    std::memcpy(z_lo.data(), ws.Z.data() + static_cast<size_t>(kev - 1) * N, static_cast<size_t>(N) * sizeof(double));
+                    const double* isrc = ws.inc.data() + static_cast<size_t>(kev - 1) * n;
+                    for (int32_t c = 0; c < n; ++c) dz_lo[c] = dk[c] + isrc[c];
+                    for (int32_t c = n; c < N; ++c) dz_lo[c] = dk[c];
+                } else {
+                    z_lo = zk;
+                    dz_lo = dk;
+                }
+                if (track) {
+                    for (int32_t s = 0; s <= kev; ++s) {
+                        const double* zr = ws.Z.data() + static_cast<size_t>(s) * N;
+                        for (int32_t c = 0; c < n; ++c) scales.maximum[c] = std::max(scales.maximum[c], std::abs(zr[c]));
+                    }
+                }
+                ksteps = kdone + kev;
+                if (hk.found) {
+                    run_bisect(z_lo.data(), {}, 0, hk.z_star.data(), hk.path, ab2.data(),
+                               dz_lo.data(), hk.dz_star.data(), hk.cap);
+                } else {
+                    std::vector<double> dz_hi(N);
+                    const double* isrc = ws.inc.data() + static_cast<size_t>(kev) * n;
+                    for (int32_t c = 0; c < n; ++c) dz_hi[c] = dk[c] + isrc[c];
+                    for (int32_t c = n; c < N; ++c) dz_hi[c] = dk[c];
+                    run_bisect(z_lo.data(), {}, 0, ws.Z.data() + static_cast<size_t>(kev) * N, {0},
+                               ab2.data(), dz_lo.data(), dz_hi.data(), 0.0);
+                }
+                ws.armed = ev_out.armed;
+                break;
+            }
+
+            if (Jz) apply_E_top_jac(bl, n, N, pblk->row_block(kc - 1), *Jz);
+            if (need_grid) {
+                size_t old_g = ws.grid_store.size();
+                ws.grid_store.resize(old_g + static_cast<size_t>(kc) * N);
+                std::memcpy(ws.grid_store.data() + old_g, ws.Z.data(), static_cast<size_t>(kc) * N * sizeof(double));
+            }
+            if (track) {
+                for (int32_t s = 0; s < kc; ++s) {
+                    const double* zr = ws.Z.data() + static_cast<size_t>(s) * N;
+                    for (int32_t c = 0; c < n; ++c) scales.maximum[c] = std::max(scales.maximum[c], std::abs(zr[c]));
+                }
+            }
+            const double* last_inc = ws.inc.data() + static_cast<size_t>(kc - 1) * n;
+            for (int32_t c = 0; c < n; ++c) {
+                dk[c] += last_inc[c];
+                zk[c] = z_a[c] + dk[c];
+            }
+            kdone += kc;
+            ws.armed = ws.armed_next;
+            if (kc_max > opt_chunk) {
+                ws.g_prev.assign(ws.G.data() + static_cast<size_t>(kc - 1) * nev,
+                                 ws.G.data() + static_cast<size_t>(kc) * nev);
+                if (opts.hump) {
+                    ws.d_prev.assign(ws.Dz.data() + static_cast<size_t>(kk + 1) * nev,
+                                     ws.Dz.data() + static_cast<size_t>(kk + 2) * nev);
+                }
+                has_prev_gd = true;
+                if (kc_lim < kc_max) kc_lim = std::min(2 * kc_lim, kc_max);
+            } else if (kc_lim < opt_chunk) {
+                kc_lim = std::min(2 * kc_lim, opt_chunk);
+            }
+        }
+
+        // ---- 3. Dyadic remainder sub-steps
+        if (!has_ev) {
+            timers::Scoped tm_rm(timers::PI_REM);
+            ksteps = K;
+            std::vector<int32_t> bits = (rem > 0.0) ? dyadic_bits(rem / h, L) : std::vector<int32_t>{};
+
+            auto run_rem = [&](bool with_hump, std::vector<uint8_t> arm_cur,
+                               std::vector<double>& zp_out, std::vector<double>& dp_out,
+                               std::vector<uint8_t>& arm_out) -> bool {
+                std::vector<double> zp = zk, dp = dk;
+                std::vector<int32_t> pth;
+                std::vector<double> inc_l(n), dn(N), zn(N);
+                std::vector<double> gp, gpd, tp, gn, gnd, tn, sn;
+                if (with_hump) {
+                    gp.resize(nev); gpd.resize(nev); tp.resize(nev);
+                    gn.resize(nev); gnd.resize(nev); tn.resize(nev);
+                    sn.resize(nev);
+                    bl.gemv(false, nev, N, 1.0, a.Cev.ptr(), zp.data(), 0.0, gp.data());
+                    bl.gemv(false, nev, N, 1.0, a.CevM.ptr(), zp.data(), 0.0, gpd.data());
+                    for (int32_t j = 0; j < nev; ++j) sn[j] = abs_dot_n(N, a.Cabs.row(j), zp.data());
+                    compute_event_tolerance(nev, sn.data(), ws.tolc.data(), cap_ptr, tp.data());
+                } else {
+                    gn.resize(nev); tn.resize(nev); sn.resize(nev);
+                }
+
+                for (int32_t l : bits) {
+                    apply_E_top_vec(bl, n, N, d.E(l).ptr(), zp.data(), inc_l.data(), nullptr, zn.data(), nullptr);
+                    for (int32_t c = 0; c < n; ++c) {
+                        dn[c] = dp[c] + inc_l[c];
+                        zn[c] = z_a[c] + dn[c];
+                    }
+                    for (int32_t c = n; c < N; ++c) {
+                        dn[c] = dp[c];
+                        zn[c] = z_a[c] + dn[c];
+                    }
+                    bl.gemv(false, nev, N, 1.0, a.Cev.ptr(), zn.data(), 0.0, gn.data());
+                    for (int32_t j = 0; j < nev; ++j) sn[j] = abs_dot_n(N, a.Cabs.row(j), zn.data());
+                    compute_event_tolerance(nev, sn.data(), ws.tolc.data(), cap_ptr, tn.data());
+
+                    bool cr_any = false;
+                    for (int32_t j = 0; j < nev; ++j) {
+                        bool c = arm_cur[j] ? (gn[j] >= 0.0)
+                                            : ((!supp_ptr || !supp_ptr[j]) && gn[j] > UNARMED_THRESHOLD_FACTOR * tn[j]);
+                        if (c) { cr_any = true; break; }
+                    }
+                    if (with_hump && l < Lb && !cr_any) {
+                        bl.gemv(false, nev, N, 1.0, a.CevM.ptr(), zn.data(), 0.0, gnd.data());
+                        bool chk = false;
+                        for (int32_t j = 0; j < nev; ++j) {
+                            if (gpd[j] > 0.0 && gnd[j] < 0.0 &&
+                                gp[j] < UNARMED_THRESHOLD_FACTOR * tp[j] &&
+                                gn[j] < UNARMED_THRESHOLD_FACTOR * tn[j]) {
+                                chk = true;
+                                break;
+                            }
+                        }
+                        if (chk) {
+                            std::vector<double> Rz(2 * N), Rd(2 * N), G2(2 * nev), D2(2 * nev), T2(2 * nev);
+                            std::memcpy(Rz.data(), zp.data(), static_cast<size_t>(N) * sizeof(double));
+                            std::memcpy(Rz.data() + N, zn.data(), static_cast<size_t>(N) * sizeof(double));
+                            std::memcpy(Rd.data(), dp.data(), static_cast<size_t>(N) * sizeof(double));
+                            std::memcpy(Rd.data() + N, dn.data(), static_cast<size_t>(N) * sizeof(double));
+                            std::memcpy(G2.data(), gp.data(), static_cast<size_t>(nev) * sizeof(double));
+                            std::memcpy(G2.data() + nev, gn.data(), static_cast<size_t>(nev) * sizeof(double));
+                            std::memcpy(D2.data(), gpd.data(), static_cast<size_t>(nev) * sizeof(double));
+                            std::memcpy(D2.data() + nev, gnd.data(), static_cast<size_t>(nev) * sizeof(double));
+                            std::memcpy(T2.data(), tp.data(), static_cast<size_t>(nev) * sizeof(double));
+                            std::memcpy(T2.data() + nev, tn.data(), static_cast<size_t>(nev) * sizeof(double));
+                            auto hk_r = interior_maximum(a, d, Rz.data(), Rd.data(), G2.data(), D2.data(), T2.data(),
+                                                         1, &l, arm_cur.data(), supp_ptr, Lb);
+                            if (hk_r.found) {
+                                auto phi = pth;
+                                phi.insert(phi.end(), hk_r.path.begin(), hk_r.path.end());
+                                run_bisect(zp.data(), pth, l, hk_r.z_star.data(), phi, arm_cur.data(),
+                                           dp.data(), hk_r.dz_star.data(), hk_r.cap);
+                                return true;
+                            }
+                        }
+                    }
+                    if (cr_any) {
+                        auto phi = pth;
+                        phi.push_back(l);
+                        run_bisect(zp.data(), pth, l, zn.data(), phi, arm_cur.data(),
+                                   dp.data(), dn.data(), 0.0);
+                        return true;
+                    }
+                    for (int32_t j = 0; j < nev; ++j) {
+                        if (gn[j] < -tn[j]) arm_cur[j] = 1;
+                    }
+                    zp.swap(zn);
+                    dp.swap(dn);
+                    if (with_hump) {
+                        gp.swap(gn); tp.swap(tn); gpd.swap(gnd);
+                    }
+                    pth.push_back(l);
+                }
+                path_out = std::move(pth);
+                zp_out = std::move(zp);
+                dp_out = std::move(dp);
+                arm_out = std::move(arm_cur);
+                return false;
+            };
+
+            std::vector<double> zp_end, dp_end;
+            std::vector<uint8_t> arm0 = ws.armed, arm_res;
+            bool ev_hit = run_rem(false, arm0, zp_end, dp_end, arm_res);
+            if (!ev_hit && opts.hump && !bits.empty()) {
+                std::vector<double> d0(nev), d1(nev), g1(nev), s1(nev), t1_(nev);
+                bl.gemv(false, nev, N, 1.0, a.CevM.ptr(), zk.data(), 0.0, d0.data());
+                bl.gemv(false, nev, N, 1.0, a.CevM.ptr(), zp_end.data(), 0.0, d1.data());
+                bl.gemv(false, nev, N, 1.0, a.Cev.ptr(), zp_end.data(), 0.0, g1.data());
+                for (int32_t j = 0; j < nev; ++j) s1[j] = abs_dot_n(N, a.Cabs.row(j), zp_end.data());
+                compute_event_tolerance(nev, s1.data(), ws.tolc.data(), cap_ptr, t1_.data());
+                bool maybe_hump = false;
+                for (int32_t j = 0; j < nev; ++j) {
+                    if (d0[j] > 0.0 && d1[j] < 0.0 && g1[j] < UNARMED_THRESHOLD_FACTOR * t1_[j]) {
+                        maybe_hump = true;
+                        break;
+                    }
+                }
+                if (maybe_hump) {
+                    ev_hit = run_rem(true, arm0, zp_end, dp_end, arm_res);
+                }
+            }
+            if (!ev_hit) {
+                z_end = std::move(zp_end);
+                dz_end_out = std::move(dp_end);
+                ws.armed = std::move(arm_res);
+            }
+        }
+        interval_state.armed_at_end = has_ev ? ev_out.armed : ws.armed;
+        interval_state.has_armed_end = true;
+    } else {
+        // ---- Event-free propagation (nev == 0): standard chunks + O(log K) binary exponentiation!
+        std::vector<double> zk = z_a;
+        std::vector<double> dk(N, 0.0);
+        int64_t kdone = 0;
+        const int32_t base_chunk = std::max<int32_t>(1, d.get_power_width());
+
+        if (!need_grid && K > std::max<int64_t>(base_chunk, 32)) {
+            // Sample first base_chunk steps to observe initial envelope cleanly
+            int32_t k_first = static_cast<int32_t>(std::min<int64_t>(K, base_chunk));
+            auto pblk = d.get_powers(k_first);
+            ws.inc.resize(static_cast<size_t>(k_first) * n);
+            if (track) {
+                for (int32_t s = 0; s < k_first; ++s) {
+                    double* inc_s = ws.inc.data() + static_cast<size_t>(s) * n;
+                    if (n > 0) bl.gemv(false, n, N, 1.0, pblk->row_block(s), zk.data(), 0.0, inc_s);
+                    for (int32_t c = 0; c < n; ++c) {
+                        scales.maximum[c] = std::max(scales.maximum[c], std::abs(zk[c] + inc_s[c]));
+                    }
+                }
+            } else {
+                if (n > 0) {
+                    bl.gemv(false, n, N, 1.0, pblk->row_block(k_first - 1), zk.data(), 0.0,
+                            ws.inc.data() + static_cast<size_t>(k_first - 1) * n);
+                }
+            }
+            const double* last_inc = ws.inc.data() + static_cast<size_t>(k_first - 1) * n;
+            for (int32_t c = 0; c < n; ++c) {
+                dk[c] += last_inc[c];
+                zk[c] = z_a[c] + dk[c];
+            }
+            if (Jz) apply_E_top_jac(bl, n, N, pblk->row_block(k_first - 1), *Jz);
+            kdone = k_first;
+
+            // Binary exponentiation on compact (n x N) E_top[0] for remaining K_rem steps
+            int64_t K_rem = K - kdone;
+            if (K_rem > 0 && n > 0) {
+                Matrix pow_E = d.E_top[0];
+                Matrix acc = Matrix::zeros(n, N);
+                Matrix tmp(n, N);
+                std::vector<double> z_sample(N), inc_s(n);
+                while (K_rem > 0) {
+                    if (K_rem & 1LL) {
+                        // acc = acc + pow_E + acc[:, :n] @ pow_E
+                        std::memcpy(tmp.ptr(), pow_E.ptr(), pow_E.nbytes());
+                        for (size_t i = 0; i < acc.size(); ++i) tmp.data[i] += acc.data[i];
+                        bl.gemm(false, false, n, N, n, 1.0, acc.ptr(), N, pow_E.ptr(), N, 1.0, tmp.ptr(), N);
+                        acc.data.swap(tmp.data);
+                        if (track) {
+                            apply_E_top_vec(bl, n, N, acc.ptr(), zk.data(), inc_s.data(), nullptr, z_sample.data(), nullptr);
+                            for (int32_t c = 0; c < n; ++c) {
+                                scales.maximum[c] = std::max(scales.maximum[c], std::abs(z_sample[c]));
+                            }
+                        }
+                    }
+                    K_rem >>= 1;
+                    if (K_rem > 0) {
+                        // pow_E = 2 * pow_E + pow_E[:, :n] @ pow_E
+                        std::memcpy(tmp.ptr(), pow_E.ptr(), pow_E.nbytes());
+                        bl.gemm(false, false, n, N, n, 1.0, pow_E.ptr(), N, pow_E.ptr(), N, 2.0, tmp.ptr(), N);
+                        pow_E.data.swap(tmp.data);
+                        if (track) {
+                            apply_E_top_vec(bl, n, N, pow_E.ptr(), zk.data(), inc_s.data(), nullptr, z_sample.data(), nullptr);
+                            for (int32_t c = 0; c < n; ++c) {
+                                scales.maximum[c] = std::max(scales.maximum[c], std::abs(z_sample[c]));
+                            }
+                        }
+                    }
+                }
+                bl.gemv(false, n, N, 1.0, acc.ptr(), zk.data(), 0.0, inc_s.data());
+                for (int32_t c = 0; c < n; ++c) {
+                    dk[c] += inc_s[c];
+                    zk[c] = z_a[c] + dk[c];
+                }
+                if (Jz) apply_E_top_jac(bl, n, N, acc.ptr(), *Jz);
+            }
+            kdone = K;
+        } else {
+            while (kdone < K) {
+                int32_t kc = static_cast<int32_t>(std::min<int64_t>(base_chunk, K - kdone));
+                auto pblk = d.get_powers(kc);
+                if (need_grid || track) {
+                    ws.inc.resize(static_cast<size_t>(kc) * n);
+                    ws.Z.resize(static_cast<size_t>(kc) * N);
+                    for (int32_t s = 0; s < kc; ++s) {
+                        double* inc_s = ws.inc.data() + static_cast<size_t>(s) * n;
+                        double* Z_s = ws.Z.data() + static_cast<size_t>(s) * N;
+                        if (n > 0) bl.gemv(false, n, N, 1.0, pblk->row_block(s), zk.data(), 0.0, inc_s);
+                        for (int32_t c = 0; c < n; ++c) Z_s[c] = zk[c] + inc_s[c];
+                        for (int32_t c = n; c < N; ++c) Z_s[c] = zk[c];
+                    }
+                    if (need_grid) {
+                        size_t old_g = ws.grid_store.size();
+                        ws.grid_store.resize(old_g + static_cast<size_t>(kc) * N);
+                        std::memcpy(ws.grid_store.data() + old_g, ws.Z.data(), static_cast<size_t>(kc) * N * sizeof(double));
+                    }
+                    if (track) {
+                        for (int32_t s = 0; s < kc; ++s) {
+                            const double* Z_s = ws.Z.data() + static_cast<size_t>(s) * N;
+                            for (int32_t c = 0; c < n; ++c) scales.maximum[c] = std::max(scales.maximum[c], std::abs(Z_s[c]));
+                        }
+                    }
+                    const double* last_inc = ws.inc.data() + static_cast<size_t>(kc - 1) * n;
+                    for (int32_t c = 0; c < n; ++c) {
+                        dk[c] += last_inc[c];
+                        zk[c] = z_a[c] + dk[c];
+                    }
+                } else {
+                    std::vector<double> inc_1(n);
+                    if (n > 0) bl.gemv(false, n, N, 1.0, pblk->row_block(kc - 1), zk.data(), 0.0, inc_1.data());
+                    for (int32_t c = 0; c < n; ++c) {
+                        dk[c] += inc_1[c];
+                        zk[c] = z_a[c] + dk[c];
+                    }
+                }
+                if (Jz) apply_E_top_jac(bl, n, N, pblk->row_block(kc - 1), *Jz);
+                kdone += kc;
+            }
+        }
+
+        ksteps = K;
+        path_out = (rem > 0.0) ? dyadic_bits(rem / h, L) : std::vector<int32_t>{};
+        std::vector<double> inc_l(n);
+        for (int32_t l : path_out) {
+            if (n > 0) bl.gemv(false, n, N, 1.0, d.E(l).ptr(), zk.data(), 0.0, inc_l.data());
+            for (int32_t c = 0; c < n; ++c) {
+                dk[c] += inc_l[c];
+                zk[c] = z_a[c] + dk[c];
+            }
+        }
+        z_end = std::move(zk);
+        dz_end_out = std::move(dk);
+    }
+
+    if (Jz) {
+        for (int32_t l : path_out) {
+            apply_E_top_jac(bl, n, N, d.E(l).ptr(), *Jz);
+        }
+    }
+
+    double t_end = t_b;
+    if (has_ev) {
+        z_end = ev_out.z;
+        if (!ev_out.dz.empty()) {
+            dz_end_out = ev_out.dz;
+        } else {
+            for (int32_t c = 0; c < N; ++c) dz_end_out[c] = z_end[c] - z_a[c];
+        }
+        double psum = 0.0;
+        for (int32_t l : path_out) psum += h * std::ldexp(1.0, -l);
+        t_end = t_a + static_cast<double>(ksteps) * h + psum;
+        if (t_end > t_b) t_end = t_b;
+        if (track) {
+            for (int32_t c = 0; c < n; ++c) scales.maximum[c] = std::max(scales.maximum[c], std::abs(z_end[c]));
+        }
+    }
+
+    if (rec != nullptr) {
+        const double* gptr = need_grid ? ws.grid_store.data() : nullptr;
+        int32_t pass_ksteps = need_grid ? static_cast<int32_t>(ksteps) : 0;
+        if (need_grid && has_ev && ksteps == 0) {
+            std::memcpy(ws.grid_store.data(), z_a.data(), static_cast<size_t>(N) * sizeof(double));
+        }
+        rec->on_piece(alg_ptr, dyn_ptr, t_a, t_end, z_a.data(), z_end.data(), gptr,
+                      has_ev && ksteps == 0 ? 0 : pass_ksteps, path_out);
+    }
+
+    z_io = std::move(z_end);
+    return {t_end, has_ev};
+}
+
+// ============================================================================
+// Simultaneous Gate & Action Helpers
+// ============================================================================
+struct WriteItem {
+    int32_t gi = 0;
+    int32_t val = 0;
+    bool has_grad = false;
+    std::vector<double> grad;
+};
+
+struct TransitionStep {
+    bool is_guard = false;
+    std::vector<int32_t> rows;
+    std::vector<std::pair<int32_t, int32_t>> writes;
+    bool has_grad = false;
+    std::vector<double> grad;
+};
+
+struct UnorderedStep : std::exception {};
+
+// the settlement of the logic network after the trigger writes of a round (python: the 'logic' callable of
+// integrate.settle_sensed_gates): the blocks clocked at the instant are collected in 'clocked'
+struct LogicHook {
+    const DiscreteNet* d = nullptr;
+    std::vector<int32_t>* clocked = nullptr;
+    std::vector<std::pair<double, PendingAction>>* withdrawn = nullptr;
+};
+
+// the arming of the guards of the current configuration at one instant, carried from jump to jump (valid: it comes
+// from a propagation or a settlement with history; python: the arming returned by settle_sensed_gates)
+struct InstantArming {
+    std::vector<uint8_t> v;
+    bool valid = false;
+    void set(std::vector<uint8_t> a, bool had_history) {
+        valid = had_history || !a.empty();
+        v = std::move(a);
+    }
+};
+
+static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_sensed_gates(
+    const CompiledNet& net, ConfigurationCache& cache,
+    const ResolutionPolicy& policy, double time_tol, const StateScales& scales,
+    const std::shared_ptr<const Alg>& before_in, const ConfigKey& key_in,
+    std::vector<int32_t>& gv, const double* z, double t,
+    const std::vector<TriggerDef>& triggers, std::vector<PendingAction>& pending,
+    std::vector<std::pair<double, double>>& dlog,
+    const std::vector<uint8_t>* armed_in_or_null,
+    const std::vector<double>* delay_grad_or_null,
+    const double* z_left_or_null = nullptr,
+    const LogicHook* logic = nullptr,
+    const std::vector<int32_t>* gv_left = nullptr) {
+    // z_left: the state before a scheduled jump of z itself (a source event); the left values are the
+    // guards of 'before' at z_left and the jump is judged also when the configuration does not change
+    // (python: integrate.settle_sensed_gates z_left).  gv_left: the bits before the scheduled changes of the
+    // instant (already in gv): the first settlement of the logic network acts on them together with the
+    // comparators judged across the jump (python: gv_left)
+    const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
+    auto floor_vec = [&](const Alg& c, std::vector<double>& out) {
+        out.resize(c.ev_sk.size());
+        for (size_t i = 0; i < c.ev_sk.size(); ++i) {
+            out[i] = viq ? (CIRCUIT_SCALE_FLOOR * viq[c.ev_sk[i]]) : 0.0;
+        }
+    };
+
+    std::vector<EventId> fired;
+    std::shared_ptr<const Alg> before = before_in;
+    ConfigKey key = key_in;
+    std::vector<uint8_t> armed;
+    if (armed_in_or_null) armed = *armed_in_or_null;
+
+    const bool jumped = (z_left_or_null != nullptr);
+    const bool bits_in = gv_left != nullptr && *gv_left != gv;
+    if (triggers.empty() || (key == before->key && !jumped)) {
+        if (bits_in && logic) {
+            // no guard to judge: the logic network acts on the scheduled bit changes of the instant
+            std::vector<int32_t> gv_before = gv;
+            logic->d->settle(t, *gv_left, gv, pending, dlog, delay_grad_or_null, *logic->clocked, *logic->withdrawn);
+            if (gv != gv_before) {
+                key = resolve_configuration(net, cache, policy, time_tol, scales.has_viq ? scales.viq.data() : nullptr,
+                                            z, make_scheduled_key(net, key, gv.data()));
+                if (!triggers.empty()) {
+                    return settle_sensed_gates(net, cache, policy, time_tol, scales, before_in, key, gv, z, t, triggers,
+                                               pending, dlog, armed_in_or_null, delay_grad_or_null, nullptr, logic);
+                }
+            }
+        }
+        return {key, fired, armed};
+    }
+    const double* zl = jumped ? z_left_or_null : z;
+
+    const int32_t N = net.N;
+    const auto& bl = BlasLapack::instance();
+    std::vector<double> lv(before->Cev.rows), S(before->Cev.rows), fl, tol(before->Cev.rows);
+    if (before->Cev.rows > 0) {
+        bl.gemv(false, before->Cev.rows, N, 1.0, before->Cev.ptr(), zl, 0.0, lv.data());
+    }
+    for (int32_t i = 0; i < before->Cev.rows; ++i) S[i] = abs_dot_n(N, before->Cabs.row(i), zl);
+    floor_vec(*before, fl);
+    compute_event_tolerance(before->Cev.rows, S.data(), fl.data(), nullptr, tol.data());
+    if (!armed_in_or_null) {
+        armed.resize(before->Cev.rows);
+        eval_point_arming(*before, lv.data(), tol.data(), S.data(), zl, armed.data());
+    }
+    // a guard within its zero band is on the side of its exact derivative: one that lands on zero and leaves
+    // downward is below zero (no crossing), and a later jump of the same instant that lifts it fires
+    // (python: integrate._below)
+    auto below = [&](const Alg& c, const double* v, const double* tl, const double* zz, int32_t i) -> uint8_t {
+        return (v[i] < 0.0 || (v[i] <= tl[i] && dot_n(N, c.CevM.row(i), zz) < 0.0)) ? 1 : 0;
+    };
+    std::vector<uint8_t> left(before->Cev.rows), on_zero(before->Cev.rows, 0);
+    for (int32_t i = 0; i < before->Cev.rows; ++i) {
+        left[i] = below(*before, lv.data(), tol.data(), zl, i);
+        // a jump that lifts a guard sitting on zero crosses zero whatever its arming when the guard is not rising
+        // (falling, or stationary: a held register on its threshold) or its trigger's gate does not hold the
+        // trigger's value yet (python: settle_sensed_gates)
+        // without a jump: a guard on zero armed by its propagation (history, not the arming of a point) whose
+        // trigger's gate does not hold the trigger's value yet has its crossing due at this instant as well
+        if ((jumped || (armed_in_or_null && armed[i])) && !left[i] && std::abs(lv[i]) <= tol[i] &&
+            before->ev_kind[i] == EV_TRIG) {
+            const auto& tr_ = triggers[before->ev_el[i]];
+            if ((jumped && dot_n(N, before->CevM.row(i), zl) <= 0.0) || gv[tr_.gate] != tr_.value) left[i] = 1;
+        }
+        if (jumped && left[i] && lv[i] >= -tol[i]) on_zero[i] = 1;
+    }
+
+    std::unordered_set<ConfigKey, ConfigKeyHash> visited;
+    bool first = jumped;
+    while (first || key != before->key) {
+        first = false;
+        if (visited.count(key)) {
+            std::ostringstream os;
+            os << "sensed gate changes cycle at t = " << pyfmt::g(t, 12) << " s";
+            throw PwlException(PWL_ERR_CHATTERING, os.str());
+        }
+        visited.insert(key);
+        auto after = cache.lookup(key);
+        std::vector<int32_t> gv_before = gv_left ? *gv_left : gv;
+        gv_left = nullptr;
+        const int32_t nev_a = after->Cev.rows;
+        std::vector<double> values(nev_a), Sa(nev_a), fla, tola;
+        if (nev_a > 0) {
+            bl.gemv(false, nev_a, N, 1.0, after->Cev.ptr(), z, 0.0, values.data());
+            for (int32_t i = 0; i < nev_a; ++i) Sa[i] = abs_dot_n(N, after->Cabs.row(i), z);
+            floor_vec(*after, fla);
+            tola.resize(nev_a);
+            compute_event_tolerance(nev_a, Sa.data(), fla.data(), nullptr, tola.data());
+        }
+        std::vector<uint8_t> following(nev_a), below_a(nev_a);
+        for (int32_t j = 0; j < nev_a; ++j) {
+            following[j] = (values[j] < -tola[j]) ? 1 : 0;
+            below_a[j] = below(*after, values.data(), tola.data(), z, j);
+        }
+
+        for (size_t i = 0; i < before->ev_id.size(); ++i) {
+            const EventId& ev = before->ev_id[i];
+            if (ev.kind != EV_TRIG || !(armed[i] || on_zero[i]) || !left[i]) continue;
+            auto it = after->ev_row.find(ev);
+            if (it == after->ev_row.end()) continue;
+            int32_t j = it->second;
+            if (below_a[j]) {
+                following[j] = 1;
+                continue;
+            }
+            following[j] = 0;
+            const auto& trg = triggers[ev.el];
+            fired.push_back(ev);
+            if (trg.delay > 0.0) {
+                double due = t + trg.delay;
+                PendingAction pa{due, trg.gate, trg.value, delay_grad_or_null != nullptr,
+                                 delay_grad_or_null ? *delay_grad_or_null : std::vector<double>{}};
+                pending.push_back(std::move(pa));
+                dlog.emplace_back(t, due);
+            } else {
+                gv[trg.gate] = trg.value;
+            }
+        }
+        if (logic) logic->d->settle(t, gv_before, gv, pending, dlog, delay_grad_or_null, *logic->clocked, *logic->withdrawn);
+        before = std::move(after);
+        armed = std::move(following);
+        left = std::move(below_a);
+        on_zero.assign(left.size(), 0);
+        if (gv == gv_before) break;
+        key = resolve_configuration(net, cache, policy, time_tol, viq, z,
+                                    make_scheduled_key(net, key, gv.data()));
+    }
+
+    if (!fired.empty() && !pending.empty()) {
+        std::stable_sort(pending.begin(), pending.end(),
+                         [](const PendingAction& a, const PendingAction& b) { return a.t < b.t; });
+    }
+    return {key, fired, armed};
+}
+
+static std::vector<WriteItem> effective_writes(const std::vector<WriteItem>& writes,
+                                               const std::vector<int32_t>& gv_old) {
+    std::unordered_map<int32_t, int32_t> cnt;
+    for (const auto& w : writes) ++cnt[w.gi];
+    std::vector<WriteItem> out;
+    for (const auto& w : writes) {
+        if (w.val != gv_old[w.gi] || cnt[w.gi] > 1) out.push_back(w);
+    }
+    return out;
+}
+
+static std::vector<TransitionStep> write_steps_from_items(const std::vector<WriteItem>& writes) {
+    std::vector<TransitionStep> steps;
+    for (const auto& w : writes) {
+        bool grouped = false;
+        for (auto& st : steps) {
+            if (!w.has_grad && !st.has_grad) {
+                st.writes.emplace_back(w.gi, w.val);
+                grouped = true;
+                break;
+            }
+            if (w.has_grad && st.has_grad && w.grad == st.grad) {
+                st.writes.emplace_back(w.gi, w.val);
+                grouped = true;
+                break;
+            }
+        }
+        if (!grouped) {
+            TransitionStep st;
+            st.is_guard = false;
+            st.writes.emplace_back(w.gi, w.val);
+            st.has_grad = w.has_grad;
+            st.grad = w.grad;
+            steps.push_back(std::move(st));
+        }
+    }
+    return steps;
+}
+
+static std::pair<Matrix, int32_t> compose_simultaneous(
+    const CompiledNet& net, ConfigurationCache& cache,
+    const ResolutionPolicy& policy, double time_tol, const StateScales& scales,
+    const std::shared_ptr<const Alg>& a, const double* z, const Matrix& Jz,
+    const std::vector<TransitionStep>& steps,
+    const ConfigKey& key0, const std::vector<int32_t>& gv0, const std::vector<uint8_t>& armed0,
+    const ConfigKey& target, double t, const std::vector<TriggerDef>& triggers) {
+    // status: 0=smooth, 1=one-sided, 2=undefined
+    const int32_t count = static_cast<int32_t>(steps.size());
+    if (count > SIMULTANEOUS_STEP_LIMIT) return {Jz, 2};
+    const uint32_t full = (1u << count) - 1u;
+    const int32_t nsw = net.nsw;
+    const int32_t nd = net.nd;
+    const int32_t n = net.n;
+    const int32_t N = net.N;
+    const int32_t jcols = Jz.cols;
+    const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
+    const auto& bl = BlasLapack::instance();
+
+    struct NodeState {
+        ConfigKey key;
+        std::vector<int32_t> gv;
+        std::vector<uint8_t> armed;
+        std::shared_ptr<const Alg> alg;
+        Matrix J;
+        Matrix size;
+    };
+
+    Matrix absJz(N, jcols);
+    for (size_t i = 0; i < Jz.size(); ++i) absJz.data[i] = std::abs(Jz.data[i]);
+
+    std::unordered_map<uint32_t, NodeState> reached;
+    reached.emplace(0u, NodeState{key0, gv0, armed0, a, Jz, std::move(absJz)});
+
+    int32_t status = 0;
+    bool blocked = false;
+    std::vector<PendingAction> dummy_p;
+    std::vector<std::pair<double, double>> dummy_d;
+
+    std::vector<uint32_t> masks(full);
+    std::iota(masks.begin(), masks.end(), 0u);
+    std::stable_sort(masks.begin(), masks.end(), [](uint32_t x, uint32_t y) {
+        return std::popcount(x) < std::popcount(y);
+    });
+
+    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
+    std::vector<double> flow_cur(n), flow_new(n);
+
+    for (uint32_t mask : masks) {
+        auto it = reached.find(mask);
+        if (it == reached.end()) continue;
+        const NodeState st_cur = it->second; // copy because reached might rehash
+
+        for (int32_t s = 0; s < count; ++s) {
+            uint32_t bit = (1u << s);
+            if (mask & bit) continue;
+            const auto& step = steps[s];
+
+            try {
+                std::vector<int32_t> gv_next = st_cur.gv;
+                ConfigKey cand = st_cur.key;
+                if (step.is_guard) {
+                    for (int32_t r_idx : step.rows) {
+                        const EventId& eid = a->ev_id[r_idx];
+                        if (eid.kind == EV_TRIG) {
+                            if (triggers[eid.el].delay == 0.0) gv_next[triggers[eid.el].gate] = triggers[eid.el].value;
+                        } else if (eid.kind == EV_CQUP || eid.kind == EV_CQDN) {
+                            cand.vals[nsw + nd + eid.el] = target.vals[nsw + nd + eid.el];
+                        } else if (is_mode_event(eid.kind)) {
+                            cand.vals[net.moff() + eid.el] = target.vals[net.moff() + eid.el];
+                        } else if (eid.kind != EV_IRR) {
+                            cand.vals[nsw + eid.el] = target.vals[nsw + eid.el];
+                        }
+                    }
+                }
+                for (const auto& [gi, val] : step.writes) gv_next[gi] = val;
+
+                ConfigKey new_k = resolve_configuration(
+                    net, cache, policy, time_tol, viq, z, make_scheduled_key(net, cand, gv_next.data()));
+                dummy_p.clear();
+                auto [settled_k, fired, next_armed] = settle_sensed_gates(
+                    net, cache, policy, time_tol, scales, st_cur.alg, new_k, gv_next, z, t,
+                    triggers, dummy_p, dummy_d, &st_cur.armed, nullptr);
+                if (!dummy_p.empty()) throw UnorderedStep();
+                new_k = std::move(settled_k);
+
+                NodeState next_node;
+                if (new_k == st_cur.alg->key) {
+                    next_node = NodeState{new_k, gv_next, next_armed, st_cur.alg, st_cur.J, st_cur.size};
+                } else {
+                    auto following = cache.lookup(new_k);
+                    if (new_k != target && constraint_inconsistent(*following, z)) {
+                        throw PwlException(PWL_ERR_CONSISTENCY, "intermediate configuration violates constraints");
+                    }
+                    if (n > 0) {
+                        bl.gemv(false, n, N, 1.0, st_cur.alg->M_top.ptr(), z, 0.0, flow_cur.data());
+                        bl.gemv(false, n, N, 1.0, following->M_top.ptr(), z, 0.0, flow_new.data());
+                    }
+                    std::vector<double> time_grad(jcols, 0.0);
+                    if (step.is_guard) {
+                        auto r_it = st_cur.alg->ev_row.find(a->ev_id[step.rows[0]]);
+                        if (r_it == st_cur.alg->ev_row.end()) throw UnorderedStep();
+                        int32_t ridx = r_it->second;
+                        const double* rowp = st_cur.alg->Cev.row(ridx);
+                        const double* arowp = st_cur.alg->Cabs.row(ridx);
+                        double den = dot_n(n, rowp, flow_cur.data());
+                        double dscale = abs_dot_n(n, arowp, flow_cur.data());
+                        if (std::abs(den) <= 1e-12 * dscale) throw UnorderedStep();
+                        // time_grad = (rowp @ st_cur.J) / den
+                        bl.gemv(true, N, jcols, 1.0 / den, st_cur.J.ptr(), rowp, 0.0, time_grad.data());
+                        // jump = (flow_new - flow_cur) * time_grad^T
+                        Matrix J_new = st_cur.J;
+                        Matrix size_new = st_cur.size;
+                        for (int32_t i = 0; i < n; ++i) {
+                            double df = flow_new[i] - flow_cur[i];
+                            double* jp = J_new.row(i);
+                            double* sp = size_new.row(i);
+                            for (int32_t c = 0; c < jcols; ++c) {
+                                double dv = df * time_grad[c];
+                                jp[c] += dv;
+                                sp[c] += std::abs(dv);
+                            }
+                        }
+                        next_node = NodeState{new_k, gv_next, next_armed, std::move(following),
+                                              std::move(J_new), std::move(size_new)};
+                    } else {
+                        // flow - flow_new times gradient
+                        Matrix J_new = st_cur.J;
+                        Matrix size_new = st_cur.size;
+                        for (int32_t i = 0; i < n; ++i) {
+                            double df = flow_cur[i] - flow_new[i];
+                            double* jp = J_new.row(i);
+                            double* sp = size_new.row(i);
+                            for (int32_t c = 0; c < jcols; ++c) {
+                                double dv = df * step.grad[c];
+                                jp[c] += dv;
+                                sp[c] += std::abs(dv);
+                            }
+                        }
+                        next_node = NodeState{new_k, gv_next, next_armed, std::move(following),
+                                              std::move(J_new), std::move(size_new)};
+                    }
+                }
+
+                uint32_t fol_mask = mask | bit;
+                auto kit = reached.find(fol_mask);
+                if (kit == reached.end()) {
+                    reached.emplace(fol_mask, std::move(next_node));
+                } else {
+                    if (kit->second.key != next_node.key) {
+                        status = 1;
+                    } else {
+                        for (size_t e = 0; e < next_node.J.size(); ++e) {
+                            double diff = std::abs(kit->second.J.data[e] - next_node.J.data[e]);
+                            double sc = std::max(kit->second.size.data[e], next_node.size.data[e]);
+                            if (diff > sqrt_eps * sc) { status = 1; break; }
+                        }
+                    }
+                }
+            } catch (const UnorderedStep&) {
+                return {Jz, 2};
+            } catch (const PwlException&) {
+                blocked = true;
+            }
+        }
+    }
+
+    auto fit = reached.find(full);
+    if (fit == reached.end()) {
+        bool all_writes = true;
+        for (const auto& st : steps) {
+            if (st.is_guard || !st.has_grad) { all_writes = false; break; }
+        }
+        if (all_writes && !steps.empty()) {
+            std::vector<double> mean_g(jcols, 0.0);
+            for (const auto& st : steps) {
+                for (int32_t c = 0; c < jcols; ++c) mean_g[c] += st.grad[c];
+            }
+            const double inv_cnt = 1.0 / static_cast<double>(steps.size());
+            for (int32_t c = 0; c < jcols; ++c) mean_g[c] *= inv_cnt;
+            auto target_alg = cache.lookup(target);
+            if (n > 0) {
+                bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z, 0.0, flow_cur.data());
+                bl.gemv(false, n, N, 1.0, target_alg->M_top.ptr(), z, 0.0, flow_new.data());
+            }
+            Matrix J_out = Jz;
+            for (int32_t i = 0; i < n; ++i) {
+                double df = flow_cur[i] - flow_new[i];
+                double* jp = J_out.row(i);
+                for (int32_t c = 0; c < jcols; ++c) jp[c] += df * mean_g[c];
+            }
+            return {std::move(J_out), 0};
+        }
+        return {Jz, 2};
+    }
+
+    if (fit->second.key != target) return {Jz, 2};
+    return {std::move(fit->second.J), blocked ? 2 : status};
+}
+
+} // namespace
+
+// ============================================================================
+// GateTiming & StateScales Implementations
+// ============================================================================
+std::vector<int32_t> GateTiming::gates_at(double t) const {
+    if (initial.empty()) return {};
+    if (period <= 0.0) return initial;
+    double ph = t - std::floor(t / period) * period;
+    std::vector<int32_t> gv = initial;
+    for (const auto& e : edges) {
+        if (e.t <= ph) gv[e.gate] = e.value;
+        else break;
+    }
+    for (const auto& c : clocks) gv[c.bit] = clock_level(c, t, 1e-12 * period);
+    return gv;
+}
+
+std::vector<std::pair<int32_t, int32_t>> GateTiming::edges_at(double tm) const {
+    if (initial.empty() || period <= 0.0) return {};
+    double ph = tm - std::floor(tm / period) * period;
+    double eps = 1e-12 * period;
+    if (ph <= eps || ph >= period - eps) {
+        std::vector<int32_t> gend = initial;
+        for (const auto& e : edges) gend[e.gate] = e.value;
+        std::vector<std::pair<int32_t, int32_t>> out;
+        for (size_t gi = 0; gi < initial.size(); ++gi) {
+            if (gend[gi] != initial[gi]) out.emplace_back(static_cast<int32_t>(gi), initial[gi]);
+        }
+        append_clock_edges_at(tm, eps, out);
+        return out;
+    }
+    std::vector<std::pair<int32_t, int32_t>> out;
+    for (const auto& e : edges) {
+        if (std::abs(e.t - ph) <= eps) out.emplace_back(e.gate, e.value);
+    }
+    append_clock_edges_at(tm, eps, out);
+    return out;
+}
+
+void GateTiming::append_clock_edges_at(double tm, double eps, std::vector<std::pair<int32_t, int32_t>>& out) const {
+    std::vector<RawEdge> ce;
+    for (const auto& c : clocks) clock_edges(c, tm - eps, tm + eps, 0.0, true, ce);
+    for (const auto& e : ce) out.emplace_back(e.gate, e.value);
+}
+
+std::vector<GateEdge> GateTiming::edges_inside(double t0, double t1) const {
+    if (initial.empty() || period <= 0.0 || t1 <= t0) return {};
+    std::vector<int32_t> gend = initial;
+    for (const auto& e : edges) gend[e.gate] = e.value;
+    std::vector<std::pair<int32_t, int32_t>> zero;
+    for (size_t gi = 0; gi < initial.size(); ++gi) {
+        if (gend[gi] != initial[gi]) zero.emplace_back(static_cast<int32_t>(gi), initial[gi]);
+    }
+    std::vector<GateEdge> groups;
+    for (const auto& e : edges) {
+        if (!groups.empty() && groups.back().t == e.t) {
+            groups.back().updates.emplace_back(e.gate, e.value);
+        } else {
+            GateEdge ge;
+            ge.t = e.t;
+            ge.updates.emplace_back(e.gate, e.value);
+            groups.push_back(std::move(ge));
+        }
+    }
+    std::vector<GateEdge> out;
+    double k = std::floor(t0 / period);
+    while (k * period < t1) {
+        double base = k * period;
+        if (!zero.empty() && t0 < base && base < t1) {
+            out.push_back(GateEdge{base, zero});
+        }
+        for (const auto& g : groups) {
+            double ta = base + g.t;
+            if (t0 < ta && ta < t1) {
+                out.push_back(GateEdge{ta, g.updates});
+            }
+        }
+        k += 1.0;
+    }
+    if (clocks.empty()) return out;
+    // clock edges join the group of a schedule edge within 1e-12 period (python: netlist.interior_edges)
+    const double eps = 1e-12 * period;
+    std::vector<RawEdge> ce;
+    for (const auto& c : clocks) clock_edges(c, t0, t1, eps, false, ce);
+    std::stable_sort(ce.begin(), ce.end(), [](const RawEdge& a, const RawEdge& b) { return a.t < b.t; });
+    for (const auto& e : ce) {
+        bool joined = false;
+        for (auto& g : out) {
+            if (std::abs(g.t - e.t) <= eps) {
+                g.updates.emplace_back(e.gate, e.value);
+                joined = true;
+                break;
+            }
+        }
+        if (!joined) {
+            GateEdge ge;
+            ge.t = e.t;
+            ge.updates.emplace_back(e.gate, e.value);
+            auto pos = std::upper_bound(out.begin(), out.end(), ge.t,
+                                        [](double tv, const GateEdge& g) { return tv < g.t; });
+            out.insert(pos, std::move(ge));
+        }
+    }
+    return out;
+}
+
+void StateScales::init_for_run(const CompiledNet& net, const RunOptions& opts, const double* z) {
+    if (!tracking || static_cast<int32_t>(maximum.size()) != net.n) {
+        maximum.resize(net.n);
+        for (int32_t i = 0; i < net.n; ++i) maximum[i] = std::abs(z[i]);
+    }
+    v_src_mask = net.u_is_V;
+    i_src_mask = net.u_is_I;
+    update(net, z);
+
+    bool any_ni = false;
+    for (uint8_t v : net.d_ni) if (v) { any_ni = true; break; }
+    if (opts.near_ideal && net.nd > 0 && any_ni) {
+        diode_maximum.assign(net.nd, 0.0);
+        track_diode = true;
+    } else {
+        diode_maximum.clear();
+        track_diode = false;
+    }
+}
+
+void StateScales::update(const CompiledNet& net, const double* z) {
+    const int32_t n = net.n;
+    const int32_t m = net.m;
+    double V = 0.0, I = 0.0, Q = 0.0, E = 0.0, S = 0.0;
+
+    for (int32_t i = 0; i < n; ++i) {
+        double xm = std::max(maximum[i], std::abs(z[i]));
+        maximum[i] = xm;
+        int32_t kc = net.x_kind_code[i];
+        if (kc == 0) V = std::max(V, xm);
+        else if (kc == 2) I = std::max(I, xm);
+        else if (kc == 4 || kc == 5) { S = std::max(S, xm); continue; } // block state, register: no stored energy
+        else if (kc == 6) {   // generator state: the class of its consumer (x_param 0 V / 1 I / 2 signal), no energy
+            const double cls = net.x_param[i];
+            if (cls == 0.0) V = std::max(V, xm);
+            else if (cls == 1.0) I = std::max(I, xm);
+            else S = std::max(S, xm);
+            continue;
+        }
+        else Q = std::max(Q, xm); // CQ or Dq
+        E += 0.5 * net.w_diag[i] * xm * xm;
+    }
+    signal = S;
+    for (int32_t j = 0; j < m; ++j) {
+        double au = std::abs(z[n + j]);
+        if (j < static_cast<int32_t>(v_src_mask.size()) && v_src_mask[j]) V = std::max(V, au);
+        if (j < static_cast<int32_t>(i_src_mask.size()) && i_src_mask[j]) I = std::max(I, au);
+    }
+    if (E > 0.0) {
+        if (net.L_min > 0.0) I = std::max(I, std::sqrt(2.0 * E / net.L_min));
+        if (net.C_max > 0.0) Q = std::max(Q, std::sqrt(2.0 * E * net.C_max));
+    }
+    if (I == 0.0 && V > 0.0) I = V * 1e-3;
+    if (V == 0.0 && I > 0.0) V = I * 1e3;
+
+    viq = {V, I, Q, 0.0};
+    has_viq = true;
+    energy = E;
+}
+
+void StateScales::energy_scale_vector(const CompiledNet& net, std::vector<double>& out) const {
+    out.assign(net.n, 0.0);
+    if (energy > 0.0) {
+        for (int32_t i = 0; i < net.n; ++i) {
+            if (net.w_diag[i] > 0.0) out[i] = std::sqrt(2.0 * energy / net.w_diag[i]);
+        }
+    }
+}
+
+void StateScales::kind_scale_vector(const CompiledNet& net, std::vector<double>& out) const {
+    out.assign(net.n, 0.0);
+    if (!has_viq) return;
+    for (int32_t i = 0; i < net.n; ++i) {
+        int32_t kc = net.x_kind_code[i];
+        if (kc == 0) out[i] = viq[0];
+        else if (kc == 2) out[i] = viq[1];
+        else if (kc == 4 || kc == 5) out[i] = signal;   // class 'signal'
+        else if (kc == 6) out[i] = (net.x_param[i] == 0.0) ? viq[0] : ((net.x_param[i] == 1.0) ? viq[1] : signal);
+        else out[i] = viq[2];
+    }
+}
+
+void StateScales::state_scale_vector(const CompiledNet& net, std::vector<double>& out) const {
+    const int32_t n = net.n;
+    if (static_cast<int32_t>(maximum.size()) == n) out = maximum;
+    else out.assign(n, 0.0);
+
+    std::vector<double> esc, ksc;
+    energy_scale_vector(net, esc);
+    for (int32_t i = 0; i < n; ++i) out[i] = std::max(out[i], esc[i]);
+    if (has_viq) {
+        kind_scale_vector(net, ksc);
+        for (int32_t i = 0; i < n; ++i) out[i] = std::max(out[i], CIRCUIT_SCALE_FLOOR * ksc[i]);
+    }
+}
+
+namespace {
+
+// python integrate.SlidingWatch: one trigger firing per event step, alternating between two triggers, every state
+// within SLIDING_STATE_FRACTION of its scale (running maximum) of the previous step, SLIDING_ALTERNATIONS times in a
+// row: sliding along the threshold of a zero-hysteresis comparator (no Filippov dynamics): ChatteringError
+constexpr int32_t SLIDING_ALTERNATIONS = 16;
+constexpr double SLIDING_STATE_FRACTION = 1e-6;
+
+struct SlidingWatch {
+    std::string prev, prev2;
+    bool has_prev = false, has_prev2 = false;
+    int32_t count = 0;
+    std::vector<double> z;
+    bool has_z = false;
+
+    void step(const std::vector<std::pair<std::string, std::string>>& labels, const std::vector<double>& zz,
+              const std::vector<double>& maximum, double t, int32_t n) {
+        const bool trig = labels.size() == 1 && labels[0].first == event_kind_name(EV_TRIG);
+        bool still = false;
+        if (trig && has_z && has_prev && has_prev2 && labels[0].second != prev && labels[0].second == prev2) {
+            still = true;
+            for (int32_t i = 0; i < n && still; ++i) {
+                const double sc = std::max((i < static_cast<int32_t>(maximum.size())) ? maximum[i] : 0.0,
+                                           std::abs(zz[i]));
+                if (sc > 0.0 && std::abs(zz[i] - z[i]) / sc > SLIDING_STATE_FRACTION) still = false;
+            }
+        }
+        count = still ? count + 1 : 0;
+        prev2 = prev;
+        has_prev2 = has_prev;
+        prev = trig ? labels[0].second : std::string();
+        has_prev = trig;
+        z.assign(zz.begin(), zz.begin() + n);
+        has_z = true;
+        if (count >= SLIDING_ALTERNATIONS) {
+            std::ostringstream os;
+            os << "sliding at t = " << pyfmt::g(t, 12) << " s: the triggers " << prev2 << " and " << prev
+               << " fire in alternation " << count << " times while no state moves by more than "
+               << pyfmt::g(SLIDING_STATE_FRACTION) << " of its scale -- a zero-hysteresis comparator whose action "
+               << "reverses its own input at the threshold (e.g. a reset-dominant latch whose set input is still "
+               << "asserted); the engine has no sliding (Filippov) dynamics: give the comparator a hysteresis, or set "
+               << "the latch on a clock edge (a flip-flop)";
+            throw PwlException(PWL_ERR_CHATTERING, os.str());
+        }
+    }
+};
+
+} // namespace
+
+// ============================================================================
+// run_core
+// ============================================================================
+RunOutput run_core(
+    const CompiledNet& net,
+    ConfigurationCache& cache,
+    const std::vector<TriggerDef>& triggers,
+    const GateTiming& timing,
+    const RunOptions& opts,
+    const double* u_vec,
+    StateScales& scales,
+    RunState& run_state,
+    IntervalState& interval_state,
+    IntegrateStats& stats,
+    const double* x0,
+    double t0,
+    double t1,
+    const ConfigKey* key0_or_null,
+    bool jac,
+    RecorderSink* rec,
+    const int32_t* gv0_or_null,
+    const ConfigKey* key_prev_or_null,
+    int32_t section,
+    const std::vector<PendingAction>* pending0_or_null,
+    const std::vector<EventId>* suppress0_or_null,
+    int32_t nsec) {
+    timers::Scoped tm_run_(timers::RUN_CORE);
+    const int32_t n = net.n;
+    const int32_t m = net.m;
+    const int32_t N = net.N;
+    const int32_t ngates = static_cast<int32_t>(net.gate_names.size());
+    const auto& bl = BlasLapack::instance();
+
+    std::vector<double> z(N, 0.0);
+    if (n > 0) std::memcpy(z.data(), x0, static_cast<size_t>(n) * sizeof(double));
+    if (m > 0) {
+        const double* u_src = u_vec ? u_vec : net.u0.data();
+        std::memcpy(z.data() + n, u_src, static_cast<size_t>(m) * sizeof(double));
+    }
+    // generator states from the closed form at t0 (anchored: not unknowns, not taken from x0)
+    const SourceSet* srcs = timing.sources ? timing.sources.get() : nullptr;
+    if (srcs) srcs->anchor_into(z.data(), t0, timing.tolerance);
+
+    std::vector<int32_t> gv = gv0_or_null
+                                  ? std::vector<int32_t>(gv0_or_null, gv0_or_null + ngates)
+                                  : timing.gates_at(t0);
+    if (static_cast<int32_t>(gv.size()) < ngates) gv.resize(ngates, 0);
+
+    if (section < 0) {
+        // the edges of the clocks in (t0, t1) count against the event limits of the run (python
+        // integrate.check_edge_density): a clock with more is refused before its edges are generated
+        const double n_per = (timing.period > 0.0) ? std::max(1.0, (t1 - t0) / timing.period) : 1.0;
+        double lim = (opts.max_events_period > 0) ? static_cast<double>(opts.max_events_period) * n_per : INF;
+        if (opts.max_events > 0) lim = std::min(lim, static_cast<double>(opts.max_events));
+        for (const auto& c : timing.clocks) {
+            const double ne = 2.0 * (t1 - t0) / c.period;
+            if (ne > lim) {
+                ErrorInfo err;
+                err.status = PWL_ERR_EVENT_DENSITY;
+                std::ostringstream os;
+                os << "event density: the clock of bit " << c.bit << " (period " << pyfmt::g(c.period)
+                   << " s) has " << pyfmt::g(ne, 3) << " edges in the run (" << pyfmt::g(t0) << ", " << pyfmt::g(t1)
+                   << "), more than the limit " << static_cast<int64_t>(lim) << " (max_events_period = "
+                   << opts.max_events_period << " per period, max_events = " << opts.max_events
+                   << "): a clock this fast cannot be simulated edge by edge";
+                err.message = os.str();
+                err.ev_count = static_cast<int32_t>(std::min(ne, 2.0e9));
+                err.periods = n_per;
+                err.ev_limit = opts.max_events_period;
+                throw PwlException(std::move(err));
+            }
+        }
+    }
+    std::vector<GateEdge> edges = (section < 0) ? timing.edges_inside(t0, t1) : std::vector<GateEdge>{};
+    ConfigKey key = key0_or_null ? make_scheduled_key(net, *key0_or_null, gv.data())
+                                 : make_initial_key(net, z.data(), gv.data());
+
+    scales.init_for_run(net, opts, z.data());
+
+    std::vector<PendingAction> pending;
+    int32_t np0 = pending0_or_null ? static_cast<int32_t>(pending0_or_null->size()) : 0;
+    if (pending0_or_null) {
+        for (int32_t k_ = 0; k_ < np0; ++k_) {
+            PendingAction pa = (*pending0_or_null)[k_];
+            if (jac) {
+                pa.has_dtdx = true;
+                pa.dtdx.assign(n + np0, 0.0);
+                pa.dtdx[n + k_] = 1.0;
+            }
+            pending.push_back(std::move(pa));
+        }
+        std::stable_sort(pending.begin(), pending.end(),
+                         [](const PendingAction& a, const PendingAction& b) { return a.t < b.t; });
+    }
+
+    Matrix Jz;
+    if (jac) {
+        Jz.assign_zeros(N, n + np0);
+        for (int32_t i = 0; i < n; ++i) Jz(i, i) = 1.0;
+        if (srcs) {
+            for (const auto& g : srcs->gens) {
+                for (int32_t i = 0; i < g.dim; ++i) Jz(g.offset + i, g.offset + i) = 0.0;   // d w / d x0 = 0
+            }
+        }
+    }
+    run_state.source_jumps.clear();
+    run_state.register_rounding.assign(static_cast<size_t>(n), 0.0);
+
+    // the instantaneous solver of this run: the strict projection test (jump allowance of this run's scales and
+    // event bracket), active elements, the run's counters; cleared when the run ends
+    interval_state.resolution.jump_ok = [&net, &opts, &scales, &interval_state](const Alg& alg, const double* zz) {
+        return strict_jump_ok(net, opts, scales, interval_state, alg, zz);
+    };
+    interval_state.resolution.active = net.active_elements;
+    interval_state.resolution.lcp_stats = &stats.lcp;
+    struct ClearPolicy {
+        ResolutionPolicy& p;
+        ~ClearPolicy() {
+            p.jump_ok = nullptr;
+            p.lcp_stats = nullptr;
+            p.allow_jump = false;
+        }
+    } clear_policy{interval_state.resolution};
+
+    std::vector<std::pair<double, double>> dlog;
+    for (const auto& p : pending) dlog.emplace_back(t0, p.t);
+    std::unordered_set<EventId, EventIdHash> suppress;
+    if (suppress0_or_null) {
+        for (const auto& fid : *suppress0_or_null) suppress.insert(fid);
+    }
+    // a continued run (gv0 given) that starts at a source knot: the knot's jump is an instant of this run (the
+    // previous run ended at its left limit), its trigger crossings are judged from the generators' left limits
+    std::vector<double> z_left0;
+    if (gv0_or_null && srcs && srcs->any_active()) {
+        std::vector<double> zl = z;
+        srcs->left_into(zl.data(), t0, timing.tolerance);
+        if (zl != z) z_left0 = std::move(zl);
+    }
+    // the discrete layer at t0: the scheduled edges at t0 act at the start of the run (start-inclusive: x0 holds
+    // the registers at t0-).  A fresh start builds the left limit at t0 first: the combinational outputs of the bits
+    // before the edges, the comparator levels at x0 in the configuration of those bits, the outputs again; the edges
+    // at t0 then propagate through the logic network as at any instant (python: integrate.run_core)
+    const DiscreteNet* disc = timing.discrete ? timing.discrete.get() : nullptr;
+    std::vector<int32_t> clocked;
+    std::vector<std::pair<double, PendingAction>> withdrawn;   // pending actions cancelled by inertial nodes
+    LogicHook hook{disc, &clocked, &withdrawn};
+    const LogicHook* hook_ptr = disc ? &hook : nullptr;
+    std::vector<double> zero_grad(jac ? static_cast<size_t>(n + np0) : 0, 0.0);
+    const std::vector<double>* zero_grad_ptr = jac ? &zero_grad : nullptr;
+    if (disc) {
+        if (gv0_or_null && !z_left0.empty()) {
+            // a continued run at a source knot: the comparators take the knot's jump and the logic network settles
+            // before the edges at t0 act (inside a run an instant applies its source events before its gate edges)
+            key = std::get<0>(settle_sensed_gates(net, cache, interval_state.resolution, timing.tolerance, scales,
+                                                  cache.lookup(key), key, gv, z.data(), t0, triggers, pending, dlog,
+                                                  nullptr, zero_grad_ptr, z_left0.data(), hook_ptr));
+            z_left0.clear();
+        }
+        std::vector<int32_t> prev = gv;
+        for (const auto& [gi_, v_] : timing.edges_at(t0)) prev[gi_] = 1 - v_;
+        if (!gv0_or_null) {
+            disc->fresh_start(prev);
+            if (disc->comparator_levels(triggers, *cache.lookup(make_scheduled_key(net, key, prev.data())), z.data(),
+                                        prev)) {
+                disc->fresh_start(prev);
+            }
+            for (int32_t b : disc->comparators) gv[b] = prev[b];
+            for (const auto& nd : disc->nodes) for (int32_t o : nd.outs) gv[o] = prev[o];
+        }
+        disc->settle(t0, prev, gv, pending, dlog, zero_grad_ptr, clocked, withdrawn);
+        key = make_scheduled_key(net, key, gv.data());
+    }
+
+    run_state.track_increments = false;
+    key = consistent_start(net, cache, opts, timing.tolerance, scales, run_state, interval_state, stats,
+                           z.data(), std::move(key), jac ? &Jz : nullptr);
+    auto a0 = cache.lookup(key);
+    std::vector<double> x_start(z.data(), z.data() + n);
+    std::vector<double> z_start = z;
+    run_state.increments.assign(N, 0.0);
+    run_state.track_increments = true;
+
+    // a jump of the input part of z at a fixed instant (a source step, a register write), z_left the state before
+    // it: project the constraints of configuration a_, re-resolve as an impulsive input, fire the armed triggers
+    // whose guards jumped across zero, enforce a new configuration's constraints.  sal_vec / sal_g: the jump happens
+    // at a time with gradient g (a register write at a crossing): Jz += (R f- - f+) g with R f- carried through the
+    // projections as an extra column.  python: integrate.input_jump
+    // arm_out: the arming of the guards of the new configuration (python: the fourth return value)
+    auto input_jump = [&](double t_, const ConfigKey& key_, const double* z_left, Matrix* Jz_,
+                          const std::shared_ptr<const Alg>& a_, const std::vector<uint8_t>* arm,
+                          const std::vector<double>* sal_vec, const std::vector<double>* sal_g,
+                          const std::vector<double>* delay_grad, bool record_jump, RecorderSink* rec_,
+                          InstantArming* arm_out, const std::vector<int32_t>* gv_left = nullptr) -> ConfigKey {
+        if (Jz_ && sal_vec) {
+            Matrix Je(Jz_->rows, Jz_->cols + 1, 0.0);
+            for (int32_t i = 0; i < Jz_->rows; ++i) {
+                std::memcpy(Je.row(i), Jz_->row(i), static_cast<size_t>(Jz_->cols) * sizeof(double));
+                Je(i, Jz_->cols) = (*sal_vec)[i];
+            }
+            *Jz_ = std::move(Je);
+        }
+        std::vector<int32_t> gv_old_s = gv_left ? *gv_left : gv;
+        if (a_->cons.valid && a_->cons.x.rows > 0) {
+            bool big = false;
+            double e_j = 0.0;
+            for (int32_t i = 0; i < a_->cons.x.rows; ++i) {
+                const double* cx = a_->cons.x.row(i);
+                const double* cu = a_->cons.u.row(i);
+                const double v = dot_n(n, cx, z.data()) + dot_n(m, cu, z.data() + n);
+                double sc = 0.0;
+                for (int32_t j = 0; j < n; ++j) sc += std::abs(cx[j]) * std::abs(z[j]);
+                for (int32_t j = 0; j < m; ++j) sc += std::abs(cu[j]) * std::abs(z[n + j]);
+                if (std::abs(v) > SOURCE_JUMP_REPORT_RTOL * (sc + 1e-300)) big = true;
+                e_j += 0.5 * v * v;
+            }
+            if (big) run_state.source_jumps.emplace_back(t_, e_j);
+            project_state(net, opts, scales, interval_state, run_state, stats, *a_, z.data(), Jz_, false, t_);
+        }
+        // a source step is an impulsive input: the solver decides the configuration including the jumps it
+        // needs, and the jump into the new configuration is reported like the projection of the current one
+        ConfigKey key_new;
+        {
+            interval_state.resolution.allow_jump = true;
+            struct RestoreJ {
+                bool& f;
+                ~RestoreJ() { f = false; }
+            } rj{interval_state.resolution.allow_jump};
+            key_new = resolve_configuration(
+                net, cache, interval_state.resolution, timing.tolerance,
+                scales.has_viq ? scales.viq.data() : nullptr, z.data(),
+                make_scheduled_key(net, key_, gv.data()));
+        }
+        auto [settled_k, sensed, armed_new] = settle_sensed_gates(
+            net, cache, interval_state.resolution, timing.tolerance, scales, a_, key_new, gv,
+            z.data(), t_, triggers, pending, dlog, arm, delay_grad, z_left, hook_ptr, gv_left);
+        key_new = std::move(settled_k);
+        if (arm_out) arm_out->set(std::move(armed_new), arm != nullptr);
+        for (const auto& s_ev : sensed) suppress.insert(s_ev);
+        if (key_new != key_) {
+            auto an = cache.lookup(key_new);
+            if (an->cons.valid && an->cons.x.rows > 0) {
+                bool big = false;
+                double e_j = 0.0;
+                for (int32_t i = 0; i < an->cons.x.rows; ++i) {
+                    const double* cx = an->cons.x.row(i);
+                    const double* cu = an->cons.u.row(i);
+                    const double v = dot_n(n, cx, z.data()) + dot_n(m, cu, z.data() + n);
+                    double sc = 0.0;
+                    for (int32_t j = 0; j < n; ++j) sc += std::abs(cx[j]) * std::abs(z[j]);
+                    for (int32_t j = 0; j < m; ++j) sc += std::abs(cu[j]) * std::abs(z[n + j]);
+                    if (std::abs(v) > SOURCE_JUMP_REPORT_RTOL * (sc + 1e-300)) big = true;
+                    e_j += 0.5 * v * v;
+                }
+                if (big) run_state.source_jumps.emplace_back(t_, e_j);
+                project_state(net, opts, scales, interval_state, run_state, stats,
+                              *an, z.data(), Jz_, false, t_);
+            }
+        }
+        if (Jz_ && sal_vec) {
+            auto an = cache.lookup(key_new);
+            std::vector<double> f_new(N, 0.0);
+            if (n > 0) bl.gemv(false, n, N, 1.0, an->M_top.ptr(), z.data(), 0.0, f_new.data());
+            const int32_t cols = Jz_->cols - 1;
+            Matrix Jn(Jz_->rows, cols, 0.0);
+            for (int32_t i = 0; i < Jz_->rows; ++i) {
+                const double w = (*Jz_)(i, cols) - f_new[i];
+                const double* jr = Jz_->row(i);
+                double* nr = Jn.row(i);
+                for (int32_t c = 0; c < cols; ++c) nr[c] = jr[c] + w * (*sal_g)[c];
+            }
+            *Jz_ = std::move(Jn);
+        }
+        if (rec_ && (key_new != key_ || !sensed.empty() || gv != gv_old_s || record_jump)) {
+            std::vector<std::pair<int32_t, int32_t>> rec_ev;
+            for (const auto& s_ev : sensed) rec_ev.emplace_back(s_ev.kind, s_ev.el);
+            rec_->on_event(t_, true, a_, key_, key_new, z.data(), gv_old_s.data(), gv.data(), rec_ev);
+        }
+        return key_new;
+    };
+
+    // the register writes of the blocks clocked at t_ (collected by the settlements of the instant); z_gen_left:
+    // generator states at their left limits (a run start at a source knot).  python: integrate.run_core flush
+    // arm: the arming of the guards of configuration key_ at this instant, carried through the writes (nullptr: no
+    // history)
+    auto flush = [&](double t_, ConfigKey key_, Matrix* Jz_, RecorderSink* rec_, const std::vector<double>* dtau,
+                     const std::vector<double>* z_gen_left, InstantArming* arm) -> ConfigKey {
+        while (!clocked.empty()) {
+            std::vector<int32_t> blocks_ = clocked;
+            clocked.clear();
+            auto a_ = cache.lookup(key_);
+            bool corr = false;
+            if (Jz_ && dtau) {
+                for (double g : *dtau) if (g != 0.0) { corr = true; break; }
+            }
+            std::vector<double> z_left = z;
+            if (z_gen_left && srcs) {
+                for (const auto& g : srcs->gens) {
+                    for (int32_t i = 0; i < g.dim; ++i) z_left[g.offset + i] = (*z_gen_left)[g.offset + i];
+                }
+                z_gen_left = nullptr;
+            }
+            std::vector<std::vector<double>> vecs;
+            if (corr) {
+                std::vector<double> f(N, 0.0);
+                if (n > 0) bl.gemv(false, n, N, 1.0, a_->M_top.ptr(), z.data(), 0.0, f.data());
+                vecs.push_back(std::move(f));
+            }
+            disc->write(blocks_, *a_, z, Jz_, vecs, &run_state.register_rounding);
+            for (int32_t i : disc->reg_index) run_state.increments[i] = z[i] - z_start[i];
+            key_ = input_jump(t_, key_, z_left.data(), Jz_, a_, arm && arm->valid ? &arm->v : nullptr,
+                              corr ? &vecs[0] : nullptr, corr ? dtau : nullptr, dtau, true, rec_, arm);
+            scales.update(net, z.data());
+        }
+        return key_;
+    };
+
+    if (disc && !clocked.empty()) {
+        key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, z_left0.empty() ? nullptr : &z_left0,
+                    nullptr);
+        z_left0.clear();
+    }
+    if (!z_left0.empty()) {
+        std::vector<double> zl = z;
+        for (const auto& g : srcs->gens) {
+            for (int32_t i = 0; i < g.dim; ++i) zl[g.offset + i] = z_left0[g.offset + i];
+        }
+        InstantArming arm0;
+        key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, a0, nullptr, nullptr, nullptr, zero_grad_ptr,
+                         false, nullptr, &arm0);
+        if (disc && !clocked.empty()) {
+            key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr, &arm0);
+        }
+    }
+    if (disc && !gv0_or_null) {
+        // a fresh start: the comparators read their inputs after the start's register writes (the configuration
+        // follows their bits)
+        std::vector<int32_t> prev = gv;
+        if (disc->comparator_levels(triggers, *cache.lookup(key), z.data(), gv)) {
+            disc->settle(t0, prev, gv, pending, dlog, zero_grad_ptr, clocked, withdrawn);
+            const std::vector<double> zl = z;
+            InstantArming arm0;
+            key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, cache.lookup(key), nullptr, nullptr, nullptr,
+                             zero_grad_ptr, false, nullptr, &arm0);
+            if (!clocked.empty()) key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr, &arm0);
+        }
+    }
+
+    if (rec) rec->on_begin(t0, t1, z.data(), key, gv.data(), key_prev_or_null);
+
+    run_state.jacobian_bad = false;
+    interval_state.has_armed_in = false;
+    run_state.jacobian_nonsmooth = false;
+    double t = t0;
+    size_t ie = 0;
+
+    if (run_state.has_density_abort) {
+        throw PwlException(run_state.density_abort);
+    }
+
+    int64_t n_ev = 0;
+    std::map<std::pair<std::string, std::string>, int64_t> ev_count;
+    // first-occurrence order of the labels: Counter.most_common orders equal counts by insertion
+    std::map<std::pair<std::string, std::string>, int64_t> ev_first;
+    double n_per_run = (timing.period > 0.0) ? std::max(1.0, (t1 - t0) / timing.period) : 1.0;
+    double ev_lim = (opts.max_events_period > 0) ? (static_cast<double>(opts.max_events_period) * n_per_run) : INF;
+
+    int32_t same = 0;
+    int32_t rep = 0;
+    struct ClusterKey {
+        ConfigKey key;
+        std::vector<int32_t> gv;
+        bool operator==(const ClusterKey& o) const noexcept { return key == o.key && gv == o.gv; }
+    };
+    struct ClusterKeyHash {
+        size_t operator()(const ClusterKey& c) const noexcept {
+            uint64_t h = ConfigKeyHash{}(c.key);
+            for (int32_t g : c.gv) h = (h * 1315423911ULL) ^ static_cast<uint64_t>(g);
+            return static_cast<size_t>(h);
+        }
+    };
+    std::unordered_map<ClusterKey, int32_t, ClusterKeyHash> visited;
+    double t_last = -INF;
+    // the cluster's first event time and its number of distinct event times: the chattering message
+    // says whether the configurations cycle at a single instant or events accumulate at advancing times
+    double t_first = -INF;
+    int32_t n_times = 0;
+    std::vector<std::vector<std::pair<std::string, std::string>>> recent;
+    SlidingWatch sliding;
+    const double tol_t = timing.tolerance;
+    // the merged event stream of the time-varying sources (an event within tol_t of a gate edge / pending
+    // action is applied at that instant); python: integrate.run_core src
+    SourceCursor src;
+    const bool has_src = (srcs != nullptr) && srcs->any_active();
+    if (has_src) src.start(*srcs, t0, tol_t);
+    auto cluster_kind = [&](double t_now) -> std::string {
+        std::ostringstream os;
+        if (n_times <= 1) {
+            os << " -- all at the same time t: the configurations cycle at one instant (the resolution at that "
+                  "instant does not settle)";
+        } else {
+            os << " -- " << n_times << " distinct event times over " << pyfmt::g(t_now - t_first, 4)
+               << " s, each within 4 x the event tolerance (" << pyfmt::g(4.0 * tol_t, 4)
+               << " s) of the previous one: events accumulating at advancing times (sliding along a guard or "
+                  "Zeno-like), not a cycle at a single instant";
+        }
+        return os.str();
+    };
+
+    bool has_sec_hit = false;
+    std::pair<int32_t, int32_t> sec_hit{-1, -1};
+    double stiff = 0.0;
+    double rho_max = 0.0;      // python: integrate.run_core rho_max (stiffness_span)
+    int32_t nhit = 0;
+    ++stats.n_runs;
+
+    IntegratorWorkspace ws;
+    std::vector<double> dz, unresolved_f;
+    EventCrossing ev;
+    std::vector<int32_t> path_dummy;
+    std::vector<int32_t> unresolved_idx;
+
+    auto recent_summary = [&]() -> std::string {
+        std::ostringstream os;
+        os << "[";
+        size_t start_i = (recent.size() > 6) ? (recent.size() - 6) : 0;
+        for (size_t i = start_i; i < recent.size(); ++i) {
+            if (i > start_i) os << ", ";
+            os << "[";
+            for (size_t j = 0; j < recent[i].size(); ++j) {
+                if (j > 0) os << ", ";
+                os << "('" << recent[i][j].first << "', '" << recent[i][j].second << "')";
+            }
+            os << "]";
+        }
+        os << "]";
+        return os.str();
+    };
+
+    std::vector<ConfigKey> pattern;
+    while (true) {
+        double t_stop = t1;
+        if (ie < edges.size() && edges[ie].t < t_stop) t_stop = edges[ie].t;
+        if (!pending.empty() && pending.front().t < t_stop) t_stop = std::max(pending.front().t, t);
+        if (has_src) {
+            const double ts_ = src.next_time();
+            if (ts_ < t_stop - tol_t) t_stop = std::max(ts_, t);
+        }
+
+        std::shared_ptr<const Alg> a;
+        {
+            timers::Scoped tm_lk(timers::CFG_LOOKUP);
+            a = cache.lookup(key);
+        }
+        auto d = cache.dynamics(a);
+        stiff = std::max(stiff, d->rho * d->h);
+        rho_max = std::max(rho_max, d->rho);
+
+        if (rec && opts.rec_steps_max > 0 && a->Cev.rows > 0) {
+            double t_cap = t + static_cast<double>(opts.rec_steps_max) * d->h;
+            if (t_cap < t_stop) t_stop = t_cap;
+        }
+
+        if (!suppress.empty()) {
+            std::vector<EventId> drop_list;
+            for (const auto& f_ : suppress) {
+                if (f_.kind != EV_TRIG) continue;
+                auto it = a->ev_row.find(f_);
+                if (it != a->ev_row.end() && dot_n(N, a->CevM.row(it->second), z.data()) <= 0.0) {
+                    drop_list.push_back(f_);
+                }
+            }
+            for (const auto& f_ : drop_list) suppress.erase(f_);
+        }
+
+        if (!net.seg.empty()) {
+            // the held values of the configuration's modes (segments.hpp anchor_modes): the increment carries the move
+            // and the constraints of the configuration follow it (a capacitor on a block output)
+            std::vector<double> za = z;
+            if (anchor_modes(net, *a, za, jac ? &Jz : nullptr)) {
+                for (int32_t c = 0; c < N; ++c) run_state.increments[c] += za[c] - z[c];
+                z = std::move(za);
+                project_state(net, opts, scales, interval_state, run_state, stats, *a, z.data(), jac ? &Jz : nullptr,
+                              false, t);
+            }
+        }
+        std::vector<double> start_z = z;
+        auto [t_next, ev_hit] = propagate_interval(
+            net, opts, tol_t, scales, interval_state, stats, ws,
+            a, d, t, z, t_stop, jac ? &Jz : nullptr, rec,
+            suppress.empty() ? nullptr : &suppress, dz, ev, path_dummy);
+        if (FILE* tf = trace_file()) {
+            const auto& cc = cache.counters();
+            std::fprintf(tf, "I %.17g %.17g %d %d %.6g %d %lld %lld %d %.4g ", t, t_next, ev_hit ? 1 : 0, a->id, d->h,
+                         d->L, static_cast<long long>(cc.n_alg.load()), static_cast<long long>(cc.n_dyn.load()),
+                         a->Cev.rows, d->normM * d->h);
+            for (int32_t v : key.vals) std::fputc(v ? '1' : '0', tf);
+            std::fputc('\n', tf);
+        }
+        // switching pattern: configurations with a dwell (not the passage of a cascade at one instant)
+        if (t_next > t && (pattern.empty() || !(pattern.back() == key))) pattern.push_back(key);
+        t = t_next;
+        for (int32_t c = 0; c < N; ++c) {
+            run_state.increments[c] += dz[c];
+            z[c] = z_start[c] + run_state.increments[c];
+        }
+        scales.update(net, z.data());
+
+        if (!suppress.empty() && interval_state.has_armed_end) {
+            std::vector<EventId> to_rm;
+            for (const auto& f_ : suppress) {
+                auto it = a->ev_row.find(f_);
+                if (it != a->ev_row.end() && interval_state.armed_at_end[it->second]) {
+                    to_rm.push_back(f_);
+                }
+            }
+            for (const auto& f_ : to_rm) suppress.erase(f_);
+        }
+
+        if (ev_hit) {
+            double lim = std::min(d->h, t_stop - t);
+            std::vector<double> ssv;
+            scales.state_scale_vector(net, ssv);
+            unresolved_contacts(*a, ev, start_z.data(), lim, unresolved_idx, &ssv);
+            for (int32_t contact : unresolved_idx) {
+                ev.crossed[contact] = 0;
+                suppress.insert(a->ev_id[contact]);
+            }
+            bool any_crossed = false;
+            for (uint8_t c : ev.crossed) if (c) { any_crossed = true; break; }
+            if (!any_crossed && t < t_stop) continue;
+            if (!any_crossed) ev_hit = false;
+        }
+        if (ev_hit && t_stop < t1 && t_stop - t <= tol_t) {
+            // a guard that reaches zero at a scheduled instant whose changes jump z (a source step, a register
+            // write) is judged across that instant, from its left limit to its right limit, not as a state event
+            // before it (python: integrate.instant_jumps)
+            bool jumps = has_src && src.jump_due(t_stop);
+            if (!jumps && disc && !disc->blocks.empty()) {
+                std::vector<int32_t> gv_after = gv;
+                for (size_t k = ie; k < edges.size() && edges[k].t <= t_stop + tol_t; ++k) {
+                    for (const auto& [gi, val] : edges[k].updates) gv_after[gi] = val;
+                }
+                for (const auto& pa : pending) {
+                    if (pa.t > t_stop + tol_t) break;
+                    gv_after[pa.gate] = pa.value;
+                }
+                std::vector<int32_t> cl;
+                disc->clocked_blocks(gv, gv_after, cl);
+                jumps = !cl.empty();
+            }
+            if (jumps) ev_hit = false;
+        }
+
+        if (ev_hit) {
+            timers::Scoped tm_bk(timers::EV_BOOK);
+            ++n_ev;
+            if (t - t_last <= 4.0 * tol_t) {
+                ++same;
+                if (t != t_last) ++n_times;
+            } else {
+                same = 0;
+                rep = 0;
+                visited.clear();
+                recent.clear();
+                t_first = t;
+                n_times = 1;
+            }
+            t_last = t;
+
+            std::vector<int32_t> idx;
+            std::vector<std::pair<std::string, std::string>> step_labels;
+            for (int32_t i_ = 0; i_ < static_cast<int32_t>(ev.crossed.size()); ++i_) {
+                if (!ev.crossed[i_]) continue;
+                idx.push_back(i_);
+                int32_t kd = a->ev_kind[i_];
+                int32_t el = a->ev_el[i_];
+                if (kd == EV_IRR || kd == EV_TRIG) suppress.insert(a->ev_id[i_]);
+                std::pair<std::string, std::string> lbl{event_kind_name(kd), event_element_name(net, triggers, kd, el)};
+                step_labels.push_back(lbl);
+                if (ev_first.find(lbl) == ev_first.end()) {
+                    const int64_t order = static_cast<int64_t>(ev_first.size());
+                    ev_first.emplace(lbl, order);
+                }
+                ++ev_count[lbl];
+            }
+            sliding.step(step_labels, z, scales.maximum, t, n);
+            recent.push_back(std::move(step_labels));
+
+            if (static_cast<double>(n_ev) > ev_lim) {
+                std::vector<std::pair<std::pair<std::string, std::string>, int64_t>> top(ev_count.begin(), ev_count.end());
+                std::sort(top.begin(), top.end(), [&](const auto& x, const auto& y) {
+                    if (x.second != y.second) return x.second > y.second;
+                    return ev_first.at(x.first) < ev_first.at(y.first);
+                });
+                if (top.size() > 6) top.resize(6);
+                std::ostringstream os, tjson;
+                os << "event density: more than " << static_cast<int64_t>(ev_lim) << " state events in "
+                   << pyfmt::g(n_per_run, 3) << " period(s) of the run (" << pyfmt::g(t0) << ", " << pyfmt::g(t1)
+                   << ") (limit max_events_period = " << opts.max_events_period << " per period); most frequent: ";
+                tjson << "[";
+                for (size_t i = 0; i < top.size(); ++i) {
+                    if (i > 0) { os << ", "; tjson << ","; }
+                    os << top[i].first.first << " " << top[i].first.second << " x" << top[i].second;
+                    tjson << "[\"" << top[i].first.first << "\",\"" << top[i].first.second << "\"," << top[i].second << "]";
+                }
+                tjson << "]";
+                os << ".  Typical cause: an undamped high-Q LC loop (e.g. a commutation-loop inductance damped "
+                      "only by a diode) whose ringing crosses PWL capacitance-table breakpoints (C_oss / C_j) again "
+                      "and again: add the loop damping (resistance in parallel with the loop inductance), use fewer "
+                      "table segments, or raise Simulator.max_events_period / PWLSIM_MAX_EVENTS_PERIOD knowingly";
+                ErrorInfo err;
+                err.status = PWL_ERR_EVENT_DENSITY;
+                err.message = os.str();
+                err.ev_count = static_cast<int32_t>(n_ev);
+                err.periods = n_per_run;
+                err.ev_limit = opts.max_events_period;
+                err.top_json = tjson.str();
+                if (run_state.busy) {
+                    run_state.density_abort = err;
+                    run_state.has_density_abort = true;
+                }
+                throw PwlException(std::move(err));
+            }
+            if (same > opts.max_cascade) {
+                std::ostringstream os;
+                os << "chattering at t = " << pyfmt::g(t, 12) << " s: " << same << " events at one instant "
+                   << "(cascade limit max_cascade), last ones " << recent_summary()
+                   << " [" << net.describe_key(key) << "]" << cluster_kind(t);
+                throw PwlException(PWL_ERR_CHATTERING, os.str());
+            }
+            if (n_ev > opts.max_events) {
+                std::ostringstream os;
+                os << "more than " << opts.max_events << " events in (" << pyfmt::g(t0) << ", " << pyfmt::g(t1) << ")";
+                throw PwlException(PWL_ERR_CHATTERING, os.str());
+            }
+
+            // a state event at a source corner (a knot due within tol_t whose re-anchoring leaves every guard value
+            // of the configuration unchanged to rounding: the source law's derivative changes, its value does not): the
+            // generators take their right-limit law first, so that the derivative ladder of the instantaneous solver
+            // decides the configuration with the law that follows the corner.  A value step keeps its order (the
+            // source event follows with its projection and trigger jump crossing).  python: integrate.run_core
+            if (has_src && srcs && src.next_time() <= t + tol_t) {
+                std::vector<double> zr = z;
+                srcs->anchor_into(zr.data(), t, tol_t);
+                if (zr != z) {
+                    bool corner = true;
+                    for (int32_t i = 0; i < a->Cev.rows && corner; ++i) {
+                        double dg = 0.0, sc = 0.0;
+                        const double* c = a->Cev.row(i);
+                        for (int32_t q = 0; q < N; ++q) {
+                            dg += c[q] * (zr[q] - z[q]);
+                            sc += std::abs(c[q]) * std::abs(z[q]);
+                        }
+                        if (std::abs(dg) > 1e-12 * sc) corner = false;
+                    }
+                    if (corner) {
+                        for (const auto& g : srcs->gens) {
+                            for (int32_t i = 0; i < g.dim; ++i) {
+                                z[g.offset + i] = zr[g.offset + i];
+                                run_state.increments[g.offset + i] = z[g.offset + i] - z_start[g.offset + i];
+                            }
+                        }
+                    }
+                }
+            }
+
+            // apply_state_actions
+            ConfigKey newkey = key;
+            std::vector<int32_t> gv_old = gv;
+            std::vector<std::pair<int32_t, int32_t>> trig;
+            for (int32_t e_i : idx) {
+                int32_t kd = a->ev_kind[e_i];
+                int32_t el = a->ev_el[e_i];
+                if (kd == EV_DON) newkey.vals[net.nsw + el] = 1;
+                else if (kd == EV_DOFF || kd == EV_QOFF) newkey.vals[net.nsw + el] = 0;
+                else if (kd == EV_CQUP) newkey.vals[net.nsw + net.nd + el] += 1;
+                else if (kd == EV_CQDN) newkey.vals[net.nsw + net.nd + el] -= 1;
+                else if (is_mode_event(kd)) newkey.vals[net.moff() + el] = mode_target(a->ev_id[e_i]);
+                else if (kd == EV_TRIG) trig.emplace_back(e_i, el);
+            }
+
+            for (const auto& [e_i, ti] : trig) {
+                const auto& tr = triggers[ti];
+                bool is_sec = (section >= 0 && ti == section && t > t0);
+                if (is_sec) {
+                    ++nhit;
+                    if (nhit < nsec) is_sec = false;
+                }
+                if (tr.delay > 0.0) {
+                    PendingAction pa{t + tr.delay, tr.gate, tr.value, false, {}};
+                    if (jac) {
+                        std::vector<double> f_tmp(n, 0.0);
+                        if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_tmp.data());
+                        const double* crow = a->Cev.row(e_i);
+                        double den = dot_n(n, crow, f_tmp.data());
+                        if (den != 0.0) {
+                            pa.has_dtdx = true;
+                            pa.dtdx.assign(Jz.cols, 0.0);
+                            bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, pa.dtdx.data());
+                        } else {
+                            run_state.jacobian_bad = true;
+                        }
+                    }
+                    pending.push_back(std::move(pa));
+                    std::stable_sort(pending.begin(), pending.end(),
+                                     [](const PendingAction& p1, const PendingAction& p2) { return p1.t < p2.t; });
+                    dlog.emplace_back(t, t + tr.delay);
+                } else if (!is_sec) {
+                    gv[tr.gate] = tr.value;
+                }
+                if (is_sec) {
+                    has_sec_hit = true;
+                    sec_hit = {e_i, ti};
+                }
+            }
+
+            if (has_sec_hit) {
+                if (jac) {
+                    const double* crow = a->Cev.row(sec_hit.first);
+                    std::vector<double> f_tmp(n, 0.0);
+                    if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_tmp.data());
+                    double den = dot_n(n, crow, f_tmp.data());
+                    if (den != 0.0) {
+                        std::vector<double> dT(Jz.cols, 0.0);
+                        bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, dT.data());
+                        for (int32_t i = 0; i < n; ++i) {
+                            double fi = f_tmp[i];
+                            double* jp = Jz.row(i);
+                            for (int32_t c = 0; c < Jz.cols; ++c) jp[c] += fi * dT[c];
+                        }
+                        for (auto& pa : pending) {
+                            if (pa.has_dtdx) {
+                                for (int32_t c = 0; c < Jz.cols && c < static_cast<int32_t>(pa.dtdx.size()); ++c) {
+                                    pa.dtdx[c] -= dT[c];
+                                }
+                            }
+                        }
+                    } else {
+                        run_state.jacobian_bad = true;
+                    }
+                }
+                const auto& tr_sec = triggers[sec_hit.second];
+                if (tr_sec.delay <= 0.0) {
+                    // the section's own action belongs to the section instant: its gate write and, with a discrete
+                    // layer, the settlement of the logic network and the register writes it clocks (an integrator
+                    // reset by the section comparator); the projected state carries the section's time dependence,
+                    // so the writes and the actions they schedule have no further time gradient (python:
+                    // integrate.run_core)
+                    std::vector<int32_t> gv_sec = gv;
+                    gv[tr_sec.gate] = tr_sec.value;
+                    if (disc) {
+                        std::vector<double> zg(jac ? static_cast<size_t>(Jz.cols) : 0, 0.0);
+                        disc->settle(t, gv_sec, gv, pending, dlog, jac ? &zg : nullptr, clocked, withdrawn);
+                        if (!clocked.empty()) {
+                            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, nullptr, nullptr, nullptr);
+                        }
+                    }
+                }
+                break;
+            }
+
+            // the edges and delayed actions of this instant (due up to t + tol_t)
+            std::vector<WriteItem> writes;
+            if ((ie < edges.size() && edges[ie].t <= t + tol_t) ||
+                (!pending.empty() && pending.front().t <= t + tol_t)) {
+                std::vector<int32_t> gv_state = gv;
+                std::vector<double> zeros_g(jac ? Jz.cols : 0, 0.0);
+                while (ie < edges.size() && edges[ie].t <= t + tol_t) {
+                    for (const auto& [gi, val] : edges[ie].updates) {
+                        gv[gi] = val;
+                        writes.push_back(WriteItem{gi, val, jac, zeros_g});
+                    }
+                    ++ie;
+                }
+                while (!pending.empty() && pending.front().t <= t + tol_t) {
+                    PendingAction pa = std::move(pending.front());
+                    pending.erase(pending.begin());
+                    gv[pa.gate] = pa.value;
+                    writes.push_back(WriteItem{pa.gate, pa.value, pa.has_dtdx, pa.dtdx});
+                    if (!pa.has_dtdx && jac) run_state.jacobian_bad = true;
+                }
+                writes = effective_writes(writes, gv_state);
+            }
+            bool joint = !writes.empty();
+            // the logic network at the event instant; its delayed outputs carry the event's time gradient
+            // (python: integrate.run_core, event_time_gradient)
+            std::vector<double> dtau_ev;
+            bool has_dtau_ev = false;
+            if (disc) {
+                if (jac) {
+                    std::vector<int32_t> cand;
+                    for (int32_t i_ : idx) if (a->ev_kind[i_] != EV_IRR) cand.push_back(i_);
+                    if (cand.empty()) cand = idx;
+                    if (!cand.empty()) {
+                        int32_t best = cand[0];
+                        double best_s = INF;
+                        for (int32_t i_ : cand) {
+                            const double gl = dot_n(N, a->Cev.row(i_), ev.zlo.data());
+                            const double gh = dot_n(N, a->Cev.row(i_), z.data());
+                            const double fr = (gh - gl > 0.0) ? (-gl / (gh - gl)) : 1.0;
+                            if (fr < best_s) { best_s = fr; best = i_; }
+                        }
+                        std::vector<double> f_tmp(n, 0.0);
+                        if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_tmp.data());
+                        const double* crow = a->Cev.row(best);
+                        const double den = dot_n(n, crow, f_tmp.data());
+                        if (den != 0.0) {
+                            dtau_ev.assign(Jz.cols, 0.0);
+                            bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, dtau_ev.data());
+                            has_dtau_ev = true;
+                        }
+                    }
+                }
+                disc->settle(t, gv_old, gv, pending, dlog, has_dtau_ev ? &dtau_ev : nullptr, clocked, withdrawn);
+            }
+
+            try {
+                const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
+                ConfigKey key_new;
+                {
+                    // the event bracket widens the jump allowance of the configurations the solver may enter (the
+                    // allowance of the strict projection below)
+                    interval_state.has_bracket = true;
+                    interval_state.bracket_lo = ev.zlo;
+                    interval_state.bracket_hi = z;
+                    struct ClearBr0 {
+                        bool& hb;
+                        ~ClearBr0() { hb = false; }
+                    } clr0{interval_state.has_bracket};
+                    timers::Scoped tm_rs(timers::EV_RESOLVE);
+                    key_new = resolve_configuration(
+                        net, cache, interval_state.resolution, tol_t, viq, z.data(),
+                        make_scheduled_key(net, newkey, gv.data()));
+                }
+
+                std::vector<uint8_t> armed_post(ev.armed.size());
+                for (size_t i = 0; i < ev.armed.size(); ++i) {
+                    armed_post[i] = (ev.armed[i] && !ev.crossed[i]) ? 1 : 0;
+                }
+                std::vector<PendingAction> dummy_p;
+                timers::Scoped tm_se(timers::EV_SETTLE);
+                interval_state.has_bracket = true;
+                interval_state.bracket_lo = ev.zlo;
+                interval_state.bracket_hi = z;
+                auto [settled_k, sensed, _unused_arm] = [&]() {
+                    struct ClearBr1 {
+                        bool& hb;
+                        ~ClearBr1() { hb = false; }
+                    } clr1{interval_state.has_bracket};
+                    return settle_sensed_gates(net, cache, interval_state.resolution, tol_t, scales, a, key_new, gv,
+                                               z.data(), t, triggers, pending, dlog, &armed_post, nullptr, nullptr,
+                                               hook_ptr);
+                }();
+                key_new = std::move(settled_k);
+
+                if (jac) {
+                    for (const auto& sid : sensed) {
+                        if (triggers[sid.el].delay > 0.0) { run_state.jacobian_bad = true; break; }
+                    }
+                }
+
+                if (jac && key_new != key) {
+                    std::vector<int32_t> cand, at_root;
+                    for (int32_t i_ : idx) {
+                        if (a->ev_kind[i_] != EV_IRR) cand.push_back(i_);
+                    }
+                    double unc_scale = 4.0 * static_cast<double>(N) * MACHINE_EPSILON;
+                    for (int32_t i_ : cand) {
+                        double val = dot_n(N, a->Cev.row(i_), ev.z.data());
+                        double sc = abs_dot_n(N, a->Cabs.row(i_), ev.z.data());
+                        if (val >= -unc_scale * sc) at_root.push_back(i_);
+                    }
+                    if (!at_root.empty()) cand.swap(at_root);
+
+                    std::vector<double> f_old(n, 0.0);
+                    if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_old.data());
+
+                    if (cand.size() > 1) {
+                        std::vector<double> frac(cand.size());
+                        for (size_t k_ = 0; k_ < cand.size(); ++k_) {
+                            int32_t i_ = cand[k_];
+                            double gl = dot_n(N, a->Cev.row(i_), ev.zlo.data());
+                            double gh = dot_n(N, a->Cev.row(i_), z.data());
+                            frac[k_] = (gh - gl > 0.0) ? (-gl / (gh - gl)) : 1.0;
+                        }
+                        std::vector<size_t> ord(cand.size());
+                        std::iota(ord.begin(), ord.end(), 0);
+                        std::stable_sort(ord.begin(), ord.end(),
+                                         [&](size_t p, size_t q) { return frac[p] < frac[q]; });
+                        std::vector<int32_t> sorted_c(cand.size());
+                        for (size_t k_ = 0; k_ < cand.size(); ++k_) sorted_c[k_] = cand[ord[k_]];
+                        cand.swap(sorted_c);
+                    }
+
+                    struct Group {
+                        std::vector<double> timing;
+                        std::vector<int32_t> members;
+                    };
+                    std::vector<Group> groups;
+                    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
+                    for (int32_t i_ : cand) {
+                        const double* rowp = a->Cev.row(i_);
+                        const double* arowp = a->Cabs.row(i_);
+                        double den = dot_n(n, rowp, f_old.data());
+                        double dscale = abs_dot_n(n, arowp, f_old.data());
+                        if (std::abs(den) <= 1e-12 * dscale) {
+                            run_state.jacobian_bad = true;
+                            continue;
+                        }
+                        std::vector<double> tg(Jz.cols);
+                        bl.gemv(true, N, Jz.cols, 1.0 / den, Jz.ptr(), rowp, 0.0, tg.data());
+                        bool matched = false;
+                        for (auto& g : groups) {
+                            bool eq = true;
+                            for (int32_t c = 0; c < Jz.cols; ++c) {
+                                double sc = std::max(std::abs(tg[c]), std::abs(g.timing[c]));
+                                if (std::abs(tg[c] - g.timing[c]) > sqrt_eps * sc) { eq = false; break; }
+                            }
+                            if (eq) { g.members.push_back(i_); matched = true; break; }
+                        }
+                        if (!matched) groups.push_back(Group{std::move(tg), {i_}});
+                    }
+
+                    std::vector<TransitionStep> steps;
+                    for (auto& g : groups) {
+                        TransitionStep ts;
+                        ts.is_guard = true;
+                        ts.rows = std::move(g.members);
+                        ts.has_grad = false;
+                        steps.push_back(std::move(ts));
+                    }
+                    auto wsteps = write_steps_from_items(writes);
+                    steps.insert(steps.end(), wsteps.begin(), wsteps.end());
+
+                    if (joint || groups.size() > 1) {
+                        bool missing_grad = false;
+                        for (const auto& st : steps) {
+                            if (!st.is_guard && !st.has_grad) { missing_grad = true; break; }
+                        }
+                        if (missing_grad) {
+                            run_state.jacobian_bad = true;
+                        } else if (steps.size() == 1) {
+                            auto an = cache.lookup(key_new);
+                            std::vector<double> f_new(n, 0.0);
+                            if (n > 0) bl.gemv(false, n, N, 1.0, an->M_top.ptr(), z.data(), 0.0, f_new.data());
+                            for (int32_t i = 0; i < n; ++i) {
+                                double df = f_old[i] - f_new[i];
+                                double* jp = Jz.row(i);
+                                for (int32_t c = 0; c < Jz.cols; ++c) jp[c] += df * steps[0].grad[c];
+                            }
+                        } else {
+                            auto [J_comp, st_code] = compose_simultaneous(
+                                net, cache, interval_state.resolution, tol_t, scales,
+                                a, z.data(), Jz, steps, key, gv_old, armed_post, key_new, t, triggers);
+                            Jz = std::move(J_comp);
+                            if (st_code == 2) run_state.jacobian_bad = true;
+                            else if (st_code == 1) run_state.jacobian_nonsmooth = true;
+                        }
+                    } else if (!cand.empty()) {
+                        int32_t best_k = 0;
+                        double best_s = INF;
+                        for (size_t k_ = 0; k_ < cand.size(); ++k_) {
+                            int32_t i_ = cand[k_];
+                            double gl = dot_n(N, a->Cev.row(i_), ev.zlo.data());
+                            double gh = dot_n(N, a->Cev.row(i_), z.data());
+                            double s = (gh - gl > 0.0) ? (-gl / (gh - gl)) : 1.0;
+                            if (s < best_s) { best_s = s; best_k = cand[k_]; }
+                        }
+                        const double* crow = a->Cev.row(best_k);
+                        auto an = cache.lookup(key_new);
+                        std::vector<double> f_new(n, 0.0);
+                        if (n > 0) bl.gemv(false, n, N, 1.0, an->M_top.ptr(), z.data(), 0.0, f_new.data());
+                        double den = dot_n(n, crow, f_old.data());
+                        double dscale = abs_dot_n(n, a->Cabs.row(best_k), f_old.data());
+                        if (den != 0.0 && std::abs(den) > 1e-12 * dscale) {
+                            std::vector<double> tg(Jz.cols);
+                            bl.gemv(true, N, Jz.cols, 1.0 / den, Jz.ptr(), crow, 0.0, tg.data());
+                            for (int32_t i = 0; i < n; ++i) {
+                                double df = f_new[i] - f_old[i];
+                                double* jp = Jz.row(i);
+                                for (int32_t c = 0; c < Jz.cols; ++c) jp[c] += df * tg[c];
+                            }
+                        } else {
+                            run_state.jacobian_bad = true;
+                        }
+                    }
+                }
+
+                if (key_new != key) {
+                    auto an = cache.lookup(key_new);
+                    if (an->cons.valid && an->cons.x.rows > 0) {
+                        check_arrival(net, stats, *a, z.data());   // checked, not repaired
+                        interval_state.has_bracket = true;
+                        interval_state.bracket_lo = ev.zlo;
+                        interval_state.bracket_hi = z;
+                        struct ClearBr {
+                            bool& hb;
+                            ~ClearBr() { hb = false; }
+                        } clr{interval_state.has_bracket};
+                        project_state(net, opts, scales, interval_state, run_state, stats,
+                                      *an, z.data(), jac ? &Jz : nullptr, true, t);
+                    }
+                }
+
+                ClusterKey ck{key_new, gv};
+                int32_t& vcnt = visited[ck];
+                if (vcnt > 0) {
+                    ++rep;
+                    if (rep > opts.max_same) {
+                        std::ostringstream os;
+                        os << "chattering at t = " << pyfmt::g(t, 12) << " s: " << (same + 1)
+                           << " events at one instant, " << rep
+                           << " of them re-entering a configuration already visited at that instant, last ones "
+                           << recent_summary() << " [" << net.describe_key(key) << "]" << cluster_kind(t);
+                        throw PwlException(PWL_ERR_CHATTERING, os.str());
+                    }
+                }
+                ++vcnt;
+
+                for (const auto& s_ev : sensed) suppress.insert(s_ev);
+                if (rec) {
+                    std::vector<std::pair<int32_t, int32_t>> rec_ev;
+                    for (int32_t e_i : idx) rec_ev.emplace_back(a->ev_kind[e_i], a->ev_el[e_i]);
+                    for (const auto& s_ev : sensed) rec_ev.emplace_back(s_ev.kind, s_ev.el);
+                    rec->on_event(t, joint, a, key, key_new, z.data(), gv_old.data(), gv.data(), rec_ev);
+                }
+                key = std::move(key_new);
+                if (disc && !clocked.empty()) {
+                    if (jac && !has_dtau_ev) run_state.jacobian_bad = true;   // sampling without a defined time
+                    key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_ev ? &dtau_ev : nullptr,
+                                nullptr, nullptr);
+                }
+                continue;
+            } catch (const PwlException& err) {
+                if (err.info.status == PWL_ERR_SINGULAR && t >= t1 && section < 0) {
+                    gv = std::move(gv_old);
+                    break;
+                }
+                throw;
+            }
+        }
+
+        // ---- Reached t_stop
+        if (t >= t1) break;
+
+        // the scheduled changes of the instant (source events, edges, delayed actions, the register writes they
+        // clock) together, then once the projection, resolution, jump-crossing of the guards from the left limit of
+        // the instant and the logic network on all bit changes; writes of blocks clocked by logic outputs follow in
+        // flush.  The arming of the guards is carried through the later jumps of the instant.
+        // python: integrate.apply_instant
+        InstantArming arm_i;
+        if (interval_state.has_armed_end) arm_i.set(interval_state.armed_at_end, true);
+        std::vector<double> z_left_i;
+        bool jump_i = false;
+        if (has_src && src.next_time() <= t + tol_t) {
+            z_left_i = z;
+            std::vector<int32_t> applied;
+            jump_i = src.apply(t, z.data(), applied);
+            for (int32_t k : applied) {
+                const auto& g = srcs->gens[k];
+                for (int32_t i = 0; i < g.dim; ++i) {
+                    run_state.increments[g.offset + i] = z[g.offset + i] - z_start[g.offset + i];
+                }
+            }
+        }
+        std::vector<int32_t> gv_old = gv;
+        std::vector<WriteItem> writes;
+        std::vector<double> zeros_g(jac ? Jz.cols : 0, 0.0);
+        while (ie < edges.size() && edges[ie].t <= t + tol_t) {
+            for (const auto& [gi, val] : edges[ie].updates) {
+                gv[gi] = val;
+                writes.push_back(WriteItem{gi, val, jac, zeros_g});
+            }
+            ++ie;
+        }
+        while (!pending.empty() && pending.front().t <= t + tol_t) {
+            PendingAction pa = std::move(pending.front());
+            pending.erase(pending.begin());
+            gv[pa.gate] = pa.value;
+            writes.push_back(WriteItem{pa.gate, pa.value, pa.has_dtdx, pa.dtdx});
+            if (!pa.has_dtdx && jac) run_state.jacobian_bad = true;
+        }
+        std::vector<double> dtau_w;
+        bool has_dtau_w = false;
+        const bool bits_i = gv != gv_old;
+        std::vector<TransitionStep> steps;
+        if (bits_i) {
+            auto eff = effective_writes(writes, gv_old);
+            steps = write_steps_from_items(eff);
+            if (steps.size() == 1 && steps[0].has_grad) {
+                dtau_w = steps[0].grad;
+                has_dtau_w = true;
+            }
+        }
+        bool timed = false;
+        if (jac && has_dtau_w) {
+            for (double gval : dtau_w) if (gval != 0.0) { timed = true; break; }
+        }
+        std::vector<int32_t> clocked_i;
+        if (disc && bits_i) disc->clocked_blocks(gv_old, gv, clocked_i);
+        std::vector<double> f_minus;
+        if (!clocked_i.empty()) {
+            if (jac && !has_dtau_w) run_state.jacobian_bad = true;   // registers written without one time gradient
+            if (z_left_i.empty()) z_left_i = z;
+            std::vector<std::vector<double>> vecs;
+            if (timed) {
+                std::vector<double> f(N, 0.0);
+                if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f.data());
+                vecs.push_back(std::move(f));
+            }
+            disc->write(clocked_i, *a, z, jac ? &Jz : nullptr, vecs, &run_state.register_rounding);
+            for (int32_t i : disc->reg_index) run_state.increments[i] = z[i] - z_start[i];
+            if (timed) f_minus = std::move(vecs[0]);
+            jump_i = true;
+        }
+        if (jump_i) {
+            if (timed && f_minus.empty()) {
+                f_minus.assign(N, 0.0);
+                if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_minus.data());
+            }
+            if (jac && steps.size() > 1) {
+                for (const auto& st : steps) {
+                    bool nz = false;
+                    if (st.has_grad) for (double gval : st.grad) if (gval != 0.0) { nz = true; break; }
+                    if (nz) { run_state.jacobian_bad = true; break; }   // delayed actions of different gradients
+                }
+            }
+            ConfigKey key_new = input_jump(t, key, z_left_i.data(), jac ? &Jz : nullptr, a,
+                                           arm_i.valid ? &arm_i.v : nullptr, timed ? &f_minus : nullptr,
+                                           timed ? &dtau_w : nullptr, (bits_i && has_dtau_w) ? &dtau_w : nullptr,
+                                           !clocked_i.empty(), rec, &arm_i, bits_i ? &gv_old : nullptr);
+            if (!clocked_i.empty()) {
+                for (int32_t bi : clocked_i) {
+                    auto it = std::find(clocked.begin(), clocked.end(), bi);
+                    if (it != clocked.end()) clocked.erase(it);
+                }
+            }
+            scales.update(net, z.data());
+            if (key_new != key) {
+                key = std::move(key_new);
+                a = cache.lookup(key);
+            }
+        } else if (bits_i) {
+            if (disc) disc->settle(t, gv_old, gv, pending, dlog, has_dtau_w ? &dtau_w : nullptr, clocked, withdrawn);
+            ConfigKey key_new;
+            try {
+                key_new = resolve_configuration(net, cache, interval_state.resolution, tol_t,
+                                                scales.has_viq ? scales.viq.data() : nullptr, z.data(),
+                                                make_scheduled_key(net, key, gv.data()));
+            } catch (const PwlException& e) {
+                // the configuration the edges of this instant need is singular: the message names the instant
+                if (e.info.status != PWL_ERR_SINGULAR) throw;
+                throw PwlException(PWL_ERR_SINGULAR, e.info.message + " (at the gate edges at t = " + pyfmt::g(t, 12) +
+                                                         ")");
+            }
+
+            const std::vector<uint8_t>* arm_ptr = arm_i.valid ? &arm_i.v : nullptr;
+            const std::vector<uint8_t> arm_before = arm_i.valid ? arm_i.v : std::vector<uint8_t>(a->Cev.rows, 0);
+            const std::vector<double>* dg_ptr = (steps.size() == 1 && steps[0].has_grad) ? &steps[0].grad : nullptr;
+            auto [settled_k, sensed, armed_new] = settle_sensed_gates(
+                net, cache, interval_state.resolution, tol_t, scales, a, key_new, gv,
+                z.data(), t, triggers, pending, dlog, arm_ptr, dg_ptr, nullptr, hook_ptr);
+            arm_i.set(std::move(armed_new), arm_ptr != nullptr);
+            key_new = std::move(settled_k);
+            for (const auto& s_ev : sensed) suppress.insert(s_ev);
+
+            if (jac && key_new != key) {
+                bool any_none = false;
+                for (const auto& st : steps) if (!st.has_grad) { any_none = true; break; }
+                if (!any_none) {
+                    if (steps.size() == 1) {
+                        bool any_nz = false;
+                        for (double gval : steps[0].grad) if (gval != 0.0) { any_nz = true; break; }
+                        if (any_nz) {
+                            auto an = cache.lookup(key_new);
+                            std::vector<double> f_old(n, 0.0), f_new(n, 0.0);
+                            if (n > 0) {
+                                bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_old.data());
+                                bl.gemv(false, n, N, 1.0, an->M_top.ptr(), z.data(), 0.0, f_new.data());
+                            }
+                            for (int32_t i = 0; i < n; ++i) {
+                                double df = f_old[i] - f_new[i];
+                                double* jp = Jz.row(i);
+                                for (int32_t c = 0; c < Jz.cols; ++c) jp[c] += df * steps[0].grad[c];
+                            }
+                        }
+                    } else {
+                        auto [J_comp, st_code] = compose_simultaneous(
+                            net, cache, interval_state.resolution, tol_t, scales,
+                            a, z.data(), Jz, steps, key, gv_old, arm_before, key_new, t, triggers);
+                        Jz = std::move(J_comp);
+                        if (st_code == 2) run_state.jacobian_bad = true;
+                        else if (st_code == 1) run_state.jacobian_nonsmooth = true;
+                    }
+                }
+            }
+
+            if (key_new != key) {
+                auto an = cache.lookup(key_new);
+                if (an->cons.valid && an->cons.x.rows > 0) {
+                    check_arrival(net, stats, *a, z.data());       // checked, not repaired
+                    project_state(net, opts, scales, interval_state, run_state, stats,
+                                  *an, z.data(), jac ? &Jz : nullptr, true, t);
+                }
+            }
+            if (rec) {
+                std::vector<std::pair<int32_t, int32_t>> rec_ev;
+                for (const auto& s_ev : sensed) rec_ev.emplace_back(s_ev.kind, s_ev.el);
+                rec->on_event(t, true, a, key, key_new, z.data(), gv_old.data(), gv.data(), rec_ev);
+            }
+            key = std::move(key_new);
+        }
+        if (disc && !clocked.empty()) {
+            if (jac && !has_dtau_w) run_state.jacobian_bad = true;
+            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_w ? &dtau_w : nullptr, nullptr, &arm_i);
+        }
+        if (arm_i.valid) {
+            interval_state.armed_in = arm_i.v;
+            interval_state.has_armed_in = true;
+        }
+    }
+
+    if (has_src) {
+        // the generators end the run at their closed-form right limit at t: a source step at the run
+        // end (a pulse edge at the orbit boundary) then gives w(t0 + T_orb) = W(t0) exactly.  Only the generator
+        // states; the step's other actions belong to the next run, as gate edges at t1 do.  python: integrate.run_core
+        srcs->anchor_into(z.data(), t, tol_t);
+        for (const auto& g : srcs->gens) {
+            for (int32_t i = 0; i < g.dim; ++i) {
+                run_state.increments[g.offset + i] = z[g.offset + i] - z_start[g.offset + i];
+            }
+        }
+    }
+    stats.n_events += n_ev;
+    stats.t_simulated += (t - t0);
+    // no projection of the final state onto its own configuration: the propagators keep it on the
+    // constraint manifold
+
+    if (rec) rec->on_end(t, z.data(), key, gv.data());
+
+    RunOutput out;
+    out.z = std::move(z);
+    out.x.assign(out.z.begin(), out.z.begin() + n);
+    out.key = std::move(key);
+    out.key_start = std::move(a0->key);
+    out.gv = std::move(gv);
+    out.has_jac = jac;
+    if (jac) out.Jz = std::move(Jz);
+    out.t = t;
+    out.n_ev = n_ev;
+    out.pending = std::move(pending);
+    out.has_sec_hit = has_sec_hit;
+    out.sec_hit = sec_hit;
+    out.x_start = std::move(x_start);
+    out.dx.assign(run_state.increments.begin(), run_state.increments.begin() + n);
+    out.jac_bad = run_state.jacobian_bad;
+    out.jac_nonsmooth = run_state.jacobian_nonsmooth;
+    for (const auto& fid : suppress) {
+        if (fid.kind == EV_TRIG) out.suppress.push_back(fid);
+    }
+    out.delayed = std::move(dlog);
+    out.start_jumps = std::move(run_state.start_jumps);
+    for (const auto& pr : run_state.start_projections) out.start_jumps.push_back(pr);
+    out.start_jump_energy = std::move(run_state.start_energy);
+    out.stiffness = MACHINE_EPSILON * stiff;
+    out.stiffness_span = MACHINE_EPSILON * rho_max * std::abs(out.t - t0);   // 
+    out.pattern = std::move(pattern);
+    out.source_jumps = std::move(run_state.source_jumps);
+    out.register_rounding = std::move(run_state.register_rounding);
+    return out;
+}
+
+} // namespace pwlsim

@@ -1,0 +1,5 @@
+V1 a 0 3
+R1 a out 2
+.model dclamp d(vf=.5 ron=.5 roff=1k)
+D1 out 0 dclamp
+.tran 1m

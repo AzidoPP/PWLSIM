@@ -1,0 +1,7 @@
+.subckt leg a b params: r={2*ref} ref=1k
+Rin a b r
+.ends
+V1 in 0 8
+Xtop in out leg ref=2k
+Xbot out 0 leg
+.tran 1m

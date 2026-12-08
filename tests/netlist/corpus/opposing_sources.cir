@@ -1,0 +1,4 @@
+Ione 0 out DC 3m
+Itwo out 0 DC 1m
+Rload out 0 2k
+.tran 1m

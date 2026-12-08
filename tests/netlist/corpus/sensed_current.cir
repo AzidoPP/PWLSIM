@@ -1,0 +1,7 @@
+Vsen ctrl 0 0
+Ictrl 0 ctrl 2
+V1 bus 0 8
+W1 bus out Vsen sw
+R1 out 0 3
+.model sw CSW(ron=1 roff=9 it=1 ih=.25)
+.tran 1m

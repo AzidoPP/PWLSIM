@@ -1,0 +1,8 @@
+.lib typical
+.param sheet=2k
+.include "cells/leg.inc"
+.endl typical
+.lib cold
+.param sheet=1k
+.include "cells/leg.inc"
+.endl cold

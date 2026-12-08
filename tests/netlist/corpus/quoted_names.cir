@@ -1,0 +1,4 @@
+.element V "force.v" "N" GND 8
+.element R "R A" "N" "n" 1k
+.element R "r a" "n" 0 3k
+.tran 1m

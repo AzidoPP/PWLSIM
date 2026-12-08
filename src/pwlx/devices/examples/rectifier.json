@@ -1,0 +1,20 @@
+{
+  "class": "rectifier",
+  "synthetic": true,
+  "parameters": {
+    "vf": {"value": 0.82, "unit": "V", "source": "invented forward extrapolation"},
+    "ron": {"value": 70, "unit": "mohm", "source": "invented differential forward slope"},
+    "roff": {"value": 120, "unit": "Mohm", "source": "invented blocking leakage"},
+    "forward_current": {"value": 4, "unit": "A", "source": "invented forward dwell before recovery"},
+    "di_dt": {"value": 100, "unit": "A/us", "source": "invented linear current commutation"},
+    "qrr": {"value": 28.8, "unit": "nC", "source": "invented triangular reverse-current integral", "bounds": [25, 33]},
+    "trr": {"value": 24, "unit": "ns", "source": "invented zero crossing to snap time"},
+    "irrm": {"value": 2.4, "unit": "A", "source": "invented current magnitude immediately before snap"},
+    "fr_current": {"value": 4, "unit": "A", "source": "invented forward current step from zero"},
+    "fr_excess_v": {"value": 0.55, "unit": "V", "source": "invented initial excess above the steady forward drop"},
+    "fr_time": {"value": 35, "unit": "ns", "source": "invented forward relaxation time to fr_fraction"},
+    "fr_fraction": {"value": 0.1, "unit": "1", "source": "invented residual excess fraction at fr_time"},
+    "reverse_voltage": {"value": [0, 2, 5, 15, 40, 100], "unit": "V", "source": "invented junction bias sweep"},
+    "cj": {"value": [180, 145, 112, 76, 53, 36], "unit": "pF", "source": "invented junction capacitance versus reverse_voltage"}
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "class": "magnetic",
+  "synthetic": true,
+  "parameters": {
+    "h": {"value": [0, 25, 60, 105, 180, 350, 700], "unit": "A/m", "source": "invented positive reversible B-H sweep"},
+    "b": {"value": [0, 62, 141, 223, 284, 319, 333], "unit": "mT", "source": "invented flux density versus h at 25 degC"},
+    "turns": {"value": 18, "unit": "1", "source": "synthetic winding count"},
+    "area": {"value": 34, "unit": "mm2", "source": "synthetic effective cross section"},
+    "length": {"value": 46, "unit": "mm", "source": "synthetic magnetic path in material"},
+    "gap": {"value": 110, "unit": "um", "source": "synthetic total gap in series", "bounds": [100, 120]},
+    "loop_b": {"value": [-310, -240, -120, 0, 120, 240, 310], "unit": "mT", "source": "invented signed major-loop induction axis"},
+    "loop_h_up": {"value": [-308, -114, -33, 20, 69, 138, 312], "unit": "A/m", "source": "invented ascending major-loop field versus loop_b"},
+    "loop_h_down": {"value": [-312, -138, -69, -20, 33, 114, 308], "unit": "A/m", "source": "invented descending major-loop field versus loop_b"}
+  }
+}

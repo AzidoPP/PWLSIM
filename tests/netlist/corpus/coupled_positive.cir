@@ -1,0 +1,6 @@
+V1 a 0 2
+V2 b 0 0
+L1 a 0 1m
+L2 b 0 4m
+Kpair L1 L2 .5
+.tran 1m

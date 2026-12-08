@@ -1,0 +1,2228 @@
+import numpy as np
+import warnings
+from .constants import INF, MACHINE_EPSILON, _SHOOT_FLOOR
+from .conserved import conservation_graph, held_quantities
+from .errors import (
+    ConvergenceError, EventDensityError, InputError, PWLError, StructureError, SymmetryError, UnstableOrbitError,
+)
+from .record import Recorder
+
+
+def _cycle_period(seq, pmax=8):
+    """smallest p >= 1 such that the last 2p entries of seq repeat with period p, else None"""
+    for p in range(1, pmax + 1):
+        if len(seq) >= 2 * p and all(seq[-1 - i] == seq[-1 - i - p] for i in range(p)):
+            return p
+    return None
+
+
+class ShootingSteps:
+    __slots__ = ('state', 'propagate', 'scales', 'correction', 'lookup', 'products', 'classes')
+
+    def __init__(self, state, propagate, scales, correction, lookup=None, products=1, classes=None):
+        self.state = state
+        self.propagate = propagate
+        self.scales = scales
+        self.correction = correction
+        self.lookup = lookup            # configuration of a key (its constraint rows cons_x)
+        self.products = products        # step matrices composed into the monodromy of one period (its rounding)
+        self.classes = classes          # per-state circuit scale of its class (V, A, C, signal) of the last run:
+                                        # the unit of the globalisation measure (measure_scales)
+
+    def drift_bound(self, oo):
+        """the largest scaled residual along neutral directions that is rounding: the accumulated rounding of the
+        period map (HELD_ROUNDING_FACTOR x stiffness_span) or of the composition of its step matrices"""
+        return max(HELD_ROUNDING_FACTOR * float(oo.get('stiffness_span', 0.0)), self.products * MACHINE_EPSILON)
+
+    def constraint_rows(self, key):
+        """cons_x of configuration key (the rows the Newton step keeps, C' dx = 0), or None"""
+        return None if self.lookup is None else self.lookup(key).cons_x
+
+class DiscreteOrbit:
+    __slots__ = ('gates', 'pending', 'pending_names', 'suppressed', 'describe', 'error')
+
+    def __init__(self, gates, pending, pending_names, suppressed, describe, error):
+        self.gates = gates
+        self.pending = pending
+        self.pending_names = pending_names
+        self.suppressed = suppressed
+        self.describe = describe
+        self.error = error
+
+class OrbitOutput:
+    __slots__ = ('sample_times', 'warn', 'configuration_count')
+
+    def __init__(self, sample_times, warn, configuration_count):
+        self.sample_times = sample_times
+        self.warn = warn
+        self.configuration_count = configuration_count
+
+class HalfWaveShooting:
+    __slots__ = ('select', 'permute', 'retry', 'gates_at', 'edges_at')
+
+    def __init__(self, select, permute, retry, gates_at, edges_at):
+        self.select = select
+        self.permute = permute
+        self.retry = retry
+        self.gates_at = gates_at
+        self.edges_at = edges_at
+
+
+def period_map(initial, propagate, period, compiled, x0, key0=None, jac=True):
+    """x(T) and the monodromy matrix dx(T)/dx(0) (exact, with saltation matrices)."""
+    o = propagate(initial(x0), 0.0, period, key0, jac=jac)
+    return o['x'], (o['Jz'][:compiled.network.n] if jac else None), o
+
+
+def shooting_scales(net, state_scales, period):
+    """per-state scales of the convergence test (r <= tol, e <= tol) and of the Newton system: the running maximum
+    of each state, floored at _SHOOT_FLOOR of the circuit scale of its class (V for capacitor voltages and generator
+    states, A for inductor currents, C for charges: StateScales.viq; the signal scale for block states and
+    registers), so that a state whose own excursion is tiny (a capacitor across an inductor, a register near 0) is
+    judged against the scale of the quantities it is computed from, not against itself (tiny_excursion_state stagnates
+    at rounding without the floor).  The iteration's decisions use the globalisation measure instead (measure_scales)."""
+    xm = state_scales.maximum
+    sc = np.empty(net.n)
+    kinds = np.array(net.x_kind)
+    sv = state_scales.viq
+    kscale = {'C': 0, 'L': 1, 'CQ': 2, 'Dq': 2, 'G': 0}
+    for k in set(net.x_kind):
+        sel = kinds == k
+        if sv is None:
+            fl = _SHOOT_FLOOR * xm[sel].max() if xm[sel].max() > 0 else 1e-300
+        elif k in kscale:
+            fl = _SHOOT_FLOOR * float(sv[kscale[k]])
+        else:
+            fl = _SHOOT_FLOOR * float(getattr(state_scales, 'signal', 0.0))     # class 'signal' ('B', 'H')
+        sc[sel] = np.maximum(xm[sel], max(fl, 1e-300))
+    if sv is not None and sv[0] > 0:
+        # an inductor current is resolved to the current that the rounding of the circuit
+        # voltage scale drives through it in a period, eps V T / L: 1e-6 V T / L as a floor, so
+        # that inductors carrying only leakage currents (all gates off: the DC rest state; an
+        # idle winding behind an open switch) do not make the convergence test chase rounding
+        # (rest state of a parallel-resonant converter: stagnation at |F| ~ 2e-15 A on a 1e-8 A scale)
+        Lm = kinds == 'L'
+        if Lm.any():
+            lw = net.w_diag[Lm]
+            with np.errstate(divide='ignore'):
+                flL = np.where(lw > 0, 1e-6 * float(sv[0]) * period / lw, 0.0)
+            sc[Lm] = np.maximum(sc[Lm], flL)
+    return sc
+
+
+def finite_difference_map(net, period, propagate, x, key, o, sc, T=None, **kw):
+    """finite-difference monodromy; columns from the precise period increments 'dx'
+    (x(T) = x_start + dx), so that slow modes keep their precision"""
+    n = net.n
+    J = np.empty((n, n))
+    for j in range(n):
+        dxj = 1e-7 * sc[j]
+        xp = x.copy()
+        xp[j] += dxj
+        op = propagate(xp, 0.0, period if T is None else T, key, **kw)
+        if 'dx' in op and 'dx' in o:
+            J[:, j] = ((op['x_start'] - o['x_start']) + (op['dx'] - o['dx'])) / dxj
+        else:
+            J[:, j] = (op['x'] - o['x']) / dxj
+    return J
+
+
+def newton_correction(net, lookup, least_squares, J, F, key_start, delta=None, sc=None, conserved=None, products=0):
+    """(dx, drift) of the Newton step: solve (J - I) dx = -F.  With delta (pseudo-transient continuation):
+    (I/delta - (J - I)) dx = F, i.e. a backward-Euler step of length delta of
+    dx/dtau = x(T) - x: delta -> 0 behaves like period-by-period simulation, delta -> inf is
+    Newton.  Solved in the scaled variables dx / sc (dimensionless); the algebraic
+    constraints of the start configuration (C' dx = 0) are eliminated with an orthonormal
+    null-space basis; least squares if singular.  The vector may be augmented beyond the n
+    states (times of pending delayed trigger actions); the constraints act on the states.
+    conserved = (C, g) (conserved.py): quantities C x that the period map keeps (multiplier exactly 1, a
+    one-parameter family of orbits per row) are held, C dx = g (g: their value in the user's initial state minus
+    the current one), by the bordered system [[A, w], [w^T, 0]] [y; mu] = [b; g] with w = (C sc)^T: w spans the
+    left null space of the scaled A, so mu takes up the (rounding) residual of the conserved directions and the
+    system is regular (without the border the singular system gives whatever null-space step the factorization
+    produces).
+    Each border row is normalised, w_k = C_k sc / |C_k sc| with g_k / |C_k sc|: the same equations, but
+    C_k sc is a charge / flux in the units of the circuit (1e-8 C for pF capacitors at kV) against the dimensionless
+    O(1) entries of the scaled A, and the least-squares solve (constraint null-space path) traded the held row away:
+    C dx = 2.2e-12 C where g = 5.5e-16 C (an ideal half bridge driving a transformer with a floating core
+    capacitance); the C++ LU / QR path cycled.
+    Neutral directions (the Newton step, products > 0: the number of step matrices composed into J): a singular
+    value of the scaled (bordered, constraint-projected) system below products x eps x max |J_s| is J - I = 0 to
+    the rounding of J, a direction of multiplier 1 that no Newton step resolves (a lossless resonance, an ideal
+    converter whose CCM map has slope 1).  The step has no component along such directions (truncated
+    decomposition; a regular system is solved as it is) and drift = max |component of the scaled residual along
+    them| (0.0 without any): a state drifting by that much per period has no periodic orbit within the current
+    switching pattern, only plain periods follow it.  PTC steps (delta) return drift 0.0."""
+    from scipy.linalg import qr as _qr
+    n = net.n
+    N_ = len(F)
+    I = np.eye(N_)
+    if delta is None:
+        Am = J - I
+        b = -F
+    else:
+        Am = I * (1.0 / delta) - (J - I)
+        b = F
+    S = np.ones(N_) if sc is None else np.asarray(sc, float)
+    As = Am * (S[None, :] / S[:, None])
+    bs = b / S
+    p = 0
+    if conserved is not None:
+        Cc, g = conserved
+        p = Cc.shape[0]
+        Wc = np.zeros((p, N_))
+        Wc[:, :n] = Cc * S[None, :n]
+        nw = np.sqrt(np.sum(Wc * Wc, axis=1))
+        nw[nw == 0.0] = 1.0
+        Wc /= nw[:, None]
+        Ab = np.zeros((N_ + p, N_ + p))
+        Ab[:N_, :N_] = As
+        Ab[:N_, N_:] = Wc.T
+        Ab[N_:, :N_] = Wc
+        As, bs = Ab, np.concatenate([bs, np.asarray(g, float) / nw])
+    a = lookup(key_start)
+    Nn = None
+    if a.cons_x is not None:
+        Cs = np.zeros((a.cons_x.shape[0], N_ + p))
+        Cs[:, :n] = a.cons_x * S[None, :n]
+        Q, R = _qr(Cs.T, mode='full')
+        k = Cs.shape[0]
+        Nn = Q[:, k:]
+    if products and delta is None and N_:
+        A_ = As if Nn is None else As @ Nn
+        if not (np.all(np.isfinite(A_)) and np.all(np.isfinite(bs))):
+            raise ConvergenceError('Newton step: non-finite Jacobian or residual')
+        U, sv, Vt = np.linalg.svd(A_, full_matrices=False)
+        floor = products * MACHINE_EPSILON * max(1.0, float(np.max(np.abs(Am * (S[None, :] / S[:, None]) + I))))
+        weak = sv <= floor
+        if weak.any():
+            keep = ~weak
+            c = U.T @ bs
+            y = Vt[keep].T @ (c[keep] / sv[keep])
+            drift = U[:N_, weak] @ c[weak]
+            y = y if Nn is None else Nn @ y
+            return S * y[:N_], float(np.max(np.abs(drift))) if drift.size else 0.0
+    if Nn is not None:
+        return S * (Nn @ least_squares(As @ Nn, bs))[:N_], 0.0
+    try:
+        y = np.linalg.solve(As, bs)
+        if np.all(np.isfinite(y)):
+            return S * y[:N_], 0.0
+    except np.linalg.LinAlgError:
+        pass
+    return S * least_squares(As, bs)[:N_], 0.0
+
+
+def least_squares(A, b):
+    """least-squares solution; numpy's SVD driver (gelsd) can fail ('SVD did not converge'),
+    then the QR driver (gelsy) is used; non-finite input gives PWLError (a failed step for the
+    solvers) instead of numpy's LinAlgError"""
+    if not (np.all(np.isfinite(A)) and np.all(np.isfinite(b))):
+        raise ConvergenceError('Newton step: non-finite Jacobian or residual')
+    try:
+        return np.linalg.lstsq(A, b, rcond=None)[0]
+    except np.linalg.LinAlgError:
+        from scipy.linalg import lstsq as _sl_lstsq
+        try:
+            return _sl_lstsq(A, b, lapack_driver='gelsy')[0]
+        except Exception as err:            # noqa: BLE001 - reported as a failed step
+            raise ConvergenceError('Newton step: least-squares solve failed (%s)' % err)
+
+
+def discrete_structure(gate_names, triggers, gg, pss, sp):
+    """readable discrete structure at a shooting origin / section: gate vector, pending
+    delayed actions [(gate, value), ...], suppressed triggers"""
+    names = gate_names
+    return dict(gates=dict(zip(names, [int(v) for v in np.ravel(gg)])),
+                pending=[(names[gi], int(v)) for (gi, v) in pss],
+                suppress=sorted(set(triggers[f[1]].name for f in sp)))
+
+
+def structure_error(period, what, seq, descs, n_per, origin=None):
+    """StructureError for a discrete structure that does not settle (seq: hashable
+    structures in the order seen, descs: their readable forms)"""
+    p = _cycle_period(seq)
+    where = ('the shooting origin s = %.6g T' % (origin / period)) if origin is not None \
+        else 'the Poincare section'
+    if p is not None and p >= 2:
+        cyc = descs[-p:]
+        how = ('it cycles with period %d (%s): the physical iteration is attracted by a '
+               'period-%d pattern, so a period-1 orbit -- if one exists -- is unstable or has a '
+               'different structure' % (p, '; '.join(
+                   'gates %s, pending %s, suppressed %s' % (d['gates'], d['pending'],
+                                                            d['suppress']) for d in cyc), p))
+    else:
+        how = 'it does not repeat (irregular pattern, last: %s)' % (
+            '; '.join('gates %s, pending %s, suppressed %s' % (d['gates'], d['pending'],
+                                                               d['suppress'])
+                      for d in descs[-3:]))
+    return StructureError(
+        'the discrete structure %s (gates, pending delayed trigger actions, suppressed '
+        'triggers at %s) does not settle in %d periods: %s -- start from a nearby orbit (x0 '
+        'with its gv0 / pending0 / suppress0) or use continuation() / homotopy= in a '
+        'parameter (e.g. the trigger delay with a setter) from a value at which the solve '
+        'converges' % (what, where, n_per, how),
+        structures=descs, cycle=p)
+
+
+def autonomous_entry(solve,
+        section, x0=None, gv0=None, t_max=None, tol=1e-09, max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False, pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1):
+    """autonomous periodic orbit (see _steady_state_autonomous_core for the method).  When a
+    start state x0 is given and the solve with n_init > 0 initial section-to-section periods
+    fails (e.g. after a parameter step of an unregulated self-oscillating converter the physical
+    transient collapses the oscillation: 'section trigger did not fire'), the solve is
+    repeated once from x0 without initial periods (Newton from the given state);
+    info['n_init_retry'] then holds the first error (if the retry fails too, the first error is
+    raised, with the retry's error as attribute n_init_retry_error).  For larger steps use
+    continuation(sim, param, target, start=..., x0=..., section=section, gv0=..., pending0=...)."""
+    kw = dict(x0=x0, gv0=gv0, t_max=t_max, tol=tol, max_iter=max_iter, n_init=n_init,
+              nsamp=nsamp, record=record, verbose=verbose, pending0=pending0, key0=key0,
+              suppress0=suppress0, max_transient=max_transient, nper=nper)
+    try:
+        return solve(section, **kw)
+    except (SymmetryError, InputError, EventDensityError):
+        raise
+    except (PWLError, np.linalg.LinAlgError) as err:
+        if x0 is None or not n_init:
+            raise
+        kw['n_init'] = 0
+        try:
+            out = solve(section, **kw)
+        except (PWLError, np.linalg.LinAlgError) as err2:
+            # the first error is raised unchanged (its message format is parsed by callers); the
+            # retry's error is attached
+            err.n_init_retry_error = '%s: %s' % (type(err2).__name__, str(err2)[:240])
+            raise err
+        (out.info if record else out[2])['n_init_retry'] = '%s: %s' % (type(err).__name__,
+                                                                       str(err)[:240])
+        return out
+
+
+def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, shoot, discrete, outcomes,
+        half_wave, make_result,
+        x0=None, key0=None, tol=1e-09, max_iter=300, n_init=3, nsamp=1000, record=True, verbose=False, jacobian='exact', max_transient=3000, gv0=None, pending0=None, symmetry=False, origin='auto', suppress0=None, nper=1,
+        orbit='stable', route='newton'):
+    """periodic steady state x(T) = x(0) by shooting (definition of the orbit returned, convergence test and
+    iteration: Simulator._steady_state_core).  Returns a Result (record=True) or (x0, key, info).
+
+    Discrete state carried from period to period: the configuration (key), the gate vector
+    (gates driven by triggers keep their value across t = T; scheduled edges at t = 0 apply)
+    and the delayed trigger actions still pending at t = T.  The times of the pending actions
+    are unknowns of the shooting problem next to the states (augmented Newton system with
+    the exact time sensitivities); gv0 / pending0 = [(t, gate, value), ...] give their
+    initial values (default: schedule at 0+, none).
+    symmetry=True: shooting over T/2 with x(T/2) = S x(0) (declared by set_symmetry());
+    the recorded Result still covers the full period, info['symmetry_residual'] is
+    max |x(T) - x(0)| / scale of that full period and info['symmetry_error'] the distance of
+    the symmetric solution to the periodic orbit, max |dx| / scale with the full-period
+    Newton correction dx = (I - J_G^2)^-1 (x(T) - x(0)) (J_G: monodromy of the symmetric half
+    map; the residual alone under-reports the distance by 1/(1 - mu) along slow modes).
+    Exactly symmetric circuits give symmetry_error at the event-location level (<= 1.2e-8
+    in the tests); above max(1e2 tol, 1e-7) a UserWarning, above max(1e3 tol, 1e-6)
+    SymmetryError (the declared symmetry does not hold here, e.g. a source changed after
+    set_symmetry()); symmetry='fallback' instead solves over the full period from the
+    corrected state (info['symmetry_fallback'], info['symmetry'] = False).
+    origin: start time s of the shooting interval [s, s + T].  'auto' (default) keeps s = 0
+    unless delayed trigger actions are pending at the boundary (after the initial periods,
+    or when the discrete structure does not settle, e.g. an action landing at T on an
+    unstable orbit); then s is moved to a scheduled edge of a trigger-driven gate outside
+    every pending interval, or the middle of the longest interval without pending actions.
+    A number s: fixed origin; ('auto', s): start at s, automatic shifts allowed.  With an
+    origin s != 0, x0 / key0 / gv0 / pending0 / suppress0 refer to t = s.  The converged
+    orbit is transferred to t = 0 for the returned x0 / Result (info['origin'] = s;
+    info['origin_state'] = dict(x0, key0, gv0, pending0, suppress0) at t = s, the warm start
+    of a nearby solve with origin=('auto', s), as continuation() does).
+    Returns a Result (record=True) or (x0, key, info)."""
+    net = layout
+    n = net.n
+    T = timing.period
+    sym = half_wave.select(symmetry)
+    nper = int(nper)
+    if nper < 1:
+        raise InputError('steady_state: nper must be a positive integer')
+    if nper > 1 and sym is not None:
+        raise InputError('steady_state: nper > 1 cannot be combined with symmetry')
+    Tp_ = nper * T                    # period of the orbit sought (period-nper orbit)
+    Tm = 0.5 * T if sym is not None else Tp_
+    now = instrument.clock.now
+    t_start = now()
+    sj0 = instrument.stats.get('start_jumps', 0)
+    use_exact = jacobian == 'exact'
+    if orbit not in ('stable', 'any'):
+        raise InputError("steady_state: orbit must be 'stable' or 'any'")
+    if route not in ('newton', 'evolve'):
+        raise InputError("steady_state: route must be 'newton' or 'evolve'")
+    cnt = dict(fd=0, ptc=0, picard=0, newton=0, newton_fail=0, transient=0, struct=0, settle=0, resettle=0,
+               evolve=0, local=0, local_steps=0)
+    St = sym['S'].T if sym is not None else None
+    if isinstance(origin, (tuple, list)) and len(origin) == 2 and origin[0] == 'auto':
+        org = dict(s=float(origin[1]) % Tp_, auto=True, shifts=0)
+    elif origin is None or (isinstance(origin, str) and origin == 'auto'):
+        org = dict(s=0.0, auto=True, shifts=0)
+    else:
+        org = dict(s=float(origin) % Tp_, auto=False, shifts=0)
+
+    def advance(oo):
+        """discrete state at the start of the next map from the end of run oo"""
+        t_end = org['s'] + Tm
+        gvn = oo['gv'].copy()
+        for (gi, v) in half_wave.edges_at(t_end):
+            gvn[gi] = v
+        pe = [(tp - t_end, gi, v, dt) for (tp, gi, v, dt) in oo['pending']]
+        kk = oo['key']
+        if sym is not None:
+            gvn = gvn[sym['gperm']]
+            pe = [(tp, int(sym['ginv'][gi]), v, dt) for (tp, gi, v, dt) in pe]
+            kk = half_wave.permute(sym, kk)
+        psn = tuple((gi, v) for (_, gi, v, _) in pe)
+        return kk, gvn, pe, psn, oo['suppress']
+
+    def resid(oo, XX):
+        """F = map(X) - X with the precise increments"""
+        if sym is None:
+            Fx = oo['dx']
+        else:
+            Fx = St @ oo['dx'] + (St @ oo['x_start'] - oo['x_start'])
+        return Fx
+
+    def run_map(XX, kk, gg, pss, jac_, sp):
+        return driven_period_residual(n, org, shoot, Tm, advance, resid, XX, kk, gg, pss, jac_, sp)
+
+    def plain(XX, kk, gg, pss, sp):
+        oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, False, sp)
+        return Xe, kn, gn, psn, spn
+
+    def scales():
+        sc = shoot.scales()
+        if sym is not None:
+            sc = np.maximum(sc, np.abs(sym['S']) @ sc)
+        return sc
+
+    def classes():
+        cs = shoot.classes()
+        if sym is not None:
+            cs = np.maximum(cs, np.abs(sym['S']) @ cs)
+        return cs
+
+    def rephase(XX, kk, gg, pss, sp):
+        return choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, XX, kk, gg,
+            pss, sp)
+
+    def evaluate(XX, kk, gg, pss, sp):
+        oo = evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym,
+            nper, scales, classes, T, XX, kk, gg, pss, sp)
+        rehold(oo)
+        return oo
+
+    def fd_jac(oo):
+        return driven_difference_jacobian(tracked, run_map, n, oo)
+
+    def jac(oo):
+        return driven_map_jacobian(use_exact, n, sym, St, fd_jac, cnt, oo)
+
+    graph = conservation_graph(net)
+    x_user = np.array(net.x0_default if x0 is None else shoot.state(x0), float)
+    held = {}
+    settled = SettledPattern(policy, cnt, run_map)
+
+    def hold(oo, at_value=True):
+        """(C, g) of the conserved quantities, held at the user's value (conserved.held_quantities); with
+        half-wave symmetry only those the symmetry map keeps (c S = c, exact).  On a settled switching
+        pattern also those conserved along it (its configurations), held at the iterate's own value."""
+        keep = None if sym is None else (lambda c: np.array_equal(c @ sym['S'], c))
+        return held_quantities(graph, oo['x_start'], x_user, n, held, at_value, keep, orbit=settled.configs)
+
+    def rehold(oo):
+        # r of the equations the bordered system solves: F without its held components (held_residual)
+        oo['conserved'] = hold(oo)
+        oo['cons_x'] = shoot.constraint_rows(oo['key_start'])
+        oo['r'], oo['r_held'] = held_residual(oo['F'], oo['sc'], oo['conserved'], oo['cons_x'])
+
+    settled.rehold = rehold
+
+    def correction(oo, J, F, at=None):
+        # at: the trial whose residual F is (simplified correction of the line search): its conserved values.
+        # Records in oo whether its residual drifts along a neutral direction (newton_correction) beyond rounding
+        dxn, drift = shoot.correction(J, F, oo['key_start'], sc=oo['sc'],
+                                      conserved=(oo if at is None else at).get('conserved'), products=shoot.products)
+        if at is None:
+            oo['drift'] = drift if drift > shoot.drift_bound(oo) else 0.0
+        return dxn, (float(np.max(np.abs(dxn) / oo['sc'])) if len(F) else 0.0)
+
+    eng = dict(n=0, last=None)
+
+    def subharmonic(oo):
+        return diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gv0, suppress0, org,
+            half_wave, scales, n, plain, tol, nper, oo)
+
+    def failed(err):
+        """an engine error of a trial evaluation (a rejected step): counted and remembered for
+        the ConvergenceError message"""
+        eng['n'] += 1
+        eng['last'] = '%s: %s' % (type(err).__name__, str(err)[:240])
+
+    X, key, gv, pss, sp, pend = seed_driven_orbit(discrete, org, half_wave, net, shoot, plain, rephase,
+        n_init, (x0, key0, gv0, pending0, suppress0), settled)
+    products = shoot.products
+
+    def stability(oo):
+        J_ = oo['J'] if oo['J'] is not None else jac(oo)
+        cons = oo.get('conserved')
+        return floquet_report(np.asarray(J_), oo['sc'], products, half_wave=sym is not None,
+                              held=cons[0] if cons is not None else None)
+
+    def local(oo, hist_, ehist_, modes_):
+        return local_newton(oo, tol, max_iter, evaluate, jac, correction, failed, cnt, hist_, ehist_, modes_,
+                            settled)
+
+    def pattern(seq_, oo):
+        pp = period_pattern(seq_, oo['sc'][:n] if oo is not None else scales()[:n], n, tol)
+        return (pp[0] * nper, pp[1]) if pp else None
+
+    search = dict(route=route, orbit=orbit, left=[], met=0, side=0, evolve_periods=0, local_attempts=0,
+                  local_steps=0)
+    X_seed = np.array(X, float)
+    if route == 'evolve':
+        tracked.tracking = True
+        try:
+            hist, ehist, modes = [], [], []
+            X, o, eN = evolve_orbit((X, key, gv, pss, sp), max_transient, evaluate, plain, local, stability,
+                                    orbit, cnt, failed, subharmonic, pattern, n, search, (hist, ehist, modes))
+        finally:
+            tracked.tracking = False
+    else:
+        X, o, eN, hist, ehist, modes = iterate_driven_orbit(tracked, policy, shoot, outcomes, cnt, eng, net, n,
+            evaluate, jac, correction, failed, plain, subharmonic, (X, key, gv, pss, sp),
+            (tol, max_iter, max_transient, verbose), settled)
+        fl = stability(o)
+        if orbit == 'stable' and fl['stability'] == 'unstable':
+            # leave the unstable orbit: displaced along its unstable direction on the side of the start state, then
+            # time evolution with local Newton attempts (evolve_orbit)
+            search['left'].append(dict(mu_max=fl['mu_max'], mu_top=fl['mu_top'], origin=org['s'],
+                                       x0=np.array(X[:n], float), iterations=len(hist) - 1))
+            if settled.on:
+                settled.unmark()
+                settled.gave_up = True
+            cons = o.get('conserved')
+            Xd, side = escape_start(np.asarray(o['J'] if o['J'] is not None else jac(o)), X, X_seed, o['ms'],
+                                    held=cons[0] if cons is not None else None)
+            search['side'] = side
+            tracked.tracking = True
+            try:
+                X, o, eN = evolve_orbit((Xd, o['key_next'], o['gv0'], o['pss'], o['sp0']),
+                                        max_transient - cnt['transient'], evaluate, plain, local, stability,
+                                        orbit, cnt, failed, subharmonic, pattern, n, search, (hist, ehist, modes),
+                                        first_block=True)
+            finally:
+                tracked.tracking = False
+    search['evolve_periods'] = cnt['evolve']
+    search['local_attempts'] = cnt['local']
+    search['local_steps'] = cnt['local_steps']
+    if settled.configs is not None and pattern_signature(o, o['pss'], o['gv0'], o['sp0']) != settled.sig:
+        # a solution reached where the pattern is not compared (a transient block) may have left
+        # the settled pattern; the quantities held along it are then not conserved on the solution's orbit: hold
+        # the structural ones only, and the solution stands only if r stays <= tol
+        settled.unmark()
+        rehold(o)
+        if o['r'] > tol:
+            raise ConvergenceError('steady state: the solution left the settled switching pattern and its residual '
+                                   'without the quantities held along that pattern is %.2e > tol' % o['r'])
+        hist[-1] = max(hist[-1], o['r'])
+    x = X[:n]
+    taus = X[n:]
+    info = dict(iterations=len(hist) - 1, residual=hist[-1], history=hist,
+                error_estimate=eN if eN is not None else float('nan'), error_history=ehist,
+                modes=modes, fd_jacobians=cnt['fd'], ptc_steps=cnt['ptc'],
+                picard_steps=cnt['picard'], newton_steps=cnt['newton'],
+                newton_failures=cnt['newton_fail'], transient_periods=cnt['transient'],
+                structure_changes=cnt['struct'], settle_periods=cnt['settle'], pattern_changes=cnt['resettle'],
+                start=settled.mode, pattern_settled=settled.configs is not None,
+                start_jumps=instrument.stats.get('start_jumps', 0) - sj0,
+                cpu_s=now() - t_start,
+                configs=outcomes.configuration_count(), events_per_period=o['n_ev'],
+                pending=discrete.pending_names(taus, o['pss']),
+                gv0=dict(zip(net.gate_names, [int(v) for v in o['gv0']])),
+                symmetry=sym is not None, nper=nper, orbit_search=search)
+    held.clear()                                 # only the quantities held at the solution
+    hold(o)
+    info['conserved'] = sorted(held.items())     # [(quantity, value held)]
+    # the residual component along the held quantities, not part of r (held_residual)
+    info['conserved_residual'] = float(o.get('r_held', 0.0))
+    # ... and it must be rounding (else ConvergenceError); its rounding scale
+    info['conserved_rounding'] = float(o.get('stiffness_span', 0.0))
+    check_conserved_residual(info['conserved_residual'], info['conserved_rounding'], tol, sorted(held))
+    if sym is not None:
+        info['events_per_period'] = 2 * o['n_ev']
+    if eN is not None and eN > max(1e3 * tol, 1e-6):
+        warnings.warn('steady state: residual %.2e converged but the Newton error estimate is '
+                      '%.2e (non-smooth period map)' % (hist[-1], eN))
+    info['floquet'] = stability(o)
+    t1 = now()
+    x_org = np.array(x, float).copy()
+
+    def sym_verdict(Ff):
+        """full-period check of the symmetric solution (sets info): closure residual of the
+        full period and the distance to the full-period orbit, the full-period Newton
+        correction (I - J_T)^-1 F_T with the monodromy J_T = J_G^2 of the symmetric half map
+        G (the residual alone under-reports that distance by 1/(1 - mu) along slow modes)"""
+        sc_ = o['sc'][:n]
+        J_ = o['J'] if o['J'] is not None else jac(o)
+        JG = J_[:n, :n]
+        dxf, _ = shoot.correction(JG @ JG, Ff, o['key_start'], sc=sc_, conserved=hold(o, False))
+        info['symmetry_residual'] = float(np.max(np.abs(Ff) / sc_)) if n else 0.0
+        info['symmetry_error'] = float(np.max(np.abs(dxf) / sc_)) if n else 0.0
+        return dxf
+
+    def sym_reject(dxf):
+        return recover_broken_symmetry(info, tol, symmetry, org, half_wave, x_org, o, max_iter, n_init,
+            nsamp, record, verbose, jacobian, max_transient, dxf)
+
+    if sym is not None and (not record or org['s'] != 0.0):
+        of_ = shoot.propagate(x_org, org['s'], org['s'] + T, o['key_next'], gv0=o['gv0'])
+        fb = sym_reject(sym_verdict(of_['dx']))
+        if fb is not None:
+            return fb
+    info['origin'] = org['s']
+    info['origin_state'] = dict(
+        x0=np.array(x, float).copy(), key0=tuple(o['key_next']),
+        gv0=dict(zip(net.gate_names, [int(v) for v in o['gv0']])),
+        pending0=discrete.pending_names(taus, o['pss']),
+        suppress0=sorted(set(triggers[f[1]].name for f in o['sp0'])))
+    kr, gr, spr = o['key_next'], o['gv0'], o['sp0']
+    p0 = [(t_, gi, v) for t_, (gi, v) in zip(taus, o['pss'])]
+    if org['s'] != 0.0:
+        # transfer the converged orbit from the shooting origin s to t = 0 (= T)
+        s0 = org['s']
+        o2 = shoot.propagate(x, s0, Tp_, kr, gv0=gr, pending0=[(s0 + t_, gi, v) for (t_, gi, v) in p0],
+                       suppress0=spr)
+        x = o2['x']
+        kr = o2['key']
+        gr = o2['gv'].copy()
+        for (gi, v) in half_wave.edges_at(Tp_):
+            gr[gi] = v
+        p0 = [(tp - Tp_, gi, v) for (tp, gi, v, dt) in o2['pending']]
+        spr = o2['suppress']
+        info['pending'] = [(float(t_), net.gate_names[gi], int(v)) for (t_, gi, v) in p0]
+        info['gv0'] = dict(zip(net.gate_names, [int(v) for v in gr]))
+        info['cpu_transfer_s'] = now() - t1
+    info['suppress'] = sorted(set(triggers[f[1]].name for f in spr))
+    info['stiffness'] = o.get('stiffness', 0.0)
+    return record_driven_solution(record, info, outcomes, shoot, policy, o, n, make_result,
+        (x, kr, gr, p0, spr), (Tp_, nsamp, now, t1, t_start), (sym, org, sym_reject, sym_verdict))
+
+
+def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, shoot, discrete, outcomes,
+        make_result,
+        section, x0=None, gv0=None, t_max=None, tol=1e-09, max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False, pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1,
+        orbit='stable'):
+    """autonomous periodic orbit (no time-based gating): the period starts right after the
+    trigger 'section' fired (its action applied; with a delay: its action pending) and ends
+    when it fires again.  Newton on the Poincare map with the exact projected monodromy.
+    Delayed actions of other triggers (dead times, overlaps, comparator delays) may be
+    pending at the section: their times relative to the section are unknowns of the
+    Poincare map next to the states, the gate vector at the section is carried as discrete
+    state (gv0, pending0 = [(t, gate, value), ...] give the initial values).
+    Converged when the Poincare residual r = max |F_i| / scale_i AND the Newton correction
+    e = max |dx_i| / scale_i, dx = (I - J)^-1 F (the distance to the orbit; along a slow
+    Floquet mode mu ~ 1 - P/tau it is r / (1 - mu)) are <= tol, followed by one polishing
+    Newton step (as steady_state).  Line search: sufficient decrease of r or natural
+    monotonicity (the simplified correction with the old Jacobian decreases).  When Newton
+    fails (no acceptable step, or three strongly damped steps in a row) plain section-to-
+    section periods (physical transient) are run in blocks of 25, 50, 100, ... periods with a
+    Newton retry after each block, up to max_transient periods in total.
+    info: period, pending (at the section), gv0, suppress, key (configuration at the
+    section), iterations, residual, error_estimate, history, error_history, picard_periods.
+    Returns a Result (record=True; Result.key_start = configuration at the section) or
+    (x, period, info)."""
+    net = layout
+    n = net.n
+    names = [tr.name for tr in triggers]
+    if section not in names:
+        raise InputError('unknown trigger %r' % section)
+    si = names.index(section)
+    nper = int(nper)
+    if nper < 1:
+        raise InputError('steady_state_autonomous: nper must be a positive integer')
+    t_max = (10 * timing.period if t_max is None else t_max) * nper
+    gv = discrete.gates(gv0)
+    pend = discrete.pending(pending0)
+    pss = tuple((g_, v_) for (_, g_, v_) in pend)
+    key = key0
+    now = instrument.clock.now
+    t_start = now()
+    sj0 = instrument.stats.get('start_jumps', 0)
+    cnt = dict(struct=0, picard=0, fd=0, newton=0, newton_fail=0)
+
+    def run_sec(XX, kk, gg, ps_, jac_, sp):
+        return propagate_to_section(shoot, n, t_max, si, nper, section, XX, kk, gg, ps_, jac_, sp)
+
+    X = np.concatenate([shoot.state(x0), [p_[0] for p_ in pend]])
+    sp = discrete.suppressed(suppress0)
+    for i in range(n_init):
+        oo, X, key, gv, pss, pe, sp = run_sec(X, key, gv, pss, False, sp)
+    hist = []
+    ehist = []
+
+    def fd_jac(oo):
+        return section_difference_jacobian(run_sec, oo)
+
+    X, o, e = iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_jac, policy, section,
+        net, hist, ehist, (X, key, gv, pss, sp), (tol, max_iter, max_transient, verbose))
+    return record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outcomes, discrete, shoot,
+        policy, make_result, (hist, ehist, cnt), (now, t_start, sj0, tol, record, nsamp, t_max, si, nper, orbit))
+
+
+def choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, XX, kk, gg, pss, sp):
+    """move the shooting origin to a time at which the discrete state is determined: a
+        scheduled edge of a trigger-driven gate (the schedule forces that gate whatever the
+        history) that lies outside every interval in which a delayed action is pending, or
+        else the middle of the longest interval without pending actions.  Two map periods
+        are logged from the present origin (period-2 patterns of unstable orbits); with the
+        half-period symmetry the intervals are folded onto T/2.  Returns the state at the
+        new origin, or None."""
+    s0 = org['s']
+    p0 = [(s0 + XX[n + k_], gi, v) for k_, (gi, v) in enumerate(pss)]
+    span = Tm
+    oo = shoot.propagate(XX[:n], s0, s0 + 2 * span, kk, gv0=gg, pending0=p0, suppress0=sp)
+    busy = []
+    for (tf, tdue) in oo['delayed']:
+        if tdue - tf >= span:
+            return None
+        a_, b_ = (tf - s0) % span, (tdue - s0) % span
+        busy += [(a_, b_)] if b_ >= a_ else [(a_, span), (0.0, b_)]
+    busy.sort()
+    merged = []
+    for a_, b_ in busy:
+        if merged and a_ <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b_)
+        else:
+            merged.append([a_, b_])
+
+    def dist(t_):
+        """distance of t_ (relative, mod span) from the pending intervals (< 0 inside)"""
+        if not merged:
+            return span
+        d_ = INF
+        for a_, b_ in merged:
+            if a_ <= t_ <= b_:
+                return -1.0
+            d_ = min(d_, (a_ - t_) % span, (t_ - b_) % span)
+        return d_
+    tg = set(tr.gate for tr in triggers)
+    cands = sorted(set(((te - s0) % span) for (te, gi, v) in timing.edges if gi in tg) |
+                   set(((0.0 - s0) % span,) if any(gi in tg for (gi, v) in
+                                                    half_wave.edges_at(0.0)) else ()))
+    cands = [c_ for c_ in cands if dist(c_) > 4.0 * timing.tolerance]
+    if cands:
+        rel = max(cands, key=dist)
+    elif merged:
+        gaps = [(merged[k + 1][0] - merged[k][1], merged[k][1], merged[k + 1][0])
+                for k in range(len(merged) - 1)]
+        gaps.append((merged[0][0] + span - merged[-1][1], merged[-1][1],
+                     merged[0][0] + span))
+        g_len, g_a, g_b = max(gaps)
+        if g_len <= 4.0 * timing.tolerance:
+            return None
+        rel = (0.5 * (g_a + g_b)) % span
+    else:
+        return None
+    s_new = s0 + rel
+    if rel == 0.0:
+        return None
+    o2 = shoot.propagate(XX[:n], s0, s_new, kk, gv0=gg, pending0=p0, suppress0=sp)
+    gvn = o2['gv'].copy()
+    for (gi, v) in half_wave.edges_at(s_new):
+        gvn[gi] = v
+    pe = [(tp - s_new, gi, v) for (tp, gi, v, dt) in o2['pending']]
+    org['s'] = s_new % Tp_
+    org['shifts'] += 1
+    Xn = np.concatenate([o2['x'], [p_[0] for p_ in pe]])
+    return Xn, o2['key'], gvn, tuple((gi, v) for (_, gi, v) in pe), o2['suppress']
+
+
+def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym, nper,
+        scales, classes, T, XX, kk, gg, pss, sp):
+    seq, descs = [], []
+    for _s in range(40):
+        if _s == 8 and org['auto'] and org['shifts'] < 4:
+            # the structure does not settle at this origin (e.g. an action landing at the
+            # boundary on an unstable orbit): shoot from a time without pending actions
+            rp = rephase(XX, kk, gg, pss, sp)
+            if rp is not None:
+                XX, kk, gg, pss, sp = rp
+                seq, descs = [], []
+        tracked.maximum = np.abs(XX[:n]).copy()
+        oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, use_exact, sp)
+        if Ft is not None:
+            break
+        # pending actions created / executed across the period boundary (or triggers
+        # still suppressed at the boundary) changed the discrete structure: continue
+        # physically with the new structure
+        cnt['struct'] += 1
+        seq.append((tuple(pss), np.asarray(gg, np.int8).tobytes(), tuple(sorted(sp))))
+        descs.append(discrete.describe(gg, pss, sp))
+        XX, kk, gg, pss, sp = Xe, kn, gn, psn, spn
+    else:
+        seq.append((tuple(pss), np.asarray(gg, np.int8).tobytes(), tuple(sorted(sp))))
+        descs.append(discrete.describe(gg, pss, sp))
+        err_ = discrete.error('at the end of the period', seq, descs, 40, origin=org['s'])
+        if sym is None and err_.cycle is not None and err_.cycle >= 2:
+            # the structure repeats every p maps: the physical iteration is attracted
+            # by a period-p pattern (ConvergenceError.subharmonic, as for the autonomous solver)
+            err_.subharmonic = err_.cycle * nper
+            err_.args = (err_.args[0] + '; the attracting period-%d pattern itself: steady_state(nper=%d)'
+                         % (err_.subharmonic, err_.subharmonic),)
+        raise err_
+    np.maximum(tracked.maximum, np.abs(oo['x']), out=tracked.maximum)
+    npd = len(pss)
+    oo['X_start'] = Xs
+    oo['F'] = register_residual(np.concatenate([Fx, Ft]), oo, n)
+    oo['X_end'] = Xe
+    oo['pss'], oo['gv0'], oo['key_next'], oo['gv_next'], oo['pend_end'] = \
+        tuple(pss), gg, kn, gn, pe
+    oo['sp0'], oo['sp_next'] = sp, spn
+    oo['sc'] = np.concatenate([scales(), np.full(npd, T)])
+    oo['ms'] = np.concatenate([classes(), np.full(npd, T)])
+    oo['xm'] = tracked.maximum.copy()
+    oo['r'] = float(np.max(np.abs(oo['F']) / oo['sc'])) if len(oo['F']) else 0.0
+    oo['J'] = None
+    return oo
+
+
+def diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gv0, suppress0, org, half_wave,
+        scales, n, plain, tol, nper, oo):
+    """period-p pattern (p = 2..8 maps) of the physical transient (only when the solve fails):
+        48 plain maps continued from the state of evaluation oo, or from the default start x0 =
+        element initial conditions when oo is None; returns (p in periods T, p-map residual, maps
+        run) or None.  A clocked converter whose control law fires on ringing (a series-resonant converter
+        with a gate-release trigger on the dwell ringing right after turn-on) has a period-2 attractor,
+        and period-1 shooting cannot converge"""
+    if not policy.diagnose_subharmonics or sym is not None:
+        return None
+    try:
+        if oo is None:
+            XX = np.concatenate([net.x0_default.copy(), [p_[0] for p_ in pend]])
+            kk, gg, ps_, sp_ = key0, discrete.gates(gv0), tuple((g_, v_) for (_, g_, v_) in pend), \
+                discrete.suppressed(suppress0)
+            if org['s'] != 0.0 and gv0 is None:
+                gg = half_wave.gates_at(org['s'])
+            sc_ = scales()
+        else:
+            XX, kk, gg = oo['X_end'], oo['key_next'], oo['gv_next']
+            ps_ = tuple((gi, v) for (_, gi, v, _) in oo['pend_end'])
+            sp_ = oo['sp_next']
+            sc_ = oo['sc'][:n]
+        seq = []
+        for _j in range(48):
+            XX, kk, gg, ps_, sp_ = plain(XX, kk, gg, ps_, sp_)
+            seq.append((XX[:n].copy(), ps_, np.asarray(gg, np.int8).tobytes()))
+            if _j == 23 and min(pattern_distance(seq, pp, sc_, n) for pp in range(2, 9)) > 1e-2:
+                return None              # no period-p pattern emerging: stop early
+    except PWLError:
+        return None
+    sc_ = np.maximum(sc_[:n], scales()[:n]) if n else sc_
+    pp = period_pattern(seq, sc_, n, tol)
+    return (pp[0] * nper, pp[1], len(seq)) if pp else None
+
+
+def pattern_distance(seq, pp, sc_, n):
+    """largest scaled difference of the last pp period-end states from those pp maps earlier (seq: (x, pending,
+    gates) per map), INF when their discrete states differ"""
+    if 2 * pp > len(seq):
+        return INF
+    same = all(seq[-1 - i][1:] == seq[-1 - i - pp][1:] for i in range(pp))
+    d_ = max(float(np.max(np.abs(seq[-1 - i][0] - seq[-1 - i - pp][0]) / sc_)) for i in range(pp)) if n else 0.0
+    return d_ if same else INF
+
+
+def period_pattern(seq, sc_, n, tol):
+    """(p, p-map distance) of the period-p pattern (p = 2..8 maps) the sequence of period-end states has settled
+    to: its p-map distance within max(1e3 tol, 1e-4) of the scales and the 1-map distance 100 times larger; None"""
+    d1 = pattern_distance(seq, 1, sc_, n)
+    for pp in range(2, 9):
+        if 2 * pp > len(seq):
+            break
+        dp = pattern_distance(seq, pp, sc_, n)
+        if dp <= max(1e3 * tol, 1e-4) and d1 > 100.0 * max(dp, 1e-300):
+            return pp, dp
+    return None
+
+
+def floquet_report(J, sc, products, half_wave=False, held=None):
+    """the stability of a converged orbit from its monodromy J (the exact period map Jacobian at the solution, over
+    the Newton unknowns: states and the times of pending delayed actions): dict(mu_max, stability, mu_top, bound).
+    Multipliers are the eigenvalues of J (half_wave: J is the half-period map G, the period's multipliers are those
+    of G^2).  bound: the rounding of J, products x eps x max |J_s| of the scaled J (the floor of the neutral
+    directions, newton_correction).  stability 'unstable' when |mu|max > 1 + bound (a Newton solution that a
+    transient leaves: not an operating point the circuit reaches by itself), 'neutral' when within the bound of 1 (a
+    conserved quantity, a circulating register, a lossless mode), else 'stable'.
+    held: the rows C (p x n) of the quantities held in the Newton system (conserved by every configuration of the
+    orbit: c^T J = c^T exactly, a multiplier 1 by construction whose computed value carries the rounding of J): the
+    multipliers are those of J on the invariant subspace C v = 0 (Q^T J_s Q, Q an orthonormal basis of the null
+    space of the scaled rows), 'held' = p of them left out.  A monodromy that is not finite: ConvergenceError."""
+    N_ = J.shape[0]
+    if N_ == 0:
+        return dict(mu_max=0.0, stability='stable', mu_top=[], bound=0.0, held=0)
+    S = np.asarray(sc, float)[:N_]
+    Js = J * (S[None, :] / S[:, None])
+    if not np.all(np.isfinite(Js)):
+        raise ConvergenceError('steady state: the monodromy at the solution is not finite: its stability is undetermined')
+    bound = max(products, 1) * MACHINE_EPSILON * max(1.0, float(np.max(np.abs(Js))))
+    p = 0
+    if held is not None and held.shape[0]:
+        p = held.shape[0]
+        Cs = np.zeros((p, N_))
+        Cs[:, :held.shape[1]] = held * S[None, :held.shape[1]]
+        Q = np.linalg.svd(Cs)[2][p:].T
+        Js = Q.T @ Js @ Q
+    if not Js.shape[0]:
+        return dict(mu_max=0.0, stability='stable', mu_top=[], bound=float(bound), held=p)
+    mod = np.abs(np.linalg.eigvals(Js))
+    if half_wave:
+        mod = mod * mod
+    mod = np.sort(mod)[::-1]
+    mu_max = float(mod[0])
+    stability = 'unstable' if mu_max > 1.0 + bound else ('neutral' if mu_max >= 1.0 - bound else 'stable')
+    return dict(mu_max=mu_max, stability=stability, mu_top=[float(v) for v in mod[:4]], bound=float(bound), held=p)
+
+
+def register_residual(F, oo, n):
+    """F with the entries of the registers whose period residual is within the arithmetic rounding of their own
+    map (run output 'register_rounding', DiscreteNet.write) set to 0: a held register is a fixed point of its
+    discrete map exactly, to the rounding of the map that computes it, whatever the tolerance; a residual beyond that
+    rounding stays and is judged in its scale like every state"""
+    rr = oo.get('register_rounding')
+    if rr is None or not np.any(rr):
+        return F
+    F = np.array(F, dtype=float)
+    k = min(n, len(rr))
+    small = (rr[:k] > 0.0) & (np.abs(F[:k]) <= rr[:k])
+    F[:k][small] = 0.0
+    return F
+
+
+def residual_in_scales(F, sc, conserved=None, cons_x=None):
+    """the residual measure r of an evaluation in the given scales: max |F_i| / sc_i, or, with held conserved
+    quantities (C, g) (held_residual), the residual of the equations the bordered Newton system solves"""
+    if conserved is None:
+        return float(np.max(np.abs(F) / sc)) if len(F) else 0.0
+    return held_residual(F, sc, conserved, cons_x)[0]
+
+
+HELD_DIRECTION_FLOOR = 1e-6     # held_residual: smallest norm of what is left of a unit held row
+                                # after the constraint normals / earlier rows are removed (else: no direction)
+HELD_ROUNDING_FACTOR = 30.0     # check_conserved_residual: conserved_residual allowed up to this
+                                # multiple of the accumulated rounding scale (stiffness_span) of the period map
+
+
+def check_conserved_residual(r_held, span, tol, held, what='steady state'):
+    """the part of F removed from r (held_residual, info['conserved_residual']) must be rounding.
+
+    In exact arithmetic C_k F = 0 for every x only when C_k x is conserved by every configuration the orbit visits;
+    the removed component is then the period map's rounding along a multiplier-1 direction.  Its scale: the doubling
+    chain of e^{M h} loses up to about eps |lambda|max h per step (the stiffness indicator; integrate.warn_stiff:
+    measured errors up to 30 x it), and the steps of a period add up, so eps |lambda|max (t1 - t0) of the map
+    (run output stiffness_span, info['conserved_rounding']).  The per-step indicator alone is not a bound
+    (t_ports P_under: conserved_residual 8.3e-7 = 4000 x it); the accumulated one is not a strict bound either
+    (other rounding: jumps / projections at configuration changes): measured conserved_residual / span 5.2 (P_under,
+    Python; 4.2 C++), <= 0.5 on the other t_ports ports and <= 4e-3 over ron 0.1 mOhm .. 1 Ohm of
+    tests/core/test_held_residual.py, hence the factor 30 (also the measured worst case of the per-step indicator,
+    README_pwlsim sec. 3.7).  A held quantity that is not conserved (a conduction
+    path the conservation graph does not see, an orbit leaving the configurations the quantity was found for) leaves
+    a component C F that is not rounding; removing it from r would report an orbit that is not periodic as converged.
+    Accepted: r_held <= max(tol, HELD_ROUNDING_FACTOR * span); above, ConvergenceError naming the held quantities.  Not detectable by any measure: a non-conservation below the rounding scale (a leak whose rate is
+    below eps |lambda|max)."""
+    if not held or not (r_held > tol):
+        return
+    bound = max(tol, HELD_ROUNDING_FACTOR * float(span))
+    if r_held <= bound:
+        return
+    err = ConvergenceError(
+        '%s: the residual along the held conserved quantities (%s) is %.2e, above rounding (bound %.2e = max(tol, '
+        '%g x eps |lambda|max T = %.2e)): a held quantity is not conserved by this orbit (a conduction path the '
+        'conservation graph does not contain, or an orbit outside the configurations it was found for) -- the '
+        'converged state would not be periodic' % (what, ', '.join(str(k) for k in held), r_held, bound,
+                                                     HELD_ROUNDING_FACTOR, float(span)))
+    err.conserved_residual = float(r_held)
+    raise err
+
+
+def held_residual(F, sc, conserved, cons_x=None):
+    """(r, r_held) of a residual F = x(T) - x(0) when conserved quantities (C, g) are held.
+
+    The bordered Newton system (newton_correction) replaces, for each held quantity, the equation C_k F = 0 by
+    C_k x = the held value: C_k (J - I) = 0 holds exactly, so C_k F = 0 for every x in exact arithmetic and no step
+    can change it; the multiplier mu takes up its computed value, which is the period map's rounding along a
+    direction with multiplier 1 (no restoring dynamics: t_ports two_corefloat -1.84e-16 C per period on a plate
+    charge sum of 1e-8 C; without the holding, Newton reduces it only by moving the charge along the neutral orbit, to
+    1.8e-5 C).  The convergence measure is therefore the residual of
+    the solved equations: F / sc without its component along the directions no Newton step can change, and
+    |g_k| / |w_k| (distance of C_k x to the held value in the scaled units, w_k = C_k sc).  In the scaled system a
+    step dx (tangent to the start configuration's constraints cons_x, C' dx = 0) changes F / sc only within the
+    complement of the constraint normals N = span(sc cons_x^T) and of w; inside that complement the unchangeable
+    direction of quantity k is w_k with its N part removed (w_k^T A = 0 and n^T A dx = 0).  Those directions
+    (orthonormalised) are removed from F / sc; the constraint-normal part of F itself stays in r as without held
+    quantities.  r_held: max of the removed component (reported, info['conserved_residual']).
+    Without held quantities r = max |F_i| / sc_i, r_held = 0."""
+    if not len(F):
+        return 0.0, 0.0
+    Fr, rg, Fp = held_projection(F, sc, conserved, cons_x)
+    return max(float(np.max(np.abs(Fr))), rg), (float(np.max(np.abs(Fp))) if Fp is not None else 0.0)
+
+
+def held_projection(F, sc, conserved, cons_x=None):
+    """(F / sc without its components along the held quantities' directions, the largest distance of a held quantity
+    to its value in the scaled units, the removed component or None) -- the parts of held_residual; an unknown with
+    sc_i = 0 enters with 0"""
+    F = np.asarray(F, float)
+    sc = np.asarray(sc, float)
+    pos = sc > 0
+    Fs = np.zeros(len(F))
+    Fs[pos] = F[pos] / sc[pos]
+    if conserved is None:
+        return Fs, 0.0, None
+    Cc, g = conserved
+    p, n = Cc.shape
+    N_ = len(Fs)
+    Qn = None
+    if cons_x is not None and cons_x.shape[0] > 0:
+        Cs_T = np.zeros((N_, cons_x.shape[0]))
+        Cs_T[:n] = (cons_x * sc[None, :n]).T
+        Qn = np.linalg.qr(Cs_T, mode='reduced')[0]      # orthonormal basis of the constraint normals
+    rg = 0.0
+    basis = []
+    for k in range(p):
+        w = np.zeros(N_)
+        w[:n] = Cc[k] * sc[:n]
+        nw = float(np.sqrt(w @ w))
+        if nw == 0.0:
+            continue
+        rg = max(rg, abs(float(g[k])) / nw)
+        w /= nw
+        if Qn is not None:
+            w -= Qn @ (Qn.T @ w)
+        for q in basis:                      # modified Gram-Schmidt: orthonormal basis of the held directions
+            w -= (q @ w) * q
+        nq = float(np.sqrt(w @ w))
+        # a held row that lies (to rounding) in the span of the constraint normals or of the rows
+        # before it adds no direction: what is left of the unit row is rounding, and normalising it would remove F
+        # along an arbitrary direction (a real residual hidden).  Below HELD_DIRECTION_FLOOR it is skipped: that
+        # part of F stays in r.
+        if nq > HELD_DIRECTION_FLOOR:
+            basis.append(w / nq)
+    Fp = np.zeros(len(Fs))
+    for q in basis:
+        Fp += (q @ Fs) * q
+    return Fs - Fp, rg, Fp
+
+
+def large_step_ok(ot, o, r, es, e, lam):
+    """section_newton_trial (autonomous solver): a step beyond 10 state scales counts only if the trial's residual,
+    measured in the CURRENT iterate's scales (r_base), has halved and the simplified correction decreased: the trial's
+    own scales (running maxima of the trial period) grow with such a step and make its residual small by themselves"""
+    if lam * e <= 10.0:
+        return True
+    return residual_in_scales(ot['F'], o['sc'], ot.get('conserved'), ot.get('cons_x')) <= 0.5 * r and es <= (1.0 - 0.25 * lam) * e
+
+
+def line_search_accepts(ot, o, r, es, e, lam):
+    """section_newton_trial (autonomous solver): sufficient decrease of the residual, or natural monotonicity; a step
+    beyond one state scale must not more than double the residual in its own nor in the current iterate's scales"""
+    if ot['r'] <= (1.0 - 0.5 * lam) * r and large_step_ok(ot, o, r, es, e, lam):
+        return True
+    return es <= (1.0 - 0.25 * lam) * e and (
+        lam * e <= 1.0 or (ot['r'] <= 2.0 * r and residual_in_scales(ot['F'], o['sc'], ot.get('conserved'), ot.get('cons_x')) <= 2.0 * r))
+
+
+# ---- globalisation measure -------------------------------------------------------------------------------------
+# Every decision of the iteration (acceptance and damping of a Newton step, the step length of the pseudo-transient
+# continuation, the Anderson weights, stagnation) is taken in one measure: the RMS of the unknowns in the circuit
+# scale of their class (capacitor voltages and voltage-class generator states in V, inductor currents in A, charges
+# in C, block states and registers in the signal scale: kind_scale_vector, the class maxima of the iterate's own
+# period; pending-action times in the period).  The measure has no floor and no per-state running maximum: a change
+# of the unit of a class leaves every decision unchanged, and so does any constant of shooting_scales, whose
+# per-state scales (running maximum, floored) serve only the convergence test r <= tol, e <= tol.  A class whose
+# scale is 0 (no state of it excited anywhere in the period) is judged in the largest |v_i| of its unknowns on the
+# vector the step is judged on (measure_scales).
+
+NEWTON_LAMBDA_MIN = 2.0 ** -7    # smallest damping factor of a Newton step (then the step has failed)
+NEWTON_TRIALS = 8                # trial evaluations of one damped Newton step at most
+LOCAL_CONTRACTION = 0.5          # local Newton (evolve_orbit): every full step contracts the correction at least so
+ESCAPE_DISPLACEMENT = 1e-3       # leaving an unstable orbit: displacement along its unstable direction (measure)
+EVOLVE_BLOCK = 25                # evolve_orbit: plain periods between two local Newton attempts
+
+
+def measure_scales(ms, v):
+    """the scales of the globalisation measure for a step judged on the vector v: the class scales ms of the iterate,
+    where a class scale is 0 the largest |v_i| over those unknowns (0 when that is 0 too: the unknowns stay out)"""
+    s = np.array(ms, float)
+    z = ~(s > 0.0)
+    if z.any() and len(v):
+        s[z] = float(np.max(np.abs(np.asarray(v, float)[z])))
+    return s
+
+
+def wnorm(v, s):
+    """the globalisation measure of v: RMS of v_i / s_i over the unknowns (those with s_i = 0 enter with 0)"""
+    v = np.asarray(v, float)
+    if not len(v):
+        return 0.0
+    pos = s > 0.0
+    q = v[pos] / s[pos]
+    return float(np.sqrt(np.dot(q, q) / len(v)))
+
+
+def global_residual(oo, s):
+    """the period residual of an evaluation in the globalisation measure: F without its components along the held
+    quantities (held_projection in the scales s), RMS, or the largest distance of a held quantity if larger"""
+    Fr, rg, _ = held_projection(oo['F'], s, oo.get('conserved'), oo.get('cons_x'))
+    if not len(Fr):
+        return 0.0
+    return max(float(np.sqrt(np.dot(Fr, Fr) / len(Fr))), rg)
+
+
+def newton_damping_start(pred, dxN, s):
+    """first damping factor of a Newton step (Deuflhard's predictor of the affine covariant damping strategy):
+    min(1, lam_prev ||dx_prev|| ||dxbar|| / (||dxbar - dx|| ||dx||)), dxbar the simplified correction at the
+    current iterate (old Jacobian, from the acceptance test of the previous step), dx the new correction; 1 without
+    a previous step"""
+    if pred is None or len(pred[0]) != len(dxN):
+        return 1.0
+    dxp, dxbar, lamp = pred
+    den = wnorm(dxbar - dxN, s) * wnorm(dxN, s)
+    if not den > 0.0:
+        return 1.0
+    return min(1.0, lamp * wnorm(dxp, s) * wnorm(dxbar, s) / den)
+
+
+def driven_newton_trial(jac, evaluate, correction, failed, X, o, dxN, s, lam0=1.0, local=False):
+    """one Newton step with affine covariant damping (Deuflhard, restricted monotonicity test): with the simplified
+    correction dxbar = -(J_k - I)^-1 F(x_k + lam dx) (the old Jacobian, the trial's residual) the step is accepted
+    when theta = ||dxbar|| / ||dx|| <= 1 - lam / 4 in the globalisation measure (scales s); otherwise lam goes to
+    min(lam / 2, 1 / h) with the curvature estimate h = 2 ||dxbar - (1 - lam) dx|| / (lam^2 ||dx||), at most
+    NEWTON_TRIALS evaluations and down to NEWTON_LAMBDA_MIN.  The test compares corrections, not residuals: it is
+    invariant under any scaling of the residual, and the measure of the corrections has no floor.
+    local=True (evolve_orbit): the full step only, accepted when theta <= LOCAL_CONTRACTION.
+    Returns (lam, accepted evaluation or None, dxbar at it or None)."""
+    nN = wnorm(dxN, s)
+    if not nN > 0.0:
+        # a null correction (J - I singular with the residual outside its range: a direction of multiplier 1
+        # along which the state drifts) cannot reduce the residual: a failed Newton step, not an accepted one
+        return 1.0, None, None
+    J = jac(o)
+    lam = 1.0 if local else max(min(1.0, lam0), NEWTON_LAMBDA_MIN)
+    for _ in range(1 if local else NEWTON_TRIALS):
+        try:
+            ot = evaluate(X + lam * dxN, o['key_next'], o['gv0'], o['pss'], o['sp0'])
+            if len(ot['F']) != len(o['F']):
+                raise PWLError('structure change')
+        except PWLError as err_:
+            failed(err_)
+            lam *= 0.5
+            if lam < NEWTON_LAMBDA_MIN:
+                break
+            continue
+        dxs, _ = correction(o, J, ot['F'], ot)
+        theta = wnorm(dxs, s) / nN
+        if theta <= (LOCAL_CONTRACTION if local else 1.0 - 0.25 * lam):
+            return lam, ot, dxs
+        h = 2.0 * wnorm(dxs - (1.0 - lam) * dxN, s) / (lam * lam * nN)
+        lam = min(0.5 * lam, 1.0 / h) if h > 0.0 else 0.5 * lam
+        if lam < NEWTON_LAMBDA_MIN:
+            break
+    return lam, None, None
+
+
+def driven_picard_trial(cnt, X, o, pic, pic_best, evaluate, failed, s):
+    """Anderson-accelerated period iteration (weights in the globalisation measure, scales s of the current
+    iterate); returns (history, accepted evaluation or None)"""
+    cnt['picard'] += 1
+    sc = np.where(s > 0.0, s, 1.0)
+    if pic and len(pic[-1][0]) != len(X):
+        pic = []                         # structure changed: restart history
+    pic.append((X.copy(), o['F'].copy()))
+    pic = pic[-6:]
+    cands = []
+    if len(pic) >= 2:
+        # Anderson: minimize || sum a_j F_j || (measure), sum a_j = 1
+        Fm = np.array([p_[1] / sc for p_ in pic]).T
+        dF = Fm[:, 1:] - Fm[:, :-1]
+        try:
+            gm = np.linalg.lstsq(dF, Fm[:, -1], rcond=None)[0]
+            Xs_ = np.array([p_[0] + p_[1] for p_ in pic]).T
+            dX = Xs_[:, 1:] - Xs_[:, :-1]
+            cands.append(Xs_[:, -1] - dX @ gm)
+        except np.linalg.LinAlgError:
+            pass
+    cands.append(None)                   # plain period-to-period step
+    acc = None
+    for ic, xc in enumerate(cands):
+        try:
+            if xc is None:
+                ot = evaluate(o['X_end'], o['key_next'], o['gv_next'],
+                              tuple((gi, v) for (_, gi, v, _) in o['pend_end']),
+                              o['sp_next'])
+            else:
+                ot = evaluate(xc, o['key_next'], o['gv0'], o['pss'], o['sp0'])
+        except PWLError as err_:
+            failed(err_)
+            continue
+        # the plain period step is a physical transient step and is always
+        # taken; the Anderson candidate only if it does not blow up
+        if global_residual(ot, s) < 2.0 * pic_best or ic == len(cands) - 1:
+            acc = ot
+            break
+    return pic, acc
+
+
+def driven_ptc_trial(cnt, shoot, jac, evaluate, failed, X, o, delta, ptc_best, ptc_stall, mode, g_retry, g, s):
+    """one step of the pseudo-transient continuation (I/delta - (J - I)) dx = F; delta follows the ratio of the
+    period residuals in the globalisation measure (scales s of the current iterate, residual g there)"""
+    cnt['ptc'] += 1
+    J = jac(o)
+    dx, _ = shoot.correction(J, o['F'], o['key_start'], delta=delta, sc=o['sc'], conserved=o.get('conserved'))
+    to_picard = False
+    try:
+        ot = evaluate(X + dx, o['key_next'], o['gv0'], o['pss'], o['sp0'])
+        if len(ot['F']) != len(o['F']):
+            raise PWLError('structure change')
+    except PWLError as err_:
+        failed(err_)
+        ot = None
+    gt = global_residual(ot, s) if ot is not None else INF
+    if ot is None or (gt > 2.0 * g and delta > 1e-3):
+        delta *= 0.25
+        to_picard = delta < 1e-3
+    else:
+        # switched evolution relaxation with a minimum growth of 2x per accepted
+        # non-increasing step (slowly decaying residuals along slow modes would
+        # otherwise keep delta ~ 1, i.e. period iteration)
+        q = g / max(gt, 1e-300)
+        delta = delta * (min(max(q, 2.0), 10.0) if q >= 1.0 else max(q, 0.5))
+        delta = min(max(delta, 1e-2), 1e15)
+        X, o = ot['X_start'], ot
+        if gt < 0.9 * ptc_best:
+            ptc_best = gt
+            ptc_stall = 0
+        else:
+            ptc_stall += 1
+        if delta > 1e8 or gt <= g_retry:
+            mode = 'newton'
+        to_picard = ptc_stall >= 20
+    return X, o, delta, ptc_best, ptc_stall, mode, to_picard
+
+
+def driven_period_residual(n, org, shoot, Tm, advance, resid, XX, kk, gg, pss, jac_, sp):
+    xx = XX[:n]
+    s0 = org['s']
+    p0 = [(s0 + XX[n + k_], gi, v) for k_, (gi, v) in enumerate(pss)]
+    oo = shoot.propagate(xx, s0, s0 + Tm, kk, jac=jac_, gv0=gg, pending0=p0, suppress0=sp)
+    kn, gn, pe, psn, spn = advance(oo)
+    Fx = resid(oo, XX)
+    Xs = np.concatenate([oo['x_start'], XX[n:]])
+    if psn == tuple(pss) and spn == sp and np.array_equal(gn, gg):
+        Ft = np.array([p_[0] for p_ in pe], float) - XX[n:]
+    else:
+        Ft = None
+    Xe = np.concatenate([oo['x_start'] + Fx, [p_[0] for p_ in pe]])
+    return oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn
+
+
+def driven_difference_jacobian(tracked, run_map, n, oo):
+    """finite-difference Jacobian of the map from residual differences (precise for slow
+        modes: the columns are built from the exact increments)"""
+    XX = oo['X_start']
+    N_ = len(XX)
+    J = np.eye(N_)
+    tracked.maximum = oo['xm'].copy()
+    for j in range(N_):
+        dxj = 1e-7 * oo['sc'][j]
+        Xp = XX.copy()
+        Xp[j] += dxj
+        op, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(Xp, oo['key_start'], oo['gv0'],
+                                                          oo['pss'], False, oo['sp0'])
+        if Ft is None:
+            Ft = np.zeros(N_ - n)
+        Fp = np.concatenate([Fx + (op['x_start'] - Xp[:n]), Ft])
+        J[:, j] += (Fp - oo['F']) / dxj
+    return J
+
+
+def driven_map_jacobian(use_exact, n, sym, St, fd_jac, cnt, oo):
+    if oo['J'] is None:
+        npd = len(oo['pss'])
+        # simultaneous transitions whose orders disagree (jac_nonsmooth: the map has a kink where their
+        # times coincide) keep the exact sensitivity of the realized order -- the product of the single saltations
+        # along it, the map's derivative on the side the trajectory is on (at a tie an element of its generalized
+        # Jacobian: semismooth Newton); a difference quotient straddles the kink and is neither.  Differences only
+        # where no exact sensitivity exists (jac_bad: inadmissible order, tangent guard, unknown action time).
+        good = use_exact and not oo['jac_bad'] and all(p_[3] is not None for p_ in oo['pend_end'])
+        if good:
+            Jx = oo['Jz'][:n]
+            if sym is not None:
+                Jx = St @ Jx
+            rows = [Jx]
+            if npd:
+                rows.append(np.array([p_[3] for p_ in oo['pend_end']]).reshape(npd, n + npd))
+            oo['J'] = np.vstack(rows)
+        else:
+            oo['J'] = fd_jac(oo)
+            cnt['fd'] += 1
+    return oo['J']
+
+
+def recover_broken_symmetry(info, tol, symmetry, org, half_wave, x_org, o, max_iter, n_init, nsamp,
+        record, verbose, jacobian, max_transient, dxf):
+    """None: the symmetric solution is accepted (UserWarning when it is only an
+        approximation); otherwise SymmetryError, or with symmetry='fallback' the full-period
+        solution from the corrected state"""
+    es, rs_ = info['symmetry_error'], info['symmetry_residual']
+    if es <= max(1e3 * tol, 1e-6):
+        if es > max(1e2 * tol, 1e-7):
+            warnings.warn('steady state with half-period symmetry: the symmetric solution '
+                          'is %.2e of the state scales from the periodic orbit (full-period '
+                          'residual %.2e): the declared map holds only approximately at '
+                          'this operating point' % (es, rs_))
+        return None
+    msg = ('the declared half-period symmetry does not hold at this operating point: the '
+           'symmetric solution is %.2e of the state scales from the periodic orbit (full-'
+           'period residual %.2e), e.g. a source or element changed after set_symmetry() '
+           'or an asymmetric parasitic' % (es, rs_))
+    if not (isinstance(symmetry, str) and symmetry == 'fallback'):
+        raise SymmetryError(msg + "; solve without symmetry or with symmetry='fallback'")
+    warnings.warn('steady state: %s -- solved over the full period' % msg)
+    org_ = 'auto' if org['s'] == 0.0 else (('auto', org['s']) if org['auto'] else org['s'])
+    out = half_wave.retry(
+        x0=x_org + dxf, key0=o['key_next'], tol=tol, max_iter=max_iter, n_init=n_init,
+        nsamp=nsamp, record=record, verbose=verbose, jacobian=jacobian,
+        max_transient=max_transient, gv0=o['gv0'], symmetry=False, origin=org_,
+        orbit=info['orbit_search']['orbit'])
+    inf_ = out.info if record else out[2]
+    inf_['symmetry_fallback'] = dict(symmetry_error=es, symmetry_residual=rs_,
+                                     iterations=info['iterations'], cpu_s=info['cpu_s'])
+    return out
+
+
+def propagate_to_section(shoot, n, t_max, si, nper, section, XX, kk, gg, ps_, jac_, sp):
+    p0 = [(XX[n + k_], gi, v) for k_, (gi, v) in enumerate(ps_)]
+    oo = shoot.propagate(XX[:n], 0.0, t_max, kk, jac=jac_, gv0=gg, section=si, pending0=p0,
+                   suppress0=sp, nsec=nper)
+    if oo['section_hit'] is None:
+        raise PWLError('section trigger %r did not fire within t_max = %g s'
+                       % (section, t_max))
+    ts = oo['t']
+    gn = oo['gv'].copy()            # the section's own action is applied by the run at the section
+    pe =[(tp - ts, gi, v, dt) for (tp, gi, v, dt) in oo['pending']]
+    psn = tuple((gi, v) for (_, gi, v, _) in pe)
+    Xe = np.concatenate([oo['x'], [p_[0] for p_ in pe]])
+    return oo, Xe, oo['key'], gn, psn, pe, oo['suppress']
+
+
+def evaluate_section_return(tracked, n, run_sec, cnt, discrete, nper, shoot, XX, kk, gg, ps_, sp):
+    seq, descs = [], []
+    for _s in range(40):
+        tracked.maximum = np.abs(XX[:n]).copy()
+        oo, Xe, kn, gn, psn, pe, spn = run_sec(XX, kk, gg, ps_, True, sp)
+        if psn == tuple(ps_) and np.array_equal(gn, gg) and spn == sp:
+            break
+        cnt['struct'] += 1
+        seq.append((tuple(ps_), np.asarray(gg, np.int8).tobytes(), tuple(sorted(sp))))
+        descs.append(discrete.describe(gg, ps_, sp))
+        XX, kk, gg, ps_, sp = Xe, kn, gn, psn, spn
+    else:
+        seq.append((tuple(ps_), np.asarray(gg, np.int8).tobytes(), tuple(sorted(sp))))
+        descs.append(discrete.describe(gg, ps_, sp))
+        err_ = discrete.error('at the section', seq, descs, 40)
+        if err_.cycle is not None and err_.cycle >= 2:
+            # the section structure repeats every p firings: the period-p
+            # orbit of the section map (structure settled at every p-th firing)
+            err_.subharmonic = err_.cycle * nper
+            err_.args = (err_.args[0] + '; its period-%d orbit: steady_state_autonomous(section, '
+                         'nper=%d)' % (err_.subharmonic, err_.subharmonic),)
+        raise err_
+    np.maximum(tracked.maximum, np.abs(oo['x']), out=tracked.maximum)
+    oo['X_start'] = np.concatenate([oo['x_start'], XX[n:]])
+    oo['X_end'] = Xe
+    oo['F'] = register_residual(Xe - oo['X_start'], oo, len(oo['x']))
+    oo['pss'], oo['gv0'], oo['pe'], oo['sp0'] = tuple(ps_), gg, pe, sp
+    oo['sc'] = np.concatenate([shoot.scales(), np.full(len(ps_), max(oo['t'], 1e-300))])
+    oo['r'] = float(np.max(np.abs(oo['F']) / oo['sc'])) if len(oo['F']) else 0.0
+    good = not oo['jac_bad'] and all(p_[3] is not None for p_ in pe)      # see driven_map_jacobian
+    if good:
+        rows = [oo['Jz'][:n]]
+        if pe:
+            rows.append(np.array([p_[3] for p_ in pe]).reshape(len(pe), len(XX)))
+        oo['J'] = np.vstack(rows)
+    else:
+        oo['J'] = None
+    return oo
+
+
+def diagnose_section_subharmonic(policy, n, run_sec, tol, nper, o_list):
+    """period-p pattern (p = 2..8 section maps) of the physical
+            transient of a failed solve, as in steady_state: plain section-to-section maps from each
+            state of o_list in turn (after the last transient block, the best and the last iterate):
+            48 maps, up to 192 while a pattern is emerging (p-map residual < 1/100 of the 1-map
+            residual); a pattern = the same discrete structure every p maps, p-map residual
+            <= max(1e3 tol, 1e-4) and < 1/100 of the 1-map residual.  Returns (p in section
+            firings, p-map residual, maps run) or None"""
+    if not policy.diagnose_subharmonics:
+        return None
+    for oo in o_list:
+        if oo is None:
+            continue
+        XX, kk, gg, ps_, sp_ = oo['X_end'], oo['key'], oo['gv0'].copy(), oo['pss'], oo['sp0']
+        sc_ = oo['sc'][:n]
+        seq = []
+
+        def dist(pp):
+            same = all(seq[-1 - i][1:] == seq[-1 - i - pp][1:] for i in range(pp))
+            d_ = max(float(np.max(np.abs(seq[-1 - i][0] - seq[-1 - i - pp][0]) / sc_))
+                     for i in range(pp)) if n else 0.0
+            return d_ if same else INF
+        def found():
+            d1 = dist(1)
+            emerging = None
+            for pp in range(2, 9):
+                if 2 * pp > len(seq):
+                    break
+                dp = dist(pp)
+                if d1 > 100.0 * max(dp, 1e-300):
+                    if dp <= max(1e3 * tol, 1e-4):
+                        return (pp * nper, dp, len(seq)), None
+                    emerging = emerging or pp
+            return None, emerging
+        hit = None
+        try:
+            # 48 maps; up to 192 while a period-p pattern is emerging (p-map residual < 1/100 of
+            # the 1-map residual) but not yet below the threshold (slow modes of the transient)
+            for _j in range(192):
+                oo_, XX, kk, gg, ps_, pe_, sp_ = run_sec(XX, kk, gg, ps_, False, sp_)
+                seq.append((XX[:n].copy(), ps_, np.asarray(gg, np.int8).tobytes(),
+                            tuple(sorted(sp_))))
+                if _j == 23 and min(dist(pp) for pp in range(2, 9)) > 1e-2:
+                    break                     # no period-p pattern emerging
+                if _j >= 47 and (_j + 1) % 16 == 0:
+                    hit, emerging = found()
+                    if hit is not None or emerging is None:
+                        break
+        except PWLError:
+            continue
+        if len(seq) < 4:
+            continue
+        emerging = None
+        if hit is None:
+            hit, emerging = found()
+        if hit is not None:
+            return hit
+        if emerging is not None:
+            return None                   # emerging but not confirmed: the other starts would repeat it
+    return None
+
+
+def section_convergence_error(o_phys, o_best, o, subharmonic, eng, nper, hist, what):
+    """ConvergenceError of the autonomous solver, with the attributes of every ConvergenceError and the
+    period-k diagnosis"""
+    cands = []
+    for oo in (o_phys, o_best, o):
+        if oo is not None and all(oo is not c_ for c_ in cands):
+            cands.append(oo)
+    sub = subharmonic(cands)
+    # the message ends with the residual history (callers parse it after 'converged '); the
+    # diagnosis goes before it, the last engine error into the attribute
+    extra = []
+    if eng['n']:
+        extra.append('%d trial runs raised engine errors (attribute last_engine_error)' % eng['n'])
+    if sub:
+        extra.append('the transient approaches a period-%d pattern of the section map (%d-map '
+                     'residual %.1e after %d maps): no period-%d orbit attracts here, its period-%d '
+                     'orbit: steady_state_autonomous(section, nper=%d)'
+                     % (sub[0], sub[0], sub[1], sub[2], nper, sub[0], sub[0]))
+    if extra:
+        msg_ = 'autonomous steady state (%s; %s) not converged %s' % (
+            what, '; '.join(extra).replace('converged', 'conv.'), hist)
+    else:
+        msg_ = 'autonomous steady state not converged %s' % hist
+    err_ = ConvergenceError(msg_)
+    err_.engine_errors = eng['n']
+    err_.last_engine_error = eng['last']
+    err_.subharmonic = sub[0] if sub else None
+    return err_
+
+
+def section_difference_jacobian(run_sec, oo):
+    XX = oo['X_start']
+    N_ = len(XX)
+    J = np.zeros((N_, N_))
+    for j in range(N_):
+        dxj = 1e-7 * oo['sc'][j]
+        Xp = XX.copy()
+        Xp[j] += dxj
+        op, Xe, kn, gn, psn, pe, spn = run_sec(Xp, oo['key_start'], oo['gv0'], oo['pss'],
+                                               False, oo['sp0'])
+        if psn != oo['pss']:
+            raise PWLError('structure change in the finite-difference Jacobian')
+        J[:, j] = (Xe - oo['X_end']) / dxj
+    return J
+
+
+def section_newton_trial(dx, X, o, ev, corr, failed, J, r, e):
+    acc = None
+    lam = 1.0
+    if dx is not None:
+        best = None
+        for ls in range(12):
+            try:
+                ot = ev(X + lam * dx, o['key'], o['gv0'], o['pss'], o['sp0'])
+                if len(ot['F']) != len(o['F']):
+                    raise PWLError('structure change')
+            except PWLError as err_:
+                failed(err_)
+                lam *= 0.5
+                continue
+            # sufficient decrease of the residual, or natural monotonicity (affine
+            # invariant: after a correction of slow modes the residual of the fast
+            # ones may grow for a while although the distance to the orbit has
+            # decreased); steps up to 100 % of the state scales are trusted, larger
+            # ones must not more than double the residual (line_search_accepts); the
+            # fallback 'best' trial only among steps that pass the large-step rule
+            _, es = corr(o, J, ot['F'], ot)
+            if large_step_ok(ot, o, r, es, e, lam) and (best is None or ot['r'] < best[0]['r']):
+                best = (ot, lam)
+            if line_search_accepts(ot, o, r, es, e, lam):
+                acc = ot
+                break
+            lam *= 0.5
+        if acc is None and best is not None and best[0]['r'] < r:
+            acc, lam = best           # any decrease (strongly damped step)
+    return acc, lam
+
+
+def section_transient_recovery(blk, tr_left, o, run_sec, ev, cnt):
+    nb = min(blk, tr_left)
+    XX, kk, gg, ps_, sp_ = o['X_end'], o['key'], o['gv0'], o['pss'], o['sp0']
+    gg = gg.copy()
+    for j in range(nb):
+        oo_, XX, kk, gg, ps_, pe_, sp_ = run_sec(XX, kk, gg, ps_, False, sp_)
+        cnt['picard'] += 1
+    tr_left -= nb
+    blk *= 2
+    o = ev(XX, kk, gg, ps_, sp_)
+    o_phys = o
+    X = o['X_start']
+    return blk, tr_left, o, o_phys, X
+
+
+def pattern_signature(oo, pss, gg, sp):
+    """the switching pattern of one map: its configurations in the order visited, with the discrete state it starts
+    from (pending actions, gates, suppressed triggers)"""
+    return (oo['pattern'], tuple(pss), np.asarray(gg, np.int8).tobytes(), tuple(sorted(sp)))
+
+
+class SettledPattern:
+    """Newton from a settled switching pattern (both reference tools do this: PLECS simulates until the
+    switch positions repeat, 'circular topology', and goes back to it when they change during the iteration;
+    SIMPLIS runs cycles before POP).  A pattern is settled when two consecutive maps visit the same configurations
+    in the same order from the same discrete state (pattern_signature).  steady_start 'direct': nothing of this.
+
+    settle: plain maps until the pattern repeats, at most n_settle (then the iteration goes on from where it is,
+    unsettled: e.g. burst operation has no repeating pattern within the period).  configs: the configurations of the
+    settled pattern (None while not settled) -- the visited set of the solution, so the quantities conserved along it
+    (an ideal switch / diode open over the whole period) can be held (conserved.held_quantities, orbit=)."""
+
+    def __init__(self, policy, cnt, run_map):
+        self.mode = 'settled' if getattr(policy, 'steady_start', 'direct') == 'settled' else 'direct'
+        self.n_settle = int(getattr(policy, 'n_settle', 25))
+        self.cnt = cnt
+        self.run_map = run_map
+        self.sig = None              # signature of the settled pattern
+        self.configs = None          # its configurations (frozenset) while settled
+        self.gave_up = False         # a settling phase ended without a repeat: no pattern control for this solve
+        self.rehold = lambda oo: None    # recomputes an evaluation's held quantities (set by the solver)
+
+    @property
+    def on(self):
+        return self.mode == 'settled'
+
+    def mark(self, sig):
+        self.sig = sig
+        self.configs = frozenset(sig[0])
+
+    def unmark(self):
+        self.sig = None
+        self.configs = None
+
+    def settle(self, XX, kk, gg, pss, sp, prev=None, at_least=0, budget=None):
+        """plain maps until two consecutive ones have the same signature (prev: that of the map that ended in XX);
+        at least at_least maps; returns the discrete state reached and the number of maps run"""
+        limit = max(self.n_settle, at_least) if budget is None else min(max(self.n_settle, at_least), budget)
+        k = 0
+        while k < limit:
+            oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = self.run_map(XX, kk, gg, pss, False, sp)
+            self.cnt['settle'] += 1
+            k += 1
+            sig = pattern_signature(oo, pss, gg, sp)
+            XX, kk, gg, pss, sp = Xe, kn, gn, psn, spn
+            if prev is not None and sig == prev and k >= at_least:
+                self.mark(sig)
+                break
+            prev = sig
+        return (XX, kk, gg, pss, sp), k
+
+
+def seed_driven_orbit(discrete, org, half_wave, net, shoot, plain, rephase, n_init, start, settled=None):
+    x0, key0, gv0, pending0, suppress0 = start
+    gv = discrete.gates(gv0)
+    pend = discrete.pending(pending0)
+    pss = tuple((g_, v_) for (_, g_, v_) in pend)
+    sp = discrete.suppressed(suppress0)
+    if org['s'] != 0.0 and gv0 is None:
+        gv = half_wave.gates_at(org['s'])
+    if x0 is None:
+        X = np.concatenate([net.x0_default.copy(), [p_[0] for p_ in pend]])
+        key = key0
+        if settled is not None and settled.on:
+            # the n_init initial periods continue until the switching pattern repeats (n_settle at most)
+            (X, key, gv, pss, sp), _ = settled.settle(X, key, gv, pss, sp, at_least=n_init)
+            settled.gave_up = settled.sig is None
+        else:
+            for i in range(n_init):
+                X, key, gv, pss, sp = plain(X, key, gv, pss, sp)
+    else:
+        X = np.concatenate([shoot.state(x0), [p_[0] for p_ in pend]])
+        key = key0
+    if pss and org['auto']:
+        rp = rephase(X, key, gv, pss, sp)
+        if rp is not None:
+            X, key, gv, pss, sp = rp
+    return X, key, gv, pss, sp, pend
+
+
+def raise_driven_failure(o, n, subharmonic, o_best, cnt, it, stag, max_iter, tr_fail, hist, modes, eng,
+        net, drift=0.0):
+    sc = o['sc']
+    worst = np.argsort(-np.abs(o['F'][:n]) / sc[:n])[:4]
+    sub = subharmonic(o_best) or (subharmonic(o) if o is not o_best else None) or \
+        subharmonic(None)
+    err_ = ConvergenceError(
+        'steady state not converged after %d iterations and %d transient periods '
+        '(%s), residual history %s; largest scaled residuals: %s; modes %s -- '
+        'far from the orbit with very slow modes (e.g. a voltage multiplier at '
+        'very light load from rest): start from a nearby solution, e.g. '
+        'continuation(sim, <load element>, <value>) / '
+        'sim.steady_state_continuation(...), or '
+        'steady_state(x0=res.x0, key0=res.key_start)%s%s%s'
+        % (it, cnt['transient'],
+           'stagnation' if stag else ('iteration limit' if it >= max_iter
+                                      else ('engine error in the transient '
+                                            'fallback' if tr_fail else
+                                            'transient budget')),
+           ['%.2e' % v for v in hist[-15:]],
+           ', '.join('%s %.2e' % (net.x_names[i], abs(o['F'][i]) / sc[i])
+                     for i in worst), ' '.join(modes[-15:]),
+           ('; %d trial runs raised engine errors, last: %s' % (eng['n'], eng['last'])
+            if eng['n'] else ''),
+           ('; the transient approaches a period-%d pattern (%d-period residual '
+            '%.1e after %d periods): no period-1 orbit attracts here -- its period-%d '
+            'orbit: steady_state(nper=%d)' % (sub[0], sub[0], sub[1], sub[2], sub[0],
+                                               sub[0]) if sub else ''),
+           ('; the period map has a direction of multiplier 1 (J - I singular to rounding) along which the state '
+            'drifts by %.2e of its scale per period: no periodic orbit within this switching pattern' % drift
+            if drift else '')))
+    err_.engine_errors = eng['n']
+    err_.last_engine_error = eng['last']
+    err_.subharmonic = sub[0] if sub else None
+    raise err_
+
+
+def iterate_driven_orbit(tracked, policy, shoot, outcomes, cnt, eng, net, n, evaluate, jac, correction,
+        failed, plain, subharmonic, seed, limits, settled=None):
+    X, key, gv, pss, sp = seed
+    tol, max_iter, max_transient, verbose = limits
+    tracked.tracking = True
+    hist, ehist, modes = [], [], []
+    prev_sig = settled.sig if settled is not None else None     # settled by the seed periods
+    tr_left = max_transient
+    try:
+        o = evaluate(X, key, gv, pss, sp)
+        X = o['X_start']
+        mode = policy.shooting_mode
+        g_retry = INF
+        pic = []
+        pic_best = INF
+        pic_stall = 0
+        ptc_best = INF
+        ptc_stall = 0
+        delta = 1.0
+        weak = 0
+        refine = 0
+        it = 0
+        best_g = best_e = INF       # in the globalisation measure
+        o_best = o
+        best_it = 0
+        eN = None
+        polish = True
+        fallback = 'ptc'
+        tr_fail = False
+        drift_last = 0.0            # the neutral drift of the last iterate with a Newton correction
+        pred = None                 # (dx, dxbar, lam) of the last accepted Newton step (newton_damping_start)
+        while True:
+            if settled is not None and settled.on and not settled.gave_up and mode != 'transient':
+                # the pattern of the accepted iterate against that of the one before: the same -> settled
+                # (its configurations are the visited set: quantities conserved along it are held); changed -> plain
+                # maps from this iterate until the pattern repeats, then Newton again (PLECS: back to the
+                # 'circular topology' step).  The first iterate of a warm start is taken as settled until a step
+                # shows otherwise (its quantities are then held at the start's values).  A settling phase that does
+                # not end in a repeat within n_settle maps (burst operation, a period-k pattern) ends the pattern
+                # control for this solve: Newton goes on as with steady_start 'direct'.
+                sig = pattern_signature(o, o['pss'], o['gv0'], o['sp0'])
+                if prev_sig is not None and sig != prev_sig:
+                    settled.unmark()
+                    cnt['resettle'] += 1
+                    if tr_left > 0:
+                        try:
+                            (XX, kk, gg, ps_, sp_), k = settled.settle(
+                                o['X_end'], o['key_next'], o['gv_next'],
+                                tuple((gi, v) for (_, gi, v, _) in o['pend_end']), o['sp_next'], prev=sig,
+                                budget=tr_left)
+                            tr_left -= k
+                            if settled.sig is None:
+                                settled.gave_up = True
+                            o = evaluate(XX, kk, gg, ps_, sp_)
+                            X = o['X_start']
+                            sig = pattern_signature(o, o['pss'], o['gv0'], o['sp0'])
+                            if settled.sig is not None and sig != settled.sig:
+                                settled.unmark()
+                        except PWLError as err_:
+                            failed(err_)
+                            settled.unmark()
+                            settled.gave_up = True
+                    else:
+                        settled.gave_up = True
+                elif settled.sig is None:
+                    settled.mark(sig)
+                settled.rehold(o)
+                prev_sig = sig
+            r = o['r']
+            if len(X) and (mode == 'newton' or r <= tol):
+                dxN, eN = correction(o, jac(o), o['F'])
+            else:
+                dxN, eN = None, None
+            # a residual along a direction of multiplier 1 (newton_correction) beyond rounding: no orbit within the
+            # current pattern, whatever r says against the state's own scale
+            drifting = dxN is not None and o.get('drift', 0.0) > 0.0
+            if dxN is not None:
+                drift_last = o.get('drift', 0.0)
+            hist.append(r)
+            ehist.append(eN if eN is not None else float('nan'))
+            modes.append(mode)
+            # the iterate in the globalisation measure: residual g, correction eW
+            s_g = measure_scales(o['ms'], o['F'])
+            g = global_residual(o, s_g)
+            s_k = measure_scales(o['ms'], dxN) if dxN is not None else None
+            eW = wnorm(dxN, s_k) if dxN is not None else None
+            if g < 0.5 * best_g or (eW is not None and eW < 0.5 * best_e):
+                best_it = it
+            if g < best_g:
+                o_best = o
+            best_g = min(best_g, g)
+            if eW is not None:
+                best_e = min(best_e, eW)
+            if verbose:
+                print('  %-6s %3d  residual %.3e  error %s  events %d  configs %d%s'
+                      % (mode, it, r, '%.3e' % eN if eN is not None else '    -    ',
+                         o['n_ev'], outcomes.configuration_count(),
+                         '  delta %.3g' % delta if mode == 'ptc' else ''))
+            if r <= tol and (eN is None or eN <= tol) and not drifting:
+                if eN is not None and refine < 8 and polish:
+                    polish = False
+                    X, o, eN = polish_step(X, o, dxN, eN, s_k, tol, evaluate, jac, correction, failed, settled,
+                                           hist, ehist, modes)
+                break
+            if r <= tol and refine >= 6 and not drifting:
+                break                     # correction not reducible further (estimate kept)
+            # stagnation: no halving of r or e in 60 iterations; the physical transient of the fallback (plain
+            # periods, which follow a constant drift per period to the orbit it ends in) is bounded by its budget
+            # max_transient instead
+            stag = it - best_it > 60 and fallback != 'transient'
+            if (stag or (drifting and mode != 'transient')) and fallback != 'transient' and max_transient > 0:
+                # last resort: physical transient (plain periods, no Jacobian) with a Newton
+                # retry after every block; reaches every stable orbit, also out of basins
+                # in which some rectifier / multiplier diodes stay reverse biased and only
+                # slow discharge (load, leakage) brings the pattern back.  A drift along a neutral
+                # direction goes there at once: Newton has no step along it and a pseudo-transient
+                # step would extrapolate it
+                fallback = 'transient'
+                mode = 'transient'
+                best_it = it
+                stag = False
+            if drifting and fallback == 'transient' and mode != 'transient' and tr_left > 0:
+                mode = 'transient'
+            if it >= max_iter or stag or (mode == 'transient' and tr_left <= 0):
+                raise_driven_failure(o, n, subharmonic, o_best, cnt, it, stag, max_iter, tr_fail, hist, modes,
+                    eng, net, drift_last)
+            it += 1
+            if mode == 'transient':
+                blk = min(25, tr_left)
+                XX, kk, gg, ps_, sp_ = o['X_end'], o['key_next'], o['gv_next'], \
+                    tuple((gi, v) for (_, gi, v, _) in o['pend_end']), o['sp_next']
+                try:
+                    for j in range(blk):
+                        XX, kk, gg, ps_, sp_ = plain(XX, kk, gg, ps_, sp_)
+                        cnt['transient'] += 1
+                    tr_left -= blk
+                    o = evaluate(XX, kk, gg, ps_, sp_)
+                except PWLError as err_:
+                    failed(err_)
+                    tr_left = 0
+                    tr_fail = True
+                    continue
+                X = o['X_start']
+                mode = 'newton'
+                prev_sig = None                   # the pattern is compared from this iterate on
+                continue
+            if mode == 'newton':
+                lam0 = newton_damping_start(pred, dxN, s_k) if dxN is not None else 1.0
+                lam, acc, dxbar = driven_newton_trial(jac, evaluate, correction, failed, X, o, dxN, s_k, lam0)
+                if acc is not None:
+                    cnt['newton'] += 1
+                    pred = (dxN, dxbar, lam)
+                    weak = weak + 1 if lam < 0.25 else 0
+                    if r <= tol:
+                        refine += 1
+                    X, o = acc['X_start'], acc
+                    if weak < 3:
+                        continue
+                pred = None
+                if r <= tol and acc is None and not drifting:
+                    break                 # residual converged; correction not reducible
+                # Newton failed (or three strongly damped steps in a row): pseudo-transient
+                # continuation (implicit time stepping of the slow modes, step delta periods),
+                # or more physical transient once the transient fallback is active
+                cnt['newton_fail'] += 1
+                weak = 0
+                s_g = measure_scales(o['ms'], o['F'])
+                g = global_residual(o, s_g)
+                g_retry = 0.1 * g
+                mode = fallback
+                delta = 1.0
+                ptc_best = g
+                ptc_stall = 0
+                continue
+            pred = None
+            if mode == 'picard':
+                pic, acc = driven_picard_trial(cnt, X, o, pic, pic_best, evaluate, failed, s_g)
+                if acc is None:
+                    mode = 'ptc'
+                    delta = 1.0
+                    ptc_best = g
+                    ptc_stall = 0
+                    continue
+                X, o = acc['X_start'], acc
+                ga = global_residual(o, s_g)
+                if ga < 0.9 * pic_best:
+                    pic_best = ga
+                    pic_stall = 0
+                else:
+                    pic_stall += 1
+                if ga <= g_retry or o['r'] <= tol:
+                    mode = 'newton'
+                elif pic_stall >= 15:
+                    mode = 'ptc'
+                    delta = 1.0
+                    ptc_best = ga
+                    ptc_stall = 0
+                continue
+            # ---- pseudo-transient continuation step
+            X, o, delta, ptc_best, ptc_stall, mode, to_picard = driven_ptc_trial(cnt, shoot, jac, evaluate,
+                failed, X, o, delta, ptc_best, ptc_stall, mode, g_retry, g, s_g)
+            if to_picard:
+                # implicit stepping does not make progress (Jacobian unreliable across the
+                # event-pattern changes): Anderson-accelerated period iteration
+                gp = global_residual(o, s_g)
+                mode = 'picard'
+                pic_best = gp
+                pic_stall = 0
+                g_retry = min(g_retry, 0.1 * gp)
+    finally:
+        tracked.tracking = False
+    return X, o, eN, hist, ehist, modes
+
+
+def polish_step(X, o, dxN, eN, s, tol, evaluate, jac, correction, failed, settled, hist, ehist, modes):
+    """one more full Newton step from a converged iterate (quadratic convergence: cheap digits; charge balance of
+    slow capacitors) when the correction is above 1e-3 tol; taken when the new iterate still passes the convergence
+    test and its correction is not larger in the globalisation measure (scales s of the step).  On a settled
+    pattern the quantities held along it are conserved only on its configurations: a polish step that leaves the
+    pattern is not taken.  Returns (X, o, eN)."""
+    if not eN > 1e-3 * tol:
+        return X, o, eN
+    try:
+        ot = evaluate(X + dxN, o['key_next'], o['gv0'], o['pss'], o['sp0'])
+        dxt, et = correction(ot, jac(ot), ot['F'])
+        same = (settled is None or settled.configs is None or
+                pattern_signature(ot, ot['pss'], ot['gv0'], ot['sp0']) == settled.sig)
+        if (len(ot['F']) == len(o['F']) and ot['r'] <= tol and et <= tol and not ot.get('drift', 0.0) > 0.0
+                and wnorm(dxt, s) <= wnorm(dxN, s) and same):
+            hist.append(ot['r'])
+            ehist.append(et)
+            modes.append('polish')
+            return ot['X_start'], ot, et
+    except PWLError as err_:
+        failed(err_)
+    return X, o, eN
+
+
+def local_newton(o, tol, max_iter, evaluate, jac, correction, failed, cnt, hist, ehist, modes, settled=None):
+    """Newton from the evaluated iterate o with full steps only, each of which must contract the correction,
+    theta = ||dxbar|| / ||dx|| <= LOCAL_CONTRACTION in the globalisation measure (the start lies in the region
+    where Newton converges to the orbit next to it); the convergence test and polish of the main iteration.
+    Returns (X, o, eN) at convergence, None when a step does not contract, raises an engine error, leaves the
+    discrete structure, or the residual drifts along a neutral direction."""
+    cnt['local'] += 1
+    X = o['X_start']
+    for _ in range(max(1, max_iter)):
+        dxN, eN = correction(o, jac(o), o['F'])
+        r = o['r']
+        hist.append(r)
+        ehist.append(eN)
+        modes.append('local')
+        if o.get('drift', 0.0) > 0.0:
+            return None
+        s = measure_scales(o['ms'], dxN)
+        if r <= tol and eN <= tol:
+            return polish_step(X, o, dxN, eN, s, tol, evaluate, jac, correction, failed, settled, hist, ehist,
+                               modes)
+        _, acc, _ = driven_newton_trial(jac, evaluate, correction, failed, X, o, dxN, s, local=True)
+        if acc is None:
+            return None
+        cnt['local_steps'] += 1
+        X, o = acc['X_start'], acc
+    return None
+
+
+def escape_start(J, X, X_seed, ms, held=None):
+    """(start state, side) for leaving an unstable orbit X with monodromy J: X + side ESCAPE_DISPLACEMENT d with d
+    the unstable direction (eigenvector of the multiplier of largest modulus, in the measure coordinates u = x / s,
+    s the class scales (1 where a class has none); with held quantities C on the invariant subspace C v = 0 as in
+    floquet_report; of a complex pair the real part after the phase that makes its largest component real and
+    positive) normalised to 1 in the globalisation measure; side +1 / -1 towards the start state X_seed of the solve
+    (+1 when orthogonal).  The branch of the unstable manifold the time evolution follows does not depend on the
+    displacement once it is in the linear neighbourhood of the orbit."""
+    X = np.asarray(X, float)
+    N_ = len(X)
+    s = np.array(ms, float)
+    s[~(s > 0.0)] = 1.0
+    Jm = np.asarray(J, float) * (s[None, :] / s[:, None])
+    Q = None
+    if held is not None and held.shape[0]:
+        p = held.shape[0]
+        Cs = np.zeros((p, N_))
+        Cs[:, :held.shape[1]] = held * s[None, :held.shape[1]]
+        Q = np.linalg.svd(Cs)[2][p:].T
+        Jm = Q.T @ Jm @ Q
+    mu, V = np.linalg.eig(Jm)
+    k = int(np.argmax(np.abs(mu)))
+    u = V[:, k] if Q is None else Q @ V[:, k]
+    j = int(np.argmax(np.abs(u)))
+    u = u * (np.conj(u[j]) / abs(u[j]))
+    du = np.real(u)
+    du = du / float(np.sqrt(np.dot(du, du) / N_))
+    side = -1 if float(np.dot((np.asarray(X_seed, float) - X) / s, du)) < 0.0 else 1
+    return X + side * ESCAPE_DISPLACEMENT * s * du, side
+
+
+def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, failed, subharmonic, pattern,
+                 n_states, search, trace, first_block=False):
+    """the orbit the time evolution from state reaches: plain periods, and before each block of EVOLVE_BLOCK of
+    them (first_block: after the first block, for a start next to an unstable orbit, where the local Newton would
+    return to it) a local Newton attempt (local_newton) from the evolved state; the first orbit it converges to
+    that is stable or neutral (orbit='any': any orbit) is the result.  An unstable orbit met on the way is passed
+    by (counted, search['met']).  Raises UnstableOrbitError when the budget of periods is spent or the period-end
+    states of a block have settled on a period-k pattern, k >= 2 (pattern(seq, last evaluation)); it names that
+    pattern.  Returns (X, o, eN)."""
+    hist, ehist, modes = trace
+    X, key, gv, pss, sp = state
+    used = 0
+    last = None
+    seq = []
+    attempt = not first_block
+    while True:
+        o = None
+        if attempt:
+            try:
+                o = evaluate(X, key, gv, pss, sp)
+            except PWLError as err_:
+                failed(err_)
+        attempt = True
+        if o is not None:
+            used += 1
+            last = o
+            res = local(o, hist, ehist, modes)
+            if res is not None:
+                fl = stability(res[1])
+                if orbit == 'any' or fl['stability'] != 'unstable':
+                    cnt['evolve'] += used
+                    return res
+                search['met'] += 1
+            X, key, gv, sp = o['X_end'], o['key_next'], o['gv_next'], o['sp_next']
+            pss = tuple((gi, v) for (_, gi, v, _) in o['pend_end'])
+        sub = pattern(seq, last) if len(seq) >= 16 else None
+        if used >= budget or sub is not None:
+            # the budget is spent, or the evolution has settled on a period-k pattern (k >= 2 periods: then it
+            # reaches no period-1 orbit)
+            cnt['evolve'] += used
+            sub = (sub[0], sub[1], len(seq)) if sub is not None else subharmonic(last)
+            err = UnstableOrbitError(
+                'steady state: no stable or neutral orbit reached by %d periods of time evolution %s%s -- '
+                "steady_state(orbit='any') returns the orbit Newton reaches whatever its stability%s"
+                % (used, ('from the unstable orbit left along its unstable direction (largest multiplier %.6g)'
+                          % search['left'][0]['mu_max']) if search['left'] else 'from the start state',
+                   ('; unstable orbits met on the way: %d' % search['met']) if search['met'] else '',
+                   ('; the transient approaches a period-%d pattern (%d-period residual %.1e after %d periods): '
+                    'steady_state(nper=%d)' % (sub[0], sub[0], sub[1], sub[2], sub[0]) if sub else '')))
+            err.unstable = list(search['left'])
+            err.subharmonic = sub[0] if sub else None
+            err.periods = used
+            raise err
+        seq = []
+        for _ in range(min(EVOLVE_BLOCK, budget - used)):
+            try:
+                X, key, gv, pss, sp = plain(X, key, gv, pss, sp)
+            except PWLError as err_:
+                if isinstance(err_, EventDensityError):
+                    raise                    # once per public call (EventDensityError)
+                failed(err_)
+                cnt['evolve'] += used
+                err = UnstableOrbitError(
+                    'steady state: no stable or neutral orbit reached: the time evolution %s raised %s after %d '
+                    'periods: %s' % ('from the unstable orbit left along its unstable direction (largest multiplier '
+                                     '%.6g)' % search['left'][0]['mu_max'] if search['left'] else 'from the start state',
+                                     type(err_).__name__, used, err_))
+                err.unstable = list(search['left'])
+                err.subharmonic = None
+                err.periods = used
+                raise err from err_
+            used += 1
+            seq.append((np.array(X, float)[:n_states], tuple(pss), np.asarray(gv, np.int8).tobytes()))
+        modes.append('evolve')
+
+
+def record_driven_solution(record, info, outcomes, shoot, policy, o, n, make_result, start, sampling,
+        validation):
+    x, kr, gr, p0, spr = start
+    Tp_, nsamp, now, t1, t_start = sampling
+    sym, org, sym_reject, sym_verdict = validation
+    if not record:
+        # (x0, key, info) at t = 0 as for record=True (the orbit is transferred from a shifted
+        # shooting origin; the discrete state at t = 0 is info['gv0'], 'pending', 'suppress')
+        outcomes.warn('steady state', info['stiffness'])
+        return x, kr, info
+    rec = Recorder(outcomes.sample_times(0.0, Tp_, nsamp))
+    rec.lazy = policy.lazy_recording or record == 'lazy'
+    ofin = shoot.propagate(x, 0.0, Tp_, kr, rec=rec, key_prev=kr, gv0=gr, pending0=p0, suppress0=spr)
+    info['cpu_record_s'] = now() - t1
+    info['cpu_total_s'] = now() - t_start
+    info['period_residual'] = float(np.max(np.abs(ofin['dx']) / o['sc'][:n])) if n else 0.0
+    info['stiffness'] = ofin['stiffness']
+    outcomes.warn('steady state', info['stiffness'])
+    if sym is not None and org['s'] == 0.0:
+        fb = sym_reject(sym_verdict(ofin['dx']))
+        if fb is not None:
+            return fb
+    res = make_result(rec, 'steady_state', info=info)
+    res.final_key = ofin['key']
+    res.key_start = kr
+    au = res.audit()
+    info['complementarity'] = au
+    if not au['ok']:
+        warnings.warn('steady state: diode complementarity violated on the recorded period '
+                      '(%s v_ak - vf = %.3g V at t = %s; %s i = %.3g A at t = %s%s) -- a state '
+                      'event was missed' % (au['v_diode'], au['v_excess'], au['v_t'],
+                                            au['i_diode'], -au['i_negative'], au['i_t'],
+                                            ('; %s conducts %.2e of its forward charge in the reverse '
+                                             'direction' % (au['reverse_diode'], au['reverse_charge'])
+                                             if au.get('reverse_charge', 0.0) > 1e-6 else '')))
+    return res
+
+
+def iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_jac, policy, section, net,
+        hist, ehist, seed, limits):
+    X, key, gv, pss, sp = seed
+    tol, max_iter, max_transient, verbose = limits
+    tracked.tracking = True
+    try:
+        def ev(XX, kk, gg, ps_, sp):
+            oo = evaluate_section_return(tracked, n, run_sec, cnt, discrete, nper, shoot, XX, kk, gg, ps_, sp)
+            # r of the equations the bordered system solves (held_residual)
+            oo['conserved'] = hold(oo)
+            oo['cons_x'] = shoot.constraint_rows(oo['key_start'])
+            oo['r'], oo['r_held'] = held_residual(oo['F'], oo['sc'], oo['conserved'], oo['cons_x'])
+            return oo
+
+        def jac_of(oo):
+            if oo['J'] is None:
+                oo['J'] = fd_jac(oo)
+                cnt['fd'] += 1
+            return oo['J']
+
+        graph = conservation_graph(net)
+        x_user = np.array(X[:n], float)       # the seed: the user's state after transient periods (they conserve)
+        held = cnt.setdefault('held', {})     # reported as info['conserved']
+
+        def hold(oo):
+            return held_quantities(graph, oo['x_start'], x_user, n, held)
+
+        def corr(oo, J, F=None, at=None):
+            """Newton correction dx = (I - J)^-1 F of oo (F: another residual with the same
+            Jacobian, the simplified correction of the line search, at: its trial) and its scaled norm;
+            conserved quantities held """
+            F_ = oo['F'] if F is None else F
+            dx_, _ = shoot.correction(J, F_, oo['key_start'], sc=oo['sc'], conserved=(oo if at is None else at)['conserved'])
+            return dx_, (float(np.max(np.abs(dx_) / oo['sc'])) if len(dx_) else 0.0)
+
+        eng = dict(n=0, last=None)
+
+        def failed(err_):
+            """an engine error of a trial evaluation (a rejected step), counted for the
+            ConvergenceError (as in steady_state)"""
+            eng['n'] += 1
+            eng['last'] = '%s: %s' % (type(err_).__name__, str(err_)[:240])
+
+        def subharmonic(o_list):
+            return diagnose_section_subharmonic(policy, n, run_sec, tol, nper, o_list)
+
+        def not_converged(what):
+            return section_convergence_error(o_phys, o_best, o, subharmonic, eng, nper, hist, what)
+
+        o = ev(X, key, gv, pss, sp)
+        o_best = o
+        o_phys = None             # evaluation right after the last block of plain transient periods
+        X = o['X_start']
+        it = 0
+        refine = 0
+        weak = 0
+        polish = True
+        tr_left = max_transient
+        blk = 25
+        e = float('nan')
+        while True:
+            r = o['r']
+            if r < o_best['r']:
+                o_best = o
+            try:
+                J = jac_of(o)
+                dx, e = corr(o, J)
+            except PWLError as err_:
+                failed(err_)
+                J, dx, e = None, None, float('nan')
+            hist.append(r)
+            ehist.append(e)
+            if verbose:
+                print('  newton %2d residual %.3e  error %.3e  T = %.9g' % (it, r, e, o['t']))
+            if r <= tol and (dx is None or e <= tol):
+                # polish: one more Newton step when it does not make things worse
+                if dx is not None and e > 1e-3 * tol and polish and refine < 8:
+                    polish = False
+                    try:
+                        ot = ev(X + dx, o['key'], o['gv0'], o['pss'], o['sp0'])
+                        if len(ot['F']) == len(o['F']):
+                            _, et = corr(ot, jac_of(ot))
+                            if ot['r'] <= r and et <= e:
+                                o, X, e = ot, ot['X_start'], et
+                                hist.append(ot['r'])
+                                ehist.append(et)
+                    except PWLError as err_:
+                        failed(err_)
+                break
+            if r <= tol and refine >= 6 and not drifting:
+                break                     # correction not reducible further (estimate kept)
+            if it >= max_iter:
+                raise not_converged('iteration limit')
+            it += 1
+            acc, lam = section_newton_trial(dx, X, o, ev, corr, failed, J, r, e)
+            if acc is not None:
+                cnt['newton'] += 1
+                weak = weak + 1 if lam < 0.25 else 0
+                if r <= tol:
+                    refine += 1
+                o, X = acc, acc['X_start']
+                if weak < 3:
+                    continue
+                if o['r'] <= tol:
+                    # residual converged, correction reducible only by strongly damped steps:
+                    # keep the estimate (no physical periods: they would leave an unstable orbit)
+                    try:
+                        _, e = corr(o, jac_of(o))
+                    except PWLError:
+                        e = float('nan')
+                    hist.append(o['r'])
+                    ehist.append(e)
+                    break
+            elif r <= tol:
+                break                     # residual converged; correction not reducible
+            # Newton failed (or three strongly damped steps in a row): plain Poincare periods
+            # (physical transient) in growing blocks, then Newton again
+            cnt['newton_fail'] += 1
+            weak = 0
+            if tr_left <= 0:
+                raise not_converged('transient budget')
+            blk, tr_left, o, o_phys, X = section_transient_recovery(blk, tr_left, o, run_sec, ev, cnt)
+    finally:
+        tracked.tracking = False
+    return X, o, e
+
+
+def record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outcomes, discrete, shoot,
+        policy, make_result, history, sampling):
+    hist, ehist, cnt = history
+    now, t_start, sj0, tol, record, nsamp, t_max, si, nper, orbit = sampling
+    Tp = o['t']
+    info = dict(iterations=len(hist) - 1, residual=hist[-1], history=hist, period=Tp,
+                error_estimate=e, error_history=ehist,
+                cpu_s=now() - t_start, configs=outcomes.configuration_count(),
+                pending=discrete.pending_names(X[n:], o['pss']),
+                gv0=dict(zip(net.gate_names, [int(v) for v in o['gv0']])),
+                structure_changes=cnt['struct'], picard_periods=cnt['picard'],
+                fd_jacobians=cnt['fd'], newton_steps=cnt['newton'],
+                newton_failures=cnt['newton_fail'], key=tuple(o['key']),
+                conserved=sorted(cnt.get('held', {}).items()),
+                conserved_residual=float(o.get('r_held', 0.0)),
+                conserved_rounding=float(o.get('stiffness_span', 0.0)),
+                suppress=sorted(set(triggers[f[1]].name for f in o['sp0'])),
+                start_jumps=instrument.stats.get('start_jumps', 0) - sj0, nper=nper,
+                stiffness=o.get('stiffness', 0.0))
+    # the part of F removed from r must be rounding (else ConvergenceError)
+    check_conserved_residual(info['conserved_residual'], info['conserved_rounding'], tol,
+                             sorted(cnt.get('held', {})), 'autonomous steady state')
+    if e == e and e > max(1e3 * tol, 1e-6):
+        warnings.warn('autonomous steady state: residual %.2e converged but the Newton error '
+                      'estimate is %.2e (non-smooth Poincare map)' % (hist[-1], e))
+    if o.get('J') is not None:
+        # the Poincare map's monodromy (the phase direction is projected out by the section)
+        info['floquet'] = floquet_report(np.asarray(o['J']), o['sc'], shoot.products)
+        if orbit == 'stable' and info['floquet']['stability'] == 'unstable':
+            err = UnstableOrbitError(
+                'autonomous steady state: the orbit Newton reached is unstable (largest Floquet multiplier |mu| = '
+                '%.6g): a solution of the periodic equations that a transient leaves -- '
+                "steady_state_autonomous(orbit='any') returns it; a transient from the start state shows where the "
+                'circuit goes' % info['floquet']['mu_max'])
+            err.unstable = [dict(mu_max=info['floquet']['mu_max'], mu_top=info['floquet']['mu_top'],
+                                 x0=np.array(X[:n], float), period=Tp)]
+            err.subharmonic = None
+            err.periods = 0
+            raise err
+    if not record:
+        return X[:n], Tp, info
+    rec = Recorder(outcomes.sample_times(0.0, Tp, nsamp, T=Tp))
+    rec.lazy = policy.lazy_recording or record == 'lazy'
+    p0 = [(t_, gi, v) for t_, (gi, v) in zip(X[n:], o['pss'])]
+    ofin = shoot.propagate(X[:n], 0.0, t_max, o['key'], rec=rec, gv0=o['gv0'], section=si,
+                     pending0=p0, suppress0=o['sp0'], nsec=nper)
+    info['stiffness'] = ofin['stiffness']
+    outcomes.warn('autonomous steady state', info['stiffness'])
+    res = make_result(rec, 'autonomous', info=info)
+    res.T = Tp
+    res.key_start = ofin['key_start']
+    res.final_key = ofin['key']
+    return res

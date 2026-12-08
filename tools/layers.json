@@ -1,0 +1,6 @@
+{
+  "errors": 0, "kernels": 0, "netlist": 1, "mna": 2,
+  "config": 3, "events": 4, "integrate": 5, "periodic": 6,
+  "symmetry": 6, "homotopy": 7, "record": 3, "result": 4,
+  "ac": 3, "sweep": 8, "simulator": 9, "instrument": "instrument"
+}

@@ -1,0 +1,119 @@
+"""The Jacobian of the period map at simultaneous switchings.
+
+Simultaneous transitions at one instant are composed over all their orders (integrate.compose_simultaneous): along
+each order the product of the single saltation matrices, each step's time gradient taken in the configuration it
+leaves.  Where the guards do not interact (switching one does not change the rate of the other's guard, and the flow
+changes add up) every order gives the same product: the derivative of the map.  Where they interact, the period map
+has a kink on the set where their times coincide; each order's product is the exact derivative on its side (at a tie
+an element of the generalized Jacobian) and the realized order is the side the trajectory is on: Newton uses the
+realized order's exact sensitivity.  Finite differences remain only where no exact sensitivity exists (an
+inadmissible order, a tangent guard, an action without a time gradient).
+
+Case: the pump-orbit witness (three-stage charge pump, tests/witness/core.py pump; KCL fixes 1 mC per diode
+and period, the independent Radau reference gives a top crest of 11.7802217686 V).  Its orbit has simultaneous diode
+transitions whose guards interact (kappa up to 1e6): no finite-difference Jacobian on either backend, the same orbit.
+
+Another engine: PYTHONPATH=<source tree>/src.
+
+usage: python -B -m tests.core.test_simultaneous_jacobian"""
+from __future__ import annotations
+
+import os
+import sys
+
+for _v in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
+    os.environ[_v] = '1'
+
+import pwlsim as P  # noqa: E402
+import pwlsim.integrate as I  # noqa: E402
+
+INF = float('inf')
+CREST, CREST_TOL = 11.7802217686, 2e-8          # the witness target and tolerance
+CHARGE, CHARGE_TOL = 0.001, 1e-12
+
+
+def pump():
+    c = P.Circuit()
+    c.V("E", "plus", 0, 2.)
+    c.V("N", 0, "minus", 2.)
+    for name, rail in (("H", "plus"), ("Z", "0"), ("B", "minus")):
+        c.SW(name, rail, "rail", 0., INF, gate=name)
+    c.R("sourceR", "rail", "drive", 0.0025)
+    c.C("Cdrive", "drive", 0, 0.1)
+    for j in range(1, 4):
+        p_, s = f"p{j}", f"s{j}"
+        a, b = ("drive", "0") if j == 1 else (f"p{j-1}", f"s{j-1}")
+        c.C(f"P{j}", p_, a, 0.1)
+        c.C(f"S{j}", s, b, 0.1)
+        c.D(f"clamp{j}", b, p_, 0., 0.025 / (100 * 0.1 * 200), INF)
+        c.D(f"transfer{j}", p_, s, 0., 0.025 / (100 * 0.1 * 200), INF)
+    c.I("J", "sink", 0, 0.001 / 0.15)
+    c.SW("draw", "s3", "sink", 0., INF, gate="draw")
+    c.SW("bypass", 0, "sink", 0., INF, gate="bypass")
+    gates = {"H": [(0.1, 0.125)], "B": [(0.6, 0.625)], "Z": [(0., 0.1), (0.125, 0.6), (0.625, 1.)],
+             "draw": [(0.30, 0.45)], "bypass": [(0., 0.30), (0.45, 1.)]}
+    seed = {f"{kind}{j}": 0.9 * (2. if kind == "P" and j == 1 else 4.) for kind in ("P", "S") for j in range(1, 4)}
+    return c, gates, seed
+
+
+def _solve(backend):
+    c, gates, seed = pump()
+    sim = P.Simulator(c, 1., gates, steps=24, backend=backend)
+    # the direct Newton path (no settling phases): the Jacobian at the kinks
+    # is what is tested here, on the iterates both backends visit
+    if hasattr(sim, 'steady_start'):
+        sim.steady_start = 'direct'
+    r = sim.steady_state(x0=seed)
+    other = 'cpp' if backend == 'python' else 'python'
+    assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % backend
+    return r
+
+
+def test_no_difference_jacobian():
+    """both backends: the orbit with its simultaneous transitions is solved with exact sensitivities only (no
+    finite-difference Jacobian), to the witness's crest and charge, the two backends on the same orbit; the Python
+    backend shows that the realized-order path was taken (compositions whose orders disagree)"""
+    seen = {'one-sided': 0}
+    orig = I.record_composition
+
+    def counting(run_state, Jz, status):
+        if status == 'one-sided':
+            seen['one-sided'] += 1
+        return orig(run_state, Jz, status)
+
+    I.record_composition = counting
+    try:
+        out = {}
+        for be in ('python', 'cpp'):
+            r = _solve(be)
+            info = r.info
+            crest = r.peak("v(s3)")["max"]
+            charge = r.integral("transfer3.i")
+            assert info.get('fd_jacobians') == 0, '%s: %r finite-difference Jacobian(s)' % (be, info.get('fd_jacobians'))
+            assert abs(crest - CREST) <= CREST_TOL, '%s: crest %r' % (be, crest)
+            assert abs(charge - CHARGE) <= CHARGE_TOL, '%s: charge %r' % (be, charge)
+            out[be] = (crest, info.get('iterations'))
+    finally:
+        I.record_composition = orig
+    assert seen['one-sided'] > 0, 'the case did not exercise a kink (no composition with disagreeing orders)'
+    assert abs(out['python'][0] - out['cpp'][0]) <= 1e-9 * CREST, out
+    print('[PASS] simultaneous transitions with a kink: no finite-difference Jacobian, crest %r / %r, iterations %r / %r'
+          ' (python / cpp), %d kink compositions' % (out['python'][0], out['cpp'][0], out['python'][1], out['cpp'][1],
+                                                    seen['one-sided']))
+
+
+def main():
+    failed = 0
+    for test in (test_no_difference_jacobian,):
+        try:
+            test()
+        except AssertionError as e:
+            failed += 1
+            print('[FAIL] %s: %s' % (test.__name__, e))
+    if failed:
+        raise SystemExit(1)
+    print('ALL SIMULTANEOUS-JACOBIAN TESTS PASSED.')
+
+
+if __name__ == '__main__':
+    main()

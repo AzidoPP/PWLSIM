@@ -1,0 +1,7 @@
+* Four-element reduction of a blocked rectifier's leakage-voltage moment
+Vdrive p 0 1
+La p n 25u IC=.5
+Lb n 0 25u IC=.5
+Rleak n 0 10meg
+.tran 10u
+.end

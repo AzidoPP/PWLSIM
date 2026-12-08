@@ -1,0 +1,379 @@
+Plecs {
+  Name          "xv_sensed_current"
+  Version       "4.7"
+  CircuitModel  "ContStateSpace"
+  StartTime     "0"
+  TimeSpan      "0.001"
+  Solver        "radau"
+  RelTol        "1e-10"
+  AbsTol        "-1"
+  Refine        "1"
+  InitialState  "1"
+  ZCStepSize    "1.0000000000000001e-09"
+  TurnOnThreshold "0"
+  Terminal {
+    Type          Output
+    Index         "1"
+  }
+  Terminal {
+    Type          Output
+    Index         "2"
+  }
+  Terminal {
+    Type          Output
+    Index         "3"
+  }
+  Schematic {
+    Location      [0, 53; 3475, 1250]
+    ZoomFactor    1
+    SliderPosition [0, 0]
+    ShowBrowser   off
+    BrowserWidth  100
+    Component {
+      Type          Ammeter
+      Name          "Am_vsen"
+      Show          on
+      Position      [150, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          DCVoltageSource
+      Name          "vsen"
+      Show          on
+      Position      [335, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "V"
+        Value         "0.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          DCCurrentSource
+      Name          "ictrl"
+      Show          on
+      Position      [520, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "I"
+        Value         "2.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          DCVoltageSource
+      Name          "v1"
+      Show          on
+      Position      [705, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "V"
+        Value         "8.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ammeter
+      Name          "Am_w1"
+      Show          on
+      Position      [890, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Resistor
+      Name          "w1_roff"
+      Show          on
+      Position      [1075, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "R"
+        Value         "9.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Mosfet
+      Name          "w1"
+      Show          on
+      Position      [1260, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Ron"
+        Value         "1.125"
+        Show          off
+      }
+      Parameter {
+        Variable      "s_init"
+        Value         "0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Resistor
+      Name          "r1"
+      Show          on
+      Position      [1445, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "R"
+        Value         "3.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Relay
+      Name          "aux9"
+      Show          on
+      Position      [1630, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "OnSwitchValue"
+        Value         "1.25"
+        Show          off
+      }
+      Parameter {
+        Variable      "OffSwitchValue"
+        Value         "0.75"
+        Show          off
+      }
+      Parameter {
+        Variable      "OnOutputValue"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "OffOutputValue"
+        Value         "0"
+        Show          off
+      }
+      Parameter {
+        Variable      "InitialState"
+        Value         "1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Voltmeter
+      Name          "aux10"
+      Show          on
+      Position      [1815, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Output
+      Name          "aux11"
+      Show          on
+      Position      [2000, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Output
+      Name          "aux12"
+      Show          on
+      Position      [2185, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "2"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Voltmeter
+      Name          "aux13"
+      Show          on
+      Position      [2370, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Output
+      Name          "aux14"
+      Show          on
+      Position      [2555, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "3"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ground
+      Name          "aux15"
+      Show          on
+      Position      [2740, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "Am_vsen"
+      SrcTerminal   1
+      DstComponent  "ictrl"
+      DstTerminal   2
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "Am_vsen"
+      SrcTerminal   2
+      DstComponent  "vsen"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "vsen"
+      SrcTerminal   2
+      Branch {
+        DstComponent  "ictrl"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "v1"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "r1"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "aux10"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "aux15"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "v1"
+      SrcTerminal   1
+      Branch {
+        DstComponent  "Am_w1"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "aux13"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "Am_w1"
+      SrcTerminal   2
+      Branch {
+        DstComponent  "w1_roff"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "w1"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "w1_roff"
+      SrcTerminal   2
+      Branch {
+        DstComponent  "w1"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "r1"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "aux10"
+        DstTerminal   1
+      }
+      Branch {
+        DstComponent  "aux13"
+        DstTerminal   2
+      }
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "Am_vsen"
+      SrcTerminal   3
+      DstComponent  "aux9"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux9"
+      SrcTerminal   2
+      DstComponent  "w1"
+      DstTerminal   3
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux10"
+      SrcTerminal   3
+      DstComponent  "aux11"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "Am_w1"
+      SrcTerminal   3
+      DstComponent  "aux12"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "aux13"
+      SrcTerminal   3
+      DstComponent  "aux14"
+      DstTerminal   1
+    }
+  }
+}

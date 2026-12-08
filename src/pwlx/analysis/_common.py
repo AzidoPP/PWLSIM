@@ -1,0 +1,299 @@
+"""Shared containers and simulator adapters for public analyses.
+
+The analysis layer deliberately keeps the numerical engine objects intact.  A
+result object owns the raw engine result and adds named metadata so callers can
+move between exact engine quantities and analysis-level tables without copying
+waveforms.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import copy
+import math
+from typing import Any, Iterable, Mapping
+
+import numpy as np
+import pwlsim as P
+
+
+def as_simulator(system, *, period=None, gates=None, simulator_options=None):
+    """Return ``(simulator, circuit)`` for a Simulator or Circuit.
+
+    A bare circuit has no time base in the netlist API.  A one-second period
+    is used for static analyses, and callers doing dynamic work should supply
+    a real period.  Existing simulators are returned without modification.
+    """
+    if isinstance(system, P.Simulator):
+        return system, system.ckt
+    if hasattr(system, "ckt") and isinstance(system.ckt, P.Circuit):
+        return system, system.ckt
+    if isinstance(system, P.Circuit):
+        options = dict(simulator_options or {})
+        return P.Simulator(system, 1.0 if period is None else float(period), gates or {}, **options), system
+    raise TypeError("analysis expects a pwlsim.Circuit or pwlsim.Simulator")
+
+
+def source_values(circuit):
+    return {e.name: float(e.val) for e in circuit.elements if e.kind in ("V", "I")}
+
+
+def switch_gates(circuit):
+    names = []
+    for element in circuit.elements:
+        if element.kind == "SW":
+            gate = element.p.get("gate", element.name)
+            if gate not in names:
+                names.append(gate)
+    return tuple(names)
+
+
+def switch_states(result):
+    """Map switching element names to the state of the first recorded piece."""
+    if not getattr(result, "pieces", None):
+        return {}
+    key = result.piece_configuration(result.pieces[0]).key
+    sim = result.sim
+    out = {}
+    for i, element in enumerate(sim.net.sw_el):
+        out[element.name] = bool(key[i])
+    offset = len(sim.net.sw_el)
+    for i, element in enumerate(sim.net.d_el):
+        out[element.name] = bool(key[offset + i])
+    return out
+
+
+@dataclass
+class AnalysisResult:
+    """Common result wrapper.
+
+    ``raw`` is usually ``pwlsim.Result`` or ``pwlsim.ACResult``.  Attribute
+    access and item access are delegated, preserving the complete engine API.
+    """
+
+    raw: Any
+    name: str = "analysis"
+    scalars: dict[str, Any] = field(default_factory=dict)
+    waveforms: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __getattr__(self, name):
+        raw = object.__getattribute__(self, "raw")
+        return getattr(raw, name)
+
+    def __getitem__(self, key):
+        return self.raw[key]
+
+    @property
+    def result(self):
+        return self.raw
+
+    def wave(self, expr, events=True):
+        if hasattr(self.raw, "wave"):
+            return self.raw.wave(expr, events=events)
+        return self.waveforms[expr]
+
+    def measure(self, operation, *args, **kwargs):
+        from .measure import measure
+        return measure(self.raw, operation, *args, **kwargs)
+
+    def summary(self, exprs=()):
+        if hasattr(self.raw, "summary"):
+            return self.raw.summary(exprs)
+        lines = [f"{self.name} result"]
+        lines.extend(f"  {k}: {v}" for k, v in self.scalars.items())
+        return "\n".join(lines)
+
+
+@dataclass
+class RunResult:
+    """A sequence of contiguous transient results.
+
+    Engine results remain available in ``results``.  ``wave`` joins their
+    sampled traces and removes duplicate continuation endpoints.
+    """
+
+    results: tuple[Any, ...]
+    name: str = "transient"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.results = tuple(self.results)
+        if not self.results:
+            raise ValueError("at least one transient result is required")
+
+    @property
+    def raw(self):
+        return self.results[-1]
+
+    @property
+    def final(self):
+        return self.results[-1]
+
+    @property
+    def t0(self):
+        return self.results[0].t0
+
+    @property
+    def t1(self):
+        return self.results[-1].t1
+
+    @property
+    def span(self):
+        return self.t1 - self.t0
+
+    @property
+    def events(self):
+        return tuple(event for result in self.results for event in result.events)
+
+    def __getattr__(self, name):
+        return getattr(self.raw, name)
+
+    def wave(self, expr, events=True):
+        times, values = [], []
+        for index, result in enumerate(self.results):
+            t, y = result.wave(expr, events=events)
+            if index and len(t):
+                keep = t > self.results[index - 1].t1
+                t, y = t[keep], y[keep]
+            times.append(t)
+            values.append(y)
+        return (np.concatenate(times) if times else np.empty(0),
+                np.concatenate(values) if values else np.empty(0))
+
+    def samples(self, expr):
+        return self.wave(expr, events=False)
+
+    def average(self, expr):
+        from .measure import average
+        return average(self, expr)
+
+    def rms(self, expr):
+        from .measure import rms
+        return rms(self, expr)
+
+
+@dataclass
+class DCResult:
+    """All admissible static branches found by ``dc_operating_point``."""
+
+    solutions: tuple[Any, ...]
+    gates: tuple[Mapping[str, int], ...]
+    values: tuple[dict[str, float], ...]
+    selected: int = 0
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def raw(self):
+        return self.solutions[self.selected]
+
+    @property
+    def result(self):
+        return self.raw
+
+    def __getattr__(self, name):
+        return getattr(self.raw, name)
+
+    def __iter__(self):
+        return iter(self.solutions)
+
+    def branch(self, index):
+        return self.solutions[index]
+
+
+@dataclass
+class DCSweepResult:
+    parameter: str
+    values: np.ndarray
+    forward: tuple[Any, ...]
+    reverse: tuple[Any, ...]
+    forward_measurements: dict[str, np.ndarray]
+    reverse_measurements: dict[str, np.ndarray]
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def hysteresis(self):
+        return {name: (self.forward_measurements[name], self.reverse_measurements[name])
+                for name in self.forward_measurements}
+
+
+@dataclass
+class ACResult:
+    """Analysis-level view of a fixed-configuration or periodic AC result."""
+
+    raw: Any
+    frequencies: np.ndarray
+    transfers: dict[str, np.ndarray] = field(default_factory=dict)
+    poles: np.ndarray | None = None
+    zeros: np.ndarray | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __getattr__(self, name):
+        return getattr(self.raw, name)
+
+    @property
+    def f(self):
+        return self.frequencies
+
+    def transfer(self, output, source):
+        if hasattr(self.raw, "transfer"):
+            return self.raw.transfer(output, source)
+        return self.transfers[(source, output)]
+
+    def magnitude(self, output, source):
+        return np.abs(self.transfer(output, source))
+
+    def phase(self, output, source, degrees=True):
+        value = np.unwrap(np.angle(self.transfer(output, source)))
+        return np.rad2deg(value) if degrees else value
+
+    def bode(self, output, source):
+        gain = self.transfer(output, source)
+        return 20.0 * np.log10(np.maximum(np.abs(gain), np.finfo(float).tiny)), np.rad2deg(np.unwrap(np.angle(gain)))
+
+    def impedance(self, source):
+        return self.raw.zin(source)
+
+
+def clone_circuit(circuit):
+    """Clone a Circuit through its public element constructors."""
+    out = P.Circuit(circuit.title)
+    for e in circuit.elements:
+        if e.kind == "R":
+            out.R(e.name, e.n1, e.n2, e.val)
+        elif e.kind == "C":
+            out.C(e.name, e.n1, e.n2, e.val, v0=e.p.get("v0", 0.0))
+        elif e.kind == "CQ":
+            out.CQ(e.name, e.n1, e.n2, e.val, v0=e.p.get("v0", 0.0))
+        elif e.kind == "L":
+            out.L(e.name, e.n1, e.n2, e.val, i0=e.p.get("i0", 0.0))
+        elif e.kind == "K":
+            out.K(e.name, e.p["lnames"], e.val)
+        elif e.kind == "XF":
+            out.XF(e.name, e.val)
+        elif e.kind == "V":
+            out.V(e.name, e.n1, e.n2, e.val)
+        elif e.kind == "I":
+            out.I(e.name, e.n1, e.n2, e.val)
+        elif e.kind == "SW":
+            out.SW(e.name, e.n1, e.n2, e.p["ron"], e.p["roff"], e.p.get("gate"))
+        elif e.kind == "D":
+            out.D(e.name, e.n1, e.n2, e.p["vf"], e.p["ron"], e.p["roff"], e.p.get("tau"), e.p.get("q0", 0.0))
+        else:
+            raise TypeError(f"cannot clone unsupported element kind {e.kind}")
+    return out
+
+
+def initial_state_for(sim, initial):
+    if initial is None:
+        return None
+    if isinstance(initial, Mapping):
+        return dict(initial)
+    return np.asarray(initial, dtype=float)
+
+
+def finite_scalar(value, name):
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite")
+    return value

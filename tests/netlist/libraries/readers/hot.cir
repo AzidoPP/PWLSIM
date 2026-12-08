@@ -1,0 +1,6 @@
+.lib "../device.lib" hot
+V1 bus 0 3
+S1 bus a enable contact
+Xj a 0 junction area=2
+.pwl_gates enable 1
+.tran 1u

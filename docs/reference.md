@@ -1,0 +1,181 @@
+# pwlsim engine reference
+
+Numerical method, settings and limits of the engine package; the layers of `pwlx` document themselves in
+`src/pwlx/<layer>/README.md`.
+
+## The engine (`pwlsim/`)
+
+`pwlsim` simulates piecewise-linear circuits exactly: inside an interval of fixed configuration the state follows
+z' = M z with the exact matrix exponential; state events are located on the exact solution; integrals, averages,
+rms values, Fourier coefficients and peaks are exact per piece.  Two backends with the same rules: the Python layers
+(`pwlsim/*.py`) and the C++ core (`pwlsim/_native/pwlsim_core.dll` / `libpwlsim_core.so`, sources `cpp/`, built by `build.ps1` / `build.sh`); the
+backend is chosen per Simulator (`backend='cpp' | 'python'`, `PWLSIM_BACKEND`), `sim.backend_stats()` reports a
+Python path taken.
+
+- Elements: R, L, C, PWL capacitors q(v) (`CQ`), ideal transformers, ideal switches with gate schedules, diodes
+  (vf, ron, roff; optional stored charge tau), MOSFET macro (`Circuit.mosfet`), core controlled sources E / G / F / H
+  (linear control expressions), linear blocks (`LTI`, `TF`, `Integrator`), time-varying sources (`Sine`, `Pulse`,
+  `PWL`, `Exp`, carriers, `Tabulated`, ...) as generator states with their own event stream, triggers on outputs.
+- Segment elements (`pwlsim/segments.py`): `PWLMap`, `Limiter`, `PWLR`, `LQ` (flux-defined PWL inductor): every
+  breakpoint is one complementarity pair of the configuration solver (an ideal pair behind 1 ohm driven by the input
+  minus the breakpoint), so segment changes are configuration changes for the event search, the periodic solver and
+  the linearisation; the same networks are registered devices (netlist X cards 'pwlr', 'pwlmap', 'limiter', 'lq', and
+  the PWL FETs 'nmos_sat' / 'pmos_sat' / 'njfet' / 'pjfet' in pwlx.devices.library: ramps of v_gs for the saturation
+  current, the channel a resistor in series with two current-limiting ideal pairs).  Mode blocks: `RateLimiter` and
+  `Integrator(..., lower, upper)` are block states whose modes (tracking / slewing, free / at a limit) are positions
+  of the configuration key, decided by the instantaneous solver, located by the event search (both backends); X cards
+  'ratelimiter', 'clampint', netlist cards SLEW and INTEG with LO / HI (the tool writers: PLECS Rate Limiter /
+  Integrator with limits, a relaxed state for ngspice and SIMPLIS).
+- Discrete layer (`pwlsim/discrete.py`, `cpp/src/discrete.cpp`): clocks (bits with their own period, part of the
+  orbit), sampled blocks with held registers (state kind 'H': `DiscreteLTI`, `DiscreteTF`, `ZOH`, `UnitDelay`, `FIR`,
+  `MovingAverage`, `Quantizer`, `ADC`, `DiscretePID`; computation delay), comparators writing a bit, the logic network
+  (`Logic` gates, mux, lut, `FlipFlop` D / JK / T / SR, `Latch`, `Counter`, `OneShot`, `DeadTime`; transport and
+  inertial delays) and `LogicSource` (a bit-driven output stage).  Bits are entries of the gate vector (part of a
+  periodic orbit's discrete signature); a register write is an input jump with its exact Jacobian; a zero-delay
+  logic loop is refused (`LogicLoopError`).  One instant applies its scheduled changes (source events, edges,
+  delayed actions, the register writes they clock) together before the comparators and the logic act on them;
+  what the logic causes follows as later rounds of the instant (module docstring of `pwlsim/discrete.py`).
+- The configuration at an instant (`lcp.py`, `cpp/src/lcp.cpp`): every diode is a complementarity pair; a candidate
+  configuration is consistent when each pair's basic variable (on-state current, or vf - v off) is lexicographically
+  non-negative along the candidate's own trajectory (value, then derivatives up to the state dimension, with the zero
+  bands of the instant); a least-index criss-cross in configuration space finds it; state jumps (impulsive charge /
+  flux redistribution) are entered only at a run start or a source step and only with impulses in the conducting
+  direction; non-unique configurations of active networks raise `NonUniqueConfigError`, undecidable instants
+  `ConsistencyError`; counters in `sim.stats['lcp']`.
+- Ideal loops and cut-sets: each configuration is propagated in its minimal coordinates (no drift off the
+  constraint manifold); conserved quantities (floating node groups, inductor loops) are held at the user's value in
+  periodic steady state (`info['conserved']`).
+- Periodic steady state: Newton shooting with the exact monodromy (simultaneous transitions composed over their
+  orders), optional settled-pattern start (`steady_start`), continuation (`homotopy=`), autonomous orbits
+  (`steady_state_autonomous`), sources with their own period (`nper`).  Held registers are converged when their period
+  residual is within the arithmetic rounding of their own map (an exact fixed point of the discrete map); registers
+  circulating in a ring (a block without input whose update copies its registers in a cycle: every code word is
+  periodic) are held at their declared values like conserved quantities (`info['conserved']`, 'register ...').
+- Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
+  `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
+  element, card, device parameter or run argument: the rules of `pwlsim/validate.py`, applied where the input enters
+  its layer, the same on both backends; a `ValueError` as well).
+- Open engine items: `STATUS.md` in the engine worktree.
+
+## Precision profiles of the output extras
+
+The trajectory, events and steady states never depend on the profile; only queried outputs do (`pwlsim/options.py`).
+Profile 'full' (the default; every suite sets it for itself) gives the 1e-9 contract of the analytic suite.  Profile
+'search' (`PWLSIM_EXTRAS=search`, `sim.set_extras('search')`) switches three refinements off; measured on the analytic
+cases that need them (relative to the case scale):
+
+| switch off | what changes | measured deviation |
+|---|---|---|
+| `refine_moments` | integrals / means / rms / products of outputs that cancel (terms > 32 x value) are the plain product with the piece moments | grows with the cancellation: 4e-9 at a 2^-24 small-signal current under its bias, 1.9e-4 at 2^-40; 2.4e-7 .. 3.5e-5 on nearly equal lossless modes; 1e-9 .. 7e-9 on charge-pump diode charges |
+| `refine_samples` | samples / values of cancelling outputs are the plain row . state product | same order as the moments of the same output |
+| `exact_peaks` | `Result.peak` / extrema from the samples (largest samples refined between their neighbours) | exact where the samples resolve every turn; a sampling commensurate with an oscillation aliases: one sample per turn of cos(t + pi/3) reads 0.5 as minimum and maximum (analytic cases results/peak-sampled-*) |
+
+## Numerical constants of the engine
+
+Classes: **arith** = arithmetic error bound (k eps x a computed magnitude), derived; **tol** = tolerance on a value or a
+time (a band inside which two cases are treated alike), a result can move with it; **param** = documented model /
+solver parameter the caller can set (Simulator attribute or package tunable); **budget** = resource limit (memory,
+count), changes time or memory only; **diag** = diagnostic limit that turns a run into an error.
+
+| Name | Where (Python / C++) | Value | Decides | Result depends? | Class |
+|---|---|---|---|---|---|
+| `alg_mb` / `PWLSIM_ALG_MB` | simulator.py, config.cpp `trim` | 256 MB (the C++ `CacheOptions` default 128 MB is overwritten from the Simulator) | when the configuration cache is cleared at a public call | time / memory only (configuration numbers stay unique across clears) | budget |
+| `cache_mb` / `PWLSIM_CACHE_MB`, `cpp_cache_mb` / `PWLSIM_CPP_CACHE_MB` | simulator.py, config.cpp `evict_dyn_locked` | 384 / 192 MB | propagator (Dyn) eviction | no (a Dyn is rebuilt identically) | budget |
+| `max_same` | simulator.py, integrate.cpp run_core | 60 | re-entries of a configuration within one event cluster before ChatteringError (the message says whether the cluster is one instant or advancing times) | only whether a run errors | diag |
+| cluster width | integrate.py / integrate.cpp run_core | 4 x timing tolerance | which consecutive events form one "instant" for max_same / max_cascade | only whether a run errors | tol |
+| `max_cascade` | simulator.py | 20000 | events per cluster | only whether a run errors | diag |
+| `max_events`, `max_events_period` | simulator.py | 200000 / 20000 per period | state events of a run; the edges of each clock in a run (checked before they are generated) | only whether a run errors (EventDensityError) | diag |
+| `TOL_EVENT_ABS`, `TOL_EVENT_REL` | constants.py | 1e-12 s, 1e-9 T | width of "same instant" (simultaneous events, consistency band of the instantaneous solver) | grouping of near-simultaneous events; not isolated event times | param |
+| `bisect_rtol` | simulator.py | 1e-10 | event-time refinement | event times to this relative state change | param |
+| `_RTOL_G` = EVENT_RELATIVE_TOLERANCE | constants.py | 1e-10 | arming band of event functions (armed below -tol) | which near-zero contacts fire | tol |
+| `_KTRIG` = UNARMED_THRESHOLD_FACTOR | constants.py | 100 | an unarmed function fires only above 100 tol; a diode function beyond it at an interval start fires (start_fire) | whether a contact that starts within rounding fires | tol |
+| `_RTOL_R` = RESOLUTION_RELATIVE_TOLERANCE | constants.py | 1e-9 | rounding band of the instantaneous solver (level 0 and the derivative levels of lcp.py, events.constraint_bands) | configuration at an instant | tol |
+| `_FLOOR` = CIRCUIT_SCALE_FLOOR | constants.py | 1e-12 x circuit V / I / Q scale | absolute zero of event functions and of the resolution bands | sign decisions of values within the floor | tol |
+| band caps | events.py / events.cpp `constraint_bands` | 1e-6 x circuit V / I scale | the time-tolerance part of the level-0 band of the instant | configuration in stiff relaxations | tol |
+| `LCP_ARITH_FACTOR` | lcp.py / lcp.cpp | 4 (bound 4 N eps sum abs(c) abs(.)) | resolution 'exact' of a pair that cycles under the bands | configuration at a cycling instant | arith |
+| `LCP_WINDOW_FACTOR` | lcp.py / lcp.cpp | 1e3 event-time tolerances | resolution 'window': a violation needing more to leave its band counts as resting | configuration at a cycling instant | tol |
+| `LCP_CONSTRAINT_RTOL` | lcp.py / lcp.cpp, events.constraint_inconsistent | 1e-10 relative | a configuration's constraints hold at z without a projection | admissible configurations; intermediate steps of simultaneous transitions | tol |
+| `LCP_SEARCH_PAIRS` | lcp.py / lcp.cpp | 12 pairs (2^12 keys) | last-stage search of the cycling pairs | ConsistencyError beyond it | budget |
+| `pivot_budget` | lcp.py / lcp.cpp | 8 m + 64 pivots per criss-cross pass | diagnostic limit of one pass (the method is finite) | only whether an instant errors | diag |
+| `cq.segment` band | lcp.py / lcp.cpp start key | 1e-12 x max(abs q, max abs q_bp) | a CQ keeps its segment within this charge band of its boundaries | segment at an instant within the band | tol |
+| charge-departure bound | lcp.py `charge_departures`, lcp.cpp | 4 N eps sum abs(c z) (value and each Lie derivative) | a CQ at a breakpoint leaves by the first resolved derivative | segment choice at a breakpoint | arith |
+| jump allowance | integrate.py, integrate.cpp `jump_allowance` | 1e-8 relative + floor + bracket change | a transition without an impulsive jump | SingularConfigError vs projection | tol |
+| `loop_jump_rtol` | simulator.py | 1e-6 | capacitor-loop violations projected instead of raised | error vs jump | tol |
+| `SIMULTANEOUS_STEP_LIMIT` | integrate.py, types.hpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
+| `sqrt(eps)` time-gradient grouping | integrate.py, integrate.cpp | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
+| tangent guard | integrate.py, integrate.cpp | abs(c f) <= 1e-12 sum abs | Jacobian marked undefined at a tangent crossing | Jacobian validity | tol |
+| `_THETA` = TAYLOR_NORM_LIMIT | constants.py | 0.25 | Taylor base of the propagator tables | round-off level only | arith |
+| `_PIV_TIE` | constants.py | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |
+| rank decision of the reduction | mna.py, mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |
+| line-search gates | periodic.py `line_search_accepts` / `large_step_ok`, periodic.cpp | 1 and 10 state scales | large-step acceptance | Newton path | tol |
+| `n_settle` | simulator.py | 25 | periods of a settling phase | Newton start (option 'settled') | param |
+| near-ideal knees `_NI_KG`, `_NI_THG` | constants.py | 1e2 eps, 1e-5 I_j | event tolerance of near-ideal diode currents | turn-off timing of near-ideal diodes | tol (tunable) |
+| `HELD_DIRECTION_FLOOR` | periodic.py held_residual, periodic.cpp | 1e-6 (of a unit held row) | a held row whose remainder after the constraint normals / earlier rows is below it removes no direction from r | which part of F counts in r (only for (near-)dependent held rows) | arith |
+| `HELD_ROUNDING_FACTOR` | periodic.py check_conserved_residual, periodic.cpp | 30 x eps \|lambda\|max T of the map | conserved_residual above max(tol, 30 x conserved_rounding) is a ConvergenceError | only whether a solve with held quantities errors (measured ratio <= 5.2) | diag |
+| block-only constraint bound | mna.py `_cons_normalize`, mna.cpp `normalize_constraints` | max\|Cx[r, physical]\| <= 1e-13 max\|Cx[r]\| | a loop / cut-set constraint without a physical state is a SingularConfigError | only whether such a configuration errors | arith |
+| shooting floor | periodic.py `shooting_scales`, periodic.cpp | 1e-3 x the circuit scale of the state's class (V for capacitor voltages and generator states, A for inductor currents, C for charges, the signal scale for block states and registers); inductors also 1e-6 V T / L | Newton / convergence scale of a state whose own running maximum is below it | convergence measure only | tol |
+| TF frequency scaling w_ref | netlist.py `tf_realisation` | largest \|root\| of den (else of num, else 1) | the realisation of Circuit.TF (states xi_k = w_ref^(n-k) x_k of the canonical form) | rounding only | param (fixed choice) |
+| `JUMP_RTOL` (knot is a jump) | waveforms.py `GenSpec._flags` (flag passed to C++) | 1e-13 x largest knot / before value of the generator | a knot equal to the left limit of the previous piece to this size is a pure re-anchor | only whether the event path of a knot runs | tol |
+| instant width | integrate.py / integrate.cpp run_core (source cursor, due edges and pending actions) | the timing tolerance tol_t | a source event, gate / clock edge or pending delayed write due within tol_t of an instant (a gate edge, a pending action, a state event, the run end) is applied at that instant; a knot within tol_t of a run start is an instant of that start (left limit from `GenSpec.left`) | instants of scheduled changes closer than tol_t to other events | tol |
+| clock / schedule simultaneity | netlist.py `interior_edges` / `edges_at`, integrate.cpp `GateTiming` | 1e-12 T | a clock edge within it of a schedule edge (or another clock edge) is the same instant | instants of nearly coincident clock and schedule edges | tol |
+| commensurability `COMMENSURATE_RTOL`, `COMMENSURATE_QMAX` | waveforms.py `rational_approx`, `orbit_plan` | 1e-12 relative, q <= 1e4 | a source or clock period ratio P / T counts as p / q (orbit nper = lcm(p)); none: QuasiPeriodicError | whether a steady state is solved or refused; the orbit length | tol / param |
+| snap defaults | waveforms.py `orbit_plan` | rtol 1e-3, q_max 1e4 (snap=True) | how far a source period may move to the nearest commensurate one when the caller asks for snapping (never a clock) | the snapped frequency (info['snapped_sources']) | param |
+| `SOURCE_JUMP_REPORT_RTOL` | integrate.py / integrate.cpp | 1e-12 of the constraint's rounding scale | a constraint residual at an input jump (source step, register write) above it is reported in info['source_jumps'] (the projection always runs) | a report only | diag |
+| generator equilibrium / periodicity checks | waveforms.py `GenSpec.__init__`, `_settled`, `_custom` | 1e-13 (S before = 0), 1e-13 (settled last piece), 1e-12 (e^{S P} w0 = w0) | whether a law is accepted / whether a one-shot law counts as constant from the orbit start | accept / refuse, settled classification | tol |
+| Generator(S) block form | waveforms.py `Generator` | complex if \|Im lam\| > 1e-12 \|lam\|max; cond(Q) <= 1e10; residual of Q^-1 S Q <= 1e-10 | real block form of a user S; refusal of defective / ill-conditioned S | accept / refuse; rounding of the transformed law | tol |
+| Tabulated control | waveforms.py `Tabulated` | 16 start segments, 4 Gauss-Legendre points per segment, rtol / atol (default 1e-6 / 0), max_segments 2e5, central-difference step eps^(1/3) x span | the tabulation of a user function: segment count and the stated error | the source law (to the stated error) | param / budget / arith |
+| neutral-direction floor | periodic.py `newton_correction`, periodic.cpp | (T / h_base) x eps x max\|J_s\| (scaled monodromy); a drift beyond max(30 x eps \|lambda\|max T, (T / h_base) eps) | singular values of the scaled Newton system treated as multiplier 1 (no step along them); a residual along them beyond rounding sends the solve to plain periods and, at the end of the budget, into the ConvergenceError | only whether / how a solve without an orbit in its pattern ends | arith |
+| quantizer level limits | discrete.py `Quantizer` | 1e-12 (of a step) slack when the limits are turned into level indices; +-2^62 without a limit | the lowest / highest quantization level inside [lower, upper] | levels exactly on a limit | tol |
+
+Not listed: constants of result.py / result.cpp (extrema mesh, Fourier, refine thresholds), record.cpp, kernels
+(chunk ramps), homotopy and sweep modules.
+
+## Caches and records
+
+`sim.cache_stats()` reports configuration residency, budgets and cache activity. A recorded `Result` retains its compiled readouts and configuration handles across `sim.clear_cache()`. Pass `record="lazy"` to defer exact integrals until a query needs them. Waveform samples and events are available immediately.
+
+`PWLSIM_TRACK_GATE_EDITS=1` at simulator construction, or `sim.track_gate_edits = True`, enables in-place gate-edit tracking and exact restoration of omitted sweep inputs. Default off.
+
+`PWLSIM_STORAGE=lazy-powers` at simulator construction (or `sim.lazy_powers = True` before the first solve) fills each configuration's ordered standard-step power table only as far as a step actually needs it, with the eager table's recurrence, logical width and eviction charge; results are bitwise those of the eager table. `cache_stats()` then reports the resident bytes of the power tables and a `powers_filled` counter. Default off.
+
+`PWLSIM_CANONICAL_PEAKS=1` at simulator construction (or `sim.canonical_peaks = True`) makes exact state queries (`Result.peak`, `Result._state_at`) independent of cache history: the recorder freezes each configuration's dynamics, step, level count and base chunk width, and a query rebuilds that basis instead of using the live, possibly extended or evicted, tables. Values can differ from the default path at round-off level (measured on a gate of fixed circuits: 71 of 25 553 quantities, at most 3.96e-11 absolute). Default off.
+
+## Memory of an engine process
+
+Budget of one engine process (circuits of N ≈ 20 states; scale the cache line with N²): import 30 MB + OpenBLAS work
+buffer 128 MB at the first BLAS call + configuration exponentials ≤ `cache_mb` (384 MB) + algebraic structures ≤
+`alg_mb` (256 MB, checked between calls) + one Result (≈ 2–3 N² × 8 B per event of the recorded period, e.g. 1–3 MB for
+100 events, up to ~0.3 GB at the 20 000-event guard with N = 30; long event-free stretches cost at most 4 N² × 8 B per
+20 000 steps since the step states are not kept) + the caller's temporaries.  Measured: 0.6 GB flat over 30 solves of
+a 20-state converter; plan ≤ 1 GB per process.  Lower `PWLSIM_CACHE_MB` to save memory (results bit-identical, only
+rebuild time grows; a cache smaller than one orbit's configurations thrashes).
+
+1. Set the thread variables in the first lines of every entry script, before any import that loads numpy
+   (`MKL_NUM_THREADS`, `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` = 1).  Without them `import numpy` can commit
+   gigabytes of OpenBLAS buffers (threads × 128 MB) that nothing releases later; `pwlsim` warns when it finds OpenBLAS
+   running more than one thread (`pwlsim.BLAS_INFO`) and limits it to one, but the buffers stay.
+2. Keep numbers, not Results: a Result keeps its circuit, pieces, samples and a reference to the Simulator.  Extract
+   the arrays needed (`res.wave(...)`) and drop the Result.
+3. One Simulator per circuit, released when the circuit is finished (`sim.clear_cache()` frees its tables).
+4. Event-dense circuits (an undamped commutation loop with PWL C_oss / C_j tables) stop with
+   `pwlsim.EventDensityError` above `max_events_period` (20 000 events per period; `PWLSIM_MAX_EVENTS_PERIOD`).  The
+   message names the elements with the most events.  Add the loop damping or reduce the table segments.
+
+Diagnostics: `sim.cache_stats()` (configurations, MB, evictions, rebuilds, trims), `pwlsim.blas_check()`.
+
+## Arguments without defaults
+
+pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the model without stored charge);
+`Circuit.mosfet` coss, body, roff (body gives vf, ron, roff).
+
+## Known limits (engine)
+
+- Near-ideal diodes (V_F ≪ 1e-3 of the circuit voltage, r_on·C_j ≲ 1e-15 s) can miss a turn-off or leave a
+  configuration unresolved; the audit (`Result.audit()`) flags each case.  Use physical r_d /
+  V_F values (the ideal end of a range as a small but finite value, e.g. V_F ≥ 1e-3 of V) or check the audit.
+- Junction / output capacitances are PWL q(v) tables of the reverse voltage; `add_diode` connects them cathode →
+  anode (a table connected anode → cathode extends its first segment into reverse bias).
+- Event-dense circuits (PWL C_oss ringing with a loop inductance) cost ~0.5 ms per event; above `max_events_period`
+  (20 000 per period) the engine stops with `EventDensityError`.
+- The engine's switches are ideal at the (delayed) gate edge; switching transitions are post-processed.
+- Further open engine items: `STATUS.md`.

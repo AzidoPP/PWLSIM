@@ -1,0 +1,125 @@
+"""PLECS bridge of the cross-validation module: model text, branch laws, reachability handling.
+
+Model-text checks need no PLECS. The live check runs only when the XML-RPC port answers; otherwise
+it reports a skip (PLECS not reachable) instead of failing. Regenerate the stored model texts with
+`python test_xval_plecs.py --store` after an intended writer change, and review the diff.
+"""
+import math
+from pathlib import Path
+import sys
+import tempfile
+
+import numpy as np
+
+from .checks import Skip, close, run
+import pwlx.netlist as N
+from tests.xval.plecs_model import UnsupportedModel, build_model
+from tests.xval.metrics import read_names
+
+HERE = Path(__file__).resolve().parent
+CORPUS = HERE / "corpus"
+STORED = HERE / "plecs_models"
+DECKS = ("rc_charge", "stepped_buck", "matrix_windings", "sensed_current", "ideal_transformer", "vcvs",
+         "fullbridge_rectifier", "pwl_voltage")
+
+
+def _deck(name):
+    return N.elaborate(N.load(CORPUS / f"{name}.cir"))
+
+
+def _model(name):
+    d = _deck(name)
+    span = d.period if d.analysis.kind == "steady" else d.analysis.values[0]
+    from tests.netlist.corpus_reference import reference_cases
+    probe = reference_cases()[name].probe
+    return build_model(d, "xv_" + name, read_names(d, probe), duration=span)
+
+
+def stored_model_texts():
+    worst = 0
+    for name in DECKS:
+        text, labels = _model(name)
+        expected = (STORED / f"{name}.plecs").read_text(encoding="utf-8")
+        assert text == expected, f"{name}: PLECS model text differs from the stored expectation"
+        assert all(f'Index         "{j+1}"' in text for j in range(len(labels)))
+        worst += 1
+    return f"{worst} stored models identical"
+
+
+def leakage_branch_law():
+    """A finite OFF resistance becomes Roff || (ideal diode with Ron', Vf'); the total branch law must
+    equal the engine's max((v - vf)/ron, v/roff)."""
+    d = _deck("fullbridge_rectifier")
+    text, _ = build_model(d, "xv_law", ("rload.v",), duration=d.period)
+    diode = next(e for e in d.elements if e.kind == "d")
+    p = dict(diode.params)
+    ron, roff, vf = p["ron"], p["roff"], p["vf"]
+    ratio = 1 - ron / roff
+    assert repr(float(ron / ratio)) in text and repr(float(vf / ratio)) in text and repr(float(roff)) in text
+    v = np.linspace(-3, 3, 601)
+    plecs = v / roff + np.where(v > vf / ratio, (v - vf / ratio) / (ron / ratio), 0.)
+    return close(plecs, np.maximum((v - vf) / ron, v / roff), tol=1e-13)
+
+
+def unsupported_laws():
+    """the charge-state diode is refused; a PWL capacitor whose law (end slopes continued) is odd is a Saturable
+    Capacitor, any other (the corpus charge_capacitor, a table on v >= 0 only that bends) a charge integrator with a
+    v(q) look-up"""
+    d = _deck("charge_diode")
+    try:
+        build_model(d, "xv_charge_diode", ("v(out)",), duration=d.analysis.values[0])
+    except UnsupportedModel as exc:
+        assert "reverse recovery" in str(exc), exc
+    else:
+        raise AssertionError("charge_diode: expected UnsupportedModel")
+    for table, kind in (("(-1 -1u) (0 0) (1 1u) (2 3u)", "Lookup1D"), ("(0 0) (1 1u) (2 3u)", "Lookup1D"),
+                        ("(0 0) (1 1u) (2 2u)", "SatCapacitor"), ("(-2 -3u) (-1 -1u) (0 0) (1 1u) (2 3u)",
+                                                                   "SatCapacitor")):
+        flat = table.replace(")", "").replace("(", "")
+        deck = N.elaborate(N.parse(f'I1 0 out 1m\n.element CQ "cq" out 0 ({flat})\n.tran 1m'))
+        text, _ = build_model(deck, "xv_cq", ("v(out)",), duration=1e-3)
+        assert f"Type          {kind}" in text, (table, kind)
+    return "charge-state diode rejected; odd q(v) Saturable Capacitor, other q(v) charge integrator"
+
+
+def unreachable_is_a_row_status():
+    from tests.xval.plecs import Session
+    from tests.xval.cases import Case
+    from tests.xval.compare import compare
+    ok, note = Session("http://127.0.0.1:9/RPC2").reachable()
+    assert not ok and note.startswith("PLECS not reachable"), note
+    d = _deck("rc_charge")
+    case = Case("corpus", "rc_charge", d, "c1.v")
+    with tempfile.TemporaryDirectory() as folder:
+        summary, rows = compare(case, {"plecs": note}, Path(folder))
+    assert summary["engine"] == "ok" and summary["plecs"] == note and not rows
+    return note[:40]
+
+
+def live_rc_against_closed_form():
+    from tests.xval.plecs import Session, observe
+    from tests.xval.cases import Case
+    session = Session()
+    ok, note = session.reachable()
+    if not ok:
+        raise Skip(note)
+    d = N.elaborate(N.parse("V1 in 0 2\nR1 in out 1k\nC1 out 0 1u\n.tran 3m"))
+    case = Case("corpus", "live_rc", d, "C1.v")
+    with tempfile.TemporaryDirectory() as folder:
+        obs, changes, history, stable, notes, tail = observe(case, session, Path(folder), ["C1.v"])
+    exact = 2 * (1 - math.exp(-3))
+    mean = 2 * (1 - (1 - math.exp(-3)) / 3)
+    close(obs.values["C1.v", "end"], exact, scale=2., tol=1e-10)
+    return close(obs.values["C1.v", "avg"], mean, scale=2., tol=1e-8)
+
+
+TESTS = [stored_model_texts, leakage_branch_law, unsupported_laws, unreachable_is_a_row_status,
+         live_rc_against_closed_form]
+
+if __name__ == "__main__":
+    if "--store" in sys.argv:
+        STORED.mkdir(exist_ok=True)
+        for name in DECKS:
+            (STORED / f"{name}.plecs").write_text(_model(name)[0], encoding="utf-8", newline="\n")
+        raise SystemExit(0)
+    raise SystemExit(run(TESTS))

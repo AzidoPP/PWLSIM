@@ -1,0 +1,15 @@
+Vp p 0 8
+Vn n 0 -8
+.model clock SW(ron=0 roff=inf)
+Sp p a gp clock
+Sn n a gn clock
+.model rect D(vf=.5 ron=.25 roff=1024)
+Dap a plus rect
+Dbp 0 plus rect
+Dma minus a rect
+Dmb minus 0 rect
+Rload plus minus 3.5
+.period 1m
+.pwl_gates gp (0 .5m)
+.pwl_gates gn (.5m 1m)
+.tran 2m

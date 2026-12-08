@@ -1,0 +1,21 @@
+{
+  "class": "nmos",
+  "synthetic": true,
+  "parameters": {
+    "ron": {"value": 36, "unit": "mohm", "source": "invented fully enhanced DC channel at 25 degC", "bounds": [30, 44], "temperature": {"degC": [-40, 25, 100, 150], "factor": [0.76, 1, 1.48, 1.85]}},
+    "roff": {"value": 60, "unit": "Mohm", "source": "invented drain leakage slope"},
+    "body_vf": {"value": 0.74, "unit": "V", "source": "invented body-diode forward intercept"},
+    "body_ron": {"value": 45, "unit": "mohm", "source": "invented body-diode forward slope"},
+    "vds": {"value": [0, 0.5, 2, 6, 16, 32, 60], "unit": "V", "source": "invented terminal-C sweep at Vgs=0"},
+    "coss": {"value": [3600, 3140, 2210, 1300, 770, 530, 410], "unit": "pF", "source": "invented output capacitance and tolerance envelope versus vds", "bounds": [[3240, 2826, 1989, 1170, 693, 477, 369], [3960, 3454, 2431, 1430, 847, 583, 451]]},
+    "crss": {"value": [520, 425, 280, 126, 64, 42, 29], "unit": "pF", "source": "invented reverse transfer capacitance versus vds"},
+    "ciss": {"value": [2530, 2410, 2280, 2085, 1950, 1880, 1830], "unit": "pF", "source": "invented input capacitance versus vds"},
+    "gate_bias_vds": {"value": 32, "unit": "V", "source": "invented drain bias for gate-source capacitance"},
+    "rg": {"value": 12, "unit": "ohm", "source": "invented total driver and gate-loop resistance"},
+    "threshold": {"value": 2.1, "unit": "V", "source": "invented low-current transfer curve", "bounds": [1.8, 2.4]},
+    "plateau": {"value": 4.1, "unit": "V", "source": "invented gate-charge plateau at the load point"},
+    "band": {"value": 0.18, "unit": "V", "source": "synthetic plateau relay resolution"},
+    "weak_resistance": {"value": 80, "unit": "ohm", "source": "invented pre-plateau drain characteristic"},
+    "source_inductance": {"value": 1.2, "unit": "nH", "source": "invented common-source package inductance"}
+  }
+}

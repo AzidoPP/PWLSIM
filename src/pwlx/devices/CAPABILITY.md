@@ -1,0 +1,28 @@
+# Public element capabilities
+
+The ten element constructors on `pwlsim.Circuit` use the passive sign convention. A positive current enters the first terminal. Each reference below is a standalone Python experiment in [test_primitives.py](../../../tests/devices/test_primitives.py).
+
+| Public element | Constitutive law and observed behavior | Experiment |
+|---|---|---|
+| `V`, `I` | Independent constant voltage and current. A source value can change between runs with `Circuit.set`. | `sources_resistance_capacitance` checks two supply voltages plus a DC current against the RC step solution. |
+| `R` | Constant resistance. Zero shorts its terminals and infinity opens the branch. | The same experiment resolves wire current and zero open-branch current. |
+| `C` | Constant differential capacitance with initial voltage. | The exponential RC step starts from 2 V. |
+| `CQ` | Continuous, strictly increasing charge versus voltage through the origin. Each segment has constant differential capacitance. Both outer slopes extend indefinitely. Stored energy is the integral of voltage against charge. | `charge_segments_and_extensions` drives from −1 to +5 V through a 0–3 V table. It checks voltage, terminal work, endpoint energy and the AC convention of averaging the two slopes at a knee. |
+| `L` | Constant inductance with initial current. | `directed_gate_crossings` uses an initialized LC oscillator whose voltage is a sine wave. |
+| `K` | A symmetric positive-definite inductance matrix replaces the winding self-inductances. The sign of mutual inductance sets polarity. | `coupling_and_turns` loads a secondary and checks the complex primary impedance at three frequencies. |
+| `XF` | Ideal signed-turns multiwinding voltage ratios and ampere-turn balance. | The same experiment checks a loaded inverting winding, a third open winding and reflected resistance. |
+| `SW` | Binary bilateral resistance driven by a scheduled or triggered gate. Zero on-resistance and infinite off-resistance are available. | `clocked_switch_and_diode_iv` integrates a 40% duty pulse. `directed_gate_crossings` sets and resets one gate at distinct thresholds. |
+| `D` | Forward drop plus slope resistance, off resistance, and optional stored charge. While on, dq/dt = i − q/τ. Junction capacitance has its own terminals and sign. | `clocked_switch_and_diode_iv` measures forward and reverse current. `stored_diode_charge` measures the exponential charging transient. |
+
+The public `Circuit.mosfet` convenience method builds a switch, an optional source-to-drain body diode and an optional drain-to-source capacitor. `builtin_mosfet_and_digitization` measures its forward body current and its output capacitance at four biases. It also checks the native C-to-Q helper's sort, zero-bias extension and trapezoidal integral. Gate triggers are installed on a constructed `Simulator`. Terminal voltages, currents, exact energy integrals and switching records are available from its `Result`.
+
+`admissible_storage_tables` exercises invalid CQ and K tables alongside the ideal-coupling XF limit. The [validation reproduction](../../../tests/devices/reproduce_storage_validation.py) shows that replacing an existing CQ with `Circuit.set` can admit a negative slope rejected by the constructor. The same singular two-winding matrix can produce a public model error or a raw linear-algebra exception, depending on scale. Device tables and winding builders validate these inputs before stamping.
+
+| Device requirement | Public realization or engine interface |
+|---|---|
+| Digitized charge, capacitance and energy | `CQ` accepts the final table. Knot selection, digitizing assumptions and energy reconciliation belong in the device library. |
+| MOS gate terminal and channel | A switch accepts a gate name. An analog gate uses an external gate network and threshold crossings. A signed XF reflects charge from combinations of gate and drain voltage, matching all three measured drain-bias C traces as checked in [test_terminal_surface.py](../../../tests/devices/test_terminal_surface.py). An arbitrary measured two-dimensional charge surface and continuous PWL transconductance would benefit from native multi-terminal stamps. |
+| Diode recovery | One native lifetime gives instantaneous snap-off. Native forward voltage in the dwell experiment stays at Vf + Ron I while carrier charge grows. A series R∥L cell fits a measured forward overshoot and relaxation time, verified for a step and inductive rise in [test_rectifiers.py](../../../tests/devices/test_rectifiers.py). Carrier-density-dependent forward conduction and independently variable reverse-tail softness would need additional constitutive laws. A parallel junction capacitance contributes displacement current to measured terminal current. |
+| Saturation and magnetic history | Series inductors with threshold-controlled bypasses realize positive differential slopes. A bridge and a constant current sink give a rate-independent coercive offset. The square-wave, loop-area and remanent-inrush circuits in [test_magnetics.py](../../../tests/devices/test_magnetics.py) exercise these realizations. A native flux-linkage state with an inverse current law and a branch selector could admit arbitrary measured minor loops directly. |
+| Frequency-dependent loss | Passive R/L/C subnetworks can realize rational impedances. The fitter must enforce positive element values. |
+| Macro assembly | The extension validates nested stamps in a temporary public Circuit and registers triggers on the constructed Simulator. A public batch of validated elements and netlist-level trigger declarations would support assembly in one engine call. |

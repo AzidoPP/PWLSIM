@@ -1,0 +1,10 @@
+.subckt segment a b params: r=3k
+R1 a b {r}
+.ends
+.subckt pair x y params: val=1k
+Xupper x mid segment r={val}
+Xlower mid y segment r={val*2}
+.ends
+V1 in 0 9
+Xchain in 0 pair
+.tran 1m

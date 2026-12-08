@@ -1,0 +1,16 @@
+.lib typ
+.model contact SW(ron=.25 roff=1meg)
+.subckt junction a k params: area=1
+.model forward D(vf=.6 ron={.2/area} roff={1meg/area})
+Ddie a k forward
+Cj a k {2n*area}
+.ends junction
+.endl typ
+.lib hot
+.model contact SW(ron=.5 roff=1meg)
+.subckt junction a k params: area=1
+.model forward D(vf=.4 ron={.3/area} roff={500k/area})
+Ddie a k forward
+Cj a k {3n*area}
+.ends junction
+.endl hot

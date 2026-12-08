@@ -1,0 +1,1032 @@
+#include "pwlsim/config.hpp"
+#include "pwlsim/segments.hpp"
+#include "pwlsim/timers.hpp"
+#include "pwlsim/blas_lapack.hpp"
+#include "pwlsim/kernels.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+
+namespace pwlsim {
+
+namespace {
+
+inline uint64_t double_bits(double v) noexcept {
+    uint64_t b = 0;
+    std::memcpy(&b, &v, sizeof(v));
+    return b;
+}
+
+void build_guard_rows(const CompiledNet& net, Alg& a, const std::vector<TriggerDef>& triggers) {
+    const int32_t nsw = net.nsw;
+    const int32_t nd = net.nd;
+    const int32_t ncq = net.ncq;
+    const int32_t n = net.n;
+    const int32_t N = net.N;
+    const int32_t ic_col = n + net.ic;
+
+    std::vector<double> rows_flat;
+    a.ev_kind.clear();
+    a.ev_el.clear();
+    std::vector<int32_t> sgn;
+
+    auto push_row = [&](const double* r, int32_t kind, int32_t el, int32_t sg) {
+        size_t old_sz = rows_flat.size();
+        rows_flat.resize(old_sz + static_cast<size_t>(N), 0.0);
+        if (r) std::memcpy(rows_flat.data() + old_sz, r, static_cast<size_t>(N) * sizeof(double));
+        a.ev_kind.push_back(kind);
+        a.ev_el.push_back(el);
+        sgn.push_back(sg);
+    };
+
+    std::vector<double> tmp(static_cast<size_t>(N), 0.0);
+    for (int32_t j = 0; j < nd; ++j) {
+        if (a.key[nsw + j]) {
+            if (net.d_xq[j] >= 0) {
+                std::fill(tmp.begin(), tmp.end(), 0.0);
+                tmp[net.d_xq[j]] = -1.0;
+                push_row(tmp.data(), EV_QOFF, j, 0);
+                const double* ydi = a.Ydi.row(j);
+                for (int32_t c = 0; c < N; ++c) tmp[c] = -ydi[c];
+                push_row(tmp.data(), EV_IRR, j, 0);
+            } else {
+                const double* ydi = a.Ydi.row(j);
+                for (int32_t c = 0; c < N; ++c) tmp[c] = -ydi[c];
+                push_row(tmp.data(), EV_DOFF, j, 0);
+            }
+        } else {
+            push_row(a.Ydv.row(j), EV_DON, j, 0);
+        }
+    }
+
+    for (int32_t c = 0; c < ncq; ++c) {
+        int32_t s = a.key[nsw + nd + c];
+        int32_t K = static_cast<int32_t>(net.cq_els[c].q.size());
+        int32_t x_idx = net.cq_els[c].x_idx;
+        if (s < K - 2) {
+            std::fill(tmp.begin(), tmp.end(), 0.0);
+            tmp[x_idx] = 1.0;
+            tmp[ic_col] = -net.cq_els[c].q[s + 1];
+            push_row(tmp.data(), EV_CQUP, c, 0);
+        }
+        if (s > 0) {
+            std::fill(tmp.begin(), tmp.end(), 0.0);
+            tmp[x_idx] = -1.0;
+            tmp[ic_col] = net.cq_els[c].q[s];
+            push_row(tmp.data(), EV_CQDN, c, 0);
+        }
+    }
+
+    if (!net.seg.empty()) {
+        std::vector<ModeGuard> guards;
+        mode_guard_rows(net, a.key, a.M_top, a.seg_u, guards);
+        for (const auto& g : guards) push_row(g.row.data(), g.kind, g.el, g.sign);
+    }
+
+    const auto& bl = BlasLapack::instance();
+    for (int32_t t = 0; t < static_cast<int32_t>(triggers.size()); ++t) {
+        const auto& trg = triggers[t];
+        std::fill(tmp.begin(), tmp.end(), 0.0);
+        if (net.n_out > 0 && !trg.coef.empty()) {
+            bl.gemv(true, net.n_out, N, 1.0, a.Y.ptr(), trg.coef.data(), 0.0, tmp.data());
+        }
+        tmp[ic_col] += trg.cnst;
+        if (trg.direction >= 0) {
+            push_row(tmp.data(), EV_TRIG, t, 1);
+        }
+        if (trg.direction <= 0) {
+            std::vector<double> neg(static_cast<size_t>(N));
+            for (int32_t c = 0; c < N; ++c) neg[c] = -tmp[c];
+            push_row(neg.data(), EV_TRIG, t, -1);
+        }
+    }
+
+    const int32_t n_ev = static_cast<int32_t>(a.ev_kind.size());
+    a.ev_id.resize(n_ev);
+    a.ev_sk.resize(n_ev);
+    a.ev_row.clear();
+    for (int32_t i = 0; i < n_ev; ++i) {
+        EventId eid{a.ev_kind[i], a.ev_el[i], sgn[i]};
+        a.ev_id[i] = eid;
+        a.ev_sk[i] = event_scale_kind(a.ev_kind[i]);
+        a.ev_row[eid] = i;
+    }
+
+    a.Cev.resize(n_ev, N);
+    if (!rows_flat.empty()) {
+        std::memcpy(a.Cev.ptr(), rows_flat.data(), rows_flat.size() * sizeof(double));
+    }
+    a.Cabs.resize(n_ev, N);
+    for (size_t i = 0; i < a.Cev.size(); ++i) a.Cabs.data[i] = std::abs(a.Cev.data[i]);
+
+    // CevM = Cev @ M = Cev[:, :n] @ M_top  (since bottom N-n rows of M are zero!)
+    a.CevM.assign_zeros(n_ev, N);
+    if (n_ev > 0 && n > 0 && N > 0) {
+        // Note Cev has row stride N; pass lda = N for Cev's left (n_ev x n) subblock!
+        bl.gemm(false, false, n_ev, N, n, 1.0, a.Cev.ptr(), N, a.M_top.ptr(), N, 0.0, a.CevM.ptr(), N);
+    }
+
+    a.ev_irows.clear();
+    a.ev_iel.clear();
+    a.ev_vrows.clear();
+    a.ev_vel.clear();
+    for (int32_t i = 0; i < n_ev; ++i) {
+        int32_t k = a.ev_kind[i];
+        int32_t el = a.ev_el[i];
+        if ((k == EV_DOFF || k == EV_IRR) && net.d_ni[el]) {
+            a.ev_irows.push_back(i);
+            a.ev_iel.push_back(el);
+        } else if (k == EV_DON && net.d_ni[el]) {
+            a.ev_vrows.push_back(i);
+            a.ev_vel.push_back(el);
+        }
+    }
+}
+
+void fill_chunk_powers_top(const BlasLapack& bl, int32_t n_top, int32_t N,
+                           const Matrix& E0_xx, const double* E0_top,
+                           std::vector<double>& data, int32_t start, int32_t end) {
+    const size_t blk_sz = static_cast<size_t>(n_top) * static_cast<size_t>(N);
+    for (int32_t k = start; k < end; ++k) {
+        const double* prev = data.data() + static_cast<size_t>(k - 1) * blk_sz;
+        double* cur = data.data() + static_cast<size_t>(k) * blk_sz;
+        for (size_t i = 0; i < blk_sz; ++i) {
+            cur[i] = prev[i] + E0_top[i];
+        }
+        if (n_top > 0 && N > 0) {
+            bl.gemm(false, false, n_top, N, n_top, 1.0, E0_xx.ptr(), n_top, prev, N, 1.0, cur, N);
+        }
+    }
+}
+
+} // namespace
+
+// ============================================================================
+// Alg Lazy Properties
+// ============================================================================
+void Alg::ensure_eigvals() const {
+    std::lock_guard<std::mutex> lk(eig_mtx);
+    if (has_eig) return;
+    const int32_t n = A.rows;
+    eig_rho = 0.0;
+    eig_omega_max = 0.0;
+    eig_decay_max = 0.0;
+    if (n > 0) {
+        if (BlasLapack::instance().eigvals(A, eig_A)) {
+            for (const auto& lm : eig_A) {
+                double a = std::abs(lm);
+                double w = std::abs(lm.imag());
+                double dec = -lm.real();
+                if (a > eig_rho) eig_rho = a;
+                if (w > eig_omega_max) eig_omega_max = w;
+                if (dec > eig_decay_max) eig_decay_max = dec;
+            }
+        }
+    }
+    has_eig = true;
+}
+
+const BalancedFlow& Alg::get_balanced_flow() const {
+    std::lock_guard<std::mutex> lk(bf_mtx);
+    if (!has_bf) {
+        bf = balanced_flow(M);
+        has_bf = true;
+    }
+    return bf;
+}
+
+// ============================================================================
+// Dyn Methods
+// ============================================================================
+int32_t dyn_matrix_levels(double norm1_h, int32_t L, int32_t n, int32_t N) noexcept {
+    if (static_cast<int64_t>(n) * N < JET_MIN_NN) return L;
+    int32_t s = (norm1_h <= TAYLOR_NORM_LIMIT)
+                    ? 0
+                    : static_cast<int32_t>(std::ceil(std::log2(norm1_h / TAYLOR_NORM_LIMIT)));
+    return std::min(L, s + 2);
+}
+
+ManifoldMap manifold_map(const NormCons& cons, int32_t n, int32_t m) {
+    ManifoldMap mp;
+    if (!cons.valid || cons.x.rows == 0) return mp;
+    const int32_t k = cons.x.rows;
+    const int32_t N = n + m;
+    mp.K.resize(k, N);
+    for (int32_t i = 0; i < k; ++i) {
+        double* kr = mp.K.row(i);
+        if (n > 0) std::memcpy(kr, cons.x.row(i), static_cast<size_t>(n) * sizeof(double));
+        if (m > 0) std::memcpy(kr + n, cons.u.row(i), static_cast<size_t>(m) * sizeof(double));
+    }
+    mp.P = cons.P;
+    mp.valid = true;
+    return mp;
+}
+
+void Dyn::ensure_fine() const {
+    if (fine_ready.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lk(fine_mtx);
+    if (fine_ready.load(std::memory_order_relaxed)) return;
+    if (L > Lm) {
+        // the dyadic chain of the full grid (Taylor at level L, doubled down); only its levels finer than Lm are kept
+        auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, use_blocks);
+        size_t nb = 0;
+        for (int32_t l = Lm + 1; l <= L; ++l) {
+            E_top[static_cast<size_t>(l)] = std::move(full[static_cast<size_t>(l)]);
+            project_top(E_top[static_cast<size_t>(l)], proj, n, 0.0, 1.0);
+            nb += E_top[static_cast<size_t>(l)].nbytes();
+        }
+        fine_bytes = nb;
+        charge(static_cast<int64_t>(nb));
+    }
+    fine_ready.store(true, std::memory_order_release);
+}
+
+std::shared_ptr<const PowerBlock> Dyn::get_powers(int32_t kc) const {
+    std::lock_guard<std::mutex> lk(p_mtx);
+    if (kc > power_width) {
+        power_width = std::max(kc, 2 * power_width);
+    }
+    int32_t target = std::min(kc, power_width);
+    if (p_blk && p_blk->used >= target) {
+        return p_blk;
+    }
+    int32_t old_used = p_blk ? p_blk->used : 0;
+    int32_t cap = std::min(power_width, std::max(target, (p_blk ? 2 * p_blk->used : 1)));
+    auto next = std::make_shared<PowerBlock>();
+    next->width = power_width;
+    next->used = target;
+    next->n_top = n;
+    next->N = N;
+    const size_t blk_sz = static_cast<size_t>(n) * static_cast<size_t>(N);
+    next->data.resize(static_cast<size_t>(cap) * blk_sz);
+    if (old_used > 0) {
+        std::memcpy(next->data.data(), p_blk->data.data(), static_cast<size_t>(old_used) * blk_sz * sizeof(double));
+    } else if (blk_sz > 0) {
+        std::memcpy(next->data.data(), E_top[0].ptr(), blk_sz * sizeof(double));
+        old_used = 1;
+    }
+    if (target > old_used) {
+        fill_chunk_powers_top(BlasLapack::instance(), n, N, E0_xx, E_top[0].ptr(),
+                              next->data, old_used, target);
+    }
+    const int64_t grew = static_cast<int64_t>(next->data.size()) - (p_blk ? static_cast<int64_t>(p_blk->data.size()) : 0);
+    p_blk = next;
+    if (grew != 0) charge(grew * static_cast<int64_t>(sizeof(double)));
+    return p_blk;
+}
+
+const double* Dyn::scan_eabs_get() const {
+    if (scan_eabs.empty() && n > 0 && N > 0) {
+        ensure_fine();
+        const size_t sz = static_cast<size_t>(n) * static_cast<size_t>(N);
+        std::vector<double> e(sz, 0.0);
+        for (int32_t l = 1; l <= L; ++l) {
+            const double* src = E_top[l].ptr();
+            for (size_t i = 0; i < sz; ++i) e[i] = std::max(e[i], std::abs(src[i]));
+        }
+        // rho[l][k] >= max_m |E_l[k,m]| / Emax[k,m]: |E_l| <= diag(rho_l) Emax elementwise (per-level bound)
+        std::vector<double> rho(static_cast<size_t>(L + 1) * n, 0.0);
+        for (int32_t l = 1; l <= L; ++l) {
+            const double* src = E_top[l].ptr();
+            for (int32_t k = 0; k < n; ++k) {
+                double r = 0.0;
+                for (int32_t m = 0; m < N; ++m) {
+                    const size_t i = static_cast<size_t>(k) * N + m;
+                    if (e[i] > 0.0) r = std::max(r, std::abs(src[i]) / e[i]);
+                }
+                rho[static_cast<size_t>(l) * n + k] = std::min(1.0, r * (1.0 + 0x1p-50));
+            }
+        }
+        // sigma[l][k] = max_{l <= l' <= L} rho[l'][k]: one bound for all levels at or finer than l
+        std::vector<double> sigma(rho.size(), 0.0);
+        for (int32_t k = 0; k < n; ++k) {
+            double mx = 0.0;
+            for (int32_t l = L; l >= 1; --l) {
+                mx = std::max(mx, rho[static_cast<size_t>(l) * n + k]);
+                sigma[static_cast<size_t>(l) * n + k] = mx;
+            }
+        }
+        scan_eabs = std::move(e);
+        scan_rho = std::move(rho);
+        scan_sigma = std::move(sigma);
+        const size_t add = sz * sizeof(double) + 2 * scan_rho.size() * sizeof(double);
+        scan_bytes += add;
+        charge(static_cast<int64_t>(add));
+    }
+    return scan_eabs.data();
+}
+
+int32_t Dyn::get_power_width() const {
+    std::lock_guard<std::mutex> lk(p_mtx);
+    return power_width;
+}
+
+std::shared_ptr<const std::vector<Matrix>> Dyn::get_first_integrals(const Matrix& M) const {
+    std::lock_guard<std::mutex> lk(psi_mtx);
+    if (!psi1_top) {
+        ensure_fine();
+        psi1_top = std::make_shared<std::vector<Matrix>>(
+            build_first_integrals_top(M, n, h, E_top, proj.valid ? &proj : nullptr));
+        size_t add = 0;
+        for (const auto& m : *psi1_top) add += m.nbytes();
+        charge(static_cast<int64_t>(add));
+    }
+    return psi1_top;
+}
+
+std::shared_ptr<const std::vector<Matrix>> Dyn::get_integral_offsets(const Matrix& M) const {
+    std::lock_guard<std::mutex> lk(psi_mtx);
+    if (!pst_top) {
+        ensure_fine();
+        auto vec = std::make_shared<std::vector<Matrix>>(static_cast<size_t>(L + 1));
+        (*vec)[L] = pt_taylor_top(M, n, h * std::ldexp(1.0, -L));
+        project_top((*vec)[L], proj, n, 0.0, h * std::ldexp(1.0, -L));
+        const auto& bl = BlasLapack::instance();
+        for (int32_t j = L - 1; j >= 0; --j) {
+            double tj1 = h * std::ldexp(1.0, -(j + 1));
+            const Matrix& next_pt = (*vec)[j + 1];
+            const Matrix& next_E = E_top[j + 1];
+            Matrix cur(n, N);
+            if (n > 0 && N > 0) {
+                for (size_t i = 0; i < cur.size(); ++i) {
+                    cur.data[i] = 2.0 * next_pt.data[i] + tj1 * next_E.data[i];
+                }
+                bl.gemm(false, false, n, N, n, 1.0, next_E.ptr(), N, next_pt.ptr(), N, 1.0, cur.ptr(), N);
+            }
+            (*vec)[j] = std::move(cur);
+        }
+        pst_top = vec;
+        size_t add = 0;
+        for (const auto& m : *pst_top) add += m.nbytes();
+        charge(static_cast<int64_t>(add));
+    }
+    return pst_top;
+}
+
+int32_t Dyn::chunk_limit(double h_base, int32_t chunk, int32_t chunk_max) const noexcept {
+    if (h >= 0.25 * h_base) return chunk;
+    if (N <= 0) return chunk;
+    int32_t lim = static_cast<int32_t>(4.0e6 / (8.0 * static_cast<double>(N) * static_cast<double>(N)));
+    return std::max(chunk, std::min(chunk_max, lim));
+}
+
+int32_t Dyn::bisection_levels(double tol_t) const noexcept {
+    double ratio = (tol_t > 0.0) ? std::max(h / tol_t, 1.0) : 1.0;
+    int32_t req = static_cast<int32_t>(std::ceil(std::log2(ratio)));
+    return std::min(L, std::max(1, req));
+}
+
+size_t Dyn::resident_bytes() const {
+    size_t nb = static_nbytes;
+    {
+        std::lock_guard<std::mutex> lk(p_mtx);
+        if (p_blk) nb += p_blk->data.size() * sizeof(double);
+    }
+    {
+        std::lock_guard<std::mutex> lk(psi_mtx);
+        if (psi1_top) for (const auto& m : *psi1_top) nb += m.nbytes();
+        if (pst_top) for (const auto& m : *pst_top) nb += m.nbytes();
+    }
+    {
+        std::lock_guard<std::mutex> lk(scan_mtx);
+        nb += scan_bytes;
+    }
+    {
+        std::lock_guard<std::mutex> lk(fine_mtx);
+        nb += fine_bytes;
+    }
+    return nb;
+}
+
+size_t Dyn::logical_bytes() const {
+    size_t nb = static_nbytes;
+    {
+        std::lock_guard<std::mutex> lk(p_mtx);
+        nb += static_cast<size_t>(power_width) * static_cast<size_t>(n) * static_cast<size_t>(N) * sizeof(double);
+    }
+    {
+        std::lock_guard<std::mutex> lk(psi_mtx);
+        if (psi1_top) for (const auto& m : *psi1_top) nb += m.nbytes();
+        if (pst_top) for (const auto& m : *pst_top) nb += m.nbytes();
+    }
+    {
+        std::lock_guard<std::mutex> lk(fine_mtx);
+        nb += fine_bytes;
+    }
+    return nb;
+}
+
+// ============================================================================
+// ConfigurationCache
+// ============================================================================
+ConfigurationCache::ConfigurationCache(std::shared_ptr<const CompiledNet> net,
+                                       std::vector<TriggerDef> triggers,
+                                       CacheOptions opts)
+    : net_(std::move(net)), triggers_(std::move(triggers)), opts_(opts) {}
+
+std::shared_ptr<ConfigurationCache> ConfigurationCache::new_generation(
+    std::shared_ptr<const CompiledNet> new_net,
+    std::vector<TriggerDef> triggers,
+    CacheOptions opts) const {
+    auto next = std::make_shared<ConfigurationCache>(std::move(new_net), std::move(triggers), opts);
+    if (net_ && next->net_ && net_->g_fingerprint == next->net_->g_fingerprint && net_->dim == next->net_->dim) {
+        std::shared_lock<std::shared_mutex> lk(mtx_);
+        next->factors_ = factors_;
+        next->lu_bytes_ = lu_bytes_;
+        next->structure_bytes_ = structure_bytes_;
+    }
+    return next;
+}
+
+void ConfigurationCache::update_triggers(std::vector<TriggerDef> triggers) {
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    triggers_ = std::move(triggers);
+    // Guard rows Cev depend on triggers: invalidate Alg & Dyn & singular cache, keep factors!
+    sing_lru_.clear();
+    sing_map_.clear();
+    singular_bytes_ = 0;
+    by_key_.clear();
+    configurations_.clear();
+    alg_bytes_ = 0;
+    detach_dyns_locked();
+    dyn_lru_.clear();
+    dyn_map_.clear();
+    active_bytes_ = 0;
+    alg_dyn_builds_.clear();
+    counters_.trigger_clears.fetch_add(1, std::memory_order_relaxed);   // cache_stats()['trigger_clears']
+}
+
+void ConfigurationCache::update_options(const CacheOptions& opts) {
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    bool clear_dyn = (opts.h_base != opts_.h_base || opts.n_osc != opts_.n_osc ||
+                      opts.levels != opts_.levels || opts.use_blocks != opts_.use_blocks);
+    bool clear_red = (opts.reduce != opts_.reduce);
+    opts_ = opts;
+    if (clear_red) {
+        sing_lru_.clear();
+        sing_map_.clear();
+        singular_bytes_ = 0;
+    }
+    if (clear_dyn) {
+        detach_dyns_locked();
+        dyn_lru_.clear();
+        dyn_map_.clear();
+        active_bytes_ = 0;
+    }
+}
+
+void ConfigurationCache::clear_locked() {
+    factors_.clear();
+    lu_bytes_ = 0;
+    structure_bytes_ = 0;
+    elem_lru_.clear();
+    elem_map_.clear();
+    elementary_bytes_ = 0;
+    by_key_.clear();
+    sing_lru_.clear();
+    sing_map_.clear();
+    singular_bytes_ = 0;
+    configurations_.clear();
+    alg_bytes_ = 0;
+    detach_dyns_locked();
+    dyn_lru_.clear();
+    dyn_map_.clear();
+    active_bytes_ = 0;
+    alg_dyn_builds_.clear();
+}
+
+void ConfigurationCache::clear() {
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    clear_locked();
+    counters_.clears.fetch_add(1, std::memory_order_relaxed);           // cache_stats()['clears']
+}
+
+void ConfigurationCache::trim() {
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    size_t budget = static_cast<size_t>(std::max(0.0, opts_.alg_mb * 1048576.0));
+    limit_algebraic_locked(budget);
+    if (alg_bytes_ > budget) {
+        clear_locked();
+        counters_.trims.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+ConfigurationCache::StatsSnapshot ConfigurationCache::stats_snapshot() const {
+    std::shared_lock<std::shared_mutex> lk(mtx_);
+    StatsSnapshot s;
+    s.configs = configurations_.size();
+    s.dyn_count = dyn_map_.size();
+    s.factor_count = factors_.size();
+    for (const auto& [fk, ent] : factors_) {
+        (void)fk;
+        if (ent.has_lu && ent.lu.valid) ++s.lu_count;
+        if (ent.has_red) ++s.struct_count;
+    }
+    s.elem_count = elem_map_.size();
+    s.alg_bytes = alg_bytes_;
+    s.active_bytes = active_bytes_;
+    s.lu_bytes = lu_bytes_;
+    s.structure_bytes = structure_bytes_;
+    s.elementary_bytes = elementary_bytes_;
+    s.singular_bytes = singular_bytes_;
+    s.cache_mb = opts_.cache_mb;
+    s.alg_mb = opts_.alg_mb;
+    s.dyn_evicted = counters_.dyn_evicted.load(std::memory_order_relaxed);
+    s.dyn_rebuilt = counters_.dyn_rebuilt.load(std::memory_order_relaxed);
+    s.trims = counters_.trims.load(std::memory_order_relaxed);
+    s.clears = counters_.clears.load(std::memory_order_relaxed);
+    s.trigger_clears = counters_.trigger_clears.load(std::memory_order_relaxed);
+    s.configs_built = counters_.configs_built.load(std::memory_order_relaxed);
+    s.elementary_hits = counters_.elementary_hits.load(std::memory_order_relaxed);
+    s.elementary_misses = counters_.elementary_misses.load(std::memory_order_relaxed);
+    s.elementary_evicted = counters_.elementary_evicted.load(std::memory_order_relaxed);
+    return s;
+}
+
+void ConfigurationCache::clear_dyns() {
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    detach_dyns_locked();
+    dyn_lru_.clear();
+    dyn_map_.clear();
+    active_bytes_ = 0;
+}
+
+std::vector<std::shared_ptr<const Alg>> ConfigurationCache::retain_configurations() const {
+    std::shared_lock<std::shared_mutex> lk(mtx_);
+    return configurations_;
+}
+
+size_t ConfigurationCache::config_count() const {
+    std::shared_lock<std::shared_mutex> lk(mtx_);
+    return configurations_.size();
+}
+
+size_t ConfigurationCache::alg_count() const {
+    std::shared_lock<std::shared_mutex> lk(mtx_);
+    return by_key_.size();
+}
+
+size_t ConfigurationCache::dyn_count() const {
+    std::shared_lock<std::shared_mutex> lk(mtx_);
+    return dyn_map_.size();
+}
+
+size_t ConfigurationCache::factor_count() const {
+    std::shared_lock<std::shared_mutex> lk(mtx_);
+    return factors_.size();
+}
+
+FactorEntry& ConfigurationCache::get_or_build_lu_locked(const ConfigKey& fkey, const Matrix& G) {
+    auto& ent = factors_[fkey];
+    if (!ent.has_lu) {
+        ent.lu = factorize_lu(G);
+        ent.has_lu = true;
+        ent.lu_singular = !ent.lu.valid;
+        if (ent.lu.valid) {
+            ent.lu_bytes = ent.lu.colLU.size() * sizeof(double) +
+                           ent.lu.ipiv.size() * sizeof(int64_t) +
+                           (ent.lu.dr.size() + ent.lu.dc.size()) * sizeof(double) +
+                           ent.lu.G2.nbytes();
+            lu_bytes_ += ent.lu_bytes;
+        }
+    }
+    return ent;
+}
+
+const ReduceStruct& ConfigurationCache::get_or_build_struct_locked(
+    const ConfigKey& fkey, const Matrix& G, const ConfigKey& key) {
+    auto& ent = factors_[fkey];
+    if (!ent.has_red) {
+        ent.red = compute_reduce_struct(*net_, G, key);
+        ent.has_red = true;
+        ent.struct_bytes = ent.red.nbytes();
+        structure_bytes_ += ent.struct_bytes;
+    }
+    return ent.red;
+}
+
+void ConfigurationCache::trim_elementary_locked(size_t budget) {
+    while (!elem_lru_.empty() && elementary_bytes_ + alg_bytes_ > budget) {
+        auto it = elem_lru_.begin();
+        size_t sz = it->second.second;
+        elem_map_.erase(it->first);
+        elem_lru_.erase(it);
+        elementary_bytes_ -= sz;
+        counters_.elementary_evicted.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void ConfigurationCache::limit_algebraic_locked(size_t budget) {
+    size_t used_meta = lu_bytes_ + structure_bytes_;
+    size_t allowance = (budget > used_meta) ? (budget - used_meta) : 0;
+    while (!sing_lru_.empty() && alg_bytes_ + singular_bytes_ > allowance) {
+        auto it = sing_lru_.begin();
+        size_t sz = it->second.second;
+        sing_map_.erase(it->first);
+        sing_lru_.erase(it);
+        singular_bytes_ -= sz;
+    }
+    size_t elem_budget = (allowance > singular_bytes_) ? (allowance - singular_bytes_) : 0;
+    trim_elementary_locked(elem_budget);
+}
+
+void ConfigurationCache::evict_dyn_locked(const DynKey* keep_key) {
+    size_t budget = static_cast<size_t>(std::max(0.0, opts_.cache_mb * 1048576.0));
+    // resident accounting: bytes charged at insertion plus the tables the cached Dyns built since
+    auto collect = [&]() {
+        const int64_t g = dyn_grown_->exchange(0, std::memory_order_relaxed);
+        const int64_t a = static_cast<int64_t>(active_bytes_) + g;
+        active_bytes_ = static_cast<size_t>(std::max<int64_t>(a, 0));
+    };
+    collect();
+    while (active_bytes_ > budget && dyn_lru_.size() > 1) {
+        auto it = dyn_lru_.begin();
+        if (keep_key && it->first == *keep_key) {
+            dyn_lru_.splice(dyn_lru_.end(), dyn_lru_, it);
+            continue;
+        }
+        const std::shared_ptr<Dyn>& dv = it->second.first;
+        {
+            std::lock_guard<std::mutex> lk(dv->sink_mtx);
+            dv->sink.reset();
+        }
+        const size_t nb = dv->resident_bytes();
+        dyn_map_.erase(it->first);
+        dyn_lru_.erase(it);
+        active_bytes_ = (active_bytes_ > nb) ? (active_bytes_ - nb) : 0;
+        collect();
+        counters_.dyn_evicted.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void ConfigurationCache::detach_dyns_locked() {
+    for (auto& ent : dyn_lru_) {
+        std::lock_guard<std::mutex> lk(ent.second.first->sink_mtx);
+        ent.second.first->sink.reset();
+    }
+    dyn_grown_->store(0, std::memory_order_relaxed);
+}
+
+std::vector<Matrix> ConfigurationCache::levels_locked(const Matrix& M, const Matrix& M_top, double h, int32_t levels) {
+    size_t budget = static_cast<size_t>(std::max(0.0, opts_.alg_mb * 1048576.0));
+    limit_algebraic_locked(budget);
+    size_t est_sz = static_cast<size_t>(levels + 1) * static_cast<size_t>(net_->n) *
+                    static_cast<size_t>(net_->N) * sizeof(double) + M_top.nbytes();
+    size_t fixed_used = alg_bytes_ + lu_bytes_ + structure_bytes_ + singular_bytes_;
+    if (fixed_used + est_sz > budget) {
+        counters_.elementary_misses.fetch_add(1, std::memory_order_relaxed);
+        return expm_e_top(M, net_->n, h, levels, TAYLOR_NORM_LIMIT, opts_.use_blocks);
+    }
+    ElemKey ek{net_->n, net_->N, double_bits(h), levels, M_top.data};
+    auto it = elem_map_.find(ek);
+    if (it != elem_map_.end()) {
+        elem_lru_.splice(elem_lru_.end(), elem_lru_, it->second);
+        counters_.elementary_hits.fetch_add(1, std::memory_order_relaxed);
+        return it->second->second.first; // value copy of vector<Matrix>
+    }
+    counters_.elementary_misses.fetch_add(1, std::memory_order_relaxed);
+    auto E = expm_e_top(M, net_->n, h, levels, TAYLOR_NORM_LIMIT, opts_.use_blocks);
+    size_t actual_sz = M_top.nbytes();
+    for (const auto& mat : E) actual_sz += mat.nbytes();
+    if (fixed_used + actual_sz > budget) {
+        return E;
+    }
+    size_t remain = (budget > actual_sz + lu_bytes_ + structure_bytes_ + singular_bytes_)
+                        ? (budget - actual_sz - lu_bytes_ - structure_bytes_ - singular_bytes_)
+                        : 0;
+    trim_elementary_locked(remain);
+    elem_lru_.push_back({ek, {E, actual_sz}});
+    auto lit = std::prev(elem_lru_.end());
+    elem_map_[lit->first] = lit;
+    elementary_bytes_ += actual_sz;
+    return E;
+}
+
+void ConfigurationCache::assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const {
+    const CompiledNet& net = *net_;
+    const int32_t nsw = net.nsw;
+    const int32_t nd = net.nd;
+    const int32_t ncq = net.ncq;
+    const int32_t n = net.n;
+    const int32_t m = net.m;
+    const int32_t N = net.N;
+    const int32_t dim = net.dim;
+
+    G = net.G0;
+    Matrix Sx = net.Sx0;
+    Matrix Su = net.Su0;
+    for (int32_t j = 0; j < nsw + nd; ++j) {
+        int32_t st = key[j];
+        int32_t r = net.sw_rows[j];
+        const double* tpl = net.sw_tpl.row(j * 2 + st);
+        std::memcpy(G.row(r), tpl, static_cast<size_t>(dim) * sizeof(double));
+        Su(r, net.ic) = net.sw_rhs[j * 2 + st];
+    }
+    for (int32_t c = 0; c < ncq; ++c) {
+        int32_t s = key[nsw + nd + c];
+        double Cs = net.cq_els[c].C[s];
+        int32_t r = net.cq_els[c].row;
+        Sx(r, net.cq_els[c].x_idx) = 1.0 / Cs;
+        Su(r, net.ic) = net.cq_els[c].v[s] - net.cq_els[c].q[s] / Cs;
+    }
+
+    // Combined RHS [Sx, Su, Evf] -> (dim x (N + nd))
+    rhs_all.assign_zeros(dim, N + nd);
+    for (int32_t i = 0; i < dim; ++i) {
+        double* rp = rhs_all.row(i);
+        if (n > 0) std::memcpy(rp, Sx.row(i), static_cast<size_t>(n) * sizeof(double));
+        if (m > 0) std::memcpy(rp + n, Su.row(i), static_cast<size_t>(m) * sizeof(double));
+    }
+    for (int32_t j = 0; j < nd; ++j) {
+        int32_t st = key[nsw + j];
+        int32_t r = net.sw_rows[nsw + j];
+        rhs_all(r, N + j) = net.sw_def[static_cast<size_t>(nsw + j) * 2 + st];
+    }
+
+}
+
+
+std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey& key, int32_t uid) {
+    timers::Scoped tm_(timers::ALG_BUILD);
+    const CompiledNet& net = *net_;
+    const int32_t nsw = net.nsw;
+    const int32_t nd = net.nd;
+    const int32_t n = net.n;
+    const int32_t N = net.N;
+    const int32_t dim = net.dim;
+
+    Matrix G, rhs_all;
+    assemble_locked(key, G, rhs_all);
+
+    ConfigKey fkey;
+    fkey.vals.assign(key.vals.begin(), key.vals.begin() + (nsw + nd));
+
+    Matrix W_all;
+    double rcond = 0.0;
+    bool solved = false;
+    FactorEntry* f_ent_p = nullptr;
+    {
+        timers::Scoped tm_lu(timers::ALG_LU);
+        f_ent_p = &get_or_build_lu_locked(fkey, G);
+    }
+    FactorEntry& f_ent = *f_ent_p;
+    if (f_ent.lu.valid) {
+        timers::Scoped tm_so(timers::ALG_SOLVE);
+        solved = solve_lu(f_ent.lu, rhs_all, W_all, rcond);
+    }
+
+    RawCons raw_cons;
+    if (!solved) {
+        timers::Scoped tm_rd(timers::ALG_REDUCE);
+        if (!opts_.reduce) {
+            diagnose_singular(net, G, key);
+        }
+        const ReduceStruct& rstruct = get_or_build_struct_locked(fkey, G, key);
+        Matrix rhs_base(dim, N);
+        for (int32_t i = 0; i < dim; ++i) {
+            std::memcpy(rhs_base.row(i), rhs_all.row(i), static_cast<size_t>(N) * sizeof(double));
+        }
+        Matrix G_red, rhs_red;
+        reduce_configuration(net, G, rhs_base, key, rstruct, G_red, rhs_red, raw_cons);
+        Matrix rhs_red_all(dim, N + nd, 0.0);
+        for (int32_t i = 0; i < dim; ++i) {
+            std::memcpy(rhs_red_all.row(i), rhs_red.row(i), static_cast<size_t>(N) * sizeof(double));
+            std::memcpy(rhs_red_all.row(i) + N, rhs_all.row(i) + N, static_cast<size_t>(nd) * sizeof(double));
+        }
+        for (int32_t r : raw_cons.replaced) {
+            std::fill_n(rhs_red_all.row(r) + N, nd, 0.0);
+        }
+        if (!try_solve(G_red, rhs_red_all, W_all, rcond)) {
+            diagnose_singular(net, G_red, key);
+        }
+    }
+
+    Matrix W(dim, N), Wvf(dim, nd);
+    for (int32_t i = 0; i < dim; ++i) {
+        const double* wp = W_all.row(i);
+        if (N > 0) std::memcpy(W.row(i), wp, static_cast<size_t>(N) * sizeof(double));
+        if (nd > 0) std::memcpy(Wvf.row(i), wp + N, static_cast<size_t>(nd) * sizeof(double));
+    }
+
+    auto alg = std::make_shared<Alg>();
+    alg->key = key;
+    alg->id = uid;
+    alg->rcond = rcond;
+    timers::Scoped tm_ss(timers::ALG_SSR);
+    alg->cons = normalize_constraints(net, key, raw_cons);
+    state_space_rows(net, key, W, Wvf, alg->cons,
+                     alg->M, alg->A, alg->Y, alg->Ydi, alg->Ydv,
+                     alg->Ydi_abs, alg->Ydv_abs, alg->d_sens, &alg->d_self, &alg->seg_u);
+
+    alg->M_top.resize(n, N);
+    if (n > 0 && N > 0) {
+        std::memcpy(alg->M_top.ptr(), alg->M.ptr(), static_cast<size_t>(n) * N * sizeof(double));
+    }
+    {
+        timers::Scoped tm_gr(timers::ALG_GUARD);
+        build_guard_rows(net, *alg, triggers_);
+    }
+
+    alg->nbytes = alg->M.nbytes() + alg->A.nbytes() + alg->Y.nbytes() +
+                  alg->Ydi.nbytes() + alg->Ydv.nbytes() +
+                  alg->Ydi_abs.nbytes() + alg->Ydv_abs.nbytes() +
+                  alg->Cev.nbytes() + alg->Cabs.nbytes() + alg->CevM.nbytes() +
+                  alg->cons.nbytes() + alg->d_sens.size() * sizeof(double) + alg->d_self.size() * sizeof(double) +
+                  alg->seg_u.nbytes();
+    return alg;
+}
+
+std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
+    {
+        std::shared_lock<std::shared_mutex> lk(mtx_);
+        auto it = by_key_.find(key);
+        if (it != by_key_.end()) return it->second;
+    }
+
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    auto it = by_key_.find(key);
+    if (it != by_key_.end()) return it->second;
+
+    size_t budget = static_cast<size_t>(std::max(0.0, opts_.alg_mb * 1048576.0));
+    SingKey sk{key, opts_.reduce};
+    auto sit = sing_map_.find(sk);
+    if (sit != sing_map_.end()) {
+        sing_lru_.splice(sing_lru_.end(), sing_lru_, sit->second);
+        throw PwlException(PWL_ERR_SINGULAR, sit->second->second.first);
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    std::shared_ptr<const Alg> alg;
+    if (next_uid_ == std::numeric_limits<int32_t>::max()) {
+        throw PwlException(PWL_ERR_INTERNAL, "configuration numbers exhausted (2^31 configurations built)");
+    }
+    try {
+        alg = build_alg_locked(key, next_uid_++);
+    } catch (const PwlException& e) {
+        if (e.info.status == PWL_ERR_SINGULAR) {
+            size_t sz = 256 + 8 * key.size() + e.info.message.size();
+            sing_lru_.push_back({sk, {e.info.message, sz}});
+            auto lrit = std::prev(sing_lru_.end());
+            sing_map_[lrit->first] = lrit;
+            singular_bytes_ += sz;
+            limit_algebraic_locked(budget);
+        } else {
+            limit_algebraic_locked(budget);
+        }
+        throw;
+    } catch (...) {
+        limit_algebraic_locked(budget);
+        throw;
+    }
+    auto t1 = std::chrono::steady_clock::now();
+
+    by_key_[key] = alg;
+    configurations_.push_back(alg);
+    alg_bytes_ += alg->nbytes;
+    limit_algebraic_locked(budget);
+    counters_.configs_built.fetch_add(1, std::memory_order_relaxed);
+    counters_.n_alg.fetch_add(1, std::memory_order_relaxed);
+    counters_.t_alg_ns.fetch_add(
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
+        std::memory_order_relaxed);
+    return alg;
+}
+
+std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
+    timers::Scoped tm_(timers::DYN_LOOKUP);
+    DynKey dk{
+        alg->id,
+        double_bits(opts_.h_base),
+        double_bits(opts_.n_osc),
+        opts_.levels,
+        opts_.chunk
+    };
+
+    {
+        std::shared_lock<std::shared_mutex> lk(mtx_);
+        auto it = dyn_map_.find(dk);
+        if (it != dyn_map_.end()) {
+            // Note: we avoid mutating list under shared_lock; fast read path without contention
+            return it->second->second.first;
+        }
+    }
+
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    auto it = dyn_map_.find(dk);
+    if (it != dyn_map_.end()) {
+        dyn_lru_.splice(dyn_lru_.end(), dyn_lru_, it->second);
+        return it->second->second.first;
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    timers::Scoped tm_b(timers::DYN_BUILD);
+    {
+        timers::Scoped tm_e(timers::DYN_EIG);
+        alg->ensure_eigvals();
+    }
+
+    double h = opts_.h_base;
+    if (!alg->eig_A.empty()) {
+        constexpr double pi = 3.14159265358979323846;
+        for (const auto& lm : alg->eig_A) {
+            double w = std::abs(lm.imag());
+            if (w <= 0.0) continue;
+            double hc = pi / (opts_.n_osc * w);
+            if (-lm.real() * hc < 30.0 && hc < h) {
+                h = hc;
+            }
+        }
+    }
+
+    const int32_t n = net_->n;
+    const int32_t N = net_->N;
+    double nrm = alg->M_top.norm1();
+    double nrmh = nrm * h;
+    int32_t s = (nrmh <= TAYLOR_NORM_LIMIT)
+                    ? 0
+                    : static_cast<int32_t>(std::ceil(std::log2(nrmh / TAYLOR_NORM_LIMIT)));
+    int32_t L = std::max(opts_.levels, s + 2);
+    const int32_t Lm = dyn_matrix_levels(nrmh, L, n, N);
+
+    std::vector<Matrix> E_top;
+    {
+        timers::Scoped tm_l(timers::DYN_LEVELS);
+        E_top = levels_locked(alg->M, alg->M_top, h, Lm);
+    }
+    E_top.resize(static_cast<size_t>(L + 1));
+
+    auto d = std::make_shared<Dyn>();
+    d->n = n;
+    d->N = N;
+    d->h = h;
+    d->L = L;
+    d->Lm = Lm;
+    d->M_src = alg->M;
+    if (Lm >= L) d->fine_ready.store(true, std::memory_order_relaxed);
+    d->normM = nrm;
+    d->rho = alg->eig_rho;
+    d->jc = (nrmh <= 0.5) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrmh / 0.5)));
+    d->use_blocks = opts_.use_blocks;
+    d->E_top = std::move(E_top);
+    d->proj = manifold_map(alg->cons, n, net_->m);
+    for (int32_t l = 0; l <= Lm && l <= L; ++l) project_top(d->E_top[static_cast<size_t>(l)], d->proj, n, 0.0, 1.0);
+
+    d->E0_xx.resize(n, n);
+    for (int32_t i = 0; i < n; ++i) {
+        std::memcpy(d->E0_xx.row(i), d->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
+    }
+
+    size_t e_bytes = 0;
+    for (const auto& em : d->E_top) e_bytes += em.nbytes();
+    d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
+    d->power_width = opts_.chunk;
+
+    // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by
+    // block, so the values do not depend on when they are built); most configurations of a diode chain are used for
+    // intervals of a few steps only.  CacheOptions::lazy_powers is kept for the interface.
+    if (false) {
+        // Pre-populate eager chunk powers cleanly
+        auto blk = std::make_shared<PowerBlock>();
+        blk->width = opts_.chunk;
+        blk->used = opts_.chunk;
+        blk->n_top = n;
+        blk->N = N;
+        const size_t step_sz = static_cast<size_t>(n) * static_cast<size_t>(N);
+        blk->data.resize(static_cast<size_t>(opts_.chunk) * step_sz);
+        timers::Scoped tm_p(timers::DYN_POWERS);
+        if (opts_.chunk > 0 && step_sz > 0) {
+            std::memcpy(blk->data.data(), d->E_top[0].ptr(), step_sz * sizeof(double));
+            if (opts_.chunk > 1) {
+                fill_chunk_powers_top(BlasLapack::instance(), n, N, d->E0_xx, d->E_top[0].ptr(),
+                                      blk->data, 1, opts_.chunk);
+            }
+        }
+        d->p_blk = std::move(blk);
+    }
+
+    int32_t& bcnt = alg_dyn_builds_[alg->id];
+    if (bcnt > 0) counters_.dyn_rebuilt.fetch_add(1, std::memory_order_relaxed);
+    ++bcnt;
+
+    d->sink = dyn_grown_;
+    size_t res_nb = d->resident_bytes();
+    dyn_lru_.push_back({dk, {d, res_nb}});
+    auto dit = std::prev(dyn_lru_.end());
+    dyn_map_[dit->first] = dit;
+    active_bytes_ += res_nb;
+    evict_dyn_locked(&dk);
+
+    auto t1 = std::chrono::steady_clock::now();
+    counters_.n_dyn.fetch_add(1, std::memory_order_relaxed);
+    counters_.t_dyn_ns.fetch_add(
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
+        std::memory_order_relaxed);
+    return d;
+}
+
+} // namespace pwlsim

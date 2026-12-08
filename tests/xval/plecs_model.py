@@ -1,0 +1,734 @@
+"""PLECS Standalone model text from a flattened pwlx.netlist Deck.
+
+Every element maps to a native PLECS electrical component with the same branch law:
+R / L / C, DC / sine / PWL / pulse sources, controlled sources (signal-driven sources fed by an
+ammeter or voltmeter), coupled inductors (full symmetric matrix), ideal transformers, diodes
+(Ron, Vf), gate-driven and voltage/current-sensed switches (MOSFET, Relay with hysteresis),
+saturable C (odd q(v); any other q(v) as a charge integrator driving a voltage source through a v(q) look-up) and L
+(symmetric flux(i)), the clamped integrator (Integrator with limits) and the rate limiter (Rate Limiter). A finite
+OFF resistance becomes a parallel leakage resistor; the switched branch then gets Ron' = Ron/(1-Ron/Roff) and
+Vf' = Vf/(1-Ron/Roff), so the total branch characteristic max((v-Vf)/Ron, v/Roff) is unchanged. Laws without a
+native PLECS component with the same equations (charge-state reverse recovery) raise UnsupportedModel.
+"""
+from collections import defaultdict
+import json
+import math
+import re
+
+
+class UnsupportedModel(ValueError):
+    """The deck uses a law with no PLECS component of the same equations."""
+
+
+SETTINGS = dict(solver="radau", reltol=1e-10, abstol=-1., turn_on=0., zc_step=1e-9)
+CURVE_EXTENSION = 1e6   # (tol) a PWL capacitor's v(q) look-up is extended along its end slopes by this many charge
+                        # spans on each side (beyond, the look-up would hold its end value)
+SLEW_START = 1e-14      # (tol) instant (fraction of the span) at which a rate limiter's input switches from its IC to
+                        # the control: the output error is at most rate x that instant
+
+
+def _number(value):
+    if math.isinf(value):
+        return "inf" if value > 0 else "-inf"
+    return repr(float(value))
+
+
+def _value(value):
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _ident(text):
+    return re.sub(r"[^A-Za-z0-9_]", "_", text)
+
+
+class _Schematic:
+    def __init__(self):
+        self.parts = []
+        self.names = set()
+        self.nets = defaultdict(list)
+        self.signals = defaultdict(list)
+        self.outputs = []
+        self.voltages = {}
+        self.current_signals = {}
+        self.reset_ports = []          # (bit, Integrator part) of the RESET cards
+        self.span = None               # simulation span (s), set by build_model
+
+    def _name(self, stem):
+        base = _ident(stem) or "part"
+        name, k = base, 1
+        while name.lower() in self.names:
+            k += 1
+            name = f"{base}_{k}"
+        self.names.add(name.lower())
+        return name
+
+    def part(self, kind, *, name=None, direction="down", params=None, frame=None):
+        index = len(self.parts)
+        name = self._name(name or f"aux{index+1}")
+        lines = [
+            "    Component {", f"      Type          {kind}", f'      Name          "{name}"',
+            "      Show          on", f"      Position      [{150 + index * 185}, 900]",
+            f"      Direction     {direction}", "      Flipped       off",
+            "      LabelPosition south",
+        ]
+        if frame:
+            lines.append(f"      Frame         {frame}")
+        for key, value in (params or {}).items():
+            lines += ["      Parameter {", f'        Variable      "{key}"', f"        Value         {_value(value)}",
+                      "        Show          off", "      }"]
+        lines.append("    }")
+        self.parts.append("\n".join(lines))
+        return name
+
+    def branch(self, kind, p, n, *, name=None, params=None, direction="down"):
+        return self.multiport(kind, (p, n), name=name, params=params, direction=direction)
+
+    def multiport(self, kind, nodes, *, name=None, params=None, direction="down"):
+        part = self.part(kind, name=name, params=params, direction=direction)
+        for index, node in enumerate(nodes, 1):
+            self.nets[node].append((part, index))
+        return part
+
+    def control(self, part, source):
+        self.signals[source].append((part, 3))
+
+    def voltage(self, p, n):
+        key = (p, n)
+        if key not in self.voltages:
+            self.voltages[key] = self.branch("Voltmeter", p, n, direction="up"), 3
+        return self.voltages[key]
+
+    def output(self, source, label):
+        output = self.part("Output", direction="right", params={"Index": len(self.outputs)+1, "Width": -1})
+        self.signals[source].append((output, 1))
+        self.outputs.append(label)
+
+    def signal_script(self, code, *, declarations="", sampled=False, first_tick=None):
+        dummy = self.constant(0.)
+        params = {
+            "NumInputs": 1, "NumOutputs": 1, "NumContStates": 0, "NumDiscStates": 0,
+            "NumZCSignals": 0, "DirectFeedthrough": 1, "Ts": "[0,0;-2,0]" if sampled else 0,
+            "LangStandard": 2, "GnuExtensions": 1, "RuntimeCheck": 2,
+            "Declarations": declarations, "OutputFcn": code,
+        }
+        if first_tick is not None:
+            params["StartFcn"] = f"NextSampleHit = {first_tick};"
+        name = self.part("CScript", direction="right", params=params, frame="[-25, -15; 25, 15]")
+        self.signals[dummy].append((name, 1))
+        return name, 2
+
+    def pwm_latch(self, guard, period, dmax):
+        """Trailing-edge PWM latch of a closed loop: on at every clock edge k T, off when the guard signal
+        crosses zero upward (a C-Script zero-crossing signal, so the solver locates the crossing) or at dmax T.
+        This is the engine's schedule + directed trigger of pwlx.smallsignal.examples.buck_loop."""
+        nl = chr(10)
+        decl = nl.join(["#include <math.h>", "#include <float.h>",
+                        f"static const double T = {_number(period)}, DMAX = {_number(dmax)};",
+                        "static int on; static double k_last, g_prev;", ""])
+        start = "on = 1; k_last = 0.; g_prev = -1.; NextSampleHit = DMAX * T;"
+        code = nl.join(["double t = CurrentTime, g = InputSignal(0,0);",
+                        "ZCSignal(0) = g;",
+                        "if (IsMajorStep) {",
+                        "  double k = floor(t / T + 1e-9), ph = t - k * T;",
+                        "  if (k != k_last) { k_last = k; on = 1; g_prev = g; }",
+                        "  if (ph >= DMAX * T * (1. - 1e-12)) on = 0;",
+                        "  if (on && g_prev < 0. && g >= 0.) on = 0;",
+                        "  g_prev = g;",
+                        "  NextSampleHit = (ph < DMAX * T * (1. - 1e-12)) ? k * T + DMAX * T : (k + 1.) * T;",
+                        "}",
+                        "OutputSignal(0,0) = on;", ""])
+        params = {"NumInputs": 1, "NumOutputs": 1, "NumContStates": 0, "NumDiscStates": 0, "NumZCSignals": 1,
+                  "DirectFeedthrough": 1, "Ts": "[0,0;-2,0]", "LangStandard": 2, "GnuExtensions": 1,
+                  "RuntimeCheck": 2, "Declarations": decl, "StartFcn": start, "OutputFcn": code}
+        name = self.part("CScript", direction="right", params=params, frame="[-25, -15; 25, 15]")
+        self.signals[guard].append((name, 1))
+        return name, 2
+
+    def weighted_sum(self, terms, constant=0.):
+        """sum of gain x signal plus a constant (Gain, Constant and Sum blocks)"""
+        signals = [self.gain(sig, g) for sig, g in terms if g]
+        if constant or not signals:
+            signals.append(self.constant(constant))
+        return self._sum(signals)
+
+    def constant(self, value):
+        return self.part("Constant", direction="right", params={"Value": _number(value), "DataType": 10},
+                         frame="[-25, -10; 25, 10]"), 1
+
+    def gain(self, source, gain):
+        if gain == 1.:
+            return source
+        result = self.part("Gain", direction="right", params={"K": _number(gain)})
+        self.signals[source].append((result, 1))
+        return result, 2
+
+    def pulse(self, period, begin, end, high=1., low=0.):
+        return self.part("PulseGenerator", direction="right",
+                         params={"Hi": _number(high), "Lo": _number(low), "f": _number(1/period),
+                                 "DutyCycle": _number((end-begin)/period), "Delay": _number(begin),
+                                 "DataType": 10}), 1
+
+    def clock(self, timing, period):
+        """0/1 gate signal; PulseGenerator edges are scheduled (sampled) events."""
+        if len(timing) == 2 and timing[0][0] == 0 and timing[1][1] == period:
+            return self.pulse(period, timing[0][1], timing[1][0], 0., 1.)
+        clocks = [self.pulse(period, begin, end) for begin, end in timing]
+        if len(clocks) == 1:
+            return clocks[0]
+        result = self.part("Sum", direction="right", params={"IconShape": 2,
+                           "Inputs": "+" * len(clocks), "DataType": 10})
+        for index, signal in enumerate(clocks, 2):
+            self.signals[signal].append((result, index))
+        return result, 1
+
+    def edge_clock(self, edges, initial):
+        """0/1 gate signal toggling at the listed absolute times (scheduled events, exact edge times)."""
+        declarations = ("#include <float.h>\nstatic const double E[] = {" +
+                        ",\n".join(",".join(_number(x) for x in edges[j:j+16]) for j in range(0, len(edges), 16))
+                        + "};\n")
+        code = ("unsigned int l = 0, r = sizeof(E)/sizeof(E[0]);\n"
+                "while (l < r) { unsigned int m = l + (r-l)/2; if (E[m] <= CurrentTime) l = m+1; else r = m; }\n"
+                f"OutputSignal(0,0) = (l & 1) ? {1-int(initial)} : {int(initial)};\n"
+                "if (IsMajorStep) NextSampleHit = l < sizeof(E)/sizeof(E[0]) ? E[l] : DBL_MAX;\n")
+        return self.signal_script(code, declarations=declarations, sampled=True, first_tick=_number(edges[0]))
+
+    def switched_branch(self, p, n, params, initial, name):
+        ron, roff = params["ron"], params["roff"]
+        if ron > roff:
+            raise UnsupportedModel(f"{name}: switch ON resistance exceeds OFF resistance")
+        if ron == roff:
+            if math.isfinite(ron):
+                self.resistor(p, n, ron, name)
+            return None
+        if math.isfinite(roff):
+            self.branch("Resistor", p, n, name=name+"_roff", params={"R": _number(roff)})
+            ron = ron/(1.-ron/roff)
+        return self.branch("Mosfet", p, n, name=name, params={"Ron": _number(ron), "s_init": initial},
+                           direction="up")
+
+    def charge_branch(self, p, n, values, v0, name):
+        """PWL capacitor q(v) (CQ) whose law is not odd (the Saturable Capacitor mirrors its table): the charge is an
+        Integrator of the branch current (Ammeter p -> n, x0 = q(v0)) and v(p, n) a controlled voltage source set by
+        a 1-D Look-Up of v(q).  The look-up holds its end values; the engine continues the end slopes, so the table
+        is extended along them by CURVE_EXTENSION x the charge span on each side."""
+        vv, qq = (list(a) for a in zip(*sorted(zip(values[::2], values[1::2]))))
+        first, last = (qq[1] - qq[0]) / (vv[1] - vv[0]), (qq[-1] - qq[-2]) / (vv[-1] - vv[-2])
+        span = CURVE_EXTENSION * (qq[-1] - qq[0])
+        qs = [qq[0] - span, *qq, qq[-1] + span]
+        vs = [vv[0] - span / first, *vv, vv[-1] + span / last]
+        j = min(max(sum(1 for x in vv[1:-1] if x <= v0), 0), len(vv) - 2)
+        q0 = qq[j] + (qq[j + 1] - qq[j]) / (vv[j + 1] - vv[j]) * (v0 - vv[j])
+        mid = f"@charge:{name}"
+        meter = self.branch("Ammeter", p, mid, name=name + "_i", direction="up"), 3
+        source = self.branch("VoltageSource", mid, n, name=name)
+        integ = self.part("Integrator", direction="right", params={
+            "ExternalReset": 1, "InitialConditionSource": 1, "x0": _number(q0),
+            "ShowStatePort": 1, "EnableWrapping": 1, "UpperLimit": "inf", "LowerLimit": "-inf"})
+        self.signals[meter].append((integ, 1))
+        look = self.part("Lookup1D", direction="right", params={
+            "x": "[" + " ".join(map(_number, qs)) + "]", "f(x)": "[" + " ".join(map(_number, vs)) + "]"})
+        self.signals[(integ, 2)].append((look, 1))
+        self.control(source, (look, 2))
+        return source
+
+    def resistor(self, p, n, value, name):
+        if value == 0.:
+            self.branch("DCVoltageSource", p, n, name=name, params={"V": "0"})
+        else:
+            self.branch("Resistor", p, n, name=name, params={"R": _number(value)})
+
+    def relay(self, measurable, params, current=False):
+        center = params.get("it" if current else "vt", 0.)
+        half = params.get("ih" if current else "vh", 0.)
+        name = self.part("Relay", direction="right", params={
+            "OnSwitchValue": _number(center+half), "OffSwitchValue": _number(center-half),
+            "OnOutputValue": 1, "OffOutputValue": 0, "InitialState": 1+int(params.get("init", 0)),
+        })
+        self.signals[measurable].append((name, 1))
+        return name, 2
+
+    def table_script(self, prefix, cycle, start, period):
+        """Piecewise-linear source in time: prefix = absolute (t, v) points before 'start', then 'cycle' (local
+        (tau, v) over [0, period], equal times = an instantaneous jump, the right value counts) repeating from
+        'start' (period None: no repeat, the cycle's last value holds). Every corner is a scheduled sample hit,
+        so the solver steps onto each corner and an instantaneous jump is exact."""
+        rep = period is not None
+        if prefix:
+            # the start runs on to the first cycle value at 'start'
+            prefix = list(prefix) + [(start, cycle[0][1])]
+        declarations = ("#include <float.h>\n#include <math.h>\n"
+                        "static const double PT[] = {" + ",".join(_number(t) for t, _ in prefix or [(0., 0.)]) + "};\n"
+                        "static const double PV[] = {" + ",".join(_number(v) for _, v in prefix or [(0., 0.)]) + "};\n"
+                        "static const double CT[] = {" + ",".join(_number(t) for t, _ in cycle) + "};\n"
+                        "static const double CV[] = {" + ",".join(_number(v) for _, v in cycle) + "};\n"
+                        f"static const int NP = {len(prefix)}, NC = {len(cycle)}, REP = {int(rep)};\n"
+                        f"static const double S = {_number(start)}, P = {_number(period if rep else 1.)};\n"
+                        "static double ev(const double *T, const double *V, int n, double x, double *next) {\n"
+                        "  int j = 0; while (j < n && T[j] <= x) ++j;\n"
+                        "  *next = j < n ? T[j] : DBL_MAX;\n"
+                        "  if (!j) return V[0];\n  if (j == n) return V[n-1];\n"
+                        "  if (T[j] == T[j-1]) return V[j];\n"
+                        "  return V[j-1] + (x - T[j-1]) * (V[j] - V[j-1]) / (T[j] - T[j-1]);\n}\n")
+        code = ("double t = CurrentTime, nx, y;\n"
+                "if (t < S && NP) { y = ev(PT, PV, NP, t, &nx); if (nx > S) nx = S; }\n"
+                "else if (t < S) { y = CV[0]; nx = S; }\n"
+                "else if (!REP) { y = ev(CT, CV, NC, t - S, &nx); if (nx < DBL_MAX) nx += S; }\n"
+                "else { double k = floor((t - S) / P), u = (t - S) - k * P;\n"
+                "  if (u >= P) { k += 1.; u -= P; }\n"
+                "  y = ev(CT, CV, NC, u, &nx);\n"
+                "  if (nx >= P || nx == DBL_MAX) nx = P;\n"
+                "  nx = S + k * P + nx;\n"
+                "  if (nx <= t) nx = S + (k + 1.) * P; }\n"
+                "OutputSignal(0,0) = y;\n"
+                "if (IsMajorStep) NextSampleHit = nx;\n")
+        first = prefix[0][0] if prefix and prefix[0][0] > 0 else (start if start > 0 else
+                (cycle[1][0] + start if len(cycle) > 1 else 0.))
+        if first <= 0:
+            first = start + (period or 1.) if rep else 1e300
+        return self.signal_script(code, declarations=declarations, sampled=True, first_tick=_number(first))
+
+    def formula_script(self, expression, kinks):
+        """Continuous source y = expression(t) with scheduled sample hits at its kinks / jumps (delays)."""
+        kinks = sorted(k for k in kinks if k > 0)
+        declarations = "#include <float.h>\n#include <math.h>\n"
+        if kinks:
+            declarations += "static const double K[] = {" + ",".join(map(_number, kinks)) + "};\n"
+            hit = ("{ unsigned int j = 0; while (j < sizeof(K)/sizeof(K[0]) && K[j] <= t) ++j;\n"
+                   "  if (IsMajorStep) NextSampleHit = j < sizeof(K)/sizeof(K[0]) ? K[j] : DBL_MAX; }\n")
+        else:
+            hit = "if (IsMajorStep) NextSampleHit = DBL_MAX;\n"
+        code = "double t = CurrentTime;\nOutputSignal(0,0) = " + expression + ";\n" + hit
+        return self.signal_script(code, declarations=declarations, sampled=True,
+                                  first_tick=_number(kinks[0]) if kinks else "DBL_MAX")
+
+    def source(self, device, steady):
+        """Signal of a time-domain source card: the netlist law of pwlx.netlist.sources (conventions in
+        GRAMMAR.md), as native PLECS blocks where they have the same law and C-Script otherwise."""
+        from pwlx.netlist.ngspice import _jump_table
+        from pwlx.netlist.sources import pwl_parts
+        a = device.values
+        e = lambda x: f"({x:.17g})"
+        if device.form == "dc":
+            return self.constant(a[0] if a else 0.)
+        if device.form == "sin":
+            offset, level, frequency, delay, damping, phase = (*a, 0., 0., 0.)[:6]
+            w, phase = math.tau * frequency, math.radians(phase)
+            if steady and delay:
+                # the established periodic wave (the delay only fixes the phase)
+                phase, delay = phase - w * delay, 0.
+            shape = (f"{offset:.17g} + {level:.17g} * exp(-({damping:.17g})*u)"
+                     f" * sin({w:.17g}*u + ({phase:.17g}))")
+            # SPICE: before the delay the source holds offset + level*sin(phase).
+            prefix = f"double u = CurrentTime - ({delay:.17g});\nif (u < 0.) u = 0.;\n"
+            return self.signal_script(prefix + f"OutputSignal(0,0) = {shape};", declarations="#include <math.h>")
+        if device.form == "exp":
+            v1, v2, td1, tau1, td2, tau2 = a
+            expr = (f"(t < {e(td1)} ? {e(v1)} : {e(v1)} + ({e(v2-v1)})*(1.-exp(-(t-{e(td1)})/{e(tau1)}))"
+                    f" + (t < {e(td2)} ? 0. : ({e(v1-v2)})*(1.-exp(-(t-{e(td2)})/{e(tau2)}))))")
+            return self.formula_script(expr, [td1, td2])
+        if device.form in ("sffm", "am"):
+            if device.form == "sffm":
+                vo, va, fc, mdi, fs, td, phm, phc = (*a, 0., 0., 0.)[:8]
+                live = (f"{e(va)}*sin({e(math.tau*fc)}*u + {e(mdi)}*sin({e(math.tau*fs)}*u + {e(math.radians(phm))})"
+                        f" + {e(math.radians(phc))})")
+            else:
+                vo, vmo, vma, fm, fc, td, phm, phc = (*a, 0., 0., 0.)[:8]
+                live = (f"({e(vmo)} + {e(vma)}*sin({e(math.tau*fm)}*u + {e(math.radians(phm))}))"
+                        f"*sin({e(math.tau*fc)}*u + {e(math.radians(phc))})")
+            gate = "" if steady else f"t < {e(td)} ? 0. : "
+            return self.formula_script(f"{e(vo)} + ({gate}({live.replace('u', f'(t-{e(td)})')}))",
+                                       [] if steady else [td])
+        if device.form == "pwl" and pwl_parts(device)[2] is None and pwl_parts(device)[3]:
+            times, values, _, delay = pwl_parts(device)
+            return self.table_script([], [(t, v) for t, v in zip(times, values)], delay, None)
+        if device.form == "pwl" and pwl_parts(device)[2] is None:
+            times, values = a[::2], a[1::2]
+            declarations = ("static const double T[] = {" + ",".join(map(_number, times)) + "};\n"
+                            "static const double V[] = {" + ",".join(map(_number, values)) + "};\n")
+            code = (
+                "double t = CurrentTime;\n"
+                "unsigned int j = 0, n = sizeof(T)/sizeof(T[0]);\n"
+                "while (j < n && t >= T[j]) ++j;\n"
+                "if (!j) OutputSignal(0,0) = V[0];\n"
+                "else if (j == n) OutputSignal(0,0) = V[n-1];\n"
+                "else OutputSignal(0,0) = V[j-1] + (t - T[j-1]) * (V[j] - V[j-1]) / (T[j] - T[j-1]);\n"
+                "if (IsMajorStep) NextSampleHit = j < n ? T[j] : DBL_MAX;\n"
+            )
+            first_tick = next((t for t in times if t > 0), None)
+            return self.signal_script(code, declarations="#include <float.h>\n" + declarations, sampled=True,
+                                      first_tick=_number(first_tick) if first_tick is not None else "DBL_MAX")
+        if device.form in ("pwl", "pulse"):
+            low, high, delay, rise, fall, width, period = a if device.form == "pulse" else (0,) * 7
+            if device.form == "pulse" and not rise and not fall and not (
+                    (delay + width > period or delay >= period) and not steady):
+                # PulseGenerator is periodic in its phase delay (SPICE holds the low level before the delay;
+                # the two agree unless the first pulse wraps past one period)
+                return self.pulse(period, delay % period, delay % period + width, high, low)
+            prefix, cycle, start, per = _jump_table(device, steady)
+            return self.table_script(prefix, cycle, start, per)
+        raise UnsupportedModel(f"{device.name}: source form {device.form!r}")
+
+    def linear_signal(self, device, current_of):
+        """constant + sum of gain x measurement of a linear (VALUE / POLY) card: Gain and Sum blocks."""
+        from pwlx.netlist.sources import linear_terms
+        const, vterms, iterms = linear_terms(device)
+        signals = [self.gain(self.voltage(a, b), g) for (a, b), g in vterms if g]
+        signals += [self.gain(current_of(r), g) for r, g in iterms if g]
+        if const or not signals:
+            signals.append(self.constant(const))
+        return self._sum(signals)
+
+    def _sum(self, signals):
+        """chain of two-input Sum blocks (a Sum with four or more inputs drew terminals that PLECS 5.0 reported
+        as 'unconnected terminals overlapped by other elements', element case value_g_dc)"""
+        result = signals[0]
+        for signal in signals[1:]:
+            part = self.part("Sum", direction="right", params={"IconShape": 2, "Inputs": "++", "DataType": 10})
+            self.signals[result].append((part, 2))
+            self.signals[signal].append((part, 3))
+            result = (part, 1)
+        return result
+
+    def block_signal(self, device, measured, reset=None, layer=None):
+        """LAPLACE: a State Space block with the engine's own realisation (pwlsim.netlist.tf_realisation, the
+        frequency-scaled controllable canonical form; PLECS comp/statespace has the same equations x' = Ax + Bu,
+        y = Cx + Du); INTEG: Gain + Integrator with x0 = IC (PLECS comp/integrator); reset: the RESET card of the
+        block (its bit is wired to the reset input by the caller, self.reset_ports)."""
+        import numpy as np
+        from pwlsim.netlist import tf_realisation
+        from pwlx.netlist.sources import laplace_parts
+        if device.form == "slew":
+            # PLECS comp/ratelimiter (continuous) starts at its input: the input is IC + s (u - IC) with s a Step
+            # from 0 to 1 at SLEW_START x span, so the output starts at IC and slews from there (error <= rate x
+            # that instant)
+            ic = float(dict(device.params).get("ic", 0.))
+            rise, fall = device.values[:2]
+            step = self.part("Step", direction="right", params={
+                "Time": _number(SLEW_START * self.span), "Before": "0", "After": "1", "DataType": 10}), 1
+            product = self.part("Product", direction="right", params={"IconShape": 2, "Inputs": "**", "DataType": 10})
+            self.signals[self.weighted_sum([(measured, 1.)], -ic)].append((product, 2))
+            self.signals[step].append((product, 3))
+            start = self._sum([(product, 1), self.constant(ic)])
+            limiter = self.part("RateLimiter", direction="right", params={
+                "RisingRateLimit": _number(rise), "FallingRateLimit": _number(-fall), "SampleTimeMode": 1})
+            self.signals[start].append((limiter, 1))
+            return limiter, 2
+        if device.form == "integ":
+            p = dict(device.params)
+            ic = float(p.get("ic", 0.))
+            hi, lo = _number(p.get("hi", math.inf)), _number(p.get("lo", -math.inf))
+            if reset is None:
+                integ = self.part("Integrator", direction="right", params={
+                    "ExternalReset": 1, "InitialConditionSource": 1, "x0": _number(ic),
+                    "ShowStatePort": 1, "EnableWrapping": 1, "UpperLimit": hi, "LowerLimit": lo})
+            else:
+                from pwlx.netlist.discrete import reset_law
+                _, _, value, edge = reset_law(reset)
+                integ = self.part("Integrator", direction="right", params={
+                    "ExternalReset": 1 + edge, "InitialConditionSource": 2,
+                    "ShowStatePort": 1, "EnableWrapping": 1, "UpperLimit": "inf", "LowerLimit": "-inf"})
+                inst = layer.instants(reset)
+                if ic == value or layer.starts_with_reset(reset):
+                    x0 = self.constant(value)
+                else:
+                    first = min(inst[1]) if min(inst[1]) > 0. else inst[0]
+                    x0 = self.part("Step", direction="right", params={
+                        "Time": _number(first / 2.), "Before": _number(ic), "After": _number(value), "DataType": 10}), 1
+                self.signals[x0].append((integ, 4))
+                self.reset_ports.append((reset.refs[0], integ))
+            self.signals[self.gain(measured, device.values[0])].append((integ, 1))
+            return integ, 2
+        num, den = laplace_parts(device)
+        num = np.trim_zeros(np.asarray(num, float), "f")
+        A, B, C, D, _ = tf_realisation(num if num.size else np.zeros(1), np.trim_zeros(np.asarray(den, float), "f"))
+        mat = lambda M: "[" + "; ".join(" ".join(_number(x) for x in row) for row in np.atleast_2d(M)) + "]"
+        n = A.shape[0]
+        params = {"A": mat(A) if n else "[]", "B": mat(B) if n else "[]", "C": mat(C) if n else "[]",
+                  "D": mat(D), "X0": "[" + " ".join(["0"] * n) + "]" if n else "[]"}
+        block = self.part("StateSpace", direction="right", params=params)
+        self.signals[measured].append((block, 1))
+        return block, 2
+
+    @staticmethod
+    def _connection(source, targets, kind):
+        name, terminal = source
+        lines = ["    Connection {", f"      Type          {kind}", f'      SrcComponent  "{name}"',
+                 f"      SrcTerminal   {terminal}"]
+        for to, index in targets:
+            body = [f'      DstComponent  "{to}"', f"      DstTerminal   {index}"]
+            if len(targets) > 1:
+                lines += ["      Branch {", *("  "+entry for entry in body), "      }"]
+            else:
+                lines += body
+        return "\n".join([*lines, "    }"])
+
+    def emit(self, model_name, duration, settings):
+        self.nets["0"].append((self.part("Ground", direction="up"), 1))
+        s = settings
+        lines = [
+            "Plecs {", f'  Name          "{model_name}"', '  Version       "4.7"',
+            '  CircuitModel  "ContStateSpace"', '  StartTime     "0"',
+            f'  TimeSpan      "{duration:.17g}"', f'  Solver        "{s["solver"]}"',
+            f'  RelTol        "{s["reltol"]:.17g}"', f'  AbsTol        "{s["abstol"]:.17g}"',
+            '  Refine        "1"', '  InitialState  "1"', f'  ZCStepSize    "{s["zc_step"]:.17g}"',
+            f'  TurnOnThreshold "{s["turn_on"]:.17g}"',
+        ]
+        for index in range(len(self.outputs)):
+            lines += ["  Terminal {", "    Type          Output", f'    Index         "{index+1}"', "  }"]
+        lines += [
+            "  Schematic {", f"    Location      [0, 53; {700+len(self.parts)*185}, 1250]",
+            "    ZoomFactor    1", "    SliderPosition [0, 0]", "    ShowBrowser   off",
+            "    BrowserWidth  100", *self.parts,
+        ]
+        for terminals in self.nets.values():
+            if len(terminals) < 2:
+                continue
+            lines.append(self._connection(terminals[0], terminals[1:], "Wire"))
+        for source, targets in self.signals.items():
+            lines.append(self._connection(source, targets, "Signal"))
+        return "\n".join([*lines, "  }", "}", ""])
+
+
+def odd_curve(values):
+    """Positive half (with the origin) of a piecewise-linear table whose law (end slopes continued, as the engine's)
+    is odd, f(-x) = -f(x), else None.  A table with points on one side only is odd only when it is a straight line:
+    the engine continues its first slope through the origin, a mirrored table would bend at the mirrored points."""
+    pts = sorted(zip(values[::2], values[1::2]))
+    pos = [(x, y) for x, y in pts if x > 0]
+    neg = sorted((-x, -y) for x, y in pts if x < 0)
+    zero = [(x, y) for x, y in pts if x == 0]
+    if any(y != 0 for _, y in zero) or not pos:
+        return None
+    if neg != pos:
+        slopes = {y / x for x, y in pos + neg}
+        if neg or len(slopes) != 1:
+            return None
+    pos = [(0., 0.)] + pos
+    return [x for x, _ in pos], [y for _, y in pos]
+
+
+def parse_probe(probe, elements):
+    """Map a readout name to ('v', p, n) or ('i', element)."""
+    match = re.fullmatch(r"v\(([^,]+)(?:,([^,]+))?\)", probe, re.I)
+    if match:
+        return "v", match[1], match[2] or "0"
+    name, sep, kind = probe.rpartition(".")
+    winding = re.fullmatch(r"(.+)\.w([0-9]+)", name, re.I)
+    if winding and kind in ("v", "i"):
+        device = elements.get(winding[1].lower())
+        index = int(winding[2])
+        if device is None or device.kind != "xf" or index >= len(device.values):
+            raise UnsupportedModel(f"unmapped readout {probe!r}")
+        if kind == "i":
+            return "i", f"{device.name}.w{index}"
+        return "v", *device.nodes[2*index:2*index+2]
+    device = elements.get(name.lower()) if sep else None
+    if device is None:
+        raise UnsupportedModel(f"unmapped readout {probe!r}")
+    if kind == "q" and device.kind == "cq":
+        return "v", *device.nodes[:2]
+    if kind not in ("v", "i"):
+        raise UnsupportedModel(f"readout {probe!r} has no PLECS equivalent")
+    if len(device.nodes) != 2 and device.kind not in ("e", "f", "g", "h", "s"):
+        raise UnsupportedModel(f"unmapped multi-terminal readout {probe!r}")
+    return (kind, device.name) if kind == "i" else (kind, *device.nodes[:2])
+
+
+def build_model(deck, model_name, probes, *, duration, settings=None, replace_parts=None, gate_signals=None,
+                gate_control=None, extra_currents=()):
+    """Return (.plecs text, output labels in RPC order).
+
+    replace_parts maps an element name to (PLECS type, params) for a native component with
+    the same terminal law (used for the saturable inductor of the device group); gate_signals maps a
+    gate name to (absolute toggle times, initial state) for non-periodic (modulated) gates; gate_control =
+    (gates {name: initial state}, build(graph) -> {gate: signal}) drives those gates from a signal network
+    built after the circuit (a closed control loop); extra_currents: elements that get an ammeter."""
+    from pwlx.netlist.timing import gate_intervals
+    settings = dict(SETTINGS, **(settings or {}))
+    replace_parts = {k.lower(): v for k, v in (replace_parts or {}).items()}
+    from pwlx.netlist.discrete import check_export, function_of
+    from . import plecs_discrete
+    layer = check_export(deck, "PLECS", plecs_discrete.refusal)
+    elements = {d.name.lower(): d for d in deck.elements}
+    if not duration or not math.isfinite(duration) or duration <= 0:
+        raise UnsupportedModel("an explicit positive simulation span is required")
+    steady = deck.analysis is not None and deck.analysis.kind == "steady"
+    if steady:
+        from pwlx.netlist.sources import steady_view
+        deck = steady_view(deck)
+    probes = tuple(probes)
+    requested = [(label, parse_probe(label, elements)) for label in probes]
+    currents = {entry[1] for _, entry in requested if entry[0] == "i"}
+    currents.update(r for d in deck.elements if d.kind in ("f", "h", "w") or d.form == "linear" for r in d.refs)
+    currents.update(extra_currents)
+    currents.update(d.refs[0] for d in layer.devices if function_of(d) == "icomp")
+    controlled_gates, controlled_parts = (gate_control[0] if gate_control else {}), []
+    graph = _Schematic()
+    graph.span = duration
+    gates = gate_intervals(deck.gates, deck.period) if deck.period and deck.gates else deck.gates
+    pending, sensed, logic_parts = [], [], []
+    resets = layer.resets() if layer else {}
+    coupled = {name.lower() for d in deck.elements if d.kind == "k" for name in d.refs}
+
+    def measure_branch(nodes, name, identity):
+        p, n = nodes
+        if name in currents:
+            mid = f"@meter:{identity}"
+            graph.current_signals[name] = graph.branch("Ammeter", p, mid, name="Am_"+name, direction="up"), 3
+            p = mid
+        return p, n
+
+    for index, device in enumerate(deck.elements):
+        values, kind, params, name = device.values, device.kind, dict(device.params), device.name
+        if kind == "k":
+            group = [elements[r.lower()] for r in device.refs]
+            n = len(group)
+            windings = tuple(node for j, w in enumerate(group)
+                             for node in measure_branch(w.nodes, w.name, f"{index}/{j}"))
+            rows = [" ".join(map(_number, values[j*n:(j+1)*n])) for j in range(n)]
+            initial = " ".join(_number(dict(w.params).get("ic", 0.)) for w in group)
+            graph.multiport("MutInductor", windings, name=name,
+                            params={"Windings": n, "L": "["+"; ".join(rows)+"]", "i_init": f"[{initial}]"})
+            continue
+        if kind == "xf":
+            n = len(values)
+            windings = tuple(node for j in range(n)
+                             for node in measure_branch(device.nodes[2*j:2*j+2], f"{name}.w{j}", f"{index}/{j}"))
+            graph.multiport("Transformer", windings, name=name, direction="right", params={
+                "Windings": f"[{n-1} 1]", "n": "["+" ".join(map(_number, values))+"]",
+                "Polarity": "+", "Lm": "inf", "im0": "0"})
+            continue
+        if kind == "l" and name.lower() in coupled:
+            continue
+        if kind == "a":
+            if function_of(device) == "lsrc":
+                p, n = device.nodes[:2]
+                rout = params.get("rout", 0.)
+                mid = f"@lsrc:{index}" if rout else n
+                logic_parts.append((graph.branch("VoltageSource", p, mid, name=name), device))
+                if rout:
+                    graph.resistor(mid, n, rout, name + "_rout")
+            elif function_of(device) in ("zoh", "dtf", "quant", "adc", "pid"):
+                logic_parts.append((graph.branch("VoltageSource", device.nodes[2], "0", name=name), device))
+            continue
+        if len(device.nodes) < 2:
+            raise UnsupportedModel(f"{name}: device kind {kind!r} ({device.form!r})")
+        p, n = measure_branch(device.nodes[:2], name, index)
+        if name.lower() in replace_parts:
+            ptype, pparams = replace_parts[name.lower()]
+            graph.branch(ptype, p, n, name=name, params=pparams)
+        elif kind == "r":
+            if not math.isinf(values[0]):
+                graph.resistor(p, n, values[0], name)
+        elif kind == "l":
+            graph.branch("Inductor", p, n, name=name,
+                         params={"L": _number(values[0]), "i_init": _number(params.get("ic", 0.))})
+        elif kind == "c":
+            graph.branch("Capacitor", p, n, name=name,
+                         params={"C": _number(values[0]), "v_init": _number(params.get("ic", 0.))})
+        elif kind == "cq":
+            half = odd_curve(values)
+            if half is not None:
+                v, q = half
+                graph.branch("SatCapacitor", p, n, name=name, params={
+                    "V": "["+" ".join(map(_number, v))+"]", "Q": "["+" ".join(map(_number, q))+"]",
+                    "v_init": _number(params.get("ic", 0.))})
+            else:
+                graph.charge_branch(p, n, values, params.get("ic", 0.), name)
+        elif kind in ("v", "i"):
+            quantity = "Voltage" if kind == "v" else "Current"
+            if device.form == "dc":
+                graph.branch("DC"+quantity+"Source", p, n, name=name,
+                             params={kind.upper(): _number(values[0] if values else 0.)})
+            elif device.form == "sin" and values[0] == 0 and all(v == 0 for v in values[3:5]):
+                phase = math.radians(values[5]) if len(values) == 6 else 0.
+                graph.branch("AC"+quantity+"Source", p, n, name=name,
+                             params={kind.upper(): _number(values[1]), "w": _number(math.tau*values[2]),
+                                     "phi": _number(phase)})
+            else:
+                part = graph.branch(quantity+"Source", p, n, name=name)
+                graph.control(part, graph.source(device, steady))
+        elif kind == "d":
+            if "tau" in params:
+                raise UnsupportedModel(f"{name}: charge-state reverse recovery")
+            ron, roff, vf = params["ron"], params["roff"], params["vf"]
+            if math.isfinite(roff):
+                if ron >= roff:
+                    raise UnsupportedModel(f"{name}: diode slope ordering")
+                graph.branch("Resistor", p, n, name=name+"_roff", params={"R": _number(roff)})
+                ratio = 1.-ron/roff
+                ron, vf = ron/ratio, vf/ratio
+            graph.branch("Diode", p, n, name=name, params={"Ron": _number(ron), "Vf": _number(vf)})
+        elif kind == "s" and device.form == "gate" and device.refs[0] in layer.writer:
+            part = graph.switched_branch(p, n, params, 0, name)
+            if part is not None:
+                logic_parts.append((part, device))
+        elif kind == "s" and device.form == "gate" and device.refs[0] in controlled_gates:
+            part = graph.switched_branch(p, n, params, int(controlled_gates[device.refs[0]]), name)
+            if part is not None:
+                controlled_parts.append((part, device.refs[0]))
+        elif kind == "s" and device.form == "gate" and device.refs[0] in (gate_signals or {}):
+            edges, initial = gate_signals[device.refs[0]]
+            part = graph.switched_branch(p, n, params, int(initial), name)
+            if part is not None:
+                graph.control(part, graph.edge_clock(edges, initial))
+        elif kind == "s" and device.form == "gate":
+            timing = gates.get(device.refs[0], 0)
+            ron, roff = params["ron"], params["roff"]
+            if isinstance(timing, int):
+                resistance = ron if timing else roff
+                if math.isfinite(resistance):
+                    graph.resistor(p, n, resistance, name)
+                continue
+            part = graph.switched_branch(p, n, params, int(timing[0][0] == 0), name)
+            if part is not None:
+                graph.control(part, graph.clock(timing, deck.period))
+        elif kind in ("s", "w"):
+            part = graph.switched_branch(p, n, params, int(params.get("init", 0)), name)
+            if part is not None:
+                sensed.append((part, device))
+        elif kind in ("e", "f", "g", "h"):
+            part = graph.branch("VoltageSource" if kind in ("e", "h") else "CurrentSource", p, n, name=name)
+            pending.append((part, device))
+        else:
+            raise UnsupportedModel(f"{name}: device kind {kind!r} ({device.form!r})")
+    for part, device in pending:
+        if device.form == "linear":
+            graph.control(part, graph.linear_signal(device, graph.current_signals.__getitem__))
+            continue
+        measured = (graph.voltage(*device.nodes[2:4]) if device.kind in ("e", "g")
+                    else graph.current_signals[device.refs[0]])
+        if device.form in ("laplace", "integ", "slew"):
+            graph.control(part, graph.block_signal(device, measured, resets.get(device.name), layer))
+        else:
+            graph.control(part, graph.gain(measured, device.values[0]))
+    if controlled_parts:
+        signals = gate_control[1](graph)
+        for part, gate in controlled_parts:
+            graph.control(part, signals[gate])
+    if layer:
+        def gate_signal(bit):
+            timing = gates.get(bit, 0)
+            if bit not in gates:
+                raise UnsupportedModel(f"bit {bit!r} is read by an A card but neither written by one nor a "
+                                       "scheduled gate")
+            return graph.constant(float(timing)) if isinstance(timing, int) else graph.clock(timing, deck.period)
+        logic = plecs_discrete.Context(layer, graph, gate_signal, graph.current_signals.__getitem__)
+        for part, device in logic_parts:
+            if device.kind == "a" and function_of(device) == "lsrc":
+                logic.lsrc(device, part)
+            elif device.kind == "a":
+                logic.card(device)
+                logic.wiring.append((device.name, part, 3))
+            else:
+                logic.wiring.append((device.refs[0], part, 3))
+        for bit, integ in graph.reset_ports:
+            logic.wiring.append((bit, integ, 3))
+        logic.wire()
+    for part, device in sensed:
+        measured = graph.voltage(*device.nodes[2:4]) if device.kind == "s" else graph.current_signals[device.refs[0]]
+        graph.control(part, graph.relay(measured, dict(device.params), current=device.kind == "w"))
+    for label, item in requested:
+        source = graph.voltage(*item[1:]) if item[0] == "v" else graph.current_signals[item[1]]
+        graph.output(source, label)
+    return graph.emit(model_name, duration, settings), tuple(graph.outputs)

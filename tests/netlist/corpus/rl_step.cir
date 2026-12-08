@@ -1,0 +1,4 @@
+V1 in 0 4
+R1 in out 2
+L1 out 0 2m
+.tran 2m

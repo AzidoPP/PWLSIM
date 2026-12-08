@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy to tools.local.json (untracked) at the tree root and fill in. Order per tool: environment variable (NGSPICE_EXE, SIMPLIS_EXE, PLECS_RPC, PLECS_SERVER_EXE), then this file, then PATH (ngspice_con / ngspice, simplis; PLECS has no PATH step). A value in angle brackets or a missing file counts as not configured; a test whose tool is missing prints SKIP and is counted.",
+  "ngspice": "<path to ngspice_con.exe>",
+  "simplis": "<path to simplis.exe (<SIMetrix install>/bin)>",
+  "plecs_rpc": "<PLECS XML-RPC URL, e.g. http://127.0.0.1:1080/RPC2>",
+  "plecs_server": "<path to PLECS_server.exe>"
+}

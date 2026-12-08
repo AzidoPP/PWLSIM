@@ -1,0 +1,10 @@
+.lib shared
+.param base=1k
+.endl shared
+.lib typ
+.lib "corners.lib" shared
+.model m SW(ron={.001*base} roff=1meg)
+.endl typ
+.lib cyclic
+.lib "corners.lib" cyclic
+.endl cyclic

@@ -1,0 +1,6 @@
+Vctrl c 0 2
+V1 bus 0 8
+S1 bus out c 0 sw
+R1 out 0 3
+.model sw SW(ron=1 roff=9 vt=1 vh=.25)
+.tran 1m

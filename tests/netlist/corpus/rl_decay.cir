@@ -1,0 +1,4 @@
+R1 out 0 2
+L1 out 0 2m
+.ic I(L1)=3
+.tran 2m

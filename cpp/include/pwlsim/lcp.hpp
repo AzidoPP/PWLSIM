@@ -1,0 +1,80 @@
+#pragma once
+
+// The configuration at an instant: one complementarity solver.  The formulation, the zero
+// bands, the least-index criss-cross in configuration space and the reports are described in src/pwlsim/lcp.py (the
+// Python twin, same rules, same order of operations).
+
+#include "pwlsim/config.hpp"
+#include "pwlsim/mna.hpp"
+#include "pwlsim/types.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+namespace pwlsim {
+
+constexpr double LCP_ARITH_FACTOR = 4.0;      // (arith) resolution 'exact': k N eps sum |c||z|
+constexpr double LCP_WINDOW_FACTOR = 1e3;     // (tol) resolution 'window': violations needing >= this many event-time
+                                              // tolerances to leave their band are below the time resolution
+constexpr double LCP_CONSTRAINT_RTOL = 1e-10; // (tol) constraints hold at z without a projection within this residual
+constexpr int32_t LCP_SEARCH_PAIRS = 12;      // (budget) last-stage search over at most this many cycling pairs
+constexpr int32_t RES_INSTANT = 0;
+constexpr int32_t RES_EXACT = 1;
+constexpr int32_t RES_WINDOW = 2;
+
+inline int32_t lcp_pivot_budget(int32_t npairs) noexcept { return 8 * npairs + 64; }   // (budget)
+
+struct InstantStats {
+    int64_t solves = 0;
+    int64_t pivots = 0;
+    int64_t exchanges = 0;
+    int64_t exact = 0;
+    int64_t window = 0;
+    int64_t max_level = 0;
+    int64_t jumps = 0;
+    int64_t checks = 0;
+    int64_t searched = 0;
+    void add(const InstantStats& o) {
+        solves += o.solves;
+        pivots += o.pivots;
+        exchanges += o.exchanges;
+        exact += o.exact;
+        window += o.window;
+        max_level = std::max(max_level, o.max_level);
+        jumps += o.jumps;
+        checks += o.checks;
+        searched += o.searched;
+    }
+};
+
+struct InstantProblem {
+    const CompiledNet* net = nullptr;
+    ConfigurationCache* cache = nullptr;
+    const double* viq = nullptr;
+    double time_tol = 0.0;
+    bool allow_jump = false;     // jumps are decided here (run start, source step)
+    bool active = false;         // active elements present: non-uniqueness checks
+    // during a run: can the constraints of a be enforced at z without a state jump (strict projection test)?
+    std::function<bool(const Alg&, const double*)> jump_ok;
+    InstantStats* stats = nullptr;
+};
+
+// Lexicographic verdicts of the pairs of configuration `alg` (key) at z: sign +1 consistent, -1 violated, 0 resting;
+// level = deciding level; exit = time a level >= 1 violation needs to leave its band (inf otherwise).
+// resolution_or_null: per pair RES_INSTANT / RES_EXACT / RES_WINDOW.
+void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
+                   const ConfigKey& key, const int32_t* resolution_or_null, std::vector<int32_t>& sign,
+                   std::vector<int32_t>& level, std::vector<double>& exit_out);
+
+// indices of the pairs violated at z (resolution 'instant')
+void violated_pairs(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
+                    const ConfigKey& key, std::vector<int32_t>& idx_out);
+
+// CQ segment departures at a breakpoint contact (first resolved Lie derivative, arithmetic bound)
+void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<int32_t, int32_t>>& dep_out);
+
+ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKey& key);
+
+} // namespace pwlsim

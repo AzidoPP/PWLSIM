@@ -1,0 +1,9 @@
+# Metamorphic checks
+
+Run `python -B -m tools.metamorphic [--engine <source tree>] --start 0 --count 180 --out out/metamorphic.csv` from the source tree root. Each CSV row identifies the seed, transformation, contract, number of nonidentical fields, worst normalized deviation and location. Use `--start N --count 1` to replay a seed.
+
+For voltage multiplier V, impedance multiplier Z and time multiplier S, currents scale by V/Z, inductance by SZ, capacitance by S/Z and charge by VS/Z. Gate times and recovery lifetimes scale by S. Both axes of the charge table and all initial values transform in their respective units. The comparisons undo these scalings on sampled waveforms, boundary values, linear/squared integrals and Fourier coefficients. They compare event structure exactly and event times in units of one period.
+
+A repeated solve with identical input must be bitwise identical. The one-pole linear RC fixture also requires binary voltage scaling to preserve every normalized bit. For general circuits, changes to intermediate matrix conditioning, element ordering, event localization or solver path can move low bits. Those rows retain an exact byte comparison as a diagnostic and use a 2e-11 normalized numerical threshold. The denominator is the largest magnitude of the reference field with a floor of one in its SI unit. Near a switching discontinuity, this fixture uses interior samples on both schedules.
+
+The seeded cases cover separate binary-scaled impedance, time and voltage, arbitrary joint scaling, node relabeling, shuffled elements, series/parallel resistance equivalence, a zero-voltage source in series, a zero-current source in parallel, and a three-period time translation. Additional fixed circuits split capacitors and inductors in both forms, compare a physically symmetric full bridge with a half-period solve, and compare cold Newton shooting with continuation and physical settling.

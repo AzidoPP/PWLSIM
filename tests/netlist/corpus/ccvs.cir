@@ -1,0 +1,5 @@
+V1 in 0 2
+Rin in 0 1
+H1 out 0 V1 -3
+R1 out 0 2
+.tran 1m

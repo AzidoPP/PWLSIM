@@ -1,0 +1,6 @@
+.lib "../corners.lib" typ
+V1 bus 0 4
+S1 bus o g m
+R1 o 0 3
+.pwl_gates g 1
+.tran 1m

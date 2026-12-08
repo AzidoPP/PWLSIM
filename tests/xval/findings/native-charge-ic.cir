@@ -1,0 +1,7 @@
+* ngspice 46 behavioral-capacitor initial-charge reproduction
+L1 x 0 0.37 IC=0
+C1 x 0 Q='pwl(v(x),-2,-0.65,-1,-0.20,1,0.20,2,0.65)'
+.ic v(x)=1
+.tran 1m 1 UIC
+.print tran v(x)
+.end

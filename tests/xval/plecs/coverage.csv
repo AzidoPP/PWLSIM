@@ -1,0 +1,86 @@
+group,case,engine,ngspice,ngspice_quantities,simplis,simplis_quantities,plecs,plecs_quantities
+corpus,ac_current,ok,ok,1,ok,1,ok,1
+corpus,ac_list_rc,ok,ok,1,ok,1,ok,1
+corpus,ac_lowpass,ok,ok,1,ok,1,ok,1
+corpus,cccs,ok,ok,6,ok,6,ok,6
+corpus,ccvs,ok,ok,6,ok,6,ok,6
+corpus,charge_capacitor,ok,ok,12,ok,12,UnsupportedModel: Cq: asymmetric piecewise-linear curve,0
+corpus,charge_diode,ok,ok,16,ok,16,UnsupportedModel: d1: charge-state reverse recovery (no PLECS component with this law),0
+corpus,clocked_switch,ok,ok,15,ok,15,ok,15
+corpus,constant_switch,ok,ok,15,ok,15,ok,15
+corpus,coupled_negative,ok,ok,12,ok,12,ok,12
+corpus,coupled_positive,ok,ok,12,ok,12,ok,12
+corpus,coupled_three,ok,ok,18,ok,18,ok,18
+corpus,current_sign,ok,ok,6,ok,6,ok,6
+corpus,diode_forward,ok,ok,11,ok,11,ok,11
+corpus,diode_reverse,ok,ok,11,ok,11,ok,11
+corpus,expression_values,ok,ok,6,ok,6,ok,6
+corpus,forward_defaults,ok,ok,6,ok,6,ok,6
+corpus,fullbridge_rectifier,ok,ok,65,ok,65,ok,65
+corpus,ideal_transformer,ok,ok,6,ok,6,ok,6
+corpus,library_divider,ok,ok,6,ok,6,ok,6
+corpus,matrix_windings,ok,ok,12,ok,12,ok,12
+corpus,multi_interval,ok,ok,15,ok,15,ok,15
+corpus,nested_hierarchy,ok,ok,6,ok,6,ok,6
+corpus,opposing_sources,ok,ok,6,ok,6,ok,6
+corpus,parallel_caps,ok,ok,18,ok,18,ok,18
+corpus,parallel_inductors,ok,ok,12,ok,12,ok,12
+corpus,pulse_current,ok,ok,10,ok,10,ok,10
+corpus,pulse_voltage,ok,ok,10,ok,10,ok,10
+corpus,pwl_current,ok,ok,6,ok,6,ok,6
+corpus,pwl_voltage,ok,ok,6,ok,6,ok,6
+corpus,quoted_names,ok,ok,6,ok,6,ok,6
+corpus,rc_charge,ok,ok,6,ok,6,ok,6
+corpus,rc_differential_ic,ok,ok,6,ok,6,ok,6
+corpus,rc_discharge,ok,ok,6,ok,6,ok,6
+corpus,rc_node_ic,ok,ok,6,ok,6,ok,6
+corpus,rc_thevenin,ok,ok,6,ok,6,ok,6
+corpus,resistor_divider,ok,ok,6,ok,6,ok,6
+corpus,resonant_halfbridge,ok,ok,43,ok,43,ok,43
+corpus,rl_decay,ok,ok,6,ok,6,ok,6
+corpus,rl_step,ok,ok,6,ok,6,ok,6
+corpus,rlc_critical,ok,ok,12,ok,12,ok,12
+corpus,rlc_overdamped,ok,ok,12,ok,12,ok,12
+corpus,rlc_underdamped,ok,ok,12,ok,12,ok,12
+corpus,sensed_current,ok,ok,16,ok,16,ok,16
+corpus,sensed_voltage,ok,ok,16,ok,16,ok,16
+corpus,series_parallel,ok,ok,6,ok,6,ok,6
+corpus,sine_current,ok,ok,6,ok,6,ok,6
+corpus,sine_voltage,ok,ok,6,ok,6,ok,6
+corpus,stepped_buck,ok,ok,37,ok,37,ok,37
+corpus,vccs,ok,ok,6,ok,6,ok,6
+corpus,vcvs,ok,ok,6,ok,6,ok,6
+analytic,biased-rc-drop-2pow-32,ok,uncertified,11,ok,11,ok,11
+analytic,biased-rc-drop-2pow-8,ok,ok,11,ok,11,ok,11
+analytic,boost-ccm-lossy,ok,ok,37,ok,37,ok,37
+analytic,bridge-filter-rc-1.5,ok,ok,58,ok,58,ok,58
+analytic,buck-ccm-lossy,ok,ok,37,ok,37,ok,37
+analytic,class-e-exact-q8,ok,ok,28,ok,28,ok,28
+analytic,diode-rectangular-recovery,ok,ok,38,ok,38,UnsupportedModel: D: charge-state reverse recovery (no PLECS component with this law),0
+analytic,grazing-diode-touch,ok,ok,22,ok,22,ok,22
+analytic,grounded-rc-drop-2pow-40,ok,ok,11,ok,11,ok,11
+analytic,ideal-freewheel-two-element-reduced,ok,ok,17,ok,17,ok,17
+analytic,llc-above-np,ok,uncertified,58,ok,58,ok,58
+analytic,multiplier-charge-domain-ratio-200,ok,uncertified,57,ok,57,ok,57
+analytic,nonlinear-lc-turn-at-knee,ok,ok,17,ok,17,ok,17
+analytic,peak-resolved,ok,ok,12,ok,12,ok,12
+analytic,peak-stroboscopic,ok,ok,12,ok,12,ok,12
+periodic,boost-ccm,ok,ok,37,ok,37,ok,37
+periodic,buck-ccm,ok,ok,37,ok,37,ok,37
+periodic,buck-dcm-light,ok,ok,37,ok,37,ok,37
+periodic,class-e-single-switch,ok,ok,33,ok,33,ok,33
+periodic,llc-halfbridge,ok,ok,69,ok,69,ok,69
+periodic,psfb-capacitor-input,ok,ok,71,ok,71,ok,71
+periodic,psfb-rectifier,ok,ok,60,ok,60,uncertified,60
+device,charge-capacitor,ok,ok,12,ok,12,UnsupportedModel: Cq: asymmetric piecewise-linear curve,0
+device,diode-rectangular-recovery,ok,ok,38,ok,38,UnsupportedModel: D: charge-state reverse recovery (no PLECS component with this law),0
+device,saturating-inductor,ok,ok,6,ok,6,ok,6
+writer,arbitrary-ac-list,ok,ok,1,ok,1,ok,1
+writer,reserved-gate-name,ok,ok,15,ok,15,ok,15
+smallsignal,closed-type-III,ok,N/A requested SIMPLIS-FX,0,ok,39,"not run: the type-III loop (comparator, reset ramp, clock mask) has no PLECS model in this bridge",0
+smallsignal,open-PWM,ok,N/A requested SIMPLIS-FX,0,ok,39,ok,9
+suite,beating-fourier-28,ok,ok,14,ok,14,ok,14
+suite,beating-fourier-36,ok,ok,14,ok,14,ok,14
+suite,mixed-stiff-1e+08-slow,ok,uncertified,12,ok,12,ok,12
+suite,mixed-stiff-1e+12-slow,ok,uncertified,12,ok,12,ok,12
+suite,multiplier-3-split-load,ok,ValueError: ngspice doAnalyses: TRAN:  Timestep too small; initial timepoint: cause unrecorded. / run simulation(s) aborted,0,ok,105,ok,105

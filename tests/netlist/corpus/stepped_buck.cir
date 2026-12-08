@@ -1,0 +1,19 @@
+.title "Synchronous buck"
+.param duty=.375 T=20u
+.subckt cell bus sw ret hi lo
+.model contact SW(ron=.125 roff=inf)
+Supper bus sw hi contact
+Slower sw ret lo contact
+.ends cell
+Vin in 0 12
+Xleg in sw 0 high low cell
+L1 sw out 100u
+C1 out 0 10u
+Rload out 0 4
+.period T
+.pwl_gates high (0 {duty*T})
+.pwl_gates low ({duty*T} T)
+.steady
+.step param duty list .25 .375 .5
+.measure vout AVG V(out)
+.measure eta EFFICIENCY rload vin

@@ -1,0 +1,15 @@
+.title "Coupled resonant half bridge"
+.param T=20u
+Vin bus 0 12
+.model s SW(ron=.125 roff=1meg)
+Sh bus sw hi s
+Sl sw 0 lo s
+Cseries sw a 4u
+Lprimary a 0 100u
+Lsecondary b 0 25u
+Kpair Lprimary Lsecondary .5
+Rload b 0 4
+.period T
+.pwl_gates hi (0 {T/2})
+.pwl_gates lo ({T/2} T)
+.steady

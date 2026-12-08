@@ -1,0 +1,209 @@
+Plecs {
+  Name          "xv_matrix_windings"
+  Version       "4.7"
+  CircuitModel  "ContStateSpace"
+  StartTime     "0"
+  TimeSpan      "0.001"
+  Solver        "radau"
+  RelTol        "1e-10"
+  AbsTol        "-1"
+  Refine        "1"
+  InitialState  "1"
+  ZCStepSize    "1.0000000000000001e-09"
+  TurnOnThreshold "0"
+  Terminal {
+    Type          Output
+    Index         "1"
+  }
+  Terminal {
+    Type          Output
+    Index         "2"
+  }
+  Schematic {
+    Location      [0, 53; 2180, 1250]
+    ZoomFactor    1
+    SliderPosition [0, 0]
+    ShowBrowser   off
+    BrowserWidth  100
+    Component {
+      Type          DCVoltageSource
+      Name          "v1"
+      Show          on
+      Position      [150, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "V"
+        Value         "2.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          DCVoltageSource
+      Name          "v2"
+      Show          on
+      Position      [335, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "V"
+        Value         "0.0"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ammeter
+      Name          "Am_l1"
+      Show          on
+      Position      [520, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          Ammeter
+      Name          "Am_l2"
+      Show          on
+      Position      [705, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Component {
+      Type          MutInductor
+      Name          "Group"
+      Show          on
+      Position      [890, 900]
+      Direction     down
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Windings"
+        Value         "2"
+        Show          off
+      }
+      Parameter {
+        Variable      "L"
+        Value         "[0.001 -0.001; -0.001 0.004]"
+        Show          off
+      }
+      Parameter {
+        Variable      "i_init"
+        Value         "[0.0 0.0]"
+        Show          off
+      }
+    }
+    Component {
+      Type          Output
+      Name          "aux6"
+      Show          on
+      Position      [1075, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "1"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Output
+      Name          "aux7"
+      Show          on
+      Position      [1260, 900]
+      Direction     right
+      Flipped       off
+      LabelPosition south
+      Parameter {
+        Variable      "Index"
+        Value         "2"
+        Show          off
+      }
+      Parameter {
+        Variable      "Width"
+        Value         "-1"
+        Show          off
+      }
+    }
+    Component {
+      Type          Ground
+      Name          "aux8"
+      Show          on
+      Position      [1445, 900]
+      Direction     up
+      Flipped       off
+      LabelPosition south
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "v1"
+      SrcTerminal   1
+      DstComponent  "Am_l1"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "v1"
+      SrcTerminal   2
+      Branch {
+        DstComponent  "v2"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "Group"
+        DstTerminal   2
+      }
+      Branch {
+        DstComponent  "Group"
+        DstTerminal   4
+      }
+      Branch {
+        DstComponent  "aux8"
+        DstTerminal   1
+      }
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "v2"
+      SrcTerminal   1
+      DstComponent  "Am_l2"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "Am_l1"
+      SrcTerminal   2
+      DstComponent  "Group"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Wire
+      SrcComponent  "Am_l2"
+      SrcTerminal   2
+      DstComponent  "Group"
+      DstTerminal   3
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "Am_l2"
+      SrcTerminal   3
+      DstComponent  "aux6"
+      DstTerminal   1
+    }
+    Connection {
+      Type          Signal
+      SrcComponent  "Am_l1"
+      SrcTerminal   3
+      DstComponent  "aux7"
+      DstTerminal   1
+    }
+  }
+}

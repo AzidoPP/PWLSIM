@@ -1,0 +1,118 @@
+# pwlsim
+
+An exact piecewise-linear circuit engine for switched converters (`pwlsim`: networks, events, periodic steady state,
+transients, exact integrals, AC, continuation, sweeps; Python backend and a C++ core) and its layers (`pwlx`: devices,
+netlists and their ngspice / SIMPLIS writers, the SIMPLIS bridge, control, analysis, small signal, statistics, sweeps,
+analytic references, tool locations).
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `src/pwlsim/` | the engine package; `src/pwlsim/_native/` holds the built C++ core |
+| `src/pwlx/` | the add-on layers; `pwlx.simplis_bridge` and `pwlx.toolpaths` are the tool layer next to the netlist writers |
+| `cpp/` | the C++ core sources (`include/`, `src/`, `build_info.cmake`) |
+| `tests/` | one test tree, run as modules from this folder: `core/` (engine and C++ core), `adversarial/` (incl. the soak campaign), `integration/` (suite runner, options, views, examples), `elements/` (element table and the three-way baseline with ngspice / SIMPLIS / PLECS), `xval/` (the three-way cross-validation runner), `regression/` (converter regression scripts and frozen circuits), `witness/`, `analytic/`, `devices/`, `control/`, `netlist/`, `smallsignal/`, `stats/`, `sweep/`, `analysis/`, `tools/`; shared helpers in `tests/support/` |
+| `tools/` | gate tools: paired timing statistics, structure audit, metamorphic checks, differential campaign |
+| `examples/` | reference usage of the installed package, each a script with its own checks |
+| `docs/reference.md` | engine reference: numerical constants, precision profiles, module overview, arguments, limits |
+| `STATUS.md` | open engine items |
+
+## Build and install
+
+The C++ core is optional (without it the Python backend runs) and is built into the package folder:
+
+~~~powershell
+.\build.ps1 [-Clean]          # Windows: CMake + MinGW -> src\pwlsim\_native\pwlsim_core.dll
+./build.sh [--clean] [-j 8]   # Linux: g++ only -> src/pwlsim/_native/libpwlsim_core.so
+~~~
+
+Then install the package (Python >= 3.12, numpy, scipy; tests also use mpmath and psutil):
+
+~~~sh
+pip install -e .                                          # editable: the source tree is the installed package
+pip install -e . --no-build-isolation --no-index          # offline, with setuptools >= 64 in the environment
+~~~
+
+Without setuptools a one-line `.pth` file in the environment's site-packages naming the absolute path of `src`
+gives the same import. `import pwlsim, pwlx` then works from any folder.
+
+## Tests and gates
+
+Every command runs from the source tree root (the tests are the package `tests`, run with `python -m`), with one BLAS
+thread (`OMP_NUM_THREADS=MKL_NUM_THREADS=OPENBLAS_NUM_THREADS=1`). The engine under test is the importable pwlsim;
+`--engine <source tree>` runs a suite with another tree's `src` first on `PYTHONPATH` (two engine versions are two
+source trees or two environments). Scratch goes to `tmp/`, reports to `out/` (both ignored by Git).
+
+~~~sh
+python -B -m tests.integration.run_all                 # every suite (one row per suite); --suite NAME, --engine TREE
+for f in tests/core/test_*.py; do python -B -m tests.core.$(basename $f .py); done     # engine and C++ core tests
+python -B -m tests.adversarial.soak transient 1000 2000 # soak campaigns: transient / ideal / steady [first count]
+python -B -m tests.adversarial.soak ideal
+python -B -m tests.adversarial.soak steady
+python -B -m tests.regression.run_all                  # converter regression scripts (logs in tmp/regression)
+python -B -m tests.tools.test_release_provenance       # also test_paired_stats, test_structure, test_reference
+powershell -NoProfile -File tests\elements\rerun_baseline.ps1 -Python <python> -Strict   # three-way element baseline
+python -B -m tools.structure --out out/structure       # structure audit; --consumers <folder> adds user code
+~~~
+
+`python -B -m tests.integration.compare_suite_logs <reference.log> <candidate.log>` compares two suite outputs case by
+case. External tool locations (ngspice, SIMPLIS, PLECS) come from `pwlx.toolpaths`: environment variables, then the
+JSON file named by `PWLSIM_TOOLS_CONFIG`, else `tools.local.json` at the source tree root (copy
+`tools.local.example.json`), then PATH; a missing tool is a named, counted SKIP.
+
+## Backend selection
+
+`Simulator(backend=...)`, `pwlsim.set_backend()`, else `PWLSIM_BACKEND` (`auto`, `cpp`, `python`), else
+`PWLX_NATIVE=1` as an alias of `cpp`; `auto` uses the C++ core when `pwlsim/_native` loads, else Python.
+`tests/integration/test_backend_selection.py` checks selection, fallback reporting and the missing-library case.
+
+## Opt-in switches (all off by default)
+
+| Switch | Effect | Test |
+|---|---|---|
+| `PWLSIM_STORAGE=lazy-powers` (`sim.lazy_powers = True`) | Python backend: power tables filled on demand, same bytes (the C++ core keeps its own tables) | `tests/integration/test_lazy_powers.py` |
+| `PWLSIM_CANONICAL_PEAKS=1` (`sim.canonical_peaks = True`) | state and peak queries independent of the cache history; `=per-query` builds a basis per query | `tests/integration/test_canonical_peaks.py` |
+| `PWLSIM_EVENT_SEARCH=interpolation` / `verified` / `bisection` | secant probes on the event bracket / with every decision checked / counted plain bisection | `tests/integration/test_event_search.py` |
+| `PWLSIM_BLOCKS=1` | exponentials and powers by independent and lower block-triangular groups (values differ from the dense form at rounding level) | `tests/integration/test_block_dynamics.py` |
+| `PWLSIM_LAZY_RECORD=1`, `PWLSIM_TRACK_GATE_EDITS=1` | lazy recording, gate-edit tracking | - |
+
+## Extension points for user libraries
+
+- `pwlsim.register_stamp_switch(name, environment_variable, default='off')`: a switch of a user library is stated in
+  every execution stamp (`pwlsim.provenance.execution_stamp`): the simulator / options attribute `name`, else the
+  environment variable. `pwlsim.provenance.stamp_switches()` lists the switches in force.
+- `pwlsim.set_phase_hook(hook)`: a timing hook receives the solve phases: `hook('cold' | 'warm')` when the outermost
+  steady-state solve starts, `hook('homotopy')` when `continuation()` starts, and `hook(previous)` with the phase it
+  returned when the call ends. Names only; its result or errors never reach a solve.
+- Component models of a user (transformers, magnetics, device tables) live in the user's code and put resistors,
+  coupled inductors, capacitors, sources, switches and diodes into a `Circuit`; `examples/user_transformer/` shows one.
+
+## Periodic steady state: what `steady_state` returns
+
+From a start state (`x0`, else the default state after `n_init` plain periods):
+- `route='newton'` (default): globalised Newton (affine covariant damping, every decision in a floor-free measure:
+  the unknowns in the circuit scale of their class).  A stable or neutral orbit it reaches is the result.  An unstable
+  one is left: displaced by 1e-3 along its unstable eigenvector on the side of the start, then time evolution with a
+  local Newton attempt before every 25 periods; the first stable or neutral orbit is the result.  Not guaranteed:
+  that this is the orbit the circuit's own transient from the start settles to (Newton's basin is not the
+  transient's).
+- `route='evolve'`: time evolution from the start with the same local Newton attempts (full steps that each
+  contract the correction by half): the orbit the transient from the start settles to, found before its slow modes
+  have decayed.
+- `orbit='any'`: Newton's orbit whatever its stability (unstable orbits for boundary and saddle-node analysis).
+
+No stable or neutral orbit within `max_transient` periods: `UnstableOrbitError` (a `ConvergenceError`) naming the
+period-k pattern or the sliding the evolution reaches.  `info['floquet']` (stability of the result) and
+`info['orbit_search']` (orbits left, displacement side, evolution periods, local Newton attempts) report it.  Tests:
+`tests/adversarial/test_steady.py`.  `steady_state_autonomous` refuses an unstable orbit (`orbit='any'` returns
+it).
+
+## Public engine views for add-on modules
+
+Read-only views (`Result.output_coefficients`, `Result.piece_configuration`, `Result.state_at`,
+`Simulator.configuration`), the post-allocation stamp hook `Simulator(..., stamp_hook=f)` and the restart / replay
+views (`Simulator.replay`, `pending_actions`, `suppressed_guards`, `consistent_key`, `event_label`, `source_vector`,
+`gate_edges`, `gate_edges_at`, `pwlsim.reduction_blocks`) return the values of the private calls behind them.
+Contracts: docstrings in `src/pwlsim/simulator.py`; tests `tests/integration/test_views.py`, `test_stamp_hook.py`,
+`test_replay_views.py`.

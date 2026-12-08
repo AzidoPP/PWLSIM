@@ -1,0 +1,218 @@
+#pragma once
+
+#include "pwlsim/config.hpp"
+#include "pwlsim/integrate.hpp"
+#include "pwlsim/kernels.hpp"
+#include "pwlsim/mna.hpp"
+#include "pwlsim/types.hpp"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace pwlsim {
+
+class FactoredPiece {
+public:
+    FactoredPiece() = default;
+    FactoredPiece(std::shared_ptr<const CompiledNet> net,
+                  std::shared_ptr<const Alg> alg,
+                  std::shared_ptr<const Dyn> dyn,
+                  double ta, double tb,
+                  const double* za_in, const double* zb_in,
+                  double h_val,
+                  bool canonical_peaks = false,
+                  int32_t canon_levels = 0,
+                  int32_t canon_chunk = 0);
+
+    int32_t aid() const noexcept { return alg ? alg->id : -1; }
+    double duration() const noexcept { return tb - ta; }
+
+    double lin_one(const double* row_N) const;
+    void lin_many(const Matrix& rows, std::vector<double>& out) const;
+    void lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vector<double>& out) const;
+
+    double quad_one(const double* row_a_N, const double* row_b_N_or_null = nullptr) const;
+    void quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const;
+    void quad_many_indexed(const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
+                           int32_t nrows, std::vector<double>& out) const;
+
+    double partial_integral(const double* row_N, double dt) const;
+    // partial_integral at several offsets (ascending runs are continued step by step, see record.cpp)
+    void partial_integrals(const double* row_N, const double* dts, int32_t count, double* out) const;
+    void output_values(const double* row_N, const double* durations, const double* states_kxN,
+                       int32_t count, double* out) const;
+
+    std::shared_ptr<const CompiledNet> net;
+    std::shared_ptr<const Alg> alg;
+    mutable std::shared_ptr<const Dyn> dyn;        // pinned only for canonical_peaks (own propagator); else empty
+    mutable std::weak_ptr<const Dyn> dyn_weak;     // the cache's propagator, while the cache keeps it
+    double ta = 0.0;
+    double tb = 0.0;
+    double h = 0.0;
+    std::vector<double> za;
+    std::vector<double> zb;
+    bool canonical_peaks = false;
+    double canon_h = 0.0;
+    int32_t canon_levels = 0;
+    int32_t canon_chunk = 0;
+
+private:
+    struct RotatedEntry {
+        Matrix projection; // k x k
+        std::vector<CoordTransform> transforms;
+        bool has_transforms = false;
+    };
+
+    struct RotKey {
+        uint64_t hash = 0;
+        bool refined = false;
+        std::vector<double> vec;
+        bool operator==(const RotKey& o) const noexcept {
+            return refined == o.refined && hash == o.hash && vec == o.vec;
+        }
+    };
+    struct RotKeyHash {
+        size_t operator()(const RotKey& k) const noexcept {
+            return static_cast<size_t>(k.hash ^ (k.refined ? 0x9e3779b97f4a7c15ULL : 0ULL));
+        }
+    };
+
+    mutable std::mutex mtx_;
+    mutable bool has_inc_ = false;
+    mutable Matrix inc_flow_;
+    mutable double inc_norm1_ = 0.0;
+
+    mutable bool has_basis_ = false;
+    mutable IncrementMoments basis_;
+
+    mutable bool has_qflow_ = false;
+    mutable QMatrix qflow_;
+
+    mutable bool has_qmean_ = false;
+    mutable std::vector<qreal> refined_mean_;
+
+    mutable std::unordered_map<RotKey, std::shared_ptr<const RotatedEntry>, RotKeyHash> rot_cache_;
+
+    const Matrix& ensure_inc_flow_locked() const;
+    const IncrementMoments& ensure_basis_locked() const;
+    const QMatrix& ensure_qflow_locked() const;
+    const std::vector<qreal>& ensure_refined_mean_locked() const;
+    std::shared_ptr<const RotatedEntry> get_rotated_entry_locked(const double* obs_row, int32_t k, bool refined) const;
+    void observe_row(const double* row_N, double* out_k) const;
+    bool output_basis_direct(const double* obs_row, int32_t k, bool refined,
+                             Matrix& flow_out, std::vector<double>& aligned_out,
+                             std::vector<CoordTransform>& transforms_out) const;
+};
+
+// Refinement switches of the piece evaluations for the current query (thread-local; set by SimResult around its
+// queries, ExtrasScope in result.hpp).  Off: cancelling rows / samples are evaluated by the plain products.
+extern thread_local bool g_refine_moments;
+extern thread_local bool g_refine_samples;
+
+struct SampleBlock {
+    int32_t aid = -1;
+    std::shared_ptr<const Alg> alg;
+    int32_t piece_idx = -1;
+    std::vector<double> t;   // ns
+    Matrix Z;                // ns x N
+    bool has_Ic = false;
+    Matrix Ic;               // ns x N (integral from piece start to t[i])
+};
+
+struct EventChange {
+    std::string name;
+    int32_t old_val = 0;
+    int32_t new_val = 0;
+};
+
+struct EventQrr {
+    std::string diode_name;
+    double Qrr = 0.0;
+    double t_rr = 0.0;
+};
+
+struct RecordedEvent {
+    double t = 0.0;
+    std::string kind; // "state" or "gate"
+    int32_t piece_idx = 0;
+    std::vector<EventChange> changes;
+    std::vector<std::pair<std::string, std::string>> triggered;
+    std::vector<double> v_before;
+    std::vector<double> i_before;
+    std::vector<double> v_after;
+    std::vector<double> i_after;
+    std::vector<double> didt_before;
+    std::vector<double> dvdt_before;
+    std::vector<EventQrr> qrr;
+};
+
+class Recorder : public RecorderSink {
+public:
+    Recorder(std::shared_ptr<const CompiledNet> net,
+             std::shared_ptr<ConfigurationCache> cache,
+             std::vector<TriggerDef> triggers,
+             std::vector<double> sample_times,
+             bool store_integrals = true,
+             int32_t piece_steps_full = 2048,
+             bool canonical_peaks = false);
+
+    void set_audit_info(const std::vector<double>& viq, bool has_viq, bool near_ideal);
+
+    void on_begin(double t0, double t1, const double* z0, const ConfigKey& key0,
+                  const int32_t* gv0, const ConfigKey* key_prev) override;
+
+    bool needs_step_grid(int32_t K, double t_a, double t_b) const override;
+
+    void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
+                  double t_a, double t_b, const double* z_a, const double* z_b,
+                  const double* Zg_or_null, int32_t ksteps,
+                  const std::vector<int32_t>& path) override;
+
+    void on_event(double t, bool is_gate, const std::shared_ptr<const Alg>& a_old,
+                  const ConfigKey& key_old, const ConfigKey& key_new, const double* z,
+                  const int32_t* gv_old_or_null, const int32_t* gv_new,
+                  const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) override;
+
+    void on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) override;
+
+    std::shared_ptr<const CompiledNet> net;
+    std::shared_ptr<ConfigurationCache> cache;
+    std::vector<TriggerDef> triggers;
+    std::vector<double> ts;
+    size_t ip = 0;
+    bool store_integrals = true;
+    int32_t piece_steps_full = 2048;
+    bool canonical_peaks = false;
+
+    std::vector<std::shared_ptr<FactoredPiece>> pieces;
+    std::vector<SampleBlock> samples;
+    std::vector<RecordedEvent> events;
+
+    double t0 = 0.0;
+    double t1 = 0.0;
+    std::vector<double> z0;
+    std::vector<double> z1;
+    ConfigKey key_start;
+    ConfigKey final_key;
+    std::vector<int32_t> gv0;
+    std::vector<int32_t> gv_end;
+
+    std::vector<double> viq_audit;
+    bool has_viq_audit = false;
+    bool near_ideal = true;
+
+private:
+    struct IrrTrack {
+        double t_start = 0.0;
+        double charge = 0.0;
+    };
+    std::map<int32_t, IrrTrack> irr_;
+};
+
+} // namespace pwlsim

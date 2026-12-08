@@ -1,0 +1,4 @@
+I1 0 out PULSE(0 2m 0 0 0 .5m 1m)
+R1 out 0 1k
+.period 1m
+.tran 2m

@@ -1,0 +1,7 @@
+.param r={sqrt(4)*500}
++ mult={-2^2+6} $ forward-scope literals use SI units
+V1 in 0 {max(8,2**3)}
+R1 in out r
+R2 out 0 {r*mult}
+.tran 1m
+.end

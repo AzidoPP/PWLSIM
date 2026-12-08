@@ -1,0 +1,722 @@
+from .constants import (EV_DON, EV_QOFF, EV_DOFF, EV_IRR, EV_CQUP, EV_CQDN, EV_TRIG, EV_HOLD, EV_RELEASE, EV_SLEW,
+                        EV_TRACK, EVENT_NAMES)
+import collections
+import math
+import numpy as np
+from .constants import INF, TAYLOR_NORM_LIMIT
+from .errors import SingularConfigError
+from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
+from .kernels import (
+    factorize_cached, first_integral_taylor, centered_integral_taylor, expm_e, block_levels, block_powers,
+    manifold_projection, project_propagator,
+)
+
+_ENGINE_EXPM_E = expm_e      # the engine's own exponential (a replacement makes the C++ backend fall back)
+
+
+# =============================================================================================
+# per-configuration algebraic data
+# =============================================================================================
+class _Alg(object):
+    __slots__ = ('key', 'M', 'A', 'Y', 'Cev', 'Cabs', 'ev_kind', 'ev_el', 'Ydi', 'Ydv', 'rcond',
+                 'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
+                 'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
+                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff')
+
+    def manifold(self):
+        """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
+        constraints; kernels.manifold_projection)."""
+        zk = getattr(self, 'manifold_zk', False)
+        if zk is False:
+            zk = self.manifold_zk = manifold_projection(self.cons_x, self.cons_u, self.cons_P)
+        return zk
+
+    def diode_rows(self):
+        """Dynamics, current/voltage rows, absolute rows and threshold sensitivity in diode order."""
+        return self.M, self.Ydi, self.Ydv, self.Ydi_abs, self.Ydv_abs, self.d_sens
+
+    def monitored_current_rows(self):
+        return self.ev_irows, self.ev_iel, len(self.ev_kind)
+
+    def bracket_rows(self):
+        return self.Cev, self.Cabs, self.M
+
+    def derivative_rows(self):
+        return self.Cev, self.CevM
+
+    def interval_guards(self):
+        return (self.Cev, self.Cabs, self.CevM, self.ev_kind, self.ev_el, self.ev_row,
+                self.ev_sk, self.ev_irows)
+
+    def projection_rows(self):
+        if self.cons_x is None:
+            return None
+        return self.cons_x, self.cons_u, self.cons_P, self.cons_names, self.cons_kind
+
+    def recording_rows(self):
+        return self.id, self.M, self.Y, self.Ydi
+
+
+def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
+    """Build one state-space realization and its ordered event rows."""
+    if cache is None:
+        cache = ConfigurationCache(factors=net.sd_cache)
+    W, Wvf, cons, rcond = solve_configuration(net, key, reduce, cache.lu, cache.structure)
+    a = _Alg()
+    a.key, a.id, a.rcond, a.dyn = key, uid, rcond, None
+    a.moff = net.moff                       # key position of the first mode block
+    a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
+    (a.M, a.A, a.Y, a.Ydi, a.Ydv, a.Ydi_abs, a.Ydv_abs, a.d_sens, a.seg_u) = state_space_rows(
+        net, key, W, Wvf, a.cons_x, a.cons_P)
+    # signed self-sensitivity of every diode's current to its own branch-row source: -1 / (R + R_th) for a
+    # passive port (< 0), > 0 for a port of negative resistance, 0 where the row has no source term (r = inf)
+    a.d_self = (np.array([Wvf[net.nn + net.br[e.name], j] for j, e in enumerate(net.d_el)]) if net.nd
+                else np.zeros(0))
+    build_guard_rows(a, key, net.guard_layout(), triggers)
+    a.n_dyn_built = 0
+    a.nbytes = _nbytes_slots(a, _Alg.__slots__)
+    return a
+
+
+def build_guard_rows(a, key, layout, triggers):
+    """Compile the oriented zero-crossing rows in diode, charge-segment, mode-block and trigger order."""
+    nsw, nd, ncq, n, N, ic, d_xq, cq_q, cq_x, d_ni, mode_guards = layout
+    Y, Ydv, M = a.Y, a.Ydv, a.M
+    # event functions g(z) = c.z ; an event occurs when g crosses 0 upwards
+    rows, kinds, elx = [], [], []
+    for j in range(nd):
+        if key[nsw + j]:
+            if d_xq[j] >= 0:
+                r = np.zeros(N)
+                r[d_xq[j]] = -1.0
+                rows.append(r); kinds.append(EV_QOFF); elx.append(j)
+                rows.append(-a.Ydi[j]); kinds.append(EV_IRR); elx.append(j)
+            else:
+                rows.append(-a.Ydi[j]); kinds.append(EV_DOFF); elx.append(j)
+        else:
+            rows.append(Ydv[j]); kinds.append(EV_DON); elx.append(j)
+    for c in range(ncq):
+        s = key[nsw + nd + c]
+        K = len(cq_q[c])
+        if s < K - 2:
+            r = np.zeros(N)
+            r[cq_x[c]] = 1.0
+            r[n + ic] = -cq_q[c][s + 1]
+            rows.append(r); kinds.append(EV_CQUP); elx.append(c)
+        if s > 0:
+            r = np.zeros(N)
+            r[cq_x[c]] = -1.0
+            r[n + ic] = cq_q[c][s]
+            rows.append(r); kinds.append(EV_CQDN); elx.append(c)
+    sgn = [0] * len(rows)
+    if mode_guards is not None:
+        for r, kind, j, sign in mode_guards(key, M, a.seg_u):
+            rows.append(r); kinds.append(kind); elx.append(j); sgn.append(sign)
+    for t, trg in enumerate(triggers):
+        coef, const, direction = trg.coef, trg.const, trg.direction
+        r = coef @ Y
+        r[n + ic] += const
+        if direction >= 0:
+            rows.append(r); kinds.append(EV_TRIG); elx.append(t); sgn.append(1)
+        if direction <= 0:
+            rows.append(-r); kinds.append(EV_TRIG); elx.append(t); sgn.append(-1)
+    a.ev_id = [(k_, e_, s_) for k_, e_, s_ in zip(kinds, elx, sgn)]
+    _sk = {EV_DON: 0, EV_DOFF: 1, EV_IRR: 1, EV_QOFF: 2, EV_CQUP: 2, EV_CQDN: 2, EV_TRIG: 3, EV_HOLD: 3,
+           EV_RELEASE: 3, EV_SLEW: 3, EV_TRACK: 3}
+    a.ev_sk = np.array([_sk[k_] for k_ in kinds], dtype=int)
+    a.ev_row = {fid: i for i, fid in enumerate(a.ev_id)}
+    a.Cev = np.array(rows) if rows else np.zeros((0, N))
+    a.Cabs = np.abs(a.Cev)
+    a.CevM = a.Cev @ M                       # exact time derivatives of the event functions
+    a.ev_kind = np.array(kinds, dtype=int)
+    a.ev_el = np.array(elx, dtype=int)
+    # rows of the on-diode current functions (-i: turn-off, recovery monitor) and of the
+    # off-diode voltage functions (v_ak - vf: turn-on), with their diode indices (near-ideal tolerances)
+    # (only diodes with a finite r_on > 0, d_ni: an ideal diode's current comes from the reduced
+    # system, without the 1 / r_on cancellation)
+    ri_ = np.nonzero((a.ev_kind == EV_DOFF) | (a.ev_kind == EV_IRR))[0]
+    ri_ = ri_[d_ni[a.ev_el[ri_]]] if len(ri_) else ri_
+    rv_ = np.nonzero(a.ev_kind == EV_DON)[0]
+    rv_ = rv_[d_ni[a.ev_el[rv_]]] if len(rv_) else rv_
+    a.ev_irows, a.ev_iel = ri_, a.ev_el[ri_]
+    a.ev_vrows, a.ev_vel = rv_, a.ev_el[rv_]
+
+
+def _nbytes_slots(o, names):
+    """bytes of the numpy arrays held in the slots 'names' of o (memory accounting of the caches)"""
+    nb = 0
+    for k in names:
+        if k == 'P' and isinstance(o, _LazyDyn):
+            # charged at the logical width, as the eager table, so the eviction order is the eager table's
+            nb += o.prefix_table.logical_bytes()
+            continue
+        x = getattr(o, k, None)
+        if isinstance(x, np.ndarray):
+            nb += x.nbytes
+    return nb
+
+
+def _base_step(A, n, h_base, n_osc):
+    """(h, rho) of a configuration with state matrix A: the standard step h_base, shortened so that every
+    oscillatory mode that survives a step is resolved with n_osc steps per half period; rho = spectral radius"""
+    h = h_base
+    rho = 0.0
+    if n:
+        try:
+            lam = np.linalg.eigvals(A)
+        except np.linalg.LinAlgError:
+            lam = np.zeros(0)
+        if len(lam):
+            rho = float(np.max(np.abs(lam)))
+        for lm in lam:
+            w = abs(lm.imag)
+            if w <= 0:
+                continue
+            hc = math.pi / (n_osc * w)
+            if -lm.real * hc < 30.0 and hc < h:   # mode survives a step -> resolve it
+                h = hc
+    return h, rho
+
+
+_DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1', 'pst')
+
+
+# =============================================================================================
+# per-configuration dynamic data (exponentials)
+# =============================================================================================
+class _Dyn(object):
+    __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho')
+
+    def standard_powers(self, n):
+        """Ordered powers P[k] = Phi^(k+1) - I with at least n initialized rows (the eager table)."""
+        return self.P
+
+    def power_width(self):
+        """Logical width of the power table: it sets the chunk grouping of state reconstruction."""
+        return self.P.shape[0]
+
+    def dyadic_steps(self):
+        return self.h, self.E, self.L
+
+    def interval_steps(self):
+        return self.h, self.E, self.L, self.Erev
+
+    def recording_steps(self):
+        return self.h, self.E, self.L, self.jc
+
+
+class ConfigurationView(object):
+    """Read-only realization of one physical configuration (public view of the cache's entry).
+
+    key: physical configuration key; M: augmented dynamics z' = M z with z = [x; u]; A: state block of M;
+    Y: output rows over z; Cev: oriented guard rows over z, one per entry of ev_id (kind, element, sign);
+    cons_x, cons_u, cons_P: constraint rows on x and u and the energy-normalized projector (None without
+    constraints). The arrays are read-only views of the cached ones.
+    """
+    __slots__ = ('key', 'M', 'A', 'Y', 'Cev', 'ev_id', 'cons_x', 'cons_u', 'cons_P',
+                 'constraint_kinds', 'constraint_states')
+
+    def __init__(self, a):
+        self.key = a.key
+        for name in ('M', 'A', 'Y', 'Cev', 'cons_x', 'cons_u', 'cons_P'):
+            value = getattr(a, name)
+            if isinstance(value, np.ndarray):
+                value = value.view()
+                value.flags.writeable = False
+            setattr(self, name, value)
+        self.ev_id = tuple(a.ev_id)
+        self.constraint_kinds = tuple(a.cons_kind or ())
+        self.constraint_states = tuple(tuple(names) for names in (a.cons_names or ()))
+
+    def constraint_residual(self, state, inputs):
+        """Energy-normalized constraint residuals for the supplied storage and source vectors."""
+        if self.cons_x is None:
+            return np.empty(0)
+        return self.cons_x @ state + self.cons_u @ inputs
+
+    def state_projection(self):
+        """Return P and Q in the consistent initialization map x_consistent = P x + Q u."""
+        state_count = self.A.shape[0]
+        identity = np.eye(state_count)
+        if self.cons_x is None:
+            return identity, np.zeros((state_count, self.M.shape[1] - state_count))
+        return identity - self.cons_P @ self.cons_x, -self.cons_P @ self.cons_u
+
+
+class PowerPrefix(object):
+    """Ordered standard-step powers filled on demand (option PWLSIM_STORAGE=lazy-powers).
+
+    width is the logical width of the eager table (chunk, widened like it): it decides the reconstruction
+    grouping and the eviction charge. rows is the allocated buffer, rows[:used] the initialized prefix. A
+    missing suffix is filled by the same recurrence and the same fill routine as the eager table, row by row
+    from its predecessor, so every initialized row holds the eager table's bytes."""
+    __slots__ = ('step', 'width', 'rows', 'used', 'view', 'fill', 'counters')
+
+    def __init__(self, step, width, fill, counters):
+        self.step = step
+        self.width = width
+        self.fill = fill
+        self.counters = counters
+        self.rows = step[None].copy()
+        self.used = 1
+        self.view = self.rows[:1]
+
+    def prefix(self, n):
+        """The initialized rows, at least min(n, width) of them (a view; stable until the prefix grows)."""
+        n = min(n, self.width)
+        if n > self.used:
+            if n > len(self.rows):
+                capacity = min(self.width, max(n, 2 * len(self.rows)))
+                rows = np.empty((capacity,) + self.step.shape, dtype=self.step.dtype)
+                rows[:self.used] = self.rows[:self.used]
+                self.rows = rows
+            self.fill(self.rows[:n], self.step, self.used)
+            self.counters['powers_filled'] = self.counters.get('powers_filled', 0) + n - self.used
+            self.used = n
+            self.view = self.rows[:n]
+        return self.view
+
+    def widen(self, kc):
+        """Widen the logical width exactly as the eager table grows (max(kc, 2 width))."""
+        if kc > self.width:
+            self.width = max(kc, 2 * self.width)
+            return True
+        return False
+
+    def logical_bytes(self):
+        return self.width * self.step.nbytes
+
+    def allocated_bytes(self):
+        return self.rows.nbytes
+
+    def __getstate__(self):
+        # A pickled table is complete; the fill routine (a bound solver option) is not pickled.
+        self.prefix(self.width)
+        return dict(step=self.step, width=self.width, rows=self.rows, used=self.used,
+                    counters=self.counters)
+
+    def __setstate__(self, state):
+        for name, value in state.items():
+            setattr(self, name, value)
+        self.view = self.rows[:self.used]
+        self.fill = None
+
+
+class _LazyDyn(_Dyn):
+    """Configuration dynamics whose power table is a PowerPrefix."""
+    __slots__ = ('prefix_table',)
+
+    @property
+    def P(self):
+        # Outside readers of dyn.P see the complete table of the logical width, as with the eager table.
+        return self.prefix_table.prefix(self.prefix_table.width)
+
+    def standard_powers(self, n):
+        return self.prefix_table.prefix(n)
+
+    def power_width(self):
+        return self.prefix_table.width
+
+    def __getstate__(self):
+        names = [k for k in _Dyn.__slots__ + _LazyDyn.__slots__ if k != 'P']
+        return {k: getattr(self, k) for k in names if hasattr(self, k)}
+
+    def __setstate__(self, state):
+        for name, value in state.items():
+            setattr(self, name, value)
+
+
+# =============================================================================================
+# simulator
+# =============================================================================================
+
+
+def fill_chunk_powers(powers, step, start):
+    """Fill consecutive powers with one matrix-product buffer."""
+    product = np.empty_like(step)
+    for previous, current in zip(powers[start - 1:-1], powers[start:]):
+        np.matmul(step, previous, out=product)
+        np.add(previous, step, out=current)
+        current += product
+
+
+class CacheLimits:
+    """Cache allowances with class defaults and the caller's original instance overrides."""
+    def __init__(self, overrides, defaults):
+        self.overrides = overrides
+        self.defaults = defaults
+
+    @property
+    def propagation_mb(self):
+        return self.overrides['cache_mb'] if 'cache_mb' in self.overrides else self.defaults.cache_mb
+
+    @property
+    def algebraic_mb(self):
+        return self.overrides['alg_mb'] if 'alg_mb' in self.overrides else self.defaults.alg_mb
+
+
+class ConfigurationCache:
+    """Configuration identities, factorizations, active propagation payloads and their byte budgets."""
+    def __init__(self, counters=None, factors=None):
+        self.counters = (dict(dyn_evicted=0, dyn_rebuilt=0, trims=0, configs_built=0)
+                         if counters is None else counters)
+        # clears: explicit clear() (Simulator.clear_cache, add_trigger); trigger_clears: the C++ core's
+        # update_triggers() path, which this backend does not have (a trigger change goes through clear_cache): 0
+        for name in ('elementary_hits', 'elementary_misses', 'elementary_evicted', 'clears', 'trigger_clears'):
+            self.counters.setdefault(name, 0)
+        self.elementary = collections.OrderedDict()
+        self.elementary_bytes = self.lu_bytes = self.structure_bytes = 0
+        self.factors = {} if factors is None else factors
+        self.by_key = {}
+        self.singular = collections.OrderedDict()
+        self.singular_bytes = 0
+        self.configurations = []
+        self.active = collections.OrderedDict()
+        self.alg_bytes = self.active_bytes = 0
+
+    def lu(self, key, G):
+        entry = self.factors.setdefault(key, {})
+        if 'lu' not in entry:
+            lu = factorize_cached(G, entry)
+            if lu is not None:
+                self.lu_bytes += sum(x.nbytes for x in lu if isinstance(x, np.ndarray))
+        return entry['lu']
+
+    def structure(self, factor_key, net, G, key):
+        entry = self.factors[factor_key]
+        if 'struct' not in entry:
+            blocks = reduction_structure(net, G, key)
+            arrays = {id(x): x for block in blocks for x in block if isinstance(x, np.ndarray)}
+            self.structure_bytes += sum(x.nbytes for x in arrays.values())
+            entry['struct'] = blocks
+        return entry['struct']
+
+    def levels(self, M, h, levels, budget):
+        # Only the unused algebraic allowance can retain independent snapshots.
+        self.limit_algebraic(budget)
+        size = (levels + 1) * M.size * M.itemsize + M.nbytes
+        if size > budget - self.alg_bytes - self.lu_bytes - self.structure_bytes - self.singular_bytes:
+            self.counters['elementary_misses'] += 1
+            return self.exponential_levels(M, h, levels)
+        key = (M.shape, M.strides, M.dtype.str, M.tobytes(), float(h).hex(), levels)
+        snapshot = self.elementary.get(key)
+        if snapshot is not None:
+            self.elementary.move_to_end(key)
+            self.counters['elementary_hits'] += 1
+            return snapshot.copy()
+        self.counters['elementary_misses'] += 1
+        E = self.exponential_levels(M, h, levels)
+        size = E.nbytes + M.nbytes
+        if size > budget - self.alg_bytes - self.lu_bytes - self.structure_bytes - self.singular_bytes:
+            return E
+        self.trim_elementary(budget - size - self.lu_bytes - self.structure_bytes - self.singular_bytes)
+        self.elementary[key] = E.copy()
+        self.elementary_bytes += size
+        return E
+
+    def limit_algebraic(self, budget):
+        allowance = budget - self.lu_bytes - self.structure_bytes
+        while self.singular and self.alg_bytes + self.singular_bytes > allowance:
+            _, (_, size) = self.singular.popitem(last=False)
+            self.singular_bytes -= size
+        self.trim_elementary(allowance - self.singular_bytes)
+
+    def trim_elementary(self, budget):
+        while self.elementary and self.elementary_bytes + self.alg_bytes > budget:
+            key, E = self.elementary.popitem(last=False)
+            self.elementary_bytes -= len(key[3]) + E.nbytes
+            self.counters['elementary_evicted'] += 1
+
+    @classmethod
+    def from_legacy(cls, state):
+        cache = cls(state.pop('_cstat'), state['net'].sd_cache)
+        cache.by_key = state.pop('_alg_cache')
+        cache.configurations = state.pop('_alg_list')
+        cache.active = state.pop('_lru')
+        cache.alg_bytes = state.pop('_alg_bytes')
+        cache.active_bytes = state.pop('_lru_bytes')
+        return cache
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.__dict__.setdefault('singular', collections.OrderedDict())
+        self.__dict__.setdefault('singular_bytes', 0)
+
+    def new_generation(self):
+        return type(self)(self.counters)
+
+    def legacy_factor_entries(self):
+        return self.factors
+
+    def bind_generation(self, network, triggers, options, instrumentation):
+        self.network = network
+        self.trigger_inputs = triggers.configuration_inputs
+        self.reduction_policy = options.reduction_policy
+        self.limits = CacheLimits(options.overrides, options.defaults)
+        self.propagation_parameters = options.propagation_parameters
+        self.now = instrumentation.now
+        self.counter_values = instrumentation.counter_values
+        self.build_powers = options.build_chunk_powers
+        self.lazy_power_rows = options.lazy_power_rows
+        self.block_partitions = options.block_partitions
+
+    @staticmethod
+    def block_partitions():
+        """PWLSIM_BLOCKS=1 of the bound simulator (an unbound cache: dense exponentials and powers)."""
+        return False
+
+    def exponential_levels(self, M, h, levels):
+        """expm_e(M, h, levels=levels) (an outside replacement of pwlsim.expm_e rebinds this module's expm_e)."""
+        if self.block_partitions():
+            # B21 (opt-in): independent / lower block-triangular groups of M, dense expm_e inside a group
+            return block_levels(M, h, levels, expm_e)
+        return expm_e(M, h, levels=levels)
+
+    def propagate(self, algebraic):
+        return self.dynamics(algebraic)
+
+    def base_step(self, a):
+        """the standard step h of configuration a, as dynamics(a) chooses it, without building the
+        level and power tables (the materialised pieces of a C++ record only carry h; building the tables of
+        every configuration of the record filled this cache with a second copy of the C++ propagators)."""
+        d = a.dyn
+        if d is not None:
+            return d.h
+        h_base, n_osc, _, _ = self.propagation_parameters()
+        return _base_step(a.A, self.network.n, h_base, n_osc)[0]
+
+    def retain(self):
+        """A record keeps this generation of integer configuration handles after clear."""
+        return self.configurations
+
+    def __len__(self):
+        return len(self.configurations)
+
+    def clear(self):
+        """explicit clear (counted in counters['clears'])"""
+        self._clear()
+        self.counters['clears'] = self.counters.get('clears', 0) + 1
+
+    def _clear(self):
+        for a in self.configurations:
+            a.dyn = None
+        self.factors.clear()
+        self.elementary.clear()
+        self.elementary_bytes = self.lu_bytes = self.structure_bytes = 0
+        self.by_key = {}
+        self.singular.clear()
+        self.singular_bytes = 0
+        self.configurations = []
+        self.active = collections.OrderedDict()
+        self.alg_bytes = self.active_bytes = 0
+
+    def statistics(self):
+        cache_mb, alg_mb = self.limits.propagation_mb, self.limits.algebraic_mb
+        sizes = dict.fromkeys(_DYN_ARRAYS, 0)
+        entries = dict.fromkeys(_DYN_ARRAYS, 0)
+        for a, _ in self.active.values():
+            for name in sizes:
+                if name == 'P' and isinstance(a.dyn, _LazyDyn):
+                    sizes[name] += a.dyn.prefix_table.allocated_bytes()      # resident, not logical
+                    entries[name] += 1
+                    continue
+                arr = getattr(a.dyn, name, None)
+                if arr is not None:
+                    sizes[name] += arr.nbytes
+                    entries[name] += 1
+        return dict(configs=len(self.configurations), alg_mb=round(self.alg_bytes / 2**20, 1),
+                    dyn=len(self.active), dyn_mb=round(self.active_bytes / 2**20, 1),
+                    payload_bytes=dict(sizes, algebraic=self.alg_bytes, elementary=self.elementary_bytes,
+                                       lu=self.lu_bytes, reduction=self.structure_bytes),
+                    payload_entries=dict(entries, algebraic=len(self.configurations),
+                                         elementary=len(self.elementary),
+                                         lu=sum(e.get('lu') is not None for e in self.factors.values()),
+                                         reduction=sum('struct' in e for e in self.factors.values())),
+                    elementary_entries=len(self.elementary), lu=len(self.factors),
+                    cache_mb=cache_mb, alg_budget_mb=alg_mb, **self.counters)
+
+    def trim(self):
+        alg_mb = self.limits.algebraic_mb
+        self.limit_algebraic(alg_mb * 2.0 ** 20)
+        if self.alg_bytes > alg_mb * 2.0 ** 20:
+            self._clear()
+            self.counters['trims'] += 1
+
+    def account(self, a, d):
+        """(re)count the propagation data of configuration a (holding d) and evict the least recently used
+        configurations beyond cache_mb (never a itself).  The counted bytes live in the LRU entry, so the
+        accounting stays right when a caller drops a.dyn itself."""
+        if a.dyn is not d:
+            return                      # d was already evicted (still in use by a caller): not cached
+        nb = _nbytes_slots(d, _DYN_ARRAYS)
+        k = id(a)
+        ent = self.active.get(k)
+        if ent is not None:
+            self.active_bytes += nb - ent[1]
+            ent[1] = nb
+            self.active.move_to_end(k)
+        else:
+            self.active[k] = [a, nb]
+            self.active_bytes += nb
+        budget = self.limits.propagation_mb * 2.0 ** 20
+        while self.active_bytes > budget and len(self.active) > 1:
+            k0, ent0 = next(iter(self.active.items()))
+            if ent0[0] is a:
+                self.active.move_to_end(k0)
+                continue
+            del self.active[k0]
+            self.active_bytes -= ent0[1]
+            ent0[0].dyn = None
+            self.counters['dyn_evicted'] += 1
+
+    def lookup(self, key):
+        a = self.by_key.get(key)
+        if a is None:
+            budget = self.limits.algebraic_mb * 2**20
+            reduce = self.reduction_policy()
+            diagnostic_key = key, reduce
+            failure = self.singular.get(diagnostic_key)
+            if failure is not None:
+                self.singular.move_to_end(diagnostic_key)
+                raise SingularConfigError(failure[0])
+            stats = self.counter_values()
+            now = self.now
+            t0 = now()
+            try:
+                a = _build_alg(self.network, key, len(self.configurations), self.trigger_inputs(),
+                               reduce, cache=self)
+            except SingularConfigError as error:
+                # Structural singularity depends on the compiled topology and
+                # reduction policy. Store data only, so a failed trial retains
+                # neither a traceback nor the states and matrices it used.
+                message = str(error)
+                size = 256 + 8 * len(key) + len(message.encode('utf-8'))
+                self.singular[diagnostic_key] = (message, size)
+                self.singular_bytes += size
+                self.limit_algebraic(budget)
+                raise
+            except Exception:
+                self.limit_algebraic(budget)
+                raise
+            self.by_key[key] = a
+            self.configurations.append(a)
+            self.alg_bytes += a.nbytes
+            self.limit_algebraic(budget)
+            self.counters['configs_built'] += 1
+            stats['n_alg'] += 1
+            stats['t_alg'] += now() - t0
+        return a
+
+    def dynamics(self, a):
+        d = a.dyn
+        if d is not None:
+            k = id(a)
+            if k in self.active:
+                self.active.move_to_end(k)
+            return d
+        if d is None:
+            now = self.now
+            t0 = now()
+            lazy = self.lazy_power_rows()
+            d = _LazyDyn() if lazy else _Dyn()
+            n = self.network.n
+            h_base, n_osc, levels, chunk = self.propagation_parameters()
+            stats = self.counter_values()
+            M = a.M
+            h, d.rho = _base_step(a.A, n, h_base, n_osc)
+            d.h = h
+            nrm = np.abs(M).sum(axis=0).max()
+            d.normM = nrm
+            s = 0 if nrm * h <= TAYLOR_NORM_LIMIT else int(math.ceil(math.log2(nrm * h / TAYLOR_NORM_LIMIT)))
+            d.L = max(levels, s + 2)
+            # minimal-coordinate propagator: every level maps onto the constraint manifold
+            d.E = project_propagator(self.levels(M, h, d.L, self.limits.algebraic_mb * 2**20), a.manifold(), 1.0)
+            d.Erev = d.E[:0:-1].copy()              # levels L, L-1, ..., 1
+            E0 = d.E[0]
+            if lazy:
+                d.prefix_table = PowerPrefix(E0, chunk, self.build_powers, self.counters)
+            else:
+                P = np.empty((chunk,) + M.shape)
+                P[0] = E0
+                self.fill_powers(P, E0, 1, a)
+                d.P = P
+            d.jc = 0 if nrm * h <= 0.5 else int(math.ceil(math.log2(nrm * h / 0.5)))
+            d.psi1 = None
+            d.pst = None
+            a.dyn = d
+            if a.n_dyn_built:
+                self.counters['dyn_rebuilt'] += 1
+            a.n_dyn_built += 1
+            self.account(a, d)
+            stats['n_dyn'] += 1
+            stats['t_dyn'] += now() - t0
+        return d
+
+    def powers(self, d, kc, a=None):
+        """powers P[k] = Phi^(k+1) - I of the standard step, extended on demand beyond the
+        default chunk (configurations whose step is limited by a fast oscillatory mode)"""
+        if isinstance(d, _LazyDyn):
+            table = d.prefix_table
+            if table.fill is None:                  # unpickled complete table
+                table.fill = self.build_powers
+            if table.widen(kc) and a is not None:
+                self.account(a, d)
+            return table.prefix(kc)
+        P = d.P
+        if kc <= P.shape[0]:
+            return P
+        m = P.shape[0]
+        new = np.empty((max(kc, 2 * m),) + P.shape[1:])
+        new[:m] = P
+        self.fill_powers(new, d.E[0], m, a)
+        d.P = new
+        if a is not None:
+            self.account(a, d)
+        return new
+
+    def fill_powers(self, powers, step, start, a):
+        """Ordered powers from row start on: the engine's fill, or group by group of a.M's partition (PWLSIM_BLOCKS=1;
+        an extension without its configuration and the lazy prefix use the engine's fill)."""
+        if a is not None and self.block_partitions() and a.cons_x is None:
+            # (a projected step does not keep M's partition: dense fill)
+            block_powers(powers, step, start, a.M, self.build_powers)
+        else:
+            self.build_powers(powers, step, start)
+
+    @staticmethod
+    def chunk_limit(d, h_base, chunk, chunk_max):
+        """largest chunk for configuration d: the default chunk, or up to 512 steps (<= 4 MB of
+        cached powers) when the step is limited by a fast oscillatory mode (h < h_base / 4)"""
+        if d.h >= 0.25 * h_base:
+            return chunk
+        N = d.E.shape[1]
+        return max(chunk, min(chunk_max, int(4e6 / (8.0 * N * N))))
+
+    def first_integrals(self, a, d):
+        if d.psi1 is None:
+            L = d.L
+            ps = np.empty_like(d.E)
+            ps[L] = project_propagator(first_integral_taylor(a.M, d.h * 2.0 ** (-L)), a.manifold())
+            for j in range(L - 1, -1, -1):
+                ps[j] = 2.0 * ps[j + 1] + d.E[j + 1] @ ps[j + 1]
+            d.psi1 = ps
+            self.account(a, d)
+        return d.psi1
+
+    def integral_offsets(self, a, d):
+        """Pt_j = int_0^{h 2^-j} (e^{Ms} - I) ds for all levels (E-form chain)."""
+        if d.pst is None:
+            L = d.L
+            pt = np.empty_like(d.E)
+            tL = d.h * 2.0 ** (-L)
+            pt[L] = project_propagator(centered_integral_taylor(a.M, tL), a.manifold(), tL)
+            for j in range(L - 1, -1, -1):
+                tj1 = d.h * 2.0 ** (-(j + 1))
+                pt[j] = 2.0 * pt[j + 1] + d.E[j + 1] @ pt[j + 1] + tj1 * d.E[j + 1]
+            d.pst = pt
+            self.account(a, d)
+        return d.pst
+
+    @staticmethod
+    def bisection_levels(d, tol_t):
+        return min(d.L, max(1, int(math.ceil(math.log2(max(d.h / tol_t, 1.0))))))

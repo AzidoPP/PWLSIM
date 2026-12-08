@@ -1,0 +1,6 @@
+V1 a 0 2
+V2 b 0 0
+L1 a 0 2m
+L2 b 0 6m
+.element K "Group" (L1 L2) (1m -1m -1m 4m)
+.tran 1m

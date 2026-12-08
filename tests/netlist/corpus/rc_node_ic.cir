@@ -1,0 +1,5 @@
+V1 in 0 8
+R1 in out 2k
+C1 out 0 1u
+.ic V(out)=2
+.tran 1m

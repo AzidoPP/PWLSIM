@@ -1,0 +1,5 @@
+V1 b 0 2
+R1 a b 1k
+C1 a b 1u
+.ic V(a)=6 V(b)=2
+.tran 1m
