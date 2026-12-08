@@ -51,6 +51,7 @@ STEADY = ("vo_avg", "iL_avg", "iL_max")
 H_LADDER = (4e-3, 2e-3, 1e-3, 5e-4)     # comparator hysteresis ladder (A) of the tools for h = 0
 ALLOWANCE = {"ngspice": 3e-11, "simplis": 1e-6, "plecs": 1e-12}
 SETTLED = 3e-5                  # last refinement change (of scale) that ends a ladder
+R_ON_NGSPICE = 2e-6             # ohm: ngspice's ideal switch / diode (2 uOhm x 2.8 A: 5.6 uV, 5e-7 of v(o))
 
 
 # ------------------------------------------------------------------------------------------------ circuit family
@@ -155,12 +156,29 @@ def _ngspice(exe, p, hyst, level, folder, t_end, timeout):
     import pwlx.netlist as N
     from .probes import readouts
     from . import solvers
-    exported, probes = readouts(deck(p, hyst, t_end), NAMES)
+    from dataclasses import replace
+    d = deck(p, hyst, t_end)
+    # an ideal diode or switch (ron = 0) gets R_ON_NGSPICE (the B-source forms with ron = 0 stop with 'Timestep too
+    # small' at the first commutation; halving it with the level stalls ngspice from level 2 on)
+    d = replace(d, elements=tuple(replace(e, params=tuple((dict(e.params) | {"ron": R_ON_NGSPICE}).items()))
+                                  if e.kind in ("d", "s") and dict(e.params).get("ron") == 0 else e
+                                  for e in d.elements))
+    exported, probes = readouts(d, NAMES)
     text = N.write_ngspice(exported, clock_edge_fraction=2e-5 / 2 ** level)
     ta = t_end - WINDOW * T
-    tab = solvers.ngspice(exe, folder, text, probes, step=T / 512 / 2 ** level, end=t_end, start=ta, level=level,
-                          active=True, timeout=timeout)
-    return tab.t, tab.y["l1.i"], tab.y["v(o)"], f"max step T/{512 * 2 ** level} reltol {1.6e-5 / 2 ** level:g}"
+    kw = dict(step=T / 512 / 2 ** level, end=t_end, start=ta, level=level, active=True, timeout=timeout)
+    how = f"max step T/{512 * 2 ** level} reltol {1.6e-5 / 2 ** level:g}"
+    try:
+        tab = solvers.ngspice(exe, folder, text, probes, **kw)
+    except ValueError as first:             # the xval rule: one trapezoidal retry with the same tolerances
+        if "timeout" in str(first):
+            raise
+        try:
+            tab = solvers.ngspice(exe, folder / "trap", text, probes, method="trap", **kw)
+        except ValueError as second:
+            raise ValueError(f"gear: {first}; trap: {second}") from None
+        how += " (trapezoidal retry)"
+    return tab.t, tab.y["l1.i"], tab.y["v(o)"], how
 
 
 def _simplis(exe, p, hyst, level, folder, t_end, timeout):
@@ -208,31 +226,48 @@ def tool_ladder(tool, handle, p, folder, t_end=T_END, timeout=300., h_ladder=H_L
     ta = t_end - WINDOW * T
     sliding = p["hyst"] == 0.0
     levels = len(h_ladder) if sliding else MAX_LEVELS[tool]
-    prior, history, seconds = None, [], 0.
+    history, seconds, result, stopped = [], 0., None, ""
     for level in range(levels):
         hyst = h_ladder[level] if sliding else p["hyst"]
         t0 = time.perf_counter()
-        t, iL, vo, how = RUNNERS[tool](handle, p, hyst, min(level, MAX_LEVELS[tool] - 1),
-                                       folder / f"{tool}{level}", t_end, timeout)
-        seconds += time.perf_counter() - t0
-        q = window_quantities(t, iL, vo, p["R"], ta, t_end)
-        history.append((hyst, how, q))
-        if prior is not None:
-            changes = {k: abs(q[k] - prior[k]) for k in QUANTITIES}
-            scale = {k: _scale(k, q) for k in QUANTITIES}
-            done = all(changes[k] <= SETTLED * scale[k] for k in QUANTITIES)
-            if done or level == levels - 1:
-                bar = {k: 2 * changes[k] + ALLOWANCE[tool] * scale[k] for k in QUANTITIES}
-                for k in STEADY:
-                    bar[k + "_steady"] = bar[k] + (q["settling"] if k == "vo_avg" else q["settling"] / p["R"])
-                return dict(values=q, bar=bar, changes=changes, uncertified=not done, seconds=seconds,
-                            settings="; ".join(f"h={h:g}: {w}" for h, w, _ in history), history=history)
-        prior = q
-    raise AssertionError("a ladder needs two levels")
+        try:
+            t, iL, vo, how = RUNNERS[tool](handle, p, hyst, min(level, MAX_LEVELS[tool] - 1),
+                                           folder / f"{tool}{level}", t_end, timeout)
+        except ValueError as exc:           # a finer level failed: the last two levels that ran give the bar
+            if len(history) < 2:
+                raise
+            stopped = f"; refinement stopped at h={hyst:g}: {str(exc)[:160]}"
+            break
+        finally:
+            seconds += time.perf_counter() - t0
+        history.append((hyst, how, window_quantities(t, iL, vo, p["R"], ta, t_end)))
+        if len(history) >= 2:
+            result = _bars(tool, p, history)
+            if not result["uncertified"]:
+                break
+    if result is None:
+        raise AssertionError("a ladder needs two levels")
+    result.update(seconds=seconds, settings="; ".join(f"h={h:g}: {w}" for h, w, _ in history) + stopped,
+                  history=history, uncertified=result["uncertified"] or bool(stopped))
+    return result
+
+
+def _bars(tool, p, history):
+    """values of the last level and bars from its difference to the level before"""
+    q, prior = history[-1][2], history[-2][2]
+    changes = {k: abs(q[k] - prior[k]) for k in QUANTITIES}
+    scale = {k: _scale(k, q) for k in QUANTITIES}
+    bar = {k: 2 * changes[k] + ALLOWANCE[tool] * scale[k] for k in QUANTITIES}
+    for k in STEADY:
+        bar[k + "_steady"] = bar[k] + (q["settling"] if k == "vo_avg" else q["settling"] / p["R"])
+    return dict(values=q, bar=bar, changes=changes,
+                uncertified=any(changes[k] > SETTLED * scale[k] for k in QUANTITIES))
 
 
 def _scale(k, q):
-    return abs(q["vC_end"]) if k in ("vC_end", "vo_avg") else max(abs(q["iL_max"]), 1e-30)
+    """scale of a quantity: |v_C| for the voltages, the threshold current for the currents (a sampled peak can carry
+    a tool's output glitch)"""
+    return abs(q["vC_end"]) if k in ("vC_end", "vo_avg") else IPK
 
 
 def available_tools(names=("ngspice", "simplis", "plecs")):
@@ -259,7 +294,13 @@ def available_tools(names=("ngspice", "simplis", "plecs")):
 def compare(p, tools, folder, t_end=T_END, timeout=300., steady=True):
     """rows of the comparison of one point: one per quantity (transient) and per steady quantity"""
     from .metrics import three_way_verdict
-    eng = {be: engine(p, be, t_end, steady=steady) for be in ("cpp", "python")}
+    eng, engine_error = {}, ""
+    for be in ("cpp", "python"):
+        try:
+            eng[be] = engine(p, be, t_end, steady=steady)
+        except Exception as exc:  # noqa: BLE001 -- an engine failure is the row's ENGINE-ERROR
+            eng[be] = {}
+            engine_error += f"{be}: {type(exc).__name__}: {str(exc)[:240]} "
     refs, notes = {}, {}
     for tool, handle in tools.items():
         try:
@@ -269,20 +310,21 @@ def compare(p, tools, folder, t_end=T_END, timeout=300., steady=True):
     rows = []
     st = eng["cpp"].get("steady", {}) if steady else {}
     keys = [(k, k) for k in QUANTITIES]
-    if "error" not in st and steady:
+    if steady and st and "error" not in st:
         keys += [(k + "_steady", k) for k in STEADY]
     for key, base in keys:
         is_steady = key.endswith("_steady")
-        e = eng["cpp"]["steady"][base] if is_steady else eng["cpp"][base]
-        route = eng["python"].get("steady", {}).get(base) if is_steady else eng["python"][base]
+        e = eng["cpp"]["steady"][base] if is_steady else eng["cpp"].get(base)
+        route = eng["python"].get("steady", {}).get(base) if is_steady else eng["python"].get(base)
         used = {t: (r["values"][base], r["bar"][key]) for t, r in refs.items()}
         floor = max([ALLOWANCE[t] * _scale(base, r["values"]) for t, r in refs.items()] or [0.])
         v = three_way_verdict(e, used, route=route, floor=floor)
         row = dict(point=p["name"], D=p["D"], comp=p["comp"], hyst=p["hyst"], R=p["R"], quantity=key, engine=e,
                    engine_route=route, centre=None if v["centre"] is None else float(v["centre"]), d_ref=v["d_ref"],
                    d_E=v["d_E"], route_dev=v["route_dev"], refs=v["refs_used"], verdict=v["verdict"],
-                   attractor=st.get("kind", ""), engine_sliding=eng["cpp"]["sliding"],
-                   engine_seconds=eng["cpp"]["seconds"], python_seconds=eng["python"]["seconds"])
+                   attractor=st.get("kind", ""), engine_error=engine_error.strip(),
+                   engine_sliding=eng["cpp"].get("sliding"), engine_seconds=eng["cpp"].get("seconds"),
+                   python_seconds=eng["python"].get("seconds"), steady_error=st.get("error", ""))
         for t in ("ngspice", "simplis", "plecs"):
             r = refs.get(t)
             row[t] = r["values"][base] if r else notes.get(t, "not run")
@@ -301,6 +343,7 @@ def main(argv=None):
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--work", type=Path, default=None)
     ap.add_argument("--t-end", type=float, default=T_END)
+    ap.add_argument("--timeout", type=float, default=300., help="seconds per tool run")
     a = ap.parse_args(argv)
     pts = grid()
     names = [n for n in a.points.split(",") if n] or list(pts)
@@ -311,10 +354,10 @@ def main(argv=None):
     work = a.work or TMP / "pcm-sliding"
     rows = []
     for n in names:
-        got = compare(pts[n], tools, work, a.t_end)
+        got = compare(pts[n], tools, work, a.t_end, a.timeout)
         for r in got:
-            print(f"{n:18s} {r['quantity']:16s} {r['verdict']:8s} E={r['engine']:.9g} centre={r['centre']} "
-                  f"dE={r['d_E']:.3g} dref={r['d_ref']:.3g} refs={r['refs']}", flush=True)
+            print(f"{n:18s} {r['quantity']:16s} {r['verdict']:12s} E={r['engine']} centre={r['centre']} "
+                  f"dE={r['d_E']:.3g} dref={r['d_ref']:.3g} refs={r['refs']} {r['engine_error'][:120]}", flush=True)
         rows += got
         if a.out:
             with a.out.open("w", newline="", encoding="utf-8") as fh:
