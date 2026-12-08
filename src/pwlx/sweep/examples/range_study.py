@@ -1,12 +1,5 @@
 """A complete small range study using a public netlist and the sweep service."""
 
-from pathlib import Path
-import sys
-
-ROOT = Path(__file__).resolve().parents[4]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
 from pwlx.netlist import elaborate, measurements, parse, simulate
 from pwlx.sweep import Parameter, ParameterSpace, ResultStore, SweepRunner, text_report
 
