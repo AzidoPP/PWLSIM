@@ -2,6 +2,7 @@ from . import record as _record
 from .record import quadratic_form, quadratic_rows, recorded_audit, recorded_span
 from .netlist import linear_coefficients
 import math
+from collections import ChainMap
 import numpy as np
 
 
@@ -136,7 +137,9 @@ class Result(object):
         self.pieces = pieces
         self.samples_raw = samples
         self.events = events
-        self._algs = circuit.configurations
+        sliding_algs = vars(pieces).get('sliding_algs') if hasattr(pieces, '__dict__') else None
+        # the configurations of the pieces; a sliding piece's entry carries the outputs of both configurations
+        self._algs = ChainMap(sliding_algs, circuit.configurations) if sliding_algs else circuit.configurations
         no = layout.output_count
         if not lazy:
             I1 = np.zeros(no)
@@ -636,8 +639,18 @@ class Result(object):
             a = self._algs[piece.aid]
             r = c @ a.Y
             r[ic] += c0
-            rd = r @ a.M
             duration = piece.tb - piece.ta
+            if getattr(piece, 'sliding', False):
+                # the average of the chattering pair on the quadrature nodes and the ends of the segment
+                times = np.concatenate([[0.0], piece.tq, [duration]])
+                states = np.vstack([piece.za, piece.Zq, piece.zb])
+                values = piece.output_values(r, times, states)
+                for key, i in (('min', int(values.argmin())), ('max', int(values.argmax()))):
+                    value = float(values[i])
+                    if (key == 'min' and value < out[key]) or (key == 'max' and value > out[key]):
+                        out[key], out['t_' + key] = value, float(piece.ta + times[i])
+                continue
+            rd = r @ a.M
             memo = {}
             if duration <= 0.0 or not np.any(rd @ a.M):
                 times = np.array([0.0, duration])
@@ -708,16 +721,23 @@ class Result(object):
         rev = np.zeros(nd)
         fwd = np.zeros(nd)
         for p in self.pieces:
-            a = self._algs[p.aid]
-            onall = np.asarray(a.key[nsw:nsw + nd], dtype=bool)
-            if not onall.any():
-                continue
-            on = onall & ~sel             # reverse charge: diodes without stored charge only
-            q = p.lin(a.Ydi)
-            rev = rev + np.where(on, np.maximum(-q, 0.0), 0.0)
-            fwd = fwd + np.where(on, np.maximum(q, 0.0), 0.0)
-            Ij = np.maximum(Ij, np.where(onall, np.maximum(a.Ydi @ p.za, a.Ydi @ p.zb), 0.0))
+            if getattr(p, 'sliding', False):
+                # a sliding segment: each configuration of the pair over its share of the time
+                parts = [(self._algs[x], w_) for x, w_ in zip(self._algs[p.aid].aids, (1.0 - p.lq, p.lq))]
+            else:
+                parts = [(self._algs[p.aid], None)]
+            for a, share in parts:
+                onall = np.asarray(a.key[nsw:nsw + nd], dtype=bool)
+                if not onall.any():
+                    continue
+                on = onall & ~sel             # reverse charge: diodes without stored charge only
+                q = p.lin(a.Ydi) if share is None else (p.wq * share) @ (p.Zq @ a.Ydi.T)
+                rev = rev + np.where(on, np.maximum(-q, 0.0), 0.0)
+                fwd = fwd + np.where(on, np.maximum(q, 0.0), 0.0)
+                Ij = np.maximum(Ij, np.where(onall, np.maximum(a.Ydi @ p.za, a.Ydi @ p.zb), 0.0))
         for (aid, ts, Zs, Ic, ip) in self.samples_raw:
+            if isinstance(aid, tuple) and aid and aid[0] == 'sliding':
+                continue            # (the segment's on-state currents are in the pieces loop)
             a = self._algs[aid]
             on = np.asarray(a.key[nsw:nsw + nd], dtype=bool)
             if on.any() and len(Zs):
@@ -731,6 +751,11 @@ class Result(object):
             return np.maximum(rtol * scale, 1e3 * near_ideal_knee(EVENT_RELATIVE_TOLERANCE * S, S, NEAR_IDEAL_NOISE_FACTOR, c))
 
         def chk(aid, ts, Z):
+            if isinstance(aid, tuple) and aid and aid[0] == 'sliding':
+                # a sliding segment: its states in both configurations of the pair
+                for sub in self._algs[aid].aids:
+                    chk(sub, ts, Z)
+                return
             a = self._algs[aid]
             on = np.asarray(a.key[nsw:nsw + nd], dtype=bool)
             if Z.ndim == 1:

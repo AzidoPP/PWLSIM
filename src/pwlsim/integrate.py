@@ -820,6 +820,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         if ev is not None:
             # ------------------------------------------------ state event(s)
             n_ev += 1
+            key_pre, Jz_pre, z_pre, t_pre = tuple(key), (None if Jz is None else Jz.copy()), z.copy(), t
             if t - t_last <= 4.0 * tol_t:
                 same += 1
                 if t != t_last:
@@ -915,6 +916,29 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 if Jz is not None and dtau_ev is None:
                     run_state.jacobian_bad = True          # sampling at an instant without a defined time
                 key, z, Jz, _ = flush(t, key, z, Jz, rec, dtau_ev)
+            sliding.push(dict(key_before=key_pre, key_after=tuple(key), gv=gv.copy(), suppress=set(suppress),
+                              ids=[a.ev_id[i_] for i_ in idx if a.ev_kind[i_] == EV_TRIG] if len(idx) == 1 else [],
+                              Jz=Jz_pre, z=z_pre, t=t_pre))
+            if sliding.ready():
+                # the segment starts at the first crossing of the alternation (its located state on the surface; the
+                # reversals after it are the chattering of the ideal loop within the event resolution)
+                s1_ = sliding.steps[-2]
+                seg, why = enter_sliding(ops, sliding.steps, s1_['z'], Jz, n)
+                sliding.reason = why
+                if seg is not None:
+                    run_state.increments += s1_['z'] - z
+                    z, t = z_start + run_state.increments, s1_['t']
+                    t_stop_ = t1
+                    if ie < len(edges) and edges[ie][0] < t_stop_:
+                        t_stop_ = edges[ie][0]
+                    if pending and pending[0][0] < t_stop_:
+                        t_stop_ = max(pending[0][0], t)
+                    if src is not None and src.next_time < t_stop_:
+                        t_stop_ = max(src.next_time, t)
+                    t, z, Jz, key, gv_slide, suppress, interval_state.armed_in = slide_segment(
+                        seg, sliding.steps, t, t_stop_, z, Jz, z_start, run_state, rec, ops)
+                    gv[:] = gv_slide
+                    sliding.reset()
             continue
         # ---------------------------------------------------- reached t_stop
         if t >= t1:
@@ -1381,25 +1405,34 @@ def check_edge_density(timing, options, t0, t1):
             raise err_
 
 
-SLIDING_ALTERNATIONS = 16          # consecutive alternating firings of one trigger pair that are a sliding mode ...
-SLIDING_STATE_FRACTION = 1e-6      # ... when no state moved by more than this fraction of its scale between them
+SLIDING_ENTRY = 2                  # alternating firings of one trigger pair (state still) that enter a sliding segment
+SLIDING_ALTERNATIONS = 16          # ... and that are refused when no sliding segment can be formed
+SLIDING_STATE_FRACTION = 1e-6      # still: no state moved by more than this fraction of its scale between them
 
 
 class SlidingWatch:
     """sliding along a trigger threshold: a zero-hysteresis comparator whose action reverses its own input at the
     threshold (a reset-dominant latch whose set input is still asserted, a bang-bang loop without delay) fires its
     on / off triggers in alternation, each time as soon as its guard has left the arming band, while the state does
-    not move (Filippov sliding; the engine has no equivalent dynamics for it).  Event steps that consist of one
-    trigger firing each, alternating between two triggers, with every state within SLIDING_STATE_FRACTION of its
-    scale (state_scale_vector) of the previous step, SLIDING_ALTERNATIONS times in a row: ChatteringError naming
-    the pair (cpp: integrate.cpp SlidingWatch).  A relaxation oscillator alternates too, but its state moves by its
-    swing between the firings."""
-    __slots__ = ('prev', 'prev2', 'count', 'z')
+    not move.  Event steps that consist of one trigger firing each, alternating between two triggers, with every
+    state within SLIDING_STATE_FRACTION of its scale (state_scale_vector) of the previous step: after SLIDING_ENTRY
+    of them the run enters a Filippov sliding segment (enter_sliding: the two configurations of the alternation, the
+    trigger's guard); where none can be formed (a guard that is not the same function in both configurations, a
+    surface that is not attractive) the alternation goes on and after SLIDING_ALTERNATIONS it is refused
+    (ChatteringError naming the pair and the reason; cpp: integrate.cpp SlidingWatch).  A relaxation oscillator
+    alternates too, but its state moves by its swing between the firings.  steps: the last event steps (key before
+    and after, gates, suppressed triggers, the fired trigger ids, the sensitivity before the event)."""
+    __slots__ = ('prev', 'prev2', 'count', 'z', 'steps', 'reason')
 
     def __init__(self):
+        self.reset()
+        self.reason = None
+
+    def reset(self):
         self.prev = self.prev2 = None
         self.count = 0
         self.z = None
+        self.steps = []
 
     def step(self, labels, z, scale, t, n):
         name = labels[0][1] if (len(labels) == 1 and labels[0][0] == EVENT_NAMES[EV_TRIG]) else None
@@ -1414,9 +1447,85 @@ class SlidingWatch:
             raise ChatteringError(
                 'sliding at t = %.12g s: the triggers %s and %s fire in alternation %d times while no state moves by '
                 'more than %g of its scale -- a zero-hysteresis comparator whose action reverses its own input at '
-                'the threshold (e.g. a reset-dominant latch whose set input is still asserted); the engine has no '
-                'sliding (Filippov) dynamics: give the comparator a hysteresis, or set the latch on a clock edge '
-                '(a flip-flop)' % (t, self.prev2, self.prev, self.count, SLIDING_STATE_FRACTION))
+                'the threshold, and no sliding segment can be formed: %s'
+                % (t, self.prev2, self.prev, self.count, SLIDING_STATE_FRACTION, self.reason))
+
+    def push(self, st):
+        """the event step just completed (dict(key_before, key_after, gv, suppress, ids, Jz))"""
+        self.steps = (self.steps + [st])[-3:]
+
+    def ready(self):
+        """the last two steps alternate A -> B -> A on single triggers with the state still"""
+        if self.count < SLIDING_ENTRY - 1 or len(self.steps) < 2:
+            return False
+        s1, s2 = self.steps[-2], self.steps[-1]
+        return (len(s1['ids']) == 1 and len(s2['ids']) == 1 and s1['key_after'] == s2['key_before']
+                and s2['key_after'] == s1['key_before'] and s1['key_before'] != s1['key_after'])
+
+
+def enter_sliding(ops, steps, z, Jz, n):
+    """the sliding segment of the last two event steps of a SlidingWatch (A -> B -> A on one guard): ((mode, z on the
+    surface, Jz after the entry saltation, guard rows of the exits, (A, B), (step index of A, of B)), None) or (None,
+    reason).  The guard row is the first fired trigger's function in its configuration; the partner's must be the
+    same function (up to sign) in the other configuration; A is the configuration that drives it up."""
+    from .sliding import SlidingMode
+    s1, s2 = steps[-2], steps[-1]
+    a1, a2 = ops.configuration(s1['key_before']), ops.configuration(s1['key_after'])
+    id1, id2 = s1['ids'][0], s2['ids'][0]
+    r1, r2 = a1.ev_row.get(id1), a2.ev_row.get(id2)
+    if r1 is None or r2 is None:
+        return None, 'the alternating triggers are not guards of the two configurations'
+    c1, c2 = np.asarray(a1.Cev[r1], float), np.asarray(a2.Cev[r2], float)
+    if not (np.array_equal(c1, c2) or np.array_equal(c1, -c2)):
+        return None, ('the comparator input is not the same function of the state in the two configurations (an '
+                      'algebraic input that jumps with the switching): no single sliding surface')
+    up1, up2 = float(c1 @ (a1.M @ z)), float(c1 @ (a2.M @ z))
+    # the step after which a configuration is active: s1 ends in a2, s2 ends in a1
+    if up1 > 0.0 > up2:
+        A, B, iA, iB = a1, a2, 1, 0
+    elif up2 > 0.0 > up1:
+        A, B, iA, iB = a2, a1, 0, 1
+    else:
+        return None, 'the surface is not attractive from both sides (c f = %.3e and %.3e)' % (up1, up2)
+    scale = np.ones(len(z))
+    sv = getattr(ops, '_state_scale_vec', None)
+    if sv is not None:
+        scale[:n] = np.maximum(sv(), 1e-300)
+    try:
+        mode = SlidingMode(A.M, B.M, c1, z, scale)
+    except ValueError as e:
+        return None, str(e)
+    zs = mode.project(z)
+    if Jz is not None and s1['Jz'] is not None:
+        Jz = mode.saltation(zs, a1.M) @ s1['Jz']
+    ids = {id1, id2}
+    rows = [np.asarray(a_.Cev[r_], float) for a_ in (A, B) for fid, r_ in a_.ev_row.items() if fid not in ids]
+    return (mode, zs, Jz, np.array(rows) if rows else None, (A, B), (iA, iB)), None
+
+
+def slide_segment(seg, steps, t, t_stop, z, Jz, z_start, run_state, rec, ops):
+    """propagate the sliding segment seg (enter_sliding) from t to its exit, at most t_stop; record it.  Returns
+    (t, z, Jz, key, gv, suppress) of the exit: lam = 0 leaves into A (its step state), lam = 1 into B, a guard or the
+    end of the interval continue from the last step state (the alternation goes on there and the run resolves the
+    instant, entering a new segment if the surface still holds)"""
+    mode, zs, Jz, G, (A, B), (iA, iB) = seg
+    tau, z_e, Jz, reason, flow = mode.propagate(zs, max(t_stop - t, 0.0), G, Jz)
+    run_state.increments += z_e - z
+    z_new = z_start + run_state.increments
+    if rec is not None:
+        rec.sliding(mode, A, B, t, t + tau, zs, z_new, flow)
+    st = steps[-2:][iA] if reason == 'lam0' else (steps[-2:][iB] if reason == 'lam1' else steps[-1])
+    ops.update_scales(z_new)
+    # the guard of the pair is on zero at the exit: its triggers stay armed (a crossing that the next configuration's
+    # field starts at once fires at the exit instant, not after the arming band)
+    a_x = ops.configuration(st['key_after'])
+    ids = set(steps[-1]['ids']) | set(steps[-2]['ids'])
+    armed = np.zeros(a_x.Cev.shape[0], bool)
+    for fid in ids:
+        r_ = a_x.ev_row.get(fid)
+        if r_ is not None:
+            armed[r_] = True
+    return t + tau, z_new, Jz, st['key_after'], st['gv'], set(st['suppress']), armed
 
 
 def check_event_limits(n_ev, ev_lim, n_per_run, options, run_state, ev_count, t0, t1, same, t, recent,

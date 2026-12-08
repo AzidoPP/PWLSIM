@@ -470,15 +470,141 @@ def recorder_inputs(value):
     return value if isinstance(value, RecorderInputs) else RecorderInputs.from_client(value)
 
 
+class _PairScalar(object):
+    """one entry of a _PairRow (both configurations' values)"""
+    __slots__ = ('a', 'b')
+
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+
+    def __add__(self, v):
+        return _PairScalar(self.a + v, self.b + v)
+
+    __radd__ = __add__
+
+
+class _PairRow(object):
+    """an output row over the state of a sliding piece: the rows of configuration A and of B (y = (1 - lam) rA z +
+    lam rB z); supports the row[ic] += c0 of the Result's expressions"""
+    __slots__ = ('A', 'B')
+
+    def __init__(self, A, B):
+        self.A, self.B = np.array(A, float), np.array(B, float)
+
+    def __getitem__(self, i):
+        if isinstance(i, (int, np.integer)):
+            return _PairScalar(self.A[i], self.B[i])
+        return _PairRow(self.A[i], self.B[i])
+
+    def __setitem__(self, i, v):
+        if isinstance(v, _PairScalar):
+            self.A[i], self.B[i] = v.a, v.b
+        else:
+            self.A[i] = self.B[i] = v
+
+
+class _PairMatrix(object):
+    """the output matrix of a sliding piece: c @ Y gives the pair of rows, Y[rows] selects rows of both"""
+    __slots__ = ('A', 'B')
+    __array_ufunc__ = None          # numpy defers c @ Y to __rmatmul__
+
+    def __init__(self, A, B):
+        self.A, self.B = np.asarray(A, float), np.asarray(B, float)
+
+    def __rmatmul__(self, c):
+        return _PairRow(c @ self.A, c @ self.B)
+
+    def __getitem__(self, i):
+        return _PairMatrix(self.A[i], self.B[i])
+
+    def copy(self, order='K'):
+        return _PairMatrix(self.A.copy(), self.B.copy())
+
+    @property
+    def shape(self):
+        return self.A.shape
+
+
+class _SlidingAlg(object):
+    """the configuration entry of a sliding piece in the Result (outputs of both configurations of the pair)"""
+    __slots__ = ('Y', 'aids', 'M')
+
+    def __init__(self, YA, YB, aids, M):
+        self.Y = _PairMatrix(YA, YB)
+        self.aids = aids
+        self.M = M
+
+
+SLIDING_QUAD_INTERVALS = 32   # Gauss-Legendre sub-intervals of a sliding piece ...
+SLIDING_QUAD_POINTS = 8       # ... and points per sub-interval (the states at the nodes from the segment's flow)
+
+
+class _SlidingPiece(object):
+    """a Filippov sliding segment [ta, tb] (pwlsim.sliding): states from the segment's flow (exact matrix exponential
+    in the affine case, dense output of the numerical integration otherwise: numeric = True); outputs are the
+    averages of the chattering pair y = (1 - lam) y_A + lam y_B, mean squares and products the averages of the
+    squares / products, (1 - lam) y_A^2 + lam y_B^2; integrals by composite Gauss-Legendre quadrature
+    (SLIDING_QUAD_INTERVALS x SLIDING_QUAD_POINTS nodes)"""
+    sliding = True
+
+    def __init__(self, aid, mode, ta, tb, za, zb, flow):
+        self.aid = aid
+        self.mode = mode
+        self.numeric = not mode.affine
+        self.ta, self.tb = float(ta), float(tb)
+        self.za, self.zb = np.asarray(za, float), np.asarray(zb, float)
+        self.flow = flow
+        tau = self.tb - self.ta
+        x, w = np.polynomial.legendre.leggauss(SLIDING_QUAD_POINTS)
+        edges = np.linspace(0.0, tau, SLIDING_QUAD_INTERVALS + 1)
+        h = np.diff(edges)
+        self.tq = (edges[:-1, None] + 0.5 * h[:, None] * (x[None, :] + 1.0)).ravel()
+        self.wq = (0.5 * h[:, None] * w[None, :]).ravel()
+        self.Zq = np.array([flow(t_) for t_ in self.tq]) if tau > 0 else np.zeros((0, len(za)))
+        self.lq = np.array([mode.lam(z_) for z_ in self.Zq])
+
+    def _rows(self, r):
+        if isinstance(r, (_PairRow, _PairMatrix)):
+            return r.A, r.B
+        return r, r
+
+    def lin(self, r):
+        rA, rB = self._rows(r)
+        yA, yB = self.Zq @ np.asarray(rA).T, self.Zq @ np.asarray(rB).T
+        l_ = self.lq.reshape((-1,) + (1,) * (yA.ndim - 1))
+        return (self.wq.reshape(l_.shape) * ((1.0 - l_) * yA + l_ * yB)).sum(axis=0)
+
+    def quad_rows(self, Ya, Yb=None):
+        aA, aB = self._rows(Ya)
+        bA, bB = (aA, aB) if Yb is None else self._rows(Yb)
+        pA = (self.Zq @ np.atleast_2d(aA).T) * (self.Zq @ np.atleast_2d(bA).T)
+        pB = (self.Zq @ np.atleast_2d(aB).T) * (self.Zq @ np.atleast_2d(bB).T)
+        l_ = self.lq[:, None]
+        return (self.wq[:, None] * ((1.0 - l_) * pA + l_ * pB)).sum(axis=0)
+
+    def quad(self, ra, rb=None):
+        return float(self.quad_rows(ra, rb)[0])
+
+    def output_values(self, r, durations, states):
+        rA, rB = self._rows(r)
+        S = np.atleast_2d(states)
+        lam = np.array([self.mode.lam(z_) for z_ in S])
+        return (1.0 - lam) * (S @ rA) + lam * (S @ rB)
+
+    def state(self, tau):
+        return np.asarray(self.flow(tau), float)
+
+
 class RecordingSession:
     """Interval callbacks bound to the compiled circuit and its current recording policies."""
-    __slots__ = ('begin', 'end', 'piece', 'event')
+    __slots__ = ('begin', 'end', 'piece', 'event', 'sliding')
 
     def __init__(self, recorder, inputs):
         self.begin = partial(recorder.begin, inputs)
         self.end = partial(recorder.end, inputs)
         self.piece = partial(recorder.piece, inputs)
         self.event = partial(recorder.event, inputs)
+        self.sliding = partial(recorder.sliding, inputs)
 
 
 class _RecordedPeriod(list):
@@ -594,6 +720,30 @@ class _Rec(object):
                 if not fr.any():
                     break
             self.samples.append((aid, tt, Zs, Ic if self.integrals else None, len(self.pieces) - 1))
+            self.ip = i1
+
+    def sliding(self, context, mode, a_A, a_B, t_a, t_b, z_a, z_b, flow):
+        """a Filippov sliding segment of the pair (a_A, a_B): a _SlidingPiece, its Result entry (outputs of both
+        configurations), the samples inside it, and an event entry 'sliding' with the range of lam"""
+        context = recorder_inputs(context)
+        algs = vars(self.pieces).setdefault('sliding_algs', {})
+        aidA, aidB = a_A.recording_rows()[0], a_B.recording_rows()[0]
+        aid = ('sliding', aidA, aidB)
+        if aid not in algs:
+            algs[aid] = _SlidingAlg(a_A.Y, a_B.Y, (aidA, aidB), mode.MS if mode.affine else None)
+        p = _SlidingPiece(aid, mode, t_a, t_b, z_a, z_b, flow)
+        self.pieces.append(p)
+        lam = p.lq if len(p.lq) else np.array([mode.lam(z_a)])
+        self.events.append(dict(t=t_a, kind='sliding', piece=len(self.pieces) - 1, changes=[], triggered=[],
+                                t_end=t_b, lam_min=float(lam.min()), lam_max=float(lam.max()),
+                                numeric=bool(p.numeric)))
+        ts = self.ts
+        i0 = self.ip
+        i1 = int(np.searchsorted(ts, t_b, side='left'))
+        if i1 > i0:
+            tt = ts[i0:i1]
+            Zs = np.array([flow(t_ - t_a) for t_ in tt])
+            self.samples.append((aid, tt, Zs, None, len(self.pieces) - 1))
             self.ip = i1
 
     def event(self, context, t, kind, a_old, key_old, key_new, z, gv_old, gv_new, evlist):
