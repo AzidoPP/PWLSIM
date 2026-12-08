@@ -2603,7 +2603,7 @@ std::string serialize_periodic_info_json(
         os << "],\"bound\":";
         write_json_num(os, info.floquet_bound);
         os << ",\"held\":" << info.floquet_held;
-        if (info.floquet_stability == "grazing") {
+        if (!info.floquet_sides.empty()) {      // an orbit on a border (whatever its label): its sides
             os << ",\"sides\":[";
             for (size_t k = 0; k < info.floquet_sides.size(); ++k) {
                 const auto& s_ = info.floquet_sides[k];
