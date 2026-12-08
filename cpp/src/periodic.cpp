@@ -460,7 +460,7 @@ std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::p
 bool orbit_acceptable(const FloquetSummary& f) {
     if (f.stability == "grazing") {
         for (const auto& s_ : f.sides) {
-            if (s_.stability != "stable" && s_.stability != "neutral") return false;
+            if (s_.stability != "stable" && s_.stability != "neutral" && s_.stability != "inadmissible") return false;
         }
         return true;
     }
@@ -593,6 +593,14 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
         PeriodicInfo::FloquetSideInfo si;
         si.side = side;
         Matrix J;
+        if (!outer.ok && !inner.ok) {
+            // both runs of this side raise an engine error: no admissible start lies there; the side does not enter
+            // the classification (python classify_orbit)
+            si.stability = "inadmissible";
+            si.mu_max = std::numeric_limits<double>::quiet_NaN();
+            sides.push_back(si);
+            continue;
+        }
         if (inner.ok && !inner.has_J && exact && inner.sig == sig0) {
             J = J0;                          // the realized side: its exact monodromy at the orbit
             res[k] = 0.0;
@@ -635,7 +643,9 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
         hasJ[k] = true;
     }
     std::vector<int32_t> determined;
-    for (int32_t k = 0; k < 2; ++k) if (sides[k].stability != "undetermined") determined.push_back(k);
+    for (int32_t k = 0; k < 2; ++k) {
+        if (sides[k].stability != "undetermined" && sides[k].stability != "inadmissible") determined.push_back(k);
+    }
     if (determined.empty()) return report(J0);
     if (hasJ[0] && hasJ[1]) {
         double diff = 0.0;
@@ -673,10 +683,11 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
         fl.mu_top = sides[worst].mu_top;
     }
     fl.mu_max = sides[worst].mu_max;
-    // python classify_orbit: the sides' common class when both are determined and agree, else 'grazing'
-    const bool agree = sides.size() == 2 && sides[0].stability == sides[1].stability &&
-                       sides[0].stability != "undetermined";
-    fl.stability = agree ? sides[0].stability : std::string("grazing");
+    // python classify_orbit: the admissible sides' common class when they are determined and agree, else 'grazing'
+    std::set<std::string> classes;
+    for (const auto& s_ : sides) if (s_.stability != "inadmissible") classes.insert(s_.stability);
+    const bool agree = classes.size() == 1 && *classes.begin() != "undetermined";
+    fl.stability = agree ? *classes.begin() : std::string("grazing");
     fl.sides = std::move(sides);
     fl.probe = rho;
     return fl;

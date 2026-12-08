@@ -1304,9 +1304,9 @@ def orbit_acceptable(fl):
     """whether a plain solve may return an orbit of this stability report: stable or neutral; on a border
     ('grazing': one-sided derivatives that differ beyond their resolution) exactly when every side is stable or
     neutral (a side with a growing direction is left by arbitrarily small perturbations on that side; an
-    undetermined side is not known to hold the orbit)"""
+    undetermined side is not known to hold the orbit; an inadmissible side has no start state to leave by)"""
     if fl['stability'] == 'grazing':
-        return all(s_['stability'] in ('stable', 'neutral') for s_ in fl['sides'])
+        return all(s_['stability'] in ('stable', 'neutral', 'inadmissible') for s_ in fl['sides'])
     return fl['stability'] != 'unstable'
 
 
@@ -1340,8 +1340,9 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
     extrapolated from d' = d and d / BORDER_INNER_RATIO in sqrt(|d'|) (the duration of a contact grows as the
     square root of its depth); a side whose Jacobian grows by more than BORDER_SINGULAR_GROWTH between the two
     probes has an unbounded derivative (multiplier inf).  A side without exact Jacobians (a tangent guard on it) takes
-    the exact J0 when the realized pattern is that side's, else it is 'undetermined' (it does not decide
-    orbit_acceptable).  No side determined, or the sides equal to BORDER_EQUAL_RTOL (the map is differentiable across
+    the exact J0 when the realized pattern is that side's, else it is 'undetermined'.  A side whose two probe runs both
+    raise an engine error has no admissible start state: 'inadmissible', left out of the class and of
+    orbit_acceptable.  No side determined, or the sides equal to BORDER_EQUAL_RTOL (the map is differentiable across
     the border): the report of J0 (of the sides' mean when J0 is not exact).  Else stability 'grazing' with sides =
     [{side, stability, mu_max, mu_top, singular}], mu_max the largest determined side's."""
     N_ = len(X)
@@ -1391,6 +1392,13 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
     sides, Js, res = [], [], []
     for side in (1, -1):
         outer, inner = probe(X + side * d, True), probe(X + side * d / BORDER_INNER_RATIO, True)
+        if outer is None and inner is None:
+            # both runs of this side raise an engine error: no admissible start lies there (a state the start
+            # instant cannot hold), the side does not enter the classification
+            sides.append(dict(side=side, stability='inadmissible', mu_max=float('nan'), mu_top=[], singular=False))
+            Js.append(None)
+            res.append(float('inf'))
+            continue
         if inner is not None and inner[1] is None and exact and inner[0] == sig0:
             J = np.asarray(J0, float)        # the realized side: its exact monodromy at the orbit
             res.append(0.0)
@@ -1425,7 +1433,7 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
         sides.append(dict(side=side, stability=f_['stability'], mu_max=f_['mu_max'], mu_top=f_['mu_top'],
                           singular=False))
         Js.append(J)
-    determined = [k for k in range(2) if sides[k]['stability'] != 'undetermined']
+    determined = [k for k in range(2) if sides[k]['stability'] not in ('undetermined', 'inadmissible')]
     if not determined:
         return report(J0)
     if Js[0] is not None and Js[1] is not None:
@@ -1442,7 +1450,7 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
     # on a border (one-sided derivatives that differ beyond their resolution): the label is the sides' common class
     # when both are determined and agree (a border that does not change the verdict: 'stable', 'neutral' or
     # 'unstable'), 'grazing' when they differ or one is undetermined; the sides are listed either way (border True)
-    classes_ = set(s_['stability'] for s_ in sides)
+    classes_ = set(s_['stability'] for s_ in sides if s_['stability'] != 'inadmissible')
     label = classes_.pop() if len(classes_) == 1 and 'undetermined' not in classes_ else 'grazing'
     fl = dict(fl, mu_max=float(sides[worst]['mu_max']), stability=label, sides=sides, probe=float(rho))
     fl['_J_worst'] = Js[worst]
