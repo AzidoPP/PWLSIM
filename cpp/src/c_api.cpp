@@ -223,7 +223,9 @@ int32_t pwl_test_expm_e(
         } else {
             res = pwlsim::expm_e_top(mat, n_top, tau, levels, pwlsim::TAYLOR_NORM_LIMIT, use_blocks != 0);
         }
-        int32_t expected_count = (levels == 0) ? 1 : static_cast<int32_t>(res.size());
+        // the caller's buffer holds levels + 1 matrices; the block-partitioned path returns its own finer levels
+        // beyond them (L = max(squarings, levels)), which are not copied
+        int32_t expected_count = (levels == 0) ? 1 : levels + 1;
         size_t block_elems = static_cast<size_t>(std::min(n_top, N)) * static_cast<size_t>(N);
         int32_t count = std::min(expected_count, static_cast<int32_t>(res.size()));
         for (int32_t j = 0; j < count; ++j) {
