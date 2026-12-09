@@ -1979,8 +1979,8 @@ struct DrivenCtx {
     }
 
     // one more full Newton step from a converged iterate when the correction is above 1e-3 tol: taken when the new
-    // iterate passes the convergence test and its correction is not larger in the measure (scales s); not when
-    // it leaves a settled pattern
+    // iterate passes the convergence test and its correction is not larger in the measure (scales s); with held
+    // pattern quantities not when its switching pattern differs from that of the iterate it polishes
     void polish_step(std::vector<double>& X, DrivenEval& o, const std::vector<double>& dxN, double& eN,
                      const std::vector<double>& s, std::vector<double>& hist, std::vector<double>& ehist,
                      std::vector<std::string>& modes) {
@@ -1992,7 +1992,8 @@ struct DrivenCtx {
             const Matrix& Jt = ensure_jac(ot);
             double drift_t = 0.0;
             auto [dxt, et] = correction(ot, Jt, ot.F, nullptr, &drift_t);
-            const bool same = !settled_on || signature(ot.oo, ot.pss, ot.gv0, ot.sp0) == sig_settled;
+            const bool same = !settled_on ||
+                              signature(ot.oo, ot.pss, ot.gv0, ot.sp0) == signature(o.oo, o.pss, o.gv0, o.sp0);
             if (ot.F.size() == o.F.size() && ot.r <= popts.tol && et <= popts.tol && !(drift_t > 0.0) &&
                 wnorm(dxt, s) <= wnorm(dxN, s) && same) {
                 X = ot.X_start;

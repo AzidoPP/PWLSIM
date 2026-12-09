@@ -1846,7 +1846,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
         interval_state.bracket = None
     if any(triggers[el].delay > 0.0 for _, el, _ in sensed) and Jz is not None:
         run_state.jacobian_bad = True
-    if Jz is not None and key_new != key:
+    if Jz is not None and key_new != key and (writes or not field_continuous(a.M, ops.configuration(key_new).M, z)):
         cand = [i for i in idx if a.ev_kind[i] != EV_IRR]
         # Preemptive requests near an event are resolved with that event, but
         # only guards at their roots can define independent event times.
@@ -1911,6 +1911,18 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
             finally:
                 interval_state.bracket = None
     return key_new, z, Jz, sensed
+
+
+def field_continuous(M_old, M_new, z):
+    """the vector field does not jump at the transition state z: |M_new z - M_old z| within the rounding of the
+    two products (4 N eps sum_j |M_ij z_j| each) in every component.  The saltation matrix of such a transition is
+    the identity, I + (f_new - f_old) (c Jz) / (c f_old) with f_new = f_old, whatever the crossing rate c f_old: the
+    trajectory does not bend there, so the transition time does not enter the derivative of the map (a diode
+    turning off when its current, decaying towards zero, reaches the rounding level of the voltages it is the
+    difference of; its crossing rate c f_old is then rounding as well, its sign and whether it is 0 arbitrary)."""
+    az = np.abs(z)
+    bound = (4 * z.size * MACHINE_EPSILON) * (np.abs(M_old) @ az + np.abs(M_new) @ az)
+    return bool(np.all(np.abs(M_new @ z - M_old @ z) <= bound))
 
 
 def event_time_gradient(a, ev, idx, z, Jz):
