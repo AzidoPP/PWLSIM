@@ -374,6 +374,30 @@ def c4_globalization():
                  d < 1e-8, '%.1e' % d)
 
 
+def c5_charge_bound(sim, r, ntau, R):
+    """bound of the relative charge balance cb = (<i_L> - <v_o>/R) / (<v_o>/R) of a steady state r of the buck with
+    C_o || R (tau = R C_o = ntau T):
+    1. orbit identity: KCL at the output node, i_L = C_o dv_o/dt + v_o / R, integrated over the recorded period gives
+       <i_L> - <v_o>/R = C_o (v_o(T) - v_o(0)) / T, hence cb = ntau (v_o(T) - v_o(0)) / <v_o>;
+    2. convergence test: the recorded period's residual is info['period_residual'] = max_i |x_i(T) - x_i(0)| / sc_i
+       with the shooting scales sc (the running maximum of each state, floored; Simulator._scales() after the solve,
+       never below the scale of the test), so |v_o(T) - v_o(0)| <= period_residual sc_v;
+    3. rounding of the two averages: each is a sum over the n_p pieces of an output row (length N, the augmented
+       dimension) times the piece's first integral tau z_a + Pt z_a (two more terms per row entry): a sum of
+       m = n_p (N + 2) products, accurate to gamma_m = m eps / (1 - m eps) relative to the integral of the absolute
+       value (Higham, Accuracy and Stability, eq. 3.5), which the rms bounds: gamma_m (rms(i_L) + rms(v_o) / R) /
+       (<v_o> / R) for the difference of the two.
+    cb <= ntau period_residual sc_v / <v_o> + gamma_m (rms(i_L) + rms(v_o) / R) / (<v_o> / R)."""
+    i = r.observations.state_names.index('Co.v')
+    sc_v = float(sim._scales()[i])
+    vavg = r.avg('Co.v')
+    eps = np.finfo(float).eps
+    m = len(r.pieces) * (r.observations.dimension + 2)
+    gam = m * eps / (1 - m * eps)
+    return (ntau * r.info['period_residual'] * sc_v / vavg
+            + gam * (r.rms('L.i') + r.rms('Co.v') / R) / (vavg / R))
+
+
 def c5_slow_states():
     print('\n== C5 slow output states: DCM buck, C_o || 100 Ohm, tau = 1e6 / 1e8 periods')
     from scipy.optimize import brentq
@@ -415,12 +439,10 @@ def c5_slow_states():
                   % (ntau, x0), r.avg('Co.v'), Vstar, rtol=max(10 * ripple, 1e-7),
                   note='%d it, error estimate %.1e' % (r.info['iterations'],
                                                         r.info['error_estimate']))
-            # identity of a periodic orbit: <i_L> - <v_o>/R = C (v(T) - v(0)) / T, so the relative charge balance is
-            # (tau / T) (v(T) - v(0)) / <v_o>, bounded by (tau / T) x the reported period residual x its scale
-            # (max |v_o| over the period) / <v_o>: the balance checks the identity at the residual the solve reached
-            bound = ntau * r.info['residual'] * r.peak('Co.v')['max'] / r.avg('Co.v') + 1e-12
-            true('C5   ... charge balance <i_L> = <v_o>/R within (tau/T) x residual (%.1e)' % bound,
-                 abs(cb) <= bound, '%.1e' % cb)
+            # charge balance at the residual the solve reached (derivation in c5_charge_bound)
+            bound = c5_charge_bound(s, r, ntau, 100.0)
+            true('C5   ... charge balance <i_L> = <v_o>/R within the orbit identity at the period residual (%.1e)'
+                 % bound, abs(cb) <= bound, '%.1e' % cb)
 
 
 def c6_grazing():
