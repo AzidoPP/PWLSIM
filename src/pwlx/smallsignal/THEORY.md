@@ -148,7 +148,9 @@ while slewing at rate \(r\): \(\delta\tau=-(\xi_b^--\delta u)/(r-\dot u)\) and
 A change at a scheduled instant (an edge that steps \(u\) or \(\dot u\)) has \(\delta\tau=0\). A change coinciding
 with another event takes that event's displacement, the flow jump of the block row included. Every case is the
 projection of the configuration entered, applied to each boundary variation; it equals the engine's anchoring of
-the nominal state and of its Jacobian rows.
+the nominal state and of its Jacobian rows. Simultaneous actions are composed in each order as above, each step
+projected onto the configuration it enters; an action whose block the resolved instant has already moved (a second
+integrator reaching its limit at the same instant) has no displacement of its own.
 
 A tracking block that reads a source directly follows its rate, \(\dot\xi_T\ni(I-R_{TT})^{-1}S_T\,\delta\dot p\),
 which the configuration rows do not contain. Each interval therefore uses \(q=\xi-L_i\,\delta p\) with the lift
