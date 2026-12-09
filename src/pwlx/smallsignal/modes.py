@@ -16,6 +16,7 @@ every other event.  This module supplies what the network rows alone do not:
 """
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 import pwlsim as P
@@ -45,15 +46,24 @@ class ModeRelation:
         return bool(self.held or self.tracking)
 
 
+@lru_cache(maxsize=64)
+def _identity(n, columns):
+    """the relation of a configuration without mode blocks (read-only, shared)"""
+    projection, feedthrough = np.eye(n), np.zeros((n, columns))
+    projection.setflags(write=False)
+    feedthrough.setflags(write=False)
+    return ModeRelation(projection, feedthrough, (), ())
+
+
 def relation(sim, alg):
     """ModeRelation of configuration alg (a ConfigurationView or a cache entry)."""
     net = sim.net
     n = alg.A.shape[0]
-    projection = np.eye(n)
-    feedthrough = np.zeros((n, alg.M.shape[1] - n))
     blocks = getattr(net, "seg", None) or ()
     if not blocks:
-        return ModeRelation(projection, feedthrough, (), ())
+        return _identity(n, alg.M.shape[1] - n)
+    projection = np.eye(n)
+    feedthrough = np.zeros((n, alg.M.shape[1] - n))
     modes = [alg.key[net.moff + j] for j in range(len(blocks))]
     held = tuple(sb.x for sb, m in zip(blocks, modes) if sb.kind != RATE and m)
     tracking = [j for j, (sb, m) in enumerate(zip(blocks, modes)) if sb.kind == RATE and m == 0]
