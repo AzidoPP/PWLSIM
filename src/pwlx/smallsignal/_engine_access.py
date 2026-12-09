@@ -9,7 +9,8 @@ from scipy.linalg import expm
 from .coincident import Jump, compose_orders, saltation
 from .islands import Stamp, electrical_actions
 from .lifted import Interval, PeriodicModel
-from .ports import Edge, Frequency, Source, Threshold
+from .ports import Edge, Frequency, Register, Source, Threshold
+from .registers import generator_states, reset_saltation, start_bits, write_map, write_rounds, written_states
 from .timers import timer_plan
 from .timing import verify_gate_trace
 
@@ -27,7 +28,9 @@ def check_orbit(orbit):
     if not orbit.info.get("complementarity", {"ok": True})["ok"]:
         raise ValueError("periodic orbit failed the engine's diode complementarity audit")
     scale = state_scales(orbit)[:len(orbit.x0)]
-    closure = np.max(abs(orbit.x1-orbit.x0)/scale, initial=0.)
+    # Generator states are closed-form laws of time; a register written at t0 closes on its left limit.
+    regular = np.setdiff1d(np.arange(len(orbit.x0)), generator_states(sim))
+    closure = np.max(abs(orbit.x1-start_state(orbit))[regular]/scale[regular], initial=0.)
     residual = orbit.info["residual"]
     if not np.isfinite(residual) or residual < 0:
         raise ValueError("orbit has no finite nonnegative shooting residual")
@@ -56,10 +59,19 @@ def _check_controls(orbit):
     gate_names = sim.net.gate_names
     if not gate_names:
         return
-    start = np.array([orbit.info["gv0"][name] for name in gate_names])
+    # A gate may control several entries of the switch configuration; clock, comparator and logic bits that drive
+    # no switch are not part of it.
+    representative = {sw.p["gate"]: i for i, sw in enumerate(sim.net.sw_el)}
+    switched = [i for i, name in enumerate(gate_names) if name in representative]
+    if not switched:
+        return
+    disc = sim.net.discrete
+    # Bits of the logic network change as the network computes them; the record carries those changes.
+    logic = (set(disc.driven) - {c[0] for c in disc.clocks}) if disc is not None else set()
+    start = start_bits(orbit)
     commands = []
     if orbit.kind == "steady_state":
-        if not sim.triggers and not np.array_equal(sim.g0, start):
+        if not sim.triggers and disc is None and not np.array_equal(sim.g0, start):
             raise ValueError("initial clock gates changed since the orbit was recorded")
         # A public schedule iterator should return these repeated interior assignments.
         for t, changes in sim.gate_edges(0., orbit.span):
@@ -74,10 +86,13 @@ def _check_controls(orbit):
                     raise ValueError("trigger name changed since the orbit was recorded")
                 tr = triggers[name]
                 commands.append((event["t"]+tr.delay, 2 if tr.delay else 0, tr.gate, tr.value))
-    # A gate may control several entries of the switch configuration.
-    representative = {sw.p["gate"]: i for i, sw in enumerate(sim.net.sw_el)}
-    states = {key: [a.key[representative[name]] for name in gate_names] for key, a in configs.items()}
-    verify_gate_trace(start, [p.tb for p in orbit.pieces], [states[p.aid] for p in orbit.pieces],
+        for label, _, new in event["changes"]:
+            if label.startswith("gate:") and gate_names.index(label[5:]) in logic:
+                commands.append((event["t"], 3, gate_names.index(label[5:]), new))
+    states = {key: [a.key[representative[gate_names[i]]] for i in switched] for key, a in configs.items()}
+    position = {i: k for k, i in enumerate(switched)}
+    commands = [(t, order, position[i], v) for t, order, i, v in commands if i in position]
+    verify_gate_trace(start[switched], [p.tb for p in orbit.pieces], [states[p.aid] for p in orbit.pieces],
                       commands, max(2*sim.tol_t, 64*np.finfo(float).eps*orbit.span))
 
 
@@ -92,8 +107,16 @@ class TrialMap:
     coincident_actions: bool
 
 
+def start_state(orbit):
+    """State at the left limit of t0: the recorded start is the right limit, after the register writes of t0."""
+    x = np.array(orbit.x0, dtype=float)
+    written = written_states(orbit.sim)
+    x[written] = orbit.x1[written]
+    return x
+
+
 def initial_vector(orbit):
-    return np.r_[orbit.x0, [t for t, _, _ in orbit.info["pending"]]]
+    return np.r_[start_state(orbit), [t for t, _, _ in orbit.info["pending"]]]
 
 
 def state_scales(orbit):
@@ -253,6 +276,8 @@ def _ports(orbit, inputs):
     fm = np.zeros(m)
     thresholds = {tr.name: np.zeros(m) for tr in sim.triggers}
     edges = []
+    injections = {}
+    held = {name: i for i, name in enumerate(sim.net.x_names) if sim.net.x_kind[i] == "H"}
     for j, port in enumerate(inputs.values()):
         parts = port if isinstance(port, (tuple, list)) else (port,)
         if not parts:
@@ -277,9 +302,13 @@ def _ports(orbit, inputs):
                 if orbit.kind == "autonomous":
                     raise ValueError("free-running frequency is measured as the response to a source or threshold")
                 fm[j] += sim.T
+            elif isinstance(part, Register):
+                if part.name not in held:
+                    raise ValueError(f"unknown held register {part.name!r} (registers: {sorted(held)})")
+                injections.setdefault(held[part.name], np.zeros(m))[j] += 1.
             else:
                 raise ValueError(f"unknown input description {part!r}")
-    return drive, thresholds, edges, fm
+    return drive, thresholds, edges, fm, injections
 
 
 def _constraint_drive(sim, alg, source):
@@ -426,9 +455,10 @@ def check_unfired_thresholds(orbit, expressions, inputs=None):
     for tr in sim.triggers:
         if tr.name in fired:
             continue
-        switch = next(i for i, sw in enumerate(sim.net.sw_el) if sw.p["gate"] == tr.gate_name)
+        # A comparator bit of the logic network may drive no switch directly.
+        switch = next((i for i, sw in enumerate(sim.net.sw_el) if sw.p["gate"] == tr.gate_name), None)
         # A public itinerary would expose mode and active gate values on both sides of this test.
-        if all(orbit.piece_configuration(p).key[switch] == tr.value for p in orbit.pieces):
+        if switch is not None and all(orbit.piece_configuration(p).key[switch] == tr.value for p in orbit.pieces):
             continue
         peak = orbit.peak(tr.expr)
         scale = max(abs(peak["min"]), abs(peak["max"]), abs(tr.const_user))
@@ -447,7 +477,7 @@ def check_unfired_thresholds(orbit, expressions, inputs=None):
                 bound += (abs(row[:n]) @ abs(alg.cons_P)) @ abs(alg.cons_x)
             possible = np.any(abs(gradient) > 64*np.finfo(float).eps*bound)
             if not possible and inputs:
-                drive, thresholds, _, _ = _ports(orbit, inputs)
+                drive, thresholds, _, _, _ = _ports(orbit, inputs)
                 lift, rate = _constraint_drive(sim, alg, drive[n:])
                 drive[:n] = lift
                 direct = row @ drive
@@ -455,6 +485,9 @@ def check_unfired_thresholds(orbit, expressions, inputs=None):
                             np.any(abs(direct) > 64*np.finfo(float).eps*(abs(row) @ abs(drive))))
             if not possible:
                 continue
+            if switch is None:
+                raise ValueError(f"unfired comparator {tr.name!r} touches a nominal extremum at "
+                                 f"{peak['t_'+which]:.9g} s and drives the logic network")
             due = (contact+tr.delay) % orbit.span
             for side in (-1, 1):
                 t = (due+side*max(sim.tol_t, 16*np.finfo(float).eps*orbit.span)) % orbit.span
@@ -540,7 +573,7 @@ def check_resting_pairs(orbit, expressions, inputs=None):
             moves = moves_state
             if not moves and inputs:
                 if drive is None:
-                    drive, _, _, _ = _ports(orbit, inputs)
+                    drive, _, _, _, _ = _ports(orbit, inputs)
                     drive = drive[n:]
                 lift, rate = _constraint_drive(sim, alg, drive)
                 full = np.r_[lift, drive]
@@ -580,7 +613,7 @@ def check_resting_pairs(orbit, expressions, inputs=None):
 
 
 def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, timers,
-                   size, drive, thresholds, outputs, section, rate_rows):
+                   size, drive, thresholds, outputs, section, rate_rows, writes=()):
     sim, n, m = orbit.sim, len(orbit.x0), drive.shape[1]
     zero_x, zero_u = np.zeros(size), np.zeros(m)
     triggers = {tr.name: tr for tr in sim.triggers}
@@ -639,9 +672,12 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
             gx, tu = _guard_time(sim, before, act.guards, piece.zb, drive, thresholds, rate_rows)
             tx = np.pad(gx, (0, size-n))
         drop = row(before) @ piece.zb - row(after) @ state_after
-        flow = (before.M @ piece.zb - after.M @ state_after)[:n]
         proj = (after.cons_x, after.cons_P) if after.cons_x is not None else None
-        jump = saltation(flow, tx, tu, drop, proj)
+        if writes:
+            jump = reset_saltation(writes, (before.M @ piece.zb)[:n], (after.M @ state_after)[:n], tx, tu, drop, proj)
+        else:
+            flow = (before.M @ piece.zb - after.M @ state_after)[:n]
+            jump = saltation(flow, tx, tu, drop, proj)
         for timer in act.captures:
             timer.capture(jump.state, jump.input, n, tx[:n], tu)
             idx = slice(timer.first, timer.last+1)
@@ -650,6 +686,8 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
 
     if len(actions) == 1:
         return step(old, new, actions[0], following.za)
+    if writes:
+        raise ValueError("register writes at an instant with several independent event times")
 
     def advance(key, i):
         # A public event itinerary should provide the intermediate modes of simultaneous actions.
@@ -689,9 +727,9 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
     if homogeneous:
         drive = np.zeros((len(orbit.u)+n, 1))
         thresholds = {tr.name: np.zeros(1) for tr in sim.triggers}
-        edges, fm = [], np.zeros(1)
+        edges, fm, injections = [], np.zeros(1), {}
     else:
-        drive, thresholds, edges, fm = _ports(orbit, inputs)
+        drive, thresholds, edges, fm, injections = _ports(orbit, inputs)
     pieces = orbit.pieces
     count = len(pieces)
     by_boundary = [[] for _ in pieces]
@@ -745,6 +783,15 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
                 for key, rates in rate_cache.items()} if moving else {}
     intervals = []
     section_time = None
+    # Held registers jump at their writes (reset maps); generator states are laws of time without variation.
+    rounds = write_rounds(orbit, configs)
+    jumping = np.zeros(n, bool)
+    jumping[written_states(sim)] = True
+    generators = generator_states(sim)
+    jumping[generators] = True
+    width = drive.shape[1]
+    injected = {i: np.r_[row, np.zeros(width-m)] for i, row in injections.items()}
+    strobes = {}
     for i, piece in enumerate(pieces):
         following = (i + 1) % count
         next_piece = pieces[following]
@@ -752,10 +799,19 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
         before, after = readouts[piece.aid], readouts[next_piece.aid]
         events = by_boundary[following]
         scale = np.maximum(abs(piece.za[:n]), abs(piece.zb[:n]))
-        if np.any(abs(piece.zb[:n] - next_piece.za[:n]) > 2e-8 * scale + 1e-13):
+        if np.any((abs(piece.zb[:n] - next_piece.za[:n]) > 2e-8 * scale + 1e-13) & ~jumping):
             raise ValueError("discontinuous nominal storage state needs an explicit reset derivative")
+        writes = [write_map(sim, rnd, size, drive, injected, check=next_piece.za) for rnd in rounds[following]]
+        for wm in writes:
+            for k in wm.rows:
+                strobes.setdefault(int(k), []).append(following)
         variation = _boundary_jump(orbit, old, new, piece, next_piece, events, edges, captures[i],
-                                   actions[i], size, drive, thresholds, outputs, section, rate_rows if moving else None)
+                                   actions[i], size, drive, thresholds, outputs, section, rate_rows if moving else None,
+                                   writes)
+        if len(generators):
+            variation.state[generators] = 0.
+            variation.input[generators] = 0.
+            variation.increment[generators] = -np.eye(size)[generators]
         if section is not None and following == 0:
             gx, gu = _guard_time(sim, old, [("trigger", section)], piece.zb, drive, thresholds,
                                  rate_rows if moving else None)
@@ -763,11 +819,14 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
         drop = before @ piece.zb - after @ next_piece.za
         a = np.zeros((size, size))
         a[:n, :n] = old.A
+        a[generators] = 0.
         b = np.empty((size, len(inputs)))
         b[:n], b[n:] = (old.M @ drive[:, :m])[:n], 0.
+        b[generators] = 0.
         c = np.pad(before[:, :n], ((0, 0), (0, size-n)))
         # Advancing the nominal phase advances the flow and subtracts time from each timer.
         flow = np.r_[(old.M @ piece.za)[:n], -np.ones(size-n)]
+        flow[generators] = 0.
         intervals.append(Interval(piece.tb - piece.ta, a, b, c, before @ drive[:, :m], variation.state,
                                   variation.input[:, :m], variation.area_state, variation.area_input[:, :m],
                                   drop, flow, variation.increment, before @ piece.za,
@@ -776,7 +835,17 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
     initial_projection = np.eye(len(keep))
     if first.cons_x is not None:
         initial_projection[:n, :n] -= first.cons_P @ first.cons_x
+    if injections and section is not None:
+        raise ValueError("a digital injection needs a driven orbit")
+    names = sim.net.x_names
+    samples = {names[i]: (i, tuple(sorted(set(at)))) for i, at in strobes.items() if sim.net.x_kind[i] == "H"}
+    injected = {}
+    for j, label in enumerate(inputs):
+        targets = [names[i] for i, row in injections.items() if row[j]]
+        if len(targets) == 1:
+            injected[label] = targets[0]
     return PeriodicModel(intervals, orbit.span, inputs, outputs, fm, keep, section_time,
                          coordinate_names(orbit, groups), groups, initial_projection,
                          np.pad(lift, ((0, len(groups)), (0, 0))), rate_guard,
-                         np.array([orbit.avg(expr) for expr in outputs.values()]) if section is not None else None)
+                         np.array([orbit.avg(expr) for expr in outputs.values()]) if section is not None else None,
+                         (samples, injected))

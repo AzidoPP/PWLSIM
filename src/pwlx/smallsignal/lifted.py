@@ -16,11 +16,48 @@ class PeriodicModel:
 
     def __init__(self, intervals, period, inputs, outputs, fm, sample_indices=None, section_time=None,
                  state_names=None, pending_groups=(), initial_projection=None, state_feedthrough=None,
-                 rate_guard=None, nominal_mean=None):
+                 rate_guard=None, nominal_mean=None, registers=None):
         self._orbit = HarmonicOrbit(intervals, period, inputs, outputs, fm, sample_indices, section_time,
                                     state_names, pending_groups, initial_projection, state_feedthrough,
                                     rate_guard, nominal_mean)
         self._default_loop = None
+        # {register name: (state index, boundaries of its writes)}, {input label: register it injects into}
+        self._writes, self._injected = registers if registers is not None else ({}, {})
+
+    @property
+    def registers(self):
+        """Held registers written on the orbit and the number of writes per period of each."""
+        return {name: len(at) for name, (_, at) in self._writes.items()}
+
+    def register_response(self, f, input, register):
+        """Sample sequence of a held register (its values just after its writes) per unit input exp(j2 pi f t):
+        the component at f of that sequence, the mean over the writes of one period of the sample divided by the
+        input at its instant.  With one write per period of the orbit this is the z-domain transfer at
+        z = exp(j2 pi f T); several writes per period alias onto f + k/T of the period T and this is the component
+        a sequence analyser at f reads."""
+        if register not in self._writes:
+            raise ValueError(f"{register!r} is not a register written on the orbit (written: {sorted(self._writes)})")
+        index, at = self._writes[register]
+        column = [self.inputs.index(input)]
+        freqs = frequencies(f)
+        result = np.empty(freqs.shape, complex)
+        for k in np.ndindex(freqs.shape):
+            states = self._orbit.boundary_states(freqs[k], column)
+            result[k] = np.mean([states[j][index, 0] for j in at])
+        return result
+
+    def digital_loop_gain(self, injection, f):
+        """Return ratio at a digital summing point.  The input `injection` (a Register port) adds e[k] to each value
+        its register receives: x[k] = r[k] + e[k], r the value the controller computed.  T = -r/x = e/x - 1 of the
+        sample sequences at f (register_response).  It is the z-domain loop gain T(z), z = exp(j2 pi f Ts), of a
+        loop sampled once per orbit period; it contains no analog alias terms, unlike an analog-path injection
+        (loop_gain), whose ratio of continuous phasors at f the sampler folds."""
+        if injection not in self._injected:
+            raise ValueError(f"{injection!r} is not a Register injection of this model")
+        x = self.register_response(f, injection, self._injected[injection])
+        if np.any(x == 0):
+            raise ValueError("the injected register does not respond at a requested frequency")
+        return 1/x - 1
 
     @property
     def period(self):

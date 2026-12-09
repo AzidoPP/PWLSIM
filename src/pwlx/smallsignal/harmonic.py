@@ -380,6 +380,25 @@ class HarmonicOrbit:
                 result[k] = self.evaluate(f, (k,), columns, hold)[k] if value is None else value
         return result
 
+    def boundary_states(self, f, columns):
+        """Envelope of the state variation just after each boundary for inputs exp(j2 pi f t) (index: the interval
+        that follows; 0 is the right limit at the period start).  The physical variation is exp(j2 pi f t) times it."""
+        if self._section_time is not None:
+            raise ValueError("boundary samples need a driven orbit")
+        s = 2j*np.pi*f
+        z, dz = clock_factor(f, self.period)
+        segments = self._segments(s, columns=columns)
+        b = z*self._forcing(segments, columns=columns, s=s)
+        q = self._driven_start(f, s, z, dz, b, segments, columns, False)
+        out = [q]
+        for phase, (_, _, e, forced) in zip(self.intervals[:-1], segments):
+            ju = phase.K[:, columns]
+            if phase.jump_rate is not None:
+                ju = ju + s*phase.jump_rate[:, columns]
+            q = phase.J @ (e @ q + forced) + ju
+            out.append(q)
+        return out
+
     def probe_pole(self, f, columns):
         """Fundamental probe residues and finite terms, including the derivative of the readout."""
         s = 2j*np.pi*f

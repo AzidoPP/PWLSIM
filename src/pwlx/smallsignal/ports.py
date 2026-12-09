@@ -26,5 +26,12 @@ class Threshold:
 
 
 @dataclass(frozen=True)
+class Register:
+    """Add u to the value a held register (e.g. "pi.y0") receives at each of its writes: a digital injection point."""
+
+    name: str
+
+
+@dataclass(frozen=True)
 class Frequency:
     """Modulate instantaneous switching frequency in Hz with continuous clock phase."""
