@@ -486,9 +486,11 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
                         static_cast<size_t>(blk.Yb.cols) * sizeof(double));
         }
         blk.Vn.assign_zeros(dim, Vb.cols);
-        for (size_t i = 0; i < ci.size(); ++i) {
-            std::memcpy(blk.Vn.row(ci[i]), Vb.row(static_cast<int32_t>(i)),
-                        static_cast<size_t>(Vb.cols) * sizeof(double));
+        if (Vb.cols > 0) {
+            for (size_t i = 0; i < ci.size(); ++i) {
+                std::memcpy(blk.Vn.row(ci[i]), Vb.row(static_cast<int32_t>(i)),
+                            static_cast<size_t>(Vb.cols) * sizeof(double));
+            }
         }
         rs.blocks.push_back(std::move(blk));
     };
@@ -801,7 +803,7 @@ void state_space_rows(const CompiledNet& net, const ConfigKey& key,
     const Matrix& Dsel = own_rows ? Dsel_k : net.Dsel;
     const Matrix& Ddir = own_rows ? Ddir_k : net.Ddir;
     Matrix AB(n, N);
-    std::memcpy(AB.ptr(), Ddir.ptr(), Ddir.nbytes());
+    if (Ddir.nbytes() > 0) std::memcpy(AB.ptr(), Ddir.ptr(), Ddir.nbytes());
     if (n > 0 && net.dim > 0) {
         bl.gemm(false, false, n, N, net.dim, 1.0, Dsel.ptr(), net.dim, W.ptr(), N, 1.0, AB.ptr(), N);
     }

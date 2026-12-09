@@ -5,6 +5,8 @@
 #   ./build.sh --native        add -march=native (only for the machine type it is built on)
 #   ./build.sh -j 4            compile up to 4 files at once (default 1)
 #   ./build.sh --clean         remove the object folder first
+#   ./build.sh --sanitize      AddressSanitizer + UndefinedBehaviorSanitizer build (-O1 -g; run Python with
+#                              LD_PRELOAD=$(g++ -print-file-name=libasan.so) and ASAN_OPTIONS=detect_leaks=0)
 #   CXX=g++-13 ./build.sh      another compiler (default g++; GCC >= 11 for C++20 + floating to_chars)
 #   NICE="nice -n 19" ./build.sh   run the compiler under nice
 #
@@ -22,10 +24,11 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --native) ARCH=native ;;
         --portable) ARCH=portable ;;
+        --sanitize) ARCH=sanitize ;;
         -j) JOBS=$2; shift ;;
         -j*) JOBS=${1#-j} ;;
         --clean) CLEAN=1 ;;
-        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
         *) echo "build.sh: unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -38,6 +41,11 @@ mkdir -p "$OBJ" "$OUT"
 
 FLAGS="-std=c++20 -O3 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -fno-fast-math -ffp-contract=off"
 if [ "$ARCH" = native ]; then FLAGS="$FLAGS -march=native"; fi
+SAN=""
+if [ "$ARCH" = sanitize ]; then
+    SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
+    FLAGS="$(echo "$FLAGS" | sed 's/-O3/-O1 -g/') $SAN"
+fi
 # build identity of the binary (pwl_build_info, same rule as cpp/build_info.cmake): the options above and sha256 over
 # "<sha256 of file>  <relative path>" lines of the compiled sources, sorted by path; c_api recompiles when it changes
 SOURCES=$(cd "$ROOT" && ls cpp/src/*.cpp cpp/include/pwlsim/*.h cpp/include/pwlsim/*.hpp | LC_ALL=C sort |
@@ -71,6 +79,6 @@ objs=""
 for s in $SRCS; do objs="$objs $OBJ/$s.o"; done
 echo "  LD  libpwlsim_core.so"
 # shellcheck disable=SC2086
-$NICE $CXX -shared -o "$OUT/libpwlsim_core.so.tmp" $objs -Wl,--no-undefined -Wl,-soname,libpwlsim_core.so -ldl -lm
+$NICE $CXX -shared $SAN -o "$OUT/libpwlsim_core.so.tmp" $objs -Wl,--no-undefined -Wl,-soname,libpwlsim_core.so -ldl -lm
 mv -f "$OUT/libpwlsim_core.so.tmp" "$OUT/libpwlsim_core.so"
 echo "build.sh: $OUT/libpwlsim_core.so"

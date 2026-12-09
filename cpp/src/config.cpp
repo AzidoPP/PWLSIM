@@ -264,7 +264,7 @@ std::shared_ptr<const PowerBlock> Dyn::get_powers(int32_t kc) const {
     next->N = N;
     const size_t blk_sz = static_cast<size_t>(n) * static_cast<size_t>(N);
     next->data.resize(static_cast<size_t>(cap) * blk_sz);
-    if (old_used > 0) {
+    if (old_used > 0 && blk_sz > 0) {
         std::memcpy(next->data.data(), p_blk->data.data(), static_cast<size_t>(old_used) * blk_sz * sizeof(double));
     } else if (blk_sz > 0) {
         std::memcpy(next->data.data(), E_top[0].ptr(), blk_sz * sizeof(double));
