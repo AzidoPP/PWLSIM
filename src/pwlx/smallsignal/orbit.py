@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.linalg import null_space
 
-from ._engine_access import (check_mode_blocks, check_resting_pairs, check_unfired_thresholds, coordinate_names,
+from ._engine_access import (check_mode_borders, check_resting_pairs, check_unfired_thresholds, coordinate_names,
                              homogeneous_model, independent_guards, replay)
 
 
@@ -24,7 +24,7 @@ class OrbitMap:
 def orbit_map(orbit, section=None):
     point = replay(orbit, section)
     check_unfired_thresholds(orbit, ())
-    check_mode_blocks(orbit)
+    check_mode_borders(orbit, ())
     check_resting_pairs(orbit, ())
     normal, matrix = point.normal, point.matrix
     groups = tuple((i,) for i in range(len(orbit.info["pending"])))
