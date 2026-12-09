@@ -74,6 +74,12 @@ column.
 | PLECS | radau, RelTol 1e-11 / AbsTol 1e-12 / MaxStep T/256 / 8192 points, then 1e-12 / 1e-13 / T/512 / 16384; AC by transient quadrature fit, 32 then 64 periods; FRA (open-loop buck) coarse / fine | 1e-12 x scale |
 | closed form | - | 1e-12 x |c| |
 
+PLECS is one server shared by every process of the machine: each model load / simulate / close holds the
+machine-wide lock of the server URL (`toollock.py`, one lock file per tool endpoint in `%LOCALAPPDATA%\Temp\pwlsim-locks`
+or `/tmp/pwlsim-locks`, `PWLSIM_LOCK_DIR` overrides), so runs from several source trees queue instead of losing rows;
+a waiting run prints who holds the lock, and a 'server is busy' answer (a client outside the lock) is repeated until
+the server is free.
+
 A row whose last refinement difference stays above 3e-5 of scale is marked `uncertified`; it still enters with its
 (large) bar, and the table lists it in the `uncertified` column. A tool whose refinement stopped without a second
 curve has no finite bar and is not a usable reference.

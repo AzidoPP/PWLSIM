@@ -93,6 +93,52 @@ def unreachable_is_a_row_status():
     return note[:40]
 
 
+def machine_wide_lock():
+    """the PLECS session lock is one file per server URL in one folder of the machine: the same for every source
+    tree and spelling of the URL; a holder in another process (started from another folder) makes a second user
+    wait until it releases; a record whose process is gone is removed"""
+    import json
+    import os
+    import subprocess
+    import time
+    from tests.xval import toollock
+    from tests.support.paths import REPO
+    url = "http://127.0.0.1:1080/RPC2"
+    assert toollock.lock_path("plecs", url) == toollock.lock_path("plecs", "HTTP://127.0.0.1:1080/RPC2/")
+    assert toollock.lock_path("plecs", url) != toollock.lock_path("plecs", "http://127.0.0.1:1081/RPC2")
+    with tempfile.TemporaryDirectory() as folder:
+        env = dict(os.environ, PWLSIM_LOCK_DIR=folder, PYTHONPATH=os.pathsep.join([str(REPO / "src"), str(REPO)]))
+        old = os.environ.get("PWLSIM_LOCK_DIR")
+        os.environ["PWLSIM_LOCK_DIR"] = folder
+        try:
+            path = toollock.lock_path("plecs", url)
+            hold = ("import time, sys\nfrom tests.xval.toollock import tool_lock\n"
+                    f"with tool_lock('plecs', {url!r}):\n    print('held', flush=True)\n    time.sleep(3.)\n")
+            child = subprocess.Popen([sys.executable, "-B", "-c", hold], cwd=folder, env=env,
+                                     stdout=subprocess.PIPE, text=True)
+            assert child.stdout.readline().strip() == "held"
+            t0 = time.monotonic()
+            with tempfile.TemporaryFile("w+") as msg:
+                with toollock.tool_lock("plecs", url, out=msg):
+                    waited = time.monotonic() - t0
+                msg.seek(0)
+                told = msg.read()
+            child.wait(30)
+            assert waited > 1.0 and "held by pid" in told and folder in told, (waited, told)
+            assert not path.exists()
+            path.write_text(json.dumps(dict(pid=child.pid, started=0., host=__import__("socket").gethostname(),
+                                            since=0.)), encoding="utf-8")
+            t0 = time.monotonic()
+            with toollock.tool_lock("plecs", url, wait=5.):
+                assert time.monotonic() - t0 < 2.
+        finally:
+            if old is None:
+                os.environ.pop("PWLSIM_LOCK_DIR", None)
+            else:
+                os.environ["PWLSIM_LOCK_DIR"] = old
+    return f"waited {waited:.1f} s for a holder in another process; stale record removed"
+
+
 def live_rc_against_closed_form():
     from tests.xval.plecs import Session, observe
     from tests.xval.cases import Case
@@ -134,7 +180,7 @@ def live_repeating_pwl_cycle_starts():
     return close(y["v(s)"], (t / T) % 1.0, scale=1., tol=1e-9)
 
 
-TESTS = [stored_model_texts, leakage_branch_law, charge_laws, unreachable_is_a_row_status,
+TESTS = [stored_model_texts, leakage_branch_law, charge_laws, unreachable_is_a_row_status, machine_wide_lock,
          live_rc_against_closed_form, live_repeating_pwl_cycle_starts]
 
 if __name__ == "__main__":

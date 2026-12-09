@@ -1,20 +1,18 @@
 """PLECS Standalone backend: one XML-RPC session helper and the refinement driver.
 
-The session serialises every model load/simulate/close behind a file lock and gives each call
-a socket timeout. An unreachable server raises PlecsUnreachable; the batch driver reports it per
+The session serialises every model load/simulate/close behind the machine-wide lock of the server URL (toollock)
+and gives each call a socket timeout. An unreachable server raises PlecsUnreachable; the batch driver reports it per
 row ("PLECS not reachable") instead of stopping. Models are native PLECS circuits built by
 plecs_model from the same Deck the other tools receive; nothing from the engine (states,
 orbits, events) is passed to PLECS. Periodic cases run a cold transient from the deck's
 initial conditions until two consecutive periods agree.
 """
-from contextlib import contextmanager
 from dataclasses import replace
 import http.client
 import math
-import os
 from pathlib import Path
 import re
-import socket
+import sys
 import time
 import xmlrpc.client
 
@@ -50,22 +48,21 @@ class _Transport(xmlrpc.client.Transport):
         return conn
 
 
-def _alive(pid):
-    try:
-        import psutil
-        return psutil.pid_exists(pid)
-    except ImportError:
-        return True
+BUSY = re.compile(r"(?i)server is busy")
 
 
 class Session:
-    """Serialised XML-RPC access to one PLECS instance (never started or closed here)."""
+    """Serialised XML-RPC access to one PLECS instance (never started or closed here).
 
-    def __init__(self, url=None, timeout=900., lock=None):
+    Every load / simulate / close sequence holds the machine-wide lock of the server URL (toollock), shared by every
+    source tree and process of the machine.  A client that does not take the lock (another program on the same
+    server) makes the server answer 'The server is busy executing the blocking command ...': the call is repeated
+    once the server is free, up to `wait` seconds, with one message naming the command it waits for."""
+
+    def __init__(self, url=None, timeout=900., wait=3600.):
         from pwlx import toolpaths
         self.url, self.timeout = url if url is not None else toolpaths.plecs_rpc(), timeout
-        from tests.support.paths import TMP
-        self.lock_path = Path(lock) if lock else TMP / "plecs_rpc.lock"
+        self.wait = wait
         self.version = ""
 
     def proxy(self, timeout=None):
@@ -84,31 +81,29 @@ class Session:
         self.version = ".".join(str(v) for v in stats.get("version", [])[:3])
         return True, "PLECS " + self.version
 
-    @contextmanager
-    def lock(self, wait=600.):
-        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + wait
+    def lock(self):
+        from tests.support.paths import REPO
+        from .toollock import tool_lock
+        if not self.url:
+            raise PlecsUnreachable("PLECS not configured (PLECS_RPC, tools.local.json)")
+        return tool_lock("plecs", self.url, wait=self.wait, tree=REPO)
+
+    def _call(self, method, *args):
+        """one server call; a 'server is busy' fault (a client outside the lock) is repeated until the server is
+        free, at most self.wait seconds"""
+        deadline = time.monotonic() + self.wait
+        told = False
         while True:
             try:
-                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(fd, str(os.getpid()).encode())
-                os.close(fd)
-                break
-            except FileExistsError:
-                try:
-                    owner = int(self.lock_path.read_text() or 0)
-                except (OSError, ValueError):
-                    owner = 0
-                if owner and not _alive(owner):
-                    self.lock_path.unlink(missing_ok=True)
-                    continue
-                if time.monotonic() > deadline:
-                    raise TimeoutError(f"PLECS RPC lock {self.lock_path} held by {owner}")
-                time.sleep(.2)
-        try:
-            yield
-        finally:
-            self.lock_path.unlink(missing_ok=True)
+                return method(*args)
+            except xmlrpc.client.Fault as exc:
+                if not BUSY.search(exc.faultString) or time.monotonic() > deadline:
+                    raise
+                if not told:
+                    print(f"PLECS at {self.url} busy with a client outside the lock: "
+                          f"{' '.join(exc.faultString.split())[:200]}; waiting", file=sys.stderr, flush=True)
+                    told = True
+                time.sleep(2.)
 
     def run(self, path, labels, configs, analysis=None):
         """Load one model, run each SolverOpts dict (simulate, or analyze when an analysis name is
@@ -117,7 +112,7 @@ class Session:
         with self.lock():
             server = self.proxy()
             try:
-                server.plecs.load(str(Path(path).resolve().as_posix()))
+                self._call(server.plecs.load, str(Path(path).resolve().as_posix()))
             except (OSError, http.client.HTTPException) as exc:
                 raise PlecsUnreachable(f"PLECS not reachable at {self.url}: {exc}") from exc
             except xmlrpc.client.Fault as exc:
@@ -126,9 +121,9 @@ class Session:
                 for opts in configs:
                     try:
                         if analysis:
-                            result = server.plecs.analyze(Path(path).stem, analysis, {"SolverOpts": opts})
+                            result = self._call(server.plecs.analyze, Path(path).stem, analysis, {"SolverOpts": opts})
                         else:
-                            result = server.plecs.simulate(Path(path).stem, {"SolverOpts": opts})
+                            result = self._call(server.plecs.simulate, Path(path).stem, {"SolverOpts": opts})
                     except xmlrpc.client.Fault as exc:
                         raise ValueError("PLECS: " + " ".join(exc.faultString.split())[:500]) from exc
                     except (OSError, http.client.HTTPException) as exc:
