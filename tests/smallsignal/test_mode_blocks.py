@@ -28,6 +28,22 @@ ORDERS = (-1, 0, 1)
 EPS = np.finfo(float).eps
 
 
+def both_backends(test):
+    """run the test with the Python and the C++ backend (when the core library is built) and report the worse"""
+    def run_both():
+        results, previous = [], P.get_backend()
+        try:
+            for backend in ("python", "cpp") if P.cpp_available() else ("python",):
+                P.set_backend(backend)
+                results.append((backend, test()))
+        finally:
+            P.set_backend(previous)
+        ratio = max(r[0]/r[1] for _, r in results)
+        return (ratio, 1., *(f"[{backend}] " + " ".join(map(str, r[2:])) for backend, r in results))
+    run_both.__name__, run_both.__doc__ = test.__name__, test.__doc__
+    return run_both
+
+
 def root(g, a, b):
     return brentq(g, a, b, xtol=1e-18, rtol=4*EPS, maxiter=500)
 
@@ -197,6 +213,7 @@ def rate_loop_closed(vr=LOOP["vr"]):
                 multiplier=lambda catches: factor(catches[0])*factor(catches[1]-T/2))
 
 
+@both_backends
 def test_rate_limiter_loop():
     """Rate limiter inside a first-order loop with a square reference: slewing after each edge (perturbation gain
     0, the output keeps the input's deviation at the edge), tracking after the catch-up (gain 1, reduced order:
@@ -318,6 +335,7 @@ def pi_pieces(record, inp):
     return pieces
 
 
+@both_backends
 def test_clamped_pi_loop():
     """Clamped PI (anti-windup by holding the integral at its limit) in a first-order loop with a square
     reference: in each half the integral reaches its limit, holds (dx = 0, input gain 0) until the error reverses,
@@ -381,6 +399,7 @@ def soft_start(rate=RAMP["rate"]):
     return P.Simulator(c, T, P.pwm(T, .5, hi="hi", lo="lo"))
 
 
+@both_backends
 def test_soft_start_ramp():
     """Soft-start ramp: the integral of the ramp rate holds at the top (a state-dependent hold entry, dx -> 0) and is
     released at the falling edge (a scheduled release); the ramp-rate perturbation passes while ramping (dx' = da)
@@ -411,6 +430,7 @@ def test_soft_start_ramp():
     return verdict((mult, transfer, dc), (mapping,), ("multiplier", "transfer", "dc", "map(fd)"))
 
 
+@both_backends
 def test_coincident_holds():
     """Two identical soft-start integrators on the same input hold at the same instant (one boundary, two mode
     events), each driving its own RC (tau and tau / 2): the composed variation must not depend on the order of the
@@ -491,6 +511,7 @@ def follower_closed(vs=FOLLOW["vs"]):
     return c0, events
 
 
+@both_backends
 def test_rate_limited_follower():
     """Rate limiter following a smooth input: tracking until u' reaches the rise limit (a state-dependent change
     with continuous flow: no jump), slewing (the deviation held), catching up (dy -> du), tracking; the same with
@@ -536,6 +557,7 @@ def _refused(call, block):
     raise AssertionError(f"{block}: an orbit resting on a mode border was not refused")
 
 
+@both_backends
 def test_mode_border_refused():
     """A rate limiter tracking the soft-start ramp whose slope equals its rise limit (tracking and slewing give the
     same orbit, different perturbation laws), and a clamped integrator held at its limit by a zero input that a
@@ -579,6 +601,7 @@ def sine_injection(build, offset, out, f, amplitude, warm_periods=40, cycles=2):
     return (phasor[1.]-phasor[-1.])/(2*amplitude*-1j)        # a sin(w t) has the peak phasor -j a
 
 
+@both_backends
 def test_time_domain_injection():
     """The engine's own transient with an exact sinusoidal source law (independent of the small-signal chain)
     against linearize for the rate-limiter loop and the clamped PI.  Frequencies 1/(N T): the injection cycle spans
