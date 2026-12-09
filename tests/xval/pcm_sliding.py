@@ -24,6 +24,13 @@ attractor (info['attractor']) against the same window means of the tools, whose 
 (change of the v(o) mean between the two halves of the window); a steady state that fails gives ENGINE-ERROR rows,
 one that names an aperiodic attractor APERIODIC rows (no periodic orbit to compare: neither passed nor failed).
 
+Coverage and agreement of the tools on the 22 points (measured): ngspice 46 gives no value at the slope-compensated
+points D 0.6, 0.75 and 0.9 (both hysteresis values) and at plain D 0.75, h = 0, so 7 of 22 points have no ngspice
+value; it has values at the slope-compensated D 0.3 and 0.45.  The plain points with 20 mV hysteresis at D 0.6, 0.75,
+0.9 and R1 = 4 Ohm are aperiodic (relay chattering without a periodic orbit): there the end state and the window
+means depend on every rounding of the run, and SIMPLIS and PLECS differ by 1e-2 .. 5e-2 of the scale among
+themselves (on the periodic points by 1e-3 or less).
+
 Each tool runs a refinement ladder (tests/xval/README.md); its bar is 2 x the last refinement difference plus its
 print / round-off allowance, and the acceptance rule is metrics.three_way_verdict (engine: C++ backend, second
 route: Python backend).
@@ -31,9 +38,10 @@ route: Python backend).
   the ideal switch and diode at R_ON_NGSPICE (2 uOhm, 20 uOhm where that stops; the conduction drop added to the
   bar), one trapezoidal retry, every repeating PWL written as its explicit
   table to t_end -- ngspice 46 stops the repeated sawtooth table of the slope-compensated deck with 'Timestep too
-  small' at its 108th repeat, 1.095 ms; SIMPLIS: output points 2001 x 2^k over the window; PLECS: radau 1e-11 /
-  1e-12 / 1e-13, max step T/256 / T/512 / T/1024).  A finer level that fails, or would not fit the time budget
-  (tool_ladder), ends the ladder: the last two levels give the bar and the row is uncertified.
+  small' at its 108th repeat, 1.095 ms; SIMPLIS: output points 2001 x 2^k over the window (k < 3); PLECS: radau
+  RelTol 1e-11 / 1e-12 / 1e-12 (PLECS refuses 1e-13), AbsTol 1e-12 / 1e-13 / 1e-14, max step T/256 / T/512 /
+  T/1024).  A finer level that fails, or would not fit the time budget (tool_ladder), ends the ladder: the last two
+  levels give the bar and the row is uncertified.
 * h = 0: no tool integrates the sliding segment.  As written, SIMPLIS chatters inside its HYSTWD of 2.8 nA
   (simplis_discrete: 1e-9 x |IT|; the manual requires HYSTWD > 0): ~0.2 us of sliding per 30 s and ~1 GB of output;
   PLECS's Comparator chatters at its zero-crossing resolution (no 'consecutive zero-crossings' stop within 120 s,
@@ -254,7 +262,7 @@ def _simplis(exe, p, hyst, level, folder, t_end, timeout):
 
 
 PLECS_LEVELS = ({"reltol": 1e-11, "abstol": 1e-12, "steps": 256}, {"reltol": 1e-12, "abstol": 1e-13, "steps": 512},
-                {"reltol": 1e-13, "abstol": 1e-14, "steps": 1024})
+                {"reltol": 1e-12, "abstol": 1e-14, "steps": 1024})   # PLECS refuses RelTol < 1e-12
 
 def _plecs(session, p, hyst, level, folder, t_end, timeout):
     from .plecs_model import SETTINGS, build_model
