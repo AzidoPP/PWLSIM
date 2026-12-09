@@ -52,7 +52,7 @@ def test_rc_rlc():
 def test_sallen_key():
     """unity-feedback Sallen-Key low pass with a VCVS of gain K (E, classic SPICE form):
     H = K / (s^2 R1 R2 C1 C2 + s ((R1 + R2) C2 + R1 C1 (1 - K)) + 1)"""
-    R1, R2, C1, C2, K = 1e3, 2.2e3, 47e-9, 10e-9, 1.7
+    R1, R2, C1, C2, K = 1e3, 2.2e3, 47e-9, 10e-9, 1.5
     c = P.Circuit()
     c.V('Vi', 'i', '0', 1.0)
     c.R('R1', 'i', 'a', R1)

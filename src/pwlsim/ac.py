@@ -14,7 +14,7 @@ configuration is the descriptor system
 
 and the phasors at s = j w solve the pencil (s E + P0) z = B U, E = [I 0; 0 0], P0 = [-Ddir_x -Dsel; -Sx G] (a
 coupled group's rows are L x' = Vm w, E holding L: no inverse inductance matrix).  The pencil is solved at every
-frequency (row and column equilibration by powers of two, LU with partial pivoting, iterative refinement with exactly
+frequency (row and column equilibration by powers of two, sparse LU with partial pivoting, iterative refinement with exactly
 computed residuals until every component is converged), not reduced once to a Hessenberg / Schur form: the MNA rows mix
 units over many decades and their relative size changes with the frequency, so one fixed reduction keeps only a
 normwise backward error of the whole pencil, while the refined solve per frequency gives each phasor to the rounding
@@ -47,7 +47,8 @@ import warnings
 from types import MappingProxyType
 
 import numpy as np
-from scipy.linalg import get_lapack_funcs
+from scipy.sparse import csc_matrix
+from scipy.sparse.linalg import splu
 
 from .constants import INF, MACHINE_EPSILON, STIFFNESS_WARNING_THRESHOLD
 from .errors import PWLError
@@ -58,8 +59,8 @@ from . import validate as V
 
 RANK_TOLERANCE = 1e-13        # (tol) singular value <= RANK_TOLERANCE x N x largest: zero (the rank rule of
                               # mna._reduce_struct for the configuration matrix)
-CHUNK_ENTRIES = 1 << 18       # complex entries of one batch of frequency matrices (4 MiB; the exact residual
-                              # holds about 16 real arrays of that size)
+CHUNK_ENTRIES = 1 << 16       # matrix entries of one batch of frequencies (frequencies x nonzero entries;
+                              # the exact residual holds about 20 real arrays of 4 x that size)
 
 
 def cq_capacitance(qv, v, kind='small'):
@@ -277,7 +278,7 @@ def _floating(P0, nk, nn, tol):
     rmax = np.abs(cols).max(axis=1)
     A = cols[rmax > 0] / rmax[rmax > 0, None]
     if A.shape[0]:
-        _, s, Vt = np.linalg.svd(A, full_matrices=True)
+        _, s, Vt = np.linalg.svd(A, full_matrices=A.shape[0] < nn)
     else:
         s, Vt = np.zeros(0), np.eye(nn)
     s = np.r_[s, np.zeros(nn - len(s))][:nn]
@@ -298,15 +299,6 @@ def _floating(P0, nk, nn, tol):
         if np.all(np.abs(sub.sum(axis=1)) <= tol * np.abs(sub).sum(axis=1)):
             out.append(S)
     return out
-
-
-def _scale(A):
-    """powers of two that equilibrate the rows, then the columns of a stack of matrices (..., N, N)"""
-    rmax = np.abs(A).max(axis=-1)
-    dr = 2.0 ** (-np.round(np.log2(np.where(rmax > 0, rmax, 1.0))))
-    cmax = (np.abs(A) * dr[..., :, None]).max(axis=-2)
-    dc = 2.0 ** (-np.round(np.log2(np.where(cmax > 0, cmax, 1.0))))
-    return rmax, dr, dc
 
 
 def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, key=None, operating_point=None):
@@ -429,7 +421,7 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
     if len(zero):
         Z[np.ix_(zero, free)] = _solve_dc(Pf, Ef, bf[zero], f[zero], tol)
     pos = np.flatnonzero(om > 0.0) if len(free) else []
-    step = max(1, CHUNK_ENTRIES // max(1, len(free) ** 2))
+    step = max(1, CHUNK_ENTRIES // max(1, int(np.count_nonzero((Pf != 0) | (Ef != 0)))))
     for c0 in range(0, len(pos), step):
         idx = pos[c0:c0 + step]
         Z[np.ix_(idx, free)] = _solve_batch(Pf, Ef, om[idx], bf[idx], f[idx],
@@ -463,59 +455,97 @@ def _two_product(a, x):
     return p, ((ah * xh - p) + ah * xl + al * xh) + al * xl
 
 
-def _accurate_sum(T):
-    """the sum over the last axis to K^3 eps^2 max|T| (K terms): the high parts of the terms at the power of two
-    sigma >= K max|T| sum exactly (Rump's extraction), the low parts, below eps sigma each, in floating point"""
-    K = T.shape[-1]
-    mu = np.abs(T).max(axis=-1, keepdims=True)
-    sigma = 2.0 ** (np.ceil(np.log2(np.where(mu > 0, mu, 1.0))) + math.ceil(math.log2(K + 2)))
-    q = (sigma + T) - sigma
-    return q.sum(axis=-1) + (T - q).sum(axis=-1)
+class _Pattern(object):
+    """the nonzero entries (rows, cols) of a stack of N x N matrices with one sparsity pattern, in compressed-column
+    order (indptr: the factorisation), and the row-sorted terms of the residual b - A y: b_i and the exact parts of
+    the four real products of every complex entry"""
+
+    def __init__(self, mask):
+        N = mask.shape[0]
+        self.N = N
+        self.cols, self.rows = np.nonzero(mask.T)
+        self.indptr = np.searchsorted(self.cols, np.arange(N + 1))
+        by_row = np.argsort(self.rows, kind='stable')
+        self.row_entries = by_row
+        self.row_starts = np.searchsorted(self.rows[by_row], np.arange(N))
+        terms = np.concatenate([np.arange(N)] + [self.rows] * 4)
+        self.order = np.argsort(terms, kind='stable')
+        self.term_rows = terms[self.order]
+        self.term_starts = np.searchsorted(self.term_rows, np.arange(N))
+        count = np.diff(np.r_[self.term_starts, len(terms)])
+        self.term_bits = np.ceil(np.log2(count + 2.0))
+
+    def row_max(self, a):
+        """largest entry of every row of the stack a (n x entries, >= 0); 0 for an empty row"""
+        out = np.zeros((a.shape[0], self.N))
+        filled = np.diff(np.r_[self.row_starts, len(self.rows)]) > 0
+        if len(self.rows):
+            out[:, filled] = np.maximum.reduceat(a[:, self.row_entries], self.row_starts[filled], axis=1)
+        return out
+
+    def col_max(self, a):
+        """largest entry of every column of the stack a; 0 for an empty column"""
+        out = np.zeros((a.shape[0], self.N))
+        filled = np.diff(self.indptr) > 0
+        if len(self.rows):
+            out[:, filled] = np.maximum.reduceat(a, self.indptr[:-1][filled], axis=1)
+        return out
+
+    def _sum(self, T):
+        """the row sums of the terms T (n x terms, row-sorted) to K^3 eps^2 max|T| per row (K terms): the high
+        parts at the power of two sigma >= K max|T| of the row sum exactly (Rump's extraction), the low parts,
+        below eps sigma each, in floating point"""
+        mu = np.maximum.reduceat(np.abs(T), self.term_starts, axis=1)
+        sigma = 2.0 ** (np.ceil(np.log2(np.where(mu > 0, mu, 1.0))) + self.term_bits)[:, self.term_rows]
+        q = (sigma + T) - sigma
+        return np.add.reduceat(q, self.term_starts, axis=1) + np.add.reduceat(T - q, self.term_starts, axis=1)
+
+    def residual(self, vals, y, b):
+        """b - A y of the stack (vals: n x entries), every product split exactly and every row summed accurately"""
+        yc = y[:, self.cols]
+        ar, ai, yr, yi = vals.real, vals.imag, yc.real, yc.imag
+        p1, e1 = _two_product(ar, yr)
+        p2, e2 = _two_product(ai, yi)
+        p3, e3 = _two_product(ar, yi)
+        p4, e4 = _two_product(ai, yr)
+        re = np.concatenate([b.real, -p1, -e1, p2, e2], axis=1)[:, self.order]
+        im = np.concatenate([b.imag, -p3, -e3, -p4, -e4], axis=1)[:, self.order]
+        return self._sum(re) + 1j * self._sum(im)
+
+    def matrix(self, vals):
+        return csc_matrix((vals, self.rows, self.indptr), shape=(self.N, self.N))
 
 
-def _residual(A, y, b):
-    """b - A y of a stack (A: n x N x N, y, b: n x N), every product split exactly and summed accurately"""
-    re, im = [b.real[..., None]], [b.imag[..., None]]
-    yr, yi = y.real[:, None, :], y.imag[:, None, :]
-    for a, x, part, sign in ((A.real, yr, re, -1.0), (A.real, yi, im, -1.0),
-                             (A.imag, yi, re, 1.0), (A.imag, yr, im, -1.0)):
-        if not a.any() or not x.any():
-            continue
-        p, e = _two_product(a, x)
-        part += [sign * p, sign * e]
-    return _accurate_sum(np.concatenate(re, axis=-1)) + 1j * _accurate_sum(np.concatenate(im, axis=-1))
+SINGULAR = ('ac_analysis: singular system at f = %g Hz (an undamped pole at this frequency, or a loop of voltage '
+            'sources / ideal transformer windings with no unique solution)')
 
 
-def _refined_solve(A, b, f):
-    """y of A y = b for a stack of matrices (equilibrated): LU with partial pivoting, then iterative refinement with
-    the residual computed exactly (_residual) until every component's correction is below its rounding or the
-    corrections stop halving (the refinement converges while eps cond(A) < 1; a component converges to the
-    rounding of the exact solution of the stored system).  Returns (y, relative size of the last correction).  An
-    exactly singular matrix: PWLError naming the frequency."""
+def _refined_solve(pattern, vals, b, f):
+    """y of A y = b for a stack of matrices given by their entries on one pattern (equilibrated): sparse LU with
+    partial pivoting, then iterative refinement with the residual computed exactly until every component's correction
+    is below its rounding or the corrections stop halving (the refinement converges while eps cond(A) < 1; a
+    component converges to the rounding of the exact solution of the stored system).  Returns (y, relative size of
+    the last correction).  An exactly singular matrix: PWLError naming the frequency."""
     n, N = b.shape
     y = np.empty((n, N), complex)
     factors = []
     for k in range(n):
-        getrf, getrs = get_lapack_funcs(('getrf', 'getrs'), (A[k], b[k]))
-        lu, piv, info = getrf(A[k])
-        if info > 0:
-            raise PWLError('ac_analysis: singular system at f = %g Hz (an undamped pole at this frequency, or a loop of '
-                           'voltage sources / ideal transformer windings with no unique solution)' % f[k])
-        factors.append((getrs, lu, piv))
-        y[k] = getrs(lu, piv, b[k].astype(lu.dtype))[0]
+        try:
+            lu = splu(pattern.matrix(vals[k]))
+        except RuntimeError:
+            raise PWLError(SINGULAR % f[k]) from None
+        factors.append(lu)
+        y[k] = lu.solve(b[k])
     if not np.all(np.isfinite(y)):
-        k = int(np.flatnonzero(~np.isfinite(y).all(axis=1))[0])
-        raise PWLError('ac_analysis: singular system at f = %g Hz (an undamped pole at this frequency, or a loop of '
-                       'voltage sources / ideal transformer windings with no unique solution)' % f[k])
+        raise PWLError(SINGULAR % f[int(np.flatnonzero(~np.isfinite(y).all(axis=1))[0])])
     active = np.ones(n, dtype=bool)
     last = np.full(n, np.inf)
     lost = np.zeros(n)
     while active.any():
         idx = np.flatnonzero(active)
-        r = _residual(A[idx], y[idx], b[idx])
+        r = pattern.residual(vals[idx], y[idx], b[idx])
         for j, k in enumerate(idx):
-            getrs, lu, piv = factors[k]
-            d = getrs(lu, piv, r[j].astype(lu.dtype))[0]
+            d = factors[k].solve(r[j])
             size = float(np.abs(d).max())
             ymax = float(np.abs(y[k]).max())
             y[k] = y[k] + d
@@ -526,21 +556,28 @@ def _refined_solve(A, b, f):
     return y, lost
 
 
+def _equilibrated(pattern, vals):
+    """powers of two that equilibrate the rows, then the columns of a stack of matrices on a pattern; the scaled
+    entries"""
+    a = np.abs(vals)
+    rmax = pattern.row_max(a)
+    dr = 2.0 ** (-np.round(np.log2(np.where(rmax > 0, rmax, 1.0))))
+    cmax = pattern.col_max(a * dr[:, pattern.rows])
+    dc = 2.0 ** (-np.round(np.log2(np.where(cmax > 0, cmax, 1.0))))
+    return rmax, dr, dc, vals * dr[:, pattern.rows] * dc[:, pattern.cols]
+
+
 def _solve_batch(P, E, om, b, f, owners):
     """z of (j w E + P) z = b at the frequencies w (> 0), each matrix equilibrated by powers of two"""
-    nc, N = len(om), P.shape[0]
-    A = np.broadcast_to(P.astype(complex), (nc, N, N)).copy()
-    rr, cc = np.nonzero(E)
-    A[:, rr, cc] += 1j * om[:, None] * E[rr, cc]
-    rmax, dr, dc = _scale(A)
+    pattern = _Pattern((P != 0) | (E != 0))
+    vals = P[pattern.rows, pattern.cols] + 1j * om[:, None] * E[pattern.rows, pattern.cols]
+    rmax, dr, dc, vals = _equilibrated(pattern, vals)
     empty = np.nonzero(rmax == 0)
     if len(empty[0]):
         k = empty[0][0]
         raise PWLError('ac_analysis: empty equation(s) at f = %g Hz (%s)'
                        % (f[k], [owners[i] for i in empty[1][empty[0] == k]]))
-    A *= dr[:, :, None]
-    A *= dc[:, None, :]
-    y, lost = _refined_solve(A, b * dr, f)
+    y, lost = _refined_solve(pattern, vals, b * dr, f)
     if np.any(lost > STIFFNESS_WARNING_THRESHOLD):
         k = int(np.argmax(lost))
         warnings.warn('ac_analysis: ill-conditioned system at f = %g Hz (the refinement stalled with a relative '
@@ -550,34 +587,35 @@ def _solve_batch(P, E, om, b, f, owners):
 
 def _solve_dc(P, E, b, f, tol):
     """z at w = 0: the solve of P z = b, or, when P is singular, the limit s -> 0 (module docstring)"""
-    rmax, dr, dc = _scale(P)
-    A = P * dr[:, None] * dc[None, :]
+    N, nz = P.shape[0], len(b)
+    pattern = _Pattern(P != 0)
+    _, dr, dc, vals = _equilibrated(pattern, P[pattern.rows, pattern.cols].astype(complex)[None, :])
+    A = (P * dr[0][:, None] * dc[0][None, :])
     b2 = b * dr
-    N = A.shape[0]
-    nz = len(b2)
     Us, s, Vt = np.linalg.svd(A)
     k = int(np.sum(s <= s[0] * RANK_TOLERANCE * N)) if s[0] > 0 else N
     if k == 0:
-        y, _ = _refined_solve(np.broadcast_to(A, (nz, N, N)), b2, f)
-        return y * dc
+        y, _ = _refined_solve(pattern, np.repeat(vals, nz, axis=0), b2, f)
+        return y * dc[0]
     Y = Us[:, N - k:]
-    Es = E * dr[:, None] * dc[None, :]
     M = np.zeros((N + k, N + k))
     M[:N, :N] = A
     M[:N, N:] = Y
-    M[N:, :N] = Y.T @ Es
+    M[N:, :N] = Y.T @ (E * dr[0][:, None] * dc[0][None, :])
     sm = np.linalg.svd(M, compute_uv=False)
     if sm[-1] <= sm[0] * RANK_TOLERANCE * (N + k):
         raise PWLError('ac_analysis: f = 0 is a multiple pole of the network in this configuration (the limit s -> 0 '
                        'does not exist); analyse at f > 0')
-    y, _ = _refined_solve(np.broadcast_to(M, (nz, N + k, N + k)), np.hstack([b2, np.zeros((nz, k))]), f)
+    bordered = _Pattern(M != 0)
+    mv = np.repeat(M[bordered.rows, bordered.cols].astype(complex)[None, :], nz, axis=0)
+    y, _ = _refined_solve(bordered, mv, np.hstack([b2, np.zeros((nz, k))]), f)
     z, mu = y[:, :N], y[:, N:]
     scale = np.abs(z) @ np.abs(A).T + np.abs(b2)
     if np.any(np.abs(mu @ Y.T) > tol * scale):
         raise PWLError('ac_analysis: f = 0 is a pole of the response (the drive excites a mode at s = 0: an '
                        'integrator, an inductor across a voltage source, a capacitor in series with a current '
                        'source ...); analyse at f > 0')
-    return z * dc
+    return z * dc[0]
 
 
 class ACResult(object):

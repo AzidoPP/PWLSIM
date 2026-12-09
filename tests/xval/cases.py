@@ -98,11 +98,11 @@ def _ac_cases():
     f = lambda lo, hi, n: np.geomspace(lo, hi, n)
     s = lambda fr: 2j * math.pi * fr
 
-    # 1 Sallen-Key low pass with a VCVS of gain K
-    R1, R2, C1, C2, K = 1e3, 2.2e3, 47e-9, 10e-9, 1.7
+    # 1 Sallen-Key low pass with a VCVS of gain K (stable below K = 1 + (R1 + R2) C2 / (R1 C1) = 1.68)
+    R1, R2, C1, C2, K = 1e3, 2.2e3, 47e-9, 10e-9, 1.5
     fr = f(100.0, 100e3, 7)
     H = K / (s(fr)**2 * R1 * R2 * C1 * C2 + s(fr) * ((R1 + R2) * C2 + R1 * C1 * (1 - K)) + 1)
-    d = N.elaborate(N.parse("Vi i 0 AC 1\nR1 i a 1k\nR2 a b 2.2k\nC1 a o 47n\nC2 b 0 10n\nE1 o 0 b 0 1.7\n"
+    d = N.elaborate(N.parse("Vi i 0 AC 1\nR1 i a 1k\nR2 a b 2.2k\nC1 a o 47n\nC2 b 0 10n\nE1 o 0 b 0 1.5\n"
                             ".ac LIST " + " ".join("%.17g" % x for x in fr)))
     yield Case("general", "ac-sallen-key", d, "v(o)", {("v(o)", "phasor"): H})
 
@@ -116,11 +116,12 @@ def _ac_cases():
                             ".ac LIST " + " ".join("%.17g" % x for x in fr)))
     yield Case("general", "ac-mfb-finite-gain", d, "v(o)", {("v(o)", "phasor"): np.array(want)})
 
-    # 3 gyrator of two G sources loaded by C || R: Z = (s C + 1/R) / g^2 at the driven port
-    g, C, R = 2e-3, 100e-9, 50e3
-    d = N.elaborate(N.parse("I1 0 p AC 1\nG1 p 0 q 0 2m\nG2 q 0 p 0 -2m\nC1 q 0 100n\nR1 q 0 50k\n"
+    # 3 gyrator of two G sources loaded by C || R: Z = (s C + 1/R) / g^2 at the driven port, in parallel with Rp
+    # (a resistance at the driven port: PLECS refuses a current source whose only other path is a current source)
+    g, C, R, Rp = 2e-3, 100e-9, 50e3, 1e6
+    d = N.elaborate(N.parse("I1 0 p AC 1\nRp p 0 1Meg\nG1 p 0 q 0 2m\nG2 q 0 p 0 -2m\nC1 q 0 100n\nR1 q 0 50k\n"
                             ".ac LIST " + " ".join("%.17g" % x for x in fr)))
-    yield Case("general", "ac-gyrator", d, "v(p)", {("v(p)", "phasor"): (s(fr) * C + 1 / R) / g**2})
+    yield Case("general", "ac-gyrator", d, "v(p)", {("v(p)", "phasor"): 1 / (g**2 / (s(fr) * C + 1 / R) + 1 / Rp)})
 
     # 4 coupled windings with leakage (k = 0.93) and a load; an H readout of the primary current (0 V sensor)
     L1, L2, R1, R2, k = 1e-3, 4e-3, 0.5, 30.0, 0.93
