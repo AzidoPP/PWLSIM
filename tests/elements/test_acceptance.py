@@ -23,6 +23,30 @@ def main():
     assert three_way_complex(1 + 1j, {"s": (1 + 1.001j, 1e-3), "p": (1 + 1j, 1e-9), "n": (1 + 1j, 1e-9)},
                              fx_tools=("s",))[2]["verdict"] == "IN"
     print("PASS acceptance rule: IN / NEAR / OUT / SINGLE / NO-ROUTE / ROUTE-OUT / flagged / ENGINE-ERROR / NOREF / complex")
+    lost_reference()
+
+
+def lost_reference():
+    """the strict diff of the element baseline counts a case that lost a reference tool, with every verdict and
+    engine value unchanged: the stored baseline against itself is clean; the same with one PLECS reference gone
+    (an element case, an xval case) is a regression in strict mode only"""
+    from tests.elements import baseline as B
+    xr = B.read(B.BASE / "crosscheck.csv") + [dict(e, signal="events", quantity="events")
+                                              for e in B.read(B.BASE / "events.csv")]
+    cover, three = B.read(B.BASE / "coverage.csv"), B.read(B.BASE / "THREEWAY.csv")
+    lines, rc = B.diff(xr, cover, three, strict=True)
+    assert rc == 0 and "references lost 0" in lines[2], lines[:3]
+    case = next(r for r in three if "plecs" in r["refs"].split(","))
+    three2 = [dict(r, refs=",".join(t for t in r["refs"].split(",") if t != "plecs"), plecs="not run")
+              if r is case else r for r in three]
+    group = next(c for c in cover if int(c["plecs_quantities"] or 0) > 0)
+    cover2 = [dict(c, plecs_quantities="0", plecs="not run") if c is group else c for c in cover]
+    lines, rc = B.diff(xr, cover2, three2, strict=True)
+    assert rc == 1 and "references lost 2" in lines[2], lines[:3]
+    assert any(f"elements/{case['case']}: " in line and "lost plecs" in line for line in lines), lines
+    assert B.diff(xr, cover2, three2, strict=False)[1] == 0
+    print(f"PASS strict baseline diff: a lost reference tool is a regression ({case['case']}, "
+          f"{group['group']}/{group['case']})")
 
 
 if __name__ == "__main__":

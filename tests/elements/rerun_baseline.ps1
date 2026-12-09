@@ -24,7 +24,7 @@ PLECS: a PLECS XML-RPC server already answering on the port is used and left run
 PLECS_server.exe -e (headless) is started and the processes this script started are closed at the end.
 
 Exit code: 0 no regression against tests/elements/baseline; 1 regression (see <Out>\DIFF.md); 2 a step failed / run
-incomplete. -Strict: an engine value change counts as a regression. -Update: make this run the stored baseline.
+incomplete. -Strict: an engine value change or a case that lost a reference tool counts as a regression. -Update: make this run the stored baseline.
 #>
 param(
     [string]$Python = "",

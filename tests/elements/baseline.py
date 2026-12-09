@@ -8,7 +8,8 @@ and writes <run>/RESULTS.md, <run>/RESULTS.csv and <run>/DIFF.md. With --update 
 baseline: tests/elements/baseline/*, tests/elements/RESULTS.md, tests/elements/RESULTS.csv, tests/elements/THREEWAY.csv.
 
 Exit code: 0 no regression against the stored baseline; 1 regression (a quantity or case moved to a worse verdict,
-a quantity disappeared, or with --strict an engine value changed); 2 the run is incomplete (a step failed).
+a quantity disappeared, or with --strict an engine value changed or a case lost a reference tool); 2 the run is
+incomplete (a step failed).
 """
 import argparse
 import csv
@@ -204,6 +205,18 @@ def results_csv(cover, three, steps):
     return rows
 
 
+def references(cover, three):
+    """the reference tools of every case: xval cases, the tools with at least one judged quantity
+    (coverage.csv); element cases, the tools the verdict used (THREEWAY.csv 'refs')"""
+    out = {}
+    for c in cover:
+        out[c["group"], c["case"]] = {t for t in ("ngspice", "simplis", "plecs")
+                                      if int(c.get(t + "_quantities") or 0) > 0}
+    for r in three:
+        out["elements", r["case"]] = set(filter(None, (r.get("refs") or "").split(",")))
+    return out
+
+
 def diff(xr, cover, three, strict):
     old_x = {key(r): r for r in read(BASE / "crosscheck.csv") + [dict(e, signal="events", quantity="events")
                                                                   for e in read(BASE / "events.csv")]}
@@ -211,7 +224,7 @@ def diff(xr, cover, three, strict):
     old_t = {r["case"]: r for r in read(BASE / "THREEWAY.csv")}
     if not old_x and not old_t:
         return ["No stored baseline (tests/elements/baseline is empty)."], 0
-    worse, better, changed, missing = [], [], [], []
+    worse, better, changed, missing, lost = [], [], [], [], []
     rank = lambda v: ORDER.index(v) if v in ORDER else -1
     new_x = {key(r): r for r in xr}
     for k, o in old_x.items():
@@ -239,14 +252,21 @@ def diff(xr, cover, three, strict):
             worse.append(f"- elements/{r['case']}: {o['verdict']} -> {r['verdict']}")
         if (o["engine"], o["engine_route"]) != (r["engine"], r["engine_route"]):
             changed.append(f"- elements/{r['case']}: engine {o['engine']} -> {r['engine']}")
+    now = references(cover, three)
+    for k, tools in sorted(references(list(old_c.values()), list(old_t.values())).items()):
+        gone = tools - now.get(k, set())
+        if k in now and gone:
+            lost.append(f"- {'/'.join(k)}: {len(tools)} -> {len(now[k])} reference tools (lost {', '.join(sorted(gone))})")
     lines = ["# Diff against the stored baseline (tests/elements/baseline)", "",
-             f"worse {len(worse)}, missing {len(missing)}, better {len(better)}, new quantities {len(new_keys)}, "
-             f"engine values changed {len(changed)} (string compare at 12 significant digits)", ""]
-    for title, items in (("Worse", worse), ("Missing", missing), ("Better", better), ("Engine values changed", changed)):
+             f"worse {len(worse)}, missing {len(missing)}, references lost {len(lost)}, better {len(better)}, "
+             f"new quantities {len(new_keys)}, engine values changed {len(changed)} (string compare at 12 significant "
+             f"digits)", ""]
+    for title, items in (("Worse", worse), ("Missing", missing), ("References lost", lost), ("Better", better),
+                         ("Engine values changed", changed)):
         lines += [f"## {title}", ""] + (items or ["- none"]) + [""]
     if new_keys:
         lines += ["## New quantities", ""] + [f"- {'/'.join(k)}: {new_x[k].get('verdict')}" for k in new_keys] + [""]
-    bad = bool(worse or missing or (strict and changed))
+    bad = bool(worse or missing or (strict and (changed or lost)))
     return lines, 1 if bad else 0
 
 
@@ -254,7 +274,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--update", action="store_true", help="make this run the stored baseline")
-    p.add_argument("--strict", action="store_true", help="an engine value change is a regression too")
+    p.add_argument("--strict", action="store_true",
+                   help="an engine value change or a case that lost a reference tool is a regression too")
     a = p.parse_args(argv)
     xr, cover, three, steps = tables(a.run)
     incomplete = [s for s in steps if s["rc"] not in ("0",) and not (s["step"] == "threeway" and s["rc"] == "1")]
