@@ -331,13 +331,25 @@ def test_clamped_pi_loop():
     orbit_error = max(abs(orbit.x0[names.index("pi.x0")]-z[0]), abs(orbit.x0[names.index("C.v")]-z[1]))
     modes = [m for m, _, _ in record]
     assert modes.count("upper") == 1 and modes.count("lower") == 1, record
-    # event times: the closed form's against the engine's (located to its event tolerance); the multiplier below is
-    # the closed form at the engine's times (it is sensitive to the hold and release instants)
+    # event times: the closed form's against the engine's (located to its event tolerance tol_t)
     expected = np.cumsum([h for _, _, h in record])[[0, 1, 3, 4]]
     found = np.array([e["t"] for e in orbit.events if e["kind"] == "state"])
     timing = abs(found - expected).max()
     assert len(found) == 4 and timing <= sim.tol_t, (orbit.events, record)
-    at_engine = [(m, r, h) for (m, r, _), h in zip(record, np.diff(np.r_[0., found[:2], T/2, found[2:], T]))]
+
+    def multiplier(times):
+        durations = np.diff(np.r_[0., times[:2], T/2, times[2:], T])
+        phi = np.eye(2)
+        for h, A, _, _, _, J, _ in pi_pieces([(m, r, h) for (m, r, _), h in zip(record, durations)], "vr"):
+            phi = J @ expm(A*h) @ phi
+        lam = np.linalg.eigvals(phi)
+        return lam[np.argmax(abs(lam))].real
+    # the multiplier moves with the hold and release instants: its bar adds the closed form's own sensitivity
+    # to them times the event tolerance
+    lam, step = multiplier(expected), 1e-9*T
+    shifts = np.eye(4)*step
+    sensitivity = sum(abs(multiplier(expected+d)-multiplier(expected-d))/(2*step) for d in shifts)/abs(lam)
+    mult = multiplier_error(orbit, lam)/(CLOSED_FORM_RTOL + sensitivity*sim.tol_t)
     model = linearize(orbit, {"vr": Source("Vr"), "inj": Source("Vinj")}, {"o": "v(o)", "m": "v(m)"})
     freqs = np.array([0., .07, .49, 1.3])/T
     pieces = lambda inp: pi_pieces(record, inp)
@@ -346,13 +358,9 @@ def test_clamped_pi_loop():
     ref = [reference_harmonics(pieces("inj"), T, f, (0,))[0] for f in freqs[1:]]
     ref_loop = np.array([-r[0]/r[1] for r in ref])
     loop_error = abs(loop-ref_loop).max()/abs(ref_loop).max()
-    phi = np.eye(2)
-    for h, A, _, _, _, J, _ in pi_pieces(at_engine, "vr"):
-        phi = J @ expm(A*h) @ phi
-    mult = multiplier_error(orbit, np.linalg.eigvals(phi)[np.argmax(abs(np.linalg.eigvals(phi)))])
     mapping = map_checks(sim, orbit, model)
-    return verdict((orbit_error, mult, transfer, loop_error), (mapping,),
-                   ("orbit", "multiplier", "transfer", "loop", "map(fd)")) + (
+    return verdict((orbit_error, transfer, loop_error), (mult, mapping),
+                   ("orbit", "transfer", "loop", "multiplier/bar", "map(fd)")) + (
                        f"events={timing:.2g}s |T| at {freqs[1]:.0f} Hz = {abs(loop[0]):.4g}",)
 
 
