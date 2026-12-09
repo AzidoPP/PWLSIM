@@ -1,5 +1,6 @@
 """Sequential batch drivers. SIMPLIS parsing and process handling belong to the existing bridge."""
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 import re
@@ -75,8 +76,11 @@ def ngspice(exe, folder, text, probes, *, step=None, end=None, start=0., level=0
                  "singular-matrix warning" if "singular matrix" in log.lower() else "")
 
 
-def simplis(exe, folder, text, probes, npt=2001, conv=1e-11, timeout=100.):
-    text=re.sub(r"PSP_NPT=\d+",f"PSP_NPT={npt}",text)
+def simplis(exe, folder, text, probes, npt=2001, conv=1e-11, timeout=100., window=None):
+    """One SIMPLIS run; npt uniform output points (PSP_NPT) over the transient, or over window = (start, end)
+    (PSP_START / PSP_END), plus SIMPLIS's own points on both sides of every switching instant."""
+    psp=f"PSP_NPT={npt}"+(f" PSP_START={window[0]:.17g} PSP_END={window[1]:.17g}" if window else "")
+    text=re.sub(r"PSP_NPT=\d+",psp,text)
     text=re.sub(r"(?m)^(\.POP .*)$",lambda m:m[1]+f"\n+ CONVERGENCE={conv:.1e}" if "CONVERGENCE=" not in m[1] else m[1],text)
     cp=columns(text,probes,"simplis")
     num={("#"+sp[1]).lower():sp[2] for line in text.splitlines() if (sp:=line.split()) and sp[0]==".NODE_MAP"}
@@ -98,3 +102,64 @@ def simplis(exe, folder, text, probes, npt=2001, conv=1e-11, timeout=100.):
                 if ac else tab["data"][:,idx[key]])
         y[p.name]=p.value(values)
     return Table(tab["data"][:,0],y,run.banner or "")
+
+
+
+def merge(tables):
+    """one table of all samples in time order (the two sides of a switching instant keep their order); a row equal
+    in time and values to the one before it (the same instant printed by two runs of one solution) is dropped"""
+    t=np.concatenate([tab.t for tab in tables])
+    order=np.argsort(t,kind="stable")
+    t=t[order]
+    y={n:np.concatenate([tab.y[n] for tab in tables])[order] for n in tables[0].y}
+    same=np.diff(t)==0.
+    for v in y.values():
+        same&=np.diff(v)==0.
+    keep=np.r_[True,~same]
+    return Table(t[keep],{n:v[keep] for n,v in y.items()},tables[0].detail)
+
+
+def switching_instants(table,npt):
+    """SIMPLIS's switching instants in a transient table of npt uniform points: it prints both sides of every
+    instant (left value first), so an instant is a row off the uniform grid or the first of two rows closer than
+    1e-9 of the step; one time (the left side) per instant"""
+    t=table.t
+    h=(t[-1]-t[0])/(npt-1)
+    off=(t-t[0])/h
+    marked=(np.abs(off-np.round(off))>1e-6)|np.r_[np.diff(t)<1e-9*h,False]
+    out=[]
+    for x in t[marked]:
+        if not out or x-out[-1]>1e-9*h:
+            out.append(x)
+    return np.array(out)
+
+
+FASTER=(1.-math.exp(-1.))/2.    # middle sample off its chord by this fraction of the triple's variation: for
+                                 # y = exp(-t / tau) sampled at spacing h the fraction is (1 - exp(-h / tau)) / 2,
+                                 # so above it tau < h
+
+
+def unresolved(table,npt):
+    """signals with a transient faster than the output step after a SIMPLIS switching instant: on the samples
+    after an instant up to two grid steps (or the next instant), a middle sample is off the chord of its two
+    neighbours by more than FASTER of their variation (time constant below the step); the trapezoid of such
+    samples is not the waveform's integral, nor are they its extrema.  A stretch with fewer than three samples (an
+    instant closely followed by the next) is judged on the stretch after the last instant of its group."""
+    t=table.t
+    h=(t[-1]-t[0])/(npt-1)
+    instants=switching_instants(table,npt)
+    out=set()
+    for t0,nxt in zip(instants,np.r_[instants[1:],t[-1]]):
+        ids=np.where((t>t0)&(t<min(t0+2*h,nxt)))[0]
+        if len(ids)<3:
+            continue
+        a,m,b=t[ids[:-2]],t[ids[1:-1]],t[ids[2:]]
+        for n,v in table.y.items():
+            if n in out:
+                continue
+            w0,w1,w2=v[ids[:-2]],v[ids[1:-1]],v[ids[2:]]
+            chord=w0+(w2-w0)*(m-a)/(b-a)
+            var=np.maximum(np.abs(w1-w0),np.abs(w2-w1))
+            if np.any((np.abs(w1-chord)>FASTER*var)&(var>1e-6*float(np.max(np.abs(v)) or 1.))):
+                out.add(n)
+    return out

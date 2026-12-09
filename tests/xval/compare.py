@@ -150,8 +150,22 @@ def observe(case,exe,tool,folder,names):
             else:
                 if case.transform:text=case.transform(text,tool)
                 table=solvers.simplis(exe,sub,text,probes,**options)
+                if not steady:
+                    table,exact,fast=simplis_exact(case,exe,sub,exported,probes,table,options["npt"],T)
             start=0.
         current=from_table(d,table,names,T,start)
+        if tool=="simplis" and not steady and not ac:
+            # samples whose trapezoid misses the exact integral do not resolve the waveform either
+            loose=fast|{n for (n,q),v in exact.items()
+                        if abs(current.values[n,q]-v)>3e-6*max(current.scales[n],1e-30)}
+            current.values.update(exact)
+            for n in loose:
+                for q in ("avg","rms","max","min"):
+                    if (n,q) not in exact:
+                        current.values.pop((n,q),None)
+            if loose:
+                table.detail=(f"{table.detail}; not resolved by the output samples (a transient faster than the "
+                              f"output step), no rms / extrema: {', '.join(sorted(loose))}")
         if case.tag=="D01":
             # R=1, C=T: integrate input = T*delta(Vfilter) + integral(Vfilter).
             current.values["transfer3.i","avg"]=current.values["Cmean.v","avg"]+(
@@ -168,7 +182,8 @@ def observe(case,exe,tool,folder,names):
             current.values["D.i","Qrr"]=-np.trapz(np.r_[v[0],v,v[-1]],np.r_[edge,t,release])
         history.append(f"{steps if tool=='ngspice' else 2001*2**level}/{total if steady and tool=='ngspice' else 1}")
         if prior is not None:
-            changes={k:delta(v,prior.values[k]) for k,v in current.values.items()}
+            changes={k:delta(v,prior.values[k]) for k,v in current.values.items() if k in prior.values}
+            current.values={k:v for k,v in current.values.items() if k in changes}
             if not ac:
                 resolution=2*T/(2001*2**level if tool=="simplis" else steps)
                 eq,timing,_,_=event_comparison(current.events,prior.events,T,resolution)
@@ -182,13 +197,36 @@ def observe(case,exe,tool,folder,names):
             stable=max((v/max(current.scales[n],1e-18) for (n,q),v in changes.items() if n in required
                         and (q!="end" or n in state_names or (n,q) in case.theory)),default=0.)
             backup=current,changes,list(history),stable,table.detail,tail
+            # SIMPLIS: no quantity and no event group (a crossing between two of its output points) moves
             si_stable=all(v<=3e-6*max(current.scales[n],1e-30) for (n,q),v in changes.items()
-                          if q not in ("trr","Qrr","end"))
+                          if q not in ("trr","Qrr","end")) and (ac or eq)
             if ac or (tool=="simplis" and si_stable) or (tool=="ngspice" and stable<=3e-5 and tail<=2e-5) or level==levels-1:
                 return current,changes,history,stable,table.detail,tail
         prior=current; prior_tail=tail; steps*=2
         if steady and tool=="ngspice":cycles=8
     raise AssertionError("refinement requires two runs")
+
+
+def simplis_exact(case,exe,sub,exported,probes,table,npt,T):
+    """SIMPLIS transient values that do not rest on its uniform output grid.  SIMPLIS evaluates its
+    piecewise-linear solution at any requested instant from the states at its switching instants (Reference Manual
+    8.5-8.6) and solves a linear measurement network exactly: (1) a run whose uniform points are the comparison
+    phases (PSP_START / PSP_END), so the waveform is compared at SIMPLIS's own values, not interpolated; (2) a run
+    with the integrators of probes.integrators: the exact average of each linear readout over the run.  Returns
+    (grid table with the phase samples merged in, {(readout, 'avg'): exact value}, readouts with a transient faster
+    than the output step after a switching instant: their rms, extrema and other integrals are not resolved by the
+    samples)."""
+    from .probes import integrators
+
+    def deck_text(deck):
+        text=N.write_simplis(deck)
+        return case.transform(text,"simplis") if case.transform else text
+    phases=phase_mesh(T)
+    phase=solvers.simplis(exe,sub/"phases",deck_text(exported),probes,npt=len(phases),window=(phases[0],phases[-1]))
+    measured,extended,reads=integrators(exported,probes,T)
+    ends=solvers.simplis(exe,sub/"averages",deck_text(measured),extended,npt=2)
+    exact={(n,"avg"):float(ends.y[col][-1]) for n,col in reads.items()}
+    return solvers.merge([table,phase]),exact,solvers.unresolved(table,npt)
 
 
 def _save_waves(path,values):

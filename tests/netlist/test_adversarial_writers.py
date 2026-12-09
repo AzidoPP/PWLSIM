@@ -16,6 +16,8 @@ import shutil
 import stat
 import tempfile
 
+import numpy as np
+
 from .checks import Skip, run
 import pwlsim as P
 from pwlsim._cpp_backend import set_backend
@@ -366,9 +368,68 @@ def plecs_carries_computation_delays_of_one_and_several_periods():
         _remove(work)
     return 0
 
+DOUBLER = """Vp p 0 15
+.model sw SW(ron=30m roff=1meg)
+Sh p s gh sw
+Sl s 0 gl sw
+C1 s m 220n IC=0
+.model rr D(vf=0.6 ron=0.2 roff=10meg)
+D1 0 m rr
+D2 m o rr
+.element CQ "Cj1" 0 m (0 0 1 0.2n 15 1n 40 2.5n)
+.element CQ "Cj2" m o (0 0 1 0.2n 15 1n 40 2.5n)
+Co o 0 1u IC=0
+Ro o 0 400
+.period 10u
+.pwl_gates gh (0.2u 4.8u)
+.pwl_gates gl (5.2u 9.8u)
+.tran 300u
+"""
+
+
+def simplis_values_off_its_output_grid():
+    """A diode voltage doubler whose diode currents peak tens of picoseconds after the switch edges, between two
+    points of SIMPLIS's uniform output grid: the cross-validation reads SIMPLIS at the comparison phases themselves
+    and takes averages from integrators that SIMPLIS solves exactly, so every SIMPLIS value that enters agrees with
+    the engine within SIMPLIS's bar (7 printed digits + 2 x its ladder change); the trapezoid of the 2001-point grid
+    misses the diode current's average by more than 10 %, and the signals with such transients carry no rms or
+    extrema from SIMPLIS (named in its notes)."""
+    if SI is None:
+        raise Skip(TP.skip_reason("simplis"))
+    from tests.xval.cases import Case
+    from tests.xval.compare import observe
+    from tests.xval.metrics import engine_metrics
+    from tests.xval.probes import readouts
+    from tests.xval import solvers
+    deck = N.elaborate(N.parse(DOUBLER))
+    stop = deck.analysis.values[0]
+    names = ["d1.i", "d2.i", "c1.v", "v(o)"]
+    engine = engine_metrics(deck, N.simulate(deck), names, stop)
+    work = _scratch("simplis-grid-")
+    try:
+        obs, changes, _, _, notes, _ = observe(Case("adversarial", "doubler", deck, "v(o)"), SI, "simplis", work, names)
+        exported, probes = readouts(deck, ["d1.i"])
+        grid = solvers.simplis(SI, work / "grid", N.write_simplis(exported), probes, npt=2001)
+    finally:
+        _remove(work)
+    worst = 0.
+    for (name, quantity), value in obs.values.items():
+        scale = engine.scales[name]
+        gap = float(np.max(np.abs(np.asarray(value) - engine.values[name, quantity]))) / scale
+        assert gap <= 2. * changes[name, quantity] / scale + 1e-6, (name, quantity, gap, changes[name, quantity])
+        worst = max(worst, gap)
+    t, y = grid.t, grid.y["d1.i"]
+    trapezoid = float(np.sum(np.diff(t) * (y[1:] + y[:-1]) / 2.)) / stop
+    assert abs(trapezoid - engine.values["d1.i", "avg"]) > .1 * abs(engine.values["d1.i", "avg"]), trapezoid
+    assert ("d1.i", "avg") in obs.values and ("d1.i", "max") not in obs.values and ("d1.i", "rms") not in obs.values
+    assert "d1.i" in notes.split("no rms / extrema:")[1], notes
+    return worst
+
+
 TESTS = [awkward_numbers, identifier_uniqueness, writers_never_drop_an_element,
          unrepresentable_cards_are_refused_with_a_reason, tools_agree_with_the_engine, large_deck_through_ngspice,
-         simplis_counts_the_start_edge, plecs_carries_computation_delays_of_one_and_several_periods]
+         simplis_counts_the_start_edge, simplis_values_off_its_output_grid,
+         plecs_carries_computation_delays_of_one_and_several_periods]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))

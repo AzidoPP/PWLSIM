@@ -65,6 +65,31 @@ def readouts(deck, names):
     return replace(deck,elements=tuple(ds+extra)),probes
 
 
+def integrators(deck, probes, span):
+    """The exact average of each linear readout over [0, span] as the end value of an integrator on its ideal
+    witness node (the circuit does not see it): a unit transconductance into a capacitor C = span, v = integral /
+    span.  A piecewise-linear simulator solves it exactly (a linear state of the network).  A charge readout through
+    a curve (CQ) or a recovery-charge readout gets none.  Returns (deck, probes, {readout: probe of its average})."""
+    used = {n.lower() for d in deck.elements for n in (d.name, *d.nodes)}
+
+    def fresh(stem):
+        n = stem
+        while n.lower() in used:
+            n += "x"
+        used.add(n.lower())
+        return n
+    extra, added, read = [], [], {}
+    for j, p in enumerate(probes):
+        if p.channel.startswith("charge:") or p.curve:
+            continue
+        node = fresh(f"xvavg{j}")
+        extra += [Device(deck.pos, "g", fresh(f"Gxvavg{j}"), ("0", node, p.channel, "0"), (1.,)),
+                  Device(deck.pos, "c", fresh(f"Cxvavg{j}"), (node, "0"), (span,), params=(("ic", 0.),))]
+        added.append(Probe(p.name + "#avg", node, p.gain))
+        read[p.name] = p.name + "#avg"
+    return replace(deck, elements=(*deck.elements, *extra)), [*probes, *added], read
+
+
 def columns(text, probes, target):
     """Map witnesses to printed node columns. SIMPLIS may use aliases or node numbers."""
     aliases={}
