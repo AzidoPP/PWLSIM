@@ -433,8 +433,10 @@ double FactoredPiece::sliding_share(int32_t which) const {
 }
 
 // (t_min, f_min, t_max, f_max) of f over [0, tau]: the ends, the quadrature nodes and the stationary points they
-// bracket (golden section to SLIDING_EXTREMUM_RTOL of the piece; python _SlidingPiece._extremes)
-void FactoredPiece::sliding_extremes(const std::function<double(double)>& f, double out[4]) const {
+// bracket (golden section to SLIDING_EXTREMUM_RTOL of the piece; python _SlidingPiece._extremes); at_nodes: f at the
+// quadrature nodes when the caller has them (column "col" of a matrix over the nodes)
+void FactoredPiece::sliding_extremes(const std::function<double(double)>& f, double out[4], const Matrix* at_nodes,
+                                     int32_t col) const {
     const double tau = tb - ta;
     std::vector<double> ts;
     ts.reserve(tq.size() + 2);
@@ -442,7 +444,8 @@ void FactoredPiece::sliding_extremes(const std::function<double(double)>& f, dou
     for (double x : tq) ts.push_back(x);
     ts.push_back(tau);
     std::vector<double> vs(ts.size());
-    for (size_t i = 0; i < ts.size(); ++i) vs[i] = f(ts[i]);
+    for (size_t i = 0; i < ts.size(); ++i)
+        vs[i] = (at_nodes && i > 0 && i + 1 < ts.size()) ? (*at_nodes)(static_cast<int32_t>(i - 1), col) : f(ts[i]);
     for (int s = 0; s < 2; ++s) {
         const double sgn = s == 0 ? -1.0 : 1.0;
         size_t ib = 0;
@@ -497,7 +500,7 @@ void FactoredPiece::sliding_lam_range(std::vector<double>& lo, std::vector<doubl
             flow(s, z.data());
             mode.lam(z.data(), l.data());
             return l[i];
-        }, out);
+        }, out, &Lq, i);
         lo[i] = out[1];
         hi[i] = out[3];
     }

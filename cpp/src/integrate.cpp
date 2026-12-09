@@ -2113,6 +2113,26 @@ static std::vector<WriteItem> effective_writes(const std::vector<WriteItem>& wri
     return out;
 }
 
+// the vector field does not jump at the transition state z: |M_new z - M_old z| within the rounding of the two
+// products (4 N eps sum_j |M_ij z_j| each) in every state row; the saltation matrix of such a transition is the
+// identity whatever the crossing rate (python integrate.field_continuous)
+static bool field_continuous(int32_t n, int32_t N, const Matrix& M_old, const Matrix& M_new, const double* z) {
+    const double k = 4.0 * static_cast<double>(N) * MACHINE_EPSILON;
+    for (int32_t i = 0; i < n; ++i) {
+        const double* ro = M_old.row(i);
+        const double* rn = M_new.row(i);
+        double fo = 0.0, fn = 0.0, so = 0.0, sn = 0.0;
+        for (int32_t j = 0; j < N; ++j) {
+            fo += ro[j] * z[j];
+            fn += rn[j] * z[j];
+            so += std::abs(ro[j] * z[j]);
+            sn += std::abs(rn[j] * z[j]);
+        }
+        if (!(std::abs(fn - fo) <= k * (so + sn))) return false;
+    }
+    return true;
+}
+
 static std::vector<TransitionStep> write_steps_from_items(const std::vector<WriteItem>& writes) {
     std::vector<TransitionStep> steps;
     for (const auto& w : writes) {
@@ -4011,7 +4031,8 @@ RunOutput run_core(
                     }
                 }
 
-                if (jac && key_new != key) {
+                if (jac && key_new != key &&
+                    (joint || !field_continuous(n, N, a->M_top, cache.lookup(key_new)->M_top, z.data()))) {
                     std::vector<int32_t> cand, at_root;
                     for (int32_t i_ : idx) {
                         if (a->ev_kind[i_] != EV_IRR) cand.push_back(i_);

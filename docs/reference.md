@@ -119,7 +119,7 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | `max_cascade` | simulator.py | 20000 | events per cluster | only whether a run errors | diag |
 | `max_events`, `max_events_period` | simulator.py | 200000 / 20000 per period | state events of a run; the edges of each clock in a run (checked before they are generated) | only whether a run errors (EventDensityError) | diag |
 | `TOL_EVENT_ABS`, `TOL_EVENT_REL` | constants.py | 1e-12 s, 1e-9 T | width of "same instant" (simultaneous events, consistency band of the instantaneous solver) | grouping of near-simultaneous events; not isolated event times | param |
-| `bisect_rtol` | simulator.py | 1e-10 | event-time refinement | event times to this relative state change | param |
+| `bisect_rtol` | simulator.py | 1e-10; a steady-state solve (`steady_state`, `steady_state_autonomous`) uses max(eps, min(bisect_rtol, tol)) (info['bisect_rtol']) | event-time refinement | event times to this relative state change | param |
 | `_RTOL_G` = EVENT_RELATIVE_TOLERANCE | constants.py | 1e-10 | arming band of event functions (armed below -tol) | which near-zero contacts fire | tol |
 | `_KTRIG` = UNARMED_THRESHOLD_FACTOR | constants.py | 100 | an unarmed function fires only above 100 tol; a diode function beyond it at an interval start fires (start_fire) | whether a contact that starts within rounding fires | tol |
 | `_RTOL_R` = RESOLUTION_RELATIVE_TOLERANCE | constants.py | 1e-9 | rounding band of the instantaneous solver (level 0 and the derivative levels of lcp.py, events.constraint_bands) | configuration at an instant | tol |
@@ -137,6 +137,7 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | `SIMULTANEOUS_STEP_LIMIT` | integrate.py, types.hpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
 | `sqrt(eps)` time-gradient grouping | integrate.py, integrate.cpp | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
 | tangent guard | integrate.py, integrate.cpp | abs(c f) <= 1e-12 sum abs | Jacobian marked undefined at a tangent crossing | Jacobian validity | tol |
+| field continuity | integrate.py `field_continuous`, integrate.cpp | abs(f_new - f_old) <= 4 N eps (sum abs(M_old z) + sum abs(M_new z)) per state | a transition without gate writes where the vector field does not jump: saltation = identity, no tangent test (a diode turning off at rounding-level current) | Jacobian validity | arith |
 | `_THETA` = TAYLOR_NORM_LIMIT | constants.py | 0.25 | Taylor base of the propagator tables | round-off level only | arith |
 | `_PIV_TIE` | constants.py | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |
 | rank decision of the reduction | mna.py, mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |
