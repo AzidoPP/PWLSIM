@@ -73,7 +73,7 @@ def pcm_above_half_duty():
       falling current), through the closed-form cycle of the 1-D map.  D >= 0.75: the cycle passes I_pk at the start
       of a set pulse, where the current slides on I_pk while the pulse lasts (a Filippov segment, event 'sliding'):
       D 0.75 period 3, D 0.8 / 0.9 period 6 (3, 5, 0, 2, 4, 1 A at D 0.8: 3 A reaches I_pk exactly at the period
-      end, a border of the map: stability 'grazing' with acceptable sides)."""
+      end), every one 'stable' with the stable cycle of the map."""
     Vin, L, T, Ipk = 10.0, 10e-6, 1e-5, 5.0
     plain = {0.3: 'stable', 0.55: 4, 0.6: 4, 0.65: 4, 0.7: 6, 0.75: 3, 0.8: 6, 0.9: 6}
     out = []
@@ -100,7 +100,7 @@ def pcm_above_half_duty():
         rk = sim.steady_state(tol=1e-11)
         att = rk.info.get('attractor')
         assert att is not None and att['periods'] == want and att['kind'] == 'period-%d' % want, att
-        assert rk.info['floquet']['stability'] in ('stable', 'grazing'), rk.info['floquet']
+        assert rk.info['floquet']['stability'] == 'stable', (D, rk.info['floquet'])
         if D >= 0.75:
             assert any(e.get('kind') == 'sliding' for e in rk.events), 'D %g: no sliding segment' % D
         ik = H.state(sim, rk.x0, 'L1.i')

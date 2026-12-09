@@ -47,11 +47,11 @@ def parallel_inductors():
     return c
 
 
-def _solve(ckt, gates, be, x0, start=None):
+def _solve(ckt, gates, be, x0, start=None, route=None):
     sim = P.Simulator(ckt, T, gates, backend=be)
     if start is not None:
         sim.steady_start = start          # 'settled' / 'direct'
-    r = sim.steady_state(tol=1e-9, x0=x0)
+    r = sim.steady_state(tol=1e-9, x0=x0, route=route)
     if start is not None:
         assert r.info.get('start') == start, r.info.get('start')
     other = 'cpp' if be == 'python' else 'python'
@@ -114,14 +114,19 @@ def test_orbit_conserved():
     (conserved in the configurations the orbit visits, not in every configuration).  The default call (route
     'evolve') returns the orbit the circuit's own transient settles to, which keeps the charge of m: its local Newton
     attempts hold the quantities conserved along the evaluated period's switching pattern at the iterate's value, with
-    either start mode (steady_start 'direct' / 'settled'), and info['conserved'] reports the charge.  Reference: a
-    300-period transient from the same start (the orbit's slowest mode decays by 1e-9 within it), both backends."""
+    either start mode (steady_start 'direct' / 'settled'), and info['conserved'] reports the charge.  Route 'newton'
+    with the settled start holds it too: Newton starts from a settled switching pattern (info['pattern_settled']),
+    whose configurations are the visited set of the solution, and returns the same orbit.  Reference: a 300-period
+    transient from the same start (the orbit's slowest mode decays by 1e-9 within it), both backends."""
     x0 = {'C1.v': 1000.0, 'C2.v': 2000.0}
     q0 = C2 * 2000.0 - C1 * 1000.0
     xs = {}
     for be in ('python', 'cpp'):
-        for start in ('direct', 'settled'):
-            sim, r = _solve(floating(True), {'clk': [(0.0, 0.5 * T)], 'g2': []}, be, x0, start=start)
+        for start, route in (('direct', None), ('settled', None), ('settled', 'newton')):
+            sim, r = _solve(floating(True), {'clk': [(0.0, 0.5 * T)], 'g2': []}, be, x0, start=start, route=route)
+            if route == 'newton':
+                assert r.info.get('pattern_settled') is True, '%s newton: %r' % (be, r.info.get('pattern_settled'))
+                start = 'newton, settled'
             held = r.info.get('conserved')
             assert held and held[0][0] == 'charge of node group [m] (along the orbit)', \
                 '%s %s: held %r' % (be, start, held)
@@ -136,8 +141,9 @@ def test_orbit_conserved():
     ref = xs[('python', 'direct')]
     d = max(float(np.max(np.abs(v - ref) / np.maximum(np.abs(ref), 1e-3))) for v in xs.values())
     assert d <= 1e-9, xs
-    print('[PASS] ideal ground switch never closed: the default call holds the charge of m at %.6g (both start modes, '
-          'both backends agree to %.1e, the 300-period transient ends on the orbit)' % (q0, d))
+    print('[PASS] ideal ground switch never closed: the default call (both start modes) and route newton with the '
+          'settled start hold the charge of m at %.6g (both backends agree to %.1e, the 300-period transient ends on '
+          'the orbit)' % (q0, d))
 
 
 def main():
