@@ -8,8 +8,8 @@
 | device | 3 | 3 | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | writer | 2 | 2 | 2 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | smallsignal | 2 | 0 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 |
-| general | 14 | 14 | 13 | 13 | 13 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| total | 94 | 92 | 93 | 93 | 90 | 1 | 1 | 0 | 0 | 0 | 2 | 0 | 0 |
+| general | 14 | 14 | 13 | 14 | 13 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| total | 94 | 92 | 93 | 94 | 90 | 1 | 1 | 0 | 0 | 0 | 2 | 0 | 0 |
 
 ### Quantities (one row per case, signal and quantity; plus one event row per case)
 
@@ -39,5 +39,4 @@ acceptance rule (metrics.three_way_verdict): centre = closed form, else median o
 
 - smallsignal/closed-type-III ngspice: N/A requested SIMPLIS-FX
 - smallsignal/open-PWM ngspice: N/A requested SIMPLIS-FX
-- general/g2-cap-across-sine plecs: ValueError
 - general/g6a-sffm-rc simplis: ExportError: <string>:1:1: v1: not representable in SIMPLIS: no frequency-modulated source (Reference Manual 3.2 lists DC, SAW, TRI, SQU, PUL, SIN, COS, EXP, PW

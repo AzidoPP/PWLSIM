@@ -80,7 +80,7 @@ xval,writer,reserved-gate-name,ok,ok,ok,ok,ok,IN,16,0,0,0,0,0,0,0,0
 xval,smallsignal,closed-type-III,ok,not run,N/A requested SIMPLIS-FX,ok,ok,NO-ROUTE,0,0,0,30,9,0,0,0,0
 xval,smallsignal,open-PWM,ok,not run,N/A requested SIMPLIS-FX,ok,ok,NO-ROUTE,0,0,0,30,9,0,0,0,0
 xval,general,g2-bridge-rc,ok,ok,uncertified,ok,ok,IN,52,0,0,0,0,0,0,0,0
-xval,general,g2-cap-across-sine,ok,ok,ok,ok,ValueError,IN,16,0,0,0,0,0,0,0,0
+xval,general,g2-cap-across-sine,ok,ok,ok,ok,ok,IN,16,0,0,0,0,0,0,0,0
 xval,general,g2-half-wave-rc,ok,ok,ok,ok,ok,IN,22,0,0,0,0,0,0,0,0
 xval,general,g2-pfc-boost,ok,ok,ok,ok,ok,OUT,81,1,0,0,0,0,0,1,0
 xval,general,g2-pop-held-pwl,ok,ok,ok,ok,ok,IN,22,0,0,0,0,0,0,0,0
@@ -138,14 +138,14 @@ threeway,elements,sampled_pi_buck,3.7455193011458308,3.7455193012969783,3.744649
 threeway,elements,digital_buck_adc,8.476309331474505,8.476309331550855,8.47609029252,8.47630899991,8.47630933152,IN,,,,,,,,,
 threeway,elements,pcm_buck,0.1572340221249564,0.1572340219026418,0.169988927751,0.157233999857,0.157234021816,IN,,,,,,,,,
 threeway,elements,pwm_natural,0.6674373755621136,0.6674373755621136,0.667396051739,0.667437399983,0.667437375554,IN,,,,,,,,,
-threeway,elements,pwm_regular,0.6781248383458278,0.6781248383458278,0.678126250094,0.678124799984,0.678124838336,IN,,,,,,,,,
+threeway,elements,pwm_regular,0.6781248383458278,0.6781248383458278,0.678126250094,0.678124799983,0.678124838336,IN,,,,,,,,,
 threeway,elements,scr_r_load,99.99000099989998,99.99000099989998,99.9900009999,99.98999,99.9900009999,IN,,,,,,,,,
 threeway,elements,scr_rl_load,5.4692406314036415,5.4692406314036415,5.46916925488,5.46923999999,5.4692406314,IN,,,,,,,,,
 threeway,elements,triac_dimmer,-80.89361007648711,-80.89361007648711,-80.8936100772,-80.8936000007,-80.8936100765,IN,,,,,,,,,
 threeway,elements,relay_contact,4.960349831999543,4.960349831999543,4.96030089892,4.96035,4.96034983203,IN,,,,,,,,,
 threeway,elements,logic_counter_oneshot,0.011893774487706728,0.011893774487706728,0.011893719842,0.0118937700002,0.0118937744877,IN,,,,,,,,,
 threeway,elements,logic_deadtime,-0.4997705741999206,-0.4997705741999206,-0.499770932606,-0.4997706,-0.4997705742,IN,,,,,,,,,
-threeway,elements,coupled_near_unity,0.696734745943622,0.6967347459341221,0.696734746701,0.6967347,not run,IN,,,,,,,,,
+threeway,elements,coupled_near_unity,0.696734745943622,0.6967347459341221,0.696734746701,0.6967347,0.696734745955,IN,,,,,,,,,
 threeway,elements,reset_integrator,0.44999999999999823,0.44999999999999823,0.450005923699,0.44999999999,0.45,IN,,,,,,,,,
 threeway,elements,reset_integrator_start_edge,0.6500000000000009,0.6500000000000009,0.650005923691,0.649999999989,0.65,IN,,,,,,,,,
 threeway,elements,seg_pwlr_sweep,0.39800995024875613,0.39800995024875613,0.398009950246,0.398009999998,0.398009950249,IN,,,,,,,,,

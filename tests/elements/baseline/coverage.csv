@@ -50,10 +50,10 @@ corpus,sine_voltage,ok,ok,ok,6,ok,6,ok,6,0,0,0,0,0,0,0,0,6,IN
 corpus,stepped_buck,ok,ok,ok,37,ok,37,ok,37,0,0,0,0,0,0,0,0,38,IN
 corpus,vccs,ok,ok,ok,6,ok,6,ok,6,0,0,0,0,0,0,0,0,6,IN
 corpus,vcvs,ok,ok,ok,6,ok,6,ok,6,0,0,0,0,0,0,0,0,6,IN
-analytic,biased-rc-drop-2pow-32,ok,ok,uncertified,11,ok,11,ok,11,0,0,0,0,0,0,0,0,11,IN
+analytic,biased-rc-drop-2pow-32,ok,ok,uncertified,11,ok,8,ok,11,0,0,0,0,0,0,0,0,11,IN
 analytic,biased-rc-drop-2pow-8,ok,ok,ok,11,ok,11,ok,11,0,0,0,0,0,0,0,0,11,IN
 analytic,boost-ccm-lossy,ok,ok,ok,37,ok,37,ok,37,0,0,0,0,0,0,0,0,38,IN
-analytic,bridge-filter-rc-1.5,ok,ok,ok,58,ok,58,ok,58,0,0,0,0,0,0,0,0,59,IN
+analytic,bridge-filter-rc-1.5,ok,ok,ok,58,ok,46,ok,58,0,0,0,0,0,0,0,0,59,IN
 analytic,buck-ccm-lossy,ok,ok,ok,37,ok,37,ok,37,0,0,0,0,0,0,0,0,38,IN
 analytic,class-e-exact-q8,ok,ok,ok,28,ok,28,ok,28,0,0,0,0,0,0,0,0,29,IN
 analytic,diode-rectangular-recovery,ok,ok,ok,38,ok,38,ok,36,0,0,0,0,0,0,0,0,39,IN
@@ -80,7 +80,7 @@ writer,reserved-gate-name,ok,ok,ok,15,ok,15,ok,15,0,0,0,0,0,0,0,0,16,IN
 smallsignal,closed-type-III,ok,not run,N/A requested SIMPLIS-FX,0,ok,39,ok,9,0,0,0,0,9,30,0,0,0,NO-ROUTE
 smallsignal,open-PWM,ok,not run,N/A requested SIMPLIS-FX,0,ok,39,ok,9,0,0,0,0,9,30,0,0,0,NO-ROUTE
 general,g2-bridge-rc,ok,ok,uncertified,51,ok,51,ok,51,0,0,0,0,0,0,0,0,52,IN
-general,g2-cap-across-sine,ok,ok,ok,16,ok,16,ValueError,0,0,0,0,0,0,0,0,0,16,IN
+general,g2-cap-across-sine,ok,ok,ok,16,ok,16,ok,16,0,0,0,0,0,0,0,0,16,IN
 general,g2-half-wave-rc,ok,ok,ok,21,ok,21,ok,21,0,0,0,0,0,0,0,0,22,IN
 general,g2-pfc-boost,ok,ok,ok,82,ok,82,ok,82,0,1,0,0,0,0,0,1,81,OUT
 general,g2-pop-held-pwl,ok,ok,ok,21,ok,21,ok,21,0,0,0,0,0,0,0,0,22,IN

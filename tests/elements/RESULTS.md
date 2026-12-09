@@ -12,23 +12,23 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 
 | step | exit code | minutes | note |
 |---|---|---|---|
-| xval-corpus | 0 | 1.8 |  |
-| xval-analytic | 0 | 1.8 |  |
-| xval-periodic | 0 | 1.9 |  |
-| xval-device | 0 | 0.2 |  |
-| xval-writer | 0 | 0.1 |  |
-| xval-smallsignal | 0 | 14.3 |  |
-| xval-general | 0 | 6.4 |  |
+| xval-corpus | 0 | 4.5 |  |
+| xval-analytic | 0 | 3.0 |  |
+| xval-periodic | 0 | 2.2 |  |
+| xval-device | 0 | 0.3 |  |
+| xval-writer | 0 | 0.2 |  |
+| xval-smallsignal | 0 | 7.1 |  |
+| xval-general | 0 | 8.5 |  |
 | route-corpus | 0 | 0.1 | engine only, Python backend |
-| route-analytic | 0 | 0.1 | engine only, Python backend |
+| route-analytic | 0 | 0.2 | engine only, Python backend |
 | route-periodic | 0 | 0.1 | engine only, Python backend |
 | route-device | 0 | 0.0 | engine only, Python backend |
 | route-writer | 0 | 0.0 | engine only, Python backend |
-| route-general | 0 | 2.5 | engine only, Python backend |
-| threeway | 0 | 2.5 | exit 1 = a case not passed |
+| route-general | 0 | 6.6 | engine only, Python backend |
+| threeway | 0 | 5.6 | exit 1 = a case not passed |
 | element-tests | 0 | 0.0 | engine-only closed forms |
 | acceptance-test | 0 | 0.0 | the verdict function on hand-made cases |
-| judge | 0 | 0.1 |  |
+| judge | 0 | 0.4 |  |
 
 ## xval corpus, per case (a case takes its worst quantity)
 
@@ -40,8 +40,8 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | device | 3 | 3 | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | writer | 2 | 2 | 2 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | smallsignal | 2 | 0 | 2 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
-| general | 14 | 14 | 13 | 13 | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| total | 94 | 92 | 93 | 93 | 90 | 1 | 0 | 0 | 2 | 0 | 0 | 1 | 0 |
+| general | 14 | 14 | 13 | 14 | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
+| total | 94 | 92 | 93 | 94 | 90 | 1 | 0 | 0 | 2 | 0 | 0 | 1 | 0 |
 
 ## xval corpus, per quantity
 
@@ -105,14 +105,14 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | digital_buck_adc |  | 8.476309331474505 | 8.476309331550855 | 8.47609029252 +- 0.000157 | 8.47630899991 +- 8.48e-06 | 8.47630933152 +- 8.76e-12 | 3.32e-07 | 0.000375 | IN |
 | pcm_buck | 0.15723402181657395 | 0.1572340221249564 | 0.1572340219026418 | 0.169988927751 +- 0.0239 | 0.157233999857 +- 3.22e-06 | 0.157234021816 +- 8.99e-12 | 3.08e-10 | 0.0366 | IN |
 | pwm_natural | 0.6674373755548556 | 0.6674373755621136 | 0.6674373755621136 | 0.667396051739 +- 0.000157 | 0.667437399983 +- 9.88e-07 | 0.667437375554 +- 1.03e-12 | 7.26e-12 | 0.000198 | IN |
-| pwm_regular | 0.6781248383362305 | 0.6781248383458278 | 0.6781248383458278 | 0.678126250094 +- 2.5e-05 | 0.678124799984 +- 9.88e-07 | 0.678124838336 +- 9.92e-13 | 9.6e-12 | 2.64e-05 | IN |
+| pwm_regular | 0.6781248383362305 | 0.6781248383458278 | 0.6781248383458278 | 0.678126250094 +- 2.5e-05 | 0.678124799983 +- 9.88e-07 | 0.678124838336 +- 9.92e-13 | 9.6e-12 | 2.64e-05 | IN |
 | scr_r_load | 99.9900009999 | 99.99000099989998 | 99.99000099989998 | 99.9900009999 +- 3e-09 | 99.98999 +- 0.0001 | 99.9900009999 +- 1e-10 | 2.84e-14 | 0.000111 | IN |
 | scr_rl_load |  | 5.4692406314036415 | 5.4692406314036415 | 5.46916925488 +- 0.000118 | 5.46923999999 +- 5.75e-06 | 5.4692406314 +- 5.75e-12 | 6.31e-07 | 0.000188 | IN |
 | triac_dimmer | -80.8936100764871 | -80.89361007648711 | -80.89361007648711 | -80.8936100772 +- 3e-09 | -80.8936000007 +- 0.0001 | -80.8936100765 +- 1e-10 | 1.42e-14 | 0.00011 | IN |
 | relay_contact | 4.960349832031633 | 4.960349831999543 | 4.960349831999543 | 4.96030089892 +- 8.37e-05 | 4.96035 +- 4.96e-06 | 4.96034983203 +- 4.97e-12 | 3.21e-11 | 0.000133 | IN |
 | logic_counter_oneshot | 0.011893774487706711 | 0.011893774487706728 | 0.011893774487706728 | 0.011893719842 +- 3.26e-07 | 0.0118937700002 +- 2.64e-07 | 0.0118937744877 +- 2.64e-13 | 1.73e-17 | 3.81e-07 | IN |
 | logic_deadtime | -0.4997705741999206 | -0.4997705741999206 | -0.4997705741999206 | -0.499770932606 +- 1.97e-06 | -0.4997706 +- 5e-07 | -0.4997705742 +- 5.04e-13 | 0 | 2.33e-06 | IN |
-| coupled_near_unity | 0.6967347459600441 | 0.696734745943622 | 0.6967347459341221 | 0.696734746701 +- 4.47e-09 | 0.6967347 +- 6.97e-07 | not run | 1.64e-11 | 7.43e-07 | IN |
+| coupled_near_unity | 0.6967347459600441 | 0.696734745943622 | 0.6967347459341221 | 0.696734746701 +- 4.47e-09 | 0.6967347 +- 6.97e-07 | 0.696734745955 +- 8.64e-13 | 1.64e-11 | 7.43e-07 | IN |
 | reset_integrator | 0.45 | 0.44999999999999823 | 0.44999999999999823 | 0.450005923699 +- 1.17e-05 | 0.44999999999 +- 1.2e-06 | 0.45 +- 1.22e-12 | 1.78e-15 | 1.77e-05 | IN |
 | reset_integrator_start_edge | 0.65 | 0.6500000000000009 | 0.6500000000000009 | 0.650005923691 +- 1.17e-05 | 0.649999999989 +- 1.2e-06 | 0.65 +- 1.2e-12 | 8.88e-16 | 1.77e-05 | IN |
 | seg_pwlr_sweep | 0.3980099502487563 | 0.39800995024875613 | 0.39800995024875613 | 0.398009950246 +- 5.97e-11 | 0.398009999998 +- 1.99e-06 | 0.398009950249 +- 1.99e-12 | 1.67e-16 | 2.04e-06 | IN |
@@ -146,11 +146,11 @@ Deviations relative to the largest |trace| of the signal (complex quantities: dB
 
 | case | references | quantities |
 |---|---|---|
+| analytic/biased-rc-drop-2pow-32 | ngspice,plecs | 3 |
+| analytic/bridge-filter-rc-1.5 | ngspice,plecs | 12 |
 | analytic/diode-rectangular-recovery | ngspice,simplis | 2 |
-| analytic/llc-above-np | ngspice,plecs | 1 |
 | analytic/multiplier-charge-domain-ratio-200 | plecs,simplis | 1 |
 | device/diode-rectangular-recovery | ngspice,simplis | 2 |
-| general/g2-cap-across-sine | ngspice,simplis | 16 |
 | general/g6a-sffm-rc | ngspice,plecs | 11 |
 | writer/arbitrary-ac-list | ngspice,plecs | 1 |
 
