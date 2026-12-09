@@ -1780,6 +1780,48 @@ struct InstantArming {
     }
 };
 
+// the comparator bits from their inputs in configuration a at z where an input contradicts its bit by more than the
+// guard's event tolerance: a comparator without delay takes the level now, a delayed one gets its write scheduled
+// (unless pending); returns the event ids of the triggers that act (python: integrate.reread_comparators)
+static std::vector<EventId> reread_comparators(const DiscreteNet& d, const std::vector<TriggerDef>& triggers,
+                                               const Alg& a, const double* z, std::vector<int32_t>& gv, double t,
+                                               std::vector<PendingAction>& pending,
+                                               std::vector<std::pair<double, double>>& dlog,
+                                               const std::vector<double>* delay_grad, const double* viq, int32_t N) {
+    const int32_t nr = a.Cev.rows;
+    std::vector<double> S(nr), fl(nr), tol(nr);
+    for (int32_t i = 0; i < nr; ++i) {
+        S[i] = abs_dot_n(N, a.Cabs.row(i), z);
+        fl[i] = viq ? CIRCUIT_SCALE_FLOOR * viq[a.ev_sk[i]] : 0.0;
+    }
+    if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tol.data());
+    std::vector<double> margin(triggers.size(), 0.0);
+    for (size_t i = 0; i < a.ev_id.size(); ++i)
+        if (a.ev_id[i].kind == EV_TRIG) margin[static_cast<size_t>(a.ev_id[i].el)] = tol[i];
+    std::vector<int32_t> nv = gv;
+    std::vector<EventId> out;
+    if (!d.comparator_levels(triggers, a, z, nv, &margin)) return out;
+    for (size_t k = 0; k < d.comparators.size(); ++k) {
+        const int32_t bit = d.comparators[k];
+        if (nv[bit] == gv[bit]) continue;
+        const int32_t idx = nv[bit] == 1 ? static_cast<int32_t>(2 * k) : static_cast<int32_t>(2 * k + 1);
+        const auto& tr = triggers[static_cast<size_t>(idx)];
+        const EventId fid{EV_TRIG, idx, tr.direction > 0 ? 1 : -1};
+        if (tr.delay > 0.0) {
+            bool have = false;
+            for (const auto& p : pending) if (p.gate == bit && p.value == nv[bit]) have = true;
+            if (have) continue;
+            pending.push_back(PendingAction{t + tr.delay, bit, nv[bit], delay_grad != nullptr,
+                                            delay_grad ? *delay_grad : std::vector<double>{}});
+            dlog.emplace_back(t, t + tr.delay);
+        } else {
+            gv[bit] = nv[bit];
+        }
+        out.push_back(fid);
+    }
+    return out;
+}
+
 static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_sensed_gates(
     const CompiledNet& net, ConfigurationCache& cache,
     const ResolutionPolicy& policy, double time_tol, const StateScales& scales,
@@ -1791,7 +1833,8 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
     const std::vector<double>* delay_grad_or_null,
     const double* z_left_or_null = nullptr,
     const LogicHook* logic = nullptr,
-    const std::vector<int32_t>* gv_left = nullptr) {
+    const std::vector<int32_t>* gv_left = nullptr,
+    const std::vector<int32_t>* gv_start = nullptr) {
     // z_left: the state before a scheduled jump of z itself (a source event); the left values are the
     // guards of 'before' at z_left and the jump is judged also when the configuration does not change
     // (python: integrate.settle_sensed_gates z_left).  gv_left: the bits before the scheduled changes of the
@@ -1808,6 +1851,9 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
     std::vector<EventId> fired;
     std::shared_ptr<const Alg> before = before_in;
     ConfigKey key = key_in;
+    // the state the instant started from (python: key0, gv0; gv_start: the bits before the instant)
+    const ConfigKey key0 = before_in->key;
+    const std::vector<int32_t> gv0 = gv_start ? *gv_start : (gv_left ? *gv_left : gv);
     std::vector<uint8_t> armed;
     if (armed_in_or_null) armed = *armed_in_or_null;
 
@@ -1927,6 +1973,48 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
                                     make_scheduled_key(net, key, gv.data()));
     }
 
+    if (logic && !logic->d->comparators.empty() && (jumped || key != key0)) {
+        // the comparators read their inputs in the configuration the instant settled on (event iteration on the
+        // relations); back at the state the instant started from: refused (python: settle_sensed_gates)
+        std::set<std::pair<std::vector<int32_t>, std::vector<int32_t>>> seen;
+        seen.insert({key0.vals, gv0});
+        for (;;) {
+            auto a_ = cache.lookup(key);
+            std::vector<int32_t> gv_b = gv;
+            std::vector<EventId> changed = reread_comparators(*logic->d, triggers, *a_, z, gv, t, pending, dlog,
+                                                              delay_grad_or_null, viq, N);
+            if (changed.empty()) break;
+            fired.insert(fired.end(), changed.begin(), changed.end());
+            logic->d->settle(t, gv_b, gv, pending, dlog, delay_grad_or_null, *logic->clocked, *logic->withdrawn);
+            key = resolve_configuration(net, cache, policy, time_tol, viq, z, make_scheduled_key(net, key, gv.data()));
+            if (!seen.insert({key.vals, gv}).second) {
+                std::set<std::string> names;
+                for (const auto& e : changed) {
+                    const std::string& nm = triggers[e.el].name;
+                    const size_t dot = nm.rfind('.');
+                    names.insert(dot == std::string::npos ? nm : nm.substr(0, dot));
+                }
+                std::ostringstream os;
+                os << "inconsistent instant at t = " << pyfmt::g(t, 12) << " s: the comparator ";
+                bool first_n = true;
+                for (const auto& nm : names) { os << (first_n ? "" : ", ") << nm; first_n = false; }
+                os << " reads an input that the switching it commands moves across its threshold by a jump, and no "
+                      "configuration of the instant agrees with its bit (an algebraic loop through the switching; with "
+                      "a delay the loop oscillates and its limit depends on the delay): give the comparator a delay or "
+                      "hysteresis, or sense a quantity that does not jump with the switching";
+                throw PwlException(PWL_ERR_CHATTERING, os.str());
+            }
+            auto ak = cache.lookup(key);
+            const int32_t nk = ak->Cev.rows;
+            std::vector<double> vk(nk), Sk(nk), flk, tk(nk);
+            if (nk > 0) bl.gemv(false, nk, N, 1.0, ak->Cev.ptr(), z, 0.0, vk.data());
+            for (int32_t i = 0; i < nk; ++i) Sk[i] = abs_dot_n(N, ak->Cabs.row(i), z);
+            floor_vec(*ak, flk);
+            if (nk > 0) compute_event_tolerance(nk, Sk.data(), flk.data(), nullptr, tk.data());
+            armed.assign(static_cast<size_t>(nk), 0);
+            for (int32_t i = 0; i < nk; ++i) armed[i] = vk[i] < -tk[i] ? 1 : 0;
+        }
+    }
     if (!fired.empty() && !pending.empty()) {
         std::stable_sort(pending.begin(), pending.end(),
                          [](const PendingAction& a, const PendingAction& b) { return a.t < b.t; });
@@ -3787,7 +3875,7 @@ RunOutput run_core(
                     } clr1{interval_state.has_bracket};
                     return settle_sensed_gates(net, cache, interval_state.resolution, tol_t, scales, a, key_new, gv,
                                                z.data(), t, triggers, pending, dlog, &armed_post, nullptr, nullptr,
-                                               hook_ptr);
+                                               hook_ptr, nullptr, &gv_old);
                 }();
                 key_new = std::move(settled_k);
 

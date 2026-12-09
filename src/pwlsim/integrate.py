@@ -695,6 +695,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     if disc is not None:
         def logic(t_, prev_, gv_, pending_, dlog_, grad_):
             disc.settle(t_, prev_, gv_, pending_, dlog_, grad_, deferred, withdrawn)
+        logic.disc = disc               # settle_sensed_gates re-reads the comparators at the instant
 
         def flush(t_, key_, z_, Jz_, rec_, dtau, armed_=None, z_gen_left=None):
             # the register writes of the blocks clocked at t_ (deferred by the settlements of the instant);
@@ -1840,7 +1841,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
         # functions that cross at this event are actions of the event, not jumps of a sensed value
         armed = ev.armed & ~ev.crossed
         key_new, sensed, _ = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, (armed, floor),
-                                                 logic=logic)
+                                                 logic=logic, gv_start=gv_old)
     finally:
         interval_state.bracket = None
     if any(triggers[el].delay > 0.0 for _, el, _ in sensed) and Jz is not None:
@@ -2092,7 +2093,7 @@ def _below(values, tol, rates):
 
 
 def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arming, delay_gradient=None,
-                        z_left=None, logic=None, gv_left=None):
+                        z_left=None, logic=None, gv_left=None, gv_start=None):
     """Resolve directed jumps of sensed outputs at a fixed storage state.
 
     z_left: the state before a scheduled jump of z itself (a source event: generator states re-anchored,
@@ -2107,7 +2108,8 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
     counts with the sign of its exact derivative. A guard of an intermediate
     configuration of a cascade at one instant arms when its value there is below its event tolerance.
     logic(t, gv_before, gv, pending, dlog, gradient): the settlement of the logic network after the trigger writes
-    of each round (None: no discrete layer).  gv_left: the bits before the scheduled changes of the instant (its
+    of each round (None: no discrete layer).  gv_start: the bits before the instant (the state it started from, for
+    the comparators' re-read; default the bits at the call).  gv_left: the bits before the scheduled changes of the instant (its
     clock edges and delayed writes, already in gv): the first settlement of the logic network acts on them together
     with the comparators judged across the jump.
     Returns the key, the event ids of the triggers that fired and the arming of the guards of the
@@ -2116,6 +2118,8 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
     visited = set()
     armed, floor = arming
     history = armed is not None
+    key0 = before.key
+    gv0 = np.array(gv_start if gv_start is not None else (gv if gv_left is None else gv_left), copy=True)
     jumped = z_left is not None
     bits_in = gv_left is not None and not np.array_equal(gv_left, gv)
     if not triggers or (key == before.key and not jumped):
@@ -2192,9 +2196,67 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
         if np.array_equal(gv, gv_before):
             break
         key = ops.resolve(z, ops.scheduled_key(key, gv))
+    disc_ = getattr(logic, 'disc', None)
+    if disc_ is not None and disc_.comparators and (jumped or key != key0):
+        # the comparators read their inputs in the configuration the instant settled on (event iteration on the
+        # relations, as Modelica does): a switching that moves a comparator's own input across its threshold by a
+        # jump (a comparator on the current of the switch it commands) changes its bit at this instant, and the
+        # logic settles again, until the bits agree with their inputs.  Back at the state the instant started from,
+        # no configuration of the instant is consistent: refused
+        seen = {(tuple(key0), gv0.tobytes())}
+        while True:
+            a_ = ops.configuration(key)
+            gv_b = gv.copy()
+            changed = reread_comparators(disc_, triggers, a_, z, gv, t, pending, dlog, delay_gradient, floor)
+            if not changed:
+                break
+            fired.extend(changed)
+            if logic is not None:
+                logic(t, gv_b, gv, pending, dlog, delay_gradient)
+            key = ops.resolve(z, ops.scheduled_key(key, gv))
+            state = (tuple(key), gv.tobytes())
+            if state in seen:
+                names = ', '.join(sorted(set(triggers[f_[1]].name.rsplit('.', 1)[0] for f_ in changed)))
+                raise ChatteringError(
+                    'inconsistent instant at t = %.12g s: the comparator %s reads an input that the switching it '
+                    'commands moves across its threshold by a jump, and no configuration of the instant agrees with '
+                    'its bit (an algebraic loop through the switching; with a delay the loop oscillates and its limit '
+                    'depends on the delay): give the comparator a delay or hysteresis, or sense a quantity that does '
+                    'not jump with the switching' % (t, names))
+            seen.add(state)
+            a_ = ops.configuration(key)
+            armed = (a_.Cev @ z) < -event_tolerance(a_.Cabs @ np.abs(z), floor(a_), None)
     if fired and pending:
         pending.sort(key=lambda item: item[0])
     return key, fired, armed
+
+
+def reread_comparators(disc, triggers, a, z, gv, t, pending, dlog, delay_gradient, floor):
+    """the comparator bits from their inputs in configuration a at z, where an input contradicts its bit by more than
+    the guard's event tolerance (a comparator on its threshold keeps its bit): a comparator without delay takes the
+    level now, a delayed one gets its write scheduled (unless it is pending); returns the event ids of the triggers
+    that act"""
+    tol = event_tolerance(a.Cabs @ np.abs(z), floor(a), None)
+    row = {e_[1]: i_ for e_, i_ in a.ev_row.items() if e_[0] == EV_TRIG}
+    new = gv.copy()
+    if not disc.comparator_levels(triggers, a, z, new, tol=lambda i_: tol[row[i_]] if i_ in row else 0.0):
+        return []
+    out = []
+    for k, bit in enumerate(disc.comparators):
+        if new[bit] == gv[bit]:
+            continue
+        idx = 2 * k if new[bit] == 1 else 2 * k + 1
+        tr = triggers[idx]
+        fid = (EV_TRIG, idx, 1 if tr.direction > 0 else -1)
+        if tr.delay > 0.0:
+            if any(p_[1] == bit and p_[2] == new[bit] for p_ in pending):
+                continue
+            pending.append((t + tr.delay, bit, int(new[bit]), delay_gradient))
+            dlog.append((t, t + tr.delay))
+        else:
+            gv[bit] = new[bit]
+        out.append(fid)
+    return out
 
 
 SOURCE_JUMP_REPORT_RTOL = 1e-12   # (diag) a constraint residual above this relative size at a source step is reported

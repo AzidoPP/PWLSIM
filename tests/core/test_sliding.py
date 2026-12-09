@@ -335,6 +335,44 @@ def test_two_surfaces():
           'single run, backends agree (%.1e)' % d)
 
 
+def test_comparator_on_switch_current():
+    """a comparator on the current of the switch it commands (S1.i): its input jumps to zero when it turns the switch
+    off.  Clock low at the crossing (5.14 us): the instant settles with the bit read from the input (0), the latch
+    stays reset until the next clock edge -- a split run equals the single run.  Clock high at the crossing (the second
+    period, 10.06 us): the bit read from the input sets the latch again, which turns the switch on, whose current
+    sets the bit -- no configuration of the instant agrees with the bit: refused as an inconsistent instant, by the
+    transient and the steady state alike, on both backends"""
+    for be in ('python', 'cpp'):
+        c = P.Circuit()
+        c.V('Vin', 'in', '0', VIN)
+        c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
+        c.D('D1', '0', 'sw', 0.0, 0.0, float('inf'))
+        c.L('L1', 'sw', 'o', L)
+        c.C('C1', 'o', '0', C)
+        c.R('R1', 'o', '0', R)
+        c.Clock('ck', T, duty=0.5)
+        c.Comparator('pk', 'S1.i', I)
+        c.Latch('q', 'ck', 'pk', dominant='reset')
+        sim = P.Simulator(c, T, {}, backend=be)
+        r = sim.transient(9e-6, nsamp=2)
+        gates = list(sim.net.gate_names)
+        assert int(np.asarray(r.final_gv)[gates.index('pk')]) == 0, (be, r.final_gv)
+        r1 = sim.transient(7e-6, nsamp=2)
+        r1b = sim.transient(5.2e-6, nsamp=2)
+        r2 = sim.transient(7e-6, t0=5.2e-6, x0=r1b.x1, key0=r1b.final_key, gv0=r1b.final_gv,
+                           pending0=r1b.final_pending, suppress0=r1b.final_suppress, nsamp=2)
+        assert float(np.max(np.abs(np.asarray(r2.x1) - np.asarray(r1.x1)))) <= 1e-12 * VIN, (be, r1.x1, r2.x1)
+        for call in (lambda: sim.transient(2e-5, nsamp=2), lambda: sim.steady_state()):
+            try:
+                call()
+            except P.ChatteringError as e:
+                assert 'inconsistent instant' in str(e) and 'pk' in str(e), (be, e)
+            else:
+                raise AssertionError('%s: the inconsistent instant was accepted' % be)
+    print('[PASS] comparator on its own switch current: bit read from its input at the instant, inconsistent instant '
+          'refused, both backends')
+
+
 def test_mode_algebra():
     """the k-surface sliding flow (pwlsim.sliding.SlidingMode) on two independent one-state loops x_i' = +a_i (side
     A_i) or -b_i (side B_i) with surfaces x_i = 1: the shares are lam_i = a_i / (a_i + b_i), the weights of the four
@@ -453,7 +491,8 @@ def test_outputs_inside_segment():
 def main():
     failed = 0
     for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
-                 test_continued_start_comparator, test_split_runs, test_mode_algebra, test_two_surfaces,
+                 test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
+                 test_mode_algebra, test_two_surfaces,
                  test_outputs_inside_segment):
         try:
             test()
