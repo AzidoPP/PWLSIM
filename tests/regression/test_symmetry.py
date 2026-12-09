@@ -83,7 +83,8 @@ def floors(rf, ralt, exprs):
 
 
 def compare(tag, rf, rs, exprs, fl):
-    """symmetric vs full-period solution: every quantity within max(2e-9, 3 x its grid floor);
+    """symmetric vs full-period solution: every quantity within max(2e-9, 3 x its floor) (the grid floor and the
+    event-location floor of either solve);
     x(0) within max(5e-8, 3 x floor) of the state scales"""
     names, sc = state_scale(rf)
     err = np.abs(rs.x0 - rf.x0) / sc
@@ -144,6 +145,18 @@ def solve_pair(tag, ckt, T, gates, sym_kw, exprs, vin2=40.0):
         alt2.append(ra2)
     fl = floors(rf, alt1, exprs)
     fl2 = floors(rf2, alt2, exprs)
+    # event-location floors: each solve against itself with its events located 100 times finer (an output with a
+    # steep slope at an event, e.g. the rectifier current at a C_oss breakpoint, moves by more than bisect_rtol)
+    for (sim, kw), (r, r2, _, _, _) in zip(((sim_f, {}), (sim_s, dict(symmetry=True))), out):
+        sim.bisect_rtol = r.info['bisect_rtol'] / 100
+        e1 = sim.steady_state(x0=r.x0, key0=r.key_start, tol=1e-11, **kw)
+        ckt.set('Vin', vin2)
+        e2 = sim.steady_state(x0=r2.x0, key0=r2.key_start, tol=1e-11, **kw)
+        ckt.set('Vin', 48.0)
+        del sim.bisect_rtol
+        for f_, ref_, fine_ in ((fl, r, e1), (fl2, r2, e2)):
+            for k_, v_ in floors(ref_, [fine_], exprs).items():
+                f_[k_] = max(f_[k_], v_)
     compare(tag, rf, rs, exprs, fl)
     compare(tag + ' (V_in %g V, warm)' % vin2, rf2, rs2, exprs, fl2)
     # simulated time: Newton iterations over T/2 (+ one full recording period)
