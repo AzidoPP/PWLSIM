@@ -21,7 +21,14 @@ Methods and bars:
 * PLECS, ngspice: transient from the engine's orbit with all tones at once (TONES x F0, no tone on another tone's
   image), Fourier coefficients over whole F0 periods after SETTLE periods; two refinement levels, bar 2 x change plus
   the settling change (last two F0 windows).
-* time_fra: the engine's held-sine injection, one tone at a time (rtol 1e-7).
+* time_fra: the engine's held-sine injection, one tone at a time; 61 and 127 held steps per tone cycle.
+Measured (tones 0.5 .. 25 kHz; the engine route equals the closed form of tests/smallsignal/test_digital_buck.py to
+3e-15): digital probe: SIMPLIS within its print (1e-6), PLECS's amplitude limit within 3e-4 (at 2 mV per tone its
+ratio moves by up to 2.8e-3, proportional to the amplitude; the engine's own finite-amplitude time_fra stays within
+1e-5), time_fra within 1e-5; analog probe: PLECS within 4e-6, SIMPLIS-AC within 0.47 degree and 4e-4 in magnitude
+(its accuracy envelope), time_fra within 1e-2 (the held injection steps fold onto f through the sampler: its bar).
+ngspice stops with 'timestep too small' in the comparator switch at a carrier reset (edges 2e-5 T and 1e-3 T, with
+and without hysteresis, gear and trapezoidal): no ngspice value.
 
 usage: python -B -m tests.xval.sampled_loop [--tools simplis,plecs,ngspice,time_fra] [--probe analog|digital|both]
 """
@@ -44,9 +51,10 @@ F0 = 500.0                                # tone grid: TONES x F0 (F0 = 1 / (200
 TONES = (1, 4, 10, 25, 40, 50)
 AMPLITUDE = 2e-3                          # V per tone
 SETTLE, MEASURE = 4, 2                    # F0 periods
+NGSPICE_VH = 1e-6
 
 
-def deck_text(analog=(), digital=()):
+def deck_text(analog=(), digital=(), hysteresis=0.):
     """the deck; analog / digital: tone amplitudes per TONES entry for Vi / Ve (empty: DC 0)"""
     def source(name, a, b, tones):
         if not len(tones):
@@ -69,7 +77,7 @@ def deck_text(analog=(), digital=()):
         "Ae ZOH e 0 en ack",
         "Ex x 0 VALUE={V(dn)+V(en)}",
         f"Vcar car 0 PWL(0 0 {T!r} 1) R=0",
-        "Aq COMP x car", "Aqn NOT aq",
+        f"Aq COMP x car VH={hysteresis!r}", "Aqn NOT aq",
         f".period {T!r}"])
 
 
@@ -140,34 +148,50 @@ def windows():
 
 
 # ------------------------------------------------------------------------------------------------ tools
-def _deck(probe):
+def _deck(probe, hysteresis=0.):
     import pwlx.netlist as N
     tones = [AMPLITUDE] * len(TONES)
-    text = deck_text(analog=tones if probe == "analog" else (), digital=tones if probe == "digital" else ())
+    text = deck_text(analog=tones if probe == "analog" else (), digital=tones if probe == "digital" else (),
+                     hysteresis=hysteresis)
     tb = windows()[1]
     return N.elaborate(N.parse(text + f"\n.tran {tb!r}"))
 
 
-def _initial(orbit, deck):
-    """.ic lines: the engine's orbit start for the storage states (the tools settle the registers themselves)"""
+def _initial(orbit, text):
+    """the engine's orbit start as the element initial conditions of L1 and C1 (the tools settle the registers
+    themselves)"""
     names = orbit.sim.net.x_names
     x = orbit.x0
-    return [f".ic I(l1)={x[names.index('l1.i')]!r} V(out)={x[names.index('c1.v')]!r}"]
+    for card, value in (("l1", x[names.index("l1.i")]), ("c1", x[names.index("c1.v")])):
+        text, n = re.subn(r"(?m)^(%s .*) IC=\S+$" % card, lambda m: f"{m[1]} IC={value!r}", text)
+        if n != 1:
+            raise ValueError(f"no initial condition of {card} in the ngspice deck")
+    return text
 
 
 def ngspice_run(exe, folder, probe, level, orbit, timeout=600.):
     import pwlx.netlist as N
     from .probes import readouts
     from . import solvers
-    d = _deck(probe)
+    # ngspice's comparator switch without hysteresis stops at the first carrier reset ('timestep too small'): a
+    # hysteresis of NGSPICE_VH (of the 1 V carrier) moves the turn-off by NGSPICE_VH T, a duty offset of that size
+    d = _deck(probe, NGSPICE_VH)
     names = ("v(out)", "v(sense)", "v(dn)", "v(x)")
     exported, probes = readouts(d, names)
-    text = N.write_ngspice(exported, clock_edge_fraction=2e-5 / 2 ** level)
-    text = text.replace("\n.end", "\n" + "\n".join(_initial(orbit, d)) + "\n.end", 1)
+    # finite clock and carrier edges: 2e-5 T stops ngspice's comparator switch on the carrier reset; the turn-on
+    # inside a reset of width w moves with the command (w dx): the edge width is halved per level
+    text = N.write_ngspice(exported, clock_edge_fraction=1e-3 / 2 ** level)
+    text = _initial(orbit, text)
     ta, tb, tp = windows()
-    tab = solvers.ngspice(exe, folder, text, probes, step=T / 512 / 2 ** level, end=tb, start=tp, level=level,
-                          active=True, timeout=timeout)
-    return {"t": tab.t, **tab.y}
+    errors = []
+    for method in ("gear", "trap"):            # the xval rule: gear, then a trapezoidal retry
+        try:
+            tab = solvers.ngspice(exe, folder / method, text, probes, step=T / 512 / 2 ** level, end=tb, start=tp,
+                                  level=level, active=True, timeout=timeout, method=method)
+            return {"t": tab.t, **tab.y}
+        except ValueError as exc:
+            errors.append(f"{method}: {str(exc)[:200]}")
+    raise ValueError("; ".join(errors))
 
 
 def plecs_run(session, folder, probe, level, orbit, timeout=600.):
