@@ -118,11 +118,19 @@ def phasors(t, y, f, ta, tb):
     return np.array(out)
 
 
+def sequence(t, y, f, ta, tb):
+    """component at f of the samples of a held waveform: its values in the middle of each clock period of [ta, tb]
+    (away from the writes, so the side a tool prints at a write instant does not matter)"""
+    tk = ta + (np.arange(int(round((tb - ta)/T))) + .5)*T
+    yk = np.interp(tk, np.asarray(t, float), np.asarray(y, float))
+    return np.array([2*np.mean(yk*np.exp(-2j*np.pi*fk*(tk - .5*T))) for fk in np.atleast_1d(f)])
+
+
 def ratio(tab, probe, ta, tb):
     f = frequencies()
     if probe == "analog":
         return -phasors(tab["t"], tab["v(out)"], f, ta, tb) / phasors(tab["t"], tab["v(sense)"], f, ta, tb)
-    return -phasors(tab["t"], tab["v(dn)"], f, ta, tb) / phasors(tab["t"], tab["v(x)"], f, ta, tb)
+    return -sequence(tab["t"], tab["v(dn)"], f, ta, tb) / sequence(tab["t"], tab["v(x)"], f, ta, tb)
 
 
 def windows():
@@ -164,7 +172,8 @@ def ngspice_run(exe, folder, probe, level, orbit, timeout=600.):
 
 def plecs_run(session, folder, probe, level, orbit, timeout=600.):
     from .plecs_model import SETTINGS, build_model
-    levels = ({"reltol": 1e-10, "abstol": 1e-12, "steps": 256}, {"reltol": 1e-11, "abstol": 1e-13, "steps": 512})
+    levels = ({"reltol": 1e-10, "abstol": 1e-12, "steps": 256}, {"reltol": 1e-11, "abstol": 1e-13, "steps": 512},
+              {"reltol": 1e-12, "abstol": 1e-14, "steps": 1024})
     cfg = levels[level]
     ta, tb, tp = windows()
     names = ("v(out)", "v(sense)", "v(dn)", "v(x)")
@@ -217,11 +226,13 @@ def time_fra_run(probe, orbit, steps, rtol=1e-8):
     import pwlx.netlist as N
     from pwlx.analysis.core import time_fra
     from pwlx.smallsignal._engine_access import start_state
-    sim = N.simulator(N.elaborate(N.parse(deck_text())), steps=32)
     src, (ret, drv) = ("vi", ("v(out)", "v(sense)")) if probe == "analog" else ("ve", ("v(dn)", "v(x)"))
     gains = {}
     x0 = start_state(orbit)
     for out in (ret, drv):
+        # a fresh simulator per call: time_fra restores every source to its offset on exit, which removes the law of
+        # the carrier source
+        sim = N.simulator(N.elaborate(N.parse(deck_text())), steps=32)
         r = time_fra(sim, frequencies(), source=src, output=out, amplitude=AMPLITUDE, cycles=2,
                      samples_per_cycle=steps, initial=x0, rtol=rtol)
         gains[out] = r.gain
@@ -247,11 +258,22 @@ def tool_values(tool, handle, folder, probe, orbit):
         fine = time_fra_run(probe, orbit, 127)
         return fine, 2*abs(fine - coarse), "61 / 127 held steps per tone cycle"
     runner = {"ngspice": ngspice_run, "plecs": plecs_run}[tool]
-    coarse, _ = _transient_ratio(runner, handle, folder / tool, probe, orbit, 0)
-    fine, settle = _transient_ratio(runner, handle, folder / tool, probe, orbit, 1)
+    first = 1 if tool == "plecs" else 0             # PLECS: max step T/512 and T/1024
+    global AMPLITUDE
+    full = AMPLITUDE
+    coarse, _ = _transient_ratio(runner, handle, folder / tool, probe, orbit, first)
+    fine, settle = _transient_ratio(runner, handle, folder / tool, probe, orbit, first + 1)
+    # the amplitude ladder: a tool whose ratio moves with the injection amplitude (first order) gives its limit
+    AMPLITUDE = full/10
+    try:
+        small, _ = _transient_ratio(runner, handle, folder / (tool + "_small"), probe, orbit, first + 1)
+    finally:
+        AMPLITUDE = full
+    limit = small - (fine - small)/9
     note = ("two levels (change " + " ".join(f"{x:.1e}" for x in abs(fine/coarse - 1)) + "); settling over one F0 "
-            "period (" + " ".join(f"{x:.1e}" for x in abs(fine/settle - 1)) + ")")
-    return fine, 2*abs(fine - coarse) + abs(fine - settle), note
+            "period (" + " ".join(f"{x:.1e}" for x in abs(fine/settle - 1)) + "); amplitude A and A/10, limit "
+            "correction (" + " ".join(f"{x:.1e}" for x in abs(limit/small - 1)) + ")")
+    return limit, 2*abs(fine - coarse) + abs(fine - settle) + abs(limit - small), note
 
 
 def main():
@@ -263,7 +285,9 @@ def main():
     ap.add_argument("--probe", default="both")
     ap.add_argument("--work", default=None)
     ap.add_argument("--backends", default="cpp,python", help="engine backend, then its second route")
+    ap.add_argument("--amplitude", type=float, default=AMPLITUDE, help="V per tone of the transient injections")
     a = ap.parse_args()
+    globals()["AMPLITUDE"] = a.amplitude
     backends = a.backends.split(",")
     orbit, pred = engine(backends[0])
     _, route = engine(backends[-1])
