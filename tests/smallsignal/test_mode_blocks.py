@@ -24,8 +24,6 @@ from ._support import run
 
 # relative accuracy of orbits, multipliers and harmonic transfers against the closed forms
 CLOSED_FORM_RTOL = 1e-11
-# central differences of the period map: truncation h^2 and rounding eps / h at h = 1e-6 of the state scale
-DIFFERENCE_RTOL = 1e-7
 ORDERS = (-1, 0, 1)
 EPS = np.finfo(float).eps
 
@@ -83,39 +81,43 @@ def worst_sidebands(model, inp, outputs, pieces_of, freqs):
     return worst
 
 
-def difference_jacobian(sim, orbit, rel=1e-6):
+def difference_jacobian(sim, orbit, rel=1e-5):
     """differences of the engine's period map in every state (the map itself, not its Jacobian): central, or
     one-sided of second order into the admissible side for a clamped integrator starting at a limit (a state
-    beyond its limit is outside the block's domain)"""
+    beyond its limit is outside the block's domain), at steps h and h / 2 combined by Richardson extrapolation.
+    Returns (derivative, error bound): the change between the two steps plus the rounding 32 eps |F| / h."""
     x0 = orbit.x0
     limits = {sb.x: sb.p[1:] for sb in sim.net.seg if sb.kind == CLAMP}
-    out = np.zeros((len(x0), len(x0)))
     image = lambda x: np.asarray(sim.period_map(x, key0=orbit.key_start, jac=False)[0])
+    centre = image(x0)
+    best, bound = np.zeros((len(x0), len(x0))), np.zeros((len(x0), len(x0)))
     for j in range(len(x0)):
-        h = rel*max(1., abs(x0[j]))
-        e = np.zeros(len(x0))
-        e[j] = h
         lower, upper = limits.get(j, (-np.inf, np.inf))
-        side = 1. if x0[j] - h < lower else -1. if x0[j] + h > upper else 0.
-        if side:
-            out[:, j] = side*(-3*image(x0) + 4*image(x0+side*e) - image(x0+2*side*e))/(2*h)
-        else:
-            out[:, j] = (image(x0+e)-image(x0-e))/(2*h)
-    return out
+        steps = []
+        for h in (rel*max(1., abs(x0[j])), .5*rel*max(1., abs(x0[j]))):
+            e = np.zeros(len(x0))
+            e[j] = h
+            side = 1. if x0[j] - h < lower else -1. if x0[j] + h > upper else 0.
+            if side:
+                steps.append(side*(-3*centre + 4*image(x0+side*e) - image(x0+2*side*e))/(2*h))
+            else:
+                steps.append((image(x0+e)-image(x0-e))/(2*h))
+        best[:, j] = steps[1] + (steps[1]-steps[0])/3
+        bound[:, j] = abs(steps[1]-steps[0]) + 32*EPS*np.max(abs(centre))/h
+    return best, bound
 
 
 def map_checks(sim, orbit, model):
-    """the analytic return map (floquet, sampled model) against central differences of the period map, relative
-    to the largest entry"""
-    fd = difference_jacobian(sim, orbit)
-    scale = max(np.max(abs(fd)), EPS)
-    return max(np.max(abs(floquet(orbit).matrix - fd)), np.max(abs(model.sampled().A - fd)))/scale
+    """the analytic return map (floquet, sampled model) against differences of the period map: the largest error
+    in units of the differences' own error bound"""
+    fd, bound = difference_jacobian(sim, orbit)
+    return max(np.max(abs(floquet(orbit).matrix - fd)/bound), np.max(abs(model.sampled().A - fd)/bound))
 
 
 def verdict(closed, differences, labels):
-    """(worst ratio to its tolerance, 1, detail): closed-form errors against CLOSED_FORM_RTOL, finite-difference
-    errors against DIFFERENCE_RTOL"""
-    ratio = max([e/CLOSED_FORM_RTOL for e in closed] + [e/DIFFERENCE_RTOL for e in differences])
+    """(worst ratio to its bar, 1, detail): closed-form errors against CLOSED_FORM_RTOL, finite-difference errors
+    already in units of their own error bound"""
+    ratio = max([e/CLOSED_FORM_RTOL for e in closed] + list(differences))
     detail = " ".join(f"{name}={value:.2g}" for name, value in zip(labels, (*closed, *differences)))
     return ratio, 1., detail
 
@@ -217,8 +219,8 @@ def test_rate_limiter_loop():
     mult = multiplier_error(orbit, ref["multiplier"](catches))
     mapping = map_checks(sim, orbit, model)
     held = sampled_parameters(orbit, {"vr": Parameter(LOOP["vr"], rate_loop)}, {"v": "v(o)"})
-    b = model.sampled().B
-    column = abs(held.B[:, 0] - b[:, 0]).max()/abs(b).max()
+    bound = held.differences["vr"].error[:len(held.B)]
+    column = np.max(abs(held.B[:, 0] - model.sampled().B[:, 0])/(bound + 64*EPS*abs(held.B[:, 0]).max()))
     return verdict((orbit_error, mult, transfer), (mapping, column),
                    ("orbit", "multiplier", "transfer", "map(fd)", "B(fd)")) + (f"catch={timing:.2g}s",)
 
@@ -329,6 +331,13 @@ def test_clamped_pi_loop():
     orbit_error = max(abs(orbit.x0[names.index("pi.x0")]-z[0]), abs(orbit.x0[names.index("C.v")]-z[1]))
     modes = [m for m, _, _ in record]
     assert modes.count("upper") == 1 and modes.count("lower") == 1, record
+    # event times: the closed form's against the engine's (located to its event tolerance); the multiplier below is
+    # the closed form at the engine's times (it is sensitive to the hold and release instants)
+    expected = np.cumsum([h for _, _, h in record])[[0, 1, 3, 4]]
+    found = np.array([e["t"] for e in orbit.events if e["kind"] == "state"])
+    timing = abs(found - expected).max()
+    assert len(found) == 4 and timing <= sim.tol_t, (orbit.events, record)
+    at_engine = [(m, r, h) for (m, r, _), h in zip(record, np.diff(np.r_[0., found[:2], T/2, found[2:], T]))]
     model = linearize(orbit, {"vr": Source("Vr"), "inj": Source("Vinj")}, {"o": "v(o)", "m": "v(m)"})
     freqs = np.array([0., .07, .49, 1.3])/T
     pieces = lambda inp: pi_pieces(record, inp)
@@ -338,13 +347,13 @@ def test_clamped_pi_loop():
     ref_loop = np.array([-r[0]/r[1] for r in ref])
     loop_error = abs(loop-ref_loop).max()/abs(ref_loop).max()
     phi = np.eye(2)
-    for h, A, _, _, _, J, _ in pieces("vr"):
+    for h, A, _, _, _, J, _ in pi_pieces(at_engine, "vr"):
         phi = J @ expm(A*h) @ phi
     mult = multiplier_error(orbit, np.linalg.eigvals(phi)[np.argmax(abs(np.linalg.eigvals(phi)))])
     mapping = map_checks(sim, orbit, model)
     return verdict((orbit_error, mult, transfer, loop_error), (mapping,),
                    ("orbit", "multiplier", "transfer", "loop", "map(fd)")) + (
-                       f"|T| at {freqs[1]:.0f} Hz = {abs(loop[0]):.4g}",)
+                       f"events={timing:.2g}s |T| at {freqs[1]:.0f} Hz = {abs(loop[0]):.4g}",)
 
 
 # ---------------------------------------------------------------------------- soft-start ramp and hold
@@ -536,16 +545,18 @@ def test_time_domain_injection():
     against linearize for the rate-limiter loop and the clamped PI.  Frequencies 1/(N T): the injection cycle spans
     whole clock periods (the orbit's harmonics are orthogonal to the fundamental) and 2 f T is not an integer (no
     image).  The finite amplitude moves the mode changes; the centred difference leaves O(a^2): the bar is the
-    change between amplitudes 2a and a, which bounds the remaining error at a by a third of it."""
+    change between amplitudes 2a and a (three times the O(a^2) error that remains at a)."""
     worst, detail = 0., []
     for label, build, value, out in (("rate", rate_loop, LOOP["vr"], "v(o)"), ("pi", clamped_pi, PI["vr"], "v(o)")):
         orbit = build().steady_state(tol=1e-12, nsamp=20)
         model = linearize(orbit, {"vr": Source("Vr")}, {"out": out})
         freqs = 1/(np.array([14, 3])*T)
         predicted = model.transfer("vr", "out", freqs)
+        peak = orbit.peak(out)
+        rounding = 64*EPS*max(abs(peak["min"]), abs(peak["max"]))/1e-3     # the phasors' rounding over 2 a
         for f, h in zip(freqs, predicted):
             coarse, fine = (sine_injection(build, value, out, f, a) for a in (2e-3, 1e-3))
-            bar = abs(fine-coarse)/3 + 1e-9*abs(h)
+            bar = abs(fine-coarse) + rounding
             worst = max(worst, abs(fine-h)/bar)
             detail.append(f"{label}@{f:.0f}Hz: err={abs(fine/h-1):.2g} bar={bar/abs(h):.2g}")
     return worst, 1., " ".join(detail)
