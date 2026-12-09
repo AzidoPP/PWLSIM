@@ -5,6 +5,13 @@ transients, exact integrals, AC, continuation, sweeps; Python backend and a C++ 
 netlists and their ngspice / SIMPLIS writers, the SIMPLIS bridge, control, analysis, small signal, statistics, sweeps,
 analytic references, tool locations).
 
+## Branches
+
+| Branch | Content |
+|---|---|
+| `main` | the released engine; use this one |
+| `next` | development; may change at any time and carries the open items listed in `STATUS.md` |
+
 ## Layout
 
 | Path | Content |
