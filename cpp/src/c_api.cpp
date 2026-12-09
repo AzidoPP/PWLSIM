@@ -709,6 +709,13 @@ struct PublicRunGuard {
         rs.density_abort.clear();
     }
 };
+// the guard ids of a trigger named in continuation data: the rows its direction creates (python:
+// integrate.suppressed_triggers)
+void push_trigger_ids(const std::vector<pwlsim::TriggerDef>& triggers, int32_t ti, std::vector<pwlsim::EventId>& out) {
+    const int32_t dir = (ti >= 0 && ti < static_cast<int32_t>(triggers.size())) ? triggers[ti].direction : 0;
+    if (dir >= 0) out.push_back({pwlsim::EV_TRIG, ti, 1});
+    if (dir <= 0) out.push_back({pwlsim::EV_TRIG, ti, -1});
+}
 } // namespace
 
 extern "C" {
@@ -1483,9 +1490,7 @@ int32_t pwl_engine_run_raw_ex(
         std::vector<pwlsim::EventId> sp0;
         if (num_supp0 > 0 && supp0_trig_idx) {
             for (int32_t i = 0; i < num_supp0; ++i) {
-                int32_t ti = supp0_trig_idx[i];
-                sp0.push_back({pwlsim::EV_TRIG, ti, 1});
-                sp0.push_back({pwlsim::EV_TRIG, ti, -1});
+                push_trigger_ids(eng->triggers, supp0_trig_idx[i], sp0);
             }
         }
         auto out = pwlsim::run_core(
@@ -1765,9 +1770,7 @@ int32_t pwl_engine_run_recorded_ex(
         std::vector<pwlsim::EventId> sp0;
         if (num_supp0 > 0 && supp0_trig_idx) {
             for (int32_t i = 0; i < num_supp0; ++i) {
-                int32_t ti = supp0_trig_idx[i];
-                sp0.push_back({pwlsim::EV_TRIG, ti, 1});
-                sp0.push_back({pwlsim::EV_TRIG, ti, -1});
+                push_trigger_ids(eng->triggers, supp0_trig_idx[i], sp0);
             }
         }
 
@@ -2470,7 +2473,9 @@ int32_t pwl_result_events_data(
 // ============================================================================
 namespace {
 
-pwlsim::PeriodicOptions unpack_periodic_opts(const pwlsim::CompiledNet& net, const PwlPeriodicOptions* p) {
+
+pwlsim::PeriodicOptions unpack_periodic_opts(const pwlsim::CompiledNet& net, const std::vector<pwlsim::TriggerDef>& triggers,
+                                             const PwlPeriodicOptions* p) {
     pwlsim::PeriodicOptions o;
     if (!p) return o;
     o.tol = p->tol;
@@ -2513,9 +2518,7 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const pwlsim::CompiledNet& net, con
     }
     if (p->num_suppress0 > 0 && p->supp0_trig_idx) {
         for (int32_t i = 0; i < p->num_suppress0; ++i) {
-            int32_t ti = p->supp0_trig_idx[i];
-            o.suppress0.push_back({pwlsim::EV_TRIG, ti, 1});
-            o.suppress0.push_back({pwlsim::EV_TRIG, ti, -1});
+            push_trigger_ids(triggers, p->supp0_trig_idx[i], o.suppress0);
         }
     }
     return o;
@@ -3000,7 +3003,7 @@ int32_t pwl_engine_steady_state(
     return wrap_eng(eng, [&]() -> int32_t {
         PublicRunGuard guard(eng->run_state);
         const auto& net = *eng->net;
-        auto popts = unpack_periodic_opts(net, popts_in);
+        auto popts = unpack_periodic_opts(net, eng->triggers, popts_in);
         auto out = pwlsim::solve_driven_orbit(
             net, eng->cache, eng->triggers, eng->timing, eng->run_opts,
             eng->u_vec.empty() ? net.u0.data() : eng->u_vec.data(),
@@ -3038,7 +3041,7 @@ int32_t pwl_engine_steady_state_autonomous(
     return wrap_eng(eng, [&]() -> int32_t {
         PublicRunGuard guard(eng->run_state);
         const auto& net = *eng->net;
-        auto popts = unpack_periodic_opts(net, popts_in);
+        auto popts = unpack_periodic_opts(net, eng->triggers, popts_in);
         std::string sname = section_name ? std::string(section_name) : std::string();
         auto out = pwlsim::solve_section_orbit(
             net, eng->cache, eng->triggers, eng->timing, eng->run_opts,

@@ -481,15 +481,18 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         finally:
             tracked.maximum = saved
         sig = (op['pattern'], tuple(kn), np.asarray(gn, np.int8).tobytes(), tuple(psn))
+        # the image of XX under the map (its residual added back, as driven_difference_jacobian)
+        img = np.asarray(XX, float) + np.concatenate([Fx + (op['x_start'] - np.asarray(XX, float)[:n]),
+                                                      Ft if Ft is not None else np.zeros(len(XX) - n)])
         if not jac_ or op['jac_bad'] or Ft is None or any(p_[3] is None for p_ in pe):
-            return sig, None
+            return sig, None, img
         Jx = op['Jz'][:n]
         if sym is not None:
             Jx = St @ Jx
         rows = [Jx]
         if pe:
             rows.append(np.array([p_[3] for p_ in pe]).reshape(len(pe), len(XX)))
-        return sig, np.vstack(rows)
+        return sig, np.vstack(rows), img
 
     def stability(oo):
         """classify_orbit of the evaluation oo (once per evaluation)"""
@@ -760,12 +763,13 @@ def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, s
         finally:
             tracked.maximum = saved
         sig = (op['pattern'], tuple(kn), np.asarray(gn, np.int8).tobytes(), tuple(psn))
+        img = np.asarray(Xe, float) if psn == tuple(o['pss']) else None
         if not jac_ or op['jac_bad'] or psn != tuple(o['pss']) or any(p_[3] is None for p_ in pe):
-            return sig, None
+            return sig, None, img
         rows = [op['Jz'][:n]]
         if pe:
             rows.append(np.array([p_[3] for p_ in pe]).reshape(len(pe), len(XX)))
-        return sig, np.vstack(rows)
+        return sig, np.vstack(rows), img
 
     exact = not o['jac_bad'] and all(p_[3] is not None for p_ in o['pe'])
     try:
@@ -1171,6 +1175,17 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
             tau = tb - ta
             if tau <= 0.0 or a.Cev.shape[0] == 0:
                 continue
+            # the interval opens at the run start, a scheduled instant or a state event; at a state event the crossed
+            # guards and their partners (the same function with the opposite sign) sit on zero by construction
+            prev_ent = next((p_ for p_ in reversed(log[:k]) if p_[0] != 'contact'), None)
+            start_after_instant = prev_ent is None or (prev_ent[0] in ('instant', 'event') and
+                                                       (prev_ent[1] if prev_ent[0] == 'instant' else prev_ent[2]) == ta)
+            crossed_rows = []
+            if prev_ent is not None and prev_ent[0] == 'event':
+                for r_ in prev_ent[5]:
+                    fid_ = prev_ent[1].ev_id[r_]
+                    if fid_ in a.ev_row:
+                        crossed_rows.append(np.asarray(a.Cev[a.ev_row[fid_]], float))
             h = tau / BORDER_SAMPLES
             E = expm(a.M * h)
             Z = [np.asarray(za, float)]
@@ -1179,10 +1194,14 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
             G = np.array(Z) @ np.asarray(a.Cev, float).T          # (samples, guards)
             for j in range(G.shape[1]):
                 g = G[:, j]
-                if np.any(np.sign(g[1:]) != np.sign(g[:-1])):
+                c = np.asarray(a.Cev[j], float)
+                # a value at the start within the resolution band of zero that falls at once is a touch there, not a
+                # crossing
+                tol0 = RESOLUTION_RELATIVE_TOLERANCE * float(np.abs(c) @ np.abs(Z[0]))
+                touch0 = abs(g[0]) <= tol0 and g[1] < 0.0
+                if np.any(np.sign(g[2:]) != np.sign(g[1:-1])) or (np.sign(g[1]) != np.sign(g[0]) and not touch0):
                     continue                                       # it crosses: an event of the run
                 kmax = int(np.argmax(g))
-                c = np.asarray(a.Cev[j], float)
                 if kmax == BORDER_SAMPLES and g[-1] < 0.0:
                     # the largest value at the interval's end (a scheduled instant or a state event of another guard):
                     # margin -g(t_b), gradient c Phi(tau) Jz_a plus, at a state event, g' grad t_b
@@ -1196,6 +1215,16 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                     if tg is not None:
                         grad = grad + float(c @ (a.M @ Z[-1])) * tg
                     add(-float(g[-1]), grad)
+                    continue
+                if kmax == 0 and (g[0] < 0.0 or touch0) and start_after_instant and \
+                        not any(np.array_equal(c, cr) or np.array_equal(c, -cr) for cr in crossed_rows):
+                    # the largest value at the start of an interval (the run start, a scheduled instant, a state event
+                    # whose guards it is not): the jump of the instant lands the guard short of zero by -g(t_a); a
+                    # perturbation that lifts it makes the instant fire the trigger (a jump crossing).  Margin -g(t_a),
+                    # gradient c Jz_a
+                    if -g[0] > BORDER_END_SCREEN * rho * float(np.abs(c) @ np.abs(Z[0])):
+                        continue
+                    add(max(-float(g[0]), 0.0), c @ Jza[:, :ncols])
                     continue
                 if kmax == 0 or kmax == BORDER_SAMPLES:
                     continue                                       # no interior approach
@@ -1300,15 +1329,43 @@ def border_candidates_at_start(guards, n, sc, generators):
     return out
 
 
+BORDER_FD_RATIO = 256.0          # side_difference_jacobian: step = the probe's offset / this (far inside the side)
+
+
+def side_difference_jacobian(probe, Xb, sig_b, offset, S):
+    """the one-sided Jacobian of the map at the probe Xb inside a side (pattern sig_b) by central differences in every
+    unknown, steps h = offset / BORDER_FD_RATIO and h / 2 (offset: the probe radius per unknown, rho x its scale),
+    Richardson-combined: (J, resolution) with the resolution the
+    largest scaled difference of the two step sizes; None when a difference run fails or leaves the side's pattern
+    (probe(X', False) -> (signature, J, image) or None)"""
+    N_ = len(Xb)
+    off = np.abs(np.asarray(offset, float)[:N_])
+    Js = []
+    for div in (BORDER_FD_RATIO, 2.0 * BORDER_FD_RATIO):
+        J = np.zeros((N_, N_))
+        for j in range(N_):
+            h = off[j] / div
+            e = np.zeros(N_)
+            e[j] = h
+            p, m = probe(Xb + e, False), probe(Xb - e, False)
+            if p is None or m is None or p[0] != sig_b or m[0] != sig_b or len(p) < 3 or p[2] is None or m[2] is None:
+                return None
+            J[:, j] = (np.asarray(p[2], float) - np.asarray(m[2], float)) / (2.0 * h)
+        Js.append(J)
+    Sc = np.asarray(S, float)[:N_]
+    J = (4.0 * Js[1] - Js[0]) / 3.0
+    r = float(np.max(np.abs((Js[1] - Js[0]) * (Sc[None, :] / Sc[:, None]))))
+    return J, r
+
+
 def orbit_acceptable(fl):
     """whether a plain solve may return an orbit of this stability report: stable or neutral; on a border
-    ('grazing': one-sided derivatives that differ beyond their resolution) exactly when every side is stable or
-    neutral, undetermined or inadmissible (a side with a growing direction is left by arbitrarily small
-    perturbations on that side; an undetermined side -- no one-sided Jacobian there, e.g. a pending action whose
-    timing the probe changes -- gives no evidence of growth and does not decide; an inadmissible side has no start
-    state to leave by)"""
+    ('grazing': one-sided derivatives that differ beyond their resolution) exactly when every side is stable,
+    neutral or inadmissible (a side with a growing direction is left by arbitrarily small perturbations on that
+    side; an inadmissible side has no start state to leave by).  An undetermined side -- no one-sided derivative even
+    by differences -- gives no evidence either way: not acceptable"""
     if fl['stability'] == 'grazing':
-        return all(s_['stability'] in ('stable', 'neutral', 'undetermined', 'inadmissible') for s_ in fl['sides'])
+        return all(s_['stability'] in ('stable', 'neutral', 'inadmissible') for s_ in fl['sides'])
     return fl['stability'] != 'unstable'
 
 
@@ -1410,10 +1467,18 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
             J = np.asarray(J0, float)        # the realized side: its exact monodromy at the orbit
             res.append(0.0)
         elif outer is None or inner is None or outer[1] is None or inner[1] is None:
-            sides.append(dict(side=side, stability='undetermined', mu_max=float('nan'), mu_top=[], singular=False))
-            Js.append(None)
-            res.append(float('inf'))
-            continue
+            # no exact Jacobian on this side (a delayed action whose timing the probe moves, a tangent guard): the
+            # one-sided derivative by central differences around a probe inside the side, with steps far inside its
+            # distance to the border; 'undetermined' when no difference stays in the side's pattern
+            base, f_ = (outer, 1.0) if outer is not None else (inner, 1.0 / BORDER_INNER_RATIO)
+            fd = side_difference_jacobian(probe, X + side * f_ * d, base[0], f_ * rho * np.asarray(S, float), S)
+            if fd is None:
+                sides.append(dict(side=side, stability='undetermined', mu_max=float('nan'), mu_top=[], singular=False))
+                Js.append(None)
+                res.append(float('inf'))
+                continue
+            J, r_fd = fd
+            res.append(r_fd)
         else:
             Jo, Ji = np.asarray(outer[1], float), np.asarray(inner[1], float)
             if outer[0] == inner[0]:

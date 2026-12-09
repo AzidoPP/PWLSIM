@@ -350,10 +350,101 @@ def test_edge_and_start_borders():
     print('[PASS] edge and start borders: ' + '; '.join(out))
 
 
+def jump_circuit(d, backend, delay=0.0):
+    """a border at the very start of an interval: S1 (gate on [0, T/2]) charges C (10 uF) through R1 1 k, Rd 1 k
+    discharges it; S3 (gate on [0.6 T, T)) connects node a to b (Rb 10 k): v(b) jumps from 0 to v(a) at 0.6 T, where
+    v(a) falls.  A comparator on v(b) (threshold v_a(0.6 T) of the orbit without it, x (1 + d); propagation delay
+    'delay') closes S4, which charges node a from 100 V through 36 k: the added charge grows with the margin, the map
+    of the margin has slope ~0.86 without the firing and ~3.3 with it (an unstable side).  v_a(0.6 T) in closed form:
+    the orbit of the switched RC without the comparator"""
+    T, R1, Rd, Rb, Cv, V = 1e-3, 1e3, 1e3, 1e4, 1e-5, 10.0
+    tau_on = R1 * Rd / (R1 + Rd) * Cv
+    vinf = V * Rd / (R1 + Rd)
+    tau_h = (Rd * Rb / (Rd + Rb)) * Cv
+    # v at the period start: v0 -> on for T/2 -> off (Rd) for 0.1 T -> off with Rb for 0.4 T -> v0
+    a_on, a_1, a_2 = np.exp(-0.5 * T / tau_on), np.exp(-0.1 * T / (Rd * Cv)), np.exp(-0.4 * T / tau_h)
+    v0 = vinf * (1 - a_on) * a_1 * a_2 / (1 - a_on * a_1 * a_2)
+    v_te = (vinf + (v0 - vinf) * a_on) * a_1
+    c = P.Circuit()
+    c.V('Vin', 'in', '0', V)
+    c.SW('S1', 'in', 'x', 0.0, INF, 'g')
+    c.R('R1', 'x', 'a', R1)
+    c.C('C', 'a', '0', Cv)
+    c.R('Rd', 'a', '0', Rd)
+    c.SW('S3', 'a', 'b', 0.0, INF, 'h')
+    c.R('Rb', 'b', '0', Rb)
+    c.Comparator('cmp', 'v(b)', v_te * (1.0 + d), delay=delay)
+    c.V('Vc', 'vc', '0', 100.0)
+    c.SW('S4', 'vc', 'k', 0.0, INF, 'cmp')
+    c.R('Rc', 'k', 'a', 36e3)
+    return P.Simulator(c, T, {'g': [(0.0, 0.5 * T)], 'h': [(0.6 * T, T)]}, backend=backend)
+
+
+def test_jump_border():
+    """an orbit whose comparator input jumps onto its threshold at a scheduled instant (the border at the very start
+    of an interval): within the probe reach (d = 0, 1e-12, 1e-9) its sides are found, one of them unstable
+    (multiplier ~3.3), and the plain steady state refuses it; with a propagation delay of 1 us the sides have no
+    exact Jacobian and are determined by differences (the firing side ~1.49, the same as a finite-difference map of
+    the transient), with the same verdict; 1e-6 above, no border in reach: the
+    stable orbit without the firing (multiplier 0.857)"""
+    out = []
+    for be in BACKENDS:
+        for delay in (0.0, 1e-6):
+            for d in (0.0, 1e-12, 1e-9):
+                fl = jump_circuit(d, be, delay).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
+                sides = fl.get('sides') or []
+                assert fl['stability'] == 'grazing' and len(sides) == 2, (be, delay, d, fl)
+                mus = sorted(s['mu_max'] for s in sides)
+                lo, hi = (3.0, 3.6) if delay == 0.0 else (1.3, 1.7)
+                assert 0.8 < mus[0] < 0.9 and lo < mus[1] < hi, (be, delay, d, fl)
+                try:
+                    jump_circuit(d, be, delay).steady_state(tol=1e-10)
+                except P.UnstableOrbitError:
+                    pass
+                else:
+                    raise AssertionError('%s delay %g d %g: an orbit with an unstable side was accepted' % (be, delay, d))
+                out.append('%s %g %g sides %.4g / %.4g' % (be, delay, d, mus[0], mus[1]))
+        fl = jump_circuit(1e-6, be).steady_state(tol=1e-10).info['floquet']
+        assert fl['stability'] == 'stable' and not fl.get('sides') and abs(fl['mu_max'] - 0.857272) <= 1e-5, (be, fl)
+    print('[PASS] jump borders: ' + '; '.join(out))
+
+
+def test_side_rules():
+    """the side rules of the border test on a one-dimensional map with a border at 0 (periodic.classify_orbit with
+    its probe): G = 0.5 x on the right (no exact Jacobian there: determined by differences, stable) and 2 x on the left
+    (exact, unstable): 'grazing' with an unstable side, not acceptable.  A right side whose difference runs leave its
+    pattern: 'undetermined', not acceptable.  A left side whose Jacobian runs fail: 'inadmissible', the orbit acceptable
+    on its determined stable side"""
+    from pwlsim import periodic as PD
+    sc, tol = np.ones(1), 1e-10
+    report = lambda J: PD.floquet_report(np.asarray(J, float), sc, 1)
+
+    def probe_for(left_fails=False, fine_right=False):
+        def probe(XX, jac):
+            x = float(XX[0])
+            if x < 0.0:
+                if left_fails and jac:
+                    return None
+                return 'L', np.array([[2.0]]) if jac else None, np.array([2.0 * x])
+            sig = ('R', int(x / (PD.BORDER_PROBE_TOLERANCES * tol / 1e4))) if fine_right else 'R'
+            return sig, None, np.array([0.5 * x])
+        return probe
+    out = {}
+    for name, kw in (('plain', {}), ('undetermined', dict(fine_right=True)), ('inadmissible', dict(left_fails=True))):
+        probe = probe_for(**kw)
+        fl = PD.classify_orbit(np.array([[0.5]]), False, False, probe(np.zeros(1), False)[0], np.zeros(1), 1, sc, tol,
+                               report, probe)
+        out[name] = (fl['stability'], sorted(s['stability'] for s in fl.get('sides', [])), PD.orbit_acceptable(fl))
+    assert out['plain'] == ('grazing', ['stable', 'unstable'], False), out
+    assert out['undetermined'] == ('grazing', ['undetermined', 'unstable'], False), out
+    assert out['inadmissible'] == ('stable', ['inadmissible', 'stable'], True), out
+    print('[PASS] side rules: %s' % out)
+
+
 def main():
     failed = 0
     for test in (test_saltation_against_differences, test_grazing_orbit, test_touch_borders,
-                 test_edge_and_start_borders):
+                 test_edge_and_start_borders, test_jump_border, test_side_rules):
         try:
             test()
         except AssertionError as e:

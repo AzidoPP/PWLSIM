@@ -43,6 +43,7 @@ void floquet_report(const FloquetSummary& f, PeriodicInfo& info);
 // python periodic: the border test of an orbit (classify_orbit)
 constexpr double BORDER_PROBE_TOLERANCES = 64.0;
 constexpr double BORDER_INNER_RATIO = 16.0;
+constexpr double BORDER_FD_RATIO = 256.0;      // one-sided differences: step = the probe's offset / this
 constexpr double BORDER_SINGULAR_GROWTH = 2.0;
 constexpr double BORDER_EQUAL_RTOL = 1e-6;
 
@@ -250,6 +251,23 @@ std::vector<BorderCandidate> border_candidates(
             const double tau = tb - e.t;
             const Alg& a = *e.a;
             if (!(tau > 0.0) || a.Cev.rows == 0) continue;
+            // the interval opens at the run start, a scheduled instant or a state event; at a state event the crossed
+            // guards and their partners sit on zero by construction (python border_candidates)
+            const RunState::BorderEntry* prev_ent = nullptr;
+            for (size_t q = k; q-- > 0;) {
+                if (log[q].kind == 2) continue;
+                prev_ent = &log[q];
+                break;
+            }
+            const bool start_after_instant = !prev_ent || ((prev_ent->kind == 3 || prev_ent->kind == 1) && prev_ent->t == e.t);
+            std::vector<const double*> crossed_rows;
+            if (prev_ent && prev_ent->kind == 1) {
+                for (int32_t r_ : prev_ent->rows) {
+                    const EventId& fid_ = prev_ent->a->ev_id[static_cast<size_t>(r_)];
+                    for (size_t q = 0; q < a.ev_id.size(); ++q)
+                        if (a.ev_id[q] == fid_) crossed_rows.push_back(a.Cev.row(static_cast<int32_t>(q)));
+                }
+            }
             const int32_t N = a.Cev.cols;
             const Matrix M = full_M(a, N);
             const double h = tau / BORDER_SAMPLES;
@@ -260,9 +278,17 @@ std::vector<BorderCandidate> border_candidates(
                 const double* c = a.Cev.row(j);
                 std::vector<double> g(Z.size());
                 for (size_t s = 0; s < Z.size(); ++s) g[s] = dotv(c, Z[s]);
+                // python border_candidates: a value at the start within the resolution band of zero that falls at once
+                // is a touch there, not a crossing
+                double s0 = 0.0;
+                for (int32_t q = 0; q < N; ++q) s0 += std::abs(c[q]) * std::abs(Z[0][q]);
+                const double tol0 = RESOLUTION_RELATIVE_TOLERANCE * s0;
+                const bool touch0 = std::abs(g[0]) <= tol0 && g[1] < 0.0;
+                auto sgn = [](double x) { return (x > 0.0) - (x < 0.0); };
                 bool crosses = false;
-                for (size_t s = 1; s < g.size() && !crosses; ++s)
-                    if ((g[s] > 0.0) != (g[s - 1] > 0.0) || (g[s] < 0.0) != (g[s - 1] < 0.0)) crosses = true;
+                for (size_t s = 2; s < g.size() && !crosses; ++s)
+                    if (sgn(g[s]) != sgn(g[s - 1])) crosses = true;
+                if (!crosses && sgn(g[1]) != sgn(g[0]) && !touch0) crosses = true;
                 if (crosses) continue;
                 size_t kmax = 0;
                 for (size_t s = 1; s < g.size(); ++s) if (g[s] > g[kmax]) kmax = s;
@@ -290,6 +316,22 @@ std::vector<BorderCandidate> border_candidates(
                         for (size_t q = 0; q < grad.size() && q < tg.size(); ++q) grad[q] += gd * tg[q];
                     }
                     add(-g.back(), grad);
+                    continue;
+                }
+                bool own_crossing = false;
+                for (const double* cr : crossed_rows) {
+                    bool same = true, opp = true;
+                    for (int32_t q = 0; q < N && (same || opp); ++q) {
+                        if (c[q] != cr[q]) same = false;
+                        if (c[q] != -cr[q]) opp = false;
+                    }
+                    if (same || opp) own_crossing = true;
+                }
+                if (kmax == 0 && (g[0] < 0.0 || touch0) && start_after_instant && !own_crossing) {
+                    // python border_candidates: the largest value at the start of an interval a scheduled instant (or
+                    // the run start) opens: margin -g(t_a), gradient c Jz_a
+                    if (-g[0] > BORDER_END_SCREEN * rho * s0) continue;
+                    add(std::max(-g[0], 0.0), row_times(c, e.Jz));
                     continue;
                 }
                 if (kmax == 0 || kmax == g.size() - 1) continue;
@@ -460,8 +502,8 @@ std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::p
 bool orbit_acceptable(const FloquetSummary& f) {
     if (f.stability == "grazing") {
         for (const auto& s_ : f.sides) {
-            if (s_.stability != "stable" && s_.stability != "neutral" && s_.stability != "undetermined" &&
-                s_.stability != "inadmissible") return false;
+            // an undetermined side (no one-sided derivative even by differences) gives no evidence: not acceptable
+            if (s_.stability != "stable" && s_.stability != "neutral" && s_.stability != "inadmissible") return false;
         }
         return true;
     }
@@ -495,6 +537,8 @@ struct BorderProbe {
     Sig sig;
     bool has_J = false;
     Matrix J;
+    bool has_G = false;           // the image of the probed point under the map (side_difference_jacobian)
+    std::vector<double> G;
 };
 
 // python periodic.classify_orbit
@@ -613,10 +657,40 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
             J = J0;                          // the realized side: its exact monodromy at the orbit
             res[k] = 0.0;
         } else if (!outer.ok || !inner.ok || !outer.has_J || !inner.has_J) {
-            si.stability = "undetermined";
-            si.mu_max = std::numeric_limits<double>::quiet_NaN();
-            sides.push_back(si);
-            continue;
+            // no exact Jacobian on this side: the one-sided derivative by central differences around a probe inside
+            // the side (python classify_orbit, side_difference_jacobian); 'undetermined' when no difference stays in
+            // the side's pattern
+            const double f_ = outer.ok ? 1.0 : 1.0 / BORDER_INNER_RATIO;
+            const Sig& sig_b = outer.ok ? outer.sig : inner.sig;
+            const std::vector<double> Xb = shifted(side * f_);
+            Matrix Jh[2];
+            bool fd_ok = true;
+            for (int32_t s_ = 0; s_ < 2 && fd_ok; ++s_) {
+                const double div = s_ == 0 ? BORDER_FD_RATIO : 2.0 * BORDER_FD_RATIO;
+                Jh[s_] = Matrix(N_, N_, 0.0);
+                for (int32_t j = 0; j < N_ && fd_ok; ++j) {
+                    const double h = f_ * rho * std::abs(sc[j]) / div;
+                    std::vector<double> Xp = Xb, Xm = Xb;
+                    Xp[j] += h;
+                    Xm[j] -= h;
+                    const BorderProbe<Sig> p = probe(Xp, false), m = probe(Xm, false);
+                    if (!p.ok || !m.ok || !(p.sig == sig_b) || !(m.sig == sig_b) || !p.has_G || !m.has_G) {
+                        fd_ok = false;
+                        break;
+                    }
+                    for (int32_t i = 0; i < N_; ++i) Jh[s_](i, j) = (p.G[i] - m.G[i]) / (2.0 * h);
+                }
+            }
+            if (!fd_ok) {
+                si.stability = "undetermined";
+                si.mu_max = std::numeric_limits<double>::quiet_NaN();
+                sides.push_back(si);
+                continue;
+            }
+            J = Matrix(N_, N_, 0.0);
+            for (int32_t i = 0; i < N_; ++i)
+                for (int32_t j = 0; j < N_; ++j) J(i, j) = (4.0 * Jh[1](i, j) - Jh[0](i, j)) / 3.0;
+            res[k] = scaled_diff(Jh[1], Jh[0]);
         } else if (outer.sig == inner.sig) {
             const double go = scaled_max(outer.J), gi = scaled_max(inner.J);
             if (gi > BORDER_SINGULAR_GROWTH * std::max(go, 1.0)) {
@@ -1741,6 +1815,14 @@ struct DrivenCtx {
         scales.maximum = saved;
         out.ok = true;
         out.sig = BorderSig{op.pattern, kn, gn, psn};
+        {
+            // the image of XX under the map (its residual added back, as fd_jac)
+            const size_t NX = XX.size();
+            out.G = XX;
+            for (int32_t i = 0; i < n; ++i) out.G[i] += Fx[i] + (op.x_start[i] - XX[i]);
+            for (size_t i = static_cast<size_t>(n); i < NX; ++i) out.G[i] += has_Ft ? Ft[i - n] : 0.0;
+            out.has_G = true;
+        }
         bool grads = true;
         for (const auto& pa : pe) {
             if (!pa.has_dtdx || pa.dtdx.size() != XX.size()) grads = false;
@@ -4387,6 +4469,10 @@ PeriodicOutput solve_section_core(
             scales.maximum = saved;
             out.ok = true;
             out.sig = BorderSig{op.pattern, kn, gn, psn};
+            if (psn == o.pss) {
+                out.G = Xe;
+                out.has_G = true;
+            }
             bool grads = true;
             for (const auto& pa : pe) if (!pa.has_dtdx || pa.dtdx.size() != XX.size()) grads = false;
             if (!jac_ || op.jac_bad || psn != o.pss || !grads) return out;
