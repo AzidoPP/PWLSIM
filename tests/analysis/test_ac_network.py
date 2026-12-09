@@ -260,7 +260,17 @@ def test_mode_blocks_and_keys():
         key = sim.consistent_key(np.r_[np.zeros(sim.net.n), sim.source_vector()], (0,) * sim.net.nkey)
         close('PWLMap slope at %g' % x, P.ac_analysis(c, F, drive={'E': 1.0}, key=key).value('M.y0'),
               np.full(len(F), slope))
-    print('PASS mode blocks (free / held, tracking / slewing), PWLMap segments by key')
+    # flux-defined inductor at i0 = 1.5 A: the incremental inductance of its segment (1 H), in parallel with R
+    c = P.Circuit()
+    c.I('J', '0', 'p', 0.0)
+    c.R('R', 'p', '0', 3.0)
+    c.LQ('Lq', 'p', '0', [-2.0, -1.0, 0.0, 1.0, 2.0], [-3.0, -2.5, 0.0, 2.5, 3.5], i0=1.5)
+    sim = P.Simulator(c, 1e-3)
+    key = sim.consistent_key(np.r_[sim.net.x0_default, sim.source_vector()], (0,) * sim.net.nkey)
+    fl = np.geomspace(0.01, 10.0, 7)
+    sl = 2j * np.pi * fl
+    close('LQ incremental inductance', P.ac_analysis(c, fl, drive={'J': 1.0}, key=key).v('p'), 3.0 * sl / (3.0 + sl))
+    print('PASS mode blocks (free / held, tracking / slewing), PWLMap and LQ segments by key')
 
 
 def op_circuit():
