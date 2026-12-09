@@ -67,6 +67,7 @@ def relation(sim, alg):
         # (I - R_TT) is regular in every configuration the engine builds (a loop of gain 1 is refused there)
         solved = np.linalg.solve(loop, np.column_stack([coupling, rows[:, n:]]))
         projection[list(xs), :] = solved[:, :n]
+        projection[np.ix_(list(xs), list(held))] = 0.      # an input read from a held block: its deviation is 0
         feedthrough[list(xs), :] = solved[:, n:]
     return ModeRelation(projection, feedthrough, held, xs)
 
@@ -82,6 +83,22 @@ def tracking_lift(rel, lift, drive):
     if xs:
         out[xs] = rel.projection[xs] @ (lift + out) + rel.feedthrough[xs] @ drive - lift[xs]
     return out
+
+
+def settled(net, key, labels, target):
+    """every label is a mode event whose block already has its mode of `target` in configuration key: the instant
+    that resolved key took the block there (a clamped integrator at its limit is held from its position), so the
+    action has no displacement of its own and its variation is the projection of the configuration entered"""
+    if not labels:
+        return False
+    names = [sb.name for sb in getattr(net, "seg", None) or ()]
+    for kind, name in labels:
+        if kind not in EVENT_NAMES or name not in names:
+            return False
+        j = net.moff + names.index(name)
+        if key[j] != target[j]:
+            return False
+    return True
 
 
 def project_jump(rel, size, state, increment, *inputs):

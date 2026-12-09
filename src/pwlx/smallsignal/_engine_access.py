@@ -633,8 +633,11 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
     def step(before, after, act, state_after):
         tx, tu = act.time_x, act.time_u
         if act.guards and before.key != old.key:
-            gx, tu = _guard_time(sim, before, act.guards, piece.zb, drive, thresholds, rate_rows)
-            tx = np.pad(gx, (0, size-n))
+            if modes.settled(sim.net, before.key, act.guards, new.key):
+                tx, tu = np.zeros_like(tx), np.zeros_like(tu)
+            else:
+                gx, tu = _guard_time(sim, before, act.guards, piece.zb, drive, thresholds, rate_rows)
+                tx = np.pad(gx, (0, size-n))
         drop = row(before) @ piece.zb - row(after) @ state_after
         flow = (before.M @ piece.zb - after.M @ state_after)[:n]
         proj = (after.cons_x, after.cons_P) if after.cons_x is not None else None
@@ -643,7 +646,10 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
             timer.capture(jump.state, jump.input, n, tx[:n], tu)
             idx = slice(timer.first, timer.last+1)
             jump.increment[idx] = jump.state[idx]-np.eye(size)[idx]
-        return jump
+        # the mode relation of the configuration this action enters (held rows 0, tracking rows on their inputs)
+        state, increment, inputs = modes.project_jump(modes.relation(sim, after), size, jump.state, jump.increment,
+                                                      jump.input)
+        return Jump(state, inputs, jump.area_state, jump.area_input, increment)
 
     if len(actions) == 1:
         return step(old, new, actions[0], following.za)
