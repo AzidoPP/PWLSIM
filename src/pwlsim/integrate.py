@@ -2119,6 +2119,7 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
     armed, floor = arming
     history = armed is not None
     key0 = before.key
+    before0 = before
     gv0 = np.array(gv_start if gv_start is not None else (gv if gv_left is None else gv_left), copy=True)
     jumped = z_left is not None
     bits_in = gv_left is not None and not np.array_equal(gv_left, gv)
@@ -2207,7 +2208,8 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
         while True:
             a_ = ops.configuration(key)
             gv_b = gv.copy()
-            changed = reread_comparators(disc_, triggers, a_, z, gv, t, pending, dlog, delay_gradient, floor)
+            changed = reread_comparators(disc_, triggers, a_, z, gv, t, pending, dlog, delay_gradient, floor,
+                                         (before0, zl))
             if not changed:
                 break
             fired.extend(changed)
@@ -2231,19 +2233,30 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
     return key, fired, armed
 
 
-def reread_comparators(disc, triggers, a, z, gv, t, pending, dlog, delay_gradient, floor):
-    """the comparator bits from their inputs in configuration a at z, where an input contradicts its bit by more than
-    the guard's event tolerance (a comparator on its threshold keeps its bit): a comparator without delay takes the
-    level now, a delayed one gets its write scheduled (unless it is pending); returns the event ids of the triggers
-    that act"""
+def _comparator_reading(disc, triggers, a, z, gv, floor):
+    """the comparator bits read from their inputs in configuration a at z (a bit changes where its input contradicts
+    it by more than the guard's event tolerance): (bits, whether any changed)"""
     tol = event_tolerance(a.Cabs @ np.abs(z), floor(a), None)
     row = {e_[1]: i_ for e_, i_ in a.ev_row.items() if e_[0] == EV_TRIG}
     new = gv.copy()
-    if not disc.comparator_levels(triggers, a, z, new, tol=lambda i_: tol[row[i_]] if i_ in row else 0.0):
+    changed = disc.comparator_levels(triggers, a, z, new, tol=lambda i_: tol[row[i_]] if i_ in row else 0.0)
+    return new, changed
+
+
+def reread_comparators(disc, triggers, a, z, gv, t, pending, dlog, delay_gradient, floor, left):
+    """the comparator bits from their inputs in configuration a at z, where an input contradicts its bit by more than
+    the guard's event tolerance (a comparator on its threshold keeps its bit) and, read in left = (configuration,
+    state) at the start of the instant, did not contradict it there: the instant moved the input across its threshold
+    (an input already beyond it at the start is a crossing of the flow, fired by the propagation after its arming
+    band); a comparator without delay takes the level now, a delayed one gets its write scheduled (unless it is
+    pending); returns the event ids of the triggers that act"""
+    new, changed = _comparator_reading(disc, triggers, a, z, gv, floor)
+    if not changed:
         return []
+    held = _comparator_reading(disc, triggers, left[0], left[1], gv, floor)[0]
     out = []
     for k, bit in enumerate(disc.comparators):
-        if new[bit] == gv[bit]:
+        if new[bit] == gv[bit] or held[bit] == new[bit]:
             continue
         idx = 2 * k if new[bit] == 1 else 2 * k + 1
         tr = triggers[idx]
