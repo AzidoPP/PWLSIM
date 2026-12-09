@@ -8,13 +8,21 @@ N1  near-ideal 3-diode Cockcroft-Walton ladder on the LCC tank (fixture cw3_ron0
     of Circuit.D, V_F 0): no reverse charge on the orbit; I_o(r_on) for r_on = 0.1 ohm ... 0.1 mOhm is linear in
     r_on (r_on 1 mOhm predicted from 0.1 ohm / 10 mOhm to 1e-7, 0.1 mOhm to 1e-6); r_on 0.1 ohm: I_o = the periodic
     operating point of SIMPLIS on the same circuit within SIMPLIS's measured error bar plus the engine's output
-    contract (1e-9 of the current's scale; simplis_mean, check_vs_simplis); the stored orbit at r_on 1 mOhm, on which D1 conducts 1.2 % of its forward charge in reverse, is off by
+    contract (1e-9 of the current's scale; simplis_mean, check_vs_simplis: against the stored SIMPLIS value
+    everywhere, against a live SIMPLIS run where the tool is installed); the stored orbit at r_on 1 mOhm, on which
+    D1 conducts 1.2 % of its forward charge in reverse, is off by
     > 2 % and the audit rejects it; ngspice (independent device formulation, PWL B-source diodes) started on the
     r_on 1 mOhm orbit stays on it (I_o of periods 26-30, max step T/16000, within 5e-6).
 N2  near-ideal event tolerances: the tightest settings (floor 1e1 eps sum |c z|, knee 1e-7 I_j) agree with the
     defaults (1e2, 1e-5) at r_on 0.1 mOhm to 1e-7.
 N4  near-ideal normalised SRC-DCM (V_in 1 V, V_F 1e-3 ... 5e-5 with R_on = V_F / 10): every case solves, g = that of
     the SIMPLIS periodic operating point within SIMPLIS's error bar plus the engine's output contract (as N1).
+
+The SIMPLIS values of N1 / N4 (value, error bar, its measured change and print allowance) are stored in
+test_near_ideal.expected.json under "simplis" with the SIMPLIS version and the command line and settings of the runs,
+so these checks run on every platform; where SIMPLIS is installed the live run is checked as well (the engine
+against it, and the live value against the stored one within the two bars).  `--store-simplis` writes the live
+values as the stored ones.
 N5  PRC tank (ideal series L, shunt C), FB rectifier of V_F = 0 / r_on 1 mOhm diodes with C_j 0.1 / 1 / 10 pF into a
     voltage sink; ngspice started on the engine orbit (12 periods, max step T/16000): no silent error (deviation
     > 1e-6 => the audit fails), deviation below 3e-5; the stored orbits (1 / 10 pF; none at 0.1 pF) are farther
@@ -281,6 +289,7 @@ def simplis_mean(sim, sink, stem, ics=None):
         finally:
             # SIMPLIS leaves some of its files read-only
             shutil.rmtree(folder, onexc=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))
+        banner.append(tab.detail)
         t, v = tab.t - tab.t[0], tab.y['Cmean.v']
         vmax = float(np.max(np.abs(v)))
         ulp = 10.0 ** (math.floor(math.log10(vmax)) - 6)
@@ -289,6 +298,7 @@ def simplis_mean(sim, sink, stem, ics=None):
                   'closed period' % (stem, tag, t[-1] / T, v[-1] - v[0], ulp))
             return None
         return c + np.trapz(v, t) / T, vmax
+    banner = []
     first = run(SIMPLIS_LEVELS[0], 1.0, 0.0, 'c')
     if first is None:
         return None
@@ -301,7 +311,11 @@ def simplis_mean(sim, sink, stem, ics=None):
         vmax = max(vmax, r[1])
     change = max(abs(vals[1] - vals[0]), abs(vals[2] - vals[1]))
     allowance = 0.5 * 10.0 ** (math.floor(math.log10(vmax)) - 6) + SIMPLIS_FILTER_K * 1e-12 * vmax
-    return vals[1], 2.0 * change + allowance, change, allowance
+    return vals[1], 2.0 * change + allowance, change, allowance, banner[-1]
+
+
+SIMPLIS_COMMAND = 'simplis.exe <deck>.ckt -f'       # how solvers.simplis (pwlx.simplis_bridge.run) starts SIMPLIS
+STORE_SIMPLIS = '--store-simplis' in sys.argv
 
 
 ENGINE_OUTPUT_CONTRACT = 1e-9       # docs/reference.md 'Precision profiles': outputs to 1e-9 of the signal's scale
@@ -310,22 +324,48 @@ ENGINE_OUTPUT_CONTRACT = 1e-9       # docs/reference.md 'Precision profiles': ou
 def check_vs_simplis(tag, value, res, sim, stem, ics=None, factor=1.0):
     """value (= factor x the mean of the sink current Vo.i of the orbit res) against SIMPLIS on the same circuit:
     |value - factor I_simplis| <= factor (bar of SIMPLIS + ENGINE_OUTPUT_CONTRACT x max |Vo.i| over the orbit) -- the
-    reference's own error bar plus the engine's stated output precision; a SKIP without SIMPLIS"""
-    t0 = time.perf_counter()
-    ref = simplis_mean(sim, 'Vo', stem, ics=ics)
-    if ref is None:
-        U.skip(tag + ' vs SIMPLIS', U.TP.skip_reason('simplis') or 'SIMPLIS gave no periodic operating point')
-        return
-    io_s, bar, change, allowance = ref
+    reference's own error bar plus the engine's stated output precision.  I_simplis is the stored SIMPLIS value
+    (REF['simplis'], every platform); where SIMPLIS is installed also a live run, which must close its periodic
+    operating point and agree with the stored value within the two bars"""
     pk = res.peak('Vo.i')
     e_eng = ENGINE_OUTPUT_CONTRACT * max(abs(pk['max']), abs(pk['min']))
-    bound = factor * (bar + e_eng)
-    print('    %s: SIMPLIS POP %.13e (error bar %.1e = 2 x change %.1e + print / closure %.1e; %.0f s), engine contract '
-          '%.1e' % (tag, factor * io_s, factor * bar, factor * change, factor * allowance, time.perf_counter() - t0,
-                    factor * e_eng))
-    U.check_true('%s = SIMPLIS within its error bar + the engine output contract (|diff| %.2e <= %.2e)'
-                 % (tag, abs(value - factor * io_s), bound), abs(value - factor * io_s) <= bound,
-                 'rel %.1e' % (abs(value / (factor * io_s) - 1)))
+
+    def judge(what, io_s, bar):
+        bound = factor * (bar + e_eng)
+        U.check_true('%s = %s SIMPLIS within its error bar + the engine output contract (|diff| %.2e <= %.2e)'
+                     % (tag, what, abs(value - factor * io_s), bound), abs(value - factor * io_s) <= bound,
+                     'rel %.1e' % (abs(value / (factor * io_s) - 1)))
+    stored = REF.get('simplis', {}).get('points', {}).get(stem)
+    if stored is not None:
+        print('    %s: stored SIMPLIS POP %.13e (error bar %.1e = 2 x change %.1e + print / closure %.1e; %s)'
+              % (tag, factor * stored['value'], factor * stored['bar'], factor * stored['change'],
+                 factor * stored['allowance'], REF['simplis']['version']))
+        judge('stored', stored['value'], stored['bar'])
+    elif not STORE_SIMPLIS:
+        U.check_true('%s: a stored SIMPLIS value exists (test_near_ideal.expected.json "simplis")' % tag, False, stem)
+    if U.TP.simplis() is None:
+        U.skip(tag + ' vs a live SIMPLIS run', U.TP.skip_reason('simplis'))
+        return
+    t0 = time.perf_counter()
+    ref = simplis_mean(sim, 'Vo', stem, ics=ics)
+    U.check_true('%s: SIMPLIS closes its periodic operating point' % tag, ref is not None, stem)
+    if ref is None:
+        return
+    io_s, bar, change, allowance, version = ref
+    print('    %s: live SIMPLIS POP %.13e (error bar %.1e = 2 x change %.1e + print / closure %.1e; %.0f s), engine '
+          'contract %.1e' % (tag, factor * io_s, factor * bar, factor * change, factor * allowance,
+                             time.perf_counter() - t0, factor * e_eng))
+    judge('live', io_s, bar)
+    if stored is not None:
+        U.check_true('%s: live SIMPLIS = stored SIMPLIS within the two bars (|diff| %.2e <= %.2e; live %s)'
+                     % (tag, factor * abs(io_s - stored['value']), factor * (bar + stored['bar']), version),
+                     abs(io_s - stored['value']) <= bar + stored['bar'])
+    if STORE_SIMPLIS:
+        record = REF.setdefault('simplis', {})
+        record.update(version=version, command=SIMPLIS_COMMAND,
+                      settings=dict(pop_convergence=1e-12, levels=list(SIMPLIS_LEVELS), filter_periods=SIMPLIS_FILTER_K,
+                                    shift_periods=SIMPLIS_SHIFT, writer='pwlx.netlist.write_simplis'))
+        record.setdefault('points', {})[stem] = dict(value=io_s, bar=bar, change=change, allowance=allowance)
 
 
 def ngspice_io(d, res, sim, ron, nper=30, tmax_div=16000):
@@ -929,4 +969,9 @@ if __name__ == '__main__':
             print('    FAILED: %s' % err)
         print('  (%s: %.1f s)' % (f.__name__, time.perf_counter() - t0), flush=True)
     print('  total %.1f s' % (time.perf_counter() - t_all))
+    if STORE_SIMPLIS:
+        with open(os.path.join(HERE, 'test_near_ideal.expected.json'), 'w', encoding='utf-8', newline='\n') as _f:
+            json.dump(REF, _f, indent=1)
+            _f.write('\n')
+        print('stored the SIMPLIS values in test_near_ideal.expected.json')
     assert U.summary()
