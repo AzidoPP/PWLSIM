@@ -2726,7 +2726,9 @@ std::string serialize_periodic_info_json(
                << ",\"evolve_periods\":" << info.search_evolve_periods
                << ",\"local_attempts\":" << info.search_local_attempts
                << ",\"local_steps\":" << info.search_local_steps
-               << ",\"classify_runs\":" << info.search_classify_runs << "}";
+               << ",\"classify_runs\":" << info.search_classify_runs
+               << ",\"border_candidates\":" << info.search_border_candidates
+               << ",\"border_screened\":" << info.search_border_screened << "}";
         }
         if (info.has_sym_metrics) {
             os << ",\"symmetry_residual\":";

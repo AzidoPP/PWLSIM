@@ -142,6 +142,8 @@ struct PeriodicInfo {
     int32_t search_local_attempts = 0;
     int32_t search_local_steps = 0;
     int64_t search_classify_runs = 0;      // runs of the stability classification (border-log run, probes)
+    int64_t search_border_candidates = 0;  // border candidates from the orbit's record ...
+    int64_t search_border_screened = 0;    // ... and those no probe can reach (screen_border_candidates)
     double symmetry_residual = 0.0;
     double symmetry_error = 0.0;
     bool has_sym_fallback = false;

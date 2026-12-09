@@ -355,7 +355,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     if route not in ('newton', 'evolve'):
         raise InputError("steady_state: route must be 'newton' or 'evolve'")
     cnt = dict(fd=0, ptc=0, picard=0, newton=0, newton_fail=0, transient=0, struct=0, settle=0, resettle=0,
-               evolve=0, local=0, local_steps=0, classify_runs=0)
+               evolve=0, local=0, local_steps=0, classify_runs=0, border_candidates=0, border_screened=0)
     St = sym['S'].T if sym is not None else None
     if isinstance(origin, (tuple, list)) and len(origin) == 2 and origin[0] == 'auto':
         org = dict(s=float(origin[1]) % Tp_, auto=True, shifts=0)
@@ -534,6 +534,9 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                             cands = border_candidates(blog, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol, t_end, None)
                         cands = sorted(border_candidates_at_start(rest_guards, n, oo['sc'], generator_states) + cands,
                                        key=lambda c_: c_[0])
+                        cnt['border_candidates'] += len(cands)
+                        cands, dropped = screen_border_candidates(blog, cands, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol)
+                        cnt['border_screened'] += dropped
             fl = classify_orbit(J0, exact, bool(oo.get('jac_nonsmooth', False)), sig0, Xs_, n, oo['sc'], tol, report,
                                 lambda XX, j_: probe(XX, j_, oo), rows, held_, generator_states | resting, cands)
             oo['floquet_J'] = fl.pop('_J_worst', None)
@@ -645,6 +648,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                       '%.2e (non-smooth period map)' % (hist[-1], eN))
     info['floquet'] = stability(o)
     search['classify_runs'] = cnt['classify_runs']
+    search['border_candidates'] = cnt['border_candidates']
+    search['border_screened'] = cnt['border_screened']
     t1 = now()
     x_org = np.array(x, float).copy()
 
@@ -1261,6 +1266,64 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
             add(abs(t - ts_), g)
     out.sort(key=lambda p: p[0])
     return out
+
+
+def event_time_gradient(ev):
+    """grad t of a state event entry of the border log (its first crossed row with a nonzero rate: -(c Jz) / (c f),
+    f = M z), None for any other entry"""
+    if ev is None or ev[0] != 'event':
+        return None
+    _, a, _, z, Jz, rows = ev
+    f = a.M @ z
+    for r_ in rows:
+        c = np.asarray(a.Cev[r_], float)
+        den = float(c @ f)
+        if den != 0.0:
+            return -(c @ Jz) / den
+    return None
+
+
+def screen_border_candidates(log, cands, n, sc, rho):
+    """the candidates of border_candidates that a probe can reach: (kept, number left out).  A guard largest at the
+    start of an interval that a state event opens is a candidate with the gradient c Jz_a of its value at the event
+    time of the run along the orbit; a perturbed run opens that interval at its own event time t_e + grad t_e dx, where
+    the guard is c (z_a + Jz_a dx) + (c f_a) grad t_e dx to first order (f_a = M z_a, the rate after the event).  When
+    that total gradient moves the guard over the probe radius (max-norm rho in the scales, the most favourable
+    direction: rho times its scaled 1-norm, with the factor BORDER_REACH of classify_orbit) by less than its margin or
+    its zero band (RESOLUTION_RELATIVE_TOLERANCE of its terms: a value within the band that falls is below zero), no
+    probe crosses that border (a guard tied to the event, e.g. the voltage of a diode at the instant its current
+    reaches zero): the candidate is left out.  Every other candidate is kept as it is."""
+    S = np.asarray(sc, float)[:n]
+    total = {}
+    for k, ent in enumerate(log):
+        if ent[0] != 'piece':
+            continue
+        prev = next((p_ for p_ in reversed(log[:k]) if p_[0] != 'contact'), None)
+        if prev is None or prev[0] != 'event' or prev[2] != ent[2]:
+            continue
+        tg = event_time_gradient(prev)
+        if tg is None:
+            continue
+        _, a, _, za, Jza = ent
+        za = np.asarray(za, float)
+        f = a.M @ za
+        tgs = np.asarray(tg, float)[:n] * S
+        for j in range(a.Cev.shape[0]):
+            c = np.asarray(a.Cev[j], float)
+            raw = np.asarray(c @ Jza, float)[:n] * S
+            reach = BORDER_REACH * rho * float(np.sum(np.abs(raw + float(c @ f) * tgs)))
+            band = RESOLUTION_RELATIVE_TOLERANCE * float(np.abs(c) @ np.abs(za))
+            key = raw.tobytes()
+            prev_reach = total.get(key)
+            total[key] = (reach, band) if prev_reach is None else (max(prev_reach[0], reach), min(prev_reach[1], band))
+    kept = []
+    for cand in cands:
+        v = np.asarray(cand[1], float)
+        hit = None if (len(cand) > 2 and cand[2]) else total.get(v.tobytes())
+        if hit is not None and hit[0] < max(cand[0] * float(np.sum(np.abs(v))), hit[1]):
+            continue
+        kept.append(cand)
+    return kept, len(cands) - len(kept)
 
 
 def project_direction(v, n, sc, cons_x=None, held=None, fixed=None):
