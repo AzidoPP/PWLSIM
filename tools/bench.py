@@ -11,14 +11,19 @@ run: every case once in this process (the engine of TREE through a child process
   identify the outcome: averages, multipliers, the stability class, event counts).
 pair: the two engines interleaved, one child process per arm and pair, the order of the arms alternating; with --core
   the children run on that core alone (taskset); prints per case the median CPU ratio b / a with its distribution-free
-  95 % interval (tools.paired_stats) and every count that differs.
-gate: counts of the current engine against the stored baseline (tools/bench_baseline.json): a count that differs fails;
-  CPU time is reported as the ratio to the baseline's with the spread of the repeats, never judged.
+  interval and confidence (tools.paired_stats, at least six pairs), every count and every discrete value that differs
+  and the largest relative difference of the continuous values.
+gate: counts of the current engine against the stored baseline of this platform (tools/bench_baseline.json, key
+  platform/case/backend): a count, a discrete value (stability class, events per period, the error class of a refused
+  case) or a continuous value beyond VALUE_RTOL that differs fails, as does a case missing from the run; CPU time is
+  reported as the ratio to the baseline's with the spread of the repeats, never judged.
 
-Counts (per case, summed over its calls): runs (propagated runs of any kind), events (state events and instants),
-configs (configurations built), propagators (sets of interval propagators built), and of the periodic solves:
-newton (Newton steps), periods (plain periods of transient blocks and of the time evolution), local (local Newton
-attempts), probes (border-test probe runs), fd (finite-difference Jacobians)."""
+Counts (per case, summed over its calls): runs (propagated runs of any kind), events (state events), configs
+(configurations built), propagators (sets of interval propagators built), and of the periodic solves: newton (Newton
+steps of the global iteration and of the local attempts), periods (plain periods of transient blocks and of the time
+evolution), local (local Newton attempts), fd (finite-difference Jacobians), classify (runs of the stability
+classification: border-log run, probes, one-sided difference Jacobians), candidates / screened (border candidates from
+the orbits' records and those no probe can reach)."""
 import os
 
 for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
@@ -40,12 +45,18 @@ from tests.support.engine import environment as engine_environment, select  # no
 from tests.support.paths import REPO  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "bench_baseline.json"
+# gate: continuous values (averages, multipliers) of a case may move by rounding and by the solve tolerance (1e-9 of
+# the state scales, amplified along a slow mode by 1 / (1 - mu), 1e3 for the multipliers up to 0.999 of these cases):
+# relative band of the comparison
+VALUE_RTOL = 1e-6
+DISCRETE_VALUES = ("stability", "events_per_period", "events", "steps")
 CASES = {}
 
 
-def case(cls, backends=("cpp", "python")):
+def case(cls, quick=False):
+    """register a case of class cls; quick: part of the gate's Python-backend set (a few seconds there)"""
     def register(fn):
-        CASES[fn.__name__] = dict(fn=fn, cls=cls, backends=backends)
+        CASES[fn.__name__] = dict(fn=fn, cls=cls, quick=quick)
         return fn
     return register
 
@@ -145,6 +156,7 @@ def _pi_buck(P, t=0.1, tau=0.4, ref=0.42, kp=0.7, ki=1.6):
 
 @case("hard-switched transient")
 def buck_ccm_transient(P, be):
+    """buck, CCM, RC load: 400 periods of transient from rest"""
     T = 1e-5
     sim = P.Simulator(_buck(P, 2.0), T, {"g": [(0.0, 0.3 * T)]}, backend=be)
     r = sim.transient(400 * T)
@@ -160,7 +172,7 @@ def _duty_ladder(P, sim, T, duties, out):
     return sim, res, dict(v_out=[r.avg(out) for r in res])
 
 
-@case("hard-switched steady state")
+@case("hard-switched steady state", quick=True)
 def buck_ccm_steady(P, be):
     """buck, CCM, RC load: cold steady states at 8 duties"""
     T = 1e-5
@@ -168,7 +180,7 @@ def buck_ccm_steady(P, be):
     return _duty_ladder(P, sim, T, [0.2 + 0.06 * k for k in range(8)], "v(o)")
 
 
-@case("hard-switched steady state")
+@case("hard-switched steady state", quick=True)
 def buck_dcm_steady(P, be):
     """buck, DCM, RC load: cold steady states at 8 duties"""
     T = 1e-5
@@ -176,7 +188,7 @@ def buck_dcm_steady(P, be):
     return _duty_ladder(P, sim, T, [0.1 + 0.04 * k for k in range(8)], "v(o)")
 
 
-@case("hard-switched steady state")
+@case("hard-switched steady state", quick=True)
 def boost_ccm_steady(P, be):
     """boost, CCM, RC load: cold steady states at 8 duties"""
     T = 1e-5
@@ -184,7 +196,7 @@ def boost_ccm_steady(P, be):
     return _duty_ladder(P, sim, T, [0.3 + 0.05 * k for k in range(8)], "v(o)")
 
 
-@case("hard-switched steady state")
+@case("hard-switched steady state", quick=True)
 def boost_dcm_steady(P, be):
     """boost, DCM, RC load: cold steady states at 8 duties"""
     T = 1e-5
@@ -192,7 +204,7 @@ def boost_dcm_steady(P, be):
     return _duty_ladder(P, sim, T, [0.1 + 0.05 * k for k in range(8)], "v(o)")
 
 
-@case("peak-current control")
+@case("peak-current control", quick=True)
 def pcm_trigger_steady(P, be):
     """peak-current buck with a gate and a delayed comparator trigger: cold steady states at 8 loads (duty about 0.4,
     stable orbits)"""
@@ -214,8 +226,41 @@ def pcm_trigger_steady(P, be):
     return sim, res, dict(v_out=[r.avg("v(o2)") for r in res])
 
 
+@case("hard-switched steady state", quick=True)
+def buck_boundary_ladder(P, be):
+    """buck across the CCM / DCM boundary (R_crit = 2 L f / (1 - D) = 5.7 ohm at D 0.3): warm-started steady states at
+    8 loads 4.5 .. 7.5 ohm (orbits on and next to the border of the period map: the classification's work)"""
+    T = 1e-5
+    c = _buck(P, 4.5)
+    sim = P.Simulator(c, T, {"g": [(0.0, 0.3 * T)]}, backend=be)
+    res = []
+    x = k = None
+    for j in range(8):
+        c.set("Rload", 4.5 + 3.0 * j / 7)
+        r = sim.steady_state(x0=x, key0=k)
+        x, k = r.x0, r.key_start
+        res.append(r)
+    return sim, res, dict(v_out=[r.avg("v(o)") for r in res])
+
+
+@case("peak-current control", quick=True)
+def pcm_newton_unstable(P, be):
+    """latch peak-current buck without slope compensation at duty 0.6 / 0.7 (period-1 orbit unstable): route 'newton'
+    with orbit='any' (the period-1 orbit) and nper=2 (the period-2 orbit), cold"""
+    T, L, vin, i_ref = 1e-5, 22e-6, 12.0, 2.8
+    res, sims = [], []
+    for D in (0.6, 0.7):
+        vo = D * vin
+        load = vo / (i_ref - vo * (1 - D) * T / L / 2)
+        sims.append(P.Simulator(_pcm_latch(P, T, R=load, i_ref=i_ref, hysteresis=1e-3), T, {}, backend=be))
+        res.append(sims[-1].steady_state(orbit="any"))
+        res.append(sims[-1].steady_state(nper=2, orbit="any"))
+    return sims, res, dict(i_avg=[r.avg("L1.i") for r in res])
+
+
 @case("peak-current control with sliding")
 def pcm_sliding_transient(P, be):
+    """peak-current buck without hysteresis: 100 periods of transient with sliding segments"""
     T = 1e-5
     sim = P.Simulator(_pcm_latch(P, T), T, {}, backend=be)
     r = sim.transient(100 * T)
@@ -235,7 +280,7 @@ def pcm_sliding_steady(P, be):
     return sim, res, dict(i_avg=[r.avg("L1.i") for r in res])
 
 
-@case("peak-current control with sliding")
+@case("peak-current control with sliding", quick=True)
 def pcm_slope_steady(P, be):
     """slope-compensated peak-current buck (the threshold is touched once per period, no sliding): cold steady
     states at duties 0.3 .. 0.75 (loads of the period-1 orbit)"""
@@ -250,7 +295,7 @@ def pcm_slope_steady(P, be):
     return sims, res, dict(i_avg=[r.avg("L1.i") for r in res])
 
 
-@case("resonant converter")
+@case("resonant converter", quick=True)
 def lcc_steady(P, be):
     """full-bridge LCC with transformer, C_oss, full-bridge rectifier with C_j, voltage sink: cold steady states at
     3 input voltages"""
@@ -289,7 +334,7 @@ def multiplier_steady(P, be):
     return sim, res, dict(v_out=[r.avg("v(d3)") for r in res])
 
 
-@case("sampled-data loop")
+@case("sampled-data loop", quick=True)
 def sampled_pi_steady(P, be):
     """clocked PI loop of a buck (sampled PID, sawtooth PWM): steady states at 6 references"""
     t = 0.1
@@ -302,14 +347,16 @@ def sampled_pi_steady(P, be):
 
 @case("sampled-data loop")
 def sampled_pi_transient(P, be):
+    """clocked PI loop of a buck: 300 sample periods of transient"""
     t = 0.1
     sim = P.Simulator(_pi_buck(P, t), t, {}, backend=be)
     r = sim.transient(300 * t)
     return sim, [], dict(v_out=r.avg("C.v"), events=len(r.events))
 
 
-@case("segment elements")
+@case("segment elements", quick=True)
 def limiter_steady(P, be):
+    """limiter on a square wave into an RC: steady states at 4 capacitances"""
     c = P.Circuit("limiter")
     c.V("Vs", "a", "0", P.Square(-2.0, 2.0, 1.0))
     c.R("Rs", "a", "0", 1.0)
@@ -325,8 +372,9 @@ def limiter_steady(P, be):
     return sim, res, dict(v_out=[r.value("C.v", "start") for r in res])
 
 
-@case("segment elements")
+@case("segment elements", quick=True)
 def limiter_sine_transient(P, be):
+    """limiter on a sine into an RC: 100 periods of transient"""
     c = P.Circuit("limiter-sine")
     c.V("Vs", "a", "0", P.Sine(0.0, 3.0, 50.0))
     c.R("Rs", "a", "0", 1.0)
@@ -339,8 +387,67 @@ def limiter_sine_transient(P, be):
     return sim, [], dict(v_out=r.avg("C.v"), events=len(r.events))
 
 
-@case("autonomous orbit")
+@case("segment elements")
+def pwlmap_breakpoints(P, be):
+    """PWL map y = x^2 with 8, 16 and 32 breakpoints on one sine period (2 (n - 2) breakpoint crossings each):
+    the cost per crossing against the number of segments"""
+    import numpy as np
+    res = []
+    for n in (8, 16, 32):
+        xs = np.linspace(-1.0, 1.0, n)
+        c = P.Circuit("pwlmap%d" % n)
+        c.V("v", "a", "0", P.Sine(1.2, 1e3))
+        c.PWLMap("M", "v(a)", xs, xs ** 2)
+        sim = P.Simulator(c, 1e-3, {}, backend=be)
+        res.append((sim, sim.transient(1e-3, nsamp=50)))
+    return [s for s, _ in res], [], dict(events=[len(r.events) for _, r in res],
+                                         y_end=[float(r.value("M.y0", "end")) for _, r in res])
+
+
+@case("scaling family")
+def rc_ladder(P, be):
+    """RC ladders of 25, 50 and 100 sections (R 1 ohm, C 1 nF) from a 1 V step, one configuration: the cost against
+    the number of states"""
+    sims, out = [], []
+    for m in (25, 50, 100):
+        c = P.Circuit("rc%d" % m)
+        c.V("V1", "n0", "0", 1.0)
+        for i in range(m):
+            c.R("R%d" % i, "n%d" % i, "n%d" % (i + 1), 1.0)
+            c.C("C%d" % i, "n%d" % (i + 1), "0", 1e-9)
+        sim = P.Simulator(c, 1e-6, {}, backend=be)
+        r = sim.transient(1e-6, nsamp=10)
+        sims.append(sim)
+        out.append(float(r.value("v(n%d)" % m, "end")))
+    return sims, [], dict(v_end=out)
+
+
+@case("result evaluation", quick=True)
+def rc_samples(P, be):
+    """one-piece RC transient with 1e5 output samples: the per-sample cost of the recorded result"""
+    c = P.Circuit("rc")
+    c.V("V1", "in", "0", 5.0)
+    c.R("R1", "in", "out", 1e3)
+    c.C("C1", "out", "0", 1e-6)
+    sim = P.Simulator(c, 2e-3, {}, backend=be)
+    r = sim.transient(2e-3, nsamp=100000)
+    t, y = r.samples("v(out)")
+    return sim, [], dict(n=len(t), v_end=float(y[-1]))
+
+
+@case("hard-switched transient")
+def buck_dcm_transient(P, be):
+    """buck in DCM: 1000 periods of transient (2 diode events per period) and its result: the per-event cost of the run
+    and of the recorded result (averages, rms, peak)"""
+    T = 1e-5
+    sim = P.Simulator(_buck(P, 60.0), T, {"g": [(0.0, 0.2 * T)]}, backend=be)
+    r = sim.transient(1000 * T)
+    return sim, [], dict(v_out=r.avg("v(o)"), i_rms=r.rms("L1.i"), events=len(r.events))
+
+
+@case("autonomous orbit", quick=True)
 def hysteretic_autonomous(P, be):
+    """hysteretic current control (autonomous orbit on the turn-off section) at 4 loads"""
     c = P.Circuit("hysteretic")
     c.V("Vin", "in", "0", 48.0)
     c.SW("S", "in", "sw", 0.0, 1e12, "g")
@@ -390,7 +497,7 @@ def llc_load_ladder(P, be):
     return sim, res, dict(v_out=[r.avg("v(o)") - r.avg("v(ct)") for r in res])
 
 
-@case("sweep / continuation ladder")
+@case("sweep / continuation ladder", quick=True)
 def multiplier_continuation(P, be):
     """continuation of the 3-stage multiplier to a light load"""
     from tests.support import circuits as CC
@@ -413,10 +520,33 @@ def steady_counts(info, out):
         info.get("transient_periods", 0) or 0)
     out["local"] = out.get("local", 0) + int(search.get("local_attempts", 0) or 0)
     out["newton"] += int(search.get("local_steps", 0) or 0)
-    if "classify_runs" in search:
-        out["classify"] = out.get("classify", 0) + int(search["classify_runs"])
+    for key, name in (("classify", "classify_runs"), ("candidates", "border_candidates"),
+                      ("screened", "border_screened")):
+        if name in search:
+            out[key] = out.get(key, 0) + int(search[name])
     out.pop("transient", None)
     return out
+
+
+def compare_values(ref, cur):
+    """(discrete differences, largest relative difference of the continuous values) of two value dicts"""
+    disc, worst = [], 0.0
+    for k in sorted(set(ref) | set(cur)):
+        a, b = ref.get(k), cur.get(k)
+        la = a if isinstance(a, list) else [a]
+        lb = b if isinstance(b, list) else [b]
+        if len(la) != len(lb):
+            disc.append((k, a, b))
+            continue
+        for p, q in zip(la, lb):
+            num = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (p, q))
+            if k in DISCRETE_VALUES or not num:
+                if p != q:
+                    disc.append((k, p, q))
+            elif p != q:
+                worst = max(worst, abs(p - q) / max(abs(p), abs(q)) if math.isfinite(p) and math.isfinite(q)
+                            else math.inf)
+    return disc, worst
 
 
 def run_case(name, be):
@@ -428,7 +558,7 @@ def run_case(name, be):
         sim, results, values = spec["fn"](P, be)
     except Exception as err:  # noqa: BLE001  (a refusal is an outcome of the case)
         out.update(cpu_s=time.process_time() - cpu0, wall_s=time.perf_counter() - wall0,
-                   error="%s: %s" % (type(err).__name__, str(err)[:200]), counts={}, values={})
+                   error="%s: %s" % (type(err).__name__, str(err)[:200]), counts={}, values=dict(error=type(err).__name__))
         return out
     out["cpu_s"] = time.process_time() - cpu0
     out["wall_s"] = time.perf_counter() - wall0
@@ -450,6 +580,10 @@ def run_case(name, be):
         out["fallback"] = sum(bs.get("fallback", {}).values()) if isinstance(bs.get("fallback"), dict) else 0
     except Exception:  # noqa: BLE001
         pass
+    if be == "cpp" and os.environ.get("PWLSIM_CPP_TIMERS") == "1":
+        # section call counts of the C++ core (run with --sections: a separate count run, the timers cost CPU)
+        import pwlsim._cpp_backend as CB
+        out["sections"] = {k: int(v[0]) for k, v in CB.cpp_timers(reset=True).items() if v[0]}
     out["counts"] = counts
     out["values"] = values
     return out
@@ -471,14 +605,22 @@ def cmd_run(a):
     status = select("tools.bench", a.engine)
     if status is not None:
         return status
+    if a.sections:
+        os.environ["PWLSIM_CPP_TIMERS"] = "1"
     import numpy  # noqa: F401
     import scipy.linalg  # noqa: F401
     import pwlsim  # noqa: F401
+    if a.sections and pwlsim.cpp_available():
+        import pwlsim._cpp_backend as CB
+        CB.cpp_timers(enable=True, reset=True)
+    # warm-up: the first steady state of a process pays library loads and first-call setup, not the first case
+    for be in backends(a.backend):
+        CASES["buck_ccm_steady"]["fn"](pwlsim, be)
+    if a.sections and pwlsim.cpp_available():
+        CB.cpp_timers(reset=True)
     rows = []
     for be in backends(a.backend):
         for name in selected(a.cases):
-            if be not in CASES[name]["backends"]:
-                continue
             row = run_case(name, be)
             rows.append(row)
             line = json.dumps(row, default=float)
@@ -491,10 +633,12 @@ def cmd_run(a):
     return 0
 
 
-def child(tree, a, out, core):
-    cmd = [sys.executable, "-B", "-m", "tools.bench", "run", "--backend", a.backend, "--out", str(out), "--quiet"]
-    if a.cases:
-        cmd += ["--cases", a.cases]
+def child(tree, a, out, core, backend=None, cases=None):
+    cmd = [sys.executable, "-B", "-m", "tools.bench", "run", "--backend", backend or a.backend, "--out", str(out),
+           "--quiet"]
+    cases = a.cases if cases is None else cases
+    if cases:
+        cmd += ["--cases", cases]
     if core is not None:
         cmd = ["taskset", "-c", str(core)] + cmd
     env = engine_environment(tree)
@@ -526,76 +670,122 @@ def cmd_pair(a):
 
 
 def report(out, pairs, inference):
+    """per case and backend: median CPU of each arm, the ratio b / a of the pairs (an arm whose run refused the case
+    or a missing pair is left out), counts and discrete values that differ, the largest continuous difference"""
     data = {}
     for arm in ("a", "b"):
         for k in range(pairs):
             p = out / ("%s_%d.jsonl" % (arm, k))
             if p.exists():
                 for row in load(p):
-                    data.setdefault((row["case"], row["backend"]), {}).setdefault(arm, []).append(row)
-    print("%-24s %-6s %8s %8s  %-26s %s" % ("case", "backend", "cpu a s", "cpu b s", "b / a median [95 %]",
-                                            "counts a -> b (those that differ)"))
+                    data.setdefault((row["case"], row["backend"]), {}).setdefault(arm, {})[k] = row
+    print("%-24s %-6s %8s %8s  %-34s %s" % ("case", "backend", "cpu a s", "cpu b s",
+                                            "b / a median [interval] confidence", "differences a -> b"))
     for (name, be), d in sorted(data.items()):
-        A, B = d.get("a", []), d.get("b", []),
-        n = min(len(A), len(B))
-        if not n:
+        A, B = d.get("a", {}), d.get("b", {})
+        ks = [k for k in sorted(set(A) & set(B)) if not A[k].get("error") and not B[k].get("error")
+              and A[k]["cpu_s"] > 0 and B[k]["cpu_s"] > 0]
+        if not (A and B):
             continue
-        ratios = sorted(B[i]["cpu_s"] / A[i]["cpu_s"] for i in range(n) if A[i]["cpu_s"] > 0)
-        if n >= 6:
-            inf = inference([(B[i]["cpu_s"], A[i]["cpu_s"]) for i in range(n)])
-            ci = "%.3f [%.3f %.3f]" % (inf["median_ratio"], 1 / (1 - inf["lo_pct"] / 100), 1 / (1 - inf["hi_pct"] / 100))
-        else:
-            ci = "%.3f [%.3f %.3f]" % (statistics.median(ratios), ratios[0], ratios[-1])
-        ca, cb = A[0].get("counts", {}), B[0].get("counts", {})
+        ra, rb = A[min(A)], B[min(B)]
+        ci = "-"
+        if len(ks) >= 6:
+            inf = inference([(B[k]["cpu_s"], A[k]["cpu_s"]) for k in ks])
+            if inf.get("status") == "ok":
+                ci = "%.3f [%.3f %.3f] %.3f" % (inf["median_ratio"], 1 / (1 - inf["lo_pct"] / 100),
+                                                1 / (1 - inf["hi_pct"] / 100), inf["confidence"])
+        elif ks:
+            r = sorted(B[k]["cpu_s"] / A[k]["cpu_s"] for k in ks)
+            ci = "%.3f [%.3f %.3f] (%d pairs)" % (statistics.median(r), r[0], r[-1], len(r))
+        ca, cb = ra.get("counts", {}), rb.get("counts", {})
         diff = {k: (ca.get(k), cb.get(k)) for k in sorted(set(ca) | set(cb)) if ca.get(k) != cb.get(k)}
-        err = [x.get("error") for x in (A[0], B[0]) if x.get("error")]
-        print("%-24s %-6s %8.3f %8.3f  %-26s %s%s" % (name, be, statistics.median(x["cpu_s"] for x in A),
-                                                     statistics.median(x["cpu_s"] for x in B), ci,
-                                                     diff or "equal", ("  " + " | ".join(err)) if err else ""))
+        disc, worst = compare_values(ra.get("values", {}), rb.get("values", {}))
+        note = ("counts %s" % diff if diff else "counts equal") + ("; values %s" % disc if disc else "") + \
+            ("; continuous %.1e" % worst if worst else "")
+        print("%-24s %-6s %8.3f %8.3f  %-34s %s" % (
+            name, be, statistics.median(x["cpu_s"] for x in A.values()),
+            statistics.median(x["cpu_s"] for x in B.values()), ci, note))
+
+
+def gate_runs(a):
+    """the gate's runs: every selected case on the C++ backend, the quick ones (all with --full) on the Python
+    backend; a.repeat times; (rows, failures of the child processes)"""
+    import tempfile
+    names = selected(a.cases)
+    plan = []
+    if a.backend in ("cpp", "both"):
+        plan.append(("cpp", names))
+    if a.backend in ("python", "both"):
+        py = [n for n in names if a.full or CASES[n]["quick"]]
+        if py:
+            plan.append(("python", py))
+    rows, fails = [], []
+    with tempfile.TemporaryDirectory() as d:
+        for k in range(a.repeat):
+            for be, cases in plan:
+                p = Path(d) / ("gate_%s_%d.jsonl" % (be, k))
+                rc = child(None, a, p, a.core, backend=be, cases=",".join(cases))
+                run = load(p) if p.exists() else []
+                if rc:
+                    fails.append("%s run %d: exit code %d" % (be, k, rc))
+                got = set(r["case"] for r in run)
+                fails += ["%s/%s run %d: no result" % (c, be, k) for c in cases if c not in got]
+                rows.append(run)
+    return rows, fails
 
 
 def cmd_gate(a):
-    import tempfile
-    names = selected(a.cases)
-    rows = []
-    with tempfile.TemporaryDirectory() as d:
-        for k in range(a.repeat):
-            p = Path(d) / ("gate_%d.jsonl" % k)
-            child(None, a, p, a.core)
-            rows.append(load(p))
+    """counts and values against the baseline of this platform (key platform/case/backend); CPU time as ratios"""
+    import platform
+    rows, fails = gate_runs(a)
     base_path = Path(a.baseline)
     base = json.loads(base_path.read_text()) if base_path.exists() else {}
-    fails = []
+    plat = platform.system().lower()
     current = {}
     for k, run in enumerate(rows):
         for row in run:
-            key = "%s/%s" % (row["case"], row["backend"])
-            cur = current.setdefault(key, dict(counts=row["counts"], error=row.get("error"), cpu_s=[]))
+            key = "%s/%s/%s" % (plat, row["case"], row["backend"])
+            cur = current.setdefault(key, dict(counts=row["counts"], values=row["values"], cpu_s=[]))
             cur["cpu_s"].append(row["cpu_s"])
             if row["counts"] != cur["counts"]:
                 fails.append("%s: counts differ between repeats %s / %s" % (key, cur["counts"], row["counts"]))
-    print("%-32s %9s %9s  %-22s %s" % ("case/backend", "cpu s", "base s", "cpu / base [min max]", "counts"))
+    print("%-36s %8s %8s  %-22s %s" % ("platform/case/backend", "cpu s", "base s", "cpu / base [min max]",
+                                       "counts and values"))
     for key, cur in sorted(current.items()):
         ref = base.get(key)
         cpu = statistics.median(cur["cpu_s"])
         if ref is None:
-            print("%-32s %9.3f %9s  %-22s %s (no baseline)" % (key, cpu, "-", "-", cur["counts"]))
+            print("%-36s %8.3f %8s  %-22s %s (no baseline)" % (key, cpu, "-", "-", cur["counts"]))
             if not a.write:
                 fails.append("%s: no baseline" % key)
             continue
-        r = [c / ref["cpu_s"] for c in cur["cpu_s"]]
-        verdict = "equal" if ref["counts"] == cur["counts"] else "DIFFER %s -> %s" % (ref["counts"], cur["counts"])
-        if ref["counts"] != cur["counts"] or (ref.get("error") or None) != (cur["error"] or None):
-            fails.append("%s: %s %s" % (key, verdict, cur["error"] or ""))
-        print("%-32s %9.3f %9.3f  %.3f [%.3f %.3f]     %s" % (key, cpu, ref["cpu_s"], statistics.median(r), min(r),
-                                                              max(r), verdict))
+        r = [c / ref["cpu_s"] for c in cur["cpu_s"]] if ref["cpu_s"] > 0 else [math.nan]
+        disc, worst = compare_values(ref.get("values", {}), cur["values"])
+        bad = []
+        if ref["counts"] != cur["counts"]:
+            bad.append("counts %s -> %s" % (ref["counts"], cur["counts"]))
+        if disc:
+            bad.append("values %s" % disc)
+        if worst > VALUE_RTOL:
+            bad.append("continuous values differ by %.1e" % worst)
+        if bad:
+            fails.append("%s: %s" % (key, "; ".join(bad)))
+        print("%-36s %8.3f %8.3f  %.3f [%.3f %.3f]     %s" % (key, cpu, ref["cpu_s"], statistics.median(r), min(r),
+                                                              max(r), "; ".join(bad) or "equal (values %.0e)" % worst))
+    if not a.write:
+        ran = set(current)
+        fails += ["%s: in the baseline, not run" % k for k in sorted(base)
+                  if k.startswith(plat + "/") and k not in ran and k.split("/")[1] in selected(a.cases)
+                  and (k.endswith("/cpp") and a.backend in ("cpp", "both") or
+                       k.endswith("/python") and a.backend in ("python", "both")
+                       and (a.full or CASES[k.split("/")[1]]["quick"]))]
     if a.write:
         new = dict(base)
         for key, cur in current.items():
-            new[key] = dict(counts=cur["counts"], error=cur["error"], cpu_s=statistics.median(cur["cpu_s"]))
+            new[key] = dict(counts=cur["counts"], values=cur["values"], cpu_s=statistics.median(cur["cpu_s"]))
         base_path.write_text(json.dumps(new, indent=1, sort_keys=True) + "\n")
         print("baseline written: %d entries" % len(new))
-        return 0
+        return 1 if fails else 0
     for f in fails:
         print("FAIL", f)
     return 1 if fails else 0
@@ -612,6 +802,8 @@ def main(argv=None):
             s.add_argument("--engine", default=None)
             s.add_argument("--out", default=None)
             s.add_argument("--quiet", action="store_true")
+            s.add_argument("--sections", action="store_true",
+                           help="C++ section call counts per case (timers on: a count run, not a timing run)")
         if name == "pair":
             s.add_argument("--a", required=True)
             s.add_argument("--b", required=True)
@@ -623,6 +815,7 @@ def main(argv=None):
             s.add_argument("--repeat", type=int, default=1)
             s.add_argument("--core", type=int, default=None)
             s.add_argument("--write", action="store_true")
+            s.add_argument("--full", action="store_true", help="every case on the Python backend too")
     a = ap.parse_args(argv)
     if a.cmd == "list":
         for n, s in CASES.items():
