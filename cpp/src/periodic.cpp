@@ -2173,7 +2173,7 @@ struct DrivenCtx {
         if (search_met > 0) {
             os << "; unstable orbits met on the way: " << search_met;
             if (search_grazing > 0) {
-                os << " (" << search_grazing << " of them grazing: on a border of the period map with a growing side; "
+                os << " (" << search_grazing << " of them grazing: on a border of the period map with a growing or undetermined side; "
                    << "one-sided largest multipliers of the distinct ones: ";
                 auto listed = search_grazing_orbits;
                 std::sort(listed.begin(), listed.end());
@@ -4496,6 +4496,23 @@ PeriodicOutput solve_section_core(
             fixed[i] = net.x_kind_code[i] == 6 ? 1 : 0;      // generator states
         }
         const Matrix* cons = start_rows(*a0, z0, n, fixed);
+        // the Poincare map is defined on the section: its guard rows join the constraints a probe direction keeps
+        // (python periodic.solve_section_orbit)
+        std::vector<const double*> sec_rows;
+        for (int32_t d_ : {1, -1}) {
+            const auto it = a0->ev_row.find(EventId{EV_TRIG, section_idx, d_});
+            if (it != a0->ev_row.end()) sec_rows.push_back(a0->Cev.row(it->second));
+        }
+        Matrix cons_sec;
+        if (!sec_rows.empty()) {
+            const int32_t r0 = cons ? cons->rows : 0;
+            cons_sec = Matrix(r0 + static_cast<int32_t>(sec_rows.size()), n, 0.0);
+            for (int32_t r = 0; r < r0; ++r)
+                for (int32_t j = 0; j < n; ++j) cons_sec(r, j) = (*cons)(r, j);
+            for (size_t k = 0; k < sec_rows.size(); ++k)
+                for (int32_t j = 0; j < n; ++j) cons_sec(r0 + static_cast<int32_t>(k), j) = sec_rows[k][j];
+            cons = &cons_sec;
+        }
         const auto fl = classify_orbit(*J0_sec, exact_sec, o.oo.jac_nonsmooth, sig0, o.X_start, n, o.sc, popts.tol,
                                        report, probe, cons, nullptr, fixed);
         floquet_report(fl, info);
@@ -4505,7 +4522,7 @@ PeriodicOutput solve_section_core(
             err.status = PWL_ERR_CONVERGENCE;
             err.message = "autonomous steady state: the orbit Newton reached is " +
                           std::string(fl.stability == "unstable" ? "unstable"
-                                      : "grazing (on a border of the Poincare map) with a growing side") +
+                                      : "grazing (on a border of the Poincare map) with a growing or undetermined side") +
                           " (largest Floquet multiplier "
                           "|mu| = " + fmt_g(fl.mu_max, 6) + "): a solution of the periodic equations that a transient "
                           "leaves -- steady_state_autonomous(orbit='any') returns it; a transient from the start "

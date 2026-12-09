@@ -1,7 +1,7 @@
 import math
 import numpy as np
 import warnings
-from .constants import INF, MACHINE_EPSILON, RESOLUTION_RELATIVE_TOLERANCE, _SHOOT_FLOOR
+from .constants import INF, MACHINE_EPSILON, RESOLUTION_RELATIVE_TOLERANCE, _SHOOT_FLOOR, EV_TRIG
 from .conserved import conservation_graph, held_quantities
 from .errors import (
     ConvergenceError, EventDensityError, InputError, PWLError, StructureError, SymmetryError, UnstableOrbitError,
@@ -781,7 +781,14 @@ def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, s
                 tuple((gi, v) for (_, gi, v, _) in o['pe']))
         Xs_ = np.asarray(o['X_start'], float)
         z0 = np.concatenate([Xs_[:n], np.asarray(o['z'], float)[n:]])
-        rows, resting, _ = start_rows(shoot.lookup(o['key_start']), z0, n)
+        a_sec = shoot.lookup(o['key_start'])
+        rows, resting, _ = start_rows(a_sec, z0, n)
+        # the Poincare map is defined on the section: its guard rows join the constraints a probe direction keeps
+        # (a probe across the section re-crosses it at once: another map)
+        sec_rows = [np.asarray(a_sec.Cev[a_sec.ev_row[(EV_TRIG, si, d_)]][:n], float)
+                    for d_ in (1, -1) if (EV_TRIG, si, d_) in a_sec.ev_row]
+        if sec_rows:
+            rows = np.vstack(([rows] if rows is not None else []) + [np.array(sec_rows)])
         o['floquet'] = classify_orbit(
             J0, exact, bool(o.get('jac_nonsmooth', False)), sig0, Xs_, n, o['sc'], tol,
             lambda J_: floquet_report(np.asarray(J_), o['sc'], shoot.products), probe, rows, None,
@@ -2669,7 +2676,7 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
                 % (used, ('from the unstable orbit left along its unstable direction (largest multiplier %.6g)'
                           % search['left'][0]['mu_max']) if search['left'] else 'from the start state',
                    ('; unstable orbits met on the way: %d%s' % (
-                       search['met'], (' (%d of them grazing: on a border of the period map with a growing side; '
+                       search['met'], (' (%d of them grazing: on a border of the period map with a growing or undetermined side; '
                                        'one-sided largest multipliers of the distinct ones: %s)'
                                        % (search['grazing'], '; '.join(' / '.join('%.6g' % m_ for m_ in g_)
                                                                        for g_ in sorted(search['grazing_orbits']))))
@@ -2905,7 +2912,7 @@ def record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outc
                 '%.6g): a solution of the periodic equations that a transient leaves -- '
                 "steady_state_autonomous(orbit='any') returns it; a transient from the start state shows where the "
                 'circuit goes' % ('unstable' if info['floquet']['stability'] == 'unstable' else
-                                  'grazing (on a border of the Poincare map) with a growing side',
+                                  'grazing (on a border of the Poincare map) with a growing or undetermined side',
                                   info['floquet']['mu_max']))
             err.unstable = [dict(mu_max=info['floquet']['mu_max'], mu_top=info['floquet']['mu_top'],
                                  x0=np.array(X[:n], float), period=Tp)]
