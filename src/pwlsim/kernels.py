@@ -518,7 +518,7 @@ def _ni_knee(t0, S, k, c):
 
 
 # =============================================================================================
-# independent / one-way-coupled blocks of the dynamics (B21, PWLSIM_BLOCKS=1, opt-in)
+# independent / one-way-coupled blocks of the dynamics (PWLSIM_BLOCKS=1, opt-in)
 # =============================================================================================
 def block_partition(M):
     """Exact zero-pattern partition of z' = M z: disjoint groups of evolving rows, each with the constant

@@ -145,8 +145,8 @@ def try_configuration(lookup, k):
 
 def interpolate_bracket(E, Cev, h, level, stop, z_lo, z_hi, path_lo, path_hi, z0, dz_lo, dz_hi, armed, supp,
                         tm, th, ta, thresholds, verify, counts):
-    """Safeguarded secant / inverse-quadratic probes on the dyadic prefix tree of a regular bracket (B23,
-    PWLSIM_EVENT_SEARCH=interpolation|verified). Leaf j of the depth-d tree is the state after the binary
+    """Safeguarded secant / inverse-quadratic probes on the dyadic prefix tree of a regular bracket
+    (PWLSIM_EVENT_SEARCH=interpolation|verified). Leaf j of the depth-d tree is the state after the binary
     digits of j taken as accepted low sub-steps from the coarsest level down - the bisection's own operands in
     its own order - so a probe at j is reached by one mat-vec per digit not yet cached. Up to five probes
     narrow the leaf interval to one leaf; then the bisection's decisions are replayed in their original order

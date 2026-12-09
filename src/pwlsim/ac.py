@@ -79,7 +79,7 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None):
         # this stamper covers the passive and switching elements; the controlled sources and blocks of the core
         # need AC from the compiled network (STATUS.md)
         raise PWLError('ac_analysis: controlled sources / blocks %s are not supported by pwlsim.ac yet '
-                       '(planned: AC from the compiled network)' % unsupported)
+                       '(it stamps the passive and switching elements)' % unsupported)
     for nm in list(states) + list(replace) + list(bias):
         if nm not in byname:
             raise PWLError('ac_analysis: unknown element %r' % nm)

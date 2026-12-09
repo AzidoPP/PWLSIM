@@ -428,7 +428,8 @@ class ConfigurationCache:
             self.counters['elementary_evicted'] += 1
 
     @classmethod
-    def from_legacy(cls, state):
+    def from_flat_state(cls, state):
+        """the cache of a pickled Simulator state that holds the cache fields in the state itself"""
         cache = cls(state.pop('_cstat'), state['net'].sd_cache)
         cache.by_key = state.pop('_alg_cache')
         cache.configurations = state.pop('_alg_list')
@@ -445,7 +446,7 @@ class ConfigurationCache:
     def new_generation(self):
         return type(self)(self.counters)
 
-    def legacy_factor_entries(self):
+    def factor_entries(self):
         return self.factors
 
     def bind_generation(self, network, triggers, options, instrumentation):
@@ -468,7 +469,7 @@ class ConfigurationCache:
     def exponential_levels(self, M, h, levels):
         """expm_e(M, h, levels=levels) (an outside replacement of pwlsim.expm_e rebinds this module's expm_e)."""
         if self.block_partitions():
-            # B21 (opt-in): independent / lower block-triangular groups of M, dense expm_e inside a group
+            # (opt-in) independent / lower block-triangular groups of M, dense expm_e inside a group
             return block_levels(M, h, levels, expm_e)
         return expm_e(M, h, levels=levels)
 

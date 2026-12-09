@@ -53,7 +53,7 @@ else()
         -Wextra
         -Wno-unused-parameter
         -fno-fast-math
-        -ffp-contract=off   # no implicit FMA: -march=native (AVX2+FMA) otherwise changed a rank decision (witness D12)
+        -ffp-contract=off   # no implicit FMA: with -march=native (AVX2 + FMA) a contracted product changes a rank decision
     )
     if(PWLSIM_NATIVE_ARCH)
         if(MINGW)

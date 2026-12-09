@@ -1248,10 +1248,10 @@ AuditResult SimResult::audit(double rtol) const {
 
     const double Vs = (has_viq_audit && viq_audit.size() >= 2) ? viq_audit[0] : 1.0;
     const double Is = (has_viq_audit && viq_audit.size() >= 2) ? viq_audit[1] : 1.0;
-    // (step 10) zero band of a stored charge = the absolute floor of the engine's q = 0 guard (QOFF rows):
+    // zero band of a stored charge = the absolute floor of the engine's q = 0 guard (QOFF rows):
     // a conducting charge-controlled diode with q zero within it is charge-controlled (negative current
-    // allowed, e.g. the first femtoseconds after a simultaneous turn-on).  The former test q > 0 decided the
-    // verdict of the same record by the sign of a q of +-1e-29 C (round-off), as result.py's audit does.
+    // allowed, e.g. the first femtoseconds after a simultaneous turn-on); a test of q > 0 would decide the
+    // verdict of the same record by the sign of a q of +-1e-29 C (round-off); result.py's audit uses the same band.
     const double Qs = (has_viq_audit && viq_audit.size() >= 3) ? viq_audit[2] : 1.0;
     const double tq = CIRCUIT_SCALE_FLOOR * Qs;
     const double band = 1e3 * EVENT_RELATIVE_TOLERANCE;

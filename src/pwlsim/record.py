@@ -779,7 +779,7 @@ class _Rec(object):
         h, levels, level_count, cutoff = d.recording_steps()
         if context.options.canonical_peaks:
             # Freeze the reconstruction inputs of this configuration: state queries rebuild their basis with
-            # the base chunk width, whatever the cache did to the live tables (B12, R option).
+            # the base chunk width, whatever the cache did to the live tables (R option).
             inputs = vars(self.pieces).setdefault('peak_inputs', {})
             if aid not in inputs:
                 inputs[aid] = (a.M.copy(), h, level_count, context.options.chunk, a.manifold())

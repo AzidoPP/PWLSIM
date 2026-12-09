@@ -159,8 +159,8 @@ class Simulator:
     lazy_powers = False         # PWLSIM_STORAGE=lazy-powers: power tables filled on demand (same bytes)
     canonical_peaks = False     # PWLSIM_CANONICAL_PEAKS=1: state reconstruction independent of cache history
                                 # ('per-query': a fresh basis per peak()/state query)
-    event_search = None         # PWLSIM_EVENT_SEARCH=bisection|interpolation|verified (B23; counts in event_search_counts())
-    block_dynamics = False      # PWLSIM_BLOCKS=1: exponentials / powers by independent and triangular blocks (B21)
+    event_search = None         # PWLSIM_EVENT_SEARCH=bisection|interpolation|verified (counts in event_search_counts())
+    block_dynamics = False      # PWLSIM_BLOCKS=1: exponentials / powers by independent and triangular blocks
     stamp_hook = None           # post-allocation stamp hook f(net), called at the end of every compilation
     exact_peaks = True          # output extras (options.py; PWLSIM_EXTRAS=full|search, PWLSIM_EXACT_PEAKS, ...)
     refine_moments = True
@@ -225,7 +225,7 @@ class Simulator:
     def _compile(self):
         previous = getattr(self, '_cache', None)
         cache = previous.new_generation() if previous is not None else ConfigurationCache()
-        self.net = CompiledNetwork(self.ckt, cache.legacy_factor_entries())
+        self.net = CompiledNetwork(self.ckt, cache.factor_entries())
         self._cache = cache
         self._bind_output_layout()
         self._bind_propagation_cache()
@@ -356,7 +356,7 @@ class Simulator:
         state = state.copy()
         self._initialize_owners()
         if '_cache' not in state:
-            state['_cache'] = ConfigurationCache.from_legacy(state)
+            state['_cache'] = ConfigurationCache.from_flat_state(state)
         for name, value in state.items():
             setattr(self, name, value)
         self._cpp_engine = None

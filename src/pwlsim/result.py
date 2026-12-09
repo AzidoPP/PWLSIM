@@ -728,7 +728,7 @@ class Result(object):
         sv, near_ideal = self.diode_audit if self.diode_audit is not None else self.restore_audit(self.sim)
         Vs = sv[0] if sv is not None else 1.0
         Is = sv[1] if sv is not None else 1.0
-        # (step 10) zero band of a stored charge: the absolute floor of the engine's q = 0 guard (QOFF rows,
+        # zero band of a stored charge: the absolute floor of the engine's q = 0 guard (QOFF rows,
         # CIRCUIT_SCALE_FLOOR of the charge scale).  A conducting charge-controlled diode whose q is zero
         # within it is charge-controlled (its turn-off is the q = 0 crossing, its current may be negative,
         # e.g. the first femtoseconds after a simultaneous turn-on); deciding that by the sign of a q of
