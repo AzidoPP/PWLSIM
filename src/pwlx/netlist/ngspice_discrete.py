@@ -9,7 +9,7 @@ measured with every other refinement.
 | card | ngspice form |
 |---|---|
 | CLOCK | 0 / 1 V PWL with r= (each edge a ramp of clock_edge_fraction x period centred on it) |
-| COMP, ICOMP | SW / CSW with VT, VH (IT, IH) charging a 1 V memory node; DELAY: transport d_buffer |
+| COMP, ICOMP | an E (COMP) / H (ICOMP) source of gain G on the input and a SW with G VT, G VH (G IT, G IH) charging a 1 V memory node: the switch's own step limit places the crossing within 1e-9 x max(1, threshold, hysteresis) (Context._memory); DELAY: transport d_buffer |
 | AND OR NAND NOR XOR XNOR NOT BUF, MUX without delay | a 0 / 1 V B-source of the inputs' 0 / 1 V nodes (switches at its inputs' instant: an XSPICE gate adds at least 1e-12 s, a gap that, between complementary switches, interrupts an inductor current) |
 | AND OR NAND NOR XOR XNOR NOT BUF with DELAY | d_and d_or d_nand d_nor d_xor d_xnor d_inverter d_buffer (inertial_delay as INERTIAL) |
 | MUX with DELAY | d_genlut and a d_buffer carrying DELAY / INERTIAL (d_lut has no inertial_delay) |
@@ -36,6 +36,8 @@ _GATES = {"and": "d_and", "or": "d_or", "nand": "d_nand", "nor": "d_nor", "xor":
           "not": "d_inverter", "buf": "d_buffer"}
 _FLOPS = ("dff", "jkff", "tff", "srff")
 RESET_CAP = 1e-9        # state capacitance of a block a RESET sets (the tracker's r_on is its time constant / RESET_CAP)
+SWITCH_MARGIN = 0.05    # V: the constant of ngspice's switch step limit (SWtrunc: 0.75 x distance + 0.05 V)
+COMP_RESOLUTION = 1e-9  # comparator crossing placed within this fraction of max(1, |threshold|, hysteresis) (_memory)
 
 
 def refusal(d, layer):
@@ -189,13 +191,25 @@ class Context:
         law, _ = _gate_wave([(offset, offset + high)], period, self.ef)
         self.lines.append(f"{self.dev('v', 'clk_' + d.name)} {self.aname(d.name)} 0 {law}")
 
-    def _memory(self, d, family, control, threshold):
-        """the comparator bit: a hysteresis switch charging a 1 V memory node"""
+    def _memory(self, d, control, threshold, hysteresis):
+        """the comparator bit: a hysteresis switch charging a 1 V memory node.  control: the E / H source text that
+        makes a node of the comparator input (voltage or current) times the gain G.
+
+        ngspice places a switch's commutation by its time-step limit alone (SWtrunc): while the control approaches
+        the threshold the next step may move it by 0.75 x the distance plus SWITCH_MARGIN (0.05 V) at the last
+        step's rate, so the commutation lands up to SWITCH_MARGIN past the threshold (CSW: 5e-5 A).  The switch reads
+        G x the input with G = SWITCH_MARGIN / (COMP_RESOLUTION x scale), scale = max(1, |threshold|, hysteresis):
+        the commutation lies within COMP_RESOLUTION x scale of the input's crossing, the step limit shrinking the
+        distance by 4 per step (about log4(G x distance / SWITCH_MARGIN) steps per crossing)."""
         p = dict(d.params)
         delay = p.get("delay", 0.)
+        gain = SWITCH_MARGIN / (COMP_RESOLUTION * max(1., abs(threshold), abs(hysteresis)))
+        x = self.fresh("cx_" + d.name)
+        self.lines.append(f"{self.dev(control[0], 'cmp_' + d.name)} {x} 0 {control[1]} {number(gain)}")
         st = self.aname(d.name) if not delay else self.fresh("st_" + d.name)
-        model = self.model("cmp_" + d.name, f"{family}(RON=1e-6 ROFF=1e9 {threshold})")
-        self.lines.append(f"{self.dev('w' if family == 'CSW' else 's', 'cmp_' + d.name)} {self.supply()} {st} {control} {model} "
+        model = self.model("cmp_" + d.name, f"SW(RON=1e-6 ROFF=1e9 VT={number(gain * threshold)} "
+                                            f"VH={number(gain * hysteresis)})")
+        self.lines.append(f"{self.dev('s', 'cmp_' + d.name)} {self.supply()} {st} {x} 0 {model} "
                           + ("ON" if int(p.get("init", 0)) else "OFF"))
         self.lines.append(f"{self.dev('r', 'cmp_' + d.name)} {st} 0 1")
         if delay:
@@ -208,11 +222,11 @@ class Context:
     def _comp(self, d):
         p = dict(d.params)
         inp, inn = (self.node[n] for n in d.nodes[:2])
-        self._memory(d, "SW", f"{inp} {inn}", f"VT={number(p.get('vt', 0.))} VH={number(p.get('vh', 0.))}")
+        self._memory(d, ("e", f"{inp} {inn}"), p.get("vt", 0.), p.get("vh", 0.))
 
     def _icomp(self, d):
         p = dict(d.params)
-        self._memory(d, "CSW", self.current(d.refs[0]), f"IT={number(p.get('it', 0.))} IH={number(p.get('ih', 0.))}")
+        self._memory(d, ("h", self.current(d.refs[0])), p.get("it", 0.), p.get("ih", 0.))
 
     def _instant(self, d, expr):
         """a zero-delay gate as a 0 / 1 V B-source of its inputs' analog nodes: it switches at the same instant as

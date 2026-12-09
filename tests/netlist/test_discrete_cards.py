@@ -1,8 +1,15 @@
 """A cards (core discrete layer) on the engine route: closed forms, hierarchy, canonical round trip, writer forms."""
 import math
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
 import numpy as np
-from .checks import close, run
+from .checks import Skip, close, run
+
+from pwlx import toolpaths as TP
 
 from pwlsim._cpp_backend import set_backend
 
@@ -144,7 +151,64 @@ def reset_card():
     return worst
 
 
-TESTS = [lowpass_card, logic_cards, hierarchy_and_round_trip, reset_card]
+CROSSING = """Vu u 0 PWL(0 0 1m 1)
+Ru u 0 1
+Ac COMP u 0 VT=0.3
+Ai ICOMP Ru IT=0.55
+An NOT ac
+Am NOT ai
+Iq 0 q 1m
+Ip 0 p 1m
+.model msw SW(ron=1m roff=inf)
+Sq q 0 an msw
+Sp p 0 am msw
+Cq q 0 1u
+Cp p 0 1u
+.tran 1m
+"""
+
+
+def ngspice_comparator_crossing():
+    """COMP (on a voltage) and ICOMP (on a current) of a 1 V/ms ramp: each comparator, once its input passes the
+    threshold, opens a switch that held a 1 uF capacitor at 0 and lets 1 mA charge it, so the end voltage is
+    1 mA x (1 ms - t_cross) / 1 uF: 0.7 V and 0.45 V (less the 1 uV the 1 mOhm switch holds before).  ngspice runs
+    with a coarse maximum step (T/16): the writer's comparator must still place both crossings (ngspice's switch
+    step limit with the gain stage of ngspice_discrete._memory) within 1e-6 of the ramp time."""
+    if TP.ngspice() is None:
+        raise Skip(TP.skip_reason("ngspice"))
+    from tests.xval.solvers import _ngraw
+    deck = elaborate(parse(CROSSING))
+    exact = {"q": 0.7, "p": 0.45}
+    engine = simulator(deck, steps=64).transient(1e-3, nsamp=8)
+    for n, v in exact.items():
+        close(engine.value(f"v({n})", "end"), v, scale=1., tol=2e-6)
+    text = write_ngspice(deck)
+    text = re.sub(r"(?im)^\.tran .*$", ".tran 6.25e-05 0.001 0 6.25e-05 UIC", text)
+    text = re.sub(r"(?im)^\.end\s*$", ".save v(q) v(p)\n.end\n", text)
+    work = Path(tempfile.mkdtemp(prefix="comparator-crossing-", dir=_tmp()))
+    try:
+        (work / "deck.cir").write_text(text, encoding="ascii")
+        proc = subprocess.run([str(TP.ngspice()), "-n", "-b", "-r", "deck.raw", "deck.cir"], cwd=work,
+                              capture_output=True, timeout=120)
+        log = (proc.stdout + proc.stderr).decode(errors="replace")
+        assert proc.returncode == 0 and "too small" not in log, log[-600:]
+        names, values = _ngraw(work / "deck.raw")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    worst = 0.
+    for n, v in exact.items():
+        got = float(values[-1, names.index(f"v({n})")].real)
+        worst = max(worst, close(got, v, scale=1., tol=3e-6))     # 1e-6 crossing + the 1 uV hold + round-off
+    return worst
+
+
+def _tmp():
+    from tests.support.paths import TMP
+    TMP.mkdir(parents=True, exist_ok=True)
+    return TMP
+
+
+TESTS = [lowpass_card, logic_cards, hierarchy_and_round_trip, reset_card, ngspice_comparator_crossing]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))
