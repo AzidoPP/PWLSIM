@@ -8,6 +8,8 @@ version = "0.7.0"
 description = "Exact piecewise-linear circuit engine (pwlsim) and its device, netlist, control, analysis, small-signal, statistics and sweep layers (pwlx)"
 readme = "README.md"
 requires-python = ">=3.12"
+license = {text = "GPL-3.0-only"}
+classifiers = ["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"]
 dependencies = ["numpy", "scipy"]
 
 [project.optional-dependencies]

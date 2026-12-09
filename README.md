@@ -116,3 +116,9 @@ views (`Simulator.replay`, `pending_actions`, `suppressed_guards`, `consistent_k
 `gate_edges`, `gate_edges_at`, `pwlsim.reduction_blocks`) return the values of the private calls behind them.
 Contracts: docstrings in `src/pwlsim/simulator.py`; tests `tests/integration/test_views.py`, `test_stamp_hook.py`,
 `test_replay_views.py`.
+
+## Licence
+
+Copyright (C) 2026 AzidoPP.  This program is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License version 3 as published by the Free Software Foundation.  It is distributed without
+any warranty; the full terms are in `LICENSE`.
