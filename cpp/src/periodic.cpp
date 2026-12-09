@@ -1849,6 +1849,7 @@ struct DrivenCtx {
     FloquetSummary stability(DrivenEval& oo) {
         if (oo.has_floquet) return oo.floquet;
         timers::Scoped tm_(timers::SS_CLASSIFY);
+        const int64_t runs0 = stats.n_runs;
         const bool half = sym && sym->active;
         auto report = [&](const Matrix& J_) {
             return floquet_summary(J_, oo.sc, products(), half, oo.hold.get());
@@ -1921,12 +1922,14 @@ struct DrivenCtx {
                                     [&](const std::vector<double>& XX, bool j_) { return probe_map(oo, XX, j_); },
                                     cons, held, fixed, use_cands ? &cands : nullptr);
         oo.has_floquet = true;
+        cnt_classify_runs += stats.n_runs - runs0;
         return oo.floquet;
     }
 
     // ---- the orbit search (python periodic: driven_newton_trial, polish_step, local_newton, escape_start,
     // evolve_orbit)
     int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
+    int64_t cnt_classify_runs = 0;
     std::vector<std::vector<double>> search_grazing_orbits{};
 
     struct TrialOut {
@@ -3719,6 +3722,7 @@ PeriodicOutput solve_driven_orbit(
     info.search_evolve_periods = ctx.cnt_evolve;
     info.search_local_attempts = ctx.cnt_local;
     info.search_local_steps = ctx.cnt_local_steps;
+    info.search_classify_runs = ctx.cnt_classify_runs;
 
     const double t1 = now_s();
     std::vector<double> x_org(X.begin(), X.begin() + n);

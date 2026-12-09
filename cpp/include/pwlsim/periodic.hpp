@@ -141,6 +141,7 @@ struct PeriodicInfo {
     int32_t search_evolve_periods = 0;
     int32_t search_local_attempts = 0;
     int32_t search_local_steps = 0;
+    int64_t search_classify_runs = 0;      // runs of the stability classification (border-log run, probes)
     double symmetry_residual = 0.0;
     double symmetry_error = 0.0;
     bool has_sym_fallback = false;

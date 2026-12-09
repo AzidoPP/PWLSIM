@@ -2725,7 +2725,8 @@ std::string serialize_periodic_info_json(
             os << "],\"side\":" << info.search_side
                << ",\"evolve_periods\":" << info.search_evolve_periods
                << ",\"local_attempts\":" << info.search_local_attempts
-               << ",\"local_steps\":" << info.search_local_steps << "}";
+               << ",\"local_steps\":" << info.search_local_steps
+               << ",\"classify_runs\":" << info.search_classify_runs << "}";
         }
         if (info.has_sym_metrics) {
             os << ",\"symmetry_residual\":";

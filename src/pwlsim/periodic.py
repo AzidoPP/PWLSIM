@@ -355,7 +355,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     if route not in ('newton', 'evolve'):
         raise InputError("steady_state: route must be 'newton' or 'evolve'")
     cnt = dict(fd=0, ptc=0, picard=0, newton=0, newton_fail=0, transient=0, struct=0, settle=0, resettle=0,
-               evolve=0, local=0, local_steps=0)
+               evolve=0, local=0, local_steps=0, classify_runs=0)
     St = sym['S'].T if sym is not None else None
     if isinstance(origin, (tuple, list)) and len(origin) == 2 and origin[0] == 'auto':
         org = dict(s=float(origin[1]) % Tp_, auto=True, shifts=0)
@@ -497,6 +497,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     def stability(oo):
         """classify_orbit of the evaluation oo (once per evaluation)"""
         if oo.get('floquet') is None:
+            runs0 = instrument.stats['n_runs']
             cons = oo.get('conserved')
             held_ = cons[0] if cons is not None else None
 
@@ -537,6 +538,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                                 lambda XX, j_: probe(XX, j_, oo), rows, held_, generator_states | resting, cands)
             oo['floquet_J'] = fl.pop('_J_worst', None)
             oo['floquet'] = fl
+            cnt['classify_runs'] += instrument.stats['n_runs'] - runs0
         return oo['floquet']
 
     def local(oo, hist_, ehist_, modes_):
@@ -642,6 +644,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         warnings.warn('steady state: residual %.2e converged but the Newton error estimate is '
                       '%.2e (non-smooth period map)' % (hist[-1], eN))
     info['floquet'] = stability(o)
+    search['classify_runs'] = cnt['classify_runs']
     t1 = now()
     x_org = np.array(x, float).copy()
 
