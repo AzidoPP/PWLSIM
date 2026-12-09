@@ -238,6 +238,21 @@ def part_a():
         ok = True
     check_true("ExportError: 2001 print variables", ok)
 
+    print("A9 sine response of a phase-shifted PWM: the same H as phase 0 (a time shift of a periodic system)")
+    # the converter driven through a modulator delayed by phi T is the original one shifted by phi T: its response to
+    # u(t) is the original response to u(t + phi T) delayed by phi T, so the fundamental coefficient over whole
+    # modulation cycles of the settled response is the same
+    ckt, p = buck(dead=0.0)
+    hs = {}
+    for ph in (0.0, 0.3, 0.85):
+        mod = SB.PWM(p["T"], p["D"], hi="g1", lo="g2", dead=0.0, phase=ph * p["T"], ctrl="duty")
+        Tm, gm = SB.modulator_schedule(mod)
+        sim = P.Simulator(ckt, Tm, gm)
+        hs[ph] = complex(SB.pwl_sine_response(sim, mod, "v(o)", 50, 1e-3, res0=sim.steady_state(), n_skip=6,
+                                              n_meas=2)["H"])
+    for ph in (0.3, 0.85):
+        check("|H(phase %g T) / H(phase 0) - 1|" % ph, abs(hs[ph] / hs[0.0] - 1), 0.0, atol=1e-6)
+
 
 # ------------------------------------------------------------------------------------------------- part B
 def part_b():
@@ -324,6 +339,15 @@ def part_b():
         o = SB.simplis_sine_response(ckt, mod, "v(o)", 50, 1e-3, res=res, t_settle=3e-3, n_meas=2, method=meth,
                                      out_dir=rd("b7" + meth))
         check("SIMPLIS TRAN vs pwlsim, |H_t/H_ref - 1| (%s)" % meth, abs(complex(o["H"]) / Hr - 1), 0.0, atol=1e-5)
+    modp = SB.PWM(p["T"], p["D"], hi="g1", lo="g2", dead=0.0, phase=0.85 * p["T"], ctrl="duty")
+    Tp, gp = SB.modulator_schedule(modp)
+    simp = P.Simulator(ckt, Tp, gp)
+    resp = simp.steady_state()
+    refp = SB.pwl_sine_response(simp, modp, "v(o)", 50, 1e-3, res0=resp, n_skip=6, n_meas=2)
+    o = SB.simplis_sine_response(ckt, modp, "v(o)", 50, 1e-3, res=resp, t_settle=3e-3, n_meas=2,
+                                 out_dir=rd("b7phase"))
+    check("SIMPLIS TRAN vs pwlsim, PWM phase 0.85 T, |H_t/H_ref - 1|", abs(complex(o["H"]) / complex(refp["H"]) - 1),
+          0.0, atol=1e-5)
     sm = SB.small_signal(ckt, mod, ["v(o)"], ref["f_m"], ref["f_m"] * (1 + 1e-7), n=2, x0=res.x0, sweep="LIN",
                          out_dir=rd("b7fx"))
     print("  (SIMPLIS-FX phase vs exact at f_sw/50, D 0.4, dead 0: %+.4f deg -- README sec. 6.6, not asserted)" %

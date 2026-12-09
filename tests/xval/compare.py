@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 import pwlx.netlist as N
+from pwlx import simplis_bridge as B
 
 from .metrics import delta,engine_metrics,event_comparison,from_table,phase_mesh,read_names
 from .probes import readouts
@@ -15,6 +16,15 @@ from . import solvers
 # events like a diode's (the engine's event list names them), and ngspice's charge form steps through each as a
 # derivative jump
 PIECEWISE_KINDS=("s","w","d","a","cq")
+# SIMPLIS writes r_on = 0 as r_min (it needs RON > 0), lowered by this factor per level from the bridge's 1e-6 ohm: the
+# floor's drop r_min i against the smallest voltage it sits next to (a 1.6e-4 V slew clamp: 4.7e-3 of the follower's
+# output at 1e-6 ohm, 4.7e-5 at 1e-8, 6e-7 at 1e-10) is measured by the ladder; SIMPLIS solves r_off / r_min ranges of
+# 1e26 (r_min 1e-14 ohm against r_max 1e12 ohm) without a change of the printed digits
+SIMPLIS_FLOOR_STEP=100.
+
+
+def simplis_floor(level):
+    return B.R_MIN_DEFAULT/SIMPLIS_FLOOR_STEP**level
 
 
 def restart(deck,table):
@@ -143,7 +153,7 @@ def observe(case,exe,tool,folder,names):
         else:
             options=dict(npt=2001*2**level,conv=1e-10 if level==0 else 1e-12)
             try:
-                text=N.write_simplis(exported)
+                text=N.write_simplis(exported,r_min=simplis_floor(level))
             except N.ExportError:
                 if not ac or d.analysis.mode!="list":raise
                 table=ac_bundle(exported,N.write_simplis,solvers.simplis,exe,sub,probes,**options)
@@ -151,7 +161,7 @@ def observe(case,exe,tool,folder,names):
                 if case.transform:text=case.transform(text,tool)
                 table=solvers.simplis(exe,sub,text,probes,**options)
                 if not steady and not ac:
-                    table,exact,fast=simplis_exact(case,exe,sub,exported,probes,table,options["npt"],T)
+                    table,exact,fast=simplis_exact(case,exe,sub,exported,probes,table,options["npt"],T,level)
             start=0.
         current=from_table(d,table,names,T,start)
         if tool=="simplis" and not steady and not ac:
@@ -207,7 +217,7 @@ def observe(case,exe,tool,folder,names):
     raise AssertionError("refinement requires two runs")
 
 
-def simplis_exact(case,exe,sub,exported,probes,table,npt,T):
+def simplis_exact(case,exe,sub,exported,probes,table,npt,T,level=0):
     """SIMPLIS transient values that do not rest on its uniform output grid.  SIMPLIS evaluates its
     piecewise-linear solution at any requested instant from the states at its switching instants (Reference Manual
     8.5-8.6) and solves a linear measurement network exactly: (1) a run whose uniform points are the comparison
@@ -219,7 +229,7 @@ def simplis_exact(case,exe,sub,exported,probes,table,npt,T):
     from .probes import integrators
 
     def deck_text(deck):
-        text=N.write_simplis(deck)
+        text=N.write_simplis(deck,r_min=simplis_floor(level))
         return case.transform(text,"simplis") if case.transform else text
     phases=phase_mesh(T)
     phase=solvers.simplis(exe,sub/"phases",deck_text(exported),probes,npt=len(phases),window=(phases[0],phases[-1]))
@@ -248,7 +258,7 @@ def tool_settings(tool,case,iters,notes):
         method="trap retry" if notes.startswith("trapezoidal retry") else "gear2"
         return f"ngspice {method} reltol={rel:g} abstol={rel*1e-6:g} vntol={rel*.01:g} grid={iters[-1]}; {ron}"
     pts=2001*2**level
-    return f"SIMPLIS POP conv={1e-10 if level==0 else 1e-12:g} npt={pts}; {ron}"
+    return f"SIMPLIS POP conv={1e-10 if level==0 else 1e-12:g} npt={pts} r_min={simplis_floor(level):g}; {ron}"
 
 
 def compact(value):

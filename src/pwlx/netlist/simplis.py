@@ -440,8 +440,9 @@ def _prefix(d, pop):
     return "S" if d.kind in ("s", "w") else d.kind.upper()
 
 
-def write_simplis(value, *, period=None, gates=None, tran_stop=None):
-    """Write only text. Native charge recovery, device models and POP clock come from the bridge."""
+def write_simplis(value, *, period=None, gates=None, tran_stop=None, r_min=B.R_MIN_DEFAULT):
+    """Write only text. Native charge recovery, device models and POP clock come from the bridge.  r_min: the
+    resistance written for r_on = 0 (SIMPLIS needs RON > 0; the cross-validation ladder lowers it per level)."""
     deck = as_deck(value, period, gates, tran_stop)
     from . import simplis_discrete
     layer = check_export(deck, "SIMPLIS", simplis_discrete.refusal)
@@ -490,9 +491,11 @@ def write_simplis(value, *, period=None, gates=None, tran_stop=None):
             else:
                 passive(ckt, d)
             native_nodes.update(d.nodes)
+    r_max = B.R_MAX_DEFAULT
     try:
         base = B.export(ckt, T, deck.gates, analysis="pop" if pop else "tran",
-                        tran=dict(t_stop=a.values[0] if a and a.kind == "tran" else T), project=False)
+                        tran=dict(t_stop=a.values[0] if a and a.kind == "tran" else T), project=False,
+                        r_min=r_min, r_max=r_max)
     except B.ExportError as exc:
         raise ExportError(deck.pos, str(exc)) from None
     cards = _Cards(base, native_nodes)
@@ -550,15 +553,16 @@ def write_simplis(value, *, period=None, gates=None, tran_stop=None):
             elif d.kind in ("f", "h"):
                 cards.add(nm, *nd, dev[d.refs[0]], _num(d.values[0]))
             else:
+                # SIMPLIS needs HYSTWD > 0 and 0 < RON, ROFF < inf (Reference Manual 4.2, simple switch models): no
+                # hysteresis is written as the comparators' 1e-9 x max(1, |TH|) (simplis_discrete), r_on = 0 / r_off
+                # = inf as r_min / the bridge's r_max
                 p = dict(d.params)
                 family, key = ("ICSW", "i") if d.kind == "w" else ("VCSW", "v")
-                hyst = 2*p.get(key+"h", 0.)
-                if hyst <= 0 or not (0 < p["ron"] < math.inf and 0 < p["roff"] < math.inf):
-                    raise ExportError(d.pos, f"{d.name}: sensed SIMPLIS switch requires positive hysteresis "
-                                             "and finite positive resistances")
+                th = p.get(key+"t", 0.)
+                hyst = 2*p.get(key+"h", 0.) or 1e-9*max(1., abs(th))
                 model = cards.models.allocate("M_sense_"+d.name)
-                cards.add(".MODEL", model, family, "RON="+_num(p["ron"]), "ROFF="+_num(p["roff"]),
-                          "TH="+_num(p.get(key+"t", 0.)), "HYSTWD="+_num(hyst), "LOGIC=POS")
+                cards.add(".MODEL", model, family, "RON="+_num(max(p["ron"], r_min)),
+                          "ROFF="+_num(min(p["roff"], r_max)), "TH="+_num(th), "HYSTWD="+_num(hyst), "LOGIC=POS")
                 ctrl = (dev[d.refs[0]],) if d.kind == "w" else nd[2:]
                 cards.add(nm, *nd[:2], *ctrl, model, "IC="+("CLOSE" if p.get("init") else "OPEN"))
         except (B.ExportError, ValueError) as exc:
