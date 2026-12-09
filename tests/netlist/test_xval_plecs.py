@@ -147,11 +147,13 @@ def unreachable_is_a_row_status():
 
 
 def machine_wide_lock():
-    """the PLECS session lock is one file per server URL in one folder of the machine: the same for every source
-    tree and spelling of the URL; a holder in another process (started from another folder) makes a second user
-    wait until it releases; a record whose process is gone is removed"""
-    import json
+    """the PLECS session lock is one operating-system file lock per server URL in one folder of the machine: the same
+    for every source tree and spelling of the URL; a holder in another process (started from another folder) makes a
+    second user wait until it releases and is named to it; a holder killed while holding releases it; two processes
+    taking it 200 times each in quick turns never overlap (a counter read and rewritten under the lock ends at 400)
+    and raise nothing"""
     import os
+    import signal
     import subprocess
     import time
     from tests.xval import toollock
@@ -163,33 +165,43 @@ def machine_wide_lock():
         env = dict(os.environ, PWLSIM_LOCK_DIR=folder, PYTHONPATH=os.pathsep.join([str(REPO / "src"), str(REPO)]))
         old = os.environ.get("PWLSIM_LOCK_DIR")
         os.environ["PWLSIM_LOCK_DIR"] = folder
+
+        def child(code):
+            return subprocess.Popen([sys.executable, "-B", "-c", "import os, time\nfrom pathlib import Path\n"
+                                     "from tests.xval.toollock import tool_lock\n" + code],
+                                    cwd=folder, env=env, stdout=subprocess.PIPE, text=True)
         try:
-            path = toollock.lock_path("plecs", url)
-            hold = ("import time, sys\nfrom tests.xval.toollock import tool_lock\n"
-                    f"with tool_lock('plecs', {url!r}):\n    print('held', flush=True)\n    time.sleep(3.)\n")
-            child = subprocess.Popen([sys.executable, "-B", "-c", hold], cwd=folder, env=env,
-                                     stdout=subprocess.PIPE, text=True)
-            assert child.stdout.readline().strip() == "held"
+            hold = f"with tool_lock('plecs', {url!r}):\n    print(os.getpid(), flush=True)\n    time.sleep(%g)\n"
+            holder = child(hold % 3.)
+            pid = int(holder.stdout.readline())      # the interpreter's own pid (a venv launcher has another)
             t0 = time.monotonic()
             with tempfile.TemporaryFile("w+") as msg:
                 with toollock.tool_lock("plecs", url, out=msg):
                     waited = time.monotonic() - t0
                 msg.seek(0)
                 told = msg.read()
-            child.wait(30)
-            assert waited > 1.0 and "held by pid" in told and folder in told, (waited, told)
-            assert not path.exists()
-            path.write_text(json.dumps(dict(pid=child.pid, started=0., host=__import__("socket").gethostname(),
-                                            since=0.)), encoding="utf-8")
+            holder.wait(30)
+            assert waited > 1.0 and f"held by pid {pid}" in told and folder in told, (waited, told)
+            killed = child(hold % 60.)
+            os.kill(int(killed.stdout.readline()), signal.SIGTERM)
+            killed.wait(30)
             t0 = time.monotonic()
             with toollock.tool_lock("plecs", url, wait=5.):
                 assert time.monotonic() - t0 < 2.
+            counter = Path(folder) / "counter"
+            counter.write_text("0")
+            turns = (f"for k in range(200):\n    with tool_lock('plecs', {url!r}, poll=0.001):\n"
+                     f"        n = int(Path({str(counter)!r}).read_text())\n        time.sleep(0.0005)\n"
+                     f"        Path({str(counter)!r}).write_text(str(n + 1))\nprint('done', flush=True)\n")
+            pair = [child(turns), child(turns)]
+            assert [p.communicate(timeout=120)[0].strip() for p in pair] == ["done", "done"]
+            assert [p.returncode for p in pair] == [0, 0] and counter.read_text() == "400", counter.read_text()
         finally:
             if old is None:
                 os.environ.pop("PWLSIM_LOCK_DIR", None)
             else:
                 os.environ["PWLSIM_LOCK_DIR"] = old
-    return f"waited {waited:.1f} s for a holder in another process; stale record removed"
+    return f"waited {waited:.1f} s for a holder in another process; a killed holder released it; 400 turns exclusive"
 
 
 def live_rc_against_closed_form():

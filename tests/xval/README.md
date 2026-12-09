@@ -75,8 +75,9 @@ column.
 | closed form | - | 1e-12 x |c| |
 
 PLECS is one server shared by every process of the machine: each model load / simulate / close holds the
-machine-wide lock of the server URL (`toollock.py`, one lock file per tool endpoint in `%LOCALAPPDATA%\Temp\pwlsim-locks`
-or `/tmp/pwlsim-locks`, `PWLSIM_LOCK_DIR` overrides), so runs from several source trees queue instead of losing rows;
+machine-wide lock of the server URL (`toollock.py`: an operating-system lock on one lock file per tool endpoint in
+`%LOCALAPPDATA%\Temp\pwlsim-locks` or `/tmp/pwlsim-locks`, `PWLSIM_LOCK_DIR` overrides; released by the operating
+system when its process ends), so runs from several source trees queue instead of losing rows;
 a waiting run prints who holds the lock, and a 'server is busy' answer (a client outside the lock) is repeated until
 the server is free.
 
