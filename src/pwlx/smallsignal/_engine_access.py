@@ -407,6 +407,9 @@ def _intermediate(sim, key, target, action, state):
         elif kind.startswith("CQ"):
             j = net.nsw + net.nd + [e.name for e in net.cq_el].index(name)
             key[j] = target[j]
+        elif kind in modes.EVENT_NAMES:
+            j = net.moff + [sb.name for sb in net.seg].index(name)
+            key[j] = target[j]
     try:
         key = sim.consistent_key(state, tuple(key))
         alg = sim.configuration(key)

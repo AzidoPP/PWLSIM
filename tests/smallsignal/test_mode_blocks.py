@@ -411,6 +411,37 @@ def test_soft_start_ramp():
     return verdict((mult, transfer, dc), (mapping,), ("multiplier", "transfer", "dc", "map(fd)"))
 
 
+def test_coincident_holds():
+    """Two identical soft-start integrators on the same input hold at the same instant (one boundary, two mode
+    events), each driving its own RC (tau and tau / 2): the composed variation must not depend on the order of the
+    two holds.  Multipliers exp(-T/tau), exp(-2T/tau) and 0; transfers against the closed form of each channel."""
+    c = soft_start().ckt
+    c.Integrator("s2", "v(r)", gain=1., lower=0., upper=RAMP["top"])
+    c.E("E2", "y2", "0", "s2.y0")
+    c.R("R2", "y2", "o2", 1.)
+    c.C("C2", "o2", "0", TAU/2)
+    sim = P.Simulator(c, T, P.pwm(T, .5, hi="hi", lo="lo"))
+    orbit = sim.steady_state(tol=1e-12, nsamp=20)
+    together = [e["triggered"] for e in orbit.events if len(e["triggered"]) == 2]
+    assert len(together) == 2, orbit.events
+    a, b, top = RAMP["rate"], RAMP["fall"], RAMP["top"]
+    t_up, t_down = top/a, top/b
+    # states (dx1, dv1, dx2, dv2)
+    A = np.zeros((4, 4))
+    A[1, :2], A[3, 2:] = (1/TAU, -1/TAU), (2/TAU, -2/TAU)
+    hold = np.diag([0., 1., 0., 1.])
+    out = np.array([[0., 1., 0., 0.], [0., 0., 0., 1.]])
+    zero, none, ramp = np.zeros((4, 1)), np.zeros(2), np.array([[1.], [0.], [1.], [0.]])
+
+    def pieces(_):
+        return [(t_up, A, ramp, out, none, hold, zero), (T/2-t_up, A, zero, out, none, np.eye(4), zero),
+                (t_down, A, zero, out, none, hold, zero), (T/2-t_down, A, zero, out, none, np.eye(4), zero)]
+    model = linearize(orbit, {"rate": Source("Va")}, {"v1": "v(o)", "v2": "v(o2)"})
+    transfer = worst_sidebands(model, "rate", ("v1", "v2"), pieces, np.array([0., .07, .49, 1.3])/T)
+    mult = multiplier_error(orbit, [np.exp(-T/TAU), np.exp(-2*T/TAU)])
+    return verdict((mult, transfer), (), ("multiplier", "transfer")) + (floquet(orbit).method,)
+
+
 # ------------------------------------------------------- rate-limited follower of a smooth input (cascade)
 FOLLOW = dict(vs=1., tau1=1e-4, tau2=1.2e-4, rise=2500., fall=3000.)
 

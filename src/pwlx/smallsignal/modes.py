@@ -23,6 +23,7 @@ from pwlsim.segments import CLAMP, RATE, input_rows, mode_target
 from scipy.linalg import expm
 
 MODE_EVENTS = (P.EV_HOLD, P.EV_RELEASE, P.EV_SLEW, P.EV_TRACK)
+EVENT_NAMES = {P._EV_NAMES[code] for code in MODE_EVENTS}      # labels of Result.events[...]['triggered']
 WORDS = {RATE: ("tracking", "slewing up", "slewing down"),
          CLAMP: ("free", "held at the upper limit", "held at the lower limit")}
 
