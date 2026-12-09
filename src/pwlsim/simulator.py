@@ -822,7 +822,7 @@ class Simulator:
         ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
                     self._key_from, self._u, self._start_config, self._update_scales,
                     self._interval, self._project, self._arrival_check, self._resolve,
-                    self._ev_elname, self._edges_at, self._anchor)
+                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec)
         return run_core(self.compiled.network.propagation_inputs(), self.timing, self.trigger_registry.items, self.options,
             self.scales, self.run_state, self.interval_state, self.instrument.stats, ops, x0, t0, t1,
             key0, jac, rec, gv0, key_prev, section, pending0, suppress0, nsec)
@@ -837,7 +837,7 @@ class Simulator:
         ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
                     self._key_from, self._u, self._start_config, self._update_scales,
                     self._interval, self._project, self._arrival_check, self._resolve,
-                    self._ev_elname, self._edges_at, self._anchor)
+                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec)
         layout = self.compiled.network.propagation_inputs()
         return start_gates(ops, self.timing, self.trigger_registry.items, self._x_from(x0), float(t0),
                            None if gv0 is None else self._gv_vec(gv0), layout[0], layout[3], layout[8])

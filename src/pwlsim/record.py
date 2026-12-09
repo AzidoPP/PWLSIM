@@ -849,7 +849,8 @@ class _Rec(object):
         np_ = len(self.pieces)
         while self.samples and self.samples[-1][4] >= np_:
             self.samples.pop()
-        self.events = [e for e in self.events if e['t'] < t_a]
+        # (a scheduled instant at the entry itself stays: a segment that continues across it re-enters there)
+        self.events = [e for e in self.events if e['t'] < t_a or (e['t'] == t_a and e['kind'] == 'gate')]
         self.ip = int(np.searchsorted(self.ts, t_a, side='left'))
         algs = vars(self.pieces).setdefault('sliding_algs', {})
         aids = tuple(a_.recording_rows()[0] for a_ in configs)

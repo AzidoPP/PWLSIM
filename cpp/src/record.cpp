@@ -1385,7 +1385,9 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     // reversals within the event resolution) is replaced by the segment (python: record._Rec.sliding)
     while (!pieces.empty() && pieces.back()->ta >= t_a) pieces.pop_back();
     while (!samples.empty() && samples.back().piece_idx >= static_cast<int32_t>(pieces.size())) samples.pop_back();
-    events.erase(std::remove_if(events.begin(), events.end(), [&](const RecordedEvent& e) { return e.t >= t_a; }),
+    // (a scheduled instant at the entry itself stays: a segment that continues across it re-enters there)
+    events.erase(std::remove_if(events.begin(), events.end(), [&](const RecordedEvent& e) {
+                     return e.t > t_a || (e.t == t_a && e.kind != "gate"); }),
                  events.end());
     ip = 0;
     while (ip < ts.size() && ts[ip] < t_a) ++ip;
