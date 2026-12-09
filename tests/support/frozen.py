@@ -109,6 +109,7 @@ def save(name, d, fixdir=FIXDIR):
     path = os.path.join(fixdir, name + '.json')
     with open(path, 'w', encoding='utf-8') as fh:
         json.dump(d, fh)
+        fh.write("\n")
     return path
 
 

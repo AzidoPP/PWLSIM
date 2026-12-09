@@ -107,4 +107,4 @@ def summary():
     return not bad
 
 
-import tests.support.legacy_defaults  # noqa: E402,F401  (element defaults of the tests in this folder)
+import tests.support.element_defaults  # noqa: E402,F401  (element defaults of the tests in this folder)

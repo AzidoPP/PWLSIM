@@ -10,7 +10,7 @@ exact affine flow.
   m_a (t mod T) (PWL source with R=0), m_a = V_in / (2 L), threshold 2.8 A + m_a D T.
 * The operating duty D is set by the load: R1 = D V_in / I_avg with I_avg of the period-1 orbit at duty D whose
   peak current is 2.8 A (plain, D <= 0.5: on until 2.8 A, sliding to T/2, off for T/2; otherwise on for D T).
-* Comparator hysteresis h: 0 or 20 mV of the comparator input (0.02 A); the reviewer's point is R1 = 4 Ohm, plain.
+* Comparator hysteresis h: 0 or 20 mV of the comparator input (0.02 A); the points plain-R4 have R1 = 4 Ohm (plain).
 Boost (family 'boost'): V_in 5 V, L 22 uH to the switch node, the switch to ground, ideal diode to C 100 uF (5 V at
 t = 0) || 20 Ohm, the same clock, latch and ICOMP at 2.8 A, hysteresis 0.  The switch changes the state matrix: the
 engine integrates its segments numerically.  boost-h0: from rest to 2e-4 s (a segment in every period), window 10
@@ -102,7 +102,7 @@ def point(name, D=None, comp=False, hyst=0.0, R=None, family="buck", t_end=T_END
 
 
 def grid():
-    pts = [point("reviewer-h0", R=4.0), point("reviewer-h20", R=4.0, hyst=0.02)]
+    pts = [point("plain-R4-h0", R=4.0), point("plain-R4-h20", R=4.0, hyst=0.02)]
     for comp in (False, True):
         for D in (0.3, 0.45, 0.6, 0.75, 0.9):
             for h in (0.0, 0.02):

@@ -107,7 +107,7 @@ def _check_circuit(lib, name, sim, periods, exprs, prod_pair, split_el, nsamp=15
     # di/dt just before an event is Y_i M z: in a stiff configuration |Y_i| |M| |z| >> |Y_i M z| and the value carries
     # the rounding of z amplified by that ratio.  Its scatter is measured on the reference itself: the
     # Python engine with one step more per period (same exact solution, another rounding path); the C++ value must
-    # be within 8 x that scatter, or within the old 1e-2 relative bound where the scatter is smaller.
+    # be within 8 x that scatter, or within 1e-2 relative where the scatter is smaller.
     didt_scatter = [0.0, 0.0]
     if ref2 is not None:
         py2 = ref2.transient(t1, nsamp=nsamp, record=True)

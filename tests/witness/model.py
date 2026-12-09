@@ -63,7 +63,7 @@ class Witness:
     quantity: str
     run: object
     expected: object
-    legacy: object
+    defect: object
 
     def evaluate(self, engine):
         try:
@@ -73,7 +73,7 @@ class Witness:
             actual = Failure(type(exc).__name__, str(exc))
         if self.expected.matches(actual):
             status = "FIXED"
-        elif self.legacy.matches(actual):
+        elif self.defect.matches(actual):
             status = "DEFECT"
         else:
             status = "OTHER"

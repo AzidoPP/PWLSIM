@@ -1,7 +1,7 @@
 """Peak-current buck with Filippov sliding against ngspice, SIMPLIS and PLECS (tests/xval/pcm_sliding.py).
 
 Four points of the grid: the current slides on the threshold in every set pulse (plain, D 0.3, hysteresis 0); the
-reviewer's converter (R1 4 Ohm, hysteresis 0: period-2 attractor with one sliding segment per two periods); the
+plain converter with R1 4 Ohm (hysteresis 0: period-2 attractor with one sliding segment per two periods); the
 same duty with 20 mV hysteresis (relay chattering, every tool on its own ladder); slope compensation at D 0.9 with
 20 mV.  Every quantity (end state, window means and peak of a 5 ms transient from rest; the engine's steady state
 against the tools' window means) passes the acceptance rule (tests.xval.metrics.three_way_verdict: IN / NEAR, bars
@@ -52,8 +52,8 @@ def test_sliding_every_period(check):
     _judge(check, "plain-D0.3-h0")
 
 
-def test_reviewer_period_two(check):
-    _judge(check, "reviewer-h0")
+def test_r4_period_two(check):
+    _judge(check, "plain-R4-h0")
 
 
 def test_relay_hysteresis(check):

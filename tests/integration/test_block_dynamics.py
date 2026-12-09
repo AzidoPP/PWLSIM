@@ -1,4 +1,4 @@
-"""Checks of the block exponentials / powers (PWLSIM_BLOCKS=1, B21) against the dense ones.
+"""Checks of the block exponentials / powers (PWLSIM_BLOCKS=1) against the dense ones.
 
     python -B -m tests.integration.test_block_dynamics
 

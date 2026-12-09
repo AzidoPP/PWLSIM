@@ -25,7 +25,7 @@ import warnings
 import numpy as np
 
 import pwlsim as P  # noqa: E402
-import tests.support.legacy_defaults  # noqa: E402,F401  (element defaults of these tests)
+import tests.support.element_defaults  # noqa: E402,F401  (element defaults of these tests)
 
 from pwlx import toolpaths as TP  # noqa: E402
 

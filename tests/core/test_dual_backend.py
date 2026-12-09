@@ -151,11 +151,10 @@ def test_inprocess_parity():
                 T, x0=np.array(ss_cp.x0), key0=ss_cp.key_start, nsamp=200)
         # the same scatter measure for the one-period evaluation (step + 1 on the same orbit start): avg(Cs.v) of
         # lcc_fb is a near-zero difference of large charges, its absolute rounding scatter (~1e-11 V on Linux's
-        # OpenBLAS kernels) exceeds a fixed 1e-12 V; the bound is 8 x that scatter, at least the old 1e-12
-        # measured over three step counts, not one: with the minimal-coordinate propagation the scatter fell
-        # ~7 x (spread of avg(Cs.v) over steps 118..126 from 4e-11 to 6e-12 V) and a single pair of rounding paths
-        # can land far inside the spread (3.5e-13 V for steps 120 / 121, the C++ value lying 3.3e-12 V away, inside
-        # the spread); the bound stays 8 x the scatter
+        # OpenBLAS kernels) exceeds a fixed 1e-12 V; the bound is 8 x that scatter, at least 1e-12 V, the scatter
+        # measured over three step counts, not one: a single pair of rounding paths can land far inside the spread
+        # (spread of avg(Cs.v) over steps 118..126 about 6e-12 V; 3.5e-13 V for steps 120 / 121 with the C++ value
+        # 3.3e-12 V away, inside the spread)
         d_avg = 0.0
         for extra in (1, 2, 3):
             with warnings.catch_warnings():

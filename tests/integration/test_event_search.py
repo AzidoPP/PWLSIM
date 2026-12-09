@@ -1,4 +1,4 @@
-"""Checks of the opt-in event search (PWLSIM_EVENT_SEARCH, B23) against the plain bisection.
+"""Checks of the opt-in event search (PWLSIM_EVENT_SEARCH) against the plain bisection.
 
     python -B -m tests.integration.test_event_search
 

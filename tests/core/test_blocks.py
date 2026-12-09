@@ -220,7 +220,7 @@ def algebraic_loops(be):
 
 def capacitor_on_block(be):
     """E1 = I.y0 = k t directly across C1 (no resistance): the loop constraint v_C = x_I contains a block state;
-    the reduced row carries -Cx Ddir z, so i_C = C k exactly (it would be 0 with the old right-hand side 0)."""
+    the reduced row carries -Cx Ddir z, so i_C = C k exactly (a right-hand side 0 would give i_C = 0)."""
     k, Cv = 1e3, 1e-6
     c = P.Circuit('cap')
     _source(c, 1.0)

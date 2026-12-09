@@ -16,7 +16,34 @@ def _options(stamp):
     return json.loads(stamp.split(":", 2)[2])["options"]
 
 
+def version_identities():
+    """every place that states the package version states the one PACKAGE_VERSION: pwlsim.__version__, the
+    PWLSIM_VERSION string, pyproject.toml (it reads the constant), the execution stamp, the SIMPLIS bridge, the
+    engine version of the stored element baseline and of its results table"""
+    import csv
+    import re
+    import pwlsim
+    from pwlsim.constants import PACKAGE_VERSION, PWLSIM_VERSION
+    from pwlx import simplis_bridge
+    assert re.fullmatch(r"\d+\.\d+\.\d+", PACKAGE_VERSION), PACKAGE_VERSION
+    stamp = json.loads(execution_stamp(backend='python').split(":", 2)[2])
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    with (REPO / "tests" / "elements" / "baseline" / "environment.csv").open(encoding="utf-8", newline="") as fh:
+        stored = [row["engine_version"] for row in csv.DictReader(fh)]
+    table = re.findall(r"Engine `pwlsim ([^`]+)`", (REPO / "tests" / "elements" / "RESULTS.md").read_text(encoding="utf-8"))
+    found = {"pwlsim.__version__": pwlsim.__version__, "PWLSIM_VERSION": PWLSIM_VERSION.split()[-1],
+             "execution stamp": stamp["version"], "simplis_bridge": simplis_bridge.__version__,
+             **{f"baseline environment.csv row {k}": v for k, v in enumerate(stored)},
+             **{f"RESULTS.md engine line {k}": v for k, v in enumerate(table)}}
+    assert stored and table, (stored, table)
+    assert 'version = {attr = "pwlsim.constants.PACKAGE_VERSION"}' in pyproject
+    differ = {k: v for k, v in found.items() if v != PACKAGE_VERSION}
+    assert not differ, (PACKAGE_VERSION, differ)
+    print(f"PASS version identities: {len(found)} places state {PACKAGE_VERSION}; pyproject reads the constant")
+
+
 def run():
+    version_identities()
     saved = {name: os.environ.get(name) for name in (
         "PWLSIM_STORAGE", "PWLSIM_CANONICAL_PEAKS", "PWLSIM_EVENT_SEARCH",
         "PWLSIM_BLOCKS", "PWLSIM_TEST_USER_SWITCH",
