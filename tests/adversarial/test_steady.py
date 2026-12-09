@@ -19,9 +19,18 @@ KNOWN_DEFECTS = {}
 
 
 def closure(sim, r, nper=1, scale=None):
-    """|x(n T) - x(0)| / scale by a separate transient from the reported orbit start"""
+    """|x(n T) - x(0)| / scale by a separate transient from the reported orbit start, its events located to the
+    solve's event tolerance (info['bisect_rtol'])"""
     x0 = np.asarray(r.x0, float)
-    tr = sim.transient(nper * sim.T, x0=r.x0, key0=r.key0 if hasattr(r, 'key0') else None, nsamp=4)
+    own = vars(sim).get('bisect_rtol')
+    sim.bisect_rtol = r.info.get('bisect_rtol', sim.bisect_rtol)
+    try:
+        tr = sim.transient(nper * sim.T, x0=r.x0, key0=r.key0 if hasattr(r, 'key0') else None, nsamp=4)
+    finally:
+        if own is None:
+            vars(sim).pop('bisect_rtol', None)
+        else:
+            sim.bisect_rtol = own
     x1 = np.asarray(tr.x1, float)
     sc = scale if scale is not None else max(float(np.max(np.abs(x0))), 1e-300)
     return float(np.max(np.abs(x1 - x0))) / sc
@@ -316,7 +325,8 @@ def resonant_lossless_tank_refused():
 
 def relaxation_oscillator():
     """free-running comparator (hysteresis 0.25 .. 0.75 of 1 V) with an RC: autonomous orbit of period 2 RC ln 3; the
-    period converges to the closed form as the event-time tolerance (bisect_rtol) tightens, no plateau"""
+    period converges to the closed form as the event-time tolerance (bisect_rtol) tightens, no plateau (each solve at
+    tol = max(bisect_rtol, 1e-13), so that it locates its events to bisect_rtol: a solve uses min(bisect_rtol, tol))"""
     R, C = 1e3, 1e-6
     Tp = 2 * R * C * math.log(3)
     errs = []
@@ -329,7 +339,8 @@ def relaxation_oscillator():
         c.Logic('qn', 'not', ['q'])
         sim = P.Simulator(c, 1e-3, {}, backend=BE)
         sim.bisect_rtol = br
-        r = sim.steady_state_autonomous('q.on', tol=1e-13)
+        r = sim.steady_state_autonomous('q.on', tol=max(br, 1e-13))
+        assert r.info['bisect_rtol'] == br, (br, r.info['bisect_rtol'])
         per = r.info.get('period', getattr(r, 'T', None))
         err = abs(per - Tp) / Tp
         assert err <= 10 * br + 1e-14, (br, err)
