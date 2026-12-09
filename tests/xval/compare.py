@@ -150,7 +150,7 @@ def observe(case,exe,tool,folder,names):
             else:
                 if case.transform:text=case.transform(text,tool)
                 table=solvers.simplis(exe,sub,text,probes,**options)
-                if not steady:
+                if not steady and not ac:
                     table,exact,fast=simplis_exact(case,exe,sub,exported,probes,table,options["npt"],T)
             start=0.
         current=from_table(d,table,names,T,start)
