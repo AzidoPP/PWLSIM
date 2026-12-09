@@ -547,8 +547,9 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     def local(oo, hist_, ehist_, modes_):
         # the time evolution keeps every quantity conserved by the configurations it visits: the local attempt holds
         # those of the evaluated period's switching pattern at the iterate's value (orbit-only quantities such as the
-        # charge of a node isolated by a switch that stays open), whatever the start mode; a step that leaves the
-        # pattern is rejected by local_newton
+        # charge of a node isolated by a switch that stays open), whatever the start mode; a polish step that changes
+        # the converged iterate's pattern is not taken (polish_step), and the residual along the held quantities of
+        # the solution is checked at the end (check_conserved_residual)
         prev = (settled.sig, settled.configs)
         settled.mark(pattern_signature(oo, oo['pss'], oo['gv0'], oo['sp0']))
         try:
@@ -2570,15 +2571,19 @@ def polish_step(X, o, dxN, eN, s, tol, evaluate, jac, correction, failed, settle
     """one more full Newton step from a converged iterate (quadratic convergence: cheap digits; charge balance of
     slow capacitors) when the correction is above 1e-3 tol; taken when the new iterate still passes the convergence
     test and its correction is not larger in the globalisation measure (scales s of the step).  On a settled
-    pattern the quantities held along it are conserved only on its configurations: a polish step that leaves the
-    pattern is not taken.  Returns (X, o, eN)."""
+    pattern the quantities held along it are conserved only on its configurations: a polish step whose switching
+    pattern differs from that of the iterate it polishes is not taken (the iterate's own pattern, not the one marked
+    where the settling or a local attempt started: near an orbit on a border of the map the converged iterates can
+    sit on a neighbouring pattern, and comparing with the start's would refuse every polish there).
+    Returns (X, o, eN)."""
     if not eN > 1e-3 * tol:
         return X, o, eN
     try:
         ot = evaluate(X + dxN, o['key_next'], o['gv0'], o['pss'], o['sp0'])
         dxt, et = correction(ot, jac(ot), ot['F'])
         same = (settled is None or settled.configs is None or
-                pattern_signature(ot, ot['pss'], ot['gv0'], ot['sp0']) == settled.sig)
+                pattern_signature(ot, ot['pss'], ot['gv0'], ot['sp0']) == pattern_signature(o, o['pss'], o['gv0'],
+                                                                                            o['sp0']))
         if (len(ot['F']) == len(o['F']) and ot['r'] <= tol and et <= tol and not ot.get('drift', 0.0) > 0.0
                 and wnorm(dxt, s) <= wnorm(dxN, s) and same):
             hist.append(ot['r'])
