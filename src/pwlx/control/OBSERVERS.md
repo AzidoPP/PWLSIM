@@ -32,8 +32,9 @@ poles; the output `name.y0` adds the lead terms.  A general one-input readout is
 D)`.  Block inputs may read other block outputs; a loop of direct terms is solved with the network (a singular one
 is refused).
 
-The AC analysis of `pwlsim.ac` does not cover blocks (`STATUS.md`); the tests check the realisations by their exact
-step responses.
+`pwlsim.ac_analysis` gives the transfer function of a readout block (`r.value('name.y0')`); the tests check the
+realisations by their exact step responses and the type-3 block's AC by its closed form
+(`tests/analysis/test_ac_network.py`).
 
 `tests/test_observer.py` checks step responses with repeated poles, the equilibrium of coupled blocks with direct
 terms in both directions, a narrow pulse missed by every uniform sample, the closed PI orbit with its monodromy and

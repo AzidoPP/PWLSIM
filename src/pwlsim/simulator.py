@@ -1381,8 +1381,8 @@ def _fha_states(sim, r, bias):
 
 def fha_initial_state(sim, freq, drive, states=None, replace=None, bias=None, dc=None):
     """initial state for steady_state from a first-harmonic (FHA) phasor solution of the same
-    netlist (ac_analysis): every capacitor voltage and inductor current at t = 0 is Re{X} of its
-    phasor (x(t) = Re{X e^{j w t}}), CQ charges at their bias plus the small-signal swing, diode
+    netlist (ac_analysis): every capacitor voltage, inductor current and block state at t = 0 is Re{X} of
+    its phasor (x(t) = Re{X e^{j w t}}), CQ charges at their bias plus the small-signal swing, diode
     charges 0; dc = {state name: value} adds dc components (e.g. output capacitor voltages,
     dc-blocking capacitor offsets) that a phasor solution cannot provide.  The drive phase must
     refer to the gate schedule's t = 0: a bridge voltage +V on (0, T/2), -V on (T/2, T) has the

@@ -45,6 +45,18 @@ Python path taken.
 - Ideal loops and cut-sets: each configuration is propagated in its minimal coordinates (no drift off the
   constraint manifold); conserved quantities (floating node groups, inductor loops) are held at the user's value in
   periodic steady state (`info['conserved']`).
+- AC (`pwlsim.ac_analysis`, module docstring of `pwlsim/ac.py`): the phasors of one configuration from the compiled
+  network every run uses (the configuration rows of `mna.configuration_matrices` / `configuration_flow`), so every
+  element has its AC: passives, coupled groups (without the inverse inductance matrix), ideal transformers, E / G / F /
+  H, LTI / TF / Integrator blocks, segment elements and mode blocks in the configuration's segment / mode.  The
+  descriptor pencil (s E + P0) z = B U over [states; MNA unknowns] is solved at every frequency (equilibrated LU,
+  iterative refinement with exact residuals: each phasor to the rounding of the stored system's solution); loops of capacitors / voltage sources, cut-sets and improper responses (j w C U) are rows of it.
+  The configuration comes from an operating point (`operating_point=` a Result, or `key=`), else switches / diodes
+  off, CQ at their bias, mode blocks from their initial state; `states=` / `bias=` / `replace=` adjust it.  f = 0
+  is the limit s -> 0 (a conserved charge or flux the drive does not excite); a pole there that the drive excites, an
+  undamped pole at a requested frequency, sampled blocks (a sampled-data response) and unbalanced current into a
+  floating node group are refused.  Python only (one analysis over the compiled matrices both backends share; the
+  backend enters through the operating point).  A switching orbit's small signal is `pwlx.smallsignal`'s.
 - Periodic steady state: Newton shooting with the exact monodromy (simultaneous transitions composed over their
   orders).  `route` decides which orbit is returned: `'evolve'` (default with `orbit='stable'`) the orbit the circuit's
   own time evolution from the start settles to (plain periods with local Newton attempts that hold every quantity
@@ -150,6 +162,10 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | Generator(S) block form | waveforms.py `Generator` | complex if \|Im lam\| > 1e-12 \|lam\|max; cond(Q) <= 1e10; residual of Q^-1 S Q <= 1e-10 | real block form of a user S; refusal of defective / ill-conditioned S | accept / refuse; rounding of the transformed law | tol |
 | Tabulated control | waveforms.py `Tabulated` | 16 start segments, 4 Gauss-Legendre points per segment, rtol / atol (default 1e-6 / 0), max_segments 2e5, central-difference step eps^(1/3) x span | the tabulation of a user function: segment count and the stated error | the source law (to the stated error) | param / budget / arith |
 | neutral-direction floor | periodic.py `newton_correction`, periodic.cpp | (T / h_base) x eps x max\|J_s\| (scaled monodromy); a drift beyond max(30 x eps \|lambda\|max T, (T / h_base) eps) | singular values of the scaled Newton system treated as multiplier 1 (no step along them); a residual along them beyond rounding sends the solve to plain periods and, at the end of the budget, into the ConvergenceError | only whether / how a solve without an orbit in its pattern ends | arith |
+| AC rank decision `RANK_TOLERANCE` | ac.py | 1e-13 N x s_max (the rule of the reduction) | floating node groups (null space of the node columns), the f = 0 limit (null space of the pencil) | which groups are pinned; whether f = 0 is a limit or refused | tol |
+| AC floating-group / pole-at-0 tests | ac.py `_floating`, `_solve_dc` | N eps x the absolute sum of the terms | a group's row sums vanish; a pin current or a mode excitation at s = 0 is zero | refusal of unbalanced injection / a pole at f = 0 | arith |
+| AC refinement stop | ac.py `_refined_solve` | every correction below eps of its component, or a correction not below half the previous one | iterative refinement with exact residuals (Dekker products, Rump extraction) | rounding of the phasors; the ill-conditioning warning (last correction above `STIFFNESS_WARNING_THRESHOLD`) | arith |
+| AC batch size `CHUNK_ENTRIES` | ac.py | 2^18 complex matrix entries | frequencies solved per batch | memory only | budget |
 | quantizer level limits | discrete.py `Quantizer` | 1e-12 (of a step) slack when the limits are turned into level indices; +-2^62 without a limit | the lowest / highest quantization level inside [lower, upper] | levels exactly on a limit | tol |
 
 Not listed: constants of result.py / result.cpp (extrema mesh, Fourier, refine thresholds), record.cpp, kernels
