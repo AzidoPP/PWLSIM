@@ -21,7 +21,8 @@ window periods (WINDOW unless set), the means of v(o) and i_L, the largest i_L. 
 smooth v(o): buck by KCL (mean v / R + C (v(end) - v(start)) / span), boost by the energy balance of the lossless stage
 (V_in mean i_L = mean v^2 / R + the change of the stored energy / span).  Steady-state rows: the engine's periodic
 attractor (info['attractor']) against the same window means of the tools, whose bar adds the settling residual
-(change of the v(o) mean between the two halves of the window).
+(change of the v(o) mean between the two halves of the window); a steady state that fails gives ENGINE-ERROR rows,
+one that names an aperiodic attractor APERIODIC rows (no periodic orbit to compare: neither passed nor failed).
 
 Each tool runs a refinement ladder (tests/xval/README.md); its bar is 2 x the last refinement difference plus its
 print / round-off allowance, and the acceptance rule is metrics.three_way_verdict (engine: C++ backend, second
@@ -31,17 +32,19 @@ route: Python backend).
   bar), one trapezoidal retry, every repeating PWL written as its explicit
   table to t_end -- ngspice 46 stops the repeated sawtooth table of the slope-compensated deck with 'Timestep too
   small' at its 108th repeat, 1.095 ms; SIMPLIS: output points 2001 x 2^k over the window; PLECS: radau 1e-11 /
-  1e-12, max step T/256 / T/512).  A finer level that fails ends the ladder: the last two levels give the bar and the
-  row is uncertified.
+  1e-12 / 1e-13, max step T/256 / T/512 / T/1024).  A finer level that fails, or would not fit the time budget
+  (tool_ladder), ends the ladder: the last two levels give the bar and the row is uncertified.
 * h = 0: no tool integrates the sliding segment.  As written, SIMPLIS chatters inside its HYSTWD of 2.8 nA
   (simplis_discrete: 1e-9 x |IT|; the manual requires HYSTWD > 0): ~0.2 us of sliding per 30 s and ~1 GB of output;
   PLECS's Comparator chatters at its zero-crossing resolution (no 'consecutive zero-crossings' stop within 120 s,
   3 periods unfinished); ngspice stops with 'Timestep too small' at the first sliding instant.  Each tool runs the
-  deck with a hysteresis ladder h_k = H_LADDER[k] (with its level-k settings).  The relay of width h converges to the
+  deck with a hysteresis ladder h_k = H_START / 2^k, k < H_LEVELS (with its level-k settings, the last one from
+  MAX_LEVELS on).  The relay of width h converges to the
   Filippov solution with an error O(h): its value is the first-order Richardson limit 2 q(h_k) - q(h_(k-1)) of the
   last two levels (richardson), its bar 2 x the change of that limit from the two levels before plus 3 x the
-  allowance; a ladder that stops after two levels (a finer level fails or exceeds the timeout) gives its last level
-  with 2 x the last change, uncertified.  The engine's own relay solutions (the same decks with hysteresis h, against h = 0) show what the limit
+  allowance; a ladder that stops after two levels (a finer level fails or exceeds the timeout) gives the limit of
+  those two with 2 x its correction |limit - last level| plus 3 x the allowance (the correction bounds the error of a
+  bias that is not exactly first order), uncertified.  The engine's own relay solutions (the same decks with hysteresis h, against h = 0) show what the limit
   removes: the peak is I + h/2 exactly (the limit is exact); the window means of the 5 ms runs converge at first
   order (at h = 1 mA the limit is 2.5 .. 50 times closer); the end state, and the means of the short boost run,
   carry an O(h) error of the chattering phase at the segment exits that is not smooth in h (1e-5 .. 1e-3; the limit
@@ -69,10 +72,11 @@ WINDOW = 60                     # periods (a multiple of the attractor periods 1
 NAMES = ("l1.i", "v(o)")
 QUANTITIES = ("iL_end", "vC_end", "vo_avg", "iL_avg", "iL_max")
 STEADY = ("vo_avg", "iL_avg", "iL_max")
-H_LADDER = (4e-3, 2e-3, 1e-3, 5e-4)     # comparator hysteresis ladder (A) of the tools for h = 0
+H_START, H_LEVELS = 4e-3, 12    # comparator hysteresis ladder (A) of the tools for h = 0: 4 mA / 2^k, k < 12
 ALLOWANCE = {"ngspice": 3e-11, "simplis": 1e-6, "plecs": 1e-12}
 SETTLED = 3e-5                  # last refinement change (of scale) that ends a ladder
 GROWTH = 2.2                    # run-time factor of one refinement level (max step, tolerances, hysteresis halved)
+MARGIN = 4.                     # a run's timeout: MARGIN x its cost predicted from the level before (GROWTH x that)
 R_ON_NGSPICE = (2e-6, 2e-5)     # ohm: ngspice's ideal switch / diode, the second where the first stops (see below);
                                 # not refined by the ladder: the conduction drop R_on x I (v; / R in i) enters its bar
 # The B-source forms of an ideal switch / diode with ron = 0 stop with 'Timestep too small' at the first commutation.
@@ -170,6 +174,7 @@ def engine(p, backend, t_end=None, steady=None):
                                      sliding=sum(1 for e in r.events if e.get("kind") == "sliding"))
             except Exception as exc:          # an aperiodic attractor is named by UnstableOrbitError
                 out["steady"] = dict(kind=getattr(exc, "attractor", None) or type(exc).__name__,
+                                     aperiodic=getattr(exc, "attractor", None) is not None,
                                      error=f"{type(exc).__name__}: {str(exc)[:160]}")
             out["steady_seconds"] = time.perf_counter() - t0
         return out
@@ -248,7 +253,8 @@ def _simplis(exe, p, hyst, level, folder, t_end, timeout):
     return tab.t, tab.y["l1.i"], tab.y["v(o)"], f"{npt} points over the window"
 
 
-PLECS_LEVELS = ({"reltol": 1e-11, "abstol": 1e-12, "steps": 256}, {"reltol": 1e-12, "abstol": 1e-13, "steps": 512})
+PLECS_LEVELS = ({"reltol": 1e-11, "abstol": 1e-12, "steps": 256}, {"reltol": 1e-12, "abstol": 1e-13, "steps": 512},
+                {"reltol": 1e-13, "abstol": 1e-14, "steps": 1024})
 
 def _plecs(session, p, hyst, level, folder, t_end, timeout):
     from .plecs_model import SETTINGS, build_model
@@ -269,25 +275,33 @@ def _plecs(session, p, hyst, level, folder, t_end, timeout):
 
 
 RUNNERS = {"ngspice": _ngspice, "simplis": _simplis, "plecs": _plecs}
-MAX_LEVELS = {"ngspice": 5, "simplis": 3, "plecs": 2}
+MAX_LEVELS = {"ngspice": 5, "simplis": 3, "plecs": len(PLECS_LEVELS)}
 
 
-def tool_ladder(tool, handle, p, folder, t_end=None, timeout=300., h_ladder=H_LADDER):
+def tool_ladder(tool, handle, p, folder, t_end=None, budget=300., h_ladder=None):
     """the tool's refinement ladder on point p: dict(values, bar, changes, levels, settings, seconds, note);
-    h = 0: the hysteresis ladder h_ladder (one hysteresis per level, with the tool's level settings), values the
-    first-order Richardson limit h -> 0"""
+    h = 0: the hysteresis ladder h_ladder (default H_START / 2^k, k < H_LEVELS; one hysteresis per level, with the
+    tool's level settings), values the first-order Richardson limit h -> 0.  The ladder runs until it settles (the
+    last change <= SETTLED of scale) or its next level, predicted from the measured cost of the last (GROWTH x it),
+    would not fit the rest of `budget` seconds; a run's timeout is MARGIN x that prediction (the rest of the budget
+    for the first two levels)."""
     t_end = p["t_end"] if t_end is None else t_end
     ta = t_end - p["window"] * T
     sliding = p["hyst"] == 0.0
+    if h_ladder is None:
+        h_ladder = tuple(H_START / 2 ** k for k in range(H_LEVELS))
     levels = len(h_ladder) if sliding else MAX_LEVELS[tool]
     history, seconds, result, stopped = [], 0., None, ""
     last = 0.
     for level in range(levels):
         hyst = h_ladder[level] if sliding else p["hyst"]
-        if len(history) >= 2 and GROWTH * last > timeout:
-            # each level about doubles the run time: a level predicted beyond the timeout ends the ladder
-            stopped = f"; refinement stopped at h={hyst:g}: predicted {GROWTH * last:.0f} s > timeout {timeout:g} s"
+        left = budget - seconds
+        if len(history) >= 2 and GROWTH * last > left:
+            # each level about doubles the run time: a level predicted beyond the budget ends the ladder
+            stopped = (f"; refinement stopped at h={hyst:g}: predicted {GROWTH * last:.0f} s > {left:.0f} s left of "
+                       f"the {budget:g} s budget")
             break
+        timeout = min(left, MARGIN * GROWTH * last) if len(history) >= 2 else left
         t0 = time.perf_counter()
         try:
             t, iL, vo, how = RUNNERS[tool](handle, p, hyst, min(level, MAX_LEVELS[tool] - 1),
@@ -306,7 +320,7 @@ def tool_ladder(tool, handle, p, folder, t_end=None, timeout=300., h_ladder=H_LA
             if not result["uncertified"]:
                 break
     if result is None:                      # a hysteresis ladder stopped after two levels
-        result = _bars(tool, p, history, limit=False)
+        result = _bars(tool, p, history, levels=2)
     result.update(seconds=seconds, settings="; ".join(f"h={h:g}: {w}" for h, w, _ in history) + stopped,
                   history=history, uncertified=result["uncertified"] or bool(stopped))
     return result
@@ -322,15 +336,17 @@ def richardson(history):
     return out
 
 
-def _bars(tool, p, history, limit=True):
+def _bars(tool, p, history, levels=None):
     """values and bars: the last level and its difference to the level before (2 x change + allowance); for a
     hysteresis ladder (p hysteresis 0) of three levels or more the Richardson limit of the last two levels and its
     difference to the limit of the two before (the combination carries the tool's own error of both levels: 3 x
-    allowance); a hysteresis ladder that stopped after two levels (limit=False) gives its last level, uncertified"""
-    sliding = p["hyst"] == 0.0 and limit
+    allowance); a hysteresis ladder that stopped after two levels (levels=2) gives the limit of the two, its change
+    being its correction |limit - last level|, uncertified"""
+    sliding = p["hyst"] == 0.0
     if sliding:
         lim = richardson(history)
-        q, prior, allow = lim[-1], lim[-2], 3 * ALLOWANCE[tool]
+        q, allow = lim[-1], 3 * ALLOWANCE[tool]
+        prior = history[-1][2] if levels == 2 else lim[-2]
     else:
         q, prior, allow = history[-1][2], history[-2][2], ALLOWANCE[tool]
     changes = {k: abs(q[k] - prior[k]) for k in QUANTITIES}
@@ -342,7 +358,7 @@ def _bars(tool, p, history, limit=True):
     for k in STEADY:
         bar[k + "_steady"] = bar[k] + (q["settling"] if k == "vo_avg" else q["settling"] / p["R"])
     return dict(values=q, bar=bar, changes=changes,
-                uncertified=not limit or any(changes[k] > SETTLED * scale[k] for k in QUANTITIES))
+                uncertified=levels == 2 or any(changes[k] > SETTLED * scale[k] for k in QUANTITIES))
 
 
 def _scale(k, q):
@@ -372,7 +388,7 @@ def available_tools(names=("ngspice", "simplis", "plecs")):
 
 
 # ------------------------------------------------------------------------------------------------ comparison
-def compare(p, tools, folder, t_end=None, timeout=300., steady=None):
+def compare(p, tools, folder, t_end=None, budget=300., steady=None):
     """rows of the comparison of one point: one per quantity (transient) and per steady quantity"""
     t_end = p["t_end"] if t_end is None else t_end
     steady = p["steady"] if steady is None else steady
@@ -387,21 +403,23 @@ def compare(p, tools, folder, t_end=None, timeout=300., steady=None):
     refs, notes = {}, {}
     for tool, handle in tools.items():
         try:
-            refs[tool] = tool_ladder(tool, handle, p, folder / p["name"], t_end, timeout)
+            refs[tool] = tool_ladder(tool, handle, p, folder / p["name"], t_end, budget)
         except Exception as exc:  # noqa: BLE001 -- a failed tool is a row note, not a usable reference
             notes[tool] = f"{type(exc).__name__}: {str(exc)[:300]}"
     rows = []
     st = eng["cpp"].get("steady", {}) if steady else {}
     keys = [(k, k) for k in QUANTITIES]
-    if steady and st and "error" not in st:
+    if steady:                              # a steady state that failed is a row too (ENGINE-ERROR / APERIODIC)
         keys += [(k + "_steady", k) for k in STEADY]
     for key, base in keys:
         is_steady = key.endswith("_steady")
-        e = eng["cpp"]["steady"][base] if is_steady else eng["cpp"].get(base)
+        e = st.get(base) if is_steady else eng["cpp"].get(base)
         route = eng["python"].get("steady", {}).get(base) if is_steady else eng["python"].get(base)
         used = {t: (r["values"][base], r["bar"][key]) for t, r in refs.items()}
         floor = max([ALLOWANCE[t] * _scale(base, r["values"]) for t, r in refs.items()] or [0.])
         v = three_way_verdict(e, used, route=route, floor=floor)
+        if is_steady and st.get("aperiodic"):
+            v["verdict"] = "APERIODIC"      # the engine names an aperiodic attractor: no periodic orbit to compare
         row = dict(point=p["name"], D=p["D"], comp=p["comp"], hyst=p["hyst"], R=p["R"], quantity=key, engine=e,
                    engine_route=route, centre=None if v["centre"] is None else float(v["centre"]), d_ref=v["d_ref"],
                    d_E=v["d_E"], route_dev=v["route_dev"], refs=v["refs_used"], verdict=v["verdict"],
@@ -426,7 +444,8 @@ def main(argv=None):
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--work", type=Path, default=None)
     ap.add_argument("--t-end", type=float, default=None, help="end of the transient (default: the point's own)")
-    ap.add_argument("--timeout", type=float, default=300., help="seconds per tool run")
+    ap.add_argument("--budget", type=float, default=300.,
+                    help="seconds per tool and point (tool_ladder: the ladder stops when its next level would not fit)")
     a = ap.parse_args(argv)
     pts = grid()
     names = [n for n in a.points.split(",") if n] or list(pts)
@@ -437,7 +456,7 @@ def main(argv=None):
     work = a.work or TMP / "pcm-sliding"
     rows = []
     for n in names:
-        got = compare(pts[n], tools, work, a.t_end, a.timeout)
+        got = compare(pts[n], tools, work, a.t_end, a.budget)
         for r in got:
             print(f"{n:18s} {r['quantity']:16s} {r['verdict']:12s} E={r['engine']} centre={r['centre']} "
                   f"dE={r['d_E']:.3g} dref={r['d_ref']:.3g} refs={r['refs']} {r['engine_error'][:120]}", flush=True)
@@ -448,7 +467,7 @@ def main(argv=None):
                 w.writeheader()
                 w.writerows(rows)
     from .metrics import PASS
-    return 0 if all(r["verdict"] in PASS for r in rows) else 1
+    return 0 if all(r["verdict"] in PASS + ("APERIODIC",) for r in rows) else 1
 
 
 if __name__ == "__main__":

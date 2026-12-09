@@ -8,8 +8,8 @@ against the tools' window means) passes the acceptance rule (tests.xval.metrics.
 from each tool's own refinement; for hysteresis 0 each tool's value is the first-order Richardson limit h -> 0 of
 its hysteresis ladder, its bar the change of that limit).  The two backends agree to 1e-9.  A tool is left out only
 when it is absent (pwlx.toolpaths, PLECS server not answering); with none the test is skipped, with one the engine
-must lie within ten times that tool's bar.  About 22 minutes with all three tools (ngspice's hysteresis ladders
-reach its 300 s timeout at h = 0.5 mA).
+must lie within that tool's own bar (d_ref: the IN band).  A failed engine steady state is a failed row.  About 22
+minutes with all three tools (ngspice's hysteresis ladders reach its 300 s timeout at h = 0.5 mA).
 
 usage: python -B -m tests.control.test_pcm_sliding_tools
 """
@@ -38,7 +38,7 @@ def _judge(check, name):
         shutil.rmtree(work, ignore_errors=True)
     bad = []
     for r in rows:
-        ok = r["verdict"] in PASS or (len(tools) == 1 and r["verdict"] == "SINGLE" and r["d_E"] <= 10 * r["d_ref"])
+        ok = r["verdict"] in PASS or (len(tools) == 1 and r["verdict"] == "SINGLE" and r["d_E"] <= r["d_ref"])
         if not ok:
             bad.append(f"{r['quantity']}: {r['verdict']} E={r['engine']} centre={r['centre']} dE={r['d_E']:.3g} "
                        f"dref={r['d_ref']:.3g} " + " ".join(f"{t}={r[t]} (bar {r[t + '_bar']})" for t in tools))
