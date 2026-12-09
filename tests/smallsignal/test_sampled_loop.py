@@ -124,6 +124,25 @@ def test_reference_sidebands():
     return worst, 1e-9
 
 
+def test_above_nyquist():
+    """above half the sample rate: the digital loop gain is periodic in f (L(z) at f + fs equals L at f); the analog
+    probe is not (P0 / (1 + L - P0) at 1.3 fs and 2.7 fs)"""
+    f = np.array([700.0, 2100.0])
+    fs = 1/T
+    worst = 0.
+    for be in BACKENDS:
+        model = linearize(_orbit(be, 1), {"digital": Register("d.y0"), "analog": Source("Vi")},
+                          {"out": "v(out)", "sense": "v(sense)"})
+        base = model.digital_loop_gain("digital", f)
+        worst = max(worst, relative(model.digital_loop_gain("digital", f + fs), base))
+        worst = max(worst, relative(model.digital_loop_gain("digital", f + 3*fs), base))
+        high = np.array([1.3*fs, 2.7*fs])
+        _, measured, _ = closed_form(high, 1)
+        probe = Injection("analog", returned="out", driven="sense")
+        worst = max(worst, relative(model.loop_gain(probe, high), measured))
+    return worst, 1e-9
+
+
 def test_fractional_delay():
     """computation delay delta T: the register that drives the plant is written delta T after the sample.
     P_delta(z) = ((1 - c) z + c - a) / (z (z - a)), c = exp(-(1 - delta) T / tau) (modified z-transform of the held
