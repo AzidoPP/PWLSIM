@@ -14,15 +14,14 @@ configuration is the descriptor system
 
 and the phasors at s = j w solve the pencil (s E + P0) z = B U, E = [I 0; 0 0], P0 = [-Ddir_x -Dsel; -Sx G] (a
 coupled group's rows are L x' = Vm w, E holding L: no inverse inductance matrix).  The pencil is solved at every
-frequency (row and column equilibration by powers of two, sparse LU with partial pivoting, iterative refinement with exactly
-computed residuals until every component is converged), not reduced once to a Hessenberg / Schur form: the MNA rows mix
-units over many decades and their relative size changes with the frequency, so one fixed reduction keeps only a
-normwise backward error of the whole pencil, while the refined solve per frequency gives each phasor to the rounding
-of the exact solution of the stored system (a small current that is the difference of two large ones, as at the
-resonance of a parallel tank, keeps its digits).  E is singular (algebraic rows):
-loops of capacitors / voltage sources, cut-sets of inductors / current sources, ideal transformers and improper
-responses (the current of a capacitor across a driven source, j w C U) are rows of the regular pencil, no reduction
-is needed for w > 0.
+frequency (row and column equilibration by powers of two, sparse LU with partial pivoting, iterative refinement with
+exactly computed residuals until every component is converged), not reduced once to a Hessenberg / Schur form: the
+MNA rows mix units over many decades and their relative size changes with the frequency, so one fixed reduction keeps
+only a normwise backward error of the whole pencil, while the refined solve per frequency gives each phasor to the
+rounding of the exact solution of the stored system (a small current that is the difference of two large ones, as at
+the resonance of a parallel tank, keeps its digits).  E is singular (algebraic rows): loops of capacitors / voltage
+sources, cut-sets of inductors / current sources, ideal transformers and improper responses (the current of a
+capacitor across a driven source, j w C U) are rows of the regular pencil, no reduction is needed for w > 0.
 
 Removed from the pencil: the generator states of time-varying sources and carriers (independent waveforms: no
 small-signal part; a drive of such a source perturbs its offset).  A tracking rate limiter's state equals its input

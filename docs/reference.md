@@ -49,9 +49,9 @@ Python path taken.
   network every run uses (the configuration rows of `mna.configuration_matrices` / `configuration_flow`), so every
   element has its AC: passives, coupled groups (without the inverse inductance matrix), ideal transformers, E / G / F /
   H, LTI / TF / Integrator blocks, segment elements and mode blocks in the configuration's segment / mode.  The
-  descriptor pencil (s E + P0) z = B U over [states; MNA unknowns] is solved at every frequency (equilibrated sparse LU,
-  iterative refinement with exact residuals: each phasor to the rounding of the stored system's solution); loops of capacitors / voltage sources, cut-sets and improper responses (j w C U) are rows of it.
-  The configuration comes from an operating point (`operating_point=` a Result, or `key=`), else switches / diodes
+  descriptor pencil (s E + P0) z = B U over [states; MNA unknowns] is solved at every frequency (equilibrated sparse
+  LU, iterative refinement with exact residuals: each phasor to the rounding of the stored system's solution); loops
+  of capacitors / voltage sources, cut-sets and improper responses (j w C U) are rows of it.  The configuration comes from an operating point (`operating_point=` a Result, or `key=`), else switches / diodes
   off, CQ at their bias, mode blocks from their initial state; `states=` / `bias=` / `replace=` adjust it.  f = 0
   is the limit s -> 0 (a conserved charge or flux the drive does not excite); a pole there that the drive excites, an
   undamped pole at a requested frequency, sampled blocks (a sampled-data response) and unbalanced current into a
