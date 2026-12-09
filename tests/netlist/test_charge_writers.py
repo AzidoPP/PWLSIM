@@ -91,10 +91,12 @@ def ngspice_charge_form_cards():
 
 def ngspice_charge_curves_at_strict_tolerances():
     """The half bridge (PWL C_oss curves on both switches, junction curves and stored charge on both rectifier
-    diodes) runs to its end in ngspice at the strict end of the cross-validation ladder (Gear 2, reltol 1.6e-5 down
-    to 2.5e-7, abstol reltol x 1e-6, vntol reltol x 1e-2) and its output voltage approaches the engine's as the
-    tolerance tightens (relative gaps 1e-2, 2e-3, 9e-4 at reltol 1.6e-5, 1e-6, 2.5e-7: ngspice's own integration
-    error, the clock edge width changes them by < 1e-4), the last within 1.5e-3."""
+    diodes) runs to its end in ngspice at the strict end of the cross-validation ladder (Gear 2, reltol 1.6e-5 / 4
+    per level down to 2.5e-7, abstol reltol x 1e-6, vntol reltol x 1e-2) and its output voltage converges to the
+    engine's: the gaps shrink at every level (ngspice's own integration error, of order reltol^0.6), and the limit
+    reltol -> 0 extrapolated from the last three levels (Aitken: e(r) = E + c r^p sampled at a constant ratio) lies
+    within its bar from the engine, the bar 2 x the change of that limit from the one of the three levels before
+    plus ngspice's print allowance 3e-11 (the xval rule applied to the limit)."""
     if TP.ngspice() is None:
         raise Skip(TP.skip_reason("ngspice"))
     from tests.xval.solvers import _ngraw
@@ -105,7 +107,7 @@ def ngspice_charge_curves_at_strict_tolerances():
     work = _scratch("charge-writers-")
     ends = []
     try:
-        for rel in (1.6e-5, 1e-6, 2.5e-7):
+        for rel in (1.6e-5, 4e-6, 1e-6, 2.5e-7):
             options = (f".options method=gear maxord=2 trtol=50 itl4=400 reltol={rel:g} abstol={rel*1e-6:g} "
                        f"vntol={rel*1e-2:g} chgtol={rel*1e-9:g}")
             deck_text = re.sub(r"(?im)^\.end\s*$", lambda _: options + "\n.save v(o)\n.end\n", text)
@@ -121,8 +123,15 @@ def ngspice_charge_curves_at_strict_tolerances():
     finally:
         shutil.rmtree(work, ignore_errors=True)
     gaps = [abs(e - engine) / abs(engine) for e in ends]
-    assert gaps[0] > gaps[1] > gaps[2] and gaps[2] <= 1.5e-3, (ends, engine, gaps)
-    return gaps[2]
+    assert all(a > b for a, b in zip(gaps, gaps[1:])), (ends, engine, gaps)
+
+    def aitken(a, b, c):
+        return c - (c - b) ** 2 / ((c - b) - (b - a))
+    limits = [aitken(*ends[k:k + 3]) for k in range(len(ends) - 2)]
+    bar = 2. * abs(limits[-1] - limits[-2]) + 3e-11 * abs(engine)
+    assert abs(limits[-1] - engine) <= bar, (ends, limits, engine, bar)
+    return dict(gaps=[float('%.2g' % g) for g in gaps], limit_gap=abs(limits[-1] - engine) / abs(engine),
+                bar=bar / abs(engine))
 
 
 HELD = """Vo o 0 1000
