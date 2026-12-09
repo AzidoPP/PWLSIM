@@ -46,7 +46,7 @@ def endpoint_key(endpoint):
 
 def lock_path(tool, endpoint):
     digest = hashlib.sha256(endpoint_key(endpoint).encode("utf-8")).hexdigest()[:16]
-    return lock_dir() / f"{tool}-{digest}.lock"
+    return lock_dir() / f"{tool}-{digest}.flock"
 
 
 def owner_path(path):
