@@ -1295,11 +1295,12 @@ def screen_border_candidates(log, cands, n, sc, rho):
     reaches zero): the candidate is left out.  Every other candidate is kept as it is."""
     S = np.asarray(sc, float)[:n]
     total = {}
-    for k, ent in enumerate(log):
-        if ent[0] != 'piece':
-            continue
-        prev = next((p_ for p_ in reversed(log[:k]) if p_[0] != 'contact'), None)
-        if prev is None or prev[0] != 'event' or prev[2] != ent[2]:
+    prev, last = None, None              # the entry before this one that is not a contact
+    for ent in log:
+        prev = last
+        if ent[0] != 'contact':
+            last = ent
+        if ent[0] != 'piece' or prev is None or prev[0] != 'event' or prev[2] != ent[2]:
             continue
         tg = event_time_gradient(prev)
         if tg is None:
