@@ -196,8 +196,10 @@ void SimResult::eval_piece_row(const FactoredPiece& p, const double* coef, doubl
     eval_expr_row(*p.alg, coef, c0, r_out);
     if (!p.sliding) return;
     std::vector<double> rb;
-    eval_expr_row(*p.alg_B, coef, c0, rb);
-    r_out.insert(r_out.end(), rb.begin(), rb.end());
+    for (size_t b = 1; b < p.algs.size(); ++b) {
+        eval_expr_row(*p.algs[b], coef, c0, rb);
+        r_out.insert(r_out.end(), rb.begin(), rb.end());
+    }
 }
 
 const Matrix& SimResult::piece_Y(const FactoredPiece& p) const {
@@ -205,14 +207,12 @@ const Matrix& SimResult::piece_Y(const FactoredPiece& p) const {
     std::lock_guard<std::mutex> lk(pair_mtx_);
     auto it = pair_Y_.find(&p);
     if (it != pair_Y_.end()) return it->second;
-    const Matrix& A = p.alg->Y;
-    const Matrix& B = p.alg_B->Y;
-    Matrix P(A.rows, 2 * A.cols, 0.0);
-    for (int32_t i = 0; i < A.rows; ++i) {
-        for (int32_t j = 0; j < A.cols; ++j) {
-            P(i, j) = A(i, j);
-            P(i, A.cols + j) = B(i, j);
-        }
+    const int32_t nc = p.alg->Y.cols;
+    Matrix P(p.alg->Y.rows, static_cast<int32_t>(p.algs.size()) * nc, 0.0);
+    for (size_t b = 0; b < p.algs.size(); ++b) {
+        const Matrix& Yb = p.algs[b]->Y;
+        for (int32_t i = 0; i < Yb.rows; ++i)
+            for (int32_t j = 0; j < nc; ++j) P(i, static_cast<int32_t>(b) * nc + j) = Yb(i, j);
     }
     return pair_Y_.emplace(&p, std::move(P)).first->second;
 }
@@ -601,6 +601,12 @@ void SimResult::state_at_piece(const FactoredPiece& piece, double tau,
     const int32_t n = net->n;
     const int32_t N = net->N;
     const auto& bl = BlasLapack::instance();
+    if (piece.sliding) {
+        // a sliding segment: its flow (python: _SlidingPiece.state)
+        z_out.assign(static_cast<size_t>(N), 0.0);
+        piece.flow(std::min(std::max(tau, 0.0), piece.tb - piece.ta), z_out.data());
+        return;
+    }
     if (tau <= 0.0) {
         z_out = piece.za;
         return;
@@ -843,24 +849,14 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
 
     for (const auto& piece : pieces) {
         if (piece->sliding) {
-            // the averaged output on the quadrature nodes and the ends of the segment (python: Result._peak_exact)
+            // the averaged output at the ends and at its stationary points along the segment's flow (python:
+            // Result._peak_exact, _SlidingPiece.extrema)
             std::vector<double> r2;
             eval_piece_row(*piece, coef, c0, r2);
-            const int32_t nq = piece->Zq.rows;
-            std::vector<double> times(static_cast<size_t>(nq) + 2), states(static_cast<size_t>(nq + 2) * N), vals(nq + 2);
-            times[0] = 0.0;
-            std::copy(piece->za.begin(), piece->za.end(), states.begin());
-            for (int32_t k = 0; k < nq; ++k) {
-                times[k + 1] = piece->tq[k];
-                std::copy(piece->Zq.row(k), piece->Zq.row(k) + N, states.begin() + static_cast<size_t>(k + 1) * N);
-            }
-            times[nq + 1] = piece->duration();
-            std::copy(piece->zb.begin(), piece->zb.end(), states.begin() + static_cast<size_t>(nq + 1) * N);
-            piece->output_values(r2.data(), times.data(), states.data(), nq + 2, vals.data());
-            for (int32_t k = 0; k < nq + 2; ++k) {
-                if (vals[k] > out.max) { out.max = vals[k]; out.t_max = piece->ta + times[k]; }
-                if (vals[k] < out.min) { out.min = vals[k]; out.t_min = piece->ta + times[k]; }
-            }
+            double ex[4];
+            piece->sliding_extrema(r2.data(), ex);
+            if (ex[3] > out.max) { out.max = ex[3]; out.t_max = piece->ta + ex[2]; }
+            if (ex[1] < out.min) { out.min = ex[1]; out.t_min = piece->ta + ex[0]; }
             continue;
         }
         const auto& a = *piece->alg;
@@ -1073,13 +1069,15 @@ std::vector<std::complex<double>> SimResult::fourier(
             n_eval += nk;
             const auto& r2 = rows[pi];
             std::vector<double> yq(p.Zq.rows, 0.0);
+            const int32_t nm = static_cast<int32_t>(p.algs.size());
             for (int32_t k = 0; k < p.Zq.rows; ++k) {
-                double ya = 0.0, yb = 0.0;
-                for (int32_t c = 0; c < N; ++c) {
-                    ya += r2[c] * p.Zq(k, c);
-                    yb += r2[N + c] * p.Zq(k, c);
+                double y = 0.0;
+                for (int32_t b = 0; b < nm; ++b) {
+                    double yb = 0.0;
+                    for (int32_t c = 0; c < N; ++c) yb += r2[static_cast<size_t>(b) * N + c] * p.Zq(k, c);
+                    y += p.Wq(k, b) * yb;
                 }
-                yq[k] = (1.0 - p.lq[k]) * ya + p.lq[k] * yb;
+                yq[k] = y;
             }
             for (int32_t ki = 0; ki < nk; ++ki) {
                 const double w_k = kw[ki];
@@ -1261,14 +1259,14 @@ AuditResult SimResult::audit(double rtol) const {
     std::vector<double> Ij(nd, 0.0), rev(nd, 0.0), fwd(nd, 0.0), q_lin;
     for (const auto& p : pieces) {
         if (p->sliding) {
-            // a sliding segment: each configuration of the pair over its share of the time
-            for (int which = 0; which < 2; ++which) {
-                const Alg& a = which == 0 ? *p->alg : *p->alg_B;
+            // a sliding segment: each of its configurations over its share of the time
+            for (int which = 0; which < static_cast<int>(p->algs.size()); ++which) {
+                const Alg& a = *p->algs[static_cast<size_t>(which)];
                 for (int32_t j = 0; j < nd; ++j) {
                     if (!a.key[nsw + j]) continue;
                     double q = 0.0;
                     for (int32_t k = 0; k < p->Zq.rows; ++k) {
-                        const double w = p->wq[k] * (which == 0 ? 1.0 - p->lq[k] : p->lq[k]);
+                        const double w = p->wq[k] * p->Wq(k, which);
                         q += w * dot_n(N, a.Ydi.row(j), p->Zq.row(k));
                     }
                     if (net->d_xq[j] < 0) {
@@ -1360,12 +1358,14 @@ AuditResult SimResult::audit(double rtol) const {
         const auto& pc = *pieces[blk.piece_idx];
         for (size_t s = 0; s < blk.t.size(); ++s) {
             chk_state(*pc.alg, blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
-            if (pc.sliding) chk_state(*pc.alg_B, blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
+            if (pc.sliding)
+                for (size_t b = 1; b < pc.algs.size(); ++b) chk_state(*pc.algs[b], blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
         }
     }
     for (const auto& p : pieces) {
         chk_state(*p->alg, p->ta, p->za.data());
-        if (p->sliding) chk_state(*p->alg_B, p->ta, p->za.data());
+        if (p->sliding)
+            for (size_t b = 1; b < p->algs.size(); ++b) chk_state(*p->algs[b], p->ta, p->za.data());
     }
 
     for (int32_t j = 0; j < nd; ++j) {
@@ -1398,13 +1398,13 @@ SplitResult SimResult::split(const std::string& sw_or_diode_name) const {
     SplitResult out;
     for (const auto& p : pieces) {
         if (p->sliding) {
-            // a sliding segment: each configuration of the pair over its share of the time
+            // a sliding segment: each of its configurations over its share of the time
             const int32_t Nn = static_cast<int32_t>(p->za.size());
-            for (int which = 0; which < 2; ++which) {
-                const Alg& a = which == 0 ? *p->alg : *p->alg_B;
+            for (int which = 0; which < static_cast<int>(p->algs.size()); ++which) {
+                const Alg& a = *p->algs[static_cast<size_t>(which)];
                 SplitStateStats& st = a.key[sw_idx] ? out.on : out.off;
                 for (int32_t k = 0; k < p->Zq.rows; ++k) {
-                    const double w = p->wq[k] * (which == 0 ? 1.0 - p->lq[k] : p->lq[k]);
+                    const double w = p->wq[k] * p->Wq(k, which);
                     double iv = 0.0, vv = 0.0;
                     for (int32_t j = 0; j < Nn; ++j) {
                         iv += a.Y(ir, j) * p->Zq(k, j);

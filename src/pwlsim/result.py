@@ -441,11 +441,11 @@ class Result(object):
         out = {s: dict(t=0.0, int_i=0.0, int_i2=0.0, int_vi=0.0) for s in ('on', 'off')}
         for p in self.pieces:
             if getattr(p, 'sliding', False):
-                # a sliding segment: each configuration of the pair over its share of the time
+                # a sliding segment: each of its configurations over its share of the time
                 for which, sub in enumerate(self._algs[p.aid].aids):
                     a = self._algs[sub]
                     o = out['on' if a.key[j] else 'off']
-                    wl = p.wq * (1.0 - p.lq if which == 0 else p.lq)
+                    wl = p.wq * p.Wq[:, which]
                     vi, ii = p.Zq @ a.Y[rv], p.Zq @ a.Y[ri]
                     o['t'] += float(wl.sum())
                     o['int_i'] += float(wl @ ii)
@@ -663,14 +663,12 @@ class Result(object):
             r[ic] += c0
             duration = piece.tb - piece.ta
             if getattr(piece, 'sliding', False):
-                # the average of the chattering pair on the quadrature nodes and the ends of the segment
-                times = np.concatenate([[0.0], piece.tq, [duration]])
-                states = np.vstack([piece.za, piece.Zq, piece.zb])
-                values = piece.output_values(r, times, states)
-                for key, i in (('min', int(values.argmin())), ('max', int(values.argmax()))):
-                    value = float(values[i])
-                    if (key == 'min' and value < out[key]) or (key == 'max' and value > out[key]):
-                        out[key], out['t_' + key] = value, float(piece.ta + times[i])
+                # the averaged output at the ends and at its stationary points along the segment's flow
+                tmin, vmin, tmax, vmax = piece.extrema(r)
+                if vmin < out['min']:
+                    out['min'], out['t_min'] = vmin, float(piece.ta + tmin)
+                if vmax > out['max']:
+                    out['max'], out['t_max'] = vmax, float(piece.ta + tmax)
                 continue
             rd = r @ a.M
             memo = {}
@@ -744,8 +742,8 @@ class Result(object):
         fwd = np.zeros(nd)
         for p in self.pieces:
             if getattr(p, 'sliding', False):
-                # a sliding segment: each configuration of the pair over its share of the time
-                parts = [(self._algs[x], w_) for x, w_ in zip(self._algs[p.aid].aids, (1.0 - p.lq, p.lq))]
+                # a sliding segment: each of its configurations over its share of the time
+                parts = [(self._algs[x], p.Wq[:, b]) for b, x in enumerate(self._algs[p.aid].aids)]
             else:
                 parts = [(self._algs[p.aid], None)]
             for a, share in parts:

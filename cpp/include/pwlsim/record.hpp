@@ -67,24 +67,31 @@ public:
     int32_t canon_levels = 0;
     int32_t canon_chunk = 0;
 
-    // a Filippov sliding segment (python: record._SlidingPiece): alg is configuration A, alg_B the other one of the
-    // pair; rows of expressions are 2N long (A's row, then B's: eval_piece_row); outputs are the averages
-    // (1 - lam) y_A + lam y_B, squares / products the averages of the squares / products; integrals by composite
-    // Gauss-Legendre quadrature on the nodes tq (weights wq, states Zq, lam lq) from the segment's flow
+    // a Filippov sliding segment on k surfaces (python: record._SlidingPiece): algs are its 2^k configurations (bit i
+    // of the index: surface i on its second side; alg = algs[0]); rows of expressions are 2^k N long (each
+    // configuration's row in turn: eval_piece_row); outputs are the averages sum_b w_b y_b, squares / products the
+    // averages of the squares / products; integrals by composite Gauss-Legendre quadrature on the nodes tq (weights
+    // wq, states Zq, shares Lq, configuration weights Wq) from the segment's flow; extrema at the ends and the
+    // stationary points along the flow
     bool sliding = false;
     bool numeric = false;
-    std::shared_ptr<const Alg> alg_B;
-    std::vector<double> tq, wq, lq;
-    Matrix Zq;
+    std::vector<std::shared_ptr<const Alg>> algs;
+    std::vector<double> tq, wq;
+    Matrix Zq, Lq, Wq;
     SlidingMode mode;
     std::function<void(double, double*)> flow;
-    void init_sliding(const SlidingMode& m, std::shared_ptr<const Alg> a_B,
+    void init_sliding(const SlidingMode& m, std::vector<std::shared_ptr<const Alg>> configs,
                       const std::function<void(double, double*)>& fl);
-    double sliding_lam(const double* z) const { return mode.lam(z); }
-    // averaged integral / mean-square integral of pair rows (2N each; b null: square of a)
-    double sliding_lin(const double* row2N) const;
-    double sliding_quad(const double* a2N, const double* b2N) const;
-    double sliding_partial(const double* row2N, double dt) const;
+    int32_t sliding_width() const { return (1 << mode.k) * static_cast<int32_t>(za.size()); }
+    // averaged value at z, integral / mean-square integral of mixed rows (2^k N each; b null: square of a)
+    double sliding_value(const double* rowmN, const double* z) const;
+    double sliding_lin(const double* rowmN) const;
+    double sliding_quad(const double* amN, const double* bmN) const;
+    double sliding_partial(const double* rowmN, double dt) const;
+    double sliding_share(int32_t which) const;
+    void sliding_extremes(const std::function<double(double)>& f, double out[4]) const;
+    void sliding_extrema(const double* rowmN, double out[4]) const;    // t_min, y_min, t_max, y_max (offsets)
+    void sliding_lam_range(std::vector<double>& lo, std::vector<double>& hi) const;
 
 private:
     struct RotatedEntry {
@@ -174,10 +181,11 @@ struct RecordedEvent {
     std::vector<double> didt_before;
     std::vector<double> dvdt_before;
     std::vector<EventQrr> qrr;
-    // a 'sliding' entry: the segment's end and the range of lam, numerically integrated or exact
+    // a 'sliding' entry: the segment's end, its surfaces (trigger pairs) and the range of every lam over the whole
+    // segment, numerically integrated or exact
     double t_end = 0.0;
-    double lam_min = 0.0;
-    double lam_max = 0.0;
+    std::vector<std::pair<std::string, std::string>> surfaces;
+    std::vector<double> lam_min, lam_max;
     bool numeric = false;
 };
 
@@ -210,9 +218,9 @@ public:
 
     void on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) override;
 
-    void on_sliding(const SlidingMode& mode, const std::shared_ptr<const Alg>& a_A,
-                    const std::shared_ptr<const Alg>& a_B, double t_a, double t_b, const double* z_a,
-                    const double* z_b, const std::function<void(double, double*)>& flow) override;
+    void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs, double t_a,
+                    double t_b, const double* z_a, const double* z_b, const std::function<void(double, double*)>& flow,
+                    const std::vector<std::pair<std::string, std::string>>& surfaces) override;
 
     std::shared_ptr<const CompiledNet> net;
     std::shared_ptr<ConfigurationCache> cache;

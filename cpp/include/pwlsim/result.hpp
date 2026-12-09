@@ -167,6 +167,9 @@ public:
     bool canonical_peaks = false;
     bool store_integrals = true;
 
+    // the state of piece i at offset tau (a sliding segment: its flow)
+    void piece_state(size_t i, double tau, std::vector<double>& z) const { state_at_piece(*pieces[i], tau, z, nullptr); }
+
 private:
     mutable std::mutex mtx_;
     mutable bool has_totals_ = false;   // I1_ and I2_ (both)

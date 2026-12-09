@@ -11,9 +11,10 @@ alternation, adjacent in time, with the state still, enter a Filippov sliding se
 
 Case: a zero-hysteresis comparator (triggers 'up' / 'dn' at v(a) = 1 V switch a discharge path on / off) reaches
 v(a) = 1 V and stays there: every crossing reverses the slope at once.  Both backends record one sliding segment from
-the first crossing to the end of the run, v(a) = 1 V on it (to the rounding of the guard), the on-share of the
-discharge path S1 + R2 (lam or 1 - lam) from the current balance: (V1 - 1) / R1 = lam 1 / (1 + R2), lam = 0.099 (the off-state
-leakage of S1 shifts it by 1e-8), and the two backends agree.
+the first crossing to the end of the run, v(a) = 1 V on it (to the rounding of the guard), lam = the on-share of the
+discharge path S1 + R2 (the side the rising trigger 'up' switches to) from the current balance:
+(V1 - 1) / R1 = lam 1 / (1 + R2), lam = 0.099 (the off-state leakage of S1 shifts it by 1e-8), and the two backends
+agree.
 
 usage: python -B -m tests.core.test_chattering_kind"""
 from __future__ import annotations
@@ -45,10 +46,9 @@ def test_sliding_segment():
         assert len(sl) == 1 and 0.0 < sl[0]['t'] < 1e-5 and abs(sl[0]['t_end'] - 1e-5) <= 1e-15, (be, sl)
         # on the segment v(a) = 1 V: R1 carries (V1 - 1) / R1 = 9 mA, the path S1 + R2 carries lam x 1 V / 11 ohm
         lam = 9e-3 * (1.0 + 10.0) / 1.0
-        # lam is the share of the configuration that drives the guard of the first firing down: the discharge share
-        # or its complement, whichever trigger fired first
-        for v_ in (sl[0]['lam_min'], sl[0]['lam_max']):
-            assert abs(min(v_, 1.0 - v_) - lam) <= 1e-6 * lam, (be, sl, lam)
+        # lam is the share of the side the rising trigger 'up' switches to: the discharge path on
+        for v_ in (sl[0]['lam_min'][0], sl[0]['lam_max'][0]):
+            assert abs(v_ - lam) <= 1e-6 * lam, (be, sl, lam)
         va = r.value('v(a)', 'end')
         assert abs(va - 1.0) <= 1e-12, (be, va)
         out[be] = (sl[0]['t'], va, r.avg('v(a)'))

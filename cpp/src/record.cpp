@@ -305,6 +305,7 @@ std::shared_ptr<const FactoredPiece::RotatedEntry> FactoredPiece::get_rotated_en
 namespace {
 constexpr int32_t SLIDING_QUAD_INTERVALS = 32;
 constexpr int32_t SLIDING_QUAD_POINTS = 8;
+constexpr double SLIDING_EXTREMUM_RTOL = 1e-13;
 void gauss_legendre8(double* x, double* w) {
     static const double xs[4] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
     static const double ws[4] = {0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
@@ -331,57 +332,86 @@ void sliding_nodes(double t0, double t1, int32_t m, std::vector<double>& tq, std
 }
 }  // namespace
 
-void FactoredPiece::init_sliding(const SlidingMode& m, std::shared_ptr<const Alg> a_B,
+void FactoredPiece::init_sliding(const SlidingMode& m, std::vector<std::shared_ptr<const Alg>> configs,
                                  const std::function<void(double, double*)>& fl) {
     sliding = true;
     numeric = !m.affine;
     mode = m;
-    alg_B = std::move(a_B);
+    algs = std::move(configs);
     flow = fl;
     const int32_t N = static_cast<int32_t>(za.size());
+    const int32_t nm = 1 << mode.k;
     if (tb > ta) sliding_nodes(0.0, tb - ta, SLIDING_QUAD_INTERVALS, tq, wq);
     Zq = Matrix(static_cast<int32_t>(tq.size()), N, 0.0);
-    lq.assign(tq.size(), 0.0);
-    for (size_t k = 0; k < tq.size(); ++k) {
-        flow(tq[k], Zq.row(static_cast<int32_t>(k)));
-        lq[k] = mode.lam(Zq.row(static_cast<int32_t>(k)));
+    Lq = Matrix(static_cast<int32_t>(tq.size()), mode.k, 0.0);
+    Wq = Matrix(static_cast<int32_t>(tq.size()), nm, 0.0);
+    for (size_t q = 0; q < tq.size(); ++q) {
+        const int32_t r = static_cast<int32_t>(q);
+        flow(tq[q], Zq.row(r));
+        mode.lam(Zq.row(r), Lq.row(r));
+        sliding_mix_weights(Lq.row(r), mode.k, Wq.row(r));
     }
 }
 
-double FactoredPiece::sliding_lin(const double* row2N) const {
+double FactoredPiece::sliding_value(const double* rowmN, const double* z) const {
     const int32_t N = static_cast<int32_t>(za.size());
+    const int32_t nm = 1 << mode.k;
+    std::vector<double> w(static_cast<size_t>(nm));
+    mode.weights(z, w.data());
     double acc = 0.0;
-    for (int32_t k = 0; k < Zq.rows; ++k) {
-        const double* zk = Zq.row(k);
-        double ya = 0.0, yb = 0.0;
-        for (int32_t j = 0; j < N; ++j) {
-            ya += row2N[j] * zk[j];
-            yb += row2N[N + j] * zk[j];
-        }
-        acc += wq[k] * ((1.0 - lq[k]) * ya + lq[k] * yb);
+    for (int32_t b = 0; b < nm; ++b) {
+        const double* r = rowmN + static_cast<size_t>(b) * N;
+        double y = 0.0;
+        for (int32_t j = 0; j < N; ++j) y += r[j] * z[j];
+        acc += w[b] * y;
     }
     return acc;
 }
 
-double FactoredPiece::sliding_quad(const double* a2N, const double* b2N) const {
+double FactoredPiece::sliding_lin(const double* rowmN) const {
     const int32_t N = static_cast<int32_t>(za.size());
-    if (!b2N) b2N = a2N;
+    const int32_t nm = 1 << mode.k;
     double acc = 0.0;
-    for (int32_t k = 0; k < Zq.rows; ++k) {
-        const double* zk = Zq.row(k);
-        double aa = 0.0, ab = 0.0, ba = 0.0, bb = 0.0;
-        for (int32_t j = 0; j < N; ++j) {
-            aa += a2N[j] * zk[j];
-            ab += a2N[N + j] * zk[j];
-            ba += b2N[j] * zk[j];
-            bb += b2N[N + j] * zk[j];
+    for (int32_t q = 0; q < Zq.rows; ++q) {
+        const double* zq = Zq.row(q);
+        const double* wb = Wq.row(q);
+        double y = 0.0;
+        for (int32_t b = 0; b < nm; ++b) {
+            const double* r = rowmN + static_cast<size_t>(b) * N;
+            double yb = 0.0;
+            for (int32_t j = 0; j < N; ++j) yb += r[j] * zq[j];
+            y += wb[b] * yb;
         }
-        acc += wq[k] * ((1.0 - lq[k]) * aa * ba + lq[k] * ab * bb);
+        acc += wq[q] * y;
     }
     return acc;
 }
 
-double FactoredPiece::sliding_partial(const double* row2N, double dt) const {
+double FactoredPiece::sliding_quad(const double* amN, const double* bmN) const {
+    const int32_t N = static_cast<int32_t>(za.size());
+    const int32_t nm = 1 << mode.k;
+    if (!bmN) bmN = amN;
+    double acc = 0.0;
+    for (int32_t q = 0; q < Zq.rows; ++q) {
+        const double* zq = Zq.row(q);
+        const double* wb = Wq.row(q);
+        double y = 0.0;
+        for (int32_t b = 0; b < nm; ++b) {
+            const double* ra = amN + static_cast<size_t>(b) * N;
+            const double* rb = bmN + static_cast<size_t>(b) * N;
+            double ya = 0.0, yb = 0.0;
+            for (int32_t j = 0; j < N; ++j) {
+                ya += ra[j] * zq[j];
+                yb += rb[j] * zq[j];
+            }
+            y += wb[b] * ya * yb;
+        }
+        acc += wq[q] * y;
+    }
+    return acc;
+}
+
+double FactoredPiece::sliding_partial(const double* rowmN, double dt) const {
     if (dt <= 0.0) return 0.0;
     const int32_t N = static_cast<int32_t>(za.size());
     const int32_t m = std::max<int32_t>(1, static_cast<int32_t>(std::ceil(SLIDING_QUAD_INTERVALS * dt /
@@ -389,19 +419,89 @@ double FactoredPiece::sliding_partial(const double* row2N, double dt) const {
     std::vector<double> tn, wn, z(N);
     sliding_nodes(0.0, dt, m, tn, wn);
     double acc = 0.0;
-    for (size_t k = 0; k < tn.size(); ++k) {
-        flow(tn[k], z.data());
-        double ya = 0.0, yb = 0.0;
-        for (int32_t j = 0; j < N; ++j) {
-            ya += row2N[j] * z[j];
-            yb += row2N[N + j] * z[j];
-        }
-        const double l = mode.lam(z.data());
-        acc += wn[k] * ((1.0 - l) * ya + l * yb);
+    for (size_t q = 0; q < tn.size(); ++q) {
+        flow(tn[q], z.data());
+        acc += wn[q] * sliding_value(rowmN, z.data());
     }
     return acc;
 }
 
+double FactoredPiece::sliding_share(int32_t which) const {
+    double acc = 0.0;
+    for (int32_t q = 0; q < Wq.rows; ++q) acc += wq[q] * Wq(q, which);
+    return acc;
+}
+
+// (t_min, f_min, t_max, f_max) of f over [0, tau]: the ends, the quadrature nodes and the stationary points they
+// bracket (golden section to SLIDING_EXTREMUM_RTOL of the piece; python _SlidingPiece._extremes)
+void FactoredPiece::sliding_extremes(const std::function<double(double)>& f, double out[4]) const {
+    const double tau = tb - ta;
+    std::vector<double> ts;
+    ts.reserve(tq.size() + 2);
+    ts.push_back(0.0);
+    for (double x : tq) ts.push_back(x);
+    ts.push_back(tau);
+    std::vector<double> vs(ts.size());
+    for (size_t i = 0; i < ts.size(); ++i) vs[i] = f(ts[i]);
+    for (int s = 0; s < 2; ++s) {
+        const double sgn = s == 0 ? -1.0 : 1.0;
+        size_t ib = 0;
+        for (size_t i = 1; i < ts.size(); ++i)
+            if (sgn * vs[i] > sgn * vs[ib]) ib = i;
+        double tbest = ts[ib], vbest = vs[ib];
+        if (ib > 0 && ib + 1 < ts.size()) {
+            const double g = 0.5 * (std::sqrt(5.0) - 1.0);
+            double a = ts[ib - 1], b = ts[ib + 1];
+            double c = b - g * (b - a), d = a + g * (b - a);
+            double fc = sgn * f(c), fd = sgn * f(d);
+            const double tol = SLIDING_EXTREMUM_RTOL * std::max(tau, 1e-300);
+            while (b - a > tol) {
+                if (fc >= fd) {
+                    b = d; d = c; fd = fc;
+                    c = b - g * (b - a);
+                    fc = sgn * f(c);
+                } else {
+                    a = c; c = d; fc = fd;
+                    d = a + g * (b - a);
+                    fd = sgn * f(d);
+                }
+            }
+            const double tm = 0.5 * (a + b), vm = f(tm);
+            if (sgn * vm > sgn * vbest) {
+                tbest = tm;
+                vbest = vm;
+            }
+        }
+        out[2 * s] = tbest;
+        out[2 * s + 1] = vbest;
+    }
+}
+
+void FactoredPiece::sliding_extrema(const double* rowmN, double out[4]) const {
+    const int32_t N = static_cast<int32_t>(za.size());
+    std::vector<double> z(N);
+    sliding_extremes([&](double s) {
+        flow(s, z.data());
+        return sliding_value(rowmN, z.data());
+    }, out);
+}
+
+void FactoredPiece::sliding_lam_range(std::vector<double>& lo, std::vector<double>& hi) const {
+    const int32_t N = static_cast<int32_t>(za.size());
+    std::vector<double> z(N), l(static_cast<size_t>(mode.k));
+    lo.assign(mode.k, 0.0);
+    hi.assign(mode.k, 0.0);
+    for (int32_t i = 0; i < mode.k; ++i) {
+        double out[4];
+        sliding_extremes([&](double s) {
+            flow(s, z.data());
+            mode.lam(z.data(), l.data());
+            return l[i];
+        }, out);
+        lo[i] = out[1];
+        hi[i] = out[3];
+    }
+}
 double FactoredPiece::lin_one(const double* row_N) const {
     std::vector<double> out;
     lin_many_ptr(row_N, 1, out);
@@ -414,7 +514,7 @@ void FactoredPiece::lin_many(const Matrix& rows, std::vector<double>& out) const
 
 void FactoredPiece::lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vector<double>& out) const {
     if (sliding) {
-        const int32_t W = 2 * static_cast<int32_t>(za.size());
+        const int32_t W = sliding_width();
         out.assign(nrows, 0.0);
         for (int32_t k = 0; k < nrows; ++k) out[k] = sliding_lin(rows_ptr + static_cast<size_t>(k) * W);
         return;
@@ -846,18 +946,9 @@ void FactoredPiece::output_values(
     const double* row_N, const double* durations, const double* states_kxN,
     int32_t count, double* out) const {
     if (sliding) {
-        // the averaged output (1 - lam) rA z + lam rB z of the pair row
+        // the averaged output sum_b w_b r_b z of the mixed row
         const int32_t N = static_cast<int32_t>(za.size());
-        for (int32_t k = 0; k < count; ++k) {
-            const double* zk = states_kxN + static_cast<size_t>(k) * N;
-            double ya = 0.0, yb = 0.0;
-            for (int32_t j = 0; j < N; ++j) {
-                ya += row_N[j] * zk[j];
-                yb += row_N[N + j] * zk[j];
-            }
-            const double l = mode.lam(zk);
-            out[k] = (1.0 - l) * ya + l * yb;
-        }
+        for (int32_t k = 0; k < count; ++k) out[k] = sliding_value(row_N, states_kxN + static_cast<size_t>(k) * N);
         return;
     }
     if (count <= 0) return;
@@ -1285,9 +1376,10 @@ void Recorder::on_event(
     events.push_back(std::move(ev));
 }
 
-void Recorder::on_sliding(const SlidingMode& mode, const std::shared_ptr<const Alg>& a_A,
-                          const std::shared_ptr<const Alg>& a_B, double t_a, double t_b, const double* z_a,
-                          const double* z_b, const std::function<void(double, double*)>& flow) {
+void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
+                          double t_a, double t_b, const double* z_a, const double* z_b,
+                          const std::function<void(double, double*)>& flow,
+                          const std::vector<std::pair<std::string, std::string>>& surfaces) {
     const int32_t N = net->N;
     // the segment starts at the first crossing of the alternation: what was recorded after it (the chattering
     // reversals within the event resolution) is replaced by the segment (python: record._Rec.sliding)
@@ -1299,26 +1391,21 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::shared_ptr<const A
     while (ip < ts.size() && ts[ip] < t_a) ++ip;
     auto p = std::make_shared<FactoredPiece>();
     p->net = net;
-    p->alg = a_A;
+    p->alg = configs[0];
     p->ta = t_a;
     p->tb = t_b;
     p->za.assign(z_a, z_a + N);
     p->zb.assign(z_b, z_b + N);
-    p->init_sliding(mode, a_B, flow);
+    p->init_sliding(mode, configs, flow);
     pieces.push_back(p);
     const int32_t pidx = static_cast<int32_t>(pieces.size()) - 1;
-    double lmin = mode.lam(z_a), lmax = lmin;
-    for (double l : p->lq) {
-        lmin = std::min(lmin, l);
-        lmax = std::max(lmax, l);
-    }
     RecordedEvent ev;
     ev.t = t_a;
     ev.kind = "sliding";
     ev.piece_idx = pidx;
     ev.t_end = t_b;
-    ev.lam_min = lmin;
-    ev.lam_max = lmax;
+    ev.surfaces = surfaces;
+    p->sliding_lam_range(ev.lam_min, ev.lam_max);
     ev.numeric = p->numeric;
     events.push_back(std::move(ev));
     // samples inside the segment
@@ -1326,8 +1413,8 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::shared_ptr<const A
     while (i1 < ts.size() && ts[i1] < t_b) ++i1;
     if (i1 > ip) {
         SampleBlock blk;
-        blk.aid = a_A->id;
-        blk.alg = a_A;
+        blk.aid = configs[0]->id;
+        blk.alg = configs[0];
         blk.piece_idx = pidx;
         blk.t.assign(ts.begin() + static_cast<std::ptrdiff_t>(ip), ts.begin() + static_cast<std::ptrdiff_t>(i1));
         blk.Z = Matrix(static_cast<int32_t>(blk.t.size()), N, 0.0);

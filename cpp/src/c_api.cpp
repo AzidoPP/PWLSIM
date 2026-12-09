@@ -2300,6 +2300,24 @@ int32_t pwl_result_pieces_meta(
     });
 }
 
+int32_t pwl_result_piece_states(
+    const PwlResultHandle* res, int32_t piece, int32_t count, const double* taus, double* out_Z,
+    int32_t* out_sliding) {
+    return wrap_res(res, [&]() -> int32_t {
+        const auto& r = *res->res;
+        if (piece < 0 || piece >= static_cast<int32_t>(r.pieces.size()))
+            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "piece index out of range");
+        const auto& p = *r.pieces[static_cast<size_t>(piece)];
+        if (out_sliding) *out_sliding = p.sliding ? 1 : 0;
+        const size_t N = static_cast<size_t>(r.net->N);
+        std::vector<double> z;
+        for (int32_t i = 0; i < count; ++i) {
+            r.piece_state(static_cast<size_t>(piece), taus[i], z);
+            std::memcpy(out_Z + static_cast<size_t>(i) * N, z.data(), N * sizeof(double));
+        }
+        return PWL_STATUS_OK;
+    });
+}
 int32_t pwl_result_piece_keys(
     const PwlResultHandle* res,
     int32_t* out_keys) {
@@ -2394,8 +2412,24 @@ int32_t pwl_result_events_data(
             os << "{\"k\":";
             write_json_str(os, ev.kind);
             if (ev.kind == "sliding") {
-                os << ",\"te\":" << std::setprecision(17) << ev.t_end << ",\"lmin\":" << ev.lam_min
-                   << ",\"lmax\":" << ev.lam_max << ",\"num\":" << (ev.numeric ? "true" : "false");
+                auto arr = [&](const std::vector<double>& v) {
+                    os << "[";
+                    for (size_t j = 0; j < v.size(); ++j) os << (j ? "," : "") << std::setprecision(17) << v[j];
+                    os << "]";
+                };
+                os << ",\"te\":" << std::setprecision(17) << ev.t_end << ",\"lmin\":";
+                arr(ev.lam_min);
+                os << ",\"lmax\":";
+                arr(ev.lam_max);
+                os << ",\"sf\":[";
+                for (size_t j = 0; j < ev.surfaces.size(); ++j) {
+                    os << (j ? "," : "") << "[";
+                    write_json_str(os, ev.surfaces[j].first);
+                    os << ",";
+                    write_json_str(os, ev.surfaces[j].second);
+                    os << "]";
+                }
+                os << "],\"num\":" << (ev.numeric ? "true" : "false");
             }
             os << ",\"c\":[";
             for (size_t j = 0; j < ev.changes.size(); ++j) {

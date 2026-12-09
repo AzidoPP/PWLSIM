@@ -69,10 +69,9 @@ def _sliding(r):
 
 
 def _lam_dev(e, s):
-    """deviation of the engine's lam range from the reference's share of 'off' (mu) or of 'on' (1 - mu)"""
-    m0, m1 = float(s['mu_min']), float(s['mu_max'])
-    return min(max(abs(e['lam_min'] - m0), abs(e['lam_max'] - m1)),
-               max(abs(e['lam_min'] - (1 - m1)), abs(e['lam_max'] - (1 - m0))))
+    """deviation of the engine's lam range from the reference's share of 'off' (mu): lam is the share of the side
+    the comparator's rising trigger switches to (here the switch off), the same definition in every segment"""
+    return max(abs(e['lam_min'][0] - float(s['mu_min'])), abs(e['lam_max'][0] - float(s['mu_max'])))
 
 
 def _entry_rate(prev, s):
@@ -117,7 +116,7 @@ def _segment_checks(tally, where, ev, segs, bar, t_scale):
         tally.add('exit time', abs(e['t_end'] - float(s['t1'])), 8 * np.finfo(float).eps * t_scale, here)
         tally.add('lam range', _lam_dev(e, s), bar + lam_rate * entry_bar,
                   here + ' engine (%.9f, %.9f) reference mu (%.9f, %.9f)'
-                  % (e['lam_min'], e['lam_max'], float(s['mu_min']), float(s['mu_max'])))
+                  % (e['lam_min'][0], e['lam_max'][0], float(s['mu_min']), float(s['mu_max'])))
 
 
 def test_reference_self_check():

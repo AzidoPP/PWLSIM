@@ -177,11 +177,13 @@ public:
                           const int32_t* gv_old_or_null, const int32_t* gv_new,
                           const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) = 0;
     virtual void on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) = 0;
-    // a Filippov sliding segment of the pair (a_A, a_B) over [t_a, t_b] (python: record._Rec.sliding)
-    virtual void on_sliding(const SlidingMode& mode, const std::shared_ptr<const Alg>& a_A,
-                            const std::shared_ptr<const Alg>& a_B, double t_a, double t_b, const double* z_a,
-                            const double* z_b, const std::function<void(double, double*)>& flow) {
-        (void)mode; (void)a_A; (void)a_B; (void)t_a; (void)t_b; (void)z_a; (void)z_b; (void)flow;
+    // a Filippov sliding segment on the configurations configs (2^k, bit i: surface i on its second side) over
+    // [t_a, t_b]; surfaces: the trigger pair of each (python: record.RecordingSession.sliding)
+    virtual void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
+                            double t_a, double t_b, const double* z_a, const double* z_b,
+                            const std::function<void(double, double*)>& flow,
+                            const std::vector<std::pair<std::string, std::string>>& surfaces) {
+        (void)mode; (void)configs; (void)t_a; (void)t_b; (void)z_a; (void)z_b; (void)flow; (void)surfaces;
     }
 };
 

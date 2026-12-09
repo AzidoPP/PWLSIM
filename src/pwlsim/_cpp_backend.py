@@ -628,6 +628,8 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_sample_grid.restype = ctypes.c_int32
     lib.pwl_result_pieces_meta.argtypes = [c_voidp, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr]
     lib.pwl_result_pieces_meta.restype = ctypes.c_int32
+    lib.pwl_result_piece_states.argtypes = [c_voidp, ctypes.c_int32, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
+    lib.pwl_result_piece_states.restype = ctypes.c_int32
     lib.pwl_result_piece_keys.argtypes = [c_voidp, c_i32p]
     lib.pwl_result_piece_keys.restype = ctypes.c_int32
     lib.pwl_result_sample_meta.argtypes = [c_voidp, c_i32p, c_i32p, c_i32p, c_i32p]
@@ -1146,6 +1148,26 @@ def _make_cpp_result_cls():
 
     _REAL_DICT = Result.__dict__['__dict__']      # the instance-dict slot descriptor of Result
 
+    class _CppSlidingPiece(_FactoredPiece):
+        """a sliding segment of a C++ record: its states come from the segment's flow in the C++ record (the
+        configuration entry is the segment's first configuration, for the piece's metadata only)"""
+        sliding = True
+
+        def bind(self, result, index):
+            self._res = weakref.ref(result)
+            self._index = int(index)
+
+        def state(self, tau):
+            res = self._res()
+            N = len(self.za)
+            out = np.empty(N, dtype=np.float64)
+            taus = np.array([float(tau)], dtype=np.float64)
+            rc = res._lib.pwl_result_piece_states(res._handle, self._index, 1, taus.ctypes.data_as(c_dptr),
+                                                  out.ctypes.data_as(c_dptr), c_i32p())
+            if rc != 0:
+                res._raise_res(rc)
+            return out
+
     class CppResult(Result):
         """High-speed C++-backed Result preserving full API and lazy Python fallback compatibility.
 
@@ -1606,9 +1628,11 @@ def _make_cpp_result_cls():
                     ent['qrr'] = {str(dn): dict(Qrr=float(q['Qrr']), t_rr=float(q['t_rr']))
                                   for dn, q in p['qrr'].items()}
                 if p.get('k') == 'sliding':
-                    # a sliding segment (python record._Rec.sliding): its span and range of lam, no port values
+                    # a sliding segment (python record.RecordingSession.sliding): its span, surfaces and range of
+                    # every lam, no port values
                     ent = dict(t=float(et[i]), kind='sliding', piece=int(ep[i]), changes=[], triggered=[],
-                               t_end=float(p['te']), lam_min=float(p['lmin']), lam_max=float(p['lmax']),
+                               t_end=float(p['te']), surfaces=[tuple(str(x) for x in s_) for s_ in p['sf']],
+                               lam_min=[float(x) for x in p['lmin']], lam_max=[float(x) for x in p['lmax']],
                                numeric=bool(p['num']))
                 ev_list.append(ent)
             self.events = ev_list
@@ -1651,6 +1675,7 @@ def _make_cpp_result_cls():
             storage_cache = {}
             bal_cache = {}
             pieces = _RecordedPeriod()
+            sliding_pieces = set(e['piece'] for e in self.events if e.get('kind') == 'sliding') if npieces else set()
 
             for i in range(npieces):
                 caid = int(aids_c[i])
@@ -1681,10 +1706,13 @@ def _make_cpp_result_cls():
                 # copy of the C++ propagators (322-379 MB on a hard-switched converter ladder) into the Python
                 # cache at the first res.pieces access (a turn-on energy evaluated from the pieces).
                 h_piece = cache.base_step(a) if hasattr(cache, 'base_step') else cache.propagate(a).h
-                pieces.append(_FactoredPiece(
+                cls = _CppSlidingPiece if i in sliding_pieces else _FactoredPiece
+                pieces.append(cls(
                     laid, a.M, float(tas[i]), float(tbs[i]), zas[i], zbs[i],
                     float(h_piece), storage_cache[laid], bal_cache[laid],
                 ))
+                if cls is _CppSlidingPiece:
+                    pieces[-1].bind(self, i)
 
             dau = self.diode_audit
             if dau is not None:

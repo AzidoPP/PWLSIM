@@ -143,7 +143,7 @@ def pcm_wide_set_pulse():
     sim = _pcm_rc(BE, 0.0)
     tr = sim.transient(5e-4, nsamp=10)
     sl = [e for e in tr.events if e.get('kind') == 'sliding']
-    assert sl and all(0.0 <= e['lam_min'] <= e['lam_max'] <= 1.0 for e in sl), sl
+    assert sl and all(0.0 <= e['lam_min'][0] <= e['lam_max'][0] <= 1.0 for e in sl), sl
     r = sim.steady_state()
     att = r.info.get('attractor')
     assert att is not None and att['periods'] == 2 and r.info['floquet']['stability'] == 'stable', r.info

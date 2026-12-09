@@ -487,6 +487,11 @@ PWL_API int32_t pwl_result_pieces_meta(
     int32_t* out_aid, double* out_ta, double* out_tb,
     double* out_za, double* out_zb);
 
+// the states of a piece at offsets taus (count of them) into out_Z (count x N); out_sliding: 1 for a sliding segment
+PWL_API int32_t pwl_result_piece_states(
+    const PwlResultHandle* res, int32_t piece, int32_t count, const double* taus, double* out_Z,
+    int32_t* out_sliding);
+
 PWL_API int32_t pwl_result_piece_keys(
     const PwlResultHandle* res,
     int32_t* out_keys);

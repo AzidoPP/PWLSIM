@@ -1,26 +1,36 @@
-"""Filippov sliding along the guard of a zero-hysteresis comparator loop.
+"""Filippov sliding along the guards of zero-hysteresis comparator loops, on one surface or on the intersection of
+several.
 
-Two configurations A and B of the network, with state equations z' = M_A z and z' = M_B z on the augmented state z
-(states, generator states and the constant coordinate), alternate on a guard c z = 0 that is the same linear function
-of z in both: A drives it up (c M_A z > 0), B down (c M_B z < 0), and the logic between them reverses at once (a
-comparator without hysteresis whose output resets a latch while its set input is still asserted, a bang-bang loop
-without delay).  The ideal circuit then moves along the surface c z = 0 with the Filippov field
+Each surface i is the guard c_i z = 0 of a comparator whose action reverses its own input at the threshold (its output
+resets a latch while the set input is still asserted, a bang-bang loop without delay): one side of its switching, A_i,
+drives c_i z up, the other, B_i, drives it down.  With k surfaces the network has 2^k configurations, indexed by the
+bit mask b (bit i set: surface i on its side B_i), with state equations z' = M_b z on the augmented state z (states,
+generator states and the constant coordinate).  The sliding motion stays on every surface:
 
-    z' = (1 - lam) M_A z + lam M_B z,     lam = c M_A z / (c M_A z - c M_B z)  in [0, 1]
+    z' = sum_b w_b(lam) M_b z,     w_b = prod_i (lam_i if bit i of b else 1 - lam_i),     c_i z' = 0 for every i
 
-(the convex combination of the two fields that is tangent to the surface: the equivalent control).  lam is the
-fraction of time the chattering switch spends in B.
+lam_i is the share of time the chattering switch of surface i spends on B_i.  For one surface this is the Filippov
+convex combination, lam = c M_A z / (c M_A z - c M_B z).  For several surfaces the convex combinations tangent to all of
+them form in general a set (Filippov's inclusion, Dieci and Lopez's ambiguity on intersections); it is a single field,
+Utkin's equivalent control, when the switchings act additively -- M_b = M_0 + sum_{i in b} (M_{e_i} - M_0), as for
+switches in sub-circuits that share no element (two converters on one clock): then sum_b w_b M_b = M_0 + sum_i lam_i
+D_i with D_i = M_{e_i} - M_0, the tangency conditions are linear in lam, (C D(z)) lam = -C M_0 z, and the motion is
+unique when C D(z) is regular (the product of independent one-surface slidings when every surface sees only its own
+switch: C D diagonal).  Switchings that interact (a configuration that is not the sum of the single switchings' changes)
+are refused by name: the field on the intersection is not determined by the circuit.
 
-Affine case: when M_B - M_A has entries only in the constant column (the two configurations differ by a constant
-source term, e.g. an ideal buck switch with its freewheeling diode), c M_B z - c M_A z = c d0 is constant, lam is a
-linear function of z, and the sliding flow is the linear system z' = M_S z with M_S = M_A + d0 l^T, l = -c M_A / c d0:
-it is propagated exactly by the matrix exponential like every configuration.  Otherwise (state-dependent
-difference, e.g. a boost switch) the field is rational in z: the segment is integrated numerically (explicit
-Runge-Kutta of order 8 with error control, relative tolerance SLIDING_RTOL, absolute tolerance SLIDING_RTOL x the
-state scale) and marked as numerically integrated.
+Affine case: every D_i has entries only in the constant column (the switchings change source terms only, e.g. ideal
+buck switches with their freewheeling diodes): D = [d_i] is constant, lam = L z with L = -(C D)^-1 C M_0 is linear,
+and the motion is the linear system z' = M_S z, M_S = M_0 + D L, propagated exactly by the matrix exponential like
+every configuration.  Otherwise (a state-dependent switching difference, e.g. a boost switch) the field is rational
+in z: the segment is integrated numerically (explicit Runge-Kutta of order 8 with error control, relative tolerance
+SLIDING_RTOL, absolute tolerance SLIDING_RTOL x the state scale) and marked as numerically integrated.
 
-Exits: lam = 0 or lam = 1 (the surface stops being attractive on one side; in the affine case linear guards in z),
-a guard of A or B other than the sliding one, or the end of the interval (a scheduled instant)."""
+The motion is sliding where every lam_i lies in [0, 1] and every surface is attractive: c_i D_i z < 0 (A_i drives c_i z
+up, B_i down, with the other surfaces' shares held).
+
+Exits: lam_i = 0 or lam_i = 1 for some surface (it stops being attractive on one side), a guard of a configuration
+other than the sliding ones, or the end of the interval (a scheduled instant)."""
 import math
 import numpy as np
 from scipy.linalg import expm
@@ -28,102 +38,169 @@ from scipy.linalg import expm
 SLIDING_RTOL = 1e-12        # relative tolerance of the numerically integrated (non-affine) sliding segments
 SLIDING_SAMPLES = 64        # sub-intervals per segment for the root bracketing of the exit guards
 SLIDING_ROOT_RTOL = 1e-15   # exit time located to this fraction of the segment (bisection on the exact flow)
+SLIDING_ADDITIVE_RTOL = 1e-11   # switchings act additively: residual of M_b - M_0 - sum D_i within this of the terms
+SLIDING_GAIN_RCOND = 1e-12      # C D regular: reciprocal condition number above this
+
+
+class SlidingCoupled(ValueError):
+    """the switchings of the surfaces interact: no unique field on their intersection"""
 
 
 class SlidingMode(object):
-    """the Filippov sliding flow of the pair (A, B) on the guard row c (affine or numerical, see the module)"""
+    """the sliding flow on the surfaces C z = 0 of the configurations Ms (2^k matrices, bit i of the index set:
+    surface i on its side B_i; see the module)"""
 
-    def __init__(self, MA, MB, c, z, scale):
-        """MA, MB: the state matrices of the two configurations on the augmented state; c: the guard row; z: the state
-        at the entry (its constant coordinates -- rows of both matrices zero: the constant input and the DC sources --
-        fix the source term of the affine case); scale: state scale vector (absolute tolerance of the numerical
-        case)"""
-        self.MA = np.asarray(MA, float)
-        self.MB = np.asarray(MB, float)
-        self.c = np.asarray(c, float)
+    def __init__(self, Ms, C, z, scale):
+        """Ms: the state matrices of the 2^k configurations on the augmented state; C: the k guard rows (A_i drives
+        row i up); z: the state at the entry (its constant coordinates -- rows of every matrix zero: the constant
+        input and the DC sources -- fix the source terms of the affine case); scale: state scale vector (absolute
+        tolerance of the numerical case).  Raises SlidingCoupled when the switchings do not act additively or
+        C D is singular (no unique motion), ValueError when a surface's two sides move it alike."""
+        self.C = np.atleast_2d(np.asarray(C, float))
+        self.k = k = self.C.shape[0]
+        self.Ms = [np.asarray(M, float) for M in Ms]
+        if len(self.Ms) != 1 << k:
+            raise ValueError('sliding: %d configurations for %d surfaces' % (len(self.Ms), k))
         z = np.asarray(z, float)
         self.scale = np.maximum(np.asarray(scale, float), 1e-300)
-        D = self.MB - self.MA
-        const = ~np.any(self.MA != 0.0, axis=1) & ~np.any(self.MB != 0.0, axis=1)
-        self.affine = not np.any(D[:, ~const])
-        self.d0 = D[:, const] @ z[const]
-        self.cMA = self.c @ self.MA
-        self.cMB = self.c @ self.MB
+        M0 = self.M0 = self.Ms[0]
+        self.dM = [self.Ms[1 << i] - M0 for i in range(k)]
+        for b in range(1, 1 << k):
+            if bin(b).count('1') < 2:
+                continue
+            terms = [M0] + [self.dM[i] for i in range(k) if b >> i & 1]
+            res = self.Ms[b] - sum(terms)
+            size = np.abs(self.Ms[b]) + sum(np.abs(t_) for t_ in terms)
+            if np.any(np.abs(res) > SLIDING_ADDITIVE_RTOL * size):
+                raise SlidingCoupled(
+                    'the switchings of the %d surfaces interact (the configuration with surfaces %s on their second '
+                    'side is not the sum of the single switchings\' changes): the convex combinations tangent to all '
+                    'surfaces form a set, not one field (Filippov inclusion on an intersection of surfaces), and the '
+                    'circuit does not determine the motion' % (k, [i for i in range(k) if b >> i & 1]))
+        const = np.ones(len(z), bool)
+        for M in self.Ms:
+            const &= ~np.any(M != 0.0, axis=1)
+        self.const = const
+        self.affine = not any(np.any(d[:, ~const]) for d in self.dM)
+        self.CM0 = self.C @ M0
+        self.CdM = [self.C @ d for d in self.dM]
         if self.affine:
-            cd = float(self.c @ self.d0)
-            if cd == 0.0:
-                raise ValueError('sliding: the two configurations do not move the guard differently')
-            self.ell = -self.cMA / cd
-            self.MS = self.MA + np.outer(self.d0, self.ell)
+            D = np.column_stack([d[:, const] @ z[const] for d in self.dM])
+            G = self.C @ D
+            self._check_gain(G)
+            self.D = D
+            self.L = -np.linalg.solve(G, self.CM0)
+            self.MS = M0 + D @ self.L
+
+    def _check_gain(self, G):
+        if np.any(np.diag(G) == 0.0):
+            raise ValueError('sliding: the two sides of a surface move it alike (c_i D_i = 0)')
+        if self.k > 1:
+            try:
+                rc = 1.0 / (np.linalg.norm(G, 1) * np.linalg.norm(np.linalg.inv(G), 1))
+            except np.linalg.LinAlgError:
+                rc = 0.0
+            if rc <= SLIDING_GAIN_RCOND:
+                raise SlidingCoupled('the switchings do not move the %d surfaces independently (C D singular, '
+                                     'reciprocal condition %.1e): no unique equivalent control' % (self.k, rc))
+
+    # ---------------------------------------------------------------- the field
+    def _Dz(self, z):
+        return np.column_stack([d @ z for d in self.dM])
 
     def lam(self, z):
+        """the shares lam_i (array of k)"""
+        z = np.asarray(z, float)
         if self.affine:
-            return float(self.ell @ z)
-        a, b = float(self.cMA @ z), float(self.cMB @ z)
-        return a / (a - b)
+            return self.L @ z
+        return -np.linalg.solve(self.C @ self._Dz(z), self.CM0 @ z)
+
+    def weights(self, z):
+        """the shares of the 2^k configurations, w_b = prod_i (lam_i if bit i of b else 1 - lam_i)"""
+        return mix_weights(self.lam(z))
 
     def field(self, z):
         if self.affine:
             return self.MS @ z
-        lm = self.lam(z)
-        return (1.0 - lm) * (self.MA @ z) + lm * (self.MB @ z)
+        return self.M0 @ z + self._Dz(z) @ self.lam(z)
+
+    def gains(self, z):
+        """c_i D_i z: negative when the sides of surface i drive it in opposite senses (A_i up, B_i down)"""
+        if self.affine:
+            return np.diag(self.C @ self.D).copy()
+        return np.array([float(self.CdM[i][i] @ z) for i in range(self.k)])
 
     def attractive(self, z):
-        """c M_A z > 0 > c M_B z: both fields point to the surface"""
-        return float(self.cMA @ z) > 0.0 > float(self.cMB @ z)
+        """every share inside (0, 1) and every surface attractive (see the module)"""
+        lm = self.lam(z)
+        return bool(np.all(lm > 0.0) and np.all(lm < 1.0) and np.all(self.gains(z) < 0.0))
 
     def project(self, z):
-        """z moved onto the surface c z = 0 along the switching direction M_B z - M_A z"""
-        d = self.MB @ z - self.MA @ z
-        cd = float(self.c @ d)
-        if cd == 0.0:
+        """z moved onto every surface C z = 0 along the switching directions D(z)"""
+        z = np.asarray(z, float)
+        D = self.D if self.affine else self._Dz(z)
+        G = self.C @ D
+        try:
+            return z - D @ np.linalg.solve(G, self.C @ z)
+        except np.linalg.LinAlgError:
             return z
-        return z - d * (float(self.c @ z) / cd)
 
-    def saltation(self, z, M_in):
-        """entry from the configuration with matrix M_in onto the surface: S = I + (f_S - f_in) c / (c f_in)"""
+    def saltation(self, z, M_in, i=0):
+        """entry from the flow z' = M_in z across surface i onto the sliding motion: S = I + (f_S - f_in) c_i / (c_i
+        f_in)"""
         f_in = M_in @ z
-        cf = float(self.c @ f_in)
+        cf = float(self.C[i] @ f_in)
         S = np.eye(len(z))
         if cf != 0.0:
-            S += np.outer(self.field(z) - f_in, self.c) / cf
+            S += np.outer(self.field(z) - f_in, self.C[i]) / cf
         return S
 
     def jacobian(self, z):
         """d field / d z (the variational matrix of the numerical case)"""
         if self.affine:
             return self.MS
-        a, b = float(self.cMA @ z), float(self.cMB @ z)
-        den = a - b
-        lm = a / den
-        dl = (self.cMA * den - a * (self.cMA - self.cMB)) / den ** 2
-        return (1.0 - lm) * self.MA + lm * self.MB + np.outer(self.MB @ z - self.MA @ z, dl)
+        lm = self.lam(z)
+        Dz = self._Dz(z)
+        G = self.C @ Dz
+        dl = -np.linalg.solve(G, self.CM0 + sum(lm[i] * self.CdM[i] for i in range(self.k)))
+        return self.M0 + sum(lm[i] * self.dM[i] for i in range(self.k)) + Dz @ dl
 
     # ---------------------------------------------------------------- propagation
-    def propagate(self, z0, tau_max, guards, Jz=None):
-        """from z0 (on the surface) over at most tau_max: returns (tau, z, Jz, reason, flow) with reason None (tau =
-        tau_max), 'lam0', 'lam1' or ('guard', k) for guards (rows G: the first one to reach zero from its sign at
-        the start); flow(tau) -> z of the segment (exact for the affine case, dense output otherwise)"""
+    def propagate(self, z0, tau_max, exits=None, Jz=None):
+        """from z0 (on the surfaces) over at most tau_max: returns (tau, z, Jz, reason, flow) with reason None (tau =
+        tau_max), ('lam0', i), ('lam1', i) or ('guard', g); exits: (E, offsets, owners), the exit functions
+        E z + offset of the guards (each positive or zero at the start; the first to turn negative ends the segment
+        with reason ('guard', its owner)); flow(tau) -> z of the segment (exact for the affine case, dense output
+        otherwise)"""
         z0 = np.asarray(z0, float)
         if self.affine:
-            return self._propagate_affine(z0, tau_max, guards, Jz)
-        return self._propagate_numeric(z0, tau_max, guards, Jz)
+            return self._propagate_affine(z0, tau_max, exits, Jz)
+        return self._propagate_numeric(z0, tau_max, exits, Jz)
 
-    def _exit_functions(self, guards, z0):
-        G = np.zeros((0, len(z0))) if guards is None else np.asarray(guards, float)
-        s0 = np.sign(G @ z0)
-        s0[s0 == 0.0] = 1.0
+    def _reason(self, j, exits):
+        k = self.k
+        if j < k:
+            return ('lam0', j)
+        if j < 2 * k:
+            return ('lam1', j - k)
+        return ('guard', int(exits[2][j - 2 * k]))
+
+    def _exit_functions(self, exits):
+        E, off = (None, None) if exits is None or not len(exits[1]) else (np.asarray(exits[0], float),
+                                                                          np.asarray(exits[1], float))
 
         def values(z):
-            out = [self.lam(z), 1.0 - self.lam(z)]
-            if G.shape[0]:
-                out.extend(list(s0 * (G @ z)))
-            return np.array(out)
+            lm = self.lam(z)
+            out = [lm, 1.0 - lm]
+            if E is not None:
+                out.append(E @ z + off)
+            return np.concatenate(out)
         return values
 
     def _locate(self, flow, values, tau_max):
         """first tau in (0, tau_max] where a value turns negative (bracketing on SLIDING_SAMPLES sub-intervals, then
-        bisection to SLIDING_ROOT_RTOL of the segment), or None"""
+        bisection to SLIDING_ROOT_RTOL of the segment), or None; a value that starts negative and is meant to exit when
+        it turns positive is handled by the caller's sign"""
         v0 = values(flow(0.0))
         live = v0 >= 0.0
         ts = np.linspace(0.0, tau_max, SLIDING_SAMPLES + 1)
@@ -148,28 +225,30 @@ class SlidingMode(object):
             prev = t_
         return None, None
 
-    def _propagate_affine(self, z0, tau_max, guards, Jz):
+
+    def _propagate_affine(self, z0, tau_max, exits, Jz):
         MS = self.MS
         flow = lambda tau: expm(MS * tau) @ z0
-        values = self._exit_functions(guards, z0)
+        values = self._exit_functions(exits)
         tau, k = self._locate(flow, values, tau_max)
         reason = None
         if tau is None:
             tau = tau_max
         else:
-            reason = 'lam0' if k == 0 else ('lam1' if k == 1 else ('guard', k - 2))
+            reason = self._reason(k, exits)
         E = expm(MS * tau)
         z = E @ z0
         if Jz is not None:
             Jz = E @ Jz
         return tau, z, Jz, reason, flow
 
-    def _propagate_numeric(self, z0, tau_max, guards, Jz):
+    def _propagate_numeric(self, z0, tau_max, exits, Jz):
         from scipy.integrate import solve_ivp
         N = len(z0)
         sc = self.scale
         withJ = Jz is not None
         J0 = np.eye(N)
+        values = self._exit_functions(exits)
 
         def rhs(t, y):
             z = y[:N]
@@ -180,7 +259,6 @@ class SlidingMode(object):
             return np.concatenate([f, (self.jacobian(z) @ Jm).ravel()])
         y0 = np.concatenate([z0, J0.ravel()]) if withJ else z0
         atol = np.concatenate([SLIDING_RTOL * sc, np.full(N * N, SLIDING_RTOL)]) if withJ else SLIDING_RTOL * sc
-        values = self._exit_functions(guards, z0)
         events = []
         nvals = len(values(z0))
         for k in range(nvals):
@@ -198,7 +276,7 @@ class SlidingMode(object):
         if sol.status == 1:
             for k, te in enumerate(sol.t_events):
                 if len(te) and abs(float(te[0]) - tau) <= 1e-15 * max(tau, 1e-300):
-                    reason = 'lam0' if k == 0 else ('lam1' if k == 1 else ('guard', k - 2))
+                    reason = self._reason(k, exits)
                     break
         y = sol.y[:, -1]
         z = self.project(y[:N])
@@ -206,3 +284,12 @@ class SlidingMode(object):
             Jz = y[N:].reshape(N, N) @ Jz
         dense = sol.sol
         return tau, z, Jz, reason, (lambda tau_: dense(tau_)[:N])
+
+
+def mix_weights(lam):
+    """w_b = prod_i (lam_i if bit i of b else 1 - lam_i) for b = 0 .. 2^k - 1"""
+    lam = np.atleast_1d(np.asarray(lam, float))
+    w = np.ones(1)
+    for i, l in enumerate(lam):
+        w = np.concatenate([w * (1.0 - l), w * l])
+    return w

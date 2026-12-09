@@ -437,7 +437,9 @@ def test_chattering_guard():
     U.check('sliding mode v = 5 V: one segment', len(seg), 1, atol=0)
     U.check('sliding mode v = 5 V: start', seg[0]['t'], 5e-6, rtol=1e-9)
     U.check('sliding mode v = 5 V: end value', res.value('C.v', 'end'), 5.0, rtol=1e-12)
-    U.check('sliding mode v = 5 V: switch share', min(seg[0]['lam_min'], 1 - seg[0]['lam_min']), 0.2, rtol=1e-9)
+    # lam: the share of the side the rising trigger 'on' switches to (the switch on)
+    U.check('sliding mode v = 5 V: switch share', seg[0]['lam_min'][0], 0.2, rtol=1e-9)
+    U.check('sliding mode v = 5 V: switch share (end)', seg[0]['lam_max'][0], 0.2, rtol=1e-9)
 
 
 # ------------------------------------------------------------------------------ API

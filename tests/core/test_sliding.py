@@ -44,6 +44,41 @@ def buck(be):
     return P.Simulator(c, T, {}, backend=be)
 
 
+SECOND = (1.5 * L, 2.0, 3.0)
+
+
+def single(be, Ls, Is, Rs):
+    c = P.Circuit()
+    c.V('Vin', 'in', '0', VIN)
+    c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
+    c.D('D1', '0', 'sw', 0.0, 0.0, float('inf'))
+    c.L('L1', 'sw', 'o', Ls)
+    c.C('C1', 'o', '0', C)
+    c.R('R1', 'o', '0', Rs)
+    c.Clock('ck', T, duty=0.5)
+    c.Comparator('pk', 'L1.i', Is)
+    c.Latch('q', 'ck', 'pk', dominant='reset')
+    return P.Simulator(c, T, {}, backend=be)
+
+
+def dual(be):
+    """two peak-current bucks (the second with L2 = 1.5 L, I2 = 2 A, R2 = 3 ohm) on one clock: both slide in the
+    same pulse"""
+    c = P.Circuit()
+    for s, (Ls, Is, Rs) in (('1', (L, I, R)), ('2', SECOND)):
+        c.V('Vin' + s, 'in' + s, '0', VIN)
+        c.SW('S' + s, 'in' + s, 'sw' + s, 0.0, float('inf'), 'q' + s)
+        c.D('D' + s, '0', 'sw' + s, 0.0, 0.0, float('inf'))
+        c.L('L' + s, 'sw' + s, 'o' + s, Ls)
+        c.C('C' + s, 'o' + s, '0', C)
+        c.R('R' + s, 'o' + s, '0', Rs)
+        c.Comparator('pk' + s, 'L%s.i' % s, Is)
+    c.Clock('ck', T, duty=0.5)
+    c.Latch('q1', 'ck', 'pk1', dominant='reset')
+    c.Latch('q2', 'ck', 'pk2', dominant='reset')
+    return P.Simulator(c, T, {}, backend=be)
+
+
 def boost(be):
     c = P.Circuit()
     c.V('Vin', 'in', '0', 5.0)
@@ -146,7 +181,8 @@ def test_buck_transient():
         b = r.balance()
         assert b['rel'] <= 1e-9, (be, b)
         sl = [e for e in r.events if e.get('kind') == 'sliding']
-        assert len(sl) == 9 and all(0.0 <= e['lam_min'] <= e['lam_max'] <= 1.0 and not e['numeric'] for e in sl), sl
+        assert len(sl) == 9 and all(len(e['surfaces']) == 1 and 0.0 <= e['lam_min'][0] <= e['lam_max'][0] <= 1.0
+                                    and not e['numeric'] for e in sl), sl
         tw, yw = r.integral_wave('v(o)')
         sp = r.split('S1')
         assert abs(sp['on']['t'] + sp['off']['t'] - r.span) <= 1e-12 * r.span, sp
@@ -260,10 +296,165 @@ def test_split_runs():
           'single run (%.1e of scale), both backends' % worst)
 
 
+def test_two_surfaces():
+    """two converters on one clock slide on the intersection of their comparators' surfaces; they share no element,
+    so the switchings act additively and the motion is the product of the two one-surface slidings: each converter
+    of the pair ends where it ends alone (bound: the event-time resolution of the crossings, ~5e-8 A per period, 1e-6
+    of the scale over 20 periods), the run split inside a two-surface segment equals the single run, the segments on
+    two surfaces carry both shares, and the steady state's averages equal those of the two converters alone"""
+    tend = 2e-4
+    out = {}
+    for be in ('python', 'cpp'):
+        sim = dual(be)
+        r = sim.transient(tend, nsamp=2)
+        names = list(sim.state_names)
+        x = np.asarray(r.x1, float)
+        both = [e for e in r.events if e.get('kind') == 'sliding' and len(e['lam_min']) == 2]
+        assert both and all(len(e['surfaces']) == 2 and min(e['lam_min']) >= 0.0 and max(e['lam_max']) <= 1.0
+                            for e in both), both[:2]
+        for s, prm in (('1', (L, I, R)), ('2', SECOND)):
+            s1 = single(be, *prm)
+            r1 = s1.transient(tend, nsamp=2)
+            x1 = end_state(s1, r1)
+            xd = np.array([x[names.index('L%s.i' % s)], x[names.index('C%s.v' % s)]])
+            dev = float(np.max(np.abs(xd - x1) / np.array([prm[1], VIN])))
+            assert dev <= 1e-6, (be, s, xd, x1, dev)
+        t_cut = 0.5 * (both[3]['t'] + both[3]['t_end'])
+        r2 = chained(sim, [t_cut], tend)
+        dev = float(np.max(np.abs(np.asarray(r2.x1) - x) / np.maximum(np.abs(x), 1.0)))
+        assert dev <= 1e-8, (be, dev)
+        s = sim.steady_state()
+        for s_, prm in (('1', (L, I, R)), ('2', SECOND)):
+            s1 = single(be, *prm).steady_state()
+            assert abs(s.avg('v(o%s)' % s_) - s1.avg('v(o)')) <= 1e-9 * VIN, (be, s_, s.avg('v(o%s)' % s_),
+                                                                                s1.avg('v(o)'))
+        out[be] = x
+    d = float(np.max(np.abs(out['python'] - out['cpp'])))
+    assert d <= 1e-9 * VIN, out
+    print('[PASS] two converters sliding on two surfaces at once: each ends where it ends alone, split run equals the '
+          'single run, backends agree (%.1e)' % d)
+
+
+def test_mode_algebra():
+    """the k-surface sliding flow (pwlsim.sliding.SlidingMode) on two independent one-state loops x_i' = +a_i (side
+    A_i) or -b_i (side B_i) with surfaces x_i = 1: the shares are lam_i = a_i / (a_i + b_i), the weights of the four
+    configurations their products, the field zero on the surfaces; a configuration that is not the sum of the single
+    switchings' changes (an interaction term) is refused as coupled, and so is a pair of surfaces the switchings do
+    not move independently (C D singular)"""
+    from pwlsim.sliding import SlidingMode, SlidingCoupled, mix_weights
+    a, b = np.array([3.0, 1.0]), np.array([1.0, 4.0])
+
+    def M(bits, extra=0.0):
+        m = np.zeros((3, 3))
+        for i in range(2):
+            m[i, 2] = -b[i] if bits >> i & 1 else a[i]
+        if bits == 3:
+            m[0, 2] += extra
+        return m
+    C = np.array([[1.0, 0.0, -1.0], [0.0, 1.0, -1.0]])
+    z = np.array([1.0, 1.0, 1.0])
+    mode = SlidingMode([M(k) for k in range(4)], C, z, np.ones(3))
+    lam = mode.lam(z)
+    assert mode.affine and np.allclose(lam, a / (a + b), rtol=0, atol=1e-15), lam
+    assert np.allclose(mode.weights(z), mix_weights(lam), atol=1e-15)
+    assert np.allclose(mode.weights(z), [(1 - lam[0]) * (1 - lam[1]), lam[0] * (1 - lam[1]), (1 - lam[0]) * lam[1],
+                                         lam[0] * lam[1]], atol=1e-15)
+    assert np.max(np.abs(mode.field(z))) <= 1e-15 and mode.attractive(z)
+    def same(bits):
+        """both switchings change both rates alike: C D singular"""
+        m = np.zeros((3, 3))
+        m[0, 2] = m[1, 2] = 1.0 - 2.0 * bin(bits).count('1')
+        return m
+    for bad in ([M(k, extra=0.5) for k in range(4)], [same(k) for k in range(4)]):
+        try:
+            SlidingMode(bad, C, z, np.ones(3))
+        except SlidingCoupled as e:
+            assert 'surfaces' in str(e), e
+        else:
+            raise AssertionError('coupled switchings accepted')
+    print('[PASS] two-surface sliding: shares and product weights of independent loops, coupled switchings refused')
+
+
+def test_outputs_inside_segment():
+    """state_at and the exact extrema inside a sliding segment: a PCM buck with a second LC stage (L1 22 uH, C1 10 uF,
+    L2 10 uH, C2 100 uF, R 4 ohm) and one long set pulse (clock period 2 ms): from rest the switch is on until i1 = I,
+    then i1 slides on I while the L2-C2-R stage rings (an interior maximum of i(L2) inside the segment, 3.24e-5 s;
+    the run ends at 3.5e-5 s, before the segment exits at v_C1 = 0).
+    Reference without pwlsim: the ON phase by the matrix exponential and a root of i1 = I, the segment as the linear
+    network (v_C1, i_L2, v_C2) driven by the constant current I, exact flow; extrema by bounded minimisation.  Bounds:
+    the entry time located to ~1e-15 s (slope 5e5 A/s), the flows exact: 1e-9 of the scale"""
+    from scipy.linalg import expm
+    from scipy.optimize import brentq, minimize_scalar
+    L1_, C1_, L2_, C2_, T2, TE = 22e-6, 10e-6, 10e-6, 100e-6, 2e-3, 3.5e-5
+    A_on = np.zeros((5, 5))
+    A_on[0, 1], A_on[0, 4] = -1 / L1_, VIN / L1_
+    A_on[1, 0], A_on[1, 2] = 1 / C1_, -1 / C1_
+    A_on[2, 1], A_on[2, 3] = 1 / L2_, -1 / L2_
+    A_on[3, 2], A_on[3, 3] = 1 / C2_, -1 / (R * C2_)
+    z0 = np.array([0, 0, 0, 0, 1.0])
+    t_in = brentq(lambda t: (expm(A_on * t) @ z0)[0] - I, 1e-7, 2e-5, xtol=1e-22, rtol=1e-15)
+    z_in = expm(A_on * t_in) @ z0
+    z_in[0] = I
+    A_sl = A_on.copy()
+    A_sl[0, :] = 0.0
+
+    def ref(t):
+        return expm(A_on * t) @ z0 if t <= t_in else expm(A_sl * (t - t_in)) @ z_in
+
+    tt = np.concatenate([np.linspace(0.0, t_in, 200, endpoint=False), np.linspace(t_in, TE, 4001)])
+    Zr = np.array([ref(t) for t in tt])
+    seg = Zr[tt >= t_in]
+    assert 0.0 < seg[:, 1].min() and seg[:, 1].max() < VIN     # the reference stays in the segment (0 < lam < 1)
+
+    def ref_ext(col, sign):
+        k = int(np.argmax(sign * Zr[:, col]))
+        lo, hi = tt[max(k - 1, 0)], tt[min(k + 1, len(tt) - 1)]
+        rm = minimize_scalar(lambda t: -sign * ref(t)[col], bounds=(lo, hi), method='bounded',
+                             options=dict(xatol=1e-15))
+        return sign * max(-rm.fun, sign * Zr[k, col])
+
+    worst = 0.0
+    for be in ('python', 'cpp'):
+        c = P.Circuit()
+        c.V('Vin', 'in', '0', VIN)
+        c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
+        c.D('D1', '0', 'sw', 0.0, 0.0, float('inf'))
+        c.L('L1', 'sw', 'a', L1_)
+        c.C('C1', 'a', '0', C1_)
+        c.L('L2', 'a', 'o', L2_)
+        c.C('C2', 'o', '0', C2_)
+        c.R('R1', 'o', '0', R)
+        c.Clock('ck', T2, duty=0.5)
+        c.Comparator('pk', 'L1.i', I)
+        c.Latch('q', 'ck', 'pk', dominant='reset')
+        sim = P.Simulator(c, T2, {}, backend=be)
+        r = sim.transient(TE, nsamp=50)
+        sn = list(sim.state_names)
+        cols = [sn.index(n) for n in ('L1.i', 'C1.v', 'L2.i', 'C2.v')]
+        sc = np.array([I, VIN, I, VIN])
+        last = r.pieces[-1]
+        assert getattr(last, 'sliding', False), (be, last)
+        for frac in (0.1, 0.5, 0.9):
+            tau = frac * (last.tb - last.ta)
+            z = np.asarray(r.state_at(last, tau), float)
+            dev = float(np.max(np.abs(z[cols] - ref(last.ta + tau)[:4]) / sc))
+            assert dev <= 1e-9, (be, frac, dev)
+            worst = max(worst, dev)
+        for expr, col, scl in (('v(o)', 3, VIN), ('L2.i', 2, I)):
+            pk = r.peak(expr)
+            for key, sign in (('max', 1.0), ('min', -1.0)):
+                dev = abs(pk[key] - ref_ext(col, sign)) / scl
+                assert dev <= 1e-9, (be, expr, key, pk, dev)
+                worst = max(worst, dev)
+    print('[PASS] state_at and exact extrema inside a sliding segment equal the reference (%.1e of scale), both '
+          'backends' % worst)
+
+
 def main():
     failed = 0
     for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
-                 test_continued_start_comparator, test_split_runs):
+                 test_continued_start_comparator, test_split_runs, test_mode_algebra, test_two_surfaces,
+                 test_outputs_inside_segment):
         try:
             test()
         except Exception as e:  # noqa: BLE001
