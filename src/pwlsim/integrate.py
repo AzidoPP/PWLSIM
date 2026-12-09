@@ -1462,8 +1462,9 @@ class SlidingWatch:
     opposite sign.  A group's steps alternate when each reverses the switching of the one before (the same elements and
     gates back to their former values); an alternation is still when every state is within SLIDING_STATE_FRACTION of
     its scale (state_scale_vector) of the group's previous step and its rate times the dwell since then within the same
-    fraction (adjacent in time); the generator states of time sources, which move with time alone, are not judged.  After SLIDING_ENTRY still alternations of a group the run enters a Filippov sliding
-    segment (enter_sliding) on that surface and on every other surface whose group fired in the same still stretch;
+    fraction (adjacent in time); the generator states of time sources, which move with time alone, are not judged.
+    After SLIDING_ENTRY still alternations of a group the run enters a Filippov sliding segment (enter_sliding) on
+    that surface and on every other surface whose group fired in the same still stretch;
     where none can be formed (a guard that is not the same function in all configurations, a surface that is not
     attractive, switchings that interact) the alternation goes on and after SLIDING_ALTERNATIONS it is refused
     (ChatteringError naming the pair and the reason; cpp: integrate.cpp SlidingWatch).  A relaxation oscillator
@@ -2174,9 +2175,9 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
     configuration of a cascade at one instant arms when its value there is below its event tolerance.
     logic(t, gv_before, gv, pending, dlog, gradient): the settlement of the logic network after the trigger writes
     of each round (None: no discrete layer).  gv_start: the bits before the instant (the state it started from, for
-    the comparators' re-read; default the bits at the call).  gv_left: the bits before the scheduled changes of the instant (its
-    clock edges and delayed writes, already in gv): the first settlement of the logic network acts on them together
-    with the comparators judged across the jump.
+    the comparators' re-read; default the bits at the call).  gv_left: the bits before the scheduled changes of the
+    instant (its clock edges and delayed writes, already in gv): the first settlement of the logic network acts on them
+    together with the comparators judged across the jump.
     Returns the key, the event ids of the triggers that fired and the arming of the guards of the
     configuration of the key (None where 'armed' was None and nothing changed)."""
     fired = []

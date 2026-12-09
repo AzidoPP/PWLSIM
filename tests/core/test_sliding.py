@@ -488,7 +488,8 @@ def test_lam_definition():
         c.Logic('q', 'not', ['pk'])
         return P.Simulator(c, T, {}, backend=be)
     worst, count = 0.0, {}
-    for name, make, tend, off in (('buck', buck, 1e-3, lambda v: 1 - v / VIN), ('bang', bang, 2e-4, lambda v: 1 - v / VIN),
+    for name, make, tend, off in (('buck', buck, 1e-3, lambda v: 1 - v / VIN),
+                                  ('bang', bang, 2e-4, lambda v: 1 - v / VIN),
                                   ('boost', boost, 1e-3, lambda v: 5.0 / v)):
         for be in ('python', 'cpp'):
             sim = make(be)
@@ -607,8 +608,8 @@ def test_comparator_delay():
             dev = max(abs(x[names.index(k_ % s_)] - xa[na.index(k_ % s_)]) / sc_ for k_, sc_ in (('L%s.i', prm[1]),
                                                                                                 ('C%s.v', VIN)))
             assert dev <= (1e-12 if prm[3] == 0.0 else 10 * float(sim.bisect_rtol) * n_ev), (be, s_, dev)
-    print('[PASS] comparator with a delay: a resolved relay cycle, no sliding segment, within %.1e of the event-by-event '
-          'reference; beside a sliding converter each ends where it ends alone, both backends' % worst)
+    print('[PASS] comparator with a delay: a resolved relay cycle, no sliding segment, within %.1e of the event-by-'
+          'event reference; beside a sliding converter each ends where it ends alone, both backends' % worst)
 
 
 def test_small_hysteresis():
