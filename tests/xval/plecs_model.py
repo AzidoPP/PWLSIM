@@ -9,6 +9,9 @@ saturable C (odd q(v); any other q(v) as a Variable Capacitor fed its differenti
 OFF resistance becomes a parallel leakage resistor; the switched branch then gets Ron' = Ron/(1-Ron/Roff) and
 Vf' = Vf/(1-Ron/Roff), so the total branch characteristic max((v-Vf)/Ron, v/Roff) is unchanged. The charge-state
 diode (reverse recovery) is a gated switch, its forward source and a charge Integrator (_Schematic.charge_diode).
+A capacitor in a loop with DC voltage sources is moved, with its law offset by the source voltages, to the
+source group's reference node (source_loops): the same node voltages and element currents, no capacitor loop through
+a source (PLECS's state-space form has none); the source current readouts add the moved capacitors' currents back.
 Laws without PLECS components of the same equations raise UnsupportedModel.
 """
 from collections import defaultdict
@@ -213,8 +216,8 @@ class _Schematic:
         (comp/variablecapacitor, 'Saturable Capacitor Modeling').  C_diff comes from a C-Script on the voltmeter
         reading whose zero-crossing signals v - v_k make the solver locate every breakpoint; outside the table the
         end slopes continue, as in the engine.  The capacitor's voltage is a native state, so the element may sit in
-        capacitor loops (PLECS reduces the dependent states); a loop of capacitors through a voltage source is a
-        state/source dependence that PLECS refuses, as for linear capacitors."""
+        capacitor-only loops (PLECS reduces the dependent states); a loop through a voltage source is placed by
+        source_loops, as for linear capacitors."""
         vv, qq = (list(a) for a in zip(*sorted(zip(values[::2], values[1::2]))))
         slopes = [(qq[k + 1] - qq[k]) / (vv[k + 1] - vv[k]) for k in range(len(vv) - 1)]
         cap = self.branch("VarCapacitor", p, n, name=name, params={"v_init": _number(v0)})
@@ -235,6 +238,37 @@ class _Schematic:
         self.signals[self.voltage(p, n)].append((script, 1))
         self.control(cap, (script, 2))
         return cap
+
+    def slope_signal(self, values, measured, name):
+        """dq/dv of a PWL charge table (end slopes continued) at the measured voltage: a C-Script whose zero-crossing
+        signals v - v_k locate the breakpoints"""
+        vv, qq = (list(a) for a in zip(*sorted(zip(values[::2], values[1::2]))))
+        slopes = [(qq[k + 1] - qq[k]) / (vv[k + 1] - vv[k]) for k in range(len(vv) - 1)]
+        inner = vv[1:-1]
+        nl = chr(10)
+        decl = nl.join([f"static const double X[] = {{{', '.join(map(_number, inner or [0.]))}}};",
+                        f"static const double S[] = {{{', '.join(map(_number, slopes))}}};",
+                        f"#define NX {len(inner)}", ""])
+        code = nl.join(["double v = InputSignal(0,0);", "int k = 0;", "while (k < NX && v >= X[k]) k++;",
+                        "OutputSignal(0,0) = S[k];", "for (int j = 0; j < NX; j++) ZCSignal(j) = v - X[j];", ""])
+        params = {"NumInputs": 1, "NumOutputs": 1, "NumContStates": 0, "NumDiscStates": 0,
+                  "NumZCSignals": len(inner), "DirectFeedthrough": 1, "Ts": 0, "LangStandard": 2,
+                  "GnuExtensions": 1, "RuntimeCheck": 2, "Declarations": decl, "OutputFcn": code}
+        script = self.part("CScript", name=name, direction="right", params=params, frame="[-25, -15; 25, 15]")
+        self.signals[measured].append((script, 1))
+        return script, 2
+
+    def sine_derivative(self, device, steady):
+        """dV/dt of a SIN card (the law of source(): offset + level exp(-damping u) sin(w u + phase), u = t - delay,
+        held before the delay) in closed form"""
+        offset, level, frequency, delay, damping, phase = (*device.values, 0., 0., 0.)[:6]
+        w, phase = math.tau * frequency, math.radians(phase)
+        if steady and delay:
+            phase, delay = phase - w * delay, 0.
+        code = (f"double u = CurrentTime - ({delay:.17g});\n"
+                f"OutputSignal(0,0) = u < 0. ? 0. : {level:.17g} * exp(-({damping:.17g})*u)"
+                f" * ({w:.17g} * cos({w:.17g}*u + ({phase:.17g})) - ({damping:.17g}) * sin({w:.17g}*u + ({phase:.17g})));")
+        return self.signal_script(code, declarations="#include <math.h>")
 
     def charge_diode(self, p, n, params, name):
         """Charge-state diode (pwlsim D with tau): on, v = vf + ron i in both current directions, while its stored
@@ -542,6 +576,197 @@ class _Schematic:
         return "\n".join([*lines, "  }", "}", ""])
 
 
+def source_loops(deck):
+    """Capacitors that close a loop with a voltage source, and the exactly equivalent placement PLECS accepts.
+
+    PLECS writes the physical network as x' = A x + B u with the capacitor voltages and inductor currents as states
+    x and the sources as inputs u (PLECS manual, 'Physical Model Equations', error 'State/source dependency of
+    components').  A loop of capacitors and voltage sources makes one capacitor voltage an algebraic function of the
+    sources and the other states, which that form cannot hold, and PLECS refuses the model (its remedy 'eliminate
+    the state component'); a loop of capacitors alone it reduces itself.  The same structure is the normal tree of
+    the state-variable formulation (Bashkow; Bryant): voltage sources in the tree first, then capacitors; a link
+    capacitor whose fundamental loop contains a source is dependent on that source.
+
+    Elimination with DC sources: the nodes joined by voltage sources form a group whose node voltages differ by
+    constants (the source values).  A capacitor terminal on a node m of such a group is moved to the group's
+    representative r (ground if in the group): its branch voltage becomes v' = v - (pot(m) - pot(r)) with a
+    constant offset, the law q(v) becomes q(v' + offset) (a linear capacitor keeps C, its initial voltage shifts),
+    and its current is unchanged, so every node voltage and every element current is the same as in the original
+    network.  Only the current of the sources on the path r -> m changes: they no longer carry the moved
+    capacitor's current; the writer adds it back to their readouts (and to the controlled sources reading them).
+    After the move every capacitor of the group ends on r, so no capacitor loop passes through a source: the loops
+    left are capacitor-only (PLECS reduces them).  A capacitor with both terminals in one group holds a constant
+    voltage and carries no current: it is removed (its voltage readout stays at the original nodes, its current
+    readout is 0).  Groups are normalised only where a capacitor loop passes through them (repeated until none
+    does), so a deck without such a loop is written unchanged.  A capacitor straight across a path of sources that
+    includes SIN sources holds V(t) = constant + sum of those sources: it is removed as well and its current
+    C(v) dV/dt (the SIN derivative in closed form) becomes its readout and the sources' correction.  A capacitor
+    that would have to move by a time-varying offset (a loop with other capacitors through a SIN source), or a
+    loop through a controlled source or another time-varying waveform: UnsupportedModel names it.
+
+    Returns dict(moves={cap: (p, n, offset)}, removed={cap}, varying={removed cap: {SIN source: coeff}},
+    corrections={source: [(cap, sign)]}): a moved capacitor is written between p and n with law q(v' + offset); a
+    removed capacitor's voltage is constant + sum coeff x V_s(t); source.i(original) = source.i(written) + sum
+    sign x cap.i."""
+    from pwlx.netlist.discrete import function_of
+    branches = []                               # (name, p, n, value or None for a time-varying source)
+    for d in deck.elements:
+        p = dict(d.params)
+        if d.kind == "v":
+            branches.append((d.name, *d.nodes[:2], (d.values[0] if d.values else 0.) if d.form == "dc" else None))
+        elif d.kind == "r" and d.values and d.values[0] == 0.:
+            branches.append((d.name, *d.nodes[:2], 0.))
+        elif d.kind in ("e", "h"):
+            branches.append((d.name, *d.nodes[:2], None))
+        elif d.kind == "a" and function_of(d) == "lsrc" and not p.get("rout", 0.):
+            branches.append((d.name, *d.nodes[:2], None))
+    caps = [(d.name, *d.nodes[:2]) for d in deck.elements if d.kind in ("c", "cq")]
+    derivable = {d.name for d in deck.elements if d.kind == "v" and d.form in ("dc", "sin")}
+    empty = dict(moves={}, removed=set(), varying={}, corrections={})
+    if not branches or not caps:
+        return empty
+    # groups of nodes joined by voltage sources, each with a spanning tree of source edges
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    tree = defaultdict(list)                    # node -> [(neighbour, branch)] of the source spanning forest
+    for b in branches:
+        _, p, n, _ = b
+        if p == n or find(p) == find(n):
+            continue                            # a loop of voltage sources: not a state question
+        parent[find(p)] = find(n)
+        tree[p].append((n, b))
+        tree[n].append((p, b))
+    groups = defaultdict(set)
+    for node in list(parent):
+        groups[find(node)].add(node)
+    groups = {g: nodes for g, nodes in groups.items() if len(nodes) > 1}
+    if not groups:
+        return empty
+    attached = defaultdict(int)
+    for _, p, n in caps:
+        attached[p] += 1
+        attached[n] += 1
+    rep = {g: ("0" if "0" in nodes else max(sorted(nodes), key=lambda m: attached[m])) for g, nodes in groups.items()}
+
+    def walk(g):
+        """potential pot(m) = v(m) - v(rep) = constant + sum coeff x V_s(t) over the time-varying sources s, as
+        (constant, {s: coeff}), and the source path rep -> m as [(branch, from, to)]"""
+        pot, path, todo = {rep[g]: (0., {})}, {rep[g]: []}, [rep[g]]
+        while todo:
+            u = todo.pop()
+            for w, b in tree[u]:
+                if w in pot:
+                    continue
+                name, p, n, value = b
+                sign = 1. if w == p else -1.
+                const, var = pot[u][0], dict(pot[u][1])
+                if value is None:
+                    var[name] = var.get(name, 0.) + sign
+                else:
+                    const += sign * value
+                pot[w] = (const, var)
+                path[w] = path[u] + [(b, u, w)]
+                todo.append(w)
+        return pot, path
+
+    def placed(normal):
+        return {m: rep[find(m)] for g in normal for m in groups[g]}
+
+    def loop_groups(normal):
+        """groups whose source edges lie on the fundamental loop of a link capacitor (normal tree: the source edges
+        of the groups not yet normalised first, then the capacitors as placed)"""
+        where = placed(normal)
+        up, adj = {}, defaultdict(list)
+
+        def top(x):
+            up.setdefault(x, x)
+            while up[x] != x:
+                up[x] = up[up[x]]
+                x = up[x]
+            return x
+        for b in branches:
+            _, p, n, _ = b
+            if find(p) in normal or p == n or top(p) == top(n):
+                continue
+            up[top(p)] = top(n)
+            adj[p].append((n, b))
+            adj[n].append((p, b))
+        hit = set()
+        for name, p, n in caps:
+            p, n = where.get(p, p), where.get(n, n)
+            if p == n:
+                continue
+            if top(p) != top(n):
+                up[top(p)] = top(n)
+                adj[p].append((n, None))
+                adj[n].append((p, None))
+                continue
+            seen, todo = {p: None}, [p]         # the tree path p -> n
+            while todo and n not in seen:
+                u = todo.pop()
+                for w, b in adj[u]:
+                    if w not in seen:
+                        seen[w] = (u, b)
+                        todo.append(w)
+            u = n
+            while seen[u] is not None:
+                u, b = seen[u]
+                if b is not None:
+                    hit.add(find(b[1]))
+        return hit
+    normal = set()
+    while True:
+        more = loop_groups(normal) - normal
+        if not more:
+            break
+        normal |= more
+    if not normal:
+        return empty
+    pots, paths = {}, {}
+    for g in normal:
+        pot, path = walk(g)
+        pots.update(pot)
+        paths.update(path)
+    where = placed(normal)
+    plan = dict(moves={}, removed=set(), varying={}, corrections=defaultdict(list))
+    for name, p, n in caps:
+        if p not in where and n not in where:
+            continue
+        p2, n2 = where.get(p, p), where.get(n, n)
+        if (p2, n2) == (p, n):
+            continue
+        (cp, vp), (cn, vn) = pots.get(p, (0., {})), pots.get(n, (0., {}))
+        var = {s: vp.get(s, 0.) - vn.get(s, 0.) for s in sorted({*vp, *vn})}
+        var = {s: c for s, c in var.items() if c}
+        if var and any(s not in derivable for s in var):
+            raise UnsupportedModel(f"{name}: capacitor loop through the voltage source(s) "
+                                   f"{', '.join(s for s in var if s not in derivable)} (controlled, or a waveform "
+                                   "other than DC / SIN): its current C dV/dt has no signal in the writer")
+        if p2 == n2:
+            plan["removed"].add(name)          # a constant voltage carries no current; V(t) carries C(v) dV/dt
+            if not var:
+                continue
+            plan["varying"][name] = var
+        elif var:
+            raise UnsupportedModel(f"{name}: capacitor in a loop with a capacitor and the time-varying source(s) "
+                                   f"{', '.join(var)}: the moved capacitor's offset would vary in time")
+        else:
+            plan["moves"][name] = (p2, n2, cp - cn)
+        for node, flow in ((p, 1.), (n, -1.)):
+            if node not in where:
+                continue
+            for (source, a, b, _), u, w in paths[node]:     # the cap's current now flows r -> node outside the
+                plan["corrections"][source].append((name, flow * (1. if (u, w) == (a, b) else -1.)))   # sources
+    plan["corrections"] = dict(plan["corrections"])
+    return plan
+
+
 def odd_curve(values):
     """Positive half (with the origin) of a piecewise-linear table whose law (end slopes continued, as the engine's)
     is odd, f(-x) = -f(x), else None.  A table with points on one side only is odd only when it is a straight line:
@@ -617,6 +842,10 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
     currents.update(r for d in deck.elements if d.kind in ("f", "h", "w") or d.form == "linear" for r in d.refs)
     currents.update(extra_currents)
     currents.update(d.refs[0] for d in layer.devices if function_of(d) == "icomp")
+    loops = source_loops(deck)
+    sources = {d.name: d for d in deck.elements if d.kind == "v"}
+    corrections = {s: terms for s, terms in loops["corrections"].items() if s in currents}
+    currents.update(cap for terms in corrections.values() for cap, _ in terms)
     controlled_gates, controlled_parts = (gate_control[0] if gate_control else {}), []
     graph = _Schematic()
     graph.span = duration
@@ -668,7 +897,29 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
             continue
         if len(device.nodes) < 2:
             raise UnsupportedModel(f"{name}: device kind {kind!r} ({device.form!r})")
-        p, n = measure_branch(device.nodes[:2], name, index)
+        if name in loops["removed"]:
+            if name in currents and name in loops["varying"]:
+                # i = C(v) dV/dt with V = constant + sum coeff x V_s(t) (source_loops)
+                rate = graph.weighted_sum([(graph.sine_derivative(sources[s], steady), c)
+                                           for s, c in loops["varying"][name].items()])
+                if kind == "c":
+                    graph.current_signals[name] = graph.gain(rate, values[0])
+                else:
+                    slope = graph.slope_signal(values, graph.voltage(*device.nodes[:2]), name + "_c")
+                    product = graph.part("Product", direction="right",
+                                         params={"IconShape": 2, "Inputs": "**", "DataType": 10})
+                    graph.signals[slope].append((product, 2))
+                    graph.signals[rate].append((product, 3))
+                    graph.current_signals[name] = product, 1
+            elif name in currents:
+                graph.current_signals[name] = graph.constant(0.)
+            continue
+        offset = 0.
+        if name in loops["moves"]:
+            *nodes, offset = loops["moves"][name]
+            p, n = measure_branch(tuple(nodes), name, index)
+        else:
+            p, n = measure_branch(device.nodes[:2], name, index)
         if name.lower() in replace_parts:
             ptype, pparams = replace_parts[name.lower()]
             graph.branch(ptype, p, n, name=name, params=pparams)
@@ -680,10 +931,13 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
                          params={"L": _number(values[0]), "i_init": _number(params.get("ic", 0.))})
         elif kind == "c":
             graph.branch("Capacitor", p, n, name=name,
-                         params={"C": _number(values[0]), "v_init": _number(params.get("ic", 0.))})
+                         params={"C": _number(values[0]), "v_init": _number(params.get("ic", 0.) - offset)})
         elif kind == "cq":
-            half = odd_curve(values)
-            if half is not None:
+            half = odd_curve(values) if not offset else None
+            if offset:
+                shifted = tuple(x for j in range(0, len(values), 2) for x in (values[j] - offset, values[j + 1]))
+                graph.charge_branch(p, n, shifted, params.get("ic", 0.) - offset, name)
+            elif half is not None:
                 v, q = half
                 graph.branch("SatCapacitor", p, n, name=name, params={
                     "V": "["+" ".join(map(_number, v))+"]", "Q": "["+" ".join(map(_number, q))+"]",
@@ -747,6 +1001,10 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
             pending.append((part, device))
         else:
             raise UnsupportedModel(f"{name}: device kind {kind!r} ({device.form!r})")
+    for source, terms in corrections.items():
+        # the current the moved capacitors no longer draw through this source (source_loops)
+        graph.current_signals[source] = graph.weighted_sum(
+            [(graph.current_signals[source], 1.)] + [(graph.current_signals[cap], sign) for cap, sign in terms])
     for part, device in pending:
         if device.form == "linear":
             graph.control(part, graph.linear_signal(device, graph.current_signals.__getitem__))

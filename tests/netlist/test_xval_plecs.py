@@ -79,6 +79,59 @@ def charge_laws():
     return "charge-state diode as switch + charge integrator; odd q(v) Saturable Capacitor, other q(v) Variable Capacitor"
 
 
+def _placed(deck, plan):
+    """the deck with every capacitor where source_loops writes it (law offsets do not change the graph)"""
+    from dataclasses import replace
+    out = []
+    for d in deck.elements:
+        if d.name in plan["removed"]:
+            continue
+        if d.name in plan["moves"]:
+            d = replace(d, nodes=plan["moves"][d.name][:2])
+        out.append(d)
+    return replace(deck, elements=tuple(out))
+
+
+def capacitor_loops_through_sources():
+    """source_loops: a half bridge with a capacitor across each switch (a loop C_high, C_low, V_bus), a stack of three
+    capacitors across a source, a capacitor straight across a source, a full bridge (two such legs) and a loop
+    through a 0 V sensor: every capacitor loop through a DC source is removed by moving capacitor terminals to the
+    source group's reference node with the source voltages as law offsets; the placed network has no loop left (the
+    same function finds none); a capacitor-only loop and a deck without such a loop are left as they are; a loop
+    through a time-varying source is refused by name"""
+    from tests.xval.plecs_model import UnsupportedModel, source_loops
+    cases = {
+        "half bridge": ("Vp p 0 24\nCh p a 1n IC=24\nCl a 0 1n\nR1 a 0 1k\n.tran 1u",
+                        {"Ch": ("0", "a", 24.)}, set(), {"vp": [("Ch", -1.)]}),
+        "stack": ("V1 p 0 10\nC1 p m1 1n\nC2 m1 m2 1n\nC3 m2 0 1n\nR1 m1 0 1k\nR2 m2 0 1k\n.tran 1u",
+                  {"C1": ("0", "m1", 10.)}, set(), {"v1": [("C1", -1.)]}),
+        "across": ("V1 p 0 5\nC1 p 0 1n\nC2 0 p 1n\nR1 p 0 1k\n.tran 1u", {}, {"C1", "C2"}, {}),
+        "full bridge": ("V1 p 0 24\nC1 p a 1n\nC2 a 0 1n\nC3 p b 1n\nC4 b 0 1n\nR1 a b 1k\n.tran 1u",
+                        {"C1": ("0", "a", 24.), "C3": ("0", "b", 24.)}, set(), {"v1": [("C1", -1.), ("C3", -1.)]}),
+        "sensor": ("V1 p 0 3\nVs p q 0\nC1 q a 1n\nC2 a 0 1n\nR1 a 0 1k\n.tran 1u",
+                   {"C1": ("0", "a", 3.)}, set(), {"v1": [("C1", -1.)], "vs": [("C1", 1.)]}),
+        "capacitors only": ("V1 p 0 3\nR1 p a 1k\nC1 a 0 1n\nC2 a b 1n\nC3 b 0 1n\n.tran 1u", {}, set(), {}),
+    }
+    for name, (text, moves, removed, corrections) in cases.items():
+        deck = N.elaborate(N.parse(text))
+        plan = source_loops(deck)
+        low = lambda s: s.lower()
+        got = ({low(k): v for k, v in plan["moves"].items()}, {low(k) for k in plan["removed"]},
+               {low(k): [(low(c), s) for c, s in v] for k, v in plan["corrections"].items()})
+        want = ({low(k): v for k, v in moves.items()}, {low(k) for k in removed},
+                {low(k): [(low(c), s) for c, s in v] for k, v in corrections.items()})
+        assert got == want, (name, plan)
+        again = source_loops(_placed(deck, plan))
+        assert not again["moves"] and not again["removed"], (name, again)
+    try:
+        source_loops(N.elaborate(N.parse("V1 p 0 SIN(0 1 1k)\nC1 p a 1n\nC2 a 0 1n\nR1 a 0 1k\n.tran 1m")))
+    except UnsupportedModel as exc:
+        assert "v1" in str(exc).lower(), exc
+    else:
+        raise AssertionError("a capacitor loop through a sine source is not refused")
+    return f"{len(cases)} networks placed without a capacitor loop through a source"
+
+
 def unreachable_is_a_row_status():
     from tests.xval.plecs import Session
     from tests.xval.cases import Case
@@ -156,6 +209,98 @@ def live_rc_against_closed_form():
     return close(obs.values["C1.v", "avg"], mean, scale=2., tol=1e-8)
 
 
+def live_capacitor_loop_through_source():
+    """Two PWL charge capacitors in series across a 30 V source (C1 from the rail p to a, C2 from a to ground, the
+    table (0, 0) (2 V, 1 uC) (12 V, 3 uC) (40 V, 9 uC), not odd), 2 mA injected into a: PLECS refuses the loop as
+    written; source_loops moves C1 to ground with the law q1(30 - v).  Closed form: the charge into a is
+    Q(v_a) = q2(v_a) - q1(30 - v_a) = Q(3) + I t (Q piecewise linear with breakpoints where either capacitor
+    crosses one: v_a = 2, 12, 18, 28), C1's current dq1/dt = -C1(30 - v_a) dv_a/dt and the source current
+    (p -> ground through the source) -C1's current.  v(a), C1's charge and current and the source current over
+    3.5 ms through three breakpoints."""
+    from tests.xval.plecs import Session
+    from tests.xval.plecs_model import SETTINGS
+    session = Session()
+    ok, note = session.reachable()
+    if not ok:
+        raise Skip(note)
+    table = "(0 0 2 1u 12 3u 40 9u)"
+    stop, current, rail = 3.5e-3, 2e-3, 30.
+    deck = N.elaborate(N.parse(f'V1 p 0 {rail!r}\n.element CQ "C1" p a {table} IC=27\n'
+                               f'.element CQ "C2" a 0 {table} IC=3\nI1 0 a {current!r}\n.tran {stop!r}'))
+    labels_in = ("v(a)", "C1.q", "C1.i", "V1.i")
+    text, labels = build_model(deck, "xv_cap_loop", labels_in, duration=stop,
+                               settings=dict(SETTINGS, reltol=1e-11, abstol=1e-12))
+    grid = np.linspace(0., stop, 3501)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "xv_cap_loop.plecs"
+        path.write_text(text, encoding="utf-8")
+        ((t, y),) = session.run(path, list(labels), [{"TimeSpan": stop, "RelTol": 1e-11, "AbsTol": 1e-12,
+                                                       "MaxStep": 1e-6, "OutputTimes": grid.tolist(),
+                                                       "OutputTimesOption": "range"}])
+    vq, qq = np.array([0., 2., 12., 40.]), np.array([0., 1e-6, 3e-6, 9e-6])
+    q = lambda v: np.interp(v, vq, qq)
+    cdiff = lambda v: (np.diff(qq) / np.diff(vq))[np.clip(np.searchsorted(vq, v, side="right") - 1, 0, 2)]
+    knots = np.array([2., 12., 18., 28.])
+    big_q = lambda v: q(v) - q(rail - v)
+    v_a = np.interp(big_q(3.) + current * t, big_q(knots), knots)
+    slope = current / (cdiff(v_a) + cdiff(rail - v_a))
+    i_c1 = -cdiff(rail - v_a) * slope
+    # currents (piecewise constant): away from a breakpoint, where the step changes, and after t = 0 (the first output
+    # row of a PLECS ammeter is written before the first step)
+    away = (np.min(np.abs(v_a[:, None] - knots[None, :]), axis=1) > 1e-3) & (t > 0.)
+    err = close(y["v(a)"], v_a, scale=rail, tol=1e-9)
+    close(q(y["C1.q"]), q(rail - v_a), scale=9e-6, tol=1e-9)        # the readout is v(p, a), its charge by the law
+    close(y["C1.i"][away], i_c1[away], scale=current, tol=1e-8)
+    close(y["V1.i"][away], -i_c1[away], scale=current, tol=1e-8)
+    return err
+
+
+def live_half_bridge_against_engine():
+    """A half bridge with a PWL charge capacitor (not odd) across each switch and a body diode across the low one,
+    an LC output: the two capacitors close a loop with the supply, which PLECS refuses as written; source_loops moves
+    the high one to ground.  The capacitors carry the switch-node swings (dead times, a switch closing on the other
+    capacitor), so their currents are a large part of the supply current.  PLECS and the engine on 5000 instants of
+    five periods:
+    the switch-node voltage, the inductor current, both capacitor currents and the supply current (the readout
+    source_loops corrects), at instants farther than 1 ns from every engine event (a current steps there), relative
+    to each signal's scale."""
+    from tests.xval.plecs import Session
+    from tests.xval.plecs_model import SETTINGS
+    from pwlx import simplis_bridge as B
+    from pwlx.netlist.analysis import simulate
+    session = Session()
+    ok, note = session.reachable()
+    if not ok:
+        raise Skip(note)
+    stop = 50e-6
+    deck = N.elaborate(N.parse(
+        "Vp p 0 24\n.model sw SW(ron=15m roff=1meg)\nSh p a gh sw\nSl a 0 gl sw\n"
+        '.element CQ "Ch" p a (0 0 2 20n 12 60n 40 180n) IC=24\n.element CQ "Cl" a 0 (0 0 2 20n 12 60n 40 180n)\n'
+        ".model body D(vf=0.7 ron=20m roff=10meg)\nDbl 0 a body\nL1 a o 33u IC=1\nCo o 0 10u IC=9\nRo o 0 5\n"
+        f".period 10u\n.pwl_gates gh (0.2u 4.4u)\n.pwl_gates gl (4.8u 9.8u)\n.tran {stop!r}"))
+    labels_in = ("v(a)", "L1.i", "Ch.i", "Cl.i", "Vp.i")
+    text, labels = build_model(deck, "xv_half_bridge", labels_in, duration=stop,
+                               settings=dict(SETTINGS, reltol=1e-12, abstol=1e-13))
+    grid = (np.arange(5000) + .5) / 5000 * stop
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "xv_half_bridge.plecs"
+        path.write_text(text, encoding="utf-8")
+        ((t, y),) = session.run(path, list(labels), [{"TimeSpan": stop, "RelTol": 1e-12, "AbsTol": 1e-13,
+                                                       "MaxStep": 1e-8, "OutputTimes": grid.tolist(),
+                                                       "OutputTimesOption": "range"}])
+    r = simulate(deck)
+    edges = np.array([piece.ta for part in getattr(r, "parts", (r,)) for piece in part.pieces])
+    away = np.min(np.abs(t[:, None] - edges[None, :]), axis=1) > 1e-9
+    names = {name.lower(): name for name in r.observations.output_names}
+    worst = {}
+    for label in labels_in:
+        engine = B.pwl_eval(r, names[label.lower()], t)
+        worst[label] = close(y[label][away], engine[away], scale=float(np.max(np.abs(engine))), tol=1e-8)
+    share = np.max(np.abs(y["Ch.i"][away])) / np.max(np.abs(y["Vp.i"][away]))
+    assert np.count_nonzero(away) > 4500 and share > .1, (np.count_nonzero(away), share)
+    return max(worst.values())
+
+
 def live_repeating_pwl_cycle_starts():
     """a repeating PWL source (sawtooth, R=0) over 500 cycles: the solver lands on cycle starts computed as
     (k - 1) P + P, where (t - S) / P rounds to just below k; the source's next sample hit must still lie after t
@@ -180,8 +325,9 @@ def live_repeating_pwl_cycle_starts():
     return close(y["v(s)"], (t / T) % 1.0, scale=1., tol=1e-9)
 
 
-TESTS = [stored_model_texts, leakage_branch_law, charge_laws, unreachable_is_a_row_status, machine_wide_lock,
-         live_rc_against_closed_form, live_repeating_pwl_cycle_starts]
+TESTS = [stored_model_texts, leakage_branch_law, charge_laws, capacitor_loops_through_sources,
+         unreachable_is_a_row_status, machine_wide_lock, live_rc_against_closed_form,
+         live_capacitor_loop_through_source, live_half_bridge_against_engine, live_repeating_pwl_cycle_starts]
 
 if __name__ == "__main__":
     if "--store" in sys.argv:
