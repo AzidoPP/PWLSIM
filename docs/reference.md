@@ -25,7 +25,11 @@ Python path taken.
   `Integrator(..., lower, upper)` are block states whose modes (tracking / slewing, free / at a limit) are positions
   of the configuration key, decided by the instantaneous solver, located by the event search (both backends); X cards
   'ratelimiter', 'clampint', netlist cards SLEW and INTEG with LO / HI (the tool writers: PLECS Rate Limiter /
-  Integrator with limits, a relaxed state for ngspice and SIMPLIS).
+  Integrator with limits, a relaxed state for ngspice and SIMPLIS).  Small signal (`pwlx.smallsignal` floquet,
+  linearize, sampled models): each configuration's mode relation (held deviation 0, tracking deviation = the input's)
+  applies at every boundary and a tracking block's direct source feedthrough is lifted out of the interval
+  coordinates (`pwlx/smallsignal/modes.py`, THEORY.md "Mode blocks"); an orbit resting on a mode border over a piece
+  is refused (`ModeBlockError`).
 - Discrete layer (`pwlsim/discrete.py`, `cpp/src/discrete.cpp`): clocks (bits with their own period, part of the
   orbit), sampled blocks with held registers (state kind 'H': `DiscreteLTI`, `DiscreteTF`, `ZOH`, `UnitDelay`, `FIR`,
   `MovingAverage`, `Quantizer`, `ADC`, `DiscretePID`; computation delay), comparators writing a bit, the logic network
