@@ -1278,7 +1278,7 @@ class Simulator:
             float(origin[1]) if isinstance(origin, tuple) else 0.0)
         if gv0 is None:
             gv0 = self._start_gates(x0, None, t_org)
-        rho = self._steady_event_rtol(tol, 'steady_state')
+        rho = self._steady_event_rtol(tol)
         with self._event_rtol(rho):
             if self._use_cpp():
                 out = self._get_cpp().steady_state(
@@ -1305,18 +1305,15 @@ class Simulator:
             info['bisect_rtol'] = rho
         return out
 
-    def _steady_event_rtol(self, tol, what):
-        """the event-location tolerance of a steady-state solve at tol: bisect_rtol, at most tol.  Every located
-        event leaves the period map with an error of up to bisect_rtol of the scale of each state it moves (the event
-        state is refined until no state changes by more across the bisection bracket), and the residual of the map
-        F = x(T) - x(0), judged in the same state scales, cannot be reduced below that noise: a solve whose tol is
-        below bisect_rtol stagnates at the event noise.  A tol below the rounding unit eps of the states is refused:
-        no relative state change below it is resolvable, so no event state can be located that finely."""
-        if tol < MACHINE_EPSILON:
-            raise InputError('%s: tol %.3g is below the event-time resolution: an event state is located to a relative '
-                             'state change of at least the rounding unit %.3g of the states (bisect_rtol), and the '
-                             'period residual cannot be resolved below it' % (what, tol, MACHINE_EPSILON))
-        return min(float(self.bisect_rtol), float(tol))
+    def _steady_event_rtol(self, tol):
+        """the event-location tolerance of a steady-state solve at tol: bisect_rtol, at most tol, at least the
+        rounding unit eps.  Every located event leaves the period map with an error of up to bisect_rtol of the
+        scale of each state it moves (the event state is refined until no state changes by more across the bisection
+        bracket), and the residual of the map F = x(T) - x(0), judged in the same state scales, cannot be reduced
+        below that noise: a solve whose tol is below bisect_rtol stagnates at the event noise.  A relative state change
+        below eps is not representable, so the refinement stops there; a tol below what the map then resolves is
+        not refused but reported by the convergence test (ConvergenceError when r or e stays above tol)."""
+        return max(MACHINE_EPSILON, min(float(self.bisect_rtol), float(tol)))
 
     @contextlib.contextmanager
     def _event_rtol(self, rho):
@@ -1365,7 +1362,7 @@ class Simulator:
             gv0 = self._start_gates(x0, None, 0.0)
         if orbit not in ('stable', 'any'):
             raise InputError("steady_state_autonomous: orbit must be 'stable' or 'any'")
-        rho = self._steady_event_rtol(float(tol), 'steady_state_autonomous')
+        rho = self._steady_event_rtol(float(tol))
         with self._event_rtol(rho):
             if self._use_cpp():
                 out = self._get_cpp().steady_state_autonomous(

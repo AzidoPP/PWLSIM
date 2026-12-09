@@ -455,7 +455,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
 
     def subharmonic(oo):
         return diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gv0, suppress0, org,
-            half_wave, scales, n, plain, tol, nper, oo)
+            half_wave, scales, n, plain, pattern_resolution(tol, shoot.products), nper, oo)
 
     def failed(err):
         """an engine error of a trial evaluation (a rejected step): counted and remembered for
@@ -560,7 +560,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             settled.sig, settled.configs = prev
 
     def pattern(seq_, oo):
-        pp = period_pattern(seq_, oo['sc'][:n] if oo is not None else scales()[:n], n, tol)
+        pp = period_pattern(seq_, oo['sc'][:n] if oo is not None else scales()[:n], n,
+                            pattern_resolution(tol, shoot.products))
         return (pp[0] * nper, pp[1]) if pp else None
 
     search = dict(route=route, orbit=orbit, left=[], met=0, grazing=0, grazing_orbits=[], side=0, evolve_periods=0,
@@ -968,6 +969,14 @@ def pattern_distance(seq, pp, sc_, n):
     same = all(seq[-1 - i][1:] == seq[-1 - i - pp][1:] for i in range(pp))
     d_ = max(float(np.max(np.abs(seq[-1 - i][0] - seq[-1 - i - pp][0]) / sc_)) for i in range(pp)) if n else 0.0
     return d_ if same else INF
+
+
+def pattern_resolution(tol, products):
+    """the 1-map distance up to which a sequence of period-end states counts as a period-1 orbit: tol, at least the
+    rounding of the composed period map (products x eps, the neutral-direction floor of newton_correction).  Below it
+    the floating-point maps of a period-1 orbit can settle on a rounding-level p-cycle (2-map distance exactly 0,
+    1-map distance a few ulp), which is no period-p pattern"""
+    return max(tol, products * MACHINE_EPSILON)
 
 
 def period_pattern(seq, sc_, n, tol):
@@ -2867,7 +2876,8 @@ def iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_ja
             eng['last'] = '%s: %s' % (type(err_).__name__, str(err_)[:240])
 
         def subharmonic(o_list):
-            return diagnose_section_subharmonic(policy, n, run_sec, tol, nper, o_list)
+            return diagnose_section_subharmonic(policy, n, run_sec, pattern_resolution(tol, shoot.products), nper,
+                                                o_list)
 
         def not_converged(what):
             return section_convergence_error(o_phys, o_best, o, subharmonic, eng, nper, hist, what)

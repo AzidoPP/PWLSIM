@@ -364,7 +364,8 @@ def sampled_pi_event_tolerance(be):
     """steady_state locates its events at least as finely as its tol: the sampled PI buck at tol 1e-12 converges
     with the default bisect_rtol 1e-10 (the solve uses 1e-12; at 1e-10 the period residual of C.v stays at the
     event-location noise, |F| ~ 9e-13) and with bisect_rtol 1e-14 (used as set), both on the closed-form orbit; the
-    attribute is the caller's again after the solve.  A tol below the rounding unit is refused by name."""
+    attribute is the caller's again after the solve.  A tol below the rounding unit is a ConvergenceError of the
+    convergence test, not a refusal."""
     t, tau, ref, kp, ki = 0.1, 0.4, 0.42, 0.7, 1.6
     d = 1 + tau / t * math.log(math.exp(-t / tau) + (1 - math.exp(-t / tau)) * ref)
     e = 0.0
@@ -381,15 +382,17 @@ def sampled_pi_event_tolerance(be):
         x = np.array(op.info['origin_state']['x0'])
         e = max(e, _check(be, 'pi orbit at tol 1e-12, bisect_rtol %s' % br,
                           [x[names.index('C.v')], x[names.index('pi.x0')]], [ref, d], rtol=1e-11))
+    # a tol below the rounding unit: the events are located to eps, the convergence test reports the solve
     sim = P.Simulator(_pi_buck(be, t, tau, ref, kp, ki), t, {}, backend=be)
     try:
-        sim.steady_state(tol=1e-17)
-    except P.InputError as err:
-        assert 'event-time resolution' in str(err), (be, err)
+        sim.steady_state(tol=1e-300, max_iter=2, max_transient=0)
+    except P.ConvergenceError:
+        pass
     else:
-        raise AssertionError('%s: tol 1e-17 accepted' % be)
-    print('[PASS] %s: sampled PI buck at tol 1e-12 with bisect_rtol 1e-10 (used 1e-12) and 1e-14; tol below the '
-          'rounding unit refused (err %.1e)' % (be, e))
+        raise AssertionError('%s: tol 1e-300 reported converged' % be)
+    assert sim.bisect_rtol == 1e-10, (be, sim.bisect_rtol)
+    print('[PASS] %s: sampled PI buck at tol 1e-12 with bisect_rtol 1e-10 (used 1e-12) and 1e-14; tol 1e-300 not '
+          'converged (err %.1e)' % (be, e))
 
 
 def pwm_sampling(be):

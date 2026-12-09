@@ -1826,7 +1826,10 @@ struct DrivenCtx {
         for (int32_t pp = 2; pp <= 8; ++pp) {
             if (static_cast<size_t>(2 * pp) > seq.size()) break;
             const double dp = pattern_distance(seq, pp, sc_);
-            if (dp <= std::max(1e3 * popts.tol, 1e-4) && d1 > 100.0 * std::max(dp, popts.tol)) {
+            // python periodic.pattern_resolution: tol, at least the rounding of the composed map
+            const double res_ = std::max(popts.tol, static_cast<double>(products()) *
+                                                        std::numeric_limits<double>::epsilon());
+            if (dp <= std::max(1e3 * popts.tol, 1e-4) && d1 > 100.0 * std::max(dp, res_)) {
                 return {true, pp, dp, static_cast<int32_t>(seq.size())};
             }
         }
@@ -4274,13 +4277,17 @@ PeriodicOutput solve_section_core(
                     }
                     return same ? d_ : INF;
                 };
+                // python periodic.pattern_resolution: tol, at least the rounding of the composed map
+                const double res_ = std::max(popts.tol, static_cast<double>(std::max<int32_t>(
+                    1, static_cast<int32_t>(std::lround(timing.period / cache->options().h_base)))) *
+                    std::numeric_limits<double>::epsilon());
                 auto found_fn = [&](int32_t& emerging_out) -> bool {
                     double d1 = dist_p(1);
                     emerging_out = 0;
                     for (int32_t pp = 2; pp <= 8; ++pp) {
                         if (static_cast<size_t>(2 * pp) > seq.size()) break;
                         double dp = dist_p(pp);
-                        if (d1 > 100.0 * std::max(dp, popts.tol)) {
+                        if (d1 > 100.0 * std::max(dp, res_)) {
                             if (dp <= std::max(1e3 * popts.tol, 1e-4)) {
                                 sub = {true, pp * popts.nper, dp, static_cast<int32_t>(seq.size())};
                                 return true;
