@@ -221,10 +221,49 @@ def test_continued_start_comparator():
     print('[PASS] continued run reads contradicted comparator bits: steady state equals the transient, both backends')
 
 
+def chained(sim, cuts, tend):
+    """the run 0 -> tend split at the cuts, each piece continued from the full continuation data of the one before"""
+    r, t0 = None, 0.0
+    for t1 in sorted(cuts) + [tend]:
+        if r is None:
+            r = sim.transient(t1, nsamp=2)
+        else:
+            r = sim.transient(t1, t0=t0, x0=r.x1, key0=r.final_key, gv0=r.final_gv, pending0=r.final_pending,
+                              suppress0=r.final_suppress, nsamp=2)
+        t0 = t1
+    return r
+
+
+def test_split_runs():
+    """a run split anywhere -- inside a sliding segment, at its entry, at its exit (the clock's falling edge), at a
+    clock edge, in the off phase -- and continued from the full continuation data ends where the single run ends.
+    Bound: every cut can move the comparator crossings that follow by the event-time resolution (~1e-13 s, ~5e-8 A
+    at the on-slope), 1e-8 of the state scale per cut"""
+    tend = 7.290034831e-05
+    worst = 0.0
+    for be in ('python', 'cpp'):
+        sim = buck(be)
+        ref = sim.transient(tend, nsamp=2)
+        x_ref = end_state(sim, ref)
+        entry = [e['t'] for e in ref.events if e.get('kind') == 'sliding' and 3e-5 < e['t'] < 6e-5]
+        assert len(entry) >= 2, entry
+        cases = {'inside': [4.271082194e-05], 'off phase, then inside': [3.534833778333231e-05, 4.271082194e-05],
+                 'entry': [entry[0]], 'exit': [4.5e-05], 'clock edge': [5e-05],
+                 'all': [3.534833778333231e-05, entry[0], entry[1], 4.271082194e-05, 4.5e-05, 5e-05,
+                         entry[-1] + 1e-7]}
+        for name, cuts in cases.items():
+            x = end_state(sim, chained(sim, cuts, tend))
+            dev = float(np.max(np.abs(x - x_ref) / np.array([I, VIN])))
+            assert dev <= 1e-8 * len(cuts), (be, name, x, x_ref, dev)
+            worst = max(worst, dev)
+    print('[PASS] runs split inside / at the entry / at the exit of sliding segments and at clock edges equal the '
+          'single run (%.1e of scale), both backends' % worst)
+
+
 def main():
     failed = 0
     for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
-                 test_continued_start_comparator):
+                 test_continued_start_comparator, test_split_runs):
         try:
             test()
         except Exception as e:  # noqa: BLE001

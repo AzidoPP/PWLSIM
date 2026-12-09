@@ -765,8 +765,8 @@ class Simulator:
         return self._pend_list(pending)
 
     def suppressed_guards(self, names):
-        """Trigger names (or event ids) -> frozenset of trigger event ids (EV_TRIG, index, +1 / -1), both
-        directions: the guards replay() does not count again at its start (= _supp_ids)."""
+        """Trigger names (or event ids) -> frozenset of trigger event ids (EV_TRIG, index, +1 / -1), the
+        directions the trigger has: the guards replay() does not count again at its start (= _supp_ids)."""
         return self._supp_ids(names)
 
     def replay(self, x0, t0, t1, key0=None, jac=False, gv0=None, pending0=None, suppress0=None,

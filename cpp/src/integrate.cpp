@@ -2602,7 +2602,16 @@ RunOutput run_core(
     for (const auto& p : pending) dlog.emplace_back(t0, p.t);
     std::unordered_set<EventId, EventIdHash> suppress;
     if (suppress0_or_null) {
-        for (const auto& fid : *suppress0_or_null) suppress.insert(fid);
+        // a trigger named in the continuation data stands for the guard rows its direction creates (a falling-only
+        // trigger has no rising row): an id of a row that does not exist would never be released and would come
+        // back as the trigger's name at the end, suppressing the real row of the next continued run
+        for (const auto& fid : *suppress0_or_null) {
+            if (fid.kind == EV_TRIG && fid.el >= 0 && fid.el < static_cast<int32_t>(triggers.size())) {
+                const int32_t dir = triggers[fid.el].direction;
+                if ((fid.sign > 0 && dir < 0) || (fid.sign < 0 && dir > 0)) continue;
+            }
+            suppress.insert(fid);
+        }
     }
     // a continued run (gv0 given) that starts at a source knot: the knot's jump is an instant of this run (the
     // previous run ended at its left limit), its trigger crossings are judged from the generators' left limits
@@ -3011,6 +3020,10 @@ RunOutput run_core(
         key = sx.key_after;
         gv = sx.gv;
         suppress = sx.suppress;
+        // the pair's triggers are armed at the exit, so they are not suppressed either (a run that ends here hands
+        // the continuation a state whose comparator can fire at once; python: slide_segment)
+        suppress.erase(s1.id);
+        suppress.erase(s2.id);
         if (jac && s1.has_J) Jz = std::move(Jent);
         auto ax = cache.lookup(key);
         interval_state.armed_in.assign(static_cast<size_t>(ax->Cev.rows), 0);

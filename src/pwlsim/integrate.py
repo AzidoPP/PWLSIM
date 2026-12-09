@@ -416,7 +416,9 @@ def sample_times(period, t0, t1, nsamp, T=None):
 
 
 def suppressed_triggers(triggers, names):
-    """trigger names (or event ids) -> set of trigger event ids (both directions)"""
+    """trigger names (or event ids) -> set of trigger event ids: the guard rows the trigger's direction creates (a
+    falling-only trigger has no rising row; an id of a row that does not exist would never be released and would come
+    back as the trigger's name at the end, suppressing the real row of the next continued run)"""
     if not names:
         return frozenset()
     out = set()
@@ -428,8 +430,10 @@ def suppressed_triggers(triggers, names):
         if nm not in tn:
             raise InputError('unknown trigger %r' % nm)
         k = tn.index(nm)
-        out.add((EV_TRIG, k, 1))
-        out.add((EV_TRIG, k, -1))
+        if triggers[k].direction >= 0:
+            out.add((EV_TRIG, k, 1))
+        if triggers[k].direction <= 0:
+            out.add((EV_TRIG, k, -1))
     return frozenset(out)
 
 
@@ -1578,7 +1582,9 @@ def slide_segment(seg, steps, t, t_stop, z, Jz, z_start, run_state, rec, ops):
         r_ = a_x.ev_row.get(fid)
         if r_ is not None:
             armed[r_] = True
-    return t + tau, z_new, Jz, st['key_after'], st['gv'], set(st['suppress']), armed
+    # the pair's triggers are armed at the exit, so they are not suppressed either: a run that ends here hands the
+    # continuation a state whose comparator can fire at once (as the single run does)
+    return t + tau, z_new, Jz, st['key_after'], st['gv'], set(st['suppress']) - ids, armed
 
 
 def check_event_limits(n_ev, ev_lim, n_per_run, options, run_state, ev_count, t0, t1, same, t, recent,
