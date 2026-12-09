@@ -13,7 +13,8 @@ F3  frozen converter netlists (tests/regression/frozen/*.json): a 10-stage full 
     exact identity of a linear capacitor c_k(i_C) = j k w C c_k(v_C) (periodic orbit), Parseval (sum_k 2|c_k|^2 <= AC
     mean square of the exact time integral), the FFT of 2^16 uniform samples of the event-refined waveform, the
     stored harmonic rms values, and both sides of the resolvent / E-form decision (all pieces by the E-form within the
-    two error bounds).
+    two error bounds); the number of E-form decisions lies between those taken on every platform and those possible on
+    some, from the LU backward-error bound of the resolvent's criterion (eform_count_range).
 F4  method='eform' / 'resolvent', info=True; no numpy ComplexWarning anywhere.
 """
 import json
@@ -135,6 +136,76 @@ CASES = [
 ]
 
 
+def eform_count_range(res, expr, nmax):
+    """(certain, possible): the number of (piece, harmonic) evaluations that take the E-form on every platform, and
+    on some platform.  Result.fourier takes the E-form where the resolvent's computed bound
+        e_R = |w| (|R| + g A),  A = |M - jkw| |X| + |rhs| + |z_a| + |z_b|,  g = (N + 2) eps
+    exceeds the threshold max(_FOURIER_RTOL S, e_E) (or X, w are not finite).  The threshold is platform independent
+    (sums of absolute values); e_R is not: the residual R = rhs - (M - jkw) X of the computed solve is rounding, and X
+    and the adjoint w = (M - jkw)^-T r carry the rounding of their solves.  The interval of e_R over all platforms
+    follows from the backward error of an LU solve with partial pivoting, (Ms + dMs) X = rhs with
+    |dMs| <= gamma P^T |L| |U| (Higham, Accuracy and Stability, Thm 9.4; complex arithmetic: gamma = sqrt(2) gamma_{3N+2},
+    gamma_m = m eps / (1 - m eps)), plus the rounding of forming R (sqrt(2) gamma_{N+3} (|Ms| |X| + |rhs|)):
+        |R| <= R_max = gamma P^T |L| |U| |X| + sqrt(2) gamma_{N+3} (|Ms| |X| + |rhs|)   on every platform,
+    and two platforms' solutions differ by |dX| <= |Ms^-1| (R_max + R_max') ~ 2 |Ms^-1| R_max (the same for w with Ms^T
+    and r).  Hence e_R lies in [e_0 - d, e_0 + d + (|w| + |dw|) (R_max + |Ms| |dX|)], e_0 = |w| g A, d = g (|dw| A +
+    (|w| + |dw|) |Ms| |dX|): a decision is certain where the whole interval is above the threshold, possible where
+    its upper end is.  A non-finite solution (an undamped mode exactly at k w) counts as certain."""
+    import scipy.linalg as sl
+    eps = np.finfo(float).eps
+    c, c0 = res._coef(expr)
+    N = res.observations.dimension
+    ic = res.observations.constant_column
+    kw = np.arange(1, nmax + 1) * (2 * math.pi / res.span)
+    g = (N + 2) * eps
+
+    def gam(m):
+        return m * eps / (1 - m * eps)
+    c_lu, c_r = math.sqrt(2) * gam(3 * N + 2), math.sqrt(2) * gam(N + 3)
+    rows, Sp = [], []
+    for p in res.pieces:
+        r = c @ res._algs[p.aid].Y
+        r[ic] += c0
+        tau = p.tb - p.ta
+        rows.append(r)
+        Sp.append(tau * 0.5 * (np.abs(r) @ (np.abs(p.za) + np.abs(p.zb))) if tau > 0 else 0.0)
+    lim = P.constants.FOURIER_RELATIVE_TOLERANCE * float(sum(Sp))
+    certain = possible = 0
+    I = np.eye(N)
+    for p, r, s_p in zip(res.pieces, rows, Sp):
+        tau = p.tb - p.ta
+        if tau <= 0 or getattr(p, 'sliding', False):
+            continue
+        M = res._algs[p.aid].M
+        thr = max(lim, 0.1 * eps * float(np.abs(M).sum(axis=0).max()) * tau * s_p)
+        Ms = M[None, :, :] - 1j * kw[:, None, None] * I[None, :, :]
+        rhs = np.exp(-1j * kw * tau)[:, None] * p.zb[None, :] - p.za[None, :]
+        X, Wa = res._fourier_solve(Ms, rhs, r)
+        for k in range(len(kw)):
+            if not (np.all(np.isfinite(X[k])) and np.all(np.isfinite(Wa[k]))):
+                certain += 1
+                possible += 1
+                continue
+            lu, piv = sl.lu_factor(Ms[k], check_finite=False)
+            perm = np.arange(N)
+            for i_, j_ in enumerate(piv):
+                perm[i_], perm[j_] = perm[j_], perm[i_]
+            aLU = np.empty((N, N))
+            aLU[perm] = np.abs(np.tril(lu, -1) + I) @ np.abs(np.triu(lu))      # P^T |L| |U|
+            aM = np.abs(Ms[k])
+            aX, aW = np.abs(X[k]), np.abs(Wa[k])
+            Rx = c_lu * aLU @ aX + c_r * (aM @ aX + np.abs(rhs[k]))
+            Rw = c_lu * aLU.T @ aW + c_r * (aM.T @ aW + np.abs(r))
+            Ai = np.abs(np.linalg.inv(Ms[k]))
+            dX, dW = 2 * Ai @ Rx, 2 * Ai.T @ Rw
+            A = aM @ aX + np.abs(rhs[k]) + np.abs(p.za) + np.abs(p.zb)
+            e0 = g * float(aW @ A)
+            d = g * float(dW @ A + (aW + dW) @ (aM @ dX))
+            certain += e0 - d > thr
+            possible += e0 + d + float((aW + dW) @ (Rx + aM @ dX)) > thr
+    return int(certain), int(possible)
+
+
 def fft_rms(res, expr, nmax, n=2 ** 16):
     tw, yw = res.wave(expr)
     t = res.t0 + np.arange(n) * res.span / n
@@ -164,6 +235,10 @@ def test_f3_study_circuits():
         bnd = (inf['error_bound'] + ine['error_bound']) * inf['scale']
         U.check_true('F3 %s: auto (E-form %d of %d) = all E-form within the error bounds (%.1e <= %.1e)'
                      % (name, inf['eform'], inf['evaluations'], dev, bnd), dev <= bnd)
+        # the decision count: within [the decisions that take the E-form on every platform, those that may on some]
+        lo, hi = eform_count_range(res, expr, nmax)
+        U.check_true('F3 %s: E-form count %d within [%d, %d] (platform-independent margin)' % (
+            name, inf['eform'], lo, hi), lo <= inf['eform'] <= hi)
         print('    fourier(%s, %d): %.3f s, E-form %d of %d, error bound %.2e of S, S/T %.4g'
               % (expr, nmax, tf, inf['eform'], inf['evaluations'], inf['error_bound'], inf['scale']))
         U.check_true('F3 %s: no ComplexWarning' % name, ncw == 0)
