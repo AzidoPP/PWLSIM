@@ -90,6 +90,51 @@ print(held.states, held.B[:, 0], held.differences["clock"].step)
 intervals. `example(108000., load=6., magnetizing=None)` selects the series-resonant
 stage. Its DC control gain reverses sign at 108.542 kHz. [Example netlist](examples/llc.py)
 
+## Digital control loops
+
+Held registers of sampled blocks (`ZOH`, `DiscreteTF`, `DiscretePID`, `Quantizer`, delays) are states of the
+period map; their writes enter it as reset maps. A 100 kHz buck samples its output at each clock edge, a PID
+computes the duty command and a ZOH applies it one sample later to a sawtooth DPWM. A `Register` input adds a
+sample to the value a register receives (a digital summing point); a zero-DC source in front of the sampler is
+the analog probe.
+
+```python
+import math
+import pwlsim as P
+from pwlx.smallsignal import Injection, Register, Source, floquet, linearize
+
+c = P.Circuit("digital buck")
+c.V("Vin", "in", "0", 12.)
+c.SW("S1", "in", "sw", 0., math.inf, "q")
+c.SW("S2", "sw", "0", 0., math.inf, "qn")
+c.L("L1", "sw", "out", 20e-6)
+c.C("C1", "out", "0", 20e-6)
+c.R("RL", "out", "0", 2.)
+c.V("Vi", "sense", "out", 0.)
+c.Clock("clk", 1e-5)
+c.DiscretePID("pi", "5 - v(sense)", "clk", ts=1e-5, kp=.01, ki=300., lower=0., upper=1.)
+c.ZOH("d", "pi.y0", "clk")
+c.Carrier("car", P.Sawtooth(0., 1., 1e-5))
+c.Comparator("q", "d.y0", "car")
+c.Logic("qn", "not", ["q"])
+orbit = P.Simulator(c, 1e-5, {}).steady_state()
+
+print(floquet(orbit).multipliers)
+model = linearize(orbit, {"digital": Register("d.y0"), "analog": Source("Vi"), "line": Source("Vin")},
+                  {"out": "v(out)", "sense": "v(sense)"})
+f = [100., 1000., 10000.]
+tz = model.digital_loop_gain("digital", f)                       # z-domain loop gain T(z)
+ts = model.loop_gain(Injection("analog", returned="out", driven="sense"), f)
+audio = model.transfer("line", "out", f)                         # closed-loop line to output
+```
+
+`digital_loop_gain` is −r/x at the summing point of the register samples. With one write per period it is
+T(z) at z = exp(j2πfT); it has no analog images. The analog probe measures the continuous phasors at f, which
+the sampler folds: P0/(1 + T(z) − P0) with P0 the image-free term (theory note). `register_response(f, input,
+register)` gives the component at f of any register's sample sequence and `registers` lists the registers
+written on the orbit. Quantizers have zero gain inside a step; a sampled input on a decision level or a PID
+output on its limit raises `OneSidedWriteError`.
+
 ## Inputs and measurements
 
 Pass dictionaries mapping input names to the ports below and output names to engine linear
@@ -102,6 +147,7 @@ one input to all its members.
 | `Threshold(name)` | Raise this comparator level by one unit of its expression |
 | `Edge(phase, seconds_per_unit)` | Move all scheduled actions at this clock phase later by the specified time. At a trailing edge use the clock period for a unit duty change |
 | `Frequency()` | Increase instantaneous clock frequency by 1 Hz |
+| `Register(name)` | Add one unit to each value the held register (e.g. `"d.y0"`) receives at its writes |
 | `Parameter(value, build, step)` in `sampled_parameters` | Change one held scalar through a fresh simulator factory. Supply a positive initial step for zero nominal value |
 
 * **Continuous gain.** `response(f)` returns complex matrices with output and input as the

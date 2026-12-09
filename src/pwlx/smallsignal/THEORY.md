@@ -130,6 +130,66 @@ domains. A predicate on ideal supply current conservatively includes the full ne
 Coincident complementary gates driven by a common guard and delay
 have one event displacement and one pending coordinate.
 
+## Sampled-data loops
+
+A held register \(r\) of a sampled block (state kind 'H') has zero derivative and changes only at the
+active edges of its clock bit, where the block computes \(r^+=f(r^-,u)\) from the left limit, with
+\(u=cYz^-+c_0\) its sampled inputs. Blocks clocked by clock, schedule or delayed bits write first; blocks
+clocked by bits that the logic network or a comparator changes at the same instant write after them and
+read those writes. The first variation of an instant with writes is the reset map \(R\): identity rows
+except for the written registers, \(\delta r^+=F_r\delta r^-+F_u c\,\delta z^-\). \(F_r,F_u\) are those of
+the block law at the nominal sample: the matrices of a linear block, the rows of the active saturation and
+anti-windup branch of a PID, zero for a quantizer. At an instant whose time varies,
+\(\delta\tau=g_x\delta z+g_u u\) (a write clocked by a comparator or a delayed bit),
+
+\[
+ \delta z^+=R\,\delta z^-+Wu+(Rf^- - f^+)\,\delta\tau ,
+\]
+
+with \(f^-\) the flow before the instant and \(f^+\) after the writes, the saltation of a reset map.
+\(W\) holds the source columns of \(F_u c\) and a digital injection. Rounds of writes at a fixed instant
+compose as \(R_k P\cdots P R_1\), \(P\) the constraint projection of the configuration after the instant.
+Generator states are laws of time and carry no variation. Logic bits are integers; what moves is the time
+of a comparator crossing, \(\delta\tau=-(g_x\xi+g_u u)/(g_xf^-+g_t)\) with the registers it reads inside
+\(g_x\): a digital PWM edge where the carrier meets a held command. A computation delay is a write later in
+the orbit (one sample: a register that reads the controller output before the controller writes it; a
+fraction of a sample: the write on the delayed clock), so the transport \(e^{-s\Delta}\) is exact.
+Clocks whose periods differ from the switching period make the orbit span the common period; its map
+composes every write inside it.
+
+Inside one quantization step the derivative of a quantizer is zero. The model keeps that zero gain, which
+describes input variations smaller than the distance to the nearest decision level. An input within
+rounding of a decision level, like a PID output on its limit, has a one-sided derivative and is refused. A
+quantization limit cycle is an orbit like any other: around it the ADC has zero gain, the loop is open (an
+integrator behind the ADC gives a multiplier 1), and the model holds for injections below the decision
+distances only.
+
+For an input \(e^{st}\) the register just after its write at \(t_m\) is \(e^{st_m}q(t_m^+)\), \(q\) the
+periodic envelope. The component at \(f\) of the register's sample sequence is the mean of \(q(t_m^+)\) over
+the writes of one period. With one write per period \(T_s\) it is the z-domain transfer at
+\(z=e^{sT_s}\). With \(M\) writes per period the sequence also carries images at \(f+k/T\); the mean is
+the component a sequence analyser reads at \(f\).
+
+A digital injection adds \(e[k]\) to each value its register receives, \(x[k]=r[k]+e[k]\) with \(r\) the
+value the controller computed. The loop gain at that summing point is \(T(z)=-r/x=e/x-1\). It contains no
+analog images. An analog injection in front of the sampler measures the ratio of continuous phasors at
+\(f\) with every other harmonic channel closed. For a sampler at \(t_k\), controller \(C(z)\), hold
+\(H_0(s)=(1-e^{-sT})/s\) and plant \(G(s)\), let \(P_k=C(z)G(s_k)H_0(s_k)/T\), \(s_k=s+jk\Omega\).
+The z-domain loop gain is \(L(z)=\sum_kP_k\) and the analog probe measures
+
+\[
+ T_\mathrm{meas}=\frac{P_0}{1+L-P_0}=\frac{P_0}{1+\sum_{k\ne0}P_k}.
+\]
+
+The two agree where the plant suppresses the images and differ by the alias terms towards half the sample
+rate. For a trailing-edge digital PWM at \(DT\), \(P_k=C(z)V_gH(s_k)e^{-s_kDT}\) with \(H\) the filter
+from the switch node. Its z-domain plant is the exact sampled model of D. Maksimović and R. Zane,
+*Small-Signal Discrete-Time Modeling of Digitally Controlled PWM Converters*, IEEE Transactions on Power
+Electronics (2007): \(x_{k+1}=\Phi x_k+\Gamma d_k\), \(\Phi=e^{AT}\), \(\Gamma=e^{A(1-D)T}BV_gT\).
+The sums over \(k\) are the frequency response of the lifted sampled-data system (B. Bamieh and
+J. B. Pearson, *A General Framework for Linear Periodic Systems with Applications to H∞ Sampled-Data
+Control*, IEEE Transactions on Automatic Control, 1992).
+
 ## Free-running phase and frequency
 
 For an autonomous orbit let \(v(t)\) denote its phase tangent. Its electrical entries
