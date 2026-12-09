@@ -134,6 +134,26 @@ def switching_instants(table,npt):
     return np.array(out)
 
 
+def extremum_resolution(table,npt,start,end):
+    """{(signal, 'max' / 'min'): bound} of a sampled extremum over [start, end]: a sample on a SIMPLIS switching
+    instant is the waveform's own value there (SIMPLIS prints both sides of the instant: a kink peak is exact);
+    between output points the waveform may pass the extreme sample by up to the larger change to its neighbours
+    (each a step away: no steeper than the sampled slope on either side), the bound of a smooth peak the samples
+    straddle"""
+    t=table.t
+    instants=switching_instants(table,npt)
+    inside=np.where((t>=start)&(t<=end))[0]
+    out={}
+    for n,v in table.y.items():
+        for q,j in (("max",inside[np.argmax(v[inside])]),("min",inside[np.argmin(v[inside])])):
+            if len(instants) and np.min(np.abs(instants-t[j]))<=1e-9*(t[-1]-t[0])/max(npt-1,1):
+                out[n,q]=0.
+                continue
+            near=[abs(v[i]-v[j]) for i in (j-1,j+1) if 0<=i<len(t) and t[i]!=t[j]]
+            out[n,q]=float(max(near,default=0.))
+    return out
+
+
 FASTER=(1.-math.exp(-1.))/2.    # middle sample off its chord by this fraction of the triple's variation: for
                                  # y = exp(-t / tau) sampled at spacing h the fraction is (1 - exp(-h / tau)) / 2,
                                  # so above it tau < h

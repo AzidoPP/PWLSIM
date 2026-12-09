@@ -1,5 +1,5 @@
 """Matched-time, window, state and ordered transition measurements."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import numpy as np
@@ -17,6 +17,7 @@ class Metrics:
     scales: dict
     events: list
     event_bar: float=0.
+    resolution: dict=field(default_factory=dict)    # {(signal, quantity): what the samples can resolve, absolute}
 
 
 def read_names(d, main):

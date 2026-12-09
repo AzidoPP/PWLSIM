@@ -160,10 +160,15 @@ def observe(case,exe,tool,folder,names):
             else:
                 if case.transform:text=case.transform(text,tool)
                 table=solvers.simplis(exe,sub,text,probes,**options)
+                grid=table
                 if not steady and not ac:
                     table,exact,fast=simplis_exact(case,exe,sub,exported,probes,table,options["npt"],T,level)
             start=0.
         current=from_table(d,table,names,T,start)
+        if tool=="simplis" and not ac:
+            # a sampled maximum / minimum off a switching instant is resolved only to the samples' spacing
+            current.resolution={k:r for k,r in solvers.extremum_resolution(grid,options["npt"],start,start+T).items()
+                                if k in current.values}
         if tool=="simplis" and not steady and not ac:
             # samples whose trapezoid misses the exact integral do not resolve the waveform either
             loose=fast|{n for (n,q),v in exact.items()
@@ -325,7 +330,7 @@ def compare(case,tools,folder,engine_tag="engine"):
                      for e in d.elements if e.kind in ("l","c","cq") or e.kind=="d" and "tau" in dict(e.params)}):
                     continue
                 eps={"simplis":1e-6,"plecs":1e-12}.get(tool,3e-11)
-                bar=2*diffs[k]+(eps+tail)*scale
+                bar=2*diffs[k]+(eps+tail)*scale+obs.resolution.get(k,0.)
                 err=delta(v,eng.values[k]) if eng else math.nan
                 ref=case.theory.get(k)
                 uncertified=tool in ("ngspice","plecs") and (diffs[k]/scale>3e-5 or tail>2e-5 or
