@@ -8,7 +8,8 @@ P1  precision of the propagation in stiff circuits: the frozen Greinacher netlis
     the deviation of I_o from the R -> 0 limit plus the physical ESR law a R (a measured at R = 0.2 ... 0.025 ohm, its
     spread carried as an allowance) grows like eps |lambda|max h; info['stiffness'] is an upper bound of it with the
     factor 30, not a two-sided estimate (the error can be far smaller where the stiff modes are hardly excited), it
-    grows as R falls, and warns above 1e-6; the tapped-primary converter netlist with an idle winding through 1e9 ohm (|lambda| 3.3e16): the end state
+    grows as R falls, and warns above 1e-6; every point of the grid has a steady state (no ConvergenceError) with the
+    switching sequence of the R -> 0 circuit (no rejected diode-off crossings); the tapped-primary converter netlist with an idle winding through 1e9 ohm (|lambda| 3.3e16): the end state
     of the longest piece vs a 60-digit mpmath exponential of the same matrix within 30 x info['stiffness'].
 P2  steady_state(homotopy=...) and continuation() treat every failure class of a solve as a failed solve / step
     (numpy LinAlgError, ConsistencyError, SingularConfigError ...), not only ConvergenceError: a solve forced to raise
@@ -42,6 +43,12 @@ def scale_err(xa, xb):
     return float(np.max(np.abs(xa - xb) / sc))
 
 
+def switching_sequence(res):
+    """the orbit's events as (kind, changes) in time order (an event that changes nothing: a crossing the instant
+    solver rejected)"""
+    return [(ev['kind'], tuple(ev['changes'])) for ev in res.events]
+
+
 def with_esr(d, cname, r):
     d = copy.deepcopy(d)
     els = d['circuit']['elements']
@@ -59,7 +66,9 @@ def test_p1_precision():
     sim = FX.load_sim(d, P)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        io0 = sim.steady_state(tol=1e-9).avg('Vo.i')
+        r0 = sim.steady_state(tol=1e-9)
+    io0 = r0.avg('Vo.i')
+    seq0 = switching_sequence(r0)
 
     def rel_io(R):
         se = FX.load_sim(with_esr(d, 'C1', R), P)
@@ -67,7 +76,7 @@ def test_p1_precision():
             warnings.simplefilter('always')
             re = se.steady_state(tol=1e-9)
         return ((re.avg('Vo.i') - io0) / io0, re.info['stiffness'],
-                any('stiff configurations' in str(w.message) for w in wl))
+                any('stiff configurations' in str(w.message) for w in wl), switching_sequence(re))
     # the physical ESR effect a R (+ O(R^2)), from R = 0.2 ... 0.025 ohm where the R - C_j loop is not stiff
     # (indicator ~2e-9): a = the mean of f(R) / R; its uncertainty u_a = the spread of f(R) / R over these points
     # (rounding, convergence tolerance and any R^2 term together), carried into every point below as u_a R
@@ -80,16 +89,10 @@ def test_p1_precision():
     sts = []
     for R in [10 ** (-x / 2.0) for x in range(4, 15)]:
         try:
-            f, st, warned = rel_io(R)
+            f, st, warned, seq = rel_io(R)
         except P.ConvergenceError as e:
-            # beyond an indicator of 1e-5 the period map is rounding-noisy at the level of the orbit tolerance and
-            # the steady state may not converge on a platform: a ConvergenceError (named) is then the outcome, never
-            # a wrong orbit
-            U.check_true('P1 R %.2e: no orbit only beyond indicator 1e-5 (previous point %.2e)'
-                         % (R, sts[-1] if sts else 0.0), bool(sts) and sts[-1] > 1e-5, type(e).__name__)
-            print('    R %.2e ohm: %s (the previous point\'s indicator %.2e)' % (R, type(e).__name__, sts[-1]))
+            U.check_true('P1 R %.2e: steady state converges' % R, False, '%s: %s' % (type(e).__name__, str(e)[:200]))
             continue
-
         dev = abs(f - lin * R)
         sts.append(st)
         print('    R %.2e ohm: |I_o error| %.2e (+- %.1e from the ESR law), info stiffness %.2e, ratio %.2f, warning %s'
@@ -97,6 +100,13 @@ def test_p1_precision():
         U.check_true('P1 R %.2e: error within 30 x info stiffness (an upper bound)' % R, dev <= 30 * st + u_lin * R,
                      '%.2e <= %.2e' % (dev, 30 * st + u_lin * R))
         U.check_true('P1 R %.2e: warning iff stiffness > 1e-6' % R, warned == (st > 1e-6))
+        # the switching sequence of the orbit is that of the R = 0 circuit: a series resistance that vanishes adds no
+        # event (no diode-off crossing that the instant solver rejects); a rejected crossing in the stiff loop is a
+        # decision on the rounding residue of the decayed fast mode, which flips under rounding-level changes of the
+        # state and makes the period map discontinuous
+        extra = [e_ for e_ in seq if e_ not in seq0]
+        U.check_true('P1 R %.2e: switching sequence of the R -> 0 circuit' % R, seq == seq0,
+                     '%d events vs %d, not in the R = 0 orbit: %s' % (len(seq), len(seq0), extra[:3]))
     U.check_true('P1 the indicator grows as R falls (stiffness ratio 1 / (R C_j) rising)',
                  all(b > a for a, b in zip(sts, sts[1:])), str(['%.2e' % s for s in sts]))
     # direct check against a 60-digit exponential (tapped-primary converter, idle winding through 1e9 ohm)
