@@ -254,8 +254,13 @@ def test_f3_study_circuits():
             U.check('F3 %s: max_k |c_k(%s.i) - jkwC c_k(%s.v)| / max|c(i)|' % (name, cn, cn), dev, 0.0, atol=tol_id)
         ac = res.mean_square(expr) - res.avg(expr) ** 2
         par = 2 * np.sum(np.abs(cf[1:]) ** 2) / ac
-        U.check_true('F3 %s: Parseval sum 2|c_k|^2 / AC mean square = %.10f <= 1' % (name, par),
-                     par <= 1 + 1e-9 and par > 0.99)
+        # Bessel's inequality holds for the exact coefficients c_k^0 of the recorded waveform; each computed c_k is
+        # within E = error_bound * scale of it, so 2 sum |c_k|^2 <= 2 sum (|c_k^0| + E)^2 and, with |c_k^0| <= |c_k|
+        # + E, the computed sum exceeds the AC mean square by at most 4 E sum |c_k| + 6 nmax E^2
+        E = inf['error_bound'] * inf['scale']
+        slack = (4 * E * np.sum(np.abs(cf[1:])) + 6 * nmax * E * E) / ac
+        U.check_true('F3 %s: Parseval sum 2|c_k|^2 / AC mean square = %.10f <= 1 + %.1e (coefficient error bound)'
+                     % (name, par, slack), par <= 1 + slack and par > 0.99)
         hr = np.sqrt(2) * np.abs(cf[1:])
         # FFT of 2^16 uniform samples of the waveform recorded at 16384 samples per period (+ events)
         res_d = sim.steady_state(x0=res.x0, key0=res.key_start, nsamp=16384)
