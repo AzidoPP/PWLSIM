@@ -512,7 +512,7 @@ def write_simplis(value, *, period=None, gates=None, tran_stop=None, r_min=B.R_M
                                             "scheduled gate")
             timing = gate_intervals(deck.gates, T)[bit] if deck.period else deck.gates[bit]
             return timing, T
-        discrete = simplis_discrete.Context(layer, cards, _num, gate_spans)
+        discrete = simplis_discrete.Context(layer, cards, _num, gate_spans, pop=pop)
     reset_cap = simplis_discrete.reset_capacitance(layer) if layer else {}
     for d in extra:
         try:

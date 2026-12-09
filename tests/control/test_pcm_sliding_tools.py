@@ -8,7 +8,9 @@ against the tools' window means) passes the acceptance rule (tests.xval.metrics.
 from each tool's own refinement; for hysteresis 0 each tool's value is the first-order Richardson limit h -> 0 of
 its hysteresis ladder, its bar the change of that limit).  The two backends agree to 1e-9.  A tool is left out only
 when it is absent (pwlx.toolpaths, PLECS server not answering); with none the test is skipped, with one the engine
-must lie within that tool's own bar (d_ref: the IN band).  A failed engine steady state is a failed row.  About 22
+must lie within that tool's own bar (d_ref: the IN band).  A failed engine steady state is a failed row.  The
+ladder's estimator (Richardson limit for a bias smooth in h, last level for alternating levels) is checked on
+synthetic ladders without a tool.  About 22
 minutes with all three tools (ngspice's hysteresis ladders reach its 300 s timeout at h = 0.5 mA).
 
 usage: python -B -m tests.control.test_pcm_sliding_tools
@@ -46,6 +48,29 @@ def _judge(check, name):
                    label=r["quantity"] + " backends")
     if bad:
         raise AssertionError(f"{name}: " + "; ".join(bad))
+
+
+def test_ladder_estimates(check):
+    """the tool value of a hysteresis ladder (no tool run): a quantity with a bias smooth in h (q = q0 + a h) gives
+    its first-order limit q0 exactly, its bar the change of the limit; a quantity whose levels alternate about q0 (the
+    chattering-exit term) gives its last level, its bar 2 x the last change, which covers q0 (the limit of the last
+    two levels would lie 3 x the last deviation off); one whose last three changes are not first order (a sign change
+    among them) also gives its last level"""
+    p = S.grid()["plain-D0.3-h0"]
+    hs = [S.H_START / 2 ** k for k in range(5)]
+    hist = []
+    for k, h in enumerate(hs):
+        q = {name: 1. + 0.5 * h for name in S.QUANTITIES}
+        q["iL_end"] = 2. + (-1) ** k * 0.3 * h
+        q["vo_avg"] = 1. + 0.5 * h + (0.4 * h if k == 2 else 0.)        # one sign change three levels back
+        hist.append((h, "", dict(q, settling=0.)))
+    r = S._bars("simplis", p, hist)
+    check.near(r["values"]["iL_avg"], 1., scale=1., tol=1e-12, label="smooth bias: the limit")
+    check.near(r["values"]["vo_avg"], hist[-1][2]["vo_avg"], scale=1., tol=0., label="not first order: the last level")
+    check.near(r["values"]["iL_end"], hist[-1][2]["iL_end"], scale=1., tol=0., label="alternating: the last level")
+    dev = abs(hist[-1][2]["iL_end"] - 2.)
+    lim = 2 * hist[-1][2]["iL_end"] - hist[-2][2]["iL_end"]
+    assert r["bar"]["iL_end"] >= dev and abs(lim - 2.) > 2.9 * dev, (r["bar"]["iL_end"], dev, lim)
 
 
 def test_sliding_every_period(check):

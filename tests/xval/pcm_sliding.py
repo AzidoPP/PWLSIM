@@ -21,8 +21,11 @@ window periods (WINDOW unless set), the means of v(o) and i_L, the largest i_L. 
 smooth v(o): buck by KCL (mean v / R + C (v(end) - v(start)) / span), boost by the energy balance of the lossless stage
 (V_in mean i_L = mean v^2 / R + the change of the stored energy / span).  Steady-state rows: the engine's periodic
 attractor (info['attractor']) against the same window means of the tools, whose bar adds the settling residual
-(change of the v(o) mean between the two halves of the window); a steady state that fails gives ENGINE-ERROR rows,
-one that names an aperiodic attractor APERIODIC rows (no periodic orbit to compare: neither passed nor failed).
+(change of the v(o) mean between the two halves of the window); SIMPLIS gives these rows from its periodic operating
+point instead (_simplis_pop: POP every k T, k in POP_PERIODS, and one window from the POP state that must stay on
+it), its own refinement ladder, and keeps the transient window where no POP orbit holds (row column simplis_pop);
+a steady state that fails gives ENGINE-ERROR rows, one that names an aperiodic attractor APERIODIC rows (no periodic
+orbit to compare: neither passed nor failed).
 
 Coverage and agreement of the tools on the 22 points (measured): ngspice 46 gives no value at the slope-compensated
 points D 0.6, 0.75 and 0.9 (both hysteresis values) and at plain D 0.75, h = 0, so 7 of 22 points have no ngspice
@@ -55,8 +58,12 @@ route: Python backend).
   bias that is not exactly first order), uncertified.  The engine's own relay solutions (the same decks with hysteresis h, against h = 0) show what the limit
   removes: the peak is I + h/2 exactly (the limit is exact); the window means of the 5 ms runs converge at first
   order (at h = 1 mA the limit is 2.5 .. 50 times closer); the end state, and the means of the short boost run,
-  carry an O(h) error of the chattering phase at the segment exits that is not smooth in h (1e-5 .. 1e-3; the limit
-  does not reduce it, its change between levels is of the same size and enters the bar).
+  carry an O(h) error of the chattering phase at the segment exits that is not smooth in h (1e-5 .. 1e-3).  A
+  tool's levels show that term as changes of alternating sign (SIMPLIS on plain D 0.3: the end current 2.4e-3,
+  -1.4e-4, 2.8e-4, 6.7e-5, 1.7e-4 A .. off the engine for h = 4 mA / 2^k): the first-order limit doubles it (its
+  value moved by up to 2.6e-3 A between ladder lengths, and two successive limits of the mean output voltage agreed
+  to 2e-8 V while lying 1.6e-4 V off), so the limit is taken only where the last three changes show a first-order
+  bias (one sign, each about half the one before), otherwise the last level, its bar the last change (_bars).
 
 usage: python -B -m tests.xval.pcm_sliding [--points a,b] [--tools ngspice,simplis,plecs] [--out CSV]
 """
@@ -261,6 +268,48 @@ def _simplis(exe, p, hyst, level, folder, t_end, timeout):
     return tab.t, tab.y["l1.i"], tab.y["v(o)"], f"{npt} points over the window"
 
 
+POP_PERIODS = (1, 2, 3, 4, 6)   # trigger periods (in clock periods) a POP tries: the attractor periods of WINDOW
+
+
+def _simplis_pop(exe, p, hyst, level, folder, t_end, timeout):
+    """SIMPLIS's periodic operating point (Reference Manual ch. 10): POP triggered every k clock periods (the deck's
+    .period k T: the bridge's POP clock), then a transient of the window from the POP state.  POP's iteration can
+    close on an orbit that is not the attractor (an unstable period-1 orbit under a period-2 attractor): the window
+    transient tells, since an unstable orbit leaves its POP state by round-off growth; a run whose v(o) means of the
+    two window halves differ by more than SETTLED of scale is not taken, nor a POP that fails, and the next k is
+    tried.  Returns the window samples shifted to end at t_end (the readout window of tool_ladder)."""
+    import pwlx.netlist as N
+    from .probes import readouts
+    from . import solvers
+    span = p["window"] * T
+    errors = []
+    deadline = time.perf_counter() + timeout          # the attempts share the level's timeout
+    for k in POP_PERIODS:
+        if p["window"] % k:
+            continue
+        left = deadline - time.perf_counter()
+        if left <= 0.:
+            raise ValueError(f"SIMPLIS POP: the {timeout:g} s timeout ended the attempts ({'; '.join(errors)})")
+        text = deck_text(p, hyst).replace(f".period {T!r}", f".period {k * T!r}") + "\n.steady"
+        exported, probes = readouts(N.elaborate(N.parse(text)), NAMES)
+        deck_s = N.write_simplis(exported)
+        deck_s = re.sub(r"(?m)^\.END$", f".TRAN {span!r} 0\n.END", deck_s)
+        npt = 2001 * 2 ** level
+        try:
+            tab = solvers.simplis(exe, folder / f"k{k}", deck_s, probes, npt=npt, conv=1e-12, timeout=left)
+        except ValueError as exc:
+            if "timeout" in str(exc):
+                raise
+            errors.append(f"k {k}: {str(exc)[:80]}")
+            continue
+        q = window_quantities(tab.t, tab.y["l1.i"], tab.y["v(o)"], p["R"], 0., span, p["family"])
+        if q["settling"] > SETTLED * abs(q["vC_end"]):
+            errors.append(f"k {k}: the window leaves the POP orbit ({q['settling']:.2g} V)")
+            continue
+        return tab.t + (t_end - span), tab.y["l1.i"], tab.y["v(o)"], f"POP every {k} T, {npt} points over the window"
+    raise ValueError("SIMPLIS POP: " + "; ".join(errors))
+
+
 PLECS_LEVELS = ({"reltol": 1e-11, "abstol": 1e-12, "steps": 256}, {"reltol": 1e-12, "abstol": 1e-13, "steps": 512},
                 {"reltol": 1e-12, "abstol": 1e-14, "steps": 1024})   # PLECS refuses RelTol < 1e-12
 
@@ -282,8 +331,9 @@ def _plecs(session, p, hyst, level, folder, t_end, timeout):
     return t, y["l1.i"], y["v(o)"], f"radau RelTol {cfg['reltol']:g} MaxStep T/{cfg['steps']}"
 
 
-RUNNERS = {"ngspice": _ngspice, "simplis": _simplis, "plecs": _plecs}
-MAX_LEVELS = {"ngspice": 5, "simplis": 3, "plecs": len(PLECS_LEVELS)}
+RUNNERS = {"ngspice": _ngspice, "simplis": _simplis, "plecs": _plecs, "simplis_pop": _simplis_pop}
+MAX_LEVELS = {"ngspice": 5, "simplis": 3, "plecs": len(PLECS_LEVELS), "simplis_pop": 3}
+ALLOWANCE["simplis_pop"] = ALLOWANCE["simplis"]
 
 
 def tool_ladder(tool, handle, p, folder, t_end=None, budget=300., h_ladder=None):
@@ -348,13 +398,25 @@ def _bars(tool, p, history, levels=None):
     """values and bars: the last level and its difference to the level before (2 x change + allowance); for a
     hysteresis ladder (p hysteresis 0) of three levels or more the Richardson limit of the last two levels and its
     difference to the limit of the two before (the combination carries the tool's own error of both levels: 3 x
-    allowance); a hysteresis ladder that stopped after two levels (levels=2) gives the limit of the two, its change
-    being its correction |limit - last level|, uncertified"""
+    allowance), for a quantity whose last three changes show a first-order bias (one sign, ratios 1/2 +- 1/4);
+    otherwise (not smooth in h, or fewer than four levels) its last level and the last difference; a hysteresis ladder that stopped after two levels (levels=2) gives the limit of the two, its
+    change being its correction |limit - last level|, uncertified"""
     sliding = p["hyst"] == 0.0
     if sliding:
         lim = richardson(history)
-        q, allow = lim[-1], 3 * ALLOWANCE[tool]
-        prior = history[-1][2] if levels == 2 else lim[-2]
+        q, allow = dict(lim[-1]), 3 * ALLOWANCE[tool]
+        prior = history[-1][2] if levels == 2 else dict(lim[-2])
+        if levels != 2:
+            # the limit assumes a first-order bias: halving h halves the change, so the last three changes have one
+            # sign and successive ratios within 1/2 +- 1/4; a quantity that does not show this carries the
+            # chattering-exit term that is not smooth in h (two limits can then agree by chance): its value is the
+            # last level and its change the last refinement difference (the limit would add that term twice)
+            qs = [h[2] for h in history[-4:]]
+            for k in QUANTITIES:
+                d = [y[k] - x[k] for x, y in zip(qs, qs[1:])]
+                first = len(d) == 3 and all(0.25 <= y / x <= 0.75 for x, y in zip(d, d[1:]) if x) and all(d)
+                if not first:
+                    q[k], prior[k] = qs[-1][k], qs[-2][k]
     else:
         q, prior, allow = history[-1][2], history[-2][2], ALLOWANCE[tool]
     changes = {k: abs(q[k] - prior[k]) for k in QUANTITIES}
@@ -414,6 +476,12 @@ def compare(p, tools, folder, t_end=None, budget=300., steady=None):
             refs[tool] = tool_ladder(tool, handle, p, folder / p["name"], t_end, budget)
         except Exception as exc:  # noqa: BLE001 -- a failed tool is a row note, not a usable reference
             notes[tool] = f"{type(exc).__name__}: {str(exc)[:300]}"
+    pop = None                              # SIMPLIS's steady rows from its periodic operating point, where it has one
+    if steady and "simplis" in tools:
+        try:
+            pop = tool_ladder("simplis_pop", tools["simplis"], p, folder / p["name"], t_end, budget)
+        except Exception as exc:  # noqa: BLE001 -- no POP orbit: the steady rows keep the transient window
+            notes["simplis_pop"] = f"{type(exc).__name__}: {str(exc)[:300]}"
     rows = []
     st = eng["cpp"].get("steady", {}) if steady else {}
     keys = [(k, k) for k in QUANTITIES]
@@ -423,8 +491,9 @@ def compare(p, tools, folder, t_end=None, budget=300., steady=None):
         is_steady = key.endswith("_steady")
         e = st.get(base) if is_steady else eng["cpp"].get(base)
         route = eng["python"].get("steady", {}).get(base) if is_steady else eng["python"].get(base)
-        used = {t: (r["values"][base], r["bar"][key]) for t, r in refs.items()}
-        floor = max([ALLOWANCE[t] * _scale(base, r["values"]) for t, r in refs.items()] or [0.])
+        here = dict(refs, simplis=pop) if is_steady and pop else refs
+        used = {t: (r["values"][base], r["bar"][key]) for t, r in here.items()}
+        floor = max([ALLOWANCE[t] * _scale(base, r["values"]) for t, r in here.items()] or [0.])
         v = three_way_verdict(e, used, route=route, floor=floor)
         if is_steady and st.get("aperiodic"):
             v["verdict"] = "APERIODIC"      # the engine names an aperiodic attractor: no periodic orbit to compare
@@ -433,9 +502,10 @@ def compare(p, tools, folder, t_end=None, budget=300., steady=None):
                    d_E=v["d_E"], route_dev=v["route_dev"], refs=v["refs_used"], verdict=v["verdict"],
                    attractor=st.get("kind", ""), engine_error=engine_error.strip(),
                    engine_sliding=eng["cpp"].get("sliding"), engine_seconds=eng["cpp"].get("seconds"),
-                   python_seconds=eng["python"].get("seconds"), steady_error=st.get("error", ""))
+                   python_seconds=eng["python"].get("seconds"), steady_error=st.get("error", ""),
+                   simplis_pop=notes.get("simplis_pop", "") if is_steady else "")
         for t in ("ngspice", "simplis", "plecs"):
-            r = refs.get(t)
+            r = here.get(t)
             row[t] = r["values"][base] if r else notes.get(t, "not run")
             row[t + "_bar"] = r["bar"][key] if r else ""
             row[t + "_uncertified"] = r["uncertified"] if r else ""

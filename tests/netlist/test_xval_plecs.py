@@ -424,8 +424,8 @@ def live_repeating_pwl_cycle_starts():
 
 TESTS = [stored_model_texts, leakage_branch_law, charge_laws, capacitor_loops_through_sources,
          unreachable_is_a_row_status, machine_wide_lock, live_rc_against_closed_form,
-         live_capacitor_loop_through_source, live_half_bridge_against_engine, live_capacitor_across_time_varying_sources,
-         open_branch_terminals, live_repeating_pwl_cycle_starts]
+         live_capacitor_loop_through_source, live_half_bridge_against_engine,
+         live_capacitor_across_time_varying_sources, open_branch_terminals, live_repeating_pwl_cycle_starts]
 
 if __name__ == "__main__":
     if "--store" in sys.argv:
