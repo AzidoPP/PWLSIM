@@ -1803,24 +1803,24 @@ static bool comparator_reading(const DiscreteNet& d, const std::vector<TriggerDe
 }
 
 // the comparator bits from their inputs in configuration a at z where an input contradicts its bit by more than the
-// guard's event tolerance and, read in configuration a_left at z_left (the start of the instant), did not contradict
-// it there: the instant moved the input across its threshold; a comparator without delay takes the level now, a
-// delayed one gets its write scheduled (unless pending); returns the event ids of the triggers that act (python:
-// integrate.reread_comparators)
+// guard's event tolerance; gv0 / held0: the bits at the start of the instant and their reading there (a comparator
+// whose bit is still its starting one and whose input already contradicted it at the start is left to the
+// propagation); a comparator without delay takes the level now, a delayed one gets its write scheduled (unless
+// pending); returns the event ids of the triggers that act (python: integrate.reread_comparators)
 static std::vector<EventId> reread_comparators(const DiscreteNet& d, const std::vector<TriggerDef>& triggers,
-                                               const Alg& a, const double* z, const Alg& a_left,
-                                               const double* z_left, std::vector<int32_t>& gv, double t,
+                                               const Alg& a, const double* z, const std::vector<int32_t>& gv0,
+                                               const std::vector<int32_t>& held0, std::vector<int32_t>& gv, double t,
                                                std::vector<PendingAction>& pending,
                                                std::vector<std::pair<double, double>>& dlog,
                                                const std::vector<double>* delay_grad, const double* viq, int32_t N) {
     std::vector<int32_t> nv = gv;
     std::vector<EventId> out;
     if (!comparator_reading(d, triggers, a, z, nv, viq, N)) return out;
-    std::vector<int32_t> held = gv;
-    comparator_reading(d, triggers, a_left, z_left, held, viq, N);
     for (size_t k = 0; k < d.comparators.size(); ++k) {
         const int32_t bit = d.comparators[k];
-        if (nv[bit] == gv[bit] || held[bit] == nv[bit]) continue;
+        // a comparator whose bit is still its starting one and whose input already contradicted it at the start of
+        // the instant is left to the propagation (a crossing of the flow inside its arming band)
+        if (nv[bit] == gv[bit] || (gv[bit] == gv0[bit] && held0[bit] != gv0[bit])) continue;
         const int32_t idx = nv[bit] == 1 ? static_cast<int32_t>(2 * k) : static_cast<int32_t>(2 * k + 1);
         const auto& tr = triggers[static_cast<size_t>(idx)];
         const EventId fid{EV_TRIG, idx, tr.direction > 0 ? 1 : -1};
@@ -2056,10 +2056,12 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         // relations); back at the state the instant started from: refused (python: settle_sensed_gates)
         std::set<std::pair<std::vector<int32_t>, std::vector<int32_t>>> seen;
         seen.insert({key0.vals, gv0});
+        std::vector<int32_t> held0 = gv0;
+        comparator_reading(*logic->d, triggers, *before_in, zl, held0, viq, N);
         for (;;) {
             auto a_ = cache.lookup(key);
             std::vector<int32_t> gv_b = gv;
-            std::vector<EventId> changed = reread_comparators(*logic->d, triggers, *a_, z, *before_in, zl, gv, t,
+            std::vector<EventId> changed = reread_comparators(*logic->d, triggers, *a_, z, gv0, held0, gv, t,
                                                               pending, dlog, delay_grad_or_null, viq, N);
             if (changed.empty()) break;
             fired.insert(fired.end(), changed.begin(), changed.end());

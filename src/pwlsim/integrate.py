@@ -2278,11 +2278,12 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
         # logic settles again, until the bits agree with their inputs.  Back at the state the instant started from,
         # no configuration of the instant is consistent: refused
         seen = {(tuple(key0), gv0.tobytes())}
+        held0 = _comparator_reading(disc_, triggers, before0, zl, gv0, floor)[0]
         while True:
             a_ = ops.configuration(key)
             gv_b = gv.copy()
             changed = reread_comparators(disc_, triggers, a_, z, gv, t, pending, dlog, delay_gradient, floor,
-                                         (before0, zl))
+                                         (gv0, held0))
             if not changed:
                 break
             fired.extend(changed)
@@ -2316,20 +2317,20 @@ def _comparator_reading(disc, triggers, a, z, gv, floor):
     return new, changed
 
 
-def reread_comparators(disc, triggers, a, z, gv, t, pending, dlog, delay_gradient, floor, left):
+def reread_comparators(disc, triggers, a, z, gv, t, pending, dlog, delay_gradient, floor, start):
     """the comparator bits from their inputs in configuration a at z, where an input contradicts its bit by more than
-    the guard's event tolerance (a comparator on its threshold keeps its bit) and, read in left = (configuration,
-    state) at the start of the instant, did not contradict it there: the instant moved the input across its threshold
-    (an input already beyond it at the start is a crossing of the flow, fired by the propagation after its arming
-    band); a comparator without delay takes the level now, a delayed one gets its write scheduled (unless it is
-    pending); returns the event ids of the triggers that act"""
+    the guard's event tolerance (a comparator on its threshold keeps its bit); start = (gv0, held0): the bits at the
+    start of the instant and their reading there.  A comparator whose bit is still its starting one and whose input
+    already contradicted it at the start is left to the propagation (a crossing of the flow inside its arming band);
+    every other one is re-read.  A comparator without delay takes the level now, a delayed one gets its write
+    scheduled (unless it is pending); returns the event ids of the triggers that act"""
     new, changed = _comparator_reading(disc, triggers, a, z, gv, floor)
     if not changed:
         return []
-    held = _comparator_reading(disc, triggers, left[0], left[1], gv, floor)[0]
+    gv0, held0 = start
     out = []
     for k, bit in enumerate(disc.comparators):
-        if new[bit] == gv[bit] or held[bit] == new[bit]:
+        if new[bit] == gv[bit] or (gv[bit] == gv0[bit] and held0[bit] != gv0[bit]):
             continue
         idx = 2 * k if new[bit] == 1 else 2 * k + 1
         tr = triggers[idx]

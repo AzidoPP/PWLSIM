@@ -380,8 +380,30 @@ def test_comparator_on_switch_current():
                 assert 'inconsistent instant' in str(e) and 'pk' in str(e), (be, e)
             else:
                 raise AssertionError('%s: the inconsistent instant was accepted' % be)
+    # two comparators whose switches move each other's inputs: v(a) = r / 2 crosses 0.5 V at 2 us ln 2 (r: 1 mA into
+    # 1 nF through 1k + 1k); A closes SA (5 V onto b), B (v(b) > 2.5 V) shorts a.  At the crossing no bit pattern is
+    # consistent ((1,1): v(a) = 0; (1,0): v(b) = 5 V; (0,1): v(b) = 0; (0,0): A due): refused, a bit flipped during the
+    # instant being re-read like any other
+    for be in ('python', 'cpp'):
+        c = P.Circuit()
+        c.I('I1', '0', 'r', 1e-3)
+        c.C('C1', 'r', '0', 1e-9)
+        c.R('R1', 'r', 'a', 1e3)
+        c.R('R2', 'a', '0', 1e3)
+        c.SW('SB', 'a', '0', 1e-3, float('inf'), 'B')
+        c.Comparator('A', 'v(a)', 0.5)
+        c.V('V2', 'p', '0', 5.0)
+        c.SW('SA', 'p', 'b', 1e-3, float('inf'), 'A')
+        c.R('R3', 'b', '0', 1e3)
+        c.Comparator('B', 'v(b)', 2.5)
+        try:
+            P.Simulator(c, 1e-5, {}, backend=be).transient(2e-6, nsamp=2)
+        except P.ChatteringError as e:
+            assert 'inconsistent instant at t = 1.3862943612e-06' in str(e), (be, e)
+        else:
+            raise AssertionError('%s: no consistent bit pattern, accepted' % be)
     print('[PASS] comparator on its own switch current: bit read from its input at the instant, inconsistent instant '
-          'refused, both backends')
+          'refused (also two comparators moving each other), both backends')
 
 
 def test_comparator_resting_on_threshold():
