@@ -313,6 +313,91 @@ def live_half_bridge_against_engine():
     return max(worst.values())
 
 
+def live_capacitor_across_time_varying_sources():
+    """A capacitor straight across a PWL triangle in series with a PULSE of finite edges (and a resistor across them):
+    source_loops removes it and its current is C dV/dt, the piecewise-constant slope of the two tables
+    (_Schematic.source_derivative); PLECS against the closed form C dV/dt and against the engine for v(p), the
+    capacitor current and both source currents over two pulse periods, at instants farther than 1 ns from a corner
+    (the currents step there).  A source with a zero-time edge across the capacitor (an impulse current) and a loop
+    through a controlled source are refused by name."""
+    from tests.xval.plecs import Session
+    from tests.xval.plecs_model import SETTINGS, UnsupportedModel
+    from pwlx import simplis_bridge as B
+    from pwlx.netlist.analysis import simulate
+    for text, culprit in (("V1 p 0 PULSE(0 1 0.5m 0 0 0.2m 1m)\nC1 p 0 1u\nR1 p 0 1k\n.tran 3m", "v1"),
+                          ("V1 x 0 1\nR1 x 0 1k\nE1 p 0 x 0 2\nC1 p 0 1u\n.tran 1m", "e1")):
+        try:
+            build_model(N.elaborate(N.parse(text)), "xv_refused", ("v(p)", "C1.i"), duration=1e-3)
+        except UnsupportedModel as exc:
+            assert culprit in str(exc).lower(), exc
+        else:
+            raise AssertionError(f"not refused: {text!r}")
+    session = Session()
+    ok, note = session.reachable()
+    if not ok:
+        raise Skip(note)
+    stop, cap = 4e-3, 1e-6
+    deck = N.elaborate(N.parse(f"V1 p m PWL(0 0 1m 1 2m -1 3m 0)\nV2 m 0 PULSE(0 2 0.5m 0.2m 0.3m 0.5m 2m)\n"
+                               f"C1 p 0 {cap!r}\nR1 p 0 1k\n.tran {stop!r}"))
+    labels_in = ("v(p)", "C1.i", "V1.i", "V2.i")
+    text, labels = build_model(deck, "xv_cap_varying", labels_in, duration=stop,
+                               settings=dict(SETTINGS, reltol=1e-11, abstol=1e-12))
+    grid = (np.arange(4000) + .5) / 4000 * stop
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "xv_cap_varying.plecs"
+        path.write_text(text, encoding="utf-8")
+        ((t, y),) = session.run(path, list(labels), [{"TimeSpan": stop, "RelTol": 1e-11, "AbsTol": 1e-12,
+                                                       "MaxStep": 1e-6, "OutputTimes": grid.tolist(),
+                                                       "OutputTimesOption": "range"}])
+    corners = np.array([0., .5, .7, 1., 1.2, 1.5, 2., 2.5, 2.7, 3., 3.2, 3.5]) * 1e-3
+    away = np.min(np.abs(t[:, None] - corners[None, :]), axis=1) > 1e-9
+    tri = np.interp(t, [0., 1e-3, 2e-3, 3e-3, stop], [0., 1., -1., 0., 0.])
+    dtri = np.select([t < 1e-3, t < 2e-3, t < 3e-3], [1e3, -2e3, 1e3], 0.)
+    phase = np.mod(t - .5e-3, 2e-3)
+    dpul = np.where(t < .5e-3, 0., np.select([phase < .2e-3, phase < .7e-3, phase < 1e-3], [1e4, 0., -2e4 / 3], 0.))
+    worst = close(y["C1.i"][away], cap * (dtri + dpul)[away], scale=cap * 2e4, tol=1e-9)
+    r = simulate(deck)
+    names = {name.lower(): name for name in r.observations.output_names}
+    for label in labels_in:
+        engine = B.pwl_eval(r, names[label.lower()], t)
+        worst = max(worst, close(y[label][away], engine[away], scale=float(np.max(np.abs(engine))), tol=1e-8))
+    assert np.max(np.abs(y["v(p)"] - tri - np.interp(t, *_pulse_points()))) < 1e-9
+    return worst
+
+
+def open_branch_terminals():
+    """an IGBT with r_off = inf held off (its channel switch writes no component) and its anti-parallel diode
+    conducting: the conduction diode in series with the open channel ends on a node nothing else connects, which PLECS
+    refuses ('unconnected terminals'); the writer holds that node with an ideal switch open by a 0 gate.  Every wire
+    of the model then joins two terminals or more; live: v(c) = -(10 - 1.5) x 0.02 / 10.02 - 1.5 (closed form)."""
+    from tests.xval.plecs import Session
+    deck = N.elaborate(N.parse("V1 in 0 -10\nR1 in c 10\nXq c 0 g igbt vce0=1 rce=.05 roff=inf dvf=1.5 dron=.02\n"
+                               ".pwl_gates g 0\n.tran 1m"))
+    text, labels = build_model(deck, "xv_open_branch", ("v(c)",), duration=1e-3)
+    assert "open_xq_m" in text, text
+    session = Session()
+    ok, note = session.reachable()
+    if not ok:
+        raise Skip(note)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "xv_open_branch.plecs"
+        path.write_text(text, encoding="utf-8")
+        ((t, y),) = session.run(path, list(labels), [{"TimeSpan": 1e-3, "RelTol": 1e-11, "AbsTol": 1e-12}])
+    return close(y["v(c)"][-1], -1.5 - 8.5 * 0.02 / 10.02, scale=1.5, tol=1e-12)
+
+
+def _pulse_points():
+    """corner times and values of PULSE(0 2 0.5m 0.2m 0.3m 0.5m 2m) over 4 ms"""
+    ts, vs = [0., .5e-3], [0., 0.]
+    for k in range(2):
+        a = .5e-3 + 2e-3 * k
+        ts += [a + .2e-3, a + .7e-3, a + 1e-3]
+        vs += [2., 2., 0.]
+        ts.append(a + 2e-3)
+        vs.append(0.)
+    return np.array(ts), np.array(vs)
+
+
 def live_repeating_pwl_cycle_starts():
     """a repeating PWL source (sawtooth, R=0) over 500 cycles: the solver lands on cycle starts computed as
     (k - 1) P + P, where (t - S) / P rounds to just below k; the source's next sample hit must still lie after t
@@ -339,7 +424,8 @@ def live_repeating_pwl_cycle_starts():
 
 TESTS = [stored_model_texts, leakage_branch_law, charge_laws, capacitor_loops_through_sources,
          unreachable_is_a_row_status, machine_wide_lock, live_rc_against_closed_form,
-         live_capacitor_loop_through_source, live_half_bridge_against_engine, live_repeating_pwl_cycle_starts]
+         live_capacitor_loop_through_source, live_half_bridge_against_engine, live_capacitor_across_time_varying_sources,
+         open_branch_terminals, live_repeating_pwl_cycle_starts]
 
 if __name__ == "__main__":
     if "--store" in sys.argv:

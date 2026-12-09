@@ -11,7 +11,9 @@ Vf' = Vf/(1-Ron/Roff), so the total branch characteristic max((v-Vf)/Ron, v/Roff
 diode (reverse recovery) is a gated switch, its forward source and a charge Integrator (_Schematic.charge_diode).
 A capacitor in a loop with DC voltage sources is moved, with its law offset by the source voltages, to the
 source group's reference node (source_loops): the same node voltages and element currents, no capacitor loop through
-a source (PLECS's state-space form has none); the source current readouts add the moved capacitors' currents back.
+a source (PLECS's state-space form has none); the source current readouts add the moved capacitors' currents back.  A
+capacitor straight across a path of sources with a SIN / PWL / PULSE law is removed and its current C(v) dV/dt is a
+signal (_Schematic.source_derivative).
 Laws without PLECS components of the same equations raise UnsupportedModel.
 """
 from collections import defaultdict
@@ -269,6 +271,47 @@ class _Schematic:
                 f"OutputSignal(0,0) = u < 0. ? 0. : {level:.17g} * exp(-({damping:.17g})*u)"
                 f" * ({w:.17g} * cos({w:.17g}*u + ({phase:.17g})) - ({damping:.17g}) * sin({w:.17g}*u + ({phase:.17g})));")
         return self.signal_script(code, declarations="#include <math.h>")
+
+    def source_derivative(self, device, steady):
+        """dV/dt of a DC, SIN, PWL or PULSE card: closed form for SIN, for the tables (pwlx.netlist.sources law) the
+        piecewise-constant slope of each segment as a table with jumps at the corners (table_script); a source jump
+        (equal times, a zero-time edge, a cycle that does not close) has no derivative: UnsupportedModel"""
+        from pwlx.netlist.ngspice import _jump_table
+        from pwlx.netlist.sources import pwl_parts
+        if device.form == "dc":
+            return self.constant(0.)
+        if device.form == "sin":
+            return self.sine_derivative(device, steady)
+
+        def slopes(points, what):
+            out = []
+            for (t0, v0), (t1, v1) in zip(points, points[1:]):
+                if t1 == t0:
+                    if v1 != v0:
+                        raise UnsupportedModel(f"{device.name}: {what} jumps at t = {t0:g} (an impulse current in "
+                                               "the capacitor across it)")
+                    continue
+                s = (v1 - v0) / (t1 - t0)
+                out += [(t0, s), (t1, s)]
+            return out
+        if device.form == "pwl" and pwl_parts(device)[2] is None:
+            times, values, _, delay = pwl_parts(device)
+            table = slopes([(t + delay, v) for t, v in zip(times, values)], "the source")
+            if not table:
+                return self.constant(0.)
+            return self.table_script([], [(table[0][0], 0.)] + table + [(table[-1][0], 0.)], 0., None)
+        if device.form in ("pwl", "pulse"):
+            prefix, cycle, start, per = _jump_table(device, steady)
+            if cycle[-1][1] != cycle[0][1]:
+                raise UnsupportedModel(f"{device.name}: the source cycle jumps from {cycle[-1][1]:g} to "
+                                       f"{cycle[0][1]:g} at its period boundary (an impulse current in the "
+                                       "capacitor across it)")
+            head = slopes(list(prefix) + [(start, cycle[0][1])], "the source") if prefix else []
+            if head:
+                head = [(head[0][0], 0.)] + head
+            body = slopes(cycle, "the source")
+            return self.table_script(head, body, start, per)
+        raise UnsupportedModel(f"{device.name}: no derivative signal of a {device.form!r} source")
 
     def charge_diode(self, p, n, params, name):
         """Charge-state diode (pwlsim D with tau): on, v = vf + ron i in both current directions, while its stored
@@ -550,6 +593,15 @@ class _Schematic:
         return "\n".join([*lines, "    }"])
 
     def emit(self, model_name, duration, settings):
+        # PLECS refuses a terminal that nothing connects ('unconnected terminals'): a node left with one terminal
+        # (the far end of an element in series with an open branch, e.g. a permanently open switch with r_off = inf,
+        # which writes no component) gets an ideal switch to ground held open by a constant 0 gate: no current, the
+        # same network
+        for node, terminals in list(self.nets.items()):
+            if node != "0" and len(terminals) == 1:
+                part = self.branch("Mosfet", node, "0", name=f"open_{node}", params={"Ron": "1", "s_init": 0},
+                                   direction="up")
+                self.control(part, self.constant(0.))
         self.nets["0"].append((self.part("Ground", direction="up"), 1))
         s = settings
         lines = [
@@ -599,12 +651,13 @@ def source_loops(deck):
     voltage and carries no current: it is removed (its voltage readout stays at the original nodes, its current
     readout is 0).  Groups are normalised only where a capacitor loop passes through them (repeated until none
     does), so a deck without such a loop is written unchanged.  A capacitor straight across a path of sources that
-    includes SIN sources holds V(t) = constant + sum of those sources: it is removed as well and its current
-    C(v) dV/dt (the SIN derivative in closed form) becomes its readout and the sources' correction.  A capacitor
-    that would have to move by a time-varying offset (a loop with other capacitors through a SIN source), or a
+    includes SIN / PWL / PULSE sources holds V(t) = constant + sum of those sources: it is removed as well and its
+    current C(v) dV/dt (the SIN derivative in closed form, the piecewise-constant slope of a table) becomes its
+    readout and the sources' correction (a source jump would be an impulse current: refused).  A capacitor
+    that would have to move by a time-varying offset (a loop with other capacitors through such a source), or a
     loop through a controlled source or another time-varying waveform: UnsupportedModel names it.
 
-    Returns dict(moves={cap: (p, n, offset)}, removed={cap}, varying={removed cap: {SIN source: coeff}},
+    Returns dict(moves={cap: (p, n, offset)}, removed={cap}, varying={removed cap: {time-varying source: coeff}},
     corrections={source: [(cap, sign)]}): a moved capacitor is written between p and n with law q(v' + offset); a
     removed capacitor's voltage is constant + sum coeff x V_s(t); source.i(original) = source.i(written) + sum
     sign x cap.i."""
@@ -621,7 +674,7 @@ def source_loops(deck):
         elif d.kind == "a" and function_of(d) == "lsrc" and not p.get("rout", 0.):
             branches.append((d.name, *d.nodes[:2], None))
     caps = [(d.name, *d.nodes[:2]) for d in deck.elements if d.kind in ("c", "cq")]
-    derivable = {d.name for d in deck.elements if d.kind == "v" and d.form in ("dc", "sin")}
+    derivable = {d.name for d in deck.elements if d.kind == "v" and d.form in ("dc", "sin", "pwl", "pulse")}
     empty = dict(moves={}, removed=set(), varying={}, corrections={})
     if not branches or not caps:
         return empty
@@ -746,8 +799,10 @@ def source_loops(deck):
         var = {s: c for s, c in var.items() if c}
         if var and any(s not in derivable for s in var):
             raise UnsupportedModel(f"{name}: capacitor loop through the voltage source(s) "
-                                   f"{', '.join(s for s in var if s not in derivable)} (controlled, or a waveform "
-                                   "other than DC / SIN): its current C dV/dt has no signal in the writer")
+                                   f"{', '.join(s for s in var if s not in derivable)} (controlled by the network, "
+                                   "or a waveform other than DC / SIN / PWL / PULSE): its current C dV/dt is the "
+                                   "derivative of a network quantity, which PLECS has no signal for, and its "
+                                   "documented remedies (eliminate the state; a series resistance) are not exact")
         if p2 == n2:
             plan["removed"].add(name)          # a constant voltage carries no current; V(t) carries C(v) dV/dt
             if not var:
@@ -900,7 +955,7 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
         if name in loops["removed"]:
             if name in currents and name in loops["varying"]:
                 # i = C(v) dV/dt with V = constant + sum coeff x V_s(t) (source_loops)
-                rate = graph.weighted_sum([(graph.sine_derivative(sources[s], steady), c)
+                rate = graph.weighted_sum([(graph.source_derivative(sources[s], steady), c)
                                            for s, c in loops["varying"][name].items()])
                 if kind == "c":
                     graph.current_signals[name] = graph.gain(rate, values[0])
