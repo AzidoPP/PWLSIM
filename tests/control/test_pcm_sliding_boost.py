@@ -7,7 +7,7 @@ the segment: each runs the deck with a comparator hysteresis ladder h = 4, 2, 1,
 Richardson limit h -> 0 is its value, the change of that limit between the last two pairs its bar.  Every quantity
 (end state, window means, peak) passes the acceptance rule (tests.xval.metrics.three_way_verdict: IN / NEAR); the
 two backends agree to 1e-9.  A tool is left out only when it is absent (pwlx.toolpaths, PLECS server not answering);
-with none the test is skipped, with one the engine must lie within ten times that tool's bar.  About 2 minutes.
+with none the test is skipped, with one the engine must lie within ten times that tool's bar.  About 10 seconds.
 
 usage: python -B -m tests.control.test_pcm_sliding_boost
 """
