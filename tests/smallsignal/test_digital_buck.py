@@ -112,6 +112,88 @@ def model(f, every=1):
     return out
 
 
+def circuit_double():
+    """double update: samples and duty writes at the valley and the peak of a triangle carrier (clock T/2); the
+    switch is on while the triangle is below the duty register"""
+    ck = P.Circuit("double update buck")
+    ck.V("Vin", "in", "0", VG)
+    ck.SW("S1", "in", "sw", 0.0, math.inf, "q")
+    ck.SW("S2", "sw", "0", 0.0, math.inf, "qn")
+    ck.L("L1", "sw", "out", L)
+    ck.C("C1", "out", "0", C)
+    ck.R("RL", "out", "0", R)
+    ck.Clock("clk", T/2, duty=0.5)
+    ck.DiscretePID("pi", "%r - v(out)" % VREF, "clk", ts=T/2, kp=KP, ki=KI, lower=0.0, upper=1.0)
+    ck.ZOH("d", "pi.y0", "clk")
+    ck.Carrier("tri", P.Triangle(0.0, 1.0, T))
+    ck.Comparator("q", "d.y0", "tri")
+    ck.Logic("qn", "not", ["q"])
+    return ck
+
+
+def _half_step(mono, gamma, kts):
+    """sampled map of half a period over the left limits [x; I; e_prev; y; d]; the duty is y(t-) plus the injection,
+    the second column (the duty register takes the same value)"""
+    M = np.zeros((6, 6))
+    N = np.zeros(6)
+    M[:2, :2], M[:2, 4], N[:2] = mono, gamma, gamma
+    M[2, :2], M[2, 2] = -kts*c, 1.
+    M[3, :2] = -c
+    M[4, :2], M[4, 2] = -(KP + kts)*c, 1.
+    M[5, 4], N[5] = 1., 1.
+    return M, N
+
+
+def double_update(da, db, f):
+    """lifted closed form over one switching period: multipliers, the PI equilibrium residual and the component at f
+    of the duty-register samples per unit injection at both writes"""
+    half = expm(A*T/2)
+    ga = expm(A*(1 - da)*T/2) @ B*VG*T/2          # falling edge at da T/2
+    gb = expm(A*db*T/2) @ B*VG*T/2                # rising edge at T - db T/2
+    Ma, Na = _half_step(half, ga, KI*T/2)
+    Mb, Nb = _half_step(half, gb, KI*T/2)
+    # periodic orbit at these duties: x(T/2), x(T) from the closed form; the PI equations of the two samples
+    on = lambda h: _on_integral(h).real*VG
+    step_a = lambda x: half @ x + expm(A*(1 - da)*T/2) @ on(da*T/2)
+    step_b = lambda x: expm(A*db*T/2) @ (expm(A*(1 - db)*T/2) @ x) + on(db*T/2)
+    mono = (expm(A*T/2) @ expm(A*T/2))
+    forced = step_b(step_a(np.zeros(2)))
+    x0 = np.linalg.solve(np.eye(2) - mono, forced)
+    e0, e1 = VREF - c @ x0, VREF - c @ step_a(x0)
+    out = {"multipliers": np.linalg.eigvals(Mb @ Ma), "integral": e0 + e1, "x0": x0}
+    s = 2j*np.pi*np.asarray(f, float)
+    zt = np.exp(s*T)
+    resp = []
+    for sk, zk in zip(np.atleast_1d(s), np.atleast_1d(zt)):
+        h = np.exp(sk*T/2)
+        chi0 = np.linalg.solve(zk*np.eye(6) - Mb @ Ma, Mb @ Na + Nb*h)
+        chi1 = Ma @ chi0 + Na
+        resp.append(.5*((chi0[4] + 1) + (chi1[4] + h)/h))
+    out["L"] = 1/np.array(resp) - 1
+    return out
+
+
+def test_double_update():
+    worst = 0.
+    f = np.array([60., 2500., 17000.])
+    for be in BACKENDS:
+        sim = P.Simulator(circuit_double(), T, {}, backend=be)
+        sim.bisect_rtol = 1e-14
+        op = sim.steady_state(tol=1e-12)
+        names = sim.net.x_names
+        # the duty registers of the two half periods: written at 0 (right limit x0) and at T/2 (left limit x1)
+        da, db = op.x0[names.index("d.y0")], op.x1[names.index("d.y0")]
+        ref = double_update(da, db, f)
+        assert abs(ref["integral"]) < 1e-10, ref["integral"]
+        worst = max(worst, relative(op.x1[[names.index("L1.i"), names.index("C1.v")]], ref["x0"]))
+        got = _nonzero(floquet(op).multipliers)
+        worst = max(worst, relative(got, _nonzero(ref["multipliers"])))
+        lin = linearize(op, {"digital": Register("d.y0")}, {"out": "v(out)"})
+        assert lin.registers["d.y0"] == 2, lin.registers
+        worst = max(worst, relative(lin.digital_loop_gain("digital", f), ref["L"]))
+    return worst, 1e-9
+
+
 def _nonzero(values):
     values = np.asarray(values, complex)
     return np.sort_complex(values[abs(values) > 1e-7])

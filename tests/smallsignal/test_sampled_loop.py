@@ -20,12 +20,14 @@ T, TAU, KP, KI = 1e-4, 3e-4, 0.4, 2000.0
 BACKENDS = ("python", "cpp")
 
 
-def circuit(delay, ratio=1.0):
+def circuit(delay, ratio=1.0, fraction=0.0):
+    """delay: one sample of computation delay (a ZOH on the controller clock reads the PID output before the PID
+    writes); fraction: the PID output written fraction T after its sample instead"""
     c = P.Circuit("sampled pi")
     c.V("Vr", "ref", "0", 0.5)
     c.R("Rr", "ref", "0", 1.0)
     c.Clock("clk", T*ratio)
-    c.DiscretePID("pi", "v(ref) - v(sense)", "clk", ts=T*ratio, kp=KP, ki=KI, antiwindup="none")
+    c.DiscretePID("pi", "v(ref) - v(sense)", "clk", ts=T*ratio, kp=KP, ki=KI, antiwindup="none", delay=fraction*T)
     held = "pi.y0"
     if delay:
         c.ZOH("d", "pi.y0", "clk")
@@ -120,6 +122,131 @@ def test_reference_sidebands():
             ref = C_z*(1/(1 + sk*TAU))*(1 - np.exp(-sk*T))/sk/T/(1 + L)
             worst = max(worst, relative(h[..., 0, 0], ref))
     return worst, 1e-9
+
+
+def test_fractional_delay():
+    """computation delay delta T: the register that drives the plant is written delta T after the sample.
+    P_delta(z) = ((1 - c) z + c - a) / (z (z - a)), c = exp(-(1 - delta) T / tau) (modified z-transform of the held
+    first-order response); analog injection: P0 carries exp(-s delta T)"""
+    delta = 0.3
+    f = np.array([3.0, 700.0, 4900.0])
+    s = 2j*np.pi*f
+    z = np.exp(s*T)
+    a, cc = math.exp(-T/TAU), math.exp(-(1 - delta)*T/TAU)
+    Cz = KP + KI*T*z/(z - 1)
+    L = Cz*((1 - cc)*z + cc - a)/(z*(z - a))
+    P0 = Cz*np.exp(-s*delta*T)*(1 - np.exp(-s*T))/s/(1 + s*TAU)/T
+    roots = np.roots(np.polyadd(np.polymul(np.polymul([1, 0], [1, -a]), [1, -1]),
+                                np.polymul([1 - cc, cc - a], [KP + KI*T, -KP])))
+    worst = 0.
+    for be in BACKENDS:
+        sim = P.Simulator(circuit(0, fraction=delta), T, {}, backend=be)
+        orbit = sim.steady_state(tol=1e-12)
+        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), np.sort_complex(roots)))
+        model = linearize(orbit, {"digital": Register("pi.y0"), "analog": Source("Vi")},
+                          {"out": "v(out)", "sense": "v(sense)"})
+        worst = max(worst, relative(model.digital_loop_gain("digital", f), L))
+        probe = Injection("analog", returned="out", driven="sense")
+        worst = max(worst, relative(model.loop_gain(probe, f), P0/(1 + L - P0)))
+    return worst, 1e-9
+
+
+def test_two_samples_per_orbit():
+    """the controller clock at half the orbit period: two writes per orbit, the orbit map is the square of the sample
+    map, the register samples give the z-domain loop gain at the sample period"""
+    f = np.array([3.0, 700.0, 4900.0])
+    worst = 0.
+    for be in BACKENDS:
+        orbit = _orbit(be, 1, 0.5)
+        ref = np.sort_complex(characteristic_roots(1, T/2)**2)
+        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), ref))
+        model = linearize(orbit, {"digital": Register("d.y0"), "ref": Source("Vr")}, {"out": "v(out)"})
+        assert model.registers["d.y0"] == 2
+        L, _, reference = closed_form(f, 1, T/2)
+        worst = max(worst, relative(model.digital_loop_gain("digital", f), L))
+        worst = max(worst, relative(model.transfer("ref", "out", f), reference))
+    return worst, 1e-9
+
+
+def test_saturated_and_quantized():
+    """zero-gain registers: a PID held on its output limit (tracking anti-windup) and a quantizer inside one step
+    return a zero digital loop gain and the open-loop multipliers; a quantizer input on a decision level is refused
+    (its derivative is one-sided)"""
+    from pwlx.smallsignal import OneSidedWriteError
+    f = np.array([70.0, 2100.0])
+    a = math.exp(-T/TAU)
+    worst = 0.
+    for be in BACKENDS:
+        c = P.Circuit("saturated")
+        c.V("Vr", "ref", "0", 0.5)
+        c.R("Rr", "ref", "0", 1.0)
+        c.Clock("clk", T)
+        c.DiscretePID("pi", "v(ref) - v(out)", "clk", ts=T, kp=KP, ki=KI, upper=0.3, antiwindup="track")
+        c.E("Eu", "u", "0", "pi.y0")
+        c.R("R", "u", "out", 1.0)
+        c.C("C", "out", "0", TAU)
+        orbit = P.Simulator(c, T, {}, backend=be).steady_state(tol=1e-12)
+        model = linearize(orbit, {"digital": Register("pi.y0")}, {"out": "v(out)"})
+        worst = max(worst, float(np.max(abs(model.digital_loop_gain("digital", f)))))
+        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), [a]))
+        q = P.Circuit("quantized")
+        q.V("Vr", "ref", "0", 0.5)
+        q.R("Rr", "ref", "0", 1.0)
+        q.Clock("clk", T)
+        q.Quantizer("adc", "v(ref) + 0.03", "clk", 0.25)
+        q.E("Eu", "u", "0", "adc.y0")
+        q.R("R", "u", "out", 1.0)
+        q.C("C", "out", "0", TAU)
+        orbit = P.Simulator(q, T, {}, backend=be).steady_state(tol=1e-12)
+        model = linearize(orbit, {"digital": Register("adc.y0"), "ref": Source("Vr")}, {"out": "v(out)"})
+        worst = max(worst, float(np.max(abs(model.transfer("ref", "out", f)))))
+        q.set("Vr", 0.5 - 0.03 + 0.125)            # the sampled input on the decision level between 0.5 and 0.75
+        orbit = P.Simulator(q, T, {}, backend=be).steady_state(tol=1e-12)
+        try:
+            linearize(orbit, {"ref": Source("Vr")}, {"out": "v(out)"})
+            raise AssertionError("a quantizer input on a decision level must be refused")
+        except OneSidedWriteError:
+            pass
+    return worst, 1e-12
+
+
+def test_comparator_clocked_write():
+    """a register written at a comparator crossing (a moving instant): the reset-map saltation (R f- - f+) dtau
+    against central differences of the engine's period map and against the engine's own monodromy"""
+    from pwlx.smallsignal._engine_access import initial_vector
+    worst = 0.
+    for be in BACKENDS:
+        c = P.Circuit("crossing sampler")
+        c.Carrier("car", P.Sawtooth(0.0, 1.0, T))
+        c.Comparator("cmp", "car", "v(out)")
+        c.ZOH("h", "0.9 - 0.6*v(out)", "cmp")
+        c.E("Eu", "u", "0", "h.y0")
+        c.R("R", "u", "out", 1.0)
+        c.C("C", "out", "0", TAU)
+        sim = P.Simulator(c, T, {}, backend=be)
+        sim.bisect_rtol = 1e-14
+        orbit = sim.steady_state(tol=1e-12)
+        n = len(orbit.x0)
+        model = linearize(orbit, {"digital": Register("h.y0")}, {"out": "v(out)"})
+        M, J0 = model.sampled().A[:n, :n], model.intervals[-1].J[:n, :n]
+        x0 = initial_vector(orbit)[:n]
+        gv = [orbit.info["gv0"][g] for g in sim.net.gate_names]
+        cols = [i for i in range(n) if sim.net.x_kind[i] != "G"]
+
+        def end(x):
+            return sim.replay(x, 0.0, orbit.span, orbit.key_start, gv0=gv,
+                              pending0=sim.pending_actions(orbit.info["pending"]),
+                              suppress0=sim.suppressed_guards(orbit.info["suppress"]))["x"]
+        fd = np.zeros((n, n))
+        for i in cols:
+            h = 1e-6*max(1., abs(x0[i]))
+            e = np.zeros(n)
+            e[i] = h
+            fd[:, i] = (end(x0 + e) - end(x0 - e))/(2*h)
+        ix = np.ix_(cols, cols)
+        worst = max(worst, relative((M @ J0)[ix], (J0 @ fd)[ix]))
+        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), _nonzero(model.sampled().poles)))
+    return worst, 1e-6
 
 
 if __name__ == "__main__":
