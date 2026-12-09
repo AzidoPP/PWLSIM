@@ -61,6 +61,32 @@ case. External tool locations (ngspice, SIMPLIS, PLECS) come from `pwlx.toolpath
 JSON file named by `PWLSIM_TOOLS_CONFIG`, else `tools.local.json` at the source tree root (copy
 `tools.local.example.json`), then PATH; a missing tool is a named, counted SKIP.
 
+### Performance: benchmark set and gate
+
+`tools/bench.py` runs transients and steady states of the main circuit classes (hard-switched buck / boost in CCM and
+DCM, peak-current control with and without sliding, resonant LCC / LLC with rectifiers, a Cockcroft-Walton
+multiplier, a sampled-data PI loop, segment elements, an autonomous hysteretic converter, frequency / load ladders and
+a continuation) on both backends.  Each case reports its process CPU time and its work counts: `runs` (propagated
+runs of any kind), `events`, `configs` (configurations built), `propagators` (interval propagator sets built) and of
+the periodic solves `newton` (Newton and local Newton steps), `periods` (plain periods of the time evolution and of
+transient blocks), `local` (local Newton attempts), `classify` (runs of the stability classification).  The counts
+are deterministic on one platform; CPU time depends on the machine and its load.
+
+~~~sh
+python -B -m tools.bench list                                    # the cases and their classes
+python -B -m tools.bench run --backend both --out out/bench.jsonl # one line per case and backend
+python -B -m tools.bench pair --a <tree> --b <tree> --pairs 6 --core 3 --out out/pair   # two engines interleaved
+python -B -m tools.bench gate                                    # counts against tools/bench_baseline.json
+python -B -m tests.tools.test_bench_gate                         # the same as a test
+~~~
+
+`pair` runs one child process per arm and pair, alternating the order of the arms, pinned to one core with `--core`
+(taskset, Linux); it prints per case the median CPU ratio b / a with its distribution-free 95 % interval
+(`tools/paired_stats.py`, at least six pairs) and every count that differs.  `gate` fails when a count differs from the
+stored baseline of this platform (every case on the C++ backend, the quick cases on the Python backend, `--full` all of
+them); it reports the CPU time as the ratio to the baseline's and the spread of `--repeat` runs without judging it.
+`--write` stores the current counts as the baseline (a change of the work the engine does, stated in its commit).
+
 ## Backend selection
 
 `Simulator(backend=...)`, `pwlsim.set_backend()`, else `PWLSIM_BACKEND` (`auto`, `cpp`, `python`), else

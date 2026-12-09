@@ -1201,7 +1201,8 @@ class Simulator:
         'neutral' | 'unstable' | 'grazing', mu_top, bound, held[, sides, probe]); info['orbit_search'] = dict(route,
         orbit, left (the orbits left: mu_max, mu_top, x0 at the shooting origin, stability), met, grazing,
         grazing_orbits, side (+1 / -1 of the displacement, 0 without), evolve_periods, local_attempts,
-        local_steps).
+        local_steps, classify_runs (runs of the stability classification), border_candidates (borders from the orbits'
+        records), border_screened (those no probe can reach: not probed)).
 
         Convergence test: besides the period residual r = max_i |F_i| / scale_i, F = x(T) - x(0)
         (accumulated from the exact sub-step increments, so that it is accurate also along slow
