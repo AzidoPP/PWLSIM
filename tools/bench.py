@@ -243,7 +243,7 @@ def buck_boundary_ladder(P, be):
     return sim, res, dict(v_out=[r.avg("v(o)") for r in res])
 
 
-@case("peak-current control", quick=True)
+@case("peak-current control")
 def pcm_newton_unstable(P, be):
     """latch peak-current buck without slope compensation at duty 0.6 / 0.7 (period-1 orbit unstable): route 'newton'
     with orbit='any' (the period-1 orbit) and nper=2 (the period-2 orbit), cold"""
