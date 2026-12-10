@@ -49,12 +49,14 @@ Python path taken.
   network every run uses (the configuration rows of `mna.configuration_matrices` / `configuration_flow`), so every
   element has its AC: passives, coupled groups (without the inverse inductance matrix), ideal transformers, E / G / F /
   H, LTI / TF / Integrator blocks, segment elements and mode blocks in the configuration's segment / mode.  The
-  descriptor pencil (s E + P0) z = B U over [states; MNA unknowns] is solved at every frequency (equilibrated sparse
-  LU, iterative refinement with exact residuals: each phasor to the rounding of the stored system's solution); loops
+  descriptor pencil (s E + P0) z = B U over [states; MNA unknowns] is solved at every frequency (equilibrated LU,
+  iterative refinement with exact residuals: each phasor to the rounding of the stored system's solution); loops
   of capacitors / voltage sources, cut-sets and improper responses (j w C U) are rows of it.  Floating node groups
   are found from the stamps' structure, conserved quantities at s = 0 (a capacitor-isolated node, an inductor loop,
   an integrator) from the structural rank of P0; their rows border the pencil, so f near 0 keeps its digits and
-  f = 0 is the limit s -> 0.  The configuration comes from an operating point (`operating_point=` a Result of one
+  f = 0 is the limit s -> 0.  The compiled network (per structural version of the circuit) and each configuration's
+  pencil, pins, conserved quantities, sparsity pattern and column order are kept and reused by every later call and
+  frequency.  The configuration comes from an operating point (`operating_point=` a Result of one
   configuration, or `key=`), else switches / diodes off, CQ at their bias, mode blocks from their initial state;
   `states=` / `bias=` / `replace=` adjust it; a CQ takes the incremental capacitance at its voltage (the mean of
   the two slopes at a breakpoint).  Refused: a switching orbit as operating point, a pole at f = 0 that the drive
@@ -180,7 +182,8 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | AC floating groups / conserved quantities | ac.py `_floating`, `_conserved`, `_structural_rank` | structure: exactly opposite stamp pairs, a maximum matching of rows to columns | which node groups are pinned; how many quantities P0 conserves at s = 0 | pins; f = 0 limit / refusal | arith |
 | AC zero tests | ac.py `_zero_sum`, excitation of conserved quantities, pin current | N eps x the absolute sum of the terms | a row sum over a group vanishes; an input excites a conserved quantity; a pin carries current | grouping, refusal of a pole at f = 0 / unbalanced injection | arith |
 | AC refinement stop | ac.py `_refined_solve` | every correction within one unit in the last place of its component; corrections that stop halving above eps max abs(y) | iterative refinement with exact residuals (Dekker products, Rump extraction) | rounding of the phasors; refusal of a pencil singular to working precision (eps cond >= 1/2) | arith |
-| AC batch size `CHUNK_ENTRIES` | ac.py | 2^16 (frequencies x nonzero matrix entries) | frequencies solved per batch | memory only | budget |
+| AC batch size `CHUNK_ENTRIES` | ac.py | 2^16 (frequencies x nonzero entries, sparse form; frequencies x N^2, dense form) | frequencies solved per batch | memory only | budget |
+| AC dense / sparse form `DENSE_UNKNOWNS` | ac.py | 64 unknowns of the pencil | dense form (batched inverse of every frequency's matrix in one LAPACK call) up to it, sparse form (SuperLU per frequency, the configuration's column order kept) above: the measured cost per frequency of a 1000-point sweep (RLC ladders, one core) crosses between 63 and 73 unknowns (dense / sparse in us: 43 unknowns 307 / 434, 63: 630 / 663, 73: 1563 / 810, 83: 884 / 655, 123: 2124 / 1141; a second run 43: 488 / 760, 63: 1051 / 1118) | time only; both forms pass the same tests | budget |
 | quantizer level limits | discrete.py `Quantizer` | 1e-12 (of a step) slack when the limits are turned into level indices; +-2^62 without a limit | the lowest / highest quantization level inside [lower, upper] | levels exactly on a limit | tol |
 
 Not listed: constants of result.py / result.cpp (extrema mesh, Fourier, refine thresholds), record.cpp, kernels

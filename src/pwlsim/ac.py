@@ -14,14 +14,17 @@ configuration is the descriptor system
 
 and the phasors at s = j w solve the pencil (s E + P0) z = B U, E = [I 0; 0 0], P0 = [-Ddir_x -Dsel; -Sx G] (a
 coupled group's rows are L x' = Vm w, E holding L: no inverse inductance matrix).  The pencil is solved at every
-frequency (row and column equilibration by powers of two, sparse LU with partial pivoting, iterative refinement with
-exactly computed residuals until every component is converged), not reduced once to a Hessenberg / Schur form: the
+frequency (row and column equilibration by powers of two, LU with partial pivoting - dense and batched over the
+frequencies, or sparse with the configuration's column order kept, _Solver -, iterative refinement with exactly
+computed residuals until every component is converged), not reduced once to a Hessenberg / Schur form: the
 MNA rows mix units over many decades and their relative size changes with the frequency, so one fixed reduction keeps
 only a normwise backward error of the whole pencil, while the refined solve per frequency gives each phasor to the
 rounding of the exact solution of the stored system (a small current that is the difference of two large ones, as at
 the resonance of a parallel tank, keeps its digits).  E is singular (algebraic rows): loops of capacitors / voltage
 sources, cut-sets of inductors / current sources, ideal transformers and improper responses (the current of a
-capacitor across a driven source, j w C U) are rows of the regular pencil, no reduction is needed for w > 0.
+capacitor across a driven source, j w C U) are rows of the regular pencil, no reduction is needed for w > 0.  The
+compiled network (per structural version of the circuit, _compiled) and every configuration's frequency-independent
+data (_Structure: pencil, pins, conserved quantities, pattern, column order) are built once and reused.
 
 Removed from the pencil: the generator states of time-varying sources and carriers (independent waveforms: no
 small-signal part; a drive of such a source perturbs its offset).  A tracking rate limiter's state equals its input
@@ -46,6 +49,7 @@ its rounding: an integrator, an inductor across a source) is a pole at s = 0: th
 at f = 0.
 """
 import math
+import weakref
 from types import MappingProxyType
 
 import numpy as np
@@ -61,6 +65,8 @@ from .netlist import Circuit, _El, parse_linear_terms
 from .segments import CLAMP, RATE, clamp_mode
 from . import validate as V
 
+DENSE_UNKNOWNS = 64           # (budget) the dense form up to this many unknowns of the pencil: the measured
+                              # per-frequency cost of the two forms crosses between 63 and 73 (docs/reference.md)
 CHUNK_ENTRIES = 1 << 16       # matrix entries of one batch of frequencies (frequencies x nonzero entries;
                               # the exact residual holds about 20 real arrays of 4 x that size)
 
@@ -106,6 +112,7 @@ class _AnalysisNetwork(object):
     discrete and carrier lists)"""
 
     def __init__(self, ckt, elements):
+        self.version = ckt.version
         self._els = elements
         self._blocks = list(ckt.blocks)
         self._discrete = list(getattr(ckt, '_discrete', ()))
@@ -117,7 +124,7 @@ class _AnalysisNetwork(object):
         return list(self._els)
 
     def compilation_inputs(self):
-        return 0, list(self._els), MappingProxyType(self._byname)
+        return self.version, list(self._els), MappingProxyType(self._byname)
 
 
 def _replacement(nm, e, rep, kgroup):
@@ -368,8 +375,7 @@ def _conserved(P, E):
     k = N - _structural_rank(P != 0)
     if k == 0:
         return None
-    pattern = _Pattern((P != 0) | (E != 0))
-    _, dr, dc, _ = _equilibrated(pattern, P[pattern.rows, pattern.cols][None, :].astype(complex))
+    _, dr, dc, _ = _Solver(P, E).equilibrated(_Pattern(P, E).values(np.zeros(1)))
     U, _, _ = np.linalg.svd(P * dr[0][:, None] * dc[0][None, :])
     return U[:, N - k:] * dr[0][:, None]
 
@@ -466,124 +472,193 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
     named, voltage = _operating_key(operating_point, key)
     if named is not None:
         named = _named_key(els, ckt.blocks, named)
-    net = CompiledNetwork(_network(ckt, els, replace, vac))
+    work = dict(frequencies=len(f), compiled=0, structures=0, factorizations=0, residuals=0)
+    net = _compiled(ckt, els, replace, vac, work)
     held = sorted({net.x_el[i].name for i in range(net.n) if net.x_kind[i] == 'H'})
     if held:
         raise PWLError('ac_analysis: sampled blocks %s: their small-signal response is a sampled-data (z-domain) '
                        'one, not a phasor of one configuration' % held)
     cfg, slopes = _configuration(net, named, states, bias, byname, voltage)
-    _tracking_check(net, cfg)
-    P0, E, Bm, keep = _pencil(net, cfg, slopes)
-    nk, N = len(keep), P0.shape[0]
+    st = _structure(net, cfg, slopes, work)
     # the drive vector over the input columns (one row per frequency)
     nf = len(f)
     U = np.zeros((nf, net.m), complex)
     for nm, amp in sources.items():
         U[:, net.ui[nm]] = np.broadcast_to(np.asarray(amp, complex), (nf,))
-    b = U @ Bm.T
-    tol = N * MACHINE_EPSILON
-    groups = _floating(P0, nk, net.nn, tol)
-    pins = [nk + S[0] for S in groups]
-    free = np.setdiff1d(np.arange(N), pins)
-    owners = [('state', net.x_names[i]) for i in keep] + list(net.row_owner)
-    Z = np.zeros((nf, N), complex)
     om = 2.0 * math.pi * f
-    Pf = P0[np.ix_(free, free)]
-    Ef = E[np.ix_(free, free)]
-    bf = b[:, free]
-    owners = [owners[j] for j in free]
-    if len(free) and _structural_rank((Pf != 0) | (Ef != 0)) < len(free):
-        # singular at every s (no s E term can fill it): a loop of voltage sources / windings, a cut-set of current
-        # sources with no unique solution
-        raise PWLError(SINGULAR % f[0])
-    Y = _conserved(Pf, Ef) if len(free) else None
-    if Y is not None:
-        # a conserved quantity y^T E z (y^T P0 = 0) obeys s y^T E z = y^T b exactly: the rows Y^T E z = Y^T b / s
-        # border the pencil, which stays regular down to s = 0; the drive excites a conserved quantity when Y^T b is
-        # beyond its rounding (a pole at s = 0, refused at f = 0), else Y^T b is 0
-        k, Nf = Y.shape[1], len(free)
-        Pa = np.zeros((Nf + k, Nf + k))
-        Pa[:Nf, :Nf] = Pf
-        Pa[:Nf, Nf:] = Y
-        Pa[Nf:, :Nf] = Y.T @ Ef
-        Ea = np.zeros_like(Pa)
-        Ea[:Nf, :Nf] = Ef
-        owners = owners + [('conserved', j) for j in range(k)]
-        # whether a driven input excites the conserved quantities: the bordered system at s = 0 with Y^T E z = 0
-        # solves P0 z + Y mu = b; the input excites them when Y mu exceeds the rounding of that equation,
-        # N eps (|P0| |z| + |b|) (else b is in the range of P0 and Y^T b is rounding)
+    Z = np.zeros((nf, st.N), complex)
+    if len(st.free):
         driven = [j for j in range(net.m) if np.any(U[:, j] != 0.0)]
-        Bd = Bm[np.ix_(free, driven)].T.astype(complex)
-        try:
-            zd = _solve_batch(Pa, Ea, np.zeros(len(driven)), np.hstack([Bd, np.zeros((len(driven), k))]),
-                              np.zeros(len(driven)), owners)
-            excited = np.any(np.abs(zd[:, Nf:] @ Y.T) > tol * (np.abs(zd[:, :Nf]) @ np.abs(Pf).T + np.abs(Bd)),
-                             axis=1)
-        except PWLError:
-            # the bordered pencil is singular at s = 0 (a multiple pole there): no limit, every input counts
-            if np.any(om == 0.0):
-                raise PWLError('ac_analysis: f = 0 is a multiple pole of the network in this configuration (the '
-                               'limit s -> 0 does not exist); analyse at f > 0') from None
-            excited = np.ones(len(driven), dtype=bool)
-        yb = U[:, driven] @ np.where(excited[:, None], Bd @ Y, 0.0)
-        if np.any((np.abs(yb) > 0).any(axis=1) & (om == 0.0)):
-            raise PWLError('ac_analysis: f = 0 is a pole of the response (the drive excites a quantity the network '
-                           'conserves at s = 0: an integrator, an inductor across a voltage source, a capacitor in '
-                           'series with a current source ...); analyse at f > 0')
-        Pf, Ef = Pa, Ea
-        bf = np.hstack([bf, yb / np.where(om == 0.0, 1.0, 1j * om)[:, None]])
-    step = max(1, CHUNK_ENTRIES // max(1, int(np.count_nonzero((Pf != 0) | (Ef != 0)))))
-    for c0 in range(0, nf if len(free) else 0, step):
-        idx = np.arange(c0, min(nf, c0 + step))
-        Z[np.ix_(idx, free)] = _solve_batch(Pf, Ef, om[idx], bf[idx], f[idx], owners)[:, :len(free)]
+        bf = U[:, driven] @ st.B[:, driven].T
+        if st.Y is not None:
+            # the conserved quantities' rows Y^T E z = Y^T B U / s (module docstring), the inputs that excite them
+            yb = U[:, driven] @ np.array([st.excitation(j, f, om, work) for j in driven]).reshape(len(driven), -1)
+            if np.any((np.abs(yb) > 0).any(axis=1) & (om == 0.0)):
+                raise PWLError('ac_analysis: f = 0 is a pole of the response (the drive excites a quantity the network '
+                               'conserves at s = 0: an integrator, an inductor across a voltage source, a capacitor '
+                               'in series with a current source ...); analyse at f > 0')
+            bf = np.hstack([bf, yb / np.where(om == 0.0, 1.0, 1j * om)[:, None]])
+        step = st.batch
+        for c0 in range(0, nf, step):
+            idx = np.arange(c0, min(nf, c0 + step))
+            Z[np.ix_(idx, st.free)] = st.solver.solve(om[idx], bf[idx], f[idx], work)[:, :len(st.free)]
+    b = U @ st.Bfull.T
+    tol = st.N * MACHINE_EPSILON
     # a pinned group exchanges no current with the rest: the residual of its KCL rows is the pin's current
-    for S, p in zip(groups, pins):
-        rows = [nk + i for i in S]
-        res = Z @ P0[rows].T - b[:, rows]
-        scale = np.abs(Z) @ np.abs(P0[rows]).T + np.abs(b[:, rows])
+    for S in st.groups:
+        rows = [st.nk + i for i in S]
+        res = Z @ st.P0[rows].T - b[:, rows]
+        scale = np.abs(Z) @ np.abs(st.P0[rows]).T + np.abs(b[:, rows])
         bad = np.flatnonzero(np.abs(res.sum(axis=1)) > tol * scale.sum(axis=1))
         if len(bad):
             raise PWLError('ac_analysis: unbalanced current injection into floating node group %s at f = %g Hz'
                            % ([net.nodes[i] for i in S], f[bad[0]]))
-    res = ACResult(f, net, cfg, keep, Z, U)
-    res.floating = [[net.nodes[i] for i in S] for S in groups]
+    res = ACResult(f, net, cfg, st.keep, Z, U)
+    res.floating = [[net.nodes[i] for i in S] for S in st.groups]
+    res.work = work
     return res
+
+
+_NETWORKS = weakref.WeakKeyDictionary()        # circuit -> {variant: compiled network of its current version}
+
+
+def _compiled(ckt, els, replace, vac, work):
+    """the compiled network of the circuit (with the replacements and node-pair sources), compiled again only when
+    the circuit's structural version changes (as Simulator recompiles); its per-configuration data live in its
+    factor entries (net.sd_cache, keyed by the switch / diode states, as the transient's LU and reduction structure)"""
+    variant = (tuple(sorted((nm, repr(rep)) for nm, rep in replace.items())),
+               tuple((n1, n2) for (_, n1, n2, _) in vac))
+    nets = _NETWORKS.setdefault(ckt, {})
+    net = nets.get(variant)
+    if net is None or net.version != ckt.version:
+        net = nets[variant] = CompiledNetwork(_network(ckt, els, replace, vac))
+        work['compiled'] += 1
+    return net
+
+
+def _structure(net, key, slopes, work):
+    """the frequency-independent data of configuration key (cached in the network's factor entries)"""
+    entry = net.sd_cache.setdefault(tuple(int(v) for v in key[:net.nsw + net.nd]), {}).setdefault('ac', {})
+    ident = (tuple(key), slopes.tobytes())
+    st = entry.get(ident)
+    if st is None:
+        st = entry[ident] = _Structure(net, key, slopes)
+        work['structures'] += 1
+    return st
+
+
+class _Structure(object):
+    """pencil, pins, conserved quantities and solver of one configuration (frequency independent)"""
+
+    def __init__(self, net, key, slopes):
+        _tracking_check(net, key)
+        P0, E, B, keep = _pencil(net, key, slopes)
+        nk, N = len(keep), P0.shape[0]
+        self.keep, self.nk, self.N, self.P0, self.Bfull = keep, nk, N, P0, B
+        self.groups = _floating(P0, nk, net.nn, N * MACHINE_EPSILON)
+        free = np.setdiff1d(np.arange(N), [nk + S[0] for S in self.groups])
+        self.free = free
+        Pf, Ef = P0[np.ix_(free, free)], E[np.ix_(free, free)]
+        self.Pf, self.B = Pf, B[free]
+        self.Y = None
+        if len(free):
+            if _structural_rank((Pf != 0) | (Ef != 0)) < len(free):
+                # singular at every s (no s E term can fill it): a loop of voltage sources / windings, a cut-set of
+                # current sources with no unique solution
+                raise PWLError(SINGULAR_ALWAYS)
+            self.Y = _conserved(Pf, Ef)
+        if self.Y is not None:
+            k, Nf = self.Y.shape[1], len(free)
+            Pa = np.zeros((Nf + k, Nf + k))
+            Pa[:Nf, :Nf] = Pf
+            Pa[:Nf, Nf:] = self.Y
+            Pa[Nf:, :Nf] = self.Y.T @ Ef
+            Ea = np.zeros_like(Pa)
+            Ea[:Nf, :Nf] = Ef
+            Pf, Ef = Pa, Ea
+        self.solver = _Solver(Pf, Ef)
+        cost = Pf.shape[0] ** 2 if self.solver.dense else len(self.solver.pattern.rows)
+        self.batch = max(1, CHUNK_ENTRIES // max(1, cost))
+        self._excited = {}
+
+    def excitation(self, j, f, om, work):
+        """Y^T b_j of input column j when it excites the conserved quantities, else 0: the bordered system at s = 0
+        with Y^T E z = 0 solves P0 z + Y mu = b_j; the input excites them when Y mu exceeds the rounding of that
+        equation, N eps (|P0| |z| + |b_j|) (else b_j is in the range of P0 and Y^T b_j is rounding)"""
+        if j not in self._excited:
+            Nf = len(self.free)
+            bj = self.B[:, j].astype(complex)
+            try:
+                z = self.solver.solve(np.zeros(1), np.r_[bj, np.zeros(self.Y.shape[1])][None, :], np.zeros(1),
+                                      work)[0]
+                excited = np.any(np.abs(self.Y @ z[Nf:]) > self.N * MACHINE_EPSILON *
+                                 (np.abs(self.Pf) @ np.abs(z[:Nf]) + np.abs(bj)))
+            except PWLError:
+                # the bordered pencil is singular at s = 0 (a multiple pole there): no limit, every input counts
+                excited = None
+            self._excited[j] = (excited, bj @ self.Y)
+        excited, yb = self._excited[j]
+        if excited is None:
+            if np.any(om == 0.0):
+                raise PWLError('ac_analysis: f = 0 is a multiple pole of the network in this configuration (the '
+                               'limit s -> 0 does not exist); analyse at f > 0')
+            return yb
+        return yb if excited else np.zeros_like(yb)
 
 
 SPLIT = 134217729.0          # 2^27 + 1: Dekker's split of a double into two halves of 26 bits (exact products)
 
 
-def _two_product(a, x):
-    """p + e = a x exactly (Dekker): p = fl(a x)"""
-    p = a * x
+def _split(a):
+    """a = hi + lo exactly, hi and lo of 26 significant bits each (Dekker)"""
     c = SPLIT * a
-    ah = c - (c - a)
-    al = a - ah
-    c = SPLIT * x
-    xh = c - (c - x)
-    xl = x - xh
-    return p, ((ah * xh - p) + ah * xl + al * xh) + al * xl
+    hi = c - (c - a)
+    return hi, a - hi
+
+
+def _product_error(a, x, p):
+    """e = a x - p exactly for p = fl(a x) (Dekker's two-product)"""
+    ah, al = _split(a)
+    xh, xl = _split(x)
+    return ((ah * xh - p) + ah * xl + al * xh) + al * xl
+
+
+def _power_of_two(a):
+    """a is 0 or +-2^k: its product with any double is exact (barring range)"""
+    m, _ = np.frexp(a)
+    return np.abs(m) == 0.5
 
 
 class _Pattern(object):
-    """the nonzero entries (rows, cols) of a stack of N x N matrices with one sparsity pattern, in compressed-column
-    order (indptr: the factorisation), and the row-sorted terms of the residual b - A y: b_i and the exact parts of
-    the four real products of every complex entry"""
+    """the nonzero entries (rows, cols) of the pencil s E + P0 of one configuration, in compressed-column order (the
+    sparse factorisation), with the frequency-independent data of the residual b - A y: the terms of each row (b_i,
+    the products of the real parts, their rounding errors where the entry of P0 is not a power of two, the products
+    of the imaginary parts s E at the entries of E), sorted by row once"""
 
-    def __init__(self, mask):
-        N = mask.shape[0]
+    def __init__(self, P, E):
+        N = P.shape[0]
         self.N = N
-        self.cols, self.rows = np.nonzero(mask.T)
+        self.cols, self.rows = np.nonzero(((P != 0) | (E != 0)).T)
         self.indptr = np.searchsorted(self.cols, np.arange(N + 1))
+        self.p = P[self.rows, self.cols]
+        self.e = E[self.rows, self.cols]
         by_row = np.argsort(self.rows, kind='stable')
         self.row_entries = by_row
         self.row_starts = np.searchsorted(self.rows[by_row], np.arange(N))
-        terms = np.concatenate([np.arange(N)] + [self.rows] * 4)
+        self.inexact = np.flatnonzero(~_power_of_two(self.p))
+        self.dynamic = np.flatnonzero(self.e != 0)
+        r_in, r_dy = self.rows[self.inexact], self.rows[self.dynamic]
+        # real part: b, -p(Pr yr), -e(Pr yr) inexact, +p(Ei yi), +e(Ei yi); imaginary part alike with yr / yi exchanged
+        terms = np.concatenate([np.arange(N), self.rows, r_in, r_dy, r_dy])
         self.order = np.argsort(terms, kind='stable')
         self.term_rows = terms[self.order]
         self.term_starts = np.searchsorted(self.term_rows, np.arange(N))
         count = np.diff(np.r_[self.term_starts, len(terms)])
         self.term_bits = np.ceil(np.log2(count + 2.0))
+
+    def values(self, om):
+        """the entries of j w E + P0 at the frequencies w (n x entries)"""
+        return self.p[None, :] + 1j * om[:, None] * self.e[None, :]
 
     def row_max(self, a):
         """largest entry of every row of the stack a (n x entries, >= 0); 0 for an empty row"""
@@ -611,16 +686,22 @@ class _Pattern(object):
         return np.add.reduceat(q, self.term_starts, axis=1) + np.add.reduceat(T - q, self.term_starts, axis=1)
 
     def residual(self, vals, y, b):
-        """b - A y of the stack (vals: n x entries), every product split exactly and every row summed accurately"""
-        yc = y[:, self.cols]
-        ar, ai, yr, yi = vals.real, vals.imag, yc.real, yc.imag
-        p1, e1 = _two_product(ar, yr)
-        p2, e2 = _two_product(ai, yi)
-        p3, e3 = _two_product(ar, yi)
-        p4, e4 = _two_product(ai, yr)
-        re = np.concatenate([b.real, -p1, -e1, p2, e2], axis=1)[:, self.order]
-        im = np.concatenate([b.imag, -p3, -e3, -p4, -e4], axis=1)[:, self.order]
-        return self._sum(re) + 1j * self._sum(im)
+        """b - A y of the stack (vals: n x entries; the real parts are the equilibrated P0, products with a power of
+        two exact), every product split exactly and every row summed accurately; real and imaginary parts as one
+        stack (Re: b_r - P y_r + wE y_i, Im: b_i - P y_i - wE y_r)"""
+        n = len(y)
+        Y = np.stack([y.real, y.imag])[:, :, self.cols]
+        ar = vals.real
+        ins, dy = self.inexact, self.dynamic
+        p = ar * Y
+        e = _product_error(ar[:, ins], Y[:, :, ins], p[:, :, ins])
+        ai, Ys = vals.imag[:, dy], Y[::-1][:, :, dy]
+        q = ai * Ys
+        g = _product_error(ai, Ys, q)
+        sign = np.array([1.0, -1.0])[:, None, None]
+        T = np.concatenate([np.stack([b.real, b.imag]), -p, -e, sign * q, sign * g], axis=2)[:, :, self.order]
+        s = self._sum(T.reshape(2 * n, -1)).reshape(2, n, self.N)
+        return s[0] + 1j * s[1]
 
     def matrix(self, vals):
         return csc_matrix((vals, self.rows, self.indptr), shape=(self.N, self.N))
@@ -628,74 +709,108 @@ class _Pattern(object):
 
 SINGULAR = ('ac_analysis: singular system at f = %g Hz (an undamped pole at this frequency, or a loop of voltage '
             'sources / ideal transformer windings with no unique solution)')
+SINGULAR_ALWAYS = ('ac_analysis: singular system at every frequency (a loop of voltage sources / ideal '
+                   'transformer windings, or a cut-set of current sources, with no unique solution)')
 STALLED = ('ac_analysis: singular system at f = %g Hz to working precision: the iterative refinement does not converge '
            '(its corrections stop halving, eps cond >= 1/2; last relative correction %.1e): an undamped pole at this '
            'frequency, or a loop with no unique solution')
 
 
-def _refined_solve(pattern, vals, b, f):
-    """y of A y = b for a stack of matrices given by their entries on one pattern (equilibrated): sparse LU with
-    partial pivoting, then iterative refinement with the residual computed exactly until every component's correction
-    is within one unit in its last place (each component then is the exact solution of the stored system to its
-    rounding).  The refinement contracts by about eps cond(A) per step: corrections that stop halving while they are
-    above the rounding of the largest component (eps max|y|) mean eps cond >= 1/2, a matrix singular to working
-    precision (a pole at this frequency): PWLError, as for an exactly zero pivot."""
-    n, N = b.shape
-    y = np.empty((n, N), complex)
-    factors = []
-    for k in range(n):
-        try:
-            lu = splu(pattern.matrix(vals[k]))
-        except RuntimeError:
-            raise PWLError(SINGULAR % f[k]) from None
-        factors.append(lu)
-        y[k] = lu.solve(b[k])
-    if not np.all(np.isfinite(y)):
-        raise PWLError(SINGULAR % f[int(np.flatnonzero(~np.isfinite(y).all(axis=1))[0])])
-    active = np.ones(n, dtype=bool)
-    last = np.full(n, np.inf)
-    while active.any():
-        idx = np.flatnonzero(active)
-        r = pattern.residual(vals[idx], y[idx], b[idx])
-        for j, k in enumerate(idx):
-            d = factors[k].solve(r[j])
-            size = float(np.abs(d).max())
-            scale = float(np.abs(y[k]).max())
-            if np.all(np.abs(d.real) <= np.spacing(y[k].real)) and np.all(np.abs(d.imag) <= np.spacing(y[k].imag)):
-                active[k] = False             # every component within one unit in the last place
-            elif not size < 0.5 * last[k]:
-                # the corrections stop shrinking: converged to working precision when they are below the rounding of
-                # the largest component (normwise), else the matrix is singular to working precision
-                if size > MACHINE_EPSILON * scale:
-                    raise PWLError(STALLED % (f[k], size / max(scale, np.finfo(float).tiny)))
-                active[k] = False
-            y[k] = y[k] + d
-            last[k] = size
-    return y
+class _Solver(object):
+    """the solves of the pencil s E + P0 of one configuration at a batch of frequencies: row / column equilibration
+    by powers of two, a factorisation per frequency, iterative refinement with the residual computed exactly
+    (_Pattern.residual) until every component's correction is within one unit in its last place (each component then
+    is the exact solution of the stored system to its rounding).  The refinement contracts by about eps cond(A) per
+    step: corrections that stop halving while they are above the rounding of the largest component (eps max|y|) mean
+    eps cond >= 1/2, a matrix singular to working precision (a pole at this frequency): PWLError, as for an exactly
+    zero pivot.
 
+    Two factorisations, chosen by the measured cost of one frequency (DENSE_UNKNOWNS, docs/reference.md): 'dense' -
+    the inverse of every matrix of the batch in one batched LAPACK call (getrf / getri per matrix in compiled code; the
+    refinement multiplies by it, the exact residual keeps the result); 'sparse' - SuperLU per frequency with the
+    column order of the configuration's first factorisation kept (its symbolic part), only the numeric factorisation
+    repeated."""
 
-def _equilibrated(pattern, vals):
-    """powers of two that equilibrate the rows, then the columns of a stack of matrices on a pattern; the scaled
-    entries"""
-    a = np.abs(vals)
-    rmax = pattern.row_max(a)
-    dr = 2.0 ** (-np.round(np.log2(np.where(rmax > 0, rmax, 1.0))))
-    cmax = pattern.col_max(a * dr[:, pattern.rows])
-    dc = 2.0 ** (-np.round(np.log2(np.where(cmax > 0, cmax, 1.0))))
-    return rmax, dr, dc, vals * dr[:, pattern.rows] * dc[:, pattern.cols]
+    def __init__(self, P, E):
+        self.pattern = _Pattern(P, E)
+        self.dense = P.shape[0] <= DENSE_UNKNOWNS
+        self.perm = None
 
+    def equilibrated(self, vals):
+        pt = self.pattern
+        a = np.abs(vals)
+        rmax = pt.row_max(a)
+        dr = 2.0 ** (-np.round(np.log2(np.where(rmax > 0, rmax, 1.0))))
+        cmax = pt.col_max(a * dr[:, pt.rows])
+        dc = 2.0 ** (-np.round(np.log2(np.where(cmax > 0, cmax, 1.0))))
+        return rmax, dr, dc, vals * dr[:, pt.rows] * dc[:, pt.cols]
 
-def _solve_batch(P, E, om, b, f, owners):
-    """z of (j w E + P) z = b at the frequencies w (>= 0), each matrix equilibrated by powers of two"""
-    pattern = _Pattern((P != 0) | (E != 0))
-    vals = P[pattern.rows, pattern.cols] + 1j * om[:, None] * E[pattern.rows, pattern.cols]
-    rmax, dr, dc, vals = _equilibrated(pattern, vals)
-    empty = np.nonzero(rmax == 0)
-    if len(empty[0]):
-        k = empty[0][0]
-        raise PWLError('ac_analysis: empty equation(s) at f = %g Hz (%s)'
-                       % (f[k], [owners[i] for i in empty[1][empty[0] == k]]))
-    return _refined_solve(pattern, vals, b * dr, f) * dc
+    def _factors(self, vals, b, f):
+        """(apply(k, r) -> A_k^-1 r for the frequencies k, first solutions y)"""
+        pt = self.pattern
+        n, N = b.shape
+        if self.dense:
+            A = np.zeros((n, N, N), complex)
+            A[:, pt.rows, pt.cols] = vals
+            try:
+                X = np.linalg.inv(A)
+            except np.linalg.LinAlgError:
+                for k in range(n):
+                    try:
+                        np.linalg.inv(A[k])
+                    except np.linalg.LinAlgError:
+                        raise PWLError(SINGULAR % f[k]) from None
+                raise
+            return (lambda idx, r: np.einsum('kij,kj->ki', X[idx], r)), np.einsum('kij,kj->ki', X, b)
+        factors, y = [], np.empty((n, N), complex)
+        for k in range(n):
+            try:
+                if self.perm is None:
+                    self._order(splu(pt.matrix(vals[k])).perm_c)
+                A = csc_matrix((vals[k][self.entries], self.prows, self.pptr), shape=(N, N))
+                lu = splu(A, permc_spec='NATURAL', options=dict(Equil=False))
+            except RuntimeError:
+                raise PWLError(SINGULAR % f[k]) from None
+            factors.append(lu)
+            y[k] = lu.solve(b[k])[self.inverse]
+        return (lambda idx, r: np.array([factors[k].solve(r[j])[self.inverse] for j, k in enumerate(idx)])), y
+
+    def _order(self, perm):
+        """keep the column order of a factorisation (the symbolic part): the entries of A[:, perm] in compressed-column
+        order, once"""
+        pt = self.pattern
+        self.perm, self.inverse = perm, np.argsort(perm)
+        self.entries = np.concatenate([np.arange(pt.indptr[c], pt.indptr[c + 1]) for c in perm]).astype(int)
+        self.prows = pt.rows[self.entries]
+        self.pptr = np.r_[0, np.cumsum(np.diff(pt.indptr)[perm])]
+
+    def solve(self, om, b, f, work):
+        """z of (j w E + P0) z = b at the frequencies w (>= 0)"""
+        rmax, dr, dc, vals = self.equilibrated(self.pattern.values(om))
+        b = b * dr
+        apply, y = self._factors(vals, b, f)
+        work['factorizations'] += len(om)
+        if not np.all(np.isfinite(y)):
+            raise PWLError(SINGULAR % f[int(np.flatnonzero(~np.isfinite(y).all(axis=1))[0])])
+        active = np.arange(len(om))
+        last = np.full(len(om), np.inf)
+        while len(active):
+            d = apply(active, self.pattern.residual(vals[active], y[active], b[active]))
+            work['residuals'] += len(active)
+            ya = y[active]
+            size = np.abs(d).max(axis=1)
+            scale = np.abs(ya).max(axis=1)
+            done = (np.all(np.abs(d.real) <= np.spacing(ya.real), axis=1) &
+                    np.all(np.abs(d.imag) <= np.spacing(ya.imag), axis=1))
+            stall = ~done & ~(size < 0.5 * last[active])
+            bad = stall & (size > MACHINE_EPSILON * scale)
+            if np.any(bad):
+                j = int(np.flatnonzero(bad)[0])
+                raise PWLError(STALLED % (f[active[j]], size[j] / max(scale[j], np.finfo(float).tiny)))
+            y[active] = ya + d
+            last[active] = size
+            active = active[~(done | stall)]
+        return y * dc
 
 
 class ACResult(object):
@@ -704,7 +819,8 @@ class ACResult(object):
     '<block>.y0', '<block>.x1', {name: coef}); v(node), i(element), vel(element), state(name) shortcuts;
     power(element) = Re(V I*)/2 (average absorbed power); zin(source) = impedance seen by a driven source;
     transfer(expr, source) = expr / drive amplitude.  configuration: the analysed configuration (key, description);
-    floating: the pinned floating node groups."""
+    floating: the pinned floating node groups; work: counts of this call (frequencies, compiled networks and
+    configuration structures built, factorisations, residuals of the refinement)."""
 
     def __init__(self, f, net, key, keep, Z, U):
         self.f = f
@@ -719,6 +835,7 @@ class ACResult(object):
         self._W = Z[:, nk:]
         self._U = U
         self.floating = []
+        self.work = {}
 
     def _row(self, name):
         net = self._net

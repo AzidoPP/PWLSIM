@@ -1613,6 +1613,101 @@
    "v_out": 0.44867305913685557
   }
  },
+ "windows/ac_ladder_200/cpp": {
+  "counts": {
+   "ac_compiled": 1,
+   "ac_factorizations": 1020,
+   "ac_frequencies": 1020,
+   "ac_residuals": 3031,
+   "ac_structures": 1,
+   "configs": 0,
+   "events": 0,
+   "propagators": 0,
+   "runs": 0
+  },
+  "cpu_s": 3.75,
+  "values": {
+   "v_1MHz": 0.6148708366783315,
+   "v_sweep_end": 0.0,
+   "v_sweep_mid": 0.9032552730741971
+  }
+ },
+ "windows/ac_ladder_50/cpp": {
+  "counts": {
+   "ac_compiled": 1,
+   "ac_factorizations": 1020,
+   "ac_frequencies": 1020,
+   "ac_residuals": 3002,
+   "ac_structures": 1,
+   "configs": 0,
+   "events": 0,
+   "propagators": 0,
+   "runs": 0
+  },
+  "cpu_s": 0.828125,
+  "values": {
+   "v_1MHz": 0.8630412858234301,
+   "v_sweep_end": 2.4347810985835117e-78,
+   "v_sweep_mid": 0.8561405761982869
+  }
+ },
+ "windows/ac_ladder_50/python": {
+  "counts": {
+   "ac_compiled": 1,
+   "ac_factorizations": 1020,
+   "ac_frequencies": 1020,
+   "ac_residuals": 3002,
+   "ac_structures": 1,
+   "configs": 0,
+   "events": 0,
+   "propagators": 0,
+   "runs": 0
+  },
+  "cpu_s": 0.78125,
+  "values": {
+   "v_1MHz": 0.8630412858234301,
+   "v_sweep_end": 2.4347810985835117e-78,
+   "v_sweep_mid": 0.8561405761982869
+  }
+ },
+ "windows/ac_rc/cpp": {
+  "counts": {
+   "ac_compiled": 1,
+   "ac_factorizations": 1020,
+   "ac_frequencies": 1020,
+   "ac_residuals": 2301,
+   "ac_structures": 1,
+   "configs": 0,
+   "events": 0,
+   "propagators": 0,
+   "runs": 0
+  },
+  "cpu_s": 0.078125,
+  "values": {
+   "v_1MHz": 0.00015915494107617448,
+   "v_sweep_end": 1.5915494309169378e-06,
+   "v_sweep_mid": 0.0005004003154119083
+  }
+ },
+ "windows/ac_rc/python": {
+  "counts": {
+   "ac_compiled": 1,
+   "ac_factorizations": 1020,
+   "ac_frequencies": 1020,
+   "ac_residuals": 2301,
+   "ac_structures": 1,
+   "configs": 0,
+   "events": 0,
+   "propagators": 0,
+   "runs": 0
+  },
+  "cpu_s": 0.078125,
+  "values": {
+   "v_1MHz": 0.00015915494107617448,
+   "v_sweep_end": 1.5915494309169378e-06,
+   "v_sweep_mid": 0.0005004003154119083
+  }
+ },
  "windows/boost_ccm_steady/cpp": {
   "counts": {
    "candidates": 0,

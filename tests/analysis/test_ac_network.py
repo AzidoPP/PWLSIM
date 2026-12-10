@@ -491,10 +491,28 @@ def test_options():
     print('PASS options: states, bias (breakpoint mean), replace, refusals')
 
 
+def test_both_forms():
+    """the closed forms, refusals, poles, scales and element paths with every pencil factorised by the dense form and
+    again by the sparse form (the size rule pwlsim.ac.DENSE_UNKNOWNS picks one of them per configuration)"""
+    import pwlsim.ac as AC
+    rule = AC.DENSE_UNKNOWNS
+    try:
+        for size, name in ((10 ** 9, 'dense'), (-1, 'sparse')):
+            AC.DENSE_UNKNOWNS = size
+            AC._NETWORKS.clear()
+            for t in (test_rc_rlc, test_sallen_key, test_mfb_finite_gain, test_coupled_leakage, test_lti_loop,
+                      test_ideal_transformer_and_loops, test_refusals, test_poles_and_scales, test_element_paths):
+                t()
+            print('PASS the same tests with the %s form' % name)
+    finally:
+        AC.DENSE_UNKNOWNS = rule
+        AC._NETWORKS.clear()
+
+
 TESTS = [test_rc_rlc, test_sallen_key, test_mfb_finite_gain, test_gyrator, test_coupled_leakage,
          test_type3_compensator, test_lti_loop, test_ideal_transformer_and_loops, test_refusals,
          test_poles_and_scales, test_element_paths, test_mode_blocks_and_keys, test_operating_point_both_backends,
-         test_operating_point_definition, test_options]
+         test_operating_point_definition, test_options, test_both_forms]
 
 
 def run_all():

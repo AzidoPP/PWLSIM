@@ -23,7 +23,9 @@ Counts (per case, summed over its calls): runs (propagated runs of any kind), ev
 steps of the global iteration and of the local attempts), periods (plain periods of transient blocks and of the time
 evolution), local (local Newton attempts), fd (finite-difference Jacobians), classify (runs of the stability
 classification: border-log run, probes, one-sided difference Jacobians), candidates / screened (border candidates from
-the orbits' records and those no probe can reach)."""
+the orbits' records and those no probe can reach).  The AC cases count their own work (pwlsim.ac_analysis result.work,
+summed over the calls): ac_frequencies, ac_compiled (networks compiled), ac_structures (configuration structures
+built), ac_factorizations, ac_residuals (exact residuals of the refinement, per frequency)."""
 import os
 
 for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
@@ -422,6 +424,54 @@ def rc_ladder(P, be):
     return sims, [], dict(v_end=out)
 
 
+def _ac_case(P, c, out):
+    """pwlsim.ac_analysis of c: 20 single-point calls and one 1000-point sweep (AC is one Python analysis over the
+    compiled network on either backend); its work counts and the output phasors"""
+    import numpy as np
+    work, vals = {}, []
+    for f in [[1e6]] * 20 + [list(np.geomspace(1e3, 1e8, 1000))]:
+        r = P.ac_analysis(c, f, drive={"E": 1.0})
+        for k, v in r.work.items():
+            work["ac_" + k] = work.get("ac_" + k, 0) + v
+        vals.append(r.v(out))
+    return [], [], dict(v_1MHz=abs(complex(vals[0][0])), v_sweep_end=abs(complex(vals[-1][-1])),
+                        v_sweep_mid=abs(complex(vals[-1][500]))), work
+
+
+def _ac_ladder(P, m):
+    c = P.Circuit("ladder%d" % m)
+    c.V("E", "n0", "0", 0.0)
+    c.R("Rs", "n0", "a0", 10.0)
+    for k in range(m):
+        c.L("L%d" % k, "a%d" % k, "b%d" % k, 1e-6 * (1 + 0.1 * k))
+        c.R("R%d" % k, "b%d" % k, "a%d" % (k + 1), 0.05)
+        c.C("C%d" % k, "a%d" % (k + 1), "0", 1e-9 * (1 + 0.05 * k))
+    c.R("Rl", "a%d" % m, "0", 50.0)
+    return c
+
+
+@case("AC analysis", quick=True)
+def ac_rc(P, be):
+    """AC of an RC low pass (1 state): 20 single points and a 1000-point sweep"""
+    c = P.Circuit("rc")
+    c.V("E", "a", "0", 0.0)
+    c.R("R", "a", "o", 1e3)
+    c.C("C", "o", "0", 1e-6)
+    return _ac_case(P, c, "o")
+
+
+@case("AC analysis", quick=True)
+def ac_ladder_50(P, be):
+    """AC of a 25-section RLC ladder (50 states): 20 single points and a 1000-point sweep"""
+    return _ac_case(P, _ac_ladder(P, 25), "a25")
+
+
+@case("AC analysis")
+def ac_ladder_200(P, be):
+    """AC of a 100-section RLC ladder (200 states): 20 single points and a 1000-point sweep"""
+    return _ac_case(P, _ac_ladder(P, 100), "a100")
+
+
 @case("result evaluation", quick=True)
 def rc_samples(P, be):
     """one-piece RC transient with 1e5 output samples: the per-sample cost of the recorded result"""
@@ -555,7 +605,7 @@ def run_case(name, be):
     out = dict(case=name, cls=spec["cls"], backend=be)
     cpu0, wall0 = time.process_time(), time.perf_counter()
     try:
-        sim, results, values = spec["fn"](P, be)
+        sim, results, values, *extra = spec["fn"](P, be)
     except Exception as err:  # noqa: BLE001  (a refusal is an outcome of the case)
         out.update(cpu_s=time.process_time() - cpu0, wall_s=time.perf_counter() - wall0,
                    error="%s: %s" % (type(err).__name__, str(err)[:200]), counts={}, values=dict(error=type(err).__name__))
@@ -568,7 +618,9 @@ def run_case(name, be):
         st = s_.stats
         for key, name in (("runs", "n_runs"), ("events", "n_events"), ("configs", "n_alg"), ("propagators", "n_dyn")):
             counts[key] += int(st.get(name, 0))
-    sim = sims[-1]
+    for more in extra:                       # counts a case measures itself (an analysis without a Simulator)
+        counts.update(more)
+    sim = sims[-1] if sims else None
     for r in results:
         steady_counts(r.info, counts)
         fl = r.info.get("floquet") or {}
