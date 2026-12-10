@@ -165,10 +165,13 @@ def observe(case,exe,tool,folder,names):
                     table,exact,fast=simplis_exact(case,exe,sub,exported,probes,table,options["npt"],T,level)
             start=0.
         current=from_table(d,table,names,T,start)
-        if tool=="simplis" and not ac:
-            # a sampled maximum / minimum off a switching instant is resolved only to the samples' spacing
-            current.resolution={k:r for k,r in solvers.extremum_resolution(grid,options["npt"],start,start+T).items()
-                                if k in current.values}
+        if tool=="simplis" and not steady and not ac:
+            # an extremum between output points is located by SIMPLIS itself (solvers.locate_extrema)
+            scales={n:max(current.scales.get(n,0.),1e-30) for n in grid.y}
+            for k,v in solvers.locate_extrema(exe,sub/"extrema",text,probes,grid,options["npt"],start,start+T,
+                                              scales).items():
+                if k in current.values:
+                    current.values[k]=max(current.values[k],v) if k[1]=="max" else min(current.values[k],v)
         if tool=="simplis" and not steady and not ac:
             # samples whose trapezoid misses the exact integral do not resolve the waveform either
             loose=fast|{n for (n,q),v in exact.items()
@@ -263,6 +266,9 @@ def tool_settings(tool,case,iters,notes):
         method="trap retry" if notes.startswith("trapezoidal retry") else "gear2"
         return f"ngspice {method} reltol={rel:g} abstol={rel*1e-6:g} vntol={rel*.01:g} grid={iters[-1]}; {ron}"
     pts=2001*2**level
+    # SIMPLIS reads the fixture's diode resistance only for an external deck (observe); otherwise r_min stands for ron=0
+    ron=f"ideal diode ron={max(1e-6,2e-6/2**level):g}" if ideal and case.external else (
+        "ideal diode ron=r_min" if ideal else "no ideal diode")
     return f"SIMPLIS POP conv={1e-10 if level==0 else 1e-12:g} npt={pts} r_min={simplis_floor(level):g}; {ron}"
 
 
@@ -330,7 +336,7 @@ def compare(case,tools,folder,engine_tag="engine"):
                      for e in d.elements if e.kind in ("l","c","cq") or e.kind=="d" and "tau" in dict(e.params)}):
                     continue
                 eps={"simplis":1e-6,"plecs":1e-12}.get(tool,3e-11)
-                bar=2*diffs[k]+(eps+tail)*scale+obs.resolution.get(k,0.)
+                bar=2*diffs[k]+(eps+tail)*scale
                 err=delta(v,eng.values[k]) if eng else math.nan
                 ref=case.theory.get(k)
                 uncertified=tool in ("ngspice","plecs") and (diffs[k]/scale>3e-5 or tail>2e-5 or

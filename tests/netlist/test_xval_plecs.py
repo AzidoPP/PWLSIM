@@ -369,12 +369,23 @@ def open_branch_terminals():
     """an IGBT with r_off = inf held off (its channel switch writes no component) and its anti-parallel diode
     conducting: the conduction diode in series with the open channel ends on a node nothing else connects, which PLECS
     refuses ('unconnected terminals'); the writer holds that node with an ideal switch open by a 0 gate.  Every wire
-    of the model then joins two terminals or more; live: v(c) = -(10 - 1.5) x 0.02 / 10.02 - 1.5 (closed form)."""
+    of the model then joins two terminals or more, and a node left with one terminal for any other reason is refused
+    (a writer error, not a floating element); live: v(c) = -(10 - 1.5) x 0.02 / 10.02 - 1.5 (closed form)."""
     from tests.xval.plecs import Session
     deck = N.elaborate(N.parse("V1 in 0 -10\nR1 in c 10\nXq c 0 g igbt vce0=1 rce=.05 roff=inf dvf=1.5 dron=.02\n"
                                ".pwl_gates g 0\n.tran 1m"))
     text, labels = build_model(deck, "xv_open_branch", ("v(c)",), duration=1e-3)
     assert "open_xq_m" in text, text
+    from tests.xval.plecs_model import SETTINGS, UnsupportedModel, _Schematic
+    graph = _Schematic()                    # a node left with one terminal without an open branch: a writer error
+    graph.branch("Resistor", "a", "0", name="r1", params={"R": "1"})
+    graph.branch("Resistor", "a", "b", name="r2", params={"R": "1"})
+    try:
+        graph.emit("xv_dangling", 1e-3, SETTINGS)
+    except UnsupportedModel as exc:
+        assert "'b'" in str(exc), exc
+    else:
+        raise AssertionError("a dangling node was written")
     session = Session()
     ok, note = session.reachable()
     if not ok:

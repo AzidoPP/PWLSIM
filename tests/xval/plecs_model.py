@@ -57,6 +57,7 @@ class _Schematic:
         self.charge_signals = {}       # charge-state diode name -> its stored-charge signal
         self.reset_ports = []          # (bit, Integrator part) of the RESET cards
         self.span = None               # simulation span (s), set by build_model
+        self.open_nodes = set()        # nodes of branches written as open on purpose (an infinite resistance)
 
     def _name(self, stem):
         base = _ident(stem) or "part"
@@ -204,6 +205,8 @@ class _Schematic:
         if ron == roff:
             if math.isfinite(ron):
                 self.resistor(p, n, ron, name)
+            else:
+                self.open_nodes.update((p, n))
             return None
         if math.isfinite(roff):
             self.branch("Resistor", p, n, name=name+"_roff", params={"R": _number(roff)})
@@ -594,11 +597,13 @@ class _Schematic:
 
     def emit(self, model_name, duration, settings):
         # PLECS refuses a terminal that nothing connects ('unconnected terminals'): a node left with one terminal
-        # (the far end of an element in series with an open branch, e.g. a permanently open switch with r_off = inf,
-        # which writes no component) gets an ideal switch to ground held open by a constant 0 gate: no current, the
-        # same network
+        # because a branch on it is open on purpose (an infinite resistance writes no component: e.g. a permanently
+        # open switch with r_off = inf in series with an element) gets an ideal switch to ground held open by a
+        # constant 0 gate: no current, the same network; any other node with one terminal is a writer error
         for node, terminals in list(self.nets.items()):
             if node != "0" and len(terminals) == 1:
+                if node not in self.open_nodes:
+                    raise UnsupportedModel(f"node {node!r}: one terminal ({terminals[0][0]}) and no open branch on it")
                 part = self.branch("Mosfet", node, "0", name=f"open_{node}", params={"Ron": "1", "s_init": 0},
                                    direction="up")
                 self.control(part, self.constant(0.))
@@ -981,6 +986,8 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
         elif kind == "r":
             if not math.isinf(values[0]):
                 graph.resistor(p, n, values[0], name)
+            else:
+                graph.open_nodes.update((p, n))
         elif kind == "l":
             graph.branch("Inductor", p, n, name=name,
                          params={"L": _number(values[0]), "i_init": _number(params.get("ic", 0.))})
@@ -1043,6 +1050,8 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
                 resistance = ron if timing else roff
                 if math.isfinite(resistance):
                     graph.resistor(p, n, resistance, name)
+                else:
+                    graph.open_nodes.update((p, n))
                 continue
             part = graph.switched_branch(p, n, params, int(timing[0][0] == 0), name)
             if part is not None:

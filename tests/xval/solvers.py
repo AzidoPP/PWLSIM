@@ -134,23 +134,44 @@ def switching_instants(table,npt):
     return np.array(out)
 
 
-def extremum_resolution(table,npt,start,end):
-    """{(signal, 'max' / 'min'): bound} of a sampled extremum over [start, end]: a sample on a SIMPLIS switching
-    instant is the waveform's own value there (SIMPLIS prints both sides of the instant: a kink peak is exact);
-    between output points the waveform may pass the extreme sample by up to the larger change to its neighbours
-    (each a step away: no steeper than the sampled slope on either side), the bound of a smooth peak the samples
-    straddle"""
+PRINT=1e-6       # SIMPLIS prints 7 significant digits: a located extremum stops refining at this fraction of scale
+ZOOM_NPT=201     # output points of one zoom window: each zoom shrinks the spacing by (ZOOM_NPT - 1) / 2 = 100
+
+
+def locate_extrema(exe,folder,text,probes,table,npt,start,end,scales,timeout=100.):
+    """{(signal, 'max' / 'min'): value} of the extrema a uniform SIMPLIS transient table only samples: SIMPLIS evaluates
+    its piecewise-linear solution at any requested instant (output window PSP_START / PSP_END), so an extremum that is
+    not on a switching instant (there SIMPLIS prints both sides: the sample is the value) is located by zooming: a run
+    whose output points cover the two grid intervals around the extreme sample, then the two around the new extreme
+    sample, until its neighbouring samples differ from it by no more than SIMPLIS's print resolution (PRINT x scale)
+    or the window reaches the time resolution of the instant.  The located value is the extreme of every sample seen
+    (it can only move outwards from the grid sample)."""
     t=table.t
     instants=switching_instants(table,npt)
+    step=(t[-1]-t[0])/max(npt-1,1)
     inside=np.where((t>=start)&(t<=end))[0]
     out={}
+    runs=0
     for n,v in table.y.items():
-        for q,j in (("max",inside[np.argmax(v[inside])]),("min",inside[np.argmin(v[inside])])):
-            if len(instants) and np.min(np.abs(instants-t[j]))<=1e-9*(t[-1]-t[0])/max(npt-1,1):
-                out[n,q]=0.
+        for q,pick in (("max",np.argmax),("min",np.argmin)):
+            sign=1. if q=="max" else -1.
+            j=inside[pick(v[inside])]
+            if len(instants) and np.min(np.abs(instants-t[j]))<=1e-9*step:
                 continue
-            near=[abs(v[i]-v[j]) for i in (j-1,j+1) if 0<=i<len(t) and t[i]!=t[j]]
-            out[n,q]=float(max(near,default=0.))
+            best=float(v[j])
+            a,b=t[max(j-1,inside[0])],t[min(j+1,inside[-1])]
+            while b-a>8*np.finfo(float).eps*max(abs(a),abs(b),step):
+                tab=simplis(exe,folder/f"zoom{runs}",text,probes,npt=ZOOM_NPT,window=(a,b),timeout=timeout)
+                runs+=1
+                w=tab.y[n]
+                keep=np.where((tab.t>=a)&(tab.t<=b))[0]
+                m=keep[pick(w[keep])]
+                best=max(best,float(w[m]),key=lambda x:sign*x)
+                near=[abs(w[i]-w[m]) for i in (m-1,m+1) if keep[0]<=i<=keep[-1] and tab.t[i]!=tab.t[m]]
+                if max(near,default=0.)<=PRINT*scales[n]:
+                    break
+                a,b=tab.t[max(m-1,keep[0])],tab.t[min(m+1,keep[-1])]
+            out[n,q]=best
     return out
 
 

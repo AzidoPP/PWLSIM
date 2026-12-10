@@ -50,27 +50,47 @@ def _judge(check, name):
         raise AssertionError(f"{name}: " + "; ".join(bad))
 
 
+# a SIMPLIS hysteresis ladder of plain D 0.3 (h = 4 mA / 2^k, k < 8: end current, mean output voltage, mean current)
+# and the engine's Filippov values of the same quantities
+SIMPLIS_LADDER = ((1.983537, 3.60216912, 2.50930323), (1.981033, 3.59942163, 2.50738931),
+                  (1.98145, 3.59987951, 2.50770827), (1.981242, 3.59965029, 2.5075486),
+                  (1.981346, 3.59976483, 2.50762839), (1.981189, 3.59959298, 2.50750867),
+                  (1.981215, 3.59962162, 2.50752862), (1.981176, 3.59957865, 2.50749869))
+ENGINE = (1.9811753561, 3.5995773744, 2.5074978031)
+
+
 def test_ladder_estimates(check):
-    """the tool value of a hysteresis ladder (no tool run): a quantity with a bias smooth in h (q = q0 + a h) gives
-    its first-order limit q0 exactly, its bar the change of the limit; a quantity whose levels alternate about q0 (the
-    chattering-exit term) gives its last level, its bar 2 x the last change, which covers q0 (the limit of the last
-    two levels would lie 3 x the last deviation off); one whose last three changes are not first order (a sign change
-    among them) also gives its last level"""
+    """the tool value of a hysteresis ladder (no tool run): a bias smooth in h (q0 + a h, q0 + a h + b h^2) gives
+    its exact polynomial limit; levels that alternate about q0 (the chattering-exit term) give the last level, whose
+    bar covers q0.  On the recorded SIMPLIS ladder, cut at every length from four levels on, the engine lies inside
+    the bar of every quantity, and the bar is no wider than twice the larger of the last two level changes plus the
+    allowance (the refinement measured, nothing added)."""
     p = S.grid()["plain-D0.3-h0"]
-    hs = [S.H_START / 2 ** k for k in range(5)]
+    hs = [S.H_START / 2 ** k for k in range(6)]
     hist = []
     for k, h in enumerate(hs):
         q = {name: 1. + 0.5 * h for name in S.QUANTITIES}
+        q["vo_avg"] = 1. + 0.5 * h + 30. * h * h
         q["iL_end"] = 2. + (-1) ** k * 0.3 * h
-        q["vo_avg"] = 1. + 0.5 * h + (0.4 * h if k == 2 else 0.)        # one sign change three levels back
         hist.append((h, "", dict(q, settling=0.)))
     r = S._bars("simplis", p, hist)
-    check.near(r["values"]["iL_avg"], 1., scale=1., tol=1e-12, label="smooth bias: the limit")
-    check.near(r["values"]["vo_avg"], hist[-1][2]["vo_avg"], scale=1., tol=0., label="not first order: the last level")
+    check.near(r["values"]["iL_avg"], 1., scale=1., tol=1e-12, label="first-order bias: its limit")
+    check.near(r["values"]["vo_avg"], 1., scale=1., tol=1e-12, label="second-order bias: its limit")
     check.near(r["values"]["iL_end"], hist[-1][2]["iL_end"], scale=1., tol=0., label="alternating: the last level")
-    dev = abs(hist[-1][2]["iL_end"] - 2.)
-    lim = 2 * hist[-1][2]["iL_end"] - hist[-2][2]["iL_end"]
-    assert r["bar"]["iL_end"] >= dev and abs(lim - 2.) > 2.9 * dev, (r["bar"]["iL_end"], dev, lim)
+    assert r["estimator"]["iL_end"] == "last level" and r["bar"]["iL_end"] >= abs(hist[-1][2]["iL_end"] - 2.), r
+    keys = ("iL_end", "vo_avg", "iL_avg")
+    for n in range(4, len(SIMPLIS_LADDER) + 1):
+        hist = []
+        for k, row in enumerate(SIMPLIS_LADDER[:n]):
+            q = dict(zip(keys, row), vC_end=row[1], iL_max=2.8 + S.H_START / 2 ** k / 2, settling=0.)
+            hist.append((S.H_START / 2 ** k, "", q))
+        r = S._bars("simplis", p, hist)
+        for key, e in zip(keys, ENGINE):
+            v, bar = r["values"][key], r["bar"][key]
+            assert abs(e - v) <= bar, (n, key, e, v, bar, r["estimator"][key])
+            raw = max(abs(hist[-1][2][key] - hist[-2][2][key]), abs(hist[-2][2][key] - hist[-3][2][key]))
+            assert bar <= 2 * raw + 3e-6 * max(abs(v), 2.8), (n, key, bar, raw)      # no wider than measured
+            check.near(abs(e - v) / bar, 0., scale=1., tol=1., label=f"{n} levels, {key}: engine within the bar")
 
 
 def test_sliding_every_period(check):
