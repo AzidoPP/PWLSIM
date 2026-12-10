@@ -87,6 +87,81 @@ def general():
     Three-way cases of the general engine's elements."""
     yield from _g2_cases()
     yield from _g6a_cases()
+    yield from _ac_cases()
+
+
+def _ac_cases():
+    """Linear AC of controlled sources, coupled windings, ideal transformers and blocks (pwlsim.ac_analysis of the
+    deck's core circuit): every tool reads the same deck through its writer (ngspice .ac, SIMPLIS .AC after its POP,
+    PLECS by a transient sine fit).  Closed forms are computed here from the element values."""
+    import math
+    f = lambda lo, hi, n: np.geomspace(lo, hi, n)
+    s = lambda fr: 2j * math.pi * fr
+
+    # 1 Sallen-Key low pass with a VCVS of gain K (stable below K = 1 + (R1 + R2) C2 / (R1 C1) = 1.68)
+    R1, R2, C1, C2, K = 1e3, 2.2e3, 47e-9, 10e-9, 1.5
+    fr = f(100.0, 100e3, 7)
+    H = K / (s(fr)**2 * R1 * R2 * C1 * C2 + s(fr) * ((R1 + R2) * C2 + R1 * C1 * (1 - K)) + 1)
+    d = N.elaborate(N.parse("Vi i 0 AC 1\nR1 i a 1k\nR2 a b 2.2k\nC1 a o 47n\nC2 b 0 10n\nE1 o 0 b 0 1.5\n"
+                            ".ac LIST " + " ".join("%.17g" % x for x in fr)))
+    yield Case("general", "ac-sallen-key", d, "v(o)", {("v(o)", "phasor"): H})
+
+    # 2 multiple-feedback low pass around an opamp of finite gain 1e4 (E: v(o) = -A v(n)); nodal closed form
+    A, R1, R2, R3, C1, C2 = 1e4, 10e3, 22e3, 4.7e3, 22e-9, 1e-9
+    want = []
+    for sk in s(fr):
+        M = np.array([[1 / R1 + 1 / R2 + sk * C1 + 1 / R3, -1 / R3 + A / R2], [-1 / R3, 1 / R3 + sk * C2 * (1 + A)]])
+        want.append(-A * np.linalg.solve(M, [1 / R1, 0.0])[1])
+    d = N.elaborate(N.parse("Vi i 0 AC 1\nR1 i x 10k\nR2 x o 22k\nC1 x 0 22n\nR3 x n 4.7k\nC2 n o 1n\nE1 o 0 0 n 1e4\n"
+                            ".ac LIST " + " ".join("%.17g" % x for x in fr)))
+    yield Case("general", "ac-mfb-finite-gain", d, "v(o)", {("v(o)", "phasor"): np.array(want)})
+
+    # 3 gyrator of two G sources loaded by C || R: Z = (s C + 1/R) / g^2 at the driven port, in parallel with Rp
+    # (a resistance at the driven port: PLECS refuses a current source whose only other path is a current source)
+    g, C, R, Rp = 2e-3, 100e-9, 50e3, 1e6
+    d = N.elaborate(N.parse("I1 0 p AC 1\nRp p 0 1Meg\nG1 p 0 q 0 2m\nG2 q 0 p 0 -2m\nC1 q 0 100n\nR1 q 0 50k\n"
+                            ".ac LIST " + " ".join("%.17g" % x for x in fr)))
+    yield Case("general", "ac-gyrator", d, "v(p)", {("v(p)", "phasor"): 1 / (g**2 / (s(fr) * C + 1 / R) + 1 / Rp)})
+
+    # 4 coupled windings with leakage (k = 0.93) and a load; an H readout of the primary current (0 V sensor)
+    L1, L2, R1, R2, k = 1e-3, 4e-3, 0.5, 30.0, 0.93
+    Mu = k * math.sqrt(L1 * L2)
+    fr4 = f(10.0, 100e3, 9)
+    zin = R1 + s(fr4) * L1 - (s(fr4) * Mu)**2 / (R2 + s(fr4) * L2)
+    d = N.elaborate(N.parse("V1 p 0 AC 1\nR1 p a .5\nVs a m 0\nL1 m 0 1m\nL2 b 0 4m\nR2 b 0 30\nK1 L1 L2 0.93\n"
+                            "H1 h 0 Vs 7\nRh h 0 1\n.ac LIST " + " ".join("%.17g" % x for x in fr4)))
+    yield Case("general", "ac-coupled-leakage", d, "v(h)", {("v(h)", "phasor"): 7.0 / zin}, names=("v(h)", "v(b)"))
+
+    # 5 type-3 compensator (LAPLACE with an integrator) on an error voltage
+    Ki, z1, z2, p1, p2 = 2.5e3, 2 * math.pi * 300, 2 * math.pi * 1.2e3, 2 * math.pi * 9e3, 2 * math.pi * 40e3
+    num = [Ki / (z1 * z2), Ki * (1 / z1 + 1 / z2), Ki]
+    den = [1 / (p1 * p2), 1 / p1 + 1 / p2, 1.0, 0.0]
+    H = np.polyval(num, s(fr)) / np.polyval(den, s(fr))
+    d = N.elaborate(N.parse("Ve e 0 AC 1\nRe e 0 1k\nE1 o 0 LAPLACE e 0 (%s) (%s)\nRo o 0 10\n.ac LIST %s"
+                            % (" ".join("%.17g" % x for x in num), " ".join("%.17g" % x for x in den),
+                               " ".join("%.17g" % x for x in fr))))
+    yield Case("general", "ac-type3-laplace", d, "v(o)", {("v(o)", "phasor"): H})
+
+    # 6 PI block (LAPLACE) in a loop around an RC plant: T = C P / (1 + C P)
+    kp, ki, R, Cc = 0.8, 3e3, 1e3, 1e-6
+    Cs = kp + ki / s(fr)
+    Pl = 1 / (1 + s(fr) * R * Cc)
+    d = N.elaborate(N.parse("Vr r 0 AC 1\nRr r 0 1k\nE1 u 0 LAPLACE r o (0.8 3k) (1 0)\nR1 u o 1k\nC1 o 0 1u\n"
+                            ".ac LIST " + " ".join("%.17g" % x for x in fr)))
+    yield Case("general", "ac-pi-loop", d, "v(o)", {("v(o)", "phasor"): Cs * Pl / (1 + Cs * Pl)})
+
+    # 7 ideal transformer 1 : -2.25 with a load, the secondary referenced through 1 GOhm: v(c) - v(d) = n v
+    d = N.elaborate(N.parse('V1 a 0 AC 1\n.element XF "T1" (a 0 1) (c d -2.25)\nRl c d 3.4\nRg d 0 1G\n'
+                            ".ac LIST " + " ".join("%.17g" % x for x in fr)))
+    yield Case("general", "ac-ideal-transformer", d, "rl.v", {("rl.v", "phasor"): np.full(len(fr), -2.25 + 0j)})
+
+    # 8 capacitor across the driven source and two series capacitors (a node without a DC path: its charge is a
+    # conserved quantity, the phasor the capacitive divider C1 / (C1 + C2))
+    d = N.elaborate(N.parse("V1 a 0 AC 1\nC0 a 0 2u\nC1 a b 1u\nC2 b 0 3u\n.ac LIST " +
+                            " ".join("%.17g" % x for x in fr)))
+    yield Case("general", "ac-capacitor-loop", d, "v(b)",
+               {("v(b)", "phasor"): np.full(len(fr), 0.25 + 0j), ("c0.i", "phasor"): s(fr) * 2e-6},
+               names=("v(b)", "c0.i"))
 
 
 def _pulse_law(t, low, high, delay, rise, fall, width, period):

@@ -134,6 +134,49 @@ def switching_instants(table,npt):
     return np.array(out)
 
 
+PRINT=1e-6       # SIMPLIS prints 7 significant digits: a located extremum stops refining at this fraction of scale
+ZOOM_NPT=201     # output points of one zoom window: each zoom shrinks the spacing by (ZOOM_NPT - 1) / 2 = 100
+
+
+def locate_extrema(exe,folder,text,probes,table,npt,start,end,scales,timeout=100.):
+    """{(signal, 'max' / 'min'): value} of the extrema a uniform SIMPLIS transient table only samples: SIMPLIS evaluates
+    its piecewise-linear solution at any requested instant (output window PSP_START / PSP_END), so an extremum that is
+    not on a switching instant (there SIMPLIS prints both sides: the sample is the value) is located by zooming: a run
+    whose output points cover the two grid intervals around the extreme sample, then the two around the new extreme
+    sample, until its neighbouring samples differ from it by no more than SIMPLIS's print resolution (PRINT x scale)
+    or a zoom moves the extreme value by no more than that (the value is located to the printed digits).  An extreme
+    sample at either end of the readout window is the end value itself, not a peak between samples.  The located
+    value is the extreme of every sample seen (it can only move outwards from the grid sample)."""
+    t=table.t
+    instants=switching_instants(table,npt)
+    step=(t[-1]-t[0])/max(npt-1,1)
+    inside=np.where((t>=start)&(t<=end))[0]
+    out={}
+    runs=0
+    for n,v in table.y.items():
+        for q,pick in (("max",np.argmax),("min",np.argmin)):
+            sign=1. if q=="max" else -1.
+            j=inside[pick(v[inside])]
+            if j in (inside[0],inside[-1]) or len(instants) and np.min(np.abs(instants-t[j]))<=1e-9*step:
+                continue
+            best=float(v[j])
+            a,b=t[max(j-1,inside[0])],t[min(j+1,inside[-1])]
+            while b-a>8*np.finfo(float).eps*max(abs(a),abs(b),step):
+                tab=simplis(exe,folder/f"zoom{runs}",text,probes,npt=ZOOM_NPT,window=(a,b),timeout=timeout)
+                runs+=1
+                w=tab.y[n]
+                keep=np.where((tab.t>=a)&(tab.t<=b))[0]
+                m=keep[pick(w[keep])]
+                moved=abs(float(w[m])-best) if sign*(float(w[m])-best)>0 else 0.
+                best=max(best,float(w[m]),key=lambda x:sign*x)
+                near=[abs(w[i]-w[m]) for i in (m-1,m+1) if keep[0]<=i<=keep[-1] and tab.t[i]!=tab.t[m]]
+                if max(near,default=0.)<=PRINT*scales[n] or moved<=PRINT*scales[n]:
+                    break
+                a,b=tab.t[max(m-1,keep[0])],tab.t[min(m+1,keep[-1])]
+            out[n,q]=best
+    return out
+
+
 FASTER=(1.-math.exp(-1.))/2.    # middle sample off its chord by this fraction of the triple's variation: for
                                  # y = exp(-t / tau) sampled at spacing h the fraction is (1 - exp(-h / tau)) / 2,
                                  # so above it tau < h

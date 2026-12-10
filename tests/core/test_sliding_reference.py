@@ -18,8 +18,8 @@ exp(||A|| T) < 1.3.  Hence LOCAL = 10 x bisect_rtol of (s_i, s_v) bounds the err
   every other period): the engine is run period by period; the reference restarts from the engine's state at each
   clock edge k T, and at (k + 1) T the states differ by at most LOCAL; the sliding segments of the period (count,
   entry, exit, lam range) agree: an entry time within LOCAL x s_i / |di/dt| (di/dt of the mode before the entry), the
-  exit (the clock's falling edge) to the rounding of the edge time, the range of lam (the share of one of the two
-  configurations: the engine names either) within LOCAL plus |dlam/dt| x the entry-time bar.
+  exit (the clock's falling edge) to the rounding of the edge time, the range of lam (the share of the side the
+  comparator's rising trigger switches to: the switch off) within LOCAL plus |dlam/dt| x the entry-time bar.
 * global (from rest to 2e-4 s, 19 sliding segments): the end states differ by at most sum_k LOCAL x G_k, G_k the
   reference's own sensitivity of the end state to the state at k T (finite differences at 1e-20).
 * the reference: its sliding flow against the closed form (C v v' = V_in I - v^2 / R exactly, so v^2 is affine in

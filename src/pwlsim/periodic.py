@@ -355,7 +355,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     if route not in ('newton', 'evolve'):
         raise InputError("steady_state: route must be 'newton' or 'evolve'")
     cnt = dict(fd=0, ptc=0, picard=0, newton=0, newton_fail=0, transient=0, struct=0, settle=0, resettle=0,
-               evolve=0, local=0, local_steps=0)
+               evolve=0, local=0, local_steps=0, classify_runs=0, border_candidates=0, border_screened=0)
     St = sym['S'].T if sym is not None else None
     if isinstance(origin, (tuple, list)) and len(origin) == 2 and origin[0] == 'auto':
         org = dict(s=float(origin[1]) % Tp_, auto=True, shifts=0)
@@ -455,7 +455,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
 
     def subharmonic(oo):
         return diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gv0, suppress0, org,
-            half_wave, scales, n, plain, tol, nper, oo)
+            half_wave, scales, n, plain, pattern_resolution(tol, shoot.products), nper, oo)
 
     def failed(err):
         """an engine error of a trial evaluation (a rejected step): counted and remembered for
@@ -497,6 +497,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     def stability(oo):
         """classify_orbit of the evaluation oo (once per evaluation)"""
         if oo.get('floquet') is None:
+            runs0 = instrument.stats['n_runs']
             cons = oo.get('conserved')
             held_ = cons[0] if cons is not None else None
 
@@ -533,17 +534,22 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                             cands = border_candidates(blog, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol, t_end, None)
                         cands = sorted(border_candidates_at_start(rest_guards, n, oo['sc'], generator_states) + cands,
                                        key=lambda c_: c_[0])
+                        cnt['border_candidates'] += len(cands)
+                        cands, dropped = screen_border_candidates(blog, cands, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol)
+                        cnt['border_screened'] += dropped
             fl = classify_orbit(J0, exact, bool(oo.get('jac_nonsmooth', False)), sig0, Xs_, n, oo['sc'], tol, report,
                                 lambda XX, j_: probe(XX, j_, oo), rows, held_, generator_states | resting, cands)
             oo['floquet_J'] = fl.pop('_J_worst', None)
             oo['floquet'] = fl
+            cnt['classify_runs'] += instrument.stats['n_runs'] - runs0
         return oo['floquet']
 
     def local(oo, hist_, ehist_, modes_):
         # the time evolution keeps every quantity conserved by the configurations it visits: the local attempt holds
         # those of the evaluated period's switching pattern at the iterate's value (orbit-only quantities such as the
-        # charge of a node isolated by a switch that stays open), whatever the start mode; a step that leaves the
-        # pattern is rejected by local_newton
+        # charge of a node isolated by a switch that stays open), whatever the start mode; a polish step that changes
+        # the converged iterate's pattern is not taken (polish_step), and the residual along the held quantities of
+        # the solution is checked at the end (check_conserved_residual)
         prev = (settled.sig, settled.configs)
         settled.mark(pattern_signature(oo, oo['pss'], oo['gv0'], oo['sp0']))
         try:
@@ -554,7 +560,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             settled.sig, settled.configs = prev
 
     def pattern(seq_, oo):
-        pp = period_pattern(seq_, oo['sc'][:n] if oo is not None else scales()[:n], n, tol)
+        pp = period_pattern(seq_, oo['sc'][:n] if oo is not None else scales()[:n], n,
+                            pattern_resolution(tol, shoot.products))
         return (pp[0] * nper, pp[1]) if pp else None
 
     search = dict(route=route, orbit=orbit, left=[], met=0, grazing=0, grazing_orbits=[], side=0, evolve_periods=0,
@@ -642,6 +649,9 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         warnings.warn('steady state: residual %.2e converged but the Newton error estimate is '
                       '%.2e (non-smooth period map)' % (hist[-1], eN))
     info['floquet'] = stability(o)
+    search['classify_runs'] = cnt['classify_runs']
+    search['border_candidates'] = cnt['border_candidates']
+    search['border_screened'] = cnt['border_screened']
     t1 = now()
     x_org = np.array(x, float).copy()
 
@@ -961,6 +971,14 @@ def pattern_distance(seq, pp, sc_, n):
     return d_ if same else INF
 
 
+def pattern_resolution(tol, products):
+    """the 1-map distance up to which a sequence of period-end states counts as a period-1 orbit: tol, at least the
+    rounding of the composed period map (products x eps, the neutral-direction floor of newton_correction).  Below it
+    the floating-point maps of a period-1 orbit can settle on a rounding-level p-cycle (2-map distance exactly 0,
+    1-map distance a few ulp), which is no period-p pattern"""
+    return max(tol, products * MACHINE_EPSILON)
+
+
 def period_pattern(seq, sc_, n, tol):
     """(p, p-map distance) of the period-p pattern (p = 2..8 maps) the sequence of period-end states has settled
     to: its p-map distance within max(1e3 tol, 1e-4) of the scales and the 1-map distance 100 times larger and
@@ -1258,6 +1276,65 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
             add(abs(t - ts_), g)
     out.sort(key=lambda p: p[0])
     return out
+
+
+def event_time_gradient(ev):
+    """grad t of a state event entry of the border log (its first crossed row with a nonzero rate: -(c Jz) / (c f),
+    f = M z), None for any other entry"""
+    if ev is None or ev[0] != 'event':
+        return None
+    _, a, _, z, Jz, rows = ev
+    f = a.M @ z
+    for r_ in rows:
+        c = np.asarray(a.Cev[r_], float)
+        den = float(c @ f)
+        if den != 0.0:
+            return -(c @ Jz) / den
+    return None
+
+
+def screen_border_candidates(log, cands, n, sc, rho):
+    """the candidates of border_candidates that a probe can reach: (kept, number left out).  A guard largest at the
+    start of an interval that a state event opens is a candidate with the gradient c Jz_a of its value at the event
+    time of the run along the orbit; a perturbed run opens that interval at its own event time t_e + grad t_e dx, where
+    the guard is c (z_a + Jz_a dx) + (c f_a) grad t_e dx to first order (f_a = M z_a, the rate after the event).  When
+    that total gradient moves the guard over the probe radius (max-norm rho in the scales, the most favourable
+    direction: rho times its scaled 1-norm, with the factor BORDER_REACH of classify_orbit) by less than its margin or
+    its zero band (RESOLUTION_RELATIVE_TOLERANCE of its terms: a value within the band that falls is below zero), no
+    probe crosses that border (a guard tied to the event, e.g. the voltage of a diode at the instant its current
+    reaches zero): the candidate is left out.  Every other candidate is kept as it is."""
+    S = np.asarray(sc, float)[:n]
+    total = {}
+    prev, last = None, None              # the entry before this one that is not a contact
+    for ent in log:
+        prev = last
+        if ent[0] != 'contact':
+            last = ent
+        if ent[0] != 'piece' or prev is None or prev[0] != 'event' or prev[2] != ent[2]:
+            continue
+        tg = event_time_gradient(prev)
+        if tg is None:
+            continue
+        _, a, _, za, Jza = ent
+        za = np.asarray(za, float)
+        f = a.M @ za
+        tgs = np.asarray(tg, float)[:n] * S
+        for j in range(a.Cev.shape[0]):
+            c = np.asarray(a.Cev[j], float)
+            raw = np.asarray(c @ Jza, float)[:n] * S
+            reach = BORDER_REACH * rho * float(np.sum(np.abs(raw + float(c @ f) * tgs)))
+            band = RESOLUTION_RELATIVE_TOLERANCE * float(np.abs(c) @ np.abs(za))
+            key = raw.tobytes()
+            prev_reach = total.get(key)
+            total[key] = (reach, band) if prev_reach is None else (max(prev_reach[0], reach), min(prev_reach[1], band))
+    kept = []
+    for cand in cands:
+        v = np.asarray(cand[1], float)
+        hit = None if (len(cand) > 2 and cand[2]) else total.get(v.tobytes())
+        if hit is not None and hit[0] < max(cand[0] * float(np.sum(np.abs(v))), hit[1]):
+            continue
+        kept.append(cand)
+    return kept, len(cands) - len(kept)
 
 
 def project_direction(v, n, sc, cons_x=None, held=None, fixed=None):
@@ -2503,15 +2580,19 @@ def polish_step(X, o, dxN, eN, s, tol, evaluate, jac, correction, failed, settle
     """one more full Newton step from a converged iterate (quadratic convergence: cheap digits; charge balance of
     slow capacitors) when the correction is above 1e-3 tol; taken when the new iterate still passes the convergence
     test and its correction is not larger in the globalisation measure (scales s of the step).  On a settled
-    pattern the quantities held along it are conserved only on its configurations: a polish step that leaves the
-    pattern is not taken.  Returns (X, o, eN)."""
+    pattern the quantities held along it are conserved only on its configurations: a polish step whose switching
+    pattern differs from that of the iterate it polishes is not taken (the iterate's own pattern, not the one marked
+    where the settling or a local attempt started: near an orbit on a border of the map the converged iterates can
+    sit on a neighbouring pattern, and comparing with the start's would refuse every polish there).
+    Returns (X, o, eN)."""
     if not eN > 1e-3 * tol:
         return X, o, eN
     try:
         ot = evaluate(X + dxN, o['key_next'], o['gv0'], o['pss'], o['sp0'])
         dxt, et = correction(ot, jac(ot), ot['F'])
         same = (settled is None or settled.configs is None or
-                pattern_signature(ot, ot['pss'], ot['gv0'], ot['sp0']) == settled.sig)
+                pattern_signature(ot, ot['pss'], ot['gv0'], ot['sp0']) == pattern_signature(o, o['pss'], o['gv0'],
+                                                                                            o['sp0']))
         if (len(ot['F']) == len(o['F']) and ot['r'] <= tol and et <= tol and not ot.get('drift', 0.0) > 0.0
                 and wnorm(dxt, s) <= wnorm(dxN, s) and same):
             hist.append(ot['r'])
@@ -2795,7 +2876,8 @@ def iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_ja
             eng['last'] = '%s: %s' % (type(err_).__name__, str(err_)[:240])
 
         def subharmonic(o_list):
-            return diagnose_section_subharmonic(policy, n, run_sec, tol, nper, o_list)
+            return diagnose_section_subharmonic(policy, n, run_sec, pattern_resolution(tol, shoot.products), nper,
+                                                o_list)
 
         def not_converged(what):
             return section_convergence_error(o_phys, o_best, o, subharmonic, eng, nper, hist, what)

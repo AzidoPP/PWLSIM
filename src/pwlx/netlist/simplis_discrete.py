@@ -10,7 +10,7 @@ primitives.
 
 | card | SIMPLIS form |
 |---|---|
-| CLOCK | PUL source 0 / 1 V (OFF_UNTIL_DELAY=NO: periodic in its phase, as the clock law); a clock with an edge at t = 0 (the engine's start-inclusive edge) drives its bit through AND2 (rise) / OR2 (fall) with a start ramp, so the bit holds its level before 0 until 1e-9 x period and the devices on it see the start edge then |
+| CLOCK | PUL source 0 / 1 V (OFF_UNTIL_DELAY=NO: periodic in its phase, as the clock law); in a transient a clock with an edge at t = 0 (the engine's start-inclusive edge) drives its bit through AND2 (rise) / OR2 (fall) with a start ramp, so the bit holds its level before 0 until 1e-9 x period and the devices on it see the start edge then (a POP has no start: the PUL source alone) |
 | COMP | COMP primitive on v(inp, inn) - VT (E source), HYSTWD = 2 VH, DELAY |
 | ICOMP | COMP primitive on an H source of the element current |
 | AND OR NAND NOR (2..9 inputs), XOR (2), NOT | AND<k> OR<k> NAND<k> NOR<k> XOR INV; BUF: AND2 of the input with itself; XNOR: XOR and INV; XOR of more inputs: a chain |
@@ -88,9 +88,10 @@ def reset_capacitance(layer):
 class Context:
     """the bit nodes of one deck and the SIMPLIS cards of its A cards (cards: simplis._Cards)"""
 
-    def __init__(self, layer, cards, num, gate_spans):
-        """num(value) formats a number; gate_spans(bit): on-intervals and period of a schedule gate"""
-        self.layer, self.cards, self.num, self.gate_spans = layer, cards, num, gate_spans
+    def __init__(self, layer, cards, num, gate_spans, pop=False):
+        """num(value) formats a number; gate_spans(bit): on-intervals and period of a schedule gate; pop: the deck is
+        a periodic operating point (no start at t = 0)"""
+        self.layer, self.cards, self.num, self.gate_spans, self.pop = layer, cards, num, gate_spans, pop
         self._bit = {}
         self._models = {}
         self._const = {}
@@ -233,7 +234,9 @@ class Context:
             x = 0.
         after = int(x < high - eps)
         before = int((x if x > eps else period) <= high + eps)
-        if before != after:
+        # a POP holds an aperiodic source (the start ramp) at its value at POP entry (Reference Manual 10.3) and
+        # its cycle has no start: the clock alone is the periodic law there
+        if before != after and not self.pop:
             node, ramp = self.cards.fresh(), self.cards.fresh()
             w = 2 * _START * period
             levels = (0, 1) if after else (1, 0)
