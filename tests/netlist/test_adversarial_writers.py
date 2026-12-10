@@ -426,9 +426,43 @@ def simplis_values_off_its_output_grid():
     return worst
 
 
+PUMP = DOUBLER.replace(".model rr D(vf=0.6 ron=0.2 roff=10meg)", ".model rr D(vf=0.6 ron=0.2 roff=10meg tau=0.3u)") \
+    .replace(".tran 300u", ".tran 30u")
+
+
+def simplis_extremum_between_output_points():
+    """The doubler with stored charge in its diodes: the charge of D2 peaks between two points of SIMPLIS's output
+    grid, away from a switching instant.  The cross-validation locates the peak with SIMPLIS itself (output windows
+    zoomed around the extreme sample), so the SIMPLIS maximum agrees with the engine within SIMPLIS's bar (2 x its
+    ladder change + the 7 printed digits) and that bar stays at the printed digits: an engine peak 1e-3 of its scale
+    low is OUT against SIMPLIS alone."""
+    if SI is None:
+        raise Skip(TP.skip_reason("simplis"))
+    from tests.xval.cases import Case
+    from tests.xval.compare import observe
+    from tests.xval.metrics import engine_metrics, three_way_verdict
+    deck = N.elaborate(N.parse(PUMP))
+    stop = deck.analysis.values[0]
+    names = ["d2.q", "v(o)"]
+    engine = engine_metrics(deck, N.simulate(deck), names, stop)
+    work = _scratch("simplis-peak-")
+    try:
+        obs, changes, _, _, _, _ = observe(Case("adversarial", "pump", deck, "v(o)"), SI, "simplis", work, names)
+    finally:
+        _remove(work)
+    key = ("d2.q", "max")
+    scale = engine.scales["d2.q"]
+    bar = 2. * changes[key] + 1e-6 * scale
+    gap = abs(obs.values[key] - engine.values[key])
+    assert gap <= bar and bar <= 1e-5 * scale, (gap / scale, bar / scale)
+    low = three_way_verdict(engine.values[key] * (1. - 1e-3), {"simplis": (obs.values[key], bar)})
+    assert low["band"] == "OUT", low
+    return gap / scale
+
+
 TESTS = [awkward_numbers, identifier_uniqueness, writers_never_drop_an_element,
          unrepresentable_cards_are_refused_with_a_reason, tools_agree_with_the_engine, large_deck_through_ngspice,
-         simplis_counts_the_start_edge, simplis_values_off_its_output_grid,
+         simplis_counts_the_start_edge, simplis_values_off_its_output_grid, simplis_extremum_between_output_points,
          plecs_carries_computation_delays_of_one_and_several_periods]
 
 if __name__ == "__main__":

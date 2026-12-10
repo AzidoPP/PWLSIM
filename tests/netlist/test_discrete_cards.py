@@ -170,18 +170,21 @@ Cp p 0 1u
 
 def ngspice_comparator_crossing():
     """COMP (on a voltage) and ICOMP (on a current) of a 1 V/ms ramp: each comparator, once its input passes the
-    threshold, opens a switch that held a 1 uF capacitor at 0 and lets 1 mA charge it, so the end voltage is
-    1 mA x (1 ms - t_cross) / 1 uF: 0.7 V and 0.45 V (less the 1 uV the 1 mOhm switch holds before).  ngspice runs
-    with a coarse maximum step (T/16): the writer's comparator must still place both crossings (ngspice's switch
-    step limit with the gain stage of ngspice_discrete._memory) within 1e-6 of the ramp time."""
+    threshold, opens a switch that held a 1 uF capacitor at the 1 uV its 1 mOhm leaves and lets 1 mA charge it, so
+    the end voltage is 1 uV + 1 mA x (1 ms - t_cross) / 1 uF: 0.700001 V and 0.450001 V.  ngspice runs with a coarse
+    maximum step (T/16): the writer's comparator must still place both crossings (ngspice's switch step limit with the
+    gain stage of ngspice_discrete._memory) within 1e-8 of the ramp time (measured 3.5e-9: the switch's 1e-9 of the
+    input plus the logic's delays).  On a curved input the crossing follows ngspice's own integration of that input
+    (an RC charge crossing half its level: 6.6e-5 of the time constant at T/16, 5e-6 at T/100), the comparator adds
+    nothing to it."""
     if TP.ngspice() is None:
         raise Skip(TP.skip_reason("ngspice"))
     from tests.xval.solvers import _ngraw
     deck = elaborate(parse(CROSSING))
-    exact = {"q": 0.7, "p": 0.45}
+    exact = {"q": 0.700001, "p": 0.450001}
     engine = simulator(deck, steps=64).transient(1e-3, nsamp=8)
     for n, v in exact.items():
-        close(engine.value(f"v({n})", "end"), v, scale=1., tol=2e-6)
+        close(engine.value(f"v({n})", "end"), v, scale=1., tol=1e-9)
     text = write_ngspice(deck)
     text = re.sub(r"(?im)^\.tran .*$", ".tran 6.25e-05 0.001 0 6.25e-05 UIC", text)
     text = re.sub(r"(?im)^\.end\s*$", ".save v(q) v(p)\n.end\n", text)
@@ -198,7 +201,7 @@ def ngspice_comparator_crossing():
     worst = 0.
     for n, v in exact.items():
         got = float(values[-1, names.index(f"v({n})")].real)
-        worst = max(worst, close(got, v, scale=1., tol=3e-6))     # 1e-6 crossing + the 1 uV hold + round-off
+        worst = max(worst, close(got, v, scale=1., tol=1e-8))
     return worst
 
 
