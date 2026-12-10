@@ -495,6 +495,8 @@ RESTING_GUARD_EPS = modes.RESTING_GUARD_EPS
 
 def check_mode_borders(orbit, expressions, inputs=None):
     """Refuse an orbit on which a mode block rests on a mode border over a piece (modes.ModeBlockError)."""
+    if not getattr(orbit.sim.net, "seg", None):
+        return
     drive = _ports(orbit, inputs)[0][len(orbit.x0):] if inputs else None
     modes.check_borders(orbit, expressions, output_rows, drive)
 
@@ -647,6 +649,8 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
         # the mode relation of the configuration this action enters (held rows 0, tracking rows on their inputs,
         # including the sources a tracking block reads directly): a later action of the instant reads these rows
         relation = modes.relation(sim, after)
+        if not relation.active:
+            return jump
         state, increment, inputs = modes.project_jump(relation, size, jump.state, jump.increment, jump.input)
         inputs[:n] += modes.tracking_lift(relation, drive[:n], drive[n:])
         return Jump(state, inputs, jump.area_state, jump.area_input, increment)
@@ -778,13 +782,15 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
         flow = np.r_[(old.M @ piece.za)[:n], -np.ones(size-n)]
         # The jump acts on dx - lift u; this interval's coordinates add track[old] u, the next interval's
         # coordinates satisfy its mode relation (held deviations 0, tracking rows on their inputs).
-        lifted = np.pad(track[old.key], ((0, size-n), (0, 0)))
+        jump_input, area_input = variation.input[:, :m], variation.area_input[:, :m]
+        if relations[old.key].active:
+            lifted = np.pad(track[old.key], ((0, size-n), (0, 0)))
+            jump_input, area_input = jump_input + variation.state @ lifted, area_input + variation.area_state @ lifted
         state, increment, jump_input, jump_rate = modes.project_jump(
             relations[new.key], size, variation.state, variation.increment,
-            variation.input[:, :m] + variation.state @ lifted, variation.input[:, m:] if moving else None)
+            jump_input, variation.input[:, m:] if moving else None)
         intervals.append(Interval(piece.tb - piece.ta, a, b, c, before @ own, state,
-                                  jump_input, variation.area_state,
-                                  variation.area_input[:, :m] + variation.area_state @ lifted,
+                                  jump_input, variation.area_state, area_input,
                                   drop, flow, increment, before @ piece.za,
                                   observed.get(old.key), jump_rate,
                                   variation.area_input[:, m:] if moving else None))

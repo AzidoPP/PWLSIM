@@ -13,8 +13,9 @@ reverses).  The engine value is pwlx.smallsignal.linearize on the deck's own orb
            rise / K, outer slopes eps K (positive, as VPWLR needs), its current sensed by a 0 V source, x(0) = u(0);
            the clamped integrator as the writer's form; bar = the relaxation ladder (K and 10 K; writer tau and
            tau / 10) and SIMPLIS's stated 0.5 dB / 1 degree
-  ngspice  transient multitone of the writer's relaxed forms, tones by trapezoid on a uniform grid; bar = change
-           between (step T / 2000, edge fraction 2e-5) and (T / 4000, 1e-5)
+  ngspice  transient of the writer's relaxed forms, one tone per run (a summed multitone source stops ngspice at the
+           first clock edges), the tone by trapezoid on a uniform grid; bar = change between steps T / 2000 and
+           T / 4000, relaxation ladder edge fraction 2e-5 and 4e-5
 
 usage: python -B -m tests.xval.mode_blocks rate|pi engine|plecs|simplis|ngspice OUTDIR
 """
@@ -69,19 +70,21 @@ C1 o 0 150u
 }
 
 
-def source(amplitude):
-    """Vr = 1 V plus the tones (series sources), or plain DC"""
+def source(amplitude, tone=None):
+    """v(a) = Vr = 1 V plus the tones (grounded sources summed by an E), or one tone on Vr itself, or plain DC"""
     if not amplitude:
         return "Vr a 0 DC 1"
-    nodes = ["a"] + [f"t{i}" for i in range(len(FREQS))] + ["0"]
-    lines = [f"Vr {nodes[0]} {nodes[1]} DC 1"]
+    if tone is not None:
+        return f"Vr a 0 SIN(1 {amplitude:.17g} {FREQS[tone]:.17g})"
+    lines = ["Vr d 0 DC 1"]
     for i, f in enumerate(FREQS):
-        lines.append(f"Vt{i} {nodes[i+1]} {nodes[i+2]} SIN(0 {amplitude:.17g} {f:.17g})")
+        lines.append(f"Vt{i} t{i} 0 SIN(0 {amplitude:.17g} {f:.17g})")
+    lines.append("Ea a 0 VALUE={V(d)" + "".join(f" + V(t{i})" for i in range(len(FREQS))) + "}")
     return "\n".join(lines)
 
 
-def deck(case, amplitude=0., analysis=".steady"):
-    return N.elaborate(N.parse(DECKS[case].format(SRC=source(amplitude), ANALYSIS=analysis)))
+def deck(case, amplitude=0., analysis=".steady", tone=None):
+    return N.elaborate(N.parse(DECKS[case].format(SRC=source(amplitude, tone), ANALYSIS=analysis)))
 
 
 def engine(case, freqs=FREQS):
@@ -195,18 +198,27 @@ def ngspice(case, out):
     warm = math.ceil(40*T/span)*span
     stop = warm + span
     levels = []
-    for div, edge, rel in ((2000, 2e-5, 0), (4000, 1e-5, 1)):
-        ph = {}
-        for sign in (1, -1):
-            text = write_ngspice(deck(case, sign*1e-3, f".tran {stop:.17g}"), clock_edge_fraction=edge)
-            tab = solvers.ngspice(toolpaths.ngspice(), out / f"ng_{case}_{div}_{'p' if sign > 0 else 'n'}", text,
-                                  [Probe("v(o)", "o")], step=T/div, end=stop, start=warm, level=rel)
-            t, y = tab.t, tab.y["v(o)"]
-            w = np.zeros_like(t)
-            w[1:] += np.diff(t)/2
-            w[:-1] += np.diff(t)/2
-            ph[sign] = tones(t, y, w, t[-1]-t[0])
-        levels.append(per_unit(ph[1], ph[-1], 1e-3))
+    # levels: (step T / 2000, edge 2e-5), (T / 4000, 2e-5), and the relaxation ladder (T / 2000, edge 4e-5); the edge
+    # fraction 1e-5 at T / 4000 stops ngspice at the first clock edges ('timestep too small'), so the ladder doubles it
+    for div, edge, rel in ((2000, 2e-5, 0), (4000, 2e-5, 1), (2000, 4e-5, 0)):
+        # one tone per run: the summed multitone source stops ngspice at the first clock edges ('timestep too small')
+        level = []
+        for i in range(len(FREQS)):
+            span = 1/FREQS[i]
+            warm = math.ceil(40*T/span)*span
+            stop = warm + 2*span
+            ph = {}
+            for sign in (1, -1):
+                text = write_ngspice(deck(case, sign*1e-3, f".tran {stop:.17g}", tone=i), clock_edge_fraction=edge)
+                tab = solvers.ngspice(toolpaths.ngspice(), out / f"ng_{case}_{div}_{i}_{'p' if sign > 0 else 'n'}",
+                                      text, [Probe("v(o)", "o")], step=T/div, end=stop, start=warm, level=rel)
+                t, y = tab.t, tab.y["v(o)"]
+                w = np.zeros_like(t)
+                w[1:] += np.diff(t)/2
+                w[:-1] += np.diff(t)/2
+                ph[sign] = tones(t, y, w, t[-1]-t[0])[i]
+            level.append(per_unit(ph[1], ph[-1], 1e-3))
+        levels.append(np.array(level))
     return FREQS, levels, "ngspice 46"
 
 
@@ -220,8 +232,9 @@ def main():
     h = engine(case, freqs)
     for i, f in enumerate(freqs):
         e, coarse, fine = h[i], levels[0][i], levels[1][i]
+        relax = f" relaxation {abs(levels[2][i]-coarse)/abs(e):.3g}" if len(levels) > 2 else ""
         print(f"{case} {version} f={f:.6g}: engine {e:.8g} tool {fine:.8g} rel {abs(fine/e-1):.3g} "
-              f"bar {abs(fine-coarse)/abs(e):.3g}")
+              f"bar {abs(fine-coarse)/abs(e):.3g}{relax}")
 
 
 if __name__ == "__main__":
