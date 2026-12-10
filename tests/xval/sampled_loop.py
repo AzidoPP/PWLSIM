@@ -26,12 +26,13 @@ Methods and bars:
   tone set at a time, Fourier coefficients over whole F0 periods after SETTLE periods; bar 2 x the change between two
   refinement levels + the settling change (last two F0 windows) + the change from amplitude A to A/10.
 * time_fra: the engine's held-sine injection, one tone at a time; 61 and 127 held steps per tone cycle.
-Measured on a tone grid that put second-order products on tones (1, 4, 10, 25, 40, 50 at once): digital probe:
-SIMPLIS within its print (1e-6), PLECS within 2.8e-3 at 2 mV per tone and 2.8e-4 at 0.2 mV (proportional to the
-amplitude), time_fra within 1e-5; analog probe: PLECS within 4e-6, SIMPLIS-AC within 0.47 degree and 4e-4 in
-magnitude (its accuracy envelope), time_fra within 1e-2 (the held injection steps fold onto f through the sampler:
-its bar).  ngspice stops with 'timestep too small' in the comparator switch at a carrier reset (edges 2e-5 T and
-1e-3 T, with and without hysteresis, gear and trapezoidal): no ngspice value.
+Measured (engine route equal to the closed form of tests/smallsignal/test_digital_buck.py to 3e-15): digital probe:
+SIMPLIS within its print (1e-6), PLECS within 2.2e-6 (amplitude change A to A/10 at most 3.6e-6), time_fra within
+1e-5; analog probe: PLECS within 1.2e-6, SIMPLIS-AC within 0.47 degree and 4e-4 in magnitude (its accuracy
+envelope), time_fra within 1e-2 (the held injection steps fold onto f through the sampler: its bar).  With all six
+tones in one run (second-order products on tones) PLECS's digital ratio moved by 2.8e-3 at 2 mV and 2.8e-4 at 0.2 mV.
+ngspice stops with 'timestep too small' in the comparator switch at a carrier reset (edges 2e-5 T and 1e-3 T, with
+and without hysteresis, gear and trapezoidal): no ngspice value.
 
 usage: python -B -m tests.xval.sampled_loop [--tools simplis,plecs,ngspice,time_fra] [--probe analog|digital|both]
 """
