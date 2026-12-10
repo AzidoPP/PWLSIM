@@ -17,7 +17,7 @@ independent (unscaled) realisation; tolerance 1e-12 relative to the waveform sca
   - a trigger on a block output fires at the closed-form time;
   - periodic steady state with a block state as a Newton unknown (closed-form periodic orbit of a low-pass of a
     switched square wave);
-  - Simulator.state_kinds, refusal of symmetry=..., pwlsim.ac refuses blocks;
+  - Simulator.state_kinds, refusal of symmetry=..., pwlsim.ac of an integrator block (1 / s);
   - type-III voltage-mode buck: TF block against the physical compensator of pwlx.control (unloaded through an E
     buffer, same H(s)): equal steady state and equal Floquet multipliers.
 
@@ -329,13 +329,12 @@ def refusals(be):
         assert 'block states' in str(e)
     else:
         raise AssertionError('symmetry with block states accepted')
-    try:
-        P.ac_analysis(c, [1e3], drive={'Vu': 1.0})
-    except P.PWLError as e:
-        assert 'not supported by pwlsim.ac' in str(e)
-    else:
-        raise AssertionError('ac_analysis accepted a block')
-    print('[PASS] %s: symmetry and pwlsim.ac refuse blocks' % be)
+    # the AC of a block is its transfer function: the integrator 1 / s of the source voltage
+    f = np.array([1e2, 1e3, 1e4])
+    h = P.ac_analysis(c, f, drive={'Vu': 1.0}).value('I.y0')
+    err = np.max(np.abs(h * 2j * np.pi * f - 1.0))
+    assert err <= 1e-14, (be, 'ac of a block', err)
+    print('[PASS] %s: symmetry refuses blocks; pwlsim.ac gives their transfer function' % be)
 
 
 def _buck(variant, be):

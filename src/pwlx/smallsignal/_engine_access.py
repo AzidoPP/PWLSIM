@@ -4,10 +4,13 @@ from dataclasses import dataclass
 
 import numpy as np
 import pwlsim as P
+from pwlsim.segments import flow_rows
 from scipy.linalg import expm
 
+from . import modes
 from .coincident import Jump, compose_orders, saltation
 from .islands import Stamp, electrical_actions
+from .modes import ModeBlockError  # noqa: F401  (re-exported by the package)
 from .lifted import Interval, PeriodicModel
 from .ports import Edge, Frequency, Register, Source, Threshold
 from .registers import generator_states, reset_saltation, start_bits, write_map, write_rounds, written_states
@@ -330,7 +333,8 @@ def _constraint_drive(sim, alg, source):
             g[net.sw_rows] = net.sw_tpl[np.arange(len(key)), np.asarray(key)]
         struct = P.reduction_blocks(net, g, alg.key)
     free = np.column_stack([block[4] for block in struct])
-    velocity = net.Dsel @ free
+    # the state rows of the configuration's modes: held integrators and rate limiters do not follow the network
+    velocity = flow_rows(net, alg.key)[0] @ free
     for j, diode in enumerate(net.d_el):
         if net.d_xq[j] >= 0 and alg.key[net.nsw+j]:
             velocity[net.d_xq[j]] += free[net.nn+net.br[diode.name]]
@@ -432,6 +436,9 @@ def _intermediate(sim, key, target, action, state):
         elif kind.startswith("CQ"):
             j = net.nsw + net.nd + [e.name for e in net.cq_el].index(name)
             key[j] = target[j]
+        elif kind in modes.EVENT_NAMES:
+            j = net.moff + [sb.name for sb in net.seg].index(name)
+            key[j] = target[j]
     try:
         key = sim.consistent_key(state, tuple(key))
         alg = sim.configuration(key)
@@ -516,25 +523,15 @@ class RestingPairError(ValueError):
     moves it to either side, and the two sides give different dynamics or readouts: the derivative is one-sided."""
 
 
-# A guard is resting when its value at both ends and the middle of a piece and its start slope are within this
-# multiple of eps of the magnitude of its terms.
-RESTING_GUARD_EPS = 256
+RESTING_GUARD_EPS = modes.RESTING_GUARD_EPS
 
 
-class ModeBlockError(ValueError):
-    """The orbit's circuit has mode blocks (a clamped integrator, a rate limiter: pwlsim.segments): their modes change
-    the state derivative rows of a configuration, while the small-signal model is built from the network's rows
-    (net.Dsel), which do not see the modes.  Refused instead of a model that is wrong in the held / slewing modes."""
-
-
-def check_mode_blocks(orbit):
-    """ModeBlockError naming the mode blocks of the orbit's circuit, if it has any"""
-    net = orbit.sim.net
-    if getattr(net, 'nmode', 0):
-        names = [getattr(sb, 'name', str(j)) for j, sb in enumerate(getattr(net, 'seg', ()))]
-        raise ModeBlockError('small signal of a circuit with mode blocks (%s: clamped integrator / rate limiter) is not '
-                             'built: their modes change the state derivative rows the small-signal model is built '
-                             'from' % ', '.join(names))
+def check_mode_borders(orbit, expressions, inputs=None):
+    """Refuse an orbit on which a mode block rests on a mode border over a piece (modes.ModeBlockError)."""
+    if not getattr(orbit.sim.net, "seg", None):
+        return
+    drive = _ports(orbit, inputs)[0][len(orbit.x0):] if inputs else None
+    modes.check_borders(orbit, expressions, output_rows, drive)
 
 
 def check_resting_pairs(orbit, expressions, inputs=None):
@@ -669,8 +666,11 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
     def step(before, after, act, state_after):
         tx, tu = act.time_x, act.time_u
         if act.guards and before.key != old.key:
-            gx, tu = _guard_time(sim, before, act.guards, piece.zb, drive, thresholds, rate_rows)
-            tx = np.pad(gx, (0, size-n))
+            if modes.settled(sim.net, before.key, act.guards, new.key):
+                tx, tu = np.zeros_like(tx), np.zeros_like(tu)
+            else:
+                gx, tu = _guard_time(sim, before, act.guards, piece.zb, drive, thresholds, rate_rows)
+                tx = np.pad(gx, (0, size-n))
         drop = row(before) @ piece.zb - row(after) @ state_after
         proj = (after.cons_x, after.cons_P) if after.cons_x is not None else None
         if writes:
@@ -682,7 +682,14 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
             timer.capture(jump.state, jump.input, n, tx[:n], tu)
             idx = slice(timer.first, timer.last+1)
             jump.increment[idx] = jump.state[idx]-np.eye(size)[idx]
-        return jump
+        # the mode relation of the configuration this action enters (held rows 0, tracking rows on their inputs,
+        # including the sources a tracking block reads directly): a later action of the instant reads these rows
+        relation = modes.relation(sim, after)
+        if not relation.active:
+            return jump
+        state, increment, inputs = modes.project_jump(relation, size, jump.state, jump.increment, jump.input)
+        inputs[:n] += modes.tracking_lift(relation, drive[:n], drive[n:])
+        return Jump(state, inputs, jump.area_state, jump.area_input, increment)
 
     if len(actions) == 1:
         return step(old, new, actions[0], following.za)
@@ -710,7 +717,7 @@ def linearize(orbit, inputs, outputs, *, section=None):
     if (orbit.kind == "autonomous") != (section is not None):
         raise ValueError("supply the section trigger name for an autonomous orbit only")
     check_unfired_thresholds(orbit, tuple(outputs.values()), inputs)
-    check_mode_blocks(orbit)
+    check_mode_borders(orbit, tuple(outputs.values()), inputs)
     check_resting_pairs(orbit, tuple(outputs.values()), inputs)
     if section is not None:
         replay(orbit, section)
@@ -753,6 +760,7 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
                                                      orbit.info["pending"], max(8*sim.tol_t, 2e-12*orbit.span))
     # A public variational itinerary should own per-piece dynamics, readouts and projections.
     configs = {p.aid: orbit.piece_configuration(p) for p in pieces}
+    relations = {alg.key: modes.relation(sim, alg) for alg in configs.values()}
     readouts = {key: output_rows(orbit, alg, outputs.values()) for key, alg in configs.items()}
     m = len(inputs)
     source = drive[n:].copy()
@@ -781,6 +789,8 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
     # A public readout-coefficient vector would combine individual algebraic source-rate outputs here.
     observed = {key: np.array([orbit.output_coefficients(expr)[0] @ rates for expr in outputs.values()])
                 for key, rates in rate_cache.items()} if moving else {}
+    # Interval coordinates q = dx - (lift + track[key]) u: a tracking rate limiter follows its sources directly.
+    track = {key: modes.tracking_lift(rel, drive[:n, :m], drive[n:, :m]) for key, rel in relations.items()}
     intervals = []
     section_time = None
     # Held registers jump at their writes (reset maps); generator states are laws of time without variation.
@@ -815,26 +825,38 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
         if section is not None and following == 0:
             gx, gu = _guard_time(sim, old, [("trigger", section)], piece.zb, drive, thresholds,
                                  rate_rows if moving else None)
-            section_time = (np.pad(gx, (0, size-n)), gu[:m])
+            section_time = (np.pad(gx, (0, size-n)), gu[:m] + gx @ track[old.key])
         drop = before @ piece.zb - after @ next_piece.za
+        own = drive[:, :m].copy()
+        own[:n] += track[old.key]
         a = np.zeros((size, size))
         a[:n, :n] = old.A
         a[generators] = 0.
         b = np.empty((size, len(inputs)))
-        b[:n], b[n:] = (old.M @ drive[:, :m])[:n], 0.
+        b[:n], b[n:] = (old.M @ own)[:n], 0.
         b[generators] = 0.
         c = np.pad(before[:, :n], ((0, 0), (0, size-n)))
         # Advancing the nominal phase advances the flow and subtracts time from each timer.
         flow = np.r_[(old.M @ piece.za)[:n], -np.ones(size-n)]
         flow[generators] = 0.
-        intervals.append(Interval(piece.tb - piece.ta, a, b, c, before @ drive[:, :m], variation.state,
-                                  variation.input[:, :m], variation.area_state, variation.area_input[:, :m],
-                                  drop, flow, variation.increment, before @ piece.za,
-                                  observed.get(old.key), variation.input[:, m:] if moving else None,
+        # The jump acts on dx - lift u; this interval's coordinates add track[old] u, the next interval's
+        # coordinates satisfy its mode relation (held deviations 0, tracking rows on their inputs).
+        jump_input, area_input = variation.input[:, :m], variation.area_input[:, :m]
+        if relations[old.key].active:
+            lifted = np.pad(track[old.key], ((0, size-n), (0, 0)))
+            jump_input, area_input = jump_input + variation.state @ lifted, area_input + variation.area_state @ lifted
+        state, increment, jump_input, jump_rate = modes.project_jump(
+            relations[new.key], size, variation.state, variation.increment,
+            jump_input, variation.input[:, m:] if moving else None)
+        intervals.append(Interval(piece.tb - piece.ta, a, b, c, before @ own, state,
+                                  jump_input, variation.area_state, area_input,
+                                  drop, flow, increment, before @ piece.za,
+                                  observed.get(old.key), jump_rate,
                                   variation.area_input[:, m:] if moving else None))
     initial_projection = np.eye(len(keep))
     if first.cons_x is not None:
         initial_projection[:n, :n] -= first.cons_P @ first.cons_x
+    initial_projection[:n, :n] = relations[first.key].projection @ initial_projection[:n, :n]
     if injections and section is not None:
         raise ValueError("a digital injection needs a driven orbit")
     names = sim.net.x_names
@@ -846,6 +868,6 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
             injected[label] = targets[0]
     return PeriodicModel(intervals, orbit.span, inputs, outputs, fm, keep, section_time,
                          coordinate_names(orbit, groups), groups, initial_projection,
-                         np.pad(lift, ((0, len(groups)), (0, 0))), rate_guard,
+                         np.pad(lift + track[first.key], ((0, len(groups)), (0, 0))), rate_guard,
                          np.array([orbit.avg(expr) for expr in outputs.values()]) if section is not None else None,
                          (samples, injected))

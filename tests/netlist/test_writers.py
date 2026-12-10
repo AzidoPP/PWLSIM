@@ -140,7 +140,24 @@ R3 o 0 4
     return err
 
 
-TESTS = [canonical_random, native_specials, external_native_cards, target_source_laws]
+def simplis_ideal_limits():
+    """SIMPLIS needs RON > 0, finite ROFF and HYSTWD > 0 (Reference Manual 4.2): a sensed switch without hysteresis
+    and with r_on = 0 / r_off = inf is written with HYSTWD = 1e-9 x max(1, |threshold|), RON = r_min, ROFF = 1e12;
+    an ideal diode's VPWLR on-slope is 1 / r_min; r_min is the writer's argument (default 1e-6 ohm)"""
+    d = elaborate(parse("V1 a 0 PWL(0 0 1m 5)\nR1 a b 1k\nS1 b 0 a 0 sw\n.model sw SW(ron=0 roff=inf vt=2.5)\n"
+                        "D1 b c dd\n.model dd D(vf=0 ron=0 roff=inf)\nR2 c 0 1k\n.tran 1m"))
+    for r_min in (1e-6, 1e-10):
+        out = re.sub(r"\n\+\s+", " ", write_simplis(d, r_min=r_min))
+        model = next(l for l in out.splitlines() if l.startswith(".MODEL M_sense_"))
+        assert f"RON={r_min:g}" in model and "ROFF=1000000000000" in model and "TH=2.5" in model, model
+        assert "HYSTWD=2.5e-09" in model, model
+        diode = next(l for l in out.splitlines() if " VPWLR " in l and "MD_" in l)
+        slope = float(re.search(r"X2=1 Y2=([^ ]+)", diode)[1])
+        close(slope, 1. / r_min, scale=1. / r_min, tol=1e-12)
+    return 0.
+
+
+TESTS = [canonical_random, native_specials, external_native_cards, target_source_laws, simplis_ideal_limits]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))

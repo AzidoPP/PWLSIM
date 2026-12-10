@@ -2922,14 +2922,15 @@ def _modulated_edges(mod, u, n_per, line=False):
     T = mod.T
     tk = np.arange(n_per + 1) * T
     if isinstance(mod, PWM):
-        if mod.phase != 0.0:
-            raise SimplisError("pwl_sine_response: PWM with phase != 0 not implemented")
+        # the ramp restarts at s_k = t_k + phase (SAW DELAY = phase mod T); trailing edge where (t - s_k)/T = u(t)
+        # (comparator q = V_ctrl > ramp); the cycle k = -1 that started before t = 0 covers [0, s_0)
+        phase = mod.phase % T
         hi, lo = [], []
-        for k in range(n_per):
-            # trailing edge: ramp (t - t_k)/T = u(t)  (comparator q = V_ctrl > ramp)
-            te = _solve_mono(lambda tq: (tq - tk[k]) / T - u(tq), tk[k], tk[k] + T, 1e-15 * T)
-            hi.append((tk[k] + mod.dead, te))
-            lo.append((te + mod.dead, tk[k + 1]))
+        for k in range(-1 if phase > 0.0 else 0, n_per):
+            s = k * T + phase
+            te = _solve_mono(lambda tq: (tq - s) / T - u(tq), s, s + T, 1e-15 * T)
+            hi.append((s + mod.dead, te))
+            lo.append((te + mod.dead, s + T))
         ints = {}
         if mod.hi is not None:
             ints[mod.hi] = hi

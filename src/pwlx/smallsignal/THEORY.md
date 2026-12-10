@@ -190,6 +190,53 @@ The sums over \(k\) are the frequency response of the lifted sampled-data system
 J. B. Pearson, *A General Framework for Linear Periodic Systems with Applications to H∞ Sampled-Data
 Control*, IEEE Transactions on Automatic Control, 1992).
 
+## Mode blocks
+
+A clamped integrator (free / held at a limit) and a rate limiter (tracking / slewing up / slewing down) carry a
+state \(x_b\) and a mode in the configuration key. Within a mode the variation is linear: a free integrator obeys
+\(\dot\xi_b=g\,\delta u\); a held integrator and a slewing rate limiter have a derivative that no perturbation
+changes, \(\dot\xi_b=0\) (input gain 0); a tracking rate limiter satisfies the algebraic relation \(x_b=u\)
+(input gain 1, one order less). With the blocks' input rows \(u=Rx+Sp\) over states and sources, the deviations
+of the tracking set \(T\) solve \((I-R_{TT})\xi_T=R_{T,o}\xi_o+S_T\,\delta p\), and held deviations are 0.
+
+At a mode change the saltation of the guard reduces to the block's own row, because the block's output is
+continuous and no other state sees a flow jump. Entering a hold at \(x_b=\ell\):
+\(\xi_b^+=\xi_b^--g u\,\delta\tau\) with \(\delta\tau=-\xi_b^-/(g u)\), so \(\xi_b^+=0\). Catching the input
+while slewing at rate \(r\): \(\delta\tau=-(\xi_b^--\delta u)/(r-\dot u)\) and
+\(\xi_b^+=\xi_b^-+(r-\dot u)\delta\tau=\delta u\). Leaving a hold (\(g u\) crosses 0) or starting to slew
+(\(\dot u\) crosses \(r\)) at a state-dependent surface keeps \(\xi_b\): the block row's flow is continuous there.
+A change at a scheduled instant (an edge that steps \(u\) or \(\dot u\)) has \(\delta\tau=0\). A change coinciding
+with another event takes that event's displacement, the flow jump of the block row included. Every case is the
+projection of the configuration entered, applied to each boundary variation; it equals the engine's anchoring of
+the nominal state and of its Jacobian rows. Simultaneous actions are composed in each order as above, each step
+projected onto the configuration it enters; an action whose block the resolved instant has already moved (a second
+integrator reaching its limit at the same instant) has no displacement of its own.
+
+A tracking block that reads a source directly follows its rate, \(\dot\xi_T\ni(I-R_{TT})^{-1}S_T\,\delta\dot p\),
+which the configuration rows do not contain. Each interval therefore uses \(q=\xi-L_i\,\delta p\) with the lift
+\(L_i\) of its tracking rows, \(L_{i,T}=(I-R_{TT})^{-1}S_T\). Then \(\dot q=Aq+(B+AL_i)\delta p\) holds without a
+rate term, the readout becomes \(Cq+(D+CL_i)\delta p\), and a boundary from \(i\) to \(i+1\) maps
+\(q^+=\Pi_{i+1}(Jq^-+(K+JL_i)\delta p)\) with \(\Pi\) the projection above. The sampled model reports the
+physical deviation \(q+L_0\delta p\).
+
+The monodromy includes one zero multiplier per block reset by a hold or by tracking within the period. A rate
+limiter tracking with \(\dot u\) equal to its rate, a slewing one with \(x_b=u\), or an integrator at its limit
+with exactly zero input rests on its mode border over a piece; a perturbation selects either mode, so the
+derivative is one-sided and `ModeBlockError` names the block. A border that no state or driven source moves, or
+whose two modes give the same rows and readouts, is not refused.
+
+The describing function \(N(A)\) of a rate limiter is the fundamental gain for one large sinusoid of amplitude
+\(A\), with the slewing share set by \(A\). The small signal is the derivative of the orbit's response to an added
+infinitesimal input: while slewing the deviation is held at its value from the slew start, while tracking it follows
+the input, the shares fixed by the orbit. For a sinusoidal orbit a perturbation in phase with the drive gives the
+incremental describing function \(d(N(A)A)/dA\), not \(N(A)\); at other frequencies and phases only the small
+signal applies.
+
+At an instant with register writes and mode actions the order is the engine's: the writes of all rounds (each
+reading the left limit or the previous round), the constraint projection, then the mode relation of the
+configuration entered. A held integrator's deviation is 0 whatever a write did; a tracking block, or a free one
+whose input reads a register, sees the written value.
+
 ## Free-running phase and frequency
 
 For an autonomous orbit let \(v(t)\) denote its phase tangent. Its electrical entries

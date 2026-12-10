@@ -144,7 +144,19 @@ def reset_card():
     return worst
 
 
-TESTS = [lowpass_card, logic_cards, hierarchy_and_round_trip, reset_card]
+def simplis_pop_clock():
+    """a clock with an edge at t = 0: the SIMPLIS transient deck holds the bit before 0 with a start ramp (a PWL
+    source and a gate); a POP deck has no start and holds a PWL source at its value at POP entry (Reference Manual
+    10.3), so it writes the clock's PUL source alone (with the ramp the bit would stay 0 through the POP cycle)"""
+    text = "Vin in 0 12\nAck CLOCK 10u 0 0.5\nAc COMP in 0 VT=1\nAq LATCH ack ac\nAo LSRC o 0 aq 0 1 ROUT=1\nRo o 0 1k\n.period 10u"
+    tran = write_simplis(elaborate(parse(text + "\n.tran 50u")))
+    pop = write_simplis(elaborate(parse(text + "\n.steady")))
+    assert "V_start_ack" in tran and "V_clk_ack" in tran, tran
+    assert "V_start_ack" not in pop and "V_clk_ack" in pop and ".POP " in pop, pop
+    return 0.
+
+
+TESTS = [lowpass_card, logic_cards, hierarchy_and_round_trip, reset_card, simplis_pop_clock]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))
