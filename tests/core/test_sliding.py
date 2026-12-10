@@ -4,10 +4,11 @@ A peak-current buck whose clock sets a reset-dominant latch with a 50 % pulse, c
 while the pulse lasts, a current that reaches I_ref slides on it (the comparator resets, the latch sets again at
 once).  Reference: an independent mode-by-mode integration of the ideal circuit (scipy DOP853, rtol 1e-13: on until
 i = I_ref, sliding with i = I_ref and v' = (I_ref - v/R)/C while the pulse lasts, off / DCM after it).  The engine's
-segment is the exact linear flow (affine case: the switch changes a source term only).  Bound of the comparison:
-the engine locates the crossing that ends each on-interval and the comparator crossing at the end of each segment
-to its event-time resolution (about 1e-13 s here); with the on-slope (V_in - v)/L ~ 5e5 A/s that is ~5e-8 A per
-period, accumulated over the sliding periods: 5e-7 of the state scale over 1e-4 s.
+segment is the exact linear flow (affine case: the switch changes a source term only), entered at the located
+crossing and left at the clock's falling edge into the side the fields after the edge decide (the on-side current
+rises through the threshold at once: the comparator resets the latch at the edge).  Bound of the comparison: the
+engine locates every event until each state changes by less than bisect_rtol (1e-10) of its scale across the
+bracket, at most four events per period: 10 bisect_rtol per period, 1e-8 of the state scale over the 10 periods.
 A boost with the same control has a state-dependent switching difference (lam rational in the state): its segments
 are integrated numerically (marked numeric) -- both backends agree and the energy balance closes.
 Checks: end states against the reference, the two backends equal (1e-12), energy balance (1e-9), the 'sliding'
@@ -30,7 +31,8 @@ import pwlsim as P
 VIN, L, C, R, I, T = 12.0, 22e-6, 100e-6, 4.0, 2.8, 1e-5
 
 
-def buck(be):
+def buck(be, load=None):
+    """the peak-current buck; load: a time source drawn from the output node (current source o -> 0)"""
     c = P.Circuit()
     c.V('Vin', 'in', '0', VIN)
     c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
@@ -38,6 +40,8 @@ def buck(be):
     c.L('L1', 'sw', 'o', L)
     c.C('C1', 'o', '0', C)
     c.R('R1', 'o', '0', R)
+    if load is not None:
+        c.I('Il', 'o', '0', load)
     c.Clock('ck', T, duty=0.5)
     c.Comparator('pk', 'L1.i', I)
     c.Latch('q', 'ck', 'pk', dominant='reset')
@@ -112,29 +116,36 @@ def buck_comp(be, D, h):
     return P.Simulator(c, T, {}, backend=be)
 
 
-def buck_reference(tend):
+def buck_reference(tend, load=None, corners=()):
+    """the buck's ideal modes integrated one by one (scipy DOP853, rtol 1e-13); load(t): a current drawn from the
+    output node, piecewise smooth with its corners at the times `corners` (each integration is split there)"""
     kw = dict(rtol=1e-13, atol=1e-15, method='DOP853')
+    il = load if load is not None else (lambda t_: 0.0)
 
     def run(t, y, t1, mode):
         if t1 <= t:
             return t, y, False
         if mode == 'on':
-            f = lambda t_, y_: [(VIN - y_[1]) / L, (y_[0] - y_[1] / R) / C]
+            f = lambda t_, y_: [(VIN - y_[1]) / L, (y_[0] - y_[1] / R - il(t_)) / C]
             ev = lambda t_, y_: y_[0] - I
             ev.terminal, ev.direction = True, 1
         elif mode == 'off':
-            f = lambda t_, y_: [-y_[1] / L, (y_[0] - y_[1] / R) / C]
+            f = lambda t_, y_: [-y_[1] / L, (y_[0] - y_[1] / R - il(t_)) / C]
             ev = lambda t_, y_: y_[0]
             ev.terminal, ev.direction = True, -1
         elif mode == 'dcm':
-            f = lambda t_, y_: [0.0, (y_[0] - y_[1] / R) / C]
+            f = lambda t_, y_: [0.0, (y_[0] - y_[1] / R - il(t_)) / C]
             ev = None
         else:
-            f = lambda t_, y_: [0.0, (I - y_[1] / R) / C]
+            f = lambda t_, y_: [0.0, (I - y_[1] / R - il(t_)) / C]
             ev = lambda t_, y_: VIN - y_[1]
             ev.terminal, ev.direction = True, -1
-        s = solve_ivp(f, (t, t1), y, events=[ev] if ev else None, **kw)
-        return s.t[-1], s.y[:, -1], s.status == 1
+        for tb in [c_ for c_ in corners if t < c_ < t1] + [t1]:
+            s = solve_ivp(f, (t, tb), y, events=[ev] if ev else None, **kw)
+            t, y = s.t[-1], s.y[:, -1]
+            if s.status == 1:
+                return t, y, True
+        return t, y, False
 
     t, y, q = 0.0, np.array([0.0, 0.0]), 0
     while t < tend - 1e-15:
@@ -177,7 +188,7 @@ def test_buck_transient():
         r = sim.transient(tend, nsamp=200)
         x = end_state(sim, r)
         dev = float(np.max(np.abs(x - ref) / np.array([I, VIN])))
-        assert dev <= 5e-7, (be, x, ref, dev)
+        assert dev <= 10 * float(sim.bisect_rtol) * tend / T, (be, x, ref, dev)
         b = r.balance()
         assert b['rel'] <= 1e-9, (be, b)
         sl = [e for e in r.events if e.get('kind') == 'sliding']
@@ -369,8 +380,276 @@ def test_comparator_on_switch_current():
                 assert 'inconsistent instant' in str(e) and 'pk' in str(e), (be, e)
             else:
                 raise AssertionError('%s: the inconsistent instant was accepted' % be)
+    # two comparators whose switches move each other's inputs: v(a) = r / 2 crosses 0.5 V at 2 us ln 2 (r: 1 mA into
+    # 1 nF through 1k + 1k); A closes SA (5 V onto b), B (v(b) > 2.5 V) shorts a.  At the crossing no bit pattern is
+    # consistent ((1,1): v(a) = 0; (1,0): v(b) = 5 V; (0,1): v(b) = 0; (0,0): A due): refused, a bit flipped during the
+    # instant being re-read like any other
+    for be in ('python', 'cpp'):
+        c = P.Circuit()
+        c.I('I1', '0', 'r', 1e-3)
+        c.C('C1', 'r', '0', 1e-9)
+        c.R('R1', 'r', 'a', 1e3)
+        c.R('R2', 'a', '0', 1e3)
+        c.SW('SB', 'a', '0', 1e-3, float('inf'), 'B')
+        c.Comparator('A', 'v(a)', 0.5)
+        c.V('V2', 'p', '0', 5.0)
+        c.SW('SA', 'p', 'b', 1e-3, float('inf'), 'A')
+        c.R('R3', 'b', '0', 1e3)
+        c.Comparator('B', 'v(b)', 2.5)
+        try:
+            P.Simulator(c, 1e-5, {}, backend=be).transient(2e-6, nsamp=2)
+        except P.ChatteringError as e:
+            assert 'inconsistent instant at t = 1.3862943612e-06' in str(e), (be, e)
+        else:
+            raise AssertionError('%s: no consistent bit pattern, accepted' % be)
     print('[PASS] comparator on its own switch current: bit read from its input at the instant, inconsistent instant '
-          'refused, both backends')
+          'refused (also two comparators moving each other), both backends')
+
+
+def test_comparator_resting_on_threshold():
+    """a zero-hysteresis comparator whose input is a DC source equal to its threshold, its bit given as 1 by a
+    continued run start, its switch loading an RC; an unrelated pulse source steps four times in the run.  The input
+    does not move at those instants: neither trigger crosses and the bit stays 1 to the end -- the switch conducts
+    throughout, the capacitor decays towards V_d R5 / (R1 + R5) (closed form, 1e-12 of V_d)"""
+    for be in ('python', 'cpp'):
+        c = P.Circuit()
+        c.V('Ve', 'e', '0', 2.5)
+        c.Comparator('eq', 'v(e)', 2.5)
+        c.V('Vd', 'd', '0', 5.0)
+        c.R('R1', 'd', 'z', 1e3)
+        c.C('C1', 'z', '0', 1e-6)
+        c.SW('S3', 'z', 'w', 0.0, float('inf'), 'eq')
+        c.R('R5', 'w', '0', 1e3)
+        c.V('Vp', 'p', '0', P.Pulse(0.0, 1.0, delay=0.25e-3, width=0.25e-3, period=1e-3))
+        c.R('Rp', 'p', '0', 1e3)
+        sim = P.Simulator(c, 1e-3, {}, backend=be)
+        gates = list(sim.net.gate_names)
+        r1 = sim.transient(1.1e-3, nsamp=2)
+        gv = {n: int(v) for n, v in zip(gates, np.asarray(r1.final_gv).tolist())}
+        gv['eq'] = 1
+        v0 = float(r1.value('C1.v', 'end'))
+        r2 = sim.transient(3e-3, t0=1.1e-3, x0=r1.x1, gv0=gv, nsamp=2)
+        assert int(np.asarray(r2.final_gv)[gates.index('eq')]) == 1, (be, r2.final_gv, r2.events)
+        assert not [e for e in r2.events if e.get('triggered')], (be, r2.events)
+        tau, vinf = 1e3 * 1e-6 / 2, 2.5
+        v_ref = vinf + (v0 - vinf) * np.exp(-(3e-3 - 1.1e-3) / tau)
+        assert abs(r2.value('C1.v', 'end') - v_ref) <= 1e-12 * 5.0, (be, r2.value('C1.v', 'end'), v_ref)
+    print('[PASS] comparator resting on its threshold keeps its bit through unrelated source steps, both backends')
+
+
+def test_time_varying_load():
+    """sliding segments across the corners of a PWL load current (a corner inside a segment, the ramp between two
+    corners, a corner at the clock's falling edge) and under a sine load: at a scheduled instant inside a segment the
+    fields after it decide -- both sides still drive the current onto the threshold, the motion slides on from the
+    instant (the segment restarts there, no chattering in between); at the falling edge the on-side field drives it
+    through, the segment ends.  Reference: the ideal modes integrated one by one with the load (buck_reference),
+    split at the corners; bound as in test_buck_transient"""
+    tk = [0.0, 1.23e-5, 1.27e-5, 2.5e-5, 3.31e-5, 5.52e-5, 1e-4]
+    ik = [0.0, 0.0, 0.6, 0.55, 0.6, -0.4, 0.3]
+    A, f = 0.5, 37e3
+    cases = (('pwl', P.PWL(tk, ik), lambda t_: float(np.interp(t_, tk, ik)), tk[1:-1], (1.23e-5, 1.27e-5, 3.31e-5)),
+             ('sine', P.Sine(A, f), lambda t_: A * np.sin(2 * np.pi * f * t_), (), ()))
+    tend = 6e-5
+    worst = 0.0
+    for name, src, il, corners, inside in cases:
+        ref = buck_reference(tend, il, corners)
+        out = {}
+        for be in ('python', 'cpp'):
+            sim = buck(be, src)
+            r = sim.transient(tend, nsamp=2)
+            x = end_state(sim, r)
+            dev = float(np.max(np.abs(x - ref) / np.array([I, VIN])))
+            assert dev <= 10 * float(sim.bisect_rtol) * tend / T, (be, name, x, ref, dev)
+            worst = max(worst, dev)
+            sl = [e for e in r.events if e.get('kind') == 'sliding']
+            for tc in inside:                # the segment ends at the corner and the next starts there
+                assert any(e['t_end'] == tc for e in sl) and any(e['t'] == tc for e in sl), (be, name, tc, sl)
+            out[be] = (x, [(e['t'], e['t_end']) for e in sl])
+        assert np.max(np.abs(out['python'][0] - out['cpp'][0])) <= 1e-12 * VIN, out
+        assert len(out['python'][1]) == len(out['cpp'][1]), out
+    print('[PASS] sliding under PWL / sine loads: continues across source corners, ends at the falling edge; within '
+          '%.1e of the reference, both backends' % worst)
+
+
+def test_lam_definition():
+    """lam of every 'sliding' entry is the share of the side the comparator's rising trigger switches to (here the
+    switch off), its range taken over the whole segment with both ends: on i_L = I the off share is 1 - v / V_in for
+    the buck (peak-current latch and a bang-bang gate q = not pk alike) and V_in / v for the boost (closed forms of
+    i_L' = 0; v monotone along each segment), 1e-12; the same on both backends"""
+    def bang(be):
+        c = P.Circuit()
+        c.V('Vin', 'in', '0', VIN)
+        c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
+        c.D('D1', '0', 'sw', 0.0, 0.0, float('inf'))
+        c.L('L1', 'sw', 'o', L)
+        c.C('C1', 'o', '0', C)
+        c.R('R1', 'o', '0', R)
+        c.Comparator('pk', 'L1.i', I)
+        c.Logic('q', 'not', ['pk'])
+        return P.Simulator(c, T, {}, backend=be)
+    worst, count = 0.0, {}
+    for name, make, tend, off in (('buck', buck, 1e-3, lambda v: 1 - v / VIN),
+                                  ('bang', bang, 2e-4, lambda v: 1 - v / VIN),
+                                  ('boost', boost, 1e-3, lambda v: 5.0 / v)):
+        for be in ('python', 'cpp'):
+            sim = make(be)
+            r = sim.transient(tend, nsamp=2)
+            iv = list(sim.state_names).index('C1.v')
+            sl = [e for e in r.events if e.get('kind') == 'sliding']
+            assert sl, (name, be)
+            for e in sl:
+                p = r.pieces[e['piece']]
+                ends = [off(float(r.state_at(p, s)[iv])) for s in (0.0, p.tb - p.ta)]
+                d = max(abs(e['lam_min'][0] - min(ends)), abs(e['lam_max'][0] - max(ends)))
+                assert d <= 1e-12, (name, be, e, ends)
+                worst = max(worst, d)
+            count[name, be] = [(e['lam_min'][0], e['lam_max'][0]) for e in sl]
+        assert len(count[name, 'python']) == len(count[name, 'cpp']) and np.allclose(
+            count[name, 'python'], count[name, 'cpp'], rtol=0, atol=1e-12), name
+    print('[PASS] lam = the off share at both ends of every segment (buck, bang-bang, boost), %.1e, both backends'
+          % worst)
+
+
+def delayed_reference(tend, d):
+    """the buck with a comparator delay d (no hysteresis), event by event without pwlsim: the comparator's undelayed
+    decision flips at every crossing of i = I and reaches its bit d later; the reset-dominant latch is evaluated at
+    the clock edges and the bit writes; modes on / off / DCM integrated by scipy DOP853 (rtol 1e-13)"""
+    kw = dict(rtol=1e-13, atol=1e-15, method='DOP853')
+    t, y, pk, q, ck, raw, pend = 0.0, np.array([0.0, 0.0]), 0, 1, 1, 0, []
+    edges = [k * T / 2 for k in range(1, int(2 * tend / T) + 2)]
+    while t < tend:
+        on = q == 1
+        tb = min([tend] + [e for e in edges if e > t] + [p_[0] for p_ in pend])
+
+        def f(t_, y_):
+            di = (VIN - y_[1]) / L if on else (-y_[1] / L if y_[0] > 0 else 0.0)
+            return [di, (y_[0] - y_[1] / R) / C]
+        cross = lambda t_, y_: y_[0] - I
+        cross.terminal, cross.direction = True, (-1 if raw else 1)
+        zero = lambda t_, y_: y_[0]
+        zero.terminal, zero.direction = True, -1
+        sol = solve_ivp(f, (t, tb), y, events=[cross] + ([] if on else [zero]), **kw)
+        t, y = sol.t[-1], sol.y[:, -1].copy()
+        if sol.status == 1:
+            if len(sol.t_events[0]):
+                raw = 1 - raw
+                pend.append((t + d, raw))
+            else:
+                y[0] = 0.0
+            continue
+        if t >= tend:
+            break
+        for e in edges:
+            if e == t:
+                ck = 1 if round(e / T * 2) % 2 == 0 else 0
+        for p_ in [p_ for p_ in pend if p_[0] == t]:
+            pk = p_[1]
+            pend.remove(p_)
+        q = 0 if pk else (1 if ck else q)
+    return y
+
+
+def test_comparator_delay():
+    """a comparator with a delay d and no hysteresis in the same loop: the delayed loop oscillates around the
+    threshold (on for d past each upward crossing, off for d past each downward one), a resolved relay cycle -- no
+    sliding segment is formed; the run equals the delayed loop integrated event by event (delayed_reference) within
+    10 bisect_rtol per located event, both backends alike (d = 50 ns and 10 ns, three periods)"""
+    worst = 0.0
+    for d in (5e-8, 1e-8):
+        ref = delayed_reference(3e-5, d)
+        out = {}
+        for be in ('python', 'cpp'):
+            c = P.Circuit()
+            c.V('Vin', 'in', '0', VIN)
+            c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
+            c.D('D1', '0', 'sw', 0.0, 0.0, float('inf'))
+            c.L('L1', 'sw', 'o', L)
+            c.C('C1', 'o', '0', C)
+            c.R('R1', 'o', '0', R)
+            c.Clock('ck', T, duty=0.5)
+            c.Comparator('pk', 'L1.i', I, delay=d)
+            c.Latch('q', 'ck', 'pk', dominant='reset')
+            sim = P.Simulator(c, T, {}, backend=be)
+            r = sim.transient(3e-5, nsamp=2)
+            assert not [e for e in r.events if e.get('kind') == 'sliding'], (be, d)
+            n_ev = sum(1 for e in r.events if e.get('kind') == 'state')
+            x = end_state(sim, r)
+            dev = float(np.max(np.abs(x - ref) / np.array([I, VIN])))
+            assert dev <= 10 * float(sim.bisect_rtol) * n_ev, (be, d, x, ref, dev, n_ev)
+            worst = max(worst, dev)
+            out[be] = x
+        assert np.max(np.abs(out['python'] - out['cpp'])) <= 1e-12 * VIN, out
+    # beside a sliding converter on the same clock: the delayed comparator's bit writes are scheduled instants inside
+    # the other converter's segments, which continue across them; each converter ends where it ends alone
+    def pair(be, parts):
+        c = P.Circuit()
+        for s, (Ls, Is, Rs, dl) in parts:
+            c.V('Vin' + s, 'in' + s, '0', VIN)
+            c.SW('S' + s, 'in' + s, 'sw' + s, 0.0, float('inf'), 'q' + s)
+            c.D('D' + s, '0', 'sw' + s, 0.0, 0.0, float('inf'))
+            c.L('L' + s, 'sw' + s, 'o' + s, Ls)
+            c.C('C' + s, 'o' + s, '0', C)
+            c.R('R' + s, 'o' + s, '0', Rs)
+            c.Comparator('pk' + s, 'L%s.i' % s, Is, delay=dl)
+            c.Latch('q' + s, 'ck', 'pk' + s, dominant='reset')
+        c.Clock('ck', T, duty=0.5)
+        return P.Simulator(c, T, {}, backend=be)
+    parts = (('1', (L, I, R, 0.0)), ('2', (1.5 * L, 2.0, 3.0, 2e-8)))
+    for be in ('python', 'cpp'):
+        sim = pair(be, parts)
+        r = sim.transient(5e-5, nsamp=2)
+        names, x = list(sim.state_names), np.asarray(r.x1)
+        assert sum(1 for e in r.events if e.get('kind') == 'sliding') > 100, be
+        for s_, prm in parts:
+            alone = pair(be, [(s_, prm)])
+            ra = alone.transient(5e-5, nsamp=2)
+            na, xa = list(alone.state_names), np.asarray(ra.x1)
+            n_ev = sum(1 for e in ra.events if e.get('kind') == 'state')
+            dev = max(abs(x[names.index(k_ % s_)] - xa[na.index(k_ % s_)]) / sc_ for k_, sc_ in (('L%s.i', prm[1]),
+                                                                                                ('C%s.v', VIN)))
+            assert dev <= (1e-12 if prm[3] == 0.0 else 10 * float(sim.bisect_rtol) * n_ev), (be, s_, dev)
+    print('[PASS] comparator with a delay: a resolved relay cycle, no sliding segment, within %.1e of the event-by-'
+          'event reference; beside a sliding converter each ends where it ends alone, both backends' % worst)
+
+
+def test_small_hysteresis():
+    """a comparator hysteresis h the event loop cannot resolve -- its two thresholds closer than the unarmed band of
+    the guard (UNARMED_THRESHOLD_FACTOR x the event tolerance, about 2e-8 of the 2.8 A threshold here) -- is a
+    zero-hysteresis comparator: the run slides on the middle of the band and equals the run with h = 0 within h
+    (h / I = 1e-9, 1e-8).  A resolvable band whose relay cycle needs more reversals than the event budget (h / I = 1e-6
+    with max_events_period 200) is refused by its real reason: the relay cycle of a narrow band, whose h -> 0 limit
+    is the sliding motion"""
+    def sim_h(be, h):
+        c = P.Circuit()
+        c.V('Vin', 'in', '0', VIN)
+        c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
+        c.D('D1', '0', 'sw', 0.0, 0.0, float('inf'))
+        c.L('L1', 'sw', 'o', L)
+        c.C('C1', 'o', '0', C)
+        c.R('R1', 'o', '0', R)
+        c.Clock('ck', T, duty=0.5)
+        c.Comparator('pk', 'L1.i', I, hysteresis=h)
+        c.Latch('q', 'ck', 'pk', dominant='reset')
+        return P.Simulator(c, T, {}, backend=be)
+    for be in ('python', 'cpp'):
+        s0 = sim_h(be, 0.0)
+        x0 = end_state(s0, s0.transient(1e-4, nsamp=2))
+        for rel in (1e-9, 1e-8):
+            sim = sim_h(be, rel * I)
+            r = sim.transient(1e-4, nsamp=2)
+            assert sum(1 for e in r.events if e.get('kind') == 'sliding') == 9, (be, rel)
+            dev = float(np.max(np.abs(end_state(sim, r) - x0) / np.array([I, VIN])))
+            assert dev <= rel, (be, rel, dev)
+        sim = sim_h(be, 1e-6 * I)
+        sim.max_events_period = 200
+        try:
+            sim.transient(1e-4, nsamp=2)
+        except P.EventDensityError as e:
+            assert 'relay cycle of a hysteresis band' in str(e) and 'Filippov sliding motion' in str(e), (be, e)
+        else:
+            raise AssertionError('%s: the relay cycle beyond the event budget was not refused' % be)
+    print('[PASS] hysteresis below the unarmed band slides (within h of h = 0); a resolvable narrow band beyond the event '
+          'budget is refused as a relay cycle, both backends')
 
 
 def test_mode_algebra():
@@ -410,7 +689,18 @@ def test_mode_algebra():
             assert 'surfaces' in str(e), e
         else:
             raise AssertionError('coupled switchings accepted')
-    print('[PASS] two-surface sliding: shares and product weights of independent loops, coupled switchings refused')
+    # a surface the two sides drive away from (A down, B up): the convex share a / (a + b) lies in (0, 1), but the
+    # surface repels (c D z > 0): not attractive.  A run cannot alternate there without delay -- each firing of a pair
+    # happens where the field before it drives the guard across, so a still alternation is attractive up to its
+    # stillness band (a tangency) -- the refusal covers that band
+    def Mr(bits):
+        m = np.zeros((2, 2))
+        m[0, 1] = 1.0 if bits else -3.0
+        return m
+    rep = SlidingMode([Mr(0), Mr(1)], np.array([[1.0, -1.0]]), np.array([1.0, 1.0]), np.ones(2))
+    assert np.allclose(rep.lam(np.array([1.0, 1.0])), [0.75], atol=1e-15) and not rep.attractive(np.array([1.0, 1.0]))
+    print('[PASS] two-surface sliding: shares and product weights of independent loops, coupled switchings refused, '
+          'a repelling surface not attractive')
 
 
 def test_outputs_inside_segment():
@@ -492,6 +782,8 @@ def main():
     failed = 0
     for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
+                 test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
+                 test_small_hysteresis,
                  test_mode_algebra, test_two_surfaces,
                  test_outputs_inside_segment):
         try:

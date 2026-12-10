@@ -19,9 +19,18 @@ KNOWN_DEFECTS = {}
 
 
 def closure(sim, r, nper=1, scale=None):
-    """|x(n T) - x(0)| / scale by a separate transient from the reported orbit start"""
+    """|x(n T) - x(0)| / scale by a separate transient from the reported orbit start, its events located to the
+    solve's event tolerance (info['bisect_rtol'])"""
     x0 = np.asarray(r.x0, float)
-    tr = sim.transient(nper * sim.T, x0=r.x0, key0=r.key0 if hasattr(r, 'key0') else None, nsamp=4)
+    own = vars(sim).get('bisect_rtol')
+    sim.bisect_rtol = r.info.get('bisect_rtol', sim.bisect_rtol)
+    try:
+        tr = sim.transient(nper * sim.T, x0=r.x0, key0=r.key0 if hasattr(r, 'key0') else None, nsamp=4)
+    finally:
+        if own is None:
+            vars(sim).pop('bisect_rtol', None)
+        else:
+            sim.bisect_rtol = own
     x1 = np.asarray(tr.x1, float)
     sc = scale if scale is not None else max(float(np.max(np.abs(x0))), 1e-300)
     return float(np.max(np.abs(x1 - x0))) / sc
@@ -52,6 +61,35 @@ def _pcm_map(D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
     return f, a, b
 
 
+def _pcm_side_slope(i, s, Ipk=5.0, a=None, b=None):
+    """the one-sided derivative (s = +1 right, -1 left) of the exact map _pcm_map at i: 1 on the branch that does not
+    reach I_pk, b / a on the branch that does, 0 where the diode clamps; on a border (i + a = I_pk, or the clamp
+    reached exactly) the side picks the branch"""
+    eps = 1e-12 * Ipk
+    if i + a < Ipk - eps or (abs(i + a - Ipk) <= eps and s < 0):
+        return 1.0
+    y = Ipk - b * (1.0 - (Ipk - i) / a)
+    if y < -eps or (abs(y) <= eps and s < 0):
+        return 0.0
+    return b / a
+
+
+def _pcm_cycle_sides(cyc, a, b, Ipk=5.0):
+    """the one-sided multipliers of the k-cycle cyc of the exact map (the composite map f^k at cyc[0], from each
+    side): the product of the one-sided derivatives along the cycle, the side carried by the sign of each factor"""
+    out = []
+    for s0 in (1, -1):
+        prod, s = 1.0, s0
+        for v in cyc:
+            d = _pcm_side_slope(v, s, Ipk, a, b)
+            prod *= d
+            if d == 0.0:
+                break
+            s = s if d > 0.0 else -s
+        out.append(abs(prod))
+    return out
+
+
 def _pcm_cycle(f, i0, k):
     """the k values of the period-k cycle of f through i0"""
     out = [i0]
@@ -73,7 +111,9 @@ def pcm_above_half_duty():
       falling current), through the closed-form cycle of the 1-D map.  D >= 0.75: the cycle passes I_pk at the start
       of a set pulse, where the current slides on I_pk while the pulse lasts (a Filippov segment, event 'sliding'):
       D 0.75 period 3, D 0.8 / 0.9 period 6 (3, 5, 0, 2, 4, 1 A at D 0.8: 3 A reaches I_pk exactly at the period
-      end), every one 'stable' with the stable cycle of the map."""
+      end), every one 'stable' with the stable cycle of the map: the class and the multiplier (and the sides where the
+      engine reports a border) follow the one-sided multipliers of the cycle of the exact map (a clamp to 0 on the
+      cycle makes both 0)."""
     Vin, L, T, Ipk = 10.0, 10e-6, 1e-5, 5.0
     plain = {0.3: 'stable', 0.55: 4, 0.6: 4, 0.65: 4, 0.7: 6, 0.75: 3, 0.8: 6, 0.9: 6}
     out = []
@@ -100,13 +140,21 @@ def pcm_above_half_duty():
         rk = sim.steady_state(tol=1e-11)
         att = rk.info.get('attractor')
         assert att is not None and att['periods'] == want and att['kind'] == 'period-%d' % want, att
-        assert rk.info['floquet']['stability'] == 'stable', (D, rk.info['floquet'])
+        fl = rk.info['floquet']
         if D >= 0.75:
             assert any(e.get('kind') == 'sliding' for e in rk.events), 'D %g: no sliding segment' % D
         ik = H.state(sim, rk.x0, 'L1.i')
         # the cycle of the exact map through the orbit's start
         cyc = _pcm_cycle(f, ik, want)
         assert abs(f(cyc[-1]) - ik) <= 1e-9 and len(set(round(v, 9) for v in cyc)) == want, (D, cyc)
+        # the class from the closed form: the one-sided multipliers of the cycle of the exact map (a cycle point on
+        # a border of the map gives two sides; the map is continuous, one state: the cycle is stable iff both are
+        # below 1); the engine's multiplier and its sides, if it reports any, are those values
+        mus = _pcm_cycle_sides(cyc, a, b, Ipk)
+        assert max(mus) < 1.0, (D, mus)
+        assert fl['stability'] == 'stable' and abs(fl['mu_max'] - max(mus)) <= 1e-8, (D, mus, fl)
+        for s_ in fl.get('sides', []):
+            assert min(abs(s_['mu_max'] - m_) for m_ in mus) <= 1e-8, (D, mus, fl)
         e4 = closure(sim, rk, nper=want, scale=Ipk)
         assert e4 <= 1e-11, e4
         out.append('D %g: attractor period-%d, stable through %s' % (D, want, ', '.join('%.4f' % v for v in cyc)))
@@ -316,7 +364,8 @@ def resonant_lossless_tank_refused():
 
 def relaxation_oscillator():
     """free-running comparator (hysteresis 0.25 .. 0.75 of 1 V) with an RC: autonomous orbit of period 2 RC ln 3; the
-    period converges to the closed form as the event-time tolerance (bisect_rtol) tightens, no plateau"""
+    period converges to the closed form as the event-time tolerance (bisect_rtol) tightens, no plateau (each solve at
+    tol = max(bisect_rtol, 1e-13), so that it locates its events to bisect_rtol: a solve uses min(bisect_rtol, tol))"""
     R, C = 1e3, 1e-6
     Tp = 2 * R * C * math.log(3)
     errs = []
@@ -329,7 +378,8 @@ def relaxation_oscillator():
         c.Logic('qn', 'not', ['q'])
         sim = P.Simulator(c, 1e-3, {}, backend=BE)
         sim.bisect_rtol = br
-        r = sim.steady_state_autonomous('q.on', tol=1e-13)
+        r = sim.steady_state_autonomous('q.on', tol=max(br, 1e-13))
+        assert r.info['bisect_rtol'] == br, (br, r.info['bisect_rtol'])
         per = r.info.get('period', getattr(r, 'T', None))
         err = abs(per - Tp) / Tp
         assert err <= 10 * br + 1e-14, (br, err)

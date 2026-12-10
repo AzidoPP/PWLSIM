@@ -77,8 +77,16 @@ Python path taken.
   still between them: its rate times the dwell within 1e-6 of its scale; a threshold touched once per period is not
   sliding): the guard is held at zero with z' = (1 - lam) f_A + lam f_B, lam = c f_A / (c f_A - c f_B);
   exact linear flow where the two configurations differ by source terms only, error-controlled numerical integration
-  (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1, other guards and scheduled
-  instants.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
+  (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1 and other guards.  At a
+  scheduled instant inside a segment (clock edge, source corner, delayed write) the fields after the instant decide:
+  the comparator's triggers are armed into the instant, a side whose field drives the guard through fires there, and
+  where both sides still drive it onto the surface (the configurations cycle through the pair at the instant) the
+  segment continues from the instant.  lam is the share of the side the pair's rising trigger switches to, its range
+  in the event entry taken over the whole segment, both ends included.  A hysteresis narrower than the unarmed band of
+  the guard (100 x its event tolerance) cannot be resolved and is a zero-hysteresis comparator (sliding on the middle
+  of the band); a wider band runs as its relay cycle (an EventDensityError naming the relay cycle when that exceeds the
+  event budget).  A comparator resting exactly on its threshold keeps its bit through instants that do not move its
+  input.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
   products the averages (1 - lam) y_A^2 + lam y_B^2; `Result.events` has a `'sliding'` entry per segment (span, range
   of lam).  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
@@ -123,7 +131,7 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | `max_cascade` | simulator.py | 20000 | events per cluster | only whether a run errors | diag |
 | `max_events`, `max_events_period` | simulator.py | 200000 / 20000 per period | state events of a run; the edges of each clock in a run (checked before they are generated) | only whether a run errors (EventDensityError) | diag |
 | `TOL_EVENT_ABS`, `TOL_EVENT_REL` | constants.py | 1e-12 s, 1e-9 T | width of "same instant" (simultaneous events, consistency band of the instantaneous solver) | grouping of near-simultaneous events; not isolated event times | param |
-| `bisect_rtol` | simulator.py | 1e-10 | event-time refinement | event times to this relative state change | param |
+| `bisect_rtol` | simulator.py | 1e-10; a steady-state solve (`steady_state`, `steady_state_autonomous`) uses max(eps, min(bisect_rtol, tol)) (info['bisect_rtol']) | event-time refinement | event times to this relative state change | param |
 | `_RTOL_G` = EVENT_RELATIVE_TOLERANCE | constants.py | 1e-10 | arming band of event functions (armed below -tol) | which near-zero contacts fire | tol |
 | `_KTRIG` = UNARMED_THRESHOLD_FACTOR | constants.py | 100 | an unarmed function fires only above 100 tol; a diode function beyond it at an interval start fires (start_fire) | whether a contact that starts within rounding fires | tol |
 | `_RTOL_R` = RESOLUTION_RELATIVE_TOLERANCE | constants.py | 1e-9 | rounding band of the instantaneous solver (level 0 and the derivative levels of lcp.py, events.constraint_bands) | configuration at an instant | tol |
@@ -141,6 +149,7 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | `SIMULTANEOUS_STEP_LIMIT` | integrate.py, types.hpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
 | `sqrt(eps)` time-gradient grouping | integrate.py, integrate.cpp | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
 | tangent guard | integrate.py, integrate.cpp | abs(c f) <= 1e-12 sum abs | Jacobian marked undefined at a tangent crossing | Jacobian validity | tol |
+| field continuity | integrate.py `field_continuous`, integrate.cpp | abs(f_new - f_old) <= 4 N eps (sum abs(M_old z) + sum abs(M_new z)) per state | a transition without gate writes where the vector field does not jump: saltation = identity, no tangent test (a diode turning off at rounding-level current) | Jacobian validity | arith |
 | `_THETA` = TAYLOR_NORM_LIMIT | constants.py | 0.25 | Taylor base of the propagator tables | round-off level only | arith |
 | `_PIV_TIE` | constants.py | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |
 | rank decision of the reduction | mna.py, mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |

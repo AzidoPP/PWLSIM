@@ -673,12 +673,16 @@ class _SlidingPiece(object):
         """int w_which dt over the segment (the time share of configuration 'which')"""
         return float(self.wq @ self.Wq[:, which])
 
-    def _extremes(self, f, rtol=SLIDING_EXTREMUM_RTOL):
+    def _extremes(self, f, rtol=SLIDING_EXTREMUM_RTOL, at_nodes=None):
         """(t_min, f_min, t_max, f_max) of a scalar function of the offset over [0, tau]: the ends, the quadrature
-        nodes, and the stationary points bracketed by them (golden section)"""
+        nodes, and the stationary points bracketed by them (golden section); at_nodes: f at the quadrature nodes when
+        the caller has them"""
         tau = self.tb - self.ta
         ts = np.concatenate([[0.0], self.tq, [tau]])
-        vs = np.array([f(t_) for t_ in ts])
+        if at_nodes is None:
+            vs = np.array([f(t_) for t_ in ts])
+        else:
+            vs = np.concatenate([[f(0.0)], np.asarray(at_nodes, float), [f(tau)]])
         out = []
         for sgn in (-1.0, 1.0):
             g = sgn * vs
@@ -704,7 +708,8 @@ class _SlidingPiece(object):
         """(lam_min, lam_max) per surface over the whole segment, both ends included"""
         lo, hi = [], []
         for i in range(self.mode.k):
-            tmin, vmin, tmax, vmax = self._extremes(lambda s: float(self.mode.lam(self.flow(s))[i]))
+            tmin, vmin, tmax, vmax = self._extremes(lambda s: float(self.mode.lam(self.flow(s))[i]),
+                                                    at_nodes=self.lq[:, i])
             lo.append(vmin)
             hi.append(vmax)
         return lo, hi
@@ -849,7 +854,8 @@ class _Rec(object):
         np_ = len(self.pieces)
         while self.samples and self.samples[-1][4] >= np_:
             self.samples.pop()
-        self.events = [e for e in self.events if e['t'] < t_a]
+        # (a scheduled instant at the entry itself stays: a segment that continues across it re-enters there)
+        self.events = [e for e in self.events if e['t'] < t_a or (e['t'] == t_a and e['kind'] == 'gate')]
         self.ip = int(np.searchsorted(self.ts, t_a, side='left'))
         algs = vars(self.pieces).setdefault('sliding_algs', {})
         aids = tuple(a_.recording_rows()[0] for a_ in configs)

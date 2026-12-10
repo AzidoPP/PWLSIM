@@ -498,6 +498,101 @@ std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::p
     return out;
 }
 
+// python periodic.screen_border_candidates: leaves out the record's candidates at the start of an interval a state event
+// opens whose total gradient (c Jz_a plus the event-time term (c f_a) grad t_e) moves the guard over the probe radius
+// by less than its margin or its zero band; returns the number left out
+int32_t screen_border_candidates(const std::vector<RunState::BorderEntry>& log, std::vector<BorderCandidate>& cands,
+                                 int32_t n, const std::vector<double>& sc, double rho) {
+    auto row_times = [](const double* c, const Matrix& J) {
+        std::vector<double> r(static_cast<size_t>(J.cols), 0.0);
+        for (int32_t i = 0; i < J.rows; ++i) {
+            if (c[i] == 0.0) continue;
+            const double* jr = J.row(i);
+            for (int32_t q = 0; q < J.cols; ++q) r[q] += c[i] * jr[q];
+        }
+        return r;
+    };
+    auto rate = [](const Alg& a, const std::vector<double>& z) {      // M z (rows beyond M_top are zero)
+        std::vector<double> f(z.size(), 0.0);
+        for (int32_t i = 0; i < a.M_top.rows; ++i) {
+            double acc = 0.0;
+            for (int32_t j = 0; j < a.M_top.cols && j < static_cast<int32_t>(z.size()); ++j) acc += a.M_top(i, j) * z[j];
+            f[i] = acc;
+        }
+        return f;
+    };
+    auto dotv = [](const double* c, const std::vector<double>& z) {
+        double acc = 0.0;
+        for (size_t j = 0; j < z.size(); ++j) acc += c[j] * z[j];
+        return acc;
+    };
+    auto bytes = [](const std::vector<double>& v) {                   // exact key of a scaled gradient
+        return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(double));
+    };
+    std::map<std::string, std::pair<double, double>> total;           // scaled c Jz_a -> (reach, zero band)
+    for (size_t k = 0; k < log.size(); ++k) {
+        const auto& e = log[k];
+        if (e.kind != 0) continue;
+        const RunState::BorderEntry* prev = nullptr;
+        for (size_t q = k; q-- > 0;) {
+            if (log[q].kind == 2) continue;
+            prev = &log[q];
+            break;
+        }
+        if (!prev || prev->kind != 1 || prev->t != e.t) continue;
+        // grad t of the event (python event_time_gradient)
+        std::vector<double> tg;
+        {
+            const std::vector<double> fp = rate(*prev->a, prev->z);
+            for (int32_t r_ : prev->rows) {
+                const double* c = prev->a->Cev.row(r_);
+                const double den = dotv(c, fp);
+                if (den == 0.0) continue;
+                tg = row_times(c, prev->Jz);
+                for (double& x : tg) x = -x / den;
+                break;
+            }
+        }
+        if (tg.empty()) continue;
+        const Alg& a = *e.a;
+        const std::vector<double> f = rate(a, e.z);
+        for (int32_t j = 0; j < a.Cev.rows; ++j) {
+            const double* c = a.Cev.row(j);
+            const std::vector<double> g = row_times(c, e.Jz);
+            std::vector<double> raw(static_cast<size_t>(n), 0.0);
+            for (int32_t i = 0; i < n && i < static_cast<int32_t>(g.size()); ++i) raw[i] = g[i] * sc[i];
+            const double cf = dotv(c, f);
+            double w = 0.0, s0 = 0.0;
+            for (int32_t i = 0; i < n; ++i) {
+                const double t_i = i < static_cast<int32_t>(tg.size()) ? tg[i] * sc[i] : 0.0;
+                w += std::abs(raw[i] + cf * t_i);
+            }
+            for (int32_t q = 0; q < a.Cev.cols; ++q) s0 += std::abs(c[q]) * std::abs(e.z[q]);
+            const double reach = BORDER_REACH * rho * w, band = RESOLUTION_RELATIVE_TOLERANCE * s0;
+            const std::string key = bytes(raw);
+            auto it = total.find(key);
+            if (it == total.end()) total.emplace(key, std::make_pair(reach, band));
+            else it->second = {std::max(it->second.first, reach), std::min(it->second.second, band)};
+        }
+    }
+    std::vector<BorderCandidate> kept;
+    kept.reserve(cands.size());
+    for (auto& c_ : cands) {
+        if (!c_.raw) {
+            auto it = total.find(bytes(c_.g));
+            if (it != total.end()) {
+                double w = 0.0;
+                for (double x : c_.g) w += std::abs(x);
+                if (it->second.first < std::max(c_.dist * w, it->second.second)) continue;
+            }
+        }
+        kept.push_back(std::move(c_));
+    }
+    const int32_t dropped = static_cast<int32_t>(cands.size() - kept.size());
+    cands = std::move(kept);
+    return dropped;
+}
+
 // python periodic.orbit_acceptable
 bool orbit_acceptable(const FloquetSummary& f) {
     if (f.stability == "grazing") {
@@ -1731,7 +1826,10 @@ struct DrivenCtx {
         for (int32_t pp = 2; pp <= 8; ++pp) {
             if (static_cast<size_t>(2 * pp) > seq.size()) break;
             const double dp = pattern_distance(seq, pp, sc_);
-            if (dp <= std::max(1e3 * popts.tol, 1e-4) && d1 > 100.0 * std::max(dp, popts.tol)) {
+            // python periodic.pattern_resolution: tol, at least the rounding of the composed map
+            const double res_ = std::max(popts.tol, static_cast<double>(products()) *
+                                                        std::numeric_limits<double>::epsilon());
+            if (dp <= std::max(1e3 * popts.tol, 1e-4) && d1 > 100.0 * std::max(dp, res_)) {
                 return {true, pp, dp, static_cast<int32_t>(seq.size())};
             }
         }
@@ -1849,6 +1947,7 @@ struct DrivenCtx {
     FloquetSummary stability(DrivenEval& oo) {
         if (oo.has_floquet) return oo.floquet;
         timers::Scoped tm_(timers::SS_CLASSIFY);
+        const int64_t runs0 = stats.n_runs;
         const bool half = sym && sym->active;
         auto report = [&](const Matrix& J_) {
             return floquet_summary(J_, oo.sc, products(), half, oo.hold.get());
@@ -1914,6 +2013,8 @@ struct DrivenCtx {
                 for (auto& c_ : rec) cands.push_back(std::move(c_));
                 std::stable_sort(cands.begin(), cands.end(),
                                  [](const BorderCandidate& p, const BorderCandidate& q) { return p.dist < q.dist; });
+                cnt_border_candidates += static_cast<int64_t>(cands.size());
+                cnt_border_screened += screen_border_candidates(blog, cands, n, oo.sc, BORDER_PROBE_TOLERANCES * popts.tol);
                 use_cands = true;
             }
         }
@@ -1921,12 +2022,14 @@ struct DrivenCtx {
                                     [&](const std::vector<double>& XX, bool j_) { return probe_map(oo, XX, j_); },
                                     cons, held, fixed, use_cands ? &cands : nullptr);
         oo.has_floquet = true;
+        cnt_classify_runs += stats.n_runs - runs0;
         return oo.floquet;
     }
 
     // ---- the orbit search (python periodic: driven_newton_trial, polish_step, local_newton, escape_start,
     // evolve_orbit)
     int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
+    int64_t cnt_classify_runs = 0, cnt_border_candidates = 0, cnt_border_screened = 0;
     std::vector<std::vector<double>> search_grazing_orbits{};
 
     struct TrialOut {
@@ -1979,8 +2082,8 @@ struct DrivenCtx {
     }
 
     // one more full Newton step from a converged iterate when the correction is above 1e-3 tol: taken when the new
-    // iterate passes the convergence test and its correction is not larger in the measure (scales s); not when
-    // it leaves a settled pattern
+    // iterate passes the convergence test and its correction is not larger in the measure (scales s); with held
+    // pattern quantities not when its switching pattern differs from that of the iterate it polishes
     void polish_step(std::vector<double>& X, DrivenEval& o, const std::vector<double>& dxN, double& eN,
                      const std::vector<double>& s, std::vector<double>& hist, std::vector<double>& ehist,
                      std::vector<std::string>& modes) {
@@ -1992,7 +2095,8 @@ struct DrivenCtx {
             const Matrix& Jt = ensure_jac(ot);
             double drift_t = 0.0;
             auto [dxt, et] = correction(ot, Jt, ot.F, nullptr, &drift_t);
-            const bool same = !settled_on || signature(ot.oo, ot.pss, ot.gv0, ot.sp0) == sig_settled;
+            const bool same = !settled_on ||
+                              signature(ot.oo, ot.pss, ot.gv0, ot.sp0) == signature(o.oo, o.pss, o.gv0, o.sp0);
             if (ot.F.size() == o.F.size() && ot.r <= popts.tol && et <= popts.tol && !(drift_t > 0.0) &&
                 wnorm(dxt, s) <= wnorm(dxN, s) && same) {
                 X = ot.X_start;
@@ -3719,6 +3823,9 @@ PeriodicOutput solve_driven_orbit(
     info.search_evolve_periods = ctx.cnt_evolve;
     info.search_local_attempts = ctx.cnt_local;
     info.search_local_steps = ctx.cnt_local_steps;
+    info.search_classify_runs = ctx.cnt_classify_runs;
+    info.search_border_candidates = ctx.cnt_border_candidates;
+    info.search_border_screened = ctx.cnt_border_screened;
 
     const double t1 = now_s();
     std::vector<double> x_org(X.begin(), X.begin() + n);
@@ -4170,13 +4277,17 @@ PeriodicOutput solve_section_core(
                     }
                     return same ? d_ : INF;
                 };
+                // python periodic.pattern_resolution: tol, at least the rounding of the composed map
+                const double res_ = std::max(popts.tol, static_cast<double>(std::max<int32_t>(
+                    1, static_cast<int32_t>(std::lround(timing.period / cache->options().h_base)))) *
+                    std::numeric_limits<double>::epsilon());
                 auto found_fn = [&](int32_t& emerging_out) -> bool {
                     double d1 = dist_p(1);
                     emerging_out = 0;
                     for (int32_t pp = 2; pp <= 8; ++pp) {
                         if (static_cast<size_t>(2 * pp) > seq.size()) break;
                         double dp = dist_p(pp);
-                        if (d1 > 100.0 * std::max(dp, popts.tol)) {
+                        if (d1 > 100.0 * std::max(dp, res_)) {
                             if (dp <= std::max(1e3 * popts.tol, 1e-4)) {
                                 sub = {true, pp * popts.nper, dp, static_cast<int32_t>(seq.size())};
                                 return true;

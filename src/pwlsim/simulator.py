@@ -1,3 +1,4 @@
+import contextlib
 from functools import partial
 import os
 
@@ -9,7 +10,7 @@ from . import config as _config_mod
 from . import record as _record_mod
 from . import result as _result_mod
 from .config import ConfigurationCache, ConfigurationView, fill_chunk_powers
-from .constants import EVENT_NAMES, current_tunables
+from .constants import EVENT_NAMES, MACHINE_EPSILON, current_tunables
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
 from .events import (
     ResolutionPolicy, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
@@ -822,7 +823,7 @@ class Simulator:
         ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
                     self._key_from, self._u, self._start_config, self._update_scales,
                     self._interval, self._project, self._arrival_check, self._resolve,
-                    self._ev_elname, self._edges_at, self._anchor)
+                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec)
         return run_core(self.compiled.network.propagation_inputs(), self.timing, self.trigger_registry.items, self.options,
             self.scales, self.run_state, self.interval_state, self.instrument.stats, ops, x0, t0, t1,
             key0, jac, rec, gv0, key_prev, section, pending0, suppress0, nsec)
@@ -837,7 +838,7 @@ class Simulator:
         ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
                     self._key_from, self._u, self._start_config, self._update_scales,
                     self._interval, self._project, self._arrival_check, self._resolve,
-                    self._ev_elname, self._edges_at, self._anchor)
+                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec)
         layout = self.compiled.network.propagation_inputs()
         return start_gates(ops, self.timing, self.trigger_registry.items, self._x_from(x0), float(t0),
                            None if gv0 is None else self._gv_vec(gv0), layout[0], layout[3], layout[8])
@@ -1200,7 +1201,8 @@ class Simulator:
         'neutral' | 'unstable' | 'grazing', mu_top, bound, held[, sides, probe]); info['orbit_search'] = dict(route,
         orbit, left (the orbits left: mu_max, mu_top, x0 at the shooting origin, stability), met, grazing,
         grazing_orbits, side (+1 / -1 of the displacement, 0 without), evolve_periods, local_attempts,
-        local_steps).
+        local_steps, classify_runs (runs of the stability classification), border_candidates (borders from the orbits'
+        records), border_screened (those no probe can reach: not probed)).
 
         Convergence test: besides the period residual r = max_i |F_i| / scale_i, F = x(T) - x(0)
         (accumulated from the exact sub-step increments, so that it is accurate also along slow
@@ -1276,25 +1278,57 @@ class Simulator:
             float(origin[1]) if isinstance(origin, tuple) else 0.0)
         if gv0 is None:
             gv0 = self._start_gates(x0, None, t_org)
-        if self._use_cpp():
-            return self._get_cpp().steady_state(
-                self, x0=x0, key0=key0, tol=tol, max_iter=max_iter, n_init=n_init,
-                nsamp=nsamp, record=record, verbose=verbose, jacobian=jacobian,
-                max_transient=max_transient, gv0=gv0, pending0=pending0, symmetry=symmetry,
-                origin=origin, suppress0=suppress0, nper=nper, orbit=orbit, route=route,
-            )
-        shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
-                              max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec,
-                              self.run_state)
-        discrete = DiscreteOrbit(self._gv_vec, self._pend_list, self._pend_public,
-                self._supp_ids, self._struct_desc, self._structure_error)
-        outcomes = OrbitOutput(self._sample_times, self._warn_stiff, self.configuration_count)
-        half_wave = HalfWaveShooting(self._sym_get, self._sym_permute_key,
-                self._steady_state_core, self._gates_at, self._edges_at)
-        return solve_driven_orbit(self.net, self.timing, self.trigger_registry.items, self.options,
-            self.scales, self.instrument, shoot, discrete, outcomes, half_wave, partial(Result, self),
-            x0, key0, tol, max_iter, n_init, nsamp, record, verbose, jacobian, max_transient, gv0,
-            pending0, symmetry, origin, suppress0, nper, orbit, route)
+        rho = self._steady_event_rtol(tol)
+        with self._event_rtol(rho):
+            if self._use_cpp():
+                out = self._get_cpp().steady_state(
+                    self, x0=x0, key0=key0, tol=tol, max_iter=max_iter, n_init=n_init,
+                    nsamp=nsamp, record=record, verbose=verbose, jacobian=jacobian,
+                    max_transient=max_transient, gv0=gv0, pending0=pending0, symmetry=symmetry,
+                    origin=origin, suppress0=suppress0, nper=nper, orbit=orbit, route=route,
+                )
+            else:
+                shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
+                                      max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec,
+                                      self.run_state)
+                discrete = DiscreteOrbit(self._gv_vec, self._pend_list, self._pend_public,
+                        self._supp_ids, self._struct_desc, self._structure_error)
+                outcomes = OrbitOutput(self._sample_times, self._warn_stiff, self.configuration_count)
+                half_wave = HalfWaveShooting(self._sym_get, self._sym_permute_key,
+                        self._steady_state_core, self._gates_at, self._edges_at)
+                out = solve_driven_orbit(self.net, self.timing, self.trigger_registry.items, self.options,
+                    self.scales, self.instrument, shoot, discrete, outcomes, half_wave, partial(Result, self),
+                    x0, key0, tol, max_iter, n_init, nsamp, record, verbose, jacobian, max_transient, gv0,
+                    pending0, symmetry, origin, suppress0, nper, orbit, route)
+        info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
+        if isinstance(info, dict):
+            info['bisect_rtol'] = rho
+        return out
+
+    def _steady_event_rtol(self, tol):
+        """the event-location tolerance of a steady-state solve at tol: bisect_rtol, at most tol, at least the
+        rounding unit eps.  Every located event leaves the period map with an error of up to bisect_rtol of the
+        scale of each state it moves (the event state is refined until no state changes by more across the bisection
+        bracket), and the residual of the map F = x(T) - x(0), judged in the same state scales, cannot be reduced
+        below that noise: a solve whose tol is below bisect_rtol stagnates at the event noise.  A relative state change
+        below eps is not representable, so the refinement stops there; a tol below what the map then resolves is
+        not refused but reported by the convergence test (ConvergenceError when r or e stays above tol)."""
+        return max(MACHINE_EPSILON, min(float(self.bisect_rtol), float(tol)))
+
+    @contextlib.contextmanager
+    def _event_rtol(self, rho):
+        """bisect_rtol = rho for the duration of a solve (both backends read it at the solve's synchronisation)"""
+        own = vars(self)
+        had = 'bisect_rtol' in own
+        prev = own.get('bisect_rtol')
+        self.bisect_rtol = rho
+        try:
+            yield
+        finally:
+            if had:
+                self.bisect_rtol = prev
+            else:
+                own.pop('bisect_rtol', None)
 
     @guarded
     def _steady_state_autonomous_core(self, section, x0=None, gv0=None, t_max=None, tol=1e-9,
@@ -1328,22 +1362,29 @@ class Simulator:
             gv0 = self._start_gates(x0, None, 0.0)
         if orbit not in ('stable', 'any'):
             raise InputError("steady_state_autonomous: orbit must be 'stable' or 'any'")
-        if self._use_cpp():
-            return self._get_cpp().steady_state_autonomous(
-                self, section, x0=x0, gv0=gv0, t_max=t_max, tol=tol, max_iter=max_iter,
-                n_init=n_init, nsamp=nsamp, record=record, verbose=verbose,
-                pending0=pending0, key0=key0, suppress0=suppress0,
-                max_transient=max_transient, nper=nper, orbit=orbit,
-            )
-        shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
-                              max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec)
-        discrete = DiscreteOrbit(self._gv_vec, self._pend_list, self._pend_public,
-                self._supp_ids, self._struct_desc, self._structure_error)
-        outcomes = OrbitOutput(self._sample_times, self._warn_stiff, self.configuration_count)
-        return solve_section_orbit(self.net, self.timing, self.trigger_registry.items, self.options,
-            self.scales, self.instrument, shoot, discrete, outcomes, partial(Result, self), section, x0,
-            gv0, t_max, tol, max_iter, n_init, nsamp, record, verbose, pending0, key0, suppress0,
-            max_transient, nper, orbit)
+        rho = self._steady_event_rtol(float(tol))
+        with self._event_rtol(rho):
+            if self._use_cpp():
+                out = self._get_cpp().steady_state_autonomous(
+                    self, section, x0=x0, gv0=gv0, t_max=t_max, tol=tol, max_iter=max_iter,
+                    n_init=n_init, nsamp=nsamp, record=record, verbose=verbose,
+                    pending0=pending0, key0=key0, suppress0=suppress0,
+                    max_transient=max_transient, nper=nper, orbit=orbit,
+                )
+            else:
+                shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
+                                      max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec)
+                discrete = DiscreteOrbit(self._gv_vec, self._pend_list, self._pend_public,
+                        self._supp_ids, self._struct_desc, self._structure_error)
+                outcomes = OrbitOutput(self._sample_times, self._warn_stiff, self.configuration_count)
+                out = solve_section_orbit(self.net, self.timing, self.trigger_registry.items, self.options,
+                    self.scales, self.instrument, shoot, discrete, outcomes, partial(Result, self), section, x0,
+                    gv0, t_max, tol, max_iter, n_init, nsamp, record, verbose, pending0, key0, suppress0,
+                    max_transient, nper, orbit)
+        info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
+        if isinstance(info, dict):
+            info['bisect_rtol'] = rho
+        return out
 
 
 # Private methods through which the Python numerical layers call back into the Simulator (_run, _newton_step,
