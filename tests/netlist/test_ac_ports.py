@@ -32,7 +32,23 @@ def constant_ac_schedule():
     return close(simulate(d).v("o")[0],.75)
 
 
-TESTS = [phasor_port_impedances, conjugate_ports, constant_ac_schedule]
+def controlled_filters():
+    """Decks with controlled sources in loops: a Sallen-Key low pass with a VCVS of gain 1.5,
+    H = K / (s^2 R1 R2 C1 C2 + s ((R1 + R2) C2 + R1 C1 (1 - K)) + 1), and a gyrator (two G cards) loaded by C || R,
+    Z = (s C + 1/R) / g^2 at the driven port."""
+    import numpy as np
+    f = np.array([100., 1e3, 5e3, 2e4, 1e5])
+    s = 2j*np.pi*f
+    grid = " ".join("%.17g" % x for x in f)
+    r = simulate(elaborate(parse("Vi i 0 AC 1\nR1 i a 1k\nR2 a b 2.2k\nC1 a o 47n\nC2 b 0 10n\nE1 o 0 b 0 1.5\n"
+                                 ".ac LIST " + grid)))
+    sk = 1.5/(s*s*1e3*2.2e3*47e-9*10e-9 + s*(3.2e3*10e-9 + 1e3*47e-9*(1 - 1.5)) + 1)
+    g = simulate(elaborate(parse("I1 0 p AC 1\nG1 p 0 q 0 2m\nG2 q 0 p 0 -2m\nC1 q 0 100n\nR1 q 0 50k\n"
+                                 ".ac LIST " + grid)))
+    return max(close(r.v("o"), sk), close(g.v("p"), (s*100e-9 + 1/50e3)/4e-6))
+
+
+TESTS = [phasor_port_impedances, conjugate_ports, constant_ac_schedule, controlled_filters]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))

@@ -216,7 +216,7 @@ class _Net(object):
                         if p >= 0 and q >= 0:
                             G[p, q] += s
             elif k in ('V', 'C', 'CQ', 'E', 'G'):
-                # E / G: stamped as a voltage source here (the same rows the 0.6 stamp hook started from); the
+                # E / G: stamped as a voltage source here (a branch current column and a branch row); the
                 # control is written into the row once the output map exists (control_rows below)
                 c = nn + self.br[e.name]
                 kcl_branch(a, b, c)
@@ -372,6 +372,9 @@ class _Net(object):
                     Dsel[i, a] += 1.0 / e.val
                 if b >= 0:
                     Dsel[i, b] -= 1.0 / e.val
+        # coupled groups: L x' = Vm w (Vm: the winding voltages over the MNA unknowns); the rows of Dsel are L^-1 Vm,
+        # (states, L, Vm) is kept for the analyses that use the group without the inverse (pwlsim.ac)
+        self.kgroup_rows = []
         for (kn, lns, Lm) in self.kgroups:
             Li = np.linalg.inv(Lm)
             Vm = np.zeros((len(lns), dim))
@@ -384,6 +387,7 @@ class _Net(object):
                     Vm[j, b] -= 1.0
             for j, ln in enumerate(lns):
                 Dsel[xi[ln]] = Li[j] @ Vm
+            self.kgroup_rows.append(([xi[ln] for ln in lns], Lm, Vm))
         self.Dsel = Dsel
         self.Ddir = np.zeros((n, self.N))      # direct state terms (diode stored charge decay)
         for j, e in enumerate(self.d_el):
@@ -549,7 +553,7 @@ class _Net(object):
         An expression c^T y + c0 over the outputs y = Ysel w + Ydir z is a row cv = c^T Ysel over the MNA unknowns w
         and a row cd = c^T Ydir over z = [x; u] (+ c0 on the constant input).
           E:  v_p - v_n - cv w = cd z + offset u_E     (branch row of the source, voltage type)
-          G:  i_br - cv w = cd z + offset u_G          (current type: the 0.6 stamp hook's row)
+          G:  i_br - cv w = cd z + offset u_G          (current type)
           block output k:  s_k - sum_j D_kj cv_j w = C_k x_b + sum_j D_kj cd_j z
           block state p:   x_p' = sum_j B_pj (cv_j w + cd_j z) + A_p x_b   (rows of Dsel / Ddir)
         Algebraic loops through the direct terms are then part of the configuration's linear system."""
@@ -947,10 +951,12 @@ def _branch_open(net, e, key):
     return R == INF
 
 
-def solve_configuration(net, key, reduce, lu, structure_for):
-    """Stamp and solve the circuit for one discrete configuration and its diode sensitivities."""
+def configuration_matrices(net, key, cq_slopes=None):
+    """The MNA rows G w = Sx x + Su u of configuration key: G0, Sx0, Su0 with the branch rows of the switches and
+    diodes in their key states and the CQ rows of their key segments (v = q / C_s + offset).  cq_slopes: one
+    incremental capacitance per CQ in place of its segment's (the small-signal capacitance at a breakpoint, pwlsim.ac);
+    the offsets stay those of the key segments.  Every analysis of a configuration (state space, AC) stamps it here."""
     nsw, nd, ncq = net.nsw, net.nd, net.ncq
-    n, N, nn = net.n, net.N, net.nn
     G = net.G0.copy()
     Sx = net.Sx0.copy()
     Su = net.Su0.copy()
@@ -963,8 +969,29 @@ def solve_configuration(net, key, reduce, lu, structure_for):
         s = key[nsw + nd + c]
         Cs = net.cq_C[c][s]
         r = net.cq_rows[c]
-        Sx[r, net.cq_x[c]] = 1.0 / Cs
+        Sx[r, net.cq_x[c]] = 1.0 / (Cs if cq_slopes is None else cq_slopes[c])
         Su[r, net.ic] = net.cq_v[c][s] - net.cq_q[c][s] / Cs
+    return G, Sx, Su
+
+
+def configuration_flow(net, key):
+    """(Dsel, Ddir) of configuration key, x' = Dsel w + Ddir z: the network's rows with the mode blocks' rows of the
+    key (segments.flow_rows; the tracking rate limiters' rows follow from the solved outputs, segments.tracking_rows)
+    and the current of every conducting diode with stored charge added to its charge row (dq/dt = i - q / tau)."""
+    Dsel, Ddir = flow_rows(net, key)
+    on = [j for j in range(net.nd) if net.d_xq[j] >= 0 and key[net.nsw + j]]
+    if on:
+        Dsel = Dsel.copy()
+        for j in on:
+            Dsel[net.d_xq[j], net.nn + net.br[net.d_el[j].name]] += 1.0
+    return Dsel, Ddir
+
+
+def solve_configuration(net, key, reduce, lu, structure_for):
+    """Stamp and solve the circuit for one discrete configuration and its diode sensitivities."""
+    nsw, nd = net.nsw, net.nd
+    G, Sx, Su = configuration_matrices(net, key)
+    st = np.asarray(key[:nsw + nd], dtype=int)
     rhs = np.hstack([Sx, Su])
     # sensitivity of every diode current to its own forward voltage (extra right-hand sides):
     # maps a diode's voltage tolerance band onto its current band (consistent complementarity
@@ -1011,12 +1038,9 @@ def normalized_constraints(net, key, cons):
 
 def state_space_rows(net, key, W, Wvf, cons_x, cons_P):
     """Flow, output and threshold-sensitivity rows in compiled element order."""
-    nsw, nd, n, N, nn = net.nsw, net.nd, net.n, net.N, net.nn
-    Dsel, Ddir = flow_rows(net, key)
+    nd, n, N, nn = net.nd, net.n, net.N, net.nn
+    Dsel, Ddir = configuration_flow(net, key)
     AB = Dsel @ W + Ddir
-    for j in range(nd):
-        if net.d_xq[j] >= 0 and key[nsw + j]:
-            AB[net.d_xq[j]] += W[nn + net.br[net.d_el[j].name]]
     if cons_x is not None:
         # Cx xdot = 0 exactly (the solve satisfies it only to ~eps/rcond)
         AB = AB - cons_P @ (cons_x @ AB)

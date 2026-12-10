@@ -45,6 +45,28 @@ Python path taken.
 - Ideal loops and cut-sets: each configuration is propagated in its minimal coordinates (no drift off the
   constraint manifold); conserved quantities (floating node groups, inductor loops) are held at the user's value in
   periodic steady state (`info['conserved']`).
+- AC (`pwlsim.ac_analysis`, module docstring of `pwlsim/ac.py`): the phasors of one configuration from the compiled
+  network every run uses (the configuration rows of `mna.configuration_matrices` / `configuration_flow`), so every
+  element has its AC: passives, coupled groups (without the inverse inductance matrix), ideal transformers, E / G / F /
+  H, LTI / TF / Integrator blocks, segment elements and mode blocks in the configuration's segment / mode.  The
+  descriptor pencil (s E + P0) z = B U over [states; MNA unknowns] is solved at every frequency (equilibrated LU,
+  iterative refinement with exact residuals: each phasor to the rounding of the stored system's solution); loops
+  of capacitors / voltage sources, cut-sets and improper responses (j w C U) are rows of it.  Floating node groups
+  are found from the stamps' structure, conserved quantities at s = 0 (a capacitor-isolated node, an inductor loop,
+  an integrator) from the structural rank of P0; their rows border the pencil, so f near 0 keeps its digits and
+  f = 0 is the limit s -> 0.  The compiled network (per structural version of the circuit) and each configuration's
+  pencil, pins, conserved quantities, sparsity pattern and column order are kept and reused by every later call and
+  frequency.  The refinement costs about 0.3 ms of fixed work per call (two exact-residual passes), so a one-state
+  single point takes about 0.4 ms against 0.1 ms of a solve without refinement; it is the correctness mechanism (each
+  phasor to its rounding, detection of a pencil singular to working precision).  The configuration comes from an operating point (`operating_point=` a Result of one
+  configuration, or `key=`), else switches / diodes off, CQ at their bias, mode blocks from their initial state;
+  `states=` / `bias=` / `replace=` adjust it; a CQ takes the incremental capacitance at its voltage (the mean of
+  the two slopes at a breakpoint).  Refused: a switching orbit as operating point, a pole at f = 0 that the drive
+  excites, a pencil singular at a requested frequency (an exactly zero pivot, or the refinement does not converge:
+  eps cond >= 1/2, an undamped pole there), a gain-1 tracking loop (the transient's reason), sampled blocks (a
+  sampled-data response) and unbalanced current into a floating node group.  Python only (one analysis over the
+  compiled matrices both backends share; the backend enters through the operating point).  A switching orbit's
+  small signal is `pwlx.smallsignal`'s.
 - Periodic steady state: Newton shooting with the exact monodromy (simultaneous transitions composed over their
   orders).  `route` decides which orbit is returned: `'evolve'` (default with `orbit='stable'`) the orbit the circuit's
   own time evolution from the start settles to (plain periods with local Newton attempts that hold every quantity
@@ -65,8 +87,16 @@ Python path taken.
   still between them: its rate times the dwell within 1e-6 of its scale; a threshold touched once per period is not
   sliding): the guard is held at zero with z' = (1 - lam) f_A + lam f_B, lam = c f_A / (c f_A - c f_B);
   exact linear flow where the two configurations differ by source terms only, error-controlled numerical integration
-  (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1, other guards and scheduled
-  instants.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
+  (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1 and other guards.  At a
+  scheduled instant inside a segment (clock edge, source corner, delayed write) the fields after the instant decide:
+  the comparator's triggers are armed into the instant, a side whose field drives the guard through fires there, and
+  where both sides still drive it onto the surface (the configurations cycle through the pair at the instant) the
+  segment continues from the instant.  lam is the share of the side the pair's rising trigger switches to, its range
+  in the event entry taken over the whole segment, both ends included.  A hysteresis narrower than the unarmed band of
+  the guard (100 x its event tolerance) cannot be resolved and is a zero-hysteresis comparator (sliding on the middle
+  of the band); a wider band runs as its relay cycle (an EventDensityError naming the relay cycle when that exceeds the
+  event budget).  A comparator resting exactly on its threshold keeps its bit through instants that do not move its
+  input.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
   products the averages (1 - lam) y_A^2 + lam y_B^2; `Result.events` has a `'sliding'` entry per segment (span, range
   of lam).  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
@@ -111,7 +141,7 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | `max_cascade` | simulator.py | 20000 | events per cluster | only whether a run errors | diag |
 | `max_events`, `max_events_period` | simulator.py | 200000 / 20000 per period | state events of a run; the edges of each clock in a run (checked before they are generated) | only whether a run errors (EventDensityError) | diag |
 | `TOL_EVENT_ABS`, `TOL_EVENT_REL` | constants.py | 1e-12 s, 1e-9 T | width of "same instant" (simultaneous events, consistency band of the instantaneous solver) | grouping of near-simultaneous events; not isolated event times | param |
-| `bisect_rtol` | simulator.py | 1e-10 | event-time refinement | event times to this relative state change | param |
+| `bisect_rtol` | simulator.py | 1e-10; a steady-state solve (`steady_state`, `steady_state_autonomous`) uses max(eps, min(bisect_rtol, tol)) (info['bisect_rtol']) | event-time refinement | event times to this relative state change | param |
 | `_RTOL_G` = EVENT_RELATIVE_TOLERANCE | constants.py | 1e-10 | arming band of event functions (armed below -tol) | which near-zero contacts fire | tol |
 | `_KTRIG` = UNARMED_THRESHOLD_FACTOR | constants.py | 100 | an unarmed function fires only above 100 tol; a diode function beyond it at an interval start fires (start_fire) | whether a contact that starts within rounding fires | tol |
 | `_RTOL_R` = RESOLUTION_RELATIVE_TOLERANCE | constants.py | 1e-9 | rounding band of the instantaneous solver (level 0 and the derivative levels of lcp.py, events.constraint_bands) | configuration at an instant | tol |
@@ -129,6 +159,7 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | `SIMULTANEOUS_STEP_LIMIT` | integrate.py, types.hpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
 | `sqrt(eps)` time-gradient grouping | integrate.py, integrate.cpp | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
 | tangent guard | integrate.py, integrate.cpp | abs(c f) <= 1e-12 sum abs | Jacobian marked undefined at a tangent crossing | Jacobian validity | tol |
+| field continuity | integrate.py `field_continuous`, integrate.cpp | abs(f_new - f_old) <= 4 N eps (sum abs(M_old z) + sum abs(M_new z)) per state | a transition without gate writes where the vector field does not jump: saltation = identity, no tangent test (a diode turning off at rounding-level current) | Jacobian validity | arith |
 | `_THETA` = TAYLOR_NORM_LIMIT | constants.py | 0.25 | Taylor base of the propagator tables | round-off level only | arith |
 | `_PIV_TIE` | constants.py | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |
 | rank decision of the reduction | mna.py, mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |
@@ -150,6 +181,11 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | Generator(S) block form | waveforms.py `Generator` | complex if \|Im lam\| > 1e-12 \|lam\|max; cond(Q) <= 1e10; residual of Q^-1 S Q <= 1e-10 | real block form of a user S; refusal of defective / ill-conditioned S | accept / refuse; rounding of the transformed law | tol |
 | Tabulated control | waveforms.py `Tabulated` | 16 start segments, 4 Gauss-Legendre points per segment, rtol / atol (default 1e-6 / 0), max_segments 2e5, central-difference step eps^(1/3) x span | the tabulation of a user function: segment count and the stated error | the source law (to the stated error) | param / budget / arith |
 | neutral-direction floor | periodic.py `newton_correction`, periodic.cpp | (T / h_base) x eps x max\|J_s\| (scaled monodromy); a drift beyond max(30 x eps \|lambda\|max T, (T / h_base) eps) | singular values of the scaled Newton system treated as multiplier 1 (no step along them); a residual along them beyond rounding sends the solve to plain periods and, at the end of the budget, into the ConvergenceError | only whether / how a solve without an orbit in its pattern ends | arith |
+| AC floating groups / conserved quantities | ac.py `_floating`, `_conserved`, `_structural_rank` | structure: exactly opposite stamp pairs, a maximum matching of rows to columns | which node groups are pinned; how many quantities P0 conserves at s = 0 | pins; f = 0 limit / refusal | arith |
+| AC zero tests | ac.py `_zero_sum`, excitation of conserved quantities, pin current | N eps x the absolute sum of the terms | a row sum over a group vanishes; an input excites a conserved quantity; a pin carries current | grouping, refusal of a pole at f = 0 / unbalanced injection | arith |
+| AC refinement stop | ac.py `_refined_solve` | every correction within one unit in the last place of its component; corrections that stop halving above eps max abs(y) | iterative refinement with exact residuals (Dekker products, Rump extraction) | rounding of the phasors; refusal of a pencil singular to working precision (eps cond >= 1/2) | arith |
+| AC batch size `CHUNK_ENTRIES` | ac.py | 2^16 (frequencies x nonzero entries, sparse form; frequencies x N^2, dense form) | frequencies solved per batch | memory only | budget |
+| AC dense / sparse form `DENSE_UNKNOWNS` | ac.py | 64 unknowns of the pencil | dense form (batched inverse of every frequency's matrix in one LAPACK call) up to it, sparse form (SuperLU per frequency, the configuration's column order kept) above: the measured cost per frequency of a 1000-point sweep (RLC ladders, one core) crosses between 63 and 73 unknowns (dense / sparse in us: 43 unknowns 307 / 434, 63: 630 / 663, 73: 1563 / 810, 83: 884 / 655, 123: 2124 / 1141; a second run 43: 488 / 760, 63: 1051 / 1118) | time only; both forms pass the same tests | budget |
 | quantizer level limits | discrete.py `Quantizer` | 1e-12 (of a step) slack when the limits are turned into level indices; +-2^62 without a limit | the lowest / highest quantization level inside [lower, upper] | levels exactly on a limit | tol |
 
 Not listed: constants of result.py / result.cpp (extrema mesh, Fourier, refine thresholds), record.cpp, kernels

@@ -89,7 +89,8 @@ public:
     double sliding_quad(const double* amN, const double* bmN) const;
     double sliding_partial(const double* rowmN, double dt) const;
     double sliding_share(int32_t which) const;
-    void sliding_extremes(const std::function<double(double)>& f, double out[4]) const;
+    void sliding_extremes(const std::function<double(double)>& f, double out[4], const Matrix* at_nodes = nullptr,
+                          int32_t col = 0) const;
     void sliding_extrema(const double* rowmN, double out[4]) const;    // t_min, y_min, t_max, y_max (offsets)
     void sliding_lam_range(std::vector<double>& lo, std::vector<double>& hi) const;
 
