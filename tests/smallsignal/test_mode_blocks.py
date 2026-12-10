@@ -232,8 +232,12 @@ def test_rate_limiter_loop():
     assert timing <= sim.tol_t, (timing, sim.tol_t)
     model = linearize(orbit, {"vr": Source("Vr")}, {"v": "v(o)", "y": "rl.y0"})
     transfer = worst_sidebands(model, "vr", ("v", "y"), ref["pieces"], np.array([0., .07, .49, 1.3, 3.1])/T)
-    # the closed-form multiplier at the engine's catch times (located to the event tolerance, checked above)
-    mult = multiplier_error(orbit, ref["multiplier"](catches))
+    # the closed-form multiplier at the engine's catch times; floquet replays the period with the event tolerance
+    # tol_t, so its bar adds the closed form's sensitivity to the catch times times tol_t
+    lam, step = ref["multiplier"](catches), 1e-9*T
+    sensitivity = sum(abs(ref["multiplier"](np.add(catches, d)) - ref["multiplier"](np.subtract(catches, d)))/(2*step)
+                      for d in np.eye(2)*step)/abs(lam)
+    mult = multiplier_error(orbit, lam)/(1 + sensitivity*sim.tol_t/CLOSED_FORM_RTOL)
     mapping = map_checks(sim, orbit, model)
     held = sampled_parameters(orbit, {"vr": Parameter(LOOP["vr"], rate_loop)}, {"v": "v(o)"})
     bound = held.differences["vr"].error[:len(held.B)]
