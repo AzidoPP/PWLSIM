@@ -32,7 +32,8 @@ def check_orbit(orbit):
         raise ValueError("periodic orbit failed the engine's diode complementarity audit")
     scale = state_scales(orbit)[:len(orbit.x0)]
     # Generator states are closed-form laws of time; a register written at t0 closes on its left limit.
-    regular = np.setdiff1d(np.arange(len(orbit.x0)), generator_states(sim))
+    regular = np.ones(len(orbit.x0), bool)
+    regular[generator_states(sim)] = False
     closure = np.max(abs(orbit.x1-start_state(orbit))[regular]/scale[regular], initial=0.)
     residual = orbit.info["residual"]
     if not np.isfinite(residual) or residual < 0:
@@ -280,7 +281,8 @@ def _ports(orbit, inputs):
     thresholds = {tr.name: np.zeros(m) for tr in sim.triggers}
     edges = []
     injections = {}
-    held = {name: i for i, name in enumerate(sim.net.x_names) if sim.net.x_kind[i] == "H"}
+    net = sim.net
+    held = {name: i for i, (name, kind) in enumerate(zip(net.x_names, net.x_kind)) if kind == "H"}
     for j, port in enumerate(inputs.values()):
         parts = port if isinstance(port, (tuple, list)) else (port,)
         if not parts:
@@ -833,14 +835,13 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
         own[:n] += track[old.key]
         a = np.zeros((size, size))
         a[:n, :n] = old.A
-        a[generators] = 0.
         b = np.empty((size, len(inputs)))
         b[:n], b[n:] = (old.M @ own)[:n], 0.
-        b[generators] = 0.
         c = np.pad(before[:, :n], ((0, 0), (0, size-n)))
         # Advancing the nominal phase advances the flow and subtracts time from each timer.
         flow = np.r_[(old.M @ piece.za)[:n], -np.ones(size-n)]
-        flow[generators] = 0.
+        if len(generators):
+            a[generators], b[generators], flow[generators] = 0., 0., 0.
         # The jump acts on dx - lift u; this interval's coordinates add track[old] u, the next interval's
         # coordinates satisfy its mode relation (held deviations 0, tracking rows on their inputs).
         jump_input, area_input = variation.input[:, :m], variation.area_input[:, :m]
