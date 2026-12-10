@@ -491,6 +491,57 @@ def test_options():
     print('PASS options: states, bias (breakpoint mean), replace, refusals')
 
 
+def test_runs_unaffected():
+    """on each backend: a transient and a steady state of a Simulator, repeated, then after a structural change of its
+    circuit, give the same results (bit for bit) and the same work counts with AC calls on the circuit between them
+    as without"""
+    def buck():
+        c = P.Circuit()
+        c.V('Vin', 'in', '0', 12.0)
+        c.SW('S', 'in', 'x', 0.01, 1e6, gate='g')
+        c.D('D', '0', 'x', vf=0.5, ron=0.01, roff=1e6)
+        c.L('L', 'x', 'o', 1e-4)
+        c.C('C', 'o', '0', 1e-5)
+        c.R('R', 'o', '0', 5.0)
+        return c
+
+    def runs(sim):
+        counts = []
+        out = []
+        for run in (lambda: sim.transient(2e-4, nsamp=20), lambda: sim.steady_state(nsamp=8)):
+            before = {k: sim.stats.get(k, 0) for k in ('n_runs', 'n_events', 'n_alg', 'n_dyn')}
+            r = run()
+            counts.append({k: sim.stats.get(k, 0) - v for k, v in before.items()})
+            out.append(np.r_[r.x1, r.avg('v(o)'), r.avg('L.i'), len(r.events)])
+        return out, counts
+
+    T = 1e-5
+    gates = P.pwm(T, 0.4, hi='g', lo=None)
+    for be in BACKENDS:
+        seq = []
+        for with_ac in (True, False):
+            c = buck()
+            sim = P.Simulator(c, T, gates, backend=be)
+            got = [runs(sim)]
+            if with_ac:
+                P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'S': 1})
+                P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'D': 1})
+            got.append(runs(sim))
+            c.set('R', 3.0)                  # a structural change between AC calls
+            if with_ac:
+                P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'S': 1})
+            got.append(runs(sim))
+            if with_ac:
+                P.ac_analysis(c, F, drive={'Vin': 1.0})
+            got.append(runs(sim))
+            seq.append(got)
+        for k, ((va, ca), (vb, cb)) in enumerate(zip(*seq)):
+            assert all(np.array_equal(a, b) for a, b in zip(va, vb)), (be, k, va, vb)
+            assert ca == cb, (be, k, ca, cb)
+    print('PASS transient / steady state unaffected by AC calls on %s (results bit for bit, work counts)'
+          % '/'.join(BACKENDS))
+
+
 def test_both_forms():
     """the closed forms, refusals, poles, scales and element paths with every pencil factorised by the dense form and
     again by the sparse form (the size rule pwlsim.ac.DENSE_UNKNOWNS picks one of them per configuration)"""
@@ -512,7 +563,7 @@ def test_both_forms():
 TESTS = [test_rc_rlc, test_sallen_key, test_mfb_finite_gain, test_gyrator, test_coupled_leakage,
          test_type3_compensator, test_lti_loop, test_ideal_transformer_and_loops, test_refusals,
          test_poles_and_scales, test_element_paths, test_mode_blocks_and_keys, test_operating_point_both_backends,
-         test_operating_point_definition, test_options, test_both_forms]
+         test_operating_point_definition, test_options, test_both_forms, test_runs_unaffected]
 
 
 def run_all():

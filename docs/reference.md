@@ -56,7 +56,9 @@ Python path taken.
   an integrator) from the structural rank of P0; their rows border the pencil, so f near 0 keeps its digits and
   f = 0 is the limit s -> 0.  The compiled network (per structural version of the circuit) and each configuration's
   pencil, pins, conserved quantities, sparsity pattern and column order are kept and reused by every later call and
-  frequency.  The configuration comes from an operating point (`operating_point=` a Result of one
+  frequency.  The refinement costs about 0.3 ms of fixed work per call (two exact-residual passes), so a one-state
+  single point takes about 0.4 ms against 0.1 ms of a solve without refinement; it is the correctness mechanism (each
+  phasor to its rounding, detection of a pencil singular to working precision).  The configuration comes from an operating point (`operating_point=` a Result of one
   configuration, or `key=`), else switches / diodes off, CQ at their bias, mode blocks from their initial state;
   `states=` / `bias=` / `replace=` adjust it; a CQ takes the incremental capacitance at its voltage (the mean of
   the two slopes at a breakpoint).  Refused: a switching orbit as operating point, a pole at f = 0 that the drive
