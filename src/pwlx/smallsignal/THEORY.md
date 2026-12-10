@@ -167,9 +167,10 @@ whose two modes give the same rows and readouts, is not refused.
 
 The describing function \(N(A)\) of a rate limiter is the fundamental gain for one large sinusoid of amplitude
 \(A\), with the slewing share set by \(A\). The small signal is the derivative of the orbit's response to an added
-infinitesimal input: zero transmission while slewing, unit transmission while tracking, the shares fixed by the
-orbit. For a sinusoidal orbit a perturbation in phase with the drive gives the incremental describing function
-\(d(N(A)A)/dA\), not \(N(A)\); at other frequencies and phases only the small signal applies.
+infinitesimal input: while slewing the deviation is held at its value from the slew start, while tracking it follows
+the input, the shares fixed by the orbit. For a sinusoidal orbit a perturbation in phase with the drive gives the
+incremental describing function \(d(N(A)A)/dA\), not \(N(A)\); at other frequencies and phases only the small
+signal applies.
 
 ## Free-running phase and frequency
 

@@ -490,9 +490,7 @@ class RestingPairError(ValueError):
     moves it to either side, and the two sides give different dynamics or readouts: the derivative is one-sided."""
 
 
-# A guard is resting when its value at both ends and the middle of a piece and its start slope are within this
-# multiple of eps of the magnitude of its terms.
-RESTING_GUARD_EPS = 256
+RESTING_GUARD_EPS = modes.RESTING_GUARD_EPS
 
 
 def check_mode_borders(orbit, expressions, inputs=None):
@@ -646,9 +644,11 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
             timer.capture(jump.state, jump.input, n, tx[:n], tu)
             idx = slice(timer.first, timer.last+1)
             jump.increment[idx] = jump.state[idx]-np.eye(size)[idx]
-        # the mode relation of the configuration this action enters (held rows 0, tracking rows on their inputs)
-        state, increment, inputs = modes.project_jump(modes.relation(sim, after), size, jump.state, jump.increment,
-                                                      jump.input)
+        # the mode relation of the configuration this action enters (held rows 0, tracking rows on their inputs,
+        # including the sources a tracking block reads directly): a later action of the instant reads these rows
+        relation = modes.relation(sim, after)
+        state, increment, inputs = modes.project_jump(relation, size, jump.state, jump.increment, jump.input)
+        inputs[:n] += modes.tracking_lift(relation, drive[:n], drive[n:])
         return Jump(state, inputs, jump.area_state, jump.area_input, increment)
 
     if len(actions) == 1:

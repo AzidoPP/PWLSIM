@@ -162,10 +162,10 @@ A complementarity pair resting on its boundary over a piece, such as a limiter o
 resistor operated exactly at a breakpoint, has a one-sided derivative. The side the engine
 holds depends on how the state was reached, so `RestingPairError` names the element and
 the breakpoint. Orbits that cross breakpoints are differentiable.
-Rate limiters and clamped integrators are linear within each mode: slewing and held blocks pass no perturbation,
-a tracking rate limiter follows its input's deviation, and the engine's mode changes are differentiated like
-other events. A block resting on a mode border over a piece, such as a rate limiter whose input slope equals its
-limit, raises `ModeBlockError` naming the block and the border.
+Rate limiters and clamped integrators are linear within each mode: a slewing block keeps the deviation it had at
+the slew start, a held one has none, a tracking rate limiter follows its input's deviation, and the engine's mode
+changes are differentiated like other events. A block resting on a mode border over a piece, such as a rate
+limiter whose input slope equals its limit, raises `ModeBlockError` naming the block and the border.
 On an unstable orbit a sinusoidal particular solution can coexist with growing free modes.
 
 The derivations, sampling conventions and reference approximations are in the theory note.

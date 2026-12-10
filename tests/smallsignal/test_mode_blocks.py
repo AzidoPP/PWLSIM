@@ -459,7 +459,8 @@ def test_coincident_holds():
     model = linearize(orbit, {"rate": Source("Va")}, {"v1": "v(o)", "v2": "v(o2)"})
     transfer = worst_sidebands(model, "rate", ("v1", "v2"), pieces, np.array([0., .07, .49, 1.3])/T)
     mult = multiplier_error(orbit, [np.exp(-T/TAU), np.exp(-2*T/TAU)])
-    return verdict((mult, transfer), (), ("multiplier", "transfer")) + (floquet(orbit).method,)
+    mapping = map_checks(sim, orbit, model)
+    return verdict((mult, transfer), (mapping,), ("multiplier", "transfer", "map(fd)")) + (floquet(orbit).method,)
 
 
 # ------------------------------------------------------- rate-limited follower of a smooth input (cascade)
@@ -569,6 +570,8 @@ def test_mode_border_refused():
     sim = P.Simulator(c, T, P.pwm(T, .5, hi="hi", lo="lo"))
     orbit = sim.steady_state(tol=1e-12, nsamp=20)
     text = _refused(lambda: linearize(orbit, {"rate": Source("Va")}, {"v": "v(o)"}), "rl")
+    # the fall rate source does not act while the rate limiter rests (the ramp up): no refusal for it
+    linearize(orbit, {"fall": Source("Vb")}, {"v": "v(o)"})
     worst = multiplier_error(orbit, np.exp(-T/TAU))
     c = P.Circuit()
     c.V("Va", "a", "0", RAMP["rate"])

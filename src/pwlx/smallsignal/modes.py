@@ -129,9 +129,12 @@ class ModeBlockError(ValueError):
     perturbation selects either mode and the two modes give different dynamics, so the derivative is one-sided."""
 
 
-# A guard rests when its value at both ends and the middle of a piece and its start slope are within this multiple
-# of eps of the magnitude of its terms (the same band as the complementarity pairs, _engine_access).
+# A guard (a mode guard here, a complementarity pair in _engine_access) rests when its value at both ends and the
+# middle of a piece and its start slope are within this multiple of eps of the magnitude of its terms.
 RESTING_GUARD_EPS = 256
+# Two configurations' rows come from the same reduction of the same network: entries that agree to this multiple
+# of eps of their size are the same entry computed by a few different operations.
+SAME_ROW_EPS = 32
 
 
 def _moves(net, alg, code, j, row, drive, n):
@@ -139,7 +142,7 @@ def _moves(net, alg, code, j, row, drive, n):
     guard row; for the rate limit of a tracking block a source the input reads directly moves its slope u' (a tone
     adds s du to it)"""
     eps = np.finfo(float).eps
-    if np.any(abs(row[:n]) > 64*eps*np.max(abs(row))):
+    if np.any(abs(row[:n]) > 2*SAME_ROW_EPS*eps*np.max(abs(row))):     # above the rounding of the row's terms
         return True
     if drive is None:
         return False
@@ -147,6 +150,19 @@ def _moves(net, alg, code, j, row, drive, n):
     if code == P.EV_SLEW:
         sensed.append(input_rows(net, np.asarray(alg.Y))[j, n:] @ drive)
     return any(np.any(s != 0.) for s in sensed)
+
+
+def _perturbation_law(sim, orbit, alg, expressions, output_rows, drive):
+    """what a perturbation sees in configuration alg: state rows, mode relation, readouts, and their columns of the
+    driven sources (drive None: the states only); a constant or an undriven source column is not part of it"""
+    n = alg.A.shape[0]
+    rel = relation(sim, alg)
+    law = [alg.A, rel.projection]
+    rows = output_rows(orbit, alg, expressions) if expressions else np.zeros((0, alg.M.shape[1]))
+    law.append(rows[:, :n])
+    if drive is not None:
+        law += [alg.M[:n, n:] @ drive, rel.feedthrough @ drive, rows[:, n:] @ drive]
+    return law
 
 
 def check_borders(orbit, expressions, output_rows, drive=None):
@@ -182,11 +198,9 @@ def check_borders(orbit, expressions, output_rows, drive=None):
             key[net.moff + j] = mode_target(event)
             try:
                 other = sim.configuration(tuple(key))
-                columns = slice(None) if drive is not None else slice(0, n)
-                same = (np.allclose(alg.M[:n, columns], other.M[:n, columns], rtol=32*eps, atol=0.) and
-                        (not expressions or np.allclose(output_rows(orbit, alg, expressions),
-                                                        output_rows(orbit, other, expressions),
-                                                        rtol=32*eps, atol=0.)))
+                same = all(np.allclose(a, b, rtol=SAME_ROW_EPS*eps, atol=0.)
+                           for a, b in zip(_perturbation_law(sim, orbit, alg, expressions, output_rows, drive),
+                                           _perturbation_law(sim, orbit, other, expressions, output_rows, drive)))
             except (P.PWLError, np.linalg.LinAlgError):
                 same = False
             if same:
