@@ -277,9 +277,10 @@ def ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=N
           bias=None, period=None, gates=None, operating_point=None, poles_zeros=True):
     """Classical small-signal AC at a DC operating point.
 
-    ``drive`` follows :func:`pwlsim.ac_analysis`.  If ``states`` is omitted,
-    the configuration of ``operating_point`` (switch, diode and segment pair
-    states, CQ segments, mode-block modes of its first piece) is used.
+    ``drive`` follows :func:`pwlsim.ac_analysis`.  The configuration is the
+    one of ``operating_point`` (switch, diode and segment pair states, CQ
+    segments and voltages, mode-block modes; a Result of one configuration),
+    ``states`` switch / diode states over it.
     """
     if _is_deck(system):
         from pwlx.netlist.ac import ac as ac_deck
@@ -288,12 +289,11 @@ def ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=N
     sim, circuit = as_simulator(system, period=period, gates=gates)
     if operating_point is None:
         operating_point = dc_operating_point(sim, branches=False, nsamp=2).raw
-    key = None
+    point = getattr(operating_point, "raw", operating_point)
     if states is None:
-        states = _result_states(operating_point)
-        if getattr(operating_point, "pieces", None):
-            key = operating_point.piece_configuration(operating_point.pieces[0]).key
-    raw = P.ac_analysis(circuit, frequencies, drive=drive or {}, states=states, bias=bias, key=key)
+        states = _result_states(point)
+    raw = P.ac_analysis(circuit, frequencies, drive=drive or {}, states=states, bias=bias,
+                        operating_point=point if getattr(point, "pieces", None) else None)
     f = np.atleast_1d(np.asarray(frequencies, float))
     poles = zeros = None
     if poles_zeros:

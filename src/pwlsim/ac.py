@@ -27,37 +27,40 @@ Removed from the pencil: the generator states of time-varying sources and carrie
 small-signal part; a drive of such a source perturbs its offset).  A tracking rate limiter's state equals its input
 (row x - u(z) = 0, also at w = 0), a held integrator or a slewing rate limiter has x' = 0.
 
-Refused: sampled blocks (held registers: their small-signal response is a sampled-data one), a configuration whose
-pencil is singular at a requested frequency (an undamped pole exactly at it, or a loop with no unique solution).
+Refused: sampled blocks (held registers: their small-signal response is a sampled-data one), a pencil singular at a
+requested frequency: an exactly zero pivot, or singular to working precision (the refinement's corrections stop
+halving: eps cond >= 1/2), as at an undamped pole of the network exactly at that frequency.
 
 Floating node groups (no element fixes their common potential at any frequency: every row's coefficients over the
 group's node voltages sum to zero, e.g. a winding driven only by a floating node-pair source behind ideal
-transformers) are pinned at their first node; the group's KCL there is dropped and its residual, the current the pin
-would carry, must vanish (result.floating lists the groups).
+transformers) are found from the stamps' structure (_floating) and pinned at their first node; the group's KCL there
+is dropped and its residual, the current the pin would carry, must vanish (result.floating lists the groups).
 
-w = 0.  The pencil P0 may be singular there although the response is finite: a conserved charge (a node between
-capacitors) or flux (a loop of inductors) is an eigenvalue at s = 0 that the drive does not excite.  The response is
-the limit s -> 0: with the left / right null bases Y, V of P0, P0 z0 = B U with Y^T E z0 = 0 (the bordered system
-[P0 Y; Y^T E 0]).  A drive that excites the mode (Y^T B U != 0: an integrator, an inductor across a source) is a pole
-at w = 0: refused.
+Conserved quantities.  P0 (pins removed) is structurally singular when the network conserves a quantity at s = 0: the
+charge of a node reached only through capacitors, the flux of a loop of inductors, an integrator's state (the
+structural rank, a maximum matching of rows to columns, decides; no tolerance).  With the left null basis Y of P0
+(Y^T P0 = 0), y^T E z of each such quantity obeys s Y^T E z = Y^T B U exactly; these rows border the pencil
+([sE + P0, Y; Y^T E, 0] [z; mu] = [B U; Y^T B U / s], mu = 0), which keeps it regular for every s down to 0, so a
+frequency near 0 keeps its digits and f = 0 is the limit s -> 0.  A drive that excites such a quantity (Y^T B U beyond
+its rounding: an integrator, an inductor across a source) is a pole at s = 0: the response ~ 1 / s for f > 0, refused
+at f = 0.
 """
 import math
-import warnings
 from types import MappingProxyType
 
 import numpy as np
 from scipy.sparse import csc_matrix
 from scipy.sparse.linalg import splu
 
-from .constants import INF, MACHINE_EPSILON, STIFFNESS_WARNING_THRESHOLD
+from .constants import INF, MACHINE_EPSILON
 from .errors import PWLError
-from .mna import CompiledNetwork, configuration_flow, configuration_matrices
+from .kernels import factorize_cached
+from .mna import (CompiledNetwork, configuration_flow, configuration_matrices, normalized_constraints,
+                  reduction_structure, solve_configuration, state_space_rows)
 from .netlist import Circuit, _El, parse_linear_terms
 from .segments import CLAMP, RATE, clamp_mode
 from . import validate as V
 
-RANK_TOLERANCE = 1e-13        # (tol) singular value <= RANK_TOLERANCE x N x largest: zero (the rank rule of
-                              # mna._reduce_struct for the configuration matrix)
 CHUNK_ENTRIES = 1 << 16       # matrix entries of one batch of frequencies (frequencies x nonzero entries;
                               # the exact residual holds about 20 real arrays of 4 x that size)
 
@@ -179,21 +182,33 @@ def _named_key(els, blocks, key):
 
 
 def _operating_key(operating_point, key):
+    """(key, CQ voltage of the operating point by name or None): a Result whose pieces all have one configuration (a
+    DC operating point), a ConfigurationView, or key=; a Result that changes its configuration (a switching orbit) is
+    no operating point of this analysis"""
     if operating_point is not None and key is not None:
         raise PWLError('ac_analysis: give the configuration by operating_point or by key, not both')
     if operating_point is None:
-        return key
-    for attr in ('final_key', 'key'):
-        k = getattr(operating_point, attr, None)
-        if k is not None:
-            return k
-    raise PWLError('ac_analysis: operating_point must be a Result (its final configuration) or a ConfigurationView')
+        return key, None
+    pieces = getattr(operating_point, 'pieces', None)
+    if pieces is not None:
+        keys = list(dict.fromkeys(tuple(operating_point.piece_configuration(p).key) for p in pieces))
+        if len(keys) > 1:
+            raise PWLError('ac_analysis: the operating point changes its configuration %d times over %d '
+                           'configurations (a switching orbit): its small-signal response is pwlx.smallsignal\'s'
+                           % (len(pieces) - 1, len(keys)))
+        if keys:
+            return keys[0], (lambda name: float(operating_point.value(name + '.v', 'end')))
+    k = getattr(operating_point, 'key', None)
+    if k is not None:
+        return k, None
+    raise PWLError('ac_analysis: operating_point must be a Result of one configuration or a ConfigurationView')
 
 
-def _configuration(net, named, states, bias, byname):
+def _configuration(net, named, states, bias, byname, voltage=None):
     """(key, CQ slopes) of the analysis: the named configuration (else switches and diodes off, CQ at their bias /
-    v0, mode blocks in the mode of their initial state), the states= entries over it; a CQ slope from its bias
-    (cq_capacitance, the mean of the two segments at a breakpoint), else from its key segment"""
+    v0, mode blocks in the mode of their initial state), the states= entries over it.  A CQ's slope is the
+    incremental capacitance at its voltage (cq_capacitance: the mean of the two segments at a breakpoint): the bias=
+    voltage, else the operating point's voltage, else (key= alone, no voltage) its key segment's slope, else at v0"""
     key = []
     for e in net.swl:
         st = states.get(e.name, named.get(e.name, 0) if named is not None else 0)
@@ -211,7 +226,8 @@ def _configuration(net, named, states, bias, byname):
             if not 0 <= s < len(net.cq_C[c]):
                 raise PWLError('ac_analysis: segment %d of %s does not exist' % (s, e.name))
             key.append(s)
-            slopes.append(float(net.cq_C[c][s]))
+            slopes.append(cq_capacitance(e.val, voltage(e.name), 'small') if voltage is not None
+                          else float(net.cq_C[c][s]))
     for sb in net.seg:
         if named is not None and sb.name in named:
             m = named[sb.name]
@@ -223,6 +239,18 @@ def _configuration(net, named, states, bias, byname):
             m = 0
         key.append(m)
     return tuple(key), np.array(slopes)
+
+
+def _tracking_check(net, key):
+    """a configuration with tracking rate limiters is first built as the transient builds it (mna.solve_configuration,
+    state_space_rows -> segments.tracking_rows): a tracking loop of gain 1, or a tracking state inside a loop / cut-set
+    constraint, is refused there with its reason (SingularConfigError naming the blocks)"""
+    if not any(sb.kind == RATE and key[net.moff + j] == 0 for j, sb in enumerate(net.seg)):
+        return
+    W, Wvf, cons, _ = solve_configuration(net, key, True, lambda k, G: factorize_cached(G, {}),
+                                          lambda fk, n_, G, k_: reduction_structure(n_, G, k_))
+    cons_x, _, cons_P, _, _ = normalized_constraints(net, key, cons)
+    state_space_rows(net, key, W, Wvf, cons_x, cons_P)
 
 
 def _pencil(net, key, slopes):
@@ -265,39 +293,85 @@ def _pencil(net, key, slopes):
     return P0, E, B, keep
 
 
+def _zero_sum(values, tol):
+    """the coefficients sum to zero: within tol x their absolute sum (the rounding bound of the sum)"""
+    return abs(values.sum()) <= tol * np.abs(values).sum()
+
+
 def _floating(P0, nk, nn, tol):
     """node groups whose common potential no row fixes (the indicator of the group is a null vector of the node
-    columns of P0, which do not depend on the frequency).  Candidates: the nodes with equal rows in a null basis of the
-    row-equilibrated node columns (a basis of indicators times an invertible matrix has equal rows within a group;
-    rows agree to the subspace's perturbation bound N eps s_max / s_gap); a candidate is a group when every row's
-    coefficients over it sum to zero within tol x their absolute sum."""
+    columns of P0, which do not depend on the frequency), found from the stamps' structure: a stamp writes a node
+    voltage difference as the pair +c / -c of one row, or one node against ground.  Per row, exactly opposite entries
+    are paired (the two nodes stay together); the remaining entries stay together when they sum to zero (a node and
+    its conductances to other nodes), else they are tied to ground.  A component without ground is a group when every
+    row's coefficients over it sum to zero (_zero_sum).  Every test is a ratio of coefficients of one row: no
+    decision depends on the units of the circuit."""
     if nn == 0:
         return []
     cols = P0[:, nk:nk + nn]
-    rmax = np.abs(cols).max(axis=1)
-    A = cols[rmax > 0] / rmax[rmax > 0, None]
-    if A.shape[0]:
-        _, s, Vt = np.linalg.svd(A, full_matrices=A.shape[0] < nn)
-    else:
-        s, Vt = np.zeros(0), np.eye(nn)
-    s = np.r_[s, np.zeros(nn - len(s))][:nn]
-    smax = s[0] if s[0] > 0 else 1.0
-    k = int(np.sum(s <= smax * RANK_TOLERANCE * P0.shape[0]))
-    if k == 0:
-        return []
-    Vn = Vt[nn - k:].T
-    gap = s[nn - k - 1] if nn > k else smax
-    band = min(1.0, P0.shape[0] * MACHINE_EPSILON * smax / gap)
-    out, seen = [], set()
-    for i in range(nn):
-        if i in seen or np.linalg.norm(Vn[i]) <= band:
+    parent = list(range(nn + 1))                       # nn = ground
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i, j):
+        a, b = find(i), find(j)
+        if a != b:
+            parent[max(a, b)] = min(a, b)
+    for row in cols:
+        idx = np.flatnonzero(row)
+        if not len(idx):
             continue
-        S = [j for j in range(i, nn) if j not in seen and np.linalg.norm(Vn[j] - Vn[i]) <= 2 * band]
-        seen.update(S)
-        sub = P0[:, [nk + j for j in S]]
-        if np.all(np.abs(sub.sum(axis=1)) <= tol * np.abs(sub).sum(axis=1)):
+        vals = row[idx]
+        free = np.ones(len(idx), dtype=bool)
+        for i in range(len(idx)):
+            if not free[i]:
+                continue
+            match = np.flatnonzero(free & (vals == -vals[i]))
+            match = match[match > i]
+            if len(match):
+                union(idx[i], idx[match[0]])
+                free[i] = free[match[0]] = False
+        rest = idx[free]
+        if len(rest):
+            tie = rest[0] if _zero_sum(vals[free], tol) else nn
+            for j in rest:
+                union(tie, j)
+    groups = {}
+    for i in range(nn):
+        groups.setdefault(find(i), []).append(i)
+    out = []
+    for root, S in sorted(groups.items()):
+        if root == find(nn):
+            continue
+        sub = cols[:, S]
+        if all(_zero_sum(r, tol) for r in sub if r.any()):
             out.append(S)
     return out
+
+
+def _structural_rank(mask):
+    """the largest number of nonzero entries no two in one row or column (a maximum bipartite matching)"""
+    from scipy.sparse.csgraph import maximum_bipartite_matching
+    return int(np.sum(maximum_bipartite_matching(csc_matrix(mask).tocsr(), perm_type='column') >= 0))
+
+
+def _conserved(P, E):
+    """left null basis Y (N x k) of P = P0 (pins removed) for the k quantities P0 conserves at s = 0 (the charge of a
+    node reached only through capacitors, the flux of a loop of inductors, an integrator's state): k = N - structural
+    rank of P (a maximum matching of rows to columns over the nonzero entries; no tolerance, no units), Y the k left
+    singular vectors of the equilibrated P of smallest singular value.  None when P is structurally regular."""
+    N = P.shape[0]
+    k = N - _structural_rank(P != 0)
+    if k == 0:
+        return None
+    pattern = _Pattern((P != 0) | (E != 0))
+    _, dr, dc, _ = _equilibrated(pattern, P[pattern.rows, pattern.cols][None, :].astype(complex))
+    U, _, _ = np.linalg.svd(P * dr[0][:, None] * dc[0][None, :])
+    return U[:, N - k:] * dr[0][:, None]
 
 
 def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, key=None, operating_point=None):
@@ -312,12 +386,12 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
              values, offsets of controlled sources, diode forward voltages and CQ offsets do not enter a
              phasor analysis.
     operating_point / key
-             the configuration: a Result (its final configuration, e.g. a DC operating point from steady_state) or
-             a ConfigurationView, or a configuration key of the circuit (Result.final_key, Simulator.configuration):
-             switch, diode and segment-element pair states, CQ segments, mode-block modes.  Without either:
-             switches and diodes off, CQ at their bias, clamped integrators in the mode of their initial state
-             (held at a limit, else free), rate limiters tracking.  A switching orbit is not a configuration: its
-             small-signal response is pwlx.smallsignal's.
+             the configuration: a Result whose pieces all have one configuration (a DC operating point from
+             steady_state; a Result that changes configuration, a switching orbit, is refused: its small-signal
+             response is pwlx.smallsignal's) or a ConfigurationView, or a configuration key of the circuit
+             (Simulator.configuration): switch, diode and segment-element pair states, CQ segments, mode-block
+             modes.  Without either: switches and diodes off, CQ at their bias, clamped integrators in the mode of
+             their initial state (held at a limit, else free), rate limiters tracking.
     states   {switch or diode name: 0/1 or 'off'/'on'} over the configuration.
              Each option must apply to the element it names (states: SW, D; replace: two-terminal
              elements; bias: CQ; one element in only one of them), otherwise PWLError.
@@ -327,8 +401,8 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
              charge- or energy-equivalent capacitance (cq_capacitance).  An inductor of a K group
              may only be replaced by 'open' (the group keeps the remaining inductors).
     bias     {CQ name: voltage}: small-signal capacitance of the PWL curve at that voltage (the mean of the two
-             segments at a breakpoint); a CQ not in bias takes its key segment's slope, without a configuration
-             the capacitance at its v0.
+             segments at a breakpoint); a CQ not in bias: the same at the operating point's voltage, with key= alone
+             its key segment's slope, without a configuration at its v0.
     Returns an ACResult."""
     f = np.atleast_1d(np.asarray(freqs, float))
     if f.ndim != 1 or not np.all(np.isfinite(f)) or np.any(f < 0):
@@ -389,7 +463,7 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
                 raise PWLError('ac_analysis: %s is driven and replaced; a replaced source is no source' % k)
             sources[k] = v
     sources.update({nm: v for (nm, _, _, v) in vac})
-    named = _operating_key(operating_point, key)
+    named, voltage = _operating_key(operating_point, key)
     if named is not None:
         named = _named_key(els, ckt.blocks, named)
     net = CompiledNetwork(_network(ckt, els, replace, vac))
@@ -397,7 +471,8 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
     if held:
         raise PWLError('ac_analysis: sampled blocks %s: their small-signal response is a sampled-data (z-domain) '
                        'one, not a phasor of one configuration' % held)
-    cfg, slopes = _configuration(net, named, states, bias, byname)
+    cfg, slopes = _configuration(net, named, states, bias, byname, voltage)
+    _tracking_check(net, cfg)
     P0, E, Bm, keep = _pencil(net, cfg, slopes)
     nk, N = len(keep), P0.shape[0]
     # the drive vector over the input columns (one row per frequency)
@@ -416,15 +491,51 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
     Pf = P0[np.ix_(free, free)]
     Ef = E[np.ix_(free, free)]
     bf = b[:, free]
-    zero = np.flatnonzero(om == 0.0) if len(free) else []
-    if len(zero):
-        Z[np.ix_(zero, free)] = _solve_dc(Pf, Ef, bf[zero], f[zero], tol)
-    pos = np.flatnonzero(om > 0.0) if len(free) else []
+    owners = [owners[j] for j in free]
+    if len(free) and _structural_rank((Pf != 0) | (Ef != 0)) < len(free):
+        # singular at every s (no s E term can fill it): a loop of voltage sources / windings, a cut-set of current
+        # sources with no unique solution
+        raise PWLError(SINGULAR % f[0])
+    Y = _conserved(Pf, Ef) if len(free) else None
+    if Y is not None:
+        # a conserved quantity y^T E z (y^T P0 = 0) obeys s y^T E z = y^T b exactly: the rows Y^T E z = Y^T b / s
+        # border the pencil, which stays regular down to s = 0; the drive excites a conserved quantity when Y^T b is
+        # beyond its rounding (a pole at s = 0, refused at f = 0), else Y^T b is 0
+        k, Nf = Y.shape[1], len(free)
+        Pa = np.zeros((Nf + k, Nf + k))
+        Pa[:Nf, :Nf] = Pf
+        Pa[:Nf, Nf:] = Y
+        Pa[Nf:, :Nf] = Y.T @ Ef
+        Ea = np.zeros_like(Pa)
+        Ea[:Nf, :Nf] = Ef
+        owners = owners + [('conserved', j) for j in range(k)]
+        # whether a driven input excites the conserved quantities: the bordered system at s = 0 with Y^T E z = 0
+        # solves P0 z + Y mu = b; the input excites them when Y mu exceeds the rounding of that equation,
+        # N eps (|P0| |z| + |b|) (else b is in the range of P0 and Y^T b is rounding)
+        driven = [j for j in range(net.m) if np.any(U[:, j] != 0.0)]
+        Bd = Bm[np.ix_(free, driven)].T.astype(complex)
+        try:
+            zd = _solve_batch(Pa, Ea, np.zeros(len(driven)), np.hstack([Bd, np.zeros((len(driven), k))]),
+                              np.zeros(len(driven)), owners)
+            excited = np.any(np.abs(zd[:, Nf:] @ Y.T) > tol * (np.abs(zd[:, :Nf]) @ np.abs(Pf).T + np.abs(Bd)),
+                             axis=1)
+        except PWLError:
+            # the bordered pencil is singular at s = 0 (a multiple pole there): no limit, every input counts
+            if np.any(om == 0.0):
+                raise PWLError('ac_analysis: f = 0 is a multiple pole of the network in this configuration (the '
+                               'limit s -> 0 does not exist); analyse at f > 0') from None
+            excited = np.ones(len(driven), dtype=bool)
+        yb = U[:, driven] @ np.where(excited[:, None], Bd @ Y, 0.0)
+        if np.any((np.abs(yb) > 0).any(axis=1) & (om == 0.0)):
+            raise PWLError('ac_analysis: f = 0 is a pole of the response (the drive excites a quantity the network '
+                           'conserves at s = 0: an integrator, an inductor across a voltage source, a capacitor in '
+                           'series with a current source ...); analyse at f > 0')
+        Pf, Ef = Pa, Ea
+        bf = np.hstack([bf, yb / np.where(om == 0.0, 1.0, 1j * om)[:, None]])
     step = max(1, CHUNK_ENTRIES // max(1, int(np.count_nonzero((Pf != 0) | (Ef != 0)))))
-    for c0 in range(0, len(pos), step):
-        idx = pos[c0:c0 + step]
-        Z[np.ix_(idx, free)] = _solve_batch(Pf, Ef, om[idx], bf[idx], f[idx],
-                                            [owners[j] for j in free])
+    for c0 in range(0, nf if len(free) else 0, step):
+        idx = np.arange(c0, min(nf, c0 + step))
+        Z[np.ix_(idx, free)] = _solve_batch(Pf, Ef, om[idx], bf[idx], f[idx], owners)[:, :len(free)]
     # a pinned group exchanges no current with the rest: the residual of its KCL rows is the pin's current
     for S, p in zip(groups, pins):
         rows = [nk + i for i in S]
@@ -517,14 +628,18 @@ class _Pattern(object):
 
 SINGULAR = ('ac_analysis: singular system at f = %g Hz (an undamped pole at this frequency, or a loop of voltage '
             'sources / ideal transformer windings with no unique solution)')
+STALLED = ('ac_analysis: singular system at f = %g Hz to working precision: the iterative refinement does not converge '
+           '(its corrections stop halving, eps cond >= 1/2; last relative correction %.1e): an undamped pole at this '
+           'frequency, or a loop with no unique solution')
 
 
 def _refined_solve(pattern, vals, b, f):
     """y of A y = b for a stack of matrices given by their entries on one pattern (equilibrated): sparse LU with
     partial pivoting, then iterative refinement with the residual computed exactly until every component's correction
-    is below its rounding or the corrections stop halving (the refinement converges while eps cond(A) < 1; a
-    component converges to the rounding of the exact solution of the stored system).  Returns (y, relative size of
-    the last correction).  An exactly singular matrix: PWLError naming the frequency."""
+    is within one unit in its last place (each component then is the exact solution of the stored system to its
+    rounding).  The refinement contracts by about eps cond(A) per step: corrections that stop halving while they are
+    above the rounding of the largest component (eps max|y|) mean eps cond >= 1/2, a matrix singular to working
+    precision (a pole at this frequency): PWLError, as for an exactly zero pivot."""
     n, N = b.shape
     y = np.empty((n, N), complex)
     factors = []
@@ -539,20 +654,24 @@ def _refined_solve(pattern, vals, b, f):
         raise PWLError(SINGULAR % f[int(np.flatnonzero(~np.isfinite(y).all(axis=1))[0])])
     active = np.ones(n, dtype=bool)
     last = np.full(n, np.inf)
-    lost = np.zeros(n)
     while active.any():
         idx = np.flatnonzero(active)
         r = pattern.residual(vals[idx], y[idx], b[idx])
         for j, k in enumerate(idx):
             d = factors[k].solve(r[j])
             size = float(np.abs(d).max())
-            ymax = float(np.abs(y[k]).max())
-            y[k] = y[k] + d
-            lost[k] = size / ymax if ymax > 0 else 0.0
-            if np.all(np.abs(d) <= MACHINE_EPSILON * np.abs(y[k])) or not size < 0.5 * last[k]:
+            scale = float(np.abs(y[k]).max())
+            if np.all(np.abs(d.real) <= np.spacing(y[k].real)) and np.all(np.abs(d.imag) <= np.spacing(y[k].imag)):
+                active[k] = False             # every component within one unit in the last place
+            elif not size < 0.5 * last[k]:
+                # the corrections stop shrinking: converged to working precision when they are below the rounding of
+                # the largest component (normwise), else the matrix is singular to working precision
+                if size > MACHINE_EPSILON * scale:
+                    raise PWLError(STALLED % (f[k], size / max(scale, np.finfo(float).tiny)))
                 active[k] = False
+            y[k] = y[k] + d
             last[k] = size
-    return y, lost
+    return y
 
 
 def _equilibrated(pattern, vals):
@@ -567,7 +686,7 @@ def _equilibrated(pattern, vals):
 
 
 def _solve_batch(P, E, om, b, f, owners):
-    """z of (j w E + P) z = b at the frequencies w (> 0), each matrix equilibrated by powers of two"""
+    """z of (j w E + P) z = b at the frequencies w (>= 0), each matrix equilibrated by powers of two"""
     pattern = _Pattern((P != 0) | (E != 0))
     vals = P[pattern.rows, pattern.cols] + 1j * om[:, None] * E[pattern.rows, pattern.cols]
     rmax, dr, dc, vals = _equilibrated(pattern, vals)
@@ -576,45 +695,7 @@ def _solve_batch(P, E, om, b, f, owners):
         k = empty[0][0]
         raise PWLError('ac_analysis: empty equation(s) at f = %g Hz (%s)'
                        % (f[k], [owners[i] for i in empty[1][empty[0] == k]]))
-    y, lost = _refined_solve(pattern, vals, b * dr, f)
-    if np.any(lost > STIFFNESS_WARNING_THRESHOLD):
-        k = int(np.argmax(lost))
-        warnings.warn('ac_analysis: ill-conditioned system at f = %g Hz (the refinement stalled with a relative '
-                      'correction of %.1e, more than %g)' % (f[k], lost[k], STIFFNESS_WARNING_THRESHOLD))
-    return y * dc
-
-
-def _solve_dc(P, E, b, f, tol):
-    """z at w = 0: the solve of P z = b, or, when P is singular, the limit s -> 0 (module docstring)"""
-    N, nz = P.shape[0], len(b)
-    pattern = _Pattern(P != 0)
-    _, dr, dc, vals = _equilibrated(pattern, P[pattern.rows, pattern.cols].astype(complex)[None, :])
-    A = (P * dr[0][:, None] * dc[0][None, :])
-    b2 = b * dr
-    Us, s, Vt = np.linalg.svd(A)
-    k = int(np.sum(s <= s[0] * RANK_TOLERANCE * N)) if s[0] > 0 else N
-    if k == 0:
-        y, _ = _refined_solve(pattern, np.repeat(vals, nz, axis=0), b2, f)
-        return y * dc[0]
-    Y = Us[:, N - k:]
-    M = np.zeros((N + k, N + k))
-    M[:N, :N] = A
-    M[:N, N:] = Y
-    M[N:, :N] = Y.T @ (E * dr[0][:, None] * dc[0][None, :])
-    sm = np.linalg.svd(M, compute_uv=False)
-    if sm[-1] <= sm[0] * RANK_TOLERANCE * (N + k):
-        raise PWLError('ac_analysis: f = 0 is a multiple pole of the network in this configuration (the limit s -> 0 '
-                       'does not exist); analyse at f > 0')
-    bordered = _Pattern(M != 0)
-    mv = np.repeat(M[bordered.rows, bordered.cols].astype(complex)[None, :], nz, axis=0)
-    y, _ = _refined_solve(bordered, mv, np.hstack([b2, np.zeros((nz, k))]), f)
-    z, mu = y[:, :N], y[:, N:]
-    scale = np.abs(z) @ np.abs(A).T + np.abs(b2)
-    if np.any(np.abs(mu @ Y.T) > tol * scale):
-        raise PWLError('ac_analysis: f = 0 is a pole of the response (the drive excites a mode at s = 0: an '
-                       'integrator, an inductor across a voltage source, a capacitor in series with a current '
-                       'source ...); analyse at f > 0')
-    return z * dc[0]
+    return _refined_solve(pattern, vals, b * dr, f) * dc
 
 
 class ACResult(object):

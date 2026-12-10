@@ -216,7 +216,7 @@ class _Net(object):
                         if p >= 0 and q >= 0:
                             G[p, q] += s
             elif k in ('V', 'C', 'CQ', 'E', 'G'):
-                # E / G: stamped as a voltage source here (the same rows the 0.6 stamp hook started from); the
+                # E / G: stamped as a voltage source here (a branch current column and a branch row); the
                 # control is written into the row once the output map exists (control_rows below)
                 c = nn + self.br[e.name]
                 kcl_branch(a, b, c)
@@ -553,7 +553,7 @@ class _Net(object):
         An expression c^T y + c0 over the outputs y = Ysel w + Ydir z is a row cv = c^T Ysel over the MNA unknowns w
         and a row cd = c^T Ydir over z = [x; u] (+ c0 on the constant input).
           E:  v_p - v_n - cv w = cd z + offset u_E     (branch row of the source, voltage type)
-          G:  i_br - cv w = cd z + offset u_G          (current type: the 0.6 stamp hook's row)
+          G:  i_br - cv w = cd z + offset u_G          (current type)
           block output k:  s_k - sum_j D_kj cv_j w = C_k x_b + sum_j D_kj cd_j z
           block state p:   x_p' = sum_j B_pj (cv_j w + cd_j z) + A_p x_b   (rows of Dsel / Ddir)
         Algebraic loops through the direct terms are then part of the configuration's linear system."""

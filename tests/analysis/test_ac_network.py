@@ -234,6 +234,123 @@ def test_refusals():
     print('PASS refusals: floating injection, poles at f = 0, voltage-source loop, sampled block')
 
 
+def test_poles_and_scales():
+    """an undamped pole exactly at a requested frequency is refused (singular to working precision), 1e-9 beside it
+    the closed form 1 / (j (w L - 1 / (w C))); a parallel tank of Q = 1e6 at its resonance: v = R I to Q eps (the
+    rounding of the stored element values moves the resonance by that much); series capacitors with bleeders of
+    1e9 .. 1e18 Ohm: the resistive ratio at f = 0 and the closed form above (no decision depends on the units); the
+    same divider without bleeders keeps C1 / (C1 + C2) at 1e-15 Hz and at f = 0"""
+    import mpmath as mp
+    mp.mp.dps = 50
+    c = P.Circuit()
+    c.V('E', 'a', '0', 0.0)
+    c.L('L', 'a', 'b', 1e-3)
+    c.C('C', 'b', '0', 1e-6)
+    f0 = 1 / (2 * math.pi * math.sqrt(1e-9))
+    refused('singular system', lambda: P.ac_analysis(c, [f0], drive={'E': 1.0}))
+    fd = f0 * (1 + 1e-9)
+    want = 1 / mp.mpc(0, 2 * mp.pi * fd * mp.mpf(1e-3) - 1 / (2 * mp.pi * fd * mp.mpf(1e-6)))
+    e1 = close('beside the pole', P.ac_analysis(c, [fd], drive={'E': 1.0}).i('L'), [complex(want)], 1e-6)
+    R, L, C = 1e6 * math.sqrt(1e-6 / 1e-9), 1e-6, 1e-9
+    c = P.Circuit()
+    c.I('J', '0', 'p', 0.0)
+    c.R('R', 'p', '0', R)
+    c.L('L', 'p', '0', L)
+    c.C('C', 'p', '0', C)
+    w = 1 / math.sqrt(L * C)
+    want = 1 / (1 / mp.mpf(R) + mp.mpc(0, mp.mpf(w) * mp.mpf(C) - 1 / (mp.mpf(w) * mp.mpf(L))))
+    e2 = close('tank at resonance', P.ac_analysis(c, [w / (2 * math.pi)], drive={'J': 1.0}).v('p'), [complex(want)],
+               1e7 * np.finfo(float).eps)
+    worst = 0.0
+    for Rb in (1e9, 1e12, 1e15, 1e18):
+        c = P.Circuit()
+        c.V('E', 'a', '0', 0.0)
+        c.C('C1', 'a', 'b', 1e-6)
+        c.C('C2', 'b', '0', 3e-6)
+        c.R('R1', 'a', 'b', Rb)
+        c.R('R2', 'b', '0', Rb)
+        f = np.array([0.0, 1 / (2 * math.pi * Rb * 4e-6), 1.0, 1e3])
+        s = 2j * np.pi * f
+        worst = max(worst, close('bleeders %g' % Rb, P.ac_analysis(c, f, drive={'E': 1.0}).v('b'),
+                                 (1 / Rb + s * 1e-6) / (2 / Rb + s * 4e-6), 1e-14))
+    c = P.Circuit()
+    c.V('E', 'a', '0', 0.0)
+    c.C('C1', 'a', 'b', 1e-6)
+    c.C('C2', 'b', '0', 3e-6)
+    close('divider near f = 0', P.ac_analysis(c, [0.0, 1e-15, 1e-9], drive={'E': 1.0}).v('b'), [0.25] * 3)
+    print('PASS poles and scales: pole refused; beside it %.1e, Q = 1e6 tank %.1e, bleeders %.1e' % (e1, e2, worst))
+
+
+def test_element_paths():
+    """a single VCCS into a resistor (signed): v(o) = -g R v(a); a three-winding transformer 1 : 2 : -3 with loads,
+    the winding currents from the ampere-turn balance; a switch off (roff) in a divider; a conducting diode with
+    stored charge: q = i tau / (1 + s tau); three coupled windings at k = 1 - 1e-9 (impedance matrix R + s L solved
+    per frequency); an inductor in series with a current source (a cut-set: v = s (L1 + L2) I); a time-varying source
+    driven at its offset; a floating primary at f = 0"""
+    worst = 0.0
+    c = P.Circuit()
+    c.V('E', 'a', '0', 0.0)
+    c.R('Ra', 'a', '0', 1.0)
+    c.G('G1', 'o', '0', ('a', '0', 3e-3))
+    c.R('Ro', 'o', '0', 2e3)
+    worst = max(worst, close('vccs', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), np.full(len(F), -6.0)))
+    c = P.Circuit()
+    c.V('E', 'a', '0', 0.0)
+    c.XF('X', [('a', '0', 1.0), ('c', '0', 2.0), ('d', '0', -3.0)])
+    c.R('Rc', 'c', '0', 4.0)
+    c.R('Rd', 'd', '0', 9.0)
+    r = P.ac_analysis(c, [1.0], drive={'E': 1.0})
+    ic, idd = -2.0 / 4.0, 3.0 / 9.0                      # winding currents into their first node
+    worst = max(worst, close('xf w1', r.value('X.w1.i'), [ic]), close('xf w2', r.value('X.w2.i'), [idd]),
+                close('xf w0', r.value('X.w0.i'), [-(2.0 * ic - 3.0 * idd)]), close('xf v2', r.v('d'), [-3.0]))
+    c = P.Circuit()
+    c.V('E', 'a', '0', 0.0)
+    c.SW('S', 'a', 'o', 1.0, 3e3)
+    c.R('Ro', 'o', '0', 1e3)
+    worst = max(worst, close('switch off', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), np.full(len(F), 0.25)))
+    tau = 1e-4
+    c = P.Circuit()
+    c.V('E', 'a', '0', 0.0)
+    c.D('D', 'a', 'o', vf=0.6, ron=0.5, roff=1e9, tau=tau)
+    c.R('Ro', 'o', '0', 9.5)
+    r = P.ac_analysis(c, F, drive={'E': 1.0}, states={'D': 1})
+    worst = max(worst, close('diode charge', r.state('D.q'), 0.1 * tau / (1 + S * tau)))
+    k = 1 - 1e-9
+    Ls = np.array([1e-3, 2e-3, 0.5e-3])
+    Lm = np.sqrt(np.outer(Ls, Ls)) * np.where(np.eye(3) > 0, 1.0, k)
+    c = P.Circuit()
+    c.V('E', 'a', '0', 0.0)
+    for j, (n1, rl) in enumerate((('a', 0.0), ('b', 7.0), ('c', 3.0))):
+        c.L('L%d' % j, n1, '0', Ls[j])
+        if rl:
+            c.R('R%d' % j, n1, '0', rl)
+    c.K('K', ['L0', 'L1', 'L2'], Lm)
+    r = P.ac_analysis(c, F, drive={'E': 1.0})
+    want = []
+    for s in S:
+        # winding currents i (into the first node): v = s Lm i; v1 = -7 i1, v2 = -3 i2, v0 = 1
+        M = s * Lm + np.diag([0.0, 7.0, 3.0])
+        want.append(np.linalg.solve(M, [1.0, 0.0, 0.0])[1])
+    worst = max(worst, close('three windings k -> 1', r.i('L1'), want, 1e-6))
+    c = P.Circuit()
+    c.I('J', '0', 'a', 0.0)
+    c.L('L1', 'a', 'b', 1e-3)
+    c.L('L2', 'b', '0', 3e-3)
+    worst = max(worst, close('inductor cut-set', P.ac_analysis(c, F, drive={'J': 1.0}).v('a'), S * 4e-3))
+    c = P.Circuit()
+    c.V('E', 'a', '0', P.Sine(2.0, 50.0))
+    c.R('R', 'a', 'o', 1e3)
+    c.C('C', 'o', '0', 1e-7)
+    worst = max(worst, close('time-varying source', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), 1 / (1 + S * 1e-4)))
+    c = P.Circuit()
+    c.XF('X', [('a', 'b', 1.0), ('c', '0', 4.0)])
+    c.R('Rl', 'c', '0', 8.0)
+    r = P.ac_analysis(c, [0.0, 1.0], drive={('a', 'b'): 1.0})
+    worst = max(worst, close('floating primary at f = 0', r.zin('Vac0'), [0.5, 0.5]))
+    print('PASS element paths (VCCS, 3-winding XF, switch off, diode charge, k -> 1, cut-set, source law, floating '
+          'at f = 0): %.1e' % worst)
+
+
 # ------------------------------------------------------------------------------------------------ configurations
 def test_mode_blocks_and_keys():
     """clamped integrator: free gain / s (x0 inside the limits), held 0 (x0 at a limit or key mode 1); rate limiter:
@@ -326,6 +443,37 @@ def test_operating_point_both_backends():
     print('PASS operating point on %s: AC = state-space realisation, closed form: %.1e' % ('/'.join(BACKENDS), worst))
 
 
+def test_operating_point_definition():
+    """on each backend: a switching orbit's Result is no operating point (refused by name); a CQ resting on a
+    breakpoint at a DC operating point takes the mean of the two slopes, as with bias= at that voltage; a rate limiter
+    tracking its own output (a loop of gain 1) is refused with the transient's reason"""
+    for be in BACKENDS:
+        c = P.Circuit()
+        c.V('Vin', 'in', '0', 10.0)
+        c.SW('S', 'in', 'x', 0.01, 1e6, gate='g')
+        c.D('D', '0', 'x', vf=0.5, ron=0.01, roff=1e6)
+        c.L('L', 'x', 'o', 1e-4)
+        c.C('C', 'o', '0', 1e-5)
+        c.R('R', 'o', '0', 5.0)
+        orbit = P.Simulator(c, 1e-5, P.pwm(1e-5, 0.4, hi='g', lo=None), backend=be).steady_state(nsamp=4)
+        refused('switching orbit', lambda: P.ac_analysis(c, [1e3], drive={'Vin': 1.0}, operating_point=orbit))
+        c = P.Circuit()
+        c.V('E', 'p', '0', 0.0)
+        c.R('R', 'p', 'x', 2.0)
+        c.CQ('Q', 'x', '0', [(-1.0, -2e-6), (0.0, 0.0), (1.0, 1e-6), (2.0, 1.5e-6)])
+        dc = P.Simulator(c, 1e-3, backend=be).steady_state(nsamp=2)
+        want = 1 / (1 + S * 2.0 * 1.5e-6)
+        close('CQ on a breakpoint [%s]' % be, P.ac_analysis(c, F, drive={'E': 1.0}, operating_point=dc).v('x'), want)
+        close('CQ bias on a breakpoint', P.ac_analysis(c, F, drive={'E': 1.0}, bias={'Q': 0.0}).v('x'), want)
+    c = P.Circuit()
+    c.V('E', 'a', '0', 0.0)
+    c.R('R', 'a', '0', 1.0)
+    c.RateLimiter('RL', 'RL.y0 + 0*v(a)', 1e3, 1e3)
+    refused('loop of gain 1', lambda: P.ac_analysis(c, [1.0], drive={'E': 1.0}))
+    print('PASS operating point definition on %s: orbit refused, CQ breakpoint mean, tracking loop named'
+          % '/'.join(BACKENDS))
+
+
 def test_options():
     """replace / states / bias / node-pair drive keep their meaning; a driven replaced source is refused"""
     c = P.Circuit()
@@ -345,7 +493,8 @@ def test_options():
 
 TESTS = [test_rc_rlc, test_sallen_key, test_mfb_finite_gain, test_gyrator, test_coupled_leakage,
          test_type3_compensator, test_lti_loop, test_ideal_transformer_and_loops, test_refusals,
-         test_mode_blocks_and_keys, test_operating_point_both_backends, test_options]
+         test_poles_and_scales, test_element_paths, test_mode_blocks_and_keys, test_operating_point_both_backends,
+         test_operating_point_definition, test_options]
 
 
 def run_all():

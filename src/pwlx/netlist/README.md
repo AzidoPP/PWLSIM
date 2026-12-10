@@ -140,7 +140,7 @@ C1 out 0 1e-06 IC=1.0
 | E/F/G/H LAPLACE, INTEG | Core block `Circuit.TF` (frequency-scaled controllable canonical form) or `Circuit.Integrator` read by a core E / G |
 | X | Positional pin binding followed by depth-first expansion in original device order |
 | .tran, .steady [HOLD] | `Simulator.transient` or `Simulator.steady_state` with the core's rules: the orbit spans the common period of the schedule and the sources, incommensurate periods raise `QuasiPeriodicError`, aperiodic sources are refused unless HOLD (held at their t = 0 value, SIMPLIS POP semantics) |
-| .ac | `pwlsim.ac_analysis` of the deck's core circuit (controlled sources and LAPLACE / INTEG blocks included) in the deck's fixed switch configuration; a mode block (SLEW, INTEG with LO / HI) is refused: a deck names no operating point for its mode |
+| .ac | `pwlsim.ac_analysis` of the deck's core circuit (controlled sources and LAPLACE / INTEG blocks included) in the deck's fixed switch configuration with the diodes off; a mode block (SLEW, INTEG with LO / HI) is refused: a deck names no operating point for its mode |
 | .step, .measure | Single-process SweepPool, exact Gramian integrals and within-interval root location |
 
 `nsamp` is uniform output samples per reference period. Exact AVG, RMS and EFFICIENCY use every recorded interval. CROSS and PERIOD refine directed crossings on smooth pieces and return the event time at jumps. PEAK compares stationary extrema and both sides of each event. A plateau counts at its first arrival only if the signal subsequently exits on the opposite side. A tangent touch or an endpoint with only one side in the span does not count as a strict crossing. Time-domain measures on AC results raise `ElaborationError`.
