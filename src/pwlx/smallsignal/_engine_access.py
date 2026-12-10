@@ -801,7 +801,7 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
     jumping[generators] = True
     width = drive.shape[1]
     injected = {i: np.r_[row, np.zeros(width-m)] for i, row in injections.items()}
-    strobes = {}
+    strobes, decisions = {}, {}
     for i, piece in enumerate(pieces):
         following = (i + 1) % count
         next_piece = pieces[following]
@@ -815,6 +815,8 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
         for wm in writes:
             for k in wm.rows:
                 strobes.setdefault(int(k), []).append(following)
+            for name, distance in wm.margins.items():
+                decisions[name] = min(decisions.get(name, np.inf), distance)
         variation = _boundary_jump(orbit, old, new, piece, next_piece, events, edges, captures[i],
                                    actions[i], size, drive, thresholds, outputs, section, rate_rows if moving else None,
                                    writes)
@@ -870,4 +872,4 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
                          coordinate_names(orbit, groups), groups, initial_projection,
                          np.pad(lift + track[first.key], ((0, len(groups)), (0, 0))), rate_guard,
                          np.array([orbit.avg(expr) for expr in outputs.values()]) if section is not None else None,
-                         (samples, injected))
+                         (samples, injected, decisions))

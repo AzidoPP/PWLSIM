@@ -129,11 +129,13 @@ audio = model.transfer("line", "out", f)                         # closed-loop l
 ```
 
 `digital_loop_gain` is −r/x at the summing point of the register samples. With one write per period it is
-T(z) at z = exp(j2πfT); it has no analog images. The analog probe measures the continuous phasors at f, which
-the sampler folds: P0/(1 + T(z) − P0) with P0 the image-free term (theory note). `register_response(f, input,
-register)` gives the component at f of any register's sample sequence and `registers` lists the registers
-written on the orbit. Quantizers have zero gain inside a step; a sampled input on a decision level or a PID
-output on its limit raises `OneSidedWriteError`.
+T(z) at z = exp(j2πfT), the sum over every image and periodic in f. The analog probe measures the continuous
+phasors at f: P0/(1 + T(z) − P0), the images other than P0 moved to the denominator (theory note).
+`register_response(f, input, register)` gives the component at f of any register's sample sequence and
+`registers` lists the registers written on the orbit. A quantizer has zero gain inside a step: the model is
+exact for sampled-input perturbations smaller than the distance to the nearest decision level, which
+`quantizers` reports, and a loop through the quantizer is open (zero loop gain, open-loop multipliers). A
+sampled input on a decision level or a PID output on its limit raises `OneSidedWriteError`.
 
 ## Inputs and measurements
 

@@ -21,20 +21,32 @@ class PeriodicModel:
                                     state_names, pending_groups, initial_projection, state_feedthrough,
                                     rate_guard, nominal_mean)
         self._default_loop = None
-        # {register name: (state index, boundaries of its writes)}, {input label: register it injects into}
-        self._writes, self._injected = registers if registers is not None else ({}, {})
+        # {register name: (state index, boundaries of its writes)}, {input label: register it injects into},
+        # {quantizer name: smallest decision distance}
+        self._writes, self._injected, self._decisions = registers if registers is not None else ({}, {}, {})
 
     @property
     def registers(self):
         """Held registers written on the orbit and the number of writes per period of each."""
         return {name: len(at) for name, (_, at) in self._writes.items()}
 
+    @property
+    def quantizers(self):
+        """Quantizers written on the orbit: the smallest distance, over the writes of one period, of the sampled
+        input to a decision level that changes the output (input units).  The model gives a quantizer zero gain; a
+        perturbation of the sampled input smaller than this distance leaves the output unchanged, so the model is
+        exact for such perturbations and open at the quantizer: a loop through it has zero loop gain and the
+        open-loop multipliers (an integrator behind it gives 1)."""
+        return dict(self._decisions)
+
     def register_response(self, f, input, register):
         """Sample sequence of a held register (its values just after its writes) per unit input exp(j2 pi f t):
         the component at f of that sequence, the mean over the writes of one period of the sample divided by the
         input at its instant.  With one write per period of the orbit this is the z-domain transfer at
-        z = exp(j2 pi f T); several writes per period alias onto f + k/T of the period T and this is the component
-        a sequence analyser at f reads."""
+        z = exp(j2 pi f T), periodic in f.  With several writes per period: for a loop that is time-invariant at the
+        sample rate (all writes alike) it is the z-domain transfer at the sample period; for a loop that differs
+        between the writes of a period (double-update PWM) the sequence also carries images at f + k/T, and this is
+        the component a sequence analyser reads at f."""
         if register not in self._writes:
             raise ValueError(f"{register!r} is not a register written on the orbit (written: {sorted(self._writes)})")
         index, at = self._writes[register]
@@ -49,9 +61,10 @@ class PeriodicModel:
     def digital_loop_gain(self, injection, f):
         """Return ratio at a digital summing point.  The input `injection` (a Register port) adds e[k] to each value
         its register receives: x[k] = r[k] + e[k], r the value the controller computed.  T = -r/x = e/x - 1 of the
-        sample sequences at f (register_response).  It is the z-domain loop gain T(z), z = exp(j2 pi f Ts), of a
-        loop sampled once per orbit period; it contains no analog alias terms, unlike an analog-path injection
-        (loop_gain), whose ratio of continuous phasors at f the sampler folds."""
+        sample sequences at f (register_response, with its reading for several writes per period).  For a loop
+        sampled once per period Ts it is the z-domain loop gain L(z), z = exp(j2 pi f Ts): the sum over every
+        image P_k, periodic in f.  An analog-path injection (loop_gain) measures P_0 / (1 + L - P_0): the images
+        k != 0 move to the denominator."""
         if injection not in self._injected:
             raise ValueError(f"{injection!r} is not a Register injection of this model")
         x = self.register_response(f, injection, self._injected[injection])

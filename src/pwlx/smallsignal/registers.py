@@ -20,11 +20,6 @@ from dataclasses import dataclass
 import numpy as np
 from pwlsim import discrete as D
 
-# A PID output or a quantizer input within this many rounding units of a limit or decision level has a one-sided
-# derivative; (terms + 2) eps bounds the rounding of the computed value (pwlsim.discrete.DiscreteNet.write).
-_ROUNDING_UNITS = 64
-
-
 class OneSidedWriteError(ValueError):
     """A register write sits on a corner of its law at the orbit: a PID output on its limit or a quantizer input on a
     decision level.  Its derivative depends on the side of the perturbation."""
@@ -45,6 +40,7 @@ class WriteMap:
     R: np.ndarray
     W: np.ndarray
     rows: np.ndarray                 # the register rows written
+    margins: dict                    # quantizer name -> distance of its sampled input to a decision level
 
 
 def discrete_layer(sim):
@@ -140,36 +136,47 @@ def write_rounds(orbit, configs):
     return rounds
 
 
-def _derivative(b, r, u):
-    """(r+, Fr, Fu) at the nominal sample, refusing a corner of the law"""
+def _derivative(b, r, u, u_bound):
+    """(r+, Fr, Fu, decision distance) at the nominal sample, refusing a corner of the law.  u_bound: the rounding
+    bound of each sampled input, (terms + 2) eps |c| |z| (the bound of pwlsim.discrete.DiscreteNet.write).  The
+    decision distance of a quantizer is the distance of its sampled input to the nearest decision level that
+    changes its output (input units); None for other blocks."""
     eps = np.finfo(float).eps
     if b.btype == D.BLK_QUANT:
         step, off, kmin, kmax, flo, _ = b.params
         x = (float(u[0]) - off)/step
         level = np.floor(x) if flo else np.floor(x + .5)
-        bound = _ROUNDING_UNITS*eps*max(1., abs(x), abs(off/step))
+        # x = (u - off) / step: the input's bound plus two operations on |u| + |off|
+        bound = (float(u_bound[0]) + 2*eps*(abs(float(u[0])) + abs(off)))/step
+        distance = np.inf
         # the decision between levels L - 1 and L lies at L (floor) or L - 1/2 (round); it changes the output only
         # when both levels lie inside the clipping range
-        for upper in (level, level + 1.):
+        for upper in (level - 1., level, level + 1., level + 2.):
             edge = upper if flo else upper - .5
-            if kmin + 1 <= upper <= kmax and abs(x - edge) <= bound:
-                raise OneSidedWriteError(f"{b.name}: the sampled input {float(u[0]):.17g} sits on a decision level of "
-                                         f"the quantizer; its derivative is one-sided")
-    elif b.btype == D.BLK_PID:
+            if kmin + 1 <= upper <= kmax:
+                distance = min(distance, abs(x - edge))
+                if abs(x - edge) <= bound:
+                    raise OneSidedWriteError(f"{b.name}: the sampled input {float(u[0]):.17g} sits on a decision level "
+                                             f"of the quantizer; its derivative is one-sided")
+        return (*D.block_step(b, r, u), distance*step)
+    if b.btype == D.BLK_PID:
         kp, ki, kd, ts, lo, hi, aw, kt, form = b.params
         e = float(u[0])
         I, ep = r[0], r[1]
         inc = ki*ts*(e if form == 0 else ep if form == 1 else .5*(e + ep))
         v = kp*e + I + inc + kd*(e - ep)/ts
+        # v sums four terms (6 eps of their magnitudes) and carries the error input's bound through its gain
         scale = abs(kp*e) + abs(I) + abs(inc) + abs(kd*(e - ep)/ts)
+        gain = abs(kp) + abs(ki*ts) + abs(kd/ts)
+        bound = 6*eps*scale + gain*float(u_bound[0])
         for limit in (lo, hi):
-            if np.isfinite(limit) and abs(v - limit) <= _ROUNDING_UNITS*eps*max(scale, abs(limit)):
+            if np.isfinite(limit) and abs(v - limit) <= bound + 2*eps*abs(limit):
                 raise OneSidedWriteError(f"{b.name}: the PID output {v:.17g} sits on its limit {limit:.17g}; its "
                                          f"derivative is one-sided")
-        if aw == 1 and (v > hi or v < lo) and abs(inc) <= _ROUNDING_UNITS*eps*max(scale, 1e-300):
+        if aw == 1 and (v > hi or v < lo) and abs(inc) <= abs(ki*ts)*float(u_bound[0]) + 2*eps*abs(inc):
             raise OneSidedWriteError(f"{b.name}: the clamped integrator increment is zero at the orbit; the clamp "
                                      f"decision is one-sided")
-    return D.block_step(b, r, u)
+    return (*D.block_step(b, r, u), None)
 
 
 def reset_saltation(maps, f_minus, f_plus, time_x, time_u, output_drop, projector=None):
@@ -222,17 +229,24 @@ def write_map(sim, rnd, size, drive, injections, check=None):
     m = drive.shape[1]
     R = np.eye(size)
     W = np.zeros((size, m))
-    rows = []
+    rows, margins = [], {}
     z = rnd.state
+    eps = np.finfo(float).eps
     for bi in rnd.blocks:
         b = disc.blocks[bi]
         C = disc.input_rows(b, rnd.alg)
         r = z[b.off:b.off+b.nreg]
-        new, Fr, Fu = _derivative(b, r, C @ z)
+        size_u = np.abs(C) @ np.abs(z)
+        u_bound = (np.count_nonzero(C, axis=1) + 2)*eps*size_u
+        new, Fr, Fu, distance = _derivative(b, r, C @ z, u_bound)
+        if distance is not None:
+            margins[b.name] = distance
         idx = slice(b.off, b.off+b.nreg)
         if check is not None:
-            scale = np.abs(Fr) @ np.abs(r) + np.abs(Fu) @ (np.abs(C) @ np.abs(z)) + np.abs(new)
-            if np.any(np.abs(new - check[idx]) > 1e-9*np.maximum(scale, 1e-300)):
+            # the recorded left limit and right limit agree with the propagation to the record's own continuity
+            # tolerance (_build_model: 2e-8 of the state scale + 1e-13), carried through the block law
+            scale = np.abs(Fr) @ np.abs(r) + np.abs(Fu) @ size_u + np.abs(new)
+            if np.any(np.abs(new - check[idx]) > 2e-8*scale + 1e-13):
                 raise ValueError(f"the register writes of {b.name} at this instant do not reproduce the recorded "
                                  f"orbit (a write order or sampling configuration the model does not represent)")
         R[idx, :] = 0.
@@ -243,4 +257,4 @@ def write_map(sim, rnd, size, drive, injections, check=None):
     for i, row in injections.items():
         if i in rows:
             W[i] += row
-    return WriteMap(R, W, np.array(rows, int))
+    return WriteMap(R, W, np.array(rows, int), margins)

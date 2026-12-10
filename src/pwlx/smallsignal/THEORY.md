@@ -158,11 +158,13 @@ Clocks whose periods differ from the switching period make the orbit span the co
 composes every write inside it.
 
 Inside one quantization step the derivative of a quantizer is zero. The model keeps that zero gain, which
-describes input variations smaller than the distance to the nearest decision level. An input within
-rounding of a decision level, like a PID output on its limit, has a one-sided derivative and is refused. A
-quantization limit cycle is an orbit like any other: around it the ADC has zero gain, the loop is open (an
-integrator behind the ADC gives a multiplier 1), and the model holds for injections below the decision
-distances only.
+is exact for input variations smaller than the distance to the nearest decision level; the model reports
+the smallest such distance over the writes of the period. An input within rounding of a decision level,
+like a PID output on its limit, has a one-sided derivative and is refused. A quantizer inside a loop opens
+it: the loop gain through it is zero and the multipliers are those of the open loop (an integrator behind
+the ADC gives 1, a family of equilibria inside one step). A quantization limit cycle is an orbit like any
+other with the same reading. The describing function of the quantizer, the fundamental gain for a finite
+sinusoid that crosses decision levels, belongs to finite amplitudes and is not the small signal.
 
 For an input \(e^{st}\) the register just after its write at \(t_m\) is \(e^{st_m}q(t_m^+)\), \(q\) the
 periodic envelope. The component at \(f\) of the register's sample sequence is the mean of \(q(t_m^+)\) over
@@ -171,8 +173,8 @@ the writes of one period. With one write per period \(T_s\) it is the z-domain t
 the component a sequence analyser reads at \(f\).
 
 A digital injection adds \(e[k]\) to each value its register receives, \(x[k]=r[k]+e[k]\) with \(r\) the
-value the controller computed. The loop gain at that summing point is \(T(z)=-r/x=e/x-1\). It contains no
-analog images. An analog injection in front of the sampler measures the ratio of continuous phasors at
+value the controller computed. The loop gain at that summing point is \(T(z)=-r/x=e/x-1\), periodic in
+\(f\). An analog injection in front of the sampler measures the ratio of continuous phasors at
 \(f\) with every other harmonic channel closed. For a sampler at \(t_k\), controller \(C(z)\), hold
 \(H_0(s)=(1-e^{-sT})/s\) and plant \(G(s)\), let \(P_k=C(z)G(s_k)H_0(s_k)/T\), \(s_k=s+jk\Omega\).
 The z-domain loop gain is \(L(z)=\sum_kP_k\) and the analog probe measures
@@ -181,8 +183,9 @@ The z-domain loop gain is \(L(z)=\sum_kP_k\) and the analog probe measures
  T_\mathrm{meas}=\frac{P_0}{1+L-P_0}=\frac{P_0}{1+\sum_{k\ne0}P_k}.
 \]
 
-The two agree where the plant suppresses the images and differ by the alias terms towards half the sample
-rate. For a trailing-edge digital PWM at \(DT\), \(P_k=C(z)V_gH(s_k)e^{-s_kDT}\) with \(H\) the filter
+\(L\) contains every image; the analog probe moves the terms \(k\ne0\) to the denominator, so the two agree
+where the plant suppresses the images and differ towards and above half the sample rate, where \(L\)
+repeats with period \(1/T\) and \(T_\mathrm{meas}\) does not. For a trailing-edge digital PWM at \(DT\), \(P_k=C(z)V_gH(s_k)e^{-s_kDT}\) with \(H\) the filter
 from the switch node. Its z-domain plant is the exact sampled model of D. Maksimović and R. Zane,
 *Small-Signal Discrete-Time Modeling of Digitally Controlled PWM Converters*, IEEE Transactions on Power
 Electronics (2007): \(x_{k+1}=\Phi x_k+\Gamma d_k\), \(\Phi=e^{AT}\), \(\Gamma=e^{A(1-D)T}BV_gT\).

@@ -161,14 +161,24 @@ def double_update(da, db, f):
     x0 = np.linalg.solve(np.eye(2) - mono, forced)
     e0, e1 = VREF - c @ x0, VREF - c @ step_a(x0)
     out = {"multipliers": np.linalg.eigvals(Mb @ Ma), "integral": e0 + e1, "x0": x0}
-    s = 2j*np.pi*np.asarray(f, float)
-    zt = np.exp(s*T)
+    # a sequence analyser: drive the half-step recursion from rest with e[m] = exp(s t_m) at the writes t_m = m T/2,
+    # record the duty samples x[m] = y(t_m-) + e[m], and take the component at f of the second half of the record
+    # (the first half lets the transient decay: max |multiplier| ^ periods below 1e-16)
+    radius = max(abs(out["multipliers"]))
+    periods = 2*int(np.ceil(np.log(1e-16)/np.log(radius)))
     resp = []
-    for sk, zk in zip(np.atleast_1d(s), np.atleast_1d(zt)):
-        h = np.exp(sk*T/2)
-        chi0 = np.linalg.solve(zk*np.eye(6) - Mb @ Ma, Mb @ Na + Nb*h)
-        chi1 = Ma @ chi0 + Na
-        resp.append(.5*((chi0[4] + 1) + (chi1[4] + h)/h))
+    for sk in np.atleast_1d(2j*np.pi*np.asarray(f, float)):
+        chi = np.zeros(6, complex)
+        x, t = [], []
+        for m in range(2*periods):
+            tm = m*T/2
+            e = np.exp(sk*tm)
+            x.append(chi[4] + e)
+            t.append(tm)
+            M, N = (Ma, Na) if m % 2 == 0 else (Mb, Nb)
+            chi = M @ chi + N*e
+        x, t = np.array(x[periods:]), np.array(t[periods:])
+        resp.append(np.mean(x*np.exp(-sk*t)))
     out["L"] = 1/np.array(resp) - 1
     return out
 

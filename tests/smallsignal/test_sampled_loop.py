@@ -287,6 +287,33 @@ def test_register_write_and_mode_action():
     return worst, 1e-6, *detail
 
 
+def test_quantizer_in_loop():
+    """an ADC (step 0.1) inside the sampled PI loop: the model opens the loop at the quantizer (digital loop gain 0,
+    multipliers of the open loop {a, 1, 0 ...}) and reports the distance of the sampled output to the nearest
+    decision level (the round decision levels lie at odd multiples of 0.05)"""
+    f = np.array([100.0, 1000.0])
+    a = math.exp(-T/TAU)
+    worst = 0.
+    for be in BACKENDS:
+        c = P.Circuit("adc loop")
+        c.V("Vr", "ref", "0", 0.5)
+        c.R("Rr", "ref", "0", 1.0)
+        c.Clock("clk", T)
+        c.Quantizer("adc", "v(out)", "clk", 0.1)
+        c.DiscretePID("pi", "v(ref) - adc.y0", "clk", ts=T, kp=KP, ki=KI, antiwindup="none")
+        c.E("Eu", "u", "0", "pi.y0")
+        c.R("R", "u", "out", 1.0)
+        c.C("C", "out", "0", TAU)
+        orbit = P.Simulator(c, T, {}, backend=be).steady_state(tol=1e-12)
+        model = linearize(orbit, {"digital": Register("pi.y0")}, {"out": "v(out)"})
+        worst = max(worst, float(np.max(abs(model.digital_loop_gain("digital", f)))))
+        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), np.sort_complex([a, 1.])))
+        v = orbit.x1[orbit.sim.net.x_names.index("C.v")]          # the sample at t0, the left limit
+        ref = 0.05 - abs(v - 0.1*round(v/0.1))
+        worst = max(worst, abs(model.quantizers["adc"] - ref)/ref)
+    return worst, 1e-9
+
+
 def test_comparator_clocked_write():
     """a register written at a comparator crossing (a moving instant): the reset-map saltation (R f- - f+) dtau
     against central differences of the engine's period map and against the engine's own monodromy"""

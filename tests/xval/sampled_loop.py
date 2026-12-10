@@ -10,25 +10,28 @@ Two probes:
 * digital: Ve sampled by a ZOH on the same clock (en) and added to the duty command, T = -V(dn)/V(x): both are held
   on the same write instants, so the ratio of their phasors is the ratio of the sample sequences, the z-domain loop
   gain L(z).
-The loop is exactly linear in small injections (regular-sampled DPWM edge, linear plant, PID inside its range), so a
-finite-amplitude transient injection measures the small-signal ratio up to the tool's numerical error.
+The loop is not exactly linear: an edge moved by Delta = T dd adds the on-pulse int_{DT}^{DT+Delta} exp(A(T-t)) B V_g
+dt = exp(A(1-D)T) (Delta - A Delta^2 / 2 + ...) B V_g, a second-order term of relative size about Delta / (2 (1-D) T)
+at the sampled output.  A finite-amplitude transient injection therefore measures the small-signal ratio only where
+no second-order product of two tones lands on a measured tone or its image: the transient runs inject the tone sets
+TONE_SETS one set at a time, with no sum, difference or double of two tones of a set equal to a tone of the set or to
+its image (modulo 200 F0); the change between amplitude A and A/10 is part of the bar.
 
 Methods and bars:
 * engine: linearize (analog: Source('vi'); digital: Source('ve') through the deck's ZOH, and Register('ad.y0') of the
   native circuit, which must agree to rounding).
 * SIMPLIS: POP, then its AC analysis around it (the deck's sampled blocks are its acquisition switches, T_ACQ =
   1e-7 x clock period); two POP / output levels; bar max(2 x change + 1e-6, 0.5 dB, 1 degree) (Reference Manual 11.2).
-* PLECS, ngspice: transient from the engine's orbit with all tones at once (TONES x F0, no tone on another tone's
-  image), Fourier coefficients over whole F0 periods after SETTLE periods; two refinement levels, bar 2 x change plus
-  the settling change (last two F0 windows).
+* PLECS, ngspice: transient from the engine's orbit (storage states; registers from their initial values) with one
+  tone set at a time, Fourier coefficients over whole F0 periods after SETTLE periods; bar 2 x the change between two
+  refinement levels + the settling change (last two F0 windows) + the change from amplitude A to A/10.
 * time_fra: the engine's held-sine injection, one tone at a time; 61 and 127 held steps per tone cycle.
-Measured (tones 0.5 .. 25 kHz; the engine route equals the closed form of tests/smallsignal/test_digital_buck.py to
-3e-15): digital probe: SIMPLIS within its print (1e-6), PLECS's amplitude limit within 3e-4 (at 2 mV per tone its
-ratio moves by up to 2.8e-3, proportional to the amplitude; the engine's own finite-amplitude time_fra stays within
-1e-5), time_fra within 1e-5; analog probe: PLECS within 4e-6, SIMPLIS-AC within 0.47 degree and 4e-4 in magnitude
-(its accuracy envelope), time_fra within 1e-2 (the held injection steps fold onto f through the sampler: its bar).
-ngspice stops with 'timestep too small' in the comparator switch at a carrier reset (edges 2e-5 T and 1e-3 T, with
-and without hysteresis, gear and trapezoidal): no ngspice value.
+Measured on a tone grid that put second-order products on tones (1, 4, 10, 25, 40, 50 at once): digital probe:
+SIMPLIS within its print (1e-6), PLECS within 2.8e-3 at 2 mV per tone and 2.8e-4 at 0.2 mV (proportional to the
+amplitude), time_fra within 1e-5; analog probe: PLECS within 4e-6, SIMPLIS-AC within 0.47 degree and 4e-4 in
+magnitude (its accuracy envelope), time_fra within 1e-2 (the held injection steps fold onto f through the sampler:
+its bar).  ngspice stops with 'timestep too small' in the comparator switch at a carrier reset (edges 2e-5 T and
+1e-3 T, with and without hysteresis, gear and trapezoidal): no ngspice value.
 
 usage: python -B -m tests.xval.sampled_loop [--tools simplis,plecs,ngspice,time_fra] [--probe analog|digital|both]
 """
@@ -46,23 +49,25 @@ T, VG, VREF = 1e-5, 12.0, 5.0
 L, C, R = 20e-6, 20e-6, 2.0
 KP, KI = 0.01, 300.0
 F0 = 500.0                                # tone grid: TONES x F0 (F0 = 1 / (200 T))
-# each tone period a whole number of clock periods (time_fra judges single tone cycles); no sum or difference of two
-# is a multiple of 200 (no tone on another tone's image)
-TONES = (1, 4, 10, 25, 40, 50)
+# each tone period a whole number of clock periods (time_fra judges single tone cycles); within a set no sum,
+# difference or double of two tones equals a tone of the set or its image modulo 200 (second-order products)
+TONE_SETS = ((1, 4, 10, 25, 40), (50,))
+TONES = tuple(m for tones in TONE_SETS for m in tones)
 AMPLITUDE = 2e-3                          # V per tone
 SETTLE, MEASURE = 4, 2                    # F0 periods
 NGSPICE_VH = 1e-6
 
 
-def deck_text(analog=(), digital=(), hysteresis=0.):
-    """the deck; analog / digital: tone amplitudes per TONES entry for Vi / Ve (empty: DC 0)"""
-    def source(name, a, b, tones):
-        if not len(tones):
+def deck_text(probe=None, amplitude=0., tones=(), hysteresis=0.):
+    """the deck; probe 'analog' / 'digital': Vi / Ve carry the tones (multiples of F0) with this amplitude each"""
+    def source(name, a, b, active):
+        if not active or not len(tones):
             return f"{name} {a} {b} 0"
         # a sum of sines: one SIN source per tone in series
         nodes = [a] + [f"{name}_{k}" for k in range(1, len(tones))] + [b]
-        return "\n".join(f"{name}{k} {nodes[k]} {nodes[k + 1]} SIN(0 {amp!r} {m * F0!r})"
-                         for k, (m, amp) in enumerate(zip(TONES, tones)))
+        return "\n".join(f"{name}{k} {nodes[k]} {nodes[k + 1]} SIN(0 {amplitude!r} {m * F0!r})"
+                         for k, m in enumerate(tones))
+    analog, digital = probe == "analog", probe == "digital"
     return "\n".join([
         '.title "digital voltage-mode buck"',
         ".model msw SW(ron=0 roff=inf)",
@@ -134,8 +139,8 @@ def sequence(t, y, f, ta, tb):
     return np.array([2*np.mean(yk*np.exp(-2j*np.pi*fk*(tk - .5*T))) for fk in np.atleast_1d(f)])
 
 
-def ratio(tab, probe, ta, tb):
-    f = frequencies()
+def ratio(tab, probe, ta, tb, tones=TONES):
+    f = np.array([m * F0 for m in tones])
     if probe == "analog":
         return -phasors(tab["t"], tab["v(out)"], f, ta, tb) / phasors(tab["t"], tab["v(sense)"], f, ta, tb)
     return -sequence(tab["t"], tab["v(dn)"], f, ta, tb) / sequence(tab["t"], tab["v(x)"], f, ta, tb)
@@ -148,11 +153,9 @@ def windows():
 
 
 # ------------------------------------------------------------------------------------------------ tools
-def _deck(probe, hysteresis=0.):
+def _deck(probe, amplitude, tones, hysteresis=0.):
     import pwlx.netlist as N
-    tones = [AMPLITUDE] * len(TONES)
-    text = deck_text(analog=tones if probe == "analog" else (), digital=tones if probe == "digital" else (),
-                     hysteresis=hysteresis)
+    text = deck_text(probe, amplitude, tones, hysteresis)
     tb = windows()[1]
     return N.elaborate(N.parse(text + f"\n.tran {tb!r}"))
 
@@ -169,13 +172,13 @@ def _initial(orbit, text):
     return text
 
 
-def ngspice_run(exe, folder, probe, level, orbit, timeout=600.):
+def ngspice_run(exe, folder, probe, level, orbit, amplitude, tones, timeout=600.):
     import pwlx.netlist as N
     from .probes import readouts
     from . import solvers
     # ngspice's comparator switch without hysteresis stops at the first carrier reset ('timestep too small'): a
     # hysteresis of NGSPICE_VH (of the 1 V carrier) moves the turn-off by NGSPICE_VH T, a duty offset of that size
-    d = _deck(probe, NGSPICE_VH)
+    d = _deck(probe, amplitude, tones, NGSPICE_VH)
     names = ("v(out)", "v(sense)", "v(dn)", "v(x)")
     exported, probes = readouts(d, names)
     # finite clock and carrier edges: 2e-5 T stops ngspice's comparator switch on the carrier reset; the turn-on
@@ -194,7 +197,7 @@ def ngspice_run(exe, folder, probe, level, orbit, timeout=600.):
     raise ValueError("; ".join(errors))
 
 
-def plecs_run(session, folder, probe, level, orbit, timeout=600.):
+def plecs_run(session, folder, probe, level, orbit, amplitude, tones, timeout=600.):
     from .plecs_model import SETTINGS, build_model
     levels = ({"reltol": 1e-10, "abstol": 1e-12, "steps": 256}, {"reltol": 1e-11, "abstol": 1e-13, "steps": 512},
               {"reltol": 1e-12, "abstol": 1e-14, "steps": 1024})
@@ -203,7 +206,7 @@ def plecs_run(session, folder, probe, level, orbit, timeout=600.):
     names = ("v(out)", "v(sense)", "v(dn)", "v(x)")
     settings = dict(SETTINGS, reltol=cfg["reltol"], abstol=cfg["abstol"])
     stem = f"dbuck_{probe}_{level}"
-    text, labels = build_model(_deck(probe), stem, names, duration=tb, settings=settings)
+    text, labels = build_model(_deck(probe, amplitude, tones), stem, names, duration=tb, settings=settings)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (stem + ".plecs")
     path.write_text(text, encoding="utf-8")
@@ -263,16 +266,20 @@ def time_fra_run(probe, orbit, steps, rtol=1e-8):
     return -gains[ret]/gains[drv]
 
 
-def _transient_ratio(runner, handle, folder, probe, orbit, level):
-    tab = runner(handle, folder / f"{probe}{level}", probe, level, orbit)
+def _transient_ratio(runner, handle, folder, probe, orbit, level, amplitude):
+    """the ratio at every tone of TONES (one run per tone set) and the same from the window one F0 period earlier"""
     ta, tb, tp = windows()
     span = 1/F0
-    return ratio(tab, probe, ta, tb), ratio(tab, probe, tp, tb - span)
+    values, earlier = [], []
+    for k, tones in enumerate(TONE_SETS):
+        tab = runner(handle, folder / f"{probe}{level}_set{k}", probe, level, orbit, amplitude, tones)
+        values.append(ratio(tab, probe, ta, tb, tones))
+        earlier.append(ratio(tab, probe, tp, tb - span, tones))
+    return np.concatenate(values), np.concatenate(earlier)
 
 
-def tool_values(tool, handle, folder, probe, orbit):
+def tool_values(tool, handle, folder, probe, orbit, amplitude=AMPLITUDE):
     """(value, bar, note) of one tool on one probe: two refinement levels"""
-    from .metrics import complex_bars  # noqa: F401  (bars are in absolute complex units here)
     if tool == "simplis":
         coarse, _ = simplis_ac(handle, folder / f"simplis_{probe}0", probe, 0)
         fine, dbg = simplis_ac(handle, folder / f"simplis_{probe}1", probe, 1)
@@ -283,21 +290,13 @@ def tool_values(tool, handle, folder, probe, orbit):
         return fine, 2*abs(fine - coarse), "61 / 127 held steps per tone cycle"
     runner = {"ngspice": ngspice_run, "plecs": plecs_run}[tool]
     first = 1 if tool == "plecs" else 0             # PLECS: max step T/512 and T/1024
-    global AMPLITUDE
-    full = AMPLITUDE
-    coarse, _ = _transient_ratio(runner, handle, folder / tool, probe, orbit, first)
-    fine, settle = _transient_ratio(runner, handle, folder / tool, probe, orbit, first + 1)
-    # the amplitude ladder: a tool whose ratio moves with the injection amplitude (first order) gives its limit
-    AMPLITUDE = full/10
-    try:
-        small, _ = _transient_ratio(runner, handle, folder / (tool + "_small"), probe, orbit, first + 1)
-    finally:
-        AMPLITUDE = full
-    limit = small - (fine - small)/9
+    coarse, _ = _transient_ratio(runner, handle, folder / tool, probe, orbit, first, amplitude)
+    fine, settle = _transient_ratio(runner, handle, folder / tool, probe, orbit, first + 1, amplitude)
+    small, _ = _transient_ratio(runner, handle, folder / (tool + "_small"), probe, orbit, first + 1, amplitude/10)
     note = ("two levels (change " + " ".join(f"{x:.1e}" for x in abs(fine/coarse - 1)) + "); settling over one F0 "
-            "period (" + " ".join(f"{x:.1e}" for x in abs(fine/settle - 1)) + "); amplitude A and A/10, limit "
-            "correction (" + " ".join(f"{x:.1e}" for x in abs(limit/small - 1)) + ")")
-    return limit, 2*abs(fine - coarse) + abs(fine - settle) + abs(limit - small), note
+            "period (" + " ".join(f"{x:.1e}" for x in abs(fine/settle - 1)) + "); amplitude A and A/10 (change " +
+            " ".join(f"{x:.1e}" for x in abs(fine/small - 1)) + ")")
+    return fine, 2*abs(fine - coarse) + abs(fine - settle) + abs(fine - small), note
 
 
 def main():
@@ -311,7 +310,6 @@ def main():
     ap.add_argument("--backends", default="cpp,python", help="engine backend, then its second route")
     ap.add_argument("--amplitude", type=float, default=AMPLITUDE, help="V per tone of the transient injections")
     a = ap.parse_args()
-    globals()["AMPLITUDE"] = a.amplitude
     backends = a.backends.split(",")
     orbit, pred = engine(backends[0])
     _, route = engine(backends[-1])
@@ -338,7 +336,7 @@ def main():
         for tool, handle in handles.items():
             t0 = time.perf_counter()
             try:
-                value, bar, note = tool_values(tool, handle, work, probe, orbit)
+                value, bar, note = tool_values(tool, handle, work, probe, orbit, a.amplitude)
                 refs[tool] = (value, bar)
                 print(f"{probe} {tool}: {time.perf_counter() - t0:.0f} s, {note}")
             except Exception as exc:
