@@ -229,43 +229,87 @@ def test_saturated_and_quantized():
     return worst, 1e-12
 
 
-def test_comparator_clocked_write():
-    """a register written at a comparator crossing (a moving instant): the reset-map saltation (R f- - f+) dtau
-    against central differences of the engine's period map and against the engine's own monodromy"""
+def _period_map_check(sim, orbit, model, steps=(1e-6, 1e-7)):
+    """M J0 against J0 (central differences of the engine's period map from the left-limit start), one value per
+    step size: the model's map runs between right limits at t0 (M = J0 Phi), the engine's between left limits"""
     from pwlx.smallsignal._engine_access import initial_vector
-    worst = 0.
+    n = len(orbit.x0)
+    M, J0 = model.sampled().A[:n, :n], model.intervals[-1].J[:n, :n]
+    x0 = initial_vector(orbit)[:n]
+    gv = [orbit.info["gv0"][g] for g in sim.net.gate_names]
+    cols = [i for i in range(n) if sim.net.x_kind[i] != "G"]
+
+    def end(x):
+        return sim.replay(x, 0.0, orbit.span, orbit.key_start, gv0=gv,
+                          pending0=sim.pending_actions(orbit.info["pending"]),
+                          suppress0=sim.suppressed_guards(orbit.info["suppress"]))["x"]
+    errors = []
+    ix = np.ix_(cols, cols)
+    for step in steps:
+        fd = np.zeros((n, n))
+        for i in cols:
+            h = step*max(1., abs(x0[i]))
+            e = np.zeros(n)
+            e[i] = h
+            fd[:, i] = (end(x0 + e) - end(x0 - e))/(2*h)
+        errors.append(relative((M @ J0)[ix], (J0 @ fd)[ix]))
+    return errors
+
+
+def test_register_write_and_mode_action():
+    """one clock edge with a register write and a mode action: a ZOH writes h = v(s) + 0.3 v(out) (s a cosine of
+    period 2 T, sampled at +1 and -1), a clamped integrator integrates h + 0.2, reaches its upper limit and is held
+    until the edge at T, where the write reverses its input and releases it.  Order: the write, then the mode
+    relation of the configuration entered (the released integrator sees the written value).  Against central
+    differences of the engine's period map at two step sizes."""
+    from pwlx.smallsignal.modes import relation
+    worst, detail = 0., []
     for be in BACKENDS:
-        c = P.Circuit("crossing sampler")
-        c.Carrier("car", P.Sawtooth(0.0, 1.0, T))
-        c.Comparator("cmp", "car", "v(out)")
-        c.ZOH("h", "0.9 - 0.6*v(out)", "cmp")
-        c.E("Eu", "u", "0", "h.y0")
+        c = P.Circuit("write and release")
+        c.Clock("clk", T)
+        c.V("Vs", "s", "0", P.Cosine(1.0, 1/(2*T)))
+        c.R("Rs", "s", "0", 1.0)
+        c.ZOH("h", "v(s) + 0.3*v(out)", "clk")
+        c.Integrator("ig", "h.y0 + 0.2", gain=1.25/T, x0=0.0, lower=-10.0, upper=0.5)
+        c.E("Eu", "u", "0", "ig.y0")
         c.R("R", "u", "out", 1.0)
         c.C("C", "out", "0", TAU)
         sim = P.Simulator(c, T, {}, backend=be)
         sim.bisect_rtol = 1e-14
         orbit = sim.steady_state(tol=1e-12)
-        n = len(orbit.x0)
+        held = [p.ta for p in orbit.pieces if relation(sim, orbit.piece_configuration(p)).held]
+        assert held and orbit.info["nper"] == 2, (be, held, orbit.info["nper"])
         model = linearize(orbit, {"digital": Register("h.y0")}, {"out": "v(out)"})
-        M, J0 = model.sampled().A[:n, :n], model.intervals[-1].J[:n, :n]
-        x0 = initial_vector(orbit)[:n]
-        gv = [orbit.info["gv0"][g] for g in sim.net.gate_names]
-        cols = [i for i in range(n) if sim.net.x_kind[i] != "G"]
-
-        def end(x):
-            return sim.replay(x, 0.0, orbit.span, orbit.key_start, gv0=gv,
-                              pending0=sim.pending_actions(orbit.info["pending"]),
-                              suppress0=sim.suppressed_guards(orbit.info["suppress"]))["x"]
-        fd = np.zeros((n, n))
-        for i in cols:
-            h = 1e-6*max(1., abs(x0[i]))
-            e = np.zeros(n)
-            e[i] = h
-            fd[:, i] = (end(x0 + e) - end(x0 - e))/(2*h)
-        ix = np.ix_(cols, cols)
-        worst = max(worst, relative((M @ J0)[ix], (J0 @ fd)[ix]))
+        errors = _period_map_check(sim, orbit, model)
+        worst = max(worst, *errors)
         worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), _nonzero(model.sampled().poles)))
-    return worst, 1e-6
+        detail.append(f"{be}: fd {errors[0]:.1e} / {errors[1]:.1e}")
+    return worst, 1e-6, *detail
+
+
+def test_comparator_clocked_write():
+    """a register written at a comparator crossing (a moving instant): the reset-map saltation (R f- - f+) dtau
+    against central differences of the engine's period map and against the engine's own monodromy"""
+    worst, detail = 0., []
+    # the second form samples the carrier itself at the moving instant (its rate enters R f-)
+    for sampled in ("0.9 - 0.6*v(out)", "0.5*car + 0.6 - 0.9*v(out)"):
+        for be in BACKENDS:
+            c = P.Circuit("crossing sampler")
+            c.Carrier("car", P.Sawtooth(0.0, 1.0, T))
+            c.Comparator("cmp", "car", "v(out)")
+            c.ZOH("h", sampled, "cmp")
+            c.E("Eu", "u", "0", "h.y0")
+            c.R("R", "u", "out", 1.0)
+            c.C("C", "out", "0", TAU)
+            sim = P.Simulator(c, T, {}, backend=be)
+            sim.bisect_rtol = 1e-14
+            orbit = sim.steady_state(tol=1e-12)
+            model = linearize(orbit, {"digital": Register("h.y0")}, {"out": "v(out)"})
+            errors = _period_map_check(sim, orbit, model)
+            worst = max(worst, *errors)
+            worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), _nonzero(model.sampled().poles)))
+            detail.append(f"{be}: fd {errors[0]:.1e} / {errors[1]:.1e}")
+    return worst, 1e-6, *detail
 
 
 if __name__ == "__main__":
