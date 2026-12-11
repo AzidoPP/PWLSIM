@@ -86,28 +86,32 @@ def clamp():
             print('clamp %-6s %g below the peak: %s (reference %.4e)' % (be, delta, what, ref['charge']['Dcl']))
 
 
+def pump_reference(elements, gates, period):
+    """Fixed point of the independent finite-resistance period map; Rc1 charge gives mean v(c1)."""
+    import mpmath as mp
+    # Every supply/load RC has the same time constant. The total capacitor charge at steady
+    # state is 10 uC. The conducting switch and the two forward drops give a starting guess.
+    vb = mp.mpf('11.5') / mp.mpf('3.5')
+    state = {'C1': vb, 'Cb': vb, 'Cc1': vb - mp.mpf('0.5'), 'Cc2': vb - 2}
+    while True:
+        seeded = [(*e[:5], state[e[1]]) if e[0] == 'C' else e for e in elements]
+        ref = mp_reference.simulate(seeded, period, gates)
+        if all(abs(v - state[k]) <= np.spacing(float(v)) for k, v in ref['state'].items()):
+            return ref['state'], ref['charge']['Rc1'] * 1000 / period
+        state = ref['state']
+
+
 def pump(r=1e-9):
+    el, gates, T = circuits.pump(r)
+    _, reference = pump_reference(el, gates, T)
     for be in BACKENDS:
-        c = P.Circuit('pump')
-        c.V('Vs', 's', '0', 10.0)
-        c.R('Rs', 's', 'a', 1e3)
-        c.C('C1', 'a', '0', 1e-6, v0=5.0)
-        c.SW('S', 'a', 'b', ron=r, roff=INF, gate='g')
-        c.C('Cb', 'b', '0', 1e-6)
-        c.R('Rb', 'b', '0', 1e3)
-        c.D('D1', 'b', 'c1', 0.5, r, INF)
-        c.C('Cc1', 'c1', '0', 1e-6)
-        c.R('Rc1', 'c1', '0', 1e3)
-        c.D('D2', 'b', 'c2', 2.0, 3 * r, INF)
-        c.C('Cc2', 'c2', '0', 0.5e-6)
-        c.R('Rc2', 'c2', '0', 2e3)
-        T = 1e-3
-        sim = P.Simulator(c, T, {'g': [(0.5 * T, T)]}, backend=be)
+        sim = P.Simulator(mp_reference.to_pwlsim(P, el, 'pump'), T, gates, backend=be)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             try:
                 o = sim.steady_state()
-                print('pump %-6s: steady state, avg v(c1) %.10f' % (be, o.avg('v(c1)')))
+                print('pump %-6s: steady state, avg v(c1) %.10f (reference %.10f)' %
+                      (be, o.avg('v(c1)'), reference))
             except Exception as e:
                 print('pump %-6s: %s: %s' % (be, type(e).__name__, str(e)[:200]))
 

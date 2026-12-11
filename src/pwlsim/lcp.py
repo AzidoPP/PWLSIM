@@ -339,7 +339,9 @@ class InstantProblem(object):
         self.stats = stats
         self._memo = {}
         self.contact_key = contact_key
-        self.precise_z, self.roots, self._flows = precise_z, roots, {}
+        self.precise_z, self.roots = precise_z, roots
+        if precise_z is not None:
+            self._flows = {}
 
     def evaluate(self, key, z, resolution=None):
         """(status, a, z+, sign, level, exit) of configuration key at z.  status: ST_SINGULAR (a None), ST_JUMP (during

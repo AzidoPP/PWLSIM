@@ -10,8 +10,17 @@ PreciseGuardSearch::PreciseGuardSearch(const CompiledNet& net, const Alg& alg, c
                        const std::vector<TriggerDef>& triggers,
                                        const double* tolc, const double* cap)
     : dyn_(dyn), guards_(alg.Cev.rows, net.N), slopes_(alg.Cev.rows, net.N), tolc_(tolc), cap_(cap) {
+    current_guard_.resize(guards_.rows);
+#if defined(__SIZEOF_FLOAT128__) && !defined(_MSC_VER)
+    constexpr int digits = __FLT128_MANT_DIG__;
+#else
+    constexpr int digits = std::numeric_limits<qreal>::digits;
+#endif
+    guard_roundoff_ = std::ldexp(static_cast<double>(guards_.cols), 1 - digits) *
+                      std::max({1., dyn_.normM * dyn_.h, static_cast<double>(dyn_.L)});
     for (int32_t i = 0; i < guards_.rows; ++i) {
         const int32_t kind = alg.ev_kind[i], el = alg.ev_el[i];
+        current_guard_[i] = kind == EV_DOFF || kind == EV_IRR;
         auto* row = guards_.row(i);
         std::copy_n(alg.Cev.row(i), net.N, row);
         if (kind == EV_TRIG) {
@@ -76,15 +85,8 @@ void PreciseGuardSearch::unresolved(const EventCrossing& event, double limit,
                                     std::vector<int32_t>& contacts) const {
     contacts.clear();
     auto root = point(event.precise_z);
-#if defined(__SIZEOF_FLOAT128__) && !defined(_MSC_VER)
-    constexpr int digits = __FLT128_MANT_DIG__;
-#else
-    constexpr int digits = std::numeric_limits<qreal>::digits;
-#endif
-    const double noise = std::ldexp(static_cast<double>(guards_.cols), 1 - digits) *
-                         std::max({1., dyn_.normM * dyn_.h, static_cast<double>(dyn_.L)});
     for (int32_t i = 0; i < guards_.rows; ++i) {
-        const double uncertainty = noise * root.scale[i];
+        const double uncertainty = guard_roundoff_ * root.scale[i];
         if (!event.crossed[i] || root.value[i] > uncertainty) continue;
         if (root.slope[i] <= 0) {
             auto before = point(event.precise_zlo);
@@ -123,6 +125,7 @@ bool PreciseGuardSearch::interval(int32_t level, bool scan_left, bool hump, cons
     std::vector<uint8_t> crossed(armed.size());
     bool hit = false, extremum = false;
     for (int32_t i = 0; i < guards_.rows; ++i) {
+        if (current_guard_[i] && left.value[i] < -guard_roundoff_ * left.scale[i]) armed[i] = 1;
         crossed[i] = armed[i] ? right.value[i] >= 0.0 :
             ((!suppressed || !suppressed[i]) && right.value[i] > UNARMED_THRESHOLD_FACTOR * right.tolerance[i]);
         hit |= crossed[i] != 0;
@@ -151,7 +154,8 @@ bool PreciseGuardSearch::interval(int32_t level, bool scan_left, bool hump, cons
         return true;
     } else {
         for (int32_t i = 0; i < guards_.rows; ++i) {
-            if (right.value[i] < -right.tolerance[i]) armed[i] = 1;
+            if (right.value[i] < -right.tolerance[i] ||
+                (current_guard_[i] && right.value[i] < -guard_roundoff_ * right.scale[i])) armed[i] = 1;
         }
     }
     path.push_back(level);

@@ -4,7 +4,7 @@ import math
 import pwlsim as P
 
 from tests.repro import circuits, mp_reference, runner
-from tests.repro.near_ideal import BACKENDS
+from tests.repro.near_ideal import BACKENDS, pump_reference
 
 
 def _close(actual, expected, scale, label):
@@ -28,16 +28,17 @@ def _check(case, ref, kv=1.0, ki=1.0, kt=1.0, **kwargs):
     for backend in BACKENDS:
         result = runner.run_engine(P, elements, gates, period, backend, **kwargs)
         assert 'error' not in result, result.get('tb')
+        assert all(changes for t, changes in result['events'] if t < period), result['events']
         sequence = [(name, new) for t, changes in result['events'] if t < period
                     for name, _, new in changes if name in diodes]
         assert sequence == expected, (backend, sequence, expected)
         for name, value in ref['state'].items():
             _close(result['state'][name], value * kv, 10.0 * kv, (backend, name))
-        for name in diodes:
-            # The initial 10 V on 1 uF sets the available charge, even when the
-            # diode collects a small fraction of it at the tip of an overshoot.
-            _close(result['charge'][name], ref['charge'][name] * ki * kt,
-                   1e-5 * ki * kt, (backend, name, 'charge'))
+        # The initial 10 V on 1 uF sets the charge and energy scales.
+        for name, value in ref['charge'].items():
+            _close(result['charge'][name], value * ki * kt, 1e-5 * ki * kt, (backend, name, 'charge'))
+        for name, value in ref['energy'].items():
+            _close(result['energy'][name], value * kv * ki * kt, 5e-5 * kv * ki * kt, (backend, name, 'energy'))
 
 
 def test_sweep():
@@ -74,20 +75,15 @@ def test_small_resistor():
 
 
 def test_pump():
-    elements, gates, period = circuits.share2d(1e-9)
-    elements[0] = (*elements[0][:5], 5.0)
-    elements.extend([('V', 'Vs', 's', '0', 10.), ('R', 'Rs', 's', 'a', 1e3)])
+    elements, gates, period = circuits.pump(1e-9)
+    state, mean_voltage = pump_reference(elements, gates, period)
     for backend in BACKENDS:
         sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend=backend)
         result = sim.steady_state()
-        initial = {e[1]: result.value(e[1] + '.v', 'start') for e in elements if e[0] == 'C'}
-        seeded = [(*e[:5], initial[e[1]]) if e[0] == 'C' else e for e in elements]
-        ref = _reference((seeded, gates, period))
-        for name, value in ref['state'].items():
+        for name, value in state.items():
             _close(result.value(name + '.v', 'end'), value, 10., (backend, name))
             # The public periodic solver's default closure tolerance is 1e-9.
-            assert abs(initial[name] - float(value)) <= 1e-9 * 10., (backend, name, value)
-        mean_voltage = ref['charge']['Rc1'] * 1e3 / period
+            assert abs(result.value(name + '.v', 'start') - float(value)) <= 1e-9 * 10., (backend, name, value)
         _close(result.avg('v(c1)'), mean_voltage, 10., (backend, 'mean c1 voltage'))
 
 

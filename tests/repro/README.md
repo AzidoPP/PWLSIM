@@ -1,38 +1,29 @@
-# Reproducers of open items
+# Near-ideal circuit reference cases
 
-Scripts that show an open item of `STATUS.md` on the engine under test, each next to a reference that uses no engine
-code. They are not part of the suites: they print values and do not assert, so the same command measures a fix.
-
-Run from the source tree root, one BLAS thread, like the suites (`--engine` does not apply; the engine is the
-importable pwlsim, so put another tree's `src` and root first on `PYTHONPATH` to measure it):
+Run from the repository root with one BLAS thread. The script prints measurements for the Python and C++ backends.
+The regression checks compare physical states, the diode switching sequence, branch charge and energy to the reference.
 
 ~~~sh
-python -B -m tests.repro.near_ideal            # every case; or: sweep small_resistor short_clamp pump threshold clamp
+python -B -m tests.repro.near_ideal
+python -B -m tests.core.test_near_ideal_finite
 ~~~
 
-| file | content |
+| Case | Circuit and independent reference |
 |---|---|
-| `near_ideal.py` | circuits whose diode / switch / plain resistance goes to zero: accuracy against the exact solution |
-| `mp_reference.py` | the reference: exact piecewise solution of a small network in 50 digits (mpmath), events by bisection, charges and energies in closed form |
-| `circuits.py` | the circuits as element tuples of `mp_reference` |
-| `runner.py` | one circuit on the engine and on the reference; rescaling of time, volts and amps (`scale`) |
+| `sweep` | A 10 V capacitor shares charge through a switch of resistance r and two diodes of resistance r and 3r. The seven values of r span 1e-6 to 1e-12 ohm. After the switch closes, the diodes turn on in order D1, D2, turn off in order D1, D2, and D1 turns on again. |
+| `small_resistor` | A finite plain resistor connects two capacitors. The regression checks the finite-resistance solution. The printed comparison is the limiting voltage after charge sharing and load decay. |
+| `short_clamp` | A clamp lies 0.1% below the voltage maximum during the fast transient. Integrating the finite conducting interval gives 2.523398923e-10 C. |
+| `pump` | A 10 V source charges the two-diode network through 1 kohm. At r = 1e-9 ohm the finite-resistance period map gives a mean v(c1) of 2.48895030584 V from the load's charge per period. |
+| `threshold` | The two-diode circuit at r = 1e-6 ohm, over event tolerances from 1e-11 to 1e-10 s. |
+| `clamp` | The clamp is 3% or 0.3% below the overshoot peak. Its charge is obtained by integrating its forward current between the two crossings. |
 
-## `near_ideal` on this head (both backends)
+`circuits.py` defines the circuits. `mp_reference.py` solves the switched network at 50-digit precision,
+locates crossings by bisection, and integrates modal products in closed form. `runner.py` supplies the engine
+adapter and the changes of time, voltage and current units. Individual cases can be named on the command line.
 
-| case | circuit | result |
-|---|---|---|
-| `sweep` | C1 (10 V) closes through a switch (r) onto Cb; two diodes (r, 3 r) to two loaded capacitors | wrong, growing as r falls: worst capacitor voltage error at T, of 10 V: 8e-9 (2e-8 C++) at r = 1e-6, 2e-6 at 1e-8, 3e-5 at 1e-9, 3e-4 at 1e-10, 2e-3 .. 3e-3 at 1e-11, 4e-2 .. 5e-2 at 1e-12; about ten times `info['stiffness']` |
-| `small_resistor` | a 1e-10 .. 1e-11 ohm plain resistor between two capacitors, 10 kohm load | wrong: 5e-4 .. 4.5e-3 against the closed form |
-| `short_clamp` | a clamp diode 0.1 % below an overshoot that exists only during the fast transient | wrong: clamp charge 0 against 2.5234e-10 C, state error 3e-5 .. 4.5e-5 |
-| `pump` | the two-diode circuit fed from a source, r = 1e-9, periodic steady state | fails: EventDensityError (diodes switching on and off) |
-| `threshold` | the `sweep` circuit at r = 1e-6, event tolerance 1e-11 .. 1e-10 | right: 8e-9 (2e-8 C++) at every tolerance |
-| `clamp` | the clamp diode 3 % and 0.3 % below the overshoot peak | right: clamp charge equals the reference |
+The converter-scale check P1 in `tests/regression/test_solver.py` compares the steady-state switching sequence
+over an ESR sweep with the 16 events of the zero-ESR orbit. Select the backend with `PWLSIM_BACKEND`.
 
-The same item in the suites: `tests/regression/test_solver.py` P1 (`python -B -c "from tests.regression import
-test_solver as t; t.test_p1_precision()"`, backend by `PWLSIM_BACKEND`) stops at R = 3.16e-6 with 17 (C++) / 18
-(Python) events against the 16 of the R = 0 orbit.
-
-Circuits of the suites that are right on this head and sit next to this item: the "small normalized circuits" case of
-`tests/regression/test_resonant.py`, the V_F sweep N4 of `tests/regression/test_near_ideal.py`,
-`tests/devices/test_adversarial_extremes.py`, and the bench case `hysteretic_autonomous`
-(`python -B -m tests.tools.test_bench_gate`).
+~~~sh
+python -B -c "from tests.regression import test_solver as t; t.test_p1_precision()"
+~~~

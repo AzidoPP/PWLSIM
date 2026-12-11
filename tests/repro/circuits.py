@@ -12,6 +12,13 @@ def share2d(r, T=1e-3, roff=INF):
     return el, {'g': [(0.5 * T, T)]}, T
 
 
+def pump(r):
+    """Loaded two-diode pump with a 10 V supply charging C1 through 1 kohm."""
+    el, gates, period = share2d(r)
+    el[0] = (*el[0][:5], 5.0)
+    return [('V', 'Vs', 's', '0', 10.0), ('R', 'Rs', 's', 'a', 1e3), *el], gates, period
+
+
 def dip(r1, r2, vcl, rd, T=1e-3):
     """C1 10 V closes through S (r1) at T/2 onto Cb (0.1 uF); Cb -> Cc (1 uF) through r2; clamp D (vf 0, rd) from b to a
     source vcl.  v_b overshoots (peak below 10/1.1) and settles at 10/2.1."""

@@ -57,6 +57,8 @@ private:
     PreciseGuardPoint advance(const PreciseGuardPoint& left, int32_t level) const;
     const Dyn& dyn_;
     QMatrix guards_, slopes_;
+    std::vector<uint8_t> current_guard_;
+    double guard_roundoff_ = 0;
     const double* tolc_;
     const double* cap_;
 };

@@ -1,7 +1,7 @@
 from .kernels import dyadic_bits, expm_e, near_ideal_knee
 import math
 import numpy as np
-from .constants import (INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
+from .constants import (EV_DOFF, EV_IRR, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
     NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
     RESOLUTION_RELATIVE_TOLERANCE)
 from .errors import SingularConfigError
@@ -63,10 +63,14 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
     z = z_a
     completed = 0
 
+    current_guard = (a.ev_kind == EV_DOFF) | (a.ev_kind == EV_IRR)
+    noise = _stiff_guard_roundoff(trajectory, d)
+
     def sample(state):
         g, derivative = trajectory.observe(state)
-        tolerance = event_tolerance(trajectory.flow.guard_abs @ np.abs(np.asarray(state, dtype=float)), tolc, cap)
-        return g, derivative, tolerance
+        scale = trajectory.flow.guard_abs @ np.abs(np.asarray(state, dtype=float))
+        tolerance = event_tolerance(scale, tolc, cap)
+        return g, derivative, tolerance, noise * scale
 
     def crossing(g, tolerance):
         crossed = np.where(armed, g >= 0, g > UNARMED_THRESHOLD_FACTOR * tolerance)
@@ -74,9 +78,9 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
 
     def search(left, left_sample, right, right_sample, level, tick):
         nonlocal armed
-        gr, dr, tr = right_sample
+        gr, dr, tr, uncertainty = right_sample
         crossed = crossing(gr, tr)
-        _, dl, _ = left_sample
+        dl = left_sample[1]
         # A guard rising at one end and falling at the other may cross and
         # return before the right endpoint. Search the earlier half first.
         maximum = (dl > 0) & (dr < 0)
@@ -104,10 +108,13 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
             ev.crossed = crossed
             ev.armed = armed.copy()
             return ev, tick + (full >> level)
-        armed = armed | (gr < -tr)
+        armed = armed | (gr < -tr) | (current_guard & (gr < -uncertainty))
         return None
 
     start_sample = sample(previous)
+    # Resolved forward conduction arms the current zero crossing even when its
+    # two terminal voltages nearly cancel in the conducting branch equation.
+    armed = armed | (current_guard & (start_sample[0] < -start_sample[3]))
     tail = dyadic_bits(rem / d.h, L) if rem else []
     for block in range(K + bool(tail)):
         is_full = block < K
@@ -493,6 +500,11 @@ first_crossing = _first_cross
 event_tolerance = _tolg
 
 
+def _stiff_guard_roundoff(trajectory, d):
+    unit = 10.0 ** (1 - trajectory.flow.precision)
+    return len(trajectory.start) * unit * max(1., d.normM * d.h, d.L)
+
+
 def _unresolved_precise_contacts(crossing, limit):
     """Test the height of a candidate contact along its unrounded local trajectory."""
     trajectory, d, left = crossing.precise_contact
@@ -501,8 +513,7 @@ def _unresolved_precise_contacts(crossing, limit):
     h, depth = d.h, d.L
     # Error in the finest exponential is amplified by its repeated squarings.
     # Count those doublings and the row products in the arithmetic that made z.
-    unit = 10.0 ** (1 - trajectory.flow.precision)
-    factor = len(z) * unit * max(1., d.normM * h, depth)
+    factor = _stiff_guard_roundoff(trajectory, d)
     scale = np.asarray(abs(trajectory.flow.guards) @ abs(z), dtype=float)
     uncertainty = factor * scale
 
