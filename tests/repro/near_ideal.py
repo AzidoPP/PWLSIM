@@ -1,0 +1,134 @@
+"""Near-ideal elements: the engine next to an independent reference as a resistance goes to zero.
+
+  python -B -m tests.repro.near_ideal [case ...]        default: every case
+
+  sweep           two diodes charged from a capacitor through a switch, r from 1e-6 to 1e-12
+  small_resistor  a 1e-10 .. 1e-11 ohm plain resistor between two capacitors, 10 kohm load
+  short_clamp     a clamp diode 0.1 % below an overshoot that exists only during the fast transient
+  pump            the two-diode circuit fed from a source, r = 1e-9: periodic steady state
+  threshold       the sweep circuit at r = 1e-6, event tolerance 1e-11 .. 1e-10
+  clamp           the clamp diode 3 % and 0.3 % below the overshoot peak
+
+Every line prints the engine's value (both backends) and the reference: the exact piecewise solution of the full
+network in 50 digits (mp_reference, no engine code) or the closed form named in the case."""
+import sys
+import warnings
+
+import numpy as np
+
+import pwlsim as P
+from . import circuits
+from . import mp_reference
+from . import runner
+
+INF = float('inf')
+BACKENDS = ('python', 'cpp')
+
+
+def _worst_state(o, ref):
+    return max(abs(o['state'][k] - v) for k, v in ref['state'].items()) / 10.0
+
+
+def sweep(rs=(1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12)):
+    # C1 (10 V) closes through S (r) at T/2 onto Cb; D1 (0.5 V, r) to Cc1, D2 (2.0 V, 3 r) to Cc2, loads
+    for r in rs:
+        el, g, T = circuits.share2d(r)
+        ref = runner.ref_run(el, g, T)
+        for be in BACKENDS:
+            o = runner.run_engine(P, el, g, T, be)
+            if 'error' in o:
+                print('sweep r %.0e %-6s: %s' % (r, be, o['error'][:150]))
+                continue
+            print('sweep r %.0e %-6s: worst capacitor voltage error at T %.1e of 10 V, reported bound %.1e' % (
+                r, be, _worst_state(o, ref), o['stiffness']))
+
+
+def small_resistor():
+    # C1 10 V closes at T/2 through S (1e-9) onto Cb; Cb -- R2 -- Cc; Rl from Cc.  Closed form of the limit:
+    # v(T) = 10 / 2.1 exp(-T/2 / (Rl Ctot)); the fast transient lasts about 1e-15 s, its own effect is about 1e-13
+    for r2, Rl in ((1e-10, 1e4), (2.0 ** -33, 2.0 ** 13), (1e-11, 1e4)):
+        for be in BACKENDS:
+            el = [('C', 'C1', 'a', '0', 1e-6, 10.0), ('SW', 'S', 'a', 'b', 1e-9, INF, 'g'),
+                  ('C', 'Cb', 'b', '0', 0.1e-6, 0.0), ('R', 'R2', 'b', 'c', r2), ('C', 'Cc', 'c', '0', 1e-6, 0.0),
+                  ('R', 'Rl', 'c', '0', Rl)]
+            sim = P.Simulator(mp_reference.to_pwlsim(P, el), 1e-3, {'g': [(0.5e-3, 1e-3)]}, backend=be)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                r = sim.transient(1e-3, nsamp=4)
+            V = 10 / 2.1 * np.exp(-0.5e-3 / (Rl * 2.1e-6))
+            v = r.value('Cc.v', 'end')
+            print('small_resistor %-6s R2 %.3e Rl %g: v_Cc(T) %.12f, closed form %.12f, relative error %.1e, '
+                  'reported bound %.1e' % (be, r2, Rl, v, V, abs(v - V) / V, r.info['stiffness']))
+
+
+def _clamp(k2, delta, be):
+    r1 = 2.0 ** -30
+    pk = float(circuits.dip2_peak(r1, r1 * k2)[0])
+    el, g, T = circuits.dip2(r1, r1 * k2, pk * (1 - delta), r1)
+    return runner.run_engine(P, el, g, T, be), runner.ref_run(el, g, T)
+
+
+def short_clamp():
+    for be in BACKENDS:
+        o, ref = _clamp(4.0, 1e-3, be)
+        if 'error' in o:
+            print('short_clamp %-6s: %s' % (be, o['error'][:150]))
+            continue
+        print('short_clamp %-6s: clamp charge %.4e C (reference %.4e), worst state error %.1e, reported bound %.1e'
+              % (be, o['charge']['Dcl'], ref['charge']['Dcl'], _worst_state(o, ref), o['stiffness']))
+
+
+def clamp():
+    for delta in (0.03, 0.003):
+        for be in BACKENDS:
+            o, ref = _clamp(1.0, delta, be)
+            what = o['error'][:150] if 'error' in o else 'clamp charge %.4e C' % o['charge']['Dcl']
+            print('clamp %-6s %g below the peak: %s (reference %.4e)' % (be, delta, what, ref['charge']['Dcl']))
+
+
+def pump(r=1e-9):
+    for be in BACKENDS:
+        c = P.Circuit('pump')
+        c.V('Vs', 's', '0', 10.0)
+        c.R('Rs', 's', 'a', 1e3)
+        c.C('C1', 'a', '0', 1e-6, v0=5.0)
+        c.SW('S', 'a', 'b', ron=r, roff=INF, gate='g')
+        c.C('Cb', 'b', '0', 1e-6)
+        c.R('Rb', 'b', '0', 1e3)
+        c.D('D1', 'b', 'c1', 0.5, r, INF)
+        c.C('Cc1', 'c1', '0', 1e-6)
+        c.R('Rc1', 'c1', '0', 1e3)
+        c.D('D2', 'b', 'c2', 2.0, 3 * r, INF)
+        c.C('Cc2', 'c2', '0', 0.5e-6)
+        c.R('Rc2', 'c2', '0', 2e3)
+        T = 1e-3
+        sim = P.Simulator(c, T, {'g': [(0.5 * T, T)]}, backend=be)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            try:
+                o = sim.steady_state()
+                print('pump %-6s: steady state, avg v(c1) %.10f' % (be, o.avg('v(c1)')))
+            except Exception as e:
+                print('pump %-6s: %s: %s' % (be, type(e).__name__, str(e)[:200]))
+
+
+def threshold():
+    el, g, T = circuits.share2d(1e-6)
+    ref = runner.ref_run(el, g, T)
+    for tol in (1e-11, 1.5e-11, 2e-11, 5e-11, 1e-10):
+        for be in BACKENDS:
+            o = runner.run_engine(P, el, g, T, be, tol_event=tol)
+            if 'error' in o:
+                print('threshold %-6s tol_event %.1e: %s' % (be, tol, o['error'][:150]))
+                continue
+            print('threshold %-6s tol_event %.1e: v_Cc2(T) %.10f (reference %.10f), worst state error %.1e, '
+                  'reported bound %.1e' % (be, tol, o['state']['Cc2'], ref['state']['Cc2'], _worst_state(o, ref),
+                                           o['stiffness']))
+
+
+CASES = dict(sweep=sweep, small_resistor=small_resistor, short_clamp=short_clamp, pump=pump, threshold=threshold,
+             clamp=clamp)
+
+if __name__ == '__main__':
+    for name in sys.argv[1:] or ('sweep', 'small_resistor', 'short_clamp', 'pump', 'threshold', 'clamp'):
+        CASES[name]()

@@ -19,11 +19,12 @@ analytic references, tool locations).
 | `src/pwlsim/` | the engine package; `src/pwlsim/_native/` holds the built C++ core |
 | `src/pwlx/` | the add-on layers; `pwlx.simplis_bridge` and `pwlx.toolpaths` are the tool layer next to the netlist writers |
 | `cpp/` | the C++ core sources (`include/`, `src/`, `build_info.cmake`) |
-| `tests/` | one test tree, run as modules from this folder: `core/` (engine and C++ core), `adversarial/` (incl. the soak campaign), `integration/` (suite runner, options, views, examples), `elements/` (element table and the three-way baseline with ngspice / SIMPLIS / PLECS), `xval/` (the three-way cross-validation runner), `regression/` (converter regression scripts and frozen circuits), `witness/`, `analytic/`, `devices/`, `control/`, `netlist/`, `smallsignal/`, `stats/`, `sweep/`, `analysis/`, `tools/`; shared helpers in `tests/support/` |
+| `tests/` | one test tree, run as modules from this folder: `core/` (engine and C++ core), `adversarial/` (incl. the soak campaign), `integration/` (suite runner, options, views, examples), `elements/` (element table and the three-way baseline with ngspice / SIMPLIS / PLECS), `xval/` (the three-way cross-validation runner), `regression/` (converter regression scripts and frozen circuits), `witness/`, `repro/` (reproducers of open items, each next to an independent reference), `analytic/`, `devices/`, `control/`, `netlist/`, `smallsignal/`, `stats/`, `sweep/`, `analysis/`, `tools/`; shared helpers in `tests/support/` |
 | `tools/` | gate tools: paired timing statistics, structure audit, metamorphic checks, differential campaign |
 | `examples/` | reference usage of the installed package, each a script with its own checks |
 | `docs/reference.md` | engine reference: numerical constants, precision profiles, module overview, arguments, limits |
 | `STATUS.md` | open engine items |
+| `CONTRIBUTING.md` | how changes are made and merged |
 
 ## Build and install
 
