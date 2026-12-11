@@ -5,6 +5,7 @@
 #include "pwlsim/events.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -117,6 +118,21 @@ void advance_steps_with_integral(
     std::vector<double> dz(n, 0.0);
     bl.gemv(false, n, N, 1.0, acc_E.ptr(), z_in, 0.0, dz.data());
     for (int32_t i = 0; i < n; ++i) z_out[i] = z_in[i] + dz[i];
+}
+
+// Visit exactly the nonzero fractional bits through level L, in propagation order.
+template<class Step>
+void sample_dyadics(double fraction, int32_t L, Step step) {
+    int exponent = 0;
+    constexpr int digits = std::numeric_limits<double>::digits;
+    uint64_t bits = static_cast<uint64_t>(std::ldexp(std::frexp(fraction, &exponent), digits));
+    while (bits) {
+        const int high = static_cast<int>(std::bit_width(bits)) - 1;
+        const int level = digits - exponent - high;
+        if (level > L) break;
+        step(level);
+        bits ^= uint64_t{1} << high;
+    }
 }
 
 } // namespace
@@ -1328,26 +1344,21 @@ void Recorder::on_piece(
                 if (n > 0) bl.gemv(false, n, N, 1.0, (*ps_ptr)[0].ptr(), cprev, 0.0, ir);
                 for (int32_t j = n; j < N; ++j) ir[j] = h * cprev[j];
             }
-            for (int32_t l = 1; l <= L; ++l) {
-                fr *= 2.0;
-                if (fr >= 1.0) {
-                    fr -= 1.0;
-                    if (store_integrals) {
-                        double* ir = blk.Ic.row(s);
-                        double tl = h * std::ldexp(1.0, -l);
-                        if (n > 0) {
-                            bl.gemv(false, n, N, 1.0, (*ps_ptr)[l].ptr(), zr, 0.0, int_n.data());
-                            for (int32_t j = 0; j < n; ++j) ir[j] += int_n[j];
-                        }
-                        for (int32_t j = n; j < N; ++j) ir[j] += tl * zr[j];
-                    }
+            sample_dyadics(fr, L, [&](int32_t l) {
+                if (store_integrals) {
+                    double* ir = blk.Ic.row(s);
+                    double tl = h * std::ldexp(1.0, -l);
                     if (n > 0) {
-                        bl.gemv(false, n, N, 1.0, d->E(l).ptr(), zr, 0.0, inc_n.data());
-                        for (int32_t j = 0; j < n; ++j) zr[j] += inc_n[j];
+                        bl.gemv(false, n, N, 1.0, (*ps_ptr)[l].ptr(), zr, 0.0, int_n.data());
+                        for (int32_t j = 0; j < n; ++j) ir[j] += int_n[j];
                     }
+                    for (int32_t j = n; j < N; ++j) ir[j] += tl * zr[j];
                 }
-                if (fr <= 0.0) break;
-            }
+                if (n > 0) {
+                    bl.gemv(false, n, N, 1.0, d->E(l).ptr(), zr, 0.0, inc_n.data());
+                    for (int32_t j = 0; j < n; ++j) zr[j] += inc_n[j];
+                }
+            });
         }
     } else {
         // Large-span fast path without step grid: advance cursor analytically via binary exponentiation!
@@ -1373,26 +1384,21 @@ void Recorder::on_piece(
             if (store_integrals) {
                 std::memcpy(blk.Ic.row(s), I_k.data(), static_cast<size_t>(N) * sizeof(double));
             }
-            for (int32_t l = 1; l <= L; ++l) {
-                fr *= 2.0;
-                if (fr >= 1.0) {
-                    fr -= 1.0;
-                    if (store_integrals) {
-                        double* ir = blk.Ic.row(s);
-                        double tl = h * std::ldexp(1.0, -l);
-                        if (n > 0) {
-                            bl.gemv(false, n, N, 1.0, (*ps_ptr)[l].ptr(), zr, 0.0, int_n.data());
-                            for (int32_t j = 0; j < n; ++j) ir[j] += int_n[j];
-                        }
-                        for (int32_t j = n; j < N; ++j) ir[j] += tl * zr[j];
-                    }
+            sample_dyadics(fr, L, [&](int32_t l) {
+                if (store_integrals) {
+                    double* ir = blk.Ic.row(s);
+                    double tl = h * std::ldexp(1.0, -l);
                     if (n > 0) {
-                        bl.gemv(false, n, N, 1.0, d->E(l).ptr(), zr, 0.0, inc_n.data());
-                        for (int32_t j = 0; j < n; ++j) zr[j] += inc_n[j];
+                        bl.gemv(false, n, N, 1.0, (*ps_ptr)[l].ptr(), zr, 0.0, int_n.data());
+                        for (int32_t j = 0; j < n; ++j) ir[j] += int_n[j];
                     }
+                    for (int32_t j = n; j < N; ++j) ir[j] += tl * zr[j];
                 }
-                if (fr <= 0.0) break;
-            }
+                if (n > 0) {
+                    bl.gemv(false, n, N, 1.0, d->E(l).ptr(), zr, 0.0, inc_n.data());
+                    for (int32_t j = 0; j < n; ++j) zr[j] += inc_n[j];
+                }
+            });
         }
     }
 
