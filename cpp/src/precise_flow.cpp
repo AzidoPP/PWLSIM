@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
+#include <limits>
 #include <numeric>
 #include <utility>
 
@@ -129,6 +130,19 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
     constexpr int digits = LDBL_MANT_DIG;
 #endif
     const qreal gamma = qreal(4 * n + 8) * std::ldexp(1.0, 1 - digits);
+    // Uncertainty of the physical reciprocal conductance and its combined
+    // binary64 low word. Nodal conductance stamps have one sign per entry.
+    QMatrix stamp_error(net.nn, net.nn);
+    const qreal eps = DBL_EPSILON;
+    const qreal subnormal = qreal(std::numeric_limits<double>::denorm_min()) * (net.n_out + 1);
+    for (int32_t i = 0; i < net.nn; ++i) {
+        for (int32_t j = 0; j < net.nn; ++j) {
+            const qreal low = net.G0_tail.data.empty() ? 0 : net.G0_tail(i, j);
+            if (G(i, j) == 0 && low == 0) continue;
+            const qreal delta = eps * eps * qabs(qreal(G(i, j)) + low) + eps * qabs(low) + subnormal;
+            stamp_error(i, j) = delta * dr[i] * dc[j];
+        }
+    }
     qreal anorm = 0, invnorm = 0;
     for (int32_t i = 0; i < n; ++i) {
         qreal residual_row = 0, column = 0, inv_column = 0;
@@ -139,7 +153,10 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
                 residual -= term;
                 magnitude += qabs(term);
             }
-            residual_row += qabs(residual) + gamma * magnitude;
+            qreal physical_error = 0;
+            if (i < net.nn) for (int32_t k = 0; k < net.nn; ++k)
+                physical_error += stamp_error(i, k) * qabs(w(k, rhs.cols + j));
+            residual_row += qabs(residual) + gamma * magnitude + (1 + gamma) * physical_error;
             column += qabs(a(j, i));
             inv_column += qabs(w(j, rhs.cols + i));
         }

@@ -106,6 +106,21 @@ def certified_solve(net, matrix, rhs):
         # Neumann series, independently of pivots produced by elimination.
         gamma = Decimal(4 * size + 8).scaleb(1 - context.prec)
         residual = abs(identity - a @ inv) + gamma * (abs(a) @ abs(inv) + identity)
+        # Each nodal coefficient is a same-sign sum of positive resistor
+        # conductances. The additions' TwoSum residuals are exact. Rounding
+        # the reciprocal residuals costs at most eps² times that conductance
+        # sum, and rounding their combined low word costs eps times |low|.
+        nn = net.nn
+        if nn:
+            eps = Decimal.from_float(sys.float_info.epsilon)
+            tail = getattr(net, 'G0_tail', None)
+            low = _decimal(tail[:nn, :nn]) if tail is not None else Decimal(0)
+            high = _decimal(matrix[:nn, :nn])
+            subnormal = Decimal.from_float(math.ulp(0.0)) * (len(net.out_names) + 1)
+            uncertainty = eps**2 * abs(high + low) + eps * abs(low)
+            uncertainty += ((high != 0) | (low != 0)) * subnormal
+            scaled = uncertainty * row[:nn] * col[:nn]
+            residual[:nn] += (1 + gamma) * (scaled @ abs(inv[:nn]))
         if max(residual.sum(axis=1)) >= 1:
             return None, 0.0
         rcond = 1 / (max(abs(a).sum(axis=0)) * max(abs(inv).sum(axis=0)))
