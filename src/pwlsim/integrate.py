@@ -885,8 +885,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             suppress = set(f for f in suppress
                            if not (f in a.ev_row and interval_state.armed_at_end[a.ev_row[f]]))
         if ev is not None:
-            ssv = ops.state_scales() if ops.state_scales is not None else None
-            for contact in unresolved_contacts(a, ev, start, min(d.h, t_stop - t), ssv):
+            for contact in unresolved_contacts(a, ev, start, min(d.h, t_stop - t), ops.state_scales):
                 ev.crossed[contact] = False
                 suppress.add(a.ev_id[contact])
                 if blog is not None and Jz is not None:

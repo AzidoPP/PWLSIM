@@ -605,28 +605,31 @@ def unresolved_contacts(configuration, crossing, start, limit, state_scale=None)
     f = a.M @ z
     ddz = a.M @ f
     indices = np.flatnonzero(crossing.crossed)
-    mag = np.abs(start) + np.abs(z - start)
-    if state_scale is not None and len(state_scale):
-        k = len(state_scale)
-        mag = mag.copy()
-        mag[:k] = np.maximum(mag[:k], state_scale)
+    mag = None
     for i in indices:
         row = a.Cev[i]
-        g = row @ z
-        scale = a.Cabs[i] @ mag
-        uncertainty = 8.0 * MACHINE_EPSILON * scale
-        if g > uncertainty:
-            continue
-        slope = row @ f
         curvature = row @ ddz
         if curvature >= 0.0:
             continue
-        if slope <= 0.0:
+        slope = row @ f
+        turn = None if slope <= 0.0 else -slope / curvature
+        if turn is not None and turn * 2.0 > limit:
+            continue
+        if mag is None:
+            mag = np.abs(start) + np.abs(z - start)
+            scale = state_scale() if callable(state_scale) else state_scale
+            if scale is not None and len(scale):
+                k = len(scale)
+                np.maximum(mag[:k], scale, out=mag[:k])
+        g = row @ z
+        uncertainty = 8.0 * MACHINE_EPSILON * (a.Cabs[i] @ mag)
+        if g > uncertainty:
+            continue
+        if turn is None:
             if g - 0.5 * slope * (slope / curvature) <= uncertainty:
                 yield i
             continue
-        turn = -slope / curvature
-        if turn * 2.0 > limit or g + 0.5 * slope * turn > 4.0 * uncertainty:
+        if g + 0.5 * slope * turn > 4.0 * uncertainty:
             continue
         lo, hi = 0.0, 2.0 * turn
         if a.CevM[i] @ (z + expm_e(a.M, hi) @ z) > 0.0:
