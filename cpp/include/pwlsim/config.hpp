@@ -17,6 +17,8 @@
 
 namespace pwlsim {
 
+using PreciseRows = std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>>;
+
 struct CacheOptions {
     bool reduce = true;
     double h_base = 1e-6;
@@ -94,9 +96,6 @@ struct Dyn {
     // until ensure_fine() (read them through E(l)).
     mutable std::vector<Matrix> E_top;
     Matrix M_src;       // N x N state matrix, for the on-demand fine levels
-    std::shared_ptr<const QMatrix> precise_M;
-    std::shared_ptr<const QMatrix> precise_Y;
-    std::vector<QMatrix> precise_E;
     // map onto the configuration's constraint manifold: every table is that of the minimal coordinates
     // (levels Pi Phi Pi - I, integrals projected at their base level; kernels.hpp project_top); invalid without
     // constraints
@@ -153,6 +152,9 @@ struct Dyn {
         std::lock_guard<std::mutex> lk(sink_mtx);
         if (sink) sink->fetch_add(delta, std::memory_order_relaxed);
     }
+    std::shared_ptr<const QMatrix> precise_M;
+    std::shared_ptr<const QMatrix> precise_Y;
+    std::vector<QMatrix> precise_E;
 };
 
 struct Alg {
@@ -267,7 +269,7 @@ public:
     StatsSnapshot stats_snapshot() const;
 
     std::shared_ptr<const Alg> lookup(const ConfigKey& key);
-    std::pair<QMatrix,QMatrix> precise_rows(const Alg& alg);
+    PreciseRows precise_rows(const Alg& alg);
     std::shared_ptr<const Dyn> dynamics(const std::shared_ptr<const Alg>& alg);
 
     std::vector<std::shared_ptr<const Alg>> retain_configurations() const;

@@ -899,9 +899,16 @@ std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
     return alg;
 }
 
-std::pair<QMatrix,QMatrix> ConfigurationCache::precise_rows(const Alg& alg) {
+PreciseRows ConfigurationCache::precise_rows(const Alg& alg) {
     std::unique_lock<std::shared_mutex> lk(mtx_);
-    return precise_rows_locked(alg);
+    const DynKey dk{alg.id, double_bits(opts_.h_base), double_bits(opts_.n_osc), opts_.levels, opts_.chunk};
+    const auto cached = dyn_map_.find(dk);
+    if (cached != dyn_map_.end()) {
+        const auto& d = cached->second->second.first;
+        if (d->precise_M) return {d->precise_M, d->precise_Y};
+    }
+    auto rows = precise_rows_locked(alg);
+    return {std::make_shared<QMatrix>(std::move(rows.first)), std::make_shared<QMatrix>(std::move(rows.second))};
 }
 
 std::pair<QMatrix,QMatrix> ConfigurationCache::precise_rows_locked(const Alg& alg) {

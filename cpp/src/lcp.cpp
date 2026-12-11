@@ -255,7 +255,7 @@ public:
         const bool projected = constraints_violated(net_, *ev.a, z_);
         if (projected) {
             project_preview(net_, *ev.a, z_, ev.zc);
-            if (p_.jump_ok && !p_.jump_ok(*ev.a, z_)) {
+            if (p_.jump_ok && !(*p_.jump_ok)(*ev.a, z_)) {
                 // a jump beyond the allowance: decided here at a run start / source step (impulses in the conducting
                 // direction), not admissible during a run (ST_JUMP, its verdicts with the impulses: the jump an instant
                 // needs, reported by the projection)
@@ -270,7 +270,7 @@ public:
                 if (!flows_) flows_.emplace();
                 auto it = flows_->find(key);
                 if (it == flows_->end()) it = flows_->emplace(key, p_.cache->precise_rows(*ev.a)).first;
-                physical_verdicts(p_, key, it->second.first, it->second.second, ev);
+                physical_verdicts(p_, key, *it->second.first, *it->second.second, ev);
             } else {
                 pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key,
                               res && !res->empty() ? res->data() : nullptr, ev.sign, ev.level, ev.exit);
@@ -631,7 +631,7 @@ private:
     InstantProblem& p_;
     const CompiledNet& net_;
     const double* z_;
-    std::optional<std::unordered_map<ConfigKey, std::pair<QMatrix, QMatrix>, ConfigKeyHash>> flows_;
+    std::optional<std::unordered_map<ConfigKey, PreciseRows, ConfigKeyHash>> flows_;
     std::unordered_map<MemoKey, Evaluation, MemoKeyHash> memo_;
 };
 

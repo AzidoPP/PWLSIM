@@ -27,8 +27,6 @@ struct ResolutionPolicy {
 };
 
 struct EventCrossing {
-    std::vector<qreal> precise_z;
-    std::vector<qreal> precise_zlo;
     std::vector<double> z;
     std::vector<double> zlo;
     std::vector<double> dz;
@@ -36,6 +34,8 @@ struct EventCrossing {
     std::vector<uint8_t> armed;
     std::vector<int32_t> path_hi;
     int32_t bracketed_guard = -1;
+    std::vector<qreal> precise_z;
+    std::vector<qreal> precise_zlo;
 };
 
 struct PreciseGuardPoint {
@@ -46,7 +46,7 @@ struct PreciseGuardPoint {
 class PreciseGuardSearch {
 public:
     PreciseGuardSearch(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
-                       const std::vector<TriggerDef>& triggers,
+                       const std::vector<TriggerDef>& triggers, bool near_ideal,
                        const double* tolc, const double* cap);
     PreciseGuardPoint point(std::vector<qreal> z) const;
     void unresolved(const EventCrossing& event, double limit, std::vector<int32_t>& contacts) const;
@@ -54,9 +54,17 @@ public:
                   std::vector<uint8_t>& armed, PreciseGuardPoint& left,
                   std::vector<int32_t>& path, EventCrossing& event) const;
 private:
-    PreciseGuardPoint advance(const PreciseGuardPoint& left, int32_t level) const;
+    PreciseGuardPoint advance(const std::vector<qreal>& state, int32_t level) const;
+    void prepare_flow_bounds() const;
+    bool maximum_can_cross(const PreciseGuardPoint& left, const PreciseGuardPoint& right,
+                           int32_t level, const uint8_t* suppressed,
+                           const std::vector<uint8_t>& armed) const;
+    mutable std::vector<double> flow_bound_;
+    mutable double generator_norm_ = 0.;
+    double arithmetic_unit_ = 0.;
     const Dyn& dyn_;
     QMatrix guards_, slopes_;
+    std::vector<std::vector<int32_t>> guard_columns_, slope_columns_;
     std::vector<uint8_t> current_guard_;
     double guard_roundoff_ = 0;
     const double* tolc_;

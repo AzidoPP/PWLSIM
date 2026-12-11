@@ -61,7 +61,7 @@ struct InstantProblem {
     bool exact = false;          // an exact state (run start): every pair starts at the resolution 'exact'
     bool active = false;         // active elements present: non-uniqueness checks
     // during a run: can the constraints of a be enforced at z without a state jump (strict projection test)?
-    std::function<bool(const Alg&, const double*)> jump_ok;
+    const std::function<bool(const Alg&, const double*)>* jump_ok = nullptr;
     InstantStats* stats = nullptr;
 };
 

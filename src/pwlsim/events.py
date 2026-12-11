@@ -1,4 +1,5 @@
 from .kernels import dyadic_bits, expm_e, near_ideal_knee
+from decimal import localcontext
 import math
 import numpy as np
 from .constants import (EV_DOFF, EV_IRR, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
@@ -63,7 +64,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
     z = z_a
     completed = 0
 
-    current_guard = (a.ev_kind == EV_DOFF) | (a.ev_kind == EV_IRR)
+    current_guard = options.near_ideal & ((a.ev_kind == EV_DOFF) | (a.ev_kind == EV_IRR))
     noise = _stiff_guard_roundoff(trajectory, d)
 
     def sample(state):
@@ -76,6 +77,39 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
         crossed = np.where(armed, g >= 0, g > UNARMED_THRESHOLD_FACTOR * tolerance)
         return crossed if supp is None else crossed & (armed | ~supp)
 
+    flow_bound = None
+
+    def maximum_can_cross(state, observation, level, candidates):
+        nonlocal flow_bound
+        flow = trajectory.flow
+        if flow_bound is None:
+            # Each t in [0, h_l] is a sum of optional finer dyadic times
+            # and a residual at most h_L.
+            identity = np.eye(len(state))
+            envelope = np.empty(L + 1)
+            inflation = 1 + (len(state) + 2) * MACHINE_EPSILON
+            norm_m = np.linalg.norm(np.asarray(flow.M, dtype=float), 1) * inflation
+            envelope[L] = math.exp(math.ldexp(norm_m * d.h, -L))
+            for j in range(L, 0, -1):
+                norm = np.linalg.norm(identity + d.E[j], 1) * inflation
+                envelope[j - 1] = envelope[j] * max(1., norm) * inflation
+            flow_bound = envelope, norm_m, flow.guard_abs.max(axis=1)
+        envelope, norm_m, row_norm = flow_bound
+        with localcontext() as context:
+            context.prec = flow.precision
+            field = flow.M @ state
+            curvature = float(sum(abs(flow.M @ field)))
+        g, slope, _, uncertainty = observation
+        dt = math.ldexp(d.h, -level)
+        mag = np.abs(np.asarray(state, dtype=float)).sum()
+        arithmetic = (2 * len(state) + 2) * 10. ** (1 - flow.precision)
+        curvature += arithmetic * norm_m ** 2 * mag
+        slope_error = arithmetic * row_norm * norm_m * mag
+        # Taylor remainder uses z''(t) = exp(M t) M^2 z(0).
+        upper = g + uncertainty + dt * (np.maximum(0., slope + slope_error)
+                                        + .5 * dt * envelope[level] * curvature * row_norm)
+        return (candidates & ~(upper < 0.)).any()
+
     def search(left, left_sample, right, right_sample, level, tick):
         nonlocal armed
         gr, dr, tr, uncertainty = right_sample
@@ -86,7 +120,8 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
         maximum = (dl > 0) & (dr < 0)
         if supp is not None:
             maximum &= armed | ~supp
-        hump = options.hump and maximum.any()
+        hump = (options.hump and maximum.any() and
+                maximum_can_cross(left, left_sample, level, maximum))
         if (crossed.any() or hump) and level < L:
             child = level + 1
             mid = trajectory.step(left, child)

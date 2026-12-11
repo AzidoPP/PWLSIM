@@ -51,8 +51,42 @@ def _physical_matrix(net, matrix, replaced):
     return g
 
 
+def _has_voltage_loop(net, matrix):
+    """A cycle of ideal voltage equations sums to an exact zero row in the physical matrix."""
+    nn = net.nn
+    rows = matrix[nn:]
+    candidates = ~np.any(rows[:, nn:], axis=1)
+    tail = getattr(net, 'G0_tail', None)
+    if tail is not None:
+        candidates &= ~np.any(tail[nn:], axis=1)
+    parent = list(range(nn + 1))
+
+    def root(node):
+        while parent[node] != node:
+            node = parent[node]
+        return node
+
+    for row in rows[candidates, :nn]:
+        ends = np.flatnonzero(row)
+        if len(ends) > 2:
+            continue
+        if not len(ends):
+            return True
+        a = ends[0]
+        b = ends[1] if len(ends) == 2 else nn
+        if abs(row[a]) != 1 or (b != nn and row[b] != -row[a]):
+            continue
+        a, b = root(a), root(b)
+        if a == b:
+            return True
+        parent[a] = b
+    return False
+
+
 def certified_solve(net, matrix, rhs):
     """Solve a rejected LU system only if its physical MNA matrix has a certified inverse."""
+    if _has_voltage_loop(net, matrix):
+        return None, 0.0
     _, dr, dc = equilibrate(matrix)
     if dr is None:
         return None, 0.0
@@ -93,7 +127,9 @@ class PreciseFlow:
             rhs = np.hstack((sx, su))
             replaced = []
             if algebraic.cons_x is not None:
-                matrix, rhs, constraints = _reduce(net, matrix, rhs, key)
+                switches = tuple(key[:net.nsw + net.nd])
+                structure = net.sd_cache.get(switches, {}).get('struct')
+                matrix, rhs, constraints = _reduce(net, matrix, rhs, key, structure)
                 replaced = constraints[3]
             g = _physical_matrix(net, matrix, replaced)
             w = _solve(g, _decimal(rhs))
@@ -130,15 +166,6 @@ class PreciseFlow:
             self.guard_slopes = self.guards @ self.M
             self.nbytes = self.guard_abs.nbytes + sum(x.nbytes + sum(map(sys.getsizeof, x.flat))
                               for x in (self.M, self.Y, self.Ydi, self.Ydv, self.guards, self.guard_slopes))
-
-    def diode_values(self, state, order=0):
-        """Physical current and voltage margin (or their time derivatives) at a state."""
-        with localcontext() as context:
-            context.prec = self.precision
-            z = _state(state)
-            for _ in range(order):
-                z = self.M @ z
-            return self.Ydi @ z, self.Ydv @ z
 
     def _level_rows(self, h, depth):
         """State rows of each dyadic E, finest first, in the caller's Decimal context."""
@@ -183,26 +210,6 @@ class PreciseFlow:
             context.prec = self.precision
             return _Trajectory(self, state, algebraic.manifold(), self._dyadic_rows(h, depth))
 
-    def guard_levels(self, algebraic, h, depth):
-        """Rows mapping an interval's initial state to guard values and slopes at each dyadic time."""
-        with localcontext() as context:
-            context.prec = self.precision
-            c = self.guards
-            projection = algebraic.manifold()
-            if projection is not None:
-                z, k = map(_decimal, projection)
-                c = c - (c @ z) @ k
-            g = len(c)
-            rows = np.vstack((c, c @ self.M))
-            table = np.empty((depth + 1,) + rows.shape)
-            for j, e in enumerate(self._dyadic_rows(h, depth)):
-                observed = rows + rows[:, :self.state_count] @ e
-                if projection is not None:
-                    observed -= (observed @ z) @ k
-                table[j] = observed
-            return table[:, :g], table[:, g:]
-
-
 class _Trajectory:
     """Dyadic propagation and guard observation without rounding the boundary state."""
 
@@ -215,7 +222,7 @@ class _Trajectory:
     def step(self, state, level):
         with localcontext() as context:
             context.prec = self.flow.precision
-            z = _state(state)
+            z = state.copy()
             if self.projection is not None:
                 p, k = self.projection
                 z -= p @ (k @ z)
@@ -228,6 +235,5 @@ class _Trajectory:
     def observe(self, state):
         with localcontext() as context:
             context.prec = self.flow.precision
-            z = _state(state)
-            return (np.asarray(self.flow.guards @ z, dtype=float),
-                    np.asarray(self.flow.guard_slopes @ z, dtype=float))
+            return (np.asarray(self.flow.guards @ state, dtype=float),
+                    np.asarray(self.flow.guard_slopes @ state, dtype=float))

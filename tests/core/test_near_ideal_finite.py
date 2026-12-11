@@ -8,8 +8,7 @@ from tests.repro.near_ideal import BACKENDS, pump_reference
 
 
 def _close(actual, expected, scale, label):
-    # Compare on the physical scale of the observable. Each trajectory composes a
-    # handful of small modal solves, root refinements, and dot products in binary64.
+    # Require 44 bits of accuracy on the physical scale, including sums across pieces.
     bound = 256 * math.ulp(scale)
     assert abs(actual - float(expected)) <= bound, (label, actual, float(expected), bound)
 

@@ -126,7 +126,7 @@ def dll_path_used():
 
 def main():
     lib = _load_core()
-    assert lib.pwl_abi_version() == 8      # the interface of c_api.h this tree binds
+    assert lib.pwl_abi_version() == 7      # the interface of c_api.h this tree binds
     blas_path = _find_openblas_dll()
     _assert_ok(lib, lib.pwl_init_blas(blas_path.encode("utf-8")))
     print(f"Loaded {os.path.basename(dll_path_used())} cleanly" + (" without MinGW on PATH." if os.name == "nt" else "."))

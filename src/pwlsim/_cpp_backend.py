@@ -15,7 +15,7 @@ _KIND_TO_CODE = {
     'E': 0, 'G': 1,                       # controlled sources: voltage- / current-defined source branches
 }
 _XKIND_TO_CODE = {'C': 0, 'CQ': 1, 'L': 2, 'Dq': 3, 'B': 4, 'H': 5, 'G': 6}
-_ABI = 8                                 # the core interface this binding is written for (pwl_abi_version)
+_ABI = 7                                 # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -83,7 +83,6 @@ class PwlNetDesc(ctypes.Structure):
         ('num_triggers', ctypes.c_int32),
 
         ('G0', c_dptr),
-        ('G0_tail', c_dptr),
         ('Sx0', c_dptr),
         ('Su0', c_dptr),
         ('rowV0', c_u8p),
@@ -381,6 +380,10 @@ def get_lib():
         if lib.pwl_abi_version() != _ABI:
             raise RuntimeError('C++ core library %s has interface version %d, this binding needs %d: rebuild it '
                                '(build.ps1 / build.sh)' % (path, lib.pwl_abi_version(), _ABI))
+        for symbol in ('pwl_engine_create_with_conductance_tail', 'pwl_result_precise_durations',
+                       'pwl_result_precise_start'):
+            if not hasattr(lib, symbol):
+                raise RuntimeError(f'C++ core library {path} lacks {symbol}: rebuild it (build.ps1 / build.sh)')
         _bind_signatures(lib)
         blas_path = _find_openblas_dll()
         rc = lib.pwl_init_blas(blas_path.encode('utf-8'))
@@ -407,6 +410,8 @@ def _bind_signatures(lib) -> None:
 
     lib.pwl_engine_create.argtypes = [ctypes.POINTER(PwlNetDesc), c_voidp]
     lib.pwl_engine_create.restype = c_voidp
+    lib.pwl_engine_create_with_conductance_tail.argtypes = [ctypes.POINTER(PwlNetDesc), c_voidp, c_dptr]
+    lib.pwl_engine_create_with_conductance_tail.restype = c_voidp
     lib.pwl_engine_clone_shared.argtypes = [c_voidp]
     lib.pwl_engine_clone_shared.restype = c_voidp
     lib.pwl_engine_destroy.argtypes = [c_voidp]
@@ -787,8 +792,6 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
     desc.num_triggers = len(trgs)
 
     desc.G0 = arr_f64(net.G0)
-    if net.G0_tail is not None:
-        desc.G0_tail = arr_f64(net.G0_tail)
     desc.Sx0 = arr_f64(net.Sx0)
     desc.Su0 = arr_f64(net.Su0)
     desc.rowV0 = arr_u8(net.rowV0)
@@ -1946,7 +1949,14 @@ class CppEngine:
                 donor = self.handle
             elif self.factor_donor is not None and self.factor_donor.handle is not None:
                 donor = self.factor_donor.handle
-            new_h = lib.pwl_engine_create(ctypes.byref(desc), donor)
+            tail_ptr = None
+            if net.G0_tail is not None:
+                tail = np.ascontiguousarray(net.G0_tail, dtype=np.float64)
+                if tail.shape != (net.dim, net.dim):
+                    raise ValueError('G0_tail must have the same shape as G0')
+                if tail.size:
+                    tail_ptr = tail.ctypes.data_as(c_dptr)
+            new_h = lib.pwl_engine_create_with_conductance_tail(ctypes.byref(desc), donor, tail_ptr)
             if not new_h:
                 msg = lib.pwl_last_error_message().decode('utf-8', errors='replace')
                 raise RuntimeError(f'pwl_engine_create failed: {msg}')

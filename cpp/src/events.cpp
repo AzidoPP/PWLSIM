@@ -340,7 +340,7 @@ ConfigKey resolve_configuration(
     p.allow_jump = policy.allow_jump;
     p.exact = policy.exact;
     p.active = policy.active;
-    p.jump_ok = policy.jump_ok;
+    if (policy.jump_ok) p.jump_ok = &policy.jump_ok;
     InstantStats local;
     p.stats = policy.lcp_stats ? policy.lcp_stats : &local;
     return solve_instant(p, z, start_key);

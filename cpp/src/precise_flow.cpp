@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
+#include <numeric>
 #include <utility>
 
 namespace pwlsim {
@@ -67,6 +68,34 @@ QMatrix physical_matrix(const CompiledNet& net, const Matrix& G, const std::vect
     return g;
 }
 
+// A cycle of ideal voltage equations sums to an exact zero row in the physical matrix.
+bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
+    std::vector<int32_t> parent(net.nn + 1);
+    std::iota(parent.begin(), parent.end(), 0);
+    auto root = [&](int32_t node) {
+        while (parent[node] != node) node = parent[node];
+        return node;
+    };
+    for (int32_t row = net.nn; row < G.rows; ++row) {
+        const double* r = G.row(row);
+        int32_t pos = net.nn, neg = net.nn;
+        bool voltage = true;
+        for (int32_t j = 0; j < G.cols; ++j) {
+            if (!net.G0_tail.data.empty() && net.G0_tail(row, j) != 0) { voltage = false; break; }
+            if (r[j] == 0) continue;
+            if (j < net.nn && r[j] == 1 && pos == net.nn) pos = j;
+            else if (j < net.nn && r[j] == -1 && neg == net.nn) neg = j;
+            else { voltage = false; break; }
+        }
+        if (!voltage) continue;
+        pos = root(pos);
+        neg = root(neg);
+        if (pos == neg) return true;
+        parent[pos] = neg;
+    }
+    return false;
+}
+
 } // namespace
 
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
@@ -78,7 +107,7 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
         const int32_t r = net.sw_rows[j];
         finite_resistance = net.sw_def[j * 2 + key[j]] != 0 && G(r, r) != 0;
     }
-    if (!finite_resistance) return false;
+    if (!finite_resistance || has_voltage_loop(net, G)) return false;
     Matrix scaled;
     std::vector<double> dr, dc;
     if (!equilibrate(G, scaled, dr, dc)) return false;

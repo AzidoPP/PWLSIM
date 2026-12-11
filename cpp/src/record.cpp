@@ -197,12 +197,12 @@ const QMatrix& FactoredPiece::ensure_qflow_locked() const {
             }
         }
         const bool has_storage = !(alg->cons.valid && alg->cons.x.rows > 0);
-        if (precise_M) {
+        if (precise) {
             for (int32_t i = 0; i < na; ++i) {
-                const qreal* row = precise_M->row(bf.active[i]);
+                const qreal* row = precise->M->row(bf.active[i]);
                 const qreal scale = bf.scale[i];
                 qreal forcing = 0;
-                for (int32_t j = 0; j < N; ++j) forcing += row[j] * (precise_start.empty() ? qreal(za[j]) : precise_start[j]);
+                for (int32_t j = 0; j < N; ++j) forcing += row[j] * (precise->start.empty() ? qreal(za[j]) : precise->start[j]);
                 for (int32_t j = 0; j < na; ++j)
                     qflow_(i, j) = row[bf.active[j]] * bf.scale[j] / scale;
                 qflow_(i, na) = forcing / scale;
@@ -525,21 +525,21 @@ double FactoredPiece::precise_integral(const qreal* row, double dt) const {
     const auto& mean = partial.empty() ? ensure_refined_mean_locked() : partial;
     const auto& bf = alg->get_balanced_flow();
     qreal avg = 0;
-    for (int32_t j = 0; j < alg->M.rows; ++j) avg += row[j] * (precise_start.empty() ? qreal(za[j]) : precise_start[j]);
+    for (int32_t j = 0; j < alg->M.rows; ++j) avg += row[j] * (precise->start.empty() ? qreal(za[j]) : precise->start[j]);
     for (size_t i = 0; i < bf.active.size(); ++i) avg += row[bf.active[i]] * bf.scale[i] * mean[i];
     return static_cast<double>(avg * dt);
 }
 
 double FactoredPiece::precise_output(int32_t id) const {
-    return precise_integral(precise_Y->row(id), duration());
+    return precise_integral(precise->Y->row(id), duration());
 }
 
 std::vector<qreal> FactoredPiece::precise_row(const double* coef, double c0) const {
     std::vector<qreal> row(alg->M.rows, qreal(0));
     row[net->n + net->ic] = c0;
-    for (int32_t i = 0; i < precise_Y->rows; ++i) {
+    for (int32_t i = 0; i < precise->Y->rows; ++i) {
         if (coef[i] == 0.0) continue;
-        for (int32_t j = 0; j < precise_Y->cols; ++j) row[j] += coef[i] * (*precise_Y)(i, j);
+        for (int32_t j = 0; j < precise->Y->cols; ++j) row[j] += coef[i] * (*precise->Y)(i, j);
     }
     return row;
 }
@@ -558,30 +558,30 @@ double FactoredPiece::precise_product(const qreal* a, const qreal* b) const {
         const qreal* constant = constant_a ? a : b;
         qreal value = 0;
         for (int32_t j = 0; j < alg->M.rows; ++j)
-            value += constant[j] * (precise_start.empty() ? qreal(za[j]) : precise_start[j]);
+            value += constant[j] * (precise->start.empty() ? qreal(za[j]) : precise->start[j]);
         return static_cast<double>(value) * precise_integral(constant_a ? b : a, duration());
     }
     std::lock_guard<std::mutex> lock(mtx_);
-    if (physical_gramian_.rows == 0) {
-        if (precise_start.empty()) {
+    if (precise->gramian.rows == 0) {
+        if (precise->start.empty()) {
             std::vector<qreal> initial(za.begin(), za.end());
-            physical_gramian_ = precise_gramian(*precise_M, initial, duration());
+            precise->gramian = precise_gramian(*precise->M, initial, duration());
         } else {
-            physical_gramian_ = precise_gramian(*precise_M, precise_start, duration());
+            precise->gramian = precise_gramian(*precise->M, precise->start, duration());
         }
     }
     qreal integral = 0;
-    for (int32_t j = 0; j < physical_gramian_.cols; ++j) {
+    for (int32_t j = 0; j < precise->gramian.cols; ++j) {
         if (b[j] == 0) continue;
         qreal projected = 0;
-        for (int32_t i = 0; i < physical_gramian_.rows; ++i) projected += a[i] * physical_gramian_(i, j);
+        for (int32_t i = 0; i < precise->gramian.rows; ++i) projected += a[i] * precise->gramian(i, j);
         integral += b[j] * projected;
     }
     return static_cast<double>(integral * duration());
 }
 
 double FactoredPiece::precise_output_product(int32_t a, int32_t b) const {
-    return precise_product(precise_Y->row(a), precise_Y->row(b));
+    return precise_product(precise->Y->row(a), precise->Y->row(b));
 }
 
 double FactoredPiece::precise_expr_product(const double* a, double a0, const double* b, double b0) const {
@@ -596,7 +596,7 @@ double FactoredPiece::lin_one(const double* row_N) const {
 }
 
 void FactoredPiece::lin_many(const Matrix& rows, std::vector<double>& out) const {
-    if (precise_Y && (&rows == &alg->Y || &rows == &alg->Ydi)) {
+    if (precise && (&rows == &alg->Y || &rows == &alg->Ydi)) {
         out.resize(rows.rows);
         for (int32_t i = 0; i < rows.rows; ++i)
             out[i] = precise_output(&rows == &alg->Y ? i : net->swl_irow[net->nsw + i]);
@@ -618,7 +618,7 @@ void FactoredPiece::lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vec
     if (nrows <= 0 || dur <= 0.0) return;
 
     const int32_t N = alg->M.rows;
-    if (precise_M) {
+    if (precise) {
         for (int32_t i = 0; i < nrows; ++i) {
             const double* rp = rows_ptr + static_cast<size_t>(i) * N;
             std::vector<qreal> row(rp, rp + N);
@@ -719,7 +719,7 @@ void FactoredPiece::quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::v
         for (int32_t k = 0; k < Ya.rows; ++k) out[k] = sliding_quad(Ya.row(k), Yb_or_null ? Yb_or_null->row(k) : nullptr);
         return;
     }
-    if (precise_M) {
+    if (precise) {
         out.resize(Ya.rows);
         for (int32_t i = 0; i < Ya.rows; ++i) {
             if (&Ya == &alg->Y && (!Yb_or_null || Yb_or_null == &Ya)) {
@@ -848,7 +848,7 @@ void FactoredPiece::quad_many_indexed(
             out[k] = sliding_quad(Y.row(rows_a[k]), rows_b_or_null ? Y.row(rows_b_or_null[k]) : nullptr);
         return;
     }
-    if (precise_Y && &Y == &alg->Y) {
+    if (precise && &Y == &alg->Y) {
         out.resize(nrows);
         for (int32_t i = 0; i < nrows; ++i)
             out[i] = precise_output_product(rows_a[i], rows_b_or_null ? rows_b_or_null[i] : rows_a[i]);
@@ -1255,7 +1255,7 @@ void Recorder::on_piece(
     const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
     double t_a, double t_b, const double* z_a, const double* z_b,
     const double* Zg_or_null, int32_t ksteps,
-    const std::vector<int32_t>& path, std::vector<qreal> precise_start) {
+    const std::vector<int32_t>& path, std::vector<qreal>&& precise_start) {
     int32_t cl = canonical_peaks ? (d->precise_M ? d->L : cache->options().levels) : 0;
     int32_t cc = canonical_peaks ? cache->options().chunk : 0;
     // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
@@ -1264,17 +1264,18 @@ void Recorder::on_piece(
                                              t_a, t_b, z_a, z_b, d->h, canonical_peaks, cl, cc);
     p->dyn_weak = d;
     if (d->precise_M) {
-        p->precise_start = std::move(precise_start);
-        p->precise_M = d->precise_M;
-        p->precise_Y = d->precise_Y;
+        p->precise = std::make_unique<FactoredPiece::PreciseRecord>();
+        p->precise->start = std::move(precise_start);
+        p->precise->M = d->precise_M;
+        p->precise->Y = d->precise_Y;
         qreal steps = ksteps;
         for (int32_t level : path) steps += std::ldexp(1.0, -level);
-        p->local_duration = static_cast<double>(steps * d->h);
+        p->precise->duration = static_cast<double>(steps * d->h);
     }
     pieces.push_back(p);
 
     for (auto& kv : irr_) {
-        kv.second.charge += p->precise_Y ? p->precise_output(net->swl_irow[net->nsw + kv.first])
+        kv.second.charge += p->precise ? p->precise_output(net->swl_irow[net->nsw + kv.first])
                                          : p->lin_one(a->Ydi.row(kv.first));
     }
 

@@ -31,7 +31,7 @@ public:
                   int32_t canon_chunk = 0);
 
     int32_t aid() const noexcept { return alg ? alg->id : -1; }
-    double duration() const noexcept { return local_duration >= 0.0 ? local_duration : tb - ta; }
+    double duration() const noexcept { return precise ? precise->duration : tb - ta; }
 
     double lin_one(const double* row_N) const;
     void lin_many(const Matrix& rows, std::vector<double>& out) const;
@@ -59,9 +59,13 @@ public:
     mutable std::weak_ptr<const Dyn> dyn_weak;     // the cache's propagator, while the cache keeps it
     double ta = 0.0;
     double tb = 0.0;
-    double local_duration = -1.0;
-    std::shared_ptr<const QMatrix> precise_M, precise_Y;
-    std::vector<qreal> precise_start;
+    struct PreciseRecord {
+        double duration;
+        std::vector<qreal> start;
+        std::shared_ptr<const QMatrix> M, Y;
+        QMatrix gramian;
+    };
+    std::unique_ptr<PreciseRecord> precise;
     double precise_expression(const double* coef, double c0, double dt) const;
     double precise_output(int32_t row) const;
     double precise_output_product(int32_t a, int32_t b) const;
@@ -143,7 +147,6 @@ private:
     double precise_integral(const qreal* row, double dt) const;
     std::vector<qreal> precise_row(const double* coef, double c0) const;
     double precise_product(const qreal* a, const qreal* b) const;
-    mutable QMatrix physical_gramian_;
     const QMatrix& ensure_qflow_locked() const;
     const std::vector<qreal>& ensure_refined_mean_locked() const;
     std::shared_ptr<const RotatedEntry> get_rotated_entry_locked(const double* obs_row, int32_t k, bool refined) const;
@@ -221,7 +224,7 @@ public:
     void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
                   double t_a, double t_b, const double* z_a, const double* z_b,
                   const double* Zg_or_null, int32_t ksteps,
-                  const std::vector<int32_t>& path, std::vector<qreal> precise_start) override;
+                  const std::vector<int32_t>& path, std::vector<qreal>&& precise_start) override;
 
     void on_event(double t, bool is_gate, const std::shared_ptr<const Alg>& a_old,
                   const ConfigKey& key_old, const ConfigKey& key_new, const double* z,

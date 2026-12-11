@@ -7,20 +7,23 @@
 namespace pwlsim {
 
 PreciseGuardSearch::PreciseGuardSearch(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
-                       const std::vector<TriggerDef>& triggers,
+                                       const std::vector<TriggerDef>& triggers, bool near_ideal,
                                        const double* tolc, const double* cap)
     : dyn_(dyn), guards_(alg.Cev.rows, net.N), slopes_(alg.Cev.rows, net.N), tolc_(tolc), cap_(cap) {
     current_guard_.resize(guards_.rows);
+    guard_columns_.resize(guards_.rows);
+    slope_columns_.resize(guards_.rows);
 #if defined(__SIZEOF_FLOAT128__) && !defined(_MSC_VER)
     constexpr int digits = __FLT128_MANT_DIG__;
 #else
     constexpr int digits = std::numeric_limits<qreal>::digits;
 #endif
-    guard_roundoff_ = std::ldexp(static_cast<double>(guards_.cols), 1 - digits) *
+    arithmetic_unit_ = std::ldexp(1., 1 - digits);
+    guard_roundoff_ = guards_.cols * arithmetic_unit_ *
                       std::max({1., dyn_.normM * dyn_.h, static_cast<double>(dyn_.L)});
     for (int32_t i = 0; i < guards_.rows; ++i) {
         const int32_t kind = alg.ev_kind[i], el = alg.ev_el[i];
-        current_guard_[i] = kind == EV_DOFF || kind == EV_IRR;
+        current_guard_[i] = near_ideal && (kind == EV_DOFF || kind == EV_IRR);
         auto* row = guards_.row(i);
         std::copy_n(alg.Cev.row(i), net.N, row);
         if (kind == EV_TRIG) {
@@ -44,6 +47,10 @@ PreciseGuardSearch::PreciseGuardSearch(const CompiledNet& net, const Alg& alg, c
             if (row[k] == 0) continue;
             for (int32_t c = 0; c < net.N; ++c) slopes_(i, c) += row[k] * (*dyn.precise_M)(k, c);
         }
+        for (int32_t c = 0; c < net.N; ++c) {
+            if (row[c] != 0) guard_columns_[i].push_back(c);
+            if (slopes_(i, c) != 0) slope_columns_[i].push_back(c);
+        }
     }
 }
 
@@ -56,12 +63,12 @@ PreciseGuardPoint PreciseGuardSearch::point(std::vector<qreal> z) const {
     p.tolerance.resize(guards_.rows);
     for (int32_t i = 0; i < guards_.rows; ++i) {
         qreal value = 0, slope = 0, scale = 0;
-        for (int32_t c = 0; c < guards_.cols; ++c) {
+        for (int32_t c : guard_columns_[i]) {
             const qreal term = guards_(i, c) * p.z[c];
             value += term;
             scale += qabs(term);
-            slope += slopes_(i, c) * p.z[c];
         }
+        for (int32_t c : slope_columns_[i]) slope += slopes_(i, c) * p.z[c];
         p.value[i] = static_cast<double>(value);
         p.slope[i] = static_cast<double>(slope);
         p.scale[i] = static_cast<double>(scale);
@@ -70,12 +77,12 @@ PreciseGuardPoint PreciseGuardSearch::point(std::vector<qreal> z) const {
     return p;
 }
 
-PreciseGuardPoint PreciseGuardSearch::advance(const PreciseGuardPoint& left, int32_t level) const {
+PreciseGuardPoint PreciseGuardSearch::advance(const std::vector<qreal>& state, int32_t level) const {
     const auto& e = dyn_.precise_E[level];
-    auto z = left.z;
+    auto z = state;
     for (int32_t i = 0; i < e.rows; ++i) {
         qreal inc = 0;
-        for (int32_t c = 0; c < e.cols; ++c) inc += e(i, c) * left.z[c];
+        for (int32_t c = 0; c < e.cols; ++c) inc += e(i, c) * state[c];
         z[i] += inc;
     }
     return point(std::move(z));
@@ -100,12 +107,12 @@ void PreciseGuardSearch::unresolved(const EventCrossing& event, double limit,
             const int32_t level = std::min(j, dyn_.L);
             const double step = std::ldexp(dyn_.h, -level);
             if (elapsed + step > limit) break;
-            auto right = advance(left, level);
+            auto right = advance(left.z, level);
             if (right.value[i] > uncertainty) break;
             if (right.slope[i] <= 0) {
                 bool resolved = false;
                 for (int32_t mid = level + 1; mid <= dyn_.L; ++mid) {
-                    auto probe = advance(left, mid);
+                    auto probe = advance(left.z, mid);
                     if (probe.value[i] > uncertainty) { resolved = true; break; }
                     if (probe.slope[i] > 0) left = std::move(probe);
                 }
@@ -118,10 +125,82 @@ void PreciseGuardSearch::unresolved(const EventCrossing& event, double limit,
     }
 }
 
+void PreciseGuardSearch::prepare_flow_bounds() const {
+    if (!flow_bound_.empty()) return;
+    const int32_t n = guards_.cols;
+    const double inflation = 1. + (n + 2) * MACHINE_EPSILON;
+    const auto& m = *dyn_.precise_M;
+    for (int32_t c = 0; c < n; ++c) {
+        double col = 0.;
+        for (int32_t r = 0; r < m.rows; ++r) col += static_cast<double>(qabs(m(r, c)));
+        generator_norm_ = std::max(generator_norm_, col * inflation);
+    }
+    flow_bound_.resize(dyn_.L + 1);
+    flow_bound_.back() = std::exp(std::ldexp(generator_norm_ * dyn_.h, -dyn_.L));
+    // Each finer dyadic step is optional in the expansion of the local time.
+    for (int32_t j = dyn_.L; j > 0; --j) {
+        const auto& e = dyn_.precise_E[j];
+        double norm = 1.;
+        for (int32_t c = 0; c < n; ++c) {
+            double col = c >= e.rows ? 1. : 0.;
+            for (int32_t r = 0; r < e.rows; ++r)
+                col += static_cast<double>(qabs(e(r, c) + (r == c ? qreal(1) : qreal(0))));
+            norm = std::max(norm, col * inflation);
+        }
+        flow_bound_[j - 1] = flow_bound_[j] * norm * inflation;
+    }
+}
+
+bool PreciseGuardSearch::maximum_can_cross(const PreciseGuardPoint& left, const PreciseGuardPoint& right,
+                                            int32_t level, const uint8_t* suppressed,
+                                            const std::vector<uint8_t>& armed) const {
+    prepare_flow_bounds();
+    const auto& m = *dyn_.precise_M;
+    const int32_t n = m.cols;
+    std::vector<qreal> field(n, 0);
+    double magnitude = 0.;
+    for (int32_t i = 0; i < n; ++i) magnitude += static_cast<double>(qabs(left.z[i]));
+    for (int32_t i = 0; i < m.rows; ++i)
+        for (int32_t j = 0; j < n; ++j) field[i] += m(i, j) * left.z[j];
+    double curvature = 0.;
+    for (int32_t i = 0; i < m.rows; ++i) {
+        qreal component = 0;
+        for (int32_t j = 0; j < n; ++j) component += m(i, j) * field[j];
+        curvature += static_cast<double>(qabs(component));
+    }
+    const double arithmetic = (2 * n + 2) * arithmetic_unit_;
+    const double norm = generator_norm_;
+    curvature += arithmetic * norm * norm * magnitude;
+    const double dt = std::ldexp(dyn_.h, -level);
+    for (int32_t i = 0; i < guards_.rows; ++i) {
+        if (left.slope[i] <= 0 || right.slope[i] >= 0 || (!armed[i] && suppressed && suppressed[i])) continue;
+        double row_norm = 0.;
+        for (int32_t j = 0; j < n; ++j) row_norm = std::max(row_norm, static_cast<double>(qabs(guards_(i, j))));
+        const double slope_error = arithmetic * row_norm * norm * magnitude;
+        // z''(t) = exp(M t) M^2 z(0) bounds the scalar Taylor remainder.
+        const double upper = left.value[i] + guard_roundoff_ * left.scale[i] +
+            dt * (std::max(0., left.slope[i] + slope_error) + .5 * dt * flow_bound_[level] * curvature * row_norm);
+        if (!(upper < 0.)) return true;
+    }
+    return false;
+}
+
 bool PreciseGuardSearch::interval(int32_t level, bool scan_left, bool hump, const uint8_t* suppressed,
                                   std::vector<uint8_t>& armed, PreciseGuardPoint& left,
                                   std::vector<int32_t>& path, EventCrossing& event) const {
-    auto right = advance(left, level);
+    if (scan_left && level < dyn_.L) {
+        // The opening scan visits both children unconditionally. Its parent's endpoint is
+        // needed only when neither child fires.
+        const auto origin = left.z;
+        const auto before = path.size();
+        if (interval(level + 1, true, hump, suppressed, armed, left, path, event)) return true;
+        if (interval(level + 1, false, hump, suppressed, armed, left, path, event)) return true;
+        left = advance(origin, level);
+        path.resize(before);
+        path.push_back(level);
+        return false;
+    }
+    auto right = advance(left.z, level);
     std::vector<uint8_t> crossed(armed.size());
     bool hit = false, extremum = false;
     for (int32_t i = 0; i < guards_.rows; ++i) {
@@ -132,9 +211,10 @@ bool PreciseGuardSearch::interval(int32_t level, bool scan_left, bool hump, cons
         extremum |= hump && (armed[i] || !suppressed || !suppressed[i]) &&
                     left.slope[i] > 0 && right.slope[i] < 0;
     }
-    if (level < dyn_.L && (scan_left || hit || extremum)) {
+    if (extremum && !hit) extremum = maximum_can_cross(left, right, level, suppressed, armed);
+    if (level < dyn_.L && (hit || extremum)) {
         const auto before = path.size();
-        if (interval(level + 1, scan_left, hump, suppressed, armed, left, path, event)) return true;
+        if (interval(level + 1, false, hump, suppressed, armed, left, path, event)) return true;
         if (interval(level + 1, false, hump, suppressed, armed, left, path, event)) return true;
         path.resize(before);
     } else if (hit) {

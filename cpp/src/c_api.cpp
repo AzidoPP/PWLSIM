@@ -138,7 +138,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 8;   // the interface of c_api.h; a binding checks it before any other call
+    return 7;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -721,6 +721,11 @@ void push_trigger_ids(const std::vector<pwlsim::TriggerDef>& triggers, int32_t t
 extern "C" {
 
 PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from) {
+    return pwl_engine_create_with_conductance_tail(desc, reuse_factors_from, nullptr);
+}
+
+PwlEngineHandle* pwl_engine_create_with_conductance_tail(
+    const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from, const double* conductance_tail) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_ENGINE_CREATE);
     if (!desc) {
         set_tls_error("Null PwlNetDesc");
@@ -743,7 +748,7 @@ PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle
 
         const int32_t ns = net->nsw + net->nd;
         net->G0 = mat_from_raw(desc->G0, net->dim, net->dim);
-        if (desc->G0_tail) net->G0_tail = mat_from_raw(desc->G0_tail, net->dim, net->dim);
+        if (conductance_tail && net->dim > 0) net->G0_tail = mat_from_raw(conductance_tail, net->dim, net->dim);
         net->Sx0 = mat_from_raw(desc->Sx0, net->dim, net->n);
         net->Su0 = mat_from_raw(desc->Su0, net->dim, net->m);
         if (desc->rowV0 && net->dim > 0) net->rowV0.assign(desc->rowV0, desc->rowV0 + net->dim);
@@ -2287,7 +2292,7 @@ int32_t pwl_result_sample_grid(
 int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out) {
     return wrap_res(res, [&]() -> int32_t {
         const auto& pieces = res->res->pieces;
-        for (size_t i = 0; i < pieces.size(); ++i) out[i] = pieces[i]->local_duration;
+        for (size_t i = 0; i < pieces.size(); ++i) out[i] = pieces[i]->precise ? pieces[i]->duration() : -1.0;
         return PWL_STATUS_OK;
     });
 }
@@ -2299,7 +2304,7 @@ int32_t pwl_result_precise_start(const PwlResultHandle* res, int32_t piece, doub
             throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "invalid precise start destination or piece index");
         const auto& p = *pieces[piece];
         for (size_t j = 0; j < p.za.size(); ++j) {
-            pwlsim::qreal value = p.precise_start.empty() ? pwlsim::qreal(p.za[j]) : p.precise_start[j];
+            pwlsim::qreal value = (!p.precise || p.precise->start.empty()) ? pwlsim::qreal(p.za[j]) : p.precise->start[j];
             // Normalize small coordinates before splitting, so even their low words remain representable.
             int32_t exponent = 0;
             while (value != 0 && pwlsim::qabs(value) < 0x1p-500) {

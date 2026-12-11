@@ -796,6 +796,7 @@ static int certify_scan(const Alg& a, const Dyn& d, int32_t n, int32_t N, int32_
 // ============================================================================
 // Interval Propagation (Scan + Binary Exponentiation Fast Path)
 // ============================================================================
+template<bool precise>
 static std::pair<double, bool> propagate_interval(
     const CompiledNet& net, const std::vector<TriggerDef>& triggers,
     const RunOptions& opts,
@@ -807,7 +808,7 @@ static std::pair<double, bool> propagate_interval(
     const std::shared_ptr<const Alg>& alg_ptr,
     const std::shared_ptr<const Dyn>& dyn_ptr,
     double t_a,
-    std::vector<double>& z_io,
+    const std::vector<double>& z_a, std::vector<double>& z_end,
     double t_b,
     Matrix* Jz,
     RecorderSink* rec,
@@ -824,7 +825,7 @@ static std::pair<double, bool> propagate_interval(
     timers::Scoped tm_pi(timers::PI_START);
     interval_state.has_armed_end = false;
     ev_out.precise_z.clear();
-    if (!interval_state.precise_endpoint.empty() && (d.precise_E.empty() || interval_state.rounded_endpoint != z_io)) {
+    if (!interval_state.precise_endpoint.empty() && (!precise || interval_state.rounded_endpoint != z_a)) {
         interval_state.precise_endpoint.clear();
         interval_state.rounded_endpoint.clear();
     }
@@ -842,6 +843,7 @@ static std::pair<double, bool> propagate_interval(
             interval_state.armed_at_end = carried;
             interval_state.has_armed_end = true;
         }
+        z_end = z_a;
         return {t_a, false};
     }
 
@@ -863,9 +865,7 @@ static std::pair<double, bool> propagate_interval(
     const bool track = !scales.maximum.empty();
     const bool need_grid = (rec != nullptr) && rec->needs_step_grid(static_cast<int32_t>(std::min<int64_t>(K, 1000000000LL)), t_a, t_b);
 
-    std::vector<double> z_a = z_io;
     std::vector<qreal> record_start;
-    std::vector<double> z_end(N, 0.0);
     int64_t ksteps = 0;
     bool has_ev = false;
 
@@ -904,8 +904,8 @@ static std::pair<double, bool> propagate_interval(
 
         std::optional<PreciseGuardSearch> precise_search;
         std::optional<PreciseGuardPoint> precise_start;
-        if (!d.precise_E.empty()) {
-            precise_search.emplace(net, a, d, triggers, ws.tolc.data(), cap_ptr);
+        if constexpr (precise) {
+            precise_search.emplace(net, a, d, triggers, opts.near_ideal, ws.tolc.data(), cap_ptr);
             auto initial = interval_state.precise_endpoint;
             if (initial.empty()) initial.assign(z_a.begin(), z_a.end());
             precise_start.emplace(precise_search->point(std::move(initial)));
@@ -993,7 +993,7 @@ static std::pair<double, bool> propagate_interval(
         }
         const uint8_t* supp_ptr = has_supp ? ws.supp.data() : nullptr;
 
-        if (precise_search) {
+        if constexpr (precise) {
             auto point = *precise_start;
             auto tile = [&](int32_t level, bool scan) {
                 return precise_search->interval(level, scan, opts.hump, supp_ptr, ws.armed, point, path_out, ev_out);
@@ -1018,7 +1018,6 @@ static std::pair<double, bool> propagate_interval(
             z_end.assign(point.z.begin(), point.z.end());
             for (int32_t c = 0; c < N; ++c)
                 dz_end_out[c] = static_cast<double>(point.z[c] - precise_start->z[c]);
-            if (has_ev) ev_out.dz = dz_end_out;
             if (rec) record_start = std::move(precise_start->z);
             interval_state.precise_endpoint = std::move(point.z);
             interval_state.rounded_endpoint = z_end;
@@ -1035,7 +1034,7 @@ static std::pair<double, bool> propagate_interval(
                          opts.bisect_rtol, ws.state_scale,
                          (opts.search_mode == SearchMode::Plain) ? nullptr : &stats.search,
                          ev_out);
-            path_out = ev_out.path_hi;
+            path_out.swap(ev_out.path_hi);
             has_ev = true;
         };
 
@@ -1272,8 +1271,9 @@ static std::pair<double, bool> propagate_interval(
 
         // ---- 2. Standard steps K (vectorized chunks with reusable workspace)
         timers::Scoped tm_st(timers::PI_STEPS);
-        std::vector<double> zk = z_a;
-        std::vector<double> dk(N, 0.0);
+        auto& zk = z_end;
+        auto& dk = dz_end_out;
+        if (!has_ev) zk = z_a;
         int64_t kdone = 0;
         int32_t opt_chunk = dyn_ptr->get_power_width();
         int32_t kc_max = d.chunk_limit(h, opt_chunk, 512);
@@ -1493,10 +1493,10 @@ static std::pair<double, bool> propagate_interval(
         }
 
         // ---- 3. Dyadic remainder sub-steps
-        if (!has_ev) {
+        if (!has_ev) ksteps = K;
+        if (!has_ev && rem > 0) {
             timers::Scoped tm_rm(timers::PI_REM);
-            ksteps = K;
-            std::vector<int32_t> bits = (rem > 0.0) ? dyadic_bits(rem / h, L) : std::vector<int32_t>{};
+            std::vector<int32_t> bits = dyadic_bits(rem / h, L);
 
             auto run_rem = [&](bool with_hump, std::vector<uint8_t> arm_cur,
                                std::vector<double>& zp_out, std::vector<double>& dp_out,
@@ -1625,7 +1625,7 @@ static std::pair<double, bool> propagate_interval(
         }
         interval_state.armed_at_end = has_ev ? ev_out.armed : ws.armed;
         interval_state.has_armed_end = true;
-    } else if (!d.precise_E.empty()) {
+    } else if constexpr (precise) {
         auto initial = std::move(interval_state.precise_endpoint);
         if (initial.empty()) initial.assign(z_a.begin(), z_a.end());
         QMatrix states(N, 1 + (Jz ? Jz->cols : 0));
@@ -1654,6 +1654,7 @@ static std::pair<double, bool> propagate_interval(
         if (rem > 0) path_out = dyadic_bits(rem / h, L);
         for (int32_t level : path_out) precise_step(d.precise_E[level], states);
         interval_state.precise_endpoint.resize(N);
+        z_end.resize(N);
         for (int32_t i = 0; i < N; ++i) {
             interval_state.precise_endpoint[i] = states(i, 0);
             z_end[i] = static_cast<double>(states(i, 0));
@@ -1664,8 +1665,9 @@ static std::pair<double, bool> propagate_interval(
         if (rec) record_start = std::move(initial);
     } else {
         // ---- Event-free propagation (nev == 0): standard chunks + O(log K) binary exponentiation!
-        std::vector<double> zk = z_a;
-        std::vector<double> dk(N, 0.0);
+        auto& zk = z_end;
+        auto& dk = dz_end_out;
+        zk = z_a;
         int64_t kdone = 0;
         const int32_t base_chunk = std::max<int32_t>(1, d.get_power_width());
 
@@ -1792,11 +1794,9 @@ static std::pair<double, bool> propagate_interval(
                 zk[c] = z_a[c] + dk[c];
             }
         }
-        z_end = std::move(zk);
-        dz_end_out = std::move(dk);
     }
 
-    if (Jz && (nev || d.precise_E.empty())) {
+    if (Jz && (nev || !precise)) {
         for (int32_t l : path_out) {
             apply_E_top_jac(bl, n, N, d.E(l).ptr(), *Jz);
         }
@@ -1805,10 +1805,11 @@ static std::pair<double, bool> propagate_interval(
     double t_end = t_b;
     if (has_ev) {
         z_end = ev_out.z;
-        if (!ev_out.dz.empty()) {
-            dz_end_out = ev_out.dz;
-        } else {
-            for (int32_t c = 0; c < N; ++c) dz_end_out[c] = z_end[c] - z_a[c];
+        if constexpr (!precise) {
+            if (!ev_out.dz.empty())
+                dz_end_out.swap(ev_out.dz);
+            else
+                for (int32_t c = 0; c < N; ++c) dz_end_out[c] = z_end[c] - z_a[c];
         }
         double psum = 0.0;
         for (int32_t l : path_out) psum += h * std::ldexp(1.0, -l);
@@ -1828,7 +1829,6 @@ static std::pair<double, bool> propagate_interval(
                       static_cast<int32_t>(ksteps), path_out, std::move(record_start));
     }
 
-    z_io = std::move(z_end);
     return {t_end, has_ev};
 }
 
@@ -3616,7 +3616,7 @@ RunOutput run_core(
     ++stats.n_runs;
 
     IntegratorWorkspace ws;
-    std::vector<double> dz, unresolved_f;
+    std::vector<double> dz, unresolved_f, interval_z;
     EventCrossing ev;
     std::vector<int32_t> path_dummy;
     std::vector<int32_t> unresolved_idx;
@@ -3685,7 +3685,6 @@ RunOutput run_core(
                               false, t);
             }
         }
-        std::vector<double> start_z = z;
         if (run_state.border_log && jac) {
             // the border test's record (python run_core blog): the interval's configuration, start and sensitivity
             RunState::BorderEntry be;
@@ -3696,10 +3695,12 @@ RunOutput run_core(
             be.Jz = Jz;
             run_state.border_log->push_back(std::move(be));
         }
-        auto [t_next, ev_hit] = propagate_interval(
+        const auto propagate = d->precise_E.empty() ? propagate_interval<false> : propagate_interval<true>;
+        auto [t_next, ev_hit] = propagate(
             net, triggers, opts, tol_t, scales, interval_state, stats, ws,
-            a, d, t, z, t_stop, jac ? &Jz : nullptr, rec,
+            a, d, t, z, interval_z, t_stop, jac ? &Jz : nullptr, rec,
             suppress.empty() ? nullptr : &suppress, dz, ev, path_dummy);
+        z.swap(interval_z);  // retain the interval start for unresolved contacts
         if (FILE* tf = trace_file()) {
             const auto& cc = cache.counters();
             std::fprintf(tf, "I %.17g %.17g %d %d %.6g %d %lld %lld %d %.4g ", t, t_next, ev_hit ? 1 : 0, a->id, d->h,
@@ -3738,9 +3739,9 @@ RunOutput run_core(
             std::vector<double> ssv;
             scales.state_scale_vector(net, ssv);
             if (!ev.precise_z.empty()) {
-                PreciseGuardSearch(net, *a, *d, triggers, nullptr, nullptr).unresolved(ev, lim, unresolved_idx);
+                PreciseGuardSearch(net, *a, *d, triggers, opts.near_ideal, nullptr, nullptr).unresolved(ev, lim, unresolved_idx);
             } else {
-                unresolved_contacts(*a, ev, start_z.data(), lim, unresolved_idx, &ssv);
+                unresolved_contacts(*a, ev, interval_z.data(), lim, unresolved_idx, &ssv);
             }
             for (int32_t contact : unresolved_idx) {
                 ev.crossed[contact] = 0;

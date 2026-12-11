@@ -228,7 +228,7 @@ double SimResult::integral_expr(const double* coef, double c0) const {
     double acc = 0.0;
     for (const auto& p : pieces) {
         eval_piece_row(*p,coef, c0, r);
-        acc += p->precise_Y ? p->precise_expression(coef, c0, p->duration()) : p->lin_one(r.data());
+        acc += p->precise ? p->precise_expression(coef, c0, p->duration()) : p->lin_one(r.data());
     }
     return acc;
 }
@@ -249,7 +249,7 @@ double SimResult::integral_sq_expr(const double* coef, double c0) const {
     double acc = 0.0;
     for (const auto& p : pieces) {
         eval_piece_row(*p,coef, c0, r);
-        acc += p->precise_Y ? p->precise_expr_product(coef, c0, nullptr, 0.0) : p->quad_one(r.data(), nullptr);
+        acc += p->precise ? p->precise_expr_product(coef, c0, nullptr, 0.0) : p->quad_one(r.data(), nullptr);
     }
     return acc;
 }
@@ -271,7 +271,7 @@ double SimResult::integral_prod_expr(
     for (const auto& p : pieces) {
         eval_piece_row(*p,coef_a, c0_a, ra);
         eval_piece_row(*p,coef_b, c0_b, rb);
-        acc += p->precise_Y ? p->precise_expr_product(coef_a, c0_a, coef_b, c0_b) : p->quad_one(ra.data(), rb.data());
+        acc += p->precise ? p->precise_expr_product(coef_a, c0_a, coef_b, c0_b) : p->quad_one(ra.data(), rb.data());
     }
     return acc;
 }
@@ -534,7 +534,7 @@ void SimResult::integral_wave(const double* coef, double c0,
     std::vector<double> r;
     for (size_t k = 0; k < np; ++k) {
         eval_piece_row(*pieces[k],coef, c0, r);
-        tot[k + 1] = tot[k] + (pieces[k]->precise_Y ? pieces[k]->precise_expression(coef, c0, pieces[k]->duration())
+        tot[k + 1] = tot[k] + (pieces[k]->precise ? pieces[k]->precise_expression(coef, c0, pieces[k]->duration())
                                                : pieces[k]->lin_one(r.data()));
     }
     for (const auto& blk : samples) {
@@ -546,7 +546,7 @@ void SimResult::integral_wave(const double* coef, double c0,
         const size_t nb = blk.t.size();
         std::vector<double> dts(nb), part(nb);
         for (size_t q = 0; q < nb; ++q) dts[q] = blk.t[q] - piece.ta;
-        if (piece.precise_Y) {
+        if (piece.precise) {
             for (size_t q = 0; q < nb; ++q) part[q] = piece.precise_expression(coef, c0, dts[q]);
         } else piece.partial_integrals(r.data(), dts.data(), static_cast<int32_t>(nb), part.data());
         for (size_t q = 0; q < nb; ++q) {
@@ -579,7 +579,7 @@ std::shared_ptr<const Dyn> SimResult::get_piece_dyn(const FactoredPiece& piece) 
     // the same construction as ConfigurationCache::dynamics (levels 0..Lm now, the finer ones on demand)
     rebuilt->Lm = dyn_matrix_levels(piece.alg->M_top.norm1() * piece.canon_h, piece.canon_levels, n, N);
     rebuilt->proj = manifold_map(piece.alg->cons, n, net->m);
-    if (piece.precise_M && d) {
+    if (piece.precise && d) {
         rebuilt->Lm = d->Lm;
         rebuilt->E_top = d->E_top;
     } else {
@@ -1429,9 +1429,9 @@ SplitResult SimResult::split(const std::string& sw_or_diode_name) const {
         const auto& a = *p->alg;
         SplitStateStats& st = a.key[sw_idx] ? out.on : out.off;
         st.t += p->duration();
-        st.int_i += p->precise_Y ? p->precise_output(ir) : p->lin_one(a.Y.row(ir));
-        st.int_i2 += p->precise_Y ? p->precise_output_product(ir, ir) : p->quad_one(a.Y.row(ir), nullptr);
-        st.int_vi += p->precise_Y ? p->precise_output_product(vr, ir) : p->quad_one(a.Y.row(vr), a.Y.row(ir));
+        st.int_i += p->precise ? p->precise_output(ir) : p->lin_one(a.Y.row(ir));
+        st.int_i2 += p->precise ? p->precise_output_product(ir, ir) : p->quad_one(a.Y.row(ir), nullptr);
+        st.int_vi += p->precise ? p->precise_output_product(vr, ir) : p->quad_one(a.Y.row(vr), a.Y.row(ir));
     }
     return out;
 }
