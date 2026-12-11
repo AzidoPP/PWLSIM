@@ -9,6 +9,12 @@
   Decisions use no absolute constants: the same verdicts when time or units are rescaled.
 - A reference for a test is independent of the engine: a closed form, a high-precision solve, or another simulator —
   not the engine at other settings.
+- A numerical result is accepted against a closed form first; otherwise inside the spread of SIMPLIS, PLECS and
+  ngspice, each with its own error bar. The engine is not fitted to one tool.
+- The engine is general: nothing specific to one converter or one user. A new element follows the existing
+  extension pattern (element, stamp, netlist card, tool writers, tests, reference entry).
+- The built C++ core in `src/pwlsim/_native/` is not rebuilt automatically: rebuild after every change under
+  `cpp/`, or the C++ backend runs old code.
 - `STATUS.md` holds one row per open item: a defect found and not fixed in the same change gets a row, a closed item
   loses its row. `tests/repro/` holds reproducers of open items.
 - Documents and code comments describe the current state. History lives in Git.
