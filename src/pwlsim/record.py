@@ -137,7 +137,7 @@ def observable_coordinates(flow, output):
 
 class _FactoredPiece(_Piece):
     """Moments of a continuous interval in coordinates centered at its initial state."""
-    __slots__ = ('_active', '_scale', '_flow', '_moments', '_storage_rows', '_matrix', '_refined_mean',
+    __slots__ = ('_active', '_scale', '_flow', '_flow_norm', '_moments', '_storage_rows', '_matrix', '_refined_mean',
                  '_balanced', '_precise_matrix', '_precise_outputs', '_precise_start', '_precise_gramian', '_local_duration')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
@@ -308,7 +308,10 @@ class _FactoredPiece(_Piece):
         averages = output @ mean
         scale = np.abs(output) @ np.abs(mean)
         duration = self._duration()
-        amplification = max(1.0, np.linalg.norm(self._increment(), ord=1) * duration)
+        norm = getattr(self, '_flow_norm', None)
+        if norm is None:
+            norm = self._flow_norm = np.linalg.norm(self._increment(), ord=1)
+        amplification = max(1.0, norm * duration)
         sensitive = (scale > 32 * np.abs(averages)) & (
             amplification * MACHINE_EPSILON * scale > 1e-10 * np.abs(averages))
         if sensitive.any() and EXTRAS['refine_moments'] and getattr(self, '_matrix', None) is not None:
