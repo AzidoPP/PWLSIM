@@ -248,9 +248,10 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   the uncertainty of the stored conductance coefficients, is below one. An exact loop of voltage equations
   or a matrix without a certified inverse goes through the configured singular-network handling.
 
-- Near-ideal diodes (V_F ≪ 1e-3 of the circuit voltage, r_on·C_j ≲ 1e-15 s) can miss a turn-off or leave a
-  configuration unresolved; the audit (`Result.audit()`) flags each case.  Use physical r_d /
-  V_F values (the ideal end of a range as a small but finite value, e.g. V_F ≥ 1e-3 of V) or check the audit.
+- For a conducting diode in an extended-precision interval, `near_ideal=True` arms its current zero
+  crossing when the forward current exceeds arithmetic uncertainty. Setting `sim.near_ideal=False`
+  selects the ordinary event arming tolerance. `Result.audit()` reports reverse charge as a fraction
+  of forward charge; the rectifier checks in `tests/regression/test_near_ideal.py` exercise both settings.
 - Segment elements (`PWLMap`, `Limiter`, `PWLR`): a segment narrower than 1e-9 of the breakpoint span
   (`SEGMENT_MIN_RELATIVE_WIDTH`) is refused -- the instantaneous solver resolves the input to `_RTOL_R` (1e-9) of its
   magnitude and the segment gain rise / width enters the rows of the element's network, whose reduction decides rank
