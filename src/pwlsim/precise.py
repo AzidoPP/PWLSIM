@@ -1,5 +1,5 @@
 """Extended-precision finite-time flow of a stiff circuit configuration."""
-from decimal import Decimal, localcontext
+from decimal import Decimal, DecimalException, localcontext
 import math
 import sys
 
@@ -7,6 +7,7 @@ import numpy as np
 
 from .constants import EV_DOFF, EV_DON, EV_IRR, EV_TRIG
 from .mna import _reduce, configuration_flow, configuration_matrices
+from .kernels import equilibrate
 from .segments import RATE, tracking_states
 
 
@@ -39,6 +40,45 @@ def _solve(matrix, rhs):
     return rhs
 
 
+def _physical_matrix(net, matrix, replaced):
+    g = _decimal(matrix)
+    tail = getattr(net, 'G0_tail', None)
+    if tail is not None:
+        tail = tail.copy()
+        tail[net.sw_rows] = 0
+        tail[replaced] = 0
+        g += _decimal(tail)
+    return g
+
+
+def certified_solve(net, matrix, rhs):
+    """Solve a rejected LU system only if its physical MNA matrix has a certified inverse."""
+    _, dr, dc = equilibrate(matrix)
+    if dr is None:
+        return None, 0.0
+    size = len(matrix)
+    with localcontext() as context:
+        context.prec = 40
+        row, col = _decimal(dr)[:, None], _decimal(dc)
+        a = _physical_matrix(net, matrix, []) * row * col
+        identity = _decimal(np.eye(size))
+        try:
+            result = _solve(a, np.hstack((_decimal(rhs) * row, identity)))
+        except DecimalException:
+            return None, 0.0
+        inv = result[:, rhs.shape[1]:]
+        # Bound the residual of the stored inverse, including physical-stamp rounding,
+        # dot products and row sums. A norm below one proves invertibility by the
+        # Neumann series, independently of pivots produced by elimination.
+        gamma = Decimal(4 * size + 8).scaleb(1 - context.prec)
+        residual = abs(identity - a @ inv) + gamma * (abs(a) @ abs(inv) + identity)
+        if max(residual.sum(axis=1)) >= 1:
+            return None, 0.0
+        rcond = 1 / (max(abs(a).sum(axis=0)) * max(abs(inv).sum(axis=0)))
+        w = np.asarray(result[:, :rhs.shape[1]] * col[:, None], dtype=float)
+        return (w, float(rcond)) if np.isfinite(w).all() else (None, 0.0)
+
+
 class PreciseFlow:
     """Physical generator and output rows before rounding to binary64."""
 
@@ -55,13 +95,7 @@ class PreciseFlow:
             if algebraic.cons_x is not None:
                 matrix, rhs, constraints = _reduce(net, matrix, rhs, key)
                 replaced = constraints[3]
-            g = _decimal(matrix)
-            tail = getattr(net, 'G0_tail', None)
-            if tail is not None:
-                tail = tail.copy()
-                tail[net.sw_rows] = 0
-                tail[replaced] = 0
-                g += _decimal(tail)
+            g = _physical_matrix(net, matrix, replaced)
             w = _solve(g, _decimal(rhs))
             selector, direct = configuration_flow(net, key)
             ab = _decimal(selector) @ w + _decimal(direct)

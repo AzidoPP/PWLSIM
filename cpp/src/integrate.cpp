@@ -4107,10 +4107,11 @@ RunOutput run_core(
                         resolution.root_diodes = &root_diodes;
                         if (idx.size() == 1 && idx.front() == ev.bracketed_guard && root_diodes.size() == 1)
                             resolution.contact_key = &a->key;
+                        key_new = resolve_configuration(net, cache, resolution, tol_t, viq, z.data(), scheduled);
+                    } else {
+                        key_new = resolve_configuration(net, cache, interval_state.resolution, tol_t, viq,
+                                                        z.data(), scheduled);
                     }
-                    key_new = resolve_configuration(
-                        net, cache, resolution, tol_t, viq, z.data(),
-                        make_scheduled_key(net, newkey, gv.data()));
                 }
 
                 std::vector<uint8_t> armed_post(ev.armed.size());

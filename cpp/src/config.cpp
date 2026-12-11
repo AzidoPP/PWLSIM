@@ -781,6 +781,7 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
         solved = solve_lu(f_ent.lu, rhs_all, W_all, rcond);
     }
 
+    if (!solved) solved = certified_solve(net, key, G, rhs_all, W_all, rcond);
     RawCons raw_cons;
     if (!solved) {
         timers::Scoped tm_rd(timers::ALG_REDUCE);

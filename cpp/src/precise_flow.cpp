@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cfloat>
 #include <utility>
 
 namespace pwlsim {
@@ -54,7 +55,80 @@ void solve(QMatrix a, QMatrix& b, const CompiledNet& net, const ConfigKey& key) 
     }
 }
 
+QMatrix physical_matrix(const CompiledNet& net, const Matrix& G, const std::vector<int32_t>& replaced) {
+    QMatrix g = widen(G);
+    if (!net.G0_tail.data.empty()) {
+        std::vector<bool> keep(G.rows, true);
+        for (int32_t i : net.sw_rows) keep[i] = false;
+        for (int32_t i : replaced) keep[i] = false;
+        for (int32_t i = 0; i < G.rows; ++i)
+            if (keep[i]) for (int32_t c = 0; c < G.cols; ++c) g(i, c) += net.G0_tail(i, c);
+    }
+    return g;
+}
+
 } // namespace
+
+bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
+                     Matrix& output, double& rcond) {
+    bool finite_resistance = false;
+    for (int32_t i = 0; i < net.nn && !finite_resistance; ++i)
+        for (int32_t j = 0; j < net.nn; ++j) finite_resistance |= G(i, j) != 0;
+    for (size_t j = 0; j < net.sw_rows.size() && !finite_resistance; ++j) {
+        const int32_t r = net.sw_rows[j];
+        finite_resistance = net.sw_def[j * 2 + key[j]] != 0 && G(r, r) != 0;
+    }
+    if (!finite_resistance) return false;
+    Matrix scaled;
+    std::vector<double> dr, dc;
+    if (!equilibrate(G, scaled, dr, dc)) return false;
+    const int32_t n = G.rows;
+    QMatrix a = physical_matrix(net, G, {}), w(n, rhs.cols + n);
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) a(i, j) *= qreal(dr[i]) * dc[j];
+        for (int32_t j = 0; j < rhs.cols; ++j) w(i, j) = qreal(rhs(i, j)) * dr[i];
+        w(i, rhs.cols + i) = 1;
+    }
+    try {
+        solve(a, w, net, key);
+    } catch (const PwlException&) {
+        return false;
+    }
+#if defined(__SIZEOF_FLOAT128__) && !defined(_MSC_VER)
+    constexpr int digits = 113;
+#else
+    constexpr int digits = LDBL_MANT_DIG;
+#endif
+    const qreal gamma = qreal(4 * n + 8) * std::ldexp(1.0, 1 - digits);
+    qreal anorm = 0, invnorm = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        qreal residual_row = 0, column = 0, inv_column = 0;
+        for (int32_t j = 0; j < n; ++j) {
+            qreal residual = qreal(i == j), magnitude = residual;
+            for (int32_t k = 0; k < n; ++k) {
+                const qreal term = a(i, k) * w(k, rhs.cols + j);
+                residual -= term;
+                magnitude += qabs(term);
+            }
+            residual_row += qabs(residual) + gamma * magnitude;
+            column += qabs(a(j, i));
+            inv_column += qabs(w(j, rhs.cols + i));
+        }
+        // ||I - A X|| < 1 certifies an inverse, including dot-product roundoff.
+        if (!(residual_row < 1)) return false;
+        anorm = std::max(anorm, column);
+        invnorm = std::max(invnorm, inv_column);
+    }
+    output.resize(n, rhs.cols);
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < rhs.cols; ++j) {
+            output(i, j) = static_cast<double>(w(i, j) * dc[i]);
+            if (!std::isfinite(output(i, j))) return false;
+        }
+    }
+    rcond = static_cast<double>(1 / (anorm * invnorm));
+    return true;
+}
 
 void precise_step(const QMatrix& increment, QMatrix& states) {
     const auto change = product(increment, states, increment.rows);
@@ -124,14 +198,7 @@ QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& star
 QMatrix precise_generator(const CompiledNet& net, const ConfigKey& key, const NormCons& cons,
                           const Matrix& G, const Matrix& rhs, const std::vector<int32_t>& replaced,
                           QMatrix& output) {
-    QMatrix g = widen(G), w = widen(rhs);
-    if (!net.G0_tail.data.empty()) {
-        std::vector<bool> keep(G.rows, true);
-        for (int32_t i : net.sw_rows) keep[i] = false;
-        for (int32_t i : replaced) keep[i] = false;
-        for (int32_t i = 0; i < G.rows; ++i)
-            if (keep[i]) for (int32_t c = 0; c < G.cols; ++c) g(i, c) += net.G0_tail(i, c);
-    }
+    QMatrix g = physical_matrix(net, G, replaced), w = widen(rhs);
     solve(std::move(g), w, net, key);
     Matrix ds, dd;
     const bool local_rows = mode_flow_rows(net, key, ds, dd);

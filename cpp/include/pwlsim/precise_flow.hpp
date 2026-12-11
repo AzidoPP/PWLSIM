@@ -5,6 +5,8 @@
 
 namespace pwlsim {
 
+bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
+                     Matrix& output, double& rcond);
 void precise_step(const QMatrix& increment, QMatrix& states);
 QMatrix precise_doubled(const QMatrix& increment);
 QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& start, double duration);
