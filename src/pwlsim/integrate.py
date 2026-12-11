@@ -556,9 +556,12 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
             if options.scan:
                 ev, path, armed = scan_initial_dyadics(ops, a, d, z_a, zero, reverse_levels, armed, ev, path,
                     hump, (T_int, h, L, Lb), (CevT, CabsT, CevMT), (tolc, evcap, supp))
-            ev, path, armed, Jz, ksteps, zk, dk = scan_standard_steps(ops, a, d, options, scales, grid, Jz,
-                ksteps, ev, path, armed, (z_a, zero), (K, h, Lb, n), (Cev, Cabs, derivatives, CevT, CabsT, CevMT),
-                (tolc, evcap, supp), (track, dtr, hump, nev))
+            if ev is None and K:
+                ev, path, armed, Jz, ksteps, zk, dk = scan_standard_steps(ops, a, d, options, scales, grid, Jz,
+                    ksteps, ev, path, armed, (z_a, zero), (K, h, Lb, n), (Cev, Cabs, derivatives, CevT, CabsT, CevMT),
+                    (tolc, evcap, supp), (track, dtr, hump, nev))
+            elif ev is None:
+                zk, dk = z_a, zero
             # ---- remainder (binary sub-steps)
             if ev is None:
                 ksteps = K
