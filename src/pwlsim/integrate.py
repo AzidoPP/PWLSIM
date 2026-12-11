@@ -480,7 +480,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     nev = Cev.shape[0]
     # Within a stiff transient, a complete guard excursion can fit inside the
     # nominal time tolerance. Resolve the excursion on the local dyadic grid.
-    Lb = L if MACHINE_EPSILON * d.rho * h > EVENT_RELATIVE_TOLERANCE else ops.bisection_levels(d)
+    Lb = ops.bisection_levels(d)
     track = scales.maximum is not None
     grid = [z_a[None, :]] if rec is not None else None
     ev = None
@@ -498,17 +498,17 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         if not supp.any():
             supp = None
     hump = options.hump
+    trajectory = None
+    if getattr(d, 'precise', None) is not None:
+        start = precise_start if precise_start is not None and np.array_equal(
+            np.asarray(precise_start, dtype=float), z_a) else z_a
+        trajectory = d.precise.trajectory(start, a, h, L)
     if nev:
         CevT = Cev.T
         CabsT = Cabs.T
         CevMT = derivatives.T
         tolc = (CIRCUIT_SCALE_FLOOR * scales.viq[scale_kinds]) if scales.viq is not None \
             else np.zeros(nev)
-        trajectory = None
-        if getattr(d, 'precise', None) is not None:
-            start = precise_start if precise_start is not None and np.array_equal(
-                np.asarray(precise_start, dtype=float), z_a) else z_a
-            trajectory = d.precise.trajectory(start, a, h, L)
         g = trajectory.observe(trajectory.start)[0] if trajectory is not None else Cev @ z_a
         # current scale of the near-ideal diodes: on-state currents at the standard grid
         # points (a conduction of at least one step h; turn-on cascades within a step keep the
@@ -516,7 +516,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         dtr = scales.diode_maximum is not None and len(current_rows) > 0
         evcap = ops.knees(a) if scales.diode_maximum is not None else None
         interval_state.event_cap = evcap
-        S0_ = Cabs @ np.abs(z_a)
+        S0_ = (trajectory.flow.guard_abs if trajectory is not None else Cabs) @ np.abs(z_a)
         t0_ = event_tolerance(S0_, tolc, evcap)
         armed = point_arming(kinds, g, t0_, S0_, derivatives, z_a)
         if carried is not None and len(carried) == nev:
@@ -583,6 +583,25 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
                 else:
                     path, z_end, dz_end, armed = rest
         interval_state.armed_at_end = ev.armed if ev is not None else armed
+    elif trajectory is not None:
+        state = trajectory.start
+        for _ in range(K):
+            state = trajectory.step(state, 0)
+            if grid is not None or track:
+                point = np.asarray(state, dtype=float)
+                if grid is not None:
+                    grid.append(point[None, :])
+                if track:
+                    np.maximum(scales.maximum, np.abs(point[:n]), out=scales.maximum)
+            if Jz is not None:
+                Jz = Jz + E[0] @ Jz
+        ksteps = K
+        path = dyadic_bits(rem / h, L) if rem else []
+        for level in path:
+            state = trajectory.step(state, level)
+        interval_state.precise_end = state
+        z_end = np.asarray(state, dtype=float)
+        dz_end = np.asarray(state - trajectory.start, dtype=float)
     else:
         stepped = advance_event_free(d, options, scales, n, grid, track, Jz, z_a, zero, (h, E, L), (K, rem))
         z_end, dz_end, Jz, ksteps, path = stepped
@@ -597,8 +616,11 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     if grid is not None:
         if ev is not None and ksteps == 0:
             grid = [z_a[None, :]]
-        rec.piece(a, d, t_a, t_end, z_a, z_end, np.vstack(grid)[:ksteps + 1], ksteps,
-                  path)
+        Zg = np.vstack(grid)[:ksteps + 1]
+        if trajectory is None:
+            rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path)
+        else:
+            rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path, precise_start=trajectory.start)
     return t_end, z_end, Jz, ev, dz_end
 
 

@@ -201,7 +201,7 @@ const QMatrix& FactoredPiece::ensure_qflow_locked() const {
                 const qreal* row = precise_M->row(bf.active[i]);
                 const qreal scale = bf.scale[i];
                 qreal forcing = 0;
-                for (int32_t j = 0; j < N; ++j) forcing += row[j] * za[j];
+                for (int32_t j = 0; j < N; ++j) forcing += row[j] * (precise_start.empty() ? qreal(za[j]) : precise_start[j]);
                 for (int32_t j = 0; j < na; ++j)
                     qflow_(i, j) = row[bf.active[j]] * bf.scale[j] / scale;
                 qflow_(i, na) = forcing / scale;
@@ -524,7 +524,7 @@ double FactoredPiece::precise_integral(const qreal* row, double dt) const {
     const auto& mean = partial.empty() ? ensure_refined_mean_locked() : partial;
     const auto& bf = alg->get_balanced_flow();
     qreal avg = 0;
-    for (int32_t j = 0; j < alg->M.rows; ++j) avg += row[j] * za[j];
+    for (int32_t j = 0; j < alg->M.rows; ++j) avg += row[j] * (precise_start.empty() ? qreal(za[j]) : precise_start[j]);
     for (size_t i = 0; i < bf.active.size(); ++i) avg += row[bf.active[i]] * bf.scale[i] * mean[i];
     return static_cast<double>(avg * dt);
 }
@@ -1188,8 +1188,8 @@ void Recorder::on_piece(
     const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
     double t_a, double t_b, const double* z_a, const double* z_b,
     const double* Zg_or_null, int32_t ksteps,
-    const std::vector<int32_t>& path) {
-    int32_t cl = canonical_peaks ? cache->options().levels : 0;
+    const std::vector<int32_t>& path, std::vector<qreal> precise_start) {
+    int32_t cl = canonical_peaks ? (d->precise_M ? d->L : cache->options().levels) : 0;
     int32_t cc = canonical_peaks ? cache->options().chunk : 0;
     // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
     // queries fetch it from the cache again (SimResult::get_piece_dyn)
@@ -1197,6 +1197,7 @@ void Recorder::on_piece(
                                              t_a, t_b, z_a, z_b, d->h, canonical_peaks, cl, cc);
     p->dyn_weak = d;
     if (d->precise_M) {
+        p->precise_start = std::move(precise_start);
         p->precise_M = d->precise_M;
         p->precise_Y = d->precise_Y;
         qreal steps = ksteps;

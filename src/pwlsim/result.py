@@ -57,7 +57,7 @@ def canonical_basis(inputs, aid, memo):
         projection = inputs[aid][4] if len(inputs[aid]) > 4 else None
         d = _Dyn()
         d.h, d.L = h, L
-        d.E = project_propagator(expm_e(M, h, levels=L), projection, 1.0)
+        d.E = inputs[aid][5] if len(inputs[aid]) > 5 else project_propagator(expm_e(M, h, levels=L), projection, 1.0)
         d.P = np.empty((width,) + M.shape)
         d.P[0] = d.E[0]
         fill_chunk_powers(d.P, d.E[0], 1)
@@ -459,7 +459,7 @@ class Result(object):
             a = self._algs[p.aid]
             o = out['on' if a.key[j] else 'off']
             Y = a.Y
-            o['t'] += p.tb - p.ta
+            o['t'] += getattr(p, '_local_duration', p.tb - p.ta)
             o['int_i'] += p.lin(getattr(p, '_precise_outputs', Y)[ri])
             o['int_i2'] += quadratic_form(p, Y[ri])
             o['int_vi'] += quadratic_form(p, Y[rv], Y[ri])

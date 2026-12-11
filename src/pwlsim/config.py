@@ -14,6 +14,18 @@ from .kernels import (
 _ENGINE_EXPM_E = expm_e      # the engine's own exponential (a replacement makes the C++ backend fall back)
 
 
+def needs_capacitive_precision(matrix, kinds, h):
+    """Rate of resistive relaxation of capacitor voltages and charges with other storage held fixed.
+
+    In a passive network the capacitive block is similar, in energy coordinates, to a negative
+    semidefinite matrix. Its negative trace bounds every capacitive decay rate and is invariant
+    under changes of state units. A large resistance damping an inductor contributes to its own
+    current equation. The extended calculation resolves charge transfer through small resistances.
+    """
+    rate = sum(abs(matrix[i, i]) for i, kind in enumerate(kinds) if kind in ('C', 'CQ'))
+    return MACHINE_EPSILON * h * rate > EVENT_RELATIVE_TOLERANCE
+
+
 # =============================================================================================
 # per-configuration algebraic data
 # =============================================================================================
@@ -21,7 +33,7 @@ class _Alg(object):
     __slots__ = ('key', 'M', 'A', 'Y', 'Cev', 'Cabs', 'ev_kind', 'ev_el', 'Ydi', 'Ydv', 'rcond',
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
-                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff')
+                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff', 'trigger_rows')
 
     def manifold(self):
         """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
@@ -119,6 +131,7 @@ def build_guard_rows(a, key, layout, triggers):
     if mode_guards is not None:
         for r, kind, j, sign in mode_guards(key, M, a.seg_u):
             rows.append(r); kinds.append(kind); elx.append(j); sgn.append(sign)
+    a.trigger_rows = tuple((trg.coef.copy(), trg.const) for trg in triggers)
     for t, trg in enumerate(triggers):
         coef, const, direction = trg.coef, trg.const, trg.direction
         r = coef @ Y
@@ -642,7 +655,8 @@ class ConfigurationCache:
             d.L = max(levels, s + 2)
             # minimal-coordinate propagator: every level maps onto the constraint manifold
             d.precise = None
-            if MACHINE_EPSILON * d.rho * h > EVENT_RELATIVE_TOLERANCE and expm_e is _ENGINE_EXPM_E:
+            if (MACHINE_EPSILON * d.rho * h > EVENT_RELATIVE_TOLERANCE and expm_e is _ENGINE_EXPM_E
+                    and needs_capacitive_precision(a.A, self.network.x_kind, h)):
                 from .precise import PreciseFlow
                 d.L = max(d.L, s + 53)
                 d.precise = PreciseFlow(self.network, a, s)

@@ -5,6 +5,9 @@
 
 namespace pwlsim {
 
+void precise_step(const QMatrix& increment, QMatrix& states);
+QMatrix precise_doubled(const QMatrix& increment);
+
 QMatrix precise_generator(const CompiledNet& net, const ConfigKey& key, const NormCons& cons,
                           const Matrix& G, const Matrix& rhs, const std::vector<int32_t>& replaced,
                           QMatrix& output);

@@ -61,6 +61,7 @@ public:
     double tb = 0.0;
     double local_duration = -1.0;
     std::shared_ptr<const QMatrix> precise_M, precise_Y;
+    std::vector<qreal> precise_start;
     double precise_expression(const double* coef, double c0, double dt) const;
     double precise_output(int32_t row) const;
     double h = 0.0;
@@ -215,7 +216,7 @@ public:
     void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
                   double t_a, double t_b, const double* z_a, const double* z_b,
                   const double* Zg_or_null, int32_t ksteps,
-                  const std::vector<int32_t>& path) override;
+                  const std::vector<int32_t>& path, std::vector<qreal> precise_start) override;
 
     void on_event(double t, bool is_gate, const std::shared_ptr<const Alg>& a_old,
                   const ConfigKey& key_old, const ConfigKey& key_new, const double* z,

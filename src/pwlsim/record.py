@@ -138,7 +138,7 @@ def observable_coordinates(flow, output):
 class _FactoredPiece(_Piece):
     """Moments of a continuous interval in coordinates centered at its initial state."""
     __slots__ = ('_active', '_scale', '_flow', '_moments', '_storage_rows', '_matrix', '_refined_mean',
-                 '_balanced', '_precise_matrix', '_precise_outputs', '_local_duration')
+                 '_balanced', '_precise_matrix', '_precise_outputs', '_precise_start', '_local_duration')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
         self.aid, self.ta, self.tb, self.h = aid, ta, tb, h
@@ -149,6 +149,7 @@ class _FactoredPiece(_Piece):
         self._moments = None
         self._storage_rows = storage_rows
         self._matrix = matrix
+        self._precise_matrix = None
         self._refined_mean = None
 
     def _duration(self):
@@ -193,7 +194,9 @@ class _FactoredPiece(_Piece):
         # correlated coordinates have been subtracted.
         flow = decimal(self._increment())
         scale = decimal(self._scale)
-        initial = decimal(self.za)
+        initial = getattr(self, '_precise_start', None)
+        if initial is None:
+            initial = decimal(self.za)
         count = len(self._active)
         matrix = getattr(self, '_precise_matrix', None)
         if matrix is not None:
@@ -223,7 +226,10 @@ class _FactoredPiece(_Piece):
                     self._refined_mean = mean
             qrows = rows if rows.dtype == object else decimal(rows)
             coeff = qrows[..., self._active] * decimal(self._scale)
-            avg = qrows @ decimal(self.za) + coeff @ mean[:-2]
+            initial = getattr(self, '_precise_start', None)
+            if initial is None:
+                initial = decimal(self.za)
+            avg = qrows @ initial + coeff @ mean[:-2]
             return np.asarray(avg * Decimal.from_float(duration), dtype=float)
 
     def precise_expression(self, coefficients, constant, column, duration):
@@ -267,6 +273,7 @@ class _FactoredPiece(_Piece):
         return duration * (self._observe(row) @ mean)
 
     def quad_rows(self, Ya, Yb=None):
+        duration = self._duration()
         mean, factor = self._basis()
         a = self._observe(Ya)
         b = a if Yb is None else self._observe(Yb)
@@ -280,15 +287,15 @@ class _FactoredPiece(_Piece):
         const_a = ~np.any(a[:, :-2] != 0.0, axis=1)
         const_b = const_a if Yb is None else ~np.any(b[:, :-2] != 0.0, axis=1)
         exact = const_a | const_b
-        if exact.any() and self._duration() > 0:
+        if exact.any() and duration > 0:
             Ya2 = np.atleast_2d(Ya)
             Yb2 = Ya2 if Yb is None else np.atleast_2d(Yb)
             for i in np.flatnonzero(exact):
                 # the same first moment as lin (with its refinement), per unit time
                 if const_a[i]:
-                    result[i] = a[i, -2] * self.lin(Yb2[i]) / self._duration()
+                    result[i] = a[i, -2] * self.lin(Yb2[i]) / duration
                 else:
-                    result[i] = b[i, -2] * self.lin(Ya2[i]) / self._duration()
+                    result[i] = b[i, -2] * self.lin(Ya2[i]) / duration
         # Re-express branch directions if projection substantially amplifies
         # rounding of the shared factor. The threshold is in bits of precision.
         left_scale = np.max(np.abs(a) @ np.abs(factor), axis=1)
@@ -309,9 +316,9 @@ class _FactoredPiece(_Piece):
             if Yb is not None:
                 for pivot, change in transforms:
                     other -= other[pivot] * change
-            _, projection = increment_moments(flow, self._duration())
+            _, projection = increment_moments(flow, duration)
             result[i] = (output @ projection) @ (other @ projection)
-        return self._duration() * result
+        return duration * result
 
     def output_values(self, row, durations, states):
         """Evaluate a branch in increment coordinates where direct subtraction loses digits."""
@@ -816,7 +823,7 @@ class _Rec(object):
         self.key1 = key
         self.gv1 = gv.copy()
 
-    def piece(self, context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path):
+    def piece(self, context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path, precise_start=None):
         context = recorder_inputs(context)
         aid, _, _, current_rows = a.recording_rows()
         h, levels, level_count, cutoff = d.recording_steps()
@@ -826,6 +833,8 @@ class _Rec(object):
             inputs = vars(self.pieces).setdefault('peak_inputs', {})
             if aid not in inputs:
                 inputs[aid] = (a.M.copy(), h, level_count, context.options.chunk, a.manifold())
+                if getattr(d, 'precise', None) is not None:
+                    inputs[aid] += (levels,)
                 if context.options.canonical_peaks == 'per-query':
                     vars(self.pieces)['peak_basis'] = 'per-query'   # a fresh basis per query
         if aid not in self.storage_rows:
@@ -848,6 +857,8 @@ class _Rec(object):
         precise = getattr(d, 'precise', None)
         if precise is not None:
             p._precise_matrix, p._precise_outputs = precise.M, precise.Y
+            if precise_start is not None:
+                p._precise_start = precise_start.copy()
             p._local_duration = math.fsum([h * ksteps, *(math.ldexp(h, -l) for l in path)])
         self.pieces.append(p)
         for j in list(self.irr.keys()):

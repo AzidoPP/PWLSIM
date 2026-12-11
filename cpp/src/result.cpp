@@ -578,11 +578,16 @@ std::shared_ptr<const Dyn> SimResult::get_piece_dyn(const FactoredPiece& piece) 
     rebuilt->use_blocks = cache->options().use_blocks;
     // the same construction as ConfigurationCache::dynamics (levels 0..Lm now, the finer ones on demand)
     rebuilt->Lm = dyn_matrix_levels(piece.alg->M_top.norm1() * piece.canon_h, piece.canon_levels, n, N);
-    rebuilt->E_top = expm_e_top(piece.alg->M, n, piece.canon_h, rebuilt->Lm,
-                                TAYLOR_NORM_LIMIT, rebuilt->use_blocks);
+    if (piece.precise_M && d) {
+        rebuilt->Lm = d->Lm;
+        rebuilt->E_top = d->E_top;
+    } else {
+        rebuilt->E_top = expm_e_top(piece.alg->M, n, piece.canon_h, rebuilt->Lm,
+                                    TAYLOR_NORM_LIMIT, rebuilt->use_blocks);
+    }
     rebuilt->E_top.resize(static_cast<size_t>(piece.canon_levels + 1));
     rebuilt->proj = manifold_map(piece.alg->cons, n, net->m);
-    for (int32_t l = 0; l <= rebuilt->Lm && l <= rebuilt->L; ++l) {
+    for (int32_t l = 0; !(piece.precise_M && d) && l <= rebuilt->Lm && l <= rebuilt->L; ++l) {
         project_top(rebuilt->E_top[static_cast<size_t>(l)], rebuilt->proj, n, 0.0, 1.0);
     }
     rebuilt->M_src = piece.alg->M;

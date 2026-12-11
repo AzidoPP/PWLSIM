@@ -7,13 +7,24 @@
 namespace pwlsim {
 
 PreciseGuardSearch::PreciseGuardSearch(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
+                       const std::vector<TriggerDef>& triggers,
                                        const double* tolc, const double* cap)
     : dyn_(dyn), guards_(alg.Cev.rows, net.N), slopes_(alg.Cev.rows, net.N), tolc_(tolc), cap_(cap) {
     for (int32_t i = 0; i < guards_.rows; ++i) {
         const int32_t kind = alg.ev_kind[i], el = alg.ev_el[i];
         auto* row = guards_.row(i);
         std::copy_n(alg.Cev.row(i), net.N, row);
-        if (kind == EV_DON) {
+        if (kind == EV_TRIG) {
+            const auto& trigger = triggers[el];
+            std::fill_n(row, net.N, qreal(0));
+            row[net.n + net.ic] = trigger.cnst;
+            for (int32_t k = 0; k < static_cast<int32_t>(trigger.coef.size()); ++k) {
+                if (trigger.coef[k] == 0) continue;
+                for (int32_t c = 0; c < net.N; ++c) row[c] += qreal(trigger.coef[k]) * (*dyn.precise_Y)(k, c);
+            }
+            if (alg.ev_id[i].sign < 0)
+                for (int32_t c = 0; c < net.N; ++c) row[c] = -row[c];
+        } else if (kind == EV_DON) {
             std::copy_n(dyn.precise_Y->row(net.swl_vrow[net.nsw + el]), net.N, row);
             row[net.n + net.ic] -= qreal(net.d_vf[el]);
         } else if (kind == EV_DOFF || kind == EV_IRR) {

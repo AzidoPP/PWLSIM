@@ -486,6 +486,10 @@ PWL_API int32_t pwl_result_sample_grid(
 // Propagated durations of stiff pieces, negative for ordinary and sliding pieces.
 PWL_API int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out);
 
+// Physical start coordinates as (high + middle + low) * 2^exponent, in row-major N x 3 order.
+PWL_API int32_t pwl_result_precise_start(const PwlResultHandle* res, int32_t piece,
+                                         double* words, int32_t* exponents);
+
 PWL_API int32_t pwl_result_pieces_meta(
     const PwlResultHandle* res,
     int32_t* out_aid, double* out_ta, double* out_tb,

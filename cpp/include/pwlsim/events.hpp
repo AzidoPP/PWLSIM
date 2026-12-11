@@ -45,6 +45,7 @@ struct PreciseGuardPoint {
 class PreciseGuardSearch {
 public:
     PreciseGuardSearch(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
+                       const std::vector<TriggerDef>& triggers,
                        const double* tolc, const double* cap);
     PreciseGuardPoint point(std::vector<qreal> z) const;
     void unresolved(const EventCrossing& event, double limit, std::vector<int32_t>& contacts) const;

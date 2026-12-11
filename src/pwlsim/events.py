@@ -65,7 +65,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
 
     def sample(state):
         g, derivative = trajectory.observe(state)
-        tolerance = event_tolerance(a.Cabs @ np.abs(np.asarray(state, dtype=float)), tolc, cap)
+        tolerance = event_tolerance(trajectory.flow.guard_abs @ np.abs(np.asarray(state, dtype=float)), tolc, cap)
         return g, derivative, tolerance
 
     def crossing(g, tolerance):

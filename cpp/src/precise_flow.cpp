@@ -56,6 +56,17 @@ void solve(QMatrix a, QMatrix& b, const CompiledNet& net, const ConfigKey& key) 
 
 } // namespace
 
+void precise_step(const QMatrix& increment, QMatrix& states) {
+    const auto change = product(increment, states, increment.rows);
+    for (size_t i = 0; i < change.data.size(); ++i) states.data[i] += change.data[i];
+}
+
+QMatrix precise_doubled(const QMatrix& increment) {
+    auto result = product(increment, increment, increment.rows);
+    for (size_t i = 0; i < result.data.size(); ++i) result.data[i] += 2 * increment.data[i];
+    return result;
+}
+
 QMatrix precise_generator(const CompiledNet& net, const ConfigKey& key, const NormCons& cons,
                           const Matrix& G, const Matrix& rhs, const std::vector<int32_t>& replaced,
                           QMatrix& output) {

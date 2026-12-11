@@ -173,7 +173,7 @@ public:
     virtual void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
                           double t_a, double t_b, const double* z_a, const double* z_b,
                           const double* Zg_or_null, int32_t ksteps,
-                          const std::vector<int32_t>& path) = 0;
+                          const std::vector<int32_t>& path, std::vector<qreal> precise_start) = 0;
     virtual void on_event(double t, bool is_gate, const std::shared_ptr<const Alg>& a_old,
                           const ConfigKey& key_old, const ConfigKey& key_new, const double* z,
                           const int32_t* gv_old_or_null, const int32_t* gv_new,

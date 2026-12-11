@@ -3,6 +3,7 @@
 #include "pwlsim/discrete.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/kernels.hpp"
+#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/pyfmt.hpp"
 #include "pwlsim/segments.hpp"
 #include "pwlsim/timers.hpp"
@@ -795,7 +796,7 @@ static int certify_scan(const Alg& a, const Dyn& d, int32_t n, int32_t N, int32_
 // Interval Propagation (Scan + Binary Exponentiation Fast Path)
 // ============================================================================
 static std::pair<double, bool> propagate_interval(
-    const CompiledNet& net,
+    const CompiledNet& net, const std::vector<TriggerDef>& triggers,
     const RunOptions& opts,
     double time_tol,
     StateScales& scales,
@@ -857,11 +858,12 @@ static std::pair<double, bool> propagate_interval(
 
     const int32_t nev = a.Cev.rows;
     // A stiff transient can traverse a whole guard excursion inside the nominal time tolerance.
-    const int32_t Lb = MACHINE_EPSILON * d.rho * h > EVENT_RELATIVE_TOLERANCE ? L : d.bisection_levels(time_tol);
+    const int32_t Lb = d.bisection_levels(time_tol);
     const bool track = !scales.maximum.empty();
     const bool need_grid = (rec != nullptr) && rec->needs_step_grid(static_cast<int32_t>(std::min<int64_t>(K, 1000000000LL)), t_a, t_b);
 
     std::vector<double> z_a = z_io;
+    std::vector<qreal> record_start;
     std::vector<double> z_end(N, 0.0);
     int64_t ksteps = 0;
     bool has_ev = false;
@@ -902,7 +904,7 @@ static std::pair<double, bool> propagate_interval(
         std::unique_ptr<PreciseGuardSearch> precise_search;
         PreciseGuardPoint precise_start;
         if (!d.precise_E.empty()) {
-            precise_search = std::make_unique<PreciseGuardSearch>(net, a, d, ws.tolc.data(), cap_ptr);
+            precise_search = std::make_unique<PreciseGuardSearch>(net, a, d, triggers, ws.tolc.data(), cap_ptr);
             auto initial = interval_state.precise_endpoint;
             if (initial.empty()) initial.assign(z_a.begin(), z_a.end());
             precise_start = precise_search->point(std::move(initial));
@@ -1016,6 +1018,7 @@ static std::pair<double, bool> propagate_interval(
             for (int32_t c = 0; c < N; ++c)
                 dz_end_out[c] = static_cast<double>(point.z[c] - precise_start.z[c]);
             if (has_ev) ev_out.dz = dz_end_out;
+            if (rec) record_start = std::move(precise_start.z);
             interval_state.precise_endpoint = std::move(point.z);
             interval_state.rounded_endpoint = z_end;
         } else {
@@ -1621,6 +1624,43 @@ static std::pair<double, bool> propagate_interval(
         }
         interval_state.armed_at_end = has_ev ? ev_out.armed : ws.armed;
         interval_state.has_armed_end = true;
+    } else if (!d.precise_E.empty()) {
+        auto initial = std::move(interval_state.precise_endpoint);
+        if (initial.empty()) initial.assign(z_a.begin(), z_a.end());
+        QMatrix states(N, 1 + (Jz ? Jz->cols : 0));
+        for (int32_t i = 0; i < N; ++i) {
+            states(i, 0) = initial[i];
+            if (Jz) std::copy_n(Jz->row(i), Jz->cols, states.row(i) + 1);
+        }
+        const int32_t chunk = std::max<int32_t>(1, d.get_power_width());
+        const int64_t sampled = need_grid || K <= std::max<int64_t>(chunk, 32) ? K : (track ? chunk : 0);
+        for (int64_t k = 0; k < sampled; ++k) {
+            precise_step(d.precise_E[0], states);
+            for (int32_t i = 0; i < N; ++i) {
+                const double value = static_cast<double>(states(i, 0));
+                if (need_grid) ws.grid_store.push_back(value);
+                if (track && i < n) scales.maximum[i] = std::max(scales.maximum[i], std::abs(value));
+            }
+        }
+        if (K > sampled) {
+            auto power = d.precise_E[0];
+            for (int64_t count = K - sampled; count; count >>= 1) {
+                if (count & 1) precise_step(power, states);
+                if (count > 1) power = precise_doubled(power);
+            }
+        }
+        ksteps = K;
+        if (rem > 0) path_out = dyadic_bits(rem / h, L);
+        for (int32_t level : path_out) precise_step(d.precise_E[level], states);
+        interval_state.precise_endpoint.resize(N);
+        for (int32_t i = 0; i < N; ++i) {
+            interval_state.precise_endpoint[i] = states(i, 0);
+            z_end[i] = static_cast<double>(states(i, 0));
+            dz_end_out[i] = static_cast<double>(states(i, 0) - initial[i]);
+            if (Jz) std::copy_n(states.row(i) + 1, Jz->cols, Jz->row(i));
+        }
+        interval_state.rounded_endpoint = z_end;
+        if (rec) record_start = std::move(initial);
     } else {
         // ---- Event-free propagation (nev == 0): standard chunks + O(log K) binary exponentiation!
         std::vector<double> zk = z_a;
@@ -1755,7 +1795,7 @@ static std::pair<double, bool> propagate_interval(
         dz_end_out = std::move(dk);
     }
 
-    if (Jz) {
+    if (Jz && (nev || d.precise_E.empty())) {
         for (int32_t l : path_out) {
             apply_E_top_jac(bl, n, N, d.E(l).ptr(), *Jz);
         }
@@ -1784,7 +1824,7 @@ static std::pair<double, bool> propagate_interval(
             std::memcpy(ws.grid_store.data(), z_a.data(), static_cast<size_t>(N) * sizeof(double));
         }
         rec->on_piece(alg_ptr, dyn_ptr, t_a, t_end, z_a.data(), z_end.data(), gptr,
-                      static_cast<int32_t>(ksteps), path_out);
+                      static_cast<int32_t>(ksteps), path_out, std::move(record_start));
     }
 
     z_io = std::move(z_end);
@@ -3656,7 +3696,7 @@ RunOutput run_core(
             run_state.border_log->push_back(std::move(be));
         }
         auto [t_next, ev_hit] = propagate_interval(
-            net, opts, tol_t, scales, interval_state, stats, ws,
+            net, triggers, opts, tol_t, scales, interval_state, stats, ws,
             a, d, t, z, t_stop, jac ? &Jz : nullptr, rec,
             suppress.empty() ? nullptr : &suppress, dz, ev, path_dummy);
         if (FILE* tf = trace_file()) {
@@ -3696,7 +3736,7 @@ RunOutput run_core(
             std::vector<double> ssv;
             scales.state_scale_vector(net, ssv);
             if (!ev.precise_z.empty()) {
-                PreciseGuardSearch(net, *a, *d, nullptr, nullptr).unresolved(ev, lim, unresolved_idx);
+                PreciseGuardSearch(net, *a, *d, triggers, nullptr, nullptr).unresolved(ev, lim, unresolved_idx);
             } else {
                 unresolved_contacts(*a, ev, start_z.data(), lim, unresolved_idx, &ssv);
             }

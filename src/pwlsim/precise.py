@@ -5,7 +5,7 @@ import sys
 
 import numpy as np
 
-from .constants import EV_DOFF, EV_DON, EV_IRR
+from .constants import EV_DOFF, EV_DON, EV_IRR, EV_TRIG
 from .mna import _reduce, configuration_flow, configuration_matrices
 from .segments import RATE, tracking_states
 
@@ -87,6 +87,12 @@ class PreciseFlow:
                     self.guards[i] = -self.Ydi[diode]
                 elif kind == EV_DON:
                     self.guards[i] = self.Ydv[diode]
+                elif kind == EV_TRIG:
+                    coef, const = algebraic.trigger_rows[diode]
+                    row = _decimal(coef) @ self.Y
+                    row[net.n + net.ic] += Decimal.from_float(float(const))
+                    self.guards[i] = row if algebraic.ev_id[i][2] > 0 else -row
+            self.guard_abs = np.abs(np.asarray(self.guards, dtype=float))
             self.guard_slopes = self.guards @ self.M
             self.nbytes = sum(x.nbytes + sum(map(sys.getsizeof, x.flat))
                               for x in (self.M, self.Y, self.Ydi, self.Ydv, self.guards, self.guard_slopes))

@@ -978,7 +978,17 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
                     ? 0
                     : static_cast<int32_t>(std::ceil(std::log2(nrmh / TAYLOR_NORM_LIMIT)));
     int32_t L = std::max(opts_.levels, s + 2);
-    const bool precise = MACHINE_EPSILON * alg->eig_rho * h > EVENT_RELATIVE_TOLERANCE;
+    bool precise = false;
+    if (MACHINE_EPSILON * alg->eig_rho * h > EVENT_RELATIVE_TOLERANCE) {
+        // In energy coordinates the passive capacitive block is negative semidefinite.
+        // Its trace bounds the charge relaxation rates independently of the units of each state.
+        double rate = 0.0;
+        for (int32_t i = 0; i < static_cast<int32_t>(net_->x_kind_code.size()); ++i) {
+            if (net_->x_kind_code[i] == 0 || net_->x_kind_code[i] == 1)
+                rate += std::abs(alg->M_top(i, i));
+        }
+        precise = net_->x_kind_code.empty() || MACHINE_EPSILON * h * rate > EVENT_RELATIVE_TOLERANCE;
+    }
     if (precise) L = std::max(L, s + std::numeric_limits<double>::digits);
     const int32_t Lm = precise ? L : dyn_matrix_levels(nrmh, L, n, N);
 
@@ -993,7 +1003,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
             precise_M = std::make_shared<QMatrix>(std::move(rows.first));
             precise_Y = std::make_shared<QMatrix>(std::move(rows.second));
             E_top = precise_levels(*precise_M, n, h, L, manifold_map(alg->cons, n, net_->m),
-                                   alg->Cev.rows ? &precise_E : nullptr);
+                                   &precise_E);
         } else {
             E_top = levels_locked(alg->M, alg->M_top, h, Lm);
         }
