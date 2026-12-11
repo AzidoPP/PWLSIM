@@ -137,6 +137,10 @@ bool PreciseGuardSearch::interval(int32_t level, bool scan_left, bool hump, cons
     } else if (hit) {
         path.push_back(level);
         event.armed = armed;
+        if (std::count(crossed.begin(), crossed.end(), uint8_t(1)) == 1) {
+            const auto row = static_cast<int32_t>(std::find(crossed.begin(), crossed.end(), uint8_t(1)) - crossed.begin());
+            if (left.value[row] <= 0.0 && right.value[row] >= 0.0) event.bracketed_guard = row;
+        }
         event.crossed = std::move(crossed);
         event.zlo.assign(left.z.begin(), left.z.end());
         event.z.assign(right.z.begin(), right.z.end());

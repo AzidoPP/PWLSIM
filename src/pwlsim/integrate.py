@@ -1940,7 +1940,9 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
             key_new = ops.resolve(z, candidate)
         else:
             roots = {a.ev_el[i] for i in idx if a.ev_kind[i] in (EV_DON, EV_DOFF)}
-            key_new = ops.resolve(z, candidate, precise_z=precise_z, roots=roots)
+            contact_key = (a.key if len(idx) == 1 and idx[0] == ev.bracketed_guard and
+                           precise_z is ev.precise_z else None)
+            key_new = ops.resolve(z, candidate, precise_z=precise_z, roots=roots, contact_key=contact_key)
         # functions that cross at this event are actions of the event, not jumps of a sensed value
         armed = ev.armed & ~ev.crossed
         key_new, sensed, _ = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, (armed, floor),

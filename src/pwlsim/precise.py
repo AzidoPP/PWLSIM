@@ -94,7 +94,7 @@ class PreciseFlow:
                     self.guards[i] = row if algebraic.ev_id[i][2] > 0 else -row
             self.guard_abs = np.abs(np.asarray(self.guards, dtype=float))
             self.guard_slopes = self.guards @ self.M
-            self.nbytes = sum(x.nbytes + sum(map(sys.getsizeof, x.flat))
+            self.nbytes = self.guard_abs.nbytes + sum(x.nbytes + sum(map(sys.getsizeof, x.flat))
                               for x in (self.M, self.Y, self.Ydi, self.Ydv, self.guards, self.guard_slopes))
 
     def diode_values(self, state, order=0):

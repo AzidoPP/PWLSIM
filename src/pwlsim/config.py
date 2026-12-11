@@ -93,7 +93,7 @@ def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
                 else np.zeros(0))
     build_guard_rows(a, key, net.guard_layout(), triggers)
     a.n_dyn_built = 0
-    a.nbytes = _nbytes_slots(a, _Alg.__slots__)
+    a.nbytes = _nbytes_slots(a, _Alg.__slots__) + sum(coef.nbytes for coef, _ in a.trigger_rows)
     return a
 
 

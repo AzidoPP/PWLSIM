@@ -145,8 +145,8 @@ class Result(object):
             I1 = np.zeros(no)
             I2 = np.zeros(no)
             for p in self.pieces:
-                Y = self._algs[p.aid].Y
-                I1 += p.lin(getattr(p, '_precise_outputs', Y))
+                Y = getattr(p, '_precise_outputs', self._algs[p.aid].Y)
+                I1 += p.lin(Y)
                 I2 += quadratic_rows(p, Y)
             self._I1, self._I2 = I1, I2
         # absorbed energy of every element: int v i dt (one vectorized pass per piece)
@@ -172,7 +172,7 @@ class Result(object):
             return
         acc = np.zeros(len(owner))
         for p in self.pieces:
-            Y = self._algs[p.aid].Y
+            Y = getattr(p, '_precise_outputs', self._algs[p.aid].Y)
             acc += quadratic_rows(p, Y[rv], Y[ri])
         vi = {}
         for nm, v in zip(owner, acc):
@@ -210,7 +210,7 @@ class Result(object):
         if name == '_vi':
             acc = np.zeros(len(owners))
             for piece in pieces:
-                Y = matrices[piece.aid]
+                Y = getattr(piece, '_precise_outputs', matrices[piece.aid])
                 acc += quadratic_rows(piece, Y[rv], Y[ri])
             value = {}
             for owner, v in zip(owners, acc):
@@ -218,8 +218,8 @@ class Result(object):
         else:
             value = np.zeros(self.observations.output_count)
             for piece in pieces:
-                Y = matrices[piece.aid]
-                value += piece.lin(getattr(piece, '_precise_outputs', Y)) if name == '_I1' else quadratic_rows(piece, Y)
+                Y = getattr(piece, '_precise_outputs', matrices[piece.aid])
+                value += piece.lin(Y) if name == '_I1' else quadratic_rows(piece, Y)
         setattr(self, name, value)
         if all(k in self.__dict__ for k in ('_I1', '_I2', '_vi')):
             del self._pending_totals
@@ -230,7 +230,7 @@ class Result(object):
         ia, ib = self.observations.outputs[a], self.observations.outputs[b]
         s = 0.0
         for p in self.pieces:
-            Y = self._algs[p.aid].Y
+            Y = getattr(p, '_precise_outputs', self._algs[p.aid].Y)
             s += quadratic_form(p, Y[ia], Y[ib])
         return s
 
@@ -280,8 +280,11 @@ class Result(object):
         ic = self.observations.constant_column
         s = 0.0
         for p in self.pieces:
-            r = c @ self._algs[p.aid].Y
-            r[ic] += c0
+            if hasattr(p, '_precise_outputs'):
+                r = p.precise_row(c, c0, ic)
+            else:
+                r = c @ self._algs[p.aid].Y
+                r[ic] += c0
             s += quadratic_form(p, r)
         return s
 
@@ -299,10 +302,13 @@ class Result(object):
         s = 0.0
         for p in self.pieces:
             Y = self._algs[p.aid].Y
-            ra = ca @ Y
-            ra[ic] += a0
-            rb = cb @ Y
-            rb[ic] += b0
+            if hasattr(p, '_precise_outputs'):
+                ra, rb = p.precise_row(ca, a0, ic), p.precise_row(cb, b0, ic)
+            else:
+                ra = ca @ Y
+                ra[ic] += a0
+                rb = cb @ Y
+                rb[ic] += b0
             s += quadratic_form(p, ra, rb)
         return s
 
@@ -458,9 +464,9 @@ class Result(object):
                 continue
             a = self._algs[p.aid]
             o = out['on' if a.key[j] else 'off']
-            Y = a.Y
+            Y = getattr(p, '_precise_outputs', a.Y)
             o['t'] += getattr(p, '_local_duration', p.tb - p.ta)
-            o['int_i'] += p.lin(getattr(p, '_precise_outputs', Y)[ri])
+            o['int_i'] += p.lin(Y[ri])
             o['int_i2'] += quadratic_form(p, Y[ri])
             o['int_vi'] += quadratic_form(p, Y[rv], Y[ri])
         return out
@@ -484,7 +490,8 @@ class Result(object):
         operands as canonical_basis. Otherwise a fresh basis is built once and kept with this Result."""
         M, h, L, width = inputs[aid][:4]
         d = a.dyn
-        if (d is not None and d.h == h and d.L == L and d.power_width() >= width
+        if (d is not None and (len(inputs[aid]) <= 5 or d.E is inputs[aid][5])
+                and d.h == h and d.L == L and d.power_width() >= width
                 and self._engine_tables() and np.array_equal(a.M, M)):
             return d, width
         store = getattr(self, 'canonical_store', None)     # a slot: outside vars(result), pickled empty

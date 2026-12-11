@@ -138,7 +138,7 @@ def observable_coordinates(flow, output):
 class _FactoredPiece(_Piece):
     """Moments of a continuous interval in coordinates centered at its initial state."""
     __slots__ = ('_active', '_scale', '_flow', '_moments', '_storage_rows', '_matrix', '_refined_mean',
-                 '_balanced', '_precise_matrix', '_precise_outputs', '_precise_start', '_local_duration')
+                 '_balanced', '_precise_matrix', '_precise_outputs', '_precise_start', '_precise_gramian', '_local_duration')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
         self.aid, self.ta, self.tb, self.h = aid, ta, tb, h
@@ -232,13 +232,71 @@ class _FactoredPiece(_Piece):
             avg = qrows @ initial + coeff @ mean[:-2]
             return np.asarray(avg * Decimal.from_float(duration), dtype=float)
 
-    def precise_expression(self, coefficients, constant, column, duration):
+    def precise_row(self, coefficients, constant, column):
         decimal = np.vectorize(Decimal.from_float, otypes=[object])
         with localcontext() as precision:
-            precision.prec = 40
+            precision.prec = 48
             row = decimal(coefficients) @ self._precise_outputs
             row[column] += Decimal.from_float(constant)
-            return self._precise_linear(row[None], duration)[0]
+            return row
+
+    def precise_expression(self, coefficients, constant, column, duration):
+        row = self.precise_row(coefficients, constant, column)
+        return self._precise_linear(row[None], duration)[0]
+
+    def _physical_gramian(self, duration):
+        """Mean of z z.T. A Taylor step solves W' = M W + W M.T, then joins equal half intervals."""
+        matrix = self._precise_matrix
+        initial = getattr(self, '_precise_start', None)
+        if initial is None:
+            initial = np.vectorize(Decimal.from_float, otypes=[object])(self.za)
+        mean = np.outer(initial, initial)
+        if not duration:
+            return mean
+        norm = max(max(abs(matrix).sum(axis=0)), max(abs(matrix).sum(axis=1)))
+        depth = max(0, math.ceil(math.log2(max(1.0, float(norm * Decimal.from_float(duration) * 4)))))
+        x = matrix * (Decimal.from_float(duration) / (2 ** depth))
+        step = np.zeros_like(x)
+        exponential_term = x
+        term = mean
+        for k in range(1, 41):
+            left = x @ term
+            term = (left + left.T) / k
+            summed = mean + term / (k + 1)
+            exp_sum = step + exponential_term
+            if np.array_equal(summed, mean) and np.array_equal(exp_sum, step):
+                break
+            mean, step = summed, exp_sum
+            exponential_term = exponential_term @ x / (k + 1)
+        for _ in range(depth):
+            left = step @ mean
+            cross = left @ step.T
+            mean += (left + left.T + (cross + cross.T) / 2) / 2
+            step = 2 * step + step @ step
+        return mean
+
+    def _physical_products(self, Ya, Yb):
+        decimal = np.vectorize(Decimal.from_float, otypes=[object])
+        duration = self._duration()
+        with localcontext() as precision:
+            precision.prec = 48
+            if not hasattr(self, '_precise_gramian'):
+                self._precise_gramian = self._physical_gramian(duration)
+            left = Ya if Ya.dtype == object else decimal(Ya)
+            right = left if Yb is None else (Yb if Yb.dtype == object else decimal(Yb))
+            mean = ((left @ self._precise_gramian) * right).sum(axis=1)
+            products = np.asarray(mean * Decimal.from_float(duration), dtype=float)
+            const_a = ~np.any(left[:, self._active] != 0, axis=1)
+            const_b = ~np.any(right[:, self._active] != 0, axis=1)
+            if np.any(const_a | const_b):
+                initial = getattr(self, '_precise_start', None)
+                if initial is None:
+                    initial = decimal(self.za)
+                for constant, moving, selected in ((left, right, const_a), (right, left, const_b & ~const_a)):
+                    if selected.any():
+                        values = np.asarray(constant[selected] @ initial, dtype=float)
+                        products[selected] = values * self._precise_linear(moving[selected], duration)
+            return products
 
     def lin(self, rows):
         if getattr(self, '_precise_matrix', None) is not None:
@@ -273,6 +331,8 @@ class _FactoredPiece(_Piece):
         return duration * (self._observe(row) @ mean)
 
     def quad_rows(self, Ya, Yb=None):
+        if getattr(self, '_precise_matrix', None) is not None:
+            return self._physical_products(Ya, Yb)
         duration = self._duration()
         mean, factor = self._basis()
         a = self._observe(Ya)

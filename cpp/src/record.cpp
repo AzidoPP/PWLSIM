@@ -1,4 +1,5 @@
 #include "pwlsim/record.hpp"
+#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/timers.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/events.hpp"
@@ -533,14 +534,59 @@ double FactoredPiece::precise_output(int32_t id) const {
     return precise_integral(precise_Y->row(id), duration());
 }
 
-double FactoredPiece::precise_expression(const double* coef, double c0, double dt) const {
+std::vector<qreal> FactoredPiece::precise_row(const double* coef, double c0) const {
     std::vector<qreal> row(alg->M.rows, qreal(0));
     row[net->n + net->ic] = c0;
     for (int32_t i = 0; i < precise_Y->rows; ++i) {
         if (coef[i] == 0.0) continue;
         for (int32_t j = 0; j < precise_Y->cols; ++j) row[j] += coef[i] * (*precise_Y)(i, j);
     }
-    return precise_integral(row.data(), dt);
+    return row;
+}
+
+double FactoredPiece::precise_expression(const double* coef, double c0, double dt) const {
+    return precise_integral(precise_row(coef, c0).data(), dt);
+}
+
+double FactoredPiece::precise_product(const qreal* a, const qreal* b) const {
+    bool constant_a = true, constant_b = true;
+    for (int32_t i : alg->get_balanced_flow().active) {
+        constant_a &= a[i] == 0;
+        constant_b &= b[i] == 0;
+    }
+    if (constant_a || constant_b) {
+        const qreal* constant = constant_a ? a : b;
+        qreal value = 0;
+        for (int32_t j = 0; j < alg->M.rows; ++j)
+            value += constant[j] * (precise_start.empty() ? qreal(za[j]) : precise_start[j]);
+        return static_cast<double>(value) * precise_integral(constant_a ? b : a, duration());
+    }
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (physical_gramian_.rows == 0) {
+        if (precise_start.empty()) {
+            std::vector<qreal> initial(za.begin(), za.end());
+            physical_gramian_ = precise_gramian(*precise_M, initial, duration());
+        } else {
+            physical_gramian_ = precise_gramian(*precise_M, precise_start, duration());
+        }
+    }
+    qreal integral = 0;
+    for (int32_t j = 0; j < physical_gramian_.cols; ++j) {
+        if (b[j] == 0) continue;
+        qreal projected = 0;
+        for (int32_t i = 0; i < physical_gramian_.rows; ++i) projected += a[i] * physical_gramian_(i, j);
+        integral += b[j] * projected;
+    }
+    return static_cast<double>(integral * duration());
+}
+
+double FactoredPiece::precise_output_product(int32_t a, int32_t b) const {
+    return precise_product(precise_Y->row(a), precise_Y->row(b));
+}
+
+double FactoredPiece::precise_expr_product(const double* a, double a0, const double* b, double b0) const {
+    auto row = precise_row(a, a0);
+    return b ? precise_product(row.data(), precise_row(b, b0).data()) : precise_product(row.data(), row.data());
 }
 
 double FactoredPiece::lin_one(const double* row_N) const {
@@ -673,6 +719,21 @@ void FactoredPiece::quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::v
         for (int32_t k = 0; k < Ya.rows; ++k) out[k] = sliding_quad(Ya.row(k), Yb_or_null ? Yb_or_null->row(k) : nullptr);
         return;
     }
+    if (precise_M) {
+        out.resize(Ya.rows);
+        for (int32_t i = 0; i < Ya.rows; ++i) {
+            if (&Ya == &alg->Y && (!Yb_or_null || Yb_or_null == &Ya)) {
+                out[i] = precise_output_product(i, i);
+            } else {
+                std::vector<qreal> a(Ya.row(i), Ya.row(i) + Ya.cols);
+                if (Yb_or_null) {
+                    std::vector<qreal> b(Yb_or_null->row(i), Yb_or_null->row(i) + Ya.cols);
+                    out[i] = precise_product(a.data(), b.data());
+                } else out[i] = precise_product(a.data(), a.data());
+            }
+        }
+        return;
+    }
     quad_many_core(Ya, Yb_or_null, out);
     if (duration() <= 0.0) return;
     for (int32_t k = 0; k < Ya.rows; ++k) {
@@ -785,6 +846,12 @@ void FactoredPiece::quad_many_indexed(
         out.assign(nrows, 0.0);
         for (int32_t k = 0; k < nrows; ++k)
             out[k] = sliding_quad(Y.row(rows_a[k]), rows_b_or_null ? Y.row(rows_b_or_null[k]) : nullptr);
+        return;
+    }
+    if (precise_Y && &Y == &alg->Y) {
+        out.resize(nrows);
+        for (int32_t i = 0; i < nrows; ++i)
+            out[i] = precise_output_product(rows_a[i], rows_b_or_null ? rows_b_or_null[i] : rows_a[i]);
         return;
     }
     quad_many_indexed_core(Y, rows_a, rows_b_or_null, nrows, out);

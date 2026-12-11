@@ -48,7 +48,7 @@ def _first_cross(G, TOL, armed, supp=None):
 
 class _Event(object):
     """state event found inside an interval"""
-    __slots__ = ('t', 'z', 'crossed', 'zlo', 'armed', 'dz', 'precise_z', 'precise_contact')
+    __slots__ = ('t', 'z', 'crossed', 'zlo', 'armed', 'dz', 'precise_z', 'precise_contact', 'bracketed_guard')
 
 
 def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, options,
@@ -95,6 +95,9 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
             ev = _Event()
             ev.precise_z = right
             ev.precise_contact = trajectory, d, left
+            hits = np.flatnonzero(crossed)
+            ev.bracketed_guard = (int(hits[0]) if len(hits) == 1 and left_sample[0][hits[0]] <= 0 <= gr[hits[0]]
+                                  else None)
             ev.z = np.asarray(right, dtype=float)
             ev.zlo = np.asarray(left, dtype=float)
             ev.dz = np.asarray(right - origin, dtype=float)

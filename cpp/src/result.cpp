@@ -249,7 +249,7 @@ double SimResult::integral_sq_expr(const double* coef, double c0) const {
     double acc = 0.0;
     for (const auto& p : pieces) {
         eval_piece_row(*p,coef, c0, r);
-        acc += p->quad_one(r.data(), nullptr);
+        acc += p->precise_Y ? p->precise_expr_product(coef, c0, nullptr, 0.0) : p->quad_one(r.data(), nullptr);
     }
     return acc;
 }
@@ -271,7 +271,7 @@ double SimResult::integral_prod_expr(
     for (const auto& p : pieces) {
         eval_piece_row(*p,coef_a, c0_a, ra);
         eval_piece_row(*p,coef_b, c0_b, rb);
-        acc += p->quad_one(ra.data(), rb.data());
+        acc += p->precise_Y ? p->precise_expr_product(coef_a, c0_a, coef_b, c0_b) : p->quad_one(ra.data(), rb.data());
     }
     return acc;
 }
@@ -578,18 +578,18 @@ std::shared_ptr<const Dyn> SimResult::get_piece_dyn(const FactoredPiece& piece) 
     rebuilt->use_blocks = cache->options().use_blocks;
     // the same construction as ConfigurationCache::dynamics (levels 0..Lm now, the finer ones on demand)
     rebuilt->Lm = dyn_matrix_levels(piece.alg->M_top.norm1() * piece.canon_h, piece.canon_levels, n, N);
+    rebuilt->proj = manifold_map(piece.alg->cons, n, net->m);
     if (piece.precise_M && d) {
         rebuilt->Lm = d->Lm;
         rebuilt->E_top = d->E_top;
     } else {
         rebuilt->E_top = expm_e_top(piece.alg->M, n, piece.canon_h, rebuilt->Lm,
                                     TAYLOR_NORM_LIMIT, rebuilt->use_blocks);
+        for (int32_t l = 0; l <= rebuilt->Lm && l <= rebuilt->L; ++l) {
+            project_top(rebuilt->E_top[static_cast<size_t>(l)], rebuilt->proj, n, 0.0, 1.0);
+        }
     }
     rebuilt->E_top.resize(static_cast<size_t>(piece.canon_levels + 1));
-    rebuilt->proj = manifold_map(piece.alg->cons, n, net->m);
-    for (int32_t l = 0; !(piece.precise_M && d) && l <= rebuilt->Lm && l <= rebuilt->L; ++l) {
-        project_top(rebuilt->E_top[static_cast<size_t>(l)], rebuilt->proj, n, 0.0, 1.0);
-    }
     rebuilt->M_src = piece.alg->M;
     if (rebuilt->Lm >= rebuilt->L) rebuilt->fine_ready.store(true, std::memory_order_relaxed);
     if (n > 0 && !rebuilt->E_top.empty()) {
@@ -1430,8 +1430,8 @@ SplitResult SimResult::split(const std::string& sw_or_diode_name) const {
         SplitStateStats& st = a.key[sw_idx] ? out.on : out.off;
         st.t += p->duration();
         st.int_i += p->precise_Y ? p->precise_output(ir) : p->lin_one(a.Y.row(ir));
-        st.int_i2 += p->quad_one(a.Y.row(ir), nullptr);
-        st.int_vi += p->quad_one(a.Y.row(vr), a.Y.row(ir));
+        st.int_i2 += p->precise_Y ? p->precise_output_product(ir, ir) : p->quad_one(a.Y.row(ir), nullptr);
+        st.int_vi += p->precise_Y ? p->precise_output_product(vr, ir) : p->quad_one(a.Y.row(vr), a.Y.row(ir));
     }
     return out;
 }

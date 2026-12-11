@@ -64,6 +64,8 @@ public:
     std::vector<qreal> precise_start;
     double precise_expression(const double* coef, double c0, double dt) const;
     double precise_output(int32_t row) const;
+    double precise_output_product(int32_t a, int32_t b) const;
+    double precise_expr_product(const double* a, double a0, const double* b, double b0) const;
     double h = 0.0;
     std::vector<double> za;
     std::vector<double> zb;
@@ -139,6 +141,9 @@ private:
     const Matrix& ensure_inc_flow_locked() const;
     const IncrementMoments& ensure_basis_locked() const;
     double precise_integral(const qreal* row, double dt) const;
+    std::vector<qreal> precise_row(const double* coef, double c0) const;
+    double precise_product(const qreal* a, const qreal* b) const;
+    mutable QMatrix physical_gramian_;
     const QMatrix& ensure_qflow_locked() const;
     const std::vector<qreal>& ensure_refined_mean_locked() const;
     std::shared_ptr<const RotatedEntry> get_rotated_entry_locked(const double* obs_row, int32_t k, bool refined) const;

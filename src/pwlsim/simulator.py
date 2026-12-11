@@ -597,7 +597,7 @@ class Simulator:
         return constraint_violations(a.diode_rows() if self.net.nd else None, self.net.nsw, self.net.nd,
             self.net.d_xq, self.scales.viq, self.timing.tolerance, z, key)
 
-    def _resolve(self, z, key, forced=(), jump=False, precise_z=None, roots=()):
+    def _resolve(self, z, key, forced=(), jump=False, precise_z=None, roots=(), contact_key=None):
         """the configuration at an instant: lcp.solve_instant (one complementarity solver); jump: the solver
         decides the state jumps (run start through the resolution policy, source steps through this argument)"""
         stats = self.instrument.stats.get('lcp')
@@ -606,7 +606,8 @@ class Simulator:
         problem = InstantProblem(self._try_lookup_strict, self.net, self.scales.viq, self.timing.tolerance,
                                  bool(jump or self.resolution_policy.allow_jump), self._jump_ok, self._impulses,
                                  self._network_active(), stats,
-                                 exact=bool(getattr(self.resolution_policy, 'exact', False)), precise_z=precise_z, roots=roots)
+                                 exact=bool(getattr(self.resolution_policy, 'exact', False)), precise_z=precise_z, roots=roots,
+                                 contact_key=contact_key)
         return solve_instant(problem, z, key)
 
     def _try_lookup_strict(self, k):

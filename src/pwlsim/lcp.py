@@ -185,7 +185,7 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
     return sign, level, exit_
 
 
-def _physical_verdicts(flow, z, key, net, roots, viq):
+def _physical_verdicts(flow, z, key, net, roots, viq, contact_key):
     """Complementarity at a located physical crossing, using its unrounded incoming state."""
     from decimal import Decimal, localcontext
 
@@ -203,6 +203,13 @@ def _physical_verdicts(flow, z, key, net, roots, viq):
         for j in np.flatnonzero(on & (net.d_xq >= 0)):
             if z[net.d_xq[j]] > (CIRCUIT_SCALE_FLOOR * viq[2] if viq is not None else 0.0):
                 sign[j] = 1
+        contact = None
+        if contact_key is not None and len(roots) == 1:
+            j = next(iter(roots))
+            sw = net.nsw + j
+            common_law = net.d_vf[j] == 0 or np.isinf(net.d_el[j].p['roff'])
+            if key == contact_key or (common_law and key[:sw] + key[sw+1:] == contact_key[:sw] + contact_key[sw+1:]):
+                contact = j
         for k in range(size + 1):
             pending = np.flatnonzero(sign == 0)
             if not len(pending):
@@ -212,6 +219,8 @@ def _physical_verdicts(flow, z, key, net, roots, viq):
             for j, value, scale in zip(pending, values, scales):
                 # The root endpoint is localized in binary64 time. Other pairs have
                 # their own finite guard values at that same instant.
+                if k == 0 and j == contact:
+                    continue
                 error = root_error if k == 0 and j in roots else epsilon * (k + 1)
                 if abs(value) > error * scale:
                     sign[j] = 1 if value > 0 else -1
@@ -315,9 +324,9 @@ class InstantProblem(object):
     elements (non-uniqueness checks); stats: InstantStats; exact: the state is exact (a run start), every pair starts
     at the resolution 'exact'."""
     __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
-                 'exact', '_memo', 'precise_z', 'roots', '_flows')
+                 'exact', '_memo', 'precise_z', 'roots', 'contact_key', '_flows')
 
-    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False, precise_z=None, roots=()):
+    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False, precise_z=None, roots=(), contact_key=None):
         self.exact = exact
         self.lookup = lookup
         self.net = net
@@ -329,6 +338,7 @@ class InstantProblem(object):
         self.active = active
         self.stats = stats
         self._memo = {}
+        self.contact_key = contact_key
         self.precise_z, self.roots, self._flows = precise_z, roots, {}
 
     def evaluate(self, key, z, resolution=None):
@@ -363,7 +373,8 @@ class InstantProblem(object):
             if self.precise_z is not None and zc is z:
                 if key not in self._flows:
                     self._flows[key] = a.precise_flow(net)
-                sign, level, exit_ = _physical_verdicts(self._flows[key], self.precise_z, key, net, self.roots, self.viq)
+                sign, level, exit_ = _physical_verdicts(self._flows[key], self.precise_z, key, net, self.roots,
+                                                         self.viq, self.contact_key)
             else:
                 sign, level, exit_ = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
                                                    zc, key, resolution)

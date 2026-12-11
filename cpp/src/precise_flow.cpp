@@ -67,6 +67,60 @@ QMatrix precise_doubled(const QMatrix& increment) {
     return result;
 }
 
+QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& start, double duration) {
+    const int32_t n = generator.rows;
+    QMatrix mean(n, n);
+    qreal norm = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        qreal row = 0, col = 0;
+        for (int32_t j = 0; j < n; ++j) {
+            mean(i, j) = start[i] * start[j];
+            row += qabs(generator(i, j));
+            col += qabs(generator(j, i));
+        }
+        norm = std::max(norm, std::max(row, col));
+    }
+    if (duration <= 0) return mean;
+    qreal dt = duration;
+    int32_t depth = 0;
+    while (norm * dt > qreal(0.25)) { dt *= qreal(0.5); ++depth; }
+    QMatrix x = generator;
+    for (auto& entry : x.data) entry *= dt;
+    QMatrix term = mean, exponential_term = x, step(n, n);
+    // The Taylor coefficients of the outer product solve W' = M W + W M^T.
+    for (int32_t k = 1; k <= 40; ++k) {
+        const auto left = product(x, term, n);
+        bool changed = false;
+        for (int32_t i = 0; i < n; ++i) {
+            for (int32_t j = 0; j < n; ++j) {
+                term(i, j) = (left(i, j) + left(j, i)) / k;
+                const qreal next = mean(i, j) + term(i, j) / (k + 1);
+                const qreal e = step(i, j) + exponential_term(i, j);
+                changed |= next != mean(i, j) || e != step(i, j);
+                mean(i, j) = next;
+                step(i, j) = e;
+            }
+        }
+        if (!changed) break;
+        exponential_term = product(exponential_term, x, n);
+        for (auto& entry : exponential_term.data) entry /= k + 1;
+    }
+    // Join the two equal windows by averaging W and (I+E) W (I+E)^T.
+    for (int32_t level = 0; level < depth; ++level) {
+        const auto left = product(step, mean, n);
+        for (int32_t i = 0; i < n; ++i) {
+            for (int32_t j = i; j < n; ++j) {
+                qreal cross = 0;
+                for (int32_t k = 0; k < n; ++k) cross += left(i, k) * step(j, k);
+                mean(i, j) += (left(i, j) + left(j, i) + cross) * qreal(0.5);
+                mean(j, i) = mean(i, j);
+            }
+        }
+        step = precise_doubled(step);
+    }
+    return mean;
+}
+
 QMatrix precise_generator(const CompiledNet& net, const ConfigKey& key, const NormCons& cons,
                           const Matrix& G, const Matrix& rhs, const std::vector<int32_t>& replaced,
                           QMatrix& output) {

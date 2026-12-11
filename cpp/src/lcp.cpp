@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -182,10 +183,28 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
 #else
     const qreal eps = std::numeric_limits<qreal>::epsilon();
 #endif
+    int32_t contact = -1;
+    if (problem.contact_key && roots && roots->size() == 1) {
+        const int32_t diode = roots->front(), sw = net.nsw + diode;
+        const auto& incoming = problem.contact_key->vals;
+        bool common = key.vals == incoming;
+        if (!common && std::equal(key.vals.begin(), key.vals.begin() + sw, incoming.begin()) &&
+            std::equal(key.vals.begin() + sw + 1, key.vals.end(), incoming.begin() + sw + 1)) {
+            // At zero current the conducting law gives v=vf. The blocking law
+            // shares that point for zero vf or infinite blocking resistance.
+            common = net.d_vf[diode] == 0.0 || std::any_of(net.diag_elements.begin(), net.diag_elements.end(),
+                [sw](const auto& el) { return el.swl_idx == sw && std::isinf(el.roff); });
+        }
+        if (common) contact = diode;
+    }
     for (int32_t k = 0; k <= N; ++k) {
         bool tied = false;
         for (int32_t j = 0; j < nd; ++j) {
             if (ev.sign[j]) continue;
+            if (k == 0 && j == contact) {
+                tied = true;
+                continue;
+            }
             qreal value = 0, scale = 0;
             for (int32_t i = 0; i < N; ++i) {
                 value += rows(j, i) * field[i];
@@ -248,8 +267,9 @@ public:
         }
         if (net_.nd > 0) {
             if (p_.precise_z && !projected) {
-                auto it = flows_.find(key);
-                if (it == flows_.end()) it = flows_.emplace(key, p_.cache->precise_rows(*ev.a)).first;
+                if (!flows_) flows_.emplace();
+                auto it = flows_->find(key);
+                if (it == flows_->end()) it = flows_->emplace(key, p_.cache->precise_rows(*ev.a)).first;
                 physical_verdicts(p_, key, it->second.first, it->second.second, ev);
             } else {
                 pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key,
@@ -611,7 +631,7 @@ private:
     InstantProblem& p_;
     const CompiledNet& net_;
     const double* z_;
-    std::unordered_map<ConfigKey, std::pair<QMatrix, QMatrix>, ConfigKeyHash> flows_;
+    std::optional<std::unordered_map<ConfigKey, std::pair<QMatrix, QMatrix>, ConfigKeyHash>> flows_;
     std::unordered_map<MemoKey, Evaluation, MemoKeyHash> memo_;
 };
 

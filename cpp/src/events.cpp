@@ -332,7 +332,7 @@ ConfigKey resolve_configuration(
     InstantProblem p;
     p.precise_z = policy.precise_z;
     p.root_diodes = policy.root_diodes;
-    p.precise_h = policy.precise_h;
+    p.contact_key = policy.contact_key;
     p.net = &net;
     p.cache = &cache;
     p.viq = viq;

@@ -18,7 +18,7 @@ namespace pwlsim {
 struct ResolutionPolicy {
     const std::vector<qreal>* precise_z = nullptr;
     const std::vector<int32_t>* root_diodes = nullptr;
-    double precise_h = 0.0;
+    const ConfigKey* contact_key = nullptr;    // incoming configuration of a bracketed single guard
     bool allow_jump = false;
     bool exact = false;
     bool active = false;
@@ -35,6 +35,7 @@ struct EventCrossing {
     std::vector<uint8_t> crossed;
     std::vector<uint8_t> armed;
     std::vector<int32_t> path_hi;
+    int32_t bracketed_guard = -1;
 };
 
 struct PreciseGuardPoint {
