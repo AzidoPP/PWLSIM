@@ -243,6 +243,10 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   and an extended-precision MNA solve. The guard search follows the finite-time trajectory and retains the
   state at the crossing for the diode decision. Each recorded interval carries its local propagation time
   so its charge and energy can be integrated even when its endpoints round to the same absolute time.
+- A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
+  The extended-precision solve certifies full rank if the infinity norm of the inverse residual, including
+  the uncertainty of the stored conductance coefficients, is below one. An exact loop of voltage equations
+  or a matrix without a certified inverse goes through the configured singular-network handling.
 
 - Near-ideal diodes (V_F ≪ 1e-3 of the circuit voltage, r_on·C_j ≲ 1e-15 s) can miss a turn-off or leave a
   configuration unresolved; the audit (`Result.audit()`) flags each case.  Use physical r_d /
