@@ -146,7 +146,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
         armed = armed | (gr < -tr) | (current_guard & (gr < -uncertainty))
         return None
 
-    start_sample = sample(previous)
+    start_sample = sample(trajectory.opening)
     # Resolved forward conduction arms the current zero crossing even when its
     # two terminal voltages nearly cancel in the conducting branch equation.
     armed = armed | (current_guard & (start_sample[0] < -start_sample[3]))

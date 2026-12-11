@@ -908,7 +908,7 @@ static std::pair<double, bool> propagate_interval(
             precise_search.emplace(net, a, d, triggers, opts.near_ideal, ws.tolc.data(), cap_ptr);
             auto initial = interval_state.precise_endpoint;
             if (initial.empty()) initial.assign(z_a.begin(), z_a.end());
-            precise_start.emplace(precise_search->point(std::move(initial)));
+            precise_start.emplace(precise_search->opening_point(std::move(initial)));
             g0 = precise_start->value;
             S0 = precise_start->scale;
         }

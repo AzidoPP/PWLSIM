@@ -54,6 +54,22 @@ PreciseGuardSearch::PreciseGuardSearch(const CompiledNet& net, const Alg& alg, c
     }
 }
 
+PreciseGuardPoint PreciseGuardSearch::opening_point(std::vector<qreal> z) const {
+    const auto& map = dyn_.proj;
+    if (!map.valid) return point(std::move(z));
+    // The continuous flow starts on the constraint manifold. Its stored
+    // increments and the recording retain the incoming state as their origin.
+    auto projected = z;
+    for (int32_t r = 0; r < map.K.rows; ++r) {
+        qreal residual = 0;
+        for (int32_t j = 0; j < map.K.cols; ++j) residual += map.K(r, j) * z[j];
+        for (int32_t i = 0; i < map.P.rows; ++i) projected[i] -= map.P(i, r) * residual;
+    }
+    auto opening = point(std::move(projected));
+    opening.z = std::move(z);
+    return opening;
+}
+
 PreciseGuardPoint PreciseGuardSearch::point(std::vector<qreal> z) const {
     PreciseGuardPoint p;
     p.z = std::move(z);

@@ -48,6 +48,7 @@ public:
     PreciseGuardSearch(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
                        const std::vector<TriggerDef>& triggers, bool near_ideal,
                        const double* tolc, const double* cap);
+    PreciseGuardPoint opening_point(std::vector<qreal> z) const;
     PreciseGuardPoint point(std::vector<qreal> z) const;
     void unresolved(const EventCrossing& event, double limit, std::vector<int32_t>& contacts) const;
     bool interval(int32_t level, bool scan_left, bool hump, const uint8_t* suppressed,

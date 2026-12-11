@@ -218,6 +218,10 @@ class _Trajectory:
         self.start = _state(state)
         self.steps = steps
         self.projection = tuple(map(_decimal, manifold)) if manifold is not None else None
+        self.opening = self.start
+        if self.projection is not None:
+            p, k = self.projection
+            self.opening = self.start - p @ (k @ self.start)
 
     def step(self, state, level):
         with localcontext() as context:

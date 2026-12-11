@@ -509,14 +509,15 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         CevMT = derivatives.T
         tolc = (CIRCUIT_SCALE_FLOOR * scales.viq[scale_kinds]) if scales.viq is not None \
             else np.zeros(nev)
-        g = trajectory.observe(trajectory.start)[0] if trajectory is not None else Cev @ z_a
+        g = trajectory.observe(trajectory.opening)[0] if trajectory is not None else Cev @ z_a
         # current scale of the near-ideal diodes: on-state currents at the standard grid
         # points (a conduction of at least one step h; turn-on cascades within a step keep the
         # classic tolerances)
         dtr = scales.diode_maximum is not None and len(current_rows) > 0
         evcap = ops.knees(a) if scales.diode_maximum is not None else None
         interval_state.event_cap = evcap
-        S0_ = (trajectory.flow.guard_abs if trajectory is not None else Cabs) @ np.abs(z_a)
+        S0_ = (trajectory.flow.guard_abs @ np.abs(np.asarray(trajectory.opening, dtype=float))
+               if trajectory is not None else Cabs @ np.abs(z_a))
         t0_ = event_tolerance(S0_, tolc, evcap)
         armed = point_arming(kinds, g, t0_, S0_, derivatives, z_a)
         if carried is not None and len(carried) == nev:
