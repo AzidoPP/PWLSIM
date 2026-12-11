@@ -26,8 +26,7 @@ values as the stored ones.
 N5  PRC tank (ideal series L, shunt C), FB rectifier of V_F = 0 / r_on 1 mOhm diodes with C_j 0.1 / 1 / 10 pF into a
     voltage sink; ngspice started on the engine orbit (12 periods, max step T/16000): no silent error (deviation
     > 1e-6 => the audit fails), deviation below 3e-5; the stored orbits (1 / 10 pF; none at 0.1 pF) are farther
-    from ngspice (2.2e-5 / 1.2e-4) than this engine's; at 1 pF the audit reports the sliding diode D1, whose stored
-    orbit passes the audit while it is > 1e-5 off ngspice.
+    from ngspice (2.2e-5 / 1.2e-4) than this engine's. At 1 pF D1 turns off with a clean complementarity audit.
 N3  circuits without near-ideal diodes, fixtures fb_tank_jump, lcc_tau_f188k, doubler_jump_0p4171, dcx_warm, cw3_ron10
     and the Greinacher half-bridge workload (cold start and a V_in step): the orbit closes under a one-period
     transient, and the stored orbit is the same orbit (one Newton step of the period map from it lands on this one).
@@ -524,6 +523,10 @@ def test_n5_prc_cj():
         stored = REF['N5']['%.0e' % cj]
         U.check_true('N5 C_j %.0e: solves (J %.9f)' % (cj, J), np.isfinite(J))
         ok3 = None if stored is None else stored['audit_ok']
+        if cj == 1e-12:
+            U.check_true('N5 C_j 1e-12: D1 turns off', any(e['old'] and not e['new'] for e in r.switching('D1')))
+            U.check_true('N5 C_j 1e-12: clean audit and reverse charge <= 1e-6 of forward charge',
+                         au['ok'] and au['reverse_charge'] <= 1e-6, str(au['reverse_charge']))
         io = ngspice_prc(s, r, cj)
         if io is None:
             U.skip('N5 C_j %.0e ngspice cross-check' % cj, U.TP.skip_reason('ngspice') or 'ngspice run produced no output')
@@ -542,12 +545,9 @@ def test_n5_prc_cj():
             print('    C_j %.0e: stored orbit J %.9f, stored / ngspice - 1 = %+.2e' % (cj, stored['J'], dev_s))
             U.check_true('N5 C_j %.0e: the stored orbit is farther from ngspice than this engine\'s (%.1e vs %.1e)'
                          % (cj, abs(dev_s), abs(dev)), abs(dev_s) > abs(dev))
-        if cj == 1e-12:
-            U.check_true('N5 C_j 1e-12: the audit reports the sliding diode (reverse charge > 1e-6)',
-                         au['reverse_charge'] > 1e-6 and au['reverse_diode'] == 'D1', str(au['reverse_charge']))
-            if ok3 is not None:
-                U.check_true('N5 C_j 1e-12: the stored orbit passes the audit while %.1e off ngspice' % dev_s,
-                             ok3 and abs(dev_s) > 1e-5)
+        if cj == 1e-12 and ok3 is not None:
+            U.check_true('N5 C_j 1e-12: the stored orbit passes the audit while %.1e off ngspice' % dev_s,
+                         ok3 and abs(dev_s) > 1e-5)
 
 
 # ------------------------------------------------------------------ N3
