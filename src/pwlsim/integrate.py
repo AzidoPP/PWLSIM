@@ -1,4 +1,5 @@
 import collections
+from decimal import Decimal
 import math
 import numpy as np
 import time
@@ -12,7 +13,7 @@ from .errors import (
     ChatteringError, ConsistencyError, EventDensityError, InputError, PWLError,
     SingularConfigError,
 )
-from .events import first_crossing, event_tolerance, unresolved_contacts
+from .events import first_crossing, event_tolerance, unresolved_contacts, scan_stiff_guards
 from .events import _constraint_inconsistent as constraint_inconsistent
 from .kernels import dyadic_bits
 from . import validate as _V
@@ -29,6 +30,8 @@ class IntervalState:
     armed_in = None
     bracket = None
     event_cap = None
+    precise_start = None
+    precise_end = None
 
     def __init__(self, resolution):
         self.resolution = resolution
@@ -456,6 +459,8 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     arming status at the end."""
     T_int = t_b - t_a
     interval_state.armed_at_end = None
+    precise_start = getattr(interval_state, 'precise_start', None)
+    interval_state.precise_start = None
     carried, interval_state.armed_in = interval_state.armed_in, None
     if T_int <= 0.0:
         # no time passes: the arming handed in is the arming at the end (a segment that ends at a scheduled instant
@@ -473,7 +478,9 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         rem -= h
     Cev, Cabs, derivatives, kinds, elements, rows_by_id, scale_kinds, current_rows = a.interval_guards()
     nev = Cev.shape[0]
-    Lb = ops.bisection_levels(d)
+    # Within a stiff transient, a complete guard excursion can fit inside the
+    # nominal time tolerance. Resolve the excursion on the local dyadic grid.
+    Lb = L if MACHINE_EPSILON * d.rho * h > EVENT_RELATIVE_TOLERANCE else ops.bisection_levels(d)
     track = scales.maximum is not None
     grid = [z_a[None, :]] if rec is not None else None
     ev = None
@@ -497,7 +504,12 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         CevMT = derivatives.T
         tolc = (CIRCUIT_SCALE_FLOOR * scales.viq[scale_kinds]) if scales.viq is not None \
             else np.zeros(nev)
-        g = Cev @ z_a
+        trajectory = None
+        if getattr(d, 'precise', None) is not None:
+            start = precise_start if precise_start is not None and np.array_equal(
+                np.asarray(precise_start, dtype=float), z_a) else z_a
+            trajectory = d.precise.trajectory(start, a, h, L)
+        g = trajectory.observe(trajectory.start)[0] if trajectory is not None else Cev @ z_a
         # current scale of the near-ideal diodes: on-state currents at the standard grid
         # points (a conduction of at least one step h; turn-on cascades within a step keep the
         # classic tolerances)
@@ -535,37 +547,41 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         if above.any():
             # e.g. a trigger whose condition already holds: it fires only after re-arming
             supp = above if supp is None else (supp | above)
-        # ---- dyadic scan of the first step (stiff transients right after a change)
-        if options.scan:
-            ev, path, armed = scan_initial_dyadics(ops, a, d, z_a, zero, reverse_levels, armed, ev, path,
-                hump, (T_int, h, L, Lb), (CevT, CabsT, CevMT), (tolc, evcap, supp))
-        ev, path, armed, Jz, ksteps, zk, dk = scan_standard_steps(ops, a, d, options, scales, grid, Jz,
-            ksteps, ev, path, armed, (z_a, zero), (K, h, Lb, n), (Cev, Cabs, derivatives, CevT, CabsT, CevMT),
-            (tolc, evcap, supp), (track, dtr, hump, nev))
-        # ---- remainder (binary sub-steps)
-        if ev is None:
-            ksteps = K
-            bits = dyadic_bits(rem / h, L) if rem > 0.0 else []
+        if trajectory is not None:
+            ev, path, armed, Jz, ksteps, z_end, dz_end, interval_state.precise_end = scan_stiff_guards(
+                trajectory, a, d, z_a, K, rem, armed, supp, tolc, evcap, options, scales, ops, grid, Jz, n, dtr)
+        else:
+            # ---- dyadic scan of the first step (stiff transients right after a change)
+            if options.scan:
+                ev, path, armed = scan_initial_dyadics(ops, a, d, z_a, zero, reverse_levels, armed, ev, path,
+                    hump, (T_int, h, L, Lb), (CevT, CabsT, CevMT), (tolc, evcap, supp))
+            ev, path, armed, Jz, ksteps, zk, dk = scan_standard_steps(ops, a, d, options, scales, grid, Jz,
+                ksteps, ev, path, armed, (z_a, zero), (K, h, Lb, n), (Cev, Cabs, derivatives, CevT, CabsT, CevMT),
+                (tolc, evcap, supp), (track, dtr, hump, nev))
+            # ---- remainder (binary sub-steps)
+            if ev is None:
+                ksteps = K
+                bits = dyadic_bits(rem / h, L) if rem > 0.0 else []
 
-            def rem_scan(with_hump, armed):
-                return scan_dyadic_remainder(zk, dk, Cev, derivatives, Cabs, tolc, evcap, bits, E, z_a, supp, Lb,
-                    ops, a, d, with_hump, armed)
+                def rem_scan(with_hump, armed):
+                    return scan_dyadic_remainder(zk, dk, Cev, derivatives, Cabs, tolc, evcap, bits, E, z_a, supp, Lb,
+                        ops, a, d, with_hump, armed)
 
-            armed0 = armed
-            evp, rest = rem_scan(False, armed0)
-            if evp is None and hump and bits:
-                # an interior maximum somewhere in the remainder: rescan per sub-step
-                pth_, zp_, dp_, armed_ = rest
-                d0 = derivatives @ zk
-                d1 = derivatives @ zp_
-                g1 = Cev @ zp_
-                t1 = event_tolerance(Cabs @ np.abs(zp_), tolc, evcap)
-                if ((d0 > 0.0) & (d1 < 0.0) & (g1 < UNARMED_THRESHOLD_FACTOR * t1)).any():
-                    evp, rest = rem_scan(True, armed0)
-            if evp is not None:
-                ev, path = evp
-            else:
-                path, z_end, dz_end, armed = rest
+                armed0 = armed
+                evp, rest = rem_scan(False, armed0)
+                if evp is None and hump and bits:
+                    # an interior maximum somewhere in the remainder: rescan per sub-step
+                    pth_, zp_, dp_, armed_ = rest
+                    d0 = derivatives @ zk
+                    d1 = derivatives @ zp_
+                    g1 = Cev @ zp_
+                    t1 = event_tolerance(Cabs @ np.abs(zp_), tolc, evcap)
+                    if ((d0 > 0.0) & (d1 < 0.0) & (g1 < UNARMED_THRESHOLD_FACTOR * t1)).any():
+                        evp, rest = rem_scan(True, armed0)
+                if evp is not None:
+                    ev, path = evp
+                else:
+                    path, z_end, dz_end, armed = rest
         interval_state.armed_at_end = ev.armed if ev is not None else armed
     else:
         stepped = advance_event_free(d, options, scales, n, grid, track, Jz, z_a, zero, (h, E, L), (K, rem))
@@ -690,6 +706,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     run_state.jacobian_bad = False
     run_state.jacobian_nonsmooth = False
     interval_state.armed_in = None
+    interval_state.precise_start = None
     t = t0
     ie = 0
     suppress = set(suppress0) if suppress0 else set()
@@ -814,6 +831,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             if za is not z:
                 run_state.increments += za - z
                 z = za
+                interval_state.precise_start = None
                 if a.cons_x is not None:
                     z, Jz = ops.project(a, z, Jz, False, t)
         start = z
@@ -823,11 +841,18 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             # the border test's record of the orbit (periodic.border_candidates): every interval's configuration,
             # start and sensitivity
             blog.append(('piece', a, t, z.copy(), Jz.copy()))
+        interval_state.precise_end = None
         t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_stop, Jz, rec, suppress)
         if t > t_in and (not pattern or pattern[-1] != tuple(key)):
             pattern.append(tuple(key))     # configurations with a dwell (not the passage of a cascade)
-        run_state.increments += dz
-        z = z_start + run_state.increments
+        endpoint = getattr(ev, 'precise_z', None) if ev is not None else interval_state.precise_end
+        interval_state.precise_start = endpoint
+        if endpoint is None:
+            run_state.increments += dz
+            z = z_start + run_state.increments
+        else:
+            z = np.asarray(endpoint, dtype=float)
+            run_state.increments[:] = [float(q - Decimal.from_float(v)) for q, v in zip(endpoint, z_start)]
         ops.update_scales(z)
         if suppress and interval_state.armed_at_end is not None:
             # functions that re-armed are not suppressed
@@ -886,6 +911,12 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 sources.anchor_into(z_r, t, tol_t)
                 if not np.array_equal(z_r, z) and np.all(np.abs(a.Cev @ (z_r - z)) <= 1e-12 * (a.Cabs @ np.abs(z))):
                     z = z_r
+                    if endpoint is not None:
+                        endpoint = endpoint.copy()
+                        for off_, g_ in sources.entries:
+                            ids = slice(off_, off_ + g_.dim)
+                            endpoint[ids] = [Decimal.from_float(v) for v in z[ids]]
+                        interval_state.precise_start = endpoint
                     for off_, g_ in sources.entries:
                         run_state.increments[off_:off_ + g_.dim] = z[off_:off_ + g_.dim] - z_start[off_:off_ + g_.dim]
             newkey, gv_old, nhit, sec_hit = apply_state_actions(triggers, gv, pending, dlog, run_state, Jz, a,
@@ -954,6 +985,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 if Jz is not None and dtau_ev is None:
                     run_state.jacobian_bad = True          # sampling at an instant without a defined time
                 key, z, Jz, _ = flush(t, key, z, Jz, rec, dtau_ev)
+            if interval_state.precise_start is not None and not np.array_equal(z, np.asarray(endpoint, dtype=float)):
+                interval_state.precise_start = None
             sliding.push(dict(key_before=key_pre, key_after=tuple(key), gv_before=gv_pre, gv=gv.copy(),
                               suppress=set(suppress),
                               ids=[a.ev_id[i_] for i_ in idx if a.ev_kind[i_] == EV_TRIG] if len(idx) == 1 else [],
@@ -965,6 +998,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     a_.Cabs @ np.abs(z_), guard_floor(a_), None))
                 sliding.reason = why
                 if seg is not None:
+                    interval_state.precise_start = None
                     run_state.increments += seg['z'] - z
                     z, t = z_start + run_state.increments, seg['t']
                     t_stop_ = t1
@@ -995,6 +1029,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             if Jz is not None and dtau_w is None:
                 run_state.jacobian_bad = True
             key, z, Jz, arm_end = flush(t, key, z, Jz, rec, dtau_w, arm_end)
+        if endpoint is not None and not np.array_equal(z, np.asarray(endpoint, dtype=float)):
+            interval_state.precise_start = None
         interval_state.armed_in = arm_end
     if sources is not None and sources.active:
         # the generators end the run at their closed-form right limit at t: a step of a source at the
@@ -1876,7 +1912,13 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
     # strict projection below)
     interval_state.bracket = (ev.zlo, z)
     try:
-        key_new = ops.resolve(z, ops.scheduled_key(newkey, gv))
+        candidate = ops.scheduled_key(newkey, gv)
+        precise_z = interval_state.precise_start
+        if precise_z is None:
+            key_new = ops.resolve(z, candidate)
+        else:
+            roots = {a.ev_el[i] for i in idx if a.ev_kind[i] in (EV_DON, EV_DOFF)}
+            key_new = ops.resolve(z, candidate, precise_z=precise_z, roots=roots)
         # functions that cross at this event are actions of the event, not jumps of a sensed value
         armed = ev.armed & ~ev.crossed
         key_new, sensed, _ = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, (armed, floor),

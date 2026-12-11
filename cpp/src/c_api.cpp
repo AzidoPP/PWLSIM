@@ -138,7 +138,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 7;   // the interface of c_api.h; a binding checks it before any other call
+    return 8;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -743,6 +743,7 @@ PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle
 
         const int32_t ns = net->nsw + net->nd;
         net->G0 = mat_from_raw(desc->G0, net->dim, net->dim);
+        if (desc->G0_tail) net->G0_tail = mat_from_raw(desc->G0_tail, net->dim, net->dim);
         net->Sx0 = mat_from_raw(desc->Sx0, net->dim, net->n);
         net->Su0 = mat_from_raw(desc->Su0, net->dim, net->m);
         if (desc->rowV0 && net->dim > 0) net->rowV0.assign(desc->rowV0, desc->rowV0 + net->dim);
@@ -2279,6 +2280,14 @@ int32_t pwl_result_sample_grid(
                                    ns * static_cast<size_t>(N) * sizeof(double));
             off += ns;
         }
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out) {
+    return wrap_res(res, [&]() -> int32_t {
+        const auto& pieces = res->res->pieces;
+        for (size_t i = 0; i < pieces.size(); ++i) out[i] = pieces[i]->local_duration;
         return PWL_STATUS_OK;
     });
 }

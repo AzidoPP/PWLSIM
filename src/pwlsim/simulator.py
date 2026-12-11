@@ -237,7 +237,14 @@ class Simulator:
         hook = self.stamp_hook
         if hook is not None:
             # last step of the compilation, where an overriding _compile ran its own edits after super()
+            tail = self.net.G0_tail
+            if tail is not None:
+                before = self.net.G0.copy()
             hook(self.net)
+            if tail is not None:
+                tail[self.net.G0 != before] = 0.0
+                if not np.any(tail):
+                    self.net.G0_tail = None
 
     def _initialize_owners(self):
         self.options = SolverOptions(vars(self), type(self))
@@ -590,7 +597,7 @@ class Simulator:
         return constraint_violations(a.diode_rows() if self.net.nd else None, self.net.nsw, self.net.nd,
             self.net.d_xq, self.scales.viq, self.timing.tolerance, z, key)
 
-    def _resolve(self, z, key, forced=(), jump=False):
+    def _resolve(self, z, key, forced=(), jump=False, precise_z=None, roots=()):
         """the configuration at an instant: lcp.solve_instant (one complementarity solver); jump: the solver
         decides the state jumps (run start through the resolution policy, source steps through this argument)"""
         stats = self.instrument.stats.get('lcp')
@@ -599,7 +606,7 @@ class Simulator:
         problem = InstantProblem(self._try_lookup_strict, self.net, self.scales.viq, self.timing.tolerance,
                                  bool(jump or self.resolution_policy.allow_jump), self._jump_ok, self._impulses,
                                  self._network_active(), stats,
-                                 exact=bool(getattr(self.resolution_policy, 'exact', False)))
+                                 exact=bool(getattr(self.resolution_policy, 'exact', False)), precise_z=precise_z, roots=roots)
         return solve_instant(problem, z, key)
 
     def _try_lookup_strict(self, k):

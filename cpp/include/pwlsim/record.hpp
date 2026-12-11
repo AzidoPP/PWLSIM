@@ -31,7 +31,7 @@ public:
                   int32_t canon_chunk = 0);
 
     int32_t aid() const noexcept { return alg ? alg->id : -1; }
-    double duration() const noexcept { return tb - ta; }
+    double duration() const noexcept { return local_duration >= 0.0 ? local_duration : tb - ta; }
 
     double lin_one(const double* row_N) const;
     void lin_many(const Matrix& rows, std::vector<double>& out) const;
@@ -59,6 +59,10 @@ public:
     mutable std::weak_ptr<const Dyn> dyn_weak;     // the cache's propagator, while the cache keeps it
     double ta = 0.0;
     double tb = 0.0;
+    double local_duration = -1.0;
+    std::shared_ptr<const QMatrix> precise_M, precise_Y;
+    double precise_expression(const double* coef, double c0, double dt) const;
+    double precise_output(int32_t row) const;
     double h = 0.0;
     std::vector<double> za;
     std::vector<double> zb;
@@ -133,6 +137,7 @@ private:
 
     const Matrix& ensure_inc_flow_locked() const;
     const IncrementMoments& ensure_basis_locked() const;
+    double precise_integral(const qreal* row, double dt) const;
     const QMatrix& ensure_qflow_locked() const;
     const std::vector<qreal>& ensure_refined_mean_locked() const;
     std::shared_ptr<const RotatedEntry> get_rotated_entry_locked(const double* obs_row, int32_t k, bool refined) const;

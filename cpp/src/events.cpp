@@ -330,6 +330,9 @@ ConfigKey resolve_configuration(
     const double* z, const ConfigKey& start_key) {
     // one complementarity solver for the configuration at an instant (lcp.cpp; python: lcp.solve_instant)
     InstantProblem p;
+    p.precise_z = policy.precise_z;
+    p.root_diodes = policy.root_diodes;
+    p.precise_h = policy.precise_h;
     p.net = &net;
     p.cache = &cache;
     p.viq = viq;

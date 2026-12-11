@@ -146,7 +146,7 @@ class Result(object):
             I2 = np.zeros(no)
             for p in self.pieces:
                 Y = self._algs[p.aid].Y
-                I1 += p.lin(Y)
+                I1 += p.lin(getattr(p, '_precise_outputs', Y))
                 I2 += quadratic_rows(p, Y)
             self._I1, self._I2 = I1, I2
         # absorbed energy of every element: int v i dt (one vectorized pass per piece)
@@ -219,7 +219,7 @@ class Result(object):
             value = np.zeros(self.observations.output_count)
             for piece in pieces:
                 Y = matrices[piece.aid]
-                value += piece.lin(Y) if name == '_I1' else quadratic_rows(piece, Y)
+                value += piece.lin(getattr(piece, '_precise_outputs', Y)) if name == '_I1' else quadratic_rows(piece, Y)
         setattr(self, name, value)
         if all(k in self.__dict__ for k in ('_I1', '_I2', '_vi')):
             del self._pending_totals
@@ -265,7 +265,8 @@ class Result(object):
         for piece in self.pieces:
             row = c @ self._algs[piece.aid].Y
             row[ic] += c0
-            terms.append(piece.lin(row))
+            terms.append(piece.precise_expression(c, c0, ic, piece._duration())
+                         if hasattr(piece, '_precise_outputs') else piece.lin(row))
         return math.fsum(terms)
 
     def avg(self, expr):
@@ -408,7 +409,8 @@ class Result(object):
         for k, p in enumerate(self.pieces):
             r = c @ self._algs[p.aid].Y
             r[ic] += c0
-            tot[k + 1] = tot[k] + p.lin(r)
+            tot[k + 1] = tot[k] + (p.precise_expression(c, c0, ic, p._duration())
+                                   if hasattr(p, '_precise_outputs') else p.lin(r))
         ts, ys = [], []
         for (aid, tt, Zs, Ic, ip) in self.samples_raw:
             if Ic is None and not getattr(self.pieces[ip], 'sliding', False):
@@ -419,7 +421,9 @@ class Result(object):
             ts.append(tt)
             r[ic] += c0
             partial_integral = getattr(piece, 'partial_integral', None)
-            if partial_integral is not None:
+            if hasattr(piece, '_precise_outputs'):
+                ys.append(tot[ip] + np.array([piece.precise_expression(c, c0, ic, dt) for dt in durations]))
+            elif partial_integral is not None:
                 integrated = np.array([partial_integral(r, dt) for dt in durations])
                 ys.append(tot[ip] + integrated)
             else:
@@ -456,7 +460,7 @@ class Result(object):
             o = out['on' if a.key[j] else 'off']
             Y = a.Y
             o['t'] += p.tb - p.ta
-            o['int_i'] += p.lin(Y[ri])
+            o['int_i'] += p.lin(getattr(p, '_precise_outputs', Y)[ri])
             o['int_i2'] += quadratic_form(p, Y[ri])
             o['int_vi'] += quadratic_form(p, Y[rv], Y[ri])
         return out
@@ -740,6 +744,7 @@ class Result(object):
         Ij = np.zeros(nd)
         rev = np.zeros(nd)
         fwd = np.zeros(nd)
+        diode_rows = [layout.outputs[name + '.i'] for name in names]
         for p in self.pieces:
             if getattr(p, 'sliding', False):
                 # a sliding segment: each of its configurations over its share of the time
@@ -751,7 +756,11 @@ class Result(object):
                 if not onall.any():
                     continue
                 on = onall & ~sel             # reverse charge: diodes without stored charge only
-                q = p.lin(a.Ydi) if share is None else (p.wq * share) @ (p.Zq @ a.Ydi.T)
+                if share is None:
+                    rows = p._precise_outputs[diode_rows] if hasattr(p, '_precise_outputs') else a.Ydi
+                    q = p.lin(rows)
+                else:
+                    q = (p.wq * share) @ (p.Zq @ a.Ydi.T)
                 rev = rev + np.where(on, np.maximum(-q, 0.0), 0.0)
                 fwd = fwd + np.where(on, np.maximum(q, 0.0), 0.0)
                 Ij = np.maximum(Ij, np.where(onall, np.maximum(a.Ydi @ p.za, a.Ydi @ p.zb), 0.0))

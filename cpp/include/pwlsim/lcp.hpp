@@ -52,6 +52,9 @@ struct InstantStats {
 struct InstantProblem {
     const CompiledNet* net = nullptr;
     ConfigurationCache* cache = nullptr;
+    const std::vector<qreal>* precise_z = nullptr;
+    const std::vector<int32_t>* root_diodes = nullptr;
+    double precise_h = 0.0;
     const double* viq = nullptr;
     double time_tol = 0.0;
     bool allow_jump = false;     // jumps are decided here (run start, source step)

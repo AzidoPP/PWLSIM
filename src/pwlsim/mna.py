@@ -1,5 +1,6 @@
 from .kernels import (equilibrate, equilibrate_safe, left_null_space, right_null_space, tied_pivots,
                       solve_factored, try_solve)
+import math
 import os
 import numpy as np
 from .netlist import linear_coefficients, verify_inductance_matrix
@@ -42,6 +43,8 @@ class _Net(object):
     unknowns w = [node voltages (nn), branch currents (nb)];  equations: KCL per node, one
     branch equation per branch unknown.  RHS = Sx x + Su u.  Branch unknowns: V, C, CQ,
     R = 0, SW, D (always, so the structure is fixed), XF windings."""
+
+    G0_tail = None
 
     def __init__(self, ckt, factor_entries=None):
         revision, els, element_by_name = ckt.compilation_inputs()
@@ -177,6 +180,7 @@ class _Net(object):
         self.nsig = ns_
         dim = self.dim = nn + nb + ns_
         G = np.zeros((dim, dim))
+        conductance_errors = {}
         Sx = np.zeros((dim, n))
         Su = np.zeros((dim, m))
         self.row_owner = [('KCL', self.nodes[i]) for i in range(nn)] + [None] * nb
@@ -212,9 +216,25 @@ class _Net(object):
                     self.col_owner[c] = ('br', e.name)
                 elif e.val < INF:
                     g = 1.0 / e.val
-                    for (p, q, s) in ((a, a, g), (a, b, -g), (b, a, -g), (b, b, g)):
+                    # The exact binary resistance defines the physical conductance 1/R.
+                    # Recover the reciprocal rounding error even on platforms without fma.
+                    remainder = 0.0
+                    if math.isfinite(g):
+                        rn, rd = float(e.val).as_integer_ratio()
+                        gn, gd = float(g).as_integer_ratio()
+                        remainder = (rd * gd - rn * gn) / (rn * gd)
+                    for p, q, sign in ((a, a, 1), (a, b, -1), (b, a, -1), (b, b, 1)):
                         if p >= 0 and q >= 0:
-                            G[p, q] += s
+                            old = float(G[p, q])
+                            term = sign * g
+                            total = old + term
+                            G[p, q] = total
+                            if math.isfinite(total):
+                                # TwoSum recovers the low word lost by this matrix addition.
+                                delta = total - old
+                                error = (old - (total - delta)) + (term - delta)
+                                if error or remainder:
+                                    conductance_errors.setdefault((p, q), []).extend((error, sign * remainder))
             elif k in ('V', 'C', 'CQ', 'E', 'G'):
                 # E / G: stamped as a voltage source here (a branch current column and a branch row); the
                 # control is written into the row once the output map exists (control_rows below)
@@ -276,6 +296,12 @@ class _Net(object):
                 if b >= 0:
                     Sx[b, cols] += g.c
         self.G0, self.Sx0, self.Su0 = G, Sx, Su
+        for cell, errors in conductance_errors.items():
+            tail = math.fsum(errors)
+            if tail and math.isfinite(G[cell]):
+                if self.G0_tail is None:
+                    self.G0_tail = np.zeros_like(G)
+                self.G0_tail[cell] = tail
         self.sd_cache = {} if factor_entries is None else factor_entries            # switch / diode states -> cached LU / reduction structure
         # ---- physical unit of every MNA row / column (dimensionally homogeneous reduction):
         # voltage rows = branch equations of V / C / CQ / R = 0 / SW or D with R <= 1 and the

@@ -102,6 +102,8 @@ struct StateScales {
 };
 
 struct IntervalState {
+    std::vector<qreal> precise_endpoint;
+    std::vector<double> rounded_endpoint;
     ResolutionPolicy resolution;
     std::vector<uint8_t> armed_at_end;
     bool has_armed_end = false;

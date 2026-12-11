@@ -15,7 +15,7 @@ _KIND_TO_CODE = {
     'E': 0, 'G': 1,                       # controlled sources: voltage- / current-defined source branches
 }
 _XKIND_TO_CODE = {'C': 0, 'CQ': 1, 'L': 2, 'Dq': 3, 'B': 4, 'H': 5, 'G': 6}
-_ABI = 7                                 # the core interface this binding is written for (pwl_abi_version)
+_ABI = 8                                 # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -83,6 +83,7 @@ class PwlNetDesc(ctypes.Structure):
         ('num_triggers', ctypes.c_int32),
 
         ('G0', c_dptr),
+        ('G0_tail', c_dptr),
         ('Sx0', c_dptr),
         ('Su0', c_dptr),
         ('rowV0', c_u8p),
@@ -626,6 +627,8 @@ def _bind_signatures(lib) -> None:
 
     lib.pwl_result_sample_grid.argtypes = [c_voidp, c_dptr, c_dptr]
     lib.pwl_result_sample_grid.restype = ctypes.c_int32
+    lib.pwl_result_precise_durations.argtypes = [c_voidp, c_dptr]
+    lib.pwl_result_precise_durations.restype = ctypes.c_int32
     lib.pwl_result_pieces_meta.argtypes = [c_voidp, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr]
     lib.pwl_result_pieces_meta.restype = ctypes.c_int32
     lib.pwl_result_piece_states.argtypes = [c_voidp, ctypes.c_int32, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
@@ -782,6 +785,8 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
     desc.num_triggers = len(trgs)
 
     desc.G0 = arr_f64(net.G0)
+    if net.G0_tail is not None:
+        desc.G0_tail = arr_f64(net.G0_tail)
     desc.Sx0 = arr_f64(net.Sx0)
     desc.Su0 = arr_f64(net.Su0)
     desc.rowV0 = arr_u8(net.rowV0)
@@ -1652,7 +1657,11 @@ def _make_cpp_result_cls():
             zbs = np.empty((npieces, N), dtype=np.float64)
             keys_flat = np.empty((npieces, klen), dtype=np.int32) if (npieces and klen) else np.empty((npieces, 0), dtype=np.int32)
 
+            durations = np.empty(npieces, dtype=np.float64)
             if npieces > 0:
+                rc = self._lib.pwl_result_precise_durations(self._handle, durations.ctypes.data_as(c_dptr))
+                if rc != 0:
+                    self._raise_res(rc)
                 rc = self._lib.pwl_result_pieces_meta(
                     self._handle,
                     aids_c.ctypes.data_as(c_i32p),
@@ -1674,6 +1683,7 @@ def _make_cpp_result_cls():
             layout = self.observations
             storage_cache = {}
             bal_cache = {}
+            precise_cache = {}
             pieces = _RecordedPeriod()
             sliding_pieces = set(e['piece'] for e in self.events if e.get('kind') == 'sliding') if npieces else set()
 
@@ -1711,6 +1721,15 @@ def _make_cpp_result_cls():
                     laid, a.M, float(tas[i]), float(tbs[i]), zas[i], zbs[i],
                     float(h_piece), storage_cache[laid], bal_cache[laid],
                 ))
+                if durations[i] >= 0:
+                    if laid not in precise_cache:
+                        from .precise import PreciseFlow
+                        norm = np.linalg.norm(a.M, ord=1) * h_piece
+                        depth = max(0, int(np.ceil(np.log2(max(1.0, 4.0 * norm)))))
+                        precise_cache[laid] = PreciseFlow(self.net, a, depth)
+                    precise = precise_cache[laid]
+                    pieces[-1]._precise_matrix, pieces[-1]._precise_outputs = precise.M, precise.Y
+                    pieces[-1]._local_duration = durations[i]
                 if cls is _CppSlidingPiece:
                     pieces[-1].bind(self, i)
 

@@ -138,7 +138,7 @@ def observable_coordinates(flow, output):
 class _FactoredPiece(_Piece):
     """Moments of a continuous interval in coordinates centered at its initial state."""
     __slots__ = ('_active', '_scale', '_flow', '_moments', '_storage_rows', '_matrix', '_refined_mean',
-                 '_balanced')
+                 '_balanced', '_precise_matrix', '_precise_outputs', '_local_duration')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
         self.aid, self.ta, self.tb, self.h = aid, ta, tb, h
@@ -150,6 +150,9 @@ class _FactoredPiece(_Piece):
         self._storage_rows = storage_rows
         self._matrix = matrix
         self._refined_mean = None
+
+    def _duration(self):
+        return getattr(self, '_local_duration', self.tb - self.ta)
 
     def _observe(self, rows):
         dynamic = rows[..., self._active] * self._scale
@@ -163,7 +166,7 @@ class _FactoredPiece(_Piece):
 
     def _basis(self):
         if self._moments is None:
-            self._moments = increment_moments(self._increment(), self.tb - self.ta)
+            self._moments = increment_moments(self._increment(), self._duration())
         return self._moments
 
     def _output_basis(self, output, refined=False):
@@ -192,6 +195,13 @@ class _FactoredPiece(_Piece):
         scale = decimal(self._scale)
         initial = decimal(self.za)
         count = len(self._active)
+        matrix = getattr(self, '_precise_matrix', None)
+        if matrix is not None:
+            block = matrix[self._active]
+            flow[:count, :count] = block[:, self._active] * scale / scale[:, None]
+            flow[:count, count] = (block @ initial) / scale
+            flow[:count, count + 1] = Decimal(0)
+            return flow
         for index, lump in enumerate(self._active):
             numerator, mass = self._storage_rows.get(lump, (self._matrix[lump], 1.0))
             row = decimal(numerator)
@@ -201,13 +211,39 @@ class _FactoredPiece(_Piece):
             flow[index, count + 1] = Decimal(0)
         return flow
 
+    def _precise_linear(self, rows, duration):
+        decimal = np.vectorize(Decimal.from_float, otypes=[object])
+        with localcontext() as precision:
+            precision.prec = 40
+            full = duration == self._duration()
+            mean = self._refined_mean if full else None
+            if mean is None:
+                mean = refined_increment_mean(self._decimal_flow(decimal), duration)
+                if full:
+                    self._refined_mean = mean
+            qrows = rows if rows.dtype == object else decimal(rows)
+            coeff = qrows[..., self._active] * decimal(self._scale)
+            avg = qrows @ decimal(self.za) + coeff @ mean[:-2]
+            return np.asarray(avg * Decimal.from_float(duration), dtype=float)
+
+    def precise_expression(self, coefficients, constant, column, duration):
+        decimal = np.vectorize(Decimal.from_float, otypes=[object])
+        with localcontext() as precision:
+            precision.prec = 40
+            row = decimal(coefficients) @ self._precise_outputs
+            row[column] += Decimal.from_float(constant)
+            return self._precise_linear(row[None], duration)[0]
+
     def lin(self, rows):
+        if getattr(self, '_precise_matrix', None) is not None:
+            value = self._precise_linear(np.atleast_2d(rows), self._duration())
+            return value[0] if rows.ndim == 1 else value
         mean, _ = self._basis()
         single = rows.ndim == 1
         output = self._observe(np.atleast_2d(rows))
         averages = output @ mean
         scale = np.abs(output) @ np.abs(mean)
-        duration = self.tb - self.ta
+        duration = self._duration()
         amplification = max(1.0, np.linalg.norm(self._increment(), ord=1) * duration)
         sensitive = (scale > 32 * np.abs(averages)) & (
             amplification * MACHINE_EPSILON * scale > 1e-10 * np.abs(averages))
@@ -221,10 +257,12 @@ class _FactoredPiece(_Piece):
                 coeff = decimal(rows[..., self._active]) * decimal(self._scale)
                 at_start = decimal(rows) @ decimal(self.za)
                 averages[sensitive] = np.asarray(at_start + coeff @ self._refined_mean[:-2], dtype=float)
-        result = (self.tb - self.ta) * averages
+        result = duration * averages
         return result[0] if single else result
 
     def partial_integral(self, row, duration):
+        if getattr(self, '_precise_matrix', None) is not None:
+            return self._precise_linear(row[None], duration)[0]
         mean, _ = increment_moments(self._increment(), duration, square_root=False)
         return duration * (self._observe(row) @ mean)
 
@@ -242,15 +280,15 @@ class _FactoredPiece(_Piece):
         const_a = ~np.any(a[:, :-2] != 0.0, axis=1)
         const_b = const_a if Yb is None else ~np.any(b[:, :-2] != 0.0, axis=1)
         exact = const_a | const_b
-        if exact.any() and self.tb > self.ta:
+        if exact.any() and self._duration() > 0:
             Ya2 = np.atleast_2d(Ya)
             Yb2 = Ya2 if Yb is None else np.atleast_2d(Yb)
             for i in np.flatnonzero(exact):
                 # the same first moment as lin (with its refinement), per unit time
                 if const_a[i]:
-                    result[i] = a[i, -2] * self.lin(Yb2[i]) / (self.tb - self.ta)
+                    result[i] = a[i, -2] * self.lin(Yb2[i]) / self._duration()
                 else:
-                    result[i] = b[i, -2] * self.lin(Ya2[i]) / (self.tb - self.ta)
+                    result[i] = b[i, -2] * self.lin(Ya2[i]) / self._duration()
         # Re-express branch directions if projection substantially amplifies
         # rounding of the shared factor. The threshold is in bits of precision.
         left_scale = np.max(np.abs(a) @ np.abs(factor), axis=1)
@@ -271,9 +309,9 @@ class _FactoredPiece(_Piece):
             if Yb is not None:
                 for pivot, change in transforms:
                     other -= other[pivot] * change
-            _, projection = increment_moments(flow, self.tb - self.ta)
+            _, projection = increment_moments(flow, self._duration())
             result[i] = (output @ projection) @ (other @ projection)
-        return (self.tb - self.ta) * result
+        return self._duration() * result
 
     def output_values(self, row, durations, states):
         """Evaluate a branch in increment coordinates where direct subtraction loses digits."""
@@ -807,9 +845,14 @@ class _Rec(object):
         if aid not in self.balanced:
             self.balanced[aid] = balanced_flow(a.M)
         p = _FactoredPiece(aid, a.M, t_a, t_b, z_a, z_b, h, self.storage_rows[aid], self.balanced[aid])
+        precise = getattr(d, 'precise', None)
+        if precise is not None:
+            p._precise_matrix, p._precise_outputs = precise.M, precise.Y
+            p._local_duration = math.fsum([h * ksteps, *(math.ldexp(h, -l) for l in path)])
         self.pieces.append(p)
         for j in list(self.irr.keys()):
-            self.irr[j][1] += p.lin(current_rows[j])
+            row = precise.Y[context.circuit.net.d_irow[j]] if precise is not None else current_rows[j]
+            self.irr[j][1] += p.lin(row)
         # ---- samples in [t_a, t_b)
         ts = self.ts
         i0 = self.ip

@@ -227,16 +227,12 @@ void CompiledNet::compute_g_fingerprint() {
     h = fnv1a_bytes(h, &nsw, sizeof(nsw));
     h = fnv1a_bytes(h, &nd, sizeof(nd));
     h = fnv1a_vec(h, G0.data);
+    h = fnv1a_vec(h, G0_tail.data);
     h = fnv1a_vec(h, rowV0);
     h = fnv1a_vec(h, colV);
     h = fnv1a_vec(h, sw_rows);
     h = fnv1a_vec(h, sw_tpl.data);
     h = fnv1a_vec(h, sw_rowV);
-    // Dsel / w_diag affect reduced D = Cx @ Dsel derivative rows if singular!
-    // Wait: Dsel depends on C/L/K! In non-singular configs LU depends ONLY on G.
-    // To stay safe when a ReduceStruct ALSO stores structural null spaces only:
-    // ReduceStruct depends strictly on G, rowV, colV (NOT Dsel/rhs!).
-    // So hashing ONLY G0, rowV0, colV, sw_rows, sw_tpl, sw_rowV gives exact G invariance!
     g_fingerprint = h;
 }
 

@@ -94,6 +94,9 @@ struct Dyn {
     // until ensure_fine() (read them through E(l)).
     mutable std::vector<Matrix> E_top;
     Matrix M_src;       // N x N state matrix, for the on-demand fine levels
+    std::shared_ptr<const QMatrix> precise_M;
+    std::shared_ptr<const QMatrix> precise_Y;
+    std::vector<QMatrix> precise_E;
     // map onto the configuration's constraint manifold: every table is that of the minimal coordinates
     // (levels Pi Phi Pi - I, integrals projected at their base level; kernels.hpp project_top); invalid without
     // constraints
@@ -264,6 +267,7 @@ public:
     StatsSnapshot stats_snapshot() const;
 
     std::shared_ptr<const Alg> lookup(const ConfigKey& key);
+    std::pair<QMatrix,QMatrix> precise_rows(const Alg& alg);
     std::shared_ptr<const Dyn> dynamics(const std::shared_ptr<const Alg>& alg);
 
     std::vector<std::shared_ptr<const Alg>> retain_configurations() const;
@@ -363,6 +367,7 @@ private:
     std::shared_ptr<const Alg> build_alg_locked(const ConfigKey& key, int32_t uid);
 
     void assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const;
+    std::pair<QMatrix,QMatrix> precise_rows_locked(const Alg& alg);
     std::vector<Matrix> levels_locked(const Matrix& M, const Matrix& M_top, double h, int32_t levels);
 };
 

@@ -16,6 +16,9 @@ namespace pwlsim {
 // ahead of the start is a later instant); active = active elements (non-uniqueness checks); jump_ok = the strict
 // projection test of the current run (set by run_core); lcp_stats = the run's solver counters
 struct ResolutionPolicy {
+    const std::vector<qreal>* precise_z = nullptr;
+    const std::vector<int32_t>* root_diodes = nullptr;
+    double precise_h = 0.0;
     bool allow_jump = false;
     bool exact = false;
     bool active = false;
@@ -24,12 +27,36 @@ struct ResolutionPolicy {
 };
 
 struct EventCrossing {
+    std::vector<qreal> precise_z;
+    std::vector<qreal> precise_zlo;
     std::vector<double> z;
     std::vector<double> zlo;
     std::vector<double> dz;
     std::vector<uint8_t> crossed;
     std::vector<uint8_t> armed;
     std::vector<int32_t> path_hi;
+};
+
+struct PreciseGuardPoint {
+    std::vector<qreal> z;
+    std::vector<double> value, slope, scale, tolerance;
+};
+
+class PreciseGuardSearch {
+public:
+    PreciseGuardSearch(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
+                       const double* tolc, const double* cap);
+    PreciseGuardPoint point(std::vector<qreal> z) const;
+    void unresolved(const EventCrossing& event, double limit, std::vector<int32_t>& contacts) const;
+    bool interval(int32_t level, bool scan_left, bool hump, const uint8_t* suppressed,
+                  std::vector<uint8_t>& armed, PreciseGuardPoint& left,
+                  std::vector<int32_t>& path, EventCrossing& event) const;
+private:
+    PreciseGuardPoint advance(const PreciseGuardPoint& left, int32_t level) const;
+    const Dyn& dyn_;
+    QMatrix guards_, slopes_;
+    const double* tolc_;
+    const double* cap_;
 };
 
 enum class SearchMode : int32_t {

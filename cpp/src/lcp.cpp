@@ -153,6 +153,65 @@ struct Cycle {
     ConfigKey singular;
 };
 
+// The unrounded incoming state and the candidate's physical rows determine its right-hand signs.
+void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const QMatrix& M, const QMatrix& Y,
+                       Evaluation& ev) {
+    const auto& net = *problem.net;
+    const int32_t N = net.N, nd = net.nd;
+    const auto& state = *problem.precise_z;
+    const auto* roots = problem.root_diodes;
+    ev.sign.assign(nd, 0);
+    ev.level.assign(nd, N + 1);
+    ev.exit.assign(nd, INF);
+    std::vector<qreal> field = state, envelope(N);
+    for (int32_t i = 0; i < N; ++i) envelope[i] = qabs(state[i]);
+    QMatrix rows(nd, N);
+    for (int32_t j = 0; j < nd; ++j) {
+        const int32_t sw = net.nsw + j;
+        const bool on = key[sw] != 0;
+        const qreal* y = Y.row(on ? net.swl_irow[sw] : net.swl_vrow[sw]);
+        for (int32_t i = 0; i < N; ++i) rows(j, i) = on ? y[i] : -y[i];
+        if (!on) rows(j, net.n + net.ic) += net.d_vf[j];
+        if (on && net.d_xq[j] >= 0 && state[net.d_xq[j]] > (problem.viq ? CIRCUIT_SCALE_FLOOR * problem.viq[2] : 0)) {
+            ev.sign[j] = 1;
+            ev.level[j] = 0;
+        }
+    }
+#if defined(__SIZEOF_FLOAT128__) && !defined(_MSC_VER)
+    const qreal eps = std::ldexp(1.0, -112);
+#else
+    const qreal eps = std::numeric_limits<qreal>::epsilon();
+#endif
+    for (int32_t k = 0; k <= N; ++k) {
+        bool tied = false;
+        for (int32_t j = 0; j < nd; ++j) {
+            if (ev.sign[j]) continue;
+            qreal value = 0, scale = 0;
+            for (int32_t i = 0; i < N; ++i) {
+                value += rows(j, i) * field[i];
+                scale += qabs(rows(j, i)) * envelope[i];
+            }
+            const bool root = k == 0 && roots && std::find(roots->begin(), roots->end(), j) != roots->end();
+            const qreal err = 4 * N * (root ? qreal(MACHINE_EPSILON) : eps * (k + 1));
+            if (qabs(value) > scale * err) {
+                ev.sign[j] = value > 0 ? 1 : -1;
+                ev.level[j] = k;
+            } else {
+                tied = true;
+            }
+        }
+        if (!tied || k == N) break;
+        std::vector<qreal> next(N, 0), upper(N, 0);
+        for (int32_t i = 0; i < N; ++i)
+            for (int32_t j = 0; j < N; ++j) {
+                next[i] += M(i, j) * field[j];
+                upper[i] += qabs(M(i, j)) * envelope[j];
+            }
+        field.swap(next);
+        envelope.swap(upper);
+    }
+}
+
 class Solver {
 public:
     Solver(InstantProblem& p, const double* z) : p_(p), net_(*p.net), z_(z) {}
@@ -174,7 +233,8 @@ public:
         ev.zc.assign(z_, z_ + net_.N);
         std::vector<std::pair<int32_t, double>> charges, fluxes;
         bool has_impulse = false;
-        if (constraints_violated(net_, *ev.a, z_)) {
+        const bool projected = constraints_violated(net_, *ev.a, z_);
+        if (projected) {
             project_preview(net_, *ev.a, z_, ev.zc);
             if (p_.jump_ok && !p_.jump_ok(*ev.a, z_)) {
                 // a jump beyond the allowance: decided here at a run start / source step (impulses in the conducting
@@ -187,8 +247,14 @@ public:
             }
         }
         if (net_.nd > 0) {
-            pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key, res && !res->empty() ? res->data()
-                          : nullptr, ev.sign, ev.level, ev.exit);
+            if (p_.precise_z && !projected) {
+                auto it = flows_.find(key);
+                if (it == flows_.end()) it = flows_.emplace(key, p_.cache->precise_rows(*ev.a)).first;
+                physical_verdicts(p_, key, it->second.first, it->second.second, ev);
+            } else {
+                pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key,
+                              res && !res->empty() ? res->data() : nullptr, ev.sign, ev.level, ev.exit);
+            }
             if (has_impulse) {
                 // level -1: charge impulses forward through conducting ideal pairs, flux impulses reverse across
                 // blocking ones; each kind relative to its total
@@ -545,6 +611,7 @@ private:
     InstantProblem& p_;
     const CompiledNet& net_;
     const double* z_;
+    std::unordered_map<ConfigKey, std::pair<QMatrix, QMatrix>, ConfigKeyHash> flows_;
     std::unordered_map<MemoKey, Evaluation, MemoKeyHash> memo_;
 };
 

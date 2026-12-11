@@ -118,6 +118,7 @@ struct CompiledNet {
 
     // Post-hook MNA matrices
     Matrix G0;   // dim x dim
+    Matrix G0_tail;  // resistor stamp residuals, empty when all entries are exact
     Matrix Sx0;  // dim x n
     Matrix Su0;  // dim x m
     std::vector<uint8_t> rowV0; // dim

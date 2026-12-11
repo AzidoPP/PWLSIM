@@ -138,6 +138,7 @@ typedef struct PwlNetDesc {
     int32_t num_triggers;
 
     const double*  G0;       // dim * dim
+    const double*  G0_tail;  // optional dim * dim resistor stamp residuals
     const double*  Sx0;      // dim * n
     const double*  Su0;      // dim * m
     const uint8_t* rowV0;    // dim
@@ -481,6 +482,9 @@ PWL_API int32_t pwl_result_split(
 
 PWL_API int32_t pwl_result_sample_grid(
     const PwlResultHandle* res, double* out_t, double* out_Z);
+
+// Propagated durations of stiff pieces, negative for ordinary and sliding pieces.
+PWL_API int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out);
 
 PWL_API int32_t pwl_result_pieces_meta(
     const PwlResultHandle* res,

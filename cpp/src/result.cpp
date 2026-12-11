@@ -228,7 +228,7 @@ double SimResult::integral_expr(const double* coef, double c0) const {
     double acc = 0.0;
     for (const auto& p : pieces) {
         eval_piece_row(*p,coef, c0, r);
-        acc += p->lin_one(r.data());
+        acc += p->precise_Y ? p->precise_expression(coef, c0, p->duration()) : p->lin_one(r.data());
     }
     return acc;
 }
@@ -534,7 +534,8 @@ void SimResult::integral_wave(const double* coef, double c0,
     std::vector<double> r;
     for (size_t k = 0; k < np; ++k) {
         eval_piece_row(*pieces[k],coef, c0, r);
-        tot[k + 1] = tot[k] + pieces[k]->lin_one(r.data());
+        tot[k + 1] = tot[k] + (pieces[k]->precise_Y ? pieces[k]->precise_expression(coef, c0, pieces[k]->duration())
+                                               : pieces[k]->lin_one(r.data()));
     }
     for (const auto& blk : samples) {
         if (!blk.has_Ic && !store_integrals) {
@@ -545,7 +546,9 @@ void SimResult::integral_wave(const double* coef, double c0,
         const size_t nb = blk.t.size();
         std::vector<double> dts(nb), part(nb);
         for (size_t q = 0; q < nb; ++q) dts[q] = blk.t[q] - piece.ta;
-        piece.partial_integrals(r.data(), dts.data(), static_cast<int32_t>(nb), part.data());
+        if (piece.precise_Y) {
+            for (size_t q = 0; q < nb; ++q) part[q] = piece.precise_expression(coef, c0, dts[q]);
+        } else piece.partial_integrals(r.data(), dts.data(), static_cast<int32_t>(nb), part.data());
         for (size_t q = 0; q < nb; ++q) {
             t_out.push_back(blk.t[q]);
             y_out.push_back(tot[blk.piece_idx] + part[q]);
@@ -1421,7 +1424,7 @@ SplitResult SimResult::split(const std::string& sw_or_diode_name) const {
         const auto& a = *p->alg;
         SplitStateStats& st = a.key[sw_idx] ? out.on : out.off;
         st.t += p->duration();
-        st.int_i += p->lin_one(a.Y.row(ir));
+        st.int_i += p->precise_Y ? p->precise_output(ir) : p->lin_one(a.Y.row(ir));
         st.int_i2 += p->quad_one(a.Y.row(ir), nullptr);
         st.int_vi += p->quad_one(a.Y.row(vr), a.Y.row(ir));
     }

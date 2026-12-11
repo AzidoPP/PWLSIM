@@ -3,7 +3,7 @@ from .constants import (EV_DON, EV_QOFF, EV_DOFF, EV_IRR, EV_CQUP, EV_CQDN, EV_T
 import collections
 import math
 import numpy as np
-from .constants import INF, TAYLOR_NORM_LIMIT
+from .constants import INF, TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSILON
 from .errors import SingularConfigError
 from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
 from .kernels import (
@@ -55,6 +55,13 @@ class _Alg(object):
 
     def recording_rows(self):
         return self.id, self.M, self.Y, self.Ydi
+
+    def precise_flow(self, net):
+        """Physical generator for an instantaneous decision on an extended-precision state."""
+        if self.dyn is not None and getattr(self.dyn, 'precise', None) is not None:
+            return self.dyn.precise
+        from .precise import PreciseFlow
+        return PreciseFlow(net, self, 0)
 
 
 def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
@@ -185,7 +192,7 @@ _DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1', 'pst')
 # per-configuration dynamic data (exponentials)
 # =============================================================================================
 class _Dyn(object):
-    __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho')
+    __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho', 'precise')
 
     def standard_powers(self, n):
         """Ordered powers P[k] = Phi^(k+1) - I with at least n initialized rows (the eager table)."""
@@ -550,6 +557,9 @@ class ConfigurationCache:
         if a.dyn is not d:
             return                      # d was already evicted (still in use by a caller): not cached
         nb = _nbytes_slots(d, _DYN_ARRAYS)
+        precise = getattr(d, 'precise', None)
+        if precise is not None:
+            nb += precise.nbytes + getattr(precise, '_step_bytes', 0)
         k = id(a)
         ent = self.active.get(k)
         if ent is not None:
@@ -631,7 +641,15 @@ class ConfigurationCache:
             s = 0 if nrm * h <= TAYLOR_NORM_LIMIT else int(math.ceil(math.log2(nrm * h / TAYLOR_NORM_LIMIT)))
             d.L = max(levels, s + 2)
             # minimal-coordinate propagator: every level maps onto the constraint manifold
-            d.E = project_propagator(self.levels(M, h, d.L, self.limits.algebraic_mb * 2**20), a.manifold(), 1.0)
+            d.precise = None
+            if MACHINE_EPSILON * d.rho * h > EVENT_RELATIVE_TOLERANCE and expm_e is _ENGINE_EXPM_E:
+                from .precise import PreciseFlow
+                d.L = max(d.L, s + 53)
+                d.precise = PreciseFlow(self.network, a, s)
+                exponentials = d.precise.levels(h, d.L)
+            else:
+                exponentials = self.levels(M, h, d.L, self.limits.algebraic_mb * 2**20)
+            d.E = project_propagator(exponentials, a.manifold(), 1.0)
             d.Erev = d.E[:0:-1].copy()              # levels L, L-1, ..., 1
             E0 = d.E[0]
             if lazy:

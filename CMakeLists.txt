@@ -15,6 +15,8 @@ add_library(pwlsim_core SHARED
     cpp/src/kernels.cpp
     cpp/src/mna.cpp
     cpp/src/config.cpp
+    cpp/src/precise_flow.cpp
+    cpp/src/precise_events.cpp
     cpp/src/events.cpp
     cpp/src/lcp.cpp
     cpp/src/segments.cpp

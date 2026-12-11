@@ -175,7 +175,7 @@ const IncrementMoments& FactoredPiece::ensure_basis_locked() const {
     if (!has_basis_) {
         timers::Scoped tm_(timers::P_BASIS);
         const Matrix& flow = ensure_inc_flow_locked();
-        basis_ = increment_moments(flow, std::max(0.0, tb - ta), true);
+        basis_ = increment_moments(flow, std::max(0.0, duration()), true);
         has_basis_ = true;
     }
     return basis_;
@@ -196,7 +196,18 @@ const QMatrix& FactoredPiece::ensure_qflow_locked() const {
             }
         }
         const bool has_storage = !(alg->cons.valid && alg->cons.x.rows > 0);
-        if (has_storage && net) {
+        if (precise_M) {
+            for (int32_t i = 0; i < na; ++i) {
+                const qreal* row = precise_M->row(bf.active[i]);
+                const qreal scale = bf.scale[i];
+                qreal forcing = 0;
+                for (int32_t j = 0; j < N; ++j) forcing += row[j] * za[j];
+                for (int32_t j = 0; j < na; ++j)
+                    qflow_(i, j) = row[bf.active[j]] * bf.scale[j] / scale;
+                qflow_(i, na) = forcing / scale;
+                qflow_(i, na + 1) = 0;
+            }
+        } else if (has_storage && net) {
             for (int32_t idx = 0; idx < na; ++idx) {
                 int32_t lump = bf.active[idx];
                 if (lump < static_cast<int32_t>(net->storage_out_row.size()) &&
@@ -222,7 +233,7 @@ const QMatrix& FactoredPiece::ensure_qflow_locked() const {
 const std::vector<qreal>& FactoredPiece::ensure_refined_mean_locked() const {
     if (!has_qmean_) {
         timers::Scoped tm_(timers::P_QMEAN);
-        refined_mean_ = refined_increment_mean(ensure_qflow_locked(), std::max(0.0, tb - ta));
+        refined_mean_ = refined_increment_mean(ensure_qflow_locked(), std::max(0.0, duration()));
         has_qmean_ = true;
     }
     return refined_mean_;
@@ -291,7 +302,7 @@ std::shared_ptr<const FactoredPiece::RotatedEntry> FactoredPiece::get_rotated_en
     entry->has_transforms = output_basis_direct(obs_row, k, refined, flow_rot, aligned, entry->transforms);
     if (entry->has_transforms) {
         timers::Scoped tm_(timers::QROW_ROTATED);
-        IncrementMoments rot = increment_moments(flow_rot, std::max(0.0, tb - ta), true);
+        IncrementMoments rot = increment_moments(flow_rot, std::max(0.0, duration()), true);
         // projection = aligned @ rot.factor (1 x k) stored in 1 x k Matrix, or store whole rot.factor?
         // Store whole factor + aligned in projection? No, only factor and aligned are needed if another output uses transforms!
         // Actually storing rot.factor in `projection` lets `quad_rows` compute BOTH `aligned @ rot.factor` and `other @ rot.factor`!
@@ -505,6 +516,33 @@ void FactoredPiece::sliding_lam_range(std::vector<double>& lo, std::vector<doubl
         hi[i] = out[3];
     }
 }
+double FactoredPiece::precise_integral(const qreal* row, double dt) const {
+    if (dt <= 0.0) return 0.0;
+    std::lock_guard<std::mutex> lock(mtx_);
+    std::vector<qreal> partial;
+    if (dt != duration()) partial = refined_increment_mean(ensure_qflow_locked(), dt);
+    const auto& mean = partial.empty() ? ensure_refined_mean_locked() : partial;
+    const auto& bf = alg->get_balanced_flow();
+    qreal avg = 0;
+    for (int32_t j = 0; j < alg->M.rows; ++j) avg += row[j] * za[j];
+    for (size_t i = 0; i < bf.active.size(); ++i) avg += row[bf.active[i]] * bf.scale[i] * mean[i];
+    return static_cast<double>(avg * dt);
+}
+
+double FactoredPiece::precise_output(int32_t id) const {
+    return precise_integral(precise_Y->row(id), duration());
+}
+
+double FactoredPiece::precise_expression(const double* coef, double c0, double dt) const {
+    std::vector<qreal> row(alg->M.rows, qreal(0));
+    row[net->n + net->ic] = c0;
+    for (int32_t i = 0; i < precise_Y->rows; ++i) {
+        if (coef[i] == 0.0) continue;
+        for (int32_t j = 0; j < precise_Y->cols; ++j) row[j] += coef[i] * (*precise_Y)(i, j);
+    }
+    return precise_integral(row.data(), dt);
+}
+
 double FactoredPiece::lin_one(const double* row_N) const {
     std::vector<double> out;
     lin_many_ptr(row_N, 1, out);
@@ -512,6 +550,12 @@ double FactoredPiece::lin_one(const double* row_N) const {
 }
 
 void FactoredPiece::lin_many(const Matrix& rows, std::vector<double>& out) const {
+    if (precise_Y && (&rows == &alg->Y || &rows == &alg->Ydi)) {
+        out.resize(rows.rows);
+        for (int32_t i = 0; i < rows.rows; ++i)
+            out[i] = precise_output(&rows == &alg->Y ? i : net->swl_irow[net->nsw + i]);
+        return;
+    }
     lin_many_ptr(rows.ptr(), rows.rows, out);
 }
 
@@ -524,10 +568,18 @@ void FactoredPiece::lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vec
     }
     timers::Scoped tm_(timers::P_LIN);
     out.assign(nrows, 0.0);
-    const double dur = tb - ta;
+    const double dur = duration();
     if (nrows <= 0 || dur <= 0.0) return;
 
     const int32_t N = alg->M.rows;
+    if (precise_M) {
+        for (int32_t i = 0; i < nrows; ++i) {
+            const double* rp = rows_ptr + static_cast<size_t>(i) * N;
+            std::vector<qreal> row(rp, rp + N);
+            out[i] = precise_integral(row.data(), dur);
+        }
+        return;
+    }
     const BalancedFlow& bf = alg->get_balanced_flow();
     const int32_t na = static_cast<int32_t>(bf.active.size());
     const int32_t k = na + 2;
@@ -633,7 +685,7 @@ void FactoredPiece::quad_many_core(const Matrix& Ya, const Matrix* Yb_or_null, s
     timers::Scoped tm_(timers::P_QUAD);
     const int32_t nrows = Ya.rows;
     out.assign(nrows, 0.0);
-    const double dur = tb - ta;
+    const double dur = duration();
     if (nrows <= 0 || dur <= 0.0) return;
 
     std::vector<int32_t> idx(nrows);
@@ -751,7 +803,7 @@ void FactoredPiece::quad_many_indexed_core(
     int32_t nrows, std::vector<double>& out) const {
     timers::Scoped tm_(timers::P_QUADX);
     out.assign(nrows, 0.0);
-    const double dur = tb - ta;
+    const double dur = duration();
     if (nrows <= 0 || dur <= 0.0) return;
 
     const BalancedFlow& bf = alg->get_balanced_flow();
@@ -1136,7 +1188,7 @@ void Recorder::on_piece(
     const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
     double t_a, double t_b, const double* z_a, const double* z_b,
     const double* Zg_or_null, int32_t ksteps,
-    const std::vector<int32_t>& /*path*/) {
+    const std::vector<int32_t>& path) {
     int32_t cl = canonical_peaks ? cache->options().levels : 0;
     int32_t cc = canonical_peaks ? cache->options().chunk : 0;
     // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
@@ -1144,10 +1196,18 @@ void Recorder::on_piece(
     auto p = std::make_shared<FactoredPiece>(net, a, canonical_peaks ? d : std::shared_ptr<const Dyn>(),
                                              t_a, t_b, z_a, z_b, d->h, canonical_peaks, cl, cc);
     p->dyn_weak = d;
+    if (d->precise_M) {
+        p->precise_M = d->precise_M;
+        p->precise_Y = d->precise_Y;
+        qreal steps = ksteps;
+        for (int32_t level : path) steps += std::ldexp(1.0, -level);
+        p->local_duration = static_cast<double>(steps * d->h);
+    }
     pieces.push_back(p);
 
     for (auto& kv : irr_) {
-        kv.second.charge += p->lin_one(a->Ydi.row(kv.first));
+        kv.second.charge += p->precise_Y ? p->precise_output(net->swl_irow[net->nsw + kv.first])
+                                         : p->lin_one(a->Ydi.row(kv.first));
     }
 
     auto it_end = std::lower_bound(ts.begin() + static_cast<ptrdiff_t>(ip), ts.end(), t_b);

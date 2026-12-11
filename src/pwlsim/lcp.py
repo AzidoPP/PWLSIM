@@ -185,6 +185,44 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
     return sign, level, exit_
 
 
+def _physical_verdicts(flow, z, key, net, roots, viq):
+    """Complementarity at a located physical crossing, using its unrounded incoming state."""
+    from decimal import Decimal, localcontext
+
+    nd, size = net.nd, len(z)
+    sign = np.zeros(nd, dtype=int)
+    level = np.zeros(nd, dtype=int)
+    with localcontext() as ctx:
+        ctx.prec = flow.precision
+        on = np.asarray(key[net.nsw:net.nsw + nd], dtype=bool)
+        rows = np.where(on[:, None], flow.Ydi, -flow.Ydv)
+        magnitudes = abs(rows)
+        field, envelope = z, abs(z)
+        epsilon = Decimal(4 * size) * Decimal(1).scaleb(1 - ctx.prec)
+        root_error = Decimal.from_float(4 * size * MACHINE_EPSILON)
+        for j in np.flatnonzero(on & (net.d_xq >= 0)):
+            if z[net.d_xq[j]] > (CIRCUIT_SCALE_FLOOR * viq[2] if viq is not None else 0.0):
+                sign[j] = 1
+        for k in range(size + 1):
+            pending = np.flatnonzero(sign == 0)
+            if not len(pending):
+                break
+            values = rows[pending] @ field
+            scales = magnitudes[pending] @ envelope
+            for j, value, scale in zip(pending, values, scales):
+                # The root endpoint is localized in binary64 time. Other pairs have
+                # their own finite guard values at that same instant.
+                error = root_error if k == 0 and j in roots else epsilon * (k + 1)
+                if abs(value) > error * scale:
+                    sign[j] = 1 if value > 0 else -1
+                    level[j] = k
+            if k < size and np.any(sign == 0):
+                field = flow.M @ field
+                envelope = abs(flow.M) @ envelope
+        level[sign == 0] = size + 1
+    return sign, level, np.full(nd, INF)
+
+
 def violated_pairs(rows, nsw, nd, charge_states, viq, time_tolerance, z, key):
     """indices of the pairs of configuration `key` violated at z (resolution 'instant')"""
     if nd == 0:
@@ -277,9 +315,9 @@ class InstantProblem(object):
     elements (non-uniqueness checks); stats: InstantStats; exact: the state is exact (a run start), every pair starts
     at the resolution 'exact'."""
     __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
-                 'exact', '_memo')
+                 'exact', '_memo', 'precise_z', 'roots', '_flows')
 
-    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False):
+    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False, precise_z=None, roots=()):
         self.exact = exact
         self.lookup = lookup
         self.net = net
@@ -291,6 +329,7 @@ class InstantProblem(object):
         self.active = active
         self.stats = stats
         self._memo = {}
+        self.precise_z, self.roots, self._flows = precise_z, roots, {}
 
     def evaluate(self, key, z, resolution=None):
         """(status, a, z+, sign, level, exit) of configuration key at z.  status: ST_SINGULAR (a None), ST_JUMP (during
@@ -321,8 +360,13 @@ class InstantProblem(object):
                 if not self.allow_jump:
                     status = ST_JUMP
         if nd:
-            sign, level, exit_ = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
-                                               zc, key, resolution)
+            if self.precise_z is not None and zc is z:
+                if key not in self._flows:
+                    self._flows[key] = a.precise_flow(net)
+                sign, level, exit_ = _physical_verdicts(self._flows[key], self.precise_z, key, net, self.roots, self.viq)
+            else:
+                sign, level, exit_ = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
+                                                   zc, key, resolution)
             if impulse:
                 # level -1: a conducting ideal pair carries its charge impulse forward (dQ >= 0), a blocking one
                 # takes its flux impulse in the reverse direction (forward flux <= 0); each kind relative to its total

@@ -1,4 +1,5 @@
-from .kernels import expm_e, near_ideal_knee
+from .kernels import dyadic_bits, expm_e, near_ideal_knee
+import math
 import numpy as np
 from .constants import (INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
     NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
@@ -47,7 +48,99 @@ def _first_cross(G, TOL, armed, supp=None):
 
 class _Event(object):
     """state event found inside an interval"""
-    __slots__ = ('t', 'z', 'crossed', 'zlo', 'armed', 'dz')
+    __slots__ = ('t', 'z', 'crossed', 'zlo', 'armed', 'dz', 'precise_z', 'precise_contact')
+
+
+def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, options,
+                      scales, ops, grid, Jz, n, dtr):
+    """Walk the finite-time state and project each guard before rounding its value."""
+    L = d.L
+    full = 1 << L
+    previous = trajectory.start
+    origin = previous
+    path = []
+    event = None
+    z = z_a
+    completed = 0
+
+    def sample(state):
+        g, derivative = trajectory.observe(state)
+        tolerance = event_tolerance(a.Cabs @ np.abs(np.asarray(state, dtype=float)), tolc, cap)
+        return g, derivative, tolerance
+
+    def crossing(g, tolerance):
+        crossed = np.where(armed, g >= 0, g > UNARMED_THRESHOLD_FACTOR * tolerance)
+        return crossed if supp is None else crossed & (armed | ~supp)
+
+    def search(left, left_sample, right, right_sample, level, tick):
+        nonlocal armed
+        gr, dr, tr = right_sample
+        crossed = crossing(gr, tr)
+        _, dl, _ = left_sample
+        # A guard rising at one end and falling at the other may cross and
+        # return before the right endpoint. Search the earlier half first.
+        maximum = (dl > 0) & (dr < 0)
+        if supp is not None:
+            maximum &= armed | ~supp
+        hump = options.hump and maximum.any()
+        if (crossed.any() or hump) and level < L:
+            child = level + 1
+            mid = trajectory.step(left, child)
+            mid_sample = sample(mid)
+            found = search(left, left_sample, mid, mid_sample, child, tick)
+            if found is not None:
+                return found
+            return search(mid, mid_sample, right, right_sample, child, tick + (full >> child))
+        if crossed.any():
+            ev = _Event()
+            ev.precise_z = right
+            ev.precise_contact = trajectory, d, left
+            ev.z = np.asarray(right, dtype=float)
+            ev.zlo = np.asarray(left, dtype=float)
+            ev.dz = np.asarray(right - origin, dtype=float)
+            ev.crossed = crossed
+            ev.armed = armed.copy()
+            return ev, tick + (full >> level)
+        armed = armed | (gr < -tr)
+        return None
+
+    start_sample = sample(previous)
+    tail = dyadic_bits(rem / d.h, L) if rem else []
+    for block in range(K + bool(tail)):
+        is_full = block < K
+        levels = [0] if is_full else tail
+        if block == 0 and options.scan and levels:
+            first = levels[0]
+            # The first block opens on a change of configuration. Resolve its
+            # exponential layer with steps doubling away from the opening.
+            levels = [L] + list(range(L, first, -1)) + levels[1:]
+        tick = 0
+        for level in levels:
+            right = trajectory.step(previous, level)
+            right_sample = sample(right)
+            found = search(previous, start_sample, right, right_sample, level, tick)
+            if found is not None:
+                event, tick = found
+                break
+            previous, start_sample = right, right_sample
+            tick += full >> level
+        if event is not None:
+            break
+        z = np.asarray(previous, dtype=float)
+        if is_full:
+            completed += 1
+            if dtr:
+                ops.observe_current(a, start_sample[0])
+            if scales.maximum is not None:
+                np.maximum(scales.maximum, np.abs(z[:n]), out=scales.maximum)
+            if grid is not None:
+                grid.append(z[None, :])
+            if Jz is not None:
+                Jz = Jz + d.E[0] @ Jz
+    if event is not None or tail:
+        path = [level for level in range(L + 1) if tick & (full >> level)]
+    dz = np.asarray(previous - origin, dtype=float)
+    return event, path, armed, Jz, completed, z, dz, previous if event is None else event.precise_z
 
 
 class ResolutionPolicy:
@@ -397,6 +490,57 @@ first_crossing = _first_cross
 event_tolerance = _tolg
 
 
+def _unresolved_precise_contacts(crossing, limit):
+    """Test the height of a candidate contact along its unrounded local trajectory."""
+    trajectory, d, left = crossing.precise_contact
+    z = crossing.precise_z
+    g0, slope0 = trajectory.observe(z)
+    h, depth = d.h, d.L
+    # Error in the finest exponential is amplified by its repeated squarings.
+    # Count those doublings and the row products in the arithmetic that made z.
+    unit = 10.0 ** (1 - trajectory.flow.precision)
+    factor = len(z) * unit * max(1., d.normM * h, depth)
+    scale = np.asarray(abs(trajectory.flow.guards) @ abs(z), dtype=float)
+    uncertainty = factor * scale
+
+    def peak_exceeds(i, lo, level):
+        for fine in range(level + 1, depth + 1):
+            mid = trajectory.step(lo, fine)
+            value, slope = trajectory.observe(mid)
+            if value[i] > uncertainty[i]:
+                return True
+            if slope[i] > 0.:
+                lo = mid
+        return False
+
+    for i in np.flatnonzero(crossing.crossed & (g0 <= uncertainty)):
+        if slope0[i] <= 0.:
+            # The crossing bracket is already one finest tile. Its left
+            # tangent bounds the unresolved height at a turning point inside.
+            gl, dl = trajectory.observe(left)
+            if max(g0[i], gl[i] + max(0., dl[i]) * math.ldexp(h, -depth)) <= uncertainty[i]:
+                yield i
+            continue
+        prev = z
+        # From the crossing examine a finest step, then double the elapsed
+        # range. A rising guard beyond its band establishes a real excursion.
+        elapsed = 0.
+        for level in [depth] + list(range(depth, 0, -1)):
+            step = math.ldexp(h, -level)
+            if elapsed + step > limit:
+                break
+            nxt = trajectory.step(prev, level)
+            value, slope = trajectory.observe(nxt)
+            if value[i] > uncertainty[i]:
+                break
+            if slope[i] <= 0.:
+                if not peak_exceeds(i, prev, level):
+                    yield i
+                break
+            prev = nxt
+            elapsed += step
+
+
 def unresolved_contacts(configuration, crossing, start, limit, state_scale=None):
     """Find candidate roots whose local maximum is inside propagation roundoff.
 
@@ -404,6 +548,9 @@ def unresolved_contacts(configuration, crossing, start, limit, state_scale=None)
     error accumulates from there), not only by their values at the interval start: an interval that starts at the
     contact itself has |start| ~ 0 in the touching components.  The scale therefore takes, per state component, the
     larger of |start| + |z - start| and the run's state scale (state_scale_vector)."""
+    if hasattr(crossing, 'precise_contact'):
+        yield from _unresolved_precise_contacts(crossing, limit)
+        return
     a = configuration
     z = crossing.z
     f = a.M @ z

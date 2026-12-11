@@ -1,0 +1,155 @@
+#include "pwlsim/precise_flow.hpp"
+#include "pwlsim/segments.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace pwlsim {
+namespace {
+
+QMatrix widen(const Matrix& a) {
+    QMatrix b(a.rows, a.cols);
+    std::copy(a.data.begin(), a.data.end(), b.data.begin());
+    return b;
+}
+
+// The active rows of B suffice when the remaining rows of the augmented generator are zero.
+QMatrix product(const QMatrix& a, const QMatrix& b, int32_t rows) {
+    QMatrix p(rows, b.cols);
+    for (int32_t i = 0; i < rows; ++i) {
+        for (int32_t k = 0; k < std::min(a.cols, b.rows); ++k) {
+            const qreal v = a(i, k);
+            if (v == 0) continue;
+            for (int32_t j = 0; j < b.cols; ++j) p(i, j) += v * b(k, j);
+        }
+    }
+    return p;
+}
+
+void solve(QMatrix a, QMatrix& b, const CompiledNet& net, const ConfigKey& key) {
+    for (int32_t k = 0; k < a.rows; ++k) {
+        int32_t pivot = k;
+        for (int32_t i = k + 1; i < a.rows; ++i)
+            if (qabs(a(i, k)) > qabs(a(pivot, k))) pivot = i;
+        if (a(pivot, k) == 0)
+            throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net.describe_key(key) +
+                               "] in extended-precision solve");
+        if (pivot != k) {
+            std::swap_ranges(a.row(k) + k, a.row(k) + a.cols, a.row(pivot) + k);
+            std::swap_ranges(b.row(k), b.row(k) + b.cols, b.row(pivot));
+        }
+        for (int32_t i = k + 1; i < a.rows; ++i) {
+            const qreal f = a(i, k) / a(k, k);
+            if (f == 0) continue;
+            for (int32_t j = k + 1; j < a.cols; ++j) a(i, j) -= f * a(k, j);
+            for (int32_t j = 0; j < b.cols; ++j) b(i, j) -= f * b(k, j);
+        }
+    }
+    for (int32_t i = a.rows - 1; i >= 0; --i) {
+        for (int32_t k = i + 1; k < a.rows; ++k) {
+            for (int32_t j = 0; j < b.cols; ++j) b(i, j) -= a(i, k) * b(k, j);
+        }
+        for (int32_t j = 0; j < b.cols; ++j) b(i, j) /= a(i, i);
+    }
+}
+
+} // namespace
+
+QMatrix precise_generator(const CompiledNet& net, const ConfigKey& key, const NormCons& cons,
+                          const Matrix& G, const Matrix& rhs, const std::vector<int32_t>& replaced,
+                          QMatrix& output) {
+    QMatrix g = widen(G), w = widen(rhs);
+    if (!net.G0_tail.data.empty()) {
+        std::vector<bool> keep(G.rows, true);
+        for (int32_t i : net.sw_rows) keep[i] = false;
+        for (int32_t i : replaced) keep[i] = false;
+        for (int32_t i = 0; i < G.rows; ++i)
+            if (keep[i]) for (int32_t c = 0; c < G.cols; ++c) g(i, c) += net.G0_tail(i, c);
+    }
+    solve(std::move(g), w, net, key);
+    Matrix ds, dd;
+    const bool local_rows = mode_flow_rows(net, key, ds, dd);
+    QMatrix ab = product(widen(local_rows ? ds : net.Dsel), w, net.n);
+    const Matrix& direct = local_rows ? dd : net.Ddir;
+    for (size_t i = 0; i < ab.data.size(); ++i) ab.data[i] += direct.data[i];
+    for (int32_t j = 0; j < net.nd; ++j) {
+        if (net.d_xq[j] < 0 || !key[net.nsw + j]) continue;
+        for (int32_t c = 0; c < net.N; ++c) ab(net.d_xq[j], c) += w(net.nn + net.d_br[j], c);
+    }
+    if (cons.valid && cons.x.rows) {
+        auto normal = product(widen(cons.x), ab, cons.x.rows);
+        auto correction = product(widen(cons.P), normal, net.n);
+        for (size_t i = 0; i < ab.data.size(); ++i) ab.data[i] -= correction.data[i];
+    }
+    output = product(widen(net.Ysel), w, net.n_out);
+    for (size_t i = 0; i < output.data.size(); ++i) output.data[i] += net.Ydir.data[i];
+    const auto xs = tracking_states(net, key);
+    if (!xs.empty()) {
+        const int32_t count = static_cast<int32_t>(xs.size());
+        QMatrix r(count, net.n), a(count, count);
+        int32_t t = 0;
+        for (int32_t j = 0; j < net.nmode(); ++j) {
+            if (net.seg[j].kind != MODE_RATE || key[net.moff() + j] != 0) continue;
+            for (int32_t k = 0; k < net.n_out; ++k)
+                for (int32_t c = 0; c < net.n; ++c) r(t, c) += qreal(net.seg[j].coef[k]) * output(k, c);
+            for (int32_t k = 0; k < count; ++k) {
+                a(t, k) = qreal(t == k) - r(t, xs[k]);
+                r(t, xs[k]) = 0;
+            }
+            ++t;
+        }
+        auto derivative = product(r, ab, count);
+        solve(std::move(a), derivative, net, key);
+        for (int32_t k = 0; k < count; ++k) std::copy_n(derivative.row(k), net.N, ab.row(xs[k]));
+    }
+    ab.data.resize(static_cast<size_t>(net.N) * net.N, 0);
+    ab.rows = net.N;
+    return ab;
+}
+
+std::vector<Matrix> precise_levels(const QMatrix& generator, int32_t n, double h, int32_t L,
+                                   const ManifoldMap& map, std::vector<QMatrix>* retained) {
+    QMatrix x(n, generator.cols);
+    qreal scale = h;
+    for (int32_t l = 0; l < L; ++l) scale *= qreal(0.5);
+    for (size_t i = 0; i < x.data.size(); ++i) x.data[i] = generator.data[i] * scale;
+    QMatrix step = x, term = x;
+    for (int32_t k = 2; ; ++k) {
+        term = product(term, x, n);
+        bool changed = false;
+        for (size_t i = 0; i < step.data.size(); ++i) {
+            term.data[i] /= k;
+            const qreal old = step.data[i];
+            step.data[i] += term.data[i];
+            changed |= old != step.data[i];
+        }
+        if (!changed) break;
+    }
+    std::vector<Matrix> levels(L + 1);
+    if (retained) retained->resize(L + 1);
+    const QMatrix P = widen(map.P), K = widen(map.K);
+    for (int32_t l = L; l >= 0; --l) {
+        levels[l].resize(n, generator.cols);
+        std::transform(step.data.begin(), step.data.end(), levels[l].data.begin(),
+                       [](qreal x) { return static_cast<double>(x); });
+        if (retained) {
+            auto& e = (*retained)[l];
+            e = step;
+            if (map.valid) {
+                const auto left = product(P, product(K, e, K.rows), n);
+                for (size_t i = 0; i < e.data.size(); ++i) e.data[i] -= left.data[i];
+                auto w = product(e, P, n);
+                for (size_t i = 0; i < w.data.size(); ++i) w.data[i] += P.data[i];
+                const auto right = product(w, K, n);
+                for (size_t i = 0; i < e.data.size(); ++i) e.data[i] -= right.data[i];
+            }
+        }
+        if (l == 0) break;
+        auto square = product(step, step, n);
+        for (size_t i = 0; i < step.data.size(); ++i) step.data[i] = 2 * step.data[i] + square.data[i];
+    }
+    return levels;
+}
+
+} // namespace pwlsim

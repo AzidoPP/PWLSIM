@@ -1,4 +1,5 @@
 #include "pwlsim/config.hpp"
+#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/segments.hpp"
 #include "pwlsim/timers.hpp"
 #include "pwlsim/blas_lapack.hpp"
@@ -897,6 +898,32 @@ std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
     return alg;
 }
 
+std::pair<QMatrix,QMatrix> ConfigurationCache::precise_rows(const Alg& alg) {
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    return precise_rows_locked(alg);
+}
+
+std::pair<QMatrix,QMatrix> ConfigurationCache::precise_rows_locked(const Alg& alg) {
+    const int32_t N = net_->N;
+    Matrix G, rhs_all;
+    assemble_locked(alg.key, G, rhs_all);
+    Matrix rhs(net_->dim, N);
+    for (int32_t i = 0; i < net_->dim; ++i) std::copy_n(rhs_all.row(i), N, rhs.row(i));
+    RawCons raw;
+    if (alg.cons.valid) {
+        ConfigKey fkey;
+        fkey.vals.assign(alg.key.vals.begin(), alg.key.vals.begin() + net_->nsw + net_->nd);
+        const auto& structure = get_or_build_struct_locked(fkey, G, alg.key);
+        Matrix reduced_G, reduced_rhs;
+        reduce_configuration(*net_, G, rhs, alg.key, structure, reduced_G, reduced_rhs, raw);
+        G = std::move(reduced_G);
+        rhs = std::move(reduced_rhs);
+    }
+    QMatrix output;
+    QMatrix generator = precise_generator(*net_, alg.key, alg.cons, G, rhs, raw.replaced, output);
+    return {std::move(generator), std::move(output)};
+}
+
 std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
     timers::Scoped tm_(timers::DYN_LOOKUP);
     DynKey dk{
@@ -951,12 +978,25 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
                     ? 0
                     : static_cast<int32_t>(std::ceil(std::log2(nrmh / TAYLOR_NORM_LIMIT)));
     int32_t L = std::max(opts_.levels, s + 2);
-    const int32_t Lm = dyn_matrix_levels(nrmh, L, n, N);
+    const bool precise = MACHINE_EPSILON * alg->eig_rho * h > EVENT_RELATIVE_TOLERANCE;
+    if (precise) L = std::max(L, s + std::numeric_limits<double>::digits);
+    const int32_t Lm = precise ? L : dyn_matrix_levels(nrmh, L, n, N);
 
     std::vector<Matrix> E_top;
+    std::shared_ptr<const QMatrix> precise_M;
+    std::shared_ptr<QMatrix> precise_Y;
+    std::vector<QMatrix> precise_E;
     {
         timers::Scoped tm_l(timers::DYN_LEVELS);
-        E_top = levels_locked(alg->M, alg->M_top, h, Lm);
+        if (precise) {
+            auto rows = precise_rows_locked(*alg);
+            precise_M = std::make_shared<QMatrix>(std::move(rows.first));
+            precise_Y = std::make_shared<QMatrix>(std::move(rows.second));
+            E_top = precise_levels(*precise_M, n, h, L, manifold_map(alg->cons, n, net_->m),
+                                   alg->Cev.rows ? &precise_E : nullptr);
+        } else {
+            E_top = levels_locked(alg->M, alg->M_top, h, Lm);
+        }
     }
     E_top.resize(static_cast<size_t>(L + 1));
 
@@ -967,6 +1007,9 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->L = L;
     d->Lm = Lm;
     d->M_src = alg->M;
+    d->precise_M = std::move(precise_M);
+    d->precise_Y = std::move(precise_Y);
+    d->precise_E = std::move(precise_E);
     if (Lm >= L) d->fine_ready.store(true, std::memory_order_relaxed);
     d->normM = nrm;
     d->rho = alg->eig_rho;
@@ -984,6 +1027,8 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     size_t e_bytes = 0;
     for (const auto& em : d->E_top) e_bytes += em.nbytes();
     d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
+    for (const auto& e : d->precise_E) d->static_nbytes += e.data.size() * sizeof(qreal);
+    if (d->precise_M) d->static_nbytes += (d->precise_M->data.size() + d->precise_Y->data.size()) * sizeof(qreal);
     d->power_width = opts_.chunk;
 
     // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by

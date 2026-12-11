@@ -821,6 +821,11 @@ static std::pair<double, bool> propagate_interval(
 
     timers::Scoped tm_pi(timers::PI_START);
     interval_state.has_armed_end = false;
+    ev_out.precise_z.clear();
+    if (d.precise_E.empty() || interval_state.rounded_endpoint != z_io) {
+        interval_state.precise_endpoint.clear();
+        interval_state.rounded_endpoint.clear();
+    }
     std::vector<uint8_t> carried;
     const bool has_carried = interval_state.has_armed_in;
     if (has_carried) carried.swap(interval_state.armed_in);
@@ -851,7 +856,8 @@ static std::pair<double, bool> propagate_interval(
     }
 
     const int32_t nev = a.Cev.rows;
-    const int32_t Lb = d.bisection_levels(time_tol);
+    // A stiff transient can traverse a whole guard excursion inside the nominal time tolerance.
+    const int32_t Lb = MACHINE_EPSILON * d.rho * h > EVENT_RELATIVE_TOLERANCE ? L : d.bisection_levels(time_tol);
     const bool track = !scales.maximum.empty();
     const bool need_grid = (rec != nullptr) && rec->needs_step_grid(static_cast<int32_t>(std::min<int64_t>(K, 1000000000LL)), t_a, t_b);
 
@@ -893,6 +899,16 @@ static std::pair<double, bool> propagate_interval(
         }
         const double* cap_ptr = has_evcap ? ws.evcap.data() : nullptr;
 
+        std::unique_ptr<PreciseGuardSearch> precise_search;
+        PreciseGuardPoint precise_start;
+        if (!d.precise_E.empty()) {
+            precise_search = std::make_unique<PreciseGuardSearch>(net, a, d, ws.tolc.data(), cap_ptr);
+            auto initial = interval_state.precise_endpoint;
+            if (initial.empty()) initial.assign(z_a.begin(), z_a.end());
+            precise_start = precise_search->point(std::move(initial));
+            g0 = precise_start.value;
+            S0 = precise_start.scale;
+        }
         compute_event_tolerance(nev, S0.data(), ws.tolc.data(), cap_ptr, t0_.data());
         ws.armed.resize(nev);
         eval_point_arming(a, g0.data(), t0_.data(), S0.data(), z_a.data(), ws.armed.data());
@@ -974,6 +990,35 @@ static std::pair<double, bool> propagate_interval(
         }
         const uint8_t* supp_ptr = has_supp ? ws.supp.data() : nullptr;
 
+        if (precise_search) {
+            auto point = precise_start;
+            auto tile = [&](int32_t level, bool scan) {
+                return precise_search->interval(level, scan, opts.hump, supp_ptr, ws.armed, point, path_out, ev_out);
+            };
+            for (; ksteps < K; ++ksteps) {
+                has_ev = tile(0, opts.scan && ksteps == 0);
+                if (has_ev) break;
+                path_out.clear();
+                if (Jz) apply_E_top_jac(bl, n, N, d.E(0).ptr(), *Jz);
+                if (need_grid) ws.grid_store.insert(ws.grid_store.end(), point.z.begin(), point.z.end());
+                if (track)
+                    for (int32_t c = 0; c < n; ++c)
+                        scales.maximum[c] = std::max(scales.maximum[c], std::abs(static_cast<double>(point.z[c])));
+                if (dtr) track_diode_currents(scales.diode_maximum, a, point.value.data(), 1);
+            }
+            if (!has_ev && rem > 0) {
+                for (int32_t level : dyadic_bits(rem / h, L)) {
+                    has_ev = tile(level, opts.scan && ksteps == 0 && path_out.empty());
+                    if (has_ev) break;
+                }
+            }
+            z_end.assign(point.z.begin(), point.z.end());
+            for (int32_t c = 0; c < N; ++c)
+                dz_end_out[c] = static_cast<double>(point.z[c] - precise_start.z[c]);
+            if (has_ev) ev_out.dz = dz_end_out;
+            interval_state.precise_endpoint = std::move(point.z);
+            interval_state.rounded_endpoint = z_end;
+        } else {
         scales.state_scale_vector(net, ws.state_scale);
 
         auto run_bisect = [&](const double* z_lo, const std::vector<int32_t>& p_lo, int32_t lev_lo,
@@ -1573,6 +1618,7 @@ static std::pair<double, bool> propagate_interval(
                 ws.armed = std::move(arm_res);
             }
         }
+        }
         interval_state.armed_at_end = has_ev ? ev_out.armed : ws.armed;
         interval_state.has_armed_end = true;
     } else {
@@ -1734,12 +1780,11 @@ static std::pair<double, bool> propagate_interval(
 
     if (rec != nullptr) {
         const double* gptr = need_grid ? ws.grid_store.data() : nullptr;
-        int32_t pass_ksteps = need_grid ? static_cast<int32_t>(ksteps) : 0;
         if (need_grid && has_ev && ksteps == 0) {
             std::memcpy(ws.grid_store.data(), z_a.data(), static_cast<size_t>(N) * sizeof(double));
         }
         rec->on_piece(alg_ptr, dyn_ptr, t_a, t_end, z_a.data(), z_end.data(), gptr,
-                      has_ev && ksteps == 0 ? 0 : pass_ksteps, path_out);
+                      static_cast<int32_t>(ksteps), path_out);
     }
 
     z_io = std::move(z_end);
@@ -3627,7 +3672,11 @@ RunOutput run_core(
         t = t_next;
         for (int32_t c = 0; c < N; ++c) {
             run_state.increments[c] += dz[c];
-            z[c] = z_start[c] + run_state.increments[c];
+            if (interval_state.precise_endpoint.empty()) {
+                z[c] = z_start[c] + run_state.increments[c];
+            } else {
+                run_state.increments[c] = static_cast<double>(interval_state.precise_endpoint[c] - qreal(z_start[c]));
+            }
         }
         scales.update(net, z.data());
 
@@ -3646,7 +3695,11 @@ RunOutput run_core(
             double lim = std::min(d->h, t_stop - t);
             std::vector<double> ssv;
             scales.state_scale_vector(net, ssv);
-            unresolved_contacts(*a, ev, start_z.data(), lim, unresolved_idx, &ssv);
+            if (!ev.precise_z.empty()) {
+                PreciseGuardSearch(net, *a, *d, nullptr, nullptr).unresolved(ev, lim, unresolved_idx);
+            } else {
+                unresolved_contacts(*a, ev, start_z.data(), lim, unresolved_idx, &ssv);
+            }
             for (int32_t contact : unresolved_idx) {
                 ev.crossed[contact] = 0;
                 suppress.insert(a->ev_id[contact]);
@@ -4000,8 +4053,19 @@ RunOutput run_core(
                         ~ClearBr0() { hb = false; }
                     } clr0{interval_state.has_bracket};
                     timers::Scoped tm_rs(timers::EV_RESOLVE);
+                    auto resolution = interval_state.resolution;
+                    std::vector<int32_t> root_diodes;
+                    if (!ev.precise_z.empty() && ev.z == z) {
+                        for (int32_t row : idx) {
+                            if (a->ev_kind[row] == EV_DON || a->ev_kind[row] == EV_DOFF)
+                                root_diodes.push_back(a->ev_el[row]);
+                        }
+                        resolution.precise_z = &ev.precise_z;
+                        resolution.root_diodes = &root_diodes;
+                        resolution.precise_h = d->h;
+                    }
                     key_new = resolve_configuration(
-                        net, cache, interval_state.resolution, tol_t, viq, z.data(),
+                        net, cache, resolution, tol_t, viq, z.data(),
                         make_scheduled_key(net, newkey, gv.data()));
                 }
 
