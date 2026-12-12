@@ -81,7 +81,7 @@ public:
         std::shared_ptr<const Dyn> cached_;
         std::vector<PairMatrix> restored_, powers_;
         ManifoldMap map_;
-        bool ready_ = false;
+        bool ready_ = false, cached_power_ = false;
         std::vector<qreal> opening_, sample_;
     };
     std::vector<qreal> precise_row(const double* coef, double c0) const;

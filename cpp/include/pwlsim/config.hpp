@@ -172,6 +172,10 @@ struct Dyn {
     mutable std::mutex precise_mtx;
     // the rows as extended scalars (exact; the record's moments), built on first use
     mutable std::shared_ptr<const QMatrix> wide_M, wide_Y;
+    // the pair step table of 2^b base steps (precise_E[0] doubled b times), built on first use (python:
+    // PreciseFlow.power)
+    mutable std::vector<std::shared_ptr<const PairMatrix>> pair_powers;
+    std::shared_ptr<const PairMatrix> pair_power(int32_t b) const;
     std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>> wide_rows() const;
     double error = 0.0;   // relative error per base step of the propagated state (info['stiffness'])
 };

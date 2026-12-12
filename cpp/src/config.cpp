@@ -974,6 +974,17 @@ std::pair<PairMatrix, PairMatrix> ConfigurationCache::precise_rows_locked(const 
     return {std::move(generator), std::move(output)};
 }
 
+std::shared_ptr<const PairMatrix> Dyn::pair_power(int32_t b) const {
+    std::lock_guard<std::mutex> lk(precise_mtx);
+    if (pair_powers.empty()) pair_powers.push_back(std::make_shared<PairMatrix>(precise_E[0]));
+    while (static_cast<int32_t>(pair_powers.size()) <= b) {
+        auto next = std::make_shared<PairMatrix>(pair_doubled(*pair_powers.back()));
+        charge(static_cast<int64_t>(2 * next->hi.nbytes()));
+        pair_powers.push_back(std::move(next));
+    }
+    return pair_powers[static_cast<size_t>(b)];
+}
+
 std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>> Dyn::wide_rows() const {
     std::lock_guard<std::mutex> lk(precise_mtx);
     if (!wide_M && precise_M) {

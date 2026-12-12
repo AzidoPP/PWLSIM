@@ -494,34 +494,21 @@ def pair_over(a, k):
     return _pair_out(q1, r / k)
 
 
-def _sum_tree(p, e):
-    """Sums over axis 1 of the exact products p with their errors e: two-sums along a halving tree, the errors
-    collected in binary64 (error <= (log2 K + 2) u^2 sum |p|).  p and e are overwritten."""
-    k = p.shape[1]
-    while k > 1:
-        if k % 2:
-            s, err = _two_sum(p[:, 0], p[:, k - 1])
-            p[:, 0] = s
-            e[:, 0] += e[:, k - 1]
-            e[:, 0] += err
-            k -= 1
-            continue
-        half = k // 2
-        a, b = p[:, :half], p[:, half:k]
-        s = a + b
-        v = s - a
-        err = (a - (s - v)) + (b - v)
-        e[:, :half] += e[:, half:k]
-        e[:, :half] += err
-        p[:, :half] = s
-        k = half
-    return p[:, 0], e[:, 0]
+def _running_sums(p, e, cross):
+    """Sums over axis 1 of the exact products p (the running binary64 sum of numpy's sequential accumulate, the exact
+    error of each of its steps by the two-sum relation, Ogita, Rump, Oishi 2005: accurate to (K - 1)^2 u^2 sum |p|) with
+    the products' errors e and the cross terms in binary64; the same order of the high words as the C++ pair_dot."""
+    c = np.cumsum(p, axis=1)
+    prev, nxt = c[:, :-1], c[:, 1:]
+    v = nxt - prev
+    err = (prev - (nxt - v)) + (p[:, 1:] - v)
+    return _pair_out(c[:, -1], err.sum(axis=1) + e.sum(axis=1) + cross)
 
 
 class PairRows:
     """Rows (hi, lo) of a pair matrix with the Dekker split of hi, applied to pair vectors (2, K) and pair column
-    blocks (2, K, J): every product hi x hi exact, the sums by two-sums, the products with a low word in binary64;
-    accurate to PAIR_UNIT sum |rows| |x| per row."""
+    blocks (2, K, J): every product hi x hi exact, the sums by two-sums (_running_sums), the products with a low word
+    in binary64."""
     __slots__ = ('hi', 'lo', 'h1', 'h2', 'abs')
 
     def __init__(self, hi, lo=None):
@@ -544,8 +531,7 @@ class PairRows:
             h1, h2 = self.h1[:, :, None], self.h2[:, :, None]
             p = self.hi[:, :, None] * xh[None]
             e = ((h1 * b1[None] - p) + h1 * b2[None] + h2 * b1[None]) + h2 * b2[None]
-        hi, lo = _sum_tree(p, e)
-        return _pair_out(hi, lo + (self.hi @ xl + self.lo @ xh))
+        return _running_sums(p, e, self.hi @ xl + self.lo @ xh)
 
 
 def pair_decimal(p):

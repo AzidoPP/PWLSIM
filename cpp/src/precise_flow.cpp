@@ -543,11 +543,8 @@ PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::v
     PairState state(z, N);
     pair_project(d.proj, state);
     // the step tables of d map any state onto the constraint manifold; the series from a state on it stays there
-    PairMatrix power = d.precise_E[0];
-    for (int64_t count = steps; count; count >>= 1) {
-        if (count & 1) pair_step(power, state);
-        if (count > 1) power = pair_doubled(power);
-    }
+    for (int32_t b = 0; steps; steps >>= 1, ++b)
+        if (steps & 1) pair_step(*d.pair_power(b), state);
     double fine = 0.0;
     for (int32_t level : path) {
         if (level > top) fine += std::ldexp(1.0, top - level);

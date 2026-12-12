@@ -331,8 +331,36 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
         envelope = flow.envelope(ends[0])
         guard_spread, slope_spread = flow.guard_abs @ envelope, slope_abs @ envelope
         tolerance = event_tolerance((flow.guard_abs @ np.abs(ends[0])).T, tolc, cap).T
-        left, left_sample, tick = base, base_sample, 0
+        nonlocal armed
+        # the tiles before the first one whose end has crossed or whose ends bracket a rising-falling guard are passed
+        # at once: only their arming carries over (as search does on a tile without a crossing or an interior maximum)
+        arming = (g < -tolerance) | (current_guard[:, None] & (g < -noise * guard_spread))
+        armed_before = np.empty_like(arming)
+        armed_before[:, 0] = armed
+        if len(levels) > 1:
+            armed_before[:, 1:] = armed[:, None] | np.logical_or.accumulate(arming, axis=1)[:, :-1]
+        crossed = np.where(armed_before, g >= 0, g > UNARMED_THRESHOLD_FACTOR * tolerance)
+        if supp is not None:
+            crossed &= armed_before | ~supp[:, None]
+        left_slope = np.column_stack((base_sample[1], slope[:, :-1]))
+        left_spread = np.column_stack((base_sample[4], noise * slope_spread[:, :-1]))
+        rising = options.hump & (left_slope > left_spread) & (slope < -noise * slope_spread)
+        if supp is not None:
+            rising &= armed_before | ~supp[:, None]
+        flagged = np.flatnonzero(crossed.any(axis=0) | rising.any(axis=0))
+        first = int(flagged[0]) if len(flagged) else len(levels)
+        if first:
+            armed = armed_before[:, first - 1] | arming[:, first - 1]
+        tick = sum(full >> (F if index == 0 else levels[index] + 1) for index in range(first))
+        left, left_sample = base, base_sample
+        if first:
+            index = first - 1
+            left = ends[:, :, index]
+            left_sample = (g[:, index], slope[:, index], tolerance[:, index], noise * guard_spread[:, index],
+                           noise * slope_spread[:, index])
         for index, level in enumerate(levels):
+            if index < first:
+                continue
             right = ends[:, :, index]
             right_sample = (g[:, index], slope[:, index], tolerance[:, index], noise * guard_spread[:, index],
                             noise * slope_spread[:, index])

@@ -586,15 +586,15 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
         return opening_;
     }
     if (offset >= record.duration && !record.end.empty()) return record.end;
-    if (powers_.empty()) {
+    if (powers_.empty() && !cached_power_) {
         cached_ = piece_.dyn_weak.lock();
         if (!cached_ || cached_->precise_M != record.pair_M || cached_->h != piece_.h ||
             cached_->precise_top != record.top) {
             restored_ = physical_levels(*record.pair_M, n, piece_.h, record.top);
             for (auto& e : restored_) e = pair_projected_table(e, map_);
         }
-        const auto& levels = restored_.empty() ? cached_->precise_E : restored_;
-        powers_.push_back(levels[0]);
+        if (restored_.empty()) cached_power_ = true;
+        else powers_.push_back(restored_[0]);
     }
     const auto& levels = restored_.empty() ? cached_->precise_E : restored_;
     // whole steps by doublings of the base step, the fraction by table steps down to the Taylor level and one point
@@ -610,8 +610,13 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
             pair_step(levels[static_cast<size_t>(level)], z);
         } else {
             const size_t bit = static_cast<size_t>(-level);
-            while (powers_.size() <= bit) powers_.push_back(pair_doubled(powers_.back()));
-            pair_step(powers_[bit], z);
+            if (cached_power_) {
+                // the powers of the configuration's tables are kept with them
+                pair_step(*cached_->pair_power(static_cast<int32_t>(bit)), z);
+            } else {
+                while (powers_.size() <= bit) powers_.push_back(pair_doubled(powers_.back()));
+                pair_step(powers_[bit], z);
+            }
         }
     });
     if (fine > 0.0) z = pair_combine(pair_series(*record.pair_M, n, std::ldexp(piece_.h, -record.top), z, 16), fine);

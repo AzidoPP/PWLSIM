@@ -1649,13 +1649,12 @@ static std::pair<double, bool> propagate_interval(
             }
         }
         if (K > sampled) {
-            PairMatrix power = d.precise_E[0];
-            for (int64_t count = K - sampled; count; count >>= 1) {
-                if (count & 1) {
-                    pair_step(power, z);
-                    if (Jz) apply_E_top_jac(bl, n, N, power.hi.ptr(), *Jz);
-                }
-                if (count > 1) power = pair_doubled(power);
+            int32_t b = 0;
+            for (int64_t count = K - sampled; count; count >>= 1, ++b) {
+                if (!(count & 1)) continue;
+                const auto power = d.pair_power(b);
+                pair_step(*power, z);
+                if (Jz) apply_E_top_jac(bl, n, N, power->hi.ptr(), *Jz);
             }
         }
         ksteps = K;
