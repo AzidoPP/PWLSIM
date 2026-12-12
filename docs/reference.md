@@ -235,33 +235,49 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
 
 ## Known limits (engine)
 
-- `info['stiffness']` is the relative error per base step h of the propagated state in the arithmetic used, the
-  largest over the configurations propagated, at least eps (the rounding of a binary64 state); a warning above 1e-6.
-  Per configuration (`config.dynamics`, `config.cpp dynamics`): the first-order estimate eps |M|_1 h of the binary64
-  tables.  Where it exceeds the event tolerance `_RTOL_G`, two computed quantities decide.  The current guard of a
-  conducting diode reads capacitor voltages with coefficients c_k: a binary64 state carries a voltage to eps |v|,
-  the guard the current to eps |v| |c|, against the current C |v| / h of the capacitances over a base step a
-  relative eps h sum |c_k| / C_k (charges: |c_k|); above `_RTOL_G` the configuration takes the extended flow.
-  Otherwise the binary64 base-step table E(h) = e^{M h} - I is measured against a reference: the generator from the
-  exact resistor stamps (G0 + G0_tail) by iterative refinement (binary64 LU, residuals from split products), its
-  exponential by Taylor terms and doublings in (hi, lo) pairs whose products split exactly (accuracy 2^-75); the
-  difference in energy coordinates (sqrt of the stored-energy weights): per unit of an energy-weighted initial state,
-  per unit of its own effect for inputs and states without a weight; rows of states without a weight are not read.
-  A measured error above `_RTOL_G` takes the extended flow, below it is the configuration's reported error.  The
-  extended flow reports eps + 2^-112 |M|_1 h.  The measurement costs about two binary64 table builds per
-  configuration that passes the estimate (the frozen doubler of P1: 38 configurations, 30 ms C++, 0.2 s Python).
-- The extended flow propagates the physical generator (exact stamps, extended-precision MNA solve) with dyadic
-  tables down to s + 53 levels (s: the scaling of the base step), carries the state unrounded between intervals,
-  locates guard crossings on that trajectory and decides the configuration at a state event or a scheduled instant
-  on the unrounded state (at a scheduled instant a blocking pair's level-0 value is judged with the binary64
-  localization of the crossing that left it at its threshold).  Each recorded interval carries its local propagation
-  time so its charge and energy can be integrated even when its endpoints round to the same absolute time.  With
-  sample refinement enabled, boundary values, waveform samples and exact peaks apply the output rows before rounding
-  the state; the diode audit uses the physical current and blocking voltage at each sample.  Cost per interval:
+- Arithmetic of stiff configurations, `Simulator.precision` (constructor argument `precision=`, also through
+  `pwlx.netlist.simulator(deck, precision=...)`; environment `PWLSIM_PRECISION`; same on both backends):
+  - `'required'` (default): per configuration, binary64 unless its computed criterion requires the precise arithmetic
+    (`config.ConfigurationCache.arithmetic`, `config.cpp dynamics`).  (1) eps |M|_1 h, the first-order effect of the
+    generator's rounding per base step h, within the event tolerance `_RTOL_G`: binary64.  (2) Above it, the structural
+    error of the binary64 tables: sqrt(L + 2) eps h |P| |M| |P| in energy coordinates (sqrt of the stored-energy
+    weights, per unit of an energy-weighted initial state, per unit of its own effect for the other columns), P the
+    spectral projector on the modes with eps |lambda| h within `_RTOL_G` (ordered real Schur form, Sylvester
+    equation), L the doublings of the table; the L + 2 roundings (generator, Taylor base, one per doubling) each reach
+    the surviving modes by about eps h |P| |M| |P| and add like a random walk.  Within `_RTOL_G`: binary64 (a stiff
+    mode that only decays to a fixed potential, e.g. a node capacitance through a small resistance to ground).
+    (3) Above it: the generator from the exact resistor stamps (G0 and their two-sum low words G0_tail) in pair
+    arithmetic (two binary64 words, error-free transformations, unit `PAIR_UNIT` = 2^-103: Gaussian elimination with
+    power-of-two equilibration), its exponential levels 0 .. s + 2 in pair arithmetic rounded once per level (finer
+    levels in binary64: there the generator's rounding contributes eps |M| h 2^-l <= eps / 16 per use), binary64
+    stepping; moments, samples and the diode audit of its recorded pieces from that generator.  (4) Independently of
+    (1)-(3): a diode current read from capacitive states, eps h sum |c_k| / C_k (charges |c_k|) above `_RTOL_G`, a
+    conducting diode's current guard or the current an off diode of finite r_on starts to carry at its turn-on (its
+    voltage guard over r_on, located in this configuration): a binary64 state carries a voltage to eps |v| and the
+    current to eps |v| |c|, against C |v| / h; the configuration takes the extended flow (below).
+  - `'fast'`: binary64 for every configuration (the cost and the results of the plain binary64 engine); the reported
+    error is eps |M|_1 h, or the current criterion of (4) where larger, and the warning names `precision='required'`
+    when it exceeds `_RTOL_G` (event times and the switching sequence may then be wrong).
+  - `'full'`: the extended flow wherever eps |M|_1 h or the current criterion exceeds `_RTOL_G`, tables from the exact
+    stamps everywhere else (a reference for the decisions of `'required'`).
+- `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used, the
+  largest over the configurations propagated, at least eps (the rounding of a binary64 state): eps + eps |M|_1 h or
+  the structural error for binary64 tables, eps + `PAIR_UNIT` |M|_1 h for tables from the exact stamps, eps +
+  (`PAIR_UNIT` + `EXTENDED_UNIT`) |M|_1 h for the extended flow; a warning above `_STIFF_WARN` (`'fast'`: above
+  `_RTOL_G`).  `stiffness_span` (`info['conserved_rounding']`, the rounding scale of held conserved quantities) is the
+  largest error per base step and unit time of the configurations propagated times the span of the run.
+- The extended flow carries the state unrounded between intervals (40-digit decimals in Python, __float128 in C++;
+  `EXTENDED_UNIT` = 2^-112 bounds both), on tables of the pair generator to level s + 53 (s: the scaling of the base
+  step), locates guard crossings on that trajectory and decides the configuration at a state event or a scheduled
+  instant on the unrounded state (at a scheduled instant a blocking pair's level-0 value is judged with the binary64
+  localization of the crossing that left it at its threshold; the tie band of these verdicts is 4 N `EXTENDED_UNIT`
+  (k + 1) at Lie level k on both backends).  Each recorded interval carries its local propagation time so its charge
+  and energy can be integrated even when its endpoints round to the same absolute time.  With sample refinement
+  enabled, boundary values, waveform samples and exact peaks apply the output rows before rounding the state (also
+  on the pieces of tables from the exact stamps, read on the unrounded trajectory from their binary64 start); the
+  diode audit uses the physical current and blocking voltage at each sample of the extended flow.  Cost per interval:
   about 160 extended state steps (the opening scan of the first base step to level s + 53 and the bisection of a
-  crossing to the same level), each a matrix-vector product and the guard values in __float128 (C++) or 40-digit
-  decimals (Python).
-- A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
+  crossing to the same level), each a matrix-vector product and the guard values in the extended arithmetic.- A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
   The extended-precision solve certifies full rank if the infinity norm of the inverse residual, including
   the uncertainty of the stored conductance coefficients, is below one. An exact loop of voltage equations
   or a matrix without a certified inverse goes through the configured singular-network handling.
