@@ -599,27 +599,51 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
     // whole steps by doublings of the base step, the fraction by table steps down to the Taylor level and one point
     // of the Taylor series below it (python: record._precise_sampler)
     // the step tables map any state onto the constraint manifold; the series from a state on it stays there
-    PairState z = record.start_pair;
-    pair_project(map_, z);
+    if (base_.size() == 0) {
+        base_ = record.start_pair;
+        pair_project(map_, base_);
+    }
+    const PairState* z = &base_;
+    size_t index = 0;
     double fine = 0.0;
     sample_dyadics(offset / piece_.h, std::numeric_limits<int32_t>::max(), [&](int level) {
         if (level > record.top) {
             fine += std::ldexp(1.0, record.top - level);
-        } else if (level > 0) {
-            pair_step(cached_power_ ? cached_->precise_table(level) : restored_[static_cast<size_t>(level)], z);
+            return;
+        }
+        if (index < prefix_.size() && prefix_[index].first == level) {
+            z = &prefix_[index++].second;
+            return;
+        }
+        prefix_.resize(index);
+        if (tile_length_ > index) tile_valid_ = false;
+        PairState next = *z;
+        if (level > 0) {
+            pair_step(cached_power_ ? cached_->precise_table(level) : restored_[static_cast<size_t>(level)], next);
         } else {
             const size_t bit = static_cast<size_t>(-level);
             if (cached_power_) {
                 // the powers of the configuration's tables are kept with them
-                pair_step(*cached_->pair_power(static_cast<int32_t>(bit)), z);
+                pair_step(*cached_->pair_power(static_cast<int32_t>(bit)), next);
             } else {
                 while (powers_.size() <= bit) powers_.push_back(pair_doubled(powers_.back()));
-                pair_step(powers_[bit], z);
+                pair_step(powers_[bit], next);
             }
         }
+        prefix_.emplace_back(level, std::move(next));
+        z = &prefix_.back().second;
+        ++index;
     });
-    if (fine > 0.0) z = pair_combine(pair_series(*record.pair_M, n, std::ldexp(piece_.h, -record.top), z, 16), fine);
-    wide(z, sample_);
+    if (fine > 0.0) {
+        if (!tile_valid_ || tile_length_ != index) {
+            tile_ = pair_series(*record.pair_M, n, std::ldexp(piece_.h, -record.top), *z, 16);
+            tile_length_ = index;
+            tile_valid_ = true;
+        }
+        wide(pair_combine(tile_, fine), sample_);
+    } else {
+        wide(*z, sample_);
+    }
     return sample_;
 }
 

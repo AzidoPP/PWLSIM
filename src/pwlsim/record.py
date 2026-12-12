@@ -301,7 +301,8 @@ class _FactoredPiece(_Piece):
 
     def _precise_sampler(self, algebraic):
         """Pair states at local times of the piece from its pair start: whole steps by doublings of the base step,
-        the fraction by table steps down to the Taylor level and one Taylor point below it."""
+        the fraction by table steps down to the Taylor level and one Taylor point below it (the states after the
+        leading steps and the Taylor terms of the last tile read are kept: adjacent probes share them)."""
         flow = self._precise_flow
         flow.ensure_tables(self.h)
         full = self._duration()
@@ -309,6 +310,7 @@ class _FactoredPiece(_Piece):
         n = flow.state_count
         trajectory = None
         prefix = []
+        tile = [None, None]                  # the state a tile's Taylor terms start from, and the terms
 
         def state(dt):
             nonlocal trajectory
@@ -342,7 +344,11 @@ class _FactoredPiece(_Piece):
                     prefix.append((level, z))
                 bits ^= 1 << (bits.bit_length() - 1)
                 index += 1
-            return trajectory.at(z, flow.top, fine) if fine else z
+            if not fine:
+                return z
+            if tile[0] is not z:
+                tile[:] = [z, trajectory.series(z, flow.top)]
+            return trajectory.combine(tile[1], fine)
 
         return state
 

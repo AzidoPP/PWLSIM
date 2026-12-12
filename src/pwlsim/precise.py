@@ -846,7 +846,11 @@ class _Trajectory:
 
     def at(self, z, level, u):
         """The state at the time u w (0 <= u <= 1) from a state z on the manifold, w = h 2^-level."""
-        terms = self.series(z, level)
+        return self.combine(self.series(z, level), u)
+
+    @staticmethod
+    def combine(terms, u):
+        """sum_k T_k u^k of Taylor terms (series) in pair arithmetic."""
         hi, lo = 1.0, 0.0
         column = [[1.0], [0.0]]
         for _ in range(len(terms) - 1):

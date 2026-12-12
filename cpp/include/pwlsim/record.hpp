@@ -83,6 +83,13 @@ public:
         ManifoldMap map_;
         bool ready_ = false, cached_power_ = false;
         std::vector<qreal> opening_, sample_;
+        // the projected start, the states after the leading dyadic steps of the last offset read (adjacent offsets
+        // share them) and the Taylor terms of the last tile read (python: record._precise_sampler)
+        PairState base_;
+        std::vector<std::pair<int32_t, PairState>> prefix_;
+        std::vector<PairState> tile_;
+        size_t tile_length_ = 0;
+        bool tile_valid_ = false;
     };
     std::vector<qreal> precise_row(const double* coef, double c0) const;
     double precise_boundary(const double* coef, double c0, bool at_end) const;
