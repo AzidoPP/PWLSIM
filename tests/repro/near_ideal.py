@@ -8,6 +8,7 @@
   pump            the two-diode circuit fed from a source, r = 1e-9: periodic steady state
   threshold       the sweep circuit at r = 1e-6, event tolerance 1e-11 .. 1e-10
   clamp           the clamp diode 3 % and 0.3 % below the overshoot peak
+  floquet         the largest Floquet multiplier of the P1 doubler orbit as its ESR goes to zero
 
 Every line prints the engine's value (both backends) and the reference: the exact piecewise solution of the full
 network in 50 digits (mp_reference, no engine code) or the closed form named in the case."""
@@ -130,9 +131,31 @@ def threshold():
                                            o['stiffness']))
 
 
+def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7)):
+    """Largest Floquet multiplier of the P1 doubler orbit over its ESR: mu(R) - mu(0) against the ESR law b R, b
+    from R = 0.2 .. 0.025 where the R - C_j loop is not stiff (the multiplier of a vanishing series resistance tends
+    to that of the R = 0 orbit)."""
+    from tests.regression import test_solver as t
+    d = t.FX.load('doubler_jump_0p4171')
+
+    def mu(R, be):
+        e = t.with_esr(d, 'C1', R) if R > 0 else d
+        sim = P.Simulator(t.FX.load_circuit(e['circuit'], P), e['T'], t.FX.load_gates(e['gates']), h=e['h'],
+                          backend=be, **dict(e['kw']))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return sim.steady_state(tol=1e-9).info['floquet']['mu_max']
+
+    for be in BACKENDS:
+        m0 = mu(0.0, be)
+        b = np.mean([(mu(R, be) - m0) / R for R in (2e-1, 1e-1, 5e-2, 2.5e-2)])
+        for R in rs:
+            print('floquet %-6s R %.0e: mu_max - mu(0) - b R = %+.1e (mu(0) %.13f)' % (be, R, mu(R, be) - m0 - b * R, m0))
+
+
 CASES = dict(sweep=sweep, small_resistor=small_resistor, short_clamp=short_clamp, pump=pump, threshold=threshold,
-             clamp=clamp)
+             clamp=clamp, floquet=floquet)
 
 if __name__ == '__main__':
-    for name in sys.argv[1:] or ('sweep', 'small_resistor', 'short_clamp', 'pump', 'threshold', 'clamp'):
+    for name in sys.argv[1:] or ('sweep', 'small_resistor', 'short_clamp', 'pump', 'threshold', 'clamp', 'floquet'):
         CASES[name]()

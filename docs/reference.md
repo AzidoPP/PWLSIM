@@ -250,16 +250,17 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     arithmetic (two binary64 words, error-free transformations, unit `PAIR_UNIT` = 2^-103: Gaussian elimination with
     power-of-two equilibration), its exponential levels 0 .. s + 2 in pair arithmetic rounded once per level (finer
     levels in binary64: there the generator's rounding contributes eps |M| h 2^-l <= eps / 16 per use), binary64
-    stepping; moments, samples and the diode audit of its recorded pieces from that generator.  (4) Independently of
-    (1)-(3): a diode current read from capacitive states, eps h sum |c_k| / C_k (charges |c_k|) above `_RTOL_G`, a
-    conducting diode's current guard or the current an off diode of finite r_on starts to carry at its turn-on (its
-    voltage guard over r_on, located in this configuration): a binary64 state carries a voltage to eps |v| and the
-    current to eps |v| |c|, against C |v| / h; the configuration takes the extended flow (below).
+    stepping; moments and samples of its recorded pieces from that generator.  (4) In a configuration with eps |M|_1 h
+    above `_RTOL_G`: a diode current read from capacitive states, eps h sum |c_k| / C_k (charges |c_k|) above
+    `_RTOL_G`, a conducting diode's current guard or the current an off diode of finite r_on starts to carry at its
+    turn-on (its voltage guard over r_on; the turn-on can fall inside a fast transient of the configuration): a binary64
+    state carries a voltage to eps |v| and the current to eps |v| |c|, against C |v| / h; the configuration takes the
+    extended flow (below).
   - `'fast'`: binary64 for every configuration (the cost and the results of the plain binary64 engine); the reported
     error is eps |M|_1 h, or the current criterion of (4) where larger, and the warning names `precision='required'`
     when it exceeds `_RTOL_G` (event times and the switching sequence may then be wrong).
-  - `'full'`: the extended flow wherever eps |M|_1 h or the current criterion exceeds `_RTOL_G`, tables from the exact
-    stamps everywhere else (a reference for the decisions of `'required'`).
+  - `'full'`: the extended flow wherever eps |M|_1 h exceeds `_RTOL_G`, tables from the exact stamps everywhere else
+    (a reference for the decisions of `'required'`).
 - `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used, the
   largest over the configurations propagated, at least eps (the rounding of a binary64 state): eps + eps |M|_1 h or
   the structural error for binary64 tables, eps + `PAIR_UNIT` |M|_1 h for tables from the exact stamps, eps +
