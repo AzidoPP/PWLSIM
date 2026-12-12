@@ -1,0 +1,190 @@
+"""The pair arithmetic of stiff configurations: one arithmetic on both backends.
+
+- kernels: the pair operations of precise.py and precise_flow.cpp (products of pair matrices, the elimination, the
+  exponential levels, rows times a pair vector, the Taylor series and its sum, a table step) give bit-identical results
+  on the same inputs: random pairs over 60 binades with exact zeros, and the inputs of every configuration of the
+  frozen fixtures, the near-ideal two-diode circuit of tests/repro and the P1 doubler with an ESR (precision='full':
+  each configuration's matrix, stamp low words and right-hand sides of its solve from the exact stamps, its pair
+  generator and base step for the levels, series and steps).  Both perform the same operations in the same order
+  (exact products, running two-sums, the products with a low word in binary64, the accurate pair sum).
+  The binary64 inputs themselves (the reduced equations, the constraint normals and projector of a constrained
+  configuration, the base step from the eigenvalues) are each backend's own results and may differ by rounding."""
+import os
+import types
+import warnings
+
+for _v in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
+    os.environ[_v] = '1'
+
+import ctypes  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+import pwlsim as P  # noqa: E402
+from pwlsim import _cpp_backend as cb  # noqa: E402
+from pwlsim import precise  # noqa: E402
+from tests.repro import circuits, mp_reference  # noqa: E402
+from tests.support import frozen as FX  # noqa: E402
+
+
+def _kernel(op, dims, inputs, size):
+    lib = cb.get_lib()
+    d = np.asarray(dims, dtype=np.int32)
+    x = np.ascontiguousarray(np.concatenate([np.ravel(np.asarray(v, dtype=float)) for v in inputs]))
+    out = np.empty(size)
+    rc = lib.pwl_test_pair_kernel(op, d.ctypes.data_as(cb.c_i32p), x.ctypes.data_as(cb.c_dptr),
+                                  out.ctypes.data_as(cb.c_dptr))
+    assert rc == 0, lib.pwl_last_error_message()
+    return out
+
+
+def _same(label, ours, theirs):
+    ours = np.ravel(np.asarray(ours, dtype=float))
+    assert ours.shape == theirs.shape, (label, ours.shape, theirs.shape)
+    assert np.array_equal(ours, theirs), (label, int(np.sum(ours != theirs)), np.max(np.abs(ours - theirs)))
+
+
+def matmul(a, b):
+    m, K = a[0].shape
+    cols = b[0].shape[1]
+    theirs = _kernel(0, (m, K, cols), (a[0], a[1], b[0], b[1]), 2 * m * cols)
+    _same('matmul', precise.pair_matmul(a, b), theirs)
+
+
+def solve(a, b):
+    n, m = b[0].shape
+    theirs = _kernel(1, (n, m), (a[0], a[1], b[0], b[1]), 2 * n * m + 1)
+    ours = precise.pair_solve((a[0].copy(), a[1].copy()), (b[0].copy(), b[1].copy()))
+    assert (ours is not None) == bool(theirs[-1]), 'solve: singular on one backend only'
+    if ours is not None:
+        _same('solve', ours, theirs[:-1])
+
+
+def levels(M, n, h, top):
+    N = M[0].shape[1]
+    theirs = _kernel(2, (n, N, top), (M[0][:n], M[1][:n], [h]), 2 * (top + 1) * n * N)
+    ours = precise.physical_levels(M, n, h, top)
+    _same('levels', [x for level in ours for x in level], theirs)
+    return ours
+
+
+def _flow(M, n, h):
+    return types.SimpleNamespace(state_count=n, h=h, generator=precise.PairRows(M[0][:n], M[1][:n]))
+
+
+def rows_times(R, x):
+    theirs = _kernel(3, R[0].shape, (R[0], R[1], x[0], x[1]), 2 * R[0].shape[0])
+    _same('rows times a vector', precise.PairRows(R[0], R[1]) @ x, theirs)
+
+
+def series(M, n, h, z, u):
+    N = M[0].shape[1]
+    theirs = _kernel(4, (n, N, precise.SERIES_TERMS), (M[0][:n], M[1][:n], [h], z[0], z[1], [u]), 2 * N)
+    trajectory = types.SimpleNamespace(flow=_flow(M, n, h))
+    terms = precise._Trajectory.series(trajectory, z, 0)
+    _same('series and combine', precise._Trajectory.combine(terms, u), theirs)
+
+
+def step(E, z):
+    n, N = E[0].shape
+    theirs = _kernel(5, (n, N), (E[0], E[1], z[0], z[1]), 2 * N)
+    trajectory = types.SimpleNamespace(flow=types.SimpleNamespace(state_count=n))
+    _same('step', precise._Trajectory.apply(trajectory, z, precise.PairRows(E[0], E[1])), theirs)
+
+
+def _pairs(rng, shape, zeros=0.2):
+    hi = rng.standard_normal(shape) * np.exp2(rng.integers(-30, 30, shape))
+    hi[rng.random(shape) < zeros] = 0.0
+    lo = hi * rng.uniform(-1, 1, shape) * 2.0 ** -53
+    return precise._two_sum(hi, lo)
+
+
+def test_random_kernels():
+    rng = np.random.default_rng(20261213)
+    for _ in range(40):
+        n, N, K = (int(v) for v in rng.integers(1, 12, 3))
+        N = max(N, n)
+        matmul(_pairs(rng, (n, K)), _pairs(rng, (K, N)))
+        a = _pairs(rng, (n, n), zeros=0.0)
+        solve(a, _pairs(rng, (n, 3)))
+        rows_times(_pairs(rng, (n, K)), np.array(_pairs(rng, (K,))))
+        M = _pairs(rng, (N, N), zeros=0.5)
+        M = (M[0] * 1e-3, M[1] * 1e-3)
+        norm = np.abs(M[0][:n]).sum(axis=0).max()
+        h = 1.0 / max(norm, 1e-300)
+        levels(M, n, h, 3)
+        z = np.array(_pairs(rng, (N,)))
+        series(M, n, P.constants.TAYLOR_NORM_LIMIT / 4 * h, z, float(rng.random()))
+        step(_pairs(rng, (n, N)), z)
+    print('[PASS] pair kernels bit-identical on both backends (random inputs)')
+
+
+def _cases():
+    for name in sorted(f[:-5] for f in os.listdir(FX.FIXDIR) if f.endswith('.json')):
+        d = FX.load(name)
+        yield name, (lambda d=d: FX.load_sim(d, P)), d['T']
+    elements, gates, period = circuits.share2d(1e-9)
+    yield 'share2d 1e-9', (lambda: P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)), period
+    from tests.regression.test_solver import with_esr
+    d = with_esr(FX.load('doubler_jump_0p4171'), 'C1', 1e-6)
+    yield 'P1 doubler, ESR 1e-6', (lambda d=d: FX.load_sim(d, P)), d['T']
+
+
+def test_fixture_kernels():
+    """The kernels on the inputs of every configuration the Python backend visits with precision='full'."""
+    warnings.simplefilter('ignore')
+    count = 0
+    old = os.environ.get('PWLSIM_BACKEND')
+    os.environ['PWLSIM_BACKEND'] = 'cpp'          # the run on C++, its configurations materialised in Python
+    try:
+        runs = []
+        for name, make, period in _cases():
+            sim = make()
+            sim.precision = 'full'
+            sim.transient(period, nsamp=4).pieces
+            runs.append((name, sim))
+    finally:
+        if old is None:
+            del os.environ['PWLSIM_BACKEND']
+        else:
+            os.environ['PWLSIM_BACKEND'] = old
+    for name, sim in runs:
+        net = sim.net
+        n = net.n
+        for a in list(sim._cache.configurations):
+            d = sim._dyn(a)
+            flow = d.physical
+            if flow is None:
+                continue
+            matrix, rhs, replaced, _ = net.physical_system(a.key, a.cons_x is not None)
+            tail = np.zeros_like(matrix) if net.G0_tail is None else np.array(net.G0_tail, dtype=float)
+            tail[net.sw_rows] = 0
+            tail[replaced] = 0
+            solve((np.asarray(matrix, dtype=float), tail), precise.pair(rhs))
+            M = flow.rows[0]
+            levels(M, n, flow.h, flow.top)
+            rows_times((M[0][:n], M[1][:n]), np.array(precise.pair(a.M[0])))
+            z = np.array(precise.pair(np.linspace(1.0, 2.0, net.N)))
+            series(M, n, np.ldexp(flow.h, -flow.top), z, 0.6180339887498949)
+            step(flow._levels[0], z)
+            count += 1
+        assert count, name
+    print('[PASS] pair kernels bit-identical on both backends on the inputs of %d configurations of the fixtures'
+          % count)
+
+
+def main():
+    failed = False
+    for test in (test_random_kernels, test_fixture_kernels):
+        try:
+            test()
+        except Exception as e:  # noqa: BLE001
+            failed = True
+            print('[FAIL] %s: %s: %s' % (test.__name__, type(e).__name__, e))
+    if failed:
+        raise SystemExit(1)
+    print('ALL PAIR-ARITHMETIC TESTS PASSED.')
+
+
+if __name__ == '__main__':
+    main()

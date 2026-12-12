@@ -11,8 +11,20 @@ from .constants import (EV_DOFF, EV_DON, EV_IRR, EV_TRIG, MACHINE_EPSILON, EVENT
                         EXTENDED_DIGITS)
 from .segments import RATE, tracking_states
 
-# A pair (hi, lo) of binary64 arrays holds hi + lo with |lo| <= ulp(hi) / 2; its operations below are built from the
-# error-free transformations (Knuth's two-sum, Dekker's split product) and are accurate to PAIR_UNIT (constants).
+# A pair (hi, lo) of binary64 arrays holds hi + lo with |lo| <= ulp(hi) / 2; its operations are built from the error-free
+# transformations (Knuth's two-sum, Dekker's split product; C++ pair.hpp / precise_flow.cpp: the same operations in the
+# same order, products by fused multiply-add).  Relative error of each operation on normalized pairs, u = 2^-53
+# (Joldes, Muller, Popescu 2017, "JMP"):
+#   pair_add / pair_plus / pair_minus  the accurate pair sum (JMP Algorithm 6): 3 u^2 + O(u^3), also under cancellation
+#   pair_times / pair_scaled           pair times binary64 (JMP Algorithm 7): 1.5 u^2 + 4 u^3
+#   pair_mul                           pair times pair, the low x low product dropped (JMP Algorithm 10): 7 u^2
+#   pair_over                          pair over a positive integer (JMP Algorithm 13): 3.5 u^2
+#   pair_divide                        pair over pair: q1 = RN(a_hi / b_hi), the remainder r1 = a - b q1 by pair_times
+#                                      and pair_add (|r1| <= 3 u |a| + O(u^2), its error 1.5 u^2 |a| + O(u^3)), q2 and
+#                                      r2 alike (error O(u^3) |a|), q3 = RN(r2_hi / b_hi) (|r2 - b q3| = O(u^3) |a|),
+#                                      then q1 + q2 exact and the accurate sum with q3: 4.5 u^2 + O(u^3)
+# so PAIR_UNIT = 2^-103 = 8 u^2 bounds each of them.  A row times a pair vector (_running_sums, C++ pair_dot) has the
+# componentwise bound of Ogita, Rump and Oishi's Dot2 instead (no relative bound under cancellation).
 
 
 def _decimal(values):
@@ -90,31 +102,27 @@ _CHUNK = 1 << 20                # elements of the product array formed at once
 
 
 def pair_matmul(a, b):
-    """(a_hi + a_lo) @ (b_hi + b_lo): every product a_hi[i, k] b_hi[k, j] split exactly, their sums over k reduced
-    pairwise by two-sums (error eps^2 log2(K) sum |a_hi b_hi|), the products with a low word added in binary64."""
+    """(a_hi + a_lo) @ (b_hi + b_lo): every entry a row times a column by the operations of the C++ pair_matmul in
+    its order (_running_sums: exact products a_hi b_hi, their running sum with the two-sum error of every step, the
+    products with a low word in binary64)."""
     ah, al = np.asarray(a[0], dtype=float), np.asarray(a[1], dtype=float)
     bh, bl = np.asarray(b[0], dtype=float), np.asarray(b[1], dtype=float)
     m, K = ah.shape
     cols = bh.shape[1]
-    cross = ah @ bl + al @ bh
     hi = np.empty((m, cols))
     lo = np.empty((m, cols))
     sa, sb = _split(ah), _split(bh)
-    step = max(1, _CHUNK // max(1, K * cols))
+    skip = (ah == 0.0) & (al == 0.0)
+    step = max(1, _CHUNK // max(1, (K + 1) * cols))
     for i0 in range(0, m, step):
         i1 = min(m, i0 + step)
         x = ah[i0:i1, :, None]
         y = bh[None, :, :]
         p = x * y
         e = _product_error(x, y, (sa[0][i0:i1, :, None], sa[1][i0:i1, :, None]), (sb[0][None], sb[1][None]))
-        while p.shape[1] > 1:
-            if p.shape[1] % 2:
-                p = np.concatenate((p, np.zeros_like(p[:, :1])), axis=1)
-                e = np.concatenate((e, np.zeros_like(e[:, :1])), axis=1)
-            s, err = _two_sum(p[:, 0::2], p[:, 1::2])
-            e = e[:, 0::2] + e[:, 1::2] + err
-            p = s
-        hi[i0:i1], lo[i0:i1] = _two_sum(p[:, 0], e[:, 0] + cross[i0:i1])
+        cross = x * bl[None] + al[i0:i1, :, None] * y
+        out = _running_sums(p, e, cross, skip[i0:i1, :, None])
+        hi[i0:i1], lo[i0:i1] = out[0], out[1]
     return hi, lo
 
 
@@ -141,12 +149,16 @@ def pair_solve(matrix, rhs):
             break
         factors = pair_divide((a[0][k + 1:, k], a[1][k + 1:, k]), (a[0][k, k], a[1][k, k]))
         f = (factors[0][:, None], factors[1][:, None])
+        # a row with a zero factor is left as it is (the C++ pair_solve skips it)
+        keep = ((factors[0] == 0.0) & (factors[1] == 0.0))[:, None]
         row = (a[0][k, k + 1:][None, :], a[1][k, k + 1:][None, :])
-        a0, a1 = pair_add((a[0][k + 1:, k + 1:], a[1][k + 1:, k + 1:]), pair_neg(pair_mul(f, row)))
-        a[0][k + 1:, k + 1:], a[1][k + 1:, k + 1:] = a0, a1
+        old = (a[0][k + 1:, k + 1:], a[1][k + 1:, k + 1:])
+        a0, a1 = pair_add(old, pair_neg(pair_mul(f, row)))
+        a[0][k + 1:, k + 1:], a[1][k + 1:, k + 1:] = np.where(keep, old[0], a0), np.where(keep, old[1], a1)
         row = (b[0][k][None, :], b[1][k][None, :])
-        b0, b1 = pair_add((b[0][k + 1:], b[1][k + 1:]), pair_neg(pair_mul(f, row)))
-        b[0][k + 1:], b[1][k + 1:] = b0, b1
+        old = (b[0][k + 1:], b[1][k + 1:])
+        b0, b1 = pair_add(old, pair_neg(pair_mul(f, row)))
+        b[0][k + 1:], b[1][k + 1:] = np.where(keep, old[0], b0), np.where(keep, old[1], b1)
     w = (np.zeros_like(b[0]), np.zeros_like(b[0]))
     for i in range(n - 1, -1, -1):
         r = (b[0][i:i + 1], b[1][i:i + 1])
@@ -470,14 +482,17 @@ def _pair_out(hi, lo):
 
 
 def pair_plus(a, b):
-    """a + b for pair arrays (2, ...)."""
-    s, e = _two_sum(a[0], b[0])
-    return _pair_out(s, e + (a[1] + b[1]))
+    """a + b for pair arrays (2, ...), the accurate pair sum (pair_add)."""
+    out = np.empty((2,) + np.broadcast(a[0], b[0]).shape)
+    out[0], out[1] = pair_add((a[0], a[1]), (b[0], b[1]))
+    return out
 
 
 def pair_minus(a, b):
-    s, e = _two_sum(a[0], -b[0])
-    return _pair_out(s, e + (a[1] - b[1]))
+    """a - b for pair arrays (2, ...), the accurate pair sum (pair_add)."""
+    out = np.empty((2,) + np.broadcast(a[0], b[0]).shape)
+    out[0], out[1] = pair_add((a[0], a[1]), (-b[0], -b[1]))
+    return out
 
 
 def pair_scaled(a, factor):
@@ -494,32 +509,42 @@ def pair_over(a, k):
     return _pair_out(q1, r / k)
 
 
-def _running_sums(p, e, cross):
-    """Sums over axis 1 of the exact products p (the running binary64 sum of numpy's sequential accumulate, the exact
-    error of each of its steps by the two-sum relation, Ogita, Rump, Oishi 2005: accurate to (K - 1)^2 u^2 sum |p|) with
-    the products' errors e and the cross terms in binary64; the same order of the high words as the C++ pair_dot."""
-    c = np.cumsum(p, axis=1)
-    prev, nxt = c[:, :-1], c[:, 1:]
+def _running_sums(p, e, cross, skip):
+    """Pair sums over axis 1 of a row times a column, by the operations of the C++ pair_dot / pair_matmul in their
+    order: s, the running binary64 sum from 0 of the exact products' high words p; c, the running binary64 sum from 0
+    of ((the two-sum error of each step of s + the product's error e) + the cross term a_hi b_lo + a_lo b_hi); the
+    result two_sum(s, c).  A term whose row entry is zero (skip) is skipped there, here added as -0.0, which leaves
+    every binary64 sum unchanged.  Error (Ogita, Rump, Oishi 2005, Dot2): |result - exact| <= u |exact| + gamma_K^2
+    sum |a_hi b_hi| + gamma_K sum (|a_hi b_lo| + |a_lo b_hi|) + |a_lo b_lo|, gamma_K = K u / (1 - K u), u = 2^-53
+    (constants.PAIR_UNIT derives the unit of a pair product from it)."""
+    shape = list(p.shape)
+    shape[1] = 1
+    zero = np.zeros(shape)
+    p = np.where(skip, -0.0, p)
+    s = np.add.accumulate(np.concatenate((zero, p), axis=1), axis=1)
+    prev, nxt = s[:, :-1], s[:, 1:]
     v = nxt - prev
-    err = (prev - (nxt - v)) + (p[:, 1:] - v)
-    return _pair_out(c[:, -1], err.sum(axis=1) + e.sum(axis=1) + cross)
+    terms = np.where(skip, -0.0, (((prev - (nxt - v)) + (p - v)) + e) + cross)
+    c = np.add.accumulate(np.concatenate((zero, terms), axis=1), axis=1)[:, -1]
+    return _pair_out(s[:, -1], c)
 
 
 class PairRows:
     """Rows (hi, lo) of a pair matrix with the Dekker split of hi, applied to pair vectors (2, K) and pair column
-    blocks (2, K, J): every product hi x hi exact, the sums by two-sums (_running_sums), the products with a low word
-    in binary64."""
-    __slots__ = ('hi', 'lo', 'h1', 'h2', 'abs')
+    blocks (2, K, J): every product hi x hi exact, the sums by two-sums in the order of the C++ pair_dot
+    (_running_sums), the products with a low word in binary64."""
+    __slots__ = ('hi', 'lo', 'h1', 'h2', 'abs', 'skip')
 
     def __init__(self, hi, lo=None):
         self.hi = np.ascontiguousarray(hi, dtype=float)
         self.lo = np.zeros_like(self.hi) if lo is None else np.ascontiguousarray(lo, dtype=float)
         self.h1, self.h2 = _split(self.hi)
         self.abs = np.abs(self.hi)
+        self.skip = (self.hi == 0.0) & (self.lo == 0.0)
 
     @property
     def nbytes(self):
-        return 5 * self.hi.nbytes
+        return 5 * self.hi.nbytes + self.skip.nbytes
 
     def __matmul__(self, x):
         xh, xl = x[0], x[1]
@@ -527,11 +552,12 @@ class PairRows:
         if xh.ndim == 1:
             p = self.hi * xh
             e = ((self.h1 * b1 - p) + self.h1 * b2 + self.h2 * b1) + self.h2 * b2
-        else:
-            h1, h2 = self.h1[:, :, None], self.h2[:, :, None]
-            p = self.hi[:, :, None] * xh[None]
-            e = ((h1 * b1[None] - p) + h1 * b2[None] + h2 * b1[None]) + h2 * b2[None]
-        return _running_sums(p, e, self.hi @ xl + self.lo @ xh)
+            return _running_sums(p, e, self.hi * xl + self.lo * xh, self.skip)
+        h1, h2 = self.h1[:, :, None], self.h2[:, :, None]
+        hi, lo = self.hi[:, :, None], self.lo[:, :, None]
+        p = hi * xh[None]
+        e = ((h1 * b1[None] - p) + h1 * b2[None] + h2 * b1[None]) + h2 * b2[None]
+        return _running_sums(p, e, hi * xl[None] + lo * xh[None], self.skip[:, :, None])
 
 
 def pair_decimal(p):

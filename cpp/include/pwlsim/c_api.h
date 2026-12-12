@@ -77,6 +77,10 @@ PWL_API int32_t pwl_test_increment_moments(
 PWL_API int32_t pwl_test_refined_increment_mean(
     const double* flow, int32_t dim, double duration, double* out_mean);
 
+// The pair kernels of the precise arithmetic on given inputs (precise_flow.hpp pair_kernel_test): op 0 matmul, 1 solve,
+// 2 levels, 3 rows times a vector, 4 series and combine, 5 step; layouts there.
+PWL_API int32_t pwl_test_pair_kernel(int32_t op, const int32_t* dims, const double* in, double* out);
+
 PWL_API int32_t pwl_test_lu_solve(
     const double* G, int32_t n, const double* rhs, int32_t nrhs,
     double* out_X, double* out_rcond, int32_t* out_ok);

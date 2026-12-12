@@ -30,8 +30,9 @@ _NI_THG = 1e-5             # event tolerance knee: 1e-5 of I_j (an unarmed turn-
 _STIFF_WARN = 1e-6         # steady_state / transient warn when the propagation error per base step of the
                            # arithmetic used (info['stiffness'], pwlsim.config) exceeds this
 # the unit of the precise arithmetic of stiff configurations (pwlsim.precise, both backends): a pair (hi, lo) of
-# binary64 words, built from the error-free transformations, is accurate to a few units of u^2 (u = 2^-53; Joldes,
-# Muller, Popescu 2017: pair sum 3 u^2, pair product 5 u^2); 8 u^2 bounds every pair operation
+# binary64 words built from the error-free transformations; 8 u^2 (u = 2^-53) bounds the relative error of each
+# elementary pair operation (the sum 3 u^2 + O(u^3), the products 7 u^2 and 1.5 u^2 + 4 u^3, the quotients 3.5 u^2 and
+# 4.5 u^2 + O(u^3): pwlsim.precise, Joldes, Muller, Popescu 2017)
 PAIR_UNIT = 2.0 ** -103
 # decimal digits of the decimal arithmetic of the record's moments and of the certified solve (finer than the pair
 # unit: 10^-39 < 2^-103)

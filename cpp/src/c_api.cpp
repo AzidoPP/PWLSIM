@@ -8,6 +8,7 @@
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/mna.hpp"
 #include "pwlsim/periodic.hpp"
+#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/record.hpp"
 #include "pwlsim/result.hpp"
 #include "pwlsim/timers.hpp"
@@ -337,6 +338,13 @@ int32_t pwl_test_refined_increment_mean(
         for (int32_t i = 0; i < dim; ++i) {
             out_mean[i] = static_cast<double>(qmean[i]);
         }
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_test_pair_kernel(int32_t op, const int32_t* dims, const double* in, double* out) {
+    return wrap_call([&]() -> int32_t {
+        pwlsim::pair_kernel_test(op, dims, in, out);
         return PWL_STATUS_OK;
     });
 }

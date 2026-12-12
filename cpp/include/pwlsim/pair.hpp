@@ -12,8 +12,11 @@
 
 namespace pwlsim {
 
-// Unit of the pair arithmetic: every pair operation is accurate to 8 u^2, u = 2^-53 (Joldes, Muller, Popescu 2017:
-// pair sum 3 u^2, pair product 5 u^2).  python: pwlsim.constants.PAIR_UNIT
+// Unit of the pair arithmetic, 8 u^2 (u = 2^-53): it bounds the relative error of each elementary pair operation on
+// normalized pairs (Joldes, Muller, Popescu 2017: the accurate sum 3 u^2 + O(u^3), pair times binary64 1.5 u^2 + 4 u^3,
+// pair times pair without the low x low product 7 u^2, pair over an integer 3.5 u^2; the pair quotient 4.5 u^2 +
+// O(u^3), derived at python: pwlsim.precise).  A row times a vector (pair_dot) has a componentwise bound instead.
+// python: pwlsim.constants.PAIR_UNIT
 inline constexpr double PAIR_UNIT = 0x1p-103;
 
 // A pair state: N binary64 values and their low words.
@@ -45,12 +48,15 @@ inline void pair_normalize(double& h, double& l) noexcept {
     l = s.lo;
 }
 
-// (h, l) += (bh, bl)
+// (h, l) += (bh, bl): the accurate pair sum (Joldes, Muller, Popescu 2017, Algorithm 6: relative error 3 u^2 + O(u^3),
+// also under cancellation), the only pair sum of both backends (python: pwlsim.precise.pair_add)
 inline void pair_accumulate(double& h, double& l, double bh, double bl) noexcept {
     const DD s = two_sum(h, bh);
-    h = s.hi;
-    l = s.lo + (l + bl);
-    pair_normalize(h, l);
+    const DD t = two_sum(l, bl);
+    const DD v = quick_two_sum(s.hi, s.lo + t.hi);
+    const DD z = quick_two_sum(v.hi, v.lo + t.lo);
+    h = z.hi;
+    l = z.lo;
 }
 
 // (h, l) * f for a binary64 factor f
@@ -71,9 +77,11 @@ inline void pair_over(double& h, double& l, double k) noexcept {
     pair_normalize(h, l);
 }
 
-// row . x for a pair row (rh, rl) and a pair vector (xh, xl) of length n: exact products, the running sum of their
-// high words with the two-sum error of every step (Ogita, Rump, Oishi 2005: accurate to (n - 1)^2 u^2 sum |r| |x|;
-// measured at most 1.1 PAIR_UNIT for n <= 23), the products with a low word in binary64 (python: precise._running_sums)
+// row . x for a pair row (rh, rl) and a pair vector (xh, xl) of length n: exact products, the running sum s of their
+// high words, the running binary64 sum c of ((each step's two-sum error + the product's error) + rh xl + rl xh), the
+// result two_sum(s, c); a zero row entry is skipped (python: precise._running_sums, the same operations in the same
+// order).  Componentwise error (Ogita, Rump, Oishi 2005, Dot2): gamma_n^2 sum |rh xh| + gamma_n sum (|rh xl| + |rl xh|)
+// + sum |rl xl|, gamma_n = n u / (1 - n u)
 inline void pair_dot(const double* rh, const double* rl, const double* xh, const double* xl, int32_t n,
                      double& oh, double& ol) noexcept {
     double s = 0.0, c = 0.0;

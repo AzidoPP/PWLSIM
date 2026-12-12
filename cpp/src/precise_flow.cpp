@@ -693,6 +693,64 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
     return true;
 }
 
+void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double* out) {
+    auto read = [&](int32_t rows, int32_t cols) {
+        PairMatrix m(rows, cols);
+        std::copy_n(in, static_cast<size_t>(rows) * cols, m.hi.data.begin());
+        in += static_cast<size_t>(rows) * cols;
+        std::copy_n(in, static_cast<size_t>(rows) * cols, m.lo.data.begin());
+        in += static_cast<size_t>(rows) * cols;
+        return m;
+    };
+    auto write = [&](const PairMatrix& m) {
+        out = std::copy(m.hi.data.begin(), m.hi.data.end(), out);
+        out = std::copy(m.lo.data.begin(), m.lo.data.end(), out);
+    };
+    auto state = [&](int32_t size) {
+        PairState z(size);
+        std::copy_n(in, size, z.hi.begin());
+        std::copy_n(in + size, size, z.lo.begin());
+        in += 2 * size;
+        return z;
+    };
+    auto put = [&](const PairState& z) {
+        out = std::copy(z.hi.begin(), z.hi.end(), out);
+        out = std::copy(z.lo.begin(), z.lo.end(), out);
+    };
+    if (op == 0) {                                  // matmul: (m, K, cols)
+        const PairMatrix a = read(dims[0], dims[1]);
+        const PairMatrix b = read(dims[1], dims[2]);
+        write(pair_matmul(a, b, dims[0], dims[1]));
+    } else if (op == 1) {                           // solve: (n, m), then a flag 1 / 0
+        const PairMatrix a = read(dims[0], dims[0]);
+        PairMatrix b = read(dims[0], dims[1]);
+        const bool ok = pair_solve(a, b);
+        write(b);
+        *out = ok ? 1.0 : 0.0;
+    } else if (op == 2) {                           // levels: (n, N, top), then h
+        const PairMatrix m = read(dims[0], dims[1]);
+        for (const auto& level : physical_levels(m, dims[0], *in, dims[2])) write(level);
+    } else if (op == 3) {                           // rows times a vector: (rows, K)
+        const PairMatrix r = read(dims[0], dims[1]);
+        const PairState x = state(dims[1]);
+        PairState y(dims[0]);
+        pair_apply(r, x.hi.data(), x.lo.data(), y.hi.data(), y.lo.data());
+        put(y);
+    } else if (op == 4) {                           // series and combine: (n, N, count), then width, z, u
+        const PairMatrix m = read(dims[0], dims[1]);
+        const double width = *in++;
+        const PairState z = state(dims[1]);
+        put(pair_combine(pair_series(m, dims[0], width, z, dims[2]), *in));
+    } else if (op == 5) {                           // step z[:n] += E z: (n, N)
+        const PairMatrix e = read(dims[0], dims[1]);
+        PairState z = state(dims[1]);
+        pair_step(e, z);
+        put(z);
+    } else {
+        throw PwlException(PWL_ERR_INPUT, "pair_kernel_test: unknown operation");
+    }
+}
+
 QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& start, double duration) {
     const int32_t n = generator.rows;
     QMatrix mean(n, n);

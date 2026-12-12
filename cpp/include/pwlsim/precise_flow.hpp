@@ -32,6 +32,9 @@ PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::v
 std::vector<PairState> pair_series(const PairMatrix& M, int32_t n, double width, const PairState& z, int32_t count);
 // sum_k T_k u^k for a binary64 u
 PairState pair_combine(const std::vector<PairState>& terms, double u);
+// The pair kernels on given inputs (c_api pwl_test_pair_kernel: matmul, solve, levels, rows times a vector, series
+// and combine, step), for the comparison of the two backends' pair operations
+void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double* out);
 QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& start, double duration);
 
 // State rows of the generator (N x N, rows n.. zero) and the output rows from the exact resistor stamps (G and the
