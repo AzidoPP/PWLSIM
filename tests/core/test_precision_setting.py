@@ -1,0 +1,138 @@
+"""Simulator.precision: the arithmetic of stiff configurations (config.ConfigurationCache.arithmetic, config.cpp).
+
+- the setting is a constructor argument (also through the netlist entry point, which passes Simulator options), an
+  instance attribute and the environment variable PWLSIM_PRECISION; other values are refused;
+- 'fast' propagates every configuration in binary64 (no generator from the exact stamps, no extended flow) and reports
+  the binary64 error: on a near-ideal diode circuit it exceeds the event tolerance, and the warning says so and names
+  precision='required' as the remedy;
+- 'required' (default) and 'full' (the precise arithmetic for every configuration) agree within the error they report,
+  on both backends, on three circuits: a capacitor decaying through 1 mOhm to ground beside slow dynamics (the
+  generator's rounding does not reach the surviving modes: binary64 by the structural criterion), a switch and a plain
+  resistor of 1e-9 / 1e-10 ohm between capacitors (tables from the exact stamps) and the near-ideal two-diode circuit of
+  tests/repro (the extended flow);
+- 'required' reports the same error and the same values on both backends."""
+import os
+import warnings
+
+for _v in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
+    os.environ[_v] = '1'
+
+import numpy as np  # noqa: E402
+
+import pwlsim as P  # noqa: E402
+from tests.repro import circuits, mp_reference  # noqa: E402
+
+BACKENDS = ('python', 'cpp')
+TOL = P.constants.EVENT_RELATIVE_TOLERANCE
+
+
+def decay_to_ground():
+    """C1 discharges through a load; node b, 10 pF to ground, is tied to ground through 1 mOhm and couples to C1
+    through 1 kOhm: |lambda| h of the decay ~ 1e5 x the slow modes, no conserved quantity through the 1 mOhm."""
+    el = [('C', 'C1', 'a', '0', 1e-6, 10.0), ('R', 'Rl', 'a', '0', 1e3), ('SW', 'S', 'a', 'b', 1e3, float('inf'), 'g'),
+          ('C', 'Cb', 'b', '0', 1e-11, 0.0), ('R', 'Rg', 'b', '0', 1e-3)]
+    return el, {'g': [(0.25e-3, 0.75e-3)]}, 1e-3
+
+
+def small_resistor():
+    el = [('C', 'C1', 'a', '0', 1e-6, 10.0), ('SW', 'S', 'a', 'b', 1e-9, float('inf'), 'g'),
+          ('C', 'Cb', 'b', '0', 0.1e-6, 0.0), ('R', 'R2', 'b', 'c', 1e-10), ('C', 'Cc', 'c', '0', 1e-6, 0.0),
+          ('R', 'Rl', 'c', '0', 1e4)]
+    return el, {'g': [(0.5e-3, 1e-3)]}, 1e-3
+
+
+def run(case, backend, precision):
+    elements, gates, period = case
+    sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend=backend, precision=precision)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        result = sim.transient(period, nsamp=8)
+    states = np.array([result.value(e[1] + '.v', 'end') for e in elements if e[0] == 'C'])
+    return result, states, [str(w.message) for w in caught], sim
+
+
+def test_setting_values():
+    elements, gates, period = small_resistor()
+    for bad in ('exact', 1, 'Fast'):
+        try:
+            P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision=bad)
+        except P.InputError:
+            continue
+        raise AssertionError('precision=%r accepted' % (bad,))
+    sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)
+    assert sim.precision == 'required'
+    sim.precision = 'fast'
+    assert sim.options.arithmetic_setting() == 'fast'
+    sim.precision = 'bogus'
+    try:
+        sim.transient(period, nsamp=2)
+    except P.InputError:
+        pass
+    else:
+        raise AssertionError('an assigned precision outside the settings was accepted')
+    old = os.environ.get('PWLSIM_PRECISION')
+    os.environ['PWLSIM_PRECISION'] = 'full'
+    try:
+        assert P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates).precision == 'full'
+        assert P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision='fast').precision == 'fast'
+    finally:
+        if old is None:
+            del os.environ['PWLSIM_PRECISION']
+        else:
+            os.environ['PWLSIM_PRECISION'] = old
+    print('[PASS] precision: constructor argument, attribute and PWLSIM_PRECISION; other values refused')
+
+
+def test_fast_reports_binary64():
+    case = circuits.share2d(1e-9)
+    for backend in BACKENDS:
+        result, _, messages, sim = run(case, backend, 'fast')
+        stiffness = result.info['stiffness']
+        assert stiffness > TOL, (backend, stiffness)
+        assert any("precision='required'" in m for m in messages), (backend, messages)
+        if backend == 'python':
+            dyns = [a.dyn for a in sim._cache.configurations if a.dyn is not None]
+            assert dyns and all(d.physical is None and d.precise is None for d in dyns)
+        _, _, messages, _ = run(case, backend, 'required')
+        assert not any('stiff configurations' in m for m in messages), (backend, messages)
+    print("[PASS] precision='fast': binary64 only, its error %.1e reported above the event tolerance with the remedy"
+          % stiffness)
+
+
+def test_required_against_full():
+    for name, case in (('decay to ground', decay_to_ground()), ('small resistor', small_resistor()),
+                       ('two diodes', circuits.share2d(1e-9))):
+        period = case[2]
+        out = {}
+        for backend in BACKENDS:
+            for precision in ('required', 'full'):
+                result, states, _, sim = run(case, backend, precision)
+                steps = period / sim.h_base
+                out[backend, precision] = states, result.info['stiffness'], steps
+        for backend in BACKENDS:
+            (a, sa, steps), (b, sb, _) = out[backend, 'required'], out[backend, 'full']
+            scale = np.max(np.abs(b))
+            bound = steps * (sa + sb) * scale
+            assert np.max(np.abs(a - b)) <= bound, (name, backend, a - b, bound)
+        (a, sa, _), (b, sb, _) = out['python', 'required'], out['cpp', 'required']
+        assert sa == sb or abs(sa - sb) <= 1e-3 * max(sa, sb), (name, sa, sb)
+        assert np.max(np.abs(a - b)) <= 64 * np.finfo(float).eps * np.max(np.abs(a)), (name, a - b)
+        print('[PASS] %s: required vs full within T / h x their reported errors (%.1e, %.1e), backends alike'
+              % (name, sa, sb))
+
+
+def main():
+    failed = False
+    for test in (test_setting_values, test_fast_reports_binary64, test_required_against_full):
+        try:
+            test()
+        except Exception as e:  # noqa: BLE001
+            failed = True
+            print('[FAIL] %s: %s: %s' % (test.__name__, type(e).__name__, e))
+    if failed:
+        raise SystemExit(1)
+    print('ALL PRECISION-SETTING TESTS PASSED.')
+
+
+if __name__ == '__main__':
+    main()
