@@ -1026,9 +1026,9 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
 
     // The arithmetic of the configuration and its error per base step (python: config.ConfigurationCache.arithmetic):
     // binary64 tables where eps |M|_1 h, or above it the structural error of the binary64 tables, is within the event
-    // tolerance; tables from the generator of the exact stamps in pair arithmetic otherwise (binary64 stepping); the
-    // extended flow where a diode current read from the state (current_guard_rate) misses the tolerance.  Settings:
-    // fast (binary64 only), full (the extended flow wherever eps |M|_1 h or the current criterion misses the tolerance,
+    // tolerance; tables from the generator of the exact stamps in pair arithmetic otherwise (binary64 stepping); in a
+    // stiff configuration, the extended flow where a diode current read from the state (current_guard_rate) misses the
+    // tolerance.  Settings: fast (binary64 only), full (the extended flow wherever eps |M|_1 h misses the tolerance,
     // tables from the exact stamps everywhere else).
     std::vector<Matrix> E_top;
     std::shared_ptr<const QMatrix> precise_M;
@@ -1039,16 +1039,20 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     const double first = MACHINE_EPSILON * nrmh;
     double table_error = first;
     const auto map = manifold_map(alg->cons, n, net_->m);
-    const double readout = MACHINE_EPSILON * current_guard_rate(*net_, alg->Cev, alg->ev_kind, alg->ev_el) * h;
+    // the current criterion within a stiff configuration only: there a turn-on or turn-off can fall inside a fast
+    // transient that binary64 does not resolve; without a stiff mode the crossing is located as in any circuit
+    const bool stiff = first > EVENT_RELATIVE_TOLERANCE;
+    const double readout = stiff ? MACHINE_EPSILON * current_guard_rate(*net_, alg->Cev, alg->ev_kind, alg->ev_el) * h
+                                 : 0.0;
     bool physical = false;
     if (opts_.precision == PRECISION_FAST) {
         table_error = std::max(first, readout);
     } else if (opts_.precision == PRECISION_FULL) {
-        extended = readout > EVENT_RELATIVE_TOLERANCE || first > EVENT_RELATIVE_TOLERANCE;
+        extended = stiff;
         physical = true;
     } else {
         extended = readout > EVENT_RELATIVE_TOLERANCE;
-        physical = extended || first > EVENT_RELATIVE_TOLERANCE;
+        physical = stiff;
     }
     if (!extended) {
         timers::Scoped tm_l(timers::DYN_LEVELS);

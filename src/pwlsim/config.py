@@ -695,16 +695,15 @@ class ConfigurationCache:
         physical     above both: tables from the generator of the exact resistor stamps (precise.physical_rows) in
                      pair arithmetic, rounded once per level, binary64 stepping; error PAIR_UNIT |M|_1 h (the pair
                      rounding of generator and doubling chain, propagated like eps |M|_1 h in binary64);
-        extended     a diode current read from capacitive states with eps h sum |c_k| / C_k above the tolerance
-                     (precise.current_guard_rate: a conducting diode's, or the current an off diode of finite r_on
-                     starts with at its turn-on, which is located in this configuration): a binary64 state cannot
-                     carry it; the state is carried unrounded (d.precise) on pair tables to level s + 53, error
-                     (PAIR_UNIT + EXTENDED_UNIT) |M|_1 h.
+        extended     in a configuration with eps |M|_1 h above the tolerance, a diode current read from capacitive
+                     states with eps h sum |c_k| / C_k above it (precise.current_guard_rate: a conducting diode's, or
+                     the current an off diode of finite r_on starts with at its turn-on, which can fall inside a fast
+                     transient of this configuration): a binary64 state cannot carry it; the state is carried
+                     unrounded (d.precise) on pair tables to level s + 53, error (PAIR_UNIT + EXTENDED_UNIT) |M|_1 h.
         Every decision is an a-priori function of the configuration, not of a measured rounding: both backends, a
         mirror image and rescaled units take the same arithmetic.  Simulator.precision: 'required' as above;
         'fast' binary64 tables only, error the larger of eps |M|_1 h and eps h sum |c_k| / C_k of the currents above;
-        'full' the extended flow wherever eps |M|_1 h or the current criterion exceeds the tolerance, tables from the
-        exact stamps everywhere else."""
+        'full' the extended flow wherever eps |M|_1 h exceeds the tolerance, tables from the exact stamps elsewhere."""
         net = self.network
         h, nrm, L, M = d.h, d.normM, d.L, a.M
         manifold = a.manifold()
@@ -716,16 +715,19 @@ class ConfigurationCache:
 
         if expm_e is not _ENGINE_EXPM_E:
             return binary(), first
+        stiff = first > EVENT_RELATIVE_TOLERANCE
+        if not stiff and setting != 'full':
+            return binary(), first
         from . import precise
-        readout = MACHINE_EPSILON * precise.current_guard_rate(net, a) * h
+        # the current criterion within a stiff configuration only: there a turn-on or turn-off can fall inside a fast
+        # transient that binary64 does not resolve; without a stiff mode the crossing is located as in any circuit
+        readout = MACHINE_EPSILON * precise.current_guard_rate(net, a) * h if stiff else 0.0
         extended = readout > EVENT_RELATIVE_TOLERANCE
         if setting == 'fast':
             return binary(), max(first, readout)
         if setting == 'full':
-            extended = extended or first > EVENT_RELATIVE_TOLERANCE
+            extended = stiff
         elif not extended:
-            if first <= EVENT_RELATIVE_TOLERANCE:
-                return binary(), first
             tables = binary()
             structural = precise.structural_error(net, a, h, tables[0], L)
             if structural <= EVENT_RELATIVE_TOLERANCE:
