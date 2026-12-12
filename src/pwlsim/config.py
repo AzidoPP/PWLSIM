@@ -21,7 +21,8 @@ class _Alg(object):
     __slots__ = ('key', 'M', 'A', 'Y', 'Cev', 'Cabs', 'ev_kind', 'ev_el', 'Ydi', 'Ydv', 'rcond',
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
-                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff', 'trigger_rows')
+                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff', 'trigger_rows',
+                 'decision_flow')
 
     def manifold(self):
         """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
@@ -60,11 +61,16 @@ class _Alg(object):
         """Physical generator for an instantaneous decision on an extended-precision state."""
         if self.dyn is not None and getattr(self.dyn, 'physical', None) is not None:
             return self.dyn.physical
-        from .precise import PreciseFlow, physical_rows
-        rows = physical_rows(net, self)
-        if rows is None:
-            raise SingularConfigError('singular configuration [%s] in the physical solve' % net.describe_key(self.key))
-        return PreciseFlow(net, self, rows)
+        if self.decision_flow is None:
+            # kept with the configuration (as the C++ cache keeps its rows): a decision on an extended state may ask
+            # for the same configuration many times
+            from .precise import PreciseFlow, physical_rows
+            rows = physical_rows(net, self)
+            if rows is None:
+                raise SingularConfigError('singular configuration [%s] in the physical solve'
+                                          % net.describe_key(self.key))
+            self.decision_flow = PreciseFlow(net, self, rows)
+        return self.decision_flow
 
 
 def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
@@ -74,6 +80,7 @@ def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
     W, Wvf, cons, rcond = solve_configuration(net, key, reduce, cache.lu, cache.structure)
     a = _Alg()
     a.key, a.id, a.rcond, a.dyn = key, uid, rcond, None
+    a.decision_flow = None
     a.moff = net.moff                       # key position of the first mode block
     a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
     (a.M, a.A, a.Y, a.Ydi, a.Ydv, a.Ydi_abs, a.Ydv_abs, a.d_sens, a.seg_u) = state_space_rows(
