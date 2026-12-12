@@ -3418,10 +3418,33 @@
   }
  },
  "windows/stiff_doubler_esr/cpp": {
-  "counts": {},
-  "cpu_s": 0.34375,
+  "counts": {
+   "candidates": 8,
+   "classify": 13,
+   "configs": 53,
+   "events": 1500,
+   "fd": 0,
+   "local": 7,
+   "newton": 6,
+   "periods": 157,
+   "propagators": 38,
+   "runs": 186,
+   "screened": 2
+  },
+  "cpu_s": 29.109375,
   "values": {
-   "error": "SingularConfigError"
+   "events_per_period": [
+    8
+   ],
+   "i_out": [
+    0.04343079851788052
+   ],
+   "mu_max": [
+    0.9926996697892414
+   ],
+   "stability": [
+    "stable"
+   ]
   }
  },
  "windows/stiff_doubler_steady/cpp": {
@@ -3438,7 +3461,7 @@
    "runs": 182,
    "screened": 4
   },
-  "cpu_s": 0.359375,
+  "cpu_s": 0.3125,
   "values": {
    "events_per_period": [
     8
