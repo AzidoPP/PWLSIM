@@ -279,7 +279,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   on the pieces of tables from the exact stamps, read on the unrounded trajectory from their binary64 start); the
   diode audit uses the physical current and blocking voltage at each sample of the extended flow.  Cost per interval:
   about 160 extended state steps (the opening scan of the first base step to level s + 53 and the bisection of a
-  crossing to the same level), each a matrix-vector product and the guard values in the extended arithmetic.- A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
+  crossing to the same level), each a matrix-vector product and the guard values in the extended arithmetic.
+- A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
   The extended-precision solve certifies full rank if the infinity norm of the inverse residual, including
   the uncertainty of the stored conductance coefficients, is below one. An exact loop of voltage equations
   or a matrix without a certified inverse goes through the configured singular-network handling.
