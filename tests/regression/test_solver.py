@@ -84,8 +84,9 @@ def test_p1_precision():
     lin_pts = [rel_io(R)[0] / R for R in (2e-1, 1e-1, 5e-2, 2.5e-2)]
     lin, u_lin = float(np.mean(lin_pts)), float(np.max(lin_pts) - np.min(lin_pts))
     print('    physical ESR effect per ohm %.6e (spread %.1e over R = 0.2 ... 0.025 ohm)' % (lin, u_lin))
-    # info['stiffness'] is the relative error per base step of the arithmetic used (binary64 tables measured against a
-    # reference, the extended flow where they miss the event tolerance); over one period the orbit accumulates at most
+    # info['stiffness'] is the relative error per base step of the arithmetic used (binary64 tables: eps |M|_1 h or their
+    # structural error; tables from the exact stamps or the extended flow where those miss the event tolerance); over
+    # one period the orbit accumulates at most
     # T / h base steps of it.  Checked on a grid of stiffness ratios, half-decade steps of R, 1 / (R C_j) ~1e14 .. 1e19
     steps = d['T'] / d['h']
     sts = []

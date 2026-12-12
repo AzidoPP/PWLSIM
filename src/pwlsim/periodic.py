@@ -1649,7 +1649,8 @@ def check_conserved_residual(r_held, span, tol, held, what='steady state'):
     the removed component is then the period map's rounding along a multiplier-1 direction.  Its scale: the doubling
     chain of e^{M h} loses up to about eps |lambda|max h per step (the stiffness indicator; integrate.warn_stiff:
     measured errors up to 30 x it), and the steps of a period add up, so eps |lambda|max (t1 - t0) of the map
-    (run output stiffness_span, info['conserved_rounding']).  The per-step indicator alone is not a bound
+    (run output stiffness_span, info['conserved_rounding']; a configuration on tables from the exact stamps contributes
+    its error per base step over h in place of eps |lambda|max).  The per-step indicator alone is not a bound
     (t_ports P_under: conserved_residual 8.3e-7 = 4000 x it); the accumulated one is not a strict bound either
     (other rounding: jumps / projections at configuration changes): measured conserved_residual / span 5.2 (P_under,
     Python; 4.2 C++), <= 0.5 on the other t_ports ports and <= 4e-3 over ron 0.1 mOhm .. 1 Ohm of
