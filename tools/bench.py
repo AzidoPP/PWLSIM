@@ -39,6 +39,7 @@ import statistics  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
+import warnings  # noqa: E402
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -321,6 +322,39 @@ def llc_steady(P, be):
         sim.set_timing(T, P.halfbridge(T, dead=150e-9))
         res.append(sim.steady_state())
     return sim, res, dict(v_out=[r.avg("v(o)") - r.avg("v(ct)") for r in res])
+
+
+def _stiff_doubler(P, be, esr):
+    """the frozen full-bridge Greinacher doubler of tests/regression (1 mOhm with 13 pF, 0.7 mOhm switches with
+    6.7 nF): one cold steady state; esr > 0 puts that resistance in series with C1, the loop C1 - esr - C_j"""
+    import copy
+    from tests.support import frozen as FX
+    d = FX.load("doubler_jump_0p4171")
+    if esr:
+        d = copy.deepcopy(d)
+        els = d["circuit"]["elements"]
+        c1 = [x for x in els if x["name"] == "C1"][0]
+        node = c1["n2"]
+        c1["n2"] = node + "_esr"
+        els.append(dict(kind="R", name="RC1_esr", n1=node + "_esr", n2=node, val=esr, p={}))
+    sim = P.Simulator(FX.load_circuit(d["circuit"], P), d["T"], FX.load_gates(d["gates"]), h=d["h"], backend=be,
+                      **dict(d["kw"]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = sim.steady_state(tol=1e-9)
+    return sim, [res], dict(i_out=[res.avg("Vo.i")])
+
+
+@case("stiff configurations")
+def stiff_doubler_steady(P, be):
+    """stiff configurations whose binary64 tables meet the event tolerance (measured against a reference)"""
+    return _stiff_doubler(P, be, 0.0)
+
+
+@case("stiff configurations")
+def stiff_doubler_esr(P, be):
+    """a 1 uOhm ESR with C_j: the binary64 tables miss the event tolerance, the extended flow propagates"""
+    return _stiff_doubler(P, be, 1e-6)
 
 
 @case("charge pump / multiplier")

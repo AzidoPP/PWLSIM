@@ -182,8 +182,8 @@ def _coupled_run(eps1, steps, indicator=False):
     bound = cond = None
     for x in w:
         s = str(x.message)
-        if 'eps * |lambda|max * h =' in s:
-            bound = float(s.split('eps * |lambda|max * h =')[1].split(':')[0])
+        if 'propagation error per base step =' in s:
+            bound = float(s.split('propagation error per base step =')[1].split(':')[0])
         if 'eps * cond(L) =' in s:
             cond = float(s.split('eps * cond(L) =')[1].split(' ')[1])
     i1x, i2x = _coupled_exact(Lm, 1e-3)

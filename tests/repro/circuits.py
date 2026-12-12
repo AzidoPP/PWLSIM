@@ -124,3 +124,14 @@ def dip2_peak(r1, r2):
         else:
             lo = a
     return md.value(r, (lo + hi) / 2), (lo + hi) / 2
+
+
+def three_diode_loop(r, T=0.7e-3):
+    """a capacitor closes through a switch onto three diodes in a loop (other values, finite r_off); the switch opens
+    while two diodes conduct: the configuration after that gate edge reads their currents through r"""
+    el = [('C', 'C1', 'a', '0', 2.2e-6, 7.3), ('SW', 'S', 'a', 'b', 0.6 * r, 1e11, 'g'),
+          ('C', 'Cb', 'b', '0', 0.47e-6, 0.25), ('R', 'Rb', 'b', '0', 2.7e3),
+          ('D', 'D1', 'b', 'c1', 0.3, 1.7 * r, 1e11), ('C', 'Cc1', 'c1', '0', 0.68e-6, 0.1), ('R', 'Rc1', 'c1', '0', 1.5e3),
+          ('D', 'D2', 'b', 'c2', 1.1, 0.4 * r, 1e11), ('C', 'Cc2', 'c2', '0', 0.33e-6, 0.0), ('R', 'Rc2', 'c2', '0', 3.3e3),
+          ('D', 'D3', 'c1', 'c2', 0.2, 2.3 * r, 1e11)]
+    return el, {'g': [(0.37 * T, 0.81 * T)]}, T

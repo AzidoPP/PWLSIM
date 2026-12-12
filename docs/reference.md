@@ -235,18 +235,32 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
 
 ## Known limits (engine)
 
-- `info['stiffness']` reports eps times the largest spectral radius times step length over the propagated
-  configurations. The propagation error bound checked by P1 is 30 times this indicator. The indicator
-  triggers a warning above 1e-6.
-- For finite resistances coupling capacitors, the sum of the absolute diagonal rates of the capacitive
-  states measures resistive relaxation. When both this rate and the configuration spectral radius give
-  `eps * rate * h > EVENT_RELATIVE_TOLERANCE`, the propagation tables use the physical conductance stamps
-  and an extended-precision MNA solve. The guard search follows the finite-time trajectory and retains the
-  state at the crossing for the diode decision. Each recorded interval carries its local propagation time
-  so its charge and energy can be integrated even when its endpoints round to the same absolute time.
-  With sample refinement enabled, boundary values, waveform samples and exact peaks apply the output rows
-  before rounding the state. The diode audit uses the physical current and blocking voltage at each sample.
-  Extended-precision propagation and measurement cost more per interval, particularly on the Python backend.
+- `info['stiffness']` is the relative error per base step h of the propagated state in the arithmetic used, the
+  largest over the configurations propagated, at least eps (the rounding of a binary64 state); a warning above 1e-6.
+  Per configuration (`config.dynamics`, `config.cpp dynamics`): the first-order estimate eps |M|_1 h of the binary64
+  tables.  Where it exceeds the event tolerance `_RTOL_G`, two computed quantities decide.  The current guard of a
+  conducting diode reads capacitor voltages with coefficients c_k: a binary64 state carries a voltage to eps |v|,
+  the guard the current to eps |v| |c|, against the current C |v| / h of the capacitances over a base step a
+  relative eps h sum |c_k| / C_k (charges: |c_k|); above `_RTOL_G` the configuration takes the extended flow.
+  Otherwise the binary64 base-step table E(h) = e^{M h} - I is measured against a reference: the generator from the
+  exact resistor stamps (G0 + G0_tail) by iterative refinement (binary64 LU, residuals from split products), its
+  exponential by Taylor terms and doublings in (hi, lo) pairs whose products split exactly (accuracy 2^-75); the
+  difference in energy coordinates (sqrt of the stored-energy weights): per unit of an energy-weighted initial state,
+  per unit of its own effect for inputs and states without a weight; rows of states without a weight are not read.
+  A measured error above `_RTOL_G` takes the extended flow, below it is the configuration's reported error.  The
+  extended flow reports eps + 2^-112 |M|_1 h.  The measurement costs about two binary64 table builds per
+  configuration that passes the estimate (the frozen doubler of P1: 38 configurations, 30 ms C++, 0.2 s Python).
+- The extended flow propagates the physical generator (exact stamps, extended-precision MNA solve) with dyadic
+  tables down to s + 53 levels (s: the scaling of the base step), carries the state unrounded between intervals,
+  locates guard crossings on that trajectory and decides the configuration at a state event or a scheduled instant
+  on the unrounded state (at a scheduled instant a blocking pair's level-0 value is judged with the binary64
+  localization of the crossing that left it at its threshold).  Each recorded interval carries its local propagation
+  time so its charge and energy can be integrated even when its endpoints round to the same absolute time.  With
+  sample refinement enabled, boundary values, waveform samples and exact peaks apply the output rows before rounding
+  the state; the diode audit uses the physical current and blocking voltage at each sample.  Cost per interval:
+  about 160 extended state steps (the opening scan of the first base step to level s + 53 and the bisection of a
+  crossing to the same level), each a matrix-vector product and the guard values in __float128 (C++) or 40-digit
+  decimals (Python).
 - A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
   The extended-precision solve certifies full rank if the infinity norm of the inverse residual, including
   the uncertainty of the stored conductance coefficients, is below one. An exact loop of voltage equations

@@ -213,7 +213,32 @@ def test_pump():
         _close(result.avg('v(c1)'), mean_voltage, 10., (backend, 'mean c1 voltage'))
 
 
+def test_gate_edge_conducting_loop():
+    # three diodes in a loop; the switch opens while D1 and D2 conduct through r: the configuration after the gate
+    # edge is decided on the unrounded state of the extended interval (time and unit scalings at the smallest r)
+    for r in (3e-7, 7e-11, 2e-12):
+        base = circuits.three_diode_loop(r)
+        cases = [(base, 1.0, 1.0, 1.0)]
+        if r == 2e-12:
+            cases += [(runner.scale(*base, kt=1e3, kv=1e-3), 1e3, 1e-3, 1.0), (runner.scale(*base, ki=1e3), 1.0, 1.0, 1e3)]
+        ref = _reference(base)
+        for (elements, gates, period), kt, kv, ki in cases:
+            for backend in BACKENDS:
+                result = runner.run_engine(P, elements, gates, period, backend)
+                assert 'error' not in result, (r, kt, kv, ki, backend, result.get('error'))
+                scale = max(abs(float(v)) for v in ref['state'].values())
+                for name, value in ref['state'].items():
+                    _close(result['state'][name], value * kv, scale * kv, (backend, r, name))
+                q = max(abs(float(v)) for v in ref['charge'].values())
+                for name, value in ref['charge'].items():
+                    _close(result['charge'][name], value * ki * kt, q * ki * kt, (backend, r, name, 'charge'))
+                e = max(abs(float(v)) for v in ref['energy'].values())
+                for name, value in ref['energy'].items():
+                    _close(result['energy'][name], value * kv * ki * kt, e * kv * ki * kt, (backend, r, name, 'energy'))
+
+
 if __name__ == '__main__':
+    test_gate_edge_conducting_loop()
     test_sweep()
     test_clamp()
     test_small_resistor()

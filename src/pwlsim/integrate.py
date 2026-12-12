@@ -1051,7 +1051,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                                                         Jz, run_state, rec, triggers, dlog,
                                                         (interval_state.armed_at_end, guard_floor), suppress, n,
                                                         disc, deferred if disc is not None else None, logic,
-                                                        interval_state.precise_start)
+                                                        None if interval_state.precise_start is None else
+                                                        (interval_state.precise_start, nsw, nd, detector_mask))
         if disc is not None and deferred:
             if Jz is not None and dtau_w is None:
                 run_state.jacobian_bad = True
@@ -2552,9 +2553,15 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
         if logic is not None:
             logic(t, gv_old, gv, pending, dlog, gradient)
         try:
-            if precise is not None and np.array_equal(z, np.asarray(precise, dtype=float)):
-                # the complementarity of the instant is decided on the unrounded state of an extended interval
-                key_new = ops.resolve(z, ops.scheduled_key(key, gv), precise_z=precise)
+            if precise is not None and np.array_equal(z, np.asarray(precise[0], dtype=float)):
+                # the complementarity of the instant is decided on the unrounded state of an extended interval.  A
+                # blocking pair's voltage left its threshold at a crossing located in binary64 time, an ideal pair's is
+                # held there by a constraint projected in binary64: within that rounding of the threshold the sign is
+                # the derivative's (the roots' level-0 error).  The current of a conducting pair of finite resistance
+                # is read from the state through its conductance and carries the precision of the state.
+                state, nsw, nd, finite = precise
+                blocking = {j for j in range(nd) if not key[nsw + j] or not finite[j]}
+                key_new = ops.resolve(z, ops.scheduled_key(key, gv), precise_z=state, roots=blocking)
             else:
                 key_new = ops.resolve(z, ops.scheduled_key(key, gv))
         except SingularConfigError as err:
