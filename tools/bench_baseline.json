@@ -1708,6 +1708,66 @@
    "v_out": 0.44867305913685557
   }
  },
+ "linux/stiff_doubler_esr/cpp": {
+  "counts": {
+   "candidates": 7,
+   "classify": 11,
+   "configs": 53,
+   "events": 1484,
+   "fd": 0,
+   "local": 7,
+   "newton": 6,
+   "periods": 157,
+   "propagators": 38,
+   "runs": 184,
+   "screened": 2
+  },
+  "cpu_s": 16.160926542,
+  "values": {
+   "events_per_period": [
+    8
+   ],
+   "i_out": [
+    0.04343079851788048
+   ],
+   "mu_max": [
+    0.9926996697893933
+   ],
+   "stability": [
+    "stable"
+   ]
+  }
+ },
+ "linux/stiff_doubler_steady/cpp": {
+  "counts": {
+   "candidates": 7,
+   "classify": 7,
+   "configs": 53,
+   "events": 1452,
+   "fd": 0,
+   "local": 7,
+   "newton": 6,
+   "periods": 157,
+   "propagators": 38,
+   "runs": 180,
+   "screened": 4
+  },
+  "cpu_s": 0.15133137200000002,
+  "values": {
+   "events_per_period": [
+    8
+   ],
+   "i_out": [
+    0.04343079851821405
+   ],
+   "mu_max": [
+    0.9926996697355751
+   ],
+   "stability": [
+    "stable"
+   ]
+  }
+ },
  "windows/ac_ladder_200/cpp": {
   "counts": {
    "ac_compiled": 1,
