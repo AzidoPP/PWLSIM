@@ -494,16 +494,40 @@ class PreciseFlow:
         self._pair_levels = (h, len(levels) - 1, levels) if levels is not None else None
         self.rows = rows
         self._step_key = self._steps = None
-        self._guards = None
-        with localcontext() as context:
-            context.prec = self.precision
-            self.M = _pair_decimal(rows[0])
-            self.Y = _pair_decimal(rows[1])
-            self.Ydi = self.Y[net.d_irow].copy()
-            self.Ydv = self.Y[net.d_vrow].copy()
-            if net.nd:
-                self.Ydv[:, net.n + net.ic] -= _decimal(net.d_vf)
-        self.nbytes = sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in (self.M, self.Y, self.Ydi, self.Ydv))
+        self._guards = self._decimals = None
+        self.nbytes = rows[0][0].nbytes * 2 + rows[1][0].nbytes * 2
+
+    def _decimal_rows(self):
+        """Generator, output and diode rows in decimals (built on first use)."""
+        if self._decimals is None:
+            net = self._net
+            with localcontext() as context:
+                context.prec = self.precision
+                M = _pair_decimal(self.rows[0])
+                Y = _pair_decimal(self.rows[1])
+                Ydi = Y[net.d_irow].copy()
+                Ydv = Y[net.d_vrow].copy()
+                if net.nd:
+                    Ydv[:, net.n + net.ic] -= _decimal(net.d_vf)
+            self._decimals = M, Y, Ydi, Ydv
+            self.nbytes += sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in self._decimals)
+        return self._decimals
+
+    @property
+    def M(self):
+        return self._decimal_rows()[0]
+
+    @property
+    def Y(self):
+        return self._decimal_rows()[1]
+
+    @property
+    def Ydi(self):
+        return self._decimal_rows()[2]
+
+    @property
+    def Ydv(self):
+        return self._decimal_rows()[3]
 
     def _guard_rows(self):
         """Oriented guard rows in the configuration's event order and their time derivatives (built on first use)."""
