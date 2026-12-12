@@ -21,8 +21,8 @@ class _Alg(object):
     __slots__ = ('key', 'M', 'A', 'Y', 'Cev', 'Cabs', 'ev_kind', 'ev_el', 'Ydi', 'Ydv', 'rcond',
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
-                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff', 'trigger_rows',
-                 'decision_flow', 'field')
+                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff',
+                 'trigger_rows', 'exact_rows', 'decision_flow', 'field')
 
     def manifold(self):
         """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
@@ -57,19 +57,33 @@ class _Alg(object):
     def recording_rows(self):
         return self.id, self.M, self.Y, self.Ydi
 
-    def precise_flow(self, net):
-        """Physical generator for an instantaneous decision on an extended-precision state."""
+    def pair_rows(self, net, cache=None):
+        """The generator and output rows from the exact resistor stamps (precise.physical_rows, pairs), computed once
+        and kept with the configuration (a function of the configuration and the stamps only), their bytes charged to
+        the algebraic budget of the cache like the configuration's (config.cpp precise_rows_locked)."""
+        if self.exact_rows is None:
+            from .precise import physical_rows
+            rows = physical_rows(net, self)
+            if rows is None:
+                raise SingularConfigError('singular configuration [%s] in the solve from the exact resistor stamps'
+                                          % net.describe_key(self.key))
+            self.exact_rows = rows
+            if cache is not None:
+                cache.charge_algebraic(self, 2 * (rows[0][0].nbytes + rows[1][0].nbytes))
+        return self.exact_rows
+
+    def precise_flow(self, net, cache=None):
+        """The rows from the exact stamps as a precise.PreciseFlow for decisions on a pair state (the propagator's
+        where it has one from them, else one kept with the configuration: a decision on a pair state may ask for the
+        same configuration many times); what it builds later is charged to the algebraic budget of the cache."""
         if self.dyn is not None and getattr(self.dyn, 'physical', None) is not None:
             return self.dyn.physical
         if self.decision_flow is None:
-            # kept with the configuration (as the C++ cache keeps its rows): a decision on an extended state may ask
-            # for the same configuration many times
-            from .precise import PreciseFlow, physical_rows
-            rows = physical_rows(net, self)
-            if rows is None:
-                raise SingularConfigError('singular configuration [%s] in the physical solve'
-                                          % net.describe_key(self.key))
-            self.decision_flow = PreciseFlow(net, self, rows)
+            from .precise import PreciseFlow
+            flow = PreciseFlow(net, self, self.pair_rows(net, cache))
+            if cache is not None:
+                flow.charge = lambda nbytes: cache.charge_algebraic(self, nbytes)
+            self.decision_flow = flow
         return self.decision_flow
 
 
@@ -80,8 +94,8 @@ def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
     W, Wvf, cons, rcond = solve_configuration(net, key, reduce, cache.lu, cache.structure)
     a = _Alg()
     a.key, a.id, a.rcond, a.dyn = key, uid, rcond, None
-    a.decision_flow = None
-    a.field = False                         # ConfigurationCache.field_generator: not decided yet
+    a.exact_rows = a.decision_flow = None
+    a.field = None                          # ConfigurationCache.field_generator: (setting, h, generator or None)
     a.moff = net.moff                       # key position of the first mode block
     a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
     (a.M, a.A, a.Y, a.Ydi, a.Ydv, a.Ydi_abs, a.Ydv_abs, a.d_sens, a.seg_u) = state_space_rows(
@@ -207,9 +221,10 @@ class _Dyn(object):
     # precise: the precise flow (the state carried as a pair), None for binary64 stepping; physical: the generator,
     # output rows and pair tables from the exact stamps (precise.PreciseFlow: the precise flow's, or those of binary64
     # stepping on tables from the exact stamps), None where the tables come from the binary64 generator; error:
-    # relative error per base step of the propagated state in the arithmetic used
+    # relative error per base step of the propagated state in the arithmetic used; built_for: the settings it was built
+    # under (ConfigurationCache.dyn_settings)
     __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho', 'precise', 'physical', 'error',
-                 'setting')
+                 'built_for')
 
     def standard_powers(self, n):
         """Ordered powers P[k] = Phi^(k+1) - I with at least n initialized rows (the eager table)."""
@@ -491,6 +506,12 @@ class ConfigurationCache:
         """Simulator.precision of the bound simulator (an unbound cache: the default)."""
         return 'required'
 
+    def dyn_settings(self):
+        """Everything a configuration's propagator depends on besides the configuration: the precision setting and
+        the propagation parameters (h_base, n_osc, levels, chunk); a propagator built under other settings is
+        rebuilt (as the C++ cache keys its propagators)."""
+        return (self.arithmetic_setting(),) + tuple(self.propagation_parameters())
+
     @staticmethod
     def block_partitions():
         """PWLSIM_BLOCKS=1 of the bound simulator (an unbound cache: dense exponentials and powers)."""
@@ -511,7 +532,7 @@ class ConfigurationCache:
         level and power tables (the materialised pieces of a C++ record only carry h; building the tables of
         every configuration of the record filled this cache with a second copy of the C++ propagators)."""
         d = a.dyn
-        if d is not None:
+        if d is not None and d.built_for == self.dyn_settings():
             return d.h
         h_base, n_osc, _, _ = self.propagation_parameters()
         return _base_step(a.A, self.network.n, h_base, n_osc)[0]
@@ -582,7 +603,7 @@ class ConfigurationCache:
         nb = _nbytes_slots(d, _DYN_ARRAYS)
         physical = getattr(d, 'physical', None)
         if physical is not None:
-            nb += physical.nbytes + getattr(physical, '_step_bytes', 0)
+            nb += physical.nbytes
         k = id(a)
         ent = self.active.get(k)
         if ent is not None:
@@ -602,6 +623,20 @@ class ConfigurationCache:
             self.active_bytes -= ent0[1]
             ent0[0].dyn = None
             self.counters['dyn_evicted'] += 1
+
+    def charge_algebraic(self, a, nbytes):
+        """Bytes built later for configuration a (its rows from the exact stamps, its decision flow's tables): counted
+        in the algebraic budget while a belongs to this cache."""
+        if self.by_key.get(a.key) is a:
+            self.alg_bytes += nbytes
+
+    def charge_propagator(self, a, d, nbytes):
+        """Bytes built later for propagator d of configuration a (the precise flow's projected tables, readers and
+        powers): counted in its LRU entry while d is a's cached propagator."""
+        entry = self.active.get(id(a))
+        if a.dyn is d and entry is not None and entry[0] is a:
+            entry[1] += nbytes
+            self.active_bytes += nbytes
 
     def lookup(self, key):
         a = self.by_key.get(key)
@@ -646,18 +681,20 @@ class ConfigurationCache:
         above the event tolerance with its own base step h, None for any other: the vector field of the instantaneous
         solver's verdicts at a crossing is read in pair arithmetic for a stiff configuration (the rounding of its
         binary64 generator and of a binary64 state, carried through it, reaches the surviving modes by eps |M| |z|).
-        Decided a priori from the configuration, the same whether it is propagated or only evaluated."""
-        if a.field is False:
-            stiff = (self.arithmetic_setting() != 'fast' and
-                     MACHINE_EPSILON * np.abs(a.M).sum(axis=0).max() * self.base_step(a) > EVENT_RELATIVE_TOLERANCE)
-            a.field = a.precise_flow(self.network).generator if stiff else None
-        return a.field
+        Decided a priori from the configuration, the same whether it is propagated or only evaluated; the decision is
+        kept with what it depends on (the precision setting and the base step) and taken again when they change."""
+        setting, h = self.arithmetic_setting(), self.base_step(a)
+        if a.field is None or a.field[:2] != (setting, h):
+            stiff = (setting != 'fast' and
+                     MACHINE_EPSILON * np.abs(a.M).sum(axis=0).max() * h > EVENT_RELATIVE_TOLERANCE)
+            a.field = (setting, h, a.precise_flow(self.network, self).generator if stiff else None)
+        return a.field[2]
 
     def dynamics(self, a):
         d = a.dyn
-        setting = self.arithmetic_setting()
-        if d is not None and d.setting != setting:
-            d = a.dyn = None                        # built under another precision setting
+        settings = self.dyn_settings()
+        if d is not None and d.built_for != settings:
+            d = a.dyn = None                        # built under another precision, base step, n_osc, levels or chunk
         if d is not None:
             k = id(a)
             if k in self.active:
@@ -679,7 +716,7 @@ class ConfigurationCache:
             s = 0 if nrm * h <= TAYLOR_NORM_LIMIT else int(math.ceil(math.log2(nrm * h / TAYLOR_NORM_LIMIT)))
             d.L = max(levels, s + 2)
             d.precise = d.physical = None
-            d.setting = setting
+            d.built_for = settings
             d.E, table_error = self.arithmetic(a, d, s)
             # d.error: relative error per base step of the propagated state, the rounding of a binary64 state included
             d.error = MACHINE_EPSILON + table_error
@@ -729,7 +766,7 @@ class ConfigurationCache:
         h, nrm, L, M = d.h, d.normM, d.L, a.M
         manifold = a.manifold()
         first = MACHINE_EPSILON * nrm * h
-        setting = d.setting
+        setting = d.built_for[0]
 
         def binary():
             return project_propagator(self.levels(M, h, L, self.limits.algebraic_mb * 2**20), manifold, 1.0)
@@ -753,10 +790,7 @@ class ConfigurationCache:
             structural = precise.structural_error(net, a, h, tables[0], L)
             if structural <= EVENT_RELATIVE_TOLERANCE:
                 return tables, structural
-        rows = precise.physical_rows(net, a)
-        if rows is None:
-            raise SingularConfigError('singular configuration [%s] in the solve from the exact resistor stamps'
-                                      % net.describe_key(a.key))
+        rows = a.pair_rows(net, self)
         n = net.n
         # the pair tables: levels 0 .. s + 2 (the Taylor level, |M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) in pair
         # arithmetic, rounded once per level for binary64 stepping; at a finer level l the generator's rounding
@@ -771,6 +805,7 @@ class ConfigurationCache:
         for j, level in enumerate(levels):
             tables[j, :n] = level[0]
         flow = precise.PreciseFlow(net, a, rows, levels, h)
+        flow.charge = lambda nbytes: self.charge_propagator(a, d, nbytes)
         d.physical = flow
         if extended:
             d.precise = flow

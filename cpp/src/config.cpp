@@ -460,6 +460,7 @@ void ConfigurationCache::update_triggers(std::vector<TriggerDef> triggers) {
     active_bytes_ = 0;
     alg_dyn_builds_.clear();
     fields_.clear();
+    rows_.clear();
     counters_.trigger_clears.fetch_add(1, std::memory_order_relaxed);   // cache_stats()['trigger_clears']
 }
 
@@ -501,6 +502,7 @@ void ConfigurationCache::clear_locked() {
     active_bytes_ = 0;
     alg_dyn_builds_.clear();
     fields_.clear();
+    rows_.clear();
 }
 
 void ConfigurationCache::clear() {
@@ -903,15 +905,7 @@ std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
 
 PreciseRows ConfigurationCache::precise_rows(const Alg& alg) {
     std::unique_lock<std::shared_mutex> lk(mtx_);
-    const DynKey dk{alg.id, double_bits(opts_.h_base), double_bits(opts_.n_osc), opts_.levels, opts_.chunk,
-                    opts_.precision};
-    const auto cached = dyn_map_.find(dk);
-    if (cached != dyn_map_.end()) {
-        const auto& d = cached->second->second.first;
-        if (d->precise_M) return {d->precise_M, d->precise_Y};
-    }
-    auto rows = precise_rows_locked(alg);
-    return {std::make_shared<PairMatrix>(std::move(rows.first)), std::make_shared<PairMatrix>(std::move(rows.second))};
+    return precise_rows_locked(alg);
 }
 
 double ConfigurationCache::base_step(const Alg& alg) const {
@@ -928,17 +922,20 @@ double ConfigurationCache::base_step(const Alg& alg) const {
 }
 
 std::shared_ptr<const PairMatrix> ConfigurationCache::field_generator(const Alg& alg) {
+    // the decision is kept with what it depends on (the precision setting and the base step) and taken again when
+    // they change
+    const int32_t precision = opts_.precision;
+    const double h = base_step(alg);
     {
         std::shared_lock<std::shared_mutex> lk(mtx_);
         const auto it = fields_.find(alg.id);
-        if (it != fields_.end()) return it->second;
+        if (it != fields_.end() && it->second.precision == precision && it->second.h == h) return it->second.generator;
     }
     std::shared_ptr<const PairMatrix> generator;
-    if (opts_.precision != PRECISION_FAST &&
-        MACHINE_EPSILON * alg.M_top.norm1() * base_step(alg) > EVENT_RELATIVE_TOLERANCE)
+    if (precision != PRECISION_FAST && MACHINE_EPSILON * alg.M_top.norm1() * h > EVENT_RELATIVE_TOLERANCE)
         generator = precise_rows(alg).first;
     std::unique_lock<std::shared_mutex> lk(mtx_);
-    fields_[alg.id] = generator;
+    fields_[alg.id] = FieldDecision{precision, h, generator};
     return generator;
 }
 
@@ -963,7 +960,11 @@ void ConfigurationCache::physical_system_locked(const Alg& alg, Matrix& G, Matri
     }
 }
 
-std::pair<PairMatrix, PairMatrix> ConfigurationCache::precise_rows_locked(const Alg& alg) {
+PreciseRows ConfigurationCache::precise_rows_locked(const Alg& alg) {
+    // computed once per configuration (a function of the configuration and the stamps only), charged to the
+    // algebraic budget like the configuration (python: _Alg.pair_rows)
+    const auto it = rows_.find(alg.id);
+    if (it != rows_.end()) return it->second;
     Matrix G, rhs;
     std::vector<int32_t> replaced;
     physical_system_locked(alg, G, rhs, replaced);
@@ -971,7 +972,10 @@ std::pair<PairMatrix, PairMatrix> ConfigurationCache::precise_rows_locked(const 
     if (!physical_rows(*net_, alg.key, alg.cons, G, rhs, replaced, generator, output))
         throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net_->describe_key(alg.key) +
                            "] in the solve from the exact resistor stamps");
-    return {std::move(generator), std::move(output)};
+    alg_bytes_ += 2 * (generator.hi.nbytes() + output.hi.nbytes());
+    PreciseRows rows{std::make_shared<PairMatrix>(std::move(generator)), std::make_shared<PairMatrix>(std::move(output))};
+    rows_.emplace(alg.id, rows);
+    return rows;
 }
 
 const PairMatrix& Dyn::precise_table(int32_t level) const {
@@ -1110,8 +1114,8 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     if (physical) {
         timers::Scoped tm_p(timers::DYN_PHYSICAL);
         auto rows = precise_rows_locked(*alg);
-        precise_M = std::make_shared<PairMatrix>(std::move(rows.first));
-        precise_Y = std::make_shared<PairMatrix>(std::move(rows.second));
+        precise_M = std::move(rows.first);
+        precise_Y = std::move(rows.second);
         // the pair tables: levels 0 .. s + 2 (the Taylor level, |M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) in pair
         // arithmetic, rounded once per level for binary64 stepping; at a finer level l the generator's rounding
         // contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve there
@@ -1128,7 +1132,8 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         } else {
             table_error = PAIR_UNIT * nrmh;
         }
-    }    E_top.resize(static_cast<size_t>(L + 1));
+    }
+    E_top.resize(static_cast<size_t>(L + 1));
 
     auto d = std::make_shared<Dyn>();
     d->n = n;
@@ -1161,8 +1166,8 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     size_t e_bytes = 0;
     for (const auto& em : d->E_top) e_bytes += em.nbytes();
     d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
+    // the pair rows are the configuration's (charged with it, precise_rows_locked), the pair levels the propagator's
     for (const auto& e : d->precise_E) d->static_nbytes += 2 * e.hi.nbytes();
-    if (d->precise_M) d->static_nbytes += 2 * (d->precise_M->hi.nbytes() + d->precise_Y->hi.nbytes());
     d->power_width = opts_.chunk;
 
     // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by

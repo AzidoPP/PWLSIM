@@ -10,7 +10,10 @@
   generator's rounding does not reach the surviving modes: binary64 by the structural criterion), a switch and a plain
   resistor of 1e-9 / 1e-10 ohm between capacitors (tables from the exact stamps) and the near-ideal two-diode circuit of
   tests/repro (the precise flow);
-- 'required' reports the same error and the same values on both backends."""
+- 'required' reports the same error and the same values on both backends;
+- steady states warn by one rule with one text on both backends;
+- a Simulator whose precision, base step or n_osc changes between runs gives the events and values of a fresh one
+  (no propagator or field decision outlives the settings it was taken for)."""
 import os
 import warnings
 
@@ -121,9 +124,74 @@ def test_required_against_full():
               % (name, sa, sb))
 
 
+def doubler(esr, backend, **settings):
+    """The P1 doubler of tests/regression/test_solver with a series resistance esr in C1."""
+    from tests.regression.test_solver import with_esr
+    from tests.support import frozen as FX
+    d = with_esr(FX.load('doubler_jump_0p4171'), 'C1', esr)
+    kw = dict(d['kw'])
+    kw.update(h=settings.pop('h', d['h']))
+    kw.update(settings)
+    return P.Simulator(FX.load_circuit(d['circuit'], P), d['T'], FX.load_gates(d['gates']), backend=backend, **kw), d
+
+
+def stiff_warnings(call):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        result = call()
+    return result, [str(w.message) for w in caught if 'stiff configurations' in str(w.message)]
+
+
+def test_steady_state_warnings():
+    """One warning rule on both backends for steady states (integrate.warn_stiff, periodic.cpp build_stiff_warning):
+    the same text for the same reported error; 'fast' warns above the event tolerance and names the remedy."""
+    for esr in (1e-4, 1e-6):
+        for precision in ('fast', 'required'):
+            seen = {}
+            for backend in BACKENDS:
+                sim, _ = doubler(esr, backend, precision=precision)
+                result, messages = stiff_warnings(lambda: sim.steady_state(tol=1e-9))
+                seen[backend] = (result.info['stiffness'], messages)
+            (sp, mp), (sc, mc) = seen['python'], seen['cpp']
+            assert '%.1e' % sp == '%.1e' % sc, (esr, precision, sp, sc)
+            assert mp == mc, (esr, precision, mp, mc)
+            if precision == 'fast':
+                assert sp > TOL and len(mp) == 1 and "precision='required'" in mp[0], (esr, sp, mp)
+            else:
+                assert not mp, (esr, mp)
+    print("[PASS] steady-state warnings: the same rule and text on both backends ('fast' above the event tolerance, "
+          "'required' quiet)")
+
+
+def test_settings_change_on_one_simulator():
+    """No decision outlives a change of setting: a Simulator that ran under other settings and then switches
+    precision, base step and n_osc gives the events and values of a fresh Simulator with the new settings (the
+    propagators and the field decisions are taken again for what they depend on), both backends."""
+    def run(sim, d):
+        result = sim.transient(2 * d['T'], nsamp=8)
+        return [(e['t'], e['kind'], tuple(e.get('changes', ()))) for e in result.events], result.avg('Vo.i')
+
+    for backend in BACKENDS:
+        switched, d = doubler(1e-6, backend, precision='fast')
+        h = d['h']
+        stages = (('precision', 'required', {}), ('h_base', h / 2, dict(h=h / 2)),
+                  ('n_osc', 6, dict(h=h / 2, n_osc=6)), ('precision', 'full', dict(h=h / 2, n_osc=6, precision='full')),
+                  ('precision', 'required', dict(h=h / 2, n_osc=6)))
+        warnings.simplefilter('ignore')
+        run(switched, d)
+        for name, value, fresh_settings in stages:
+            setattr(switched, name, value)
+            fresh, _ = doubler(1e-6, backend, **fresh_settings)
+            got, want = run(switched, d), run(fresh, d)
+            assert got == want, (backend, name, value, len(got[0]), len(want[0]), got[1], want[1])
+    print('[PASS] precision, h and n_osc changed on one Simulator: the events and values of a fresh Simulator, '
+          'both backends')
+
+
 def main():
     failed = False
-    for test in (test_setting_values, test_fast_reports_binary64, test_required_against_full):
+    for test in (test_setting_values, test_fast_reports_binary64, test_required_against_full,
+                 test_steady_state_warnings, test_settings_change_on_one_simulator):
         try:
             test()
         except Exception as e:  # noqa: BLE001

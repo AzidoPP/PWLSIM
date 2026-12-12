@@ -300,10 +300,8 @@ public:
         }
         if (net_.nd > 0) {
             if (p_.precise_z && !projected) {
-                if (!flows_) flows_.emplace();
-                auto it = flows_->find(key);
-                if (it == flows_->end()) it = flows_->emplace(key, p_.cache->precise_rows(*ev.a)).first;
-                physical_verdicts(p_, key, *it->second.first, *it->second.second, ev);
+                const auto rows = p_.cache->precise_rows(*ev.a);
+                physical_verdicts(p_, key, *rows.first, *rows.second, ev);
                 if (p_.banded_pairs && !p_.banded_pairs->empty()) {
                     // these pairs keep the banded verdicts of the binary64 state
                     std::vector<int32_t> sign, level;
@@ -679,7 +677,6 @@ private:
     InstantProblem& p_;
     const CompiledNet& net_;
     const double* z_;
-    std::optional<std::unordered_map<ConfigKey, PreciseRows, ConfigKeyHash>> flows_;
     std::unordered_map<MemoKey, Evaluation, MemoKeyHash> memo_;
 };
 

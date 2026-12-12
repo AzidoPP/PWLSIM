@@ -620,8 +620,12 @@ class Simulator:
                                  self._network_active(), stats,
                                  exact=bool(getattr(self.resolution_policy, 'exact', False)), precise_z=precise_z, roots=roots,
                                  contact_key=contact_key, banded=banded, field_z=field_z,
-                                 field_of=self._cache.field_generator, precise_dt=precise_dt)
+                                 field_of=self._cache.field_generator, flow_of=self._decision_flow,
+                                 precise_dt=precise_dt)
         return solve_instant(problem, z, key)
+
+    def _decision_flow(self, a):
+        return a.precise_flow(self.net, self._cache)
 
     def _try_lookup_strict(self, k):
         return self._alg(k)

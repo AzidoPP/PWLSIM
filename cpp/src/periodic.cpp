@@ -1158,16 +1158,22 @@ void build_audit_warning(const AuditResult& au, std::vector<WarningItem>& out) {
     out.push_back({"UserWarning", os.str()});
 }
 
-void build_stiff_warning(const char* what, double s, std::vector<WarningItem>& out) {
-    if (s <= STIFFNESS_WARNING_THRESHOLD) return;
+// python: integrate.warn_stiff (the same rule and text)
+void build_stiff_warning(const char* what, double s, int32_t precision, std::vector<WarningItem>& out) {
     std::ostringstream os;
-    os << what << ": stiff configurations, eps * |lambda|max * h = " << fmt_e(s, 1)
-       << ": the relative precision of the propagation can be as poor as about this level "
-          "(a pessimistic bound of the rounding of the doubling chain of e^{M h}: measured "
-          "errors 1e-9 ... 30 x this value, the small ones where the stiff modes are not "
-          "excited; docs/reference.md, info['stiffness']) -- e.g. an off-resistance of 1e9 ohm in series "
-          "with a small inductance, or a micro-ohm resistance in a pF capacitor loop; "
-          "moderate values (R_off <= 1e6..1e8 ohm, ESR >= 1 mOhm) remove it";
+    if (precision == PRECISION_FAST && s > EVENT_RELATIVE_TOLERANCE) {
+        os << what << ": stiff configurations, propagation error per base step = " << fmt_e(s, 1)
+           << " in binary64 (precision='fast'), above the event tolerance " << fmt_e(EVENT_RELATIVE_TOLERANCE, 0)
+           << ": event times and the switching sequence may be wrong; precision='required' propagates these "
+              "configurations in the arithmetic they need (docs/reference.md, info['stiffness'])";
+    } else if (s > STIFFNESS_WARNING_THRESHOLD) {
+        os << what << ": stiff configurations, propagation error per base step = " << fmt_e(s, 1)
+           << ": the relative error of the propagated state per base step in the arithmetic used (pwlsim.config: "
+              "binary64 tables, tables from the exact resistor stamps or the precise flow; docs/reference.md, "
+              "info['stiffness'])";
+    } else {
+        return;
+    }
     out.push_back({"UserWarning", os.str()});
 }
 
@@ -3945,7 +3951,7 @@ PeriodicOutput solve_driven_orbit(
     info.stiffness = o.oo.stiffness;
 
     if (!popts.record) {
-        build_stiff_warning("steady state", info.stiffness, info.warnings);
+        build_stiff_warning("steady state", info.stiffness, cache->options().precision, info.warnings);
         res_out.has_result = false;
         res_out.x0 = std::move(x);
         res_out.key = std::move(kr);
@@ -3974,7 +3980,7 @@ PeriodicOutput solve_driven_orbit(
     for (int32_t i = 0; i < n; ++i) pr = std::max(pr, std::abs(ofin.dx[i]) / o.sc[i]);
     info.period_residual = pr;
     info.stiffness = ofin.stiffness;
-    build_stiff_warning("steady state", info.stiffness, info.warnings);
+    build_stiff_warning("steady state", info.stiffness, cache->options().precision, info.warnings);
 
     if (sym && sym->active && ctx.s == 0.0) {
         bool fb = false;
@@ -4676,7 +4682,7 @@ PeriodicOutput solve_section_core(
                          popts.nper);
     rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
     info.stiffness = ofin.stiffness;
-    build_stiff_warning("autonomous steady state", info.stiffness, info.warnings);
+    build_stiff_warning("autonomous steady state", info.stiffness, cache->options().precision, info.warnings);
 
     auto sim_res = std::make_shared<SimResult>(std::move(rec), Tp, "autonomous");
     // totals are computed on first request (SimResult::ensure_I1 / ensure_I2 / ensure_vi)

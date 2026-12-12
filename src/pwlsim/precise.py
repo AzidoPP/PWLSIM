@@ -563,7 +563,18 @@ class PreciseFlow:
         self.top = len(self._levels) - 1
         self._tables = {}
         self._generator = self._guards = self._diodes = self._decimals = None
-        self.nbytes = 2 * (rows[0][0].nbytes + rows[1][0].nbytes) + sum(2 * x[0].nbytes for x in self._levels)
+        # bytes of what the flow holds beyond the rows (the configuration's: config._Alg.pair_rows); what it builds
+        # later is reported to charge (the cache's account of the configuration or of its propagator)
+        self.charge = None
+        self.nbytes = self._step_bytes = sum(2 * x[0].nbytes for x in self._levels)
+
+    def _grow(self, nbytes, per_step=False):
+        """Count bytes built (per_step: tables of the base step h, released when they are rebuilt for another)."""
+        self.nbytes += nbytes
+        if per_step:
+            self._step_bytes += nbytes
+        if self.charge is not None:
+            self.charge(nbytes)
 
     def envelope(self, z):
         """Componentwise bound of the pair arithmetic's spread over a state (binary64 values z, (N,) or (N, J)): the step
@@ -596,9 +607,11 @@ class PreciseFlow:
         n = self.state_count
         norm = np.abs(self.rows[0][0]).sum(axis=0).max() * h
         s = 0 if norm <= TAYLOR_NORM_LIMIT else int(math.ceil(math.log2(norm / TAYLOR_NORM_LIMIT)))
+        released = self._step_bytes
         self._levels = physical_levels(self.rows[0], n, h, s + 2)
-        self.top, self.h, self._tables = s + 2, h, {}
-        self.nbytes += sum(2 * x[0].nbytes for x in self._levels)
+        self.top, self.h, self._tables, self._step_bytes = s + 2, h, {}, 0
+        self._grow(-released)
+        self._grow(sum(2 * x[0].nbytes for x in self._levels), per_step=True)
 
     @property
     def generator(self):
@@ -606,7 +619,7 @@ class PreciseFlow:
         if self._generator is None:
             n = self.state_count
             self._generator = PairRows(self.rows[0][0][:n], self.rows[0][1][:n])
-            self.nbytes += self._generator.nbytes
+            self._grow(self._generator.nbytes)
         return self._generator
 
     def _projection(self):
@@ -636,7 +649,7 @@ class PreciseFlow:
         rows = self._tables.get(level)
         if rows is None:
             rows = self._tables[level] = PairRows(*self._projected(self._levels[level]))
-            self.nbytes += rows.nbytes
+            self._grow(rows.nbytes, per_step=True)
         return rows
 
     def reader(self, level):
@@ -651,7 +664,7 @@ class PreciseFlow:
             after = pair_add((guards.hi, guards.lo), pair_matmul((guards.hi[:, :n], guards.lo[:, :n]),
                                                                 (table.hi, table.lo)))
             rows = self._tables[key] = PairRows(np.vstack((table.hi, after[0])), np.vstack((table.lo, after[1])))
-            self.nbytes += rows.nbytes
+            self._grow(rows.nbytes, per_step=True)
         return rows
 
     def stacked(self, levels):
@@ -662,7 +675,7 @@ class PreciseFlow:
         if rows is None:
             parts = [self.reader(j) for j in levels]
             rows = self._tables[key] = PairRows(np.vstack([r.hi for r in parts]), np.vstack([r.lo for r in parts]))
-            self.nbytes += rows.nbytes
+            self._grow(rows.nbytes, per_step=True)
         return rows
 
     def _diode_rows(self):
@@ -721,7 +734,7 @@ class PreciseFlow:
                 slopes[0], slopes[1] = pair_matmul((guards[0][:, :n], guards[1][:, :n]), (M[0][:n], M[1][:n]))
             both = PairRows(np.vstack((guards[0], slopes[0])), np.vstack((guards[1], slopes[1])))
             self._guards = PairRows(*guards), PairRows(*slopes), both
-            self.nbytes += sum(x.nbytes for x in self._guards)
+            self._grow(sum(x.nbytes for x in self._guards))
         return self._guards
 
     @property
@@ -740,7 +753,7 @@ class PreciseFlow:
         """Generator and output rows in decimals (the record's moments; built on first use)."""
         if self._decimals is None:
             self._decimals = pair_decimal(self.rows[0]), pair_decimal(self.rows[1])
-            self.nbytes += sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in self._decimals)
+            self._grow(sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in self._decimals))
         return self._decimals
 
     def trajectory(self, state, algebraic):
@@ -757,7 +770,7 @@ class PreciseFlow:
             last = powers[-1]
             square = pair_matmul((last.hi[:, :n], last.lo[:, :n]), (last.hi, last.lo))
             powers.append(PairRows(*pair_add(pair_times((last.hi, last.lo), 2.0), square)))
-            self.nbytes += powers[-1].nbytes
+            self._grow(powers[-1].nbytes, per_step=True)
         return powers[b]
 
     def replay(self, z, algebraic, steps, path):

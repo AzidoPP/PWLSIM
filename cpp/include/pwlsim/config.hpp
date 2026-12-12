@@ -393,7 +393,14 @@ private:
     std::shared_ptr<std::atomic<int64_t>> dyn_grown_ = std::make_shared<std::atomic<int64_t>>(0);
     void detach_dyns_locked();
     std::unordered_map<int32_t, int32_t> alg_dyn_builds_;
-    std::unordered_map<int32_t, std::shared_ptr<const PairMatrix>> fields_;   // field_generator, by configuration id
+    // field_generator: the decision by configuration id, with the precision setting and base step it was taken for
+    struct FieldDecision {
+        int32_t precision = PRECISION_REQUIRED;
+        double h = 0.0;
+        std::shared_ptr<const PairMatrix> generator;
+    };
+    std::unordered_map<int32_t, FieldDecision> fields_;
+    std::unordered_map<int32_t, PreciseRows> rows_;    // precise_rows_locked, by configuration id
 
     FactorEntry& get_or_build_lu_locked(const ConfigKey& fkey, const Matrix& G);
     const ReduceStruct& get_or_build_struct_locked(const ConfigKey& fkey, const Matrix& G, const ConfigKey& key);
@@ -404,7 +411,7 @@ private:
     std::shared_ptr<const Alg> build_alg_locked(const ConfigKey& key, int32_t uid);
 
     void assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const;
-    std::pair<PairMatrix, PairMatrix> precise_rows_locked(const Alg& alg);
+    PreciseRows precise_rows_locked(const Alg& alg);
     void physical_system_locked(const Alg& alg, Matrix& G, Matrix& rhs, std::vector<int32_t>& replaced);
     std::vector<Matrix> levels_locked(const Matrix& M, const Matrix& M_top, double h, int32_t levels);
 };

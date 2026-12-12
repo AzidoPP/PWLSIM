@@ -342,11 +342,11 @@ class InstantProblem(object):
     elements (non-uniqueness checks); stats: InstantStats; exact: the state is exact (a run start), every pair starts
     at the resolution 'exact'."""
     __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
-                 'exact', '_memo', 'precise_z', 'roots', 'contact_key', '_flows', 'banded', 'field_z', 'field_of',
+                 'exact', '_memo', 'precise_z', 'roots', 'contact_key', 'banded', 'field_z', 'field_of', 'flow_of',
                  'precise_dt')
 
     def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False,
-                 precise_z=None, roots=(), contact_key=None, banded=(), field_z=None, field_of=None, precise_dt=0.0):
+                 precise_z=None, roots=(), contact_key=None, banded=(), field_z=None, field_of=None, flow_of=None, precise_dt=0.0):
         self.exact = exact
         self.lookup = lookup
         self.net = net
@@ -362,11 +362,10 @@ class InstantProblem(object):
         self.precise_z, self.roots = precise_z, roots
         self.banded = tuple(banded)
         # field_z: the pair state at a crossing of a configuration on tables from the exact stamps; field_of(a): the
-        # generator from the exact stamps of a stiff configuration (None otherwise), whose Lie fields are read on it
-        self.field_z, self.field_of = field_z, field_of
+        # generator from the exact stamps of a stiff configuration (None otherwise), whose Lie fields are read on it;
+        # flow_of(a): the rows from the exact stamps of a configuration (config._Alg.precise_flow), for precise_z
+        self.field_z, self.field_of, self.flow_of = field_z, field_of, flow_of
         self.precise_dt = precise_dt
-        if precise_z is not None:
-            self._flows = {}
 
     def evaluate(self, key, z, resolution=None):
         """(status, a, z+, sign, level, exit) of configuration key at z.  status: ST_SINGULAR (a None), ST_JUMP (during
@@ -398,9 +397,7 @@ class InstantProblem(object):
                     status = ST_JUMP
         if nd:
             if self.precise_z is not None and zc is z:
-                if key not in self._flows:
-                    self._flows[key] = a.precise_flow(net)
-                sign, level, exit_ = _physical_verdicts(self._flows[key], self.precise_z, key, net, self.roots,
+                sign, level, exit_ = _physical_verdicts(self.flow_of(a), self.precise_z, key, net, self.roots,
                                                          self.viq, self.contact_key, self.precise_dt)
                 if self.banded:
                     # these pairs keep the banded verdicts of the binary64 state
