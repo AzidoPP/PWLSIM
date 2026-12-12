@@ -271,6 +271,18 @@ public:
                 auto it = flows_->find(key);
                 if (it == flows_->end()) it = flows_->emplace(key, p_.cache->precise_rows(*ev.a)).first;
                 physical_verdicts(p_, key, *it->second.first, *it->second.second, ev);
+                if (p_.banded_pairs && !p_.banded_pairs->empty()) {
+                    // these pairs keep the banded verdicts of the binary64 state
+                    std::vector<int32_t> sign, level;
+                    std::vector<double> exit;
+                    pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key,
+                                  res && !res->empty() ? res->data() : nullptr, sign, level, exit);
+                    for (int32_t j : *p_.banded_pairs) {
+                        ev.sign[j] = sign[j];
+                        ev.level[j] = level[j];
+                        ev.exit[j] = exit[j];
+                    }
+                }
             } else {
                 pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key,
                               res && !res->empty() ? res->data() : nullptr, ev.sign, ev.level, ev.exit);

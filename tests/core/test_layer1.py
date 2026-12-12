@@ -98,7 +98,10 @@ def _verify_sim_configs(lib, name, sim, keys, triggers=()):
         use_blocks=True,
         lazy_powers=False,
     )
-    eng = lib.pwl_engine_create(ctypes.byref(desc), None)
+    # the engine of the binding: the resistor stamps' low words decide its extended flow as in Python
+    tail = None if sim.net.G0_tail is None else np.ascontiguousarray(sim.net.G0_tail, dtype=np.float64)
+    eng = lib.pwl_engine_create_with_conductance_tail(
+        ctypes.byref(desc), None, None if tail is None else tail.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
     assert eng, f"{name}: pwl_engine_create failed: {lib.pwl_last_error_message()}"
     try:
         net = sim.net

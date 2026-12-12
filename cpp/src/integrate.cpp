@@ -4461,19 +4461,18 @@ RunOutput run_core(
             if (disc) disc->settle(t, gv_old, gv, pending, dlog, has_dtau_w ? &dtau_w : nullptr, clocked, withdrawn);
             ConfigKey key_new;
             try {
-                // the complementarity of the instant is decided on the unrounded state of an extended interval.  A
-                // blocking pair's voltage left its threshold at a crossing located in binary64 time, an ideal pair's is
-                // held there by a constraint projected in binary64: within that rounding of the threshold the sign is
-                // the derivative's (the roots' level-0 error).  The current of a conducting pair of finite resistance
-                // is read from the state through its conductance and carries the precision of the state
-                // (python: apply_instant).
+                // the current of a conducting pair of finite resistance is read from the state through its conductance:
+                // at a gate edge after an extended interval it is decided on the unrounded state.  A blocking pair's
+                // voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a
+                // constraint projected in binary64: both keep the banded verdicts of the binary64 state (python:
+                // apply_instant).
                 auto resolution = interval_state.resolution;
                 std::vector<int32_t> blocking;
                 for (int32_t j = 0; j < net.nd; ++j)
                     if (!key[net.nsw + j] || !net.d_ni[j]) blocking.push_back(j);
                 if (!interval_state.precise_endpoint.empty() && interval_state.rounded_endpoint == z) {
                     resolution.precise_z = &interval_state.precise_endpoint;
-                    resolution.root_diodes = &blocking;
+                    resolution.banded_pairs = &blocking;
                 }
                 key_new = resolve_configuration(net, cache, resolution, tol_t,
                                                 scales.has_viq ? scales.viq.data() : nullptr, z.data(),

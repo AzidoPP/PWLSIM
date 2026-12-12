@@ -333,6 +333,7 @@ ConfigKey resolve_configuration(
     p.precise_z = policy.precise_z;
     p.root_diodes = policy.root_diodes;
     p.contact_key = policy.contact_key;
+    p.banded_pairs = policy.banded_pairs;
     p.net = &net;
     p.cache = &cache;
     p.viq = viq;

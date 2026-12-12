@@ -19,6 +19,7 @@ struct ResolutionPolicy {
     const std::vector<qreal>* precise_z = nullptr;
     const std::vector<int32_t>* root_diodes = nullptr;
     const ConfigKey* contact_key = nullptr;    // incoming configuration of a bracketed single guard
+    const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
     bool allow_jump = false;
     bool exact = false;
     bool active = false;

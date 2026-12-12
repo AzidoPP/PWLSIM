@@ -324,9 +324,9 @@ class InstantProblem(object):
     elements (non-uniqueness checks); stats: InstantStats; exact: the state is exact (a run start), every pair starts
     at the resolution 'exact'."""
     __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
-                 'exact', '_memo', 'precise_z', 'roots', 'contact_key', '_flows')
+                 'exact', '_memo', 'precise_z', 'roots', 'contact_key', '_flows', 'banded')
 
-    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False, precise_z=None, roots=(), contact_key=None):
+    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False, precise_z=None, roots=(), contact_key=None, banded=()):
         self.exact = exact
         self.lookup = lookup
         self.net = net
@@ -340,6 +340,7 @@ class InstantProblem(object):
         self._memo = {}
         self.contact_key = contact_key
         self.precise_z, self.roots = precise_z, roots
+        self.banded = tuple(banded)
         if precise_z is not None:
             self._flows = {}
 
@@ -377,6 +378,12 @@ class InstantProblem(object):
                     self._flows[key] = a.precise_flow(net)
                 sign, level, exit_ = _physical_verdicts(self._flows[key], self.precise_z, key, net, self.roots,
                                                          self.viq, self.contact_key)
+                if self.banded:
+                    # these pairs keep the banded verdicts of the binary64 state
+                    banded = list(self.banded)
+                    s2, l2, e2 = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
+                                               zc, key, resolution)
+                    sign[banded], level[banded], exit_[banded] = s2[banded], l2[banded], e2[banded]
             else:
                 sign, level, exit_ = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
                                                    zc, key, resolution)
