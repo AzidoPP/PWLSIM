@@ -4461,7 +4461,11 @@ RunOutput run_core(
             if (disc) disc->settle(t, gv_old, gv, pending, dlog, has_dtau_w ? &dtau_w : nullptr, clocked, withdrawn);
             ConfigKey key_new;
             try {
-                key_new = resolve_configuration(net, cache, interval_state.resolution, tol_t,
+                // the complementarity of the instant is decided on the unrounded state of an extended interval
+                auto resolution = interval_state.resolution;
+                if (!interval_state.precise_endpoint.empty() && interval_state.rounded_endpoint == z)
+                    resolution.precise_z = &interval_state.precise_endpoint;
+                key_new = resolve_configuration(net, cache, resolution, tol_t,
                                                 scales.has_viq ? scales.viq.data() : nullptr, z.data(),
                                                 make_scheduled_key(net, key, gv.data()));
             } catch (const PwlException& e) {

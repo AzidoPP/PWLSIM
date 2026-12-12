@@ -61,13 +61,14 @@ def with_esr(d, cname, r):
 
 # ------------------------------------------------------------------ P1
 def test_p1_precision():
-    print('P1 precision of the propagation in stiff circuits (info["stiffness"] = eps |lambda|max h)')
+    print('P1 precision of the propagation in stiff circuits (info["stiffness"] = relative error per base step)')
     d = FX.load('doubler_jump_0p4171')
     sim = FX.load_sim(d, P)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         r0 = sim.steady_state(tol=1e-9)
     io0 = r0.avg('Vo.i')
+    st0 = r0.info['stiffness']
     seq0 = switching_sequence(r0)
 
     def rel_io(R):
@@ -83,9 +84,10 @@ def test_p1_precision():
     lin_pts = [rel_io(R)[0] / R for R in (2e-1, 1e-1, 5e-2, 2.5e-2)]
     lin, u_lin = float(np.mean(lin_pts)), float(np.max(lin_pts) - np.min(lin_pts))
     print('    physical ESR effect per ohm %.6e (spread %.1e over R = 0.2 ... 0.025 ohm)' % (lin, u_lin))
-    # the indicator is an upper bound (with the factor 30 of the engine's warning and HELD_ROUNDING_FACTOR), not a
-    # two-sided estimate (the error is small where the stiff modes are not excited): checked on a grid of stiffness
-    # ratios, half-decade steps of R, 1 / (R C_j) from ~1e14 to ~1e19 1/s
+    # info['stiffness'] is the relative error per base step of the arithmetic used (binary64 tables measured against a
+    # reference, the extended flow where they miss the event tolerance); over one period the orbit accumulates at most
+    # T / h base steps of it.  Checked on a grid of stiffness ratios, half-decade steps of R, 1 / (R C_j) ~1e14 .. 1e19
+    steps = d['T'] / d['h']
     sts = []
     for R in [10 ** (-x / 2.0) for x in range(4, 15)]:
         try:
@@ -95,10 +97,12 @@ def test_p1_precision():
             continue
         dev = abs(f - lin * R)
         sts.append(st)
-        print('    R %.2e ohm: |I_o error| %.2e (+- %.1e from the ESR law), info stiffness %.2e, ratio %.2f, warning %s'
-              % (R, dev, u_lin * R, st, dev / st, warned))
-        U.check_true('P1 R %.2e: error within 30 x info stiffness (an upper bound)' % R, dev <= 30 * st + u_lin * R,
-                     '%.2e <= %.2e' % (dev, 30 * st + u_lin * R))
+        print('    R %.2e ohm: |I_o error| %.2e (+- %.1e from the ESR law), info stiffness %.2e, warning %s'
+              % (R, dev, u_lin * R, st, warned))
+        # f = I_o(R) / I_o(0) - 1 carries the errors of both orbits
+        bound = steps * (st + st0) + u_lin * R
+        U.check_true('P1 R %.2e: error within T / h x info stiffness of both orbits' % R, dev <= bound,
+                     '%.2e <= %.2e' % (dev, bound))
         U.check_true('P1 R %.2e: warning iff stiffness > 1e-6' % R, warned == (st > 1e-6))
         # the switching sequence of the orbit is that of the R = 0 circuit: a series resistance that vanishes adds no
         # event (no diode-off crossing that the instant solver rejects); a rejected crossing in the stiff loop is a
@@ -107,8 +111,9 @@ def test_p1_precision():
         extra = [e_ for e_ in seq if e_ not in seq0]
         U.check_true('P1 R %.2e: switching sequence of the R -> 0 circuit' % R, seq == seq0,
                      '%d events vs %d, not in the R = 0 orbit: %s' % (len(seq), len(seq0), extra[:3]))
-    U.check_true('P1 the indicator grows as R falls (stiffness ratio 1 / (R C_j) rising)',
-                 all(b > a for a, b in zip(sts, sts[1:])), str(['%.2e' % s for s in sts]))
+    U.check_true('P1 the reported error per base step stays within the event tolerance at every R',
+                 all(s_ <= P.constants.EVENT_RELATIVE_TOLERANCE + P.constants.MACHINE_EPSILON for s_ in sts),
+                 str(['%.2e' % s_ for s_ in sts]))
     # direct check against a 60-digit exponential (tapped-primary converter, idle winding through 1e9 ohm)
     import mpmath as mp
     d = FX.load('idle_winding_roff1e+09')
@@ -131,10 +136,16 @@ def test_p1_precision():
     zm = np.array([float(mp.fsum(Em[u, v] * mp.mpf(p.za[v]) for v in range(N))) for u in range(n)])
     err = float(np.max(np.abs(p.zb[:n] - zm) / sc))
     st = res.info['stiffness']
-    print('    tapped-primary converter R_off 1e9: longest piece (%.2f T): end state vs mpmath %.2e of the scales, info stiffness %.2e' % (
-        tau / sim.T, err, st))
-    U.check_true('P1 tapped-primary converter 1e9 ohm: stiffness indicator %.1e > 1e-6 (warned)' % st, st > 1e-6)
-    U.check_true('P1 tapped-primary converter 1e9 ohm: propagation error %.1e within 30 x the indicator' % err, err <= 30 * st)
+    # the engine propagates the generator of the exact resistor stamps here (its binary64 tables miss the event
+    # tolerance): against the exponential of the rounded generator a.M it differs by the rounding of a.M, whose
+    # first-order effect per base step is eps |lambda|max h
+    rounding = P.constants.MACHINE_EPSILON * float(np.max(np.abs(np.linalg.eigvals(a.M)))) * d['h']
+    print('    tapped-primary converter R_off 1e9: longest piece (%.2f T): end state vs mpmath of the rounded generator '
+          '%.2e of the scales (its rounding eps |lambda|max h = %.2e), info stiffness %.2e' % (tau / sim.T, err, rounding, st))
+    U.check_true('P1 tapped-primary converter 1e9 ohm: reported error per base step %.1e within the event tolerance' % st,
+                 st <= P.constants.EVENT_RELATIVE_TOLERANCE + P.constants.MACHINE_EPSILON)
+    U.check_true('P1 tapped-primary converter 1e9 ohm: deviation %.1e from the rounded generator within its rounding '
+                 'over the piece (%.1e)' % (err, rounding * tau / d['h']), err <= rounding * tau / d['h'])
 
 
 # ------------------------------------------------------------------ P2

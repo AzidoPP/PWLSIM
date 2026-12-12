@@ -1050,7 +1050,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         ie, key, z, Jz, dtau_w, arm_end = apply_instant(ops, t, tol_t, src, z_start, edges, ie, gv, pending, a, key, z,
                                                         Jz, run_state, rec, triggers, dlog,
                                                         (interval_state.armed_at_end, guard_floor), suppress, n,
-                                                        disc, deferred if disc is not None else None, logic)
+                                                        disc, deferred if disc is not None else None, logic,
+                                                        interval_state.precise_start)
         if disc is not None and deferred:
             if Jz is not None and dtau_w is None:
                 run_state.jacobian_bad = True
@@ -2489,7 +2490,7 @@ def instant_jumps(t, width, cursor, edges, ie, gv, pending, disc):
 
 
 def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key, z, Jz, run_state, rec, triggers,
-                  dlog, arming, suppress, n, disc=None, deferred=None, logic=None):
+                  dlog, arming, suppress, n, disc=None, deferred=None, logic=None, precise=None):
     """the scheduled changes of the instant t, applied together before any comparator or logic node acts on them:
     the source events (generator states re-anchored from the closed form; a pure re-anchor of a periodic law changes
     nothing else), the clock / schedule edges and delayed actions due up to t + width, and the register writes of the
@@ -2551,7 +2552,11 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
         if logic is not None:
             logic(t, gv_old, gv, pending, dlog, gradient)
         try:
-            key_new = ops.resolve(z, ops.scheduled_key(key, gv))
+            if precise is not None and np.array_equal(z, np.asarray(precise, dtype=float)):
+                # the complementarity of the instant is decided on the unrounded state of an extended interval
+                key_new = ops.resolve(z, ops.scheduled_key(key, gv), precise_z=precise)
+            else:
+                key_new = ops.resolve(z, ops.scheduled_key(key, gv))
         except SingularConfigError as err:
             # the configuration the edges of this instant need is singular: the message names the instant
             raise SingularConfigError('%s (at the gate edges at t = %.12g)' % (err, t)) from None
