@@ -324,7 +324,7 @@ def llc_steady(P, be):
     return sim, res, dict(v_out=[r.avg("v(o)") - r.avg("v(ct)") for r in res])
 
 
-def _stiff_doubler(P, be, esr):
+def _stiff_doubler(P, be, esr, precision='required'):
     """the frozen full-bridge Greinacher doubler of tests/regression (1 mOhm with 13 pF, 0.7 mOhm switches with
     6.7 nF): one cold steady state; esr > 0 puts that resistance in series with C1, the loop C1 - esr - C_j"""
     import copy
@@ -337,8 +337,11 @@ def _stiff_doubler(P, be, esr):
         node = c1["n2"]
         c1["n2"] = node + "_esr"
         els.append(dict(kind="R", name="RC1_esr", n1=node + "_esr", n2=node, val=esr, p={}))
+    kw = dict(d["kw"])
+    if precision != 'required':
+        kw['precision'] = precision          # (the default also runs on an engine without the setting)
     sim = P.Simulator(FX.load_circuit(d["circuit"], P), d["T"], FX.load_gates(d["gates"]), h=d["h"], backend=be,
-                      **dict(d["kw"]))
+                      **kw)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = sim.steady_state(tol=1e-9)
@@ -347,14 +350,27 @@ def _stiff_doubler(P, be, esr):
 
 @case("stiff configurations")
 def stiff_doubler_steady(P, be):
-    """stiff configurations whose binary64 tables meet the event tolerance (measured against a reference)"""
+    """stiff configurations whose binary64 tables meet the event tolerance by their structural error"""
     return _stiff_doubler(P, be, 0.0)
 
 
 @case("stiff configurations")
+def stiff_doubler_steady_fast(P, be):
+    """stiff_doubler_steady with precision='fast' (binary64 only)"""
+    return _stiff_doubler(P, be, 0.0, 'fast')
+
+
+@case("stiff configurations")
 def stiff_doubler_esr(P, be):
-    """a 1 uOhm ESR with C_j: the binary64 tables miss the event tolerance, the extended flow propagates"""
+    """a 1 uOhm ESR with C_j: the binary64 tables miss the event tolerance; binary64 stepping on tables from the
+    exact resistor stamps"""
     return _stiff_doubler(P, be, 1e-6)
+
+
+@case("stiff configurations")
+def stiff_doubler_esr_fast(P, be):
+    """stiff_doubler_esr with precision='fast': binary64 only, its error above the event tolerance (warned)"""
+    return _stiff_doubler(P, be, 1e-6, 'fast')
 
 
 @case("charge pump / multiplier")
