@@ -6,7 +6,6 @@ import sys
 import numpy as np
 
 from .constants import EV_DOFF, EV_DON, EV_IRR, EV_TRIG
-from .kernels import equilibrate
 from .segments import RATE, tracking_states
 
 
@@ -82,12 +81,9 @@ def _has_voltage_loop(net, matrix):
     return False
 
 
-def certified_solve(net, matrix, rhs):
-    """Solve a rejected LU system only if its physical MNA matrix has a certified inverse."""
+def certified_solve(net, matrix, rhs, dr, dc):
+    """Certify the inverse in the supplied row and column scales, then return the physical solution."""
     if _has_voltage_loop(net, matrix):
-        return None, 0.0
-    _, dr, dc = equilibrate(matrix)
-    if dr is None:
         return None, 0.0
     size = len(matrix)
     with localcontext() as context:

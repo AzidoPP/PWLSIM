@@ -1046,8 +1046,12 @@ def solve_configuration(net, key, reduce, lu, structure_for):
         W, rcond = None, 0.0
     if W is None and (np.any(G[:net.nn, :net.nn]) or
                       any(net.sw_def[j, state] and G[r, r] for j, (state, r) in enumerate(zip(st, net.sw_rows)))):
-        from .precise import certified_solve
-        W, rcond = certified_solve(net, G, np.hstack([rhs, Evf]))
+        # An empty equation or column leaves the system singular in any precision.
+        # Only a scalable system can have an inverse to certify.
+        _, dr, dc = equilibrate(G)
+        if dr is not None:
+            from .precise import certified_solve
+            W, rcond = certified_solve(net, G, np.hstack([rhs, Evf]), dr, dc)
     cons = None
     if W is None:
         if not reduce:
