@@ -2,6 +2,7 @@
 
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/mna.hpp"
+#include "pwlsim/pair.hpp"
 #include "pwlsim/types.hpp"
 
 #include <atomic>
@@ -17,7 +18,7 @@
 
 namespace pwlsim {
 
-using PreciseRows = std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>>;
+using PreciseRows = std::pair<std::shared_ptr<const PairMatrix>, std::shared_ptr<const PairMatrix>>;
 
 // Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics; python: config.arithmetic)
 constexpr int32_t PRECISION_REQUIRED = 0;   // binary64 unless the configuration's criterion requires the precise arithmetic
@@ -160,17 +161,18 @@ struct Dyn {
         std::lock_guard<std::mutex> lk(sink_mtx);
         if (sink) sink->fetch_add(delta, std::memory_order_relaxed);
     }
-    // the generator and output rows from the exact stamps and their unrounded tables: set for binary64 stepping on
-    // tables from the exact stamps and for the extended flow (extended: the state carried unrounded)
-    std::shared_ptr<const QMatrix> precise_M;
-    std::shared_ptr<const QMatrix> precise_Y;
-    mutable std::vector<QMatrix> precise_E;   // the extended flow's: built with the Dyn; else on first use
+    // the generator and output rows from the exact stamps (pairs) and the pair tables of levels 0..precise_top (the
+    // Taylor level s + 2, state rows, unprojected): set for binary64 stepping on tables from the exact stamps and for
+    // the precise flow (extended: the state carried as a pair)
+    std::shared_ptr<const PairMatrix> precise_M;
+    std::shared_ptr<const PairMatrix> precise_Y;
+    std::vector<PairMatrix> precise_E;
     bool extended = false;
-    int32_t precise_top = -1;   // binary64 stepping on tables from the exact stamps: levels 0..top in pair arithmetic
+    int32_t precise_top = -1;
     mutable std::mutex precise_mtx;
-    // the unrounded tables (qreal, projected): the extended flow's, or for binary64 stepping on tables from the exact
-    // stamps the pair levels 0..precise_top and the binary64 finer levels, built on first use (the record's sampler)
-    const std::vector<QMatrix>& precise_tables() const;
+    // the rows as extended scalars (exact; the record's moments), built on first use
+    mutable std::shared_ptr<const QMatrix> wide_M, wide_Y;
+    std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>> wide_rows() const;
     double error = 0.0;   // relative error per base step of the propagated state (info['stiffness'])
 };
 
@@ -287,6 +289,13 @@ public:
 
     std::shared_ptr<const Alg> lookup(const ConfigKey& key);
     PreciseRows precise_rows(const Alg& alg);
+    // the generator from the exact stamps of a stiff configuration (eps |M|_1 h above the event tolerance with its own
+    // base step h), null for any other: the Lie fields of the instantaneous solver's verdicts at a crossing are read
+    // in pair arithmetic for a stiff configuration, decided a priori, the same whether it is propagated or only
+    // evaluated (python: ConfigurationCache.field_generator)
+    std::shared_ptr<const PairMatrix> field_generator(const Alg& alg);
+    // the standard step h of a configuration as dynamics() chooses it (python: ConfigurationCache.base_step)
+    double base_step(const Alg& alg) const;
     std::shared_ptr<const Dyn> dynamics(const std::shared_ptr<const Alg>& alg);
 
     std::vector<std::shared_ptr<const Alg>> retain_configurations() const;
@@ -376,6 +385,7 @@ private:
     std::shared_ptr<std::atomic<int64_t>> dyn_grown_ = std::make_shared<std::atomic<int64_t>>(0);
     void detach_dyns_locked();
     std::unordered_map<int32_t, int32_t> alg_dyn_builds_;
+    std::unordered_map<int32_t, std::shared_ptr<const PairMatrix>> fields_;   // field_generator, by configuration id
 
     FactorEntry& get_or_build_lu_locked(const ConfigKey& fkey, const Matrix& G);
     const ReduceStruct& get_or_build_struct_locked(const ConfigKey& fkey, const Matrix& G, const ConfigKey& key);
@@ -386,7 +396,7 @@ private:
     std::shared_ptr<const Alg> build_alg_locked(const ConfigKey& key, int32_t uid);
 
     void assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const;
-    std::pair<QMatrix,QMatrix> precise_rows_locked(const Alg& alg);
+    std::pair<PairMatrix, PairMatrix> precise_rows_locked(const Alg& alg);
     void physical_system_locked(const Alg& alg, Matrix& G, Matrix& rhs, std::vector<int32_t>& replaced);
     std::vector<Matrix> levels_locked(const Matrix& M, const Matrix& M_top, double h, int32_t levels);
 };

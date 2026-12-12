@@ -7,6 +7,7 @@ import sys
 import numpy as np
 
 from .constants import (EV_DOFF, EV_DON, EV_IRR, EV_TRIG, MACHINE_EPSILON, EVENT_RELATIVE_TOLERANCE, PAIR_UNIT,
+                        TAYLOR_NORM_LIMIT,
                         EXTENDED_DIGITS)
 from .segments import RATE, tracking_states
 
@@ -448,107 +449,293 @@ def certified_solve(net, matrix, rhs, dr, dc):
         return (w, float(rcond)) if np.isfinite(w).all() else (None, 0.0)
 
 
-# ---- extended-precision flow
+# ---- the precise flow: pair states on pair tables
 
-def _state(values):
-    """Preserve Decimal coordinates received from the previous interval."""
-    values = np.asarray(values)
-    if values.dtype != object:
-        return _decimal(values)
-    return np.array([value if isinstance(value, Decimal) else Decimal.from_float(float(value))
-                     for value in values], dtype=object)
+# A pair state is an array (2, N): its binary64 value (hi) and the low word (lo) with |lo| <= ulp(hi) / 2.
+
+def pair_state(z):
+    """The pair state of a binary64 state (low word zero), or a copy of a pair state."""
+    z = np.asarray(z, dtype=float)
+    if z.ndim == 2:
+        return z.copy()
+    out = np.zeros((2,) + z.shape)
+    out[0] = z
+    return out
 
 
-def _pair_decimal(p):
-    return _decimal(p[0]) + _decimal(p[1])
+def _pair_out(hi, lo):
+    out = np.empty((2,) + np.shape(hi))
+    out[0], out[1] = _two_sum(hi, lo)
+    return out
 
 
-def decimal_pair(values):
-    """The nearest pairs (hi, lo) of decimal values (binary64 values: lo = 0)."""
-    values = np.asarray(values)
-    if values.dtype != object:
-        return pair(values)
-    hi = np.array([float(v) for v in values])
-    with localcontext() as context:
-        context.prec = EXTENDED_DIGITS
-        lo = np.array([float(v - Decimal.from_float(x)) for v, x in zip(values, hi)])
-    return hi, lo
+def pair_plus(a, b):
+    """a + b for pair arrays (2, ...)."""
+    s, e = _two_sum(a[0], b[0])
+    return _pair_out(s, e + (a[1] + b[1]))
+
+
+def pair_minus(a, b):
+    s, e = _two_sum(a[0], -b[0])
+    return _pair_out(s, e + (a[1] - b[1]))
+
+
+def pair_scaled(a, factor):
+    """a * factor for a pair array and a binary64 factor."""
+    p = a[0] * factor
+    return _pair_out(p, _product_error(a[0], factor) + a[1] * factor)
+
+
+def pair_over(a, k):
+    """a / k for a pair array and a positive integer k (exact in binary64)."""
+    q1 = a[0] / k
+    p = q1 * k
+    r = (a[0] - p) - _product_error(q1, float(k)) + a[1]
+    return _pair_out(q1, r / k)
+
+
+def _sum_tree(p, e):
+    """Sums over axis 1 of the exact products p with their errors e: two-sums along a halving tree, the errors
+    collected in binary64 (error <= (log2 K + 2) u^2 sum |p|).  p and e are overwritten."""
+    k = p.shape[1]
+    while k > 1:
+        if k % 2:
+            s, err = _two_sum(p[:, 0], p[:, k - 1])
+            p[:, 0] = s
+            e[:, 0] += e[:, k - 1]
+            e[:, 0] += err
+            k -= 1
+            continue
+        half = k // 2
+        a, b = p[:, :half], p[:, half:k]
+        s = a + b
+        v = s - a
+        err = (a - (s - v)) + (b - v)
+        e[:, :half] += e[:, half:k]
+        e[:, :half] += err
+        p[:, :half] = s
+        k = half
+    return p[:, 0], e[:, 0]
+
+
+class PairRows:
+    """Rows (hi, lo) of a pair matrix with the Dekker split of hi, applied to pair vectors (2, K) and pair column
+    blocks (2, K, J): every product hi x hi exact, the sums by two-sums, the products with a low word in binary64;
+    accurate to PAIR_UNIT sum |rows| |x| per row."""
+    __slots__ = ('hi', 'lo', 'h1', 'h2', 'abs')
+
+    def __init__(self, hi, lo=None):
+        self.hi = np.ascontiguousarray(hi, dtype=float)
+        self.lo = np.zeros_like(self.hi) if lo is None else np.ascontiguousarray(lo, dtype=float)
+        self.h1, self.h2 = _split(self.hi)
+        self.abs = np.abs(self.hi)
+
+    @property
+    def nbytes(self):
+        return 5 * self.hi.nbytes
+
+    def __matmul__(self, x):
+        xh, xl = x[0], x[1]
+        b1, b2 = _split(xh)
+        if xh.ndim == 1:
+            p = self.hi * xh
+            e = ((self.h1 * b1 - p) + self.h1 * b2 + self.h2 * b1) + self.h2 * b2
+        else:
+            h1, h2 = self.h1[:, :, None], self.h2[:, :, None]
+            p = self.hi[:, :, None] * xh[None]
+            e = ((h1 * b1[None] - p) + h1 * b2[None] + h2 * b1[None]) + h2 * b2[None]
+        hi, lo = _sum_tree(p, e)
+        return _pair_out(hi, lo + (self.hi @ xl + self.lo @ xh))
 
 
 def pair_decimal(p):
-    """Decimal values of pairs (exact to the extended digits)."""
+    """Decimal values of a pair array (exact to the extended digits)."""
     with localcontext() as context:
         context.prec = EXTENDED_DIGITS
-        return _pair_decimal(p)
+        return _decimal(p[0]) + _decimal(p[1])
+
+
+# Taylor terms of a tile at the Taylor level: |M|_1 w <= TAYLOR_NORM_LIMIT / 4 = 1/16, so the term k is at most
+# 16^-k / k! of the state and the terms beyond SERIES_TERMS (16^-17 / 17! < 2^-110) are below the pair unit.
+SERIES_TERMS = 16
 
 
 class PreciseFlow:
-    """Physical generator, output and guard rows of a configuration in decimals (from its pair rows), its dyadic
-    exponentials and the unrounded trajectories of the extended flow."""
+    """Generator, output and guard rows of a configuration from its exact stamps (pairs), its pair tables (levels
+    0 .. top, top = the Taylor level s + 2 where |M|_1 h 2^-top <= TAYLOR_NORM_LIMIT / 4) and the pair-state
+    trajectories of the precise flow: steps on the tables down to the Taylor level, the Taylor series of the
+    generator within a tile of that level."""
 
     def __init__(self, net, algebraic, rows, levels=None, h=None):
         self.state_count = net.n
-        self.precision = EXTENDED_DIGITS
+        self.size = net.N
         self._algebraic = algebraic
         self._net = net
-        self._pair_levels = (h, len(levels) - 1, levels) if levels is not None else None
         self.rows = rows
-        self._step_key = self._steps = None
-        self._guards = self._decimals = None
-        self.nbytes = rows[0][0].nbytes * 2 + rows[1][0].nbytes * 2
+        self.h = h
+        self._levels = list(levels) if levels is not None else []
+        self.top = len(self._levels) - 1
+        self._tables = {}
+        self._generator = self._guards = self._diodes = self._decimals = None
+        self.nbytes = 2 * (rows[0][0].nbytes + rows[1][0].nbytes) + sum(2 * x[0].nbytes for x in self._levels)
 
-    def _decimal_rows(self):
-        """Generator, output and diode rows in decimals (built on first use)."""
-        if self._decimals is None:
+    def envelope(self, z):
+        """Componentwise bound of the pair arithmetic's spread over a state (binary64 values z, (N,) or (N, J)): the step
+        tables mix the components, so every energy-weighted state carries a few units of PAIR_UNIT of the largest
+        energy-coordinate component sqrt(w_k) |z_k| over its own sqrt(w_i) (unit and scale invariant); inputs and
+        states without an energy weight their own |z_i|."""
+        root = self._tables.get('root')
+        if root is None:
+            n = self.state_count
+            w = np.zeros(self.size)
+            w[:n] = np.asarray(self._net.w_diag[:n], dtype=float)
+            root = self._tables['root'] = np.sqrt(np.where(w > 0, w, 0.0))
+        a = np.abs(z)
+        weighted = root > 0
+        if not weighted.any():
+            return a
+        largest = (a[weighted] * (root[weighted] if a.ndim == 1 else root[weighted, None])).max(axis=0)
+        out = a.copy()
+        if a.ndim == 1:
+            out[weighted] = np.maximum(a[weighted], largest / root[weighted])
+        else:
+            out[weighted] = np.maximum(a[weighted], largest[None, :] / root[weighted, None])
+        return out
+
+    def ensure_tables(self, h):
+        """The pair tables of the base step h, levels 0 .. s + 2 (built on first use for a flow that came without
+        them: the decision flow of a configuration, or a recorded piece of the C++ backend)."""
+        if self._levels and self.h == h:
+            return
+        n = self.state_count
+        norm = np.abs(self.rows[0][0]).sum(axis=0).max() * h
+        s = 0 if norm <= TAYLOR_NORM_LIMIT else int(math.ceil(math.log2(norm / TAYLOR_NORM_LIMIT)))
+        self._levels = physical_levels(self.rows[0], n, h, s + 2)
+        self.top, self.h, self._tables = s + 2, h, {}
+        self.nbytes += sum(2 * x[0].nbytes for x in self._levels)
+
+    @property
+    def generator(self):
+        """The generator's state rows as PairRows."""
+        if self._generator is None:
+            n = self.state_count
+            self._generator = PairRows(self.rows[0][0][:n], self.rows[0][1][:n])
+            self.nbytes += self._generator.nbytes
+        return self._generator
+
+    def _projection(self):
+        """(p, k) of the constraint manifold z -> z - p k z (binary64; None without constraints)."""
+        if 'manifold' not in self._tables:
+            manifold = self._algebraic.manifold()
+            self._tables['manifold'] = None if manifold is None else tuple(np.asarray(m, dtype=float)
+                                                                            for m in manifold)
+        return self._tables['manifold']
+
+    def _projected(self, table):
+        """The table of a step between projections, Pi (I + E) Pi - I, Pi = I - p k, of a pair table E (state rows):
+        E - p k E - E p k + p k E p k - p k."""
+        projection = self._projection()
+        if projection is None:
+            return table
+        n = self.state_count
+        p, k = projection
+        left = pair_matmul(pair(p[:n]), pair_matmul(pair(k[:, :n]), table))
+        step = pair_add(table, pair_neg(left))
+        right = pair_add(pair_matmul(step, pair(p)), pair(p[:n]))
+        return pair_add(step, pair_neg(pair_matmul(right, pair(k))))
+
+    def table(self, level):
+        """PairRows of the step table of a tile, Pi e^{M h 2^-level} Pi - I (state rows), level 0 .. top: applied to
+        any state it gives the stepped state on the constraint manifold."""
+        rows = self._tables.get(level)
+        if rows is None:
+            rows = self._tables[level] = PairRows(*self._projected(self._levels[level]))
+            self.nbytes += rows.nbytes
+        return rows
+
+    def reader(self, level):
+        """PairRows of the step table of a level stacked over the guard and guard-slope rows read after the step,
+        [E; G (I + E)]: one product gives the increment and the guard values and slopes of the stepped state."""
+        key = ('reader', level)
+        rows = self._tables.get(key)
+        if rows is None:
+            n = self.state_count
+            table = self.table(level)
+            guards = self._guard_rows()[2]
+            after = pair_add((guards.hi, guards.lo), pair_matmul((guards.hi[:, :n], guards.lo[:, :n]),
+                                                                (table.hi, table.lo)))
+            rows = self._tables[key] = PairRows(np.vstack((table.hi, after[0])), np.vstack((table.lo, after[1])))
+            self.nbytes += rows.nbytes
+        return rows
+
+    def stacked(self, levels):
+        """The readers of several levels stacked (one product gives the stepped states and their guard readings at
+        all of them)."""
+        key = ('stacked',) + tuple(levels)
+        rows = self._tables.get(key)
+        if rows is None:
+            parts = [self.reader(j) for j in levels]
+            rows = self._tables[key] = PairRows(np.vstack([r.hi for r in parts]), np.vstack([r.lo for r in parts]))
+            self.nbytes += rows.nbytes
+        return rows
+
+    def _diode_rows(self):
+        if self._diodes is None:
             net = self._net
-            with localcontext() as context:
-                context.prec = self.precision
-                M = _pair_decimal(self.rows[0])
-                Y = _pair_decimal(self.rows[1])
-                Ydi = Y[net.d_irow].copy()
-                Ydv = Y[net.d_vrow].copy()
-                if net.nd:
-                    Ydv[:, net.n + net.ic] -= _decimal(net.d_vf)
-            self._decimals = M, Y, Ydi, Ydv
-            self.nbytes += sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in self._decimals)
-        return self._decimals
-
-    @property
-    def M(self):
-        return self._decimal_rows()[0]
-
-    @property
-    def Y(self):
-        return self._decimal_rows()[1]
+            Y = self.rows[1]
+            Ydi = np.array([Y[0][net.d_irow], Y[1][net.d_irow]])
+            Ydv = np.array([Y[0][net.d_vrow], Y[1][net.d_vrow]])
+            if net.nd:
+                column = Ydv[:, :, net.n + net.ic]
+                vf = np.zeros_like(column)
+                vf[0] = -np.asarray(net.d_vf, dtype=float)
+                Ydv[:, :, net.n + net.ic] = pair_plus(column, vf)
+            self._diodes = Ydi, Ydv
+        return self._diodes
 
     @property
     def Ydi(self):
-        return self._decimal_rows()[2]
+        """Diode current rows (2, nd, N)."""
+        return self._diode_rows()[0]
 
     @property
     def Ydv(self):
-        return self._decimal_rows()[3]
+        """Diode voltage rows minus the forward voltage (2, nd, N)."""
+        return self._diode_rows()[1]
+
+    def output_row(self, coefficients, constant, column):
+        """The pair row of an output expression sum_j c_j y_j + constant (constant in the given column)."""
+        Y = self.rows[1]
+        row = PairRows(Y[0].T, Y[1].T) @ pair_state(np.asarray(coefficients, dtype=float))
+        add = np.zeros_like(row)
+        add[0, column] = constant
+        return pair_plus(row, add)
 
     def _guard_rows(self):
         """Oriented guard rows in the configuration's event order and their time derivatives (built on first use)."""
         if self._guards is None:
             net, algebraic = self._net, self._algebraic
-            with localcontext() as context:
-                context.prec = self.precision
-                guards = _decimal(algebraic.Cev)
-                for i, (kind, diode) in enumerate(zip(algebraic.ev_kind, algebraic.ev_el)):
-                    if kind in (EV_DOFF, EV_IRR):
-                        guards[i] = -self.Ydi[diode]
-                    elif kind == EV_DON:
-                        guards[i] = self.Ydv[diode]
-                    elif kind == EV_TRIG:
-                        coef, const = algebraic.trigger_rows[diode]
-                        row = _decimal(coef) @ self.Y
-                        row[net.n + net.ic] += Decimal.from_float(float(const))
-                        guards[i] = row if algebraic.ev_id[i][2] > 0 else -row
-                slopes = guards @ self.M
-            self._guards = guards, np.abs(np.asarray(guards, dtype=float)), slopes
-            self.nbytes += sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in (guards, slopes))
+            Cev = np.asarray(algebraic.Cev, dtype=float)
+            guards = np.zeros((2,) + Cev.shape)
+            guards[0] = Cev
+            Ydi, Ydv = self._diode_rows()
+            for i, (kind, element) in enumerate(zip(algebraic.ev_kind, algebraic.ev_el)):
+                if kind in (EV_DOFF, EV_IRR):
+                    guards[:, i] = -Ydi[:, element]
+                elif kind == EV_DON:
+                    guards[:, i] = Ydv[:, element]
+                elif kind == EV_TRIG:
+                    coef, const = algebraic.trigger_rows[element]
+                    row = self.output_row(coef, float(const), net.n + net.ic)
+                    guards[:, i] = row if algebraic.ev_id[i][2] > 0 else -row
+            n = self.state_count
+            slopes = np.zeros_like(guards)
+            if len(guards[0]):
+                M = self.rows[0]
+                slopes[0], slopes[1] = pair_matmul((guards[0][:, :n], guards[1][:, :n]), (M[0][:n], M[1][:n]))
+            both = PairRows(np.vstack((guards[0], slopes[0])), np.vstack((guards[1], slopes[1])))
+            self._guards = PairRows(*guards), PairRows(*slopes), both
+            self.nbytes += sum(x.nbytes for x in self._guards)
         return self._guards
 
     @property
@@ -557,88 +744,152 @@ class PreciseFlow:
 
     @property
     def guard_abs(self):
-        return self._guard_rows()[1]
+        return self._guard_rows()[0].abs
 
     @property
     def guard_slopes(self):
-        return self._guard_rows()[2]
+        return self._guard_rows()[1]
 
-    def _level_rows(self, h, depth):
-        """State rows of each dyadic E, finest first, in the caller's Decimal context."""
+    def decimal_rows(self):
+        """Generator and output rows in decimals (the record's moments; built on first use)."""
+        if self._decimals is None:
+            self._decimals = pair_decimal(self.rows[0]), pair_decimal(self.rows[1])
+            self.nbytes += sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in self._decimals)
+        return self._decimals
+
+    def trajectory(self, state, algebraic):
+        return _Trajectory(self, state, algebraic.manifold())
+
+    def power(self, b):
+        """The pair step table of 2^b base steps, (Pi (I + E_0) Pi)^(2^b) - I, by doublings (built on first use, kept
+        with the flow)."""
+        powers = self._tables.setdefault('powers', [])
         n = self.state_count
-        x = self.M[:n] * (Decimal.from_float(h) / (2 ** depth))
-        e = x.copy()
-        term = x
-        scale = max(abs(x).flat) * Decimal(1).scaleb(-self.precision)
-        k = 1
-        while True:
-            k += 1
-            term = (term[:, :n] @ x) / k
-            e += term
-            if max(abs(term).flat) <= scale:
-                break
-        yield depth, e
-        for j in range(depth - 1, -1, -1):
-            e = 2 * e + e[:, :n] @ e
-            yield j, e
+        if not powers:
+            powers.append(self.table(0))
+        while len(powers) <= b:
+            last = powers[-1]
+            square = pair_matmul((last.hi[:, :n], last.lo[:, :n]), (last.hi, last.lo))
+            powers.append(PairRows(*pair_add(pair_times((last.hi, last.lo), 2.0), square)))
+            self.nbytes += powers[-1].nbytes
+        return powers[b]
 
-    def levels(self, h, depth):
-        """E-form exponential at every dyadic level, rounded after each complete exponential."""
-        with localcontext() as context:
-            context.prec = self.precision
-            result = np.zeros((depth + 1,) + self.M.shape)
-            for j, e in enumerate(self._dyadic_rows(h, depth)):
-                result[j, :self.state_count] = e
-            return result
+    def replay(self, z, algebraic, steps, path):
+        """The pair state after `steps` base steps and the dyadic path from a binary64 state z (the state at a
+        crossing of binary64 stepping on these tables, with the fast modes the binary64 rounding excited decayed on
+        the pair trajectory)."""
+        trajectory = self.trajectory(z, algebraic)
+        state = trajectory.opening
+        b = 0
+        while steps:
+            if steps & 1:
+                state = trajectory.apply(state, self.power(b))
+            steps >>= 1
+            b += 1
+        return trajectory.advance(state, path)
 
-    def _dyadic_rows(self, h, depth):
-        key = (h, depth)
-        if self._step_key != key:
-            stored = self._pair_levels
-            if stored is not None and stored[0] == h and stored[1] >= depth:
-                steps = [_pair_decimal(level) for level in stored[2][:depth + 1]]
-            else:
-                steps = [None] * (depth + 1)
-                for j, e in self._level_rows(h, depth):
-                    steps[j] = e
-            self._steps, self._step_key = steps, key
-            self._step_bytes = sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in steps)
-        return self._steps
 
-    def trajectory(self, state, algebraic, h, depth):
-        with localcontext() as context:
-            context.prec = self.precision
-            return _Trajectory(self, state, algebraic.manifold(), self._dyadic_rows(h, depth))
+def lie_fields(generator, z, n):
+    """The binary64 values of the Lie fields M^k z, k = 1, 2, ..., of a pair state z (2, N) on a pair generator
+    (PairRows of the state rows n), each product in pair arithmetic."""
+    f = z
+    while True:
+        nxt = np.zeros_like(f)
+        nxt[:, :n] = generator @ f
+        f = nxt
+        yield f[0]
 
 
 class _Trajectory:
-    """Dyadic propagation and guard observation without rounding the boundary state."""
+    """Pair-state propagation of one configuration from a start state: tile steps on the pair step tables (each maps
+    any state onto the constraint manifold), the Taylor series of the generator within a tile of the Taylor level
+    from a state on the manifold (the generator's rows are tangent to it), guard observation."""
 
-    def __init__(self, flow, state, manifold, steps):
+    def __init__(self, flow, state, manifold):
         self.flow = flow
-        self.start = _state(state)
-        self.steps = steps
-        self.projection = tuple(map(_decimal, manifold)) if manifold is not None else None
-        self.opening = self.start
-        if self.projection is not None:
-            p, k = self.projection
-            self.opening = self.start - p @ (k @ self.start)
+        self.start = pair_state(state)
+        projection = flow._projection()
+        self.projection = None if projection is None else (PairRows(projection[0]), PairRows(projection[1]))
+        self.opening = self.project(self.start)
 
-    def step(self, state, level):
-        with localcontext() as context:
-            context.prec = self.flow.precision
-            z = state.copy()
-            if self.projection is not None:
-                p, k = self.projection
-                z -= p @ (k @ z)
-            delta = self.steps[level] @ z
-            z[:self.flow.state_count] += delta
-            if self.projection is not None:
-                z -= p @ (k @ z)
+    def project(self, z):
+        if self.projection is None:
             return z
+        p, k = self.projection
+        return pair_minus(z, p @ (k @ z))
 
-    def observe(self, state):
-        with localcontext() as context:
-            context.prec = self.flow.precision
-            return (np.asarray(self.flow.guards @ state, dtype=float),
-                    np.asarray(self.flow.guard_slopes @ state, dtype=float))
+    def apply(self, z, table):
+        n = self.flow.state_count
+        out = z.copy()
+        out[:, :n] = pair_plus(z[:, :n], table @ z)
+        return out
+
+    def step(self, z, level):
+        return self.apply(z, self.flow.table(level))
+
+    def step_observe(self, z, level):
+        """The stepped state and its guard values and slopes (binary64 values of the pair results)."""
+        n = self.flow.state_count
+        read = self.flow.reader(level) @ z
+        out = z.copy()
+        out[:, :n] = pair_plus(z[:, :n], read[:, :n])
+        count = (read.shape[1] - n) // 2
+        return out, read[0][n:n + count], read[0][n + count:]
+
+    def steps_observe(self, z, levels):
+        """The states z + E_l z for each level of levels, as columns (2, N, len(levels)), and their guard values and
+        slopes (nev, len(levels))."""
+        n, count = self.flow.state_count, len(levels)
+        read = (self.flow.stacked(levels) @ z).reshape(2, count, -1)
+        out = np.repeat(z[:, :, None], count, axis=2)
+        out[:, :n] = pair_plus(z[:, :n, None], read[:, :, :n].transpose(0, 2, 1))
+        nev = (read.shape[2] - n) // 2
+        return out, read[0][:, n:n + nev].T, read[0][:, n + nev:].T
+
+    def advance(self, z, levels):
+        """The state after the dyadic steps of levels (largest first): table steps down to the Taylor level, the
+        steps below it as one point of the Taylor series of its tile."""
+        top = self.flow.top
+        fine = 0.0
+        for level in levels:
+            if level <= top:
+                z = self.step(z, level)
+            else:
+                fine += math.ldexp(1.0, top - level)
+        return self.at(z, top, fine) if fine else z
+
+    def at(self, z, level, u):
+        """The state at the time u w (0 <= u <= 1) from a state z on the manifold, w = h 2^-level."""
+        terms = self.series(z, level)
+        hi, lo = 1.0, 0.0
+        column = [[1.0], [0.0]]
+        for _ in range(len(terms) - 1):
+            p = hi * u
+            e = float(_product_error(np.float64(hi), u)) + lo * u
+            hi = p + e
+            lo = e - (hi - p)
+            column[0].append(hi)
+            column[1].append(lo)
+        rows = PairRows(terms[:, 0].T, terms[:, 1].T)
+        return rows @ np.array(column)
+
+    def observe(self, z):
+        """Guard values and their time derivatives (binary64 values of the pair results) at a pair state or block."""
+        flow = self.flow
+        nev = len(flow.guard_abs)
+        read = (flow._guard_rows()[2] @ z)[0]
+        return read[:nev], read[nev:]
+
+    def series(self, z, level):
+        """Taylor terms T_k = (M w)^k z / k! of the tile of width w = h 2^-level from z (pairs (2, N)), so that the
+        state at u w (0 <= u <= 1) is sum_k T_k u^k; level >= top, the terms beyond SERIES_TERMS are below the
+        pair unit."""
+        n = self.flow.state_count
+        width = math.ldexp(self.flow.h, -level)
+        terms = [z]
+        generator = self.flow.generator
+        for k in range(1, SERIES_TERMS + 1):
+            term = np.zeros_like(z)
+            term[:, :n] = pair_over(pair_scaled(generator @ terms[-1], width), k)
+            terms.append(term)
+        return np.array(terms)           # (K + 1, 2, N)

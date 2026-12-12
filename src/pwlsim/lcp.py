@@ -54,7 +54,7 @@ import math
 
 import numpy as np
 
-from .constants import (INF, MACHINE_EPSILON, EXTENDED_UNIT, CIRCUIT_SCALE_FLOOR, RESOLUTION_RELATIVE_TOLERANCE,
+from .constants import (INF, MACHINE_EPSILON, PAIR_UNIT, CIRCUIT_SCALE_FLOOR, RESOLUTION_RELATIVE_TOLERANCE,
                         EV_CQUP, EV_CQDN)
 from .errors import ChatteringError, ConsistencyError, NonUniqueConfigError, SingularConfigError
 from .segments import CLAMP, clamp_mode, departures as mode_departures
@@ -99,11 +99,13 @@ class InstantStats(dict):
 # =============================================================================================
 # verdicts of one configuration
 # =============================================================================================
-def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, resolution=None):
+def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, resolution=None, lie=None):
     """Lexicographic verdict of every pair of configuration `key` at the state z.
 
     rows = a.diode_rows() (M, current rows, voltage rows (with -vf), their absolute values, threshold sensitivity).
     resolution: None (all 'instant') or an int array per pair (RES_INSTANT / RES_EXACT / RES_WINDOW).
+    lie: None (the Lie fields M^k z of the binary64 state) or an iterator of the fields M^k z, k = 1, 2, ..., read on
+    a pair state with the generator from the exact stamps (a stiff configuration, ConfigurationCache.field_generator).
     Returns (sign, level, exit): sign +1 consistent, -1 violated, 0 resting on the threshold (all levels within their
     bands); level = the level that decided (0..K; K + 1 for resting); exit = for a violation decided at a level >= 1
     with the value inside its band, the time the value needs to leave the band (inf otherwise)."""
@@ -126,7 +128,7 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
     C = np.where(on[:, None], current, -voltage)              # basic variable rows: i (on), vf - v (off)
     Cabs = np.where(on[:, None], abs_current, abs_voltage)
     az = np.abs(z)
-    f = M @ z
+    f = M @ z if lie is None else next(lie)
     y0 = C @ z
     dy = C @ f
     # level-0 band of the instant
@@ -174,7 +176,7 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
         tied[idx[pos | neg]] = False
         if not tied.any():
             break
-        fk = M @ fk
+        fk = M @ fk if lie is None else next(lie)
         k += 1
     level[tied] = k
     if resolution is not None:
@@ -185,50 +187,66 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
     return sign, level, exit_
 
 
-def _physical_verdicts(flow, z, key, net, roots, viq, contact_key):
-    """Complementarity at a located physical crossing, using its unrounded incoming state."""
-    from decimal import Decimal, localcontext
+def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, dt=0.0):
+    """Complementarity at a located physical crossing on its pair state (2, N): the pair rows and the pair field of
+    the configuration's generator from the exact stamps.  dt: the time resolution of the crossing (the grid step of
+    the precise flow, 0 at a scheduled instant): a pair whose basic variable is within its slope times dt of zero
+    (and its arithmetic band) reaches zero within the resolution of the instant and is decided by its derivatives."""
+    from .precise import PairRows
 
-    nd, size = net.nd, len(z)
+    nd, size, n = net.nd, z.shape[1], net.n
     sign = np.zeros(nd, dtype=int)
     level = np.zeros(nd, dtype=int)
-    with localcontext() as ctx:
-        ctx.prec = flow.precision
-        on = np.asarray(key[net.nsw:net.nsw + nd], dtype=bool)
-        rows = np.where(on[:, None], flow.Ydi, -flow.Ydv)
-        magnitudes = abs(rows)
-        field, envelope = z, abs(z)
-        epsilon = Decimal(4 * size) * Decimal.from_float(EXTENDED_UNIT)     # both backends' extended unit
-        root_error = Decimal.from_float(4 * size * MACHINE_EPSILON)
-        for j in np.flatnonzero(on & (net.d_xq >= 0)):
-            if z[net.d_xq[j]] > (CIRCUIT_SCALE_FLOOR * viq[2] if viq is not None else 0.0):
-                sign[j] = 1
-        contact = None
-        if contact_key is not None and len(roots) == 1:
-            j = next(iter(roots))
-            sw = net.nsw + j
-            common_law = net.d_vf[j] == 0 or np.isinf(net.d_el[j].p['roff'])
-            if key == contact_key or (common_law and key[:sw] + key[sw+1:] == contact_key[:sw] + contact_key[sw+1:]):
-                contact = j
-        for k in range(size + 1):
-            pending = np.flatnonzero(sign == 0)
-            if not len(pending):
-                break
-            values = rows[pending] @ field
-            scales = magnitudes[pending] @ envelope
-            for j, value, scale in zip(pending, values, scales):
-                # The root endpoint is localized in binary64 time. Other pairs have
-                # their own finite guard values at that same instant.
-                if k == 0 and j == contact:
-                    continue
-                error = root_error if k == 0 and j in roots else epsilon * (k + 1)
-                if abs(value) > error * scale:
-                    sign[j] = 1 if value > 0 else -1
-                    level[j] = k
-            if k < size and np.any(sign == 0):
-                field = flow.M @ field
-                envelope = abs(flow.M) @ envelope
-        level[sign == 0] = size + 1
+    on = np.asarray(key[net.nsw:net.nsw + nd], dtype=bool)
+    Ydi, Ydv = flow.Ydi, flow.Ydv
+    rows = PairRows(np.where(on[:, None], Ydi[0], -Ydv[0]), np.where(on[:, None], Ydi[1], -Ydv[1]))
+    # the pair state carries a few units of PAIR_UNIT of its largest energy-coordinate component in every component
+    # (the step tables mix the components; precise.PreciseFlow.envelope), and every product adds PAIR_UNIT per term:
+    # the arithmetic band of a basic variable at Lie level k is 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z)
+    field, envelope = z, flow.envelope(z[0])
+    epsilon = 4 * size * PAIR_UNIT
+    # a root (a pair whose guard located the crossing) is at its threshold in every candidate to the resolution of
+    # that location, read through the candidate's own rows: tied at level 0 within 4 N eps of its scale
+    root_error = 4 * size * MACHINE_EPSILON
+    for j in np.flatnonzero(on & (net.d_xq >= 0)):
+        if z[0][net.d_xq[j]] > (CIRCUIT_SCALE_FLOOR * viq[2] if viq is not None else 0.0):
+            sign[j] = 1
+    contact = None
+    if contact_key is not None and len(roots) == 1:
+        j = next(iter(roots))
+        sw = net.nsw + j
+        common_law = net.d_vf[j] == 0 or np.isinf(net.d_el[j].p['roff'])
+        if key == contact_key or (common_law and key[:sw] + key[sw + 1:] == contact_key[:sw] + contact_key[sw + 1:]):
+            contact = j
+    generator = flow.generator
+    values = (rows @ field)[0]
+    scales = rows.abs @ envelope
+    for k in range(size + 1):
+        pending = np.flatnonzero(sign == 0)
+        if not len(pending):
+            break
+        next_field = None
+        if k < size:
+            next_field = np.zeros_like(field)
+            next_field[:, :n] = generator @ field
+            next_envelope = np.zeros_like(envelope)
+            next_envelope[:n] = generator.abs @ envelope
+            next_values = (rows @ next_field)[0]
+            next_scales = rows.abs @ next_envelope
+        for j in pending:
+            if k == 0 and j == contact:
+                continue
+            band = (root_error if k == 0 and j in roots else epsilon * (k + 1)) * scales[j]
+            if k == 0 and next_field is not None:
+                band += abs(next_values[j]) * dt
+            if abs(values[j]) > band:
+                sign[j] = 1 if values[j] > 0 else -1
+                level[j] = k
+        if next_field is None or not np.any(sign == 0):
+            break
+        field, envelope = next_field, next_envelope
+        values, scales = next_values, next_scales
+    level[sign == 0] = size + 1
     return sign, level, np.full(nd, INF)
 
 
@@ -324,9 +342,11 @@ class InstantProblem(object):
     elements (non-uniqueness checks); stats: InstantStats; exact: the state is exact (a run start), every pair starts
     at the resolution 'exact'."""
     __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
-                 'exact', '_memo', 'precise_z', 'roots', 'contact_key', '_flows', 'banded')
+                 'exact', '_memo', 'precise_z', 'roots', 'contact_key', '_flows', 'banded', 'field_z', 'field_of',
+                 'precise_dt')
 
-    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False, precise_z=None, roots=(), contact_key=None, banded=()):
+    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False,
+                 precise_z=None, roots=(), contact_key=None, banded=(), field_z=None, field_of=None, precise_dt=0.0):
         self.exact = exact
         self.lookup = lookup
         self.net = net
@@ -341,6 +361,10 @@ class InstantProblem(object):
         self.contact_key = contact_key
         self.precise_z, self.roots = precise_z, roots
         self.banded = tuple(banded)
+        # field_z: the pair state at a crossing of a configuration on tables from the exact stamps; field_of(a): the
+        # generator from the exact stamps of a stiff configuration (None otherwise), whose Lie fields are read on it
+        self.field_z, self.field_of = field_z, field_of
+        self.precise_dt = precise_dt
         if precise_z is not None:
             self._flows = {}
 
@@ -377,7 +401,7 @@ class InstantProblem(object):
                 if key not in self._flows:
                     self._flows[key] = a.precise_flow(net)
                 sign, level, exit_ = _physical_verdicts(self._flows[key], self.precise_z, key, net, self.roots,
-                                                         self.viq, self.contact_key)
+                                                         self.viq, self.contact_key, self.precise_dt)
                 if self.banded:
                     # these pairs keep the banded verdicts of the binary64 state
                     banded = list(self.banded)
@@ -385,8 +409,14 @@ class InstantProblem(object):
                                                zc, key, resolution)
                     sign[banded], level[banded], exit_[banded] = s2[banded], l2[banded], e2[banded]
             else:
+                lie = None
+                if self.field_z is not None and zc is z:
+                    generator = self.field_of(a)
+                    if generator is not None:
+                        from .precise import lie_fields
+                        lie = lie_fields(generator, self.field_z, net.n)
                 sign, level, exit_ = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
-                                                   zc, key, resolution)
+                                                   zc, key, resolution, lie)
             if impulse:
                 # level -1: a conducting ideal pair carries its charge impulse forward (dQ >= 0), a blocking one
                 # takes its flux impulse in the reverse direction (forward flux <= 0); each kind relative to its total

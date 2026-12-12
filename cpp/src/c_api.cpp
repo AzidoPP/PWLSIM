@@ -2300,26 +2300,18 @@ int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out) {
     });
 }
 
-int32_t pwl_result_precise_start(const PwlResultHandle* res, int32_t piece, double* words, int32_t* exponents) {
+int32_t pwl_result_precise_start(const PwlResultHandle* res, int32_t piece, double* out) {
     return wrap_res(res, [&]() -> int32_t {
         const auto& pieces = res->res->pieces;
-        if (piece < 0 || static_cast<size_t>(piece) >= pieces.size() || !words || !exponents)
+        if (piece < 0 || static_cast<size_t>(piece) >= pieces.size() || !out)
             throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "invalid precise start destination or piece index");
         const auto& p = *pieces[piece];
-        for (size_t j = 0; j < p.za.size(); ++j) {
-            pwlsim::qreal value = (!p.precise || p.precise->start.empty()) ? pwlsim::qreal(p.za[j]) : p.precise->start[j];
-            // Normalize small coordinates before splitting, so even their low words remain representable.
-            int32_t exponent = 0;
-            while (value != 0 && pwlsim::qabs(value) < 0x1p-500) {
-                value *= 0x1p512;
-                exponent -= 512;
-            }
-            exponents[j] = exponent;
-            for (int k = 0; k < 3; ++k) {
-                const double word = static_cast<double>(value);
-                words[3 * j + k] = word;
-                value -= word;
-            }
+        const size_t N = p.za.size();
+        // the pair start state: N high words, then N low words
+        for (size_t j = 0; j < N; ++j) {
+            const bool pair = p.precise && !p.precise->start_pair.empty();
+            out[j] = pair ? p.precise->start_pair.hi[j] : p.za[j];
+            out[N + j] = pair ? p.precise->start_pair.lo[j] : 0.0;
         }
         return PWL_STATUS_OK;
     });

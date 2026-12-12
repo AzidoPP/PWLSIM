@@ -528,7 +528,7 @@ class Simulator:
     near_ideal = True      # near-ideal diode tolerances (_NI_* constants); False: the plain _RTOL_G tolerances
     precision = 'required'  # arithmetic of the stiff configurations (config.ConfigurationCache.arithmetic): 'required',
                            # per configuration binary64 unless its computed criterion requires tables from the exact
-                           # resistor stamps or the extended flow; 'fast', binary64 only (info['stiffness'] and the
+                           # resistor stamps or the precise flow; 'fast', binary64 only (info['stiffness'] and the
                            # warning report where that misses the event tolerance); 'full', the precise arithmetic for
                            # every configuration.  Constructor argument precision=, environment PWLSIM_PRECISION
     _ss_mode0 = 'newton'   # initial mode of steady_state ('newton', 'ptc' or 'picard'; private)
@@ -608,7 +608,8 @@ class Simulator:
         return constraint_violations(a.diode_rows() if self.net.nd else None, self.net.nsw, self.net.nd,
             self.net.d_xq, self.scales.viq, self.timing.tolerance, z, key)
 
-    def _resolve(self, z, key, forced=(), jump=False, precise_z=None, roots=(), contact_key=None, banded=()):
+    def _resolve(self, z, key, forced=(), jump=False, precise_z=None, roots=(), contact_key=None, banded=(),
+                 field_z=None, precise_dt=0.0):
         """the configuration at an instant: lcp.solve_instant (one complementarity solver); jump: the solver
         decides the state jumps (run start through the resolution policy, source steps through this argument)"""
         stats = self.instrument.stats.get('lcp')
@@ -618,7 +619,8 @@ class Simulator:
                                  bool(jump or self.resolution_policy.allow_jump), self._jump_ok, self._impulses,
                                  self._network_active(), stats,
                                  exact=bool(getattr(self.resolution_policy, 'exact', False)), precise_z=precise_z, roots=roots,
-                                 contact_key=contact_key, banded=banded)
+                                 contact_key=contact_key, banded=banded, field_z=field_z,
+                                 field_of=self._cache.field_generator, precise_dt=precise_dt)
         return solve_instant(problem, z, key)
 
     def _try_lookup_strict(self, k):

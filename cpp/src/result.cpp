@@ -466,6 +466,56 @@ double SimResult::stored_energy(const double* z_or_null, bool at_end) const {
     return E;
 }
 
+namespace {
+// output values of a piece of a precise configuration (python: result._precise_values): from its recorded binary64
+// states where the output row r does not cancel there (|terms| <= 32 |value|: the state's rounding reaches the value
+// by at most 32 eps), on its pair trajectory where it does (e.g. a current read across a small resistance)
+void precise_values(const FactoredPiece& piece, const double* coef, double c0, const std::vector<double>& r,
+                    const double* offsets, const double* states, int32_t count, double* out) {
+    const int32_t N = static_cast<int32_t>(r.size());
+    std::vector<double> refine;
+    std::vector<int32_t> index;
+    for (int32_t i = 0; i < count; ++i) {
+        const double* z = states + static_cast<size_t>(i) * N;
+        double value = 0.0, magnitude = 0.0;
+        for (int32_t c = 0; c < N; ++c) {
+            value += r[c] * z[c];
+            magnitude += std::abs(r[c] * z[c]);
+        }
+        out[i] = value;
+        if (magnitude > 32.0 * std::abs(value)) {
+            index.push_back(i);
+            refine.push_back(offsets[i]);
+        }
+    }
+    if (index.empty()) return;
+    std::vector<double> values(index.size());
+    piece.precise_samples(coef, c0, refine.data(), static_cast<int32_t>(index.size()), values.data());
+    for (size_t k = 0; k < index.size(); ++k) out[index[k]] = values[k];
+}
+
+// the output row of an expression on a piece of a precise configuration: the row from the exact stamps, rounded once
+// (the binary64 output rows of a stiff configuration carry the condition of its solve)
+void precise_row_values(const FactoredPiece& piece, const double* coef, double c0, std::vector<double>& r) {
+    const auto row = piece.precise_row(coef, c0);
+    r.resize(row.size());
+    for (size_t c = 0; c < row.size(); ++c) r[c] = static_cast<double>(row[c]);
+}
+
+// whether an output row cancels at either end of a piece (the test of precise_values)
+bool cancels(const FactoredPiece& piece, const std::vector<double>& r) {
+    for (const auto* z : {piece.za.data(), piece.zb.data()}) {
+        double value = 0.0, magnitude = 0.0;
+        for (size_t c = 0; c < r.size(); ++c) {
+            value += r[c] * z[c];
+            magnitude += std::abs(r[c] * z[c]);
+        }
+        if (magnitude > 32.0 * std::abs(value)) return true;
+    }
+    return false;
+}
+} // namespace
+
 void SimResult::wave(const double* coef, double c0, bool include_events,
                      std::vector<double>& t_out, std::vector<double>& y_out) const {
     ExtrasScope extras_scope_(refine_moments(), refine_samples());
@@ -479,7 +529,8 @@ void SimResult::wave(const double* coef, double c0, bool include_events,
         std::vector<double> dur(ns), y_blk(ns);
         for (int32_t i = 0; i < ns; ++i) dur[i] = blk.t[i] - piece.ta;
         if (piece.precise && g_refine_samples) {
-            piece.precise_samples(coef, c0, dur.data(), ns, y_blk.data());
+            precise_row_values(piece, coef, c0, r);
+            precise_values(piece, coef, c0, r, dur.data(), blk.Z.ptr(), ns, y_blk.data());
         } else {
             eval_piece_row(piece, coef, c0, r);
             piece.output_values(r.data(), dur.data(), blk.Z.ptr(), ns, y_blk.data());
@@ -494,8 +545,12 @@ void SimResult::wave(const double* coef, double c0, bool include_events,
         double vals[2];
         for (const auto& piece : pieces) {
             if (piece->precise && g_refine_samples) {
-                vals[0] = piece->precise_boundary(coef, c0, false);
-                vals[1] = piece->precise_boundary(coef, c0, true);
+                precise_row_values(*piece, coef, c0, r);
+                durs[0] = 0.0;
+                durs[1] = piece->duration();
+                std::memcpy(st.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
+                std::memcpy(st.data() + N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
+                precise_values(*piece, coef, c0, r, durs, st.data(), 2, vals);
             } else {
                 eval_piece_row(*piece,coef, c0, r);
                 durs[0] = 0.0;
@@ -717,6 +772,8 @@ double SimResult::value(const double* coef, double c0, double t) const {
         throw PwlException(PWL_ERR_INPUT, "time out of recorded span");
     }
     // Several physical intervals may share a rounded time at the end of the span.
+    // a single value of a precise piece is read on its pair trajectory (the binary64 state carries the stepping's
+    // rounding); waveforms and peaks read it there only where the output cancels
     if (t == t1 && t != t0 && pieces.back()->precise && g_refine_samples)
         return pieces.back()->precise_boundary(coef, c0, true);
     size_t idx = pieces.size() - 1;
@@ -947,8 +1004,12 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
 
     for (const auto& piece : pieces) {
         if (piece->precise && g_refine_samples) [[unlikely]] {
-            precise_extrema(*piece, coef, c0, out);
-            continue;
+            // an output that cancels at an end of the piece: its extrema on the pair trajectory
+            precise_row_values(*piece, coef, c0, r);
+            if (cancels(*piece, r)) {
+                precise_extrema(*piece, coef, c0, out);
+                continue;
+            }
         }
         if (piece->sliding) {
             // the averaged output at the ends and at its stationary points along the segment's flow (python:
@@ -1349,7 +1410,7 @@ AuditResult SimResult::audit(double rtol) const {
     // Each diode contributes its conducting current or its blocking voltage
     // relative to the forward drop. The two audit passes share these readings.
     std::vector<double> openings, sampled;
-    // Pieces of the extended flow read the diode currents and voltages on their unrounded trajectory; binary64
+    // Pieces of the precise flow read the diode currents and voltages on their pair trajectory; binary64
     // stepping (also on tables from the exact stamps) reads them from its binary64 states, whose current readout
     // its configuration's criterion holds within the event tolerance (config.cpp dynamics)
     auto unrounded = [](const FactoredPiece& p) { return p.precise && p.precise->extended; };
@@ -1394,7 +1455,7 @@ AuditResult SimResult::audit(double rtol) const {
         for (int32_t j = 0; j < nd; ++j) if (a.key[nsw + j]) { any_on = true; break; }
         if (!any_on) continue;
         p->lin_many(a.Ydi, q_lin);
-        // the unrounded end of the piece: the extended flow's, or read on the trajectory from a binary64 start
+        // the pair end of the piece: the precise flow's, or read on the trajectory from a binary64 start
         std::unique_ptr<FactoredPiece::PreciseSampler> at_end;
         const std::vector<qreal>* end = nullptr;
         if (unrounded(*p)) {

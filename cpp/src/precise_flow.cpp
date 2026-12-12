@@ -1,4 +1,5 @@
 #include "pwlsim/precise_flow.hpp"
+#include "pwlsim/config.hpp"
 #include "pwlsim/segments.hpp"
 
 #include <algorithm>
@@ -100,11 +101,7 @@ bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
 // ---- pairs (hi, lo) of binary64 matrices: hi + lo with |lo| <= ulp(hi) / 2, built from the error-free
 // transformations (two-sum, the exact product by fused multiply-add); every operation is accurate to PAIR_UNIT
 // (pwlsim/precise.py, the same operations; its products split by Dekker instead of fused multiply-add)
-struct Pair {
-    Matrix hi, lo;
-    Pair() = default;
-    Pair(int32_t r, int32_t c) : hi(r, c, 0.0), lo(r, c, 0.0) {}
-};
+using Pair = PairMatrix;
 
 inline void two_sum(double a, double b, double& s, double& e) {
     s = a + b;
@@ -179,13 +176,7 @@ Pair pair_matmul(const Pair& a, const Pair& b, int32_t rows, int32_t inner) {
     return r;
 }
 
-Pair pair_rows(const Matrix& hi) {
-    Pair r;
-    r.hi = hi;
-    r.lo.resize(hi.rows, hi.cols);
-    std::fill(r.lo.data.begin(), r.lo.data.end(), 0.0);
-    return r;
-}
+Pair pair_rows(const Matrix& hi) { return PairMatrix(hi); }
 
 void pair_subtract(Pair& a, const Pair& b) {
     for (size_t i = 0; i < a.hi.data.size(); ++i)
@@ -346,7 +337,8 @@ double state_measure(const CompiledNet& net, const Matrix& error, const Matrix& 
 }
 
 bool physical_rows(const CompiledNet& net, const ConfigKey& key, const NormCons& cons, const Matrix& G,
-                   const Matrix& rhs, const std::vector<int32_t>& replaced, QMatrix& generator, QMatrix& output) {
+                   const Matrix& rhs, const std::vector<int32_t>& replaced, PairMatrix& generator,
+                   PairMatrix& output) {
     const int32_t n = net.n, N = net.N;
     Pair g;
     g.hi = G;
@@ -411,19 +403,19 @@ bool physical_rows(const CompiledNet& net, const ConfigKey& key, const NormCons&
             std::copy_n(derivative.lo.row(k), N, ab.lo.row(xs[k]));
         }
     }
-    generator = QMatrix(N, N);
-    for (int32_t i = 0; i < n; ++i)
-        for (int32_t c = 0; c < N; ++c) generator(i, c) = qreal(ab.hi(i, c)) + qreal(ab.lo(i, c));
-    output = wide(y);
+    generator = PairMatrix(N, N);
+    for (int32_t i = 0; i < n; ++i) {
+        std::copy_n(ab.hi.row(i), N, generator.hi.row(i));
+        std::copy_n(ab.lo.row(i), N, generator.lo.row(i));
+    }
+    output = std::move(y);
     return true;
 }
 
-std::vector<Matrix> physical_levels(const QMatrix& generator, int32_t n, double h, int32_t L, const ManifoldMap& map,
-                                    std::vector<QMatrix>* retained) {
-    const int32_t N = generator.cols;
-    Pair m = pair_of(generator);
+std::vector<PairMatrix> physical_levels(const PairMatrix& m, int32_t n, double h, int32_t top) {
+    const int32_t N = m.cols();
     Pair x(n, N);
-    const double step = std::ldexp(h, -L);
+    const double step = std::ldexp(h, -top);
     for (int32_t i = 0; i < n; ++i)
         for (int32_t c = 0; c < N; ++c) pair_times(m.hi(i, c), m.lo(i, c), step, x.hi(i, c), x.lo(i, c));
     Pair e = x, term = x;
@@ -436,25 +428,9 @@ std::vector<Matrix> physical_levels(const QMatrix& generator, int32_t n, double 
         }
         if (max_abs(term.hi) <= PAIR_UNIT * max_abs(e.hi)) break;
     }
-    std::vector<Matrix> levels(L + 1);
-    if (retained) retained->resize(L + 1);
-    for (int32_t l = L; l >= 0; --l) {
-        levels[l] = e.hi;
-        if (retained) {
-            auto& q = (*retained)[l];
-            q = wide(e);
-            if (map.valid) {
-                QMatrix Pq(map.P.rows, map.P.cols), Kq(map.K.rows, map.K.cols);
-                std::copy(map.P.data.begin(), map.P.data.end(), Pq.data.begin());
-                std::copy(map.K.data.begin(), map.K.data.end(), Kq.data.begin());
-                const auto left = product(Pq, product(Kq, q, Kq.rows), n);
-                for (size_t i = 0; i < q.data.size(); ++i) q.data[i] -= left.data[i];
-                auto w = product(q, Pq, n);
-                for (size_t i = 0; i < w.data.size(); ++i) w.data[i] += Pq.data[i];
-                const auto right = product(w, Kq, n);
-                for (size_t i = 0; i < q.data.size(); ++i) q.data[i] -= right.data[i];
-            }
-        }
+    std::vector<PairMatrix> levels(top + 1);
+    for (int32_t l = top; l >= 0; --l) {
+        levels[l] = e;
         if (l == 0) break;
         Pair square = pair_matmul(e, e, n, n);
         for (size_t i = 0; i < e.hi.data.size(); ++i) {
@@ -463,6 +439,129 @@ std::vector<Matrix> physical_levels(const QMatrix& generator, int32_t n, double 
         }
     }
     return levels;
+}
+
+PairMatrix pair_doubled(const PairMatrix& e) {
+    const int32_t n = e.rows();
+    Pair result = pair_matmul(e, e, n, n);
+    for (size_t i = 0; i < result.hi.data.size(); ++i) {
+        double th = e.hi.data[i], tl = e.lo.data[i];
+        pair_times(th, tl, 2.0, th, tl);
+        pair_add(result.hi.data[i], result.lo.data[i], th, tl, result.hi.data[i], result.lo.data[i]);
+    }
+    return result;
+}
+
+void pair_envelope(const CompiledNet& net, const double* z, double* out) {
+    const int32_t n = net.n, N = net.N;
+    double largest = 0.0;
+    for (int32_t k = 0; k < n; ++k)
+        if (net.w_diag[k] > 0) largest = std::max(largest, std::sqrt(net.w_diag[k]) * std::abs(z[k]));
+    for (int32_t i = 0; i < N; ++i) {
+        out[i] = std::abs(z[i]);
+        if (i < n && net.w_diag[i] > 0) out[i] = std::max(out[i], largest / std::sqrt(net.w_diag[i]));
+    }
+}
+
+void pair_project(const ManifoldMap& map, PairState& z) {
+    if (!map.valid) return;
+    const int32_t k = map.K.rows, N = map.K.cols;
+    std::vector<double> rh(k), rl(k), zero(std::max(N, k), 0.0);
+    for (int32_t r = 0; r < k; ++r) pair_dot(map.K.row(r), zero.data(), z.hi.data(), z.lo.data(), N, rh[r], rl[r]);
+    for (int32_t i = 0; i < map.P.rows; ++i) {
+        double sh, sl;
+        pair_dot(map.P.row(i), zero.data(), rh.data(), rl.data(), k, sh, sl);
+        pair_accumulate(z.hi[i], z.lo[i], -sh, -sl);
+    }
+}
+
+PairMatrix pair_projected_table(const PairMatrix& e, const ManifoldMap& map) {
+    if (!map.valid) return e;
+    const int32_t n = e.rows(), N = e.cols(), k = map.K.rows;
+    // E' = E - P (K[:, :n] E), then E'' = E' - (E'[:, :n] P + P) K
+    Matrix Kn(k, n, 0.0);
+    for (int32_t r = 0; r < k; ++r) std::copy_n(map.K.row(r), n, Kn.row(r));
+    Pair left = pair_matmul(pair_rows(map.P), pair_matmul(pair_rows(Kn), e, k, n), n, k);
+    Pair step = e;
+    pair_subtract(step, left);
+    Pair right = pair_matmul(step, pair_rows(map.P), n, n);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t c = 0; c < k; ++c)
+            pair_add(right.hi(i, c), right.lo(i, c), map.P(i, c), 0.0, right.hi(i, c), right.lo(i, c));
+    pair_subtract(step, pair_matmul(right, pair_rows(map.K), n, k));
+    (void)N;
+    return step;
+}
+
+std::vector<PairState> pair_series(const PairMatrix& M, int32_t n, double width, const PairState& z, int32_t count) {
+    const int32_t N = M.cols();
+    std::vector<PairState> terms;
+    terms.reserve(count + 1);
+    terms.push_back(z);
+    for (int32_t k = 1; k <= count; ++k) {
+        PairState t(N);
+        const auto& prev = terms.back();
+        for (int32_t i = 0; i < n; ++i) {
+            pair_dot(M.hi.row(i), M.lo.row(i), prev.hi.data(), prev.lo.data(), N, t.hi[i], t.lo[i]);
+            pair_scale(t.hi[i], t.lo[i], width);
+            pair_over(t.hi[i], t.lo[i], double(k));
+        }
+        terms.push_back(std::move(t));
+    }
+    return terms;
+}
+
+PairState pair_combine(const std::vector<PairState>& terms, double u) {
+    const int32_t K = static_cast<int32_t>(terms.size()) - 1, N = terms.front().size();
+    std::vector<double> ph(K + 1, 0.0), pl(K + 1, 0.0);
+    ph[0] = 1.0;
+    for (int32_t k = 1; k <= K; ++k) {
+        ph[k] = ph[k - 1];
+        pl[k] = pl[k - 1];
+        pair_scale(ph[k], pl[k], u);
+    }
+    PairState z(N);
+    for (int32_t c = 0; c < N; ++c) {
+        double s = 0.0, e = 0.0;
+        for (int32_t k = 0; k <= K; ++k) {
+            const double th = terms[k].hi[c], tl = terms[k].lo[c];
+            if (th == 0.0 && tl == 0.0) continue;
+            const DD p = two_prod(th, ph[k]);
+            const DD t = two_sum(s, p.hi);
+            s = t.hi;
+            e += t.lo + p.lo + (th * pl[k] + tl * ph[k]);
+        }
+        const DD r = two_sum(s, e);
+        z.hi[c] = r.hi;
+        z.lo[c] = r.lo;
+    }
+    return z;
+}
+
+PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::vector<int32_t>& path) {
+    const int32_t n = d.n, N = d.N, top = d.precise_top;
+    PairState state(z, N);
+    pair_project(d.proj, state);
+    // the step tables of d map any state onto the constraint manifold; the series from a state on it stays there
+    PairMatrix power = d.precise_E[0];
+    for (int64_t count = steps; count; count >>= 1) {
+        if (count & 1) pair_step(power, state);
+        if (count > 1) power = pair_doubled(power);
+    }
+    double fine = 0.0;
+    for (int32_t level : path) {
+        if (level > top) fine += std::ldexp(1.0, top - level);
+        else pair_step(d.precise_E[static_cast<size_t>(level)], state);
+    }
+    if (fine > 0.0) state = pair_combine(pair_series(*d.precise_M, n, std::ldexp(d.h, -top), state, 16), fine);
+    return state;
+}
+
+void pair_step(const PairMatrix& e, PairState& z) {
+    const int32_t n = e.rows();
+    std::vector<double> dh(n), dl(n);
+    pair_apply(e, z.hi.data(), z.lo.data(), dh.data(), dl.data());
+    for (int32_t i = 0; i < n; ++i) pair_accumulate(z.hi[i], z.lo[i], dh[i], dl[i]);
 }
 
 namespace {
@@ -612,17 +711,6 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
     return true;
 }
 
-void precise_step(const QMatrix& increment, QMatrix& states) {
-    const auto change = product(increment, states, increment.rows);
-    for (size_t i = 0; i < change.data.size(); ++i) states.data[i] += change.data[i];
-}
-
-QMatrix precise_doubled(const QMatrix& increment) {
-    auto result = product(increment, increment, increment.rows);
-    for (size_t i = 0; i < result.data.size(); ++i) result.data[i] += 2 * increment.data[i];
-    return result;
-}
-
 QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& start, double duration) {
     const int32_t n = generator.rows;
     QMatrix mean(n, n);
@@ -672,53 +760,11 @@ QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& star
                 mean(j, i) = mean(i, j);
             }
         }
-        step = precise_doubled(step);
+        auto doubled = product(step, step, step.rows);
+        for (size_t i = 0; i < doubled.data.size(); ++i) doubled.data[i] += 2 * step.data[i];
+        step = std::move(doubled);
     }
     return mean;
-}
-
-std::vector<Matrix> precise_levels(const QMatrix& generator, int32_t n, double h, int32_t L,
-                                   const ManifoldMap& map, std::vector<QMatrix>* retained) {
-    QMatrix x(n, generator.cols);
-    qreal scale = h;
-    for (int32_t l = 0; l < L; ++l) scale *= qreal(0.5);
-    for (size_t i = 0; i < x.data.size(); ++i) x.data[i] = generator.data[i] * scale;
-    QMatrix step = x, term = x;
-    for (int32_t k = 2; ; ++k) {
-        term = product(term, x, n);
-        bool changed = false;
-        for (size_t i = 0; i < step.data.size(); ++i) {
-            term.data[i] /= k;
-            const qreal old = step.data[i];
-            step.data[i] += term.data[i];
-            changed |= old != step.data[i];
-        }
-        if (!changed) break;
-    }
-    std::vector<Matrix> levels(L + 1);
-    if (retained) retained->resize(L + 1);
-    const QMatrix P = widen(map.P), K = widen(map.K);
-    for (int32_t l = L; l >= 0; --l) {
-        levels[l].resize(n, generator.cols);
-        std::transform(step.data.begin(), step.data.end(), levels[l].data.begin(),
-                       [](qreal x) { return static_cast<double>(x); });
-        if (retained) {
-            auto& e = (*retained)[l];
-            e = step;
-            if (map.valid) {
-                const auto left = product(P, product(K, e, K.rows), n);
-                for (size_t i = 0; i < e.data.size(); ++i) e.data[i] -= left.data[i];
-                auto w = product(e, P, n);
-                for (size_t i = 0; i < w.data.size(); ++i) w.data[i] += P.data[i];
-                const auto right = product(w, K, n);
-                for (size_t i = 0; i < e.data.size(); ++i) e.data[i] -= right.data[i];
-            }
-        }
-        if (l == 0) break;
-        auto square = product(step, step, n);
-        for (size_t i = 0; i < step.data.size(); ++i) step.data[i] = 2 * step.data[i] + square.data[i];
-    }
-    return levels;
 }
 
 } // namespace pwlsim

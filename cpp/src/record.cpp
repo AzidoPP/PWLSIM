@@ -1,5 +1,6 @@
 #include "pwlsim/record.hpp"
 #include "pwlsim/precise_flow.hpp"
+#include "pwlsim/pair.hpp"
 #include "pwlsim/timers.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/events.hpp"
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <tuple>
 
 namespace pwlsim {
 
@@ -564,42 +566,57 @@ std::vector<qreal> FactoredPiece::precise_row(const double* coef, double c0) con
 
 const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
     const auto& record = *piece_.precise;
+    const int32_t n = piece_.net->n;
+    auto wide = [](const PairState& z, std::vector<qreal>& out) {
+        out.resize(z.hi.size());
+        for (size_t i = 0; i < out.size(); ++i) out[i] = pair_wide(z.hi[i], z.lo[i]);
+    };
+    if (!ready_) {
+        map_ = manifold_map(piece_.alg->cons, n, piece_.net->m);
+        ready_ = true;
+    }
     if (offset <= 0.0) {
-        if (!piece_.alg->cons.valid) return record.start;
+        if (!map_.valid) return record.start;
         if (opening_.empty()) {
-            // A new configuration reads the right limit on its constraint manifold.
-            const auto map = manifold_map(piece_.alg->cons, piece_.net->n, piece_.net->m);
-            opening_ = record.start;
-            for (int32_t r = 0; r < map.K.rows; ++r) {
-                const qreal residual = std::inner_product(record.start.begin(), record.start.end(), map.K.row(r), qreal(0));
-                for (int32_t i = 0; i < map.P.rows; ++i) opening_[i] -= map.P(i, r) * residual;
-            }
+            // a new configuration reads the right limit on its constraint manifold
+            PairState z = record.start_pair;
+            pair_project(map_, z);
+            wide(z, opening_);
         }
         return opening_;
     }
     if (offset >= record.duration && !record.end.empty()) return record.end;
-    if (sample_.cols == 0) {
-        sample_.resize(piece_.net->N, 1);
+    if (powers_.empty()) {
         cached_ = piece_.dyn_weak.lock();
-        if (!cached_ || cached_->precise_M != record.M || cached_->h != piece_.h || cached_->L != record.depth) {
-            const auto map = manifold_map(piece_.alg->cons, piece_.net->n, piece_.net->m);
-            precise_levels(*record.M, piece_.net->n, piece_.h, record.depth, map, &restored_);
+        if (!cached_ || cached_->precise_M != record.pair_M || cached_->h != piece_.h ||
+            cached_->precise_top != record.top) {
+            restored_ = physical_levels(*record.pair_M, n, piece_.h, record.top);
+            for (auto& e : restored_) e = pair_projected_table(e, map_);
         }
+        const auto& levels = restored_.empty() ? cached_->precise_E : restored_;
+        powers_.push_back(levels[0]);
     }
-    const auto& levels = restored_.empty() ? cached_->precise_tables() : restored_;
-    sample_.data = record.start;
-    sample_dyadics(offset / piece_.h, record.depth, [&](int level) {
-        if (level >= 0) {
-            precise_step(levels[level], sample_);
+    const auto& levels = restored_.empty() ? cached_->precise_E : restored_;
+    // whole steps by doublings of the base step, the fraction by table steps down to the Taylor level and one point
+    // of the Taylor series below it (python: record._precise_sampler)
+    // the step tables map any state onto the constraint manifold; the series from a state on it stays there
+    PairState z = record.start_pair;
+    pair_project(map_, z);
+    double fine = 0.0;
+    sample_dyadics(offset / piece_.h, std::numeric_limits<int32_t>::max(), [&](int level) {
+        if (level > record.top) {
+            fine += std::ldexp(1.0, record.top - level);
+        } else if (level > 0) {
+            pair_step(levels[static_cast<size_t>(level)], z);
         } else {
-            // The whole steps share the powers of the same interval propagator.
             const size_t bit = static_cast<size_t>(-level);
-            while (powers_.size() < bit)
-                powers_.push_back(precise_doubled(powers_.empty() ? levels[0] : powers_.back()));
-            precise_step(powers_[bit - 1], sample_);
+            while (powers_.size() <= bit) powers_.push_back(pair_doubled(powers_.back()));
+            pair_step(powers_[bit], z);
         }
     });
-    return sample_.data;
+    if (fine > 0.0) z = pair_combine(pair_series(*record.pair_M, n, std::ldexp(piece_.h, -record.top), z, 16), fine);
+    wide(z, sample_);
+    return sample_;
 }
 
 double FactoredPiece::precise_boundary(const double* coef, double c0, bool at_end) const {
@@ -1333,8 +1350,8 @@ void Recorder::on_piece(
     const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
     double t_a, double t_b, const double* z_a, const double* z_b,
     const double* Zg_or_null, int32_t ksteps,
-    const std::vector<int32_t>& path, std::vector<qreal>&& precise_start,
-    const std::vector<qreal>& precise_end) {
+    const std::vector<int32_t>& path, PairState&& precise_start,
+    const PairState& precise_end) {
     int32_t cl = canonical_peaks ? (d->precise_M ? d->L : cache->options().levels) : 0;
     int32_t cc = canonical_peaks ? cache->options().chunk : 0;
     // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
@@ -1344,14 +1361,22 @@ void Recorder::on_piece(
     p->dyn_weak = d;
     if (d->precise_M) {
         p->precise = std::make_unique<FactoredPiece::PreciseRecord>();
-        p->precise->depth = d->L;
+        p->precise->top = d->precise_top;
         p->precise->extended = d->extended;
-        // binary64 stepping on tables from the exact stamps hands no unrounded ends: the piece reads its later states,
-        // the end included, on the unrounded trajectory from its binary64 start (python: record.piece)
-        p->precise->start = precise_start.empty() ? std::vector<qreal>(z_a, z_a + net->N) : std::move(precise_start);
-        p->precise->end = precise_end;
-        p->precise->M = d->precise_M;
-        p->precise->Y = d->precise_Y;
+        // binary64 stepping on tables from the exact stamps hands no pair ends: the piece reads its later states, the
+        // end included, on the pair trajectory from its binary64 start (python: record.piece)
+        auto& rec = *p->precise;
+        rec.start_pair = precise_start.empty() ? PairState(z_a, net->N) : std::move(precise_start);
+        rec.end_pair = precise_end;
+        auto wide = [](const PairState& z) {
+            std::vector<qreal> q(z.hi.size());
+            for (size_t i = 0; i < q.size(); ++i) q[i] = pair_wide(z.hi[i], z.lo[i]);
+            return q;
+        };
+        rec.start = wide(rec.start_pair);
+        rec.end = wide(rec.end_pair);
+        rec.pair_M = d->precise_M;
+        std::tie(rec.M, rec.Y) = d->wide_rows();
         qreal steps = ksteps;
         for (int32_t level : path) steps += std::ldexp(1.0, -level);
         p->precise->duration = static_cast<double>(steps * d->h);

@@ -61,11 +61,13 @@ public:
     double tb = 0.0;
     struct PreciseRecord {
         double duration;
-        int32_t depth;
-        std::vector<qreal> start, end;
-        std::shared_ptr<const QMatrix> M, Y;
+        int32_t top;                        // the Taylor level of the pair tables
+        PairState start_pair, end_pair;     // the pair states at the ends (end: empty where read on the trajectory)
+        std::vector<qreal> start, end;      // the same as extended scalars (exact; the moments)
+        std::shared_ptr<const PairMatrix> pair_M;   // the generator from the exact stamps
+        std::shared_ptr<const QMatrix> M, Y;        // generator and output rows as extended scalars (exact)
         QMatrix gramian;
-        bool extended = false;      // the state of the piece was carried unrounded (the extended flow)
+        bool extended = false;      // the state of the piece was carried as a pair (the precise flow)
     };
     std::unique_ptr<PreciseRecord> precise;
     class PreciseSampler {
@@ -77,9 +79,10 @@ public:
     private:
         const FactoredPiece& piece_;
         std::shared_ptr<const Dyn> cached_;
-        std::vector<QMatrix> restored_, powers_;
-        std::vector<qreal> opening_;
-        QMatrix sample_;
+        std::vector<PairMatrix> restored_, powers_;
+        ManifoldMap map_;
+        bool ready_ = false;
+        std::vector<qreal> opening_, sample_;
     };
     std::vector<qreal> precise_row(const double* coef, double c0) const;
     double precise_boundary(const double* coef, double c0, bool at_end) const;
@@ -241,8 +244,8 @@ public:
     void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
                   double t_a, double t_b, const double* z_a, const double* z_b,
                   const double* Zg_or_null, int32_t ksteps,
-                  const std::vector<int32_t>& path, std::vector<qreal>&& precise_start,
-                  const std::vector<qreal>& precise_end) override;
+                  const std::vector<int32_t>& path, PairState&& precise_start,
+                  const PairState& precise_end) override;
 
     void on_event(double t, bool is_gate, const std::shared_ptr<const Alg>& a_old,
                   const ConfigKey& key_old, const ConfigKey& key_new, const double* z,

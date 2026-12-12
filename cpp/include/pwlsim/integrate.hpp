@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pwlsim/pair.hpp"
+
 #include "pwlsim/config.hpp"
 #include "pwlsim/events.hpp"
 #include "pwlsim/generators.hpp"
@@ -113,7 +115,7 @@ struct IntervalState {
     std::vector<double> bracket_hi;
     std::vector<double> event_cap;
     bool has_event_cap = false;
-    std::vector<qreal> precise_endpoint;
+    PairState precise_endpoint;
     std::vector<double> rounded_endpoint;
 };
 
@@ -173,8 +175,8 @@ public:
     virtual void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
                           double t_a, double t_b, const double* z_a, const double* z_b,
                           const double* Zg_or_null, int32_t ksteps,
-                          const std::vector<int32_t>& path, std::vector<qreal>&& precise_start,
-                          const std::vector<qreal>& precise_end) = 0;
+                          const std::vector<int32_t>& path, PairState&& precise_start,
+                          const PairState& precise_end) = 0;
     virtual void on_event(double t, bool is_gate, const std::shared_ptr<const Alg>& a_old,
                           const ConfigKey& key_old, const ConfigKey& key_new, const double* z,
                           const int32_t* gv_old_or_null, const int32_t* gv_new,

@@ -634,7 +634,7 @@ def _bind_signatures(lib) -> None:
 
     lib.pwl_result_sample_grid.argtypes = [c_voidp, c_dptr, c_dptr]
     lib.pwl_result_sample_grid.restype = ctypes.c_int32
-    lib.pwl_result_precise_start.argtypes = [c_voidp, ctypes.c_int32, c_dptr, c_i32p]
+    lib.pwl_result_precise_start.argtypes = [c_voidp, ctypes.c_int32, c_dptr]
     lib.pwl_result_precise_start.restype = ctypes.c_int32
     lib.pwl_result_precise_durations.argtypes = [c_voidp, c_dptr]
     lib.pwl_result_precise_durations.restype = ctypes.c_int32
@@ -1734,18 +1734,12 @@ def _make_cpp_result_cls():
                     precise = precise_cache[laid]
                     pieces[-1].bind_precise(precise)
                     pieces[-1]._local_duration = durations[i]
-                    words = np.empty((N, 3), dtype=np.float64)
-                    exponents = np.empty(N, dtype=np.int32)
-                    rc = self._lib.pwl_result_precise_start(self._handle, i, words.ctypes.data_as(c_dptr),
-                                                            exponents.ctypes.data_as(c_i32p))
+                    # the pair start state (hi, lo) of the piece
+                    start = np.empty((2, N), dtype=np.float64)
+                    rc = self._lib.pwl_result_precise_start(self._handle, i, start.ctypes.data_as(c_dptr))
                     if rc != 0:
                         self._raise_res(rc)
-                    from decimal import Decimal, localcontext
-                    with localcontext() as context:
-                        context.prec = max(40, precise.precision)
-                        pieces[-1]._precise_start = np.array([
-                            sum(map(Decimal.from_float, row)) * (Decimal(2) ** int(exponent))
-                            for row, exponent in zip(words, exponents)], dtype=object)
+                    pieces[-1]._precise_start = start
                 if cls is _CppSlidingPiece:
                     pieces[-1].bind(self, i)
 

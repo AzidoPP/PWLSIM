@@ -14,6 +14,7 @@ from .constants import INF, FOURIER_RELATIVE_TOLERANCE, NEAR_IDEAL_NOISE_FACTOR,
 from .errors import PWLError
 from .kernels import near_ideal_knee
 from .kernels import dyadic_bits, expm_e, project_propagator
+from .precise import pair_decimal
 from .config import ConfigurationView, _Dyn, fill_chunk_powers
 
 
@@ -31,6 +32,28 @@ def _extrema_mesh(duration, eigenvalues):
         times.append(end)
         step = min(width, 2.0 * step)
     return np.asarray(times)
+
+
+def _precise_values(piece, algebraic, coefficients, constant, column, durations, states):
+    """Output values of a piece of a precise configuration: from its recorded binary64 states where the output row
+    does not cancel there (|terms| <= 32 |value|: the state's rounding reaches the value by at most 32 eps), on its
+    pair trajectory where it does (e.g. a current read across a small resistance from nearly equal node voltages).  The
+    row is the one from the exact stamps (rounded once): the binary64 output rows of a stiff configuration carry the
+    condition of its solve."""
+    row = piece.precise_row(coefficients, constant, column)[0]
+    values = states @ row
+    cancel = (np.abs(states) @ np.abs(row)) > 32 * np.abs(values)
+    if cancel.any():
+        values[cancel] = piece.precise_values(coefficients, constant, column, algebraic,
+                                              np.asarray(durations, dtype=float)[cancel])
+    return values
+
+
+def _cancels(piece, algebraic, coefficients, constant, column):
+    """Whether an output row cancels at either end of a piece (the test of _precise_values)."""
+    row = piece.precise_row(coefficients, constant, column)[0]
+    ends = np.array([piece.za, piece.zb])
+    return bool(((np.abs(ends) @ np.abs(row)) > 32 * np.abs(ends @ row)).any())
 
 
 def _precise_extrema(piece, algebraic, coefficients, constant, column, spectra):
@@ -313,7 +336,7 @@ class Result(object):
         s = 0.0
         for p in self.pieces:
             if hasattr(p, '_precise_outputs'):
-                r = p.precise_row(c, c0, ic)
+                r = p.precise_decimal_row(c, c0, ic)
             else:
                 r = c @ self._algs[p.aid].Y
                 r[ic] += c0
@@ -335,7 +358,7 @@ class Result(object):
         for p in self.pieces:
             Y = self._algs[p.aid].Y
             if hasattr(p, '_precise_outputs'):
-                ra, rb = p.precise_row(ca, a0, ic), p.precise_row(cb, b0, ic)
+                ra, rb = p.precise_decimal_row(ca, a0, ic), p.precise_decimal_row(cb, b0, ic)
             else:
                 ra = ca @ Y
                 ra[ic] += a0
@@ -414,7 +437,7 @@ class Result(object):
             ts.append(tt)
             piece = self.pieces[ip]
             if hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']:
-                ys.append(piece.precise_values(c, c0, ic, self._algs[aid], tt - piece.ta))
+                ys.append(_precise_values(piece, self._algs[aid], c, c0, ic, tt - piece.ta, Zs))
                 continue
             r = c @ self._algs[aid].Y
             r[ic] += c0
@@ -425,7 +448,8 @@ class Result(object):
             for p in self.pieces:
                 ts.append(np.array([p.ta, p.tb]))
                 if hasattr(p, '_precise_flow') and _record.EXTRAS['refine_samples']:
-                    ys.append(p.precise_values(c, c0, ic, self._algs[p.aid], (0., p._duration())))
+                    ys.append(_precise_values(p, self._algs[p.aid], c, c0, ic, (0., p._duration()),
+                                              np.array([p.za, p.zb])))
                     continue
                 r = c @ self._algs[p.aid].Y
                 r[ic] += c0
@@ -708,7 +732,8 @@ class Result(object):
         spectra = {}
         for piece in self.pieces:
             a = self._algs[piece.aid]
-            if hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']:
+            if (hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']
+                    and _cancels(piece, a, c, c0, ic)):
                 for t, value in _precise_extrema(piece, a, c, c0, ic, spectra):
                     if value < out['min']:
                         out['min'], out['t_min'] = value, float(piece.ta + t)
@@ -803,7 +828,7 @@ class Result(object):
 
         def physical(p, a, on, durations):
             flow = p._precise_flow
-            rows = np.where(on[:, None], flow.Ydi, flow.Ydv)
+            rows = np.where(on[None, :, None], flow.Ydi, flow.Ydv)
             return p.precise_samples(rows, a, durations)
 
         for ip, p in enumerate(self.pieces):
@@ -815,8 +840,8 @@ class Result(object):
             for a, share in parts:
                 onall = np.asarray(a.key[nsw:nsw + nd], dtype=bool)
                 precise = getattr(p, '_precise_flow', None)
-                # the extended flow's pieces are read on their unrounded trajectory; binary64 stepping (also on tables
-                # from the exact stamps) from its binary64 states, whose current readout its configuration's criterion
+                # the precise flow's pieces are read on their pair trajectory; binary64 stepping (also on tables from
+                # the exact stamps) from its binary64 states, whose current readout its configuration's criterion
                 # holds within the event tolerance (config.ConfigurationCache.arithmetic)
                 unrounded = precise is not None and getattr(p, '_precise_extended', False)
                 if unrounded:
@@ -826,7 +851,7 @@ class Result(object):
                     continue
                 on = onall & ~sel             # reverse charge: diodes without stored charge only
                 if share is None:
-                    q = p.lin(precise.Ydi if precise is not None else a.Ydi)
+                    q = p.lin(pair_decimal(precise.Ydi) if precise is not None else a.Ydi)
                 else:
                     q = (p.wq * share) @ (p.Zq @ a.Ydi.T)
                 rev = rev + np.where(on, np.maximum(-q, 0.0), 0.0)
@@ -911,6 +936,7 @@ class Result(object):
         c, c0 = self._coef(expr)
         piece = self.pieces[0] if which == 'start' else self.pieces[-1]
         if hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']:
+            # a single value is read on the pair trajectory (the binary64 state carries the stepping's rounding)
             dt = 0. if which == 'start' else piece._duration()
             return float(piece.precise_values(c, c0, self.observations.constant_column,
                                               self._algs[piece.aid], (dt,))[0])

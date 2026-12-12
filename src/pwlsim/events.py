@@ -1,12 +1,12 @@
 from .kernels import dyadic_bits, expm_e, near_ideal_knee
-from decimal import localcontext
 import math
 import numpy as np
 from .constants import (EV_DOFF, EV_IRR, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
-    EXTENDED_UNIT, NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
+    PAIR_UNIT, NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
     RESOLUTION_RELATIVE_TOLERANCE)
 from .errors import SingularConfigError
 from .lcp import LCP_CONSTRAINT_RTOL, violated_pairs
+from .precise import PairRows, pair_minus
 
 
 def _tolg(S, tolc, cap):
@@ -49,60 +49,203 @@ def _first_cross(G, TOL, armed, supp=None):
 
 class _Event(object):
     """state event found inside an interval"""
-    __slots__ = ('t', 'z', 'crossed', 'zlo', 'armed', 'dz', 'precise_z', 'precise_contact', 'bracketed_guard')
+    __slots__ = ('t', 'z', 'crossed', 'zlo', 'armed', 'dz', 'precise_z', 'precise_contact', 'bracketed_guard',
+                 'field_z', 'precise_dt')
+
+
+def _float_powers(u, count):
+    """Pair powers u^0 .. u^count of a binary64 u (2, count + 1), by exact products in binary64 scalars."""
+    hi, lo = [1.0], [0.0]
+    h, l = 1.0, 0.0
+    c = 134217729.0 * u
+    uh = c - (c - u)
+    ul = u - uh
+    for _ in range(count):
+        p = h * u
+        c = 134217729.0 * h
+        hh = c - (c - h)
+        hl = h - hh
+        e = ((hh * uh - p) + hh * ul + hl * uh) + hl * ul + l * u
+        h = p + e
+        l = e - (h - p)
+        hi.append(h)
+        lo.append(l)
+    return np.array([hi, lo])
+
+
+class _TaylorTile:
+    """A tile of the Taylor level of the precise flow (|M|_1 w <= TAYLOR_NORM_LIMIT / 4): the pair Taylor terms of
+    its state and the guard polynomials in its unit time u (0 <= u <= 1), read at the points j / grid of the grid
+    of level L inside it (grid = 2^(L - level))."""
+
+    def __init__(self, trajectory, left, level, L):
+        self.trajectory = trajectory
+        terms = trajectory.series(left, level).transpose(1, 2, 0)        # (2, N, K + 1)
+        self.count = terms.shape[2] - 1
+        self.states = PairRows(terms[0], terms[1])
+        flow = trajectory.flow
+        coef = flow.guards @ terms                                       # (2, nev, K + 1)
+        self.coef = coef
+        # pair rounding of the coefficients: the unit per product and sum over the size, per term, of the envelope of
+        # each term (the pair states mix their components, precise.PreciseFlow.envelope)
+        self.scale = (self.count + 1) * flow.size * PAIR_UNIT * (flow.guard_abs @ flow.envelope(terms[0]).sum(axis=1))
+        self.rows = PairRows(coef[0], coef[1])
+        self.grid = 1 << (L - level)
+
+    def state(self, j):
+        """Pair state at the grid point j."""
+        return self.states @ _float_powers(math.ldexp(j, -self._bits()), self.count)
+
+    def _bits(self):
+        return self.grid.bit_length() - 1
+
+    def first_crossing(self, rows, target, crossed_at):
+        """The first grid point j (1 .. grid) at which crossed_at(j) holds for a guard, searched where the guard
+        polynomials (rows: the guards that may cross, target: their crossing values) can reach their targets; None
+        where the bounds exclude every crossing of these guards inside the tile."""
+        K = self.count
+        c = self.coef[0][rows]
+        k = np.arange(K + 1, dtype=float)
+        # binary64 evaluation of a polynomial value (Horner, K + 1 terms), the low words left out, and the pair
+        # rounding of the coefficients themselves
+        error = (4 * (K + 2) * MACHINE_EPSILON * np.abs(c).sum(axis=1) + np.abs(self.coef[1][rows]).sum(axis=1)
+                 + self.scale[rows])
+        curvature = np.abs(c) @ (k * (k - 1))                            # max |g''| on [0, 1]
+        return self._search(c, curvature, error, target[rows], 0.0, 1.0, crossed_at)
+
+    def _search(self, c, curvature, error, target, a, b, crossed_at):
+        """The cells of [a, b] (65 binary64 values of the polynomials, the curvature bound between them, the
+        evaluation error) in time order: a cell where a polynomial can reach its target is searched in its own cells,
+        down to a width of 2^-26 or to where those polynomials stay within their evaluation error of the target;
+        there the grid points are read (crossed_at) after the most likely first crossing (_probe) and bisected."""
+        u = np.linspace(a, b, 65)
+        values = np.polynomial.polynomial.polyval(u, c.T)                # (rows, 65)
+        delta = (b - a) / 64
+        upper = np.maximum(values[:, :-1], values[:, 1:]) + (delta * delta / 8) * curvature[:, None] + error[:, None]
+        possible = upper >= target[:, None]
+        flat = (np.abs(values - target[:, None]) <= error[:, None]).all(axis=1)
+        bits = self._bits()
+        for index in np.flatnonzero(possible.any(axis=0)):
+            inside = possible[:, index]
+            x, y = u[index], u[index + 1]
+            if delta > 2.0 ** -26 and not flat[inside].any():
+                found = self._search(c[inside], curvature[inside], error[inside], target[inside], x, y, crossed_at)
+                if found is not None:
+                    return found
+                continue
+            lo = int(math.floor(math.ldexp(x, bits)))
+            hi = min(self.grid, max(lo + 1, int(math.ceil(math.ldexp(y, bits)))))
+            probe = self._probe(c[inside], target[inside], x, y)
+            if probe is not None and lo < probe < hi and crossed_at(probe):
+                hi = probe
+            elif crossed_at(hi):
+                if probe is not None and lo < probe < hi:
+                    lo = probe
+            else:
+                continue
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if crossed_at(mid):
+                    hi = mid
+                else:
+                    lo = mid
+            return hi
+        return None
+
+    def _probe(self, c, target, x, y):
+        """Grid point inside [x, y] where a guard polynomial is most likely to have crossed first: after its root
+        (Newton from the secant) where its value changes sign across the cell, else at its interior maximum
+        (Newton on the derivative); binary64 values.  None if neither applies."""
+        P = np.polynomial.polynomial
+        best = None
+        for row, goal in zip(c, target):
+            slope = P.polyder(row)
+            gx, gy = P.polyval(x, row) - goal, P.polyval(y, row) - goal
+            if gx < 0 <= gy:
+                u, f, df = x - gx * (y - x) / (gy - gx), row, slope
+            elif P.polyval(x, slope) > 0 > P.polyval(y, slope):
+                u, f, df = 0.5 * (x + y), slope, P.polyder(slope)
+                goal = 0.0
+            else:
+                continue
+            for _ in range(4):
+                d = P.polyval(u, df)
+                if d == 0:
+                    break
+                u = min(y, max(x, u - (P.polyval(u, f) - goal) / d))
+            best = u if best is None else min(best, u)
+        if best is None:
+            return None
+        return int(math.ceil(math.ldexp(best, self._bits())))
 
 
 def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, options,
                       scales, ops, grid, Jz, n, dtr):
-    """Walk the finite-time state and project each guard before rounding its value."""
+    """Guard scan of one interval of the precise flow on its pair states.  Tiles of the table levels (0 .. the
+    Taylor level F) are stepped on the pair tables and searched as the binary64 scan does: a crossing at a tile's
+    end or an interior maximum the bound of maximum_can_cross cannot exclude sends the search into both halves in
+    time order.  The opening block of the interval is read at the ends of its doubling tiles (0 .. h 2^-F, then
+    tiles doubling to the block end, all from the opening state in one product); a tile of the Taylor level is
+    resolved by its Taylor series (_TaylorTile): the crossing is located at the first point of the grid of level
+    L = d.L at which a guard has crossed."""
     L = d.L
+    flow = trajectory.flow
+    F = flow.top
     full = 1 << L
-    previous = trajectory.start
-    origin = previous
+    origin = trajectory.start
     path = []
     event = None
     z = z_a
     completed = 0
 
     current_guard = options.near_ideal & ((a.ev_kind == EV_DOFF) | (a.ev_kind == EV_IRR))
-    noise = _stiff_guard_roundoff(trajectory, d)
+    noise = _stiff_guard_roundoff(flow, d)
 
-    def sample(state):
-        g, derivative = trajectory.observe(state)
-        scale = trajectory.flow.guard_abs @ np.abs(np.asarray(state, dtype=float))
-        tolerance = event_tolerance(scale, tolc, cap)
-        return g, derivative, tolerance, noise * scale
+    # the arithmetic uncertainty of a guard value or slope read from a pair state: noise |row| envelope(z) (the state
+    # carries a few units of PAIR_UNIT of its largest energy-coordinate component in every component,
+    # precise.PreciseFlow.envelope)
+    slope_abs = flow.guard_slopes.abs
+
+    def sample(state, g=None, derivative=None):
+        """(guard values, their slopes, event tolerances, arithmetic uncertainty of the values and of the slopes)"""
+        if g is None:
+            g, derivative = trajectory.observe(state)
+        envelope = flow.envelope(state[0])
+        return (g, derivative, event_tolerance(flow.guard_abs @ np.abs(state[0]), tolc, cap),
+                noise * (flow.guard_abs @ envelope), noise * (slope_abs @ envelope))
 
     def crossing(g, tolerance):
         crossed = np.where(armed, g >= 0, g > UNARMED_THRESHOLD_FACTOR * tolerance)
         return crossed if supp is None else crossed & (armed | ~supp)
 
+    def arm(observation):
+        nonlocal armed
+        g, _, tolerance, uncertainty = observation[:4]
+        armed = armed | (g < -tolerance) | (current_guard & (g < -uncertainty))
+
     flow_bound = None
 
     def maximum_can_cross(state, observation, level, candidates):
         nonlocal flow_bound
-        flow = trajectory.flow
         if flow_bound is None:
-            # Each t in [0, h_l] is a sum of optional finer dyadic times
-            # and a residual at most h_L.
-            identity = np.eye(len(state))
-            envelope = np.empty(L + 1)
-            inflation = 1 + (len(state) + 2) * MACHINE_EPSILON
-            norm_m = np.linalg.norm(np.asarray(flow.M, dtype=float), 1) * inflation
-            envelope[L] = math.exp(math.ldexp(norm_m * d.h, -L))
-            for j in range(L, 0, -1):
+            # Each t in [0, h_l] is a sum of optional finer dyadic times and a residual at most h_F.
+            identity = np.eye(state.shape[1])
+            envelope = np.empty(F + 1)
+            inflation = 1 + (state.shape[1] + 2) * MACHINE_EPSILON
+            norm_m = np.abs(flow.generator.hi).sum(axis=0).max() * inflation
+            envelope[F] = math.exp(math.ldexp(norm_m * d.h, -F))
+            for j in range(F, 0, -1):
                 norm = np.linalg.norm(identity + d.E[j], 1) * inflation
                 envelope[j - 1] = envelope[j] * max(1., norm) * inflation
             flow_bound = envelope, norm_m, flow.guard_abs.max(axis=1)
         envelope, norm_m, row_norm = flow_bound
-        with localcontext() as context:
-            context.prec = flow.precision
-            field = flow.M @ state
-            curvature = float(sum(abs(flow.M @ field)))
-        g, slope, _, uncertainty = observation
+        field = np.zeros_like(state)
+        field[:, :n] = flow.generator @ state
+        curvature = float(np.abs((flow.generator @ field)[0]).sum())
+        g, slope, _, uncertainty = observation[:4]
         dt = math.ldexp(d.h, -level)
-        mag = np.abs(np.asarray(state, dtype=float)).sum()
-        arithmetic = (2 * len(state) + 2) * EXTENDED_UNIT
+        mag = np.abs(state[0]).sum()
+        arithmetic = (2 * state.shape[1] + 2) * PAIR_UNIT
         curvature += arithmetic * norm_m ** 2 * mag
         slope_error = arithmetic * row_norm * norm_m * mag
         # Taylor remainder uses z''(t) = exp(M t) M^2 z(0).
@@ -110,68 +253,163 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
                                         + .5 * dt * envelope[level] * curvature * row_norm)
         return (candidates & ~(upper < 0.)).any()
 
-    def search(left, left_sample, right, right_sample, level, tick):
-        nonlocal armed
-        gr, dr, tr, uncertainty = right_sample
-        crossed = crossing(gr, tr)
-        dl = left_sample[1]
-        # A guard rising at one end and falling at the other may cross and
-        # return before the right endpoint. Search the earlier half first.
-        maximum = (dl > 0) & (dr < 0)
+    def hump(left_sample, right_sample):
+        # a guard rising at the left end and falling at the right end beyond the arithmetic uncertainty of the slopes
+        maximum = (left_sample[1] > left_sample[4]) & (right_sample[1] < -right_sample[4])
         if supp is not None:
             maximum &= armed | ~supp
-        hump = (options.hump and maximum.any() and
-                maximum_can_cross(left, left_sample, level, maximum))
-        if (crossed.any() or hump) and level < L:
-            child = level + 1
-            mid = trajectory.step(left, child)
-            mid_sample = sample(mid)
-            found = search(left, left_sample, mid, mid_sample, child, tick)
+        return options.hump and maximum.any(), maximum
+
+    def make_event(left, right, right_sample, tick, level, tolerance=None):
+        ev = _Event()
+        crossed = crossing(right_sample[0], right_sample[2] if tolerance is None else tolerance)
+        ev.precise_z = right
+        ev.precise_dt = math.ldexp(d.h, -L)       # the grid step of the located crossing
+        ev.precise_contact = trajectory, d, left
+        hits = np.flatnonzero(crossed)
+        gl = sample(left)[0]
+        ev.bracketed_guard = (int(hits[0]) if len(hits) == 1 and gl[hits[0]] <= 0 <= right_sample[0][hits[0]]
+                              else None)
+        ev.z = right[0].copy()
+        ev.zlo = left[0].copy()
+        ev.dz = pair_minus(right, origin)[0]
+        ev.crossed = crossed
+        ev.armed = armed.copy()
+        return ev, tick + (full >> level)
+
+    def resolve(left, left_sample, tick):
+        """A tile of the Taylor level whose right end has crossed or whose interior maximum is not excluded: its
+        grid points are read with the event tolerances of the tile's left end (the band of the tile)."""
+        tile = _TaylorTile(trajectory, left, F, L)
+        relevant = np.ones(len(armed), dtype=bool) if supp is None else (armed | ~supp)
+        target = np.where(armed, 0.0, UNARMED_THRESHOLD_FACTOR * left_sample[2])
+        samples = {}
+
+        def crossed_at(j):
+            if j not in samples:
+                state = tile.state(j)
+                samples[j] = state, sample(state)
+            observation = samples[j][1]
+            return bool(crossing(observation[0], left_sample[2]).any())
+
+        j = tile.first_crossing(np.flatnonzero(relevant), target, crossed_at)
+        if j is None:
+            return None
+        right, right_sample = samples[j]
+        before = tile.state(j - 1) if j > 1 else left
+        arm(sample(before))
+        return make_event(before, right, right_sample, tick + (j - 1) * (full >> L), L, left_sample[2])
+
+    def search(left, left_sample, right, right_sample, level, tick):
+        crossed = crossing(right_sample[0], right_sample[2])
+        maybe, maximum = hump(left_sample, right_sample)
+        maybe = maybe and maximum_can_cross(left, left_sample, level, maximum)
+        if crossed.any() or maybe:
+            if level < F:
+                child = level + 1
+                mid, g, slope = trajectory.step_observe(left, child)
+                mid_sample = sample(mid, g, slope)
+                found = search(left, left_sample, mid, mid_sample, child, tick)
+                if found is not None:
+                    return found
+                return search(mid, mid_sample, right, right_sample, child, tick + (full >> child))
+            found = resolve(left, left_sample, tick)
             if found is not None:
                 return found
-            return search(mid, mid_sample, right, right_sample, child, tick + (full >> child))
-        if crossed.any():
-            ev = _Event()
-            ev.precise_z = right
-            ev.precise_contact = trajectory, d, left
-            hits = np.flatnonzero(crossed)
-            ev.bracketed_guard = (int(hits[0]) if len(hits) == 1 and left_sample[0][hits[0]] <= 0 <= gr[hits[0]]
-                                  else None)
-            ev.z = np.asarray(right, dtype=float)
-            ev.zlo = np.asarray(left, dtype=float)
-            ev.dz = np.asarray(right - origin, dtype=float)
-            ev.crossed = crossed
-            ev.armed = armed.copy()
-            return ev, tick + (full >> level)
-        armed = armed | (gr < -tr) | (current_guard & (gr < -uncertainty))
+            if crossed.any():
+                # the tile's end has crossed on the table step: its last grid point
+                arm(sample(left))
+                return make_event(left, right, right_sample, tick + (full >> level) - (full >> L), L)
+        arm(right_sample)
         return None
 
-    start_sample = sample(trajectory.opening)
+    def opening(base, base_sample, last):
+        """The doubling tiles of the opening block, 0 .. h 2^-F .. h 2^-last, read from the opening state at once;
+        returns (event, tick, state, sample) with the state at h 2^-last when no guard crosses."""
+        levels = list(range(F, last - 1, -1))
+        ends, g, slope = trajectory.steps_observe(base, levels)
+        envelope = flow.envelope(ends[0])
+        guard_spread, slope_spread = flow.guard_abs @ envelope, slope_abs @ envelope
+        tolerance = event_tolerance((flow.guard_abs @ np.abs(ends[0])).T, tolc, cap).T
+        left, left_sample, tick = base, base_sample, 0
+        for index, level in enumerate(levels):
+            right = ends[:, :, index]
+            right_sample = (g[:, index], slope[:, index], tolerance[:, index], noise * guard_spread[:, index],
+                            noise * slope_spread[:, index])
+            width = F if index == 0 else level + 1
+            found = search(left, left_sample, right, right_sample, width, tick)
+            if found is not None:
+                return found + (None, None)
+            tick += full >> width
+            left, left_sample = right, right_sample
+        return None, tick, left, left_sample
+
+    previous = trajectory.opening
+    start_sample = sample(previous)
     # Resolved forward conduction arms the current zero crossing even when its
     # two terminal voltages nearly cancel in the conducting branch equation.
     armed = armed | (current_guard & (start_sample[0] < -start_sample[3]))
     tail = dyadic_bits(rem / d.h, L) if rem else []
+    tick = 0
     for block in range(K + bool(tail)):
         is_full = block < K
-        levels = [0] if is_full else tail
-        if block == 0 and options.scan and levels:
-            first = levels[0]
-            # The first block opens on a change of configuration. Resolve its
-            # exponential layer with steps doubling away from the opening.
-            levels = [L] + list(range(L, first, -1)) + levels[1:]
+        levels = [0] if is_full else list(tail)
         tick = 0
+        if block == 0 and options.scan and levels and levels[0] <= F:
+            # the first block opens on a change of configuration: its exponential layer is read on tiles doubling
+            # away from the opening
+            event, tick, right, right_sample = opening(previous, start_sample, levels[0])
+            if event is not None:
+                break
+            previous, start_sample = right, right_sample
+            levels = levels[1:]
         for level in levels:
-            right = trajectory.step(previous, level)
-            right_sample = sample(right)
+            if level > F:
+                # the remainder below the Taylor level: one Taylor tile read at its grid point
+                break
+            right, g, slope = trajectory.step_observe(previous, level)
+            right_sample = sample(right, g, slope)
             found = search(previous, start_sample, right, right_sample, level, tick)
             if found is not None:
                 event, tick = found
                 break
             previous, start_sample = right, right_sample
             tick += full >> level
+        else:
+            level = None
+        if event is None and level is not None and level > F:
+            # the bits below the Taylor level: their sum is one point of the grid of a Taylor tile
+            fine = sum(1 << (L - l) for l in levels if l > F)
+            tile = _TaylorTile(trajectory, previous, F, L)
+            j = fine >> 0
+            # every point up to the remainder is searched like a crossing inside the tile
+            relevant = np.ones(len(armed), dtype=bool) if supp is None else (armed | ~supp)
+            target = np.where(armed, 0.0, UNARMED_THRESHOLD_FACTOR * start_sample[2])
+            samples = {}
+
+            def crossed_at(i):
+                if i not in samples:
+                    state = tile.state(i)
+                    samples[i] = state, sample(state)
+                return bool(crossing(samples[i][1][0], start_sample[2]).any())
+
+            hit = tile.first_crossing(np.flatnonzero(relevant), target, crossed_at)
+            if hit is not None and hit <= j:
+                right, right_sample = samples[hit]
+                before = tile.state(hit - 1) if hit > 1 else previous
+                arm(sample(before))
+                event, _ = make_event(before, right, right_sample, tick, L, start_sample[2])
+                tick += (hit - 1) * (full >> L)
+                tick += full >> L
+                break
+            right = tile.state(j) if j not in samples else samples[j][0]
+            right_sample = sample(right)
+            arm(right_sample)
+            previous, start_sample = right, right_sample
+            tick += j * (full >> L)
         if event is not None:
             break
-        z = np.asarray(previous, dtype=float)
+        z = previous[0].copy()
         if is_full:
             completed += 1
             if dtr:
@@ -184,7 +422,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
                 Jz = Jz + d.E[0] @ Jz
     if event is not None or tail:
         path = [level for level in range(L + 1) if tick & (full >> level)]
-    dz = np.asarray(previous - origin, dtype=float)
+    dz = pair_minus(previous, origin)[0]
     return event, path, armed, Jz, completed, z, dz, previous if event is None else event.precise_z
 
 
@@ -535,46 +773,62 @@ first_crossing = _first_cross
 event_tolerance = _tolg
 
 
-def _stiff_guard_roundoff(trajectory, d):
-    # the unit of the extended arithmetic of both backends (precise.EXTENDED_UNIT)
-    return len(trajectory.start) * EXTENDED_UNIT * max(1., d.normM * d.h, d.L)
+def _stiff_guard_roundoff(flow, d):
+    # the pair unit of the precise flow (precise.PAIR_UNIT), over the products and steps that made a state
+    return flow.size * PAIR_UNIT * max(1., d.normM * d.h, d.L)
 
 
 def _unresolved_precise_contacts(crossing, limit):
-    """Test the height of a candidate contact along its unrounded local trajectory."""
+    """Test the height of a candidate contact along its pair trajectory: a guard that crossed within its arithmetic
+    uncertainty and does not rise beyond it before it turns (inside the Taylor tile from the crossing by its
+    polynomial, then on tiles doubling up to `limit`) is a contact."""
     trajectory, d, left = crossing.precise_contact
+    flow = trajectory.flow
     z = crossing.precise_z
     g0, slope0 = trajectory.observe(z)
-    h, depth = d.h, d.L
-    # Error in the finest exponential is amplified by its repeated squarings.
-    # Count those doublings and the row products in the arithmetic that made z.
-    factor = _stiff_guard_roundoff(trajectory, d)
-    scale = np.asarray(abs(trajectory.flow.guards) @ abs(z), dtype=float)
-    uncertainty = factor * scale
+    h, top = d.h, flow.top
+    factor = _stiff_guard_roundoff(flow, d)
+    uncertainty = factor * (flow.guard_abs @ flow.envelope(z[0]))
+    fine = math.ldexp(h, -d.L)
 
     def peak_exceeds(i, lo, level):
-        for fine in range(level + 1, depth + 1):
-            mid = trajectory.step(lo, fine)
+        for finer in range(level + 1, top + 1):
+            mid = trajectory.step(lo, finer)
             value, slope = trajectory.observe(mid)
             if value[i] > uncertainty[i]:
                 return True
             if slope[i] > 0.:
                 lo = mid
-        return False
+        tile = _TaylorTile(trajectory, lo, top, d.L)
+        c = tile.coef[0][i]
+        u = np.linspace(0.0, 1.0, 65)
+        return bool(np.polynomial.polynomial.polyval(u, c).max() > uncertainty[i])
 
     for i in np.flatnonzero(crossing.crossed & (g0 <= uncertainty)):
         if slope0[i] <= 0.:
-            # The crossing bracket is already one finest tile. Its left
+            # The crossing bracket is one tile of the finest grid. Its left
             # tangent bounds the unresolved height at a turning point inside.
             gl, dl = trajectory.observe(left)
-            if max(g0[i], gl[i] + max(0., dl[i]) * math.ldexp(h, -depth)) <= uncertainty[i]:
+            if max(g0[i], gl[i] + max(0., dl[i]) * fine) <= uncertainty[i]:
                 yield i
             continue
-        prev = z
-        # From the crossing examine a finest step, then double the elapsed
-        # range. A rising guard beyond its band establishes a real excursion.
-        elapsed = 0.
-        for level in [depth] + list(range(depth, 0, -1)):
+        # inside the Taylor tile that starts at the crossing, then on tiles doubling away from it: a rising guard
+        # beyond its band establishes a real excursion
+        tile = _TaylorTile(trajectory, z, top, d.L)
+        c = tile.coef[0][i]
+        width = math.ldexp(h, -top)
+        span = min(1.0, limit / width) if width > 0 else 1.0
+        u = np.linspace(0.0, span, 65)
+        values = np.polynomial.polynomial.polyval(u, c)
+        if values.max() > uncertainty[i]:
+            continue
+        slopes = np.polynomial.polynomial.polyval(u, np.polynomial.polynomial.polyder(c))
+        if (slopes <= 0.).any() or span < 1.0:
+            yield i
+            continue
+        prev = tile.state(tile.grid)
+        elapsed = width
+        for level in range(top, 0, -1):
             step = math.ldexp(h, -level)
             if elapsed + step > limit:
                 break

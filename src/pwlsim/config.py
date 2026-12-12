@@ -3,7 +3,7 @@ from .constants import (EV_DON, EV_QOFF, EV_DOFF, EV_IRR, EV_CQUP, EV_CQDN, EV_T
 import collections
 import math
 import numpy as np
-from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSILON, PAIR_UNIT, EXTENDED_UNIT
+from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSILON, PAIR_UNIT
 from .errors import SingularConfigError
 from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
 from .kernels import (
@@ -22,7 +22,7 @@ class _Alg(object):
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
                  'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff', 'trigger_rows',
-                 'decision_flow')
+                 'decision_flow', 'field')
 
     def manifold(self):
         """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
@@ -81,6 +81,7 @@ def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
     a = _Alg()
     a.key, a.id, a.rcond, a.dyn = key, uid, rcond, None
     a.decision_flow = None
+    a.field = False                         # ConfigurationCache.field_generator: not decided yet
     a.moff = net.moff                       # key position of the first mode block
     a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
     (a.M, a.A, a.Y, a.Ydi, a.Ydv, a.Ydi_abs, a.Ydv_abs, a.d_sens, a.seg_u) = state_space_rows(
@@ -203,10 +204,10 @@ _DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1', 'pst')
 # per-configuration dynamic data (exponentials)
 # =============================================================================================
 class _Dyn(object):
-    # precise: the extended flow (state carried in extended precision), None for binary64 stepping; physical: the
-    # generator and output rows from the exact stamps (the extended flow's, or those of binary64 stepping on tables
-    # from the exact stamps), None where the tables come from the binary64 generator; error: relative error per base
-    # step of the propagated state in the arithmetic used
+    # precise: the precise flow (the state carried as a pair), None for binary64 stepping; physical: the generator,
+    # output rows and pair tables from the exact stamps (precise.PreciseFlow: the precise flow's, or those of binary64
+    # stepping on tables from the exact stamps), None where the tables come from the binary64 generator; error:
+    # relative error per base step of the propagated state in the arithmetic used
     __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho', 'precise', 'physical', 'error',
                  'setting')
 
@@ -640,6 +641,18 @@ class ConfigurationCache:
             stats['t_alg'] += now() - t0
         return a
 
+    def field_generator(self, a):
+        """The generator from the exact stamps (precise.PairRows of its state rows) of a stiff configuration, eps |M|_1 h
+        above the event tolerance with its own base step h, None for any other: the vector field of the instantaneous
+        solver's verdicts at a crossing is read in pair arithmetic for a stiff configuration (the rounding of its
+        binary64 generator and of a binary64 state, carried through it, reaches the surviving modes by eps |M| |z|).
+        Decided a priori from the configuration, the same whether it is propagated or only evaluated."""
+        if a.field is False:
+            stiff = (self.arithmetic_setting() != 'fast' and
+                     MACHINE_EPSILON * np.abs(a.M).sum(axis=0).max() * self.base_step(a) > EVENT_RELATIVE_TOLERANCE)
+            a.field = a.precise_flow(self.network).generator if stiff else None
+        return a.field
+
     def dynamics(self, a):
         d = a.dyn
         setting = self.arithmetic_setting()
@@ -702,15 +715,16 @@ class ConfigurationCache:
         physical     above both: tables from the generator of the exact resistor stamps (precise.physical_rows) in
                      pair arithmetic, rounded once per level, binary64 stepping; error PAIR_UNIT |M|_1 h (the pair
                      rounding of generator and doubling chain, propagated like eps |M|_1 h in binary64);
-        extended     in a configuration with eps |M|_1 h above the tolerance, a diode current read from capacitive
+        precise      in a configuration with eps |M|_1 h above the tolerance, a diode current read from capacitive
                      states with eps h sum |c_k| / C_k above it (precise.current_guard_rate: a conducting diode's, or
                      the current an off diode of finite r_on starts with at its turn-on, which can fall inside a fast
-                     transient of this configuration): a binary64 state cannot carry it; the state is carried
-                     unrounded (d.precise) on pair tables to level s + 53, error (PAIR_UNIT + EXTENDED_UNIT) |M|_1 h.
+                     transient of this configuration): a binary64 state cannot carry it; the state is carried as a
+                     pair (d.precise: the precise flow on the same pair tables, events located on the grid of level
+                     s + 53), error PAIR_UNIT (|M|_1 h + 1).
         Every decision is an a-priori function of the configuration, not of a measured rounding: both backends, a
         mirror image and rescaled units take the same arithmetic.  Simulator.precision: 'required' as above;
         'fast' binary64 tables only, error the larger of eps |M|_1 h and eps h sum |c_k| / C_k of the currents above;
-        'full' the extended flow wherever eps |M|_1 h exceeds the tolerance, tables from the exact stamps elsewhere."""
+        'full' the precise flow wherever eps |M|_1 h exceeds the tolerance, tables from the exact stamps elsewhere."""
         net = self.network
         h, nrm, L, M = d.h, d.normM, d.L, a.M
         manifold = a.manifold()
@@ -744,24 +758,25 @@ class ConfigurationCache:
             raise SingularConfigError('singular configuration [%s] in the solve from the exact resistor stamps'
                                       % net.describe_key(a.key))
         n = net.n
-        if extended:
-            # every level in pair arithmetic, to s + 53 (the extended flow resolves a guard's excursion on that grid)
-            d.L = max(L, s + 53)
-            levels = precise.physical_levels(rows[0], n, h, d.L)
-            tables = np.zeros((d.L + 1, net.N, net.N))
-            for j, level in enumerate(levels):
-                tables[j, :n] = level[0]
-            d.precise = d.physical = precise.PreciseFlow(net, a, rows, levels, h)
-            return project_propagator(tables, manifold, 1.0), (PAIR_UNIT + EXTENDED_UNIT) * nrm * h
-        # the levels 0 .. s + 2 in pair arithmetic; at a finer level l the generator's rounding contributes
-        # eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve
+        # the pair tables: levels 0 .. s + 2 (the Taylor level, |M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) in pair
+        # arithmetic, rounded once per level for binary64 stepping; at a finer level l the generator's rounding
+        # contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve there
         top = min(L, s + 2)
         levels = precise.physical_levels(rows[0], n, h, top)
-        tables = self.levels(M, h, L, self.limits.algebraic_mb * 2**20)
+        if extended:
+            # the precise flow locates a crossing on the grid of level s + 53: the state at its points is a sum of
+            # table steps and one Taylor series below the Taylor level (2^-53 of its tile)
+            d.L = max(L, s + 53)
+        tables = self.levels(M, h, d.L, self.limits.algebraic_mb * 2**20)
         for j, level in enumerate(levels):
             tables[j, :n] = level[0]
-        levels += [(tables[j, :n].copy(), np.zeros_like(tables[j, :n])) for j in range(top + 1, L + 1)]
-        d.physical = precise.PreciseFlow(net, a, rows, levels, h)
+        flow = precise.PreciseFlow(net, a, rows, levels, h)
+        d.physical = flow
+        if extended:
+            d.precise = flow
+            # the tables' pair rounding as for binary64 stepping on them, and the pair rounding of the stepped state
+            # (relative PAIR_UNIT per step)
+            return project_propagator(tables, manifold, 1.0), PAIR_UNIT * (nrm * h + 1.0)
         return project_propagator(tables, manifold, 1.0), PAIR_UNIT * nrm * h
 
     def powers(self, d, kc, a=None):

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pwlsim/pair.hpp"
+
 #include "pwlsim/config.hpp"
 #include "pwlsim/lcp.hpp"
 #include "pwlsim/mna.hpp"
@@ -16,10 +18,12 @@ namespace pwlsim {
 // ahead of the start is a later instant); active = active elements (non-uniqueness checks); jump_ok = the strict
 // projection test of the current run (set by run_core); lcp_stats = the run's solver counters
 struct ResolutionPolicy {
-    const std::vector<qreal>* precise_z = nullptr;
+    const PairState* precise_z = nullptr;
     const std::vector<int32_t>* root_diodes = nullptr;
     const ConfigKey* contact_key = nullptr;    // incoming configuration of a bracketed single guard
     const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
+    const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
+    double precise_dt = 0.0;               // the time resolution of a precise crossing
     bool allow_jump = false;
     bool exact = false;
     bool active = false;
@@ -35,43 +39,102 @@ struct EventCrossing {
     std::vector<uint8_t> armed;
     std::vector<int32_t> path_hi;
     int32_t bracketed_guard = -1;
-    std::vector<qreal> precise_z;
-    std::vector<qreal> precise_zlo;
+    PairState precise_z;
+    PairState precise_zlo;
+    PairState field_z;      // binary64 stepping on tables from the exact stamps: the pair state at the crossing
+    double precise_dt = 0.0;    // the precise flow: the grid step of the located crossing
 };
 
+// A state of the precise flow (pair) with its guard values, their time derivatives, the summed absolute terms of
+// the guard values and the event tolerances.
 struct PreciseGuardPoint {
-    std::vector<qreal> z;
+    PairState z;
     std::vector<double> value, slope, scale, tolerance;
+    // |guard| and |slope| rows times the pair spread of the state (pair_envelope): the arithmetic uncertainty of the
+    // values and slopes in units of the noise factor
+    std::vector<double> spread, slope_spread;
 };
 
-class PreciseGuardSearch {
+// The precise flow of one configuration (python: precise.PreciseFlow / precise._Trajectory): the oriented guard rows
+// from the generator of the exact stamps (pairs) and their time derivatives, pair-state table steps down to the
+// Taylor level (dyn.precise_top, |M|_1 h 2^-top <= TAYLOR_NORM_LIMIT / 4) and the Taylor series of the generator
+// inside a tile of that level; states are kept on the constraint manifold.
+class PreciseFlow {
 public:
-    PreciseGuardSearch(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
-                       const std::vector<TriggerDef>& triggers, bool near_ideal,
-                       const double* tolc, const double* cap);
-    PreciseGuardPoint opening_point(std::vector<qreal> z) const;
-    PreciseGuardPoint point(std::vector<qreal> z) const;
-    void unresolved(const EventCrossing& event, double limit, std::vector<int32_t>& contacts) const;
-    bool interval(int32_t level, bool scan_left, bool hump, const uint8_t* suppressed,
-                  std::vector<uint8_t>& armed, PreciseGuardPoint& left,
-                  std::vector<int32_t>& path, EventCrossing& event) const;
+    PreciseFlow(const CompiledNet& net, const Alg& alg, const Dyn& dyn, const std::vector<TriggerDef>& triggers);
+    // Taylor terms beyond this are below the pair unit on a tile of the Taylor level (16^-17 / 17! < 2^-110)
+    static constexpr int32_t SERIES_TERMS = 16;
+    void project(PairState& z) const;
+    PairState step(PairState z, int32_t level) const;
+    // the state after the dyadic steps of levels (largest first): table steps to the Taylor level, below it one
+    // point of the Taylor series of its tile
+    PairState advance(PairState z, const std::vector<int32_t>& levels) const;
+    // Taylor terms T_k = (M w)^k z / k!, w = h 2^-level
+    std::vector<PairState> series(const PairState& z, int32_t level) const;
+    // sum_k T_k u^k (projected)
+    PairState combine(const std::vector<PairState>& terms, double u) const;
+    void observe(const PairState& z, double* value, double* slope, double* scale) const;
+    // |guard| and |slope| rows times the pair spread of a state (pair_envelope)
+    void spread(const PairState& z, double* guard, double* slope) const;
+    const CompiledNet& net() const noexcept { return net_; }
+    int32_t top() const noexcept { return dyn_.precise_top; }
+    int32_t guard_count() const noexcept { return guards_.rows(); }
+    const PairMatrix& guards() const noexcept { return guards_; }
+    const Matrix& guard_abs() const noexcept { return guard_abs_; }
+    const Dyn& dyn() const noexcept { return dyn_; }
+    int32_t size() const noexcept { return N_; }
 private:
-    PreciseGuardPoint advance(const std::vector<qreal>& state, int32_t level) const;
-    void prepare_flow_bounds() const;
-    bool maximum_can_cross(const PreciseGuardPoint& left, const PreciseGuardPoint& right,
-                           int32_t level, const uint8_t* suppressed,
-                           const std::vector<uint8_t>& armed) const;
-    mutable std::vector<double> flow_bound_;
-    mutable double generator_norm_ = 0.;
-    double arithmetic_unit_ = 0.;
     const Dyn& dyn_;
-    QMatrix guards_, slopes_;
-    std::vector<std::vector<int32_t>> guard_columns_, slope_columns_;
-    std::vector<uint8_t> current_guard_;
-    double guard_roundoff_ = 0;
+    int32_t n_, N_;
+    PairMatrix guards_, slopes_;
+    const CompiledNet& net_;
+    Matrix guard_abs_, slope_abs_;
+};
+
+// Pair arithmetic error of a guard value of the precise flow per unit of its summed absolute terms (python:
+// events._stiff_guard_roundoff)
+double precise_guard_roundoff(const PreciseFlow& flow);
+
+// The guard scan of one interval of the precise flow (python: events.scan_stiff_guards).  Blocks are full base
+// steps (levels {0}) or the remainder (its dyadic bits); the first block of an interval opens on doubling tiles.
+class PreciseScan {
+public:
+    PreciseScan(const PreciseFlow& flow, const Alg& alg, bool near_ideal, bool hump, const double* tolc,
+                const double* cap, const uint8_t* suppressed, std::vector<uint8_t>& armed, int32_t L);
+    PreciseGuardPoint sample(PairState z) const;
+    void open(PreciseGuardPoint start);
+    // one block from the current state; path: the levels of the tiles passed in this block (and of the event tile);
+    // true on a state event (event filled, the current state its right end)
+    bool block(const std::vector<int32_t>& levels, bool opening, std::vector<int32_t>& path, EventCrossing& event);
+    const PreciseGuardPoint& current() const noexcept { return previous_; }
+private:
+    bool search(const PreciseGuardPoint& left, const PreciseGuardPoint& right, int32_t level,
+                std::vector<int32_t>& path, EventCrossing& event);
+    bool resolve(const PreciseGuardPoint& left, std::vector<int32_t>& path, EventCrossing& event,
+                 int64_t limit, PreciseGuardPoint* end);
+    bool maximum_can_cross(const PreciseGuardPoint& left, int32_t level, const std::vector<uint8_t>& maximum) const;
+    void crossing(const PreciseGuardPoint& p, std::vector<uint8_t>& crossed) const;
+    void arm(const PreciseGuardPoint& p);
+    void make_event(const PreciseGuardPoint& left, const PreciseGuardPoint& right, EventCrossing& event) const;
+    const PreciseFlow& flow_;
+    const Alg& alg_;
+    bool hump_;
     const double* tolc_;
     const double* cap_;
+    const uint8_t* supp_;
+    std::vector<uint8_t>& armed_;
+    std::vector<uint8_t> current_guard_;
+    int32_t L_;
+    double noise_;
+    PreciseGuardPoint previous_;
+    mutable std::vector<double> envelope_;
+    mutable double norm_m_ = 0.0;
 };
+
+// Contacts of a precise crossing: guards that crossed within their arithmetic uncertainty and do not rise beyond it
+// before they turn (python: events._unresolved_precise_contacts)
+void precise_contacts(const PreciseFlow& flow, const EventCrossing& event, double limit,
+                      std::vector<int32_t>& contacts);
 
 enum class SearchMode : int32_t {
     Plain = 0,

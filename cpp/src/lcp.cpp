@@ -1,6 +1,7 @@
 // The configuration at an instant: one complementarity solver.  python: src/pwlsim/lcp.py (the
 // module docstring there states the formulation; this file follows it rule by rule, in the same order).
 #include "pwlsim/lcp.hpp"
+#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/pyfmt.hpp"
@@ -154,35 +155,43 @@ struct Cycle {
     ConfigKey singular;
 };
 
-// The unrounded incoming state and the candidate's physical rows determine its right-hand signs.
-void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const QMatrix& M, const QMatrix& Y,
+// The pair incoming state and the candidate's rows from the exact stamps (pairs) determine its right-hand signs
+// (python: lcp._physical_verdicts).
+void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const PairMatrix& M, const PairMatrix& Y,
                        Evaluation& ev) {
     const auto& net = *problem.net;
-    const int32_t N = net.N, nd = net.nd;
+    const int32_t N = net.N, nd = net.nd, n = net.n;
     const auto& state = *problem.precise_z;
     const auto* roots = problem.root_diodes;
     ev.sign.assign(nd, 0);
     ev.level.assign(nd, N + 1);
     ev.exit.assign(nd, INF);
-    std::vector<qreal> field = state, envelope(N);
-    for (int32_t i = 0; i < N; ++i) envelope[i] = qabs(state[i]);
-    QMatrix rows(nd, N);
+    // the pair state carries a few units of PAIR_UNIT of its largest energy-coordinate component in every component
+    // (the step tables mix the components; pair_envelope), and every product adds PAIR_UNIT per term: the arithmetic
+    // band of a basic variable at Lie level k is 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z) (python:
+    // lcp._physical_verdicts)
+    PairState field = state;
+    std::vector<double> envelope(N);
+    pair_envelope(net, state.hi.data(), envelope.data());
+    PairMatrix rows(nd, N);
     for (int32_t j = 0; j < nd; ++j) {
         const int32_t sw = net.nsw + j;
         const bool on = key[sw] != 0;
-        const qreal* y = Y.row(on ? net.swl_irow[sw] : net.swl_vrow[sw]);
-        for (int32_t i = 0; i < N; ++i) rows(j, i) = on ? y[i] : -y[i];
-        if (!on) rows(j, net.n + net.ic) += net.d_vf[j];
-        if (on && net.d_xq[j] >= 0 && state[net.d_xq[j]] > (problem.viq ? CIRCUIT_SCALE_FLOOR * problem.viq[2] : 0)) {
+        const int32_t r = on ? net.swl_irow[sw] : net.swl_vrow[sw];
+        for (int32_t i = 0; i < N; ++i) {
+            rows.hi(j, i) = on ? Y.hi(r, i) : -Y.hi(r, i);
+            rows.lo(j, i) = on ? Y.lo(r, i) : -Y.lo(r, i);
+        }
+        if (!on) pair_accumulate(rows.hi(j, n + net.ic), rows.lo(j, n + net.ic), net.d_vf[j], 0.0);
+        if (on && net.d_xq[j] >= 0 &&
+            state.hi[net.d_xq[j]] > (problem.viq ? CIRCUIT_SCALE_FLOOR * problem.viq[2] : 0)) {
             ev.sign[j] = 1;
             ev.level[j] = 0;
         }
     }
-#if defined(__SIZEOF_FLOAT128__) && !defined(_MSC_VER)
-    const qreal eps = std::ldexp(1.0, -112);
-#else
-    const qreal eps = std::numeric_limits<qreal>::epsilon();
-#endif
+    // a pair product of a row with the state is accurate to PAIR_UNIT per term (both backends' unit); each Lie level
+    // adds one product with the generator; the root of the crossing is localized in binary64 time
+    const double unit = PAIR_UNIT;
     int32_t contact = -1;
     if (problem.contact_key && roots && roots->size() == 1) {
         const int32_t diode = roots->front(), sw = net.nsw + diode;
@@ -197,37 +206,61 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
         }
         if (common) contact = diode;
     }
+    // level 0: a pair whose basic variable is within its slope times the time resolution of the crossing (and its
+    // arithmetic band) reaches zero within the resolution of the instant and is decided by its derivatives
+    auto read = [&](const PairState& f, const std::vector<double>& env, std::vector<double>& values,
+                    std::vector<double>& scales) {
+        values.assign(nd, 0.0);
+        scales.assign(nd, 0.0);
+        for (int32_t j = 0; j < nd; ++j) {
+            double low;
+            pair_dot(rows.hi.row(j), rows.lo.row(j), f.hi.data(), f.lo.data(), N, values[j], low);
+            for (int32_t i = 0; i < N; ++i) scales[j] += std::abs(rows.hi(j, i)) * env[i];
+        }
+    };
+    auto advance = [&](const PairState& f, const std::vector<double>& env, PairState& next,
+                       std::vector<double>& upper) {
+        next = PairState(N);
+        upper.assign(N, 0.0);
+        for (int32_t i = 0; i < n; ++i) {
+            pair_dot(M.hi.row(i), M.lo.row(i), f.hi.data(), f.lo.data(), N, next.hi[i], next.lo[i]);
+            for (int32_t j = 0; j < N; ++j) upper[i] += std::abs(M.hi(i, j)) * env[j];
+        }
+    };
+    std::vector<double> values, scales, next_values, next_scales;
+    read(field, envelope, values, scales);
     for (int32_t k = 0; k <= N; ++k) {
         bool tied = false;
+        PairState next;
+        std::vector<double> upper;
+        const bool more = k < N;
+        if (more) {
+            advance(field, envelope, next, upper);
+            read(next, upper, next_values, next_scales);
+        }
         for (int32_t j = 0; j < nd; ++j) {
             if (ev.sign[j]) continue;
             if (k == 0 && j == contact) {
                 tied = true;
                 continue;
             }
-            qreal value = 0, scale = 0;
-            for (int32_t i = 0; i < N; ++i) {
-                value += rows(j, i) * field[i];
-                scale += qabs(rows(j, i)) * envelope[i];
-            }
+            // a root (a pair whose guard located the crossing) is at its threshold in every candidate to the resolution
+            // of that location, read through the candidate's own rows: tied at level 0 within 4 N eps of its scale
             const bool root = k == 0 && roots && std::find(roots->begin(), roots->end(), j) != roots->end();
-            const qreal err = 4 * N * (root ? qreal(MACHINE_EPSILON) : eps * (k + 1));
-            if (qabs(value) > scale * err) {
-                ev.sign[j] = value > 0 ? 1 : -1;
+            double band = 4.0 * N * (root ? MACHINE_EPSILON : unit * (k + 1)) * scales[j];
+            if (k == 0 && more) band += std::abs(next_values[j]) * problem.precise_dt;
+            if (std::abs(values[j]) > band) {
+                ev.sign[j] = values[j] > 0 ? 1 : -1;
                 ev.level[j] = k;
             } else {
                 tied = true;
             }
         }
-        if (!tied || k == N) break;
-        std::vector<qreal> next(N, 0), upper(N, 0);
-        for (int32_t i = 0; i < N; ++i)
-            for (int32_t j = 0; j < N; ++j) {
-                next[i] += M(i, j) * field[j];
-                upper[i] += qabs(M(i, j)) * envelope[j];
-            }
-        field.swap(next);
+        if (!tied || !more) break;
+        field = std::move(next);
         envelope.swap(upper);
+        values.swap(next_values);
+        scales.swap(next_scales);
     }
 }
 
@@ -284,8 +317,11 @@ public:
                     }
                 }
             } else {
+                // a stiff candidate at a crossing on tables from the exact stamps: its Lie fields in pair arithmetic
+                const auto generator = p_.field_z && !projected ? p_.cache->field_generator(*ev.a) : nullptr;
                 pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key,
-                              res && !res->empty() ? res->data() : nullptr, ev.sign, ev.level, ev.exit);
+                              res && !res->empty() ? res->data() : nullptr, ev.sign, ev.level, ev.exit,
+                              generator.get(), generator ? p_.field_z : nullptr);
             }
             if (has_impulse) {
                 // level -1: charge impulses forward through conducting ideal pairs, flux impulses reverse across
@@ -651,7 +687,8 @@ private:
 
 void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
                    const ConfigKey& key, const int32_t* resolution, std::vector<int32_t>& sign,
-                   std::vector<int32_t>& level, std::vector<double>& exit_out) {
+                   std::vector<int32_t>& level, std::vector<double>& exit_out, const PairMatrix* field_M,
+                   const PairState* field_z) {
     const int32_t nd = net.nd, nsw = net.nsw, n = net.n, N = net.N;
     sign.assign(nd, 0);
     level.assign(nd, 0);
@@ -659,7 +696,18 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
     if (nd == 0) return;
     const auto& bl = BlasLapack::instance();
     std::vector<double> f(n, 0.0);
-    if (n > 0) bl.gemv(false, n, N, 1.0, alg.M_top.ptr(), z, 0.0, f.data());
+    // the pair Lie field (field_M, field_z): f_k = M^k z with every product in pair arithmetic, the state part only
+    // after the first (the inputs are constant)
+    PairState field;
+    if (field_M && field_z) {
+        field = PairState(n);
+        for (int32_t i = 0; i < n; ++i)
+            pair_dot(field_M->hi.row(i), field_M->lo.row(i), field_z->hi.data(), field_z->lo.data(), N, field.hi[i],
+                     field.lo[i]);
+        f = field.hi;
+    } else if (n > 0) {
+        bl.gemv(false, n, N, 1.0, alg.M_top.ptr(), z, 0.0, f.data());
+    }
     const double sv0 = viq ? viq[0] : 0.0;
     const double sv1 = viq ? viq[1] : 0.0;
     const double capi = viq ? 1e-6 * sv1 : 0.0;
@@ -731,7 +779,16 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
             }
         }
         if (!any_tied) break;
-        if (n > 0) bl.gemv(false, n, n, 1.0, alg.A.ptr(), fk.data(), 0.0, fn.data());
+        if (!field.empty()) {
+            PairState next(n);
+            for (int32_t i = 0; i < n; ++i)
+                pair_dot(field_M->hi.row(i), field_M->lo.row(i), field.hi.data(), field.lo.data(), n, next.hi[i],
+                         next.lo[i]);
+            field = std::move(next);
+            fn = field.hi;
+        } else if (n > 0) {
+            bl.gemv(false, n, n, 1.0, alg.A.ptr(), fk.data(), 0.0, fn.data());
+        }
         fk.swap(fn);
         ++k;
     }

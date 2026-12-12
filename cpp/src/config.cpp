@@ -459,6 +459,7 @@ void ConfigurationCache::update_triggers(std::vector<TriggerDef> triggers) {
     dyn_map_.clear();
     active_bytes_ = 0;
     alg_dyn_builds_.clear();
+    fields_.clear();
     counters_.trigger_clears.fetch_add(1, std::memory_order_relaxed);   // cache_stats()['trigger_clears']
 }
 
@@ -499,6 +500,7 @@ void ConfigurationCache::clear_locked() {
     dyn_map_.clear();
     active_bytes_ = 0;
     alg_dyn_builds_.clear();
+    fields_.clear();
 }
 
 void ConfigurationCache::clear() {
@@ -909,7 +911,35 @@ PreciseRows ConfigurationCache::precise_rows(const Alg& alg) {
         if (d->precise_M) return {d->precise_M, d->precise_Y};
     }
     auto rows = precise_rows_locked(alg);
-    return {std::make_shared<QMatrix>(std::move(rows.first)), std::make_shared<QMatrix>(std::move(rows.second))};
+    return {std::make_shared<PairMatrix>(std::move(rows.first)), std::make_shared<PairMatrix>(std::move(rows.second))};
+}
+
+double ConfigurationCache::base_step(const Alg& alg) const {
+    alg.ensure_eigvals();
+    double h = opts_.h_base;
+    constexpr double pi = 3.14159265358979323846;
+    for (const auto& lm : alg.eig_A) {
+        const double w = std::abs(lm.imag());
+        if (w <= 0.0) continue;
+        const double hc = pi / (opts_.n_osc * w);
+        if (-lm.real() * hc < 30.0 && hc < h) h = hc;
+    }
+    return h;
+}
+
+std::shared_ptr<const PairMatrix> ConfigurationCache::field_generator(const Alg& alg) {
+    {
+        std::shared_lock<std::shared_mutex> lk(mtx_);
+        const auto it = fields_.find(alg.id);
+        if (it != fields_.end()) return it->second;
+    }
+    std::shared_ptr<const PairMatrix> generator;
+    if (opts_.precision != PRECISION_FAST &&
+        MACHINE_EPSILON * alg.M_top.norm1() * base_step(alg) > EVENT_RELATIVE_TOLERANCE)
+        generator = precise_rows(alg).first;
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    fields_[alg.id] = generator;
+    return generator;
 }
 
 void ConfigurationCache::physical_system_locked(const Alg& alg, Matrix& G, Matrix& rhs,
@@ -933,38 +963,30 @@ void ConfigurationCache::physical_system_locked(const Alg& alg, Matrix& G, Matri
     }
 }
 
-std::pair<QMatrix,QMatrix> ConfigurationCache::precise_rows_locked(const Alg& alg) {
+std::pair<PairMatrix, PairMatrix> ConfigurationCache::precise_rows_locked(const Alg& alg) {
     Matrix G, rhs;
     std::vector<int32_t> replaced;
     physical_system_locked(alg, G, rhs, replaced);
-    QMatrix generator, output;
+    PairMatrix generator, output;
     if (!physical_rows(*net_, alg.key, alg.cons, G, rhs, replaced, generator, output))
         throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net_->describe_key(alg.key) +
                            "] in the solve from the exact resistor stamps");
     return {std::move(generator), std::move(output)};
 }
 
-const std::vector<QMatrix>& Dyn::precise_tables() const {
+std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>> Dyn::wide_rows() const {
     std::lock_guard<std::mutex> lk(precise_mtx);
-    if (precise_E.empty() && precise_M && precise_top >= 0) {
-        std::vector<QMatrix> coarse;
-        physical_levels(*precise_M, n, h, precise_top, proj, &coarse);
-        precise_E.resize(static_cast<size_t>(L + 1));
-        int64_t bytes = 0;
-        for (int32_t l = 0; l <= L; ++l) {
-            if (l <= precise_top) {
-                precise_E[static_cast<size_t>(l)] = std::move(coarse[static_cast<size_t>(l)]);
-            } else {
-                const Matrix& level = E(l);
-                QMatrix q(level.rows, level.cols);
-                std::copy(level.data.begin(), level.data.end(), q.data.begin());
-                precise_E[static_cast<size_t>(l)] = std::move(q);
-            }
-            bytes += static_cast<int64_t>(precise_E[static_cast<size_t>(l)].data.size() * sizeof(qreal));
-        }
-        charge(bytes);
+    if (!wide_M && precise_M) {
+        auto widen = [](const PairMatrix& p) {
+            auto q = std::make_shared<QMatrix>(p.rows(), p.cols());
+            for (size_t i = 0; i < q->data.size(); ++i) q->data[i] = pair_wide(p.hi.data[i], p.lo.data[i]);
+            return q;
+        };
+        wide_M = widen(*precise_M);
+        wide_Y = widen(*precise_Y);
+        charge(static_cast<int64_t>((wide_M->data.size() + wide_Y->data.size()) * sizeof(qreal)));
     }
-    return precise_E;
+    return {wide_M, wide_Y};
 }
 
 std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
@@ -1001,18 +1023,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         alg->ensure_eigvals();
     }
 
-    double h = opts_.h_base;
-    if (!alg->eig_A.empty()) {
-        constexpr double pi = 3.14159265358979323846;
-        for (const auto& lm : alg->eig_A) {
-            double w = std::abs(lm.imag());
-            if (w <= 0.0) continue;
-            double hc = pi / (opts_.n_osc * w);
-            if (-lm.real() * hc < 30.0 && hc < h) {
-                h = hc;
-            }
-        }
-    }
+    const double h = base_step(*alg);
 
     const int32_t n = net_->n;
     const int32_t N = net_->N;
@@ -1027,13 +1038,13 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     // The arithmetic of the configuration and its error per base step (python: config.ConfigurationCache.arithmetic):
     // binary64 tables where eps |M|_1 h, or above it the structural error of the binary64 tables, is within the event
     // tolerance; tables from the generator of the exact stamps in pair arithmetic otherwise (binary64 stepping); in a
-    // stiff configuration, the extended flow where a diode current read from the state (current_guard_rate) misses the
-    // tolerance.  Settings: fast (binary64 only), full (the extended flow wherever eps |M|_1 h misses the tolerance,
+    // stiff configuration, the precise flow where a diode current read from the state (current_guard_rate) misses the
+    // tolerance.  Settings: fast (binary64 only), full (the precise flow wherever eps |M|_1 h misses the tolerance,
     // tables from the exact stamps everywhere else).
     std::vector<Matrix> E_top;
-    std::shared_ptr<const QMatrix> precise_M;
-    std::shared_ptr<QMatrix> precise_Y;
-    std::vector<QMatrix> precise_E;
+    std::shared_ptr<const PairMatrix> precise_M;
+    std::shared_ptr<const PairMatrix> precise_Y;
+    std::vector<PairMatrix> precise_E;
     bool extended = false;
     int32_t precise_top = -1;
     const double first = MACHINE_EPSILON * nrmh;
@@ -1054,7 +1065,13 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         extended = readout > EVENT_RELATIVE_TOLERANCE;
         physical = stiff;
     }
-    if (!extended) {
+    if (extended) {
+        // the precise flow locates a crossing on the grid of level s + 53: the state at its points is a sum of
+        // table steps and one Taylor series below the Taylor level (2^-53 of its tile)
+        L = std::max(L, s + std::numeric_limits<double>::digits);
+        Lm = std::max(Lm, std::min(L, s + 2));
+    }
+    {
         timers::Scoped tm_l(timers::DYN_LEVELS);
         E_top = levels_locked(alg->M, alg->M_top, h, Lm);
     }
@@ -1071,22 +1088,24 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     if (physical) {
         timers::Scoped tm_p(timers::DYN_PHYSICAL);
         auto rows = precise_rows_locked(*alg);
-        precise_M = std::make_shared<QMatrix>(std::move(rows.first));
-        precise_Y = std::make_shared<QMatrix>(std::move(rows.second));
+        precise_M = std::make_shared<PairMatrix>(std::move(rows.first));
+        precise_Y = std::make_shared<PairMatrix>(std::move(rows.second));
+        // the pair tables: levels 0 .. s + 2 (the Taylor level, |M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) in pair
+        // arithmetic, rounded once per level for binary64 stepping; at a finer level l the generator's rounding
+        // contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve there
+        precise_top = std::min(L, s + 2);
+        precise_E = physical_levels(*precise_M, n, h, precise_top);
+        // binary64 stepping: the pair levels rounded once, projected with the other binary64 levels below
+        for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
+        // the precise flow: the step tables between projections, Pi (I + E) Pi - I, applied to any state they give the
+        // stepped state on the constraint manifold (the generator's rows are tangent to it)
+        for (auto& e : precise_E) e = pair_projected_table(e, map);
         if (extended) {
-            // every level in pair arithmetic, to s + 53 (the extended flow resolves a guard's excursion on that grid)
             timers::count(timers::DYN_EXTENDED);
-            L = std::max(L, s + std::numeric_limits<double>::digits);
-            Lm = L;
-            E_top = physical_levels(*precise_M, n, h, L, map, &precise_E);
-            table_error = (PAIR_UNIT + EXTENDED_UNIT) * nrmh;
+            // the tables' pair rounding as for binary64 stepping on them, and the pair rounding of the stepped state
+            // (relative PAIR_UNIT per step)
+            table_error = PAIR_UNIT * (nrmh + 1.0);
         } else {
-            // levels 0 .. s + 2 in pair arithmetic; at a finer level l the generator's rounding contributes
-            // eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve (on demand, as usual)
-            precise_top = std::min(L, s + 2);
-            auto exact = physical_levels(*precise_M, n, h, precise_top, map, nullptr);
-            for (int32_t l = 0; l <= precise_top && l <= Lm; ++l)
-                E_top[static_cast<size_t>(l)] = std::move(exact[static_cast<size_t>(l)]);
             table_error = PAIR_UNIT * nrmh;
         }
     }    E_top.resize(static_cast<size_t>(L + 1));
@@ -1121,8 +1140,8 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     size_t e_bytes = 0;
     for (const auto& em : d->E_top) e_bytes += em.nbytes();
     d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
-    for (const auto& e : d->precise_E) d->static_nbytes += e.data.size() * sizeof(qreal);
-    if (d->precise_M) d->static_nbytes += (d->precise_M->data.size() + d->precise_Y->data.size()) * sizeof(qreal);
+    for (const auto& e : d->precise_E) d->static_nbytes += 2 * e.hi.nbytes();
+    if (d->precise_M) d->static_nbytes += 2 * (d->precise_M->hi.nbytes() + d->precise_Y->hi.nbytes());
     d->power_width = opts_.chunk;
 
     // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by

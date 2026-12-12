@@ -29,13 +29,12 @@ _NI_KG = 1e2               # event tolerance floor: 1e2 x eps sum |c z|
 _NI_THG = 1e-5             # event tolerance knee: 1e-5 of I_j (an unarmed turn-off fires at 1e-3 I_j)
 _STIFF_WARN = 1e-6         # steady_state / transient warn when the propagation error per base step of the
                            # arithmetic used (info['stiffness'], pwlsim.config) exceeds this
-# arithmetic units of the stiff configurations (pwlsim.precise): a pair (hi, lo) of binary64 words, built from the
-# error-free transformations, is accurate to a few units of u^2 (u = 2^-53; Joldes, Muller, Popescu 2017: pair sum
-# 3 u^2, pair product 5 u^2); 8 u^2 bounds every pair operation.  The extended flow's unit is the 113-bit significand
-# of the C++ backend's __float128; the Python backend's 40-digit decimals (10^-39 < 2^-112) are finer, so one unit
-# bounds the rounding of both.
+# the unit of the precise arithmetic of stiff configurations (pwlsim.precise, both backends): a pair (hi, lo) of
+# binary64 words, built from the error-free transformations, is accurate to a few units of u^2 (u = 2^-53; Joldes,
+# Muller, Popescu 2017: pair sum 3 u^2, pair product 5 u^2); 8 u^2 bounds every pair operation
 PAIR_UNIT = 2.0 ** -103
-EXTENDED_UNIT = 2.0 ** -112
+# decimal digits of the decimal arithmetic of the record's moments and of the certified solve (finer than the pair
+# unit: 10^-39 < 2^-103)
 EXTENDED_DIGITS = 40
 _FOURIER_RTOL = 1e-10      # Result.fourier: a piece's resolvent harmonic is accepted when its error
                            # bound is <= this fraction of the span's coefficient scale int |r||z| dt

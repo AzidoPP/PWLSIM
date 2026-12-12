@@ -1,5 +1,4 @@
 import collections
-from decimal import Decimal
 import math
 import numpy as np
 import time
@@ -14,6 +13,7 @@ from .errors import (
     SingularConfigError,
 )
 from .events import first_crossing, event_tolerance, unresolved_contacts, scan_stiff_guards
+from .precise import pair_minus, pair_state
 from .events import _constraint_inconsistent as constraint_inconsistent
 from .kernels import dyadic_bits
 from . import validate as _V
@@ -500,9 +500,8 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     hump = options.hump
     trajectory = None
     if getattr(d, 'precise', None) is not None:
-        start = precise_start if precise_start is not None and np.array_equal(
-            np.asarray(precise_start, dtype=float), z_a) else z_a
-        trajectory = d.precise.trajectory(start, a, h, L)
+        start = precise_start if precise_start is not None and np.array_equal(precise_start[0], z_a) else z_a
+        trajectory = d.precise.trajectory(start, a)
     if nev:
         CevT = Cev.T
         CabsT = Cabs.T
@@ -516,8 +515,8 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         dtr = scales.diode_maximum is not None and len(current_rows) > 0
         evcap = ops.knees(a) if scales.diode_maximum is not None else None
         interval_state.event_cap = evcap
-        S0_ = (trajectory.flow.guard_abs @ np.abs(np.asarray(trajectory.opening, dtype=float))
-               if trajectory is not None else Cabs @ np.abs(z_a))
+        S0_ = (trajectory.flow.guard_abs @ np.abs(trajectory.opening[0]) if trajectory is not None
+               else Cabs @ np.abs(z_a))
         t0_ = event_tolerance(S0_, tolc, evcap)
         armed = point_arming(kinds, g, t0_, S0_, derivatives, z_a)
         if carried is not None and len(carried) == nev:
@@ -588,11 +587,11 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
                     path, z_end, dz_end, armed = rest
         interval_state.armed_at_end = ev.armed if ev is not None else armed
     elif trajectory is not None:
-        state = trajectory.start
+        state = trajectory.opening
         for _ in range(K):
             state = trajectory.step(state, 0)
             if grid is not None or track:
-                point = np.asarray(state, dtype=float)
+                point = state[0]
                 if grid is not None:
                     grid.append(point[None, :])
                 if track:
@@ -601,14 +600,19 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
                 Jz = Jz + E[0] @ Jz
         ksteps = K
         path = dyadic_bits(rem / h, L) if rem else []
-        for level in path:
-            state = trajectory.step(state, level)
+        state = trajectory.advance(state, path)
         interval_state.precise_end = state
-        z_end = np.asarray(state, dtype=float)
-        dz_end = np.asarray(state - trajectory.start, dtype=float)
+        z_end = state[0].copy()
+        dz_end = pair_minus(state, trajectory.start)[0]
     else:
         stepped = advance_event_free(d, options, scales, n, grid, track, Jz, z_a, zero, (h, E, L), (K, rem))
         z_end, dz_end, Jz, ksteps, path = stepped
+    # ---- finish
+    if ev is not None and trajectory is None and getattr(d, 'physical', None) is not None:
+        # binary64 stepping on tables from the exact stamps: the verdicts at the crossing read the vector field of a
+        # stiff configuration on the pair trajectory to it (the binary64 state's rounding along the fast modes,
+        # carried through the stiff generator, would exceed the field of the surviving modes)
+        ev.field_z = d.physical.replay(z_a, a, ksteps, path)
     # ---- finish
     if Jz is not None:
         for l in path:
@@ -880,8 +884,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             run_state.increments += dz
             z = z_start + run_state.increments
         else:
-            z = np.asarray(endpoint, dtype=float)
-            run_state.increments[:] = [float(q - Decimal.from_float(v)) for q, v in zip(endpoint, z_start)]
+            z = endpoint[0].copy()
+            # the increment from the run's start state, read from the pair endpoint before rounding
+            run_state.increments[:] = pair_minus(endpoint, pair_state(z_start))[0]
         ops.update_scales(z)
         if suppress and interval_state.armed_at_end is not None:
             # functions that re-armed are not suppressed
@@ -943,7 +948,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                         endpoint = endpoint.copy()
                         for off_, g_ in sources.entries:
                             ids = slice(off_, off_ + g_.dim)
-                            endpoint[ids] = [Decimal.from_float(v) for v in z[ids]]
+                            endpoint[0, ids] = z[ids]
+                            endpoint[1, ids] = 0.0
                         interval_state.precise_start = endpoint
                     for off_, g_ in sources.entries:
                         run_state.increments[off_:off_ + g_.dim] = z[off_:off_ + g_.dim] - z_start[off_:off_ + g_.dim]
@@ -1013,7 +1019,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 if Jz is not None and dtau_ev is None:
                     run_state.jacobian_bad = True          # sampling at an instant without a defined time
                 key, z, Jz, _ = flush(t, key, z, Jz, rec, dtau_ev)
-            if interval_state.precise_start is not None and not np.array_equal(z, np.asarray(endpoint, dtype=float)):
+            if interval_state.precise_start is not None and not np.array_equal(z, endpoint[0]):
                 interval_state.precise_start = None
             sliding.push(dict(key_before=key_pre, key_after=tuple(key), gv_before=gv_pre, gv=gv.copy(),
                               suppress=set(suppress),
@@ -1059,7 +1065,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             if Jz is not None and dtau_w is None:
                 run_state.jacobian_bad = True
             key, z, Jz, arm_end = flush(t, key, z, Jz, rec, dtau_w, arm_end)
-        if endpoint is not None and not np.array_equal(z, np.asarray(endpoint, dtype=float)):
+        if endpoint is not None and not np.array_equal(z, endpoint[0]):
             interval_state.precise_start = None
         interval_state.armed_in = arm_end
     if sources is not None and sources.active:
@@ -1108,7 +1114,7 @@ def warn_stiff(what, s, precision='required'):
     elif s > STIFFNESS_WARNING_THRESHOLD:
         warnings.warn('%s: stiff configurations, propagation error per base step = %.1e: the relative error of '
                       'the propagated state per base step in the arithmetic used (pwlsim.config: binary64 tables, '
-                      "tables from the exact resistor stamps or the extended flow; docs/reference.md, "
+                      "tables from the exact resistor stamps or the precise flow; docs/reference.md, "
                       "info['stiffness'])" % (what, s))
 
 def transient_run(ops, gate_names, triggers, lazy, result_factory,
@@ -1947,12 +1953,16 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
         candidate = ops.scheduled_key(newkey, gv)
         precise_z = interval_state.precise_start
         if precise_z is None:
-            key_new = ops.resolve(z, candidate)
+            # the Lie fields of the crossing's stiff candidates on the pair state of the crossing (its binary64 value
+            # is this state to its rounding)
+            field_z = getattr(ev, 'field_z', None)
+            key_new = ops.resolve(z, candidate) if field_z is None else ops.resolve(z, candidate, field_z=field_z)
         else:
             roots = {a.ev_el[i] for i in idx if a.ev_kind[i] in (EV_DON, EV_DOFF)}
             contact_key = (a.key if len(idx) == 1 and idx[0] == ev.bracketed_guard and
                            precise_z is ev.precise_z else None)
-            key_new = ops.resolve(z, candidate, precise_z=precise_z, roots=roots, contact_key=contact_key)
+            key_new = ops.resolve(z, candidate, precise_z=precise_z, roots=roots, contact_key=contact_key,
+                                  precise_dt=getattr(ev, 'precise_dt', 0.0) if precise_z is ev.precise_z else 0.0)
         # functions that cross at this event are actions of the event, not jumps of a sensed value
         armed = ev.armed & ~ev.crossed
         key_new, sensed, _ = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, (armed, floor),
@@ -2561,7 +2571,7 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
         if logic is not None:
             logic(t, gv_old, gv, pending, dlog, gradient)
         try:
-            if precise is not None and np.array_equal(z, np.asarray(precise[0], dtype=float)):
+            if precise is not None and np.array_equal(z, precise[0][0]):
                 # the current of a conducting pair of finite resistance is read from the state through its conductance:
                 # at a gate edge after an extended interval it is decided on the unrounded state.  A blocking pair's
                 # voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a

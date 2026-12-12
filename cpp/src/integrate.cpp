@@ -825,6 +825,8 @@ static std::pair<double, bool> propagate_interval(
     timers::Scoped tm_pi(timers::PI_START);
     interval_state.has_armed_end = false;
     ev_out.precise_z.clear();
+    ev_out.field_z.clear();
+    ev_out.precise_dt = 0.0;
     if (!interval_state.precise_endpoint.empty() && (!precise || interval_state.rounded_endpoint != z_a)) {
         interval_state.precise_endpoint.clear();
         interval_state.rounded_endpoint.clear();
@@ -865,7 +867,7 @@ static std::pair<double, bool> propagate_interval(
     const bool track = !scales.maximum.empty();
     const bool need_grid = (rec != nullptr) && rec->needs_step_grid(static_cast<int32_t>(std::min<int64_t>(K, 1000000000LL)), t_a, t_b);
 
-    std::vector<qreal> record_start;
+    PairState record_start;
     int64_t ksteps = 0;
     bool has_ev = false;
 
@@ -902,15 +904,16 @@ static std::pair<double, bool> propagate_interval(
         }
         const double* cap_ptr = has_evcap ? ws.evcap.data() : nullptr;
 
-        std::optional<PreciseGuardSearch> precise_search;
-        std::optional<PreciseGuardPoint> precise_start;
+        std::optional<PreciseFlow> precise_flow;
+        PairState precise_origin, precise_opening;
         if constexpr (precise) {
-            precise_search.emplace(net, a, d, triggers, opts.near_ideal, ws.tolc.data(), cap_ptr);
-            auto initial = interval_state.precise_endpoint;
-            if (initial.empty()) initial.assign(z_a.begin(), z_a.end());
-            precise_start.emplace(precise_search->opening_point(std::move(initial)));
-            g0 = precise_start->value;
-            S0 = precise_start->scale;
+            // the precise flow: the pair state handed over by the previous interval, or the binary64 start
+            precise_flow.emplace(net, a, d, triggers);
+            precise_origin = interval_state.precise_endpoint.empty() ? PairState(z_a.data(), N)
+                                                                     : interval_state.precise_endpoint;
+            precise_opening = precise_origin;
+            precise_flow->project(precise_opening);
+            precise_flow->observe(precise_opening, g0.data(), nullptr, S0.data());
         }
         compute_event_tolerance(nev, S0.data(), ws.tolc.data(), cap_ptr, t0_.data());
         ws.armed.resize(nev);
@@ -994,32 +997,34 @@ static std::pair<double, bool> propagate_interval(
         const uint8_t* supp_ptr = has_supp ? ws.supp.data() : nullptr;
 
         if constexpr (precise) {
-            auto point = *precise_start;
-            auto tile = [&](int32_t level, bool scan) {
-                return precise_search->interval(level, scan, opts.hump, supp_ptr, ws.armed, point, path_out, ev_out);
-            };
-            for (; ksteps < K; ++ksteps) {
-                has_ev = tile(0, opts.scan && ksteps == 0);
-                if (has_ev) break;
+            PreciseScan scan(*precise_flow, a, opts.near_ideal, opts.hump, ws.tolc.data(), cap_ptr, supp_ptr, ws.armed,
+                             L);
+            scan.open(scan.sample(precise_opening));
+            const std::vector<int32_t> tail = rem > 0 ? dyadic_bits(rem / h, L) : std::vector<int32_t>{};
+            const int64_t blocks = K + (tail.empty() ? 0 : 1);
+            for (int64_t block = 0; block < blocks; ++block) {
+                const bool is_full = block < K;
                 path_out.clear();
+                has_ev = scan.block(is_full ? std::vector<int32_t>{0} : tail, opts.scan && block == 0, path_out, ev_out);
+                if (has_ev || !is_full) break;
+                ++ksteps;
+                path_out.clear();
+                const auto& point = scan.current();
                 if (Jz) apply_E_top_jac(bl, n, N, d.E(0).ptr(), *Jz);
-                if (need_grid) ws.grid_store.insert(ws.grid_store.end(), point.z.begin(), point.z.end());
+                if (need_grid) ws.grid_store.insert(ws.grid_store.end(), point.z.hi.begin(), point.z.hi.end());
                 if (track)
                     for (int32_t c = 0; c < n; ++c)
-                        scales.maximum[c] = std::max(scales.maximum[c], std::abs(static_cast<double>(point.z[c])));
+                        scales.maximum[c] = std::max(scales.maximum[c], std::abs(point.z.hi[c]));
                 if (dtr) track_diode_currents(scales.diode_maximum, a, point.value.data(), 1);
             }
-            if (!has_ev && rem > 0) {
-                for (int32_t level : dyadic_bits(rem / h, L)) {
-                    has_ev = tile(level, opts.scan && ksteps == 0 && path_out.empty());
-                    if (has_ev) break;
-                }
+            const PairState& end = scan.current().z;
+            z_end = end.hi;
+            for (int32_t c = 0; c < N; ++c) {
+                const DD diff = two_sum(end.hi[c], -precise_origin.hi[c]);
+                dz_end_out[c] = diff.hi + (diff.lo + (end.lo[c] - precise_origin.lo[c]));
             }
-            z_end.assign(point.z.begin(), point.z.end());
-            for (int32_t c = 0; c < N; ++c)
-                dz_end_out[c] = static_cast<double>(point.z[c] - precise_start->z[c]);
-            if (rec) record_start = std::move(precise_start->z);
-            interval_state.precise_endpoint = std::move(point.z);
+            if (rec) record_start = precise_origin;
+            interval_state.precise_endpoint = end;
             interval_state.rounded_endpoint = z_end;
         } else {
         scales.state_scale_vector(net, ws.state_scale);
@@ -1626,41 +1631,44 @@ static std::pair<double, bool> propagate_interval(
         interval_state.armed_at_end = has_ev ? ev_out.armed : ws.armed;
         interval_state.has_armed_end = true;
     } else if constexpr (precise) {
-        auto initial = std::move(interval_state.precise_endpoint);
-        if (initial.empty()) initial.assign(z_a.begin(), z_a.end());
-        QMatrix states(N, 1 + (Jz ? Jz->cols : 0));
-        for (int32_t i = 0; i < N; ++i) {
-            states(i, 0) = initial[i];
-            if (Jz) std::copy_n(Jz->row(i), Jz->cols, states.row(i) + 1);
-        }
+        // the precise flow without guards: pair steps, whole steps beyond the sampled ones by doublings of the base
+        // step; the sensitivity in binary64 on the high words of the same tables
+        PreciseFlow flow(net, a, d, triggers);
+        PairState initial = interval_state.precise_endpoint.empty() ? PairState(z_a.data(), N)
+                                                                    : interval_state.precise_endpoint;
+        PairState z = initial;
+        flow.project(z);
         const int32_t chunk = std::max<int32_t>(1, d.get_power_width());
         const int64_t sampled = need_grid || K <= std::max<int64_t>(chunk, 32) ? K : (track ? chunk : 0);
         for (int64_t k = 0; k < sampled; ++k) {
-            precise_step(d.precise_E[0], states);
+            z = flow.step(std::move(z), 0);
+            if (Jz) apply_E_top_jac(bl, n, N, d.E(0).ptr(), *Jz);
             for (int32_t i = 0; i < N; ++i) {
-                const double value = static_cast<double>(states(i, 0));
-                if (need_grid) ws.grid_store.push_back(value);
-                if (track && i < n) scales.maximum[i] = std::max(scales.maximum[i], std::abs(value));
+                if (need_grid) ws.grid_store.push_back(z.hi[i]);
+                if (track && i < n) scales.maximum[i] = std::max(scales.maximum[i], std::abs(z.hi[i]));
             }
         }
         if (K > sampled) {
-            auto power = d.precise_E[0];
+            PairMatrix power = d.precise_E[0];
             for (int64_t count = K - sampled; count; count >>= 1) {
-                if (count & 1) precise_step(power, states);
-                if (count > 1) power = precise_doubled(power);
+                if (count & 1) {
+                    pair_step(power, z);
+                    if (Jz) apply_E_top_jac(bl, n, N, power.hi.ptr(), *Jz);
+                }
+                if (count > 1) power = pair_doubled(power);
             }
         }
         ksteps = K;
         if (rem > 0) path_out = dyadic_bits(rem / h, L);
-        for (int32_t level : path_out) precise_step(d.precise_E[level], states);
-        interval_state.precise_endpoint.resize(N);
-        z_end.resize(N);
+        z = flow.advance(std::move(z), path_out);
+        if (Jz)
+            for (int32_t level : path_out) apply_E_top_jac(bl, n, N, d.E(level).ptr(), *Jz);
+        z_end = z.hi;
         for (int32_t i = 0; i < N; ++i) {
-            interval_state.precise_endpoint[i] = states(i, 0);
-            z_end[i] = static_cast<double>(states(i, 0));
-            dz_end_out[i] = static_cast<double>(states(i, 0) - initial[i]);
-            if (Jz) std::copy_n(states.row(i) + 1, Jz->cols, Jz->row(i));
+            const DD diff = two_sum(z.hi[i], -initial.hi[i]);
+            dz_end_out[i] = diff.hi + (diff.lo + (z.lo[i] - initial.lo[i]));
         }
+        interval_state.precise_endpoint = std::move(z);
         interval_state.rounded_endpoint = z_end;
         if (rec) record_start = std::move(initial);
     } else {
@@ -1803,6 +1811,12 @@ static std::pair<double, bool> propagate_interval(
     }
 
     double t_end = t_b;
+    if constexpr (!precise) {
+        // binary64 stepping on tables from the exact stamps: the verdicts at the crossing read the vector field of a
+        // stiff configuration on the pair trajectory to it (the binary64 state's rounding along the fast modes,
+        // carried through the stiff generator, would exceed the field of the surviving modes)
+        if (has_ev && d.precise_M) ev_out.field_z = pair_replay(d, z_a.data(), ksteps, path_out);
+    }
     if (has_ev) {
         z_end = ev_out.z;
         if constexpr (!precise) {
@@ -3721,8 +3735,12 @@ RunOutput run_core(
                 z[c] = z_start[c] + run_state.increments[c];
             }
         } else {
-            for (int32_t c = 0; c < N; ++c)
-                run_state.increments[c] = static_cast<double>(interval_state.precise_endpoint[c] - qreal(z_start[c]));
+            // the increment from the run's start state, read from the pair endpoint before rounding
+            const auto& endpoint = interval_state.precise_endpoint;
+            for (int32_t c = 0; c < N; ++c) {
+                const DD diff = two_sum(endpoint.hi[c], -z_start[c]);
+                run_state.increments[c] = diff.hi + (diff.lo + endpoint.lo[c]);
+            }
         }
         scales.update(net, z.data());
 
@@ -3742,7 +3760,7 @@ RunOutput run_core(
             std::vector<double> ssv;
             scales.state_scale_vector(net, ssv);
             if (!ev.precise_z.empty()) {
-                PreciseGuardSearch(net, *a, *d, triggers, opts.near_ideal, nullptr, nullptr).unresolved(ev, lim, unresolved_idx);
+                precise_contacts(PreciseFlow(net, *a, *d, triggers), ev, lim, unresolved_idx);
             } else {
                 unresolved_contacts(*a, ev, interval_z.data(), lim, unresolved_idx, &ssv);
             }
@@ -4108,13 +4126,16 @@ RunOutput run_core(
                                 root_diodes.push_back(a->ev_el[row]);
                         }
                         resolution.precise_z = &ev.precise_z;
+                        resolution.precise_dt = ev.precise_dt;
                         resolution.root_diodes = &root_diodes;
                         if (idx.size() == 1 && idx.front() == ev.bracketed_guard && root_diodes.size() == 1)
                             resolution.contact_key = &a->key;
                         key_new = resolve_configuration(net, cache, resolution, tol_t, viq, z.data(), scheduled);
                     } else {
-                        key_new = resolve_configuration(net, cache, interval_state.resolution, tol_t, viq,
-                                                        z.data(), scheduled);
+                        // the Lie fields of the crossing's stiff candidates on the pair state of the crossing
+                        auto resolution = interval_state.resolution;
+                        if (!ev.field_z.empty()) resolution.field_z = &ev.field_z;
+                        key_new = resolve_configuration(net, cache, resolution, tol_t, viq, z.data(), scheduled);
                     }
                 }
 

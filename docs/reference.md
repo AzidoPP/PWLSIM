@@ -250,42 +250,60 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     arithmetic (two binary64 words, error-free transformations, unit `PAIR_UNIT` = 2^-103: Gaussian elimination with
     power-of-two equilibration), its exponential levels 0 .. s + 2 in pair arithmetic rounded once per level (finer
     levels in binary64: there the generator's rounding contributes eps |M| h 2^-l <= eps / 16 per use), binary64
-    stepping; moments and samples of its recorded pieces from that generator.  (4) In a configuration with eps |M|_1 h
-    above `_RTOL_G`: a diode current read from capacitive states, eps h sum |c_k| / C_k (charges |c_k|) above
-    `_RTOL_G`, a conducting diode's current guard or the current an off diode of finite r_on starts to carry at its
-    turn-on (its voltage guard over r_on; the turn-on can fall inside a fast transient of the configuration): a binary64
-    state carries a voltage to eps |v| and the current to eps |v| |c|, against C |v| / h; the configuration takes the
-    extended flow (below).
+    stepping; moments of its recorded pieces from that generator; samples, values and peaks from the binary64 states
+    and the output rows of that generator where the output does not cancel (|terms| <= 32 |value|), on the pair
+    trajectory from the piece's start where it does.  At a state event of such a configuration the instantaneous
+    solver reads the Lie derivatives of a stiff candidate (eps |M|_1 h above `_RTOL_G` with its own base step, decided
+    from the candidate alone, also for a configuration that is only evaluated: `config.ConfigurationCache.
+    field_generator`, `config.cpp field_generator`) with that candidate's generator from the exact stamps on the pair
+    state of the crossing (the interval replayed in pair arithmetic from its binary64 start): read from a binary64
+    state, the rounding eps |z| along the fast modes, carried through the stiff generator, exceeds the field of the
+    surviving modes.  (4) In a configuration with eps |M|_1 h above `_RTOL_G`: a diode current read from capacitive
+    states, eps h sum |c_k| / C_k (charges |c_k|) above `_RTOL_G`, a conducting diode's current guard or the current an
+    off diode of finite r_on starts to carry at its turn-on (its voltage guard over r_on; the turn-on can fall inside
+    a fast transient of the configuration): a binary64 state carries a voltage to eps |v| and the current to eps |v|
+    |c|, against C |v| / h; the configuration takes the precise flow (below).
   - `'fast'`: binary64 for every configuration (the cost and the results of the plain binary64 engine); the reported
     error is eps |M|_1 h, or the current criterion of (4) where larger, and the warning names `precision='required'`
     when it exceeds `_RTOL_G` (event times and the switching sequence may then be wrong).
-  - `'full'`: the extended flow wherever eps |M|_1 h exceeds `_RTOL_G`, tables from the exact stamps everywhere else
+  - `'full'`: the precise flow wherever eps |M|_1 h exceeds `_RTOL_G`, tables from the exact stamps everywhere else
     (a reference for the decisions of `'required'`).
 - `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used, the
   largest over the configurations propagated, at least eps (the rounding of a binary64 state): eps + eps |M|_1 h or
   the structural error for binary64 tables, eps + `PAIR_UNIT` |M|_1 h for tables from the exact stamps, eps +
-  (`PAIR_UNIT` + `EXTENDED_UNIT`) |M|_1 h for the extended flow; a warning above `_STIFF_WARN` (`'fast'`: above
-  `_RTOL_G`).  `stiffness_span` (`info['conserved_rounding']`, the rounding scale of held conserved quantities) is the
-  largest rounding rate of the configurations propagated times the span of the run: eps |lambda|max for binary64
-  tables (the doubling chain's rounding of a conserved quantity), the error per base step over h otherwise.
-- The extended flow carries the state unrounded between intervals (40-digit decimals in Python, __float128 in C++;
-  `EXTENDED_UNIT` = 2^-112 bounds both), on tables of the pair generator to level s + 53 (s: the scaling of the base
-  step), locates guard crossings on that trajectory and decides the configuration at a state event or a scheduled
-  instant on the unrounded state (at a scheduled instant a blocking pair's level-0 value is judged with the binary64
-  localization of the crossing that left it at its threshold; the tie band of these verdicts is 4 N `EXTENDED_UNIT`
-  (k + 1) at Lie level k on both backends).  Each recorded interval carries its local propagation time so its charge
-  and energy can be integrated even when its endpoints round to the same absolute time.  With sample refinement
-  enabled, boundary values, waveform samples and exact peaks apply the output rows before rounding the state (also
-  on the pieces of tables from the exact stamps, read on the unrounded trajectory from their binary64 start); the
-  diode audit uses the physical current and blocking voltage at each sample of the extended flow.  Cost per interval:
-  about 160 extended state steps (the opening scan of the first base step to level s + 53 and the bisection of a
-  crossing to the same level), each a matrix-vector product and the guard values in the extended arithmetic.
+  `PAIR_UNIT` (|M|_1 h + 1) for the precise flow (its tables, and the pair rounding of the stepped state); a warning
+  above `_STIFF_WARN` (`'fast'`: above `_RTOL_G`).  `stiffness_span` (`info['conserved_rounding']`, the rounding scale
+  of held conserved quantities) is the largest rounding rate of the configurations propagated times the span of the
+  run: eps |lambda|max for binary64 tables (the doubling chain's rounding of a conserved quantity), the error per base
+  step over h otherwise.
+- The precise flow carries the state as a pair (hi, lo) of binary64 words between intervals, with the same pair
+  operations on both backends (products exact by fused multiply-add in C++, by Dekker's split in Python; sums by
+  two-sums): steps on the pair step tables of levels 0 .. s + 2, each Pi (I + E) Pi - I (the stepped state on the
+  constraint manifold), and inside a tile of the Taylor level (|M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) the Taylor
+  series of the generator (16 terms; the rest is below `PAIR_UNIT`).  The first block of an interval is read at the
+  ends of tiles doubling away from the opening, from the opening state; a tile whose end has crossed, or whose
+  interior maximum a Taylor bound cannot exclude, is searched in both halves down to the Taylor level, and there the
+  crossing is located at the first point of the grid of level s + 53 at which a guard has crossed: the guard
+  polynomials of the tile's series, their binary64 values with a curvature bound to exclude cells, pair values at the
+  grid points (with the event tolerances of the tile's left end).  The configuration at a state event or at a
+  scheduled instant after a precise interval is decided on the pair state (at a scheduled instant a blocking pair keeps
+  the banded verdicts of the binary64 state): Lie levels in pair arithmetic, the band 4 N `PAIR_UNIT` (k + 1) |row|
+  |M|^k e(z) at level k, where e(z) is the pair state's spread (every energy-weighted state a few units of `PAIR_UNIT`
+  of the largest energy-coordinate component sqrt(w_k) |z_k| over its own sqrt(w_i): the step tables mix the
+  components); at level 0 also the basic variable's slope times the grid step (a pair that reaches zero within the
+  resolution of the crossing is decided by its derivatives), and for the pairs whose guards located the crossing 4 N eps
+  of its scale.  A guard read from a pair state carries N `PAIR_UNIT` max(1, |M|_1 h, L) |row| e(z) (current-guard
+  arming, interior maxima, contacts).  Each recorded interval carries its local propagation time so its charge and
+  energy can be integrated even when its endpoints round to the same absolute time; the diode audit reads the
+  physical current and blocking voltage of a precise piece on its pair trajectory.  Cost per interval: one product for
+  the opening's tile ends (s + 3 of them), one per base step, one per level of a crossing's descent to the Taylor
+  level, and one Taylor series (16 products) per resolved tile.
 - A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
-  The extended-precision solve certifies full rank if the infinity norm of the inverse residual, including
+  The 40-digit decimal (Python) / __float128 (C++) solve certifies full rank if the infinity norm of the inverse residual, including
   the uncertainty of the stored conductance coefficients, is below one. An exact loop of voltage equations
   or a matrix without a certified inverse goes through the configured singular-network handling.
 
-- For a conducting diode in an extended-precision interval, `near_ideal=True` arms its current zero
+- For a conducting diode in an interval of the precise flow, `near_ideal=True` arms its current zero
   crossing when the forward current exceeds arithmetic uncertainty. Setting `sim.near_ideal=False`
   selects the ordinary event arming tolerance. `Result.audit()` reports reverse charge as a fraction
   of forward charge; the rectifier checks in `tests/regression/test_near_ideal.py` exercise both settings.

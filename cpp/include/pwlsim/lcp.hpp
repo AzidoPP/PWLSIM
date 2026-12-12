@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pwlsim/pair.hpp"
+
 // The configuration at an instant: one complementarity solver.  The formulation, the zero
 // bands, the least-index criss-cross in configuration space and the reports are described in src/pwlsim/lcp.py (the
 // Python twin, same rules, same order of operations).
@@ -52,10 +54,14 @@ struct InstantStats {
 struct InstantProblem {
     const CompiledNet* net = nullptr;
     ConfigurationCache* cache = nullptr;
-    const std::vector<qreal>* precise_z = nullptr;
+    const PairState* precise_z = nullptr;
     const std::vector<int32_t>* root_diodes = nullptr;
     const ConfigKey* contact_key = nullptr;    // incoming configuration of a bracketed single guard
     const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
+    // the pair state at a crossing of a configuration on tables from the exact stamps: the Lie fields of a stiff
+    // candidate (ConfigurationCache::field_generator) are read on it
+    const PairState* field_z = nullptr;
+    double precise_dt = 0.0;     // the time resolution of a precise crossing (the grid step of its flow)
     const double* viq = nullptr;
     double time_tol = 0.0;
     bool allow_jump = false;     // jumps are decided here (run start, source step)
@@ -69,9 +75,12 @@ struct InstantProblem {
 // Lexicographic verdicts of the pairs of configuration `alg` (key) at z: sign +1 consistent, -1 violated, 0 resting;
 // level = deciding level; exit = time a level >= 1 violation needs to leave its band (inf otherwise).
 // resolution_or_null: per pair RES_INSTANT / RES_EXACT / RES_WINDOW.
+// field_M / field_z: the Lie fields M^k z read in pair arithmetic on a pair state with the generator from the exact
+// stamps (a stiff configuration at a crossing), instead of the binary64 generator on z.
 void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
                    const ConfigKey& key, const int32_t* resolution_or_null, std::vector<int32_t>& sign,
-                   std::vector<int32_t>& level, std::vector<double>& exit_out);
+                   std::vector<int32_t>& level, std::vector<double>& exit_out, const PairMatrix* field_M = nullptr,
+                   const PairState* field_z = nullptr);
 
 // indices of the pairs violated at z (resolution 'instant')
 void violated_pairs(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
