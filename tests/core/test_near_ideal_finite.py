@@ -62,8 +62,61 @@ def _check_currents(result, elements, ref, period, backend, kv=1.0, middle=None)
             _close(sample, interior[name], abs(interior[name]), (backend, name, 'wave at 3T/4'))
 
 
-def _check(case, ref, kv=1.0, ki=1.0, kt=1.0, middle=None, **kwargs):
+def _forward_peak(modal, row, duration):
+    """Bisect the current derivative between two reference events in local time."""
+    terms = [(a * mu, mu) for a, mu in zip(modal.coef(row), modal.mu)]
+
+    def slope(t):
+        return mp.re(mp.fsum(c * mp.exp(mu * t) for c, mu in terms))
+
+    lo, hi = mp.mpf(0), duration
+    assert slope(lo) > 0 > slope(hi)
+    while True:
+        mid = (lo + hi) / 2
+        if mid == lo or mid == hi:
+            return modal.value(row, mid)
+        if slope(mid) > 0:
+            lo = mid
+        else:
+            hi = mid
+
+
+def _diode_peaks(case, ref):
+    # In the two-diode and short-clamp cases the forward maxima fall between
+    # the last turn-on and the first turn-off of the charge-sharing pulse.
+    elements, gates, _ = case
+    net = mp_reference.Net(elements)
+    start = mp.mpf(gates['g'][0][0])
+    z = mp.matrix([e[5] for e in net.caps] + [1])
+    modes = {e[1]: False for e in net.diodes}
+    for stop, name, on, _ in ref['events']:
+        matrix, rows = net.solve_mode({'g': 1}, modes)
+        modal = mp_reference.Modal(matrix, z)
+        if all(modes.values()):
+            return {d: _forward_peak(modal, rows[d][1], stop - start) for d in modes}
+        z = mp.matrix(modal.state(stop - start))
+        z[net.nx] = 1
+        modes[name] = on
+        start = stop
+    raise AssertionError('No common conducting interval in the reference')
+
+
+def _check_peaks(result, peaks, ref, period, backend):
+    for name, peak in peaks.items():
+        extrema = result.peak(name + '.i', exact=True)
+        _close(extrema['max'], peak, peak, (backend, name, 'maximum current'))
+        _close(extrema['min'], 0., peak, (backend, name, 'minimum current'))
+    # The audit observes conducting starts and uniform samples. Resolve a
+    # negative reading on the scale of the transported charge per period.
+    audit = result.audit()
+    assert audit['ok'], (backend, audit)
+    scale = max(ref['charge'][name] for name in peaks) / period
+    _close(audit['i_negative'], 0., scale, (backend, 'audit', audit))
+
+
+def _check(case, ref, kv=1.0, ki=1.0, kt=1.0, middle=None, check_peaks=False, **kwargs):
     elements, gates, period = case
+    peaks = _diode_peaks(case, ref) if check_peaks else None
     # C1 holds 10 V and Cb is empty until S closes. The uniform sample on
     # the edge is the right limit even if a later diode event rounds to T/2.
     closing_current = 10.0 * kv / next(e[4] for e in elements if e[1] == 'S')
@@ -72,6 +125,8 @@ def _check(case, ref, kv=1.0, ki=1.0, kt=1.0, middle=None, **kwargs):
         assert 'error' not in result, result.get('tb')
         _check_events(result['r'], elements, ref, period, backend, kt)
         _check_currents(result['r'], elements, ref, period, backend, kv, middle)
+        if peaks is not None:
+            _check_peaks(result['r'], peaks, ref, period, backend)
         times, values = result['r'].samples('S.i')
         sample, = values[times == period / 2]
         _close(sample, closing_current, closing_current, (backend, 'S.i', 'switch closing'))
@@ -89,7 +144,7 @@ def test_sweep():
         case = circuits.share2d(10.0 ** exponent)
         ref = _reference(case)
         middle = _reference(case, t_end=0.75 * case[2])
-        _check(case, ref, middle=middle)
+        _check(case, ref, middle=middle, check_peaks=exponent == -12)
         if exponent == -6:
             for tol in (1e-11, 1.5e-11, 2e-11, 5e-11, 1e-10):
                 _check(case, ref, tol_event=tol)
@@ -106,7 +161,7 @@ def test_clamp():
         ref = _reference(case)
         assert [(e[1], e[2]) for e in ref['events']] == [('Dcl', 1), ('Dcl', 0)]
         assert ref['charge']['Dcl'] > 0
-        _check(case, ref)
+        _check(case, ref, check_peaks=ratio == 4)
 
 
 def test_small_resistor():

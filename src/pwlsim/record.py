@@ -259,50 +259,88 @@ class _FactoredPiece(_Piece):
     def precise_values(self, coefficients, constant, column, algebraic, durations):
         """Observe a finite-resistance interval before rounding the nearly equal node voltages."""
         row = self.precise_row(coefficients, constant, column)
+        return self.precise_samples(row, algebraic, durations)
+
+    def precise_samples(self, rows, algebraic, durations):
+        """Observe one or more physical output rows on the same trajectory."""
+        state = self._precise_sampler(algebraic)
+        values = np.empty((len(durations),) + rows.shape[:-1])
+        with localcontext() as context:
+            context.prec = self._precise_flow.precision
+            for i, dt in enumerate(durations):
+                values[i] = rows @ state(dt)
+        return values
+
+    def precise_observer(self, coefficients, constant, column, algebraic):
+        """Value and local time derivative evaluated on one unrounded state."""
+        state = self._precise_sampler(algebraic)
+        row = self.precise_row(coefficients, constant, column)
+        precision = self._precise_flow.precision
+        with localcontext() as context:
+            context.prec = precision
+            slope = row @ self._precise_matrix
+            curved = any(slope @ self._precise_matrix)
+
+        def observe(dt):
+            with localcontext() as context:
+                context.prec = precision
+                z = state(dt)
+                return float(row @ z), slope @ z
+
+        return observe, curved
+
+    def _precise_sampler(self, algebraic):
+        """Compose dyadic sample states in the caller's working precision."""
         flow = self._precise_flow
         full = self._duration()
         end = getattr(self, '_precise_end', None)
         n = flow.state_count
         trajectory = None
-        values = np.empty(len(durations))
-        with localcontext() as context:
-            context.prec = flow.precision
-            for i, dt in enumerate(durations):
-                if dt == full and end is not None:
-                    values[i] = row @ end
-                    continue
-                if dt <= 0 and algebraic.cons_x is None:
-                    values[i] = row @ self._precise_start
-                    continue
-                if trajectory is None:
-                    trajectory = flow.trajectory(self._precise_start, algebraic, self.h, self._precise_depth)
-                    step = trajectory.steps[0]
-                    if trajectory.projection is not None:
-                        # Project on both sides of the full-step map before doubling it.
-                        p, k = trajectory.projection
-                        step = step - p[:n] @ (k[:, :n] @ step)
-                        step -= (step @ p + p[:n]) @ k
-                    powers = [step]
-                if dt <= 0:
-                    values[i] = row @ trajectory.opening
-                    continue
-                # The integer and fractional parts share one binary expansion.
-                bits, denominator = (float(dt) / self.h).as_integer_ratio()
-                z = trajectory.start.copy()
-                while bits:
-                    level = denominator.bit_length() - bits.bit_length()
-                    if level > self._precise_depth:
-                        break
+        powers, prefix = [], []
+
+        def state(dt):
+            nonlocal trajectory
+            if dt == full and end is not None:
+                return end
+            if dt <= 0 and algebraic.cons_x is None:
+                return self._precise_start
+            if trajectory is None:
+                trajectory = flow.trajectory(self._precise_start, algebraic, self.h, self._precise_depth)
+                step = trajectory.steps[0]
+                if trajectory.projection is not None:
+                    # Project on both sides of the full-step map before doubling it.
+                    p, k = trajectory.projection
+                    step = step - p[:n] @ (k[:, :n] @ step)
+                    step -= (step @ p + p[:n]) @ k
+                powers.append(step)
+            if dt <= 0:
+                return trajectory.opening
+            # Adjacent root probes share the leading bits of their local times.
+            bits, denominator = (float(dt) / self.h).as_integer_ratio()
+            z = trajectory.start
+            index = 0
+            while bits:
+                level = denominator.bit_length() - bits.bit_length()
+                if level > self._precise_depth:
+                    break
+                if index < len(prefix) and prefix[index][0] == level:
+                    z = prefix[index][1]
+                else:
+                    del prefix[index:]
                     if level > 0:
                         z = trajectory.step(z, level)
                     else:
                         while len(powers) <= -level:
                             step = powers[-1]
                             powers.append(2 * step + step[:, :n] @ step)
+                        z = z.copy()
                         z[:n] += powers[-level] @ z
-                    bits ^= 1 << (bits.bit_length() - 1)
-                values[i] = row @ z
-        return values
+                    prefix.append((level, z))
+                bits ^= 1 << (bits.bit_length() - 1)
+                index += 1
+            return z
+
+        return state
 
     def _physical_gramian(self, duration):
         """Mean of z z.T. A Taylor step solves W' = M W + W M.T, then joins equal half intervals."""

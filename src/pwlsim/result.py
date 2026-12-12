@@ -33,6 +33,38 @@ def _extrema_mesh(duration, eigenvalues):
     return np.asarray(times)
 
 
+def _precise_extrema(piece, algebraic, coefficients, constant, column, spectra):
+    """Local mesh and stationary points of the physical finite-resistance flow."""
+    observe, curved = piece.precise_observer(coefficients, constant, column, algebraic)
+    duration = piece._duration()
+    left = 0.
+    value, slope = observe(left)
+    yield left, value
+    if not curved or duration <= 0:
+        yield duration, observe(duration)[0]
+        return
+    if piece.aid not in spectra:
+        spectra[piece.aid] = np.linalg.eigvals(algebraic.A)
+    for right in _extrema_mesh(duration, spectra[piece.aid])[1:]:
+        value, next_slope = observe(right)
+        if (slope < 0 < next_slope) or (slope > 0 > next_slope):
+            # The first extremum can be many orders of magnitude earlier
+            # than the closing time. Resolve its local bracket to adjacent floats.
+            lo, hi = left, right
+            while True:
+                mid = lo + (hi - lo) * 0.5
+                candidate, rate = observe(mid)
+                if mid == lo or mid == hi or rate == 0:
+                    break
+                if (rate > 0) == (slope > 0):
+                    lo = mid
+                else:
+                    hi = mid
+            yield mid, candidate
+        yield right, value
+        left, slope = right, next_slope
+
+
 class ObservationLayout:
     """Read-only port and energy layout for one generation of recorded samples."""
     def __init__(self, ports, energy, devices):
@@ -676,6 +708,13 @@ class Result(object):
         spectra = {}
         for piece in self.pieces:
             a = self._algs[piece.aid]
+            if hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']:
+                for t, value in _precise_extrema(piece, a, c, c0, ic, spectra):
+                    if value < out['min']:
+                        out['min'], out['t_min'] = value, float(piece.ta + t)
+                    if value > out['max']:
+                        out['max'], out['t_max'] = value, float(piece.ta + t)
+                continue
             r = c @ a.Y
             r[ic] += c0
             duration = piece.tb - piece.ta
@@ -757,8 +796,17 @@ class Result(object):
         Ij = np.zeros(nd)
         rev = np.zeros(nd)
         fwd = np.zeros(nd)
-        diode_rows = [layout.outputs[name + '.i'] for name in names]
-        for p in self.pieces:
+        # Preserve the same physical current or off-state voltage for the scale
+        # pass and the violation pass. Rounding the node voltages first loses IR.
+        openings = {}
+        sampled = {}
+
+        def physical(p, a, on, durations):
+            flow = p._precise_flow
+            rows = np.where(on[:, None], flow.Ydi, flow.Ydv)
+            return p.precise_samples(rows, a, durations)
+
+        for ip, p in enumerate(self.pieces):
             if getattr(p, 'sliding', False):
                 # a sliding segment: each of its configurations over its share of the time
                 parts = [(self._algs[x], p.Wq[:, b]) for b, x in enumerate(self._algs[p.aid].aids)]
@@ -766,24 +814,32 @@ class Result(object):
                 parts = [(self._algs[p.aid], None)]
             for a, share in parts:
                 onall = np.asarray(a.key[nsw:nsw + nd], dtype=bool)
+                precise = getattr(p, '_precise_flow', None)
+                if precise is not None:
+                    ends = physical(p, a, onall, (0., p._duration()))
+                    openings[ip] = ends[:1]
                 if not onall.any():
                     continue
                 on = onall & ~sel             # reverse charge: diodes without stored charge only
                 if share is None:
-                    rows = p._precise_outputs[diode_rows] if hasattr(p, '_precise_outputs') else a.Ydi
-                    q = p.lin(rows)
+                    q = p.lin(precise.Ydi if precise is not None else a.Ydi)
                 else:
                     q = (p.wq * share) @ (p.Zq @ a.Ydi.T)
                 rev = rev + np.where(on, np.maximum(-q, 0.0), 0.0)
                 fwd = fwd + np.where(on, np.maximum(q, 0.0), 0.0)
-                Ij = np.maximum(Ij, np.where(onall, np.maximum(a.Ydi @ p.za, a.Ydi @ p.zb), 0.0))
+                peak = ends.max(axis=0) if precise is not None else np.maximum(a.Ydi @ p.za, a.Ydi @ p.zb)
+                Ij = np.maximum(Ij, np.where(onall, peak, 0.0))
         for (aid, ts, Zs, Ic, ip) in self.samples_raw:
             if isinstance(aid, tuple) and aid and aid[0] == 'sliding':
                 continue            # (the segment's on-state currents are in the pieces loop)
             a = self._algs[aid]
             on = np.asarray(a.key[nsw:nsw + nd], dtype=bool)
+            if ip in openings:
+                p = self.pieces[ip]
+                sampled[ip] = physical(p, a, on, ts - p.ta)
             if on.any() and len(Zs):
-                Ij = np.maximum(Ij, np.where(on, (Zs @ a.Ydi.T).max(axis=0), 0.0))
+                currents = sampled[ip] if ip in sampled else Zs @ a.Ydi.T
+                Ij = np.maximum(Ij, np.where(on, currents.max(axis=0), 0.0))
         ni = layout.near_ideal_diodes & (Ij > 0.0) if near_ideal else np.zeros(nd, dtype=bool)
         ci = np.where(ni, NEAR_IDEAL_CURRENT_FRACTION * Ij, INF)
 
@@ -792,7 +848,7 @@ class Result(object):
                 return np.maximum(rtol * scale, band * S)
             return np.maximum(rtol * scale, 1e3 * near_ideal_knee(EVENT_RELATIVE_TOLERANCE * S, S, NEAR_IDEAL_NOISE_FACTOR, c))
 
-        def chk(aid, ts, Z):
+        def chk(aid, ts, Z, measured=None):
             if isinstance(aid, tuple) and aid and aid[0] == 'sliding':
                 # a sliding segment: its states in both configurations of the pair
                 for sub in self._algs[aid].aids:
@@ -803,8 +859,8 @@ class Result(object):
             if Z.ndim == 1:
                 Z = Z[None, :]
             aZ = np.abs(Z)
-            V = Z @ a.Ydv.T
-            I = Z @ a.Ydi.T
+            V = Z @ a.Ydv.T if measured is None else measured
+            I = Z @ a.Ydi.T if measured is None else measured
             tv = allow(aZ @ a.Ydv_abs.T, None, Vs)        # off-diode voltages: classic allowance
             ti = allow(aZ @ a.Ydi_abs.T, ci, Is)
             rec = np.zeros_like(V, dtype=bool)
@@ -824,11 +880,11 @@ class Result(object):
                 out['worst'] = max(out['worst'], float(np.max(v / tv)), float(np.max(i / ti)))
 
         for (aid, ts, Zs, Ic, ip) in self.samples_raw:
-            chk(aid, ts, Zs)
+            chk(aid, ts, Zs, sampled.get(ip))
         # start state of every piece (resolved configuration); the end state of a piece that ends
         # in a state event lies just after the crossing by construction and is not audited
-        for p in self.pieces:
-            chk(p.aid, np.array([p.ta]), p.za)
+        for ip, p in enumerate(self.pieces):
+            chk(p.aid, np.array([p.ta]), p.za, openings.get(ip))
         with np.errstate(divide='ignore', invalid='ignore'):
             rr = np.where(rev > 0.0, rev / np.maximum(fwd, 1e-300), 0.0)
         if rr.size and rr.max() > 0.0:

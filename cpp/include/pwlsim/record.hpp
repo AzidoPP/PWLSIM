@@ -67,6 +67,20 @@ public:
         QMatrix gramian;
     };
     std::unique_ptr<PreciseRecord> precise;
+    class PreciseSampler {
+    public:
+        explicit PreciseSampler(const FactoredPiece& piece) : piece_(piece) {}
+        // Local offset from the opening. The state is valid until the next call.
+        const std::vector<qreal>& state(double offset);
+
+    private:
+        const FactoredPiece& piece_;
+        std::shared_ptr<const Dyn> cached_;
+        std::vector<QMatrix> restored_, powers_;
+        std::vector<qreal> opening_;
+        QMatrix sample_;
+    };
+    std::vector<qreal> precise_row(const double* coef, double c0) const;
     double precise_boundary(const double* coef, double c0, bool at_end) const;
     void precise_samples(const double* coef, double c0, const double* offsets, int32_t count, double* out) const;
     double precise_expression(const double* coef, double c0, double dt) const;
@@ -148,7 +162,6 @@ private:
     const Matrix& ensure_inc_flow_locked() const;
     const IncrementMoments& ensure_basis_locked() const;
     double precise_integral(const qreal* row, double dt) const;
-    std::vector<qreal> precise_row(const double* coef, double c0) const;
     double precise_product(const qreal* a, const qreal* b) const;
     const QMatrix& ensure_qflow_locked() const;
     const std::vector<qreal>& ensure_refined_mean_locked() const;

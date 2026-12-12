@@ -562,19 +562,50 @@ std::vector<qreal> FactoredPiece::precise_row(const double* coef, double c0) con
     return row;
 }
 
+const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
+    const auto& record = *piece_.precise;
+    if (offset <= 0.0) {
+        if (!piece_.alg->cons.valid) return record.start;
+        if (opening_.empty()) {
+            // A new configuration reads the right limit on its constraint manifold.
+            const auto map = manifold_map(piece_.alg->cons, piece_.net->n, piece_.net->m);
+            opening_ = record.start;
+            for (int32_t r = 0; r < map.K.rows; ++r) {
+                const qreal residual = std::inner_product(record.start.begin(), record.start.end(), map.K.row(r), qreal(0));
+                for (int32_t i = 0; i < map.P.rows; ++i) opening_[i] -= map.P(i, r) * residual;
+            }
+        }
+        return opening_;
+    }
+    if (offset >= record.duration) return record.end;
+    if (sample_.cols == 0) {
+        sample_.resize(piece_.net->N, 1);
+        cached_ = piece_.dyn_weak.lock();
+        if (!cached_ || cached_->precise_M != record.M || cached_->h != piece_.h || cached_->L != record.depth) {
+            const auto map = manifold_map(piece_.alg->cons, piece_.net->n, piece_.net->m);
+            precise_levels(*record.M, piece_.net->n, piece_.h, record.depth, map, &restored_);
+        }
+    }
+    const auto& levels = restored_.empty() ? cached_->precise_E : restored_;
+    sample_.data = record.start;
+    sample_dyadics(offset / piece_.h, record.depth, [&](int level) {
+        if (level >= 0) {
+            precise_step(levels[level], sample_);
+        } else {
+            // The whole steps share the powers of the same interval propagator.
+            const size_t bit = static_cast<size_t>(-level);
+            while (powers_.size() < bit)
+                powers_.push_back(precise_doubled(powers_.empty() ? levels[0] : powers_.back()));
+            precise_step(powers_[bit - 1], sample_);
+        }
+    });
+    return sample_.data;
+}
+
 double FactoredPiece::precise_boundary(const double* coef, double c0, bool at_end) const {
     const auto row = precise_row(coef, c0);
-    const auto& state = at_end ? precise->end : precise->start;
-    if (!at_end && alg->cons.valid) {
-        // A new configuration reads the right limit on its constraint manifold.
-        const auto map = manifold_map(alg->cons, net->n, net->m);
-        auto opening = state;
-        for (int32_t r = 0; r < map.K.rows; ++r) {
-            const auto residual = std::inner_product(state.begin(), state.end(), map.K.row(r), qreal(0));
-            for (int32_t i = 0; i < map.P.rows; ++i) opening[i] -= map.P(i, r) * residual;
-        }
-        return static_cast<double>(std::inner_product(row.begin(), row.end(), opening.begin(), qreal(0)));
-    }
+    PreciseSampler sampler(*this);
+    const auto& state = at_end ? precise->end : sampler.state(0.0);
     return static_cast<double>(std::inner_product(row.begin(), row.end(), state.begin(), qreal(0)));
 }
 
@@ -583,31 +614,10 @@ void FactoredPiece::precise_samples(const double* coef, double c0, const double*
     const auto row = precise_row(coef, c0);
     // A rounded state can lose the terminal voltage difference of a conducting
     // branch. Apply the physical output row before rounding each sample.
-    const auto cached = dyn_weak.lock();
-    const bool reuse = cached && cached->precise_M == precise->M && cached->h == h && cached->L == precise->depth;
-    std::vector<QMatrix> restored, powers;
-    if (!reuse)
-        precise_levels(*precise->M, net->n, h, precise->depth, manifold_map(alg->cons, net->n, net->m), &restored);
-    const auto& levels = reuse ? cached->precise_E : restored;
-    QMatrix state(net->N, 1);
+    PreciseSampler sampler(*this);
     for (int32_t i = 0; i < count; ++i) {
-        if (offsets[i] <= 0.0) {
-            out[i] = precise_boundary(coef, c0, false);
-            continue;
-        }
-        state.data = precise->start;
-        sample_dyadics(offsets[i] / h, precise->depth, [&](int level) {
-            if (level >= 0) {
-                precise_step(levels[level], state);
-            } else {
-                // The whole steps share the powers of the same interval propagator.
-                const size_t bit = static_cast<size_t>(-level);
-                while (powers.size() < bit)
-                    powers.push_back(precise_doubled(powers.empty() ? levels[0] : powers.back()));
-                precise_step(powers[bit - 1], state);
-            }
-        });
-        out[i] = static_cast<double>(std::inner_product(row.begin(), row.end(), state.data.begin(), qreal(0)));
+        const auto& state = sampler.state(offsets[i]);
+        out[i] = static_cast<double>(std::inner_product(row.begin(), row.end(), state.begin(), qreal(0)));
     }
 }
 

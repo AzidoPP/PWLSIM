@@ -863,6 +863,78 @@ PeakResult SimResult::peak_sampled(const double* coef, double c0, int32_t ncand)
     return out;
 }
 
+namespace {
+
+// The first step resolves the fastest decay. The oscillation frequency
+// limits the spacing after the initial layer.
+template<class Visit>
+void extrema_mesh(const Alg& alg, double duration, Visit visit) {
+    alg.ensure_eigvals();
+    const double omega = alg.eig_omega_max, decay = alg.eig_decay_max;
+    const double width = omega == 0.0 ? duration : std::min(duration, 3.14159265358979323846 / (4.0 * omega));
+    double step = decay == 0.0 ? width : std::min(width, 0.25 / decay);
+    double cur = 0.0;
+    while (cur < duration) {
+        double end = std::min(duration, cur + step);
+        double used = end == cur + step ? step : 0.0;
+        if (end <= cur) {
+            end = std::min(duration, std::nextafter(cur, INF));
+            used = 0.0;
+        }
+        visit(end, used);
+        cur = end;
+        step = std::min(width, 2.0 * step);
+    }
+}
+
+void precise_extrema(const FactoredPiece& piece, const double* coef, double c0, PeakResult& out) {
+    FactoredPiece::PreciseSampler sampler(piece);
+    const auto row = piece.precise_row(coef, c0);
+    const auto& matrix = *piece.precise->M;
+    std::vector<qreal> slope(matrix.cols, 0);
+    for (int32_t i = 0; i < piece.net->n; ++i) {
+        if (row[i] == 0) continue;
+        for (int32_t j = 0; j < matrix.cols; ++j) slope[j] += row[i] * matrix(i, j);
+    }
+    auto rate = [&](double offset) {
+        const auto& state = sampler.state(offset);
+        return std::inner_product(slope.begin(), slope.end(), state.begin(), qreal(0));
+    };
+    auto observe = [&](double offset) {
+        const auto& state = sampler.state(offset);
+        const double y = static_cast<double>(std::inner_product(row.begin(), row.end(), state.begin(), qreal(0)));
+        if (y < out.min) { out.min = y; out.t_min = piece.ta + offset; out.has_t_min = true; }
+        if (y > out.max) { out.max = y; out.t_max = piece.ta + offset; out.has_t_max = true; }
+        return std::inner_product(slope.begin(), slope.end(), state.begin(), qreal(0));
+    };
+    double left = 0.0;
+    qreal before = observe(left);
+    if (std::all_of(slope.begin(), slope.end(), [](qreal x) { return x == 0; })) {
+        observe(piece.duration());
+        return;
+    }
+    extrema_mesh(*piece.alg, piece.duration(), [&](double right, double) {
+        const qreal after = observe(right);
+        if ((before < 0 && after > 0) || (before > 0 && after < 0)) {
+            // An early extremum can be much closer to the opening than one
+            // ulp of the entire interval. Bisect in local time until adjacent.
+            double lo = left, hi = right;
+            for (;;) {
+                const double mid = std::midpoint(lo, hi);
+                if (mid == lo || mid == hi) { observe(mid); break; }
+                const qreal derivative = rate(mid);
+                if (derivative == 0) { observe(mid); break; }
+                if ((derivative > 0) == (before > 0)) lo = mid;
+                else hi = mid;
+            }
+        }
+        left = right;
+        before = after;
+    });
+}
+
+} // namespace
+
 PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t ncand) const {
     const bool exact = mode < 0 ? ((extras & EXTRA_EXACT_PEAKS) != 0) : (mode != 0);
     ExtrasScope extras_scope_(refine_moments(), refine_samples());
@@ -874,6 +946,10 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
     std::vector<double> r(N), rd(N);
 
     for (const auto& piece : pieces) {
+        if (piece->precise && g_refine_samples) [[unlikely]] {
+            precise_extrema(*piece, coef, c0, out);
+            continue;
+        }
         if (piece->sliding) {
             // the averaged output at the ends and at its stationary points along the segment's flow (python:
             // Result._peak_exact, _SlidingPiece.extrema)
@@ -908,25 +984,12 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
             std::memcpy(states_flat.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
             std::memcpy(states_flat.data() + N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
         } else {
-            a.ensure_eigvals();
-            double omega = a.eig_omega_max;
-            double decay = a.eig_decay_max;
-            double width = (omega == 0.0) ? duration : std::min(duration, 3.14159265358979323846 / (4.0 * omega));
-            double step = (decay == 0.0) ? width : std::min(width, 0.25 / decay);
             std::vector<double> mesh{0.0};
             std::vector<double> nominal{0.0};   // the step that produced each mesh point (0: not a plain step)
-            while (mesh.back() < duration) {
-                double cur = mesh.back();
-                double end = std::min(duration, cur + step);
-                double used = (end == cur + step) ? step : 0.0;
-                if (end <= cur) {
-                    end = std::min(duration, std::nextafter(cur, INF));
-                    used = 0.0;
-                }
+            extrema_mesh(a, duration, [&](double end, double used) {
                 mesh.push_back(end);
                 nominal.push_back(used);
-                step = std::min(width, 2.0 * step);
-            }
+            });
 
             PeakTrie trie;
             const size_t nm = mesh.size();
@@ -1283,6 +1346,19 @@ AuditResult SimResult::audit(double rtol) const {
     const double band = 1e3 * EVENT_RELATIVE_TOLERANCE;
 
     std::vector<double> Ij(nd, 0.0), rev(nd, 0.0), fwd(nd, 0.0), q_lin;
+    // Each diode contributes its conducting current or its blocking voltage
+    // relative to the forward drop. The two audit passes share these readings.
+    std::vector<double> openings, sampled;
+    auto measure = [&](const FactoredPiece& p, const std::vector<qreal>& z, std::vector<double>& values) {
+        for (int32_t j = 0; j < nd; ++j) {
+            const bool on = p.alg->key[nsw + j] != 0;
+            const int32_t row = (on ? net->swl_irow : net->swl_vrow)[nsw + j];
+            qreal value = std::inner_product(z.begin(), z.end(), p.precise->Y->row(row), qreal(0));
+            if (on) Ij[j] = std::max(Ij[j], static_cast<double>(value));
+            else value -= qreal(net->d_vf[j]) * z[net->n + net->ic];
+            values.push_back(static_cast<double>(value));
+        }
+    };
     for (const auto& p : pieces) {
         if (p->sliding) {
             // a sliding segment: each of its configurations over its share of the time
@@ -1306,6 +1382,10 @@ AuditResult SimResult::audit(double rtol) const {
             continue;
         }
         const auto& a = *p->alg;
+        if (p->precise) {
+            FactoredPiece::PreciseSampler sampler(*p);
+            measure(*p, sampler.state(0), openings);
+        }
         bool any_on = false;
         for (int32_t j = 0; j < nd; ++j) if (a.key[nsw + j]) { any_on = true; break; }
         if (!any_on) continue;
@@ -1316,9 +1396,16 @@ AuditResult SimResult::audit(double rtol) const {
                 if (q_lin[j] < 0.0) rev[j] += -q_lin[j];
                 else fwd[j] += q_lin[j];
             }
-            double ia = dot_n(N, a.Ydi.row(j), p->za.data());
-            double ib = dot_n(N, a.Ydi.row(j), p->zb.data());
-            Ij[j] = std::max(Ij[j], std::max(ia, ib));
+            if (p->precise) {
+                const auto& end = p->precise->end;
+                const auto* row = p->precise->Y->row(net->swl_irow[nsw + j]);
+                const qreal ib = std::inner_product(end.begin(), end.end(), row, qreal(0));
+                Ij[j] = std::max(Ij[j], static_cast<double>(ib));
+            } else {
+                double ia = dot_n(N, a.Ydi.row(j), p->za.data());
+                double ib = dot_n(N, a.Ydi.row(j), p->zb.data());
+                Ij[j] = std::max(Ij[j], std::max(ia, ib));
+            }
         }
     }
 
@@ -1326,6 +1413,12 @@ AuditResult SimResult::audit(double rtol) const {
         const auto& a = *blk.alg;
         const int32_t ns = static_cast<int32_t>(blk.t.size());
         if (ns == 0) continue;
+        const auto& pc = *pieces[blk.piece_idx];
+        if (pc.precise) {
+            FactoredPiece::PreciseSampler sampler(pc);
+            for (double t : blk.t) measure(pc, sampler.state(t - pc.ta), sampled);
+            continue;
+        }
         for (int32_t j = 0; j < nd; ++j) {
             if (!a.key[nsw + j]) continue;
             const double* yr = a.Ydi.row(j);
@@ -1344,7 +1437,7 @@ AuditResult SimResult::audit(double rtol) const {
         }
     }
 
-    auto chk_state = [&](const Alg& a, double ts_val, const double* zp) {
+    auto chk_state = [&](const Alg& a, double ts_val, const double* zp, const double* measured = nullptr) {
         for (int32_t j = 0; j < nd; ++j) {
             bool on = (a.key[nsw + j] != 0);
             double Sv = abs_dot_n(N, a.Ydv_abs.row(j), zp);
@@ -1356,7 +1449,7 @@ AuditResult SimResult::audit(double rtol) const {
                                                              NEAR_IDEAL_NOISE_FACTOR, ci[j]))
                             : std::max(rtol * Is, band * Si);
             if (!on) {
-                double V = dot_n(N, a.Ydv.row(j), zp);
+                double V = measured ? measured[j] : dot_n(N, a.Ydv.row(j), zp);
                 if (V > out.v_excess) {
                     out.v_excess = V;
                     out.v_diode = net->d_names[j];
@@ -1367,7 +1460,7 @@ AuditResult SimResult::audit(double rtol) const {
             } else {
                 bool rec = (net->d_xq[j] >= 0) && (zp[net->d_xq[j]] > -tq);
                 if (!rec) {
-                    double neg_i = -dot_n(N, a.Ydi.row(j), zp);
+                    double neg_i = -(measured ? measured[j] : dot_n(N, a.Ydi.row(j), zp));
                     if (neg_i > out.i_negative) {
                         out.i_negative = neg_i;
                         out.i_diode = net->d_names[j];
@@ -1380,16 +1473,19 @@ AuditResult SimResult::audit(double rtol) const {
         }
     };
 
+    size_t sample_index = 0, opening_index = 0;
     for (const auto& blk : samples) {
         const auto& pc = *pieces[blk.piece_idx];
         for (size_t s = 0; s < blk.t.size(); ++s) {
-            chk_state(*pc.alg, blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
+            const auto* measured = pc.precise ? sampled.data() + nd * sample_index++ : nullptr;
+            chk_state(*pc.alg, blk.t[s], blk.Z.row(static_cast<int32_t>(s)), measured);
             if (pc.sliding)
                 for (size_t b = 1; b < pc.algs.size(); ++b) chk_state(*pc.algs[b], blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
         }
     }
     for (const auto& p : pieces) {
-        chk_state(*p->alg, p->ta, p->za.data());
+        const auto* measured = p->precise ? openings.data() + nd * opening_index++ : nullptr;
+        chk_state(*p->alg, p->ta, p->za.data(), measured);
         if (p->sliding)
             for (size_t b = 1; b < p->algs.size(); ++b) chk_state(*p->algs[b], p->ta, p->za.data());
     }
