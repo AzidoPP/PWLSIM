@@ -624,7 +624,8 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         if trajectory is None:
             rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path)
         else:
-            rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path, precise_start=trajectory.start)
+            rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path,
+                      precise_start=trajectory.start, precise_end=interval_state.precise_end)
     return t_end, z_end, Jz, ev, dz_end
 
 

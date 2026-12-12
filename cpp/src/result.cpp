@@ -475,11 +475,15 @@ void SimResult::wave(const double* coef, double c0, bool include_events,
     for (const auto& blk : samples) {
         const int32_t ns = static_cast<int32_t>(blk.t.size());
         if (ns == 0) continue;
-        eval_piece_row(*pieces[blk.piece_idx],coef, c0, r);
         const auto& piece = *pieces[blk.piece_idx];
         std::vector<double> dur(ns), y_blk(ns);
         for (int32_t i = 0; i < ns; ++i) dur[i] = blk.t[i] - piece.ta;
-        piece.output_values(r.data(), dur.data(), blk.Z.ptr(), ns, y_blk.data());
+        if (piece.precise && g_refine_samples) {
+            piece.precise_samples(coef, c0, dur.data(), ns, y_blk.data());
+        } else {
+            eval_piece_row(piece, coef, c0, r);
+            piece.output_values(r.data(), dur.data(), blk.Z.ptr(), ns, y_blk.data());
+        }
         ts_raw.insert(ts_raw.end(), blk.t.begin(), blk.t.end());
         ys_raw.insert(ys_raw.end(), y_blk.begin(), y_blk.end());
     }
@@ -489,12 +493,17 @@ void SimResult::wave(const double* coef, double c0, bool include_events,
         double durs[2];
         double vals[2];
         for (const auto& piece : pieces) {
-            eval_piece_row(*piece,coef, c0, r);
-            durs[0] = 0.0;
-            durs[1] = piece->tb - piece->ta;
-            std::memcpy(st.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
-            std::memcpy(st.data() + N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
-            piece->output_values(r.data(), durs, st.data(), 2, vals);
+            if (piece->precise && g_refine_samples) {
+                vals[0] = piece->precise_boundary(coef, c0, false);
+                vals[1] = piece->precise_boundary(coef, c0, true);
+            } else {
+                eval_piece_row(*piece,coef, c0, r);
+                durs[0] = 0.0;
+                durs[1] = piece->tb - piece->ta;
+                std::memcpy(st.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
+                std::memcpy(st.data() + N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
+                piece->output_values(r.data(), durs, st.data(), 2, vals);
+            }
             ts_raw.push_back(piece->ta);
             ts_raw.push_back(piece->tb);
             ys_raw.push_back(vals[0]);
@@ -707,6 +716,9 @@ double SimResult::value(const double* coef, double c0, double t) const {
     if (t < t0 || t > t1) {
         throw PwlException(PWL_ERR_INPUT, "time out of recorded span");
     }
+    // Several physical intervals may share a rounded time at the end of the span.
+    if (t == t1 && t != t0 && pieces.back()->precise && g_refine_samples)
+        return pieces.back()->precise_boundary(coef, c0, true);
     size_t idx = pieces.size() - 1;
     for (size_t i = 0; i < pieces.size(); ++i) {
         if (t <= pieces[i]->tb || i + 1 == pieces.size()) {
@@ -716,6 +728,12 @@ double SimResult::value(const double* coef, double c0, double t) const {
     }
     const auto& piece = *pieces[idx];
     double dt = t - piece.ta;
+    if (piece.precise && g_refine_samples) {
+        if (t == piece.ta || t == piece.tb) return piece.precise_boundary(coef, c0, t != piece.ta);
+        double value;
+        piece.precise_samples(coef, c0, &dt, 1, &value);
+        return value;
+    }
     std::vector<double> z_at, r;
     state_at_piece(piece, dt, z_at, nullptr);
     eval_piece_row(piece, coef, c0, r);

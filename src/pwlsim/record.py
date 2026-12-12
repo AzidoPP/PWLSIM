@@ -1,8 +1,9 @@
 from functools import partial
 from decimal import Decimal, localcontext
+from itertools import count
 import math
 import numpy as np
-from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON
+from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON, TAYLOR_NORM_LIMIT
 from .kernels import (balanced_flow, centered_gramian_chain, expm_e, gramian_chain, increment_flow,
                       increment_moments, refined_increment_mean)
 
@@ -138,7 +139,8 @@ def observable_coordinates(flow, output):
 class _FactoredPiece(_Piece):
     """Moments of a continuous interval in coordinates centered at its initial state."""
     __slots__ = ('_active', '_scale', '_flow', '_flow_norm', '_moments', '_storage_rows', '_matrix', '_refined_mean',
-                 '_balanced', '_precise_matrix', '_precise_outputs', '_precise_start', '_precise_gramian', '_local_duration')
+                 '_balanced', '_precise_matrix', '_precise_outputs', '_precise_start', '_precise_end',
+                 '_precise_gramian', '_local_duration', '_precise_flow', '_precise_depth')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
         self.aid, self.ta, self.tb, self.h = aid, ta, tb, h
@@ -154,6 +156,16 @@ class _FactoredPiece(_Piece):
 
     def _duration(self):
         return getattr(self, '_local_duration', self.tb - self.ta)
+
+    def bind_precise(self, flow, depth=None):
+        """Keep the generator shared by intervals in the same recorded configuration."""
+        self._precise_flow = flow
+        self._precise_matrix, self._precise_outputs = flow.M, flow.Y
+        if depth is None:
+            norm = np.linalg.norm(self._matrix, ord=1) * self.h
+            scale = max(0, math.ceil(math.log2(max(1., norm / TAYLOR_NORM_LIMIT))))
+            depth = scale + np.finfo(float).nmant + 1
+        self._precise_depth = depth
 
     def _observe(self, rows):
         dynamic = rows[..., self._active] * self._scale
@@ -244,6 +256,54 @@ class _FactoredPiece(_Piece):
         row = self.precise_row(coefficients, constant, column)
         return self._precise_linear(row[None], duration)[0]
 
+    def precise_values(self, coefficients, constant, column, algebraic, durations):
+        """Observe a finite-resistance interval before rounding the nearly equal node voltages."""
+        row = self.precise_row(coefficients, constant, column)
+        flow = self._precise_flow
+        full = self._duration()
+        end = getattr(self, '_precise_end', None)
+        n = flow.state_count
+        trajectory = None
+        values = np.empty(len(durations))
+        with localcontext() as context:
+            context.prec = flow.precision
+            for i, dt in enumerate(durations):
+                if dt == full and end is not None:
+                    values[i] = row @ end
+                    continue
+                if dt <= 0 and algebraic.cons_x is None:
+                    values[i] = row @ self._precise_start
+                    continue
+                if trajectory is None:
+                    trajectory = flow.trajectory(self._precise_start, algebraic, self.h, self._precise_depth)
+                    step = trajectory.steps[0]
+                    if trajectory.projection is not None:
+                        # Project on both sides of the full-step map before doubling it.
+                        p, k = trajectory.projection
+                        step = step - p[:n] @ (k[:, :n] @ step)
+                        step -= (step @ p + p[:n]) @ k
+                    powers = [step]
+                if dt <= 0:
+                    values[i] = row @ trajectory.opening
+                    continue
+                # The integer and fractional parts share one binary expansion.
+                bits, denominator = (float(dt) / self.h).as_integer_ratio()
+                z = trajectory.start.copy()
+                while bits:
+                    level = denominator.bit_length() - bits.bit_length()
+                    if level > self._precise_depth:
+                        break
+                    if level > 0:
+                        z = trajectory.step(z, level)
+                    else:
+                        while len(powers) <= -level:
+                            step = powers[-1]
+                            powers.append(2 * step + step[:, :n] @ step)
+                        z[:n] += powers[-level] @ z
+                    bits ^= 1 << (bits.bit_length() - 1)
+                values[i] = row @ z
+        return values
+
     def _physical_gramian(self, duration):
         """Mean of z z.T. A Taylor step solves W' = M W + W M.T, then joins equal half intervals."""
         matrix = self._precise_matrix
@@ -259,7 +319,7 @@ class _FactoredPiece(_Piece):
         step = np.zeros_like(x)
         exponential_term = x
         term = mean
-        for k in range(1, 41):
+        for k in count(1):
             left = x @ term
             term = (left + left.T) / k
             summed = mean + term / (k + 1)
@@ -886,7 +946,7 @@ class _Rec(object):
         self.key1 = key
         self.gv1 = gv.copy()
 
-    def piece(self, context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path, precise_start=None):
+    def piece(self, context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path, precise_start=None, precise_end=None):
         context = recorder_inputs(context)
         aid, _, _, current_rows = a.recording_rows()
         h, levels, level_count, cutoff = d.recording_steps()
@@ -919,9 +979,11 @@ class _Rec(object):
         p = _FactoredPiece(aid, a.M, t_a, t_b, z_a, z_b, h, self.storage_rows[aid], self.balanced[aid])
         precise = getattr(d, 'precise', None)
         if precise is not None:
-            p._precise_matrix, p._precise_outputs = precise.M, precise.Y
+            p.bind_precise(precise, level_count)
             if precise_start is not None:
                 p._precise_start = precise_start.copy()
+            if precise_end is not None:
+                p._precise_end = precise_end.copy()
             p._local_duration = math.fsum([h * ksteps, *(math.ldexp(h, -l) for l in path)])
         self.pieces.append(p)
         for j in list(self.irr.keys()):
@@ -930,7 +992,10 @@ class _Rec(object):
         # ---- samples in [t_a, t_b)
         ts = self.ts
         i0 = self.ip
-        i1 = int(np.searchsorted(ts, t_b, side='left'))
+        # A positive local interval can be shorter than an ulp of the clock.
+        # Its opening sample still belongs to this interval.
+        same_tick = t_a == t_b and precise is not None and p._duration() > 0
+        i1 = int(np.searchsorted(ts, t_b, side='right' if same_tick else 'left'))
         if i1 > i0:
             tt = ts[i0:i1]
             dl = tt - t_a

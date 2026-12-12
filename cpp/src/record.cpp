@@ -8,6 +8,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 
 namespace pwlsim {
 
@@ -120,7 +121,7 @@ void advance_steps_with_integral(
     for (int32_t i = 0; i < n; ++i) z_out[i] = z_in[i] + dz[i];
 }
 
-// Visit exactly the nonzero fractional bits through level L, in propagation order.
+// Visit the set bits of a nonnegative step count, from the largest step through level L.
 template<class Step>
 void sample_dyadics(double fraction, int32_t L, Step step) {
     int exponent = 0;
@@ -553,11 +554,61 @@ double FactoredPiece::precise_output(int32_t id) const {
 std::vector<qreal> FactoredPiece::precise_row(const double* coef, double c0) const {
     std::vector<qreal> row(alg->M.rows, qreal(0));
     row[net->n + net->ic] = c0;
+    if (!coef) return row;
     for (int32_t i = 0; i < precise->Y->rows; ++i) {
         if (coef[i] == 0.0) continue;
         for (int32_t j = 0; j < precise->Y->cols; ++j) row[j] += coef[i] * (*precise->Y)(i, j);
     }
     return row;
+}
+
+double FactoredPiece::precise_boundary(const double* coef, double c0, bool at_end) const {
+    const auto row = precise_row(coef, c0);
+    const auto& state = at_end ? precise->end : precise->start;
+    if (!at_end && alg->cons.valid) {
+        // A new configuration reads the right limit on its constraint manifold.
+        const auto map = manifold_map(alg->cons, net->n, net->m);
+        auto opening = state;
+        for (int32_t r = 0; r < map.K.rows; ++r) {
+            const auto residual = std::inner_product(state.begin(), state.end(), map.K.row(r), qreal(0));
+            for (int32_t i = 0; i < map.P.rows; ++i) opening[i] -= map.P(i, r) * residual;
+        }
+        return static_cast<double>(std::inner_product(row.begin(), row.end(), opening.begin(), qreal(0)));
+    }
+    return static_cast<double>(std::inner_product(row.begin(), row.end(), state.begin(), qreal(0)));
+}
+
+void FactoredPiece::precise_samples(const double* coef, double c0, const double* offsets,
+                                    int32_t count, double* out) const {
+    const auto row = precise_row(coef, c0);
+    // A rounded state can lose the terminal voltage difference of a conducting
+    // branch. Apply the physical output row before rounding each sample.
+    const auto cached = dyn_weak.lock();
+    const bool reuse = cached && cached->precise_M == precise->M && cached->h == h && cached->L == precise->depth;
+    std::vector<QMatrix> restored, powers;
+    if (!reuse)
+        precise_levels(*precise->M, net->n, h, precise->depth, manifold_map(alg->cons, net->n, net->m), &restored);
+    const auto& levels = reuse ? cached->precise_E : restored;
+    QMatrix state(net->N, 1);
+    for (int32_t i = 0; i < count; ++i) {
+        if (offsets[i] <= 0.0) {
+            out[i] = precise_boundary(coef, c0, false);
+            continue;
+        }
+        state.data = precise->start;
+        sample_dyadics(offsets[i] / h, precise->depth, [&](int level) {
+            if (level >= 0) {
+                precise_step(levels[level], state);
+            } else {
+                // The whole steps share the powers of the same interval propagator.
+                const size_t bit = static_cast<size_t>(-level);
+                while (powers.size() < bit)
+                    powers.push_back(precise_doubled(powers.empty() ? levels[0] : powers.back()));
+                precise_step(powers[bit - 1], state);
+            }
+        });
+        out[i] = static_cast<double>(std::inner_product(row.begin(), row.end(), state.data.begin(), qreal(0)));
+    }
 }
 
 double FactoredPiece::precise_expression(const double* coef, double c0, double dt) const {
@@ -1271,7 +1322,8 @@ void Recorder::on_piece(
     const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
     double t_a, double t_b, const double* z_a, const double* z_b,
     const double* Zg_or_null, int32_t ksteps,
-    const std::vector<int32_t>& path, std::vector<qreal>&& precise_start) {
+    const std::vector<int32_t>& path, std::vector<qreal>&& precise_start,
+    const std::vector<qreal>& precise_end) {
     int32_t cl = canonical_peaks ? (d->precise_M ? d->L : cache->options().levels) : 0;
     int32_t cc = canonical_peaks ? cache->options().chunk : 0;
     // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
@@ -1281,7 +1333,9 @@ void Recorder::on_piece(
     p->dyn_weak = d;
     if (d->precise_M) {
         p->precise = std::make_unique<FactoredPiece::PreciseRecord>();
+        p->precise->depth = d->L;
         p->precise->start = std::move(precise_start);
+        p->precise->end = precise_end;
         p->precise->M = d->precise_M;
         p->precise->Y = d->precise_Y;
         qreal steps = ksteps;
@@ -1295,7 +1349,10 @@ void Recorder::on_piece(
                                          : p->lin_one(a->Ydi.row(kv.first));
     }
 
-    auto it_end = std::lower_bound(ts.begin() + static_cast<ptrdiff_t>(ip), ts.end(), t_b);
+    // Even a positive interval shorter than an ulp of the clock owns its opening sample.
+    auto first = ts.begin() + static_cast<ptrdiff_t>(ip);
+    const bool same_tick = t_a == t_b && p->precise && p->precise->duration > 0;
+    auto it_end = same_tick ? std::upper_bound(first, ts.end(), t_b) : std::lower_bound(first, ts.end(), t_b);
     size_t i1 = static_cast<size_t>(it_end - ts.begin());
     if (i1 <= ip) return;
 

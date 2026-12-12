@@ -236,7 +236,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
 ## Known limits (engine)
 
 - `info['stiffness']` reports eps times the largest spectral radius times step length over the propagated
-  configurations. This binary64 rounding indicator triggers a warning above 1e-6.
+  configurations. The propagation error bound checked by P1 is 30 times this indicator. The indicator
+  triggers a warning above 1e-6.
 - For finite resistances coupling capacitors, the sum of the absolute diagonal rates of the capacitive
   states measures resistive relaxation. When both this rate and the configuration spectral radius give
   `eps * rate * h > EVENT_RELATIVE_TOLERANCE`, the propagation tables use the physical conductance stamps

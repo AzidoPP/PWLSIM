@@ -208,7 +208,7 @@ QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& star
     for (auto& entry : x.data) entry *= dt;
     QMatrix term = mean, exponential_term = x, step(n, n);
     // The Taylor coefficients of the outer product solve W' = M W + W M^T.
-    for (int32_t k = 1; k <= 40; ++k) {
+    for (int32_t k = 1; ; ++k) {
         const auto left = product(x, term, n);
         bool changed = false;
         for (int32_t i = 0; i < n; ++i) {

@@ -379,18 +379,24 @@ class Result(object):
         ic = self.observations.constant_column
         ts, ys = [], []
         for (aid, tt, Zs, Ic, ip) in self.samples_raw:
-            r = c @ self._algs[aid].Y
-            r[ic] += c0
             ts.append(tt)
             piece = self.pieces[ip]
+            if hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']:
+                ys.append(piece.precise_values(c, c0, ic, self._algs[aid], tt - piece.ta))
+                continue
+            r = c @ self._algs[aid].Y
+            r[ic] += c0
             evaluate = getattr(piece, 'output_values', None)
             ys.append(Zs @ r if evaluate is None else evaluate(r, tt - piece.ta, Zs))
         n_uniform = sum(len(x) for x in ts)
         if events:
             for p in self.pieces:
+                ts.append(np.array([p.ta, p.tb]))
+                if hasattr(p, '_precise_flow') and _record.EXTRAS['refine_samples']:
+                    ys.append(p.precise_values(c, c0, ic, self._algs[p.aid], (0., p._duration())))
+                    continue
                 r = c @ self._algs[p.aid].Y
                 r[ic] += c0
-                ts.append(np.array([p.ta, p.tb]))
                 states = np.array([p.za, p.zb])
                 evaluate = getattr(p, 'output_values', None)
                 ys.append(states @ r if evaluate is None else evaluate(r, np.array([0.0, p.tb - p.ta]), states))
@@ -844,6 +850,10 @@ class Result(object):
             _V.refuse('Result.value', 'which', which, "must be 'start' or 'end'")
         c, c0 = self._coef(expr)
         piece = self.pieces[0] if which == 'start' else self.pieces[-1]
+        if hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']:
+            dt = 0. if which == 'start' else piece._duration()
+            return float(piece.precise_values(c, c0, self.observations.constant_column,
+                                              self._algs[piece.aid], (dt,))[0])
         row = c @ self._algs[piece.aid].Y
         row[self.observations.constant_column] += c0
         if which == 'start' and getattr(piece, 'sliding', False):

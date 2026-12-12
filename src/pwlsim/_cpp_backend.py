@@ -1733,7 +1733,7 @@ def _make_cpp_result_cls():
                         depth = max(0, int(np.ceil(np.log2(max(1.0, 4.0 * norm)))))
                         precise_cache[laid] = PreciseFlow(self.net, a, depth)
                     precise = precise_cache[laid]
-                    pieces[-1]._precise_matrix, pieces[-1]._precise_outputs = precise.M, precise.Y
+                    pieces[-1].bind_precise(precise)
                     pieces[-1]._local_duration = durations[i]
                     words = np.empty((N, 3), dtype=np.float64)
                     exponents = np.empty(N, dtype=np.int32)

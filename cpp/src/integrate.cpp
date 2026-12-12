@@ -1826,7 +1826,7 @@ static std::pair<double, bool> propagate_interval(
             std::memcpy(ws.grid_store.data(), z_a.data(), static_cast<size_t>(N) * sizeof(double));
         }
         rec->on_piece(alg_ptr, dyn_ptr, t_a, t_end, z_a.data(), z_end.data(), gptr,
-                      static_cast<int32_t>(ksteps), path_out, std::move(record_start));
+                      static_cast<int32_t>(ksteps), path_out, std::move(record_start), interval_state.precise_endpoint);
     }
 
     return {t_end, has_ev};
@@ -3283,6 +3283,9 @@ RunOutput run_core(
 
     run_state.jacobian_bad = false;
     interval_state.has_armed_in = false;
+    // Low words belong to adjacent intervals of this run only.
+    interval_state.precise_endpoint.clear();
+    interval_state.rounded_endpoint.clear();
     run_state.jacobian_nonsmooth = false;
     double t = t0;
     size_t ie = 0;
