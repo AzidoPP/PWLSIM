@@ -748,6 +748,18 @@ class _Net(object):
         """the guard rows of the mode blocks in configuration key (segments.guard_rows)"""
         return guard_rows(self, key, M, U)
 
+    def physical_system(self, key, constrained):
+        """Unfactored equations, replaced rows and flow selectors for a physical solve."""
+        matrix, sx, su = configuration_matrices(self, key)
+        rhs = np.hstack((sx, su))
+        replaced = []
+        if constrained:
+            switches = tuple(key[:self.nsw + self.nd])
+            structure = self.sd_cache.get(switches, {}).get('struct')
+            matrix, rhs, constraints = _reduce(self, matrix, rhs, key, structure)
+            replaced = constraints[3]
+        return matrix, rhs, replaced, configuration_flow(self, key)
+
     def observation_inputs(self):
         """Port, stored-energy and device tables of this compiled network generation."""
         ports = self.out_index, self.out_names, self.n_out, self.N, self.n, self.n + self.ic, self.x_names

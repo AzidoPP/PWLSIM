@@ -6,7 +6,6 @@ import sys
 import numpy as np
 
 from .constants import EV_DOFF, EV_DON, EV_IRR, EV_TRIG
-from .mna import _reduce, configuration_flow, configuration_matrices
 from .kernels import equilibrate
 from .segments import RATE, tracking_states
 
@@ -138,17 +137,9 @@ class PreciseFlow:
         with localcontext() as context:
             context.prec = self.precision
             key = algebraic.key
-            matrix, sx, su = configuration_matrices(net, key)
-            rhs = np.hstack((sx, su))
-            replaced = []
-            if algebraic.cons_x is not None:
-                switches = tuple(key[:net.nsw + net.nd])
-                structure = net.sd_cache.get(switches, {}).get('struct')
-                matrix, rhs, constraints = _reduce(net, matrix, rhs, key, structure)
-                replaced = constraints[3]
+            matrix, rhs, replaced, (selector, direct) = net.physical_system(key, algebraic.cons_x is not None)
             g = _physical_matrix(net, matrix, replaced)
             w = _solve(g, _decimal(rhs))
-            selector, direct = configuration_flow(net, key)
             ab = _decimal(selector) @ w + _decimal(direct)
             if algebraic.cons_x is not None:
                 ab -= _decimal(algebraic.cons_P) @ (_decimal(algebraic.cons_x) @ ab)

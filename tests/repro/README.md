@@ -1,7 +1,9 @@
 # Near-ideal circuit reference cases
 
 Run from the repository root with one BLAS thread. The script prints measurements for the Python and C++ backends.
-The regression checks compare physical states, the diode switching sequence, branch charge and energy to the reference.
+The regression checks compare states, switching order and times, instantaneous currents, peaks, charge and energy
+to the reference. A uniform sample at switch closure reads the right limit, even if another event occurs within
+one unit in the last place of the absolute clock.
 
 ~~~sh
 python -B -m tests.repro.near_ideal
