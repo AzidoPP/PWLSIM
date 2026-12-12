@@ -264,21 +264,6 @@ bool pair_solve(Pair a, Pair& b) {
     return true;
 }
 
-Pair pair_of(const QMatrix& q) {
-    Pair r(q.rows, q.cols);
-    for (size_t i = 0; i < q.data.size(); ++i) {
-        r.hi.data[i] = static_cast<double>(q.data[i]);
-        r.lo.data[i] = static_cast<double>(q.data[i] - qreal(r.hi.data[i]));
-    }
-    return r;
-}
-
-QMatrix wide(const Pair& p) {
-    QMatrix q(p.hi.rows, p.hi.cols);
-    for (size_t i = 0; i < q.data.size(); ++i) q.data[i] = qreal(p.hi.data[i]) + qreal(p.lo.data[i]);
-    return q;
-}
-
 double max_abs(const Matrix& m) {
     double v = 0.0;
     for (double x : m.data) v = std::max(v, std::abs(x));
