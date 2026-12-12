@@ -816,7 +816,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     src = sources.cursor(t0, tol_t) if (sources is not None and sources.active) else None
     sec_hit = None
     stiff = 0.0         # largest propagation error estimate per base step of the configurations propagated
-    error_rate = 0.0    # largest propagation error per unit time (d.error / d.h) of the configurations propagated
+    error_rate = 0.0    # largest rounding rate of the configurations propagated (stiffness_span): binary64 tables lose
+                        # up to eps |lambda|max per unit time along a conserved quantity (the doubling chain), tables
+                        # from the exact stamps their error per base step over h
     nhit = 0            # firings of the section trigger (the run stops at the nsec-th)
     pattern = []        # the configurations of the run in the order visited (switching pattern)
     stats['n_runs'] += 1
@@ -834,7 +836,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         a = ops.configuration(key)
         d = ops.dynamics(a)
         stiff = max(stiff, d.error)
-        error_rate = max(error_rate, d.error / d.h)
+        error_rate = max(error_rate, d.error / d.h if d.physical is not None else MACHINE_EPSILON * d.rho)
         if rec is not None and options.rec_steps_max:
             # bound the step states held by a recorded interval (a long event-free stretch with an
             # oscillation-limited step); the split is an ordinary interval end without a configuration change
@@ -1080,8 +1082,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                suppress=frozenset(f for f in suppress if f[0] == EV_TRIG), delayed=dlog,
                start_jumps=list(run_state.start_jumps) + list(run_state.start_projections),
                start_jump_energy=list(run_state.start_energy), stiffness=stiff,
-               # the largest error per base step and unit time of the arithmetic used, over the span of the run (the
-               # steps of length h tile it): the accumulated rounding scale of the run
+               # the largest rounding rate of the arithmetic used over the span of the run: the accumulated rounding
+               # scale of the run
                stiffness_span=error_rate * abs(t - t0),
                pattern=tuple(pattern), source_jumps=list(run_state.source_jumps),
                register_rounding=run_state.register_rounding.copy())

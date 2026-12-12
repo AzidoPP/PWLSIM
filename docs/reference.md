@@ -266,7 +266,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   the structural error for binary64 tables, eps + `PAIR_UNIT` |M|_1 h for tables from the exact stamps, eps +
   (`PAIR_UNIT` + `EXTENDED_UNIT`) |M|_1 h for the extended flow; a warning above `_STIFF_WARN` (`'fast'`: above
   `_RTOL_G`).  `stiffness_span` (`info['conserved_rounding']`, the rounding scale of held conserved quantities) is the
-  largest error per base step and unit time of the configurations propagated times the span of the run.
+  largest rounding rate of the configurations propagated times the span of the run: eps |lambda|max for binary64
+  tables (the doubling chain's rounding of a conserved quantity), the error per base step over h otherwise.
 - The extended flow carries the state unrounded between intervals (40-digit decimals in Python, __float128 in C++;
   `EXTENDED_UNIT` = 2^-112 bounds both), on tables of the pair generator to level s + 53 (s: the scaling of the base
   step), locates guard crossings on that trajectory and decides the configuration at a state event or a scheduled
