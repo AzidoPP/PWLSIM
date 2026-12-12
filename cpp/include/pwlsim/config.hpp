@@ -172,7 +172,11 @@ struct Dyn {
     mutable std::mutex precise_mtx;
     // the rows as extended scalars (exact; the record's moments), built on first use
     mutable std::shared_ptr<const QMatrix> wide_M, wide_Y;
-    // the pair step table of 2^b base steps (precise_E[0] doubled b times), built on first use (python:
+    // the pair step table of level l projected, Pi (I + E) Pi - I (applied to any state it gives the stepped state on
+    // the constraint manifold), built on first use (python: PreciseFlow.table)
+    mutable std::vector<std::shared_ptr<const PairMatrix>> projected_E;
+    const PairMatrix& precise_table(int32_t level) const;
+    // the pair step table of 2^b base steps (the projected level 0 doubled b times), built on first use (python:
     // PreciseFlow.power)
     mutable std::vector<std::shared_ptr<const PairMatrix>> pair_powers;
     std::shared_ptr<const PairMatrix> pair_power(int32_t b) const;

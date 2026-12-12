@@ -974,9 +974,20 @@ std::pair<PairMatrix, PairMatrix> ConfigurationCache::precise_rows_locked(const 
     return {std::move(generator), std::move(output)};
 }
 
-std::shared_ptr<const PairMatrix> Dyn::pair_power(int32_t b) const {
+const PairMatrix& Dyn::precise_table(int32_t level) const {
     std::lock_guard<std::mutex> lk(precise_mtx);
-    if (pair_powers.empty()) pair_powers.push_back(std::make_shared<PairMatrix>(precise_E[0]));
+    auto& table = projected_E[static_cast<size_t>(level)];
+    if (!table) {
+        table = std::make_shared<PairMatrix>(pair_projected_table(precise_E[static_cast<size_t>(level)], proj));
+        charge(static_cast<int64_t>(2 * table->hi.nbytes()));
+    }
+    return *table;
+}
+
+std::shared_ptr<const PairMatrix> Dyn::pair_power(int32_t b) const {
+    const PairMatrix& base = precise_table(0);
+    std::lock_guard<std::mutex> lk(precise_mtx);
+    if (pair_powers.empty()) pair_powers.push_back(std::make_shared<PairMatrix>(base));
     while (static_cast<int32_t>(pair_powers.size()) <= b) {
         auto next = std::make_shared<PairMatrix>(pair_doubled(*pair_powers.back()));
         charge(static_cast<int64_t>(2 * next->hi.nbytes()));
@@ -1106,11 +1117,9 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         // contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve there
         precise_top = std::min(L, s + 2);
         precise_E = physical_levels(*precise_M, n, h, precise_top);
-        // binary64 stepping: the pair levels rounded once, projected with the other binary64 levels below
+        // binary64 stepping: the pair levels rounded once, projected with the other binary64 levels below; the pair
+        // stepping projects them on first use (Dyn::precise_table)
         for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
-        // the precise flow: the step tables between projections, Pi (I + E) Pi - I, applied to any state they give the
-        // stepped state on the constraint manifold (the generator's rows are tangent to it)
-        for (auto& e : precise_E) e = pair_projected_table(e, map);
         if (extended) {
             timers::count(timers::DYN_EXTENDED);
             // the tables' pair rounding as for binary64 stepping on them, and the pair rounding of the stepped state
@@ -1131,6 +1140,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->precise_M = std::move(precise_M);
     d->precise_Y = std::move(precise_Y);
     d->precise_E = std::move(precise_E);
+    d->projected_E.resize(d->precise_E.size());
     d->extended = extended;
     d->precise_top = precise_top;
     if (Lm >= L) d->fine_ready.store(true, std::memory_order_relaxed);

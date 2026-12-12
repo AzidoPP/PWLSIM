@@ -533,7 +533,7 @@ PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::v
     double fine = 0.0;
     for (int32_t level : path) {
         if (level > top) fine += std::ldexp(1.0, top - level);
-        else pair_step(d.precise_E[static_cast<size_t>(level)], state);
+        else pair_step(d.precise_table(level), state);
     }
     if (fine > 0.0) state = pair_combine(pair_series(*d.precise_M, n, std::ldexp(d.h, -top), state, 16), fine);
     return state;

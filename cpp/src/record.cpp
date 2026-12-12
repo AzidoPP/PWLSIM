@@ -596,7 +596,6 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
         if (restored_.empty()) cached_power_ = true;
         else powers_.push_back(restored_[0]);
     }
-    const auto& levels = restored_.empty() ? cached_->precise_E : restored_;
     // whole steps by doublings of the base step, the fraction by table steps down to the Taylor level and one point
     // of the Taylor series below it (python: record._precise_sampler)
     // the step tables map any state onto the constraint manifold; the series from a state on it stays there
@@ -607,7 +606,7 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
         if (level > record.top) {
             fine += std::ldexp(1.0, record.top - level);
         } else if (level > 0) {
-            pair_step(levels[static_cast<size_t>(level)], z);
+            pair_step(cached_power_ ? cached_->precise_table(level) : restored_[static_cast<size_t>(level)], z);
         } else {
             const size_t bit = static_cast<size_t>(-level);
             if (cached_power_) {
