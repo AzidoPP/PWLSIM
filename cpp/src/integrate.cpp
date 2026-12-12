@@ -3657,7 +3657,7 @@ RunOutput run_core(
             a = cache.lookup(key);
         }
         auto d = cache.dynamics(a);
-        stiff = std::max(stiff, d->rho * d->h);
+        stiff = std::max(stiff, d->error);
         rho_max = std::max(rho_max, d->rho);
 
         if (rec && opts.rec_steps_max > 0 && a->Cev.rows > 0) {
@@ -4579,7 +4579,7 @@ RunOutput run_core(
     out.start_jumps = std::move(run_state.start_jumps);
     for (const auto& pr : run_state.start_projections) out.start_jumps.push_back(pr);
     out.start_jump_energy = std::move(run_state.start_energy);
-    out.stiffness = MACHINE_EPSILON * stiff;
+    out.stiffness = stiff;
     out.stiffness_span = MACHINE_EPSILON * rho_max * std::abs(out.t - t0);   // 
     out.pattern = std::move(pattern);
     out.source_jumps = std::move(run_state.source_jumps);

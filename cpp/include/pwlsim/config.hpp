@@ -155,6 +155,7 @@ struct Dyn {
     std::shared_ptr<const QMatrix> precise_M;
     std::shared_ptr<const QMatrix> precise_Y;
     std::vector<QMatrix> precise_E;
+    double error = 0.0;   // relative error per base step of the propagated state (info['stiffness'])
 };
 
 struct Alg {
@@ -370,6 +371,7 @@ private:
 
     void assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const;
     std::pair<QMatrix,QMatrix> precise_rows_locked(const Alg& alg);
+    void physical_system_locked(const Alg& alg, Matrix& G, Matrix& rhs, std::vector<int32_t>& replaced);
     std::vector<Matrix> levels_locked(const Matrix& M, const Matrix& M_top, double h, int32_t levels);
 };
 

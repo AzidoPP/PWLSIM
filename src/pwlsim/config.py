@@ -14,18 +14,6 @@ from .kernels import (
 _ENGINE_EXPM_E = expm_e      # the engine's own exponential (a replacement makes the C++ backend fall back)
 
 
-def needs_capacitive_precision(matrix, kinds, h):
-    """Rate of resistive relaxation of capacitor voltages and charges with other storage held fixed.
-
-    In a passive network the capacitive block is similar, in energy coordinates, to a negative
-    semidefinite matrix. Its negative trace bounds every capacitive decay rate and is invariant
-    under changes of state units. A large resistance damping an inductor contributes to its own
-    current equation. The extended calculation resolves charge transfer through small resistances.
-    """
-    rate = sum(abs(matrix[i, i]) for i, kind in enumerate(kinds) if kind in ('C', 'CQ'))
-    return MACHINE_EPSILON * h * rate > EVENT_RELATIVE_TOLERANCE
-
-
 # =============================================================================================
 # per-configuration algebraic data
 # =============================================================================================
@@ -205,7 +193,7 @@ _DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1', 'pst')
 # per-configuration dynamic data (exponentials)
 # =============================================================================================
 class _Dyn(object):
-    __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho', 'precise')
+    __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho', 'precise', 'error')
 
     def standard_powers(self, n):
         """Ordered powers P[k] = Phi^(k+1) - I with at least n initialized rows (the eager table)."""
@@ -655,15 +643,25 @@ class ConfigurationCache:
             d.L = max(levels, s + 2)
             # minimal-coordinate propagator: every level maps onto the constraint manifold
             d.precise = None
-            if (MACHINE_EPSILON * d.rho * h > EVENT_RELATIVE_TOLERANCE and expm_e is _ENGINE_EXPM_E
-                    and needs_capacitive_precision(a.A, self.network.x_kind, h)):
-                from .precise import PreciseFlow
-                d.L = max(d.L, s + 53)
-                d.precise = PreciseFlow(self.network, a, s)
-                exponentials = d.precise.levels(h, d.L)
-            else:
-                exponentials = self.levels(M, h, d.L, self.limits.algebraic_mb * 2**20)
+            # d.error: relative error per base step of the propagated state, the rounding of a binary64 state
+            # included.  First-order estimate eps |M| h of the binary64 tables; where it exceeds the event
+            # tolerance, a conducting diode's current read from a binary64 state or the tables measured against
+            # a reference decide, and the extended flow replaces the tables that miss the tolerance.
+            table_error = MACHINE_EPSILON * nrm * h
+            exponentials = self.levels(M, h, d.L, self.limits.algebraic_mb * 2**20)
             d.E = project_propagator(exponentials, a.manifold(), 1.0)
+            if table_error > EVENT_RELATIVE_TOLERANCE and expm_e is _ENGINE_EXPM_E:
+                from .precise import PreciseFlow, double_table_error, current_guard_rate, EXTENDED_UNIT
+                if MACHINE_EPSILON * current_guard_rate(self.network, a) * h > EVENT_RELATIVE_TOLERANCE:
+                    table_error = INF
+                else:
+                    table_error = double_table_error(self.network, a, h, d.E[0])
+                if table_error > EVENT_RELATIVE_TOLERANCE:
+                    d.L = max(d.L, s + 53)
+                    d.precise = PreciseFlow(self.network, a, s)
+                    table_error = EXTENDED_UNIT * nrm * h
+                    d.E = project_propagator(d.precise.levels(h, d.L), a.manifold(), 1.0)
+            d.error = MACHINE_EPSILON + table_error
             d.Erev = d.E[:0:-1].copy()              # levels L, L-1, ..., 1
             E0 = d.E[0]
             if lazy:

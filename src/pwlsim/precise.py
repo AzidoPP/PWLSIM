@@ -13,6 +13,199 @@ def _decimal(values):
     return np.vectorize(Decimal.from_float, otypes=[object])(np.asarray(values, dtype=float))
 
 
+# ---- pairs (hi, lo) of binary64 arrays: error-free sums and products split so that binary64 sums are exact
+
+def _two_sum(a, b):
+    s = a + b
+    v = s - a
+    return s, (a - (s - v)) + (b - v)
+
+
+def _pair_add(a, b):
+    s, e = _two_sum(a[0], b[0])
+    return _two_sum(s, e + (a[1] + b[1]))
+
+
+def _leading(x, axis, terms):
+    """Part of x on a grid of the largest magnitude along axis: products of two such parts have at most
+    53 - ceil(log2 terms) bits, so their sums over `terms` products are exact in binary64."""
+    bits = (53 - max(0, math.ceil(math.log2(max(terms, 1))))) // 2
+    largest = np.max(np.abs(x), axis=axis, keepdims=True)
+    exponent = np.frexp(largest)[1]
+    tau = np.ldexp(1.0, exponent + 53 - bits)
+    lead = (x + tau) - tau
+    return lead, x - lead
+
+
+PAIR_FLOOR = 2.0 ** -75        # relative accuracy of the split products below
+PAIR_ACCURACY = 2.0 ** -70     # a reference accepted within a margin of it
+EXTENDED_UNIT = 2.0 ** -112    # unit of the extended arithmetic of the precise flow (bounds both backends' arithmetic)
+
+
+def _pair_matmul(a, b):
+    """(a_hi + a_lo) @ (b_hi + b_lo) with an exact leading product and a remainder in binary64: relative
+    to |a| @ |b| the result is accurate to about 2^-75."""
+    terms = a[0].shape[-1]
+    a1, a2 = _leading(a[0], -1, terms)
+    b1, b2 = _leading(b[0], 0, terms)
+    # remainder [a1 a2] @ [b2; b_hi] as one product of inner dimension 2 terms
+    return _two_sum(a1 @ b1, np.hstack((a1, a2 + a[1])) @ np.vstack((b2 + b[1], b[0])))
+
+
+def _pair_scale(a, factor):
+    """a * factor for a power-of-two factor (exact)."""
+    return a[0] * factor, a[1] * factor
+
+
+def _pair_divide(a, k):
+    """a / k for a small integer k."""
+    q = a[0] / k
+    p = q * k
+    return _two_sum(q, (((a[0] - p) - _product_error(q, k)) + a[1]) / k)
+
+
+def _pair_times(a, factor):
+    """a * factor for a binary64 factor."""
+    p = a[0] * factor
+    return _two_sum(p, _product_error(a[0], factor) + a[1] * factor)
+
+
+def _refined_solve(g, rhs):
+    """Solve (g_hi + g_lo) w = rhs by iterative refinement: binary64 LU, residuals from split products.
+    Returns (w_hi, w_lo) and the size of the last correction relative to w."""
+    import scipy.linalg as sl
+    scale_r = np.ldexp(1.0, -np.frexp(np.max(np.abs(g[0]), axis=1))[1])[:, None]
+    scale_c = np.ldexp(1.0, -np.frexp(np.max(np.abs(g[0] * scale_r), axis=0))[1])[None, :]
+    lu = sl.lu_factor(g[0] * scale_r * scale_c, check_finite=False)
+
+    def correction(residual):
+        return sl.lu_solve(lu, residual * scale_r, check_finite=False) * scale_c.T
+
+    w = (correction(rhs), np.zeros_like(rhs))
+    previous = np.inf
+    size = np.inf
+    for _ in range(2 * 53):
+        product = _pair_matmul(g, w)
+        residual = _pair_add((rhs, np.zeros_like(rhs)), (-product[0], -product[1]))
+        step = correction(residual[0] + residual[1])
+        w = _pair_add(w, (step, np.zeros_like(step)))
+        size = float(np.max(np.abs(step)) / max(np.max(np.abs(w[0])), np.finfo(float).tiny))
+        if not np.isfinite(size) or size >= previous / 2 or size <= PAIR_FLOOR:
+            break
+        previous = size
+    return w, size
+
+
+def reference_generator(net, algebraic):
+    """State rows of the generator from the exact resistor stamps, as (hi, lo) pairs, and the relative size
+    of the last refinement step; None where rate-limiter tracking rows are involved."""
+    key = algebraic.key
+    if tracking_states(net, key):
+        return None
+    matrix, rhs, replaced, (selector, direct) = net.physical_system(key, algebraic.cons_x is not None)
+    tail = getattr(net, 'G0_tail', None)
+    tail = np.zeros_like(matrix) if tail is None else tail.copy()
+    tail[net.sw_rows] = 0
+    tail[replaced] = 0
+    w, size = _refined_solve((matrix, tail), rhs)
+    zero = np.zeros_like(selector, dtype=float)
+    ab = _pair_matmul((np.asarray(selector, dtype=float), zero), w)
+    ab = _pair_add(ab, (np.asarray(direct, dtype=float), np.zeros_like(direct, dtype=float)))
+    if algebraic.cons_x is not None:
+        cx = np.asarray(algebraic.cons_x, dtype=float)
+        cp = np.asarray(algebraic.cons_P, dtype=float)
+        normal = _pair_matmul((cx, np.zeros_like(cx)), ab)
+        correction = _pair_matmul((cp, np.zeros_like(cp)), normal)
+        ab = _pair_add(ab, (-correction[0], -correction[1]))
+    return ab, size
+
+
+def double_table_error(net, algebraic, h, table):
+    """Error of the binary64 base-step table `table` (E = e^{M h} - I, projected) against a reference from
+    the exact resistor stamps and split products, in energy coordinates: per unit of an energy-weighted initial
+    state, and per unit of its own effect for every other column.  inf where no reference can be formed."""
+    n, N = net.n, net.N
+    reference = reference_generator(net, algebraic)
+    if reference is None:
+        return np.inf
+    generator, size = reference
+    if not size <= PAIR_ACCURACY:
+        return np.inf
+    norm = float(np.abs(generator[0]).sum(axis=0).max()) * h
+    # a step of norm <= 2^-8 (ten Taylor terms reach the accuracy of the split products), then doublings to h
+    depth = max(0, math.ceil(math.log2(norm) + 8)) if norm > 0 else 0
+    x = _pair_times(generator, math.ldexp(h, -depth))
+    e = x
+    term = x
+    for k in range(2, 40):
+        term = _pair_matmul((term[0][:, :n], term[1][:, :n]), x)
+        term = _pair_divide(term, k)
+        e = _pair_add(e, term)
+        if np.max(np.abs(term[0])) <= 2.0 ** -80 * max(np.max(np.abs(e[0])), np.finfo(float).tiny):
+            break
+    for _ in range(depth):
+        square = _pair_matmul((e[0][:, :n], e[1][:, :n]), e)
+        e = _pair_add(_pair_scale(e, 2.0), square)
+    full = np.zeros((N, N))
+    full[:n] = e[0] + e[1]
+    from .kernels import project_propagator
+    full = project_propagator(full, algebraic.manifold(), 1.0)
+    return state_measure(net, np.abs(np.asarray(table)[:n] - full[:n]), full)
+
+
+def _product_error(a, b):
+    """Rounding error of the elementwise products a * b (Dekker's split, no fused multiply-add needed)."""
+    p = a * b
+    c = 134217729.0 * a
+    a1 = c - (c - a)
+    a2 = a - a1
+    d = 134217729.0 * b
+    b1 = d - (d - b)
+    b2 = b - b1
+    return ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
+
+
+def current_guard_rate(net, algebraic):
+    """Largest rate (1/s) at which the current guard of a conducting diode reads capacitive states: the sum over
+    capacitor voltages of |c_k| / C_k and over capacitor charges of |c_k|.  A binary64 state carries a voltage to
+    eps |v|, so such a guard reads the diode current to eps |v| |c|, which against the current C |v| / h that the
+    capacitances carry over a base step h is eps h times this rate."""
+    n = net.n
+    kinds = list(net.x_kind[:n])
+    voltage = np.array([k == 'C' for k in kinds], dtype=bool)
+    charge = np.array([k == 'CQ' for k in kinds], dtype=bool)
+    if not (voltage.any() or charge.any()):
+        return 0.0
+    weights = np.where(voltage, np.asarray(net.w_diag[:n], dtype=float), 1.0)
+    per_state = np.where(voltage, 1.0 / weights, np.where(charge, 1.0, 0.0))
+    guard_kinds = np.asarray(algebraic.ev_kind)
+    rows = np.flatnonzero((guard_kinds == EV_DOFF) | (guard_kinds == EV_IRR))
+    if not len(rows):
+        return 0.0
+    return float(np.max(np.abs(np.asarray(algebraic.Cev, dtype=float)[rows, :n]) @ per_state))
+
+
+def state_measure(net, error, table):
+    """Largest column of an error of a base-step table (E = Phi - I) in energy coordinates (sqrt of the
+    stored-energy weight): per unit of the initial value for energy-weighted states, per unit of the column's
+    own effect for inputs and states without an energy weight; rows of states without a weight are not read."""
+    n, N = net.n, net.N
+    weights = np.asarray(net.w_diag[:n], dtype=float)
+    rows = np.flatnonzero(weights > 0)
+    if not len(rows):
+        return 0.0
+    root = np.sqrt(weights[rows])
+    numerator = root @ error[rows]
+    effect = np.abs(np.asarray(table)[rows])
+    effect[np.arange(len(rows)), rows] = np.abs(1.0 + np.asarray(table)[rows, rows])
+    denominator = root @ effect
+    own = np.zeros(N)
+    own[rows] = root
+    denominator = np.maximum(denominator, own)
+    ok = denominator > 0
+    return float(np.max(numerator[ok] / denominator[ok])) if ok.any() else 0.0
+
+
 def _state(values):
     """Preserve Decimal coordinates received from the previous interval."""
     values = np.asarray(values)

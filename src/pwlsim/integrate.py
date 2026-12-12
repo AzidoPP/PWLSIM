@@ -815,7 +815,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     # is applied at that instant)
     src = sources.cursor(t0, tol_t) if (sources is not None and sources.active) else None
     sec_hit = None
-    stiff = 0.0         # max spectral radius x step of the configurations propagated (stiffness indicator)
+    stiff = 0.0         # largest propagation error estimate per base step of the configurations propagated
     rho_max = 0.0       # max spectral radius of the configurations propagated (stiffness_span)
     nhit = 0            # firings of the section trigger (the run stops at the nsec-th)
     pattern = []        # the configurations of the run in the order visited (switching pattern)
@@ -833,7 +833,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 t_stop = max(ts_, t)
         a = ops.configuration(key)
         d = ops.dynamics(a)
-        stiff = max(stiff, d.rho * d.h)
+        stiff = max(stiff, d.error)
         rho_max = max(rho_max, d.rho)
         if rec is not None and options.rec_steps_max:
             # bound the step states held by a recorded interval (a long event-free stretch with an
@@ -1077,7 +1077,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                jac_nonsmooth=run_state.jacobian_nonsmooth,
                suppress=frozenset(f for f in suppress if f[0] == EV_TRIG), delayed=dlog,
                start_jumps=list(run_state.start_jumps) + list(run_state.start_projections),
-               start_jump_energy=list(run_state.start_energy), stiffness=MACHINE_EPSILON * stiff,
+               start_jump_energy=list(run_state.start_energy), stiffness=stiff,
                # eps * max |lambda| * (t1 - t0): the per-step indicator summed over the steps of
                # the run (the steps of length h tile the span), the accumulated rounding scale of the run
                stiffness_span=MACHINE_EPSILON * rho_max * abs(t - t0),
@@ -1094,15 +1094,11 @@ def state_name_list(names):
 
 def warn_stiff(what, s):
     if s > STIFFNESS_WARNING_THRESHOLD:
-        # the indicator is a pessimistic bound, not an estimate: measured relative errors
-        # are 1e-9 ... 30 x the indicator (smaller when the stiff modes are not excited)
-        warnings.warn('%s: stiff configurations, eps * |lambda|max * h = %.1e: the relative precision '
-                      'of the propagation can be as poor as about this level (a pessimistic bound of '
-                      'the rounding of the doubling chain of e^{M h}: measured errors 1e-9 ... 30 x '
-                      'this value, the small ones where the stiff modes are not excited; docs/reference.md, '
-                      "info['stiffness']) -- e.g. an off-resistance of 1e9 ohm in series with a small "
-                      'inductance, or a micro-ohm resistance in a pF capacitor loop; moderate values '
-                      '(R_off <= 1e6..1e8 ohm, ESR >= 1 mOhm) remove it' % (what, s))
+        warnings.warn('%s: stiff configurations, propagation error per base step = %.1e: the relative error of '
+                      'the propagated state per base step in the arithmetic used (binary64 tables measured '
+                      'against a reference where their first-order estimate exceeds the event tolerance; '
+                      "docs/reference.md, info['stiffness']) -- e.g. an off-resistance of 1e9 ohm in series with "
+                      'a small inductance' % (what, s))
 
 
 def transient_run(ops, gate_names, triggers, lazy, result_factory,

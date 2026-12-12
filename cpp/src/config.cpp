@@ -911,14 +911,16 @@ PreciseRows ConfigurationCache::precise_rows(const Alg& alg) {
     return {std::make_shared<QMatrix>(std::move(rows.first)), std::make_shared<QMatrix>(std::move(rows.second))};
 }
 
-std::pair<QMatrix,QMatrix> ConfigurationCache::precise_rows_locked(const Alg& alg) {
+void ConfigurationCache::physical_system_locked(const Alg& alg, Matrix& G, Matrix& rhs,
+                                                std::vector<int32_t>& replaced) {
     const int32_t N = net_->N;
-    Matrix G, rhs_all;
+    Matrix rhs_all;
     assemble_locked(alg.key, G, rhs_all);
-    Matrix rhs(net_->dim, N);
+    rhs.resize(net_->dim, N);
     for (int32_t i = 0; i < net_->dim; ++i) std::copy_n(rhs_all.row(i), N, rhs.row(i));
-    RawCons raw;
+    replaced.clear();
     if (alg.cons.valid) {
+        RawCons raw;
         ConfigKey fkey;
         fkey.vals.assign(alg.key.vals.begin(), alg.key.vals.begin() + net_->nsw + net_->nd);
         const auto& structure = get_or_build_struct_locked(fkey, G, alg.key);
@@ -926,9 +928,16 @@ std::pair<QMatrix,QMatrix> ConfigurationCache::precise_rows_locked(const Alg& al
         reduce_configuration(*net_, G, rhs, alg.key, structure, reduced_G, reduced_rhs, raw);
         G = std::move(reduced_G);
         rhs = std::move(reduced_rhs);
+        replaced = raw.replaced;
     }
+}
+
+std::pair<QMatrix,QMatrix> ConfigurationCache::precise_rows_locked(const Alg& alg) {
+    Matrix G, rhs;
+    std::vector<int32_t> replaced;
+    physical_system_locked(alg, G, rhs, replaced);
     QMatrix output;
-    QMatrix generator = precise_generator(*net_, alg.key, alg.cons, G, rhs, raw.replaced, output);
+    QMatrix generator = precise_generator(*net_, alg.key, alg.cons, G, rhs, replaced, output);
     return {std::move(generator), std::move(output)};
 }
 
@@ -986,34 +995,47 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
                     ? 0
                     : static_cast<int32_t>(std::ceil(std::log2(nrmh / TAYLOR_NORM_LIMIT)));
     int32_t L = std::max(opts_.levels, s + 2);
-    bool precise = false;
-    if (MACHINE_EPSILON * alg->eig_rho * h > EVENT_RELATIVE_TOLERANCE) {
-        // In energy coordinates the passive capacitive block is negative semidefinite.
-        // Its trace bounds the charge relaxation rates independently of the units of each state.
-        double rate = 0.0;
-        for (int32_t i = 0; i < static_cast<int32_t>(net_->x_kind_code.size()); ++i) {
-            if (net_->x_kind_code[i] == 0 || net_->x_kind_code[i] == 1)
-                rate += std::abs(alg->M_top(i, i));
-        }
-        precise = net_->x_kind_code.empty() || MACHINE_EPSILON * h * rate > EVENT_RELATIVE_TOLERANCE;
-    }
-    if (precise) L = std::max(L, s + std::numeric_limits<double>::digits);
-    const int32_t Lm = precise ? L : dyn_matrix_levels(nrmh, L, n, N);
+    int32_t Lm = dyn_matrix_levels(nrmh, L, n, N);
 
+    // error: relative error per base step of the propagated state, the rounding of a binary64 state included.
+    // First-order estimate eps |M| h of the binary64 tables; where it exceeds the event tolerance, a conducting
+    // diode's current read from a binary64 state or the tables measured against a reference decide, and the
+    // extended flow replaces the tables that miss the tolerance (python: config.dynamics).
     std::vector<Matrix> E_top;
     std::shared_ptr<const QMatrix> precise_M;
     std::shared_ptr<QMatrix> precise_Y;
     std::vector<QMatrix> precise_E;
+    double table_error = MACHINE_EPSILON * nrmh;
     {
         timers::Scoped tm_l(timers::DYN_LEVELS);
-        if (precise) {
+        E_top = levels_locked(alg->M, alg->M_top, h, Lm);
+    }
+    if (table_error > EVENT_RELATIVE_TOLERANCE) {
+        timers::Scoped tm_m(timers::DYN_MEASURE);
+        const auto map = manifold_map(alg->cons, n, net_->m);
+        if (MACHINE_EPSILON * current_guard_rate(*net_, alg->Cev, alg->ev_kind) * h > EVENT_RELATIVE_TOLERANCE) {
+            table_error = std::numeric_limits<double>::infinity();
+        } else {
+            Matrix table = E_top[0];
+            project_top(table, map, n, 0.0, 1.0);
+            Matrix G, rhs;
+            std::vector<int32_t> replaced;
+            {
+                timers::Scoped tm_p(timers::DYN_PHYSICAL);
+                physical_system_locked(*alg, G, rhs, replaced);
+            }
+            table_error = reference_table_error(*net_, alg->key, alg->cons, G, rhs, replaced, h, table, map);
+        }
+        if (table_error > EVENT_RELATIVE_TOLERANCE) {
+            timers::count(timers::DYN_EXTENDED);
+            L = std::max(L, s + std::numeric_limits<double>::digits);
+            Lm = L;
+            timers::Scoped tm_l(timers::DYN_LEVELS);
             auto rows = precise_rows_locked(*alg);
             precise_M = std::make_shared<QMatrix>(std::move(rows.first));
             precise_Y = std::make_shared<QMatrix>(std::move(rows.second));
-            E_top = precise_levels(*precise_M, n, h, L, manifold_map(alg->cons, n, net_->m),
-                                   &precise_E);
-        } else {
-            E_top = levels_locked(alg->M, alg->M_top, h, Lm);
+            E_top = precise_levels(*precise_M, n, h, L, map, &precise_E);
+            table_error = EXTENDED_UNIT * nrmh;
         }
     }
     E_top.resize(static_cast<size_t>(L + 1));
@@ -1031,6 +1053,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     if (Lm >= L) d->fine_ready.store(true, std::memory_order_relaxed);
     d->normM = nrm;
     d->rho = alg->eig_rho;
+    d->error = MACHINE_EPSILON + table_error;
     d->jc = (nrmh <= 0.5) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrmh / 0.5)));
     d->use_blocks = opts_.use_blocks;
     d->E_top = std::move(E_top);

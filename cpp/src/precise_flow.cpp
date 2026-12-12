@@ -97,7 +97,334 @@ bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
     return false;
 }
 
+constexpr double PAIR_FLOOR = 0x1p-75;      // relative accuracy of the split products
+constexpr double PAIR_ACCURACY = 0x1p-70;   // a reference accepted within a margin of it
+
+// ---- pairs (hi, lo) of binary64 matrices: error-free sums and products split so that binary64 sums are exact
+// (the same operations as pwlsim/precise.py, in the same order)
+struct Pair {
+    Matrix hi, lo;
+    Pair() = default;
+    Pair(int32_t r, int32_t c) : hi(r, c, 0.0), lo(r, c, 0.0) {}
+};
+
+inline void two_sum(double a, double b, double& s, double& e) {
+    s = a + b;
+    const double v = s - a;
+    e = (a - (s - v)) + (b - v);
+}
+
+// rounding error of a * b by Dekker's split (no fused multiply-add needed)
+inline double product_error(double a, double b) {
+    const double p = a * b;
+    const double c = 134217729.0 * a, a1 = c - (c - a), a2 = a - a1;
+    const double d = 134217729.0 * b, b1 = d - (d - b), b2 = b - b1;
+    return ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2;
+}
+
+inline double leading_tau(double largest, int32_t bits) {
+    int exponent = 0;
+    std::frexp(largest, &exponent);
+    return std::ldexp(1.0, exponent + 53 - bits);
+}
+
+inline int32_t leading_bits(int32_t terms) {
+    const int32_t grow = std::max(0, static_cast<int32_t>(std::ceil(std::log2(std::max(terms, 1)))));
+    return (53 - grow) / 2;
+}
+
+Pair pair_add(const Pair& a, const Pair& b) {
+    Pair r(a.hi.rows, a.hi.cols);
+    for (size_t i = 0; i < a.hi.data.size(); ++i) {
+        double s, e;
+        two_sum(a.hi.data[i], b.hi.data[i], s, e);
+        two_sum(s, e + (a.lo.data[i] + b.lo.data[i]), r.hi.data[i], r.lo.data[i]);
+    }
+    return r;
+}
+
+Matrix plain_product(const Matrix& a, const Matrix& b, int32_t rows, int32_t inner) {
+    Matrix p(rows, b.cols, 0.0);
+    for (int32_t i = 0; i < rows; ++i)
+        for (int32_t k = 0; k < inner; ++k) {
+            const double v = a(i, k);
+            if (v == 0.0) continue;
+            const double* br = b.row(k);
+            double* pr = p.row(i);
+            for (int32_t j = 0; j < b.cols; ++j) pr[j] += v * br[j];
+        }
+    return p;
+}
+
+// (a_hi + a_lo)[:rows, :inner] @ (b_hi + b_lo)[:inner]: an exact leading product and a binary64 remainder,
+// accurate to about 2^-75 relative to |a| @ |b|
+Pair pair_matmul(const Pair& a, const Pair& b, int32_t rows, int32_t inner) {
+    const int32_t bits = leading_bits(inner), cols = b.hi.cols;
+    Matrix a1(rows, inner), a2(rows, inner), b1(inner, cols), b2(inner, cols);
+    for (int32_t i = 0; i < rows; ++i) {
+        double largest = 0.0;
+        for (int32_t k = 0; k < inner; ++k) largest = std::max(largest, std::abs(a.hi(i, k)));
+        const double tau = leading_tau(largest, bits);
+        for (int32_t k = 0; k < inner; ++k) {
+            const double x = a.hi(i, k), lead = (x + tau) - tau;
+            a1(i, k) = lead;
+            a2(i, k) = (x - lead) + a.lo(i, k);
+        }
+    }
+    for (int32_t j = 0; j < cols; ++j) {
+        double largest = 0.0;
+        for (int32_t k = 0; k < inner; ++k) largest = std::max(largest, std::abs(b.hi(k, j)));
+        const double tau = leading_tau(largest, bits);
+        for (int32_t k = 0; k < inner; ++k) {
+            const double x = b.hi(k, j), lead = (x + tau) - tau;
+            b1(k, j) = lead;
+            b2(k, j) = (x - lead) + b.lo(k, j);
+        }
+    }
+    // remainder [a1 a2] @ [b2; b_hi] as one product of inner dimension 2 inner
+    Matrix left(rows, 2 * inner), right(2 * inner, cols);
+    for (int32_t i = 0; i < rows; ++i) {
+        std::copy_n(a1.row(i), inner, left.row(i));
+        std::copy_n(a2.row(i), inner, left.row(i) + inner);
+    }
+    for (int32_t k = 0; k < inner; ++k) {
+        std::copy_n(b2.row(k), cols, right.row(k));
+        std::copy_n(b.hi.row(k), cols, right.row(inner + k));
+    }
+    Matrix p = plain_product(a1, b1, rows, inner);
+    Matrix q = plain_product(left, right, rows, 2 * inner);
+    Pair r(rows, cols);
+    for (size_t i = 0; i < p.data.size(); ++i) two_sum(p.data[i], q.data[i], r.hi.data[i], r.lo.data[i]);
+    return r;
+}
+
+Pair pair_rows(const Matrix& hi) {
+    Pair r;
+    r.hi = hi;
+    r.lo.resize(hi.rows, hi.cols);
+    std::fill(r.lo.data.begin(), r.lo.data.end(), 0.0);
+    return r;
+}
+
+// Solve (g_hi + g_lo) w = rhs by iterative refinement: binary64 LU with power-of-two equilibration, residuals
+// from split products.  size: the last correction relative to w.
+Pair refined_solve(const Pair& g, const Matrix& rhs, double& size) {
+    const int32_t n = g.hi.rows, m = rhs.cols;
+    std::vector<double> sr(n), sc(n);
+    for (int32_t i = 0; i < n; ++i) {
+        double largest = 0.0;
+        for (int32_t j = 0; j < n; ++j) largest = std::max(largest, std::abs(g.hi(i, j)));
+        int e = 0;
+        std::frexp(largest, &e);
+        sr[i] = std::ldexp(1.0, -e);
+    }
+    for (int32_t j = 0; j < n; ++j) {
+        double largest = 0.0;
+        for (int32_t i = 0; i < n; ++i) largest = std::max(largest, std::abs(g.hi(i, j) * sr[i]));
+        int e = 0;
+        std::frexp(largest, &e);
+        sc[j] = std::ldexp(1.0, -e);
+    }
+    Matrix lu(n, n);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j) lu(i, j) = g.hi(i, j) * sr[i] * sc[j];
+    std::vector<int32_t> piv(n);
+    for (int32_t k = 0; k < n; ++k) {
+        int32_t p = k;
+        for (int32_t i = k + 1; i < n; ++i)
+            if (std::abs(lu(i, k)) > std::abs(lu(p, k))) p = i;
+        piv[k] = p;
+        if (p != k) std::swap_ranges(lu.row(k), lu.row(k) + n, lu.row(p));
+        if (lu(k, k) == 0.0) { size = std::numeric_limits<double>::infinity(); return Pair(n, m); }
+        for (int32_t i = k + 1; i < n; ++i) {
+            const double f = lu(i, k) /= lu(k, k);
+            if (f == 0.0) continue;
+            for (int32_t j = k + 1; j < n; ++j) lu(i, j) -= f * lu(k, j);
+        }
+    }
+    auto correction = [&](const Matrix& residual) {
+        Matrix x(n, m);
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t c = 0; c < m; ++c) x(i, c) = residual(i, c) * sr[i];
+        for (int32_t k = 0; k < n; ++k)
+            if (piv[k] != k) std::swap_ranges(x.row(k), x.row(k) + m, x.row(piv[k]));
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t k = 0; k < i; ++k) {
+                const double f = lu(i, k);
+                if (f != 0.0) for (int32_t c = 0; c < m; ++c) x(i, c) -= f * x(k, c);
+            }
+        for (int32_t i = n - 1; i >= 0; --i) {
+            for (int32_t k = i + 1; k < n; ++k) {
+                const double f = lu(i, k);
+                if (f != 0.0) for (int32_t c = 0; c < m; ++c) x(i, c) -= f * x(k, c);
+            }
+            for (int32_t c = 0; c < m; ++c) x(i, c) /= lu(i, i);
+        }
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t c = 0; c < m; ++c) x(i, c) *= sc[i];
+        return x;
+    };
+    Pair w = pair_rows(correction(rhs));
+    const Pair b = pair_rows(rhs);
+    double previous = std::numeric_limits<double>::infinity();
+    size = std::numeric_limits<double>::infinity();
+    for (int32_t pass = 0; pass < 2 * 53; ++pass) {
+        Pair product = pair_matmul(g, w, n, n);
+        for (auto& v : product.hi.data) v = -v;
+        for (auto& v : product.lo.data) v = -v;
+        const Pair residual = pair_add(b, product);
+        Matrix total(n, m);
+        for (size_t i = 0; i < total.data.size(); ++i) total.data[i] = residual.hi.data[i] + residual.lo.data[i];
+        const Matrix step = correction(total);
+        w = pair_add(w, pair_rows(step));
+        double step_max = 0.0, w_max = 0.0;
+        for (double v : step.data) step_max = std::max(step_max, std::abs(v));
+        for (double v : w.hi.data) w_max = std::max(w_max, std::abs(v));
+        size = step_max / std::max(w_max, std::numeric_limits<double>::min());
+        if (!std::isfinite(size) || size >= previous / 2 || size <= PAIR_FLOOR) break;
+        previous = size;
+    }
+    return w;
+}
+
+Pair pair_times(const Pair& a, double factor) {
+    Pair r(a.hi.rows, a.hi.cols);
+    for (size_t i = 0; i < a.hi.data.size(); ++i)
+        two_sum(a.hi.data[i] * factor, product_error(a.hi.data[i], factor) + a.lo.data[i] * factor,
+                r.hi.data[i], r.lo.data[i]);
+    return r;
+}
+
+Pair pair_divide(const Pair& a, double k) {
+    Pair r(a.hi.rows, a.hi.cols);
+    for (size_t i = 0; i < a.hi.data.size(); ++i) {
+        const double q = a.hi.data[i] / k, p = q * k;
+        two_sum(q, (((a.hi.data[i] - p) - product_error(q, k)) + a.lo.data[i]) / k, r.hi.data[i], r.lo.data[i]);
+    }
+    return r;
+}
+
+double max_abs(const Matrix& m) {
+    double v = 0.0;
+    for (double x : m.data) v = std::max(v, std::abs(x));
+    return v;
+}
+
 } // namespace
+
+double current_guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind) {
+    const int32_t n = net.n;
+    std::vector<double> per_state(n, 0.0);
+    bool capacitive = false;
+    for (int32_t k = 0; k < n && k < static_cast<int32_t>(net.x_kind_code.size()); ++k) {
+        if (net.x_kind_code[k] == 0) per_state[k] = 1.0 / net.w_diag[k];
+        else if (net.x_kind_code[k] == 1) per_state[k] = 1.0;
+        capacitive |= net.x_kind_code[k] <= 1;
+    }
+    if (!capacitive) return 0.0;
+    double rate = 0.0;
+    for (int32_t i = 0; i < Cev.rows; ++i) {
+        if (ev_kind[i] != EV_DOFF && ev_kind[i] != EV_IRR) continue;
+        double sum = 0.0;
+        for (int32_t k = 0; k < n; ++k) sum += std::abs(Cev(i, k)) * per_state[k];
+        rate = std::max(rate, sum);
+    }
+    return rate;
+}
+
+double state_measure(const CompiledNet& net, const Matrix& error, const Matrix& table) {
+    const int32_t n = net.n, N = table.cols;
+    std::vector<int32_t> rows;
+    for (int32_t i = 0; i < n; ++i)
+        if (net.w_diag[i] > 0) rows.push_back(i);
+    if (rows.empty()) return 0.0;
+    std::vector<double> numerator(N, 0.0), denominator(N, 0.0);
+    for (int32_t i : rows) {
+        const double root = std::sqrt(net.w_diag[i]);
+        for (int32_t j = 0; j < N; ++j) {
+            numerator[j] += root * error(i, j);
+            denominator[j] += root * (j == i ? std::abs(1.0 + table(i, j)) : std::abs(table(i, j)));
+        }
+    }
+    double worst = 0.0;
+    for (int32_t i : rows) denominator[i] = std::max(denominator[i], std::sqrt(net.w_diag[i]));
+    for (int32_t j = 0; j < N; ++j)
+        if (denominator[j] > 0) worst = std::max(worst, numerator[j] / denominator[j]);
+    return worst;
+}
+
+double reference_table_error(const CompiledNet& net, const ConfigKey& key, const NormCons& cons, const Matrix& G,
+                             const Matrix& rhs, const std::vector<int32_t>& replaced, double h, const Matrix& table,
+                             const ManifoldMap& map) {
+    const double unavailable = std::numeric_limits<double>::infinity();
+    if (!tracking_states(net, key).empty()) return unavailable;
+    const int32_t n = net.n, N = net.N;
+    Pair g;
+    g.hi = G;
+    g.lo.resize(G.rows, G.cols);
+    std::fill(g.lo.data.begin(), g.lo.data.end(), 0.0);
+    if (!net.G0_tail.data.empty()) {
+        std::vector<bool> keep(G.rows, true);
+        for (int32_t i : net.sw_rows) keep[i] = false;
+        for (int32_t i : replaced) keep[i] = false;
+        for (int32_t i = 0; i < G.rows; ++i)
+            if (keep[i]) std::copy_n(net.G0_tail.row(i), G.cols, g.lo.row(i));
+    }
+    double size = 0.0;
+    const Pair w = refined_solve(g, rhs, size);
+    if (!(size <= PAIR_ACCURACY)) return unavailable;
+    Matrix ds, dd;
+    const bool local_rows = mode_flow_rows(net, key, ds, dd);
+    const Matrix& selector = local_rows ? ds : net.Dsel;
+    const Matrix& direct = local_rows ? dd : net.Ddir;
+    Pair ab = pair_add(pair_matmul(pair_rows(selector), w, n, selector.cols), pair_rows(direct));
+    for (int32_t j = 0; j < net.nd; ++j) {
+        if (net.d_xq[j] < 0 || !key[net.nsw + j]) continue;
+        Pair row(1, N), add(1, N);
+        std::copy_n(ab.hi.row(net.d_xq[j]), N, row.hi.row(0));
+        std::copy_n(ab.lo.row(net.d_xq[j]), N, row.lo.row(0));
+        std::copy_n(w.hi.row(net.nn + net.d_br[j]), N, add.hi.row(0));
+        std::copy_n(w.lo.row(net.nn + net.d_br[j]), N, add.lo.row(0));
+        row = pair_add(row, add);
+        std::copy_n(row.hi.row(0), N, ab.hi.row(net.d_xq[j]));
+        std::copy_n(row.lo.row(0), N, ab.lo.row(net.d_xq[j]));
+    }
+    if (cons.valid && cons.x.rows) {
+        Pair normal = pair_matmul(pair_rows(cons.x), ab, cons.x.rows, std::min(cons.x.cols, n));
+        Pair correction = pair_matmul(pair_rows(cons.P), normal, n, cons.P.cols);
+        for (auto& v : correction.hi.data) v = -v;
+        for (auto& v : correction.lo.data) v = -v;
+        ab = pair_add(ab, correction);
+    }
+    double norm = 0.0;
+    for (int32_t c = 0; c < N; ++c) {
+        double col = 0.0;
+        for (int32_t r = 0; r < n; ++r) col += std::abs(ab.hi(r, c));
+        norm = std::max(norm, col);
+    }
+    norm *= h;
+    // a step of norm <= 2^-8 (ten Taylor terms reach the accuracy of the split products), then doublings to h
+    const int32_t depth = norm > 0 ? std::max(0, static_cast<int32_t>(std::ceil(std::log2(norm) + 8))) : 0;
+    const Pair x = pair_times(ab, std::ldexp(h, -depth));
+    Pair e = x, term = x;
+    for (int32_t k = 2; k < 40; ++k) {
+        term = pair_divide(pair_matmul(term, x, n, n), k);
+        e = pair_add(e, term);
+        if (max_abs(term.hi) <= std::ldexp(1.0, -80) * std::max(max_abs(e.hi), std::numeric_limits<double>::min()))
+            break;
+    }
+    for (int32_t level = 0; level < depth; ++level) {
+        Pair square = pair_matmul(e, e, n, n);
+        for (auto& v : e.hi.data) v *= 2.0;
+        for (auto& v : e.lo.data) v *= 2.0;
+        e = pair_add(e, square);
+    }
+    Matrix full(n, N), error(n, N);
+    for (size_t i = 0; i < full.data.size(); ++i) full.data[i] = e.hi.data[i] + e.lo.data[i];
+    project_top(full, map, n, 0.0, 1.0);
+    for (size_t i = 0; i < full.data.size(); ++i) error.data[i] = std::abs(table.data[i] - full.data[i]);
+    return state_measure(net, error, full);
+}
 
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                      Matrix& output, double& rcond) {
