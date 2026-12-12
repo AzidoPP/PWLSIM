@@ -91,7 +91,8 @@ private:
     // the cells of [a, b] in time order (python: _TaylorTile._search): a cell where a polynomial of the rows in mask
     // can reach its target is searched in its own cells, down to a width of 2^-26 or to where those polynomials stay
     // within their evaluation error of the target; there the grid points are read after the most likely first
-    // crossing (probe) and bisected
+    // crossing (probe) and bisected.  At a cell width of 2^-26 the curvature term (width^2 / 8) |g''| is below
+    // eps |g''| / 8, under the binary64 evaluation error itself: binary64 values cannot separate finer cells
     template <class Crossed>
     int64_t search(const std::vector<uint8_t>& mask, double a, double b, Crossed& crossed_at) const {
         const int32_t r = static_cast<int32_t>(mask.size()), K = count();

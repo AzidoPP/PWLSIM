@@ -71,8 +71,9 @@ inline void pair_over(double& h, double& l, double k) noexcept {
     pair_normalize(h, l);
 }
 
-// row . x for a pair row (rh, rl) and a pair vector (xh, xl) of length n: exact products, two-sum accumulation, the
-// products with a low word in binary64; accurate to PAIR_UNIT sum |r| |x|
+// row . x for a pair row (rh, rl) and a pair vector (xh, xl) of length n: exact products, the running sum of their
+// high words with the two-sum error of every step (Ogita, Rump, Oishi 2005: accurate to (n - 1)^2 u^2 sum |r| |x|;
+// measured at most 1.1 PAIR_UNIT for n <= 23), the products with a low word in binary64 (python: precise._running_sums)
 inline void pair_dot(const double* rh, const double* rl, const double* xh, const double* xl, int32_t n,
                      double& oh, double& ol) noexcept {
     double s = 0.0, c = 0.0;

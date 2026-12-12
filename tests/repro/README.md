@@ -18,7 +18,7 @@ python -B -m tests.core.test_near_ideal_finite
 | `pump` | A 10 V source charges the two-diode network through 1 kohm. At r = 1e-9 ohm the finite-resistance period map gives a mean v(c1) of 2.48895030584 V from the load's charge per period. |
 | `threshold` | The two-diode circuit at r = 1e-6 ohm, over event tolerances from 1e-11 to 1e-10 s. |
 | `clamp` | The clamp is 3% or 0.3% below the overshoot peak. Its charge is obtained by integrating its forward current between the two crossings. |
-| `floquet` | The largest Floquet multiplier of the P1 doubler orbit for an ESR of 1e-4 to 1e-7 ohm, against mu(0) plus the ESR law b R (b from 0.2 to 0.025 ohm). At single values of the ESR (C++ 1e-6, Python 1e-7 ohm) the border test of the period map reports a border and the larger one-sided multiplier, 6.2e-6 above the law (`STATUS.md`, border test). |
+| `floquet` | The largest Floquet multiplier of the P1 doubler orbit for an ESR of 1e-4 to 1e-7 ohm, against mu(0) plus the ESR law b R (b from 0.2 to 0.025 ohm). At R = 1e-7 ohm on the Python backend the border test of the period map reports a border and the larger one-sided multiplier, 6.2e-6 above the law (`STATUS.md`, border test). |
 
 `circuits.py` defines the circuits. `mp_reference.py` solves the switched network at 50-digit precision,
 locates crossings by bisection, and integrates modal products in closed form. `runner.py` supplies the engine

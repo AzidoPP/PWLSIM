@@ -1711,27 +1711,27 @@
  "linux/stiff_doubler_esr/cpp": {
   "counts": {
    "candidates": 7,
-   "classify": 13,
-   "configs": 57,
-   "events": 831,
+   "classify": 9,
+   "configs": 51,
+   "events": 802,
    "fd": 0,
    "local": 4,
    "newton": 5,
    "periods": 79,
    "propagators": 37,
-   "runs": 104,
+   "runs": 100,
    "screened": 3
   },
-  "cpu_s": 0.17351866100000002,
+  "cpu_s": 0.20535785500000003,
   "values": {
    "events_per_period": [
     8
    ],
    "i_out": [
-    0.04343079851788454
+    0.0434307985178821
    ],
    "mu_max": [
-    0.992705885672257
+    0.9926996697881197
    ],
    "stability": [
     "stable"

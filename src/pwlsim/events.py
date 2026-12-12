@@ -117,7 +117,10 @@ class _TaylorTile:
         """The cells of [a, b] (65 binary64 values of the polynomials, the curvature bound between them, the
         evaluation error) in time order: a cell where a polynomial can reach its target is searched in its own cells,
         down to a width of 2^-26 or to where those polynomials stay within their evaluation error of the target;
-        there the grid points are read (crossed_at) after the most likely first crossing (_probe) and bisected."""
+        there the grid points are read (crossed_at) after the most likely first crossing (_probe) and bisected.  At a
+        cell width of 2^-26 the curvature term (width^2 / 8) |g''| is below eps |g''| / 8, under the binary64 evaluation
+        error itself (sum k (k - 1) |c_k| is of the order of sum |c_k| for |M| w <= 1/16): binary64 values cannot
+        separate finer cells; 65 points per level are one vectorised evaluation."""
         u = np.linspace(a, b, 65)
         values = np.polynomial.polynomial.polyval(u, c.T)                # (rows, 65)
         delta = (b - a) / 64
