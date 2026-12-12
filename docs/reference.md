@@ -278,8 +278,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   step over h otherwise.
 - The precise flow carries the state as a pair (hi, lo) of binary64 words between intervals, with the same pair
   operations on both backends (products exact by fused multiply-add in C++, by Dekker's split in Python; sums by
-  two-sums): steps on the pair step tables of levels 0 .. s + 2, each Pi (I + E) Pi - I (the stepped state on the
-  constraint manifold), and inside a tile of the Taylor level (|M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) the Taylor
+  two-sums): steps on the pair step tables of levels 0 .. s + 2, each Pi (I + E) Pi - I (projected when first
+  used; the stepped state on the constraint manifold), and inside a tile of the Taylor level (|M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) the Taylor
   series of the generator (16 terms; the rest is below `PAIR_UNIT`).  The first block of an interval is read at the
   ends of tiles doubling away from the opening, from the opening state; a tile whose end has crossed, or whose
   interior maximum a Taylor bound cannot exclude, is searched in both halves down to the Taylor level, and there the
