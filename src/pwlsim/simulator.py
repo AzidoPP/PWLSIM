@@ -31,7 +31,7 @@ from .netlist import (
     GateTiming, TriggerRegistry, edges_at, gate_snapshot, gate_vector, gates_at, interior_edges,
     pending_gates, pending_names,
 )
-from .options import EXTRA_PROFILES, EXTRA_SWITCHES, SolverOptions, extras_from_environment
+from .options import EXTRA_PROFILES, EXTRA_SWITCHES, PRECISION_SETTINGS, SolverOptions, extras_from_environment
 from .periodic import (
     DiscreteOrbit, HalfWaveShooting, OrbitOutput, ShootingSteps, autonomous_entry,
     discrete_structure, finite_difference_map, least_squares, newton_correction, period_map,
@@ -169,7 +169,7 @@ class Simulator:
 
     def __init__(self, ckt, T, gates=None, steps=200, h=None, n_osc=12, chunk=64, levels=50,
                  scan=True, tol_event=None, reduce=True, hump=True, cache_mb=None, alg_mb=None,
-                 stamp_hook=None, backend=None):
+                 stamp_hook=None, backend=None, precision=None):
         self._initialize_owners()
         self._backend_pref = backend
         if backend is not None:
@@ -205,6 +205,12 @@ class Simulator:
             self.block_dynamics = True
         for _name, _value in extras_from_environment().items():
             setattr(self, _name, _value)
+        precision = os.environ.get('PWLSIM_PRECISION') if precision is None else precision
+        if precision is not None:
+            if precision not in PRECISION_SETTINGS:
+                _V.refuse('Simulator', 'precision', precision,
+                          'must be one of %s' % ', '.join(map(repr, PRECISION_SETTINGS)))
+            self.precision = precision
         search = os.environ.get('PWLSIM_EVENT_SEARCH')
         if search in ('bisection', 'interpolation', 'verified'):
             self.event_search = search
@@ -520,6 +526,11 @@ class Simulator:
                            # fraction of its scale across the bisection bracket
     start_fire = True      # diode functions beyond threshold at an interval start are not suppressed
     near_ideal = True      # near-ideal diode tolerances (_NI_* constants); False: the plain _RTOL_G tolerances
+    precision = 'required'  # arithmetic of the stiff configurations (config.ConfigurationCache.arithmetic): 'required',
+                           # per configuration binary64 unless its computed criterion requires tables from the exact
+                           # resistor stamps or the extended flow; 'fast', binary64 only (info['stiffness'] and the
+                           # warning report where that misses the event tolerance); 'full', the precise arithmetic for
+                           # every configuration.  Constructor argument precision=, environment PWLSIM_PRECISION
     _ss_mode0 = 'newton'   # initial mode of steady_state ('newton', 'ptc' or 'picard'; private)
     _ss_subharmonic = True  # a failed steady_state checks the transient for a period-k pattern
     steady_start = 'direct'  # steady_state route 'newton': 'settled' = Newton from a settled switching pattern (plain
@@ -855,9 +866,8 @@ class Simulator:
     def state_names(self):
         return state_name_list(self.net.x_names)
 
-    @staticmethod
-    def _warn_stiff(what, s):
-        return warn_stiff(what, s)
+    def _warn_stiff(self, what, s):
+        return warn_stiff(what, s, self.options.precision)
 
     @guarded
     def transient(self, t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200, gv0=None,

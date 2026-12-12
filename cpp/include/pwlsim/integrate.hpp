@@ -212,7 +212,7 @@ struct RunOutput {
     std::vector<std::pair<std::string, double>> start_jumps;
     std::vector<StartJumpEnergy> start_jump_energy;
     double stiffness = 0.0;
-    double stiffness_span = 0.0;      // eps * max |lambda| * (t - t0): accumulated rounding scale
+    double stiffness_span = 0.0;      // max (error / h) of the configurations * (t - t0): accumulated rounding scale
     std::vector<ConfigKey> pattern;   // the configurations of the run in the order visited
     std::vector<std::pair<double, double>> source_jumps;   // (t, J) constraint projections at source steps
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run

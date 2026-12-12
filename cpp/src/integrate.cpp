@@ -3614,7 +3614,7 @@ RunOutput run_core(
     bool has_sec_hit = false;
     std::pair<int32_t, int32_t> sec_hit{-1, -1};
     double stiff = 0.0;
-    double rho_max = 0.0;      // python: integrate.run_core rho_max (stiffness_span)
+    double error_rate = 0.0;   // largest d->error / d->h of the configurations propagated (python: run_core)
     int32_t nhit = 0;
     ++stats.n_runs;
 
@@ -3658,7 +3658,7 @@ RunOutput run_core(
         }
         auto d = cache.dynamics(a);
         stiff = std::max(stiff, d->error);
-        rho_max = std::max(rho_max, d->rho);
+        error_rate = std::max(error_rate, d->error / d->h);
 
         if (rec && opts.rec_steps_max > 0 && a->Cev.rows > 0) {
             double t_cap = t + static_cast<double>(opts.rec_steps_max) * d->h;
@@ -3698,7 +3698,7 @@ RunOutput run_core(
             be.Jz = Jz;
             run_state.border_log->push_back(std::move(be));
         }
-        const auto propagate = d->precise_E.empty() ? propagate_interval<false> : propagate_interval<true>;
+        const auto propagate = d->extended ? propagate_interval<true> : propagate_interval<false>;
         auto [t_next, ev_hit] = propagate(
             net, triggers, opts, tol_t, scales, interval_state, stats, ws,
             a, d, t, z, interval_z, t_stop, jac ? &Jz : nullptr, rec,
@@ -4593,7 +4593,8 @@ RunOutput run_core(
     for (const auto& pr : run_state.start_projections) out.start_jumps.push_back(pr);
     out.start_jump_energy = std::move(run_state.start_energy);
     out.stiffness = stiff;
-    out.stiffness_span = MACHINE_EPSILON * rho_max * std::abs(out.t - t0);   // 
+    // the largest error per base step and unit time of the arithmetic used, over the span of the run
+    out.stiffness_span = error_rate * std::abs(out.t - t0);
     out.pattern = std::move(pattern);
     out.source_jumps = std::move(run_state.source_jumps);
     out.register_rounding = std::move(run_state.register_rounding);

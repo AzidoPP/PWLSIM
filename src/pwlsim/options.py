@@ -19,6 +19,10 @@ EXTRA_ENV = {'exact_peaks': 'PWLSIM_EXACT_PEAKS', 'refine_moments': 'PWLSIM_REFI
              'refine_samples': 'PWLSIM_REFINE_SAMPLES'}
 
 
+# Simulator.precision: the arithmetic of stiff configurations (config.ConfigurationCache.arithmetic)
+PRECISION_SETTINGS = ('required', 'fast', 'full')
+
+
 def extras_from_environment(environ=None):
     """Switch values requested by the environment (only those it sets)."""
     import os
@@ -73,6 +77,14 @@ class SolverOptions:
     def block_partitions(self):
         return self.block_dynamics
 
+    def arithmetic_setting(self):
+        value = self.precision
+        if value not in PRECISION_SETTINGS:
+            from .errors import InputError
+            raise InputError('Simulator.precision must be one of %s, got %r'
+                             % (', '.join(map(repr, PRECISION_SETTINGS)), value))
+        return value
+
     fill_chunk_powers = override('_fill_chunk_powers')
     cache_mb = override('cache_mb')
     alg_mb = override('alg_mb')
@@ -87,6 +99,7 @@ class SolverOptions:
     bisect_rtol = override('bisect_rtol')
     start_fire = override('start_fire')
     near_ideal = override('near_ideal')
+    precision = override('precision')
     shooting_mode = override('_ss_mode0')
     diagnose_subharmonics = override('_ss_subharmonic')
     steady_start = override('steady_start')

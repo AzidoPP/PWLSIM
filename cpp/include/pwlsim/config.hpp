@@ -19,6 +19,11 @@ namespace pwlsim {
 
 using PreciseRows = std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>>;
 
+// Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics; python: config.arithmetic)
+constexpr int32_t PRECISION_REQUIRED = 0;   // binary64 unless the configuration's criterion requires the precise arithmetic
+constexpr int32_t PRECISION_FAST = 1;       // binary64 only
+constexpr int32_t PRECISION_FULL = 2;       // the precise arithmetic for every configuration
+
 struct CacheOptions {
     bool reduce = true;
     double h_base = 1e-6;
@@ -30,6 +35,7 @@ struct CacheOptions {
     double alg_mb = 128.0;
     bool use_blocks = true;
     bool lazy_powers = false;
+    int32_t precision = PRECISION_REQUIRED;
 };
 
 struct DynKey {
@@ -38,10 +44,11 @@ struct DynKey {
     uint64_t n_osc_bits = 0;
     int32_t levels = 0;
     int32_t chunk = 0;
+    int32_t precision = PRECISION_REQUIRED;
 
     bool operator==(const DynKey& o) const noexcept {
         return alg_id == o.alg_id && h_base_bits == o.h_base_bits &&
-               n_osc_bits == o.n_osc_bits && levels == o.levels && chunk == o.chunk;
+               n_osc_bits == o.n_osc_bits && levels == o.levels && chunk == o.chunk && precision == o.precision;
     }
 };
 
@@ -51,6 +58,7 @@ struct DynKeyHash {
         h = (h * 1315423911ULL) ^ k.h_base_bits;
         h = (h * 1315423911ULL) ^ k.n_osc_bits;
         h = (h * 1315423911ULL) ^ (static_cast<uint64_t>(k.levels) << 32) ^ static_cast<uint32_t>(k.chunk);
+        h = (h * 1315423911ULL) ^ static_cast<uint64_t>(k.precision);
         return static_cast<size_t>(h);
     }
 };
@@ -152,9 +160,17 @@ struct Dyn {
         std::lock_guard<std::mutex> lk(sink_mtx);
         if (sink) sink->fetch_add(delta, std::memory_order_relaxed);
     }
+    // the generator and output rows from the exact stamps and their unrounded tables: set for binary64 stepping on
+    // tables from the exact stamps and for the extended flow (extended: the state carried unrounded)
     std::shared_ptr<const QMatrix> precise_M;
     std::shared_ptr<const QMatrix> precise_Y;
-    std::vector<QMatrix> precise_E;
+    mutable std::vector<QMatrix> precise_E;   // the extended flow's: built with the Dyn; else on first use
+    bool extended = false;
+    int32_t precise_top = -1;   // binary64 stepping on tables from the exact stamps: levels 0..top in pair arithmetic
+    mutable std::mutex precise_mtx;
+    // the unrounded tables (qreal, projected): the extended flow's, or for binary64 stepping on tables from the exact
+    // stamps the pair levels 0..precise_top and the binary64 finer levels, built on first use (the record's sampler)
+    const std::vector<QMatrix>& precise_tables() const;
     double error = 0.0;   // relative error per base step of the propagated state (info['stiffness'])
 };
 

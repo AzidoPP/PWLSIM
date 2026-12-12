@@ -815,7 +815,11 @@ class Result(object):
             for a, share in parts:
                 onall = np.asarray(a.key[nsw:nsw + nd], dtype=bool)
                 precise = getattr(p, '_precise_flow', None)
-                if precise is not None:
+                # the extended flow's pieces are read on their unrounded trajectory; binary64 stepping (also on tables
+                # from the exact stamps) from its binary64 states, whose current readout its configuration's criterion
+                # holds within the event tolerance (config.ConfigurationCache.arithmetic)
+                unrounded = precise is not None and getattr(p, '_precise_extended', False)
+                if unrounded:
                     ends = physical(p, a, onall, (0., p._duration()))
                     openings[ip] = ends[:1]
                 if not onall.any():
@@ -827,7 +831,7 @@ class Result(object):
                     q = (p.wq * share) @ (p.Zq @ a.Ydi.T)
                 rev = rev + np.where(on, np.maximum(-q, 0.0), 0.0)
                 fwd = fwd + np.where(on, np.maximum(q, 0.0), 0.0)
-                peak = ends.max(axis=0) if precise is not None else np.maximum(a.Ydi @ p.za, a.Ydi @ p.zb)
+                peak = ends.max(axis=0) if unrounded else np.maximum(a.Ydi @ p.za, a.Ydi @ p.zb)
                 Ij = np.maximum(Ij, np.where(onall, peak, 0.0))
         for (aid, ts, Zs, Ic, ip) in self.samples_raw:
             if isinstance(aid, tuple) and aid and aid[0] == 'sliding':

@@ -65,6 +65,13 @@ using dsyevd_fn_t = void (*)(const char*, const char*, const Int*, double*, cons
 template <typename Int>
 using dgesv_fn_t = void (*)(const Int*, const Int*, double*, const Int*, Int*, double*, const Int*, Int*);
 template <typename Int>
+using dgees_fn_t = void (*)(const char*, const char*, int64_t (*)(const double*, const double*), const Int*, double*,
+                            const Int*, Int*, double*, double*, double*, const Int*, double*, const Int*, int64_t*,
+                            Int*, size_t, size_t);
+template <typename Int>
+using dtrsyl_fn_t = void (*)(const char*, const char*, const Int*, const Int*, const Int*, const double*, const Int*,
+                             const double*, const Int*, double*, const Int*, double*, Int*, size_t, size_t);
+template <typename Int>
 using zgetrf_fn_t = void (*)(const Int*, const Int*, std::complex<double>*, const Int*, Int*, Int*);
 template <typename Int>
 using zgetrs_fn_t = void (*)(const char*, const Int*, const Int*, const std::complex<double>*, const Int*,
@@ -144,10 +151,12 @@ bool BlasLapack::init_from_path(const char* dll_path, std::string& err_msg) {
             void* p_dgesv  = sym_fn("dgesv");
             void* p_zgetrf = sym_fn("zgetrf");
             void* p_zgetrs = sym_fn("zgetrs");
+            void* p_dgees  = sym_fn("dgees");
+            void* p_dtrsyl = sym_fn("dtrsyl");
 
             if (p_ddot && p_dgemv && p_dgemm && p_dgetrf && p_dgetrs && p_dgecon &&
                 p_dgeqrf && p_dgeqp3 && p_dorgqr && p_dgesdd && p_dgeev && p_dgebal &&
-                p_dgelsd && p_dgelsy && p_dsyevd && p_zgetrf && p_zgetrs) {
+                p_dgelsd && p_dgelsy && p_dsyevd && p_zgetrf && p_zgetrs && p_dgees && p_dtrsyl) {
                 handle_ = lib;
                 ilp64_ = md.ilp64;
                 loaded_path_ = dll_path;
@@ -170,6 +179,8 @@ bool BlasLapack::init_from_path(const char* dll_path, std::string& err_msg) {
                 fn_dgesv_ = p_dgesv;
                 fn_zgetrf_ = p_zgetrf;
                 fn_zgetrs_ = p_zgetrs;
+                fn_dgees_ = p_dgees;
+                fn_dtrsyl_ = p_dtrsyl;
                 initialized_ = true;
                 return true;
             }
@@ -747,6 +758,57 @@ bool BlasLapack::svd(const Matrix& A, bool compute_uv, bool full_matrices,
         }
     }
     return true;
+}
+
+bool BlasLapack::schur_sorted(int32_t n, double* colA, double* colQ, int32_t& k,
+                              int64_t (*select)(const double*, const double*)) const {
+    k = 0;
+    if (n == 0) return true;
+    std::vector<double> wr(static_cast<size_t>(n)), wi(static_cast<size_t>(n));
+    std::vector<int64_t> bwork(static_cast<size_t>(n));    // LOGICAL of either integer width
+    double work_q = 0.0;
+    const char jobvs = 'V', sort = 'S';
+    if (ilp64_) {
+        int64_t n64 = n, sdim = 0, lwork = -1, info = 0;
+        reinterpret_cast<dgees_fn_t<int64_t>>(fn_dgees_)(&jobvs, &sort, select, &n64, colA, &n64, &sdim, wr.data(),
+            wi.data(), colQ, &n64, &work_q, &lwork, bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+        lwork = std::max<int64_t>(1, static_cast<int64_t>(work_q));
+        std::vector<double> work(static_cast<size_t>(lwork));
+        reinterpret_cast<dgees_fn_t<int64_t>>(fn_dgees_)(&jobvs, &sort, select, &n64, colA, &n64, &sdim, wr.data(),
+            wi.data(), colQ, &n64, work.data(), &lwork, bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+        k = static_cast<int32_t>(sdim);
+    } else {
+        int32_t sdim = 0, lwork = -1, info = 0;
+        reinterpret_cast<dgees_fn_t<int32_t>>(fn_dgees_)(&jobvs, &sort, select, &n, colA, &n, &sdim, wr.data(),
+            wi.data(), colQ, &n, &work_q, &lwork, bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+        lwork = std::max<int32_t>(1, static_cast<int32_t>(work_q));
+        std::vector<double> work(static_cast<size_t>(lwork));
+        reinterpret_cast<dgees_fn_t<int32_t>>(fn_dgees_)(&jobvs, &sort, select, &n, colA, &n, &sdim, wr.data(),
+            wi.data(), colQ, &n, work.data(), &lwork, bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+        k = sdim;
+    }
+    return true;
+}
+
+bool BlasLapack::sylvester(int32_t m, int32_t n, const double* colA, const double* colB, double* colC,
+                           double& scale) const {
+    scale = 1.0;
+    if (m == 0 || n == 0) return true;
+    const char trans = 'N';
+    if (ilp64_) {
+        int64_t isgn = -1, m64 = m, n64 = n, info = 0;
+        reinterpret_cast<dtrsyl_fn_t<int64_t>>(fn_dtrsyl_)(&trans, &trans, &isgn, &m64, &n64, colA, &m64, colB, &n64,
+            colC, &m64, &scale, &info, 1, 1);
+        return info >= 0;
+    }
+    int32_t isgn = -1, info = 0;
+    reinterpret_cast<dtrsyl_fn_t<int32_t>>(fn_dtrsyl_)(&trans, &trans, &isgn, &m, &n, colA, &m, colB, &n, colC, &m,
+        &scale, &info, 1, 1);
+    return info >= 0;
 }
 
 bool BlasLapack::eigvals(const Matrix& A, std::vector<std::complex<double>>& out) const {

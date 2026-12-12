@@ -3,7 +3,7 @@ from decimal import localcontext
 import math
 import numpy as np
 from .constants import (EV_DOFF, EV_IRR, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
-    NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
+    EXTENDED_UNIT, NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
     RESOLUTION_RELATIVE_TOLERANCE)
 from .errors import SingularConfigError
 from .lcp import LCP_CONSTRAINT_RTOL, violated_pairs
@@ -102,7 +102,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
         g, slope, _, uncertainty = observation
         dt = math.ldexp(d.h, -level)
         mag = np.abs(np.asarray(state, dtype=float)).sum()
-        arithmetic = (2 * len(state) + 2) * 10. ** (1 - flow.precision)
+        arithmetic = (2 * len(state) + 2) * EXTENDED_UNIT
         curvature += arithmetic * norm_m ** 2 * mag
         slope_error = arithmetic * row_norm * norm_m * mag
         # Taylor remainder uses z''(t) = exp(M t) M^2 z(0).
@@ -536,8 +536,8 @@ event_tolerance = _tolg
 
 
 def _stiff_guard_roundoff(trajectory, d):
-    unit = 10.0 ** (1 - trajectory.flow.precision)
-    return len(trajectory.start) * unit * max(1., d.normM * d.h, d.L)
+    # the unit of the extended arithmetic of both backends (precise.EXTENDED_UNIT)
+    return len(trajectory.start) * EXTENDED_UNIT * max(1., d.normM * d.h, d.L)
 
 
 def _unresolved_precise_contacts(crossing, limit):

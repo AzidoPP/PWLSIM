@@ -1349,6 +1349,10 @@ AuditResult SimResult::audit(double rtol) const {
     // Each diode contributes its conducting current or its blocking voltage
     // relative to the forward drop. The two audit passes share these readings.
     std::vector<double> openings, sampled;
+    // Pieces of the extended flow read the diode currents and voltages on their unrounded trajectory; binary64
+    // stepping (also on tables from the exact stamps) reads them from its binary64 states, whose current readout
+    // its configuration's criterion holds within the event tolerance (config.cpp dynamics)
+    auto unrounded = [](const FactoredPiece& p) { return p.precise && p.precise->extended; };
     auto measure = [&](const FactoredPiece& p, const std::vector<qreal>& z, std::vector<double>& values) {
         for (int32_t j = 0; j < nd; ++j) {
             const bool on = p.alg->key[nsw + j] != 0;
@@ -1382,7 +1386,7 @@ AuditResult SimResult::audit(double rtol) const {
             continue;
         }
         const auto& a = *p->alg;
-        if (p->precise) {
+        if (unrounded(*p)) {
             FactoredPiece::PreciseSampler sampler(*p);
             measure(*p, sampler.state(0), openings);
         }
@@ -1390,16 +1394,26 @@ AuditResult SimResult::audit(double rtol) const {
         for (int32_t j = 0; j < nd; ++j) if (a.key[nsw + j]) { any_on = true; break; }
         if (!any_on) continue;
         p->lin_many(a.Ydi, q_lin);
+        // the unrounded end of the piece: the extended flow's, or read on the trajectory from a binary64 start
+        std::unique_ptr<FactoredPiece::PreciseSampler> at_end;
+        const std::vector<qreal>* end = nullptr;
+        if (unrounded(*p)) {
+            if (p->precise->end.empty()) {
+                at_end = std::make_unique<FactoredPiece::PreciseSampler>(*p);
+                end = &at_end->state(p->precise->duration);
+            } else {
+                end = &p->precise->end;
+            }
+        }
         for (int32_t j = 0; j < nd; ++j) {
             if (!a.key[nsw + j]) continue;
             if (net->d_xq[j] < 0) {
                 if (q_lin[j] < 0.0) rev[j] += -q_lin[j];
                 else fwd[j] += q_lin[j];
             }
-            if (p->precise) {
-                const auto& end = p->precise->end;
+            if (unrounded(*p)) {
                 const auto* row = p->precise->Y->row(net->swl_irow[nsw + j]);
-                const qreal ib = std::inner_product(end.begin(), end.end(), row, qreal(0));
+                const qreal ib = std::inner_product(end->begin(), end->end(), row, qreal(0));
                 Ij[j] = std::max(Ij[j], static_cast<double>(ib));
             } else {
                 double ia = dot_n(N, a.Ydi.row(j), p->za.data());
@@ -1414,7 +1428,7 @@ AuditResult SimResult::audit(double rtol) const {
         const int32_t ns = static_cast<int32_t>(blk.t.size());
         if (ns == 0) continue;
         const auto& pc = *pieces[blk.piece_idx];
-        if (pc.precise) {
+        if (unrounded(pc)) {
             FactoredPiece::PreciseSampler sampler(pc);
             for (double t : blk.t) measure(pc, sampler.state(t - pc.ta), sampled);
             continue;
@@ -1477,14 +1491,14 @@ AuditResult SimResult::audit(double rtol) const {
     for (const auto& blk : samples) {
         const auto& pc = *pieces[blk.piece_idx];
         for (size_t s = 0; s < blk.t.size(); ++s) {
-            const auto* measured = pc.precise ? sampled.data() + nd * sample_index++ : nullptr;
+            const auto* measured = unrounded(pc) ? sampled.data() + nd * sample_index++ : nullptr;
             chk_state(*pc.alg, blk.t[s], blk.Z.row(static_cast<int32_t>(s)), measured);
             if (pc.sliding)
                 for (size_t b = 1; b < pc.algs.size(); ++b) chk_state(*pc.algs[b], blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
         }
     }
     for (const auto& p : pieces) {
-        const auto* measured = p->precise ? openings.data() + nd * opening_index++ : nullptr;
+        const auto* measured = unrounded(*p) ? openings.data() + nd * opening_index++ : nullptr;
         chk_state(*p->alg, p->ta, p->za.data(), measured);
         if (p->sliding)
             for (size_t b = 1; b < p->algs.size(); ++b) chk_state(*p->algs[b], p->ta, p->za.data());

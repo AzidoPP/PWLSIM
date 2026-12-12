@@ -816,7 +816,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     src = sources.cursor(t0, tol_t) if (sources is not None and sources.active) else None
     sec_hit = None
     stiff = 0.0         # largest propagation error estimate per base step of the configurations propagated
-    rho_max = 0.0       # max spectral radius of the configurations propagated (stiffness_span)
+    error_rate = 0.0    # largest propagation error per unit time (d.error / d.h) of the configurations propagated
     nhit = 0            # firings of the section trigger (the run stops at the nsec-th)
     pattern = []        # the configurations of the run in the order visited (switching pattern)
     stats['n_runs'] += 1
@@ -834,7 +834,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         a = ops.configuration(key)
         d = ops.dynamics(a)
         stiff = max(stiff, d.error)
-        rho_max = max(rho_max, d.rho)
+        error_rate = max(error_rate, d.error / d.h)
         if rec is not None and options.rec_steps_max:
             # bound the step states held by a recorded interval (a long event-free stretch with an
             # oscillation-limited step); the split is an ordinary interval end without a configuration change
@@ -1080,9 +1080,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                suppress=frozenset(f for f in suppress if f[0] == EV_TRIG), delayed=dlog,
                start_jumps=list(run_state.start_jumps) + list(run_state.start_projections),
                start_jump_energy=list(run_state.start_energy), stiffness=stiff,
-               # eps * max |lambda| * (t1 - t0): the per-step indicator summed over the steps of
-               # the run (the steps of length h tile the span), the accumulated rounding scale of the run
-               stiffness_span=MACHINE_EPSILON * rho_max * abs(t - t0),
+               # the largest error per base step and unit time of the arithmetic used, over the span of the run (the
+               # steps of length h tile it): the accumulated rounding scale of the run
+               stiffness_span=error_rate * abs(t - t0),
                pattern=tuple(pattern), source_jumps=list(run_state.source_jumps),
                register_rounding=run_state.register_rounding.copy())
     if rec is not None:
@@ -1094,14 +1094,20 @@ def state_name_list(names):
     return list(names)
 
 
-def warn_stiff(what, s):
-    if s > STIFFNESS_WARNING_THRESHOLD:
+def warn_stiff(what, s, precision='required'):
+    """Warn when the propagation error per base step of the arithmetic used (info['stiffness']) exceeds the warning
+    threshold, or with precision='fast' the event tolerance: there the binary64 arithmetic can move event times and
+    the decisions taken at them (the switching sequence) beyond the event tolerance."""
+    if precision == 'fast' and s > EVENT_RELATIVE_TOLERANCE:
+        warnings.warn('%s: stiff configurations, propagation error per base step = %.1e in binary64 '
+                      "(precision='fast'), above the event tolerance %.0e: event times and the switching sequence "
+                      "may be wrong; precision='required' propagates these configurations in the arithmetic they "
+                      "need (docs/reference.md, info['stiffness'])" % (what, s, EVENT_RELATIVE_TOLERANCE))
+    elif s > STIFFNESS_WARNING_THRESHOLD:
         warnings.warn('%s: stiff configurations, propagation error per base step = %.1e: the relative error of '
-                      'the propagated state per base step in the arithmetic used (binary64 tables measured '
-                      'against a reference where their first-order estimate exceeds the event tolerance; '
-                      "docs/reference.md, info['stiffness']) -- e.g. an off-resistance of 1e9 ohm in series with "
-                      'a small inductance' % (what, s))
-
+                      'the propagated state per base step in the arithmetic used (pwlsim.config: binary64 tables, '
+                      "tables from the exact resistor stamps or the extended flow; docs/reference.md, "
+                      "info['stiffness'])" % (what, s))
 
 def transient_run(ops, gate_names, triggers, lazy, result_factory,
         t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200, gv0=None, pending0=None, suppress0=None):

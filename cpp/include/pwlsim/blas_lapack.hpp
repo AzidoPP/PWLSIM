@@ -78,6 +78,13 @@ public:
     // pair j, j+1: VR(:, j) +- i VR(:, j+1))
     bool eig(const Matrix& A, std::vector<std::complex<double>>& vals, Matrix& VR) const;
 
+    // Ordered real Schur form (dgees sort='S'): colA (n x n, column-major) is overwritten by T, colQ receives the Schur
+    // vectors (column-major); the eigenvalues for which select(re, im) is nonzero lead (k of them)
+    bool schur_sorted(int32_t n, double* colA, double* colQ, int32_t& k, int64_t (*select)(const double*, const double*)) const;
+
+    // Sylvester equation (dtrsyl, quasi-triangular A m x m, B n x n, column-major): A X - X B = scale C, X over C
+    bool sylvester(int32_t m, int32_t n, const double* colA, const double* colB, double* colC, double& scale) const;
+
     // Symmetric matrix eigendecomposition (dsyevd): A = Q * diag(w) * Q^T (ascending eigenvalues)
     bool sym_eigh(const Matrix& A, std::vector<double>& w_out, Matrix& Q_out) const;
 
@@ -120,6 +127,8 @@ private:
     void* fn_dgesv_ = nullptr;
     void* fn_zgetrf_ = nullptr;
     void* fn_zgetrs_ = nullptr;
+    void* fn_dgees_ = nullptr;
+    void* fn_dtrsyl_ = nullptr;
 };
 
 // Layout conversion helpers

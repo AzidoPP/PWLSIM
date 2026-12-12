@@ -65,6 +65,7 @@ public:
         std::vector<qreal> start, end;
         std::shared_ptr<const QMatrix> M, Y;
         QMatrix gramian;
+        bool extended = false;      // the state of the piece was carried unrounded (the extended flow)
     };
     std::unique_ptr<PreciseRecord> precise;
     class PreciseSampler {

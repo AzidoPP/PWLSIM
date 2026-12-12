@@ -1411,6 +1411,9 @@ int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* op
         eng->run_opts.search_mode = static_cast<pwlsim::SearchMode>(opts->search_mode);
         auto co = eng->cache->options();
         co.reduce = eng->run_opts.reduce;
+        if (opts->precision < pwlsim::PRECISION_REQUIRED || opts->precision > pwlsim::PRECISION_FULL)
+            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "PwlRunOptions.precision out of range");
+        co.precision = opts->precision;
         eng->cache->update_options(co);
         return PWL_STATUS_OK;
     });

@@ -97,11 +97,9 @@ bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
     return false;
 }
 
-constexpr double PAIR_FLOOR = 0x1p-75;      // relative accuracy of the split products
-constexpr double PAIR_ACCURACY = 0x1p-70;   // a reference accepted within a margin of it
-
-// ---- pairs (hi, lo) of binary64 matrices: error-free sums and products split so that binary64 sums are exact
-// (the same operations as pwlsim/precise.py, in the same order)
+// ---- pairs (hi, lo) of binary64 matrices: hi + lo with |lo| <= ulp(hi) / 2, built from the error-free
+// transformations (two-sum, the exact product by fused multiply-add); every operation is accurate to PAIR_UNIT
+// (pwlsim/precise.py, the same operations; its products split by Dekker instead of fused multiply-add)
 struct Pair {
     Matrix hi, lo;
     Pair() = default;
@@ -114,87 +112,70 @@ inline void two_sum(double a, double b, double& s, double& e) {
     e = (a - (s - v)) + (b - v);
 }
 
-// rounding error of a * b by Dekker's split (no fused multiply-add needed)
-inline double product_error(double a, double b) {
-    const double p = a * b;
-    const double c = 134217729.0 * a, a1 = c - (c - a), a2 = a - a1;
-    const double d = 134217729.0 * b, b1 = d - (d - b), b2 = b - b1;
-    return ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2;
+inline void quick_two_sum(double a, double b, double& s, double& e) {
+    s = a + b;
+    e = b - (s - a);
 }
 
-inline double leading_tau(double largest, int32_t bits) {
-    int exponent = 0;
-    std::frexp(largest, &exponent);
-    return std::ldexp(1.0, exponent + 53 - bits);
+inline void two_prod(double a, double b, double& p, double& e) {
+    p = a * b;
+    e = std::fma(a, b, -p);
 }
 
-inline int32_t leading_bits(int32_t terms) {
-    const int32_t grow = std::max(0, static_cast<int32_t>(std::ceil(std::log2(std::max(terms, 1)))));
-    return (53 - grow) / 2;
+inline void pair_add(double ah, double al, double bh, double bl, double& sh, double& sl) {
+    double s, e, t, f;
+    two_sum(ah, bh, s, e);
+    two_sum(al, bl, t, f);
+    quick_two_sum(s, e + t, s, e);
+    quick_two_sum(s, e + f, sh, sl);
 }
 
-Pair pair_add(const Pair& a, const Pair& b) {
-    Pair r(a.hi.rows, a.hi.cols);
-    for (size_t i = 0; i < a.hi.data.size(); ++i) {
-        double s, e;
-        two_sum(a.hi.data[i], b.hi.data[i], s, e);
-        two_sum(s, e + (a.lo.data[i] + b.lo.data[i]), r.hi.data[i], r.lo.data[i]);
-    }
-    return r;
+inline void pair_mul(double ah, double al, double bh, double bl, double& ph, double& pl) {
+    double p, e;
+    two_prod(ah, bh, p, e);
+    quick_two_sum(p, e + (ah * bl + al * bh), ph, pl);
 }
 
-Matrix plain_product(const Matrix& a, const Matrix& b, int32_t rows, int32_t inner) {
-    Matrix p(rows, b.cols, 0.0);
-    for (int32_t i = 0; i < rows; ++i)
-        for (int32_t k = 0; k < inner; ++k) {
-            const double v = a(i, k);
-            if (v == 0.0) continue;
-            const double* br = b.row(k);
-            double* pr = p.row(i);
-            for (int32_t j = 0; j < b.cols; ++j) pr[j] += v * br[j];
-        }
-    return p;
+inline void pair_times(double ah, double al, double f, double& ph, double& pl) {
+    double p, e;
+    two_prod(ah, f, p, e);
+    quick_two_sum(p, e + al * f, ph, pl);
 }
 
-// (a_hi + a_lo)[:rows, :inner] @ (b_hi + b_lo)[:inner]: an exact leading product and a binary64 remainder,
-// accurate to about 2^-75 relative to |a| @ |b|
+inline void pair_divide(double ah, double al, double bh, double bl, double& qh, double& ql) {
+    const double q1 = ah / bh;
+    double ph, pl, rh, rl;
+    pair_times(bh, bl, q1, ph, pl);
+    pair_add(ah, al, -ph, -pl, rh, rl);
+    const double q2 = rh / bh;
+    pair_times(bh, bl, q2, ph, pl);
+    pair_add(rh, rl, -ph, -pl, rh, rl);
+    const double q3 = rh / bh;
+    double s, e;
+    quick_two_sum(q1, q2, s, e);
+    pair_add(s, e, q3, 0.0, qh, ql);
+}
+
+// (a_hi + a_lo)[:rows, :inner] @ (b_hi + b_lo)[:inner]: every product a_hi b_hi exact, summed by two-sums, the
+// products with a low word in binary64 (error ~ inner eps^2 sum |a_hi b_hi|)
 Pair pair_matmul(const Pair& a, const Pair& b, int32_t rows, int32_t inner) {
-    const int32_t bits = leading_bits(inner), cols = b.hi.cols;
-    Matrix a1(rows, inner), a2(rows, inner), b1(inner, cols), b2(inner, cols);
-    for (int32_t i = 0; i < rows; ++i) {
-        double largest = 0.0;
-        for (int32_t k = 0; k < inner; ++k) largest = std::max(largest, std::abs(a.hi(i, k)));
-        const double tau = leading_tau(largest, bits);
-        for (int32_t k = 0; k < inner; ++k) {
-            const double x = a.hi(i, k), lead = (x + tau) - tau;
-            a1(i, k) = lead;
-            a2(i, k) = (x - lead) + a.lo(i, k);
-        }
-    }
-    for (int32_t j = 0; j < cols; ++j) {
-        double largest = 0.0;
-        for (int32_t k = 0; k < inner; ++k) largest = std::max(largest, std::abs(b.hi(k, j)));
-        const double tau = leading_tau(largest, bits);
-        for (int32_t k = 0; k < inner; ++k) {
-            const double x = b.hi(k, j), lead = (x + tau) - tau;
-            b1(k, j) = lead;
-            b2(k, j) = (x - lead) + b.lo(k, j);
-        }
-    }
-    // remainder [a1 a2] @ [b2; b_hi] as one product of inner dimension 2 inner
-    Matrix left(rows, 2 * inner), right(2 * inner, cols);
-    for (int32_t i = 0; i < rows; ++i) {
-        std::copy_n(a1.row(i), inner, left.row(i));
-        std::copy_n(a2.row(i), inner, left.row(i) + inner);
-    }
-    for (int32_t k = 0; k < inner; ++k) {
-        std::copy_n(b2.row(k), cols, right.row(k));
-        std::copy_n(b.hi.row(k), cols, right.row(inner + k));
-    }
-    Matrix p = plain_product(a1, b1, rows, inner);
-    Matrix q = plain_product(left, right, rows, 2 * inner);
+    const int32_t cols = b.hi.cols;
     Pair r(rows, cols);
-    for (size_t i = 0; i < p.data.size(); ++i) two_sum(p.data[i], q.data[i], r.hi.data[i], r.lo.data[i]);
+    for (int32_t i = 0; i < rows; ++i) {
+        const double* ah = a.hi.row(i);
+        const double* al = a.lo.row(i);
+        for (int32_t j = 0; j < cols; ++j) {
+            double s = 0.0, c = 0.0;
+            for (int32_t k = 0; k < inner; ++k) {
+                if (ah[k] == 0.0 && al[k] == 0.0) continue;
+                double p, e, t;
+                two_prod(ah[k], b.hi(k, j), p, e);
+                two_sum(s, p, s, t);
+                c += t + e + (ah[k] * b.lo(k, j) + al[k] * b.hi(k, j));
+            }
+            two_sum(s, c, r.hi(i, j), r.lo(i, j));
+        }
+    }
     return r;
 }
 
@@ -206,102 +187,105 @@ Pair pair_rows(const Matrix& hi) {
     return r;
 }
 
-// Solve (g_hi + g_lo) w = rhs by iterative refinement: binary64 LU with power-of-two equilibration, residuals
-// from split products.  size: the last correction relative to w.
-Pair refined_solve(const Pair& g, const Matrix& rhs, double& size) {
-    const int32_t n = g.hi.rows, m = rhs.cols;
+void pair_subtract(Pair& a, const Pair& b) {
+    for (size_t i = 0; i < a.hi.data.size(); ++i)
+        pair_add(a.hi.data[i], a.lo.data[i], -b.hi.data[i], -b.lo.data[i], a.hi.data[i], a.lo.data[i]);
+}
+
+// Solve a w = b (b replaced by w) by Gaussian elimination with partial pivoting in pair arithmetic, the rows and then
+// the columns of a scaled by powers of two to a largest entry in [1/2, 1) (exact).  false: a is exactly singular.
+bool pair_solve(Pair a, Pair& b) {
+    const int32_t n = a.hi.rows, m = b.hi.cols;
     std::vector<double> sr(n), sc(n);
     for (int32_t i = 0; i < n; ++i) {
         double largest = 0.0;
-        for (int32_t j = 0; j < n; ++j) largest = std::max(largest, std::abs(g.hi(i, j)));
+        for (int32_t j = 0; j < n; ++j) largest = std::max(largest, std::abs(a.hi(i, j)));
+        if (!(largest > 0.0)) return false;
         int e = 0;
         std::frexp(largest, &e);
         sr[i] = std::ldexp(1.0, -e);
     }
     for (int32_t j = 0; j < n; ++j) {
         double largest = 0.0;
-        for (int32_t i = 0; i < n; ++i) largest = std::max(largest, std::abs(g.hi(i, j) * sr[i]));
+        for (int32_t i = 0; i < n; ++i) largest = std::max(largest, std::abs(a.hi(i, j) * sr[i]));
         int e = 0;
         std::frexp(largest, &e);
         sc[j] = std::ldexp(1.0, -e);
     }
-    Matrix lu(n, n);
-    for (int32_t i = 0; i < n; ++i)
-        for (int32_t j = 0; j < n; ++j) lu(i, j) = g.hi(i, j) * sr[i] * sc[j];
-    std::vector<int32_t> piv(n);
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            a.hi(i, j) *= sr[i] * sc[j];
+            a.lo(i, j) *= sr[i] * sc[j];
+        }
+        for (int32_t c = 0; c < m; ++c) {
+            b.hi(i, c) *= sr[i];
+            b.lo(i, c) *= sr[i];
+        }
+    }
     for (int32_t k = 0; k < n; ++k) {
-        int32_t p = k;
+        int32_t pivot = k;
         for (int32_t i = k + 1; i < n; ++i)
-            if (std::abs(lu(i, k)) > std::abs(lu(p, k))) p = i;
-        piv[k] = p;
-        if (p != k) std::swap_ranges(lu.row(k), lu.row(k) + n, lu.row(p));
-        if (lu(k, k) == 0.0) { size = std::numeric_limits<double>::infinity(); return Pair(n, m); }
+            if (std::abs(a.hi(i, k)) > std::abs(a.hi(pivot, k))) pivot = i;
+        if (a.hi(pivot, k) == 0.0) return false;
+        if (pivot != k) {
+            std::swap_ranges(a.hi.row(k), a.hi.row(k) + n, a.hi.row(pivot));
+            std::swap_ranges(a.lo.row(k), a.lo.row(k) + n, a.lo.row(pivot));
+            std::swap_ranges(b.hi.row(k), b.hi.row(k) + m, b.hi.row(pivot));
+            std::swap_ranges(b.lo.row(k), b.lo.row(k) + m, b.lo.row(pivot));
+        }
         for (int32_t i = k + 1; i < n; ++i) {
-            const double f = lu(i, k) /= lu(k, k);
-            if (f == 0.0) continue;
-            for (int32_t j = k + 1; j < n; ++j) lu(i, j) -= f * lu(k, j);
+            double fh, fl;
+            pair_divide(a.hi(i, k), a.lo(i, k), a.hi(k, k), a.lo(k, k), fh, fl);
+            if (fh == 0.0 && fl == 0.0) continue;
+            for (int32_t j = k + 1; j < n; ++j) {
+                double ph, pl;
+                pair_mul(fh, fl, a.hi(k, j), a.lo(k, j), ph, pl);
+                pair_add(a.hi(i, j), a.lo(i, j), -ph, -pl, a.hi(i, j), a.lo(i, j));
+            }
+            for (int32_t c = 0; c < m; ++c) {
+                double ph, pl;
+                pair_mul(fh, fl, b.hi(k, c), b.lo(k, c), ph, pl);
+                pair_add(b.hi(i, c), b.lo(i, c), -ph, -pl, b.hi(i, c), b.lo(i, c));
+            }
         }
     }
-    auto correction = [&](const Matrix& residual) {
-        Matrix x(n, m);
-        for (int32_t i = 0; i < n; ++i)
-            for (int32_t c = 0; c < m; ++c) x(i, c) = residual(i, c) * sr[i];
-        for (int32_t k = 0; k < n; ++k)
-            if (piv[k] != k) std::swap_ranges(x.row(k), x.row(k) + m, x.row(piv[k]));
-        for (int32_t i = 0; i < n; ++i)
-            for (int32_t k = 0; k < i; ++k) {
-                const double f = lu(i, k);
-                if (f != 0.0) for (int32_t c = 0; c < m; ++c) x(i, c) -= f * x(k, c);
+    for (int32_t i = n - 1; i >= 0; --i) {
+        for (int32_t c = 0; c < m; ++c) {
+            double s = 0.0, e = 0.0;
+            for (int32_t j = i + 1; j < n; ++j) {
+                if (a.hi(i, j) == 0.0 && a.lo(i, j) == 0.0) continue;
+                double p, q, t;
+                two_prod(a.hi(i, j), b.hi(j, c), p, q);
+                two_sum(s, p, s, t);
+                e += t + q + (a.hi(i, j) * b.lo(j, c) + a.lo(i, j) * b.hi(j, c));
             }
-        for (int32_t i = n - 1; i >= 0; --i) {
-            for (int32_t k = i + 1; k < n; ++k) {
-                const double f = lu(i, k);
-                if (f != 0.0) for (int32_t c = 0; c < m; ++c) x(i, c) -= f * x(k, c);
-            }
-            for (int32_t c = 0; c < m; ++c) x(i, c) /= lu(i, i);
+            two_sum(s, e, s, e);
+            double rh, rl;
+            pair_add(b.hi(i, c), b.lo(i, c), -s, -e, rh, rl);
+            pair_divide(rh, rl, a.hi(i, i), a.lo(i, i), b.hi(i, c), b.lo(i, c));
         }
-        for (int32_t i = 0; i < n; ++i)
-            for (int32_t c = 0; c < m; ++c) x(i, c) *= sc[i];
-        return x;
-    };
-    Pair w = pair_rows(correction(rhs));
-    const Pair b = pair_rows(rhs);
-    double previous = std::numeric_limits<double>::infinity();
-    size = std::numeric_limits<double>::infinity();
-    for (int32_t pass = 0; pass < 2 * 53; ++pass) {
-        Pair product = pair_matmul(g, w, n, n);
-        for (auto& v : product.hi.data) v = -v;
-        for (auto& v : product.lo.data) v = -v;
-        const Pair residual = pair_add(b, product);
-        Matrix total(n, m);
-        for (size_t i = 0; i < total.data.size(); ++i) total.data[i] = residual.hi.data[i] + residual.lo.data[i];
-        const Matrix step = correction(total);
-        w = pair_add(w, pair_rows(step));
-        double step_max = 0.0, w_max = 0.0;
-        for (double v : step.data) step_max = std::max(step_max, std::abs(v));
-        for (double v : w.hi.data) w_max = std::max(w_max, std::abs(v));
-        size = step_max / std::max(w_max, std::numeric_limits<double>::min());
-        if (!std::isfinite(size) || size >= previous / 2 || size <= PAIR_FLOOR) break;
-        previous = size;
     }
-    return w;
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t c = 0; c < m; ++c) {
+            b.hi(i, c) *= sc[i];
+            b.lo(i, c) *= sc[i];
+        }
+    return true;
 }
 
-Pair pair_times(const Pair& a, double factor) {
-    Pair r(a.hi.rows, a.hi.cols);
-    for (size_t i = 0; i < a.hi.data.size(); ++i)
-        two_sum(a.hi.data[i] * factor, product_error(a.hi.data[i], factor) + a.lo.data[i] * factor,
-                r.hi.data[i], r.lo.data[i]);
+Pair pair_of(const QMatrix& q) {
+    Pair r(q.rows, q.cols);
+    for (size_t i = 0; i < q.data.size(); ++i) {
+        r.hi.data[i] = static_cast<double>(q.data[i]);
+        r.lo.data[i] = static_cast<double>(q.data[i] - qreal(r.hi.data[i]));
+    }
     return r;
 }
 
-Pair pair_divide(const Pair& a, double k) {
-    Pair r(a.hi.rows, a.hi.cols);
-    for (size_t i = 0; i < a.hi.data.size(); ++i) {
-        const double q = a.hi.data[i] / k, p = q * k;
-        two_sum(q, (((a.hi.data[i] - p) - product_error(q, k)) + a.lo.data[i]) / k, r.hi.data[i], r.lo.data[i]);
-    }
-    return r;
+QMatrix wide(const Pair& p) {
+    QMatrix q(p.hi.rows, p.hi.cols);
+    for (size_t i = 0; i < q.data.size(); ++i) q.data[i] = qreal(p.hi.data[i]) + qreal(p.lo.data[i]);
+    return q;
 }
 
 double max_abs(const Matrix& m) {
@@ -312,7 +296,8 @@ double max_abs(const Matrix& m) {
 
 } // namespace
 
-double current_guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind) {
+double current_guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind,
+                          const std::vector<int32_t>& ev_el) {
     const int32_t n = net.n;
     std::vector<double> per_state(n, 0.0);
     bool capacitive = false;
@@ -324,10 +309,17 @@ double current_guard_rate(const CompiledNet& net, const Matrix& Cev, const std::
     if (!capacitive) return 0.0;
     double rate = 0.0;
     for (int32_t i = 0; i < Cev.rows; ++i) {
-        if (ev_kind[i] != EV_DOFF && ev_kind[i] != EV_IRR) continue;
+        double scale = 0.0;
+        if (ev_kind[i] == EV_DOFF || ev_kind[i] == EV_IRR) {
+            scale = 1.0;
+        } else if (ev_kind[i] == EV_DON) {
+            const double ron = net.d_ron[ev_el[i]];
+            if (ron > 0.0 && std::isfinite(ron)) scale = 1.0 / ron;
+        }
+        if (scale == 0.0) continue;
         double sum = 0.0;
         for (int32_t k = 0; k < n; ++k) sum += std::abs(Cev(i, k)) * per_state[k];
-        rate = std::max(rate, sum);
+        rate = std::max(rate, sum * scale);
     }
     return rate;
 }
@@ -353,11 +345,8 @@ double state_measure(const CompiledNet& net, const Matrix& error, const Matrix& 
     return worst;
 }
 
-double reference_table_error(const CompiledNet& net, const ConfigKey& key, const NormCons& cons, const Matrix& G,
-                             const Matrix& rhs, const std::vector<int32_t>& replaced, double h, const Matrix& table,
-                             const ManifoldMap& map) {
-    const double unavailable = std::numeric_limits<double>::infinity();
-    if (!tracking_states(net, key).empty()) return unavailable;
+bool physical_rows(const CompiledNet& net, const ConfigKey& key, const NormCons& cons, const Matrix& G,
+                   const Matrix& rhs, const std::vector<int32_t>& replaced, QMatrix& generator, QMatrix& output) {
     const int32_t n = net.n, N = net.N;
     Pair g;
     g.hi = G;
@@ -370,60 +359,180 @@ double reference_table_error(const CompiledNet& net, const ConfigKey& key, const
         for (int32_t i = 0; i < G.rows; ++i)
             if (keep[i]) std::copy_n(net.G0_tail.row(i), G.cols, g.lo.row(i));
     }
-    double size = 0.0;
-    const Pair w = refined_solve(g, rhs, size);
-    if (!(size <= PAIR_ACCURACY)) return unavailable;
+    Pair w = pair_rows(rhs);
+    if (!pair_solve(g, w)) return false;
     Matrix ds, dd;
     const bool local_rows = mode_flow_rows(net, key, ds, dd);
     const Matrix& selector = local_rows ? ds : net.Dsel;
     const Matrix& direct = local_rows ? dd : net.Ddir;
-    Pair ab = pair_add(pair_matmul(pair_rows(selector), w, n, selector.cols), pair_rows(direct));
+    Pair ab = pair_matmul(pair_rows(selector), w, n, selector.cols);
+    for (size_t i = 0; i < ab.hi.data.size(); ++i)
+        pair_add(ab.hi.data[i], ab.lo.data[i], direct.data[i], 0.0, ab.hi.data[i], ab.lo.data[i]);
     for (int32_t j = 0; j < net.nd; ++j) {
         if (net.d_xq[j] < 0 || !key[net.nsw + j]) continue;
-        Pair row(1, N), add(1, N);
-        std::copy_n(ab.hi.row(net.d_xq[j]), N, row.hi.row(0));
-        std::copy_n(ab.lo.row(net.d_xq[j]), N, row.lo.row(0));
-        std::copy_n(w.hi.row(net.nn + net.d_br[j]), N, add.hi.row(0));
-        std::copy_n(w.lo.row(net.nn + net.d_br[j]), N, add.lo.row(0));
-        row = pair_add(row, add);
-        std::copy_n(row.hi.row(0), N, ab.hi.row(net.d_xq[j]));
-        std::copy_n(row.lo.row(0), N, ab.lo.row(net.d_xq[j]));
+        const int32_t r = net.d_xq[j], b = net.nn + net.d_br[j];
+        for (int32_t c = 0; c < N; ++c)
+            pair_add(ab.hi(r, c), ab.lo(r, c), w.hi(b, c), w.lo(b, c), ab.hi(r, c), ab.lo(r, c));
     }
     if (cons.valid && cons.x.rows) {
         Pair normal = pair_matmul(pair_rows(cons.x), ab, cons.x.rows, std::min(cons.x.cols, n));
-        Pair correction = pair_matmul(pair_rows(cons.P), normal, n, cons.P.cols);
-        for (auto& v : correction.hi.data) v = -v;
-        for (auto& v : correction.lo.data) v = -v;
-        ab = pair_add(ab, correction);
+        pair_subtract(ab, pair_matmul(pair_rows(cons.P), normal, n, cons.P.cols));
     }
-    double norm = 0.0;
-    for (int32_t c = 0; c < N; ++c) {
-        double col = 0.0;
-        for (int32_t r = 0; r < n; ++r) col += std::abs(ab.hi(r, c));
-        norm = std::max(norm, col);
+    Pair y = pair_matmul(pair_rows(net.Ysel), w, net.n_out, net.Ysel.cols);
+    for (size_t i = 0; i < y.hi.data.size(); ++i)
+        pair_add(y.hi.data[i], y.lo.data[i], net.Ydir.data[i], 0.0, y.hi.data[i], y.lo.data[i]);
+    const auto xs = tracking_states(net, key);
+    if (!xs.empty()) {
+        const int32_t count = static_cast<int32_t>(xs.size());
+        Matrix coefs(count, net.n_out, 0.0);
+        int32_t t = 0;
+        for (int32_t j = 0; j < net.nmode(); ++j) {
+            if (net.seg[j].kind != MODE_RATE || key[net.moff() + j] != 0) continue;
+            for (int32_t k = 0; k < net.n_out; ++k) coefs(t, k) = net.seg[j].coef[k];
+            ++t;
+        }
+        Pair rows = pair_matmul(pair_rows(coefs), y, count, net.n_out);
+        Pair system(count, count), r(count, n);
+        for (int32_t a = 0; a < count; ++a) {
+            for (int32_t c = 0; c < n; ++c) {
+                r.hi(a, c) = rows.hi(a, c);
+                r.lo(a, c) = rows.lo(a, c);
+            }
+            for (int32_t k = 0; k < count; ++k) {
+                pair_add(a == k ? 1.0 : 0.0, 0.0, -rows.hi(a, xs[k]), -rows.lo(a, xs[k]), system.hi(a, k),
+                         system.lo(a, k));
+                r.hi(a, xs[k]) = r.lo(a, xs[k]) = 0.0;
+            }
+        }
+        Pair derivative = pair_matmul(r, ab, count, n);
+        if (!pair_solve(system, derivative)) return false;
+        for (int32_t k = 0; k < count; ++k) {
+            std::copy_n(derivative.hi.row(k), N, ab.hi.row(xs[k]));
+            std::copy_n(derivative.lo.row(k), N, ab.lo.row(xs[k]));
+        }
     }
-    norm *= h;
-    // a step of norm <= 2^-8 (ten Taylor terms reach the accuracy of the split products), then doublings to h
-    const int32_t depth = norm > 0 ? std::max(0, static_cast<int32_t>(std::ceil(std::log2(norm) + 8))) : 0;
-    const Pair x = pair_times(ab, std::ldexp(h, -depth));
+    generator = QMatrix(N, N);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t c = 0; c < N; ++c) generator(i, c) = qreal(ab.hi(i, c)) + qreal(ab.lo(i, c));
+    output = wide(y);
+    return true;
+}
+
+std::vector<Matrix> physical_levels(const QMatrix& generator, int32_t n, double h, int32_t L, const ManifoldMap& map,
+                                    std::vector<QMatrix>* retained) {
+    const int32_t N = generator.cols;
+    Pair m = pair_of(generator);
+    Pair x(n, N);
+    const double step = std::ldexp(h, -L);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t c = 0; c < N; ++c) pair_times(m.hi(i, c), m.lo(i, c), step, x.hi(i, c), x.lo(i, c));
     Pair e = x, term = x;
-    for (int32_t k = 2; k < 40; ++k) {
-        term = pair_divide(pair_matmul(term, x, n, n), k);
-        e = pair_add(e, term);
-        if (max_abs(term.hi) <= std::ldexp(1.0, -80) * std::max(max_abs(e.hi), std::numeric_limits<double>::min()))
-            break;
+    const double scale = max_abs(x.hi);
+    for (int32_t k = 2; scale > 0.0; ++k) {
+        term = pair_matmul(term, x, n, n);
+        for (size_t i = 0; i < term.hi.data.size(); ++i) {
+            pair_divide(term.hi.data[i], term.lo.data[i], double(k), 0.0, term.hi.data[i], term.lo.data[i]);
+            pair_add(e.hi.data[i], e.lo.data[i], term.hi.data[i], term.lo.data[i], e.hi.data[i], e.lo.data[i]);
+        }
+        if (max_abs(term.hi) <= PAIR_UNIT * max_abs(e.hi)) break;
     }
-    for (int32_t level = 0; level < depth; ++level) {
+    std::vector<Matrix> levels(L + 1);
+    if (retained) retained->resize(L + 1);
+    for (int32_t l = L; l >= 0; --l) {
+        levels[l] = e.hi;
+        if (retained) {
+            auto& q = (*retained)[l];
+            q = wide(e);
+            if (map.valid) {
+                QMatrix Pq(map.P.rows, map.P.cols), Kq(map.K.rows, map.K.cols);
+                std::copy(map.P.data.begin(), map.P.data.end(), Pq.data.begin());
+                std::copy(map.K.data.begin(), map.K.data.end(), Kq.data.begin());
+                const auto left = product(Pq, product(Kq, q, Kq.rows), n);
+                for (size_t i = 0; i < q.data.size(); ++i) q.data[i] -= left.data[i];
+                auto w = product(q, Pq, n);
+                for (size_t i = 0; i < w.data.size(); ++i) w.data[i] += Pq.data[i];
+                const auto right = product(w, Kq, n);
+                for (size_t i = 0; i < q.data.size(); ++i) q.data[i] -= right.data[i];
+            }
+        }
+        if (l == 0) break;
         Pair square = pair_matmul(e, e, n, n);
-        for (auto& v : e.hi.data) v *= 2.0;
-        for (auto& v : e.lo.data) v *= 2.0;
-        e = pair_add(e, square);
+        for (size_t i = 0; i < e.hi.data.size(); ++i) {
+            pair_times(e.hi.data[i], e.lo.data[i], 2.0, e.hi.data[i], e.lo.data[i]);
+            pair_add(e.hi.data[i], e.lo.data[i], square.hi.data[i], square.lo.data[i], e.hi.data[i], e.lo.data[i]);
+        }
     }
-    Matrix full(n, N), error(n, N);
-    for (size_t i = 0; i < full.data.size(); ++i) full.data[i] = e.hi.data[i] + e.lo.data[i];
-    project_top(full, map, n, 0.0, 1.0);
-    for (size_t i = 0; i < full.data.size(); ++i) error.data[i] = std::abs(table.data[i] - full.data[i]);
-    return state_measure(net, error, full);
+    return levels;
+}
+
+namespace {
+thread_local double slow_limit = 0.0;
+int64_t slow_eigenvalue(const double* re, const double* im) { return std::hypot(*re, *im) <= slow_limit ? 1 : 0; }
+} // namespace
+
+double structural_error(const CompiledNet& net, const Matrix& M, double h, const Matrix& table, int32_t doublings) {
+    const int32_t n = net.n, N = M.rows;
+    // the slow projector: ordered real Schur form in energy coordinates (sqrt of the stored-energy weights)
+    std::vector<double> w(N, 1.0);
+    for (int32_t i = 0; i < n; ++i) w[i] = net.w_diag[i] > 0 ? std::sqrt(net.w_diag[i]) : 1.0;
+    std::vector<double> a(static_cast<size_t>(N) * N), q(static_cast<size_t>(N) * N);   // column-major
+    for (int32_t i = 0; i < N; ++i)
+        for (int32_t j = 0; j < N; ++j) a[static_cast<size_t>(j) * N + i] = M(i, j) * w[i] / w[j];
+    slow_limit = EVENT_RELATIVE_TOLERANCE / (MACHINE_EPSILON * h);
+    int32_t k = 0;
+    if (!BlasLapack::instance().schur_sorted(N, a.data(), q.data(), k, &slow_eigenvalue))
+        throw PwlException(PWL_ERR_INTERNAL, "ordered Schur form failed in the structural error estimate");
+    if (k == 0) return 0.0;
+    Matrix projector(N, N, 0.0);
+    if (k == N) {
+        for (int32_t i = 0; i < N; ++i) projector(i, i) = 1.0;
+    } else {
+        // X with T11 X - X T22 = -T12 (separated spectra), then P = Q [I X; 0 0] Q^T
+        const int32_t r = N - k;
+        std::vector<double> t11(static_cast<size_t>(k) * k), t22(static_cast<size_t>(r) * r), x(static_cast<size_t>(k) * r);
+        for (int32_t j = 0; j < k; ++j)
+            for (int32_t i = 0; i < k; ++i) t11[static_cast<size_t>(j) * k + i] = a[static_cast<size_t>(j) * N + i];
+        for (int32_t j = 0; j < r; ++j)
+            for (int32_t i = 0; i < r; ++i)
+                t22[static_cast<size_t>(j) * r + i] = a[static_cast<size_t>(k + j) * N + k + i];
+        for (int32_t j = 0; j < r; ++j)
+            for (int32_t i = 0; i < k; ++i) x[static_cast<size_t>(j) * k + i] = -a[static_cast<size_t>(k + j) * N + i];
+        double scale = 1.0;
+        if (!BlasLapack::instance().sylvester(k, r, t11.data(), t22.data(), x.data(), scale))
+            throw PwlException(PWL_ERR_INTERNAL, "Sylvester solve failed in the structural error estimate");
+        // B = [I X] Q^T (k x N), P = Q[:, :k] B
+        Matrix B(k, N, 0.0);
+        for (int32_t i = 0; i < k; ++i)
+            for (int32_t c = 0; c < N; ++c) {
+                double s = q[static_cast<size_t>(i) * N + c];
+                for (int32_t j = 0; j < r; ++j) s += x[static_cast<size_t>(j) * k + i] / scale * q[static_cast<size_t>(k + j) * N + c];
+                B(i, c) = s;
+            }
+        for (int32_t i = 0; i < N; ++i)
+            for (int32_t c = 0; c < N; ++c) {
+                double s = 0.0;
+                for (int32_t j = 0; j < k; ++j) s += q[static_cast<size_t>(j) * N + i] * B(j, c);
+                projector(i, c) = s / w[i] * w[c];
+            }
+    }
+    Matrix magnitude(N, N), left(N, N, 0.0), bound(N, N, 0.0);
+    for (size_t i = 0; i < magnitude.data.size(); ++i) magnitude.data[i] = std::abs(projector.data[i]);
+    for (int32_t i = 0; i < N; ++i)
+        for (int32_t j = 0; j < N; ++j) {
+            const double m = std::abs(M(i, j));
+            if (m == 0.0) continue;
+            for (int32_t c = 0; c < N; ++c) left(i, c) += m * magnitude(j, c);
+        }
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < N; ++j) {
+            const double p = magnitude(i, j);
+            if (p == 0.0) continue;
+            for (int32_t c = 0; c < N; ++c) bound(i, c) += p * left(j, c);
+        }
+    Matrix error(n, N);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t c = 0; c < N; ++c) error(i, c) = MACHINE_EPSILON * h * bound(i, c);
+    return std::sqrt(double(doublings + 2)) * state_measure(net, error, table);
 }
 
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
@@ -566,51 +675,6 @@ QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& star
         step = precise_doubled(step);
     }
     return mean;
-}
-
-QMatrix precise_generator(const CompiledNet& net, const ConfigKey& key, const NormCons& cons,
-                          const Matrix& G, const Matrix& rhs, const std::vector<int32_t>& replaced,
-                          QMatrix& output) {
-    QMatrix g = physical_matrix(net, G, replaced), w = widen(rhs);
-    solve(std::move(g), w, net, key);
-    Matrix ds, dd;
-    const bool local_rows = mode_flow_rows(net, key, ds, dd);
-    QMatrix ab = product(widen(local_rows ? ds : net.Dsel), w, net.n);
-    const Matrix& direct = local_rows ? dd : net.Ddir;
-    for (size_t i = 0; i < ab.data.size(); ++i) ab.data[i] += direct.data[i];
-    for (int32_t j = 0; j < net.nd; ++j) {
-        if (net.d_xq[j] < 0 || !key[net.nsw + j]) continue;
-        for (int32_t c = 0; c < net.N; ++c) ab(net.d_xq[j], c) += w(net.nn + net.d_br[j], c);
-    }
-    if (cons.valid && cons.x.rows) {
-        auto normal = product(widen(cons.x), ab, cons.x.rows);
-        auto correction = product(widen(cons.P), normal, net.n);
-        for (size_t i = 0; i < ab.data.size(); ++i) ab.data[i] -= correction.data[i];
-    }
-    output = product(widen(net.Ysel), w, net.n_out);
-    for (size_t i = 0; i < output.data.size(); ++i) output.data[i] += net.Ydir.data[i];
-    const auto xs = tracking_states(net, key);
-    if (!xs.empty()) {
-        const int32_t count = static_cast<int32_t>(xs.size());
-        QMatrix r(count, net.n), a(count, count);
-        int32_t t = 0;
-        for (int32_t j = 0; j < net.nmode(); ++j) {
-            if (net.seg[j].kind != MODE_RATE || key[net.moff() + j] != 0) continue;
-            for (int32_t k = 0; k < net.n_out; ++k)
-                for (int32_t c = 0; c < net.n; ++c) r(t, c) += qreal(net.seg[j].coef[k]) * output(k, c);
-            for (int32_t k = 0; k < count; ++k) {
-                a(t, k) = qreal(t == k) - r(t, xs[k]);
-                r(t, xs[k]) = 0;
-            }
-            ++t;
-        }
-        auto derivative = product(r, ab, count);
-        solve(std::move(a), derivative, net, key);
-        for (int32_t k = 0; k < count; ++k) std::copy_n(derivative.row(k), net.N, ab.row(xs[k]));
-    }
-    ab.data.resize(static_cast<size_t>(net.N) * net.N, 0);
-    ab.rows = net.N;
-    return ab;
 }
 
 std::vector<Matrix> precise_levels(const QMatrix& generator, int32_t n, double h, int32_t L,

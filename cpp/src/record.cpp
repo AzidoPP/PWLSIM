@@ -577,7 +577,7 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
         }
         return opening_;
     }
-    if (offset >= record.duration) return record.end;
+    if (offset >= record.duration && !record.end.empty()) return record.end;
     if (sample_.cols == 0) {
         sample_.resize(piece_.net->N, 1);
         cached_ = piece_.dyn_weak.lock();
@@ -586,7 +586,7 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
             precise_levels(*record.M, piece_.net->n, piece_.h, record.depth, map, &restored_);
         }
     }
-    const auto& levels = restored_.empty() ? cached_->precise_E : restored_;
+    const auto& levels = restored_.empty() ? cached_->precise_tables() : restored_;
     sample_.data = record.start;
     sample_dyadics(offset / piece_.h, record.depth, [&](int level) {
         if (level >= 0) {
@@ -605,7 +605,8 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
 double FactoredPiece::precise_boundary(const double* coef, double c0, bool at_end) const {
     const auto row = precise_row(coef, c0);
     PreciseSampler sampler(*this);
-    const auto& state = at_end ? precise->end : sampler.state(0.0);
+    const auto& state = at_end ? (precise->end.empty() ? sampler.state(precise->duration) : precise->end)
+                               : sampler.state(0.0);
     return static_cast<double>(std::inner_product(row.begin(), row.end(), state.begin(), qreal(0)));
 }
 
@@ -1344,7 +1345,10 @@ void Recorder::on_piece(
     if (d->precise_M) {
         p->precise = std::make_unique<FactoredPiece::PreciseRecord>();
         p->precise->depth = d->L;
-        p->precise->start = std::move(precise_start);
+        p->precise->extended = d->extended;
+        // binary64 stepping on tables from the exact stamps hands no unrounded ends: the piece reads its later states,
+        // the end included, on the unrounded trajectory from its binary64 start (python: record.piece)
+        p->precise->start = precise_start.empty() ? std::vector<qreal>(z_a, z_a + net->N) : std::move(precise_start);
         p->precise->end = precise_end;
         p->precise->M = d->precise_M;
         p->precise->Y = d->precise_Y;

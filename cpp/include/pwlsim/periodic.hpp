@@ -90,7 +90,7 @@ struct PeriodicInfo {
     bool pattern_settled = false;    // the solution's pattern was settled (its own quantities held)
     std::vector<std::pair<std::string, double>> conserved;   // quantities held, value (sorted by label)
     double conserved_residual = 0.0;   // residual component along the held quantities, not part of r
-    double conserved_rounding = 0.0;   // its rounding scale eps |lambda|max T (run stiffness_span)
+    double conserved_rounding = 0.0;   // its rounding scale over the period (run stiffness_span)
     int64_t start_jumps = 0;
     int64_t configs = 0;
     int64_t events_per_period = 0;

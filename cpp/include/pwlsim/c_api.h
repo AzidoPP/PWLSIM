@@ -300,6 +300,7 @@ typedef struct PwlRunOptions {
     double  loop_jump_rtol;
     double  bisect_rtol;
     int32_t search_mode;
+    int32_t precision;     // Simulator.precision: 0 'required', 1 'fast', 2 'full' (config.hpp PRECISION_*)
 } PwlRunOptions;
 
 // circuit graph of the structural conserved quantities (python: pwlsim.conserved.conservation_graph)

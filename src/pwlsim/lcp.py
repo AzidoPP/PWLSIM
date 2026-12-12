@@ -54,8 +54,8 @@ import math
 
 import numpy as np
 
-from .constants import (INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, RESOLUTION_RELATIVE_TOLERANCE, EV_CQUP,
-                        EV_CQDN)
+from .constants import (INF, MACHINE_EPSILON, EXTENDED_UNIT, CIRCUIT_SCALE_FLOOR, RESOLUTION_RELATIVE_TOLERANCE,
+                        EV_CQUP, EV_CQDN)
 from .errors import ChatteringError, ConsistencyError, NonUniqueConfigError, SingularConfigError
 from .segments import CLAMP, clamp_mode, departures as mode_departures
 
@@ -198,7 +198,7 @@ def _physical_verdicts(flow, z, key, net, roots, viq, contact_key):
         rows = np.where(on[:, None], flow.Ydi, -flow.Ydv)
         magnitudes = abs(rows)
         field, envelope = z, abs(z)
-        epsilon = Decimal(4 * size) * Decimal(1).scaleb(1 - ctx.prec)
+        epsilon = Decimal(4 * size) * Decimal.from_float(EXTENDED_UNIT)     # both backends' extended unit
         root_error = Decimal.from_float(4 * size * MACHINE_EPSILON)
         for j in np.flatnonzero(on & (net.d_xq >= 0)):
             if z[net.d_xq[j]] > (CIRCUIT_SCALE_FLOOR * viq[2] if viq is not None else 0.0):

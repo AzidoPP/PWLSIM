@@ -1,6 +1,5 @@
 from functools import partial
 from decimal import Decimal, localcontext
-from itertools import count
 import math
 import numpy as np
 from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON, TAYLOR_NORM_LIMIT
@@ -140,7 +139,7 @@ class _FactoredPiece(_Piece):
     """Moments of a continuous interval in coordinates centered at its initial state."""
     __slots__ = ('_active', '_scale', '_flow', '_flow_norm', '_moments', '_storage_rows', '_matrix', '_refined_mean',
                  '_balanced', '_precise_matrix', '_precise_outputs', '_precise_start', '_precise_end',
-                 '_precise_gramian', '_local_duration', '_precise_flow', '_precise_depth')
+                 '_precise_gramian', '_local_duration', '_precise_flow', '_precise_depth', '_precise_extended')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
         self.aid, self.ta, self.tb, self.h = aid, ta, tb, h
@@ -343,35 +342,9 @@ class _FactoredPiece(_Piece):
         return state
 
     def _physical_gramian(self, duration):
-        """Mean of z z.T. A Taylor step solves W' = M W + W M.T, then joins equal half intervals."""
-        matrix = self._precise_matrix
-        initial = getattr(self, '_precise_start', None)
-        if initial is None:
-            initial = np.vectorize(Decimal.from_float, otypes=[object])(self.za)
-        mean = np.outer(initial, initial)
-        if not duration:
-            return mean
-        norm = max(max(abs(matrix).sum(axis=0)), max(abs(matrix).sum(axis=1)))
-        depth = max(0, math.ceil(math.log2(max(1.0, float(norm * Decimal.from_float(duration) * 4)))))
-        x = matrix * (Decimal.from_float(duration) / (2 ** depth))
-        step = np.zeros_like(x)
-        exponential_term = x
-        term = mean
-        for k in count(1):
-            left = x @ term
-            term = (left + left.T) / k
-            summed = mean + term / (k + 1)
-            exp_sum = step + exponential_term
-            if np.array_equal(summed, mean) and np.array_equal(exp_sum, step):
-                break
-            mean, step = summed, exp_sum
-            exponential_term = exponential_term @ x / (k + 1)
-        for _ in range(depth):
-            left = step @ mean
-            cross = left @ step.T
-            mean += (left + left.T + (cross + cross.T) / 2) / 2
-            step = 2 * step + step @ step
-        return mean
+        """Mean of z z.T from the unrounded start on the generator of the exact stamps (precise.pair_gramian)."""
+        from .precise import decimal_pair, pair_decimal, pair_gramian
+        return pair_decimal(pair_gramian(self._precise_flow.rows[0], decimal_pair(self._precise_start), duration))
 
     def _physical_products(self, Ya, Yb):
         decimal = np.vectorize(Decimal.from_float, otypes=[object])
@@ -495,6 +468,10 @@ class _FactoredPiece(_Piece):
                 increments = expm_e(generators, 1.0)[:, :, -2:].sum(axis=2)
                 values[batch] = coefficient[-2] + increments @ coefficient
         return values
+
+
+def _decimal_state(z):
+    return np.vectorize(Decimal.from_float, otypes=[object])(np.asarray(z, dtype=float))
 
 
 def quadratic_rows(piece, Ya, Yb=None):
@@ -994,8 +971,8 @@ class _Rec(object):
             inputs = vars(self.pieces).setdefault('peak_inputs', {})
             if aid not in inputs:
                 inputs[aid] = (a.M.copy(), h, level_count, context.options.chunk, a.manifold())
-                if getattr(d, 'precise', None) is not None:
-                    inputs[aid] += (levels,)
+                if getattr(d, 'physical', None) is not None:
+                    inputs[aid] += (levels,)        # tables from the exact stamps, not from a.M
                 if context.options.canonical_peaks == 'per-query':
                     vars(self.pieces)['peak_basis'] = 'per-query'   # a fresh basis per query
         if aid not in self.storage_rows:
@@ -1015,11 +992,15 @@ class _Rec(object):
         if aid not in self.balanced:
             self.balanced[aid] = balanced_flow(a.M)
         p = _FactoredPiece(aid, a.M, t_a, t_b, z_a, z_b, h, self.storage_rows[aid], self.balanced[aid])
-        precise = getattr(d, 'precise', None)
+        precise = getattr(d, 'physical', None)
         if precise is not None:
+            # moments, samples and audit of the piece from the generator of the exact stamps, from the unrounded start
+            # of the extended flow or the binary64 start of binary64 stepping (whose later states, the end included,
+            # are then read on the unrounded trajectory from it: a current through a small resistance read from a
+            # rounded state would carry eps |v| / r)
             p.bind_precise(precise, level_count)
-            if precise_start is not None:
-                p._precise_start = precise_start.copy()
+            p._precise_extended = getattr(d, 'precise', None) is not None
+            p._precise_start = (precise_start if precise_start is not None else _decimal_state(z_a)).copy()
             if precise_end is not None:
                 p._precise_end = precise_end.copy()
             p._local_duration = math.fsum([h * ksteps, *(math.ldexp(h, -l) for l in path)])

@@ -8,6 +8,7 @@ import threading
 import numpy as np
 
 from .constants import INF
+from .options import PRECISION_SETTINGS
 
 _KIND_TO_CODE = {
     'V': 0, 'I': 1, 'R': 2, 'C': 3, 'CQ': 4,
@@ -198,6 +199,7 @@ class PwlRunOptions(ctypes.Structure):
         ('loop_jump_rtol', ctypes.c_double),
         ('bisect_rtol', ctypes.c_double),
         ('search_mode', ctypes.c_int32),
+        ('precision', ctypes.c_int32),        # Simulator.precision: 0 'required', 1 'fast', 2 'full'
     ]
 
 
@@ -1728,10 +1730,7 @@ def _make_cpp_result_cls():
                 ))
                 if durations[i] >= 0:
                     if laid not in precise_cache:
-                        from .precise import PreciseFlow
-                        norm = np.linalg.norm(a.M, ord=1) * h_piece
-                        depth = max(0, int(np.ceil(np.log2(max(1.0, 4.0 * norm)))))
-                        precise_cache[laid] = PreciseFlow(self.net, a, depth)
+                        precise_cache[laid] = a.precise_flow(self.net)
                     precise = precise_cache[laid]
                     pieces[-1].bind_precise(precise)
                     pieces[-1]._local_duration = durations[i]
@@ -1928,6 +1927,7 @@ class CppEngine:
             float(sim.loop_jump_rtol),
             float(sim.bisect_rtol),
             sm,
+            PRECISION_SETTINGS.index(sim.options.arithmetic_setting()),
         )
 
     def sync(self, sim, sym_override=None):
@@ -2469,7 +2469,7 @@ class CppEngine:
         sje = [(str(e[0]), float(e[1]), float(e[2]), float(e[3])) for e in meta.get('start_jump_energy', ())]
         if sj:
             self._emit_start_jump_warning(sje)
-        warn_stiff('transient', float(stiff.value))
+        warn_stiff('transient', float(stiff.value), sim.options.precision)
 
         info = dict(
             cpu_s=time.perf_counter() - t_start,
