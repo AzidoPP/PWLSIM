@@ -138,6 +138,7 @@ typedef struct PwlNetDesc {
     int32_t num_triggers;
 
     const double*  G0;       // dim * dim
+    const double*  G0_tail;  // dim * dim or null: the two-sum low words of the G0 stamp sums
     const double*  Sx0;      // dim * n
     const double*  Su0;      // dim * m
     const uint8_t* rowV0;    // dim
@@ -242,9 +243,6 @@ typedef struct PwlNetDesc {
 } PwlNetDesc;
 
 PWL_API PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from);
-// conductance_tail is null or a row-major dim x dim array of residuals for the G0 stamps.
-PWL_API PwlEngineHandle* pwl_engine_create_with_conductance_tail(
-    const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from, const double* conductance_tail);
 PWL_API PwlEngineHandle* pwl_engine_clone_shared(const PwlEngineHandle* src);
 PWL_API void             pwl_engine_destroy(PwlEngineHandle* eng);
 PWL_API const char*      pwl_engine_last_error(const PwlEngineHandle* eng);

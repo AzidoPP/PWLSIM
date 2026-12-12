@@ -138,7 +138,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 7;   // the interface of c_api.h; a binding checks it before any other call
+    return 8;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -721,11 +721,6 @@ void push_trigger_ids(const std::vector<pwlsim::TriggerDef>& triggers, int32_t t
 extern "C" {
 
 PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from) {
-    return pwl_engine_create_with_conductance_tail(desc, reuse_factors_from, nullptr);
-}
-
-PwlEngineHandle* pwl_engine_create_with_conductance_tail(
-    const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from, const double* conductance_tail) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_ENGINE_CREATE);
     if (!desc) {
         set_tls_error("Null PwlNetDesc");
@@ -748,7 +743,7 @@ PwlEngineHandle* pwl_engine_create_with_conductance_tail(
 
         const int32_t ns = net->nsw + net->nd;
         net->G0 = mat_from_raw(desc->G0, net->dim, net->dim);
-        if (conductance_tail && net->dim > 0) net->G0_tail = mat_from_raw(conductance_tail, net->dim, net->dim);
+        if (desc->G0_tail && net->dim > 0) net->G0_tail = mat_from_raw(desc->G0_tail, net->dim, net->dim);
         net->Sx0 = mat_from_raw(desc->Sx0, net->dim, net->n);
         net->Su0 = mat_from_raw(desc->Su0, net->dim, net->m);
         if (desc->rowV0 && net->dim > 0) net->rowV0.assign(desc->rowV0, desc->rowV0 + net->dim);
