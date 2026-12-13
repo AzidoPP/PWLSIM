@@ -268,14 +268,14 @@ class _FactoredPiece(_Piece):
         from .precise import PairRows
         if not len(durations):
             return np.empty((0, rows.shape[1]))
-        return (PairRows(rows[0], rows[1]) @ self._precise_states(algebraic, durations))[0].T
+        return (PairRows(rows[0], rows[1]) @ _PairSampler(self, algebraic).states(durations))[0].T
 
     def precise_observer(self, coefficients, constant, column, algebraic):
-        """Value and local time derivative of an output at one pair state (observe), at many (observe_many: the values
-        and derivatives as arrays, bit for bit those of observe)."""
+        """The values and local time derivatives of an output on the pair trajectory at local times (arrays), read
+        through one sampler (its states kept between calls)."""
         from .precise import PairRows
         flow = self.exact_flow()
-        state = self._precise_sampler(algebraic)
+        sampler = _PairSampler(self, algebraic)
         row = self.precise_row(coefficients, constant, column)
         n = flow.state_count
         M = flow.rows[0]
@@ -285,137 +285,11 @@ class _FactoredPiece(_Piece):
         curved = bool(np.any(second[0] != 0) or np.any(second[1] != 0))
         reader = PairRows(np.array([row[0], slope[0]]), np.array([row[1], slope[1]]))
 
-        def observe(dt):
-            values = (reader @ state(dt))[0]
-            return float(values[0]), float(values[1])
-
-        def observe_many(durations):
-            values = (reader @ self._precise_states(algebraic, durations))[0]
+        def observe(durations):
+            values = (reader @ sampler.states(durations))[0]
             return values[0], values[1]
 
-        return observe, observe_many, curved
-
-    def _precise_states(self, algebraic, durations):
-        """The pair states (2, N, len) at many local times, each by the steps, series and sums of _precise_sampler
-        (bit for bit), every table step, series term and sum taken for all the times that need it in one pair product:
-        the times share the states of their leading bits, the prefixes are stepped depth by depth, one product per
-        level and depth; the Taylor tiles of the times below the Taylor level are expanded together and each time's
-        point of its tile summed (precise._Trajectory.combine of each)."""
-        flow = self.exact_flow()
-        flow.ensure_tables(self.h)
-        full = self._duration()
-        end = getattr(self, '_precise_end', None)
-        out = np.empty((2, flow.size, len(durations)))
-        trajectory = None
-        leaves = []                       # (index, levels of the leading bits, fraction of the Taylor tile)
-        for i, dt in enumerate(durations):
-            dt = float(dt)
-            if dt == full and end is not None:
-                out[:, :, i] = end
-                continue
-            if dt <= 0 and algebraic.cons_x is None:
-                out[:, :, i] = self._precise_start
-                continue
-            if trajectory is None:
-                trajectory = flow.trajectory(self._precise_start)
-            if dt <= 0:
-                out[:, :, i] = trajectory.opening
-                continue
-            bits, denominator = (dt / self.h).as_integer_ratio()
-            levels, fine = [], 0.0
-            while bits:
-                level = denominator.bit_length() - bits.bit_length()
-                if level > flow.top:
-                    fine = math.ldexp(float(bits), -(denominator.bit_length() - 1) + flow.top)
-                    break
-                levels.append(level)
-                bits ^= 1 << (bits.bit_length() - 1)
-            leaves.append((i, tuple(levels), fine))
-        if not leaves:
-            return out
-        nodes = {(): trajectory.opening}
-        depth = 0
-        while True:
-            groups = {}
-            for _, levels, _ in leaves:
-                if len(levels) > depth and levels[:depth + 1] not in nodes:
-                    groups.setdefault(levels[depth], {})[levels[:depth + 1]] = None
-            if not groups:
-                break
-            for level, children in groups.items():
-                children = list(children)
-                table = flow.table(level) if level > 0 else flow.power(-level)
-                stepped = trajectory.apply(np.stack([nodes[c[:-1]] for c in children], axis=2), table)
-                for j, child in enumerate(children):
-                    nodes[child] = stepped[:, :, j]
-            depth += 1
-        tiles = {}
-        for _, levels, fine in leaves:
-            if fine:
-                tiles.setdefault(levels, len(tiles))
-        if tiles:
-            terms = trajectory.series(np.stack([nodes[p] for p in tiles], axis=2), flow.top)   # (K + 1, 2, N, J)
-            fines = [(i, tiles[levels], fine) for i, levels, fine in leaves if fine]
-            out[:, :, [i for i, _, _ in fines]] = _combine_points(terms, [j for _, j, _ in fines],
-                                                                [fine for _, _, fine in fines])
-        for i, levels, fine in leaves:
-            if not fine:
-                out[:, :, i] = nodes[levels]
-        return out
-
-    def _precise_sampler(self, algebraic):
-        """Pair states at local times of the piece from its pair start: whole steps by doublings of the base step,
-        the fraction by table steps down to the Taylor level and one Taylor point below it (the states after the
-        leading steps and the Taylor terms of the last tile read are kept: adjacent probes share them)."""
-        flow = self.exact_flow()
-        flow.ensure_tables(self.h)
-        full = self._duration()
-        end = getattr(self, '_precise_end', None)
-        n = flow.state_count
-        trajectory = None
-        prefix = []
-        tile = [None, None]                  # the state a tile's Taylor terms start from, and the terms
-
-        def state(dt):
-            nonlocal trajectory
-            if dt == full and end is not None:
-                return end
-            if dt <= 0 and algebraic.cons_x is None:
-                return self._precise_start
-            if trajectory is None:
-                trajectory = flow.trajectory(self._precise_start)
-            if dt <= 0:
-                return trajectory.opening
-            # adjacent probes share the leading bits of their local times
-            bits, denominator = (float(dt) / self.h).as_integer_ratio()
-            z = trajectory.opening
-            index = 0
-            fine = 0.0
-            while bits:
-                level = denominator.bit_length() - bits.bit_length()
-                if level > flow.top:
-                    fine = math.ldexp(float(bits), -(denominator.bit_length() - 1) + flow.top)
-                    break
-                if index < len(prefix) and prefix[index][0] == level:
-                    z = prefix[index][1]
-                else:
-                    del prefix[index:]
-                    if level > 0:
-                        z = trajectory.step(z, level)
-                    else:
-                        # whole steps: the step table of the base step, doubled
-                        z = trajectory.apply(z, flow.power(-level))
-                    prefix.append((level, z))
-                bits ^= 1 << (bits.bit_length() - 1)
-                index += 1
-            if not fine:
-                return z
-            if tile[0] is not z:
-                tile[:] = [z, trajectory.series(z, flow.top)]
-            return trajectory.combine(tile[1], fine)
-
-        return state
-
+        return observe, curved
     def _physical_products(self, Ya, Yb):
         """Integrals of (a z)(b z) over the piece on the pair trajectory: a^T W b times the duration, W the pair mean of
         z z^T (precise.pair_gramian, kept); a row that reads only states the configuration keeps constant (zero rows of
@@ -544,14 +418,108 @@ class _FactoredPiece(_Piece):
         return values
 
 
+class _PairSampler:
+    """Pair states of a piece of a configuration on tables from the exact stamps at local times, from its pair start
+    (C++ FactoredPiece::PreciseSampler, the same operations): whole steps by the power tables of the base step, the
+    fraction by table steps down to the Taylor level and one point of the Taylor series of its tile below it.  The
+    states after the leading bits of every time read and the Taylor terms of every tile read are kept, and the times of
+    one call are read together: the states missing for them are stepped level by level in the order of the levels (a
+    state's leading levels come first), one pair product per level for all of them; the missing tiles are expanded
+    together; the points of the tiles are summed together (each state is the one a single read gives, bit for bit)."""
+
+    def __init__(self, piece, algebraic):
+        self.piece, self.algebraic = piece, algebraic
+        self.flow = flow = piece.exact_flow()
+        flow.ensure_tables(piece.h)
+        self.trajectory = None
+        self.nodes = {}                 # leading levels -> pair state (2, N)
+        self.tiles = {}                 # leading levels -> Taylor terms (K + 1, 2, N) of the tile from that state
+
+    def _path(self, dt):
+        """The levels of the leading bits of dt / h (powers of the base step first) and the fraction of the Taylor
+        tile below them."""
+        bits, denominator = (dt / self.piece.h).as_integer_ratio()
+        levels, fine, top = [], 0.0, self.flow.top
+        while bits:
+            level = denominator.bit_length() - bits.bit_length()
+            if level > top:
+                fine = math.ldexp(float(bits), -(denominator.bit_length() - 1) + top)
+                break
+            levels.append(level)
+            bits ^= 1 << (bits.bit_length() - 1)
+        return tuple(levels), fine
+
+    def states(self, durations):
+        piece, flow = self.piece, self.flow
+        full = piece._duration()
+        end = getattr(piece, '_precise_end', None)
+        out = np.empty((2, flow.size, len(durations)))
+        leaves = []
+        for i, dt in enumerate(durations):
+            dt = float(dt)
+            if dt == full and end is not None:
+                out[:, :, i] = end
+                continue
+            if dt <= 0 and self.algebraic.cons_x is None:
+                out[:, :, i] = piece._precise_start
+                continue
+            if self.trajectory is None:
+                self.trajectory = flow.trajectory(piece._precise_start)
+                self.nodes[()] = self.trajectory.opening
+            if dt <= 0:
+                out[:, :, i] = self.trajectory.opening
+                continue
+            levels, fine = self._path(dt)
+            leaves.append((i, levels, fine))
+        if not leaves:
+            return out
+        trajectory, nodes = self.trajectory, self.nodes
+        missing = {}
+        for _, levels, _ in leaves:
+            for k in range(len(levels), 0, -1):
+                if levels[:k] in nodes:
+                    break
+                missing.setdefault(levels[k - 1], {})[levels[:k]] = None
+        for level in sorted(missing):
+            children = list(missing[level])
+            table = flow.table(level) if level > 0 else flow.power(-level)
+            stepped = trajectory.apply(np.stack([nodes[c[:-1]] for c in children], axis=2), table)
+            for j, child in enumerate(children):
+                nodes[child] = stepped[:, :, j]
+        expand = list(dict.fromkeys(levels for _, levels, fine in leaves if fine and levels not in self.tiles))
+        if expand:
+            terms = trajectory.series(np.stack([nodes[p] for p in expand], axis=2), flow.top)     # (K + 1, 2, N, J)
+            for j, prefix in enumerate(expand):
+                self.tiles[prefix] = terms[:, :, :, j]
+        fines = [(i, levels, fine) for i, levels, fine in leaves if fine]
+        if fines:
+            used = list(dict.fromkeys(levels for _, levels, _ in fines))
+            terms = np.stack([self.tiles[p] for p in used], axis=3)
+            where = {p: j for j, p in enumerate(used)}
+            out[:, :, [i for i, _, _ in fines]] = _combine_points(terms, [where[levels] for _, levels, _ in fines],
+                                                                [fine for _, _, fine in fines])
+        for i, levels, fine in leaves:
+            if not fine:
+                out[:, :, i] = nodes[levels]
+        return out
+
+
 def _combine_points(terms, tiles, fractions):
     """The points sum_k T_k u^k of the Taylor terms (K + 1, 2, N, J) of tiles, one per (tile, u): (2, N, len), each
     the running sums of precise._Trajectory.combine (the terms' entries of a component times the pair powers of u)."""
-    from .precise import _product_error, _running_sums, pair_powers
+    from .precise import _product_error, _running_sums
     T = terms[:, :, :, tiles].transpose(3, 1, 2, 0)                     # (L, 2, N, K + 1)
-    powers = np.array([pair_powers(u, terms.shape[0] - 1) for u in fractions])     # (L, 2, K + 1)
+    # the pair powers of every fraction (precise.pair_powers of each: the same operations, elementwise)
+    u = np.asarray(fractions, dtype=float)
+    ph, pl = np.empty((len(u), terms.shape[0])), np.empty((len(u), terms.shape[0]))
+    ph[:, 0], pl[:, 0] = 1.0, 0.0
+    for k in range(1, terms.shape[0]):
+        p = ph[:, k - 1] * u
+        e = _product_error(ph[:, k - 1], u) + pl[:, k - 1] * u
+        ph[:, k] = p + e
+        pl[:, k] = e - (ph[:, k] - p)
     hi, lo = T[:, 0], T[:, 1]
-    ph, pl = powers[:, 0][:, None, :], powers[:, 1][:, None, :]
+    ph, pl = ph[:, None, :], pl[:, None, :]
     L, N, K = hi.shape
     p = hi * ph
     sums = _running_sums((p).reshape(L * N, K), _product_error(hi, ph).reshape(L * N, K),

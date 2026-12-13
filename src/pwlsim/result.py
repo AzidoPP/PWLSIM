@@ -56,38 +56,60 @@ def _cancels(piece, algebraic, coefficients, constant, column):
     return bool(((np.abs(ends) @ np.abs(row)) > 32 * np.abs(ends @ row)).any())
 
 
+# the bisection steps of a cancelling output's extremum whose midpoints are read together: the midpoints of every
+# outcome of this many steps (a binary tree of 2^k - 1 of them), of which the steps then take their own path
+BISECTION_READ_AHEAD = 5
+
+
+def _bisect_extremum(observe, lo, hi, slope):
+    """The bisection of the derivative's sign change in [lo, hi] to adjacent offsets (the midpoint lo + (hi - lo) / 2,
+    stopped where it meets an end or the derivative is zero): (offset, value) at its last midpoint.  The midpoints of
+    BISECTION_READ_AHEAD steps for every outcome are read in one call (each value is the one a single read gives), and
+    the steps follow their own outcomes through them."""
+    while True:
+        mids, bounds = [], [(lo, hi)]
+        for _ in range(BISECTION_READ_AHEAD):
+            nxt = []
+            for a, b in bounds:
+                m = a + (b - a) * 0.5
+                mids.append(m)
+                nxt += [(m, b), (a, m)]          # the derivative keeps its sign at m / changes it
+            bounds = nxt
+        values, rates = observe(mids)
+        node = 0
+        for _ in range(BISECTION_READ_AHEAD):
+            mid, candidate, rate = mids[node], float(values[node]), float(rates[node])
+            if mid == lo or mid == hi or rate == 0:
+                return mid, candidate
+            if (rate > 0) == (slope > 0):
+                lo, node = mid, 2 * node + 1
+            else:
+                hi, node = mid, 2 * node + 2
+
+
 def _precise_extrema(piece, algebraic, coefficients, constant, column, spectra):
-    """Local mesh and stationary points of the physical finite-resistance flow."""
-    observe, observe_many, curved = piece.precise_observer(coefficients, constant, column, algebraic)
+    """Local mesh and stationary points of the physical finite-resistance flow (C++ result.cpp precise_extrema, the
+    same points)."""
+    observe, curved = piece.precise_observer(coefficients, constant, column, algebraic)
     duration = piece._duration()
     left = 0.
-    value, slope = observe(left)
+    values, slopes = observe([left])
+    value, slope = float(values[0]), float(slopes[0])
     yield left, value
     if not curved or duration <= 0:
-        yield duration, observe(duration)[0]
+        yield duration, float(observe([duration])[0][0])
         return
     if piece.aid not in spectra:
         spectra[piece.aid] = np.linalg.eigvals(algebraic.A)
     mesh = _extrema_mesh(duration, spectra[piece.aid])[1:]
-    values, slopes = observe_many(mesh)         # the mesh points read together (each as observe reads it)
+    values, slopes = observe(mesh)
     for right, value, next_slope in zip(mesh, values.tolist(), slopes.tolist()):
         if (slope < 0 < next_slope) or (slope > 0 > next_slope):
             # The first extremum can be many orders of magnitude earlier
             # than the closing time. Resolve its local bracket to adjacent floats.
-            lo, hi = left, right
-            while True:
-                mid = lo + (hi - lo) * 0.5
-                candidate, rate = observe(mid)
-                if mid == lo or mid == hi or rate == 0:
-                    break
-                if (rate > 0) == (slope > 0):
-                    lo = mid
-                else:
-                    hi = mid
-            yield mid, candidate
+            yield _bisect_extremum(observe, left, right, slope)
         yield right, value
         left, slope = right, next_slope
-
 
 class ObservationLayout:
     """Read-only port and energy layout for one generation of recorded samples."""

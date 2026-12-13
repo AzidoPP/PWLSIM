@@ -144,13 +144,18 @@ def stiff_warnings(call):
 
 def test_steady_state_warnings():
     """One warning rule on both backends for steady states (integrate.warn_stiff, periodic.cpp build_stiff_warning):
-    the same text for the same reported error; 'fast' warns above the event tolerance and names the remedy."""
+    the same text for the same reported error; 'fast' warns above the event tolerance and names the remedy.  Each
+    setting's orbit is found once from a cold start (C++), and the steady state of each backend is solved from that
+    orbit's start, so both propagate the same configurations."""
     for esr in (1e-4, 1e-6):
         for precision in ('fast', 'required'):
             seen = {}
+            sim, _ = doubler(esr, 'cpp', precision=precision)
+            orbit, _ = stiff_warnings(lambda: sim.steady_state(tol=1e-9))
+            start = dict(x0=np.array(orbit.x0), key0=tuple(orbit.key0))
             for backend in BACKENDS:
                 sim, _ = doubler(esr, backend, precision=precision)
-                result, messages = stiff_warnings(lambda: sim.steady_state(tol=1e-9))
+                result, messages = stiff_warnings(lambda: sim.steady_state(tol=1e-9, **start))
                 seen[backend] = (result.info['stiffness'], messages)
             (sp, mp), (sc, mc) = seen['python'], seen['cpp']
             assert '%.1e' % sp == '%.1e' % sc, (esr, precision, sp, sc)

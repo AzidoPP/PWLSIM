@@ -51,11 +51,24 @@ def _product_error(a, b, sa=None, sb=None):
     return ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
 
 
+def _scalar_product_error(a, b):
+    """_product_error of two binary64 scalars as Python floats (the same operations in the same order: Python floats
+    round as binary64, so the result is the same)."""
+    p = a * b
+    c = 134217729.0 * a
+    a1 = c - (c - a)
+    a2 = a - a1
+    c = 134217729.0 * b
+    b1 = c - (c - b)
+    b2 = b - b1
+    return ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
+
+
 def exact_product(a, b):
     """(p, e) for binary64 scalars: p = RN(a b) and its rounding error (Dekker's algorithm; C++ pair.hpp
     exact_product)."""
     a, b = float(a), float(b)
-    return a * b, float(_product_error(np.float64(a), np.float64(b)))
+    return a * b, _scalar_product_error(a, b)
 
 
 def pair(hi):
@@ -724,22 +737,22 @@ class PreciseFlow:
         tables mix the components, so every energy-weighted state carries a few units of PAIR_UNIT of the largest
         energy-coordinate component sqrt(w_k) |z_k| over its own sqrt(w_i) (unit and scale invariant); inputs and
         states without an energy weight their own |z_i|."""
-        root = self._tables.get('root')
-        if root is None:
+        roots = self._tables.get('roots')
+        if roots is None:
             n = self.state_count
             w = np.zeros(self.size)
             w[:n] = np.asarray(self._net.w_diag[:n], dtype=float)
-            root = self._tables['root'] = np.sqrt(np.where(w > 0, w, 0.0))
+            root = np.sqrt(np.where(w > 0, w, 0.0))
+            weighted = np.flatnonzero(root > 0)
+            roots = self._tables['roots'] = (weighted, root[weighted], root[weighted, None])
+        weighted, root, column = roots
         a = np.abs(z)
-        weighted = root > 0
-        if not weighted.any():
+        if not len(weighted):
             return a
-        largest = (a[weighted] * (root[weighted] if a.ndim == 1 else root[weighted, None])).max(axis=0)
+        part = a[weighted]
+        largest = (part * (root if a.ndim == 1 else column)).max(axis=0)
         out = a.copy()
-        if a.ndim == 1:
-            out[weighted] = np.maximum(a[weighted], largest / root[weighted])
-        else:
-            out[weighted] = np.maximum(a[weighted], largest[None, :] / root[weighted, None])
+        out[weighted] = np.maximum(part, largest / root if a.ndim == 1 else largest[None, :] / column)
         return out
 
     def ensure_tables(self, h):
@@ -937,11 +950,11 @@ class PreciseFlow:
 def pair_powers(u, count):
     """Pair powers u^0 .. u^count of a binary64 u, (2, count + 1): each the pair product of the previous by u (the C++
     pair_combine's powers)."""
-    hi, lo = 1.0, 0.0
+    hi, lo, u = 1.0, 0.0, float(u)
     column = [[1.0], [0.0]]
     for _ in range(count):
         p = hi * u
-        e = float(_product_error(np.float64(hi), u)) + lo * u
+        e = _scalar_product_error(hi, u) + lo * u
         hi = p + e
         lo = e - (hi - p)
         column[0].append(hi)
