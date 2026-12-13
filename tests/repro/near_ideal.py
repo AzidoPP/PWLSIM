@@ -131,7 +131,7 @@ def threshold():
                                            o['stiffness']))
 
 
-def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7)):
+def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7, 1e-8)):
     """Largest Floquet multiplier of the P1 doubler orbit over its ESR: mu(R) - mu(0) against the ESR law b R, b
     from R = 0.2 .. 0.025 where the R - C_j loop is not stiff (the multiplier of a vanishing series resistance tends
     to that of the R = 0 orbit)."""

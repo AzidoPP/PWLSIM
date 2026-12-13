@@ -1,8 +1,6 @@
-# Near-ideal circuits: reproducers of open items and reference cases
+# Near-ideal circuits: reference cases
 
 Run from the repository root with one BLAS thread. The script prints measurements for the Python and C++ backends.
-The case `floquet` reproduces an open item of `STATUS.md` (border test); the others are reference cases of the
-near-ideal arithmetic.
 The regression checks compare states, switching order and times, instantaneous currents, peaks, charge and energy
 to the reference. A uniform sample at switch closure reads the right limit, even if another event occurs within
 one unit in the last place of the absolute clock.
@@ -21,7 +19,7 @@ python -B -m tests.core.test_near_ideal_finite
 | `threshold` | The two-diode circuit at r = 1e-6 ohm, over event tolerances from 1e-11 to 1e-10 s. |
 | `clamp` | The clamp is 3% or 0.3% below the overshoot peak. Its charge is obtained by integrating its forward current between the two crossings. |
 | `noise` | Each near-ideal circuit of this file and of `tests/core/test_near_ideal_finite.py`, and the P1 doubler orbit at ESR 0 .. 1e-8 ohm, is run from its start and from four starts moved by four times the error the run reports (`info['stiffness']`) with random signs, both backends: the switching sequence must not change (a crossing of a stiff configuration on tables from the exact stamps is tested for a contact with the Lie fields of its pair replay). |
-| `floquet` | The largest Floquet multiplier of the P1 doubler orbit for an ESR of 1e-4 to 1e-7 ohm, against mu(0) plus the ESR law b R (b from 0.2 to 0.025 ohm). At R = 1e-7 ohm the border test of the period map can report a border and the larger one-sided multiplier, up to 1.0e-5 above the law, depending on backend and platform (`STATUS.md`, border test). |
+| `floquet` | The largest Floquet multiplier of the P1 doubler orbit for an ESR of 1e-4 to 1e-8 ohm, against mu(0) plus the ESR law b R (b from 0.2 to 0.025 ohm): within 1e-10 of the law on both backends. |
 
 `circuits.py` defines the circuits. `mp_reference.py` solves the switched network at 50-digit precision,
 locates crossings by bisection, and integrates modal products in closed form. `runner.py` supplies the engine
