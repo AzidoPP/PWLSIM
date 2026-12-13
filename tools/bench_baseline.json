@@ -1710,28 +1710,28 @@
  },
  "linux/stiff_doubler_esr/cpp": {
   "counts": {
-   "candidates": 7,
-   "classify": 9,
-   "configs": 51,
-   "events": 802,
+   "candidates": 6,
+   "classify": 7,
+   "configs": 53,
+   "events": 1452,
    "fd": 0,
-   "local": 4,
-   "newton": 5,
-   "periods": 79,
-   "propagators": 37,
-   "runs": 100,
+   "local": 7,
+   "newton": 6,
+   "periods": 157,
+   "propagators": 38,
+   "runs": 180,
    "screened": 3
   },
-  "cpu_s": 0.20535785500000003,
+  "cpu_s": 0.18547358600000002,
   "values": {
    "events_per_period": [
     8
    ],
    "i_out": [
-    0.0434307985178821
+    0.043430798517879676
    ],
    "mu_max": [
-    0.9926996697881197
+    0.9926996697887999
    ],
    "stability": [
     "stable"
@@ -3541,26 +3541,26 @@
   "counts": {
    "candidates": 8,
    "classify": 11,
-   "configs": 66,
-   "events": 1274,
+   "configs": 53,
+   "events": 1484,
    "fd": 0,
-   "local": 6,
-   "newton": 5,
-   "periods": 131,
+   "local": 7,
+   "newton": 6,
+   "periods": 157,
    "propagators": 38,
-   "runs": 157,
+   "runs": 184,
    "screened": 3
   },
-  "cpu_s": 0.3125,
+  "cpu_s": 0.5625,
   "values": {
    "events_per_period": [
     8
    ],
    "i_out": [
-    0.04343079851787934
+    0.043430798517879725
    ],
    "mu_max": [
-    0.9926996697884666
+    0.9926996697888628
    ],
    "stability": [
     "stable"
