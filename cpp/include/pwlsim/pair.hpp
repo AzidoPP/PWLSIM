@@ -19,6 +19,13 @@ namespace pwlsim {
 // python: pwlsim.constants.PAIR_UNIT
 inline constexpr double PAIR_UNIT = 0x1p-103;
 
+// Componentwise rounding of `products` successive rows-times-pair-vector products of size N (Dot2, pair_dot):
+// (N + 1)^2 u^2 / (1 - N u)^2 each, in units of |row| |vector| (python: precise.product_rounding, the same expression)
+inline double pair_product_rounding(int32_t size, int32_t products = 1) noexcept {
+    const double u = 0x1p-53;
+    return products * (size + 1.0) * (size + 1.0) * u * u / ((1.0 - size * u) * (1.0 - size * u));
+}
+
 // A pair state: N binary64 values and their low words.
 struct PairState {
     std::vector<double> hi, lo;

@@ -173,9 +173,58 @@ def test_fixture_kernels():
           % count)
 
 
+def _certify(sim, key, matrix, rhs):
+    """(solution or None, rcond) of the C++ certified solve on the given matrix."""
+    engine = sim._get_cpp()
+    k = np.asarray(key, dtype=np.int32)
+    G = np.ascontiguousarray(matrix, dtype=float)
+    b = np.ascontiguousarray(rhs, dtype=float)
+    out = np.empty_like(b)
+    rcond, ok = ctypes.c_double(), ctypes.c_int32()
+    rc = engine.lib.pwl_test_certified_solve(engine.handle, k.ctypes.data_as(cb.c_i32p), len(k),
+                                             G.ctypes.data_as(cb.c_dptr), b.ctypes.data_as(cb.c_dptr), b.shape[1],
+                                             out.ctypes.data_as(cb.c_dptr), ctypes.byref(rcond), ctypes.byref(ok))
+    assert rc == 0, engine.lib.pwl_engine_last_error(engine.handle)
+    return (out if ok.value else None), rcond.value
+
+
+def test_certified_solve():
+    """The certified solve of a rejected binary64 factorization, a resistance r between two capacitor nodes (the
+    small-resistor circuit of test_precision_setting) for r = 1e-12 .. 1e-40 ohm: the same decision (certified or not)
+    and the same solution bit for bit on both backends (the stamp low words carry the small conductance's share of a
+    nodal coefficient exactly, so the pair matrix is resolved down to 1e-40 ohm beside 1 uF and 10 kOhm)."""
+    from pwlsim.kernels import equilibrate
+    from pwlsim.mna import configuration_matrices
+    certified = []
+    for r in (1e-12, 1e-15, 1e-18, 1e-21, 1e-24, 1e-27, 1e-30, 1e-33, 1e-36, 1e-40):
+        elements = [('C', 'C1', 'a', '0', 1e-6, 10.0), ('SW', 'S', 'a', 'b', 1e-9, float('inf'), 'g'),
+                    ('C', 'Cb', 'b', '0', 0.1e-6, 0.0), ('R', 'R2', 'b', 'c', r), ('C', 'Cc', 'c', '0', 1e-6, 0.0),
+                    ('R', 'Rl', 'c', '0', 1e4)]
+        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), 1e-3, {'g': [(0.5e-3, 1e-3)]}, backend='cpp')
+        net = sim.net
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            sim.transient(1e-3, nsamp=2).pieces
+        for key in sorted({a.key for a in sim._cache.configurations}):
+            G, Sx, Su = configuration_matrices(net, key)
+            rhs = np.hstack([Sx, Su])
+            _, dr, dc = equilibrate(G)
+            if dr is None:
+                continue
+            ours, rcond = precise.certified_solve(net, G, rhs, dr, dc)
+            theirs, rcond_cpp = _certify(sim, key, G, rhs)
+            assert (ours is None) == (theirs is None), (r, key, 'certified on one backend only')
+            if ours is not None:
+                assert np.array_equal(ours, theirs) and rcond == rcond_cpp, (r, key, np.max(np.abs(ours - theirs)))
+                certified.append(r)
+    assert 1e-18 in certified, certified
+    print('[PASS] certified solve: the same decision and solution on both backends for r = 1e-12 .. 1e-40 ohm '
+          '(certified down to %.0e ohm)' % min(certified))
+
+
 def main():
     failed = False
-    for test in (test_random_kernels, test_fixture_kernels):
+    for test in (test_random_kernels, test_fixture_kernels, test_certified_solve):
         try:
             test()
         except Exception as e:  # noqa: BLE001

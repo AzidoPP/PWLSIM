@@ -61,7 +61,7 @@ struct InstantProblem {
     // the pair state at a crossing of a configuration on tables from the exact stamps: the Lie fields of a stiff
     // candidate (ConfigurationCache::field_generator) are read on it
     const PairState* field_z = nullptr;
-    double precise_dt = 0.0;     // the time resolution of a precise crossing (the grid step of its flow)
+    bool precise_crossing = false;   // precise_z is a located crossing (else a scheduled instant)
     const double* viq = nullptr;
     double time_tol = 0.0;
     bool allow_jump = false;     // jumps are decided here (run start, source step)

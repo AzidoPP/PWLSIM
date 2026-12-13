@@ -188,10 +188,72 @@ def test_settings_change_on_one_simulator():
           'both backends')
 
 
+def test_lapack_failure():
+    """A failure of the ordered Schur form or the Sylvester solve of the structural estimate (an eigenvalue at the
+    limit eps |lambda| h = tolerance to rounding) gives no estimate: the configuration takes the tables from the exact
+    stamps and the run goes on (Python backend, the failure injected into scipy's Schur form)."""
+    import scipy.linalg
+    case = decay_to_ground()
+    _, _, _, sim = run(case, 'python', 'required')
+    assert not any(a.dyn is not None and a.dyn.physical is not None for a in sim._cache.configurations)
+
+    def failing(*args, **kwargs):
+        raise np.linalg.LinAlgError('reordering failed')
+    original = scipy.linalg.schur
+    scipy.linalg.schur = failing
+    try:
+        sim = run(case, 'python', 'required')[3]
+    finally:
+        scipy.linalg.schur = original
+    assert any(a.dyn is not None and a.dyn.physical is not None for a in sim._cache.configurations)
+    print('[PASS] LAPACK failure in the structural estimate: tables from the exact stamps, the run completes')
+
+
+def _switching(result):
+    return [(e['kind'], tuple(sorted(tuple(c[:3]) for c in e.get('changes', ())))) for e in result.events]
+
+
+def test_switching_sequences():
+    """'required' and 'full' give the same switching sequence (events and their changes, in order) over two periods of
+    every frozen fixture on the C++ backend and of the fixtures with mirror-symmetric commutations on both backends:
+    crossings closer than the event resolution are one event in both settings.  In the full bridges the two body
+    diodes of a commutation cross at one instant by the mirror symmetry of the circuit, so they switch in one event
+    (Q2.bd with Q3.bd, Q1.bd with Q4.bd) in every half-period."""
+    from tests.support import frozen as FX
+    names = sorted(f[:-5] for f in os.listdir(FX.FIXDIR) if f.endswith('.json'))
+    mirrored = ('fb_tank_fourier', 'fb_doubler_fourier', 'idle_winding_roff1e+06', 'idle_winding_roff1e+09')
+    old = os.environ.get('PWLSIM_BACKEND')
+    warnings.simplefilter('ignore')
+    try:
+        for backend in BACKENDS:
+            os.environ['PWLSIM_BACKEND'] = backend
+            for name in (names if backend == 'cpp' else mirrored):
+                d = FX.load(name)
+                seqs = {}
+                for precision in ('required', 'full'):
+                    sim = FX.load_sim(d, P)
+                    sim.precision = precision
+                    seqs[precision] = _switching(sim.transient(2 * d['T'], nsamp=4))
+                assert seqs['required'] == seqs['full'], (backend, name, len(seqs['required']), len(seqs['full']))
+                if name in mirrored:
+                    for _, changes in seqs['full']:
+                        switched = {c[0] for c in changes}
+                        for a, b in (('Q2.bd', 'Q3.bd'), ('Q1.bd', 'Q4.bd')):
+                            assert (a in switched) == (b in switched), (backend, name, changes)
+    finally:
+        if old is None:
+            os.environ.pop('PWLSIM_BACKEND', None)
+        else:
+            os.environ['PWLSIM_BACKEND'] = old
+    print("[PASS] 'required' and 'full': the same switching sequences on the frozen fixtures; mirrored body diodes "
+          "switch in one event")
+
+
 def main():
     failed = False
     for test in (test_setting_values, test_fast_reports_binary64, test_required_against_full,
-                 test_steady_state_warnings, test_settings_change_on_one_simulator):
+                 test_steady_state_warnings, test_settings_change_on_one_simulator, test_switching_sequences,
+                 test_lapack_failure):
         try:
             test()
         except Exception as e:  # noqa: BLE001

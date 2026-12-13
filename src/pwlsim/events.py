@@ -6,7 +6,7 @@ from .constants import (EV_DOFF, EV_IRR, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLO
     RESOLUTION_RELATIVE_TOLERANCE)
 from .errors import SingularConfigError
 from .lcp import LCP_CONSTRAINT_RTOL, violated_pairs
-from .precise import PairRows, pair_minus
+from .precise import PairRows, pair_minus, pair_powers
 
 
 def _tolg(S, tolc, cap):
@@ -50,27 +50,7 @@ def _first_cross(G, TOL, armed, supp=None):
 class _Event(object):
     """state event found inside an interval"""
     __slots__ = ('t', 'z', 'crossed', 'zlo', 'armed', 'dz', 'precise_z', 'precise_contact', 'bracketed_guard',
-                 'field_z', 'precise_dt')
-
-
-def _float_powers(u, count):
-    """Pair powers u^0 .. u^count of a binary64 u (2, count + 1), by exact products in binary64 scalars."""
-    hi, lo = [1.0], [0.0]
-    h, l = 1.0, 0.0
-    c = 134217729.0 * u
-    uh = c - (c - u)
-    ul = u - uh
-    for _ in range(count):
-        p = h * u
-        c = 134217729.0 * h
-        hh = c - (c - h)
-        hl = h - hh
-        e = ((hh * uh - p) + hh * ul + hl * uh) + hl * ul + l * u
-        h = p + e
-        l = e - (h - p)
-        hi.append(h)
-        lo.append(l)
-    return np.array([hi, lo])
+                 'field_z')
 
 
 class _TaylorTile:
@@ -94,7 +74,7 @@ class _TaylorTile:
 
     def state(self, j):
         """Pair state at the grid point j."""
-        return self.states @ _float_powers(math.ldexp(j, -self._bits()), self.count)
+        return self.states @ pair_powers(math.ldexp(j, -self._bits()), self.count)
 
     def _bits(self):
         return self.grid.bit_length() - 1
@@ -267,7 +247,6 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
         ev = _Event()
         crossed = crossing(right_sample[0], right_sample[2] if tolerance is None else tolerance)
         ev.precise_z = right
-        ev.precise_dt = math.ldexp(d.h, -L)       # the grid step of the located crossing
         ev.precise_contact = trajectory, d, left
         hits = np.flatnonzero(crossed)
         gl = sample(left)[0]
@@ -412,7 +391,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
             # the bits below the Taylor level: their sum is one point of the grid of a Taylor tile
             fine = sum(1 << (L - l) for l in levels if l > F)
             tile = _TaylorTile(trajectory, previous, F, L)
-            j = fine >> 0
+            j = fine
             # every point up to the remainder is searched like a crossing inside the tile
             relevant = np.ones(len(armed), dtype=bool) if supp is None else (armed | ~supp)
             target = np.where(armed, 0.0, UNARMED_THRESHOLD_FACTOR * start_sample[2])
@@ -818,8 +797,7 @@ def _unresolved_precise_contacts(crossing, limit):
     z = crossing.precise_z
     g0, slope0 = trajectory.observe(z)
     h, top = d.h, flow.top
-    factor = _stiff_guard_roundoff(flow, d)
-    uncertainty = factor * (flow.guard_abs @ flow.envelope(z[0]))
+    uncertainty = _stiff_guard_roundoff(flow, d) * (flow.guard_abs @ flow.envelope(z[0]))
     fine = math.ldexp(h, -d.L)
 
     def peak_exceeds(i, lo, level):
@@ -887,8 +865,19 @@ def unresolved_contacts(configuration, crossing, start, limit, state_scale=None)
         return
     a = configuration
     z = crossing.z
-    f = a.M @ z
-    ddz = a.M @ f
+    field_z = getattr(crossing, 'field_z', None)
+    physical = getattr(a.dyn, 'physical', None) if field_z is not None else None
+    if physical is not None:
+        # a stiff configuration on tables from the exact stamps: its Lie fields on the pair state of the crossing (on
+        # the binary64 state, its rounding along the fast modes, carried through the stiff generator, decides the
+        # curvature's sign); C++ unresolved_contacts with the generator
+        from .precise import lie_fields
+        fields = lie_fields(physical.generator, field_z, physical.state_count)
+        f = next(fields)
+        ddz = next(fields)
+    else:
+        f = a.M @ z
+        ddz = a.M @ f
     indices = np.flatnonzero(crossing.crossed)
     mag = None
     for i in indices:

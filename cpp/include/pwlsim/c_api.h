@@ -283,6 +283,12 @@ PWL_API int32_t pwl_test_lookup_config(
     double* out_h, int32_t* out_L, double* out_rho,
     double* out_E0_top, double* out_psi1_0_top);
 
+// The certified solve of a rejected factorization (precise_flow.hpp certified_solve) on the given matrix of
+// configuration key and right-hand sides (dim x m): out_ok 1 with the solution (dim x m) and rcond, else 0.
+PWL_API int32_t pwl_test_certified_solve(PwlEngineHandle* eng, const int32_t* key, int32_t key_len, const double* G,
+                                         const double* rhs, int32_t m, double* out_W, double* out_rcond,
+                                         int32_t* out_ok);
+
 // ============================================================================
 // Runtime Configuration Updates & Layer 2-3 Simulation
 // ============================================================================

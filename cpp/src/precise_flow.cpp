@@ -31,45 +31,6 @@ QMatrix product(const QMatrix& a, const QMatrix& b, int32_t rows) {
     return p;
 }
 
-void solve(QMatrix a, QMatrix& b, const CompiledNet& net, const ConfigKey& key) {
-    for (int32_t k = 0; k < a.rows; ++k) {
-        int32_t pivot = k;
-        for (int32_t i = k + 1; i < a.rows; ++i)
-            if (qabs(a(i, k)) > qabs(a(pivot, k))) pivot = i;
-        if (a(pivot, k) == 0)
-            throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net.describe_key(key) +
-                               "] in extended-precision solve");
-        if (pivot != k) {
-            std::swap_ranges(a.row(k) + k, a.row(k) + a.cols, a.row(pivot) + k);
-            std::swap_ranges(b.row(k), b.row(k) + b.cols, b.row(pivot));
-        }
-        for (int32_t i = k + 1; i < a.rows; ++i) {
-            const qreal f = a(i, k) / a(k, k);
-            if (f == 0) continue;
-            for (int32_t j = k + 1; j < a.cols; ++j) a(i, j) -= f * a(k, j);
-            for (int32_t j = 0; j < b.cols; ++j) b(i, j) -= f * b(k, j);
-        }
-    }
-    for (int32_t i = a.rows - 1; i >= 0; --i) {
-        for (int32_t k = i + 1; k < a.rows; ++k) {
-            for (int32_t j = 0; j < b.cols; ++j) b(i, j) -= a(i, k) * b(k, j);
-        }
-        for (int32_t j = 0; j < b.cols; ++j) b(i, j) /= a(i, i);
-    }
-}
-
-QMatrix physical_matrix(const CompiledNet& net, const Matrix& G, const std::vector<int32_t>& replaced) {
-    QMatrix g = widen(G);
-    if (!net.G0_tail.data.empty()) {
-        std::vector<bool> keep(G.rows, true);
-        for (int32_t i : net.sw_rows) keep[i] = false;
-        for (int32_t i : replaced) keep[i] = false;
-        for (int32_t i = 0; i < G.rows; ++i)
-            if (keep[i]) for (int32_t c = 0; c < G.cols; ++c) g(i, c) += net.G0_tail(i, c);
-    }
-    return g;
-}
-
 // A cycle of ideal voltage equations sums to an exact zero row in the physical matrix.
 bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
     std::vector<int32_t> parent(net.nn + 1);
@@ -102,6 +63,9 @@ bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
 // transformations (two-sum, the exact product by fused multiply-add); every operation is accurate to PAIR_UNIT
 // (pwlsim/precise.py, the same operations; its products split by Dekker instead of fused multiply-add)
 using Pair = PairMatrix;
+
+// (budget) refinements of a certified solution with exact residuals (python: precise.CERTIFIED_REFINEMENTS)
+constexpr int32_t CERTIFIED_REFINEMENTS = 8;
 
 inline void two_sum(double a, double b, double& s, double& e) {
     s = a + b;
@@ -561,8 +525,10 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
         for (int32_t j = 0; j < N; ++j) a[static_cast<size_t>(j) * N + i] = M(i, j) * w[i] / w[j];
     slow_limit = EVENT_RELATIVE_TOLERANCE / (MACHINE_EPSILON * h);
     int32_t k = 0;
+    // a LAPACK failure (the reordering or the Sylvester solve: an eigenvalue at the limit to rounding) gives no estimate:
+    // the tables from the exact stamps (python: precise.structural_error)
     if (!BlasLapack::instance().schur_sorted(N, a.data(), q.data(), k, &slow_eigenvalue))
-        throw PwlException(PWL_ERR_INTERNAL, "ordered Schur form failed in the structural error estimate");
+        return std::numeric_limits<double>::infinity();
     if (k == 0) return 0.0;
     Matrix projector(N, N, 0.0);
     if (k == N) {
@@ -579,8 +545,9 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
         for (int32_t j = 0; j < r; ++j)
             for (int32_t i = 0; i < k; ++i) x[static_cast<size_t>(j) * k + i] = -a[static_cast<size_t>(k + j) * N + i];
         double scale = 1.0;
-        if (!BlasLapack::instance().sylvester(k, r, t11.data(), t22.data(), x.data(), scale))
-            throw PwlException(PWL_ERR_INTERNAL, "Sylvester solve failed in the structural error estimate");
+        if (!BlasLapack::instance().sylvester(k, r, t11.data(), t22.data(), x.data(), scale) || !std::isfinite(scale) ||
+            scale == 0.0)
+            return std::numeric_limits<double>::infinity();
         // B = [I X] Q^T (k x N), P = Q[:, :k] B
         Matrix B(k, N, 0.0);
         for (int32_t i = 0; i < k; ++i)
@@ -629,70 +596,112 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
     Matrix scaled;
     std::vector<double> dr, dc;
     if (!equilibrate(G, scaled, dr, dc)) return false;
-    const int32_t n = G.rows;
-    QMatrix a = physical_matrix(net, G, {}), w(n, rhs.cols + n);
+    // python: precise.certified_solve (the same operations in the same order; the derivation of the bound there)
+    const int32_t n = G.rows, m = rhs.cols, nn = net.nn;
+    const double u = 0x1p-53;
+    Pair a(n, n);
     for (int32_t i = 0; i < n; ++i) {
-        for (int32_t j = 0; j < n; ++j) a(i, j) *= qreal(dr[i]) * dc[j];
-        for (int32_t j = 0; j < rhs.cols; ++j) w(i, j) = qreal(rhs(i, j)) * dr[i];
-        w(i, rhs.cols + i) = 1;
-    }
-    try {
-        solve(a, w, net, key);
-    } catch (const PwlException&) {
-        return false;
-    }
-#if defined(__SIZEOF_FLOAT128__) && !defined(_MSC_VER)
-    constexpr int digits = 113;
-#else
-    constexpr int digits = LDBL_MANT_DIG;
-#endif
-    const qreal gamma = qreal(4 * n + 8) * std::ldexp(1.0, 1 - digits);
-    // Uncertainty of the physical reciprocal conductance and its combined
-    // binary64 low word. Nodal conductance stamps have one sign per entry.
-    QMatrix stamp_error(net.nn, net.nn);
-    const qreal eps = DBL_EPSILON;
-    const qreal subnormal = qreal(std::numeric_limits<double>::denorm_min()) * (net.n_out + 1);
-    for (int32_t i = 0; i < net.nn; ++i) {
-        for (int32_t j = 0; j < net.nn; ++j) {
-            const qreal low = net.G0_tail.data.empty() ? 0 : net.G0_tail(i, j);
-            if (G(i, j) == 0 && low == 0) continue;
-            const qreal delta = eps * eps * qabs(qreal(G(i, j)) + low) + eps * qabs(low) + subnormal;
-            stamp_error(i, j) = delta * dr[i] * dc[j];
-        }
-    }
-    qreal anorm = 0, invnorm = 0;
-    for (int32_t i = 0; i < n; ++i) {
-        qreal residual_row = 0, column = 0, inv_column = 0;
+        bool keep = true;
+        for (int32_t r : net.sw_rows) keep = keep && r != i;
         for (int32_t j = 0; j < n; ++j) {
-            qreal residual = qreal(i == j), magnitude = residual;
-            for (int32_t k = 0; k < n; ++k) {
-                const qreal term = a(i, k) * w(k, rhs.cols + j);
-                residual -= term;
-                magnitude += qabs(term);
-            }
-            qreal physical_error = 0;
-            if (i < net.nn) for (int32_t k = 0; k < net.nn; ++k)
-                physical_error += stamp_error(i, k) * qabs(w(k, rhs.cols + j));
-            residual_row += qabs(residual) + gamma * magnitude + (1 + gamma) * physical_error;
-            column += qabs(a(j, i));
-            inv_column += qabs(w(j, rhs.cols + i));
+            const double low = keep && !net.G0_tail.data.empty() ? net.G0_tail(i, j) : 0.0;
+            two_sum(G(i, j) * dr[i] * dc[j], low * dr[i] * dc[j], a.hi(i, j), a.lo(i, j));
         }
-        // ||I - A X|| < 1 certifies an inverse, including dot-product roundoff.
-        if (!(residual_row < 1)) return false;
-        anorm = std::max(anorm, column);
-        invnorm = std::max(invnorm, inv_column);
     }
-    output.resize(n, rhs.cols);
+    Pair inverse(n, n);
+    for (int32_t i = 0; i < n; ++i) inverse.hi(i, i) = 1.0;
+    if (!pair_solve(a, inverse)) return false;
+    for (size_t i = 0; i < inverse.hi.data.size(); ++i)
+        if (!std::isfinite(inverse.hi.data[i]) || !std::isfinite(inverse.lo.data[i])) return false;
+    const Pair product = pair_matmul(a, inverse, n, n);
+    const double unit = pair_product_rounding(n);
+    auto sequential = [&](const auto& left, int32_t i, const Matrix& right, int32_t j, int32_t inner) {
+        double s = 0.0;
+        for (int32_t k = 0; k < inner; ++k) s += std::abs(left(i, k)) * std::abs(right(k, j));
+        return s;
+    };
+    Matrix stamp;
+    if (nn) {
+        stamp.resize(nn, nn);
+        const double subnormal = (net.n_out + 1) * 0x1p-1074;
+        for (int32_t i = 0; i < nn; ++i)
+            for (int32_t j = 0; j < nn; ++j) {
+                const double high = G(i, j), low = net.G0_tail.data.empty() ? 0.0 : net.G0_tail(i, j);
+                double e = u * u * std::abs(high + low) + u * std::abs(low);
+                e = e + ((high != 0 || low != 0) ? subnormal : 0.0);
+                stamp(i, j) = e * dr[i] * dc[j];
+            }
+    }
+    double worst = 0.0;
     for (int32_t i = 0; i < n; ++i) {
-        for (int32_t j = 0; j < rhs.cols; ++j) {
-            output(i, j) = static_cast<double>(w(i, j) * dc[i]);
+        double row = 0.0;
+        for (int32_t j = 0; j < n; ++j) {
+            double rh, rl;
+            pair_add(i == j ? 1.0 : 0.0, 0.0, -product.hi(i, j), -product.lo(i, j), rh, rl);
+            double bound = std::abs(rh) + std::abs(rl) + unit * sequential(a.hi, i, inverse.hi, j, n);
+            if (i < nn) bound += sequential(stamp, i, inverse.hi, j, nn);
+            row += bound;
+        }
+        if (!std::isfinite(row)) return false;
+        worst = std::max(worst, row);
+    }
+    if (!(worst < 0.5)) return false;
+    Pair w(n, m);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < m; ++j) w.hi(i, j) = rhs(i, j) * dr[i];
+    const Matrix target = w.hi;
+    if (!pair_solve(a, w)) return false;
+    bool settled = false;
+    for (int32_t step = 0; step < CERTIFIED_REFINEMENTS && !settled; ++step) {
+        // the residual rhs - A w computed exactly (every product split into two words, ExactSum) and rounded to a pair
+        Pair residual(n, m);
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < m; ++j) {
+                ExactSum sum;
+                sum.add(target(i, j));
+                const double* left[2] = {a.hi.row(i), a.lo.row(i)};
+                for (const double* x : left)
+                    for (const Matrix* y : {&w.hi, &w.lo})
+                        for (int32_t k = 0; k < n; ++k) {
+                            const DD p = two_prod(x[k], (*y)(k, j));
+                            sum.add(-p.hi);
+                            sum.add(-p.lo);
+                        }
+                const auto out = sum.sum_pair();
+                residual.hi(i, j) = out.first;
+                residual.lo(i, j) = out.second;
+            }
+        if (!pair_solve(a, residual)) return false;
+        for (size_t i = 0; i < w.hi.data.size(); ++i)
+            pair_add(w.hi.data[i], w.lo.data[i], residual.hi.data[i], residual.lo.data[i], w.hi.data[i], w.lo.data[i]);
+        // settled: every correction within PAIR_UNIT of its column's largest entry
+        settled = true;
+        for (int32_t j = 0; j < m; ++j) {
+            double largest = 0.0;
+            for (int32_t i = 0; i < n; ++i) largest = std::max(largest, std::abs(w.hi(i, j)));
+            for (int32_t i = 0; i < n; ++i) settled = settled && std::abs(residual.hi(i, j)) <= PAIR_UNIT * largest;
+        }
+    }
+    if (!settled) return false;
+    output.resize(n, m);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < m; ++j) {
+            output(i, j) = w.hi(i, j) * dc[i];
             if (!std::isfinite(output(i, j))) return false;
         }
+    double anorm = 0.0, invnorm = 0.0;
+    for (int32_t j = 0; j < n; ++j) {
+        double ca = 0.0, ci = 0.0;
+        for (int32_t i = 0; i < n; ++i) {
+            ca += std::abs(a.hi(i, j));
+            ci += std::abs(inverse.hi(i, j));
+        }
+        anorm = std::max(anorm, ca);
+        invnorm = std::max(invnorm, ci);
     }
-    rcond = static_cast<double>(1 / (anorm * invnorm));
+    rcond = 1.0 / (anorm * invnorm);
     return true;
 }
-
 void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double* out) {
     auto read = [&](int32_t rows, int32_t cols) {
         PairMatrix m(rows, cols);

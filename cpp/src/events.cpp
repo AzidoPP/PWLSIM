@@ -335,7 +335,7 @@ ConfigKey resolve_configuration(
     p.contact_key = policy.contact_key;
     p.banded_pairs = policy.banded_pairs;
     p.field_z = policy.field_z;
-    p.precise_dt = policy.precise_dt;
+    p.precise_crossing = policy.precise_crossing;
     p.net = &net;
     p.cache = &cache;
     p.viq = viq;
@@ -762,7 +762,7 @@ HumpResult interior_maximum(
 void unresolved_contacts(
     const Alg& alg, const EventCrossing& crossing,
     const double* start_z, double limit,
-    std::vector<int32_t>& out_indices, const std::vector<double>* state_scale) {
+    std::vector<int32_t>& out_indices, const std::vector<double>* state_scale, const PairMatrix* generator) {
     out_indices.clear();
     const int32_t nev = alg.Cev.rows;
     const int32_t n = alg.A.rows;
@@ -776,9 +776,23 @@ void unresolved_contacts(
     if (!any) return;
 
     std::vector<double> f_top, f2_top(n, 0.0);
-    compute_f_top(alg, crossing.z.data(), f_top);
-    if (n > 0) {
-        BlasLapack::instance().gemv(false, n, n, 1.0, alg.A.ptr(), f_top.data(), 0.0, f2_top.data());
+    if (generator && !crossing.field_z.empty()) {
+        // a stiff configuration on tables from the exact stamps: its Lie fields on the pair state of the crossing (on the
+        // binary64 state, its rounding along the fast modes, carried through the stiff generator, decides the curvature's
+        // sign; python: events.unresolved_contacts)
+        PairState f(N), f2(N);
+        for (int32_t j = 0; j < n; ++j)
+            pair_dot(generator->hi.row(j), generator->lo.row(j), crossing.field_z.hi.data(), crossing.field_z.lo.data(), N,
+                     f.hi[j], f.lo[j]);
+        for (int32_t j = 0; j < n; ++j)
+            pair_dot(generator->hi.row(j), generator->lo.row(j), f.hi.data(), f.lo.data(), N, f2.hi[j], f2.lo[j]);
+        f_top.assign(f.hi.begin(), f.hi.begin() + n);
+        f2_top.assign(f2.hi.begin(), f2.hi.begin() + n);
+    } else {
+        compute_f_top(alg, crossing.z.data(), f_top);
+        if (n > 0) {
+            BlasLapack::instance().gemv(false, n, n, 1.0, alg.A.ptr(), f_top.data(), 0.0, f2_top.data());
+        }
     }
 
     const auto& bl = BlasLapack::instance();

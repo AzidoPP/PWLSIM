@@ -319,7 +319,7 @@ class _FactoredPiece(_Piece):
             if dt <= 0 and algebraic.cons_x is None:
                 return self._precise_start
             if trajectory is None:
-                trajectory = flow.trajectory(self._precise_start, algebraic)
+                trajectory = flow.trajectory(self._precise_start)
             if dt <= 0:
                 return trajectory.opening
             # adjacent probes share the leading bits of their local times

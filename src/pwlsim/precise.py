@@ -63,6 +63,13 @@ def pair(hi):
     return hi, np.zeros_like(hi)
 
 
+def product_rounding(size, products=1):
+    """Componentwise rounding of `products` successive rows-times-pair-vector products of size N (Ogita, Rump, Oishi's
+    Dot2 bound of _running_sums: gamma_N^2 + 2 gamma_N u + u^2 <= (N + 1)^2 u^2 / (1 - N u)^2, u = 2^-53), in units of
+    |row| |vector| (C++ pair.hpp pair_product_rounding, the same expression)."""
+    u = 2.0 ** -53
+    return products * (size + 1) ** 2 * u * u / (1.0 - size * u) ** 2
+
 def pair_add(a, b):
     s, e = _two_sum(a[0], b[0])
     t, f = _two_sum(a[1], b[1])
@@ -324,7 +331,8 @@ def slow_projector(net, M, h):
     """Spectral projector of M onto its invariant subspace of the eigenvalues whose own rounding per base step,
     eps |lambda| h, is within the event tolerance (the modes that a base step does not damp out of reach of the
     rounding).  The ordered real Schur form is taken in energy coordinates (sqrt of the stored-energy weights);
-    the projector is returned in the coordinates of M.  None where M has no such eigenvalue."""
+    the projector is returned in the coordinates of M.  None where M has no such eigenvalue, False where the ordered
+    Schur form or the Sylvester equation fails (a LAPACK failure never aborts a run)."""
     from scipy.linalg import schur, solve_sylvester
     n, N = net.n, M.shape[0]
     w = np.ones(N)
@@ -332,12 +340,20 @@ def slow_projector(net, M, h):
     w[:n] = np.sqrt(np.where(weights > 0, weights, 1.0))
     scaled = M * w[:, None] / w[None, :]
     limit = EVENT_RELATIVE_TOLERANCE / (MACHINE_EPSILON * h)
-    T, Q, k = schur(scaled, output='real', sort=lambda re, im: math.hypot(re, im) <= limit)
+    try:
+        T, Q, k = schur(scaled, output='real', sort=lambda re, im: math.hypot(re, im) <= limit)
+    except (np.linalg.LinAlgError, ValueError):
+        return False                # the reordering failed (an eigenvalue at the limit to rounding)
     if k == 0:
         return None
     if k == N:
         return np.eye(N)
-    X = solve_sylvester(T[:k, :k], -T[k:, k:], -T[:k, k:])
+    try:
+        X = solve_sylvester(T[:k, :k], -T[k:, k:], -T[:k, k:])
+    except (np.linalg.LinAlgError, ValueError):
+        return False
+    if not np.isfinite(X).all():
+        return False
     projector = Q[:, :k] @ (np.hstack((np.eye(k), X)) @ Q.T)
     return projector / w[:, None] * w[None, :]
 
@@ -353,39 +369,15 @@ def structural_error(net, algebraic, h, table, doublings):
     projector = slow_projector(net, algebraic.M, h)
     if projector is None:
         return 0.0
+    if projector is False:
+        # no projector (LAPACK could not separate the spectra): no estimate, the tables from the exact stamps
+        return math.inf
     magnitude = np.abs(projector)
     bound = magnitude @ (np.abs(algebraic.M) @ magnitude)
     return math.sqrt(doublings + 2) * state_measure(net, MACHINE_EPSILON * h * bound[:net.n], table)
 
 
 # ---- certified inverse of a rejected binary64 factorization
-
-def _solve(matrix, rhs):
-    """Partial-pivoted elimination with all right-hand sides in the working precision."""
-    matrix, rhs = matrix.copy(), rhs.copy()
-    for col in range(len(matrix)):
-        pivot = col + np.argmax(abs(matrix[col:, col]))
-        if pivot != col:
-            matrix[[col, pivot]] = matrix[[pivot, col]]
-            rhs[[col, pivot]] = rhs[[pivot, col]]
-        factors = matrix[col + 1:, col:col + 1] / matrix[col, col]
-        matrix[col + 1:, col + 1:] -= factors * matrix[col, col + 1:]
-        rhs[col + 1:] -= factors * rhs[col]
-    for row in range(len(matrix) - 1, -1, -1):
-        rhs[row] = (rhs[row] - matrix[row, row + 1:] @ rhs[row + 1:]) / matrix[row, row]
-    return rhs
-
-
-def _physical_matrix(net, matrix, replaced):
-    g = _decimal(matrix)
-    tail = getattr(net, 'G0_tail', None)
-    if tail is not None:
-        tail = tail.copy()
-        tail[net.sw_rows] = 0
-        tail[replaced] = 0
-        g += _decimal(tail)
-    return g
-
 
 def _has_voltage_loop(net, matrix):
     """A cycle of ideal voltage equations sums to an exact zero row in the physical matrix."""
@@ -419,47 +411,103 @@ def _has_voltage_loop(net, matrix):
     return False
 
 
+def _sequential_products(a, b):
+    """|a| @ |b| in binary64 with the sums over k taken in order (the C++ loops' order): a bound computed alike on both
+    backends."""
+    return np.add.accumulate(np.abs(a)[:, :, None] * np.abs(b)[None, :, :], axis=1)[:, -1]
+
+
+def _sequential_row_sums(a):
+    return np.add.accumulate(a, axis=1)[:, -1] if a.shape[1] else np.zeros(a.shape[0])
+
+
+def _exact_residual(a, w, rhs):
+    """rhs - a w for pairs a (n x n), w (n x m) and a binary64 rhs, computed exactly (every product split into two
+    binary64 words, the terms summed by the correctly rounded exact sum math.fsum; C++: ExactSum) and rounded to a
+    pair (hi = the rounded sum, lo = the rounded rest)."""
+    n, m = rhs.shape
+    out = (np.empty((n, m)), np.empty((n, m)))
+    parts = []
+    for x in (a[0], a[1]):
+        for y in (w[0], w[1]):
+            p = x[:, :, None] * y[None, :, :]
+            parts += [p, _product_error(x[:, :, None], y[None, :, :])]
+    terms = -np.concatenate(parts, axis=1)              # (n, 8 n, m)
+    for i in range(n):
+        for j in range(m):
+            values = [float(rhs[i, j])] + terms[i, :, j].tolist()
+            hi = math.fsum(values)
+            values.append(-hi)
+            out[0][i, j], out[1][i, j] = hi, math.fsum(values)
+    return out
+
+
+CERTIFIED_REFINEMENTS = 8           # (budget) refinements of the certified solution with exact residuals
+
+
 def certified_solve(net, matrix, rhs, dr, dc):
-    """Certify the inverse in the supplied row and column scales, then return the physical solution."""
+    """A configuration whose binary64 factorization was rejected: certify that the physical matrix (the stamp sums
+    G and their low words G0_tail, rows and columns scaled by the powers of two dr, dc) is invertible, then return
+    its solution, in pair arithmetic on both backends (the same operations in the same order as
+    precise_flow.cpp certified_solve).
+
+    Certificate (Neumann series): X the pair inverse (pair_solve of the identity), R = I - A X in pair arithmetic;
+    every entry of I - A X is bounded by |R_hi| + |R_lo| + (N + 1)^2 u^2 / (1 - N u)^2 (|A| |X|)_ij (the componentwise
+    bound of the pair product, precise.product_rounding; the accurate sum's 3 u^2 |R| is below the rounding of the bound
+    itself), plus the uncertainty of
+    the physical matrix times |X|: per nodal coefficient u^2 |G + low| (rounding of the reciprocal remainders, one sign
+    per entry) + u |low| (rounding of their sum) + (n_out + 1) 2^-1074 (each of at most n_out + 1 terms rounded in the
+    subnormal range, by half of 2^-1074 at most; every resistor stamp has outputs, so n_out bounds the stamps of a
+    coefficient).  The matrix is
+    certified when every row sum of the bound is below 1/2: the bound itself is a binary64 sum of at most 2 N + 4
+    rounded terms (relative error below (2 N + 4) u), so the true row sums are below 1 and the Neumann series
+    converges.  Solution: pair_solve, then refined with residuals computed exactly (math.fsum of the split
+    products) until every correction is within PAIR_UNIT of its column's largest entry; a refinement that does not settle within
+    CERTIFIED_REFINEMENTS steps leaves the matrix uncertified.  Returns (binary64 solution, rcond) or (None, 0.0)."""
     if _has_voltage_loop(net, matrix):
         return None, 0.0
-    size = len(matrix)
-    with localcontext() as context:
-        context.prec = EXTENDED_DIGITS
-        row, col = _decimal(dr)[:, None], _decimal(dc)
-        a = _physical_matrix(net, matrix, []) * row * col
-        identity = _decimal(np.eye(size))
-        try:
-            result = _solve(a, np.hstack((_decimal(rhs) * row, identity)))
-        except DecimalException:
+    n = len(matrix)
+    u = 2.0 ** -53
+    rows, columns = np.asarray(dr, dtype=float)[:, None], np.asarray(dc, dtype=float)[None, :]
+    tail = getattr(net, 'G0_tail', None)
+    tail = np.zeros((n, n)) if tail is None else np.array(tail, dtype=float)
+    tail[net.sw_rows] = 0.0
+    a = _two_sum(np.asarray(matrix, dtype=float) * rows * columns, tail * rows * columns)
+    inverse = pair_solve((a[0].copy(), a[1].copy()), pair(np.eye(n)))
+    if inverse is None or not (np.isfinite(inverse[0]).all() and np.isfinite(inverse[1]).all()):
+        return None, 0.0
+    product = pair_matmul(a, inverse)
+    residual = pair_add(pair(np.eye(n)), (-product[0], -product[1]))
+    bound = np.abs(residual[0]) + np.abs(residual[1]) + product_rounding(n) * _sequential_products(a[0], inverse[0])
+    nn = net.nn
+    if nn:
+        high, low = np.asarray(matrix, dtype=float)[:nn, :nn], tail[:nn, :nn]
+        uncertainty = u * u * np.abs(high + low) + u * np.abs(low)
+        uncertainty = uncertainty + ((high != 0) | (low != 0)) * ((len(net.out_names) + 1) * 2.0 ** -1074)
+        uncertainty = uncertainty * rows[:nn] * columns[:, :nn]
+        bound[:nn] += _sequential_products(uncertainty, inverse[0][:nn])
+    if not np.isfinite(bound).all() or not np.max(_sequential_row_sums(bound)) < 0.5:
+        return None, 0.0
+    scaled = np.asarray(rhs, dtype=float) * rows
+    w = pair_solve((a[0].copy(), a[1].copy()), pair(scaled))
+    if w is None:
+        return None, 0.0
+    for _ in range(CERTIFIED_REFINEMENTS):
+        correction = pair_solve((a[0].copy(), a[1].copy()), _exact_residual(a, w, scaled))
+        if correction is None:
             return None, 0.0
-        inv = result[:, rhs.shape[1]:]
-        # Bound the residual of the stored inverse, including physical-stamp rounding,
-        # dot products and row sums. A norm below one proves invertibility by the
-        # Neumann series, independently of pivots produced by elimination.
-        gamma = Decimal(4 * size + 8).scaleb(1 - context.prec)
-        residual = abs(identity - a @ inv) + gamma * (abs(a) @ abs(inv) + identity)
-        # Each nodal coefficient is a same-sign sum of positive resistor
-        # conductances. The additions' TwoSum residuals are exact. Rounding
-        # the reciprocal residuals costs at most eps² times that conductance
-        # sum, and rounding their combined low word costs eps times |low|.
-        nn = net.nn
-        if nn:
-            eps = Decimal.from_float(sys.float_info.epsilon)
-            tail = getattr(net, 'G0_tail', None)
-            low = _decimal(tail[:nn, :nn]) if tail is not None else Decimal(0)
-            high = _decimal(matrix[:nn, :nn])
-            subnormal = Decimal.from_float(math.ulp(0.0)) * (len(net.out_names) + 1)
-            uncertainty = eps**2 * abs(high + low) + eps * abs(low)
-            uncertainty += ((high != 0) | (low != 0)) * subnormal
-            scaled = uncertainty * row[:nn] * col[:nn]
-            residual[:nn] += (1 + gamma) * (scaled @ abs(inv[:nn]))
-        if max(residual.sum(axis=1)) >= 1:
-            return None, 0.0
-        rcond = 1 / (max(abs(a).sum(axis=0)) * max(abs(inv).sum(axis=0)))
-        w = np.asarray(result[:, :rhs.shape[1]] * col[:, None], dtype=float)
-        return (w, float(rcond)) if np.isfinite(w).all() else (None, 0.0)
-
+        w = pair_add(w, correction)
+        # settled: every correction within PAIR_UNIT of its column's largest entry (an entry whose value is zero gets
+        # corrections at the rounding level of the others)
+        if np.all(np.abs(correction[0]) <= PAIR_UNIT * np.max(np.abs(w[0]), axis=0)[None, :]):
+            break
+    else:
+        return None, 0.0
+    out = w[0] * columns.T
+    if not np.isfinite(out).all():
+        return None, 0.0
+    rcond = 1.0 / (np.max(_sequential_row_sums(np.abs(a[0]).T)) * np.max(_sequential_row_sums(np.abs(inverse[0]).T)))
+    return out, float(rcond)
 
 # ---- the precise flow: pair states on pair tables
 
@@ -516,7 +564,7 @@ def _running_sums(p, e, cross, skip):
     result two_sum(s, c).  A term whose row entry is zero (skip) is skipped there, here added as -0.0, which leaves
     every binary64 sum unchanged.  Error (Ogita, Rump, Oishi 2005, Dot2): |result - exact| <= u |exact| + gamma_K^2
     sum |a_hi b_hi| + gamma_K sum (|a_hi b_lo| + |a_lo b_hi|) + |a_lo b_lo|, gamma_K = K u / (1 - K u), u = 2^-53
-    (constants.PAIR_UNIT derives the unit of a pair product from it)."""
+    (product_rounding)."""
     shape = list(p.shape)
     shape[1] = 1
     zero = np.zeros(shape)
@@ -782,8 +830,9 @@ class PreciseFlow:
             self._grow(sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in self._decimals))
         return self._decimals
 
-    def trajectory(self, state, algebraic):
-        return _Trajectory(self, state, algebraic.manifold())
+    def trajectory(self, state):
+        """The pair trajectory from a state (binary64 or pair)."""
+        return _Trajectory(self, state)
 
     def power(self, b):
         """The pair step table of 2^b base steps, (Pi (I + E_0) Pi)^(2^b) - I, by doublings (built on first use, kept
@@ -803,7 +852,7 @@ class PreciseFlow:
         """The pair state after `steps` base steps and the dyadic path from a binary64 state z (the state at a
         crossing of binary64 stepping on these tables, with the fast modes the binary64 rounding excited decayed on
         the pair trajectory)."""
-        trajectory = self.trajectory(z, algebraic)
+        trajectory = self.trajectory(z)
         state = trajectory.opening
         b = 0
         while steps:
@@ -812,6 +861,21 @@ class PreciseFlow:
             steps >>= 1
             b += 1
         return trajectory.advance(state, path)
+
+
+def pair_powers(u, count):
+    """Pair powers u^0 .. u^count of a binary64 u, (2, count + 1): each the pair product of the previous by u (the C++
+    pair_combine's powers)."""
+    hi, lo = 1.0, 0.0
+    column = [[1.0], [0.0]]
+    for _ in range(count):
+        p = hi * u
+        e = float(_product_error(np.float64(hi), u)) + lo * u
+        hi = p + e
+        lo = e - (hi - p)
+        column[0].append(hi)
+        column[1].append(lo)
+    return np.array(column)
 
 
 def lie_fields(generator, z, n):
@@ -830,7 +894,7 @@ class _Trajectory:
     any state onto the constraint manifold), the Taylor series of the generator within a tile of the Taylor level
     from a state on the manifold (the generator's rows are tangent to it), guard observation."""
 
-    def __init__(self, flow, state, manifold):
+    def __init__(self, flow, state):
         self.flow = flow
         self.start = pair_state(state)
         projection = flow._projection()
@@ -890,17 +954,8 @@ class _Trajectory:
     @staticmethod
     def combine(terms, u):
         """sum_k T_k u^k of Taylor terms (series) in pair arithmetic."""
-        hi, lo = 1.0, 0.0
-        column = [[1.0], [0.0]]
-        for _ in range(len(terms) - 1):
-            p = hi * u
-            e = float(_product_error(np.float64(hi), u)) + lo * u
-            hi = p + e
-            lo = e - (hi - p)
-            column[0].append(hi)
-            column[1].append(lo)
         rows = PairRows(terms[:, 0].T, terms[:, 1].T)
-        return rows @ np.array(column)
+        return rows @ pair_powers(u, len(terms) - 1)
 
     def observe(self, z):
         """Guard values and their time derivatives (binary64 values of the pair results) at a pair state or block."""

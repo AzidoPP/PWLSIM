@@ -826,7 +826,6 @@ static std::pair<double, bool> propagate_interval(
     interval_state.has_armed_end = false;
     ev_out.precise_z.clear();
     ev_out.field_z.clear();
-    ev_out.precise_dt = 0.0;
     if (!interval_state.precise_endpoint.empty() && (!precise || interval_state.rounded_endpoint != z_a)) {
         interval_state.precise_endpoint.clear();
         interval_state.rounded_endpoint.clear();
@@ -3761,7 +3760,7 @@ RunOutput run_core(
             if (!ev.precise_z.empty()) {
                 precise_contacts(PreciseFlow(net, *a, *d, triggers), ev, lim, unresolved_idx);
             } else {
-                unresolved_contacts(*a, ev, interval_z.data(), lim, unresolved_idx, &ssv);
+                unresolved_contacts(*a, ev, interval_z.data(), lim, unresolved_idx, &ssv, d->precise_M.get());
             }
             for (int32_t contact : unresolved_idx) {
                 ev.crossed[contact] = 0;
@@ -4134,7 +4133,7 @@ RunOutput run_core(
                                 root_diodes.push_back(a->ev_el[row]);
                         }
                         resolution.precise_z = &ev.precise_z;
-                        resolution.precise_dt = ev.precise_dt;
+                        resolution.precise_crossing = true;
                         resolution.root_diodes = &root_diodes;
                         if (idx.size() == 1 && idx.front() == ev.bracketed_guard && root_diodes.size() == 1)
                             resolution.contact_key = &a->key;

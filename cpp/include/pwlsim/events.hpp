@@ -23,7 +23,7 @@ struct ResolutionPolicy {
     const ConfigKey* contact_key = nullptr;    // incoming configuration of a bracketed single guard
     const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
     const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
-    double precise_dt = 0.0;               // the time resolution of a precise crossing
+    bool precise_crossing = false;         // precise_z is a located crossing (else a scheduled instant)
     bool allow_jump = false;
     bool exact = false;
     bool active = false;
@@ -42,7 +42,6 @@ struct EventCrossing {
     PairState precise_z;
     PairState precise_zlo;
     PairState field_z;      // binary64 stepping on tables from the exact stamps: the pair state at the crossing
-    double precise_dt = 0.0;    // the precise flow: the grid step of the located crossing
 };
 
 // A state of the precise flow (pair) with its guard values, their time derivatives, the summed absolute terms of
@@ -248,6 +247,7 @@ HumpResult interior_maximum(
 void unresolved_contacts(
     const Alg& alg, const EventCrossing& crossing,
     const double* start_z, double limit,
-    std::vector<int32_t>& out_indices, const std::vector<double>* state_scale = nullptr);
+    std::vector<int32_t>& out_indices, const std::vector<double>* state_scale = nullptr,
+    const PairMatrix* generator = nullptr);   // the pair generator of a configuration on tables from the exact stamps
 
 } // namespace pwlsim

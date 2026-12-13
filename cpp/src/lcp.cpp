@@ -166,10 +166,7 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
     ev.sign.assign(nd, 0);
     ev.level.assign(nd, N + 1);
     ev.exit.assign(nd, INF);
-    // the pair state carries a few units of PAIR_UNIT of its largest energy-coordinate component in every component
-    // (the step tables mix the components; pair_envelope), and every product adds PAIR_UNIT per term: the arithmetic
-    // band of a basic variable at Lie level k is 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z) (python:
-    // lcp._physical_verdicts)
+    // the bands of the pair state (python: lcp._physical_verdicts), below; envelope: pair_envelope
     PairState field = state;
     std::vector<double> envelope(N);
     pair_envelope(net, state.hi.data(), envelope.data());
@@ -189,9 +186,9 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
             ev.level[j] = 0;
         }
     }
-    // a pair product of a row with the state is accurate to PAIR_UNIT per term (both backends' unit); each Lie level
-    // adds one product with the generator; the root of the crossing is localized in binary64 time
-    const double unit = PAIR_UNIT;
+    // a root (a pair whose guard located the crossing), read through a candidate's own rows: at its threshold to
+    // LCP_ARITH_FACTOR N eps of its scale (the binary64 evaluation bound of the guard rows the location used)
+    const double root_error = LCP_ARITH_FACTOR * N * MACHINE_EPSILON;
     int32_t contact = -1;
     if (problem.contact_key && roots && roots->size() == 1) {
         const int32_t diode = roots->front(), sw = net.nsw + diode;
@@ -206,8 +203,12 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
         }
         if (common) contact = diode;
     }
-    // level 0: a pair whose basic variable is within its slope times the time resolution of the crossing (and its
-    // arithmetic band) reaches zero within the resolution of the instant and is decided by its derivatives
+    // level k: 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z) (the pair state carries a few units of PAIR_UNIT of its largest
+    // energy-coordinate component in every component, every product adds PAIR_UNIT per term); level 0 at a located
+    // crossing also the time resolution of the instant,
+    // min(|slope| time_tol, 1e-6 of the circuit's current / voltage scale), as for binary64 states: a pair that reaches
+    // its threshold within the timing tolerance of the crossing is decided at it by its derivatives (none at a scheduled
+    // instant, whose time is exact; python: lcp._physical_verdicts)
     auto read = [&](const PairState& f, const std::vector<double>& env, std::vector<double>& values,
                     std::vector<double>& scales) {
         values.assign(nd, 0.0);
@@ -244,11 +245,12 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
                 tied = true;
                 continue;
             }
-            // a root (a pair whose guard located the crossing) is at its threshold in every candidate to the resolution
-            // of that location, read through the candidate's own rows: tied at level 0 within 4 N eps of its scale
             const bool root = k == 0 && roots && std::find(roots->begin(), roots->end(), j) != roots->end();
-            double band = 4.0 * N * (root ? MACHINE_EPSILON : unit * (k + 1)) * scales[j];
-            if (k == 0 && more) band += std::abs(next_values[j]) * problem.precise_dt;
+            double band = (root ? root_error : 4.0 * N * PAIR_UNIT * (k + 1)) * scales[j];
+            if (k == 0 && more && problem.precise_crossing) {
+                const double cap = problem.viq ? 1e-6 * (key[net.nsw + j] ? problem.viq[1] : problem.viq[0]) : 0.0;
+                band += std::min(std::abs(next_values[j]) * problem.time_tol, cap);
+            }
             if (std::abs(values[j]) > band) {
                 ev.sign[j] = values[j] > 0 ? 1 : -1;
                 ev.level[j] = k;

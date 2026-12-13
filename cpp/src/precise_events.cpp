@@ -381,7 +381,6 @@ void PreciseScan::make_event(const PreciseGuardPoint& left, const PreciseGuardPo
     event.z = right.z.hi;
     event.precise_z = right.z;
     event.precise_zlo = left.z;
-    event.precise_dt = std::ldexp(flow_.dyn().h, -L_);      // the grid step of the located crossing
 }
 
 bool PreciseScan::maximum_can_cross(const PreciseGuardPoint& left, int32_t level,

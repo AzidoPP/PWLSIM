@@ -609,7 +609,7 @@ class Simulator:
             self.net.d_xq, self.scales.viq, self.timing.tolerance, z, key)
 
     def _resolve(self, z, key, forced=(), jump=False, precise_z=None, roots=(), contact_key=None, banded=(),
-                 field_z=None, precise_dt=0.0):
+                 field_z=None, precise_crossing=False):
         """the configuration at an instant: lcp.solve_instant (one complementarity solver); jump: the solver
         decides the state jumps (run start through the resolution policy, source steps through this argument)"""
         stats = self.instrument.stats.get('lcp')
@@ -621,7 +621,7 @@ class Simulator:
                                  exact=bool(getattr(self.resolution_policy, 'exact', False)), precise_z=precise_z, roots=roots,
                                  contact_key=contact_key, banded=banded, field_z=field_z,
                                  field_of=self._cache.field_generator, flow_of=self._decision_flow,
-                                 precise_dt=precise_dt)
+                                 precise_crossing=precise_crossing)
         return solve_instant(problem, z, key)
 
     def _decision_flow(self, a):

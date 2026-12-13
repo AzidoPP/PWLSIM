@@ -483,6 +483,9 @@ void precise_values(const FactoredPiece& piece, const double* coef, double c0, c
             magnitude += std::abs(r[c] * z[c]);
         }
         out[i] = value;
+        // the state's rounding reaches the value by eps |terms|: a sample is read in binary64 where that is at most 32 eps
+        // of the value (5 bits, the accuracy accepted for a binary64 sample and the trigger of the record's refined
+        // moments), on the pair trajectory beyond it (python: result._precise_values)
         if (magnitude > 32.0 * std::abs(value)) {
             index.push_back(i);
             refine.push_back(offsets[i]);

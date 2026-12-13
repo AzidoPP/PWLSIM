@@ -187,27 +187,30 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
     return sign, level, exit_
 
 
-def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, dt=0.0):
-    """Complementarity at a located physical crossing on its pair state (2, N): the pair rows and the pair field of
-    the configuration's generator from the exact stamps.  dt: the time resolution of the crossing (the grid step of
-    the precise flow, 0 at a scheduled instant): a pair whose basic variable is within its slope times dt of zero
-    (and its arithmetic band) reaches zero within the resolution of the instant and is decided by its derivatives."""
+def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_tolerance):
+    """Complementarity at a located physical crossing or a scheduled instant on its pair state (2, N): the pair rows
+    and the pair Lie fields of the configuration's generator from the exact stamps.  Bands:
+    - level k: 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z): the pair state carries a few units of PAIR_UNIT of its
+      largest energy-coordinate component in every component (the step tables mix the components;
+      precise.PreciseFlow.envelope), and every product adds PAIR_UNIT per term;
+    - level 0 at a located crossing also the time resolution of the instant, min(|C M z| time_tolerance, 1e-6 of the
+      circuit's current / voltage scale) as for binary64 states: a pair that reaches its threshold within the timing
+      tolerance of the crossing is decided at it by its derivatives, so that crossings closer than the event resolution
+      are one event in every precision setting (time_tolerance 0 at a scheduled instant: its time is exact, and a later
+      crossing is located by the next interval);
+    - a root (a pair whose guard located the crossing), read through a candidate's own rows: at its threshold to
+      LCP_ARITH_FACTOR N eps of its scale (the binary64 evaluation bound of the guard rows the location used).
+    A value inside its band at every level up to N rests on its threshold (sign 0)."""
     from .precise import PairRows
-
     nd, size, n = net.nd, z.shape[1], net.n
     sign = np.zeros(nd, dtype=int)
     level = np.zeros(nd, dtype=int)
     on = np.asarray(key[net.nsw:net.nsw + nd], dtype=bool)
     Ydi, Ydv = flow.Ydi, flow.Ydv
     rows = PairRows(np.where(on[:, None], Ydi[0], -Ydv[0]), np.where(on[:, None], Ydi[1], -Ydv[1]))
-    # the pair state carries a few units of PAIR_UNIT of its largest energy-coordinate component in every component
-    # (the step tables mix the components; precise.PreciseFlow.envelope), and every product adds PAIR_UNIT per term:
-    # the arithmetic band of a basic variable at Lie level k is 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z)
     field, envelope = z, flow.envelope(z[0])
-    epsilon = 4 * size * PAIR_UNIT
-    # a root (a pair whose guard located the crossing) is at its threshold in every candidate to the resolution of
-    # that location, read through the candidate's own rows: tied at level 0 within 4 N eps of its scale
-    root_error = 4 * size * MACHINE_EPSILON
+    root_error = LCP_ARITH_FACTOR * size * MACHINE_EPSILON
+    caps = np.where(on, viq[1], viq[0]) * 1e-6 if viq is not None else np.zeros(nd)
     for j in np.flatnonzero(on & (net.d_xq >= 0)):
         if z[0][net.d_xq[j]] > (CIRCUIT_SCALE_FLOOR * viq[2] if viq is not None else 0.0):
             sign[j] = 1
@@ -233,12 +236,13 @@ def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, dt=0.0):
             next_envelope[:n] = generator.abs @ envelope
             next_values = (rows @ next_field)[0]
             next_scales = rows.abs @ next_envelope
+        unit = 4 * size * PAIR_UNIT * (k + 1)
         for j in pending:
             if k == 0 and j == contact:
                 continue
-            band = (root_error if k == 0 and j in roots else epsilon * (k + 1)) * scales[j]
+            band = max(root_error if k == 0 and j in roots else 0.0, unit) * scales[j]
             if k == 0 and next_field is not None:
-                band += abs(next_values[j]) * dt
+                band += min(abs(next_values[j]) * time_tolerance, caps[j])
             if abs(values[j]) > band:
                 sign[j] = 1 if values[j] > 0 else -1
                 level[j] = k
@@ -248,7 +252,6 @@ def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, dt=0.0):
         values, scales = next_values, next_scales
     level[sign == 0] = size + 1
     return sign, level, np.full(nd, INF)
-
 
 def violated_pairs(rows, nsw, nd, charge_states, viq, time_tolerance, z, key):
     """indices of the pairs of configuration `key` violated at z (resolution 'instant')"""
@@ -343,10 +346,11 @@ class InstantProblem(object):
     at the resolution 'exact'."""
     __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
                  'exact', '_memo', 'precise_z', 'roots', 'contact_key', 'banded', 'field_z', 'field_of', 'flow_of',
-                 'precise_dt')
+                 'precise_crossing')
 
     def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False,
-                 precise_z=None, roots=(), contact_key=None, banded=(), field_z=None, field_of=None, flow_of=None, precise_dt=0.0):
+                 precise_z=None, roots=(), contact_key=None, banded=(), field_z=None, field_of=None, flow_of=None,
+                 precise_crossing=False):
         self.exact = exact
         self.lookup = lookup
         self.net = net
@@ -365,7 +369,7 @@ class InstantProblem(object):
         # generator from the exact stamps of a stiff configuration (None otherwise), whose Lie fields are read on it;
         # flow_of(a): the rows from the exact stamps of a configuration (config._Alg.precise_flow), for precise_z
         self.field_z, self.field_of, self.flow_of = field_z, field_of, flow_of
-        self.precise_dt = precise_dt
+        self.precise_crossing = precise_crossing    # precise_z is a located crossing (else a scheduled instant)
 
     def evaluate(self, key, z, resolution=None):
         """(status, a, z+, sign, level, exit) of configuration key at z.  status: ST_SINGULAR (a None), ST_JUMP (during
@@ -398,7 +402,8 @@ class InstantProblem(object):
         if nd:
             if self.precise_z is not None and zc is z:
                 sign, level, exit_ = _physical_verdicts(self.flow_of(a), self.precise_z, key, net, self.roots,
-                                                         self.viq, self.contact_key, self.precise_dt)
+                                                         self.viq, self.contact_key,
+                                                         self.time_tolerance if self.precise_crossing else 0.0)
                 if self.banded:
                     # these pairs keep the banded verdicts of the binary64 state
                     banded = list(self.banded)

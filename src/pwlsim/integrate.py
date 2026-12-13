@@ -501,7 +501,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     trajectory = None
     if getattr(d, 'precise', None) is not None:
         start = precise_start if precise_start is not None and np.array_equal(precise_start[0], z_a) else z_a
-        trajectory = d.precise.trajectory(start, a)
+        trajectory = d.precise.trajectory(start)
     if nev:
         CevT = Cev.T
         CabsT = Cabs.T
@@ -1962,7 +1962,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
             contact_key = (a.key if len(idx) == 1 and idx[0] == ev.bracketed_guard and
                            precise_z is ev.precise_z else None)
             key_new = ops.resolve(z, candidate, precise_z=precise_z, roots=roots, contact_key=contact_key,
-                                  precise_dt=getattr(ev, 'precise_dt', 0.0) if precise_z is ev.precise_z else 0.0)
+                                  precise_crossing=precise_z is ev.precise_z)
         # functions that cross at this event are actions of the event, not jumps of a sensed value
         armed = ev.armed & ~ev.crossed
         key_new, sensed, _ = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, (armed, floor),

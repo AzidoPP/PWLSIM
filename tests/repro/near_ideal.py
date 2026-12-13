@@ -153,9 +153,65 @@ def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7)):
             print('floquet %-6s R %.0e: mu_max - mu(0) - b R = %+.1e (mu(0) %.13f)' % (be, R, mu(R, be) - m0 - b * R, m0))
 
 
+def _sequence(result):
+    return [(e['kind'], tuple(sorted(tuple(c[:3]) for c in e.get('changes', ())))) for e in result.events]
+
+
+def _perturbed(label, make, t_end, x0, be, count=4, factor=4.0):
+    """The switching sequence of a run from x0 against runs from x0 moved by `factor` times the error the run reports
+    (info['stiffness'], relative per base step) in every state, with random signs: the discrete outcome must not hang
+    on noise at the level of the arithmetic's own error."""
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        base = make().transient(t_end, x0=x0, nsamp=4)
+        sigma = base.info['stiffness']
+        ref = _sequence(base)
+        rng = np.random.default_rng(1213)
+        floor = 1e-3 * max(abs(v) for v in x0.values()) if x0 else 0.0
+        changed = 0
+        for _ in range(count):
+            moved = {k: v + factor * sigma * max(abs(v), floor) * rng.choice((-1.0, 1.0)) for k, v in x0.items()}
+            changed += _sequence(make().transient(t_end, x0=moved, nsamp=4)) != ref
+    print('noise %-6s %-26s %3d events, start moved by %g x %.1e: %d of %d sequences differ'
+          % (be, label, len(ref), factor, sigma, changed, count))
+    return changed
+
+
+def noise(rs=(0.0, 1e-2, 1e-4, 1e-6, 1e-7, 1e-8)):
+    """Discrete outcomes against starts moved by a few units of the reported error: the near-ideal circuits of this
+    file and of tests/core/test_near_ideal_finite, and the P1 doubler orbit (start from its steady state) at the ESR
+    values of the P1 table, both backends."""
+    from tests.regression import test_solver as t
+    d = t.FX.load('doubler_jump_0p4171')
+    cases = [('share2d %g' % r, circuits.share2d(r)) for r in (1e-6, 1e-9, 1e-12)]
+    cases += [('pump 1e-9', circuits.pump(1e-9)), ('three_diode_loop 1e-9', circuits.three_diode_loop(1e-9))]
+    failed = 0
+    for be in BACKENDS:
+        for label, (elements, gates, period) in cases:
+            def make(e=elements, g=gates, p=period):
+                return P.Simulator(mp_reference.to_pwlsim(P, e), p, g, backend=be)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                x0 = make().transient(period, nsamp=2).state('start')
+            failed += _perturbed(label, make, period, x0, be)
+        for R in rs:
+            e = t.with_esr(d, 'C1', R) if R > 0 else d
+
+            def make(e=e):
+                return P.Simulator(t.FX.load_circuit(e['circuit'], P), e['T'], t.FX.load_gates(e['gates']),
+                                   h=e['h'], backend=be, **dict(e['kw']))
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                x0 = make().steady_state(tol=1e-9).state('start')
+            failed += _perturbed('P1 R %.0e' % R, make, e['T'], x0, be)
+    print('noise: %d perturbed runs changed their switching sequence' % failed)
+    return failed
+
+
 CASES = dict(sweep=sweep, small_resistor=small_resistor, short_clamp=short_clamp, pump=pump, threshold=threshold,
-             clamp=clamp, floquet=floquet)
+             clamp=clamp, floquet=floquet, noise=noise)
 
 if __name__ == '__main__':
-    for name in sys.argv[1:] or ('sweep', 'small_resistor', 'short_clamp', 'pump', 'threshold', 'clamp', 'floquet'):
+    for name in sys.argv[1:] or ('sweep', 'small_resistor', 'short_clamp', 'pump', 'threshold', 'clamp', 'floquet',
+                                 'noise'):
         CASES[name]()

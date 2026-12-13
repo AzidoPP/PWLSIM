@@ -1166,6 +1166,23 @@ int32_t pwl_test_lookup_config(
     });
 }
 
+int32_t pwl_test_certified_solve(PwlEngineHandle* eng, const int32_t* key, int32_t key_len, const double* G,
+                                 const double* rhs, int32_t m, double* out_W, double* out_rcond, int32_t* out_ok) {
+    return wrap_eng(eng, [&]() -> int32_t {
+        pwlsim::ConfigKey ck;
+        if (key && key_len > 0) ck.vals.assign(key, key + key_len);
+        const int32_t dim = eng->net->dim;
+        pwlsim::Matrix output;
+        double rcond = 0.0;
+        const bool ok = pwlsim::certified_solve(*eng->net, ck, mat_from_raw(G, dim, dim), mat_from_raw(rhs, dim, m),
+                                                output, rcond);
+        *out_ok = ok ? 1 : 0;
+        *out_rcond = ok ? rcond : 0.0;
+        if (ok) std::copy(output.data.begin(), output.data.end(), out_W);
+        return PWL_STATUS_OK;
+    });
+}
+
 // circulating registers (python DiscreteNet.circulating): state indices and zero-separated labels, held as conserved
 // quantities in a periodic steady state; call after pwl_engine_set_conservation_graph
 int32_t pwl_engine_set_held_registers(PwlEngineHandle* eng, int32_t count, const int32_t* x, const char* names_z) {
