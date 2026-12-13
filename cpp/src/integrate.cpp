@@ -3942,10 +3942,19 @@ RunOutput run_core(
                         if (std::abs(dg) > 1e-12 * sc) corner = false;
                     }
                     if (corner) {
+                        // the pair endpoint of a precise interval takes the re-anchored generator states too (exact
+                        // binary64 values), so that the decision and the next interval start from it
+                        const bool pair = !interval_state.precise_endpoint.empty() && interval_state.rounded_endpoint == z;
                         for (const auto& g : srcs->gens) {
                             for (int32_t i = 0; i < g.dim; ++i) {
-                                z[g.offset + i] = zr[g.offset + i];
-                                run_state.increments[g.offset + i] = z[g.offset + i] - z_start[g.offset + i];
+                                const int32_t q = g.offset + i;
+                                z[q] = zr[q];
+                                run_state.increments[q] = z[q] - z_start[q];
+                                if (pair) {
+                                    interval_state.precise_endpoint.hi[q] = z[q];
+                                    interval_state.precise_endpoint.lo[q] = 0.0;
+                                    interval_state.rounded_endpoint[q] = z[q];
+                                }
                             }
                         }
                     }
