@@ -267,7 +267,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     error is eps |M|_1 h, or the current criterion of (4) where larger, and the warning names `precision='required'`
     when it exceeds `_RTOL_G` (event times and the switching sequence may then be wrong).
   - `'full'`: the precise flow wherever eps |M|_1 h exceeds `_RTOL_G`, tables from the exact stamps everywhere else
-    (a reference for the decisions of `'required'`).
+    (a reference for the decisions of `'required'`: the same switching sequences on the frozen fixtures,
+    tests/core/test_precision_setting.py).
 - `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used, the
   largest over the configurations propagated, at least eps (the rounding of a binary64 state): eps + eps |M|_1 h or
   the structural error for binary64 tables, eps + `PAIR_UNIT` |M|_1 h for tables from the exact stamps, eps +
@@ -276,9 +277,14 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   of held conserved quantities) is the largest rounding rate of the configurations propagated times the span of the
   run: eps |lambda|max for binary64 tables (the doubling chain's rounding of a conserved quantity), the error per base
   step over h otherwise.
-- The precise flow carries the state as a pair (hi, lo) of binary64 words between intervals, with the same pair
-  operations on both backends (products exact by fused multiply-add in C++, by Dekker's split in Python; sums by
-  two-sums): steps on the pair step tables of levels 0 .. s + 2, each Pi (I + E) Pi - I (projected when first
+- The precise flow carries the state as a pair (hi, lo) of binary64 words between intervals.  Both backends perform
+  the same pair operations in the same order (products exact by fused multiply-add in C++, by Dekker's split in Python;
+  the accurate pair sum; a row times a vector as the running sum of the exact products with the two-sum error of every
+  step; tests/core/test_pair_arithmetic.py compares them bit for bit); their binary64 inputs from the reduction (the
+  reduced equations, the constraint normals and projector of a constrained configuration) and the base step (from the
+  eigenvalues) are each backend's own results and can differ by rounding.  PAIR_UNIT bounds the relative error of each
+  elementary pair operation (pwlsim.precise: the sum 3 u^2, products 7 u^2 and 1.5 u^2, quotients 3.5 u^2 and
+  4.5 u^2, u = 2^-53).  Steps on the pair step tables of levels 0 .. s + 2, each Pi (I + E) Pi - I (projected when first
   used; the stepped state on the constraint manifold), and inside a tile of the Taylor level (|M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) the Taylor
   series of the generator (16 terms; the rest is below `PAIR_UNIT`).  The first block of an interval is read at the
   ends of tiles doubling away from the opening, from the opening state; a tile whose end has crossed, or whose
@@ -290,18 +296,28 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   the banded verdicts of the binary64 state): Lie levels in pair arithmetic, the band 4 N `PAIR_UNIT` (k + 1) |row|
   |M|^k e(z) at level k, where e(z) is the pair state's spread (every energy-weighted state a few units of `PAIR_UNIT`
   of the largest energy-coordinate component sqrt(w_k) |z_k| over its own sqrt(w_i): the step tables mix the
-  components); at level 0 also the basic variable's slope times the grid step (a pair that reaches zero within the
-  resolution of the crossing is decided by its derivatives), and for the pairs whose guards located the crossing 4 N eps
-  of its scale.  A guard read from a pair state carries N `PAIR_UNIT` max(1, |M|_1 h, L) |row| e(z) (current-guard
-  arming, interior maxima, contacts).  Each recorded interval carries its local propagation time so its charge and
+  components); at level 0 of a located crossing also min(|slope| tol_t, 1e-6 of the circuit's current / voltage
+  scale), the time resolution of the binary64 verdicts (crossings closer than the timing tolerance are one event in
+  every precision setting; none at a scheduled instant, whose time is exact), and for the pairs whose guards located
+  the crossing `LCP_ARITH_FACTOR` N eps of its scale (the binary64 evaluation bound of the guard rows the location
+  used).  A guard read from a pair state carries N `PAIR_UNIT` max(1, |M|_1 h, L) |row| e(z) (current-guard arming,
+  interior maxima, contacts).  These bands are not derived from the error the engine reports for the pair state,
+  `PAIR_UNIT` (|M|_1 h + 1) per base step: that error bound read componentwise, (|row| e(z)) times it, is far wider
+  than the error of a current read through the rows of a small resistance, and as a band it decided a near-ideal
+  diode at a gate edge 1.9e-12 V away from the 50-digit reference (`STATUS.md`, verdict bands).
   energy can be integrated even when its endpoints round to the same absolute time; the diode audit reads the
   physical current and blocking voltage of a precise piece on its pair trajectory.  Cost per interval: one product for
   the opening's tile ends (s + 3 of them), one per base step, one per level of a crossing's descent to the Taylor
   level, and one Taylor series (16 products) per resolved tile.
 - A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
-  The 40-digit decimal (Python) / __float128 (C++) solve certifies full rank if the infinity norm of the inverse residual, including
-  the uncertainty of the stored conductance coefficients, is below one. An exact loop of voltage equations
-  or a matrix without a certified inverse goes through the configured singular-network handling.
+  `precise.certified_solve` (C++ `certified_solve`, the same operations) inverts the physical matrix (the stamp sums and
+  their low words, scaled by powers of two) in pair arithmetic and certifies full rank when every row sum of a bound of
+  I - A X (the pair residual, the componentwise bound of the pair product, the uncertainty of the stored conductance
+  coefficients) is below 1/2 (the bound's own binary64 rounding keeps the true sums below one); the solution is refined
+  with exactly computed residuals (correctly rounded exact sums of the split products) until every correction is within
+  `PAIR_UNIT` of its column's largest entry (at most 8 refinements); the same decision and solution on both backends (tests/core/
+  test_pair_arithmetic.py: a resistance of 1e-12 .. 1e-40 ohm between two capacitor nodes).  An exact loop of voltage
+  equations or a matrix without a certified inverse goes through the configured singular-network handling.
 
 - For a conducting diode in an interval of the precise flow, `near_ideal=True` arms its current zero
   crossing when the forward current exceeds arithmetic uncertainty. Setting `sim.near_ideal=False`
