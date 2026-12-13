@@ -18,7 +18,6 @@
 #include <map>
 #include <mutex>
 #include <numeric>
-#include <optional>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -903,11 +902,11 @@ static std::pair<double, bool> propagate_interval(
         }
         const double* cap_ptr = has_evcap ? ws.evcap.data() : nullptr;
 
-        std::optional<PreciseFlow> precise_flow;
+        const PreciseFlow* precise_flow = nullptr;
         PairState precise_origin, precise_opening;
         if constexpr (precise) {
             // the precise flow: the pair state handed over by the previous interval, or the binary64 start
-            precise_flow.emplace(net, a, d, triggers);
+            precise_flow = &precise_flow_of(net, a, d, triggers);
             precise_origin = interval_state.precise_endpoint.empty() ? PairState(z_a.data(), N)
                                                                      : interval_state.precise_endpoint;
             precise_opening = precise_origin;
@@ -1632,7 +1631,7 @@ static std::pair<double, bool> propagate_interval(
     } else if constexpr (precise) {
         // the precise flow without guards: pair steps, whole steps beyond the sampled ones by doublings of the base
         // step; the sensitivity in binary64 on the high words of the same tables
-        PreciseFlow flow(net, a, d, triggers);
+        const PreciseFlow& flow = precise_flow_of(net, a, d, triggers);
         PairState initial = interval_state.precise_endpoint.empty() ? PairState(z_a.data(), N)
                                                                     : interval_state.precise_endpoint;
         PairState z = initial;
@@ -1653,7 +1652,7 @@ static std::pair<double, bool> propagate_interval(
                 if (!(count & 1)) continue;
                 const auto power = d.pair_power(b);
                 pair_step(*power, z);
-                if (Jz) apply_E_top_jac(bl, n, N, power->hi.ptr(), *Jz);
+                if (Jz) apply_E_top_jac(bl, n, N, power->rows.hi.ptr(), *Jz);
             }
         }
         ksteps = K;
@@ -3758,7 +3757,7 @@ RunOutput run_core(
             std::vector<double> ssv;
             scales.state_scale_vector(net, ssv);
             if (!ev.precise_z.empty()) {
-                precise_contacts(PreciseFlow(net, *a, *d, triggers), ev, lim, unresolved_idx);
+                precise_contacts(precise_flow_of(net, *a, *d, triggers), ev, lim, unresolved_idx);
             } else {
                 unresolved_contacts(*a, ev, interval_z.data(), lim, unresolved_idx, &ssv, d->precise_M.get());
             }
@@ -4138,11 +4137,14 @@ RunOutput run_core(
                         if (idx.size() == 1 && idx.front() == ev.bracketed_guard && root_diodes.size() == 1)
                             resolution.contact_key = &a->key;
                         key_new = resolve_configuration(net, cache, resolution, tol_t, viq, z.data(), scheduled);
-                    } else {
+                    } else if (!ev.field_z.empty()) {
                         // the Lie fields of the crossing's stiff candidates on the pair state of the crossing
                         auto resolution = interval_state.resolution;
-                        if (!ev.field_z.empty()) resolution.field_z = &ev.field_z;
+                        resolution.field_z = &ev.field_z;
                         key_new = resolve_configuration(net, cache, resolution, tol_t, viq, z.data(), scheduled);
+                    } else {
+                        key_new = resolve_configuration(net, cache, interval_state.resolution, tol_t, viq, z.data(),
+                                                        scheduled);
                     }
                 }
 
@@ -4494,17 +4496,20 @@ RunOutput run_core(
                 // voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a
                 // constraint projected in binary64: both keep the banded verdicts of the binary64 state (python:
                 // apply_instant).
-                auto resolution = interval_state.resolution;
-                std::vector<int32_t> blocking;
-                for (int32_t j = 0; j < net.nd; ++j)
-                    if (!key[net.nsw + j] || !net.d_ni[j]) blocking.push_back(j);
+                const double* viq_ptr = scales.has_viq ? scales.viq.data() : nullptr;
                 if (!interval_state.precise_endpoint.empty() && interval_state.rounded_endpoint == z) {
+                    auto resolution = interval_state.resolution;
+                    std::vector<int32_t> blocking;
+                    for (int32_t j = 0; j < net.nd; ++j)
+                        if (!key[net.nsw + j] || !net.d_ni[j]) blocking.push_back(j);
                     resolution.precise_z = &interval_state.precise_endpoint;
                     resolution.banded_pairs = &blocking;
+                    key_new = resolve_configuration(net, cache, resolution, tol_t, viq_ptr, z.data(),
+                                                    make_scheduled_key(net, key, gv.data()));
+                } else {
+                    key_new = resolve_configuration(net, cache, interval_state.resolution, tol_t, viq_ptr, z.data(),
+                                                    make_scheduled_key(net, key, gv.data()));
                 }
-                key_new = resolve_configuration(net, cache, resolution, tol_t,
-                                                scales.has_viq ? scales.viq.data() : nullptr, z.data(),
-                                                make_scheduled_key(net, key, gv.data()));
             } catch (const PwlException& e) {
                 // the configuration the edges of this instant need is singular: the message names the instant
                 if (e.info.status != PWL_ERR_SINGULAR) throw;

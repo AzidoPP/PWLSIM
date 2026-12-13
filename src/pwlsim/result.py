@@ -14,7 +14,7 @@ from .constants import INF, FOURIER_RELATIVE_TOLERANCE, NEAR_IDEAL_NOISE_FACTOR,
 from .errors import PWLError
 from .kernels import near_ideal_knee
 from .kernels import dyadic_bits, expm_e, project_propagator
-from .precise import pair_decimal
+from .precise import PairArray
 from .config import ConfigurationView, _Dyn, fill_chunk_powers
 
 
@@ -58,7 +58,7 @@ def _cancels(piece, algebraic, coefficients, constant, column):
 
 def _precise_extrema(piece, algebraic, coefficients, constant, column, spectra):
     """Local mesh and stationary points of the physical finite-resistance flow."""
-    observe, curved = piece.precise_observer(coefficients, constant, column, algebraic)
+    observe, observe_many, curved = piece.precise_observer(coefficients, constant, column, algebraic)
     duration = piece._duration()
     left = 0.
     value, slope = observe(left)
@@ -68,8 +68,9 @@ def _precise_extrema(piece, algebraic, coefficients, constant, column, spectra):
         return
     if piece.aid not in spectra:
         spectra[piece.aid] = np.linalg.eigvals(algebraic.A)
-    for right in _extrema_mesh(duration, spectra[piece.aid])[1:]:
-        value, next_slope = observe(right)
+    mesh = _extrema_mesh(duration, spectra[piece.aid])[1:]
+    values, slopes = observe_many(mesh)         # the mesh points read together (each as observe reads it)
+    for right, value, next_slope in zip(mesh, values.tolist(), slopes.tolist()):
         if (slope < 0 < next_slope) or (slope > 0 > next_slope):
             # The first extremum can be many orders of magnitude earlier
             # than the closing time. Resolve its local bracket to adjacent floats.
@@ -196,6 +197,9 @@ class Result(object):
         # the configurations of the pieces; a sliding piece's entry carries the outputs of both configurations
         self._algs = ChainMap(sliding_algs, circuit.configurations) if sliding_algs else circuit.configurations
         no = layout.output_count
+        # the totals of a record with pieces on tables from the exact stamps are computed when first asked for (their
+        # second moments are pair Gramians of the pieces, worth building only for a mean square or a power)
+        lazy = lazy or any(getattr(p, '_precise_flow', None) is not None for p in self.pieces)
         if not lazy:
             I1 = np.zeros(no)
             I2 = np.zeros(no)
@@ -336,7 +340,7 @@ class Result(object):
         s = 0.0
         for p in self.pieces:
             if hasattr(p, '_precise_outputs'):
-                r = p.precise_decimal_row(c, c0, ic)
+                r = p.precise_pair_row(c, c0, ic)
             else:
                 r = c @ self._algs[p.aid].Y
                 r[ic] += c0
@@ -358,7 +362,7 @@ class Result(object):
         for p in self.pieces:
             Y = self._algs[p.aid].Y
             if hasattr(p, '_precise_outputs'):
-                ra, rb = p.precise_decimal_row(ca, a0, ic), p.precise_decimal_row(cb, b0, ic)
+                ra, rb = p.precise_pair_row(ca, a0, ic), p.precise_pair_row(cb, b0, ic)
             else:
                 ra = ca @ Y
                 ra[ic] += a0
@@ -827,7 +831,7 @@ class Result(object):
         sampled = {}
 
         def physical(p, a, on, durations):
-            flow = p._precise_flow
+            flow = p.exact_flow()
             rows = np.where(on[None, :, None], flow.Ydi, flow.Ydv)
             return p.precise_samples(rows, a, durations)
 
@@ -851,7 +855,7 @@ class Result(object):
                     continue
                 on = onall & ~sel             # reverse charge: diodes without stored charge only
                 if share is None:
-                    q = p.lin(pair_decimal(precise.Ydi) if precise is not None else a.Ydi)
+                    q = p.lin(PairArray(*p.exact_flow().Ydi) if precise is not None else a.Ydi)
                 else:
                     q = (p.wq * share) @ (p.Zq @ a.Ydi.T)
                 rev = rev + np.where(on, np.maximum(-q, 0.0), 0.0)

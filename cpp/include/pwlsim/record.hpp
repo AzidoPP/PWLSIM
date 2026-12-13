@@ -59,14 +59,18 @@ public:
     mutable std::weak_ptr<const Dyn> dyn_weak;     // the cache's propagator, while the cache keeps it
     double ta = 0.0;
     double tb = 0.0;
+    // a piece of a configuration on tables from the exact stamps: its pair ends, local duration, the generator and
+    // output rows from the exact stamps, and its moments in pair arithmetic (pair_mean, pair_gramian; built on first
+    // use; python: record._FactoredPiece, the same operations)
     struct PreciseRecord {
         double duration;
         int32_t top;                        // the Taylor level of the pair tables
         PairState start_pair, end_pair;     // the pair states at the ends (end: empty where read on the trajectory)
-        std::vector<qreal> start, end;      // the same as extended scalars (exact; the moments)
-        std::shared_ptr<const PairMatrix> pair_M;   // the generator from the exact stamps
-        std::shared_ptr<const QMatrix> M, Y;        // generator and output rows as extended scalars (exact)
-        QMatrix gramian;
+        std::shared_ptr<const PairOperator> pair_M;   // the generator from the exact stamps
+        std::shared_ptr<const PairMatrix> Y;          // the output rows from the exact stamps
+        PairState mean;             // pair_mean over the piece
+        PairMatrix gramian;         // pair_gramian over the piece
+        std::vector<int32_t> active;    // the states whose generator rows are not zero
         bool extended = false;      // the state of the piece was carried as a pair (the precise flow)
     };
     std::unique_ptr<PreciseRecord> precise;
@@ -74,15 +78,15 @@ public:
     public:
         explicit PreciseSampler(const FactoredPiece& piece) : piece_(piece) {}
         // Local offset from the opening. The state is valid until the next call.
-        const std::vector<qreal>& state(double offset);
+        const PairState& state(double offset);
 
     private:
         const FactoredPiece& piece_;
         std::shared_ptr<const Dyn> cached_;
-        std::vector<PairMatrix> restored_, powers_;
+        std::vector<PairOperator> restored_, powers_;
         ManifoldMap map_;
         bool ready_ = false, cached_power_ = false;
-        std::vector<qreal> opening_, sample_;
+        PairState opening_, sample_;
         // the projected start, the states after the leading dyadic steps of the last offset read (adjacent offsets
         // share them) and the Taylor terms of the last tile read (python: record._precise_sampler)
         PairState base_;
@@ -91,7 +95,8 @@ public:
         size_t tile_length_ = 0;
         bool tile_valid_ = false;
     };
-    std::vector<qreal> precise_row(const double* coef, double c0) const;
+    // the pair row of an output expression on the output rows from the exact stamps (python: PreciseFlow.output_row)
+    PairState precise_row(const double* coef, double c0) const;
     double precise_boundary(const double* coef, double c0, bool at_end) const;
     void precise_samples(const double* coef, double c0, const double* offsets, int32_t count, double* out) const;
     double precise_expression(const double* coef, double c0, double dt) const;
@@ -172,8 +177,8 @@ private:
 
     const Matrix& ensure_inc_flow_locked() const;
     const IncrementMoments& ensure_basis_locked() const;
-    double precise_integral(const qreal* row, double dt) const;
-    double precise_product(const qreal* a, const qreal* b) const;
+    double precise_integral(const PairState& row, double dt) const;
+    double precise_product(const PairState& a, const PairState& b) const;
     const QMatrix& ensure_qflow_locked() const;
     const std::vector<qreal>& ensure_refined_mean_locked() const;
     std::shared_ptr<const RotatedEntry> get_rotated_entry_locked(const double* obs_row, int32_t k, bool refined) const;

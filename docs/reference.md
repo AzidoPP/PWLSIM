@@ -250,7 +250,9 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     arithmetic (two binary64 words, error-free transformations, unit `PAIR_UNIT` = 2^-103: Gaussian elimination with
     power-of-two equilibration), its exponential levels 0 .. s + 2 in pair arithmetic rounded once per level (finer
     levels in binary64: there the generator's rounding contributes eps |M| h 2^-l <= eps / 16 per use), binary64
-    stepping; moments of its recorded pieces from that generator; samples, values and peaks from the binary64 states
+    stepping; moments of its recorded pieces from that generator in pair arithmetic (the means of the state and of its
+    outer product over the piece from its pair start, `precise.pair_mean` / `pair_gramian`: Taylor terms on a step of
+    norm 1/4, then equal halves joined; the same operations on both backends); samples, values and peaks from the binary64 states
     and the output rows of that generator where the output does not cancel (|terms| <= 32 |value|), on the pair
     trajectory from the piece's start where it does.  At a state event of such a configuration the instantaneous
     solver reads the Lie derivatives of a stiff candidate (eps |M|_1 h above `_RTOL_G` with its own base step, decided
@@ -278,8 +280,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   run: eps |lambda|max for binary64 tables (the doubling chain's rounding of a conserved quantity), the error per base
   step over h otherwise.
 - The precise flow carries the state as a pair (hi, lo) of binary64 words between intervals.  Both backends perform
-  the same pair operations in the same order (products exact by fused multiply-add in C++, by Dekker's split in Python;
-  the accurate pair sum; a row times a vector as the running sum of the exact products with the two-sum error of every
+  the same pair operations in the same order (products exact by Dekker's algorithm on Veltkamp's split, no fused
+  multiply-add, so that every build gives the same values; the accurate pair sum; a row times a vector as the running sum of the exact products with the two-sum error of every
   step; tests/core/test_pair_arithmetic.py compares them bit for bit); their binary64 inputs from the reduction (the
   reduced equations, the constraint normals and projector of a constrained configuration) and the base step (from the
   eigenvalues) are each backend's own results and can differ by rounding.  PAIR_UNIT bounds the relative error of each

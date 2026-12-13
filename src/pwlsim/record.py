@@ -3,7 +3,8 @@ from decimal import Decimal, localcontext
 import math
 import numpy as np
 from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON
-from .precise import pair_state
+from .precise import (PairArray, PreciseFlow, exact_product, pair_gramian, pair_matmul, pair_mean, pair_mul,
+                      pair_row_dots, pair_rows_of, pair_state, pair_times)
 from .kernels import (balanced_flow, centered_gramian_chain, expm_e, gramian_chain, increment_flow,
                       increment_moments, refined_increment_mean)
 
@@ -139,7 +140,7 @@ def observable_coordinates(flow, output):
 class _FactoredPiece(_Piece):
     """Moments of a continuous interval in coordinates centered at its initial state."""
     __slots__ = ('_active', '_scale', '_flow', '_flow_norm', '_moments', '_storage_rows', '_matrix', '_refined_mean',
-                 '_balanced', '_precise_start', '_precise_end', '_precise_gramian', '_local_duration',
+                 '_balanced', '_precise_start', '_precise_end', '_precise_gramian', '_precise_mean', '_local_duration',
                  '_precise_flow', '_precise_extended')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
@@ -157,24 +158,23 @@ class _FactoredPiece(_Piece):
         return getattr(self, '_local_duration', self.tb - self.ta)
 
     def bind_precise(self, flow):
-        """Keep the generator from the exact stamps shared by intervals in the same recorded configuration."""
+        """The rows from the exact stamps of the piece's configuration: a precise.PreciseFlow shared by the pieces of the
+        configuration, or a callable returning it (resolved at the piece's first query in pair arithmetic)."""
         self._precise_flow = flow
+
+    def exact_flow(self):
+        flow = self._precise_flow
+        if not isinstance(flow, PreciseFlow):
+            flow = self._precise_flow = flow()
+        return flow
 
     @property
     def _precise_outputs(self):
-        """Output rows of the generator from the exact stamps in decimals (pieces of precise configurations)."""
-        flow = getattr(self, '_precise_flow', None)
-        if flow is None:
+        """Output rows of the generator from the exact stamps (a PairArray; pieces of precise configurations)."""
+        if getattr(self, '_precise_flow', None) is None:
             raise AttributeError('_precise_outputs')
-        return flow.decimal_rows()[1]
-
-    def _start_decimal(self):
-        """The start state in decimals: the pair start of a piece of a precise configuration, else za."""
-        start = getattr(self, '_precise_start', None)
-        if start is not None:
-            from .precise import pair_decimal
-            return pair_decimal(start)
-        return np.vectorize(Decimal.from_float, otypes=[object])(self.za)
+        Y = self.exact_flow().rows[1]
+        return PairArray(Y[0], Y[1])
 
     def _observe(self, rows):
         dynamic = rows[..., self._active] * self._scale
@@ -215,16 +215,8 @@ class _FactoredPiece(_Piece):
         # correlated coordinates have been subtracted.
         flow = decimal(self._increment())
         scale = decimal(self._scale)
-        initial = self._start_decimal()
+        initial = decimal(self.za)
         count = len(self._active)
-        precise = getattr(self, '_precise_flow', None)
-        if precise is not None:
-            matrix = precise.decimal_rows()[0]
-            block = matrix[self._active]
-            flow[:count, :count] = block[:, self._active] * scale / scale[:, None]
-            flow[:count, count] = (block @ initial) / scale
-            flow[:count, count + 1] = Decimal(0)
-            return flow
         for index, lump in enumerate(self._active):
             numerator, mass = self._storage_rows.get(lump, (self._matrix[lump], 1.0))
             row = decimal(numerator)
@@ -234,34 +226,36 @@ class _FactoredPiece(_Piece):
             flow[index, count + 1] = Decimal(0)
         return flow
 
+    def _mean(self, duration):
+        """Mean of the pair state over [0, duration] from the pair start (precise.pair_mean; kept for the piece's own
+        duration)."""
+        full = duration == self._duration()
+        mean = getattr(self, '_precise_mean', None) if full else None
+        if mean is None:
+            start = self._precise_start
+            mean = pair_mean(self.exact_flow().rows[0], (start[0], start[1]), duration)
+            if full:
+                self._precise_mean = mean
+        return mean
+
     def _precise_linear(self, rows, duration):
-        decimal = np.vectorize(Decimal.from_float, otypes=[object])
-        with localcontext() as precision:
-            precision.prec = 40
-            full = duration == self._duration()
-            mean = self._refined_mean if full else None
-            if mean is None:
-                mean = refined_increment_mean(self._decimal_flow(decimal), duration)
-                if full:
-                    self._refined_mean = mean
-            qrows = rows if rows.dtype == object else decimal(rows)
-            coeff = qrows[..., self._active] * decimal(self._scale)
-            avg = qrows @ self._start_decimal() + coeff @ mean[:-2]
-            return np.asarray(avg * Decimal.from_float(duration), dtype=float)
+        """Integrals over [0, duration] of rows (a PairArray, or binary64 rows) on the pair trajectory: each row at the
+        pair mean times the duration, in pair arithmetic (C++ FactoredPiece::precise_integral)."""
+        mean = self._mean(duration)
+        dots = pair_row_dots(pair_rows_of(rows), (mean[0][None, :], mean[1][None, :]))
+        return pair_times(dots, duration)[0]
 
     def precise_row(self, coefficients, constant, column):
         """The pair row (2, N) of an output expression on the generator from the exact stamps."""
-        return self._precise_flow.output_row(coefficients, constant, column)
+        return self.exact_flow().output_row(coefficients, constant, column)
 
-    def precise_decimal_row(self, coefficients, constant, column):
-        """The row of an output expression on the generator from the exact stamps, in decimals (moments)."""
-        from .precise import pair_decimal
-        return pair_decimal(self.precise_row(coefficients, constant, column))
+    def precise_pair_row(self, coefficients, constant, column):
+        """The same row as a PairArray (the record's moments)."""
+        row = self.precise_row(coefficients, constant, column)
+        return PairArray(row[0], row[1])
 
     def precise_expression(self, coefficients, constant, column, duration):
-        from .precise import pair_decimal
-        row = pair_decimal(self.precise_row(coefficients, constant, column))
-        return self._precise_linear(row[None], duration)[0]
+        return self._precise_linear(self.precise_pair_row(coefficients, constant, column), duration)[0]
 
     def precise_values(self, coefficients, constant, column, algebraic, durations):
         """Observe an output on the pair trajectory before rounding (nearly equal node voltages of a small
@@ -272,17 +266,15 @@ class _FactoredPiece(_Piece):
     def precise_samples(self, rows, algebraic, durations):
         """Observe pair output rows (2, m, N) on the pair trajectory at the local times durations: (len, m)."""
         from .precise import PairRows
-        state = self._precise_sampler(algebraic)
-        reader = PairRows(rows[0], rows[1])
-        values = np.empty((len(durations), rows.shape[1]))
-        for i, dt in enumerate(durations):
-            values[i] = (reader @ state(dt))[0]
-        return values
+        if not len(durations):
+            return np.empty((0, rows.shape[1]))
+        return (PairRows(rows[0], rows[1]) @ self._precise_states(algebraic, durations))[0].T
 
     def precise_observer(self, coefficients, constant, column, algebraic):
-        """Value and local time derivative of an output at one pair state."""
-        from .precise import PairRows, pair_matmul
-        flow = self._precise_flow
+        """Value and local time derivative of an output at one pair state (observe), at many (observe_many: the values
+        and derivatives as arrays, bit for bit those of observe)."""
+        from .precise import PairRows
+        flow = self.exact_flow()
         state = self._precise_sampler(algebraic)
         row = self.precise_row(coefficients, constant, column)
         n = flow.state_count
@@ -297,13 +289,85 @@ class _FactoredPiece(_Piece):
             values = (reader @ state(dt))[0]
             return float(values[0]), float(values[1])
 
-        return observe, curved
+        def observe_many(durations):
+            values = (reader @ self._precise_states(algebraic, durations))[0]
+            return values[0], values[1]
+
+        return observe, observe_many, curved
+
+    def _precise_states(self, algebraic, durations):
+        """The pair states (2, N, len) at many local times, each by the steps, series and sums of _precise_sampler
+        (bit for bit), every table step, series term and sum taken for all the times that need it in one pair product:
+        the times share the states of their leading bits, the prefixes are stepped depth by depth, one product per
+        level and depth; the Taylor tiles of the times below the Taylor level are expanded together and each time's
+        point of its tile summed (precise._Trajectory.combine of each)."""
+        flow = self.exact_flow()
+        flow.ensure_tables(self.h)
+        full = self._duration()
+        end = getattr(self, '_precise_end', None)
+        out = np.empty((2, flow.size, len(durations)))
+        trajectory = None
+        leaves = []                       # (index, levels of the leading bits, fraction of the Taylor tile)
+        for i, dt in enumerate(durations):
+            dt = float(dt)
+            if dt == full and end is not None:
+                out[:, :, i] = end
+                continue
+            if dt <= 0 and algebraic.cons_x is None:
+                out[:, :, i] = self._precise_start
+                continue
+            if trajectory is None:
+                trajectory = flow.trajectory(self._precise_start)
+            if dt <= 0:
+                out[:, :, i] = trajectory.opening
+                continue
+            bits, denominator = (dt / self.h).as_integer_ratio()
+            levels, fine = [], 0.0
+            while bits:
+                level = denominator.bit_length() - bits.bit_length()
+                if level > flow.top:
+                    fine = math.ldexp(float(bits), -(denominator.bit_length() - 1) + flow.top)
+                    break
+                levels.append(level)
+                bits ^= 1 << (bits.bit_length() - 1)
+            leaves.append((i, tuple(levels), fine))
+        if not leaves:
+            return out
+        nodes = {(): trajectory.opening}
+        depth = 0
+        while True:
+            groups = {}
+            for _, levels, _ in leaves:
+                if len(levels) > depth and levels[:depth + 1] not in nodes:
+                    groups.setdefault(levels[depth], {})[levels[:depth + 1]] = None
+            if not groups:
+                break
+            for level, children in groups.items():
+                children = list(children)
+                table = flow.table(level) if level > 0 else flow.power(-level)
+                stepped = trajectory.apply(np.stack([nodes[c[:-1]] for c in children], axis=2), table)
+                for j, child in enumerate(children):
+                    nodes[child] = stepped[:, :, j]
+            depth += 1
+        tiles = {}
+        for _, levels, fine in leaves:
+            if fine:
+                tiles.setdefault(levels, len(tiles))
+        if tiles:
+            terms = trajectory.series(np.stack([nodes[p] for p in tiles], axis=2), flow.top)   # (K + 1, 2, N, J)
+            fines = [(i, tiles[levels], fine) for i, levels, fine in leaves if fine]
+            out[:, :, [i for i, _, _ in fines]] = _combine_points(terms, [j for _, j, _ in fines],
+                                                                [fine for _, _, fine in fines])
+        for i, levels, fine in leaves:
+            if not fine:
+                out[:, :, i] = nodes[levels]
+        return out
 
     def _precise_sampler(self, algebraic):
         """Pair states at local times of the piece from its pair start: whole steps by doublings of the base step,
         the fraction by table steps down to the Taylor level and one Taylor point below it (the states after the
         leading steps and the Taylor terms of the last tile read are kept: adjacent probes share them)."""
-        flow = self._precise_flow
+        flow = self.exact_flow()
         flow.ensure_tables(self.h)
         full = self._duration()
         end = getattr(self, '_precise_end', None)
@@ -352,36 +416,36 @@ class _FactoredPiece(_Piece):
 
         return state
 
-    def _physical_gramian(self, duration):
-        """Mean of z z.T from the pair start on the generator of the exact stamps (precise.pair_gramian)."""
-        from .precise import pair_decimal, pair_gramian
-        start = self._precise_start
-        return pair_decimal(pair_gramian(self._precise_flow.rows[0], (start[0], start[1]), duration))
-
     def _physical_products(self, Ya, Yb):
-        decimal = np.vectorize(Decimal.from_float, otypes=[object])
+        """Integrals of (a z)(b z) over the piece on the pair trajectory: a^T W b times the duration, W the pair mean of
+        z z^T (precise.pair_gramian, kept); a row that reads only states the configuration keeps constant (zero rows of
+        the generator) multiplies the other row's first moment (its value at the pair start times that integral), in
+        pair arithmetic (C++ FactoredPiece::precise_product, the same operations)."""
         duration = self._duration()
-        with localcontext() as precision:
-            precision.prec = 48
-            if not hasattr(self, '_precise_gramian'):
-                self._precise_gramian = self._physical_gramian(duration)
-            left = Ya if Ya.dtype == object else decimal(Ya)
-            right = left if Yb is None else (Yb if Yb.dtype == object else decimal(Yb))
-            mean = ((left @ self._precise_gramian) * right).sum(axis=1)
-            products = np.asarray(mean * Decimal.from_float(duration), dtype=float)
-            const_a = ~np.any(left[:, self._active] != 0, axis=1)
-            const_b = ~np.any(right[:, self._active] != 0, axis=1)
-            if np.any(const_a | const_b):
-                initial = self._start_decimal()
-                for constant, moving, selected in ((left, right, const_a), (right, left, const_b & ~const_a)):
-                    if selected.any():
-                        values = np.asarray(constant[selected] @ initial, dtype=float)
-                        products[selected] = values * self._precise_linear(moving[selected], duration)
-            return products
+        flow = self.exact_flow()
+        start = self._precise_start
+        if getattr(self, '_precise_gramian', None) is None:
+            self._precise_gramian = pair_gramian(flow.rows[0], (start[0], start[1]), duration)
+        W = self._precise_gramian
+        a = pair_rows_of(Ya)
+        b = a if Yb is None else pair_rows_of(Yb)
+        projected = pair_matmul(W, (b[0].T, b[1].T))
+        products = pair_times(pair_row_dots(a, (projected[0].T, projected[1].T)), duration)[0]
+        active = flow.active
+        const_a = ~np.any((a[0][:, active] != 0) | (a[1][:, active] != 0), axis=1)
+        const_b = ~np.any((b[0][:, active] != 0) | (b[1][:, active] != 0), axis=1)
+        if np.any(const_a | const_b):
+            mean = self._mean(duration)
+            for constant, moving, selected in ((a, b, const_a), (b, a, const_b & ~const_a)):
+                if selected.any():
+                    values = pair_row_dots((constant[0][selected], constant[1][selected]), (start[0][None], start[1][None]))
+                    linear = pair_row_dots((moving[0][selected], moving[1][selected]), (mean[0][None], mean[1][None]))
+                    products[selected] = pair_times(pair_mul(values, linear), duration)[0]
+        return products
 
     def lin(self, rows):
         if getattr(self, '_precise_flow', None) is not None:
-            value = self._precise_linear(np.atleast_2d(rows), self._duration())
+            value = self._precise_linear(rows, self._duration())
             return value[0] if rows.ndim == 1 else value
         mean, _ = self._basis()
         single = rows.ndim == 1
@@ -410,7 +474,7 @@ class _FactoredPiece(_Piece):
 
     def partial_integral(self, row, duration):
         if getattr(self, '_precise_flow', None) is not None:
-            return self._precise_linear(row[None], duration)[0]
+            return self._precise_linear(row, duration)[0]
         mean, _ = increment_moments(self._increment(), duration, square_root=False)
         return duration * (self._observe(row) @ mean)
 
@@ -478,6 +542,21 @@ class _FactoredPiece(_Piece):
                 increments = expm_e(generators, 1.0)[:, :, -2:].sum(axis=2)
                 values[batch] = coefficient[-2] + increments @ coefficient
         return values
+
+
+def _combine_points(terms, tiles, fractions):
+    """The points sum_k T_k u^k of the Taylor terms (K + 1, 2, N, J) of tiles, one per (tile, u): (2, N, len), each
+    the running sums of precise._Trajectory.combine (the terms' entries of a component times the pair powers of u)."""
+    from .precise import _product_error, _running_sums, pair_powers
+    T = terms[:, :, :, tiles].transpose(3, 1, 2, 0)                     # (L, 2, N, K + 1)
+    powers = np.array([pair_powers(u, terms.shape[0] - 1) for u in fractions])     # (L, 2, K + 1)
+    hi, lo = T[:, 0], T[:, 1]
+    ph, pl = powers[:, 0][:, None, :], powers[:, 1][:, None, :]
+    L, N, K = hi.shape
+    p = hi * ph
+    sums = _running_sums((p).reshape(L * N, K), _product_error(hi, ph).reshape(L * N, K),
+                         (hi * pl + lo * ph).reshape(L * N, K), ((hi == 0.0) & (lo == 0.0)).reshape(L * N, K))
+    return sums.reshape(2, L, N).transpose(0, 2, 1)
 
 
 def quadratic_rows(piece, Ya, Yb=None):
@@ -1009,10 +1088,12 @@ class _Rec(object):
             p._precise_start = pair_state(precise_start if precise_start is not None else z_a)
             if precise_end is not None:
                 p._precise_end = precise_end.copy()
-            p._local_duration = math.fsum([h * ksteps, *(math.ldexp(h, -l) for l in path)])
+            # the local duration h ksteps + sum h 2^-l correctly rounded (C++ Recorder::on_piece, the same terms)
+            p._local_duration = math.fsum([*exact_product(h, ksteps), *(math.ldexp(h, -l) for l in path)])
         self.pieces.append(p)
         for j in list(self.irr.keys()):
-            row = precise.decimal_rows()[1][context.circuit.net.d_irow[j]] if precise is not None else current_rows[j]
+            row = (PairArray(precise.rows[1][0][context.circuit.net.d_irow[j]], precise.rows[1][1][context.circuit.net.d_irow[j]])
+                   if precise is not None else current_rows[j])
             self.irr[j][1] += p.lin(row)
         # ---- samples in [t_a, t_b)
         ts = self.ts

@@ -11,7 +11,7 @@ struct Dyn;
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                      Matrix& output, double& rcond);
 // z[:n] += E z for a pair table E (n x N) and a pair state
-void pair_step(const PairMatrix& e, PairState& z);
+void pair_step(const PairOperator& e, PairState& z);
 // (I + E)^2 - I = 2 E + E[:, :n] E of a pair table (the table of twice its step)
 PairMatrix pair_doubled(const PairMatrix& e);
 // Componentwise bound of the pair arithmetic's spread over a state z (N values): every energy-weighted state carries a
@@ -19,6 +19,9 @@ PairMatrix pair_doubled(const PairMatrix& e);
 // tables mix the components; unit and scale invariant), inputs and states without an energy weight their own |z_i|
 // (python: precise.PreciseFlow.envelope)
 void pair_envelope(const CompiledNet& net, const double* z, double* out);
+// the same with the roots of the energy weights given (energy_roots: sqrt(w_k), 0 for a state without a weight)
+void pair_envelope(const std::vector<double>& roots, int32_t n, int32_t N, const double* z, double* out);
+std::vector<double> energy_roots(const CompiledNet& net);
 // z[:n] -= P (K z): a pair state onto the constraint manifold of a map (no change without one)
 void pair_project(const ManifoldMap& map, PairState& z);
 // the table of a step between projections, Pi (I + E) Pi - I, of a pair table (no change without a map)
@@ -29,14 +32,21 @@ PairMatrix pair_projected_table(const PairMatrix& e, const ManifoldMap& map);
 PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::vector<int32_t>& path);
 // Taylor terms T_k = (M w)^k z / k!, k = 0 .. count, of a pair generator (state rows n of M), so that the state at
 // u w is sum_k T_k u^k
-std::vector<PairState> pair_series(const PairMatrix& M, int32_t n, double width, const PairState& z, int32_t count);
+std::vector<PairState> pair_series(const PairOperator& M, int32_t n, double width, const PairState& z, int32_t count);
 // sum_k T_k u^k for a binary64 u
 PairState pair_combine(const std::vector<PairState>& terms, double u);
 // The pair kernels on given inputs (c_api pwl_test_pair_kernel: matmul, solve, levels, rows times a vector, series
 // and combine, step), for the comparison of the two backends' pair operations
 void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double* out);
-QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& start, double duration);
-
+// a[:rows, :inner] @ b in pair arithmetic: every entry pair_dot of a row of a and a column of b (python:
+// precise.pair_matmul, the same operations in the same order); _into reuses the storage of r (not a or b)
+PairMatrix pair_matmul(const PairMatrix& a, const PairMatrix& b, int32_t rows, int32_t inner);
+void pair_matmul_into(const PairMatrix& a, const PairMatrix& b, int32_t rows, int32_t inner, PairMatrix& r);
+// The record's moments of a piece on the pair trajectory z' = M z, z(0) = start (M the N x N generator from the exact
+// stamps): the mean of z over [0, duration] and the mean of z z^T (python: precise.pair_mean / precise.pair_gramian,
+// the same operations in the same order)
+PairState pair_mean(const PairMatrix& M, const PairState& start, double duration);
+PairMatrix pair_gramian(const PairMatrix& M, const PairState& start, double duration);
 // State rows of the generator (N x N, rows n.. zero) and the output rows from the exact resistor stamps (G and the
 // network's two-sum low words G0_tail), solved in pair arithmetic; false for a configuration singular in that
 // arithmetic.  python: pwlsim.precise.physical_rows

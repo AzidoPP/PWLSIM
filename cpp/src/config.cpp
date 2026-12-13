@@ -921,7 +921,7 @@ double ConfigurationCache::base_step(const Alg& alg) const {
     return h;
 }
 
-std::shared_ptr<const PairMatrix> ConfigurationCache::field_generator(const Alg& alg) {
+std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Alg& alg) {
     // the decision is kept with what it depends on (the precision setting and the base step) and taken again when
     // they change
     const int32_t precision = opts_.precision;
@@ -931,7 +931,7 @@ std::shared_ptr<const PairMatrix> ConfigurationCache::field_generator(const Alg&
         const auto it = fields_.find(alg.id);
         if (it != fields_.end() && it->second.precision == precision && it->second.h == h) return it->second.generator;
     }
-    std::shared_ptr<const PairMatrix> generator;
+    std::shared_ptr<const PairOperator> generator;
     if (precision != PRECISION_FAST && MACHINE_EPSILON * alg.M_top.norm1() * h > EVENT_RELATIVE_TOLERANCE)
         generator = precise_rows(alg).first;
     std::unique_lock<std::shared_mutex> lk(mtx_);
@@ -972,47 +972,32 @@ PreciseRows ConfigurationCache::precise_rows_locked(const Alg& alg) {
     if (!physical_rows(*net_, alg.key, alg.cons, G, rhs, replaced, generator, output))
         throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net_->describe_key(alg.key) +
                            "] in the solve from the exact resistor stamps");
-    alg_bytes_ += 2 * (generator.hi.nbytes() + output.hi.nbytes());
-    PreciseRows rows{std::make_shared<PairMatrix>(std::move(generator)), std::make_shared<PairMatrix>(std::move(output))};
+    PreciseRows rows{std::make_shared<PairOperator>(std::move(generator)), std::make_shared<PairMatrix>(std::move(output))};
+    alg_bytes_ += rows.first->nbytes() + 2 * rows.second->hi.nbytes();
     rows_.emplace(alg.id, rows);
     return rows;
 }
 
-const PairMatrix& Dyn::precise_table(int32_t level) const {
+const PairOperator& Dyn::precise_table(int32_t level) const {
     std::lock_guard<std::mutex> lk(precise_mtx);
     auto& table = projected_E[static_cast<size_t>(level)];
     if (!table) {
-        table = std::make_shared<PairMatrix>(pair_projected_table(precise_E[static_cast<size_t>(level)], proj));
-        charge(static_cast<int64_t>(2 * table->hi.nbytes()));
+        table = std::make_shared<PairOperator>(pair_projected_table(precise_E[static_cast<size_t>(level)], proj));
+        charge(static_cast<int64_t>(table->nbytes()));
     }
     return *table;
 }
 
-std::shared_ptr<const PairMatrix> Dyn::pair_power(int32_t b) const {
-    const PairMatrix& base = precise_table(0);
+std::shared_ptr<const PairOperator> Dyn::pair_power(int32_t b) const {
+    const PairOperator& base = precise_table(0);
     std::lock_guard<std::mutex> lk(precise_mtx);
-    if (pair_powers.empty()) pair_powers.push_back(std::make_shared<PairMatrix>(base));
+    if (pair_powers.empty()) pair_powers.push_back(std::make_shared<PairOperator>(base));
     while (static_cast<int32_t>(pair_powers.size()) <= b) {
-        auto next = std::make_shared<PairMatrix>(pair_doubled(*pair_powers.back()));
-        charge(static_cast<int64_t>(2 * next->hi.nbytes()));
+        auto next = std::make_shared<PairOperator>(pair_doubled(pair_powers.back()->rows));
+        charge(static_cast<int64_t>(next->nbytes()));
         pair_powers.push_back(std::move(next));
     }
     return pair_powers[static_cast<size_t>(b)];
-}
-
-std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>> Dyn::wide_rows() const {
-    std::lock_guard<std::mutex> lk(precise_mtx);
-    if (!wide_M && precise_M) {
-        auto widen = [](const PairMatrix& p) {
-            auto q = std::make_shared<QMatrix>(p.rows(), p.cols());
-            for (size_t i = 0; i < q->data.size(); ++i) q->data[i] = pair_wide(p.hi.data[i], p.lo.data[i]);
-            return q;
-        };
-        wide_M = widen(*precise_M);
-        wide_Y = widen(*precise_Y);
-        charge(static_cast<int64_t>((wide_M->data.size() + wide_Y->data.size()) * sizeof(qreal)));
-    }
-    return {wide_M, wide_Y};
 }
 
 std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
@@ -1068,7 +1053,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     // tolerance.  Settings: fast (binary64 only), full (the precise flow wherever eps |M|_1 h misses the tolerance,
     // tables from the exact stamps everywhere else).
     std::vector<Matrix> E_top;
-    std::shared_ptr<const PairMatrix> precise_M;
+    std::shared_ptr<const PairOperator> precise_M;
     std::shared_ptr<const PairMatrix> precise_Y;
     std::vector<PairMatrix> precise_E;
     bool extended = false;
@@ -1120,7 +1105,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         // arithmetic, rounded once per level for binary64 stepping; at a finer level l the generator's rounding
         // contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve there
         precise_top = std::min(L, s + 2);
-        precise_E = physical_levels(*precise_M, n, h, precise_top);
+        precise_E = physical_levels(precise_M->rows, n, h, precise_top);
         // binary64 stepping: the pair levels rounded once, projected with the other binary64 levels below; the pair
         // stepping projects them on first use (Dyn::precise_table)
         for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;

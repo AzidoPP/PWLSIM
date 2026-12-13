@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import glob
 import os
 import threading
@@ -1735,10 +1736,11 @@ def _make_cpp_result_cls():
                 ))
                 if durations[i] >= 0:
                     if laid not in precise_cache:
-                        precise_cache[laid] = a.precise_flow(
-                            self.net, cache if hasattr(cache, 'charge_algebraic') else None)
-                    precise = precise_cache[laid]
-                    pieces[-1].bind_precise(precise)
+                        # the rows from the exact stamps are solved when a piece of the configuration is first
+                        # queried in pair arithmetic (kept with the configuration, _Alg.precise_flow)
+                        precise_cache[laid] = functools.partial(
+                            a.precise_flow, self.net, cache if hasattr(cache, 'charge_algebraic') else None)
+                    pieces[-1].bind_precise(precise_cache[laid])
                     pieces[-1]._local_duration = durations[i]
                     # the pair start state (hi, lo) of the piece
                     start = np.empty((2, N), dtype=np.float64)

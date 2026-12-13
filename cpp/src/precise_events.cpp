@@ -34,21 +34,17 @@ public:
     TaylorTile(const PreciseFlow& flow, const PairState& left, int32_t level, int32_t L)
         : flow_(flow), terms_(flow.series(left, level)), bits_(L - level), grid_(int64_t{1} << (L - level)) {
         const int32_t nev = flow.guard_count(), K = count(), N = flow.size();
-        hi_.resize(nev, K + 1);
-        lo_.resize(nev, K + 1);
         scale_.assign(nev, 0.0);
-        const auto& g = flow.guards();
         // pair rounding of the coefficients: the unit per product and sum over the size, per term, of the envelope of
         // each term (the pair states mix their components, pair_envelope)
         std::vector<double> envelope(N, 0.0), one(N);
         for (int32_t k = 0; k <= K; ++k) {
-            pair_envelope(flow.net(), terms_[k].hi.data(), one.data());
+            flow.envelope(terms_[k].hi.data(), one.data());
             for (int32_t c = 0; c < N; ++c) envelope[c] += one[c];
         }
+        flow.observe_terms(terms_, hi_, lo_);
         for (int32_t i = 0; i < nev; ++i) {
             double spread = 0.0;
-            for (int32_t k = 0; k <= K; ++k)
-                pair_dot(g.hi.row(i), g.lo.row(i), terms_[k].hi.data(), terms_[k].lo.data(), N, hi_(i, k), lo_(i, k));
             for (int32_t c = 0; c < N; ++c) spread += flow.guard_abs()(i, c) * envelope[c];
             scale_[i] = (K + 1) * N * PAIR_UNIT * spread;
         }
@@ -200,7 +196,7 @@ PreciseFlow::PreciseFlow(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
     : dyn_(dyn), n_(net.n), N_(net.N), guards_(alg.Cev.rows, net.N), slopes_(alg.Cev.rows, net.N), net_(net),
       guard_abs_(alg.Cev.rows, net.N), slope_abs_(alg.Cev.rows, net.N) {
     const auto& Y = *dyn.precise_Y;
-    const auto& M = *dyn.precise_M;
+    const auto& M = dyn.precise_M->rows;
     for (int32_t i = 0; i < guards_.rows(); ++i) {
         const int32_t kind = alg.ev_kind[i], el = alg.ev_el[i];
         double* gh = guards_.hi.row(i);
@@ -241,7 +237,7 @@ PreciseFlow::PreciseFlow(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
             double s = 0.0, e = 0.0;
             for (int32_t k = 0; k < n_; ++k) {
                 if (gh[k] == 0.0 && gl[k] == 0.0) continue;
-                const DD p = two_prod(gh[k], M.hi(k, c));
+                const DD p = exact_product(gh[k], M.hi(k, c));
                 const DD t = two_sum(s, p.hi);
                 s = t.hi;
                 e += t.lo + p.lo + (gh[k] * M.lo(k, c) + gl[k] * M.hi(k, c));
@@ -252,6 +248,35 @@ PreciseFlow::PreciseFlow(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
             slope_abs_(i, c) = std::abs(r.hi);
         }
     }
+    const int32_t nev = guards_.rows();
+    PairMatrix stacked(2 * nev, N_);
+    guard_abs_columns_.resize(N_, nev);
+    slope_abs_columns_.resize(N_, nev);
+    for (int32_t i = 0; i < nev; ++i) {
+        std::copy_n(guards_.hi.row(i), N_, stacked.hi.row(i));
+        std::copy_n(guards_.lo.row(i), N_, stacked.lo.row(i));
+        std::copy_n(slopes_.hi.row(i), N_, stacked.hi.row(nev + i));
+        std::copy_n(slopes_.lo.row(i), N_, stacked.lo.row(nev + i));
+        for (int32_t c = 0; c < N_; ++c) {
+            guard_abs_columns_(c, i) = guard_abs_(i, c);
+            slope_abs_columns_(c, i) = slope_abs_(i, c);
+        }
+    }
+    observer_ = PairOperator(std::move(stacked));
+    roots_ = energy_roots(net);
+}
+
+const PreciseFlow& precise_flow_of(const CompiledNet& net, const Alg& alg, const Dyn& d,
+                                   const std::vector<TriggerDef>& triggers) {
+    std::lock_guard<std::mutex> lk(d.precise_mtx);
+    if (!d.flow) {
+        auto flow = std::make_shared<const PreciseFlow>(net, alg, d, triggers);
+        // guard and slope rows (pairs), their absolute values, stacked with the transposes
+        const int64_t rows = static_cast<int64_t>(flow->guard_count()) * flow->size();
+        d.charge(static_cast<int64_t>(sizeof(double)) * 16 * rows);
+        d.flow = std::move(flow);
+    }
+    return *d.flow;
 }
 
 void PreciseFlow::project(PairState& z) const { pair_project(dyn_.proj, z); }
@@ -275,39 +300,61 @@ std::vector<PairState> PreciseFlow::series(const PairState& z, int32_t level) co
     return pair_series(*dyn_.precise_M, n_, std::ldexp(dyn_.h, -level), z, SERIES_TERMS);
 }
 
+void PreciseFlow::envelope(const double* z, double* out) const { pair_envelope(roots_, n_, N_, z, out); }
+
 PairState PreciseFlow::combine(const std::vector<PairState>& terms, double u) const {
     return pair_combine(terms, u);
 }
 
-void PreciseFlow::spread(const PairState& z, double* guard, double* slope) const {
-    std::vector<double> envelope(N_);
-    pair_envelope(net_, z.hi.data(), envelope.data());
-    for (int32_t i = 0; i < guards_.rows(); ++i) {
-        double g = 0.0, s = 0.0;
-        for (int32_t c = 0; c < N_; ++c) {
-            g += guard_abs_(i, c) * envelope[c];
-            s += slope_abs_(i, c) * envelope[c];
-        }
-        guard[i] = g;
-        if (slope) slope[i] = s;
+// sum_c a(c, i) x[c] of the transposed absolute rows a (N x rows) for every row i, each sum in the order of c
+static void absolute_rows(const Matrix& columns, const double* x, double* out) {
+    const int32_t rows = columns.cols;
+    std::fill_n(out, rows, 0.0);
+    for (int32_t c = 0; c < columns.rows; ++c) {
+        const double* a = columns.row(c);
+        const double v = x[c];
+        for (int32_t i = 0; i < rows; ++i) out[i] += a[i] * v;
     }
 }
 
-void PreciseFlow::observe(const PairState& z, double* value, double* slope, double* scale) const {
-    for (int32_t i = 0; i < guards_.rows(); ++i) {
-        double h, l;
-        pair_dot(guards_.hi.row(i), guards_.lo.row(i), z.hi.data(), z.lo.data(), N_, h, l);
-        value[i] = h;
-        if (slope) {
-            pair_dot(slopes_.hi.row(i), slopes_.lo.row(i), z.hi.data(), z.lo.data(), N_, h, l);
-            slope[i] = h;
-        }
-        if (scale) {
-            double s = 0.0;
-            for (int32_t c = 0; c < N_; ++c) s += guard_abs_(i, c) * std::abs(z.hi[c]);
-            scale[i] = s;
-        }
+void PreciseFlow::spread(const PairState& z, double* guard, double* slope) const {
+    thread_local std::vector<double> envelope;
+    envelope.resize(N_);
+    pair_envelope(roots_, n_, N_, z.hi.data(), envelope.data());
+    absolute_rows(guard_abs_columns_, envelope.data(), guard);
+    if (slope) absolute_rows(slope_abs_columns_, envelope.data(), slope);
+}
 
+void PreciseFlow::observe(const PairState& z, double* value, double* slope, double* scale) const {
+    const int32_t nev = guards_.rows();
+    thread_local std::vector<double> read;
+    read.resize(4 * static_cast<size_t>(nev));
+    double* hi = read.data();
+    double* lo = hi + 2 * nev;
+    // the guard rows, and with them the slope rows, of the pair state (pair_dot of each row)
+    pair_apply(observer_, slope ? 2 * nev : nev, N_, z.hi.data(), z.lo.data(), hi, lo);
+    std::copy_n(hi, nev, value);
+    if (slope) std::copy_n(hi + nev, nev, slope);
+    if (scale) {
+        thread_local std::vector<double> magnitude;
+        magnitude.resize(N_);
+        for (int32_t c = 0; c < N_; ++c) magnitude[c] = std::abs(z.hi[c]);
+        absolute_rows(guard_abs_columns_, magnitude.data(), scale);
+    }
+}
+
+void PreciseFlow::observe_terms(const std::vector<PairState>& terms, Matrix& hi, Matrix& lo) const {
+    const int32_t nev = guards_.rows(), K = static_cast<int32_t>(terms.size());
+    hi.resize(nev, K);
+    lo.resize(nev, K);
+    thread_local std::vector<double> read;
+    read.resize(2 * static_cast<size_t>(nev));
+    for (int32_t k = 0; k < K; ++k) {
+        pair_apply(observer_, nev, N_, terms[k].hi.data(), terms[k].lo.data(), read.data(), read.data() + nev);
+        for (int32_t i = 0; i < nev; ++i) {
+            hi(i, k) = read[i];
+            lo(i, k) = read[nev + i];
+        }
     }
 }
 
@@ -388,7 +435,7 @@ bool PreciseScan::maximum_can_cross(const PreciseGuardPoint& left, int32_t level
     const auto& d = flow_.dyn();
     const int32_t N = flow_.size(), F = flow_.top();
     const double inflation = 1. + (N + 2) * MACHINE_EPSILON;
-    const auto& M = *d.precise_M;
+    const auto& M = d.precise_M->rows;
     if (envelope_.empty()) {
         for (int32_t c = 0; c < N; ++c) {
             double col = 0.;
@@ -411,13 +458,10 @@ bool PreciseScan::maximum_can_cross(const PreciseGuardPoint& left, int32_t level
     }
     const int32_t n = flow_.dyn().n;
     PairState field(N), second(N);
-    for (int32_t i = 0; i < n; ++i)
-        pair_dot(M.hi.row(i), M.lo.row(i), left.z.hi.data(), left.z.lo.data(), N, field.hi[i], field.lo[i]);
+    pair_apply(*d.precise_M, n, N, left.z.hi.data(), left.z.lo.data(), field.hi.data(), field.lo.data());
+    pair_apply(*d.precise_M, n, N, field.hi.data(), field.lo.data(), second.hi.data(), second.lo.data());
     double curvature = 0., magnitude = 0.;
-    for (int32_t i = 0; i < n; ++i) {
-        pair_dot(M.hi.row(i), M.lo.row(i), field.hi.data(), field.lo.data(), N, second.hi[i], second.lo[i]);
-        curvature += std::abs(second.hi[i]);
-    }
+    for (int32_t i = 0; i < n; ++i) curvature += std::abs(second.hi[i]);
     for (int32_t i = 0; i < N; ++i) magnitude += std::abs(left.z.hi[i]);
     const double arithmetic = (2 * N + 2) * PAIR_UNIT;
     curvature += arithmetic * norm_m_ * norm_m_ * magnitude;

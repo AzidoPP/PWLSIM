@@ -762,7 +762,7 @@ HumpResult interior_maximum(
 void unresolved_contacts(
     const Alg& alg, const EventCrossing& crossing,
     const double* start_z, double limit,
-    std::vector<int32_t>& out_indices, const std::vector<double>* state_scale, const PairMatrix* generator) {
+    std::vector<int32_t>& out_indices, const std::vector<double>* state_scale, const PairOperator* generator) {
     out_indices.clear();
     const int32_t nev = alg.Cev.rows;
     const int32_t n = alg.A.rows;
@@ -781,11 +781,8 @@ void unresolved_contacts(
         // binary64 state, its rounding along the fast modes, carried through the stiff generator, decides the curvature's
         // sign; python: events.unresolved_contacts)
         PairState f(N), f2(N);
-        for (int32_t j = 0; j < n; ++j)
-            pair_dot(generator->hi.row(j), generator->lo.row(j), crossing.field_z.hi.data(), crossing.field_z.lo.data(), N,
-                     f.hi[j], f.lo[j]);
-        for (int32_t j = 0; j < n; ++j)
-            pair_dot(generator->hi.row(j), generator->lo.row(j), f.hi.data(), f.lo.data(), N, f2.hi[j], f2.lo[j]);
+        pair_apply(*generator, n, N, crossing.field_z.hi.data(), crossing.field_z.lo.data(), f.hi.data(), f.lo.data());
+        pair_apply(*generator, n, N, f.hi.data(), f.lo.data(), f2.hi.data(), f2.lo.data());
         f_top.assign(f.hi.begin(), f.hi.begin() + n);
         f2_top.assign(f2.hi.begin(), f2.hi.begin() + n);
     } else {

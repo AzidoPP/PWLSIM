@@ -1,19 +1,16 @@
 """Generators of stiff configurations from the exact resistor stamps, their exponential tables, the choice of the
 arithmetic a configuration is propagated in, and the extended-precision flow."""
-from decimal import Decimal, DecimalException, localcontext
 import math
-import sys
 
 import numpy as np
 
 from .constants import (EV_DOFF, EV_DON, EV_IRR, EV_TRIG, MACHINE_EPSILON, EVENT_RELATIVE_TOLERANCE, PAIR_UNIT,
-                        TAYLOR_NORM_LIMIT,
-                        EXTENDED_DIGITS)
+                        TAYLOR_NORM_LIMIT)
 from .segments import RATE, tracking_states
 
 # A pair (hi, lo) of binary64 arrays holds hi + lo with |lo| <= ulp(hi) / 2; its operations are built from the error-free
 # transformations (Knuth's two-sum, Dekker's split product; C++ pair.hpp / precise_flow.cpp: the same operations in the
-# same order, products by fused multiply-add).  Relative error of each operation on normalized pairs, u = 2^-53
+# same order).  Relative error of each operation on normalized pairs, u = 2^-53
 # (Joldes, Muller, Popescu 2017, "JMP"):
 #   pair_add / pair_plus / pair_minus  the accurate pair sum (JMP Algorithm 6): 3 u^2 + O(u^3), also under cancellation
 #   pair_times / pair_scaled           pair times binary64 (JMP Algorithm 7): 1.5 u^2 + 4 u^3
@@ -25,10 +22,6 @@ from .segments import RATE, tracking_states
 #                                      then q1 + q2 exact and the accurate sum with q3: 4.5 u^2 + O(u^3)
 # so PAIR_UNIT = 2^-103 = 8 u^2 bounds each of them.  A row times a pair vector (_running_sums, C++ pair_dot) has the
 # componentwise bound of Ogita, Rump and Oishi's Dot2 instead (no relative bound under cancellation).
-
-
-def _decimal(values):
-    return np.vectorize(Decimal.from_float, otypes=[object])(np.asarray(values, dtype=float))
 
 
 # ---- pairs of binary64 arrays
@@ -56,6 +49,13 @@ def _product_error(a, b, sa=None, sb=None):
     a1, a2 = _split(a) if sa is None else sa
     b1, b2 = _split(b) if sb is None else sb
     return ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
+
+
+def exact_product(a, b):
+    """(p, e) for binary64 scalars: p = RN(a b) and its rounding error (Dekker's algorithm; C++ pair.hpp
+    exact_product)."""
+    a, b = float(a), float(b)
+    return a * b, float(_product_error(np.float64(a), np.float64(b)))
 
 
 def pair(hi):
@@ -241,17 +241,93 @@ def _pair_transpose(a):
     return a[0].T, a[1].T
 
 
+def _moment_depth(generator, duration):
+    """Halvings of the duration to a step of norm <= 1/4: the largest row or column sum of |M| (each sum in index
+    order, C++ moment_depth), times the duration."""
+    magnitude = np.abs(generator[0])
+    norm = max(np.add.accumulate(magnitude, axis=0)[-1].max(), np.add.accumulate(magnitude, axis=1)[:, -1].max())
+    return max(0, math.ceil(math.log2(max(1.0, norm * duration * 4))))
+
+
+def pair_mean(generator, start, duration):
+    """Mean over [0, duration] of z for z' = M z, z(0) = start (pairs; M the N x N generator, its rows n.. zero): the
+    Taylor terms x^k z / (k + 1)! of the mean on a step x = M duration 2^-depth of norm <= 1/4, then equal halves
+    joined, m <- m + E m / 2 with E <- 2 E + E E (the state after the first half is (I + E) times the state, so the
+    mean of the second half is (I + E) m); the same operations in the same order as C++ pair_mean.  Each term and each
+    join is a pair operation, so the error is PAIR_UNIT per operation, propagated like the doubling chain's
+    (PAIR_UNIT |M|_1 duration relative to |z|)."""
+    M = generator
+    mean = (start[0][:, None].copy(), start[1][:, None].copy())
+    if not duration:
+        return mean[0][:, 0], mean[1][:, 0]
+    depth = _moment_depth(M, duration)
+    x = pair_times(M, math.ldexp(duration, -depth))
+    step = (np.zeros_like(x[0]), np.zeros_like(x[0]))
+    exponential, term = x, mean
+    k = 0
+    while True:
+        k += 1
+        term = pair_divide(pair_matmul(x, term), (float(k), 0.0))
+        share = pair_divide(term, (float(k + 1), 0.0))
+        mean = pair_add(mean, share)
+        step = pair_add(step, exponential)
+        if (np.max(np.abs(share[0])) <= PAIR_UNIT * np.max(np.abs(mean[0]))
+                and np.max(np.abs(exponential[0])) <= PAIR_UNIT * max(np.max(np.abs(step[0])), 1.0)):
+            break
+        exponential = pair_divide(pair_matmul(exponential, x), (float(k + 1), 0.0))
+    for _ in range(depth):
+        mean = pair_add(mean, pair_times(pair_matmul(step, mean), 0.5))
+        step = pair_add(pair_times(step, 2.0), pair_matmul(step, step))
+    return mean[0][:, 0], mean[1][:, 0]
+
+
+class PairArray:
+    """Rows of a pair array (hi, lo) indexed like one binary64 row array (Y[rows], Y[None, :] select from both words):
+    the output rows of a configuration from the exact stamps where the record's moments take rows."""
+    __slots__ = ('hi', 'lo')
+
+    def __init__(self, hi, lo):
+        self.hi, self.lo = np.asarray(hi, dtype=float), np.asarray(lo, dtype=float)
+
+    def __getitem__(self, index):
+        return PairArray(self.hi[index], self.lo[index])
+
+    @property
+    def ndim(self):
+        return self.hi.ndim
+
+    @property
+    def shape(self):
+        return self.hi.shape
+
+
+def pair_rows_of(rows):
+    """(hi, lo) of pair rows (a PairArray) or of binary64 rows (low words zero), at least 2-d."""
+    if isinstance(rows, PairArray):
+        return np.atleast_2d(rows.hi), np.atleast_2d(rows.lo)
+    hi = np.atleast_2d(np.asarray(rows, dtype=float))
+    return hi, np.zeros_like(hi)
+
+
+def pair_row_dots(a, b):
+    """pair_dot of every row of the pair array a (m, N) with the same row of b (m, N) (a zero entry of a skipped): the
+    values as a pair of arrays (m,)."""
+    ah, al = np.atleast_2d(a[0]), np.atleast_2d(a[1])
+    bh, bl = np.broadcast_to(b[0], ah.shape), np.broadcast_to(b[1], ah.shape)
+    p = ah * bh
+    out = _running_sums(p, _product_error(ah, bh), ah * bl + al * bh, (ah == 0.0) & (al == 0.0))
+    return out[0], out[1]
+
+
 def pair_gramian(generator, start, duration):
     """Mean over [0, duration] of z z^T for z' = M z, z(0) = start (pairs): Taylor terms of W' = M W + W M^T on a
     step of norm <= 1/4 (duration 2^-depth), then equal halves joined, W <- (W + (I + E) W (I + E)^T) / 2 with
-    E <- 2 E + E E (the recurrence of record._FactoredPiece, in pair arithmetic)."""
+    E <- 2 E + E E, in pair arithmetic (C++ pair_gramian: the same operations in the same order)."""
     M = generator
     mean = pair_mul((start[0][:, None], start[1][:, None]), (start[0][None, :], start[1][None, :]))
     if not duration:
         return mean
-    magnitude = np.abs(M[0])
-    norm = max(magnitude.sum(axis=0).max(), magnitude.sum(axis=1).max()) * duration
-    depth = max(0, math.ceil(math.log2(max(1.0, norm * 4))))
+    depth = _moment_depth(M, duration)
     x = pair_times(M, math.ldexp(duration, -depth))
     step = (np.zeros_like(x[0]), np.zeros_like(x[0]))
     exponential, term = x, mean
@@ -608,13 +684,6 @@ class PairRows:
         return _running_sums(p, e, hi * xl[None] + lo * xh[None], self.skip[:, :, None])
 
 
-def pair_decimal(p):
-    """Decimal values of a pair array (exact to the extended digits)."""
-    with localcontext() as context:
-        context.prec = EXTENDED_DIGITS
-        return _decimal(p[0]) + _decimal(p[1])
-
-
 # Taylor terms of a tile at the Taylor level: |M|_1 w <= TAYLOR_NORM_LIMIT / 4 = 1/16, so the term k is at most
 # 16^-k / k! of the state and the terms beyond SERIES_TERMS (16^-17 / 17! < 2^-110) are below the pair unit.
 SERIES_TERMS = 16
@@ -636,7 +705,7 @@ class PreciseFlow:
         self._levels = list(levels) if levels is not None else []
         self.top = len(self._levels) - 1
         self._tables = {}
-        self._generator = self._guards = self._diodes = self._decimals = None
+        self._generator = self._guards = self._diodes = self._active = None
         # bytes of what the flow holds beyond the rows (the configuration's: config._Alg.pair_rows); what it builds
         # later is reported to charge (the cache's account of the configuration or of its propagator)
         self.charge = None
@@ -823,12 +892,14 @@ class PreciseFlow:
     def guard_slopes(self):
         return self._guard_rows()[1]
 
-    def decimal_rows(self):
-        """Generator and output rows in decimals (the record's moments; built on first use)."""
-        if self._decimals is None:
-            self._decimals = pair_decimal(self.rows[0]), pair_decimal(self.rows[1])
-            self._grow(sum(x.nbytes + sum(map(sys.getsizeof, x.flat)) for x in self._decimals))
-        return self._decimals
+    @property
+    def active(self):
+        """The states whose rows of the generator are not zero (the others stay constant in this configuration)."""
+        if self._active is None:
+            n = self.state_count
+            M = self.rows[0]
+            self._active = np.flatnonzero(np.any(M[0][:n] != 0.0, axis=1) | np.any(M[1][:n] != 0.0, axis=1))
+        return self._active
 
     def trajectory(self, state):
         """The pair trajectory from a state (binary64 or pair)."""

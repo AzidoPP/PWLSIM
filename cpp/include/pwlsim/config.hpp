@@ -18,7 +18,10 @@
 
 namespace pwlsim {
 
-using PreciseRows = std::pair<std::shared_ptr<const PairMatrix>, std::shared_ptr<const PairMatrix>>;
+class PreciseFlow;
+
+// the generator (N x N, rows n.. zero, kept with its transpose) and the output rows from the exact stamps
+using PreciseRows = std::pair<std::shared_ptr<const PairOperator>, std::shared_ptr<const PairMatrix>>;
 
 // Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics; python: config.arithmetic)
 constexpr int32_t PRECISION_REQUIRED = 0;   // binary64 unless the configuration's criterion requires the precise arithmetic
@@ -164,23 +167,23 @@ struct Dyn {
     // the generator and output rows from the exact stamps (pairs) and the pair tables of levels 0..precise_top (the
     // Taylor level s + 2, state rows, unprojected): set for binary64 stepping on tables from the exact stamps and for
     // the precise flow (extended: the state carried as a pair)
-    std::shared_ptr<const PairMatrix> precise_M;
+    std::shared_ptr<const PairOperator> precise_M;
     std::shared_ptr<const PairMatrix> precise_Y;
     std::vector<PairMatrix> precise_E;
     bool extended = false;
     int32_t precise_top = -1;
     mutable std::mutex precise_mtx;
-    // the rows as extended scalars (exact; the record's moments), built on first use
-    mutable std::shared_ptr<const QMatrix> wide_M, wide_Y;
     // the pair step table of level l projected, Pi (I + E) Pi - I (applied to any state it gives the stepped state on
     // the constraint manifold), built on first use (python: PreciseFlow.table)
-    mutable std::vector<std::shared_ptr<const PairMatrix>> projected_E;
-    const PairMatrix& precise_table(int32_t level) const;
+    mutable std::vector<std::shared_ptr<const PairOperator>> projected_E;
+    const PairOperator& precise_table(int32_t level) const;
     // the pair step table of 2^b base steps (the projected level 0 doubled b times), built on first use (python:
     // PreciseFlow.power)
-    mutable std::vector<std::shared_ptr<const PairMatrix>> pair_powers;
-    std::shared_ptr<const PairMatrix> pair_power(int32_t b) const;
-    std::pair<std::shared_ptr<const QMatrix>, std::shared_ptr<const QMatrix>> wide_rows() const;
+    mutable std::vector<std::shared_ptr<const PairOperator>> pair_powers;
+    std::shared_ptr<const PairOperator> pair_power(int32_t b) const;
+    // the precise flow of the configuration (its guard and slope rows from the exact stamps; events.hpp
+    // precise_flow_of), built on first use and kept with the tables it steps on
+    mutable std::shared_ptr<const PreciseFlow> flow;
     double error = 0.0;   // relative error per base step of the propagated state (info['stiffness'])
 };
 
@@ -301,7 +304,7 @@ public:
     // base step h), null for any other: the Lie fields of the instantaneous solver's verdicts at a crossing are read
     // in pair arithmetic for a stiff configuration, decided a priori, the same whether it is propagated or only
     // evaluated (python: ConfigurationCache.field_generator)
-    std::shared_ptr<const PairMatrix> field_generator(const Alg& alg);
+    std::shared_ptr<const PairOperator> field_generator(const Alg& alg);
     // the standard step h of a configuration as dynamics() chooses it (python: ConfigurationCache.base_step)
     double base_step(const Alg& alg) const;
     std::shared_ptr<const Dyn> dynamics(const std::shared_ptr<const Alg>& alg);
@@ -397,7 +400,7 @@ private:
     struct FieldDecision {
         int32_t precision = PRECISION_REQUIRED;
         double h = 0.0;
-        std::shared_ptr<const PairMatrix> generator;
+        std::shared_ptr<const PairOperator> generator;
     };
     std::unordered_map<int32_t, FieldDecision> fields_;
     std::unordered_map<int32_t, PreciseRows> rows_;    // precise_rows_locked, by configuration id

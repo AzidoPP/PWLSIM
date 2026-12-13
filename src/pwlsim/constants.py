@@ -34,9 +34,6 @@ _STIFF_WARN = 1e-6         # steady_state / transient warn when the propagation 
 # elementary pair operation (the sum 3 u^2 + O(u^3), the products 7 u^2 and 1.5 u^2 + 4 u^3, the quotients 3.5 u^2 and
 # 4.5 u^2 + O(u^3): pwlsim.precise, Joldes, Muller, Popescu 2017)
 PAIR_UNIT = 2.0 ** -103
-# decimal digits of the decimal arithmetic of the record's moments and of the certified solve (finer than the pair
-# unit: 10^-39 < 2^-103)
-EXTENDED_DIGITS = 40
 _FOURIER_RTOL = 1e-10      # Result.fourier: a piece's resolvent harmonic is accepted when its error
                            # bound is <= this fraction of the span's coefficient scale int |r||z| dt
 _SHOOT_FLOOR = 1e-3        # periodic steady state, convergence test: each state's scale is at least this fraction

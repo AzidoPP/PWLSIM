@@ -10,7 +10,6 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
-#include <tuple>
 
 namespace pwlsim {
 
@@ -216,18 +215,8 @@ const QMatrix& FactoredPiece::ensure_qflow_locked() const {
             }
         }
         const bool has_storage = !(alg->cons.valid && alg->cons.x.rows > 0);
-        if (precise) {
-            for (int32_t i = 0; i < na; ++i) {
-                const qreal* row = precise->M->row(bf.active[i]);
-                const qreal scale = bf.scale[i];
-                qreal forcing = 0;
-                for (int32_t j = 0; j < N; ++j) forcing += row[j] * (precise->start.empty() ? qreal(za[j]) : precise->start[j]);
-                for (int32_t j = 0; j < na; ++j)
-                    qflow_(i, j) = row[bf.active[j]] * bf.scale[j] / scale;
-                qflow_(i, na) = forcing / scale;
-                qflow_(i, na + 1) = 0;
-            }
-        } else if (has_storage && net) {
+        if (has_storage && net) {
+
             for (int32_t idx = 0; idx < na; ++idx) {
                 int32_t lump = bf.active[idx];
                 if (lump < static_cast<int32_t>(net->storage_out_row.size()) &&
@@ -536,62 +525,92 @@ void FactoredPiece::sliding_lam_range(std::vector<double>& lo, std::vector<doubl
         hi[i] = out[3];
     }
 }
-double FactoredPiece::precise_integral(const qreal* row, double dt) const {
+namespace {
+// the pair row (Y row i) of the output rows from the exact stamps
+PairState output_row(const PairMatrix& Y, int32_t i) {
+    PairState row(Y.cols());
+    std::copy_n(Y.hi.row(i), Y.cols(), row.hi.begin());
+    std::copy_n(Y.lo.row(i), Y.cols(), row.lo.begin());
+    return row;
+}
+
+// pair_dot of a pair row and a pair state (the binary64 value is .hi)
+DD row_dot(const PairState& row, const PairState& z) {
+    DD out;
+    pair_dot(row.hi.data(), row.lo.data(), z.hi.data(), z.lo.data(), row.size(), out.hi, out.lo);
+    return out;
+}
+
+// (a pair) times a binary64 factor, its binary64 value (pair_times)
+double times(DD a, double f) {
+    double h, l;
+    pair_times(a.hi, a.lo, f, h, l);
+    return h;
+}
+} // namespace
+
+double FactoredPiece::precise_integral(const PairState& row, double dt) const {
+    // the row at the pair mean over [0, dt] times dt, in pair arithmetic (python: _FactoredPiece._precise_linear)
     if (dt <= 0.0) return 0.0;
-    std::lock_guard<std::mutex> lock(mtx_);
-    std::vector<qreal> partial;
-    if (dt != duration()) partial = refined_increment_mean(ensure_qflow_locked(), dt);
-    const auto& mean = partial.empty() ? ensure_refined_mean_locked() : partial;
-    const auto& bf = alg->get_balanced_flow();
-    qreal avg = 0;
-    for (int32_t j = 0; j < alg->M.rows; ++j) avg += row[j] * (precise->start.empty() ? qreal(za[j]) : precise->start[j]);
-    for (size_t i = 0; i < bf.active.size(); ++i) avg += row[bf.active[i]] * bf.scale[i] * mean[i];
-    return static_cast<double>(avg * dt);
+    PairState partial;
+    const PairState* mean = &partial;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (dt == duration()) {
+            if (precise->mean.empty()) precise->mean = pair_mean(precise->pair_M->rows, precise->start_pair, dt);
+            mean = &precise->mean;
+        }
+    }
+    if (mean == &partial) partial = pair_mean(precise->pair_M->rows, precise->start_pair, dt);
+    return times(row_dot(row, *mean), dt);
 }
 
 double FactoredPiece::precise_output(int32_t id) const {
-    return precise_integral(precise->Y->row(id), duration());
+    return precise_integral(output_row(*precise->Y, id), duration());
 }
 
-std::vector<qreal> FactoredPiece::precise_row(const double* coef, double c0) const {
-    std::vector<qreal> row(alg->M.rows, qreal(0));
-    row[net->n + net->ic] = c0;
-    if (!coef) return row;
-    for (int32_t i = 0; i < precise->Y->rows; ++i) {
-        if (coef[i] == 0.0) continue;
-        for (int32_t j = 0; j < precise->Y->cols; ++j) row[j] += coef[i] * (*precise->Y)(i, j);
+PairState FactoredPiece::precise_row(const double* coef, double c0) const {
+    // python: PreciseFlow.output_row: every column j pair_dot of the output rows' column j with the coefficients (low
+    // words zero), then the constant added at the constant column (the accurate pair sum on every entry)
+    const auto& Y = *precise->Y;
+    const int32_t N = Y.cols(), m = Y.rows();
+    PairState row(N);
+    std::vector<double> ch(m, 0.0), cl(m, 0.0), yh(m), yl(m);
+    if (coef) std::copy_n(coef, m, ch.begin());
+    for (int32_t j = 0; j < N; ++j) {
+        for (int32_t i = 0; i < m; ++i) {
+            yh[i] = Y.hi(i, j);
+            yl[i] = Y.lo(i, j);
+        }
+        pair_dot(yh.data(), yl.data(), ch.data(), cl.data(), m, row.hi[j], row.lo[j]);
+        pair_accumulate(row.hi[j], row.lo[j], j == net->n + net->ic ? c0 : 0.0, 0.0);
     }
     return row;
 }
 
-const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
+const PairState& FactoredPiece::PreciseSampler::state(double offset) {
     const auto& record = *piece_.precise;
     const int32_t n = piece_.net->n;
-    auto wide = [](const PairState& z, std::vector<qreal>& out) {
-        out.resize(z.hi.size());
-        for (size_t i = 0; i < out.size(); ++i) out[i] = pair_wide(z.hi[i], z.lo[i]);
-    };
     if (!ready_) {
         map_ = manifold_map(piece_.alg->cons, n, piece_.net->m);
         ready_ = true;
     }
     if (offset <= 0.0) {
-        if (!map_.valid) return record.start;
+        if (!map_.valid) return record.start_pair;
         if (opening_.empty()) {
             // a new configuration reads the right limit on its constraint manifold
-            PairState z = record.start_pair;
-            pair_project(map_, z);
-            wide(z, opening_);
+            opening_ = record.start_pair;
+            pair_project(map_, opening_);
         }
         return opening_;
     }
-    if (offset >= record.duration && !record.end.empty()) return record.end;
+    if (offset >= record.duration && !record.end_pair.empty()) return record.end_pair;
     if (powers_.empty() && !cached_power_) {
         cached_ = piece_.dyn_weak.lock();
         if (!cached_ || cached_->precise_M != record.pair_M || cached_->h != piece_.h ||
             cached_->precise_top != record.top) {
-            restored_ = physical_levels(*record.pair_M, n, piece_.h, record.top);
-            for (auto& e : restored_) e = pair_projected_table(e, map_);
+            for (const auto& level : physical_levels(record.pair_M->rows, n, piece_.h, record.top))
+                restored_.emplace_back(pair_projected_table(level, map_));
         }
         if (restored_.empty()) cached_power_ = true;
         else powers_.push_back(restored_[0]);
@@ -626,7 +645,7 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
                 // the powers of the configuration's tables are kept with them
                 pair_step(*cached_->pair_power(static_cast<int32_t>(bit)), next);
             } else {
-                while (powers_.size() <= bit) powers_.push_back(pair_doubled(powers_.back()));
+                while (powers_.size() <= bit) powers_.emplace_back(pair_doubled(powers_.back().rows));
                 pair_step(powers_[bit], next);
             }
         }
@@ -634,25 +653,20 @@ const std::vector<qreal>& FactoredPiece::PreciseSampler::state(double offset) {
         z = &prefix_.back().second;
         ++index;
     });
-    if (fine > 0.0) {
-        if (!tile_valid_ || tile_length_ != index) {
-            tile_ = pair_series(*record.pair_M, n, std::ldexp(piece_.h, -record.top), *z, 16);
-            tile_length_ = index;
-            tile_valid_ = true;
-        }
-        wide(pair_combine(tile_, fine), sample_);
-    } else {
-        wide(*z, sample_);
+    if (fine <= 0.0) return *z;
+    if (!tile_valid_ || tile_length_ != index) {
+        tile_ = pair_series(*record.pair_M, n, std::ldexp(piece_.h, -record.top), *z, 16);
+        tile_length_ = index;
+        tile_valid_ = true;
     }
+    sample_ = pair_combine(tile_, fine);
     return sample_;
 }
 
 double FactoredPiece::precise_boundary(const double* coef, double c0, bool at_end) const {
     const auto row = precise_row(coef, c0);
     PreciseSampler sampler(*this);
-    const auto& state = at_end ? (precise->end.empty() ? sampler.state(precise->duration) : precise->end)
-                               : sampler.state(0.0);
-    return static_cast<double>(std::inner_product(row.begin(), row.end(), state.begin(), qreal(0)));
+    return row_dot(row, sampler.state(at_end ? precise->duration : 0.0)).hi;
 }
 
 void FactoredPiece::precise_samples(const double* coef, double c0, const double* offsets,
@@ -661,57 +675,70 @@ void FactoredPiece::precise_samples(const double* coef, double c0, const double*
     // A rounded state can lose the terminal voltage difference of a conducting
     // branch. Apply the physical output row before rounding each sample.
     PreciseSampler sampler(*this);
-    for (int32_t i = 0; i < count; ++i) {
-        const auto& state = sampler.state(offsets[i]);
-        out[i] = static_cast<double>(std::inner_product(row.begin(), row.end(), state.begin(), qreal(0)));
-    }
+    for (int32_t i = 0; i < count; ++i) out[i] = row_dot(row, sampler.state(offsets[i])).hi;
 }
 
 double FactoredPiece::precise_expression(const double* coef, double c0, double dt) const {
-    return precise_integral(precise_row(coef, c0).data(), dt);
+    return precise_integral(precise_row(coef, c0), dt);
 }
 
-double FactoredPiece::precise_product(const qreal* a, const qreal* b) const {
-    bool constant_a = true, constant_b = true;
-    for (int32_t i : alg->get_balanced_flow().active) {
-        constant_a &= a[i] == 0;
-        constant_b &= b[i] == 0;
-    }
-    if (constant_a || constant_b) {
-        const qreal* constant = constant_a ? a : b;
-        qreal value = 0;
-        for (int32_t j = 0; j < alg->M.rows; ++j)
-            value += constant[j] * (precise->start.empty() ? qreal(za[j]) : precise->start[j]);
-        return static_cast<double>(value) * precise_integral(constant_a ? b : a, duration());
-    }
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (precise->gramian.rows == 0) {
-        if (precise->start.empty()) {
-            std::vector<qreal> initial(za.begin(), za.end());
-            precise->gramian = precise_gramian(*precise->M, initial, duration());
-        } else {
-            precise->gramian = precise_gramian(*precise->M, precise->start, duration());
+double FactoredPiece::precise_product(const PairState& a, const PairState& b) const {
+    // python: _FactoredPiece._physical_products: a row that reads only states the configuration keeps constant (zero
+    // generator rows) multiplies the other row's first moment; otherwise a^T W b times the duration, W the pair mean
+    // of z z^T
+    const double dur = duration();
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (precise->active.empty() && precise->pair_M) {
+            const auto& M = precise->pair_M->rows;
+            for (int32_t i = 0; i < net->n; ++i) {
+                bool zero = true;
+                for (int32_t j = 0; j < M.cols() && zero; ++j) zero = M.hi(i, j) == 0.0 && M.lo(i, j) == 0.0;
+                if (!zero) precise->active.push_back(i);
+            }
         }
     }
-    qreal integral = 0;
-    for (int32_t j = 0; j < precise->gramian.cols; ++j) {
-        if (b[j] == 0) continue;
-        qreal projected = 0;
-        for (int32_t i = 0; i < precise->gramian.rows; ++i) projected += a[i] * precise->gramian(i, j);
-        integral += b[j] * projected;
+    auto constant = [&](const PairState& r) {
+        for (int32_t i : precise->active)
+            if (r.hi[i] != 0.0 || r.lo[i] != 0.0) return false;
+        return true;
+    };
+    const bool constant_a = constant(a);
+    if (constant_a || constant(b)) {
+        const DD value = row_dot(constant_a ? a : b, precise->start_pair);
+        const PairState* mean;
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            if (precise->mean.empty()) precise->mean = pair_mean(precise->pair_M->rows, precise->start_pair, dur);
+            mean = &precise->mean;
+        }
+        const DD linear = row_dot(constant_a ? b : a, *mean);
+        double ph, pl;
+        pair_mul(value.hi, value.lo, linear.hi, linear.lo, ph, pl);
+        return times(DD{ph, pl}, dur);
     }
-    return static_cast<double>(integral * duration());
+    const PairMatrix* W;
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (precise->gramian.rows() == 0)
+            precise->gramian = pair_gramian(precise->pair_M->rows, precise->start_pair, dur);
+        W = &precise->gramian;
+    }
+    const int32_t N = W->rows();
+    PairState projected(N);
+    for (int32_t i = 0; i < N; ++i)
+        pair_dot(W->hi.row(i), W->lo.row(i), b.hi.data(), b.lo.data(), N, projected.hi[i], projected.lo[i]);
+    return times(row_dot(a, projected), dur);
 }
 
 double FactoredPiece::precise_output_product(int32_t a, int32_t b) const {
-    return precise_product(precise->Y->row(a), precise->Y->row(b));
+    return precise_product(output_row(*precise->Y, a), output_row(*precise->Y, b));
 }
 
 double FactoredPiece::precise_expr_product(const double* a, double a0, const double* b, double b0) const {
-    auto row = precise_row(a, a0);
-    return b ? precise_product(row.data(), precise_row(b, b0).data()) : precise_product(row.data(), row.data());
+    const auto row = precise_row(a, a0);
+    return precise_product(row, b ? precise_row(b, b0) : row);
 }
-
 double FactoredPiece::lin_one(const double* row_N) const {
     std::vector<double> out;
     lin_many_ptr(row_N, 1, out);
@@ -742,11 +769,7 @@ void FactoredPiece::lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vec
 
     const int32_t N = alg->M.rows;
     if (precise) {
-        for (int32_t i = 0; i < nrows; ++i) {
-            const double* rp = rows_ptr + static_cast<size_t>(i) * N;
-            std::vector<qreal> row(rp, rp + N);
-            out[i] = precise_integral(row.data(), dur);
-        }
+        for (int32_t i = 0; i < nrows; ++i) out[i] = precise_integral(PairState(rows_ptr + static_cast<size_t>(i) * N, N), dur);
         return;
     }
     const BalancedFlow& bf = alg->get_balanced_flow();
@@ -848,11 +871,8 @@ void FactoredPiece::quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::v
             if (&Ya == &alg->Y && (!Yb_or_null || Yb_or_null == &Ya)) {
                 out[i] = precise_output_product(i, i);
             } else {
-                std::vector<qreal> a(Ya.row(i), Ya.row(i) + Ya.cols);
-                if (Yb_or_null) {
-                    std::vector<qreal> b(Yb_or_null->row(i), Yb_or_null->row(i) + Ya.cols);
-                    out[i] = precise_product(a.data(), b.data());
-                } else out[i] = precise_product(a.data(), a.data());
+                const PairState a(Ya.row(i), Ya.cols);
+                out[i] = precise_product(a, Yb_or_null ? PairState(Yb_or_null->row(i), Ya.cols) : a);
             }
         }
         return;
@@ -1396,18 +1416,16 @@ void Recorder::on_piece(
         auto& rec = *p->precise;
         rec.start_pair = precise_start.empty() ? PairState(z_a, net->N) : std::move(precise_start);
         rec.end_pair = precise_end;
-        auto wide = [](const PairState& z) {
-            std::vector<qreal> q(z.hi.size());
-            for (size_t i = 0; i < q.size(); ++i) q[i] = pair_wide(z.hi[i], z.lo[i]);
-            return q;
-        };
-        rec.start = wide(rec.start_pair);
-        rec.end = wide(rec.end_pair);
         rec.pair_M = d->precise_M;
-        std::tie(rec.M, rec.Y) = d->wide_rows();
-        qreal steps = ksteps;
-        for (int32_t level : path) steps += std::ldexp(1.0, -level);
-        p->precise->duration = static_cast<double>(steps * d->h);
+        rec.Y = d->precise_Y;
+        // the local duration h ksteps + sum h 2^-l correctly rounded (the product's exact error included; python:
+        // record piece, math.fsum of the same terms)
+        ExactSum steps;
+        const DD whole = exact_product(d->h, static_cast<double>(ksteps));
+        steps.add(whole.hi);
+        steps.add(whole.lo);
+        for (int32_t level : path) steps.add(std::ldexp(d->h, -level));
+        p->precise->duration = steps.sum();
     }
     pieces.push_back(p);
 

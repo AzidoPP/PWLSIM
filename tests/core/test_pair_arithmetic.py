@@ -1,7 +1,8 @@
 """The pair arithmetic of stiff configurations: one arithmetic on both backends.
 
 - kernels: the pair operations of precise.py and precise_flow.cpp (products of pair matrices, the elimination, the
-  exponential levels, rows times a pair vector, the Taylor series and its sum, a table step) give bit-identical results
+  exponential levels, rows times a pair vector, the Taylor series and its sum, a table step, the record's moments of
+  a piece: the mean of the state and of its outer product) give bit-identical results
   on the same inputs: random pairs over 60 binades with exact zeros, and the inputs of every configuration of the
   frozen fixtures, the near-ideal two-diode circuit of tests/repro and the P1 doubler with an ESR (precision='full':
   each configuration's matrix, stamp low words and right-hand sides of its solve from the exact stamps, its pair
@@ -92,6 +93,14 @@ def step(E, z):
     _same('step', precise._Trajectory.apply(trajectory, z, precise.PairRows(E[0], E[1])), theirs)
 
 
+def moments(M, z, duration):
+    N = M[0].shape[0]
+    theirs = _kernel(6, (N,), (M[0], M[1], [duration], z[0], z[1]), 2 * N)
+    _same('mean', precise.pair_mean(M, (z[0], z[1]), duration), theirs)
+    theirs = _kernel(7, (N,), (M[0], M[1], [duration], z[0], z[1]), 2 * N * N)
+    _same('gramian', precise.pair_gramian(M, (z[0], z[1]), duration), theirs)
+
+
 def _pairs(rng, shape, zeros=0.2):
     hi = rng.standard_normal(shape) * np.exp2(rng.integers(-30, 30, shape))
     hi[rng.random(shape) < zeros] = 0.0
@@ -116,6 +125,10 @@ def test_random_kernels():
         z = np.array(_pairs(rng, (N,)))
         series(M, n, P.constants.TAYLOR_NORM_LIMIT / 4 * h, z, float(rng.random()))
         step(_pairs(rng, (n, N)), z)
+        # a generator (rows n.. zero) over up to 40 of its time scales
+        G = (M[0].copy(), M[1].copy())
+        G[0][n:], G[1][n:] = 0.0, 0.0
+        moments(G, z, float(rng.uniform(0.1, 40.0)) / max(np.abs(G[0]).sum(axis=0).max(), 1e-300))
     print('[PASS] pair kernels bit-identical on both backends (random inputs)')
 
 
@@ -167,6 +180,7 @@ def test_fixture_kernels():
             z = np.array(precise.pair(np.linspace(1.0, 2.0, net.N)))
             series(M, n, np.ldexp(flow.h, -flow.top), z, 0.6180339887498949)
             step(flow._levels[0], z)
+            moments(M, z, 1.37 * flow.h)
             count += 1
         assert count, name
     print('[PASS] pair kernels bit-identical on both backends on the inputs of %d configurations of the fixtures'

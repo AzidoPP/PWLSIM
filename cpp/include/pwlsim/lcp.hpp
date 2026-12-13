@@ -79,7 +79,7 @@ struct InstantProblem {
 // stamps (a stiff configuration at a crossing), instead of the binary64 generator on z.
 void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
                    const ConfigKey& key, const int32_t* resolution_or_null, std::vector<int32_t>& sign,
-                   std::vector<int32_t>& level, std::vector<double>& exit_out, const PairMatrix* field_M = nullptr,
+                   std::vector<int32_t>& level, std::vector<double>& exit_out, const PairOperator* field_M = nullptr,
                    const PairState* field_z = nullptr);
 
 // indices of the pairs violated at z (resolution 'instant')

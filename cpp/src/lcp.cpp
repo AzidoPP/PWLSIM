@@ -157,8 +157,9 @@ struct Cycle {
 
 // The pair incoming state and the candidate's rows from the exact stamps (pairs) determine its right-hand signs
 // (python: lcp._physical_verdicts).
-void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const PairMatrix& M, const PairMatrix& Y,
-                       Evaluation& ev) {
+void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const PairOperator& generator,
+                       const PairMatrix& Y, Evaluation& ev) {
+    const PairMatrix& M = generator.rows;
     const auto& net = *problem.net;
     const int32_t N = net.N, nd = net.nd, n = net.n;
     const auto& state = *problem.precise_z;
@@ -223,10 +224,9 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
                        std::vector<double>& upper) {
         next = PairState(N);
         upper.assign(N, 0.0);
-        for (int32_t i = 0; i < n; ++i) {
-            pair_dot(M.hi.row(i), M.lo.row(i), f.hi.data(), f.lo.data(), N, next.hi[i], next.lo[i]);
+        pair_apply(generator, n, N, f.hi.data(), f.lo.data(), next.hi.data(), next.lo.data());
+        for (int32_t i = 0; i < n; ++i)
             for (int32_t j = 0; j < N; ++j) upper[i] += std::abs(M.hi(i, j)) * env[j];
-        }
     };
     std::vector<double> values, scales, next_values, next_scales;
     read(field, envelope, values, scales);
@@ -686,7 +686,7 @@ private:
 
 void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
                    const ConfigKey& key, const int32_t* resolution, std::vector<int32_t>& sign,
-                   std::vector<int32_t>& level, std::vector<double>& exit_out, const PairMatrix* field_M,
+                   std::vector<int32_t>& level, std::vector<double>& exit_out, const PairOperator* field_M,
                    const PairState* field_z) {
     const int32_t nd = net.nd, nsw = net.nsw, n = net.n, N = net.N;
     sign.assign(nd, 0);
@@ -700,9 +700,7 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
     PairState field;
     if (field_M && field_z) {
         field = PairState(n);
-        for (int32_t i = 0; i < n; ++i)
-            pair_dot(field_M->hi.row(i), field_M->lo.row(i), field_z->hi.data(), field_z->lo.data(), N, field.hi[i],
-                     field.lo[i]);
+        pair_apply(*field_M, n, N, field_z->hi.data(), field_z->lo.data(), field.hi.data(), field.lo.data());
         f = field.hi;
     } else if (n > 0) {
         bl.gemv(false, n, N, 1.0, alg.M_top.ptr(), z, 0.0, f.data());
@@ -780,9 +778,7 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
         if (!any_tied) break;
         if (!field.empty()) {
             PairState next(n);
-            for (int32_t i = 0; i < n; ++i)
-                pair_dot(field_M->hi.row(i), field_M->lo.row(i), field.hi.data(), field.lo.data(), n, next.hi[i],
-                         next.lo[i]);
+            pair_apply(*field_M, n, n, field.hi.data(), field.lo.data(), next.hi.data(), next.lo.data());
             field = std::move(next);
             fn = field.hi;
         } else if (n > 0) {

@@ -12,25 +12,6 @@
 namespace pwlsim {
 namespace {
 
-QMatrix widen(const Matrix& a) {
-    QMatrix b(a.rows, a.cols);
-    std::copy(a.data.begin(), a.data.end(), b.data.begin());
-    return b;
-}
-
-// The active rows of B suffice when the remaining rows of the augmented generator are zero.
-QMatrix product(const QMatrix& a, const QMatrix& b, int32_t rows) {
-    QMatrix p(rows, b.cols);
-    for (int32_t i = 0; i < rows; ++i) {
-        for (int32_t k = 0; k < std::min(a.cols, b.rows); ++k) {
-            const qreal v = a(i, k);
-            if (v == 0) continue;
-            for (int32_t j = 0; j < b.cols; ++j) p(i, j) += v * b(k, j);
-        }
-    }
-    return p;
-}
-
 // A cycle of ideal voltage equations sums to an exact zero row in the physical matrix.
 bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
     std::vector<int32_t> parent(net.nn + 1);
@@ -60,8 +41,8 @@ bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
 }
 
 // ---- pairs (hi, lo) of binary64 matrices: hi + lo with |lo| <= ulp(hi) / 2, built from the error-free
-// transformations (two-sum, the exact product by fused multiply-add); every operation is accurate to PAIR_UNIT
-// (pwlsim/precise.py, the same operations; its products split by Dekker instead of fused multiply-add)
+// transformations (two-sum, Dekker's exact product); every operation is accurate to PAIR_UNIT (pwlsim/precise.py, the
+// same operations in the same order)
 using Pair = PairMatrix;
 
 // (budget) refinements of a certified solution with exact residuals (python: precise.CERTIFIED_REFINEMENTS)
@@ -79,66 +60,41 @@ inline void quick_two_sum(double a, double b, double& s, double& e) {
 }
 
 inline void two_prod(double a, double b, double& p, double& e) {
-    p = a * b;
-    e = std::fma(a, b, -p);
+    const DD r = exact_product(a, b);
+    p = r.hi;
+    e = r.lo;
 }
 
-inline void pair_add(double ah, double al, double bh, double bl, double& sh, double& sl) {
-    double s, e, t, f;
-    two_sum(ah, bh, s, e);
-    two_sum(al, bl, t, f);
-    quick_two_sum(s, e + t, s, e);
-    quick_two_sum(s, e + f, sh, sl);
-}
+} // namespace
 
-inline void pair_mul(double ah, double al, double bh, double bl, double& ph, double& pl) {
-    double p, e;
-    two_prod(ah, bh, p, e);
-    quick_two_sum(p, e + (ah * bl + al * bh), ph, pl);
-}
-
-inline void pair_times(double ah, double al, double f, double& ph, double& pl) {
-    double p, e;
-    two_prod(ah, f, p, e);
-    quick_two_sum(p, e + al * f, ph, pl);
-}
-
-inline void pair_divide(double ah, double al, double bh, double bl, double& qh, double& ql) {
-    const double q1 = ah / bh;
-    double ph, pl, rh, rl;
-    pair_times(bh, bl, q1, ph, pl);
-    pair_add(ah, al, -ph, -pl, rh, rl);
-    const double q2 = rh / bh;
-    pair_times(bh, bl, q2, ph, pl);
-    pair_add(rh, rl, -ph, -pl, rh, rl);
-    const double q3 = rh / bh;
-    double s, e;
-    quick_two_sum(q1, q2, s, e);
-    pair_add(s, e, q3, 0.0, qh, ql);
-}
-
-// (a_hi + a_lo)[:rows, :inner] @ (b_hi + b_lo)[:inner]: every product a_hi b_hi exact, summed by two-sums, the
-// products with a low word in binary64 (error ~ inner eps^2 sum |a_hi b_hi|)
-Pair pair_matmul(const Pair& a, const Pair& b, int32_t rows, int32_t inner) {
+PWLSIM_PAIR_KERNEL void pair_matmul_into(const PairMatrix& a, const PairMatrix& b, int32_t rows, int32_t inner,
+                                         PairMatrix& r) {
     const int32_t cols = b.hi.cols;
-    Pair r(rows, cols);
+    r.hi.resize(rows, cols);
+    r.lo.resize(rows, cols);
+    thread_local std::vector<double> scratch;
+    scratch.resize(2 * static_cast<size_t>(cols));
+    double* s = scratch.data();
+    double* c = s + cols;
     for (int32_t i = 0; i < rows; ++i) {
         const double* ah = a.hi.row(i);
         const double* al = a.lo.row(i);
-        for (int32_t j = 0; j < cols; ++j) {
-            double s = 0.0, c = 0.0;
-            for (int32_t k = 0; k < inner; ++k) {
-                if (ah[k] == 0.0 && al[k] == 0.0) continue;
-                double p, e, t;
-                two_prod(ah[k], b.hi(k, j), p, e);
-                two_sum(s, p, s, t);
-                c += t + e + (ah[k] * b.lo(k, j) + al[k] * b.hi(k, j));
-            }
-            two_sum(s, c, r.hi(i, j), r.lo(i, j));
+        std::fill_n(s, 2 * static_cast<size_t>(cols), 0.0);
+        for (int32_t k = 0; k < inner; ++k) {
+            if (ah[k] == 0.0 && al[k] == 0.0) continue;
+            pair_vectors_term(ah[k], al[k], b.hi.row(k), b.lo.row(k), cols, s, c);
         }
+        pair_rows_result(s, c, cols, r.hi.row(i), r.lo.row(i));
     }
+}
+
+PairMatrix pair_matmul(const PairMatrix& a, const PairMatrix& b, int32_t rows, int32_t inner) {
+    PairMatrix r;
+    pair_matmul_into(a, b, rows, inner, r);
     return r;
 }
+
+namespace {
 
 Pair pair_rows(const Matrix& hi) { return PairMatrix(hi); }
 
@@ -367,10 +323,11 @@ std::vector<PairMatrix> physical_levels(const PairMatrix& m, int32_t n, double h
     const double step = std::ldexp(h, -top);
     for (int32_t i = 0; i < n; ++i)
         for (int32_t c = 0; c < N; ++c) pair_times(m.hi(i, c), m.lo(i, c), step, x.hi(i, c), x.lo(i, c));
-    Pair e = x, term = x;
+    Pair e = x, term = x, product;
     const double scale = max_abs(x.hi);
     for (int32_t k = 2; scale > 0.0; ++k) {
-        term = pair_matmul(term, x, n, n);
+        pair_matmul_into(term, x, n, n, product);
+        std::swap(term, product);
         for (size_t i = 0; i < term.hi.data.size(); ++i) {
             pair_divide(term.hi.data[i], term.lo.data[i], double(k), 0.0, term.hi.data[i], term.lo.data[i]);
             pair_add(e.hi.data[i], e.lo.data[i], term.hi.data[i], term.lo.data[i], e.hi.data[i], e.lo.data[i]);
@@ -378,10 +335,11 @@ std::vector<PairMatrix> physical_levels(const PairMatrix& m, int32_t n, double h
         if (max_abs(term.hi) <= PAIR_UNIT * max_abs(e.hi)) break;
     }
     std::vector<PairMatrix> levels(top + 1);
+    Pair square;
     for (int32_t l = top; l >= 0; --l) {
         levels[l] = e;
         if (l == 0) break;
-        Pair square = pair_matmul(e, e, n, n);
+        pair_matmul_into(e, e, n, n, square);
         for (size_t i = 0; i < e.hi.data.size(); ++i) {
             pair_times(e.hi.data[i], e.lo.data[i], 2.0, e.hi.data[i], e.lo.data[i]);
             pair_add(e.hi.data[i], e.lo.data[i], square.hi.data[i], square.lo.data[i], e.hi.data[i], e.lo.data[i]);
@@ -401,15 +359,32 @@ PairMatrix pair_doubled(const PairMatrix& e) {
     return result;
 }
 
-void pair_envelope(const CompiledNet& net, const double* z, double* out) {
-    const int32_t n = net.n, N = net.N;
+PWLSIM_PAIR_KERNEL void pair_rows_sums(const PairOperator& a, int32_t outputs, int32_t inner, const double* xh,
+                                       const double* xl, double* s, double* c) {
+    for (int32_t k = 0; k < inner; ++k)
+        pair_rows_term(a.columns.hi.row(k), a.columns.lo.row(k), a.high.row(k), a.low.row(k), outputs, xh[k], xl[k], s,
+                       c);
+}
+
+std::vector<double> energy_roots(const CompiledNet& net) {
+    std::vector<double> roots(net.n, 0.0);
+    for (int32_t k = 0; k < net.n; ++k)
+        if (net.w_diag[k] > 0) roots[k] = std::sqrt(net.w_diag[k]);
+    return roots;
+}
+
+void pair_envelope(const std::vector<double>& roots, int32_t n, int32_t N, const double* z, double* out) {
     double largest = 0.0;
     for (int32_t k = 0; k < n; ++k)
-        if (net.w_diag[k] > 0) largest = std::max(largest, std::sqrt(net.w_diag[k]) * std::abs(z[k]));
+        if (roots[k] > 0) largest = std::max(largest, roots[k] * std::abs(z[k]));
     for (int32_t i = 0; i < N; ++i) {
         out[i] = std::abs(z[i]);
-        if (i < n && net.w_diag[i] > 0) out[i] = std::max(out[i], largest / std::sqrt(net.w_diag[i]));
+        if (i < n && roots[i] > 0) out[i] = std::max(out[i], largest / roots[i]);
     }
+}
+
+void pair_envelope(const CompiledNet& net, const double* z, double* out) {
+    pair_envelope(energy_roots(net), net.n, net.N, z, out);
 }
 
 void pair_project(const ManifoldMap& map, PairState& z) {
@@ -442,16 +417,16 @@ PairMatrix pair_projected_table(const PairMatrix& e, const ManifoldMap& map) {
     return step;
 }
 
-std::vector<PairState> pair_series(const PairMatrix& M, int32_t n, double width, const PairState& z, int32_t count) {
-    const int32_t N = M.cols();
+std::vector<PairState> pair_series(const PairOperator& M, int32_t n, double width, const PairState& z, int32_t count) {
+    const int32_t N = M.inputs();
     std::vector<PairState> terms;
     terms.reserve(count + 1);
     terms.push_back(z);
     for (int32_t k = 1; k <= count; ++k) {
         PairState t(N);
         const auto& prev = terms.back();
+        pair_apply(M, n, N, prev.hi.data(), prev.lo.data(), t.hi.data(), t.lo.data());
         for (int32_t i = 0; i < n; ++i) {
-            pair_dot(M.hi.row(i), M.lo.row(i), prev.hi.data(), prev.lo.data(), N, t.hi[i], t.lo[i]);
             pair_scale(t.hi[i], t.lo[i], width);
             pair_over(t.hi[i], t.lo[i], double(k));
         }
@@ -460,7 +435,7 @@ std::vector<PairState> pair_series(const PairMatrix& M, int32_t n, double width,
     return terms;
 }
 
-PairState pair_combine(const std::vector<PairState>& terms, double u) {
+PWLSIM_PAIR_KERNEL PairState pair_combine(const std::vector<PairState>& terms, double u) {
     const int32_t K = static_cast<int32_t>(terms.size()) - 1, N = terms.front().size();
     std::vector<double> ph(K + 1, 0.0), pl(K + 1, 0.0);
     ph[0] = 1.0;
@@ -469,18 +444,31 @@ PairState pair_combine(const std::vector<PairState>& terms, double u) {
         pl[k] = pl[k - 1];
         pair_scale(ph[k], pl[k], u);
     }
+    // every component c: pair_dot of the terms' entries c (a zero entry skipped) with the powers, all components at
+    // once (pair_rows_term; a component whose sums end non-finite by pair_dot itself)
+    std::vector<double> s(N, 0.0), e(N, 0.0), h1(N), h2(N);
+    bool finite = true;
+    for (int32_t k = 0; k <= K; ++k) finite = finite && std::isfinite(ph[k]) && std::isfinite(pl[k]);
+    if (finite)
+        for (int32_t k = 0; k <= K; ++k) {
+            for (int32_t c = 0; c < N; ++c) pair_split(terms[k].hi[c], h1[c], h2[c]);
+            pair_rows_term(terms[k].hi.data(), terms[k].lo.data(), h1.data(), h2.data(), N, ph[k], pl[k], s.data(),
+                           e.data());
+        }
     PairState z(N);
     for (int32_t c = 0; c < N; ++c) {
-        double s = 0.0, e = 0.0;
-        for (int32_t k = 0; k <= K; ++k) {
-            const double th = terms[k].hi[c], tl = terms[k].lo[c];
-            if (th == 0.0 && tl == 0.0) continue;
-            const DD p = two_prod(th, ph[k]);
-            const DD t = two_sum(s, p.hi);
-            s = t.hi;
-            e += t.lo + p.lo + (th * pl[k] + tl * ph[k]);
+        if (!finite || !std::isfinite(s[c]) || !std::isfinite(e[c])) {
+            s[c] = e[c] = 0.0;
+            for (int32_t k = 0; k <= K; ++k) {
+                const double th = terms[k].hi[c], tl = terms[k].lo[c];
+                if (th == 0.0 && tl == 0.0) continue;
+                const DD p = exact_product(th, ph[k]);
+                const DD t = two_sum(s[c], p.hi);
+                s[c] = t.hi;
+                e[c] += t.lo + p.lo + (th * pl[k] + tl * ph[k]);
+            }
         }
-        const DD r = two_sum(s, e);
+        const DD r = two_sum(s[c], e[c]);
         z.hi[c] = r.hi;
         z.lo[c] = r.lo;
     }
@@ -503,11 +491,12 @@ PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::v
     return state;
 }
 
-void pair_step(const PairMatrix& e, PairState& z) {
-    const int32_t n = e.rows();
-    std::vector<double> dh(n), dl(n);
-    pair_apply(e, z.hi.data(), z.lo.data(), dh.data(), dl.data());
-    for (int32_t i = 0; i < n; ++i) pair_accumulate(z.hi[i], z.lo[i], dh[i], dl[i]);
+void pair_step(const PairOperator& e, PairState& z) {
+    const int32_t n = e.outputs();
+    thread_local std::vector<double> d;
+    d.resize(2 * static_cast<size_t>(n));
+    pair_apply(e, z.hi.data(), z.lo.data(), d.data(), d.data() + n);
+    for (int32_t i = 0; i < n; ++i) pair_accumulate(z.hi[i], z.lo[i], d[i], d[n + i]);
 }
 
 namespace {
@@ -663,7 +652,7 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
                 for (const double* x : left)
                     for (const Matrix* y : {&w.hi, &w.lo})
                         for (int32_t k = 0; k < n; ++k) {
-                            const DD p = two_prod(x[k], (*y)(k, j));
+                            const DD p = exact_product(x[k], (*y)(k, j));
                             sum.add(-p.hi);
                             sum.add(-p.lo);
                         }
@@ -740,80 +729,165 @@ void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double*
         const PairMatrix m = read(dims[0], dims[1]);
         for (const auto& level : physical_levels(m, dims[0], *in, dims[2])) write(level);
     } else if (op == 3) {                           // rows times a vector: (rows, K)
-        const PairMatrix r = read(dims[0], dims[1]);
+        const PairOperator r(read(dims[0], dims[1]));
         const PairState x = state(dims[1]);
         PairState y(dims[0]);
         pair_apply(r, x.hi.data(), x.lo.data(), y.hi.data(), y.lo.data());
         put(y);
     } else if (op == 4) {                           // series and combine: (n, N, count), then width, z, u
-        const PairMatrix m = read(dims[0], dims[1]);
+        const PairOperator m(read(dims[0], dims[1]));
         const double width = *in++;
         const PairState z = state(dims[1]);
         put(pair_combine(pair_series(m, dims[0], width, z, dims[2]), *in));
     } else if (op == 5) {                           // step z[:n] += E z: (n, N)
-        const PairMatrix e = read(dims[0], dims[1]);
+        const PairOperator e(read(dims[0], dims[1]));
         PairState z = state(dims[1]);
         pair_step(e, z);
         put(z);
+    } else if (op == 6 || op == 7) {                // the record's moments, mean / mean of z z^T: (N), then duration, z
+        const PairMatrix m = read(dims[0], dims[0]);
+        const double duration = *in++;
+        const PairState z = state(dims[0]);
+        if (op == 6) put(pair_mean(m, z, duration));
+        else write(pair_gramian(m, z, duration));
     } else {
         throw PwlException(PWL_ERR_INPUT, "pair_kernel_test: unknown operation");
     }
 }
 
-QMatrix precise_gramian(const QMatrix& generator, const std::vector<qreal>& start, double duration) {
-    const int32_t n = generator.rows;
-    QMatrix mean(n, n);
-    qreal norm = 0;
-    for (int32_t i = 0; i < n; ++i) {
-        qreal row = 0, col = 0;
-        for (int32_t j = 0; j < n; ++j) {
-            mean(i, j) = start[i] * start[j];
-            row += qabs(generator(i, j));
-            col += qabs(generator(j, i));
-        }
-        norm = std::max(norm, std::max(row, col));
+namespace {
+
+// halvings of a duration to a step of norm <= 1/4: the largest row or column sum of |M| (each sum in index order)
+// times the duration (python: precise._moment_depth)
+int32_t moment_depth(const PairMatrix& M, double duration) {
+    const int32_t N = M.rows();
+    double norm = 0.0;
+    for (int32_t j = 0; j < N; ++j) {
+        double column = 0.0;
+        for (int32_t i = 0; i < N; ++i) column += std::abs(M.hi(i, j));
+        norm = std::max(norm, column);
     }
-    if (duration <= 0) return mean;
-    qreal dt = duration;
-    int32_t depth = 0;
-    while (norm * dt > qreal(0.25)) { dt *= qreal(0.5); ++depth; }
-    QMatrix x = generator;
-    for (auto& entry : x.data) entry *= dt;
-    QMatrix term = mean, exponential_term = x, step(n, n);
-    // The Taylor coefficients of the outer product solve W' = M W + W M^T.
-    for (int32_t k = 1; ; ++k) {
-        const auto left = product(x, term, n);
-        bool changed = false;
-        for (int32_t i = 0; i < n; ++i) {
-            for (int32_t j = 0; j < n; ++j) {
-                term(i, j) = (left(i, j) + left(j, i)) / k;
-                const qreal next = mean(i, j) + term(i, j) / (k + 1);
-                const qreal e = step(i, j) + exponential_term(i, j);
-                changed |= next != mean(i, j) || e != step(i, j);
-                mean(i, j) = next;
-                step(i, j) = e;
-            }
-        }
-        if (!changed) break;
-        exponential_term = product(exponential_term, x, n);
-        for (auto& entry : exponential_term.data) entry /= k + 1;
+    for (int32_t i = 0; i < N; ++i) {
+        double row = 0.0;
+        for (int32_t j = 0; j < N; ++j) row += std::abs(M.hi(i, j));
+        norm = std::max(norm, row);
     }
-    // Join the two equal windows by averaging W and (I+E) W (I+E)^T.
+    return std::max(0, static_cast<int32_t>(std::ceil(std::log2(std::max(1.0, norm * duration * 4)))));
+}
+
+double max_abs_hi(const PairMatrix& m) { return max_abs(m.hi); }
+
+// a = a + b, a = a * f, a = a / k entrywise (pair_add, pair_times, pair_divide by (k, 0))
+void entries_add(PairMatrix& a, const PairMatrix& b) {
+    for (size_t i = 0; i < a.hi.data.size(); ++i)
+        pair_add(a.hi.data[i], a.lo.data[i], b.hi.data[i], b.lo.data[i], a.hi.data[i], a.lo.data[i]);
+}
+void entries_times(PairMatrix& a, double f) {
+    for (size_t i = 0; i < a.hi.data.size(); ++i) pair_times(a.hi.data[i], a.lo.data[i], f, a.hi.data[i], a.lo.data[i]);
+}
+void entries_over(PairMatrix& a, double k) {
+    for (size_t i = 0; i < a.hi.data.size(); ++i)
+        pair_divide(a.hi.data[i], a.lo.data[i], k, 0.0, a.hi.data[i], a.lo.data[i]);
+}
+PairMatrix transposed(const PairMatrix& a) {
+    PairMatrix t(a.cols(), a.rows());
+    for (int32_t i = 0; i < a.rows(); ++i)
+        for (int32_t j = 0; j < a.cols(); ++j) {
+            t.hi(j, i) = a.hi(i, j);
+            t.lo(j, i) = a.lo(i, j);
+        }
+    return t;
+}
+
+} // namespace
+
+PairState pair_mean(const PairMatrix& M, const PairState& start, double duration) {
+    const int32_t N = M.rows();
+    PairMatrix mean(N, 1);
+    for (int32_t i = 0; i < N; ++i) {
+        mean.hi(i, 0) = start.hi[i];
+        mean.lo(i, 0) = start.lo[i];
+    }
+    if (duration != 0.0) {
+        const int32_t depth = moment_depth(M, duration);
+        PairMatrix x = M;
+        entries_times(x, std::ldexp(duration, -depth));
+        PairMatrix step(N, N), exponential = x, term = mean, product;
+        for (int32_t k = 1;; ++k) {
+            pair_matmul_into(x, term, N, N, product);
+            std::swap(term, product);
+            entries_over(term, double(k));
+            PairMatrix share = term;
+            entries_over(share, double(k + 1));
+            entries_add(mean, share);
+            entries_add(step, exponential);
+            if (max_abs_hi(share) <= PAIR_UNIT * max_abs_hi(mean) &&
+                max_abs_hi(exponential) <= PAIR_UNIT * std::max(max_abs_hi(step), 1.0))
+                break;
+            pair_matmul_into(exponential, x, N, N, product);
+            std::swap(exponential, product);
+            entries_over(exponential, double(k + 1));
+        }
+        for (int32_t level = 0; level < depth; ++level) {
+            pair_matmul_into(step, mean, N, N, product);
+            entries_times(product, 0.5);
+            entries_add(mean, product);
+            pair_matmul_into(step, step, N, N, product);
+            entries_times(step, 2.0);
+            entries_add(step, product);
+        }
+    }
+    PairState out(N);
+    for (int32_t i = 0; i < N; ++i) {
+        out.hi[i] = mean.hi(i, 0);
+        out.lo[i] = mean.lo(i, 0);
+    }
+    return out;
+}
+
+PairMatrix pair_gramian(const PairMatrix& M, const PairState& start, double duration) {
+    const int32_t N = M.rows();
+    PairMatrix mean(N, N);
+    for (int32_t i = 0; i < N; ++i)
+        for (int32_t j = 0; j < N; ++j)
+            pair_mul(start.hi[i], start.lo[i], start.hi[j], start.lo[j], mean.hi(i, j), mean.lo(i, j));
+    if (duration == 0.0) return mean;
+    const int32_t depth = moment_depth(M, duration);
+    PairMatrix x = M;
+    entries_times(x, std::ldexp(duration, -depth));
+    PairMatrix step(N, N), exponential = x, term = mean, left, product;
+    for (int32_t k = 1;; ++k) {
+        pair_matmul_into(x, term, N, N, left);
+        term = left;
+        entries_add(term, transposed(left));
+        entries_over(term, double(k));
+        PairMatrix share = term;
+        entries_over(share, double(k + 1));
+        entries_add(mean, share);
+        entries_add(step, exponential);
+        if (max_abs_hi(share) <= PAIR_UNIT * max_abs_hi(mean) &&
+            max_abs_hi(exponential) <= PAIR_UNIT * std::max(max_abs_hi(step), 1.0))
+            break;
+        pair_matmul_into(exponential, x, N, N, product);
+        std::swap(exponential, product);
+        entries_over(exponential, double(k + 1));
+    }
+    // equal halves joined: W <- W + (E W + W E^T + (E W E^T + (E W E^T)^T) / 2) / 2, E <- 2 E + E E
+    PairMatrix cross;
     for (int32_t level = 0; level < depth; ++level) {
-        const auto left = product(step, mean, n);
-        for (int32_t i = 0; i < n; ++i) {
-            for (int32_t j = i; j < n; ++j) {
-                qreal cross = 0;
-                for (int32_t k = 0; k < n; ++k) cross += left(i, k) * step(j, k);
-                mean(i, j) += (left(i, j) + left(j, i) + cross) * qreal(0.5);
-                mean(j, i) = mean(i, j);
-            }
-        }
-        auto doubled = product(step, step, step.rows);
-        for (size_t i = 0; i < doubled.data.size(); ++i) doubled.data[i] += 2 * step.data[i];
-        step = std::move(doubled);
+        pair_matmul_into(step, mean, N, N, left);
+        pair_matmul_into(left, transposed(step), N, N, cross);
+        PairMatrix joined = left;
+        entries_add(joined, transposed(left));
+        entries_add(cross, transposed(cross));
+        entries_times(cross, 0.5);
+        entries_add(joined, cross);
+        entries_times(joined, 0.5);
+        entries_add(mean, joined);
+        pair_matmul_into(step, step, N, N, product);
+        entries_times(step, 2.0);
+        entries_add(step, product);
     }
     return mean;
 }
-
 } // namespace pwlsim

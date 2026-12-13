@@ -4,6 +4,7 @@
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/events.hpp"
 #include "pwlsim/kernels.hpp"
+#include "pwlsim/precise_flow.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -500,9 +501,7 @@ void precise_values(const FactoredPiece& piece, const double* coef, double c0, c
 // the output row of an expression on a piece of a precise configuration: the row from the exact stamps, rounded once
 // (the binary64 output rows of a stiff configuration carry the condition of its solve)
 void precise_row_values(const FactoredPiece& piece, const double* coef, double c0, std::vector<double>& r) {
-    const auto row = piece.precise_row(coef, c0);
-    r.resize(row.size());
-    for (size_t c = 0; c < row.size(); ++c) r[c] = static_cast<double>(row[c]);
+    r = piece.precise_row(coef, c0).hi;
 }
 
 // whether an output row cancels at either end of a piece (the test of precise_values)
@@ -948,51 +947,67 @@ void extrema_mesh(const Alg& alg, double duration, Visit visit) {
 }
 
 void precise_extrema(const FactoredPiece& piece, const double* coef, double c0, PeakResult& out) {
+    // python: result._precise_extrema with _FactoredPiece.precise_observer: the output and its time derivative (the
+    // row times the generator, in pair arithmetic) read on the pair trajectory at the mesh points, a sign change of the
+    // derivative bisected in local time to adjacent offsets; an output whose second derivative row is zero is read at
+    // the ends only
     FactoredPiece::PreciseSampler sampler(piece);
-    const auto row = piece.precise_row(coef, c0);
-    const auto& matrix = *piece.precise->M;
-    std::vector<qreal> slope(matrix.cols, 0);
-    for (int32_t i = 0; i < piece.net->n; ++i) {
-        if (row[i] == 0) continue;
-        for (int32_t j = 0; j < matrix.cols; ++j) slope[j] += row[i] * matrix(i, j);
-    }
-    auto rate = [&](double offset) {
+    const int32_t n = piece.net->n;
+    const auto& M = piece.precise->pair_M->rows;
+    const PairState row = piece.precise_row(coef, c0);
+    PairMatrix head(1, n);
+    std::copy_n(row.hi.begin(), n, head.hi.row(0));
+    std::copy_n(row.lo.begin(), n, head.lo.row(0));
+    const PairMatrix slope = pair_matmul(head, M, 1, n);
+    std::copy_n(slope.hi.row(0), n, head.hi.row(0));
+    std::copy_n(slope.lo.row(0), n, head.lo.row(0));
+    const PairMatrix second = pair_matmul(head, M, 1, n);
+    bool curved = false;
+    for (int32_t j = 0; j < second.cols(); ++j) curved = curved || second.hi(0, j) != 0.0 || second.lo(0, j) != 0.0;
+    PairState rate(slope.cols());
+    std::copy_n(slope.hi.row(0), slope.cols(), rate.hi.begin());
+    std::copy_n(slope.lo.row(0), slope.cols(), rate.lo.begin());
+    auto observe = [&](double offset, double& value, double& derivative) {
         const auto& state = sampler.state(offset);
-        return std::inner_product(slope.begin(), slope.end(), state.begin(), qreal(0));
+        double low;
+        pair_dot(row.hi.data(), row.lo.data(), state.hi.data(), state.lo.data(), row.size(), value, low);
+        pair_dot(rate.hi.data(), rate.lo.data(), state.hi.data(), state.lo.data(), rate.size(), derivative, low);
     };
-    auto observe = [&](double offset) {
-        const auto& state = sampler.state(offset);
-        const double y = static_cast<double>(std::inner_product(row.begin(), row.end(), state.begin(), qreal(0)));
+    auto record = [&](double offset, double y) {
         if (y < out.min) { out.min = y; out.t_min = piece.ta + offset; out.has_t_min = true; }
         if (y > out.max) { out.max = y; out.t_max = piece.ta + offset; out.has_t_max = true; }
-        return std::inner_product(slope.begin(), slope.end(), state.begin(), qreal(0));
     };
-    double left = 0.0;
-    qreal before = observe(left);
-    if (std::all_of(slope.begin(), slope.end(), [](qreal x) { return x == 0; })) {
-        observe(piece.duration());
+    const double duration = piece.duration();
+    double left = 0.0, value, before;
+    observe(left, value, before);
+    record(left, value);
+    if (!curved || duration <= 0.0) {
+        double derivative;
+        observe(duration, value, derivative);
+        record(duration, value);
         return;
     }
-    extrema_mesh(*piece.alg, piece.duration(), [&](double right, double) {
-        const qreal after = observe(right);
-        if ((before < 0 && after > 0) || (before > 0 && after < 0)) {
+    extrema_mesh(*piece.alg, duration, [&](double right, double) {
+        double at_right, after;
+        observe(right, at_right, after);
+        if ((before < 0 && 0 < after) || (before > 0 && 0 > after)) {
             // An early extremum can be much closer to the opening than one
             // ulp of the entire interval. Bisect in local time until adjacent.
-            double lo = left, hi = right;
+            double lo = left, hi = right, mid, candidate, derivative;
             for (;;) {
-                const double mid = std::midpoint(lo, hi);
-                if (mid == lo || mid == hi) { observe(mid); break; }
-                const qreal derivative = rate(mid);
-                if (derivative == 0) { observe(mid); break; }
+                mid = lo + (hi - lo) * 0.5;
+                observe(mid, candidate, derivative);
+                if (mid == lo || mid == hi || derivative == 0) break;
                 if ((derivative > 0) == (before > 0)) lo = mid;
                 else hi = mid;
             }
+            record(mid, candidate);
         }
+        record(right, at_right);
         left = right;
         before = after;
     });
 }
-
 } // namespace
 
 PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t ncand) const {
@@ -1417,14 +1432,25 @@ AuditResult SimResult::audit(double rtol) const {
     // stepping (also on tables from the exact stamps) reads them from its binary64 states, whose current readout
     // its configuration's criterion holds within the event tolerance (config.cpp dynamics)
     auto unrounded = [](const FactoredPiece& p) { return p.precise && p.precise->extended; };
-    auto measure = [&](const FactoredPiece& p, const std::vector<qreal>& z, std::vector<double>& values) {
+    // the pair row of diode j from the exact stamps: its current (on) or its voltage minus the forward drop (off;
+    // python: PreciseFlow.Ydi / Ydv), read by pair_dot
+    auto diode_value = [&](const FactoredPiece& p, int32_t j, bool on, const PairState& z) {
+        const auto& Y = *p.precise->Y;
+        const int32_t r = (on ? net->swl_irow : net->swl_vrow)[nsw + j];
+        PairState row(N);
+        std::copy_n(Y.hi.row(r), N, row.hi.begin());
+        std::copy_n(Y.lo.row(r), N, row.lo.begin());
+        if (!on) pair_accumulate(row.hi[net->n + net->ic], row.lo[net->n + net->ic], -net->d_vf[j], 0.0);
+        double value, low;
+        pair_dot(row.hi.data(), row.lo.data(), z.hi.data(), z.lo.data(), N, value, low);
+        return value;
+    };
+    auto measure = [&](const FactoredPiece& p, const PairState& z, std::vector<double>& values) {
         for (int32_t j = 0; j < nd; ++j) {
             const bool on = p.alg->key[nsw + j] != 0;
-            const int32_t row = (on ? net->swl_irow : net->swl_vrow)[nsw + j];
-            qreal value = std::inner_product(z.begin(), z.end(), p.precise->Y->row(row), qreal(0));
-            if (on) Ij[j] = std::max(Ij[j], static_cast<double>(value));
-            else value -= qreal(net->d_vf[j]) * z[net->n + net->ic];
-            values.push_back(static_cast<double>(value));
+            const double value = diode_value(p, j, on, z);
+            if (on) Ij[j] = std::max(Ij[j], value);
+            values.push_back(value);
         }
     };
     for (const auto& p : pieces) {
@@ -1460,13 +1486,13 @@ AuditResult SimResult::audit(double rtol) const {
         p->lin_many(a.Ydi, q_lin);
         // the pair end of the piece: the precise flow's, or read on the trajectory from a binary64 start
         std::unique_ptr<FactoredPiece::PreciseSampler> at_end;
-        const std::vector<qreal>* end = nullptr;
+        const PairState* end = nullptr;
         if (unrounded(*p)) {
-            if (p->precise->end.empty()) {
+            if (p->precise->end_pair.empty()) {
                 at_end = std::make_unique<FactoredPiece::PreciseSampler>(*p);
                 end = &at_end->state(p->precise->duration);
             } else {
-                end = &p->precise->end;
+                end = &p->precise->end_pair;
             }
         }
         for (int32_t j = 0; j < nd; ++j) {
@@ -1476,9 +1502,7 @@ AuditResult SimResult::audit(double rtol) const {
                 else fwd[j] += q_lin[j];
             }
             if (unrounded(*p)) {
-                const auto* row = p->precise->Y->row(net->swl_irow[nsw + j]);
-                const qreal ib = std::inner_product(end->begin(), end->end(), row, qreal(0));
-                Ij[j] = std::max(Ij[j], static_cast<double>(ib));
+                Ij[j] = std::max(Ij[j], diode_value(*p, j, true, *end));
             } else {
                 double ia = dot_n(N, a.Ydi.row(j), p->za.data());
                 double ib = dot_n(N, a.Ydi.row(j), p->zb.data());

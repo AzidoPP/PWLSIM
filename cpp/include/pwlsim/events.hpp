@@ -73,8 +73,12 @@ public:
     // sum_k T_k u^k (projected)
     PairState combine(const std::vector<PairState>& terms, double u) const;
     void observe(const PairState& z, double* value, double* slope, double* scale) const;
+    // the guard values of the Taylor terms of a tile, guard i and term k at (i, k)
+    void observe_terms(const std::vector<PairState>& terms, Matrix& hi, Matrix& lo) const;
     // |guard| and |slope| rows times the pair spread of a state (pair_envelope)
     void spread(const PairState& z, double* guard, double* slope) const;
+    // the pair spread of a state (pair_envelope with the energy weights' roots of the flow)
+    void envelope(const double* z, double* out) const;
     const CompiledNet& net() const noexcept { return net_; }
     int32_t top() const noexcept { return dyn_.precise_top; }
     int32_t guard_count() const noexcept { return guards_.rows(); }
@@ -88,7 +92,17 @@ private:
     PairMatrix guards_, slopes_;
     const CompiledNet& net_;
     Matrix guard_abs_, slope_abs_;
+    // the guard rows stacked over the slope rows, kept with the transpose (observe: all rows at once), and the
+    // transposed absolute rows (scale, spread: all rows at once, each in the order of its entries)
+    PairOperator observer_;
+    Matrix guard_abs_columns_, slope_abs_columns_;
+    std::vector<double> roots_;     // sqrt of the energy weights of the states (0: no weight), pair_envelope
 };
+
+// The precise flow of configuration alg on its propagator d, kept with d (built on first use; the guard rows depend on
+// the configuration, its rows from the exact stamps and the triggers, which a propagator's cache keeps fixed)
+const PreciseFlow& precise_flow_of(const CompiledNet& net, const Alg& alg, const Dyn& d,
+                                   const std::vector<TriggerDef>& triggers);
 
 // Pair arithmetic error of a guard value of the precise flow per unit of its summed absolute terms (python:
 // events._stiff_guard_roundoff)
@@ -248,6 +262,6 @@ void unresolved_contacts(
     const Alg& alg, const EventCrossing& crossing,
     const double* start_z, double limit,
     std::vector<int32_t>& out_indices, const std::vector<double>* state_scale = nullptr,
-    const PairMatrix* generator = nullptr);   // the pair generator of a configuration on tables from the exact stamps
+    const PairOperator* generator = nullptr);   // the pair generator of a configuration on tables from the exact stamps
 
 } // namespace pwlsim
