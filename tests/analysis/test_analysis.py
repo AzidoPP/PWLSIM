@@ -65,14 +65,14 @@ def test_source_restore():
     c.R("rx", "x", 0, 1.)
     c.R("ry", "y", 0, 1.)
     sim = P.Simulator(c, 1.)
+    def failing_injection():
+        with np.testing.assert_raises_regex(P.InputError, "missing"):
+            time_fra(sim, [1.], source="src", output="missing", cycles=1)
+
     for analyse in (lambda: dc_sweep(sim, "src", [1., 2.]),
                     lambda: time_fra(sim, [1.], source="src", output="v(x)", cycles=1),
-                    lambda: time_fra(sim, [1.], source="src", output="missing", cycles=1)):
-        try:
-            analyse()
-        except P.InputError as exc:
-            if "missing" not in str(exc):
-                raise
+                    failing_injection):
+        analyse()
         assert c["src"].p["law"] is drive and c["bias"].p["law"] is bias
         result = sim.transient(.125)
         np.testing.assert_allclose([result.value("v(x)", "end"), result.value("v(y)", "end")],

@@ -429,7 +429,9 @@ class Simulator:
         self._tunables_used = current_tunables()
         self._trim_caches()
         if self._use_cpp() and getattr(self, '_cpp_engine', None) is not None:
-            self._get_cpp().trim_cache()
+            # Trim the existing cache only. Synchronization needs the new
+            # generator layout built by _check after a source law change.
+            self._cpp_engine.trim_cache()
 
     def _trim_caches(self):
         self._cache.trim()

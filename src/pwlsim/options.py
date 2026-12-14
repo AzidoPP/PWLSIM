@@ -102,6 +102,7 @@ class SolverOptions:
     precision = override('precision')
     shooting_mode = override('_ss_mode0')
     diagnose_subharmonics = override('_ss_subharmonic')
+
     @property
     def steady_start(self):
         value = self.overrides.get('steady_start', self.defaults.steady_start)

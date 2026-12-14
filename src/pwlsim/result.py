@@ -980,7 +980,7 @@ class Result(object):
 
     # ------------------------------------------------------------------ harmonics
     def _fourier_arguments(self, nmax, T, method):
-        nmax = _V.integer('Result.fourier', 'nmax', nmax, lo=0)
+        nmax = _V.integer('Result.fourier', 'nmax', nmax, lo=0, hi=_V.SAMPLE_COUNT_MAX - 1)
         period = _V.real('Result.fourier', 'T', self.span if T is None else T, lo=0., lo_open=True)
         if method not in ('auto', 'resolvent', 'eform'):
             _V.refuse('Result.fourier', 'method', method, "must be 'auto', 'resolvent' or 'eform'")

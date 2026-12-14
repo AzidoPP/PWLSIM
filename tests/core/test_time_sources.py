@@ -763,6 +763,18 @@ def dual_backend():
         sum(1 for d in RESULTS.values() if len(d) == 2), worst))
 
 
+def change_source_structure(be):
+    c = P.Circuit()
+    c.V("v", "x", 0, P.Sine(2., 1.))
+    c.R("r", "x", 0, 1.)
+    sim = P.Simulator(c, 1., backend=be)
+    for value, expected in ((P.Sine(2., 1.), 2.), (3., 3.), (P.Sine(4., 1.), 4.)):
+        c.set("v", value)
+        result = sim.transient(.25)
+        np.testing.assert_allclose(result.value("r.i", "end"), expected, rtol=1e-12)
+    print("[PASS] source generator removal and restoration", be)
+
+
 def main():
     for be in BACKENDS:
         sine_rc(be)
@@ -783,6 +795,7 @@ def main():
         rectifier_rc(be)
         aperiodic(be)
         set_no_rebuild(be)
+        change_source_structure(be)
         tabulated(be)
         am_source(be)
         law_values(be)
