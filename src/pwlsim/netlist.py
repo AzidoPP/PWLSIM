@@ -778,14 +778,23 @@ def interior_edges(T, initial, edges, t0, t1, clocks=()):
         return out
     eps = 1e-12 * T
     extra = sorted((ce for c in clocks for ce in clock_edges(c, t0, t1, eps)), key=lambda e: e[0])
-    merged = list(out)
-    for (te, gi, v) in extra:
-        k = next((j for j, (tg, _) in enumerate(merged) if abs(tg - te) <= eps), None)
-        if k is None:
-            merged.append((te, [(gi, v)]))
-            merged.sort(key=lambda g: g[0])
+    merged = []
+    i = 0
+    for te, gi, v in extra:
+        # Emit schedule edges that cannot coincide with this or any later clock.
+        while i < len(out) and te - out[i][0] > eps:
+            merged.append(out[i])
+            i += 1
+        if merged and abs(merged[-1][0] - te) <= eps:
+            merged[-1][1].append((gi, v))
+        elif i < len(out) and abs(out[i][0] - te) <= eps:
+            # Periods share their scheduled actions. Attach clocks to this occurrence only.
+            tg, actions = out[i]
+            merged.append((tg, actions + [(gi, v)]))
+            i += 1
         else:
-            merged[k] = (merged[k][0], merged[k][1] + [(gi, v)])
+            merged.append((te, [(gi, v)]))
+    merged.extend(out[i:])
     return merged
 
 

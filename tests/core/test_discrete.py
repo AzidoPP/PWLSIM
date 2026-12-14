@@ -867,7 +867,26 @@ def logic_only(be):
     print('[PASS] %s: a circuit of clocks and logic only (no network elements): transient and 4-clock orbit' % be)
 
 
+def test_clock_groups():
+    """The earliest coincident edge sets the time. Scheduled writes precede clock writes."""
+    from pwlsim.netlist import interior_edges
+    edges = [(.25, 0, 1), (.75, 0, 0)]
+    clocks = [(1, 2., .25 - 5e-13, .5), (2, 2., .25 + 5e-13, .5)]
+    initial = np.array([0, 0, 0])
+    got = interior_edges(1., initial, edges, 0., 3., clocks)
+    assert got == [(i + t, [(0, v)] + ([(1, v), (2, v)] if i != 1 else []))
+                   for i in range(3) for t, v in ((.25, 1), (.75, 0))], got
+    # Three nearby clock times form two groups when only the middle one touches both.
+    clocks = [(j, 1., .25 + j*8e-13, .5) for j in (0, 1, 2)]
+    got = interior_edges(1., initial, [], 0., .5, clocks)
+    assert got == [(.25, [(0, 1), (1, 1)]), (.25 + 16e-13, [(2, 1)])], got
+    got = interior_edges(1., initial, [], 0., 4096., [(1, 1., 0., .25)])
+    assert len(got) == 8191 and got[0] == (.25, [(1, 0)]) and got[-1] == (4095.25, [(1, 0)])
+    print('[PASS] clock grouping, schedule priority and independent repeated periods')
+
+
 def main():
+    test_clock_groups()
     results = {}
     for be in BACKENDS:
         lowpass_step(be)
