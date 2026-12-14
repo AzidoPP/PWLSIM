@@ -308,6 +308,32 @@ def test_split_runs():
           'single run (%.1e of scale), both backends' % worst)
 
 
+def test_staggered_sensitivity():
+    """Independent converters have a block-diagonal period Jacobian in either order of slide entry."""
+    for be in ('python', 'cpp'):
+        sim = dual(be)
+        names = list(sim.state_names)
+        for i1, i2 in ((2.1, 1.4), (2.0, 1.7)):
+            initial = {'L1.i': i1, 'L2.i': i2, 'C1.v': 5., 'C2.v': 5.}
+            x = np.array([initial[name] for name in names])
+            slides = [len(e['lam_min']) for e in sim.transient(T, x0=x).events if e.get('kind') == 'sliding']
+            assert slides == [1, 2], slides
+            _, J, run = sim.period_map(x)
+            assert not run.get('jac_bad')
+            ref = np.zeros_like(J)
+            for index, params in (('1', (L, I, R)), ('2', SECOND)):
+                one = single(be, *params)
+                ids = [names.index(name.replace('1.', index + '.')) for name in one.state_names]
+                ref[np.ix_(ids, ids)] = one.period_map(x[ids])[1]
+            np.testing.assert_allclose(J, ref, rtol=1e-9, atol=1e-9)
+            # Event resolution of order 1e-10 divided by the 1e-4 state perturbation.
+            h = 1e-4
+            fd = np.column_stack([(sim.period_map(x+d, jac=False)[0] - sim.period_map(x-d, jac=False)[0])/(2*h)
+                                  for d in h*np.eye(len(x))])
+            np.testing.assert_allclose(J, fd, rtol=1e-6, atol=1e-6)
+    print('[PASS] staggered sliding sensitivity matches both independent maps and central differences')
+
+
 def test_two_surfaces():
     """two converters on one clock slide on the intersection of their comparators' surfaces; they share no element,
     so the switchings act additively and the motion is the product of the two one-surface slidings: each converter
@@ -803,7 +829,7 @@ def main():
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,
-                 test_mode_algebra, test_singular_gain, test_two_surfaces,
+                 test_mode_algebra, test_singular_gain, test_staggered_sensitivity, test_two_surfaces,
                  test_outputs_inside_segment):
         try:
             test()

@@ -1753,7 +1753,9 @@ def _sliding_segment(ops, last, cand, Jz, n, scale, tolerance, SlidingMode, Slid
         # coincide)
         partner = next(f_ for f_ in s['group'] if f_ != s['fid'])
         C.append(0.5 * (np.asarray(rows[0], float) - configs[0].Cev[configs[0].ev_row[partner]]))
-    entry = max((s['entry'] for s in surf), key=lambda e: e['t'])
+    # At a shared instant the newly reached guard carries the incoming sensitivity.
+    # A retained surface only records that it still holds.
+    entry = max((s['entry'] for s in surf), key=lambda e: (e['t'], not e.get('carried')))
     z = np.asarray(entry['z'], float)
     sc = np.ones(len(z))
     sc[:n] = np.maximum(ops.state_scales(), 1e-300)
@@ -1766,8 +1768,7 @@ def _sliding_segment(ops, last, cand, Jz, n, scale, tolerance, SlidingMode, Slid
         return None, ('the surfaces are not attractive from both sides (shares %s, c_i D_i z = %s)'
                       % (np.array2string(mode.lam(zs), precision=3), np.array2string(mode.gains(zs), precision=3)))
     if Jz is not None and entry['Jz'] is not None:
-        i_e = next(i for i, s in enumerate(surf) if s['entry'] is entry)
-        Jz = mode.saltation(zs, entry['M'], i_e) @ entry['Jz']
+        Jz = mode.saltation(zs) @ entry['Jz']
     pair_ids = set()
     for s in surf:
         pair_ids |= set(s['group'])

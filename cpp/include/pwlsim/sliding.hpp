@@ -44,8 +44,8 @@ struct SlidingMode {
     bool attractive(const double* z) const;
     void jacobian(const double* z, Matrix& J) const;
     void project(std::vector<double>& z) const;
-    // entry from the flow M_in across surface i: S = I + (f_S - f_in) c_i / (c_i f_in)
-    Matrix saltation(const std::vector<double>& z, const Matrix& M_in, int32_t i) const;
+    Matrix directions(const double* z) const;
+    Matrix saltation(const std::vector<double>& z) const;
     // exits: functions E z + off (positive or zero at the start; the first to turn negative ends the segment)
     struct Segment {
         double tau = 0.0;

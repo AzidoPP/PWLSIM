@@ -337,12 +337,7 @@ void SlidingMode::jacobian(const double* z, Matrix& J) const {
     }
     std::vector<double> l(k);
     lam(z, l.data());
-    Matrix Dz(N, k, 0.0);
-    std::vector<double> dz(N);
-    for (int32_t i = 0; i < k; ++i) {
-        matvec(dM[i], z, dz.data());
-        for (int32_t q = 0; q < N; ++q) Dz(q, i) = dz[q];
-    }
+    const Matrix Dz = directions(z);
     const Matrix G = matmul(C, Dz);
     const Matrix Gi = sliding_inverse(G);
     Matrix R = CM0;
@@ -362,17 +357,20 @@ void SlidingMode::jacobian(const double* z, Matrix& J) const {
         }
 }
 
-void SlidingMode::project(std::vector<double>& z) const {
+Matrix SlidingMode::directions(const double* z) const {
+    if (affine) return D;
     Matrix Dz(N, k, 0.0);
-    std::vector<double> dz(N), cz(k, 0.0);
+    std::vector<double> dz(N);
     for (int32_t i = 0; i < k; ++i) {
-        if (affine) {
-            for (int32_t q = 0; q < N; ++q) Dz(q, i) = D(q, i);
-        } else {
-            matvec(dM[i], z.data(), dz.data());
-            for (int32_t q = 0; q < N; ++q) Dz(q, i) = dz[q];
-        }
+        matvec(dM[i], z, dz.data());
+        for (int32_t q = 0; q < N; ++q) Dz(q, i) = dz[q];
     }
+    return Dz;
+}
+
+void SlidingMode::project(std::vector<double>& z) const {
+    const Matrix Dz = directions(z.data());
+    std::vector<double> cz(k, 0.0);
     for (int32_t j = 0; j < k; ++j) {
         const double* c = C.row(j);
         double acc = 0.0;
@@ -391,21 +389,13 @@ void SlidingMode::project(std::vector<double>& z) const {
     }
 }
 
-Matrix SlidingMode::saltation(const std::vector<double>& z, const Matrix& M_in, int32_t i) const {
-    std::vector<double> fin(N), fs(N);
-    matvec(M_in, z.data(), fin.data());
-    field(z.data(), fs.data());
-    const double* c = C.row(i);
-    double cf = 0.0;
-    for (int32_t q = 0; q < N; ++q) cf += c[q] * fin[q];
+Matrix SlidingMode::saltation(const std::vector<double>& z) const {
+    // C J_out = 0 and each entry-time displacement is a combination of switching directions.
+    const Matrix Dz = directions(z.data());
+    const Matrix shift = matmul(Dz, matmul(sliding_inverse(matmul(C, Dz)), C));
     Matrix S = Matrix::eye(N);
-    if (cf != 0.0) {
-        for (int32_t r = 0; r < N; ++r) {
-            const double d = (fs[r] - fin[r]) / cf;
-            if (d == 0.0) continue;
-            for (int32_t q = 0; q < N; ++q) S(r, q) += d * c[q];
-        }
-    }
+    for (int32_t r = 0; r < N; ++r)
+        for (int32_t q = 0; q < N; ++q) S(r, q) -= shift(r, q);
     return S;
 }
 

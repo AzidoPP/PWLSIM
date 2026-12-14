@@ -151,15 +151,11 @@ class SlidingMode(object):
         G = self.C @ D
         return z - D @ self._solve(G, self.C @ z)
 
-    def saltation(self, z, M_in, i=0):
-        """entry from the flow z' = M_in z across surface i onto the sliding motion: S = I + (f_S - f_in) c_i / (c_i
-        f_in)"""
-        f_in = M_in @ z
-        cf = float(self.C[i] @ f_in)
-        S = np.eye(len(z))
-        if cf != 0.0:
-            S += np.outer(self.field(z) - f_in, self.C[i]) / cf
-        return S
+    def saltation(self, z):
+        """At entry, C J_out = 0 and the sensitivity jump lies in the switching directions D(z).
+        This also applies when the incoming trajectory already slides on some of the surfaces."""
+        D = self.D if self.affine else self._Dz(z)
+        return np.eye(len(z)) - D @ self._solve(self.C @ D, self.C)
 
     def jacobian(self, z):
         """d field / d z (the variational matrix of the numerical case)"""

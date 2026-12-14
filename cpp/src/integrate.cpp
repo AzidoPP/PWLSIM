@@ -3475,7 +3475,9 @@ RunOutput run_core(
             }
             size_t ie_ = 0;
             for (size_t i = 1; i < surf.size(); ++i)
-                if (surf[i].entry->t > surf[ie_].entry->t) ie_ = i;
+                if (surf[i].entry->t > surf[ie_].entry->t ||
+                    (surf[i].entry->t == surf[ie_].entry->t && surf[ie_].entry->carried && !surf[i].entry->carried))
+                    ie_ = i;
             const SlidingStep& entry = *surf[ie_].entry;
             std::vector<Matrix> Ms;
             for (const auto& al : configs) Ms.push_back(full_matrix(*al));
@@ -3508,7 +3510,7 @@ RunOutput run_core(
             const bool withJ = jac;
             if (withJ && !entry.has_J) Jent = Jz;
             if (withJ && entry.has_J) {
-                const Matrix S = mode.saltation(zs, full_of(*entry.M), static_cast<int32_t>(ie_));
+                const Matrix S = mode.saltation(zs);
                 Jent = Matrix(N, entry.Jz.cols, 0.0);
                 for (int32_t i = 0; i < N; ++i)
                     for (int32_t q = 0; q < N; ++q) {
