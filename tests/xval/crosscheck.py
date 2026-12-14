@@ -341,7 +341,7 @@ def main():
     events = [r for key in inventory for r in judge_events(key, runs.cases[key])]
     for key in inventory:
         c = runs.cases[key]
-        if c.get("engine") != "ok" and any(c.get(t) in ("ok", "uncertified") for t in TOOLS):
+        if c.get("engine") != "ok" or c.get("engine_route", "ok") not in ("ok", ""):
             rows.append(dict(group=key[0], case=key[1], signal="-", quantity="engine status", kind="engine",
                              engine=c.get("engine"), verdict="ENGINE-ERROR", detail="engine exception or invalid orbit"))
     cover = coverage(runs, inventory, rows, events)
@@ -353,6 +353,8 @@ def main():
     if a.summary:
         a.summary.write_text(text, encoding="utf-8")
     print(text)
+    return int(not inventory or not rows or any(r["verdict"] in ("OUT", "ROUTE-OUT", "ENGINE-ERROR")
+                                               for r in rows + events))
 
 
 def _g(x, f=".3g"):
@@ -419,4 +421,4 @@ def summary(rows, events, cover):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

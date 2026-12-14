@@ -102,10 +102,16 @@ def transitions(deck,t,y):
         # Compare distances to constitutive lines in normalized voltage/current coordinates.
         vs=max(np.max(abs(v)),abs(vf),1e-14)
         amps=max(np.max(abs(i)),1e-14)
+        if e.kind=="d" and "tau" not in p and vf>0 and on<off<math.inf:
+            # The two slopes meet at (v*, i*). A microampere pulse at the
+            # knee is observable regardless of the peak current elsewhere.
+            knee=vf/(1-on/off)
+            vs=np.maximum(abs(v), knee)
+            amps=np.maximum(abs(i), knee/off)
         def distance(r,shift):
             if math.isinf(r):
                 return abs(i)/amps
-            return abs((v-shift)-r*i)/math.hypot(vs,r*amps)
+            return abs((v-shift)-r*i)/np.hypot(vs,r*amps)
         d_on,d_off=distance(on,vf),distance(off,0.)
         keep=(np.maximum(d_on,d_off)>1e-6)&(np.minimum(d_on,d_off)<.25*np.maximum(d_on,d_off))
         ids=np.flatnonzero(keep)
@@ -156,10 +162,11 @@ def from_table(deck,tab,names,span,start=0.,observation_deck=None):
         return phasors({n:tab.y[n][j] for n in names})
     t,y=window(tab,start,start+span)
     vals={}; scales={}
+    phases=phase_mesh(span,observation_deck or deck)
     for n,v in y.items():
         lo,hi=v[:-1],v[1:]
         dt=np.diff(t)/span
-        vals[n,"wave"]=np.interp(phase_mesh(span,observation_deck or deck),t,v)
+        vals[n,"wave"]=np.interp(phases,t,v)
         vals[n,"avg"]=float(dt@((lo+hi)/2))
         vals[n,"rms"]=float(np.sqrt(max(0.,dt@((lo*lo+lo*hi+hi*hi)/3))))
         vals[n,"max"]=float(max(v)); vals[n,"min"]=float(min(v))
@@ -211,21 +218,38 @@ def delta(a,b):
 
 
 def event_comparison(a,b,span,resolution):
-    # Coalesce indistinguishable edges into unordered simultaneous sets.
-    def groups(events):
-        out=[]
-        for t,n in events:
-            if t<=resolution or span-t<=resolution:
-                continue
-            if out and t-out[-1][0]<=resolution:
-                out[-1][1].append(n)
-            else:
-                out.append((t,[n]))
-        return [(t,tuple(sorted(ns))) for t,ns in out]
-    x,y=groups(a),groups(b)
-    same=[n for _,n in x]==[n for _,n in y]
-    err=max((abs(i[0]-j[0]) for i,j in zip(x,y)),default=0.)/span if same else math.nan
-    return same,err,str(x),str(y)
+    """Pair like edges in occurrence order and check the order across labels.
+
+    An inversion is indistinguishable only if both traces place the two
+    events within one resolution interval. Every matched time is judged.
+    """
+    from collections import defaultdict, deque
+
+    def interior(events):
+        return [(t, (label,)) for t, label in events if resolution < t < span-resolution]
+
+    x, y = interior(a), interior(b)
+    by_label = defaultdict(deque)
+    for t, label in y:
+        by_label[label].append(t)
+    matched = []
+    latest = earlier = -math.inf
+    j = 0
+    if len(x) != len(y):
+        return False, math.nan, str(x), str(y)
+    for start, label in x:
+        if not by_label[label]:
+            return False, math.nan, str(x), str(y)
+        end = by_label[label].popleft()
+        while x[j][0] < start-resolution:
+            earlier = max(earlier, matched[j][0])
+            j += 1
+        if end < earlier or end < latest-resolution:
+            return False, math.nan, str(x), str(y)
+        latest = max(latest, end)
+        matched.append((end, label))
+    error = max((abs(u[0]-v[0]) for u,v in zip(x,matched)),default=0.) / span
+    return True, error, str(x), str(matched)
 
 
 # ---------------------------------------------------------------------------------------------------------------

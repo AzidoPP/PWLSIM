@@ -23,6 +23,59 @@ class Validation(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     reduce(v for v in (0., x))
 
+    def test_event_order(self):
+        from tests.xval.metrics import event_comparison
+        # Both traces resolve A before C. The placement of B inside the
+        # resolution interval cannot decide whether it belongs to A or C.
+        left = [(2., "a"), (2.9, "b"), (3.8, "c")]
+        right = [(2., "a"), (3.1, "b"), (3.8, "c")]
+        ok, deviation, _, _ = event_comparison(left, right, 10., 1.)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(deviation, .02)
+        self.assertFalse(event_comparison(left, right[:-1], 10., 1.)[0])
+        self.assertFalse(event_comparison(left, [(2., "c"), (2.9, "b"), (3.8, "a")], 10., 1.)[0])
+        self.assertTrue(event_comparison(left, [(2., "b"), (2.9, "a"), (3.8, "c")], 10., 1.)[0])
+
+    def test_diode_pulse_and_sampling(self):
+        from tests.xval.cases import general
+        from tests.xval.metrics import transitions, phase_mesh
+        case = next(c for c in general() if c.name == "g2-pfc-boost")
+        t = phase_mesh(case.deck.period, case.deck)
+        self.assertGreater(np.min(abs(t/5e-6 - np.round(t/5e-6))), 0.)
+        v = np.array([0., .7 + .05*3e-6, 0., .7 + .05*5, 0.])
+        i = np.array([0., 3e-6, 0., 5., 0.])
+        events = transitions(case.deck, np.arange(5.), {"d1.v": v, "d1.i": i})
+        self.assertEqual([name for _, name in events], ["d1=1", "d1=0"]*2)
+
+    def test_native_pfc(self):
+        from tests.xval.cases import general
+        from tests.xval.compare import recorded_checks
+        from tests.xval.metrics import engine_metrics, read_names
+        case = next(c for c in general() if c.name == "g2-pfc-boost")
+        # The native finite-leakage diode turns on at Vf. A continuous
+        # two-slope model switches at Vf/(1-Ron/Roff), measurably later.
+        r = case.native(continuous=False)
+        first = r.switching("d1")[0]
+        self.assertEqual(first["new"], 1)
+        self.assertAlmostEqual(first["v_before"], .7, delta=1e-10)
+        measured = engine_metrics(case.deck, r, read_names(case.deck, case.probe), r.span)
+        checks = recorded_checks(case, measured)
+        self.assertTrue(checks)
+        self.assertTrue(all(row["verdict"] in ("IN", "NEAR") for row in checks))
+
+    def test_multiple_ac_probes(self):
+        from tests.xval.cases import general
+        from tests.xval.metrics import from_table, engine_metrics
+        from tests.xval.solvers import Table
+        import pwlx.netlist as N
+        case = next(c for c in general() if c.name == "ac-capacitor-loop")
+        d = case.deck
+        tab = Table(np.array(d.analysis.values), {n: v for (n, _), v in case.theory.items()})
+        for measured in (from_table(d, tab, case.names, 1.), engine_metrics(d, N.simulate(d), case.names, 1.)):
+            self.assertEqual(set(measured.values), set(case.theory))
+            for key, ref in case.theory.items():
+                np.testing.assert_allclose(measured.values[key], ref, rtol=1e-11, atol=0.)
+
     def test_integration_exit(self):
         from tests.integration import run_all
         for out in ("", "SKIP missing", "PASS one\nFAIL two"):

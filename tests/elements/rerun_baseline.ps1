@@ -100,6 +100,10 @@ if ($Plecs) {
             $listening = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
         }
         $started = @($srv)
+        $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($srv.Id) AND Name = 'PLECS.exe'"
+        foreach ($child in $children) {
+            $started += Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+        }
         Write-Host "started PLECS server: pid $($srv.Id) listening $([bool]$listening)"
     }
 }

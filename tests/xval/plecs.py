@@ -1,8 +1,7 @@
 """PLECS Standalone backend: one XML-RPC session helper and the refinement driver.
 
 The session serialises every model load/simulate/close behind the machine-wide lock of the server URL (toollock)
-and gives each call a socket timeout. An unreachable server raises PlecsUnreachable; the batch driver reports it per
-row ("PLECS not reachable") instead of stopping. Models are native PLECS circuits built by
+and gives each call a socket timeout. An unreachable configured server raises PlecsUnreachable. Models are native PLECS circuits built by
 plecs_model from the same Deck the other tools receive; nothing from the engine (states,
 orbits, events) is passed to PLECS. Periodic cases run a cold transient from the deck's
 initial conditions until two consecutive periods agree.
@@ -264,9 +263,9 @@ def _ac(case, session, folder, deck, probes):
     return tables, history, notes
 
 
-def _closure(t, y, names, T, stop):
+def _closure(t, y, names, T, stop, deck):
     """Largest relative change of the given signals between the last two periods ending at stop."""
-    phases = phase_mesh(T)
+    phases = phase_mesh(T, deck)
     worst = 0.
     for nm in names:
         last = np.interp(stop - T + phases, t, y[nm])
@@ -325,7 +324,7 @@ def observe(case, session, folder, names):
                 y = {p.name: p.value(y[p.name]) for p in probes}
                 if not steady:
                     break
-                tail = _closure(t, y, watched, T, stop)
+                tail = _closure(t, y, watched, T, stop, case.deck)
                 if tail <= CLOSURE:
                     break
             if steady and tail > CLOSURE and first:
