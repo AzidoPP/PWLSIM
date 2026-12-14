@@ -64,6 +64,16 @@ def _measure_values(result, measures):
     return values
 
 
+def _static_gates(gates, period):
+    """Reduce constant gate schedules to their bit assignments."""
+    names = list(gates or {})
+    levels, edges = P._compile_gates(gates, period, names)
+    if edges:
+        name = names[edges[0][1]]
+        raise ValueError(f"DC requires a fixed switch state for {name!r}, got {gates[name]!r}")
+    return dict(zip(names, map(int, levels)))
+
+
 def dc_operating_point(system, *, period=None, gates=None, branches=True,
                        measures=None, nsamp=2, **solve_options):
     """Solve the static operating point and retain every explicit switch branch.
@@ -77,15 +87,18 @@ def dc_operating_point(system, *, period=None, gates=None, branches=True,
     if _is_deck(system):
         from pwlx.netlist.circuit import simulator as deck_simulator
         sim = deck_simulator(system)
+        _static_gates(sim.gates, sim.T)
         result = sim.steady_state(nsamp=max(1, int(nsamp)), **solve_options)
         return DCResult((result,), (dict(getattr(sim, "gates", {})),),
                         (_measure_values(result, measures),), metadata={"branches": 1})
     sim, circuit = as_simulator(system, period=period, gates=gates)
-    combinations = _gate_combinations(circuit, gates if gates is not None else getattr(sim, "gates", {}), branches)
+    fixed = gates if gates is not None else getattr(sim, "gates", {})
+    fixed = _static_gates(fixed, sim.T)
+    combinations = _gate_combinations(circuit, fixed, branches)
     solutions, used_gates, values = [], [], []
     base_period = float(getattr(sim, "T", period if period is not None else 1.0))
     for assignment in combinations:
-        if isinstance(system, P.Simulator) and len(combinations) == 1 and assignment == dict(getattr(sim, "gates", {})):
+        if isinstance(system, P.Simulator) and len(combinations) == 1 and (gates is None or assignment == sim.gates):
             candidate = sim
         else:
             candidate = P.Simulator(clone_circuit(circuit), base_period, assignment)
@@ -340,11 +353,11 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
 
     The source is held, in each of ``samples_per_cycle`` steps per injection cycle, at the injected sine's value at
     the step midpoint.  The gain is the ratio of the exact fundamental Fourier coefficients (at the injection
-    frequency) of the output and of the held input over ``cycles`` whole injection cycles: the output's from the
+    frequency) of the output and of the held input over at least ``cycles`` whole injection cycles: the output's from the
     engine's exact Fourier integral of every step, the input's in closed form.  For a linear(ised) response that is
     the transfer function at that frequency, independent of the step count (the held input's other harmonics lie at
     other frequencies).  The run starts from ``initial`` (else the circuit's initial state); the measurement starts
-    after at least ``settle_cycles`` cycles, once the single-cycle gain has settled: its remaining change, estimated
+    after at least ``settle_cycles`` cycles, once the gain over a common period has settled: its remaining change, estimated
     from the decay ratio of the last two cycle-to-cycle changes, is <= ``rtol`` |gain|.  Not settled within
     ``max_settle_cycles`` cycles: ValueError.  details[k]: dict(settle_cycles, remaining) per frequency.
     This method is intentionally independent of the periodic small-signal module and is useful as a cross-check.
@@ -389,13 +402,29 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
                 t = t_start + count*dt
                 return Y, U
 
+            # Only compare windows with identical clock and source phases.
+            from pwlsim.waveforms import orbit_plan
+            clocks = [(sim.net.gate_names[c[0]], c[1]) for c in sim.timing.clocks]
+            if sim.edges:
+                clocks.append(("gate schedule", sim.T))
+            others = [entry for entry in sim.net.gen_list if entry[0].name != source]
+            window, _, _, _ = orbit_plan(others, cycle, clocks=clocks)
+
+            def run_window():
+                y = u = 0.
+                for _ in range(window):
+                    sample, drive = run_cycle()
+                    y += sample
+                    u += drive
+                return y, u
+
             history = []
             remaining = np.inf
             while True:
-                Y, U = run_cycle()
+                Y, U = run_window()
                 history.append(Y / U)
-                n_done = len(history)
-                if n_done >= max(3, int(settle_cycles)):
+                n_done = len(history) * window
+                if len(history) >= 3 and n_done >= int(settle_cycles):
                     d1 = abs(history[-1] - history[-2])
                     d0 = abs(history[-2] - history[-3])
                     if d1 == 0.0:
@@ -411,11 +440,13 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
                     raise ValueError(f"time_fra: response at {frequency:g} Hz not settled within "
                                      f"{n_done} cycles (remaining change {remaining:.3g} of the gain)")
             Ysum = Usum = 0.0
-            for _ in range(max(1, int(cycles))):
-                Y, U = run_cycle()
+            windows = max(1, math.ceil(cycles / window))
+            for _ in range(windows):
+                Y, U = run_window()
                 Ysum, Usum = Ysum + Y, Usum + U
             gains[k] = Ysum / Usum
-            details.append(dict(settle_cycles=len(history), remaining=float(remaining / abs(history[-1]))))
+            details.append(dict(settle_cycles=n_done, measurement_cycles=windows * window,
+                                remaining=float(remaining / abs(history[-1])) if history[-1] else 0.))
     finally:
         circuit.set(source, baseline)
     return AnalysisResult(FRAResult(frequencies, gains, details), "time_fra",

@@ -95,7 +95,25 @@ def run_two_generations(sim, c):
     return prints
 
 
+def test_native_hook():
+    # A voltage stamp steps the capacitor through an RC with tau = 100 us.
+    # A current stamp sinks 1 mA from 1 uF through 100 ohms for 100 us.
+    for be in ("python", "cpp"):
+        for stamp_kind, expected in (("e", (2., 2., 2.*(1.-np.exp(-1.)))),
+                                     ("g", (-.1, -.2, -.1))):
+            gain = 2. if stamp_kind == "e" else 1e-3
+            controls = [("E", stamp_kind, ("a", "0"), None, gain)]
+            sim = P.Simulator(circuit(), 1e-4, {}, stamp_hook=Stamper(controls), backend=be)
+            result = sim.transient(sim.T)
+            assert sim.backend_stats()[be] > 0 and not sim.backend_stats()["fallback"]
+            np.testing.assert_allclose(
+                [result.value("v(b)"), result.value("v(b)", "end"), result.value("C.v", "end")],
+                expected, rtol=1e-12)
+        print("PASS stamp hook with analytic RC and current drive", be)
+
+
 def main():
+    test_native_hook()
     checks = 0
     # 1. hook against the _compile override, two compilation generations, also for a current-defined row (f / g)
     for controls in (CONTROLS, [('E', 'g', ('a', '0'), None, 1.e-3)]):

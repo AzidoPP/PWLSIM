@@ -145,6 +145,8 @@ def _add_card(ckt, d, names, gates, gate_names, written, triggers, laws, steady,
     if d.kind in ("v", "i"):
         value = law(d, steady, stop)
         if not isinstance(value, (int, float)):
+            if not steady:
+                value.source_card = (d.form, d.values, d.params)
             laws[d.name] = value
         getattr(ckt, d.kind.upper())(d.name, *d.nodes, value)
     elif d.kind in ("e", "f", "g", "h"):

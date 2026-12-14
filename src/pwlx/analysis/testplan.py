@@ -103,7 +103,7 @@ def parse_plan(plan):
         return tuple(tests)
 
 
-_EQUAL_RTOL = 1e-9          # an equality limit holds within 1e-9 of max(1, |target|)
+_EQUAL_RTOL = 1e-9
 
 _COMPARE = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
             ast.Eq: None, ast.NotEq: None}
@@ -119,7 +119,7 @@ def _number(item, what):
 
 
 def _equal(value, target):
-    return abs(value - target) <= _EQUAL_RTOL * max(1.0, abs(target))
+    return abs(value - target) <= _EQUAL_RTOL * abs(target)
 
 
 def _expression(value, text):
@@ -175,9 +175,11 @@ def _expression(value, text):
 
 def _limit(value, limit):
     """(pass, reason) of a measured value against a limit: None / '' (no limit), a number or numeric text
-    (equality within 1e-9 of max(1, |target|)), a pair [low, high], a dict with keys min / max / equals, JSON of a
+    (equality within 1e-9 of |target|), a pair [low, high], a dict with keys min / max / equals, JSON of a
     dict or a pair in text, or a comparison expression of the measured value (see _expression).  A limit that is
     none of these raises ValueError (the plan row fails with that reason) -- it never passes by default."""
+    if not math.isfinite(value):
+        raise ValueError("a measurement must be finite")
     if limit is None or (isinstance(limit, str) and not limit.strip()):
         return True, ""
     if isinstance(limit, str):
@@ -197,6 +199,8 @@ def _limit(value, limit):
         unknown = set(limit) - {"min", "max", "equals"}
         if unknown or not limit:
             raise ValueError(f"limit keys must be min / max / equals, got {sorted(limit) or 'none'}")
+        if "min" in limit and "max" in limit and _number(limit["min"], "min") > _number(limit["max"], "max"):
+            raise ValueError("minimum exceeds maximum")
         if "min" in limit and value < _number(limit["min"], "min"):
             return False, f"below min {limit['min']}"
         if "max" in limit and value > _number(limit["max"], "max"):
@@ -208,6 +212,8 @@ def _limit(value, limit):
         if len(limit) != 2:
             raise ValueError(f"a range limit needs [low, high], got {limit!r}")
         low, high = _number(limit[0], "low"), _number(limit[1], "high")
+        if low > high:
+            raise ValueError("minimum exceeds maximum")
         ok = low <= value <= high
         return ok, "" if ok else f"outside [{limit[0]}, {limit[1]}]"
     target = _number(limit, "target")

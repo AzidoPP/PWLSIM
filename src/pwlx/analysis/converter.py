@@ -381,17 +381,11 @@ def steady_state_report(orbit, *, expressions=(), input_port=None, output_port=N
     else:
         input_power = -float(result.power(input_port))
     if output_port is None:
-        output_power = max(0.0, balance["P_in"] - balance["P_diss"] - balance["P_sink"])
+        output_power = math.nan
     else:
         output_power = float(result.power(output_port))
     eff = output_power/input_power if input_power else math.nan
-    names = list(expressions)
-    ripple = {}
-    for expr in names:
-        try:
-            ripple[str(expr)] = float(peak_to_peak(result, expr))
-        except (P.PWLError, KeyError, ValueError):
-            continue
+    ripple = {str(expr): float(peak_to_peak(result, expr)) for expr in expressions}
     stress = {}
     for element in (stress_elements or [e.name for e in result.sim.ckt.elements
                                          if e.kind in ("R", "SW", "D", "L", "C", "CQ")]):
@@ -403,7 +397,8 @@ def steady_state_report(orbit, *, expressions=(), input_port=None, output_port=N
                 item[f"{suffix}_rms"] = float(rms(result, expr))
                 item[f"{suffix}_average"] = float(average(result, expr))
             except (P.PWLError, KeyError, ValueError):
-                pass
+                if stress_elements is not None:
+                    raise
         if item:
             stress[element] = item
     switching = {}

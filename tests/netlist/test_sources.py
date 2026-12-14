@@ -102,7 +102,36 @@ R4 h 0 1k
                close(r.v("z"), 3*vx), close(r.v("h"), vx-1))
 
 
-TESTS = [controlled_feedback, ramp_rc, pulse_charge, damped_sine, periodic_sine_rc,
+def canonical_laws():
+    import pwlsim as P
+    from pwlx.netlist import write, to_circuit, ExportError
+    for form, expected in (("SIN(0 10 50)", 10.), ("PWL(0 0 .01 4)", 2.),
+                           ("PULSE(0 3 .001 .001 .001 .005 .01)", 3.)):
+        circuit = to_circuit(elaborate(parse(f"V1 a 0 {form}\nR1 a 0 1\n.tran 5m")))
+        r = solve(write(circuit, tran_stop=.005))
+        close(r.value("v(a)", "end"), expected)
+    c = P.Circuit()
+    c.V("v1", "a", 0, P.Sine(10., 50.))
+    c.R("r1", "a", 0, 2.)
+    c.E("e1", "e", 0, "2*v(a) + 1")
+    c.G("g1", "g", 0, "v(a)")
+    c.F("f1", "f", 0, "v1", 3.)
+    c.H("h1", "h", 0, "v1", 2.)
+    for n in "egfh":
+        c.R("r"+n, n, 0, 1.)
+    r = solve(write(c, tran_stop=.005))
+    result = [r.value("v("+n+")", "end") for n in "aegfh"]
+    c.set("v1", P.Sine(1., 50.) + P.Sine(1., 100.))
+    try:
+        write(c)
+    except ExportError as exc:
+        assert "v1" in str(exc)
+    else:
+        raise AssertionError("unrepresentable source written")
+    return close(result, [10., 21., -10., 15., -10.])
+
+
+TESTS = [canonical_laws, controlled_feedback, ramp_rc, pulse_charge, damped_sine, periodic_sine_rc,
          switched_comparators, active_ac]
 
 if __name__ == "__main__":

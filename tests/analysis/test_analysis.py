@@ -80,7 +80,50 @@ def test_source_restore():
     print("PASS DC sweep and FRA preserve driven and unrelated source laws")
 
 
-TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore]
+def test_static_analysis_domains():
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import dc_operating_point, steady_state_report, time_fra
+    from pwlx.analysis.testplan import _limit
+
+    c = P.Circuit()
+    c.V("vin", "p", 0, 10.)
+    c.SW("s", "p", "x", 0., math.inf, "g")
+    c.R("load", "x", 0, 10.)
+    r = dc_operating_point(c, gates={"g": 1}).raw
+    held = dc_operating_point(c, gates={"g": [(0., 1.)]}).raw
+    np.testing.assert_allclose(held.avg("v(x)"), 10., rtol=1e-12)
+    assert math.isnan(steady_state_report(r).efficiency)
+    assert abs(steady_state_report(r, input_port="vin", output_port="load").efficiency - 1.) < 1e-12
+    with np.testing.assert_raises(P.InputError):
+        steady_state_report(r, expressions=["missing"])
+    pwm = P.Simulator(c, 1., {"g": [(0., .4)]})
+    for branches in (True, False):
+        with np.testing.assert_raises_regex(ValueError, "fixed switch"):
+            dc_operating_point(pwm, branches=branches)
+    # Two injection cycles contain three switching periods. The exact
+    # phasor of the chopped staircase follows from the interval overlaps.
+    f, count = 2/3, 32
+    actual = time_fra(pwm, [f], source="vin", output="v(x)", cycles=3, samples_per_cycle=count)
+    h = 1 / (count*f)
+    w = 2j * np.pi * f
+    def integral(a, b):
+        return (np.exp(-w*a)-np.exp(-w*b)) / w if b > a else 0.
+    u = y = 0.
+    for k in range(2*count):
+        a, b = k*h, (k+1)*h
+        v = 10. + np.sin(2*np.pi*f*(a+b)/2)
+        u += v*integral(a,b)
+        y += v*sum(integral(max(a,j), min(b,j+.4)) for j in range(3))
+    np.testing.assert_allclose(actual.raw.gain, [y/u], rtol=1e-11)
+    assert not _limit(0., {"equals": 1e-11})[0]
+    for value, limit in ((np.nan, {"min": 1}), (1., [2., 0.]), (1., {"min": 2., "max": 0.})):
+        with np.testing.assert_raises(ValueError):
+            _limit(value, limit)
+    print("PASS static points, power reports, coherent FRA and measurement limits")
+
+
+TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore, test_static_analysis_domains]
 
 
 def run_all():

@@ -49,6 +49,31 @@ def as_deck(value, period=None, gates=None, tran_stop=None):
                 pars["ic"] = e.p["v0" if kind == "c" else "i0"]
             elif kind in ("v", "i"):
                 form = "dc"
+                law = e.p.get("law")
+                if law is not None:
+                    card = getattr(law, "source_card", None)
+                    if card is None or law.idle_in_steady_state:
+                        raise ExportError(pos, f"{e.name}: waveform has no lossless source card")
+                    form, fields, params = card
+                    pars = dict(params)
+        elif kind in ("e", "g"):
+            terms = e.p["control"]
+            if e.p["form"][0] in ("H", "F") and not e.val:
+                kind = e.p["form"][0].lower()
+                refs, fields = (e.p["form"][1],), (e.p["form"][2],)
+            else:
+                form = "linear"
+                voltages, currents = [], []
+                for signal, gain in terms:
+                    if signal.startswith("v(") and signal.endswith(")"):
+                        nodes += (signal[2:-1], "0")
+                        voltages.append(gain)
+                    elif signal.endswith(".i"):
+                        refs += (signal[:-2],)
+                        currents.append(gain)
+                    else:
+                        raise ExportError(pos, f"{e.name}: control {signal!r} has no linear card form")
+                fields = (e.val, *voltages, *currents)
         elif kind == "sw":
             kind, refs, form = "s", (e.p["gate"],), "gate"
             pars = {k: e.p[k] for k in ("ron", "roff")}
@@ -64,7 +89,7 @@ def as_deck(value, period=None, gates=None, tran_stop=None):
             nodes = tuple(n for a, b, _ in e.val for n in (a, b))
             fields = tuple(w[2] for w in e.val)
         else:
-            raise ExportError(pos, f"unsupported Circuit element {e.kind!r}")
+            raise ExportError(pos, f"{e.name}: unsupported Circuit element {e.kind!r}")
         elements.append(Device(pos, kind, e.name, nodes, fields, refs, form, tuple(pars.items())))
     schedule = {}
     known = {e.refs[0] for e in elements if e.form == "gate"}
