@@ -27,6 +27,11 @@ def main():
     _, _, result = three_way_complex(.25, {"zero": (0j, 1e-36), "meter": (.25+0j, 1e-11)},
                                      closed_form=.25+0j, route=.25)
     assert result["verdict"] == "SINGLE" and result["flagged"] == "zero", result
+    import numpy as np
+    transfer = np.array([1., .001], complex)
+    noisy = {key: (transfer, np.array([.1, 1e-13])) for key in ("a", "b", "c")}
+    _, _, stop = three_way_complex(transfer * [1., 1.001], noisy, closed_form=transfer)
+    assert stop["verdict"] == "OUT" and stop["index"] == 1, stop
     print("PASS acceptance rule: IN / NEAR / OUT / SINGLE / NO-ROUTE / ROUTE-OUT / flagged / ENGINE-ERROR / NOREF / complex")
     lost_reference()
 

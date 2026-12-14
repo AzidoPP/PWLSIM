@@ -17,6 +17,7 @@ class Metrics:
     scales: dict
     events: list
     event_bar: float=0.
+    refinement: dict=None
 
 
 def read_names(d, main):
@@ -359,7 +360,28 @@ def complex_bars(z, e, fx=False):
 def three_way_complex(engine, refs, closed_form=None, route=None, fx_tools=()):
     """Magnitude (dB) and phase (deg) judged separately with three_way_verdict; returns (mag, phase, worse).
     Phases are unwrapped relative to the centre (the closed form, else the first reference)."""
+    order = ("ENGINE-ERROR", "OUT", "ROUTE-OUT", "NO-ROUTE", "SINGLE", "NOREF", "NEAR", "IN")
     anchor = closed_form if closed_form is not None else next((v for v, _ in refs.values() if v is not None), None)
+    if np.ndim(anchor):
+        # At each frequency use that point's own magnitude, spread, and
+        # refinement errors. An uncertain pass band cannot mask a stop-band miss.
+        shape = np.shape(anchor)
+        if not np.size(anchor):
+            raise ValueError("empty phasor sweep")
+        def point(value, index):
+            return None if value is None else np.broadcast_to(value, shape)[index]
+        points = []
+        for index in np.ndindex(shape):
+            here = {t: (point(v, index), point(e, index)) for t, (v, e) in refs.items()}
+            points.append(three_way_complex(point(engine, index), here, point(closed_form, index),
+                                            point(route, index), fx_tools))
+        def worst(results):
+            def rank(r):
+                relative = r["d_E"]/r["d_ref"] if r["d_ref"] > 0. else 0.
+                return order.index(r["verdict"]), -relative
+            i = min(range(len(results)), key=lambda i: rank(results[i]))
+            return dict(results[i], index=i)
+        return tuple(worst(group) for group in zip(*points))
     def split(z):
         if z is None:
             return None, None
@@ -384,6 +406,5 @@ def three_way_complex(engine, refs, closed_form=None, route=None, fx_tools=()):
     # closed form bar 1e-12 relative: 8.7e-12 dB and 5.7e-11 degrees
     mag = three_way_verdict(em, rm, cm, qm, closed_bar=20. * np.log10(1. + 1e-12))
     pha = three_way_verdict(ep, rp, cp, qp, closed_bar=np.degrees(1e-12))
-    order = ("ENGINE-ERROR", "OUT", "ROUTE-OUT", "NO-ROUTE", "SINGLE", "NOREF", "NEAR", "IN")
     worse = min((mag, pha), key=lambda r: order.index(r["verdict"]))
     return mag, pha, worse

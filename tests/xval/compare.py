@@ -202,7 +202,9 @@ def observe(case,exe,tool,folder,names):
         if prior is not None:
             changes={k:delta(v,prior.values[k]) for k,v in current.values.items() if k in prior.values}
             current.values={k:v for k,v in current.values.items() if k in changes}
-            if not ac:
+            if ac:
+                current.refinement = {k: abs(v-prior.values[k]) for k,v in current.values.items()}
+            else:
                 resolution=2*T/(2001*2**level if tool=="simplis" else steps)
                 eq,timing,_,_=event_comparison(current.events,prior.events,T,resolution)
                 current.event_bar=resolution/T+(timing if eq else math.inf)
@@ -386,6 +388,10 @@ def compare(case,tools,folder,engine_tag="engine"):
             summary[tool+"_settings"]=settings
             refs[tool]=obs
             _save_waves(folder/f"{tool}_values.npz",obs.values)
+            eps={"simplis":1e-6,"plecs":1e-12}.get(tool,3e-11)
+            if ac:
+                bars = {k: 2*obs.refinement[k] + (eps+tail)*abs(v) for k,v in obs.values.items()}
+                _save_waves(folder/f"{tool}_bars_values.npz",bars)
             for k,v in obs.values.items():
                 name,metric=k
                 scale=max(obs.scales[name],1e-30)
@@ -394,8 +400,7 @@ def compare(case,tools,folder,engine_tag="engine"):
                     {e.name+(".i" if e.kind=="l" else ".v" if e.kind=="c" else ".q")
                      for e in d.elements if e.kind in ("l","c","cq") or e.kind=="d" and "tau" in dict(e.params)}):
                     continue
-                eps={"simplis":1e-6,"plecs":1e-12}.get(tool,3e-11)
-                bar=2*diffs[k]+(eps+tail)*scale
+                bar=float(np.max(bars[k])) if ac else 2*diffs[k]+(eps+tail)*scale
                 err=delta(v,eng.values[k]) if eng else math.nan
                 ref=case.theory.get(k)
                 uncertified=tool in ("ngspice","plecs") and (diffs[k]/scale>3e-5 or tail>2e-5 or

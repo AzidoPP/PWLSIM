@@ -291,21 +291,26 @@ def main(argv=None):
     p.add_argument("--update", action="store_true", help="make this run the stored baseline")
     p.add_argument("--strict", action="store_true",
                    help="an engine value change or a case that lost a reference tool is a regression too")
+    p.add_argument("--csv-only", action="store_true", help="write CSV tables and print the diff to stdout")
     a = p.parse_args(argv)
+    if a.csv_only and a.update:
+        p.error("--update needs the complete report")
     xr, cover, three, steps = tables(a.run)
     incomplete = [s for s in steps if s["rc"] != "0"]
     required = {"judge", "element-tests", "acceptance-test", "threeway"}
     incomplete.extend(dict(step=name, rc="missing") for name in sorted(required - {s["step"] for s in steps}))
     text = results(a.run, xr, cover, three, steps)
-    (a.run / "RESULTS.md").write_text(text, encoding="utf-8")
+    if not a.csv_only:
+        (a.run / "RESULTS.md").write_text(text, encoding="utf-8")
     rows = results_csv(cover, three, steps)
     write(a.run / "RESULTS.csv", rows)
     lines, rc = diff(xr, cover, three, a.strict)
     if incomplete:
         lines = ["# INCOMPLETE RUN: " + ", ".join(f"{s['step']} rc {s['rc']}" for s in incomplete), ""] + lines
         rc = 2
-    (a.run / "DIFF.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print("\n".join(lines[:40]))
+    if not a.csv_only:
+        (a.run / "DIFF.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines if a.csv_only else lines[:40]))
     if a.update:
         if rc == 2 or any(r["verdict"] in FAILED for r in xr + cover + three):
             print("refusing --update: incomplete run or failed verdict")
@@ -326,7 +331,10 @@ def main(argv=None):
         write(HERE / "RESULTS.csv", rows)
         print("baseline updated:", BASE)
         rc = 0
-    print(f"RESULTS {a.run / 'RESULTS.md'}  DIFF {a.run / 'DIFF.md'}  exit {rc}")
+    if a.csv_only:
+        print(f"RESULTS {a.run / 'RESULTS.csv'}  exit {rc}")
+    else:
+        print(f"RESULTS {a.run / 'RESULTS.md'}  DIFF {a.run / 'DIFF.md'}  exit {rc}")
     return rc
 
 

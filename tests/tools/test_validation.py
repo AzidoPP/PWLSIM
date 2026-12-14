@@ -96,6 +96,19 @@ class Validation(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(baseline.main(["--run", str(TMP), "--strict"]), 2)
 
+    def test_baseline_csv_only(self):
+        from tests.elements import baseline
+        TMP.mkdir(exist_ok=True)
+        xr = baseline.read(baseline.BASE / "crosscheck.csv") + baseline.read(baseline.BASE / "events.csv")
+        cover = baseline.read(baseline.BASE / "coverage.csv")
+        three = baseline.read(baseline.BASE / "THREEWAY.csv")
+        steps = baseline.read(baseline.BASE / "steps.csv")
+        with tempfile.TemporaryDirectory(dir=TMP) as folder, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(baseline, "tables", return_value=(xr, cover, three, steps)):
+                expected = baseline.diff(xr, cover, three, strict=True)[1]
+                self.assertEqual(baseline.main(["--run", folder, "--strict", "--csv-only"]), expected)
+            self.assertEqual([f.name for f in Path(folder).iterdir()], ["RESULTS.csv"])
+
     def test_backend_restored(self):
         import pwlsim as P
         from tests.devices import test_library

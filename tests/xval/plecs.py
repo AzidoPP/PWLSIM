@@ -290,6 +290,7 @@ def observe(case, session, folder, names):
         T = 1.
         current = from_table(deck, tables[-1], names, T)
         prior = from_table(deck, tables[0], names, T)
+        current.refinement = {k: abs(v - prior.values[k]) for k, v in current.values.items()}
         changes = {k: delta(v, prior.values[k]) for k, v in current.values.items()}
         stable = max((v / max(current.scales[nm], 1e-30) for (nm, q), v in changes.items()), default=0.)
         return current, changes, history, stable, notes + f"; {label}", 0.

@@ -4,7 +4,7 @@ stored baseline.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File tests\elements\rerun_baseline.ps1 [-Python <python.exe>]
         [-Engine <source tree>] [-Wrapper <capped.py>] [-Out <dir>] [-Plecs <XML-RPC URL> | -Plecs '']
-        [-Strict] [-Update] [-SkipRoute]
+        [-Strict] [-Update] [-SkipRoute] [-CsvOnly]
 
 -Python: the interpreter with pwlsim importable (default: $env:PWLSIM_PYTHON, else python on PATH).  -Engine: run the
 steps with that source tree's src\ first on PYTHONPATH (default: the importable pwlsim).  -Wrapper: a script run as
@@ -33,6 +33,7 @@ param(
     [string]$Out = "",
     [string]$Plecs = "",
     [switch]$Strict,
+    [switch]$CsvOnly,
     [switch]$Update,
     [switch]$SkipRoute
 )
@@ -53,6 +54,7 @@ $plecsExe = Get-ToolPath "t.plecs_server()"
 if (-not $PSBoundParameters.ContainsKey("Plecs")) { $Plecs = Get-ToolPath "t.plecs_rpc()" }
 $env:OMP_NUM_THREADS = "1"; $env:MKL_NUM_THREADS = "1"; $env:OPENBLAS_NUM_THREADS = "1"
 $env:PYTHONIOENCODING = "utf-8"
+if ($CsvOnly -and $Update) { throw "-Update needs the complete report" }
 if (-not $Out) { $Out = Join-Path $root ("tmp\baseline-" + (Get-Date -Format "yyyyMMdd-HHmmss")) }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -136,7 +138,9 @@ try {
     Invoke-Step "threeway" (@("-m", "tests.elements.threeway", "--out", (Join-Path $Out "THREEWAY.csv")) + $plecsArg) "exit 1 = a case not passed" | Out-Null
     Invoke-Step "element-tests" @("-m", "tests.elements.test_elements") "engine-only closed forms" | Out-Null
     Invoke-Step "acceptance-test" @("-m", "tests.elements.test_acceptance") "the verdict function on hand-made cases" | Out-Null
-    Invoke-Step "judge" (@("-m", "tests.xval.crosscheck") + $runDirs + @("--out", (Join-Path $Out "xval"), "--summary", (Join-Path $Out "xval\SUMMARY.md"))) | Out-Null
+    $judge = @("-m", "tests.xval.crosscheck") + $runDirs + @("--out", (Join-Path $Out "xval"))
+    if (-not $CsvOnly) { $judge += @("--summary", (Join-Path $Out "xval\SUMMARY.md")) }
+    Invoke-Step "judge" $judge | Out-Null
 } finally {
     $steps | Export-Csv -NoTypeInformation -Encoding UTF8 (Join-Path $Out "steps.csv")
     foreach ($process in $started) {
@@ -146,6 +150,7 @@ try {
 
 $extra = @("-m", "tests.elements.baseline", "--run", $Out)
 if ($Strict) { $extra += "--strict" }
+if ($CsvOnly) { $extra += "--csv-only" }
 if ($Update) { $extra += "--update" }
 Wait-Memory
 if ($Wrapper) { & $py -B $Wrapper --gb 6 --min 40 -- $py -B @extra } else { & $py -B @extra }

@@ -179,9 +179,15 @@ def judge_row(key, tools, runs):
     floor = max((EPS.get(t, 0.) * scale for t in tools), default=0.)
     is_complex = any(np.iscomplexobj(np.asarray(x)) for x in [eng, theory, *vals.values()] if x is not None)
     if is_complex:
-        mag, pha, res = three_way_complex(eng, refs, theory, route, fx_tools=("simplis",) if group == "smallsignal" else ())
+        measured = refs
+        if base == "phasor":
+            measured = {t: (v, runs.values((group, case), t+"_bars").get(k, e)) for t,(v,e) in refs.items()}
+        mag, pha, res = three_way_complex(eng, measured, theory, route,
+                                         fx_tools=("simplis",) if group == "smallsignal" else ())
         detail = (f"mag {mag['verdict']} dE {mag['d_E']:.3g} dB / dref {mag['d_ref']:.3g} dB; "
                   f"phase {pha['verdict']} dE {pha['d_E']:.3g} deg / dref {pha['d_ref']:.3g} deg")
+        if "index" in res:
+            detail += f"; worst sweep index {res['index']}"
         unit = "dB/deg"
     else:
         res = three_way_verdict(eng, refs, theory, route, floor=floor)
