@@ -85,6 +85,17 @@ class Validation(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(run_all.main(), 1)
 
+    def test_baseline_step_failure(self):
+        from tests.elements import baseline
+        xr = baseline.read(baseline.BASE / "crosscheck.csv") + baseline.read(baseline.BASE / "events.csv")
+        cover = baseline.read(baseline.BASE / "coverage.csv")
+        three = baseline.read(baseline.BASE / "THREEWAY.csv")
+        steps = [dict(r, rc="1") if r["step"] == "threeway" else r for r in baseline.read(baseline.BASE / "steps.csv")]
+        with patch.object(baseline, "tables", return_value=(xr, cover, three, steps)), \
+                patch.object(Path, "write_text"), patch.object(baseline, "write"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(baseline.main(["--run", str(TMP), "--strict"]), 2)
+
     def test_steady_failure(self):
         from tests.adversarial import soak
         with patch.object(soak.P.Simulator, "steady_state", side_effect=soak.P.ConvergenceError("failed")):

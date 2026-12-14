@@ -256,6 +256,14 @@ def test_f3_study_circuits():
             tol_id = 5e-5 if name == 'idle_winding_roff1e+09' else 2e-7
             U.check('F3 %s: max_k |c_k(%s.i) - jkwC c_k(%s.v)| / max|c(i)|' % (name, cn, cn), dev, 0.0, atol=tol_id)
         ac = res.mean_square(expr) - res.avg(expr) ** 2
+        if 'h_lib' in d['states']:
+            # The fixture includes a counterexample. Its partial sum alone
+            # exceeds the mean square of the complete recorded signal.
+            harmonics = np.asarray(d['states']['h_lib'])
+            rms = d['states']['rms_Cr']
+            U.check_true('F3 %s: captured spectrum violates Parseval' % name,
+                         np.all(np.isfinite(harmonics)) and np.sum(harmonics[1:]**2) > rms**2)
+            U.check('F3 %s: Cr current rms regression capture' % name, res.rms(expr), rms, rtol=2e-3)
         par = 2 * np.sum(np.abs(cf[1:]) ** 2) / ac
         # Bessel's inequality holds for the exact coefficients c_k^0 of the recorded waveform; each computed c_k is
         # within E = error_bound * scale of it, so 2 sum |c_k|^2 <= 2 sum (|c_k^0| + E)^2 and, with |c_k^0| <= |c_k|
