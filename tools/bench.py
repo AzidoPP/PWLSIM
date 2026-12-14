@@ -633,6 +633,9 @@ def compare_values(ref, cur):
     disc, worst = [], 0.0
     for k in sorted(set(ref) | set(cur)):
         a, b = ref.get(k), cur.get(k)
+        if k not in ref or k not in cur:
+            disc.append((k, a, b))
+            continue
         la = a if isinstance(a, list) else [a]
         lb = b if isinstance(b, list) else [b]
         if len(la) != len(lb):
@@ -640,12 +643,13 @@ def compare_values(ref, cur):
             continue
         for p, q in zip(la, lb):
             num = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (p, q))
-            if k in DISCRETE_VALUES or not num:
+            if num and not (math.isfinite(p) and math.isfinite(q)):
+                worst = math.inf
+            elif k in DISCRETE_VALUES or not num:
                 if p != q:
                     disc.append((k, p, q))
             elif p != q:
-                worst = max(worst, abs(p - q) / max(abs(p), abs(q)) if math.isfinite(p) and math.isfinite(q)
-                            else math.inf)
+                worst = max(worst, abs(p - q) / max(abs(p), abs(q)))
     return disc, worst
 
 
@@ -759,16 +763,26 @@ def load(path):
 
 def cmd_pair(a):
     from tools.paired_stats import inference
-    out = Path(a.out)
+    out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if a.pairs <= 0:
+        raise ValueError("at least one pair is required")
+    expected = {(name, be) for name in selected(a.cases) for be in backends(a.backend)}
     arms = (("a", a.a), ("b", a.b))
     for k in range(a.pairs):
         order = arms if k % 2 == 0 else arms[::-1]
         for arm, tree in order:
-            rc = child(tree, a, out / ("%s_%d.jsonl" % (arm, k)), a.core)
-            if rc:
-                print("arm %s pair %d: exit code %d" % (arm, k, rc))
-    report(out, a.pairs, inference)
+            path = out / ("%s_%d.jsonl" % (arm, k))
+            if path.exists():
+                raise FileExistsError(f"pair output already exists: {path}")
+            rc = child(tree, a, path, a.core)
+            rows = load(path) if path.exists() else []
+            got = {(r["case"], r["backend"]) for r in rows}
+            if rc or got != expected or len(rows) != len(expected):
+                print(f"FAIL arm {arm} pair {k}: exit {rc}, missing {sorted(expected-got)}, "
+                      f"unexpected {sorted(got-expected)}, duplicates {len(rows)-len(got)}")
+                return 1
+    return report(out, a.pairs, inference)
 
 
 def report(out, pairs, inference):
@@ -783,13 +797,16 @@ def report(out, pairs, inference):
                     data.setdefault((row["case"], row["backend"]), {}).setdefault(arm, {})[k] = row
     print("%-24s %-6s %8s %8s  %-34s %s" % ("case", "backend", "cpu a s", "cpu b s",
                                             "b / a median [interval] confidence", "differences a -> b"))
+    failed = not data
     for (name, be), d in sorted(data.items()):
         A, B = d.get("a", {}), d.get("b", {})
         ks = [k for k in sorted(set(A) & set(B)) if not A[k].get("error") and not B[k].get("error")
               and A[k]["cpu_s"] > 0 and B[k]["cpu_s"] > 0]
-        if not (A and B):
+        if len(ks) != pairs:
+            print(f"FAIL {name} {be}: {len(ks)} usable pairs of {pairs}")
+            failed = True
+        if not ks:
             continue
-        ra, rb = A[min(A)], B[min(B)]
         ci = "-"
         if len(ks) >= 6:
             inf = inference([(B[k]["cpu_s"], A[k]["cpu_s"]) for k in ks])
@@ -799,14 +816,22 @@ def report(out, pairs, inference):
         elif ks:
             r = sorted(B[k]["cpu_s"] / A[k]["cpu_s"] for k in ks)
             ci = "%.3f [%.3f %.3f] (%d pairs)" % (statistics.median(r), r[0], r[-1], len(r))
-        ca, cb = ra.get("counts", {}), rb.get("counts", {})
-        diff = {k: (ca.get(k), cb.get(k)) for k in sorted(set(ca) | set(cb)) if ca.get(k) != cb.get(k)}
-        disc, worst = compare_values(ra.get("values", {}), rb.get("values", {}))
+        diff, disc, worst = {}, [], 0.
+        for index in ks:
+            ca, cb = A[index]["counts"], B[index]["counts"]
+            for key in sorted(set(ca) | set(cb)):
+                if ca.get(key) != cb.get(key):
+                    diff[key] = (ca.get(key), cb.get(key))
+            changes, error = compare_values(A[index]["values"], B[index]["values"])
+            disc.extend(change for change in changes if change not in disc)
+            worst = max(worst, error)
+        failed |= bool(diff or disc or worst > VALUE_RTOL)
         note = ("counts %s" % diff if diff else "counts equal") + ("; values %s" % disc if disc else "") + \
             ("; continuous %.1e" % worst if worst else "")
         print("%-24s %-6s %8.3f %8.3f  %-34s %s" % (
-            name, be, statistics.median(x["cpu_s"] for x in A.values()),
-            statistics.median(x["cpu_s"] for x in B.values()), ci, note))
+            name, be, statistics.median(A[k]["cpu_s"] for k in ks),
+            statistics.median(B[k]["cpu_s"] for k in ks), ci, note))
+    return int(failed)
 
 
 def gate_runs(a):
@@ -840,6 +865,8 @@ def cmd_gate(a):
     """counts and values against the baseline of this platform (key platform/case/backend); CPU time as ratios"""
     import platform
     rows, fails = gate_runs(a)
+    if not rows:
+        fails.append("no benchmark runs")
     base_path = Path(a.baseline)
     base = json.loads(base_path.read_text()) if base_path.exists() else {}
     plat = platform.system().lower()
@@ -849,8 +876,15 @@ def cmd_gate(a):
             key = "%s/%s/%s" % (plat, row["case"], row["backend"])
             cur = current.setdefault(key, dict(counts=row["counts"], values=row["values"], cpu_s=[]))
             cur["cpu_s"].append(row["cpu_s"])
+            disc, worst = compare_values(cur["values"], row["values"])
+            if disc or worst > VALUE_RTOL:
+                fails.append(f"{key}: values differ in run {k}: {disc}, continuous {worst:.3g}")
             if row["counts"] != cur["counts"]:
                 fails.append("%s: counts differ between repeats %s / %s" % (key, cur["counts"], row["counts"]))
+    if a.write and fails:
+        for failure in fails:
+            print("FAIL", failure)
+        return 1
     print("%-36s %8s %8s  %-22s %s" % ("platform/case/backend", "cpu s", "base s", "cpu / base [min max]",
                                        "counts and values"))
     for key, cur in sorted(current.items()):
