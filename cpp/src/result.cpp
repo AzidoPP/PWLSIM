@@ -1048,10 +1048,12 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
             bl.gemv(true, n, N, 1.0, a.M_top.ptr(), r.data(), 0.0, rd.data());
         }
         bool any_rdM = false;
+        std::vector<double> curvature(N, 0.0);
         for (int32_t c = 0; c < N; ++c) {
             double acc = 0.0;
             for (int32_t k = 0; k < n; ++k) acc += rd[k] * a.M_top(k, c);
-            if (acc != 0.0) { any_rdM = true; break; }
+            curvature[c] = acc;
+            if (acc != 0.0) any_rdM = true;
         }
 
         double duration = piece->duration();
@@ -1072,9 +1074,10 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
 
             PeakTrie trie;
             const size_t nm = mesh.size();
-            std::vector<double> rates(nm);
+            std::vector<double> rates(nm), second(nm);
             std::vector<double> z_tmp;
             rates[0] = dot_n(N, rd.data(), piece->za.data());
+            second[0] = dot_n(N, curvature.data(), piece->za.data());
             {
                 // Mesh states by stepping: z(t_i) = z(t_{i-1}) + E(s_i) z(t_{i-1}), E(s) = e^{M s} - I for the
                 // nominal step s_i (cached per configuration and step).  The rates only bracket the stationary
@@ -1092,10 +1095,12 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
                         state_at_piece(*piece, mesh[i], zc, &trie);
                     }
                     rates[i] = dot_n(N, rd.data(), zc.data());
+                    second[i] = dot_n(N, curvature.data(), zc.data());
                 }
             }
             timers::Scoped tm_roots(timers::PEAK_ROOTS);
             rates[nm - 1] = dot_n(N, rd.data(), piece->zb.data());
+            second[nm - 1] = dot_n(N, curvature.data(), piece->zb.data());
 
             std::vector<double> roots;
             for (size_t i = 1; i + 1 < nm; ++i) {
@@ -1104,18 +1109,32 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
             const double xtol = std::max(std::nextafter(duration, INF) - duration,
                                          std::numeric_limits<double>::min());
             const double rtol = 4.0 * MACHINE_EPSILON;
+            auto opposite = [](double a, double b) {
+                return (a < 0. && b > 0.) || (a > 0. && b < 0.);
+            };
+            auto solve = [&](const double* row, double lo, double hi, double left, double right) {
+                auto evaluate = [&](double t) -> double {
+                    if (t == lo) return left;
+                    if (t == hi) return right;
+                    state_at_piece(*piece, t, z_tmp, &trie);
+                    return dot_n(N, row, z_tmp.data());
+                };
+                return cpp_brentq(evaluate, lo, hi, left, right, xtol, rtol);
+            };
             for (size_t i = 0; i + 1 < nm; ++i) {
-                if ((rates[i] < 0.0 && rates[i + 1] > 0.0) ||
-                    (rates[i] > 0.0 && rates[i + 1] < 0.0)) {
-                    double lo = mesh[i], hi = mesh[i + 1];
-                    double rlo = rates[i], rhi = rates[i + 1];
-                    auto deriv = [&](double t_q) -> double {
-                        if (t_q == lo) return rlo;
-                        if (t_q == hi) return rhi;
-                        state_at_piece(*piece, t_q, z_tmp, &trie);
-                        return dot_n(N, rd.data(), z_tmp.data());
-                    };
-                    roots.push_back(cpp_brentq(deriv, lo, hi, rlo, rhi, xtol, rtol));
+                const double lo = mesh[i], hi = mesh[i+1], left = rates[i], right = rates[i+1];
+                if (opposite(left, right)) {
+                    roots.push_back(solve(rd.data(), lo, hi, left, right));
+                } else if ((second[i] < 0. && second[i+1] > 0. && left >= 0. && right >= 0.) ||
+                           (second[i] > 0. && second[i+1] < 0. && left <= 0. && right <= 0.)) {
+                    // A derivative extremum can separate two stationary points.
+                    const double mid = solve(curvature.data(), lo, hi, second[i], second[i+1]);
+                    if (mid <= lo || mid >= hi) continue;
+                    state_at_piece(*piece, mid, z_tmp, &trie);
+                    const double slope = dot_n(N, rd.data(), z_tmp.data());
+                    if (slope == 0.) roots.push_back(mid);
+                    if (opposite(left, slope)) roots.push_back(solve(rd.data(), lo, mid, left, slope));
+                    if (opposite(slope, right)) roots.push_back(solve(rd.data(), mid, hi, slope, right));
                 }
             }
             std::sort(roots.begin(), roots.end());

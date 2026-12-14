@@ -110,6 +110,7 @@ struct IntervalState {
     // the arming carried into the next interval from the instant it starts at (python: IntervalState.armed_in)
     std::vector<uint8_t> armed_in;
     bool has_armed_in = false;
+    bool same_flow = false;
     bool has_bracket = false;
     std::vector<double> bracket_lo;
     std::vector<double> bracket_hi;

@@ -831,6 +831,8 @@ static std::pair<double, bool> propagate_interval(
     }
     std::vector<uint8_t> carried;
     const bool has_carried = interval_state.has_armed_in;
+    const bool same_flow = interval_state.same_flow;
+    interval_state.same_flow = false;
     if (has_carried) carried.swap(interval_state.armed_in);
     interval_state.has_armed_in = false;
     dz_end_out.assign(N, 0.0);
@@ -917,12 +919,12 @@ static std::pair<double, bool> propagate_interval(
         ws.armed.resize(nev);
         eval_point_arming(a, g0.data(), t0_.data(), S0.data(), z_a.data(), ws.armed.data());
         if (has_carried && static_cast<int32_t>(carried.size()) == nev) {
-            // a guard that approached zero in the previous interval stays armed through the instant
-            // (python: propagate_interval, carried)
-            // while it is below its band or rising (one on zero and falling arms again below its band); trigger
-            // guards only: the instantaneous solver decides the diodes at the instant
+            // Across a smooth re-anchor the diode guard is still approaching
+            // the same crossing when its derivative points towards it.
             for (int32_t i = 0; i < nev; ++i) {
-                if (carried[i] && !ws.armed[i] && a.ev_kind[i] == EV_TRIG &&
+                if (!carried[i] || ws.armed[i]) continue;
+                const bool diode = a.ev_kind[i] == EV_DON || a.ev_kind[i] == EV_DOFF;
+                if ((a.ev_kind[i] == EV_TRIG || (same_flow && diode)) &&
                     (g0[i] < -t0_[i] || dot_n(N, a.CevM.row(i), z_a.data()) > 0.0)) ws.armed[i] = 1;
             }
         }
@@ -2091,7 +2093,11 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
                 break;
             }
             std::ostringstream os;
-            os << "sensed gate changes cycle at t = " << pyfmt::g(t, 12) << " s";
+            os << "sensed gate changes cycle at t = " << pyfmt::g(t, 12) << " s: ";
+            std::set<std::string> names;
+            for (size_t j = j0; j < rounds.size(); ++j)
+                for (const auto& event : rounds[j].second) names.insert(triggers[event.el].name);
+            for (const auto& name : names) os << (name == *names.begin() ? "" : ", ") << name;
             throw PwlException(PWL_ERR_CHATTERING, os.str());
         }
         visited.insert(key);
@@ -2177,8 +2183,8 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
                 for (const auto& nm : names) { os << (first_n ? "" : ", ") << nm; first_n = false; }
                 os << " reads an input that the switching it commands moves across its threshold by a jump, and no "
                       "configuration of the instant agrees with its bit (an algebraic loop through the switching; with "
-                      "a delay the loop oscillates and its limit depends on the delay): give the comparator a delay or "
-                      "hysteresis, or sense a quantity that does not jump with the switching";
+                      "a delay the loop oscillates and its limit depends on the delay): use a delay, hysteresis wider "
+                      "than the jump, or an input that does not jump with the switching";
                 throw PwlException(PWL_ERR_CHATTERING, os.str());
             }
             auto ak = cache.lookup(key);
@@ -3659,7 +3665,7 @@ RunOutput run_core(
         if (!pending.empty() && pending.front().t < t_stop) t_stop = std::max(pending.front().t, t);
         if (has_src) {
             const double ts_ = src.next_time();
-            if (ts_ < t_stop - tol_t) t_stop = std::max(ts_, t);
+            if (ts_ < t_stop && (t_stop == t1 || ts_ < t_stop - tol_t)) t_stop = std::max(ts_, t);
         }
 
         std::shared_ptr<const Alg> a;
@@ -3802,6 +3808,14 @@ RunOutput run_core(
             if (jumps) ev_hit = false;
         }
 
+        if (ev_hit && t == t1 && section < 0 && !timing.edges_at(t).empty()) {
+            // At a scheduled boundary the opening configuration resolves the passive diodes.
+            bool passive = true;
+            for (size_t i = 0; i < ev.crossed.size(); ++i) {
+                if (ev.crossed[i] && a->ev_kind[i] != EV_DON && a->ev_kind[i] != EV_DOFF) passive = false;
+            }
+            if (passive) ev_hit = false;
+        }
         if (ev_hit) {
             timers::Scoped tm_bk(timers::EV_BOOK);
             ++n_ev;
@@ -4109,7 +4123,7 @@ RunOutput run_core(
                 disc->settle(t, gv_old, gv, pending, dlog, has_dtau_ev ? &dtau_ev : nullptr, clocked, withdrawn);
             }
 
-            try {
+            {
                 const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
                 ConfigKey key_new;
                 {
@@ -4372,12 +4386,6 @@ RunOutput run_core(
                     slide_segment(t_stop_s, sc_sl);
                 }
                 continue;
-            } catch (const PwlException& err) {
-                if (err.info.status == PWL_ERR_SINGULAR && t >= t1 && section < 0) {
-                    gv = std::move(gv_old);
-                    break;
-                }
-                throw;
             }
         }
 
@@ -4578,6 +4586,7 @@ RunOutput run_core(
             key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_w ? &dtau_w : nullptr, nullptr, &arm_i);
         }
         if (arm_i.valid) {
+            interval_state.same_flow = !jump_i && !bits_i;
             interval_state.armed_in = arm_i.v;
             interval_state.has_armed_in = true;
         }

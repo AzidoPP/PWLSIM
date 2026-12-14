@@ -28,6 +28,7 @@ class IntervalState:
     the instant's jumps; None: no history, the arming of a point)."""
     armed_at_end: object
     armed_in = None
+    same_flow = False
     bracket = None
     event_cap = None
     precise_start = None
@@ -462,6 +463,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     precise_start = getattr(interval_state, 'precise_start', None)
     interval_state.precise_start = None
     carried, interval_state.armed_in = interval_state.armed_in, None
+    same_flow, interval_state.same_flow = interval_state.same_flow, False
     if T_int <= 0.0:
         # no time passes: the arming handed in is the arming at the end (a segment that ends at a scheduled instant
         # hands its surfaces' guards armed to the instant)
@@ -520,11 +522,13 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         t0_ = event_tolerance(S0_, tolc, evcap)
         armed = point_arming(kinds, g, t0_, S0_, derivatives, z_a)
         if carried is not None and len(carried) == nev:
-            # a trigger guard that approached zero in the previous interval stays armed through the instant while it
-            # is below its band or rising (a crossing at the instant itself fires here at the interval start, not 100
-            # tolerances later); one that sits on zero and falls is armed again once it is below its band.  Diode
-            # guards are not carried: the instantaneous solver decides the diodes at the instant
-            armed = armed | (carried & (kinds == EV_TRIG) & ((g < -t0_) | (derivatives @ z_a > 0.0)))
+            # A re-anchor of a smooth source does not re-decide the diode
+            # modes. As for triggers, an armed guard in the zero band must
+            # still be approaching its crossing to remain armed.
+            carry = kinds == EV_TRIG
+            if same_flow:
+                carry |= (kinds == EV_DON) | (kinds == EV_DOFF)
+            armed |= carried & carry & ((g < -t0_) | (derivatives @ z_a > 0.0))
         if evcap is not None and np.any(t0_ < EVENT_RELATIVE_TOLERANCE * S0_ + tolc):
             stats['near_ideal'] = stats.get('near_ideal', 0) + 1
         above = g > UNARMED_THRESHOLD_FACTOR * t0_
@@ -687,7 +691,12 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         return CIRCUIT_SCALE_FLOOR * scales.viq[c.ev_sk] if scales.viq is not None else np.zeros(len(c.ev_sk))
 
     disc = getattr(timing, 'discrete', None)
+    logic = None
     if disc is not None:
+        def logic(t_, prev_, gv_, pending_, dlog_, grad_):
+            disc.settle(t_, prev_, gv_, pending_, dlog_, grad_, deferred, withdrawn)
+        logic.disc = disc
+
         # the discrete layer at t0: the scheduled edges at t0 act at the start of the run (start-inclusive: x0
         # holds the registers at t0-); a fresh start builds its left limit first (left_limit_bits); the edges at t0
         # then propagate through the logic network as at any instant
@@ -718,8 +727,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 key = settle_sensed_gates(
                     ops, ops.configuration(key), key, gv, z, t0, triggers, pending, dlog, (None, guard_floor),
                     delay_gradient=np.zeros(n + np0) if jac else None, z_left=z_left0,
-                    logic=lambda t_, p_, g_, pe_, dl_, gr_: disc.settle(t_, p_, g_, pe_, dl_, gr_, deferred,
-                                                                        withdrawn))[0]
+                    logic=logic)[0]
                 z_left0 = None
             prev = gv.copy()
             for gi_, v_ in ops.edges_at(t0):
@@ -737,18 +745,14 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     run_state.jacobian_bad = False
     run_state.jacobian_nonsmooth = False
     interval_state.armed_in = None
+    interval_state.same_flow = False
     interval_state.precise_start = None
     t = t0
     ie = 0
     suppress = set(suppress0) if suppress0 else set()
     tol_t = timing.tolerance
 
-    logic = None
     if disc is not None:
-        def logic(t_, prev_, gv_, pending_, dlog_, grad_):
-            disc.settle(t_, prev_, gv_, pending_, dlog_, grad_, deferred, withdrawn)
-        logic.disc = disc               # settle_sensed_gates re-reads the comparators at the instant
-
         def flush(t_, key_, z_, Jz_, rec_, dtau, armed_=None, z_gen_left=None):
             # the register writes of the blocks clocked at t_ (deferred by the settlements of the instant);
             # armed_: the arming of the guards of configuration key_ at this instant (None: no history);
@@ -835,7 +839,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             t_stop = max(pending[0][0], t)
         if src is not None:
             ts_ = src.next_time
-            if ts_ < t_stop - tol_t:
+            # A run end is not a scheduled action. A knot strictly inside
+            # the requested span must start its interval before that end.
+            if ts_ < t_stop and (t_stop == t1 or ts_ < t_stop - tol_t):
                 t_stop = max(ts_, t)
         a = ops.configuration(key)
         d = ops.dynamics(a)
@@ -908,6 +914,11 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             # a guard that reaches zero at a scheduled instant whose changes jump z (a source step, a register
             # write) is judged across that instant, from its left limit to its right limit (apply_instant), not as a
             # state event before it: a sawtooth carrier that reaches a held duty of 1 at its reset ends no pulse
+            ev = None
+        if (ev is not None and t == t1 and section is None and ops.edges_at(t)
+                and all(a.ev_kind[i] in (EV_DON, EV_DOFF) for i in np.flatnonzero(ev.crossed))):
+            # A passive diode transition coincident with the next run's
+            # opening gate edge is resolved with that edge by ops.start.
             ev = None
         if ev is not None:
             # ------------------------------------------------ state event(s)
@@ -984,17 +995,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 if Jz is not None:
                     dtau_ev = event_time_gradient(a, ev, idx, z, Jz)
                 disc.settle(t, gv_old, gv, pending, dlog, dtau_ev, deferred, withdrawn)
-            try:
-                key_new, z, Jz, sensed = project_event_transition(ops, interval_state, run_state, a, ev,
-                    idx, z, Jz, t,
-                    (key, newkey, gv, gv_old, triggers, pending, dlog, nsw, nd, guard_floor, writes), logic)
-            except SingularConfigError:
-                if t < t1 or section is not None:
-                    raise
-                # The left terminal value completes the requested span. A
-                # singular right topology has no dwell inside this run.
-                gv[:] = gv_old
-                break
+            key_new, z, Jz, sensed = project_event_transition(
+                ops, interval_state, run_state, a, ev, idx, z, Jz, t,
+                (key, newkey, gv, gv_old, triggers, pending, dlog, nsw, nd, guard_floor, writes), logic)
             # chattering guard: cycling between configurations at one instant (a zero-
             # hysteresis comparator, inconsistent devices).  Monotone cascades through
             # distinct configurations (fast C_oss relaxations through dense CQ breakpoints)
@@ -1055,7 +1058,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         # the scheduled changes of the instant (source events, edges, delayed actions, the register writes they
         # clock) together; the arming of the guards is carried through the later jumps of the instant (writes of
         # blocks clocked by logic outputs): a guard that a jump left on zero, falling, still crosses at a later one
-        ie, key, z, Jz, dtau_w, arm_end = apply_instant(ops, t, tol_t, src, z_start, edges, ie, gv, pending, a, key, z,
+        ie, key, z, Jz, dtau_w, arm_end, same_flow = apply_instant(ops, t, tol_t, src, z_start, edges, ie, gv, pending, a, key, z,
                                                         Jz, run_state, rec, triggers, dlog,
                                                         (interval_state.armed_at_end, guard_floor), suppress, n,
                                                         disc, deferred if disc is not None else None, logic,
@@ -1068,6 +1071,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         if endpoint is not None and not np.array_equal(z, endpoint[0]):
             interval_state.precise_start = None
         interval_state.armed_in = arm_end
+        interval_state.same_flow = same_flow
     if sources is not None and sources.active:
         # the generators end the run at their closed-form right limit at t: a step of a source at the
         # run end (e.g. a pulse edge at the orbit boundary) then gives w(t0 + T_orb) = W(t0) exactly, the period residual
@@ -2334,7 +2338,8 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
                 for f_ in cycle[0][1]:
                     armed[a_.ev_row[f_]] = True
                 break
-            raise ChatteringError('sensed gate changes cycle at t = %.12g s' % t)
+            names = ', '.join(sorted({triggers[el].name for _, actions in cycle for _, el, _ in actions}))
+            raise ChatteringError('sensed gate changes cycle at t = %.12g s: %s' % (t, names))
         visited.add(key)
         rounds.append((key, []))
         after = ops.configuration(key)
@@ -2396,7 +2401,7 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
                     'inconsistent instant at t = %.12g s: the comparator %s reads an input that the switching it '
                     'commands moves across its threshold by a jump, and no configuration of the instant agrees with '
                     'its bit (an algebraic loop through the switching; with a delay the loop oscillates and its limit '
-                    'depends on the delay): give the comparator a delay or hysteresis, or sense a quantity that does '
+                    'depends on the delay): use a delay, hysteresis wider than the jump, or an input that does '
                     'not jump with the switching' % (t, names))
             seen.add(state)
             a_ = ops.configuration(key)
@@ -2524,7 +2529,7 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
     Jacobian: source events and clock edges have a fixed time; a delayed action carries its time gradient g: a
     configuration change adds (f- - f+) g, a register write at that time the reset-map saltation (R f- - f+) g.
     Returns (ie, key, z, Jz, the time gradient of the instant, the arming of the guards of the resulting
-    configuration)."""
+    configuration, whether the flow continues unchanged)."""
     z_left = z
     jump = False
     if cursor is not None and cursor.next_time <= t + width:
@@ -2565,7 +2570,7 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
                 if bi in deferred:
                     deferred.remove(bi)
         ops.update_scales(z)
-        return ie, key, z, Jz, gradient, armed
+        return ie, key, z, Jz, gradient, armed, False
     armed = arming[0]
     if bits:
         if logic is not None:
@@ -2603,7 +2608,7 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
         if rec is not None:
             rec.event(t, 'gate', a, key, key_new, z, gv_old, gv, [(k, e) for k, e, _ in sensed])
         key = key_new
-    return ie, key, z, Jz, gradient, armed
+    return ie, key, z, Jz, gradient, armed, not bits
 
 
 def project_section_crossing(Jz, a, sec_hit, z, pending, run_state):

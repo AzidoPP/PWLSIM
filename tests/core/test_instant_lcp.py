@@ -224,9 +224,7 @@ def six_phase_bridge(be):
     cross = [c if c > t0 else c + T for c in cross]
     cross = sorted(cross)
     times = sorted({e['t'] for e in r.events})
-    # (the C++ backend locates two of these crossings 9e-12 T / 2.8e-9 T late: an event-location matter of the C++
-    # scan, not of the configuration; STATUS.md)
-    e1 = _check(be, 'commutation instants', times, cross, scale=T, rtol=1e-10 if be == 'python' else 5e-9)
+    e1 = _check(be, 'commutation instants', times, cross, scale=T, rtol=1e-10)
     for e in r.events:
         assert len(e['changes']) == 4, (be, e['t'], e['changes'])
     # output = max - min - 2 vf at every instant: its average by quadrature

@@ -1,0 +1,109 @@
+"""Source schedules, terminal events and extrema on one linear interval."""
+import math
+
+import numpy as np
+import pwlsim as P
+
+
+def test_delayed_pulse(be):
+    # Exact RC response to a segment u(t) = u0 + slope*t.
+    tau = 1e-4
+    rise = 1e-6
+    stop = 3.33333e-4
+    drive = P.Pulse(0., 5., 1e-5, rise, rise, 3e-5, tau)
+    gen = drive.gens[0]
+    for k in range(4):
+        edge = 1e-5 + k*tau
+        assert gen.next_event(edge, 1e-13)[0] == edge + rise
+    c = P.Circuit()
+    c.V("v", "a", 0, drive)
+    c.R("r", "a", "b", 1e3)
+    c.C("c", "b", 0, 1e-7)
+    r = P.Simulator(c, tau, backend=be).transient(stop)
+    t, y = 1e-5, 0.
+    while t < stop:
+        for width, u, slope in ((rise, 0., 5./rise), (3e-5, 5., 0.), (rise, 5., -5./rise),
+                                (tau - 3e-5 - 2*rise, 0., 0.)):
+            dt = min(width, stop-t)
+            y += slope*dt - (u-y-slope*tau)*math.expm1(-dt/tau)
+            t += dt
+            if t >= stop:
+                break
+    np.testing.assert_allclose(r.value("c.v", "end"), y, rtol=1e-12)
+
+
+def test_terminal_knot(be):
+    end = 1e-6 + 1e-15
+    c = P.Circuit()
+    c.V("v", "a", 0, P.PWL([0, 1e-6, end, 2e-6], [0, 1, 0, 0]))
+    c.R("r", "a", "b", 1e3)
+    c.C("c", "b", 0, 1e-9)
+    r = P.Simulator(c, 2e-6, backend=be).transient(end)
+    assert r.value("v.v", "end") == 0.
+    # The two close knots form one scheduled instant at the first knot.
+    y = math.exp(-1.) * math.exp(-(end-1e-6)/1e-6)
+    np.testing.assert_allclose(r.value("c.v", "end"), y, rtol=1e-12)
+
+
+def test_terminal_trigger(be):
+    c = P.Circuit()
+    c.V("v", "x", 0, 1.)
+    c.SW("s", "x", 0, 0., math.inf, "g")
+    c.I("j", 0, "y", 1.)
+    c.C("c", "y", 0, 1.)
+    s = P.Simulator(c, 2., {"g": 0}, backend=be)
+    s.add_trigger("edge", "v(y)", "g", 1, const=-1.)
+    before = s.transient(.5)
+    assert not before.final_gv[0]
+    np.testing.assert_allclose(before.value("v(y)", "end"), .5, rtol=1e-12)
+    for end in (1., 1.5):
+        with np.testing.assert_raises(P.SingularConfigError):
+            s.transient(end)
+
+
+def test_comparator_at_knot(be):
+    c = P.Circuit()
+    c.V("v", "p", 0, P.Steps([.5], [4.8], initial=1.))
+    c.SW("s", "p", "x", 0., math.inf, "q")
+    c.R("r", "x", 0, 1.)
+    c.Comparator("pk", "s.i", 2.8)
+    c.Logic("q", "not", ["pk"])
+    s = P.Simulator(c, 1., backend=be)
+    first = s.transient(.5)
+    for kw in ({}, dict(t0=.5, x0=first.x1, key0=first.final_key,
+                        gv0=first.final_gv, pending0=first.final_pending, suppress0=first.final_suppress)):
+        with np.testing.assert_raises_regex(P.ChatteringError, "pk"):
+            s.transient(.7, **kw)
+
+
+def test_comparator_cycle(be):
+    c = P.Circuit()
+    c.V("v", "p", 0, 5.)
+    for leg, other in ("12", "21"):
+        c.SW("s"+leg, "p", "x"+leg, 0., math.inf, "q"+leg)
+        c.R("r"+leg, "x"+leg, 0, 1.)
+        c.Comparator("pk"+leg, "s"+other+".i", 2.8)
+        c.Logic("inv"+leg, "not", ["pk"+leg])
+        c.Logic("q"+leg, "and", ["en", "inv"+leg])
+    sim = P.Simulator(c, 1., {"en": [(.1, .9)]}, backend=be)
+    with np.testing.assert_raises_regex(P.ChatteringError, r"pk1.*pk2"):
+        sim.transient(.2)
+
+
+def test_two_stationary_points(be):
+    # y'(t) = (t - .1)(t - .9), positive at both ends.
+    c = P.Circuit()
+    c.V("v", "x", 0, P.PiecewisePoly([0.], [[0., .09, -1., 2.]]))
+    c.R("r", "x", 0, 1.)
+    pk = P.Simulator(c, 1., backend=be).transient(1., nsamp=2).peak("v(x)", exact=True)
+    for label, t in (("max", .1), ("min", .9)):
+        np.testing.assert_allclose(pk["t_"+label], t, rtol=1e-12)
+        np.testing.assert_allclose(pk[label], .09*t - t*t/2 + t**3/3, rtol=1e-12)
+
+
+if __name__ == "__main__":
+    for backend in ("python", "cpp"):
+        for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
+                     test_comparator_at_knot, test_comparator_cycle, test_two_stationary_points):
+            test(backend)
+            print("PASS", backend, test.__name__)

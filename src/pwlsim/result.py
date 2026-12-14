@@ -781,7 +781,8 @@ class Result(object):
                 continue
             rd = r @ a.M
             memo = {}
-            if duration <= 0.0 or not np.any(rd @ a.M):
+            curvature = rd @ a.M
+            if duration <= 0.0 or not np.any(curvature):
                 times = np.array([0.0, duration])
                 states = np.stack([piece.za, piece.zb])
             else:
@@ -790,6 +791,27 @@ class Result(object):
                 mesh = _extrema_mesh(duration, spectra[piece.aid])
                 grid = np.stack([piece.za, *(self._state_at(piece, t, memo) for t in mesh[1:-1]), piece.zb])
                 rates = grid @ rd
+                # A turning point of the derivative can separate two
+                # stationary points even when the end slopes agree.
+                second = grid @ curvature
+                minimum = (second[:-1] < 0.) & (second[1:] > 0.) & (rates[:-1] >= 0.) & (rates[1:] >= 0.)
+                maximum = (second[:-1] > 0.) & (second[1:] < 0.) & (rates[:-1] <= 0.) & (rates[1:] <= 0.)
+                split = []
+                for i in np.flatnonzero(minimum | maximum):
+                    lo, hi = mesh[i:i + 2]
+                    def acceleration(t):
+                        if t == lo:
+                            return second[i]
+                        if t == hi:
+                            return second[i + 1]
+                        return curvature @ self._state_at(piece, t, memo)
+                    root = brentq(acceleration, lo, hi, xtol=max(np.spacing(duration), np.finfo(float).tiny))
+                    if lo < root < hi:
+                        split.append((i + 1, root, rd @ self._state_at(piece, root, memo)))
+                if split:
+                    indices, new_times, new_rates = zip(*split)
+                    mesh = np.insert(mesh, indices, new_times)
+                    rates = np.insert(rates, indices, new_rates)
                 sides = ((rates[:-1] < 0.0) & (rates[1:] > 0.0)) | ((rates[:-1] > 0.0) & (rates[1:] < 0.0))
                 roots = list(mesh[1:-1][rates[1:-1] == 0.0])
                 for i in np.flatnonzero(sides):

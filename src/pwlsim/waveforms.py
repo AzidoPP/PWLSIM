@@ -51,19 +51,25 @@ def _two_prod(a, b):
 
 
 def local_time_period(t, td, P):
-    """(j, r): t - td = j P + r with 0 <= r < P, r from the exact remainder (P exact as a double)"""
+    """(j, r): t - td = j P + r with 0 <= r < P, r rounded from the exact remainder (may round to P)"""
     dh, dl = _two_sum(t, -td)
     j = math.floor(dh / P)
     for _ in range(3):
         ph, pl = _two_prod(float(j), P)
         r = (dh - ph) + (dl - pl)
+        # If the subtraction is just below a period boundary, adding P
+        # can round back to P. Return the quotient and its own remainder
+        # together, even when the upper end rounds to exactly P.
+        if -P <= r < 0.0:
+            return j - 1, P + r
         if r < 0.0:
             j -= 1
         elif r >= P:
             j += 1
         else:
             return j, r
-    return j, min(max(r, 0.0), P)
+    ph, pl = _two_prod(float(j), P)
+    return j, (dh - ph) + (dl - pl)
 
 
 def local_time_freq(t, td, f):
@@ -74,6 +80,8 @@ def local_time_freq(t, td, f):
     j = math.floor(ch)
     for _ in range(3):
         c = (ch - j) + cl
+        if -1.0 <= c < 0.0:
+            return j - 1, (1.0 + c) / f
         if c < 0.0:
             j -= 1
         elif c >= 1.0:
@@ -497,6 +505,9 @@ def Sine(amplitude, freq, offset=0.0, phase=0.0, delay=0.0, damping=0.0, idle_in
     A, f, off = _num(amplitude, 'amplitude'), _num(freq, 'frequency'), _num(offset, 'offset')
     ph, td, th = math.radians(_num(phase, 'phase')), _num(delay, 'delay'), _num(damping, 'damping')
     lab = 'Sine(%g, %g, offset=%g, phase=%g, delay=%g, damping=%g)' % (A, f, off, float(phase), td, th)
+    card = None
+    if f >= 0. and td >= 0. and th >= 0. and (td == 0. or before == 'phase' or ph == 0.):
+        card = ('sin', (off, A, f, td, th, float(phase)), ())
     if f < 0.0:
         f, ph = -f, math.pi - ph
     if A == 0.0:
@@ -504,7 +515,9 @@ def Sine(amplitude, freq, offset=0.0, phase=0.0, delay=0.0, damping=0.0, idle_in
     if f == 0.0:
         g = GenSpec([('J', -th, 1)], [1.0], 'O', 0.0, 0.0, 0.0, [td], [[A * math.sin(ph)]],
                     [A * math.sin(ph) if (before == 'phase' and th == 0.0) else 0.0])
-        return Waveform([g], off, lab, idle_in_steady_state)
+        wave = Waveform([g], off, lab, idle_in_steady_state)
+        wave.source_card = card
+        return wave
     if before not in ('offset', 'phase'):
         raise InputError("Sine: before must be 'offset' or 'phase'")
     v0 = [A * math.sin(ph), A * math.cos(ph)]
@@ -517,7 +530,9 @@ def Sine(amplitude, freq, offset=0.0, phase=0.0, delay=0.0, damping=0.0, idle_in
         g = GenSpec(blocks, c, 'F', td, 1.0 / f, f, [0.0], [v0], b0)
     else:
         g = GenSpec(blocks, c, 'O', 0.0, 0.0, 0.0, [td], [v0], b0)
-    return Waveform([g], off, lab, idle_in_steady_state)
+    wave = Waveform([g], off, lab, idle_in_steady_state)
+    wave.source_card = card
+    return wave
 
 
 def Cosine(amplitude, freq, offset=0.0, phase=0.0, delay=0.0, damping=0.0, idle_in_steady_state=False):
@@ -577,8 +592,16 @@ def PWL(times, values, period=None, delay=0.0, idle_in_steady_state=False):
         knots.append(t[i])
         rows.append([y, slope])
         i = j + 1
-    return _poly_law(knots, rows, 1, None if period is None else float(period), float(delay), v[0], lab,
+    wave = _poly_law(knots, rows, 1, None if period is None else float(period), float(delay), v[0], lab,
                      idle_in_steady_state)
+    fields = list(zip(t.tolist(), v.tolist()))
+    params = [('td', float(delay))] if delay else []
+    if period is not None:
+        if t[-1] < period:
+            fields.append((float(period), float(v[-1])))
+        params.append(('r', 0.))
+    wave.source_card = ('pwl', tuple(x for p in fields for x in p), tuple(params))
+    return wave
 
 
 def Table(times, values, period=None, delay=0.0, idle_in_steady_state=False):
@@ -621,7 +644,10 @@ def Pulse(v1, v2, delay=0.0, rise=0.0, fall=0.0, width=None, period=None, idle_i
         keep = [k for k, tk in enumerate(knots) if tk < P]
         knots = [knots[k] for k in keep]
         rows = [rows[k] for k in keep]
-        return _poly_law(knots, rows, 1, P, td, v1, lab, idle_in_steady_state)
+        wave = _poly_law(knots, rows, 1, P, td, v1, lab, idle_in_steady_state)
+        if width is not None:
+            wave.source_card = ('pulse', (v1, v2, td, tr, tf, pw, P), ())
+        return wave
     return _poly_law(knots, rows, 1, None, td, v1, lab, idle_in_steady_state)
 
 
@@ -706,7 +732,11 @@ def Exp(v1, v2, td1=0.0, tau1=1.0, td2=None, tau2=None, idle_in_steady_state=Fal
             knots.append(td2)
             vecs.append([v1, (v1 - v2) * math.exp(-(td2 - td1) / tau1), v2 - v1])
     g = GenSpec(blocks, [1.0, 1.0, 1.0], 'O', 0.0, 0.0, 0.0, knots, vecs, [v1, 0.0, 0.0])
-    return Waveform([g], 0.0, 'Exp(%g, %g, %g, %g, %g, %g)' % (v1, v2, td1, tau1, td2, tau2), idle_in_steady_state)
+    values = (v1, v2, td1, tau1, td2, tau2)
+    wave = Waveform([g], 0.0, 'Exp(%g, %g, %g, %g, %g, %g)' % values, idle_in_steady_state)
+    if math.isfinite(td2):
+        wave.source_card = ('exp', values, ())
+    return wave
 
 
 def AM(offset, carrier_amp, mod_amp, fm, fc, delay=0.0, phase_m=0.0, phase_c=0.0, idle_in_steady_state=False):
@@ -719,6 +749,7 @@ def AM(offset, carrier_amp, mod_amp, fm, fc, delay=0.0, phase_m=0.0, phase_c=0.0
     w = a + b + c + float(offset)
     w.label = 'AM(%g, %g, %g, %g, %g, delay=%g)' % (offset, carrier_amp, mod_amp, fm, fc, delay)
     w.idle_in_steady_state = bool(idle_in_steady_state)
+    w.source_card = ('am', (offset, carrier_amp, mod_amp, fm, fc, delay, phase_m, phase_c), ())
     return w
 
 

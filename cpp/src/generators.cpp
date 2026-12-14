@@ -75,6 +75,11 @@ void SourceGenerator::local(double t, int64_t& j, double& r) const {
         double c = 0.0;
         for (int it = 0; it < 3; ++it) {
             c = (ch - jf) + cl;
+            if (-1.0 <= c && c < 0.0) {
+                j = static_cast<int64_t>(jf) - 1;
+                r = (1.0 + c) / f;
+                return;
+            }
             if (c < 0.0) jf -= 1.0;
             else if (c >= 1.0) jf += 1.0;
             else { j = static_cast<int64_t>(jf); r = c / f; return; }
@@ -89,12 +94,19 @@ void SourceGenerator::local(double t, int64_t& j, double& r) const {
         double ph, pl;
         two_prod(jf, P, ph, pl);
         rr = (dh - ph) + (dl - pl);
+        if (-P <= rr && rr < 0.0) {
+            j = static_cast<int64_t>(jf) - 1;
+            r = P + rr;
+            return;
+        }
         if (rr < 0.0) jf -= 1.0;
         else if (rr >= P) jf += 1.0;
         else { j = static_cast<int64_t>(jf); r = rr; return; }
     }
     j = static_cast<int64_t>(jf);
-    r = std::min(std::max(rr, 0.0), P);
+    double ph, pl;
+    two_prod(jf, P, ph, pl);
+    r = (dh - ph) + (dl - pl);
 }
 
 void SourceGenerator::anchor(double t, double tol, double* w) const {
