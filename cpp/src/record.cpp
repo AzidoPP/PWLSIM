@@ -1375,7 +1375,7 @@ void Recorder::on_begin(double t0_, double t1_, const double* z0_, const ConfigK
         bl.gemv(false, net->nd, N, 1.0, a->Ydi.ptr(), z0_, 0.0, iv.data());
         for (int32_t di = 0; di < net->nd; ++di) {
             int32_t qrow = net->d_q_out_row[di];
-            if (net->d_xq[di] >= 0 && qrow >= 0) {
+            if (key0_[net->nsw + di] && net->d_xq[di] >= 0 && qrow >= 0) {
                 double qv = dot_n(N, a->Y.row(qrow), z0_);
                 if (qv > 0.0 && iv[di] < 0.0) {
                     irr_.emplace(di, IrrTrack{t0_, 0.0});
@@ -1630,7 +1630,7 @@ void Recorder::on_event(
 
     for (int32_t di = 0; di < nd; ++di) {
         int32_t qrow = net->d_q_out_row[di];
-        if (net->d_xq[di] >= 0 && qrow >= 0) {
+        if (key_new[nsw + di] && net->d_xq[di] >= 0 && qrow >= 0) {
             double qv = dot_n(N, a_new->Y.row(qrow), z);
             double iv = dot_n(N, a_new->Ydi.row(di), z);
             if (qv > 0.0 && iv < 0.0) {

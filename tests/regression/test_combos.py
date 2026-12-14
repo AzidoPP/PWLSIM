@@ -57,6 +57,15 @@ def test_recovery_in_pss():
     U.check_true('recovery: Q_rr reported at the body-diode snap-off', len(ev) == 1,
                  'Q_rr = %.3f nC, t_rr = %.2f ns, I_rr = %.2f A'
                  % (ev[0]['Qrr'] * 1e9, ev[0]['t_rr'] * 1e9, -ev[0]['i_before']) if ev else 'none')
+    zero, = [e['t'] for e in res.events if ('diode current zero (recovering)', 'Ql.bd') in e['triggered']]
+    snap, = [e for e in res.switching('Ql.bd') if e['new'] == 0]
+    U.check('recovery: duration from current reversal to snap-off', snap['t_rr'], snap['t'] - zero, atol=math.ulp(T))
+    # q' = i - q/tau. Between current reversal and snap-off, q decreases
+    # monotonically from q_peak to zero.
+    t, charge = res.wave('Ql.bd.q')
+    q_peak = charge[np.argmin(abs(t - zero))]
+    U.check_true('recovery: extracted charge within recombination bounds',
+                 q_peak * (1 - snap['t_rr'] / 60e-9) <= snap['Qrr'] <= q_peak)
     U.check_true('recovery: energy balance', b['rel'] < 1e-6, 'rel %.2e' % b['rel'])
     # forward stored charge just before the hard turn-on ~ tau * I_L(dead-time current)
     print('  losses [W]: %s' % {k: round(v, 4) for k, v in res.losses().items() if abs(v) > 1e-4})

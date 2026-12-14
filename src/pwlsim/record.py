@@ -993,9 +993,12 @@ class _Rec(object):
         self.key0 = key
         self.gv0 = gv.copy()
         observations = context.circuit.observations
+        # Reverse leakage in the blocking mode is not reverse recovery. A
+        # periodic start can carry a rounding residual in the charge state.
+        nsw = context.circuit.net.nsw
         for di, diode in enumerate(context.circuit.event_ports[2]):
             tau = diode.p.get('tau')
-            if tau is None or tau <= 0:
+            if not key[nsw + di] or tau is None or tau <= 0:
                 continue
             idx = observations.outputs.get(diode.name + '.q')
             if idx is not None and float(context.lookup(key).Y[idx] @ z) > 0.0:
@@ -1170,7 +1173,7 @@ class _Rec(object):
         for di, diode in enumerate(diodes):
             tau = diode.p.get('tau')
             idx = context.circuit.observations.outputs.get(diode.name + '.q')
-            if tau is not None and tau > 0 and idx is not None:
+            if key_new[nsw + di] and tau is not None and tau > 0 and idx is not None:
                 if float(a_new.Y[idx] @ z) > 0 and float(a_new.Ydi[di] @ z) < 0:
                     self.irr.setdefault(di, [t, 0.0])
         qrr = {}
