@@ -34,6 +34,19 @@ class BenchGateTest(unittest.TestCase):
                 Path(folder, name + ".jsonl").write_text(json.dumps(bad if name == "b_1" else row))
             self.assertEqual(bench.report(Path(folder), 2, None), 1)
 
+    def test_section_counts(self):
+        import pwlsim
+        if not pwlsim.cpp_available():
+            self.skipTest("counting needs the C++ core")
+        import pwlsim._cpp_backend as CB
+        with patch.dict("os.environ", {"PWLSIM_CPP_TIMERS": "1"}):
+            try:
+                runs = [bench.run_case("buck_ccm_steady", "cpp") for _ in range(2)]
+                self.assertTrue(runs[0]["sections"])
+                self.assertEqual(runs[0]["sections"], runs[1]["sections"])
+            finally:
+                CB.cpp_timers(enable=False, reset=True)
+
     def test_counts_equal_the_baseline(self):
         base = json.loads(bench.BASELINE.read_text()) if bench.BASELINE.exists() else {}
         plat = platform.system().lower()

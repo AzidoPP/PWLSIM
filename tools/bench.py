@@ -657,6 +657,10 @@ def run_case(name, be):
     import pwlsim as P
     spec = CASES[name]
     out = dict(case=name, cls=spec["cls"], backend=be)
+    sections = be == "cpp" and os.environ.get("PWLSIM_CPP_TIMERS") == "1"
+    if sections:
+        import pwlsim._cpp_backend as CB
+        CB.cpp_timers(enable=True, reset=True)
     cpu0, wall0 = time.process_time(), time.perf_counter()
     try:
         sim, results, values, *extra = spec["fn"](P, be)
@@ -686,10 +690,8 @@ def run_case(name, be):
         out["fallback"] = sum(bs.get("fallback", {}).values()) if isinstance(bs.get("fallback"), dict) else 0
     except Exception:  # noqa: BLE001
         pass
-    if be == "cpp" and os.environ.get("PWLSIM_CPP_TIMERS") == "1":
-        # section call counts of the C++ core (run with --sections: a separate count run, the timers cost CPU)
-        import pwlsim._cpp_backend as CB
-        out["sections"] = {k: int(v[0]) for k, v in CB.cpp_timers(reset=True).items() if v[0]}
+    if sections:
+        out["sections"] = {k: int(v[0]) for k, v in CB.cpp_timers().items() if v[0]}
     out["counts"] = counts
     out["values"] = values
     return out
@@ -716,14 +718,9 @@ def cmd_run(a):
     import numpy  # noqa: F401
     import scipy.linalg  # noqa: F401
     import pwlsim  # noqa: F401
-    if a.sections and pwlsim.cpp_available():
-        import pwlsim._cpp_backend as CB
-        CB.cpp_timers(enable=True, reset=True)
     # warm-up: the first steady state of a process pays library loads and first-call setup, not the first case
     for be in backends(a.backend):
         CASES["buck_ccm_steady"]["fn"](pwlsim, be)
-    if a.sections and pwlsim.cpp_available():
-        CB.cpp_timers(reset=True)
     rows = []
     for be in backends(a.backend):
         for name in selected(a.cases):
