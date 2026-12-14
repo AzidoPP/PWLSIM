@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pwlsim as P
 
-from ._common import AnalysisResult, RunResult, as_simulator, source_values
+from ._common import AnalysisResult, RunResult, as_simulator, source_settings, source_values
 from .core import ac_periodic, time_fra
 from .measure import average, efficiency as measure_efficiency, peak, peak_to_peak, power, rms
 
@@ -81,7 +81,7 @@ def startup(system, *, input_source=None, target=None, duration=0.0, points=16,
     the ramp for observing regulation.
     """
     sim, circuit = as_simulator(system, period=period, gates=gates)
-    baseline = source_values(circuit)
+    baseline = source_settings(circuit)
     duration = float(duration)
     if duration < 0 or not math.isfinite(duration):
         raise ValueError("duration must be finite and nonnegative")
@@ -96,7 +96,7 @@ def startup(system, *, input_source=None, target=None, duration=0.0, points=16,
         else:
             ramp[name] = (0.0, float(value))
     if not ramp and input_source is None:
-        ramp = {name: (0.0, value) for name, value in baseline.items()}
+        ramp = {name: (0.0, value) for name, value in source_values(circuit).items()}
     if points < 1:
         raise ValueError("points must be positive")
     initial = prebias
@@ -127,7 +127,7 @@ def transient_from_orbit(orbit, duration, *, changes=None, nsamp=200):
     if getattr(raw, "kind", None) not in ("steady_state", "autonomous"):
         raise ValueError("orbit must be a recorded periodic or autonomous result")
     sim, circuit = raw.sim, raw.sim.ckt
-    baseline = source_values(circuit)
+    baseline = source_settings(circuit)
     try:
         for name, value in dict(changes or {}).items():
             circuit.set(name, float(value))
@@ -146,8 +146,8 @@ def load_step(system, load, initial_value, final_value, duration, *, start=None,
               period=None, gates=None, nsamp=200):
     """Apply a load step or release.  A release is represented by ``final_value``."""
     sim, circuit = as_simulator(system, period=period, gates=gates)
-    baseline = source_values(circuit)
-    load_original = circuit[load].val
+    baseline = source_settings(circuit)
+    load_original = baseline.get(load, circuit[load].val)
     try:
         circuit.set(load, float(initial_value))
         if start is None:
@@ -180,7 +180,7 @@ def line_ramp(system, source, initial_value, final_value, duration, *, points=16
               start=None, period=None, gates=None, nsamp=200):
     """Apply a finite-slope line ramp with exact piecewise-constant updates."""
     sim, circuit = as_simulator(system, period=period, gates=gates)
-    baseline = source_values(circuit)
+    baseline = source_settings(circuit)
     try:
         circuit.set(source, float(initial_value))
         raw_start = _raw(start) if start is not None else sim.steady_state(nsamp=max(2, nsamp))
@@ -206,7 +206,7 @@ def load_release(system, load, initial_value, duration, *, period=None, gates=No
 
 def _source_step(system, source, initial, final, duration, name, *, start, period, gates, nsamp):
     sim, circuit = as_simulator(system, period=period, gates=gates)
-    baseline = source_values(circuit)
+    baseline = source_settings(circuit)
     try:
         circuit.set(source, float(initial))
         raw_start = _raw(start) if start is not None else sim.steady_state(nsamp=max(2, nsamp))
@@ -224,8 +224,8 @@ def short_circuit(system, load, *, initial_value=None, short_value=1e-6,
                   period=None, gates=None, nsamp=200):
     """Short a load and optionally restore it after a fault interval."""
     sim, circuit = as_simulator(system, period=period, gates=gates)
-    baseline = source_values(circuit)
-    load_original = circuit[load].val
+    baseline = source_settings(circuit)
+    load_original = baseline.get(load, circuit[load].val)
     original = circuit[load].val if initial_value is None else float(initial_value)
     try:
         circuit.set(load, original)
@@ -251,7 +251,7 @@ def shutdown(system, source, *, initial_value=None, duration=0.0, points=16,
              final_value=0.0, period=None, gates=None, nsamp=200):
     """Ramp a source down and record the non-steady-state shutdown response."""
     sim, circuit = as_simulator(system, period=period, gates=gates)
-    baseline = source_values(circuit)
+    baseline = source_settings(circuit)
     value = circuit[source].val if initial_value is None else float(initial_value)
     if int(points) < 1:
         raise ValueError("points must be positive")

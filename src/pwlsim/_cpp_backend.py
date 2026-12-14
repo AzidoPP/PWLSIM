@@ -835,16 +835,11 @@ def _make_cpp_result_cls():
             }
 
         def fourier(self, expr, nmax, T=None, method='auto', info=False):
-            # Result._fourier_solve unwraps the staticmethod: the identity test of the class-dict entry (the
-            # descriptor) never matched the function, so every fourier() ran the Python fallback
             if Result._fourier_solve is not _ENGINE_FOURIER_SOLVE:
                 return super().fourier(expr, nmax, T=T, method=method, info=info)
-            if method not in ('auto', 'resolvent', 'eform'):
-                raise PWLError("fourier: method must be 'auto', 'resolvent' or 'eform'")
+            nmax_i, T_ov = self._fourier_arguments(nmax, T, method)
             mcode = 0 if method == 'auto' else (1 if method == 'resolvent' else 2)
             ca, c0 = self._coef_arr(expr)
-            nmax_i = int(nmax)
-            T_ov = 0.0 if T is None else float(T)
             fbuf = np.empty((nmax_i + 1, 2), dtype=np.float64)
             ef, evc, heb, hpars = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32()
             eb, fsc, prs = ctypes.c_double(), ctypes.c_double(), ctypes.c_double()

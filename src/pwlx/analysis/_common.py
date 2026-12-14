@@ -34,6 +34,15 @@ def as_simulator(system, *, period=None, gates=None, simulator_options=None):
     raise TypeError("analysis expects a pwlsim.Circuit or pwlsim.Simulator")
 
 
+def element_setting(element):
+    """Value accepted by Circuit.set that preserves the complete source law."""
+    return element.p.get("law", element.val)
+
+
+def source_settings(circuit):
+    return {e.name: element_setting(e) for e in circuit.elements if e.kind in ("V", "I")}
+
+
 def source_values(circuit):
     return {e.name: float(e.val) for e in circuit.elements if e.kind in ("V", "I")}
 

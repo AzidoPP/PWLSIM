@@ -102,7 +102,18 @@ class SolverOptions:
     precision = override('precision')
     shooting_mode = override('_ss_mode0')
     diagnose_subharmonics = override('_ss_subharmonic')
-    steady_start = override('steady_start')
+    @property
+    def steady_start(self):
+        value = self.overrides.get('steady_start', self.defaults.steady_start)
+        if value not in ('direct', 'settled'):
+            from .errors import InputError
+            raise InputError("Simulator.steady_start must be 'direct' or 'settled', got %r" % value)
+        return value
+
+    @steady_start.setter
+    def steady_start(self, value):
+        self.overrides['steady_start'] = value
+
     n_settle = override('n_settle')
     lazy_recording = override('lazy_recording')
     lazy_powers = override('lazy_powers')

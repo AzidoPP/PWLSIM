@@ -1,4 +1,5 @@
 from . import record as _record
+from . import validate as _V
 from .record import quadratic_form, quadratic_rows, recorded_audit, recorded_span
 from .netlist import linear_coefficients
 import math
@@ -327,6 +328,7 @@ class Result(object):
 
     def state_at(self, piece, tau):
         """Exact state z = [x; u] at time piece.ta + tau inside a recorded piece (dyadic composition)."""
+        tau = _V.real('Result.state_at', 'tau', tau, lo=0., hi=piece.tb - piece.ta)
         return self._state_at(piece, tau)
 
     def _coef(self, expr):
@@ -957,7 +959,6 @@ class Result(object):
     def value(self, expr, which='start'):
         """value of an output at the start (t0+) or end (t1-) of the span; which: 'start' or 'end'"""
         if which not in ('start', 'end'):
-            from . import validate as _V
             _V.refuse('Result.value', 'which', which, "must be 'start' or 'end'")
         c, c0 = self._coef(expr)
         piece = self.pieces[0] if which == 'start' else self.pieces[-1]
@@ -978,6 +979,13 @@ class Result(object):
         return float(evaluate(row, np.array([piece.tb - piece.ta]), piece.zb[None, :])[0])
 
     # ------------------------------------------------------------------ harmonics
+    def _fourier_arguments(self, nmax, T, method):
+        nmax = _V.integer('Result.fourier', 'nmax', nmax, lo=0)
+        period = _V.real('Result.fourier', 'T', self.span if T is None else T, lo=0., lo_open=True)
+        if method not in ('auto', 'resolvent', 'eform'):
+            _V.refuse('Result.fourier', 'method', method, "must be 'auto', 'resolvent' or 'eform'")
+        return nmax, period
+
     def fourier(self, expr, nmax, T=None, method='auto', info=False):
         """exact complex Fourier coefficients c_k = (1/T) int y e^{-j k w t} dt, k = 0..nmax
         (w = 2 pi / T, T = span by default).  Per piece and harmonic two exact representations:
@@ -996,9 +1004,7 @@ class Result(object):
         k of the summed error bounds of the chosen representations, relative to S), 'scale' (S / T;
         the absolute bound of c_k is error_bound * scale), 'parseval' (sum_k 2 |c_k|^2 / AC mean
         square, <= 1 up to rounding; only for T = span)."""
-        T = self.span if T is None else T
-        if method not in ('auto', 'resolvent', 'eform'):
-            raise PWLError("fourier: method must be 'auto', 'resolvent' or 'eform'")
+        nmax, T = self._fourier_arguments(nmax, T, method)
         w = 2 * math.pi / T
         c, c0 = self._coef(expr)
         N = self.observations.dimension

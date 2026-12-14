@@ -53,7 +53,34 @@ def test_time_fra_rc():
     print("PASS time_fra RC low-pass: relative error %.1e (closed form 1/(1+jw tau))" % err.max())
 
 
-TESTS = [test_testplan_limits, test_time_fra_rc]
+def test_source_restore():
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import dc_sweep, time_fra
+
+    c = P.Circuit()
+    drive, bias = P.Sine(2., 1., offset=3.), P.Sine(1., 2., offset=4.)
+    c.V("src", "x", 0, drive)
+    c.I("bias", 0, "y", bias)
+    c.R("rx", "x", 0, 1.)
+    c.R("ry", "y", 0, 1.)
+    sim = P.Simulator(c, 1.)
+    for analyse in (lambda: dc_sweep(sim, "src", [1., 2.]),
+                    lambda: time_fra(sim, [1.], source="src", output="v(x)", cycles=1),
+                    lambda: time_fra(sim, [1.], source="src", output="missing", cycles=1)):
+        try:
+            analyse()
+        except P.InputError as exc:
+            if "missing" not in str(exc):
+                raise
+        assert c["src"].p["law"] is drive and c["bias"].p["law"] is bias
+        result = sim.transient(.125)
+        np.testing.assert_allclose([result.value("v(x)", "end"), result.value("v(y)", "end")],
+                                   [3. + np.sqrt(2.), 5.], rtol=1e-12)
+    print("PASS DC sweep and FRA preserve driven and unrelated source laws")
+
+
+TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore]
 
 
 def run_all():

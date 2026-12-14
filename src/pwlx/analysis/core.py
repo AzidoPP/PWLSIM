@@ -15,7 +15,7 @@ import numpy as np
 import pwlsim as P
 
 from ._common import (ACResult, AnalysisResult, DCResult, DCSweepResult,
-                      as_simulator, clone_circuit, source_values,
+                      as_simulator, clone_circuit, element_setting,
                       switch_gates, switch_states)
 
 
@@ -111,16 +111,9 @@ def _set_parameter(circuit, parameter, value):
 
 
 def _sweep_direction(system, parameter, values, measures, direction, *, period, gates, solve_options):
-    if isinstance(system, P.Simulator):
-        sim, circuit = system, system.ckt
-        restore = source_values(circuit)
-        parameter_restore = circuit[parameter].val
-        previous = None
-    else:
-        sim, circuit = as_simulator(system, period=period, gates=gates)
-        restore = source_values(circuit)
-        parameter_restore = circuit[parameter].val
-        previous = None
+    sim, circuit = as_simulator(system, period=period, gates=gates)
+    parameter_restore = element_setting(circuit[parameter])
+    previous = None
     records, measured = [], {}
     try:
         for index in direction:
@@ -140,10 +133,7 @@ def _sweep_direction(system, parameter, values, measures, direction, *, period, 
                 value = expression(result) if callable(expression) else result.avg(expression)
                 measured.setdefault(name, []).append(float(value))
     finally:
-        for name, value in restore.items():
-            circuit.set(name, value)
-        if circuit[parameter].kind not in ("V", "I"):
-            circuit.set(parameter, parameter_restore)
+        circuit.set(parameter, parameter_restore)
     return tuple(records), {name: np.asarray(values_, float) for name, values_ in measured.items()}
 
 
@@ -367,7 +357,7 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
         raise ValueError("time_fra amplitude must be finite and nonzero")
     if source_offset is None:
         source_offset = float(circuit[source].val)
-    baseline = source_values(circuit)
+    baseline = element_setting(circuit[source])
     gains = np.empty(len(frequencies), complex)
     details = []
     state, continuation, t = initial, {}, 0.0
@@ -427,8 +417,7 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
             gains[k] = Ysum / Usum
             details.append(dict(settle_cycles=len(history), remaining=float(remaining / abs(history[-1]))))
     finally:
-        for name, value in baseline.items():
-            circuit.set(name, value)
+        circuit.set(source, baseline)
     return AnalysisResult(FRAResult(frequencies, gains, details), "time_fra",
                           metadata={"source": source, "output": output, "amplitude": amplitude})
 
