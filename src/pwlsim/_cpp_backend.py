@@ -8,7 +8,7 @@ import numpy as np
 
 from ._core import (
     PwlNetDesc, PwlRunOptions, PwlPeriodicOptions, c_dptr, c_i32p, c_i64p, c_u8p, c_voidp,
-    get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend,
+    _dll_path, _find_openblas_dll, get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend,
 )
 from .constants import INF
 from .options import PRECISION_SETTINGS

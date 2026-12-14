@@ -122,7 +122,7 @@ def ideal_case(seed):
         try:
             out[be] = ('ok',) + TP.run(spec, be)[2:]
         except P.SingularConfigError as err:
-            out[be] = (verify_refusal(spec, be, err),)
+            out[be] = (f'{type(err).__name__} ({verify_refusal(spec, be, err)})',)
     a, b = out['cpp'], out['python']
     assert a[0] == b[0], ('outcome differs', a[0], b[0])
     if a[0] == 'ok':
