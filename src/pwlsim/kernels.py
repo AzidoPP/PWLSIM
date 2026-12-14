@@ -98,7 +98,13 @@ def increment_moments(flow, duration, square_root=True):
     """
     n = len(flow)
     generator = flow * duration
-    norm = np.linalg.norm(generator, ord=1)
+    # In [A F; 0 0]^k the forcing occurs only as A^(k-1) F.
+    # Scale F by one binary exponent into the Taylor interval, so only
+    # the homogeneous block determines quadrature order and depth.
+    columns = np.abs(generator).sum(axis=0)
+    norm = float(columns[:-2].max(initial=0.))
+    exponent = math.frexp(float(max(columns[-2:])))[1] - math.floor(math.log2(TAYLOR_NORM_LIMIT))
+    np.ldexp(generator[:, -2:], -exponent, out=generator[:, -2:])
     depth = 0 if norm <= TAYLOR_NORM_LIMIT else math.ceil(
         math.log2(norm) - math.log2(TAYLOR_NORM_LIMIT))
     micro = math.ldexp(1.0, -depth)
@@ -114,6 +120,9 @@ def increment_moments(flow, duration, square_root=True):
                 second = factor + offset @ factor
                 joined = np.concatenate((factor, second), axis=1)
                 factor = qr(joined.T, mode='r', check_finite=False)[0][:n].T / math.sqrt(2.0)
+    np.ldexp(mean[:-2], exponent, out=mean[:-2])
+    if square_root:
+        np.ldexp(factor[:-2], exponent, out=factor[:-2])
     return mean, factor
 
 

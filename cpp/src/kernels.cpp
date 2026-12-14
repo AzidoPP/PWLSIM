@@ -1083,7 +1083,17 @@ IncrementMoments increment_moments(const Matrix& flow, double duration, bool squ
             col_sums[j] += std::abs(v);
         }
     }
-    for (double s : col_sums) norm = std::max(norm, s);
+    // In [A F; 0 0]^k the forcing occurs only as A^(k-1) F. Scale
+    // the forcing columns together to keep them inside the Taylor bound.
+    double forcing = 0.0;
+    for (int32_t j = 0; j < n_dyn; ++j) norm = std::max(norm, col_sums[j]);
+    for (int32_t j = n_dyn; j < n; ++j) forcing = std::max(forcing, col_sums[j]);
+    int exponent = 0;
+    std::frexp(forcing, &exponent);
+    exponent -= std::ilogb(TAYLOR_NORM_LIMIT);
+    for (int32_t i = 0; i < n_dyn; ++i)
+        for (int32_t j = n_dyn; j < n; ++j)
+            gen(i, j) = std::ldexp(gen(i, j), -exponent);
 
     int32_t depth = 0;
     if (norm > TAYLOR_NORM_LIMIT) {
@@ -1192,6 +1202,12 @@ IncrementMoments increment_moments(const Matrix& flow, double duration, bool squ
                 }
             }
         }
+    }
+    for (int32_t i = 0; i < n_dyn; ++i) {
+        out.mean[i] = std::ldexp(out.mean[i], exponent);
+        if (square_root)
+            for (int32_t j = 0; j < out.factor.cols; ++j)
+                out.factor(i, j) = std::ldexp(out.factor(i, j), exponent);
     }
     return out;
 }
