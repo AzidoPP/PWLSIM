@@ -1266,16 +1266,9 @@ std::vector<std::complex<double>> SimResult::fourier(
                 }
                 yq[k] = y;
             }
-            for (int32_t ki = 0; ki < nk; ++ki) {
-                const double w_k = kw[ki];
-                std::complex<double> acc(0.0, 0.0);
-                for (int32_t k = 0; k < p.Zq.rows; ++k) {
-                    const double ang = -w_k * p.tq[k];
-                    acc += p.wq[k] * yq[k] * std::complex<double>(std::cos(ang), std::sin(ang));
-                }
-                const double ang0 = -w_k * (p.ta - t0);
-                out[ki + 1] += std::complex<double>(std::cos(ang0), std::sin(ang0)) * acc;
-            }
+            const auto terms = p.sliding_fourier(yq, kw);
+            for (int32_t ki = 0; ki < nk; ++ki)
+                out[ki + 1] += std::polar(1., -kw[ki] * (p.ta - t0)) * terms[ki];
             continue;
         }
         const auto& a = *p.alg;

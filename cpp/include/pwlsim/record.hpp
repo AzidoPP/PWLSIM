@@ -6,6 +6,7 @@
 #include "pwlsim/mna.hpp"
 #include "pwlsim/types.hpp"
 
+#include <complex>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -131,6 +132,8 @@ public:
     double sliding_value(const double* rowmN, const double* z) const;
     double sliding_lin(const double* rowmN) const;
     double sliding_quad(const double* amN, const double* bmN) const;
+    std::vector<std::complex<double>> sliding_fourier(const std::vector<double>& y,
+                                                      const std::vector<double>& kw) const;
     double sliding_partial(const double* rowmN, double dt) const;
     double sliding_share(int32_t which) const;
     void sliding_extremes(const std::function<double(double)>& f, double out[4], const Matrix* at_nodes = nullptr,

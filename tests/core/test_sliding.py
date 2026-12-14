@@ -730,6 +730,34 @@ def test_mode_algebra():
           'a repelling surface not attractive')
 
 
+def test_sliding_spectrum_and_competing_peaks():
+    """A damped sinusoid with two almost equal maxima during one sliding segment."""
+    span = 4e-6
+    first, second = 6.5/32, .82
+    w = 2*np.pi / ((second-first)*span)
+    phi = np.pi/2 - w*first*span
+    tmax = (np.arctan(w)-phi)/w
+    peak = np.exp(-tmax)*np.sin(w*tmax+phi)
+
+    def integral(frequency):
+        z = (-1.+1j*frequency)*span
+        return np.expm1(z)/z
+
+    omega = 2*np.pi*np.arange(129)/span
+    ref = (np.exp(1j*phi)*integral(w-omega) - np.exp(-1j*phi)*integral(-w-omega))/(2j)
+    for be in ('python', 'cpp'):
+        c = buck(be).ckt
+        c.V('vtest', 'm', 0, P.Sine(1., w/(2*np.pi), phase=np.degrees(phi), damping=1.))
+        c.R('rtest', 'm', 0, 1.)
+        sim = P.Simulator(c, T, {}, backend=be)
+        r = sim.transient(span, x0={'L1.i': I, 'C1.v': 5.}, nsamp=2)
+        assert any(e.get('kind') == 'sliding' and e['t'] < tmax and e['t_end'] == span for e in r.events)
+        got = r.peak('v(m)', exact=True)
+        assert abs(got['max'] - peak) < 1e-10 and abs(got['t_max']-tmax) < 1e-7*span, got
+        np.testing.assert_allclose(r.fourier('v(m)', 128), ref, atol=1e-10, rtol=0.)
+    print('[PASS] sliding spectrum through harmonic 128 and competing maxima against a damped sinusoid')
+
+
 def test_outputs_inside_segment():
     """state_at and the exact extrema inside a sliding segment: a PCM buck with a second LC stage (L1 22 uH, C1 10 uF,
     L2 10 uH, C2 100 uF, R 4 ohm) and one long set pulse (clock period 2 ms): from rest the switch is on until i1 = I,
@@ -830,6 +858,7 @@ def main():
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,
                  test_mode_algebra, test_singular_gain, test_staggered_sensitivity, test_two_surfaces,
+                 test_sliding_spectrum_and_competing_peaks,
                  test_outputs_inside_segment):
         try:
             test()

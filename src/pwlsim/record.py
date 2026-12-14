@@ -902,8 +902,18 @@ class _SlidingPiece(object):
 
     def fourier_terms(self, r, kw):
         """int_0^tau y e^{-j kw s} ds of the averaged output (rows of r) for every kw"""
-        y = self._mix(self.Wq, self.Zq, self._rows(r))
-        return np.exp(-1j * np.outer(kw, self.tq)) @ (self.wq * y)
+        from scipy.special import spherical_jn
+        # Integrate the Legendre interpolant of the output on each panel against
+        # the exact exponential. On [-1,1] the integral of P_l exp(-iax) is 2 (-i)^l j_l(a).
+        n = SLIDING_QUAD_POINTS
+        x, w = np.polynomial.legendre.leggauss(n)
+        y = self._mix(self.Wq, self.Zq, self._rows(r)).reshape(-1, n)
+        order = np.arange(n)
+        coeff = ((y * w) @ np.polynomial.legendre.legvander(x, n - 1)) * (order + .5)
+        width = (self.tb - self.ta) / len(y)
+        centres = (np.arange(len(y)) + .5) * width
+        moments = spherical_jn(order, np.asarray(kw)[:, None] * (width / 2)) * (-1j)**order
+        return width * np.sum((np.exp(-1j*np.outer(kw, centres)) @ coeff) * moments, axis=1)
 
     def share(self, which):
         """int w_which dt over the segment (the time share of configuration 'which')"""
@@ -924,7 +934,8 @@ class _SlidingPiece(object):
             g = sgn * vs
             i = int(np.argmax(g))
             t_best, v_best = float(ts[i]), float(vs[i])
-            if 0 < i < len(ts) - 1:
+            brackets = (g[1:-1] > g[:-2]) & (g[1:-1] >= g[2:])
+            for i in np.flatnonzero(brackets) + 1:
                 t_, v_ = _golden(lambda s: sgn * f(s), float(ts[i - 1]), float(ts[i + 1]), rtol * max(tau, 1e-300))
                 if v_ > sgn * v_best:
                     t_best, v_best = t_, sgn * v_

@@ -373,6 +373,42 @@ void FactoredPiece::init_sliding(const SlidingMode& m, std::vector<std::shared_p
     }
 }
 
+std::vector<std::complex<double>> FactoredPiece::sliding_fourier(const std::vector<double>& y,
+                                                                 const std::vector<double>& kw) const {
+    // Integrate the Legendre interpolant on each panel using
+    // integral_{-1}^1 P_l(x) exp(-iax) dx = 2 (-i)^l j_l(a).
+    constexpr int n = SLIDING_QUAD_POINTS;
+    constexpr int panels = SLIDING_QUAD_INTERVALS;
+    const double width = (tb - ta) / panels;
+    double x[n], w[n], coeff[panels][n] = {};
+    gauss_legendre8(x, w);
+    for (int q = 0; q < n; ++q) {
+        double prev = 0., cur = 1.;
+        for (int l = 0; l < n; ++l) {
+            const double weight = (l + 0.5) * w[q] * cur;
+            for (int j = 0; j < panels; ++j) coeff[j][l] += weight * y[j * n + q];
+            const double next = ((2 * l + 1) * x[q] * cur - l * prev) / (l + 1);
+            prev = cur;
+            cur = next;
+        }
+    }
+    std::vector<std::complex<double>> result(kw.size());
+    for (size_t k = 0; k < kw.size(); ++k) {
+        const double phase = kw[k] * width;
+        std::complex<double> moments[n], factor(1., 0.);
+        for (int l = 0; l < n; ++l) {
+            moments[l] = factor * std::sph_bessel(l, phase / 2);
+            factor *= std::complex<double>(0., -1.);
+        }
+        for (int j = 0; j < panels; ++j) {
+            std::complex<double> value(0., 0.);
+            for (int l = 0; l < n; ++l) value += coeff[j][l] * moments[l];
+            result[k] += std::polar(width, -(j + .5) * phase) * value;
+        }
+    }
+    return result;
+}
+
 double FactoredPiece::sliding_value(const double* rowmN, const double* z) const {
     const int32_t N = static_cast<int32_t>(za.size());
     const int32_t nm = 1 << mode.k;
@@ -472,7 +508,8 @@ void FactoredPiece::sliding_extremes(const std::function<double(double)>& f, dou
         for (size_t i = 1; i < ts.size(); ++i)
             if (sgn * vs[i] > sgn * vs[ib]) ib = i;
         double tbest = ts[ib], vbest = vs[ib];
-        if (ib > 0 && ib + 1 < ts.size()) {
+        for (ib = 1; ib + 1 < ts.size(); ++ib) {
+            if (sgn * vs[ib] <= sgn * vs[ib - 1] || sgn * vs[ib] < sgn * vs[ib + 1]) continue;
             const double g = 0.5 * (std::sqrt(5.0) - 1.0);
             double a = ts[ib - 1], b = ts[ib + 1];
             double c = b - g * (b - a), d = a + g * (b - a);
