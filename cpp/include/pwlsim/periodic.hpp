@@ -209,7 +209,7 @@ std::vector<double> newton_correction(
     const Matrix& J, const std::vector<double>& F,
     const ConfigKey& key_start, bool has_delta, double delta,
     const std::vector<double>& sc, const HeldQuantities* held = nullptr, int32_t products = 0,
-    double* drift = nullptr);
+    double* drift = nullptr, std::vector<double>* drift_components = nullptr);
 
 // python periodic.held_residual: {r, r_held} of a residual F in the scales sc when quantities are held
 // (held null: {max |F_i| / sc_i, 0}): F / sc without its component along the directions no Newton step can change

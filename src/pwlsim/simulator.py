@@ -983,8 +983,8 @@ class Simulator:
     def _fd_jac(self, x, key, o, sc, T=None, **kw):
         return finite_difference_map(self.net, self.timing.period, self._run, x, key, o, sc, T, **kw)
 
-    def _newton_step(self, J, F, key_start, delta=None, sc=None, conserved=None, products=0):
-        return newton_correction(self.net, self._alg, self._lstsq, J, F, key_start, delta, sc, conserved, products)
+    def _newton_step(self, J, F, key_start, delta=None, sc=None, conserved=None, products=0, drift_components=None):
+        return newton_correction(self.net, self._alg, self._lstsq, J, F, key_start, delta, sc, conserved, products, drift_components)
 
     @staticmethod
     def _lstsq(A, b):

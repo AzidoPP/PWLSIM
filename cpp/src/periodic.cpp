@@ -292,7 +292,31 @@ std::vector<BorderCandidate> border_candidates(
                 if (crosses) continue;
                 size_t kmax = 0;
                 for (size_t s = 1; s < g.size(); ++s) if (g[s] > g[kmax]) kmax = s;
-                if (kmax == g.size() - 1 && g.back() < 0.0) {
+                std::vector<double> cM(static_cast<size_t>(N), 0.0), cMM(static_cast<size_t>(N), 0.0);
+                for (int32_t i = 0; i < N; ++i) {
+                    if (c[i] == 0.0) continue;
+                    for (int32_t q = 0; q < N; ++q) cM[q] += c[i] * M(i, q);
+                }
+                const size_t first = kmax == 0 ? 0 : kmax - 1;
+                const size_t last = std::min(kmax + 1, g.size() - 1);
+                const double d_lo = dotv(cM.data(), Z[first]), d_hi = dotv(cM.data(), Z[last]);
+                bool inside = false;
+                if ((kmax == 0 || kmax == g.size() - 1) && d_lo > 0. && d_hi < 0.) {
+                    // gamma(2N) |c| |M| |z| for the two dot products of c M z.
+                    double left = 0., right = 0.;
+                    for (int32_t i = 0; i < N; ++i) {
+                        if (!c[i]) continue;
+                        for (int32_t q = 0; q < N; ++q) {
+                            const double term = std::abs(c[i] * M(i,q));
+                            left += term * std::abs(Z[first][q]);
+                            right += term * std::abs(Z[last][q]);
+                        }
+                    }
+                    const double nu = N * MACHINE_EPSILON;
+                    const double gamma = nu / (1. - nu);
+                    inside = d_lo > gamma * left && -d_hi > gamma * right;
+                }
+                if (!inside && kmax == g.size() - 1 && g.back() < 0.0) {
                     // python border_candidates: the largest value at the interval's end (a scheduled instant or
                     // another guard's event): margin -g(t_b), gradient c Phi(tau) Jz_a plus g' grad t_b at an event
                     double sg = 0.0;
@@ -327,26 +351,21 @@ std::vector<BorderCandidate> border_candidates(
                     }
                     if (same || opp) own_crossing = true;
                 }
-                if (kmax == 0 && (g[0] < 0.0 || touch0) && start_after_instant && !own_crossing) {
+                if (!inside && kmax == 0 && (g[0] < 0.0 || touch0) && start_after_instant && !own_crossing) {
                     // python border_candidates: the largest value at the start of an interval a scheduled instant (or
                     // the run start) opens: margin -g(t_a), gradient c Jz_a
                     if (-g[0] > BORDER_END_SCREEN * rho * s0) continue;
                     add(std::max(-g[0], 0.0), row_times(c, e.Jz));
                     continue;
                 }
-                if (kmax == 0 || kmax == g.size() - 1) continue;
+                if (!inside && (kmax == 0 || kmax == g.size() - 1)) continue;
                 // python periodic.interior_maximum: Newton on g' = c M w(t) inside the bracket of the neighbouring
                 // samples (bisection where a step leaves it), golden section on g without a sign change of g'
-                std::vector<double> cM(static_cast<size_t>(N), 0.0), cMM(static_cast<size_t>(N), 0.0);
-                for (int32_t i = 0; i < N; ++i) {
-                    if (c[i] == 0.0) continue;
-                    for (int32_t q = 0; q < N; ++q) cM[q] += c[i] * M(i, q);
-                }
                 {
                     // python border_candidates screen: margin bound -g(kmax) - h max |g'| (three samples) beyond
                     // BORDER_SCREEN times the reach (gradient c E^kmax Jz at the sample): no candidate, no search
                     double slope = 0.0;
-                    for (size_t s_ = kmax - 1; s_ <= kmax + 1; ++s_) slope = std::max(slope, std::abs(dotv(cM.data(), Z[s_])));
+                    for (size_t s_ = first; s_ <= last; ++s_) slope = std::max(slope, std::abs(dotv(cM.data(), Z[s_])));
                     std::vector<double> row(c, c + N), nxt(static_cast<size_t>(N));
                     for (size_t s_ = 0; s_ < kmax; ++s_) {
                         std::fill(nxt.begin(), nxt.end(), 0.0);
@@ -363,12 +382,11 @@ std::vector<BorderCandidate> border_candidates(
                     if (-g[kmax] - h * slope > BORDER_SCREEN * rho * reach) continue;
                 }
                 timers::Scoped tm_s(timers::SS_BORDER_SEARCH);
-                double lo = (static_cast<double>(kmax) - 1.0) * h, hi = (static_cast<double>(kmax) + 1.0) * h;
+                double lo = static_cast<double>(first) * h, hi = static_cast<double>(last) * h;
                 for (int32_t i = 0; i < N; ++i) {
                     if (cM[i] == 0.0) continue;
                     for (int32_t q = 0; q < N; ++q) cMM[q] += cM[i] * M(i, q);
                 }
-                const double d_lo = dotv(cM.data(), Z[kmax - 1]), d_hi = dotv(cM.data(), Z[kmax + 1]);
                 double ts;
                 if (d_lo > 0.0 && 0.0 > d_hi) {
                     const double tk = static_cast<double>(kmax) * h;
@@ -755,8 +773,10 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
             // no exact Jacobian on this side: the one-sided derivative by central differences around a probe inside
             // the side (python classify_orbit, side_difference_jacobian); 'undetermined' when no difference stays in
             // the side's pattern
-            const double f_ = outer.ok ? 1.0 : 1.0 / BORDER_INNER_RATIO;
-            const Sig& sig_b = outer.ok ? outer.sig : inner.sig;
+            const bool use_inner = inner.ok && (!outer.ok ||
+                (!(inner.sig == outer.sig) && !(inner.sig == sig0 && by_record)));
+            const double f_ = use_inner ? 1.0 / BORDER_INNER_RATIO : 1.0;
+            const Sig& sig_b = use_inner ? inner.sig : outer.sig;
             const std::vector<double> Xb = shifted(side * f_);
             Matrix Jh[2];
             bool fd_ok = true;
@@ -1758,15 +1778,44 @@ struct DrivenCtx {
         return oo.J;
     }
 
+    // T max_config |M| max_t |z| measures the drive of each continuous state over the period.
+    std::vector<double> motion_scales(const DrivenEval& ev) const {
+        auto sc = ev.sc;
+        std::vector<double> peak(ev.oo.z), drive(n, 0.0);
+        for (auto& x : peak) x = std::abs(x);
+        for (int i = 0; i < n; ++i) peak[i] = std::max(peak[i], ev.xm[i]);
+        for (const auto& key : ev.oo.pattern) {
+            auto a = cache.lookup(key);
+            for (int i = 0; i < n; ++i) {
+                double rate = 0.;
+                for (int k = 0; k < net.N; ++k) rate += std::abs(a->M_top(i,k)) * peak[k];
+                drive[i] = std::max(drive[i], rate);
+            }
+        }
+        for (int i = 0; i < n; ++i)
+            if (drive[i] > 0.) sc[i] = std::min(sc[i], Tm * drive[i]);
+        return sc;
+    }
+
+    bool motion_closed(const DrivenEval& ev) const {
+        return held_residual(net, cache, ev.F, motion_scales(ev), ev.hold.get(), ev.oo.key_start).first <= popts.tol;
+    }
+
     // at: the trial whose residual F is (simplified correction of the line search): its conserved values
     // the neutral drift of oo's own residual (at null) beyond rounding goes to *drift_out (python correction)
     std::pair<std::vector<double>, double> correction(const DrivenEval& oo, const Matrix& J, const std::vector<double>& F,
                                                       const DrivenEval* at = nullptr, double* drift_out = nullptr) const {
         double drift = 0.0;
         const int32_t products = std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache.options().h_base)));
+        std::vector<double> components;
         auto dxn = newton_correction(net, cache, J, F, oo.oo.key_start, false, 0.0, oo.sc,
-                                     (at ? at : &oo)->hold.get(), products, &drift);
+                                     (at ? at : &oo)->hold.get(), products, &drift, &components);
         if (drift_out) {
+            if (drift > 0.) {
+                const auto scale = motion_scales(oo);
+                for (size_t i = 0; i < components.size(); ++i)
+                    drift = std::max(drift, std::abs(components[i]) * (oo.sc[i] / scale[i]));
+            }
             const double bound = std::max(HELD_ROUNDING_FACTOR * oo.oo.stiffness_span,
                                           static_cast<double>(products) * std::numeric_limits<double>::epsilon());
             *drift_out = drift > bound ? drift : 0.0;
@@ -2146,7 +2195,7 @@ struct DrivenCtx {
             if (!tr.ok) {
                 // python local_newton: the residual meets tol and the full step no longer contracts: the iterate is the
                 // orbit to the resolution of the map
-                if (o.r <= popts.tol) {
+                if (o.r <= popts.tol && motion_closed(o)) {
                     X_out = X;
                     o_out = std::move(o);
                     eN_out = eN;
@@ -2234,8 +2283,7 @@ struct DrivenCtx {
                              [&](int32_t a, int32_t b) { return std::abs(d[a]) > std::abs(d[b]); });
             if (ord.size() > 4) ord.resize(4);
             std::ostringstream os;
-            os << "; no periodic orbit: the period-end states advance by one increment per period (a drift along a "
-                  "direction of multiplier 1 within one switching pattern), largest scaled increments: ";
+            os << "; nearly constant drift over the final block, largest scaled increments: ";
             for (size_t k = 0; k < ord.size(); ++k) os << (k ? ", " : "") << net.x_names[ord[k]] << " " << fmt_e(d[ord[k]], 2);
             return {"drift", os.str()};
         }
@@ -2845,7 +2893,7 @@ std::vector<double> newton_correction(
     const CompiledNet& net, ConfigurationCache& cache,
     const Matrix& J, const std::vector<double>& F,
     const ConfigKey& key_start, bool has_delta, double delta,
-    const std::vector<double>& sc, const HeldQuantities* held, int32_t products, double* drift) {
+    const std::vector<double>& sc, const HeldQuantities* held, int32_t products, double* drift, std::vector<double>* drift_components) {
     const int32_t N_ = static_cast<int32_t>(F.size());
     if (drift) *drift = 0.0;
     if (N_ == 0) return {};
@@ -2975,6 +3023,7 @@ std::vector<double> newton_correction(
             }
             for (int32_t i = 0; i < N_; ++i) dmax = std::max(dmax, std::abs(dvec[i]));
             if (drift) *drift = dmax;
+            if (drift_components) *drift_components = std::move(dvec);
             std::vector<double> out(N_, 0.0);
             if (cons) {
                 std::vector<double> full(M_, 0.0);
@@ -3460,7 +3509,7 @@ PeriodicOutput solve_driven_orbit(
             }
             break;
         }
-        if (r <= popts.tol && refine >= 6 && !drifting) break;
+        if (r <= popts.tol && refine >= 6 && !drifting && ctx.motion_closed(o)) break;
 
         // stagnation: no halving of r or e in 60 iterations; the physical transient of the fallback (plain periods,
         // which follow a constant drift per period to the orbit it ends in) is bounded by max_transient instead
@@ -3588,7 +3637,7 @@ PeriodicOutput solve_driven_orbit(
                 if (weak < 3) continue;
             }
             has_pred = false;
-            if (r <= popts.tol && !tr.ok && !drifting) break;
+            if (r <= popts.tol && !tr.ok && !drifting && ctx.motion_closed(o)) break;
             ++ctx.cnt_newton_fail;
             weak = 0;
             s_g = measure_scales(o.ms, o.F);

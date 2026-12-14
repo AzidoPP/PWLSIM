@@ -129,7 +129,7 @@ def finite_difference_map(net, period, propagate, x, key, o, sc, T=None, **kw):
     return J
 
 
-def newton_correction(net, lookup, least_squares, J, F, key_start, delta=None, sc=None, conserved=None, products=0):
+def newton_correction(net, lookup, least_squares, J, F, key_start, delta=None, sc=None, conserved=None, products=0, drift_components=None):
     """(dx, drift) of the Newton step: solve (J - I) dx = -F.  With delta (pseudo-transient continuation):
     (I/delta - (J - I)) dx = F, i.e. a backward-Euler step of length delta of
     dx/dtau = x(T) - x: delta -> 0 behaves like period-by-period simulation, delta -> inf is
@@ -202,6 +202,8 @@ def newton_correction(net, lookup, least_squares, J, F, key_start, delta=None, s
             c = U.T @ bs
             y = Vt[keep].T @ (c[keep] / sv[keep])
             drift = U[:N_, weak] @ c[weak]
+            if drift_components is not None:
+                drift_components.append(drift)
             y = y if Nn is None else Nn @ y
             return S * y[:N_], float(np.max(np.abs(drift))) if drift.size else 0.0
     if Nn is not None:
@@ -442,14 +444,34 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
 
     settled.rehold = rehold
 
+    def motion_scales(oo):
+        """The continuous drive T max_config |M| max_t |z| measures variation independently of DC bias.
+        A pure reset has no continuous rate and keeps the scale of the discrete map."""
+        peak = np.abs(oo['z'])
+        peak[:n] = np.maximum(peak[:n], oo['xm'])
+        drive = np.zeros(n)
+        for key in dict.fromkeys(oo['pattern']):
+            np.maximum(drive, np.abs(shoot.lookup(key).M[:n]) @ peak, out=drive)
+        sc = oo['sc'].copy()
+        moving = np.flatnonzero(drive > 0.)
+        sc[moving] = np.minimum(sc[moving], Tm * drive[moving])
+        return sc
+
     def correction(oo, J, F, at=None):
         # at: the trial whose residual F is (simplified correction of the line search): its conserved values.
         # Records in oo whether its residual drifts along a neutral direction (newton_correction) beyond rounding
+        components = []
         dxn, drift = shoot.correction(J, F, oo['key_start'], sc=oo['sc'],
-                                      conserved=(oo if at is None else at).get('conserved'), products=shoot.products)
+                                      conserved=(oo if at is None else at).get('conserved'), products=shoot.products,
+                                      drift_components=components)
+        estimate = float(np.max(np.abs(dxn) / oo['sc'])) if len(F) else 0.0
         if at is None:
+            if drift:
+                drift = float(np.max(np.abs(components[0]) * (oo['sc'] / motion_scales(oo))))
             oo['drift'] = drift if drift > shoot.drift_bound(oo) else 0.0
-        return dxn, (float(np.max(np.abs(dxn) / oo['sc'])) if len(F) else 0.0)
+            if oo['r'] <= tol and estimate > tol:
+                oo['motion_residual'] = residual_in_scales(F, motion_scales(oo), oo.get('conserved'), oo.get('cons_x'))
+        return dxn, estimate
 
     eng = dict(n=0, last=None)
 
@@ -1087,8 +1109,9 @@ def interior_maximum(M, c, Z, k, h, expm):
     ends: golden section on g."""
     cM = c @ M
     cMM = cM @ M
-    lo, hi = (k - 1) * h, (k + 1) * h
-    d_lo, d_hi = float(cM @ Z[k - 1]), float(cM @ Z[k + 1])
+    first, last = max(0, k - 1), min(k + 1, len(Z) - 1)
+    lo, hi = first * h, last * h
+    d_lo, d_hi = float(cM @ Z[first]), float(cM @ Z[last])
     if d_lo > 0.0 > d_hi:
         t, w = k * h, Z[k]
         for _ in range(BORDER_MAX_ITER):
@@ -1227,7 +1250,17 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                 if np.any(np.sign(g[2:]) != np.sign(g[1:-1])) or (np.sign(g[1]) != np.sign(g[0]) and not touch0):
                     continue                                       # it crosses: an event of the run
                 kmax = int(np.argmax(g))
-                if kmax == BORDER_SAMPLES and g[-1] < 0.0:
+                first, last = max(0, kmax - 1), min(kmax + 1, BORDER_SAMPLES)
+                cM = c @ a.M
+                inside = False
+                if kmax in (0, BORDER_SAMPLES):
+                    # A derivative sign at the end of the mesh is meaningful
+                    # only to the rounding of the two length-N dot products.
+                    nu = 2 * len(c) * (MACHINE_EPSILON / 2)
+                    error_row = (nu / (1 - nu)) * (np.abs(c) @ np.abs(a.M))
+                    inside = (cM @ Z[first] > error_row @ np.abs(Z[first]) and
+                              cM @ Z[last] < -(error_row @ np.abs(Z[last])))
+                if not inside and kmax == BORDER_SAMPLES and g[-1] < 0.0:
                     # the largest value at the interval's end (a scheduled instant or a state event of another guard):
                     # margin -g(t_b), gradient c Phi(tau) Jz_a plus, at a state event, g' grad t_b
                     if -g[-1] > BORDER_END_SCREEN * rho * float(np.abs(c) @ np.abs(Z[-1])):
@@ -1241,7 +1274,7 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                         grad = grad + float(c @ (a.M @ Z[-1])) * tg
                     add(-float(g[-1]), grad)
                     continue
-                if kmax == 0 and (g[0] < 0.0 or touch0) and start_after_instant and \
+                if not inside and kmax == 0 and (g[0] < 0.0 or touch0) and start_after_instant and \
                         not any(np.array_equal(c, cr) or np.array_equal(c, -cr) for cr in crossed_rows):
                     # the largest value at the start of an interval (the run start, a scheduled instant, a state event
                     # whose guards it is not): the jump of the instant lands the guard short of zero by -g(t_a); a
@@ -1251,13 +1284,12 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                         continue
                     add(max(-float(g[0]), 0.0), c @ Jza[:, :ncols])
                     continue
-                if kmax == 0 or kmax == BORDER_SAMPLES:
+                if not inside and kmax in (0, BORDER_SAMPLES):
                     continue                                       # no interior approach
                 # screen: the maximum exceeds the largest sample by at most h max |g'| over the bracket (g' at the
                 # three samples); a guard whose margin stays beyond BORDER_SCREEN times the reach (gradient at the
                 # sample) is no candidate and needs no search
-                cM = c @ a.M
-                slope = max(abs(float(cM @ Z[kmax + s_])) for s_ in (-1, 0, 1))
+                slope = max(abs(float(cM @ Z[s_])) for s_ in range(first, last + 1))
                 row = c
                 for _ in range(kmax):
                     row = row @ E
@@ -1554,7 +1586,10 @@ def classify_orbit(J0, exact, nonsmooth, sig0, X, n, sc, tol, report, probe, con
             # no exact Jacobian on this side (a delayed action whose timing the probe moves, a tangent guard): the
             # one-sided derivative by central differences around a probe inside the side, with steps far inside its
             # distance to the border; 'undetermined' when no difference stays in the side's pattern
-            base, f_ = (outer, 1.0) if outer is not None else (inner, 1.0 / BORDER_INNER_RATIO)
+            # Use the same side of a second border as the exact-Jacobian path.
+            use_inner = inner is not None and (outer is None or (
+                inner[0] != outer[0] and not (inner[0] == sig0 and d_reach is not None)))
+            base, f_ = (inner, 1.0 / BORDER_INNER_RATIO) if use_inner else (outer, 1.0)
             fd = side_difference_jacobian(probe, X + side * f_ * d, base[0], f_ * rho * np.asarray(S, float), S)
             if fd is None:
                 sides.append(dict(side=side, stability='undetermined', mu_max=float('nan'), mu_top=[], singular=False))
@@ -2467,7 +2502,7 @@ def iterate_driven_orbit(tracked, policy, shoot, outcomes, cnt, eng, net, n, eva
                     X, o, eN = polish_step(X, o, dxN, eN, s_k, tol, evaluate, jac, correction, failed, settled,
                                            hist, ehist, modes)
                 break
-            if r <= tol and refine >= 6 and not drifting:
+            if r <= tol and refine >= 6 and not drifting and o['motion_residual'] <= tol:
                 break                     # correction not reducible further (estimate kept)
             # stagnation: no halving of r or e in 60 iterations; the physical transient of the fallback (plain
             # periods, which follow a constant drift per period to the orbit it ends in) is bounded by its budget
@@ -2522,7 +2557,7 @@ def iterate_driven_orbit(tracked, policy, shoot, outcomes, cnt, eng, net, n, eva
                     if weak < 3:
                         continue
                 pred = None
-                if r <= tol and acc is None and not drifting:
+                if r <= tol and acc is None and not drifting and o['motion_residual'] <= tol:
                     break                 # residual converged; correction not reducible
                 # Newton failed (or three strongly damped steps in a row): pseudo-transient
                 # continuation (implicit time stepping of the slow modes, step delta periods),
@@ -2630,7 +2665,7 @@ def local_newton(o, tol, max_iter, evaluate, jac, correction, failed, cnt, hist,
             # the residual meets tol and the full step no longer contracts: the correction is at the resolution of
             # the map (event times, rounding), the iterate is the orbit to that resolution (the main iteration's
             # acceptance after its refinement steps)
-            return (X, o, eN) if r <= tol else None
+            return (X, o, eN) if r <= tol and o['motion_residual'] <= tol else None
         cnt['local_steps'] += 1
         X, o = acc['X_start'], acc
     return None
@@ -2670,8 +2705,7 @@ def escape_start(J, X, X_seed, ms, held=None):
 def steady_drift(seq, sc_):
     """the period-end states of an evolution block (seq: (x, pending, gates) per period) advance by one increment
     per period (every scaled increment within 1/10 of the last one's largest component, same gates, at least two
-    increments): a drift along a direction of multiplier 1, no periodic orbit within the switching pattern (the
-    evolution leaves the drift only where the state reaches another pattern)"""
+    increments). This finite sequence alone cannot distinguish a neutral drift from a slow contraction."""
     if len(seq) < 3 or any(s_[2] != seq[-1][2] for s_ in seq):
         return False
     d = np.diff(np.array([s_[0] for s_ in seq], float), axis=0) / sc_
@@ -2691,9 +2725,7 @@ def aperiodic_note(seq, last, n, names=None):
     if steady_drift(seq, sc_):
         d = xs[-1] - xs[-2]
         worst = np.argsort(-np.abs(d), kind='stable')[:4]
-        return 'drift', ('; no periodic orbit: the period-end states advance by one increment per period (a drift '
-                         'along a direction of multiplier 1 within one switching pattern), largest scaled '
-                         'increments: %s' % ', '.join('%s %.2e' % (names[i] if names is not None else str(i), d[i])
+        return 'drift', ('; nearly constant drift over the final block, largest scaled increments: %s' % ', '.join('%s %.2e' % (names[i] if names is not None else str(i), d[i])
                                                      for i in worst))
     spread = float(np.max(xs.max(axis=0) - xs.min(axis=0)))
     ks = [k for k in range(1, 9) if 2 * k <= len(xs)]
@@ -2923,7 +2955,7 @@ def iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_ja
                     except PWLError as err_:
                         failed(err_)
                 break
-            if r <= tol and refine >= 6 and not drifting:
+            if r <= tol and refine >= 6:
                 break                     # correction not reducible further (estimate kept)
             if it >= max_iter:
                 raise not_converged('iteration limit')

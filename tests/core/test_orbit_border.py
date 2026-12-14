@@ -441,7 +441,46 @@ def test_side_rules():
     print('[PASS] side rules: %s' % out)
 
 
+def test_edge_cell_maximum():
+    from types import SimpleNamespace
+    from pwlsim import periodic as pd
+    # g = -margin - (t - peak)^2. Its largest mesh sample is an endpoint.
+    system = SimpleNamespace(M=np.array([[0., 1., 0.], [0., 0., 1.], [0., 0., 0.]]),
+                             Cev=np.array([[1., 0., 0.]]))
+    margin = 2e-9
+    for peak in (.01, .99):
+        initial = np.array([-margin - peak**2, 2*peak, -2.])
+        log = [("piece", system, 0., initial, np.eye(3))]
+        result = pd.border_candidates(log, 2, np.ones(2), 1e-8, 1., 2)
+        assert len(result) == 1, result
+        distance, normal = result[0]
+        np.testing.assert_allclose(normal, [1., peak], rtol=1e-12)
+        np.testing.assert_allclose(distance * (1.+peak), margin, atol=np.finfo(float).eps*4, rtol=0.)
+    print("[PASS] maxima inside first and last guard cells")
+
+
+def test_difference_across_two_borders():
+    from pwlsim import periodic as pd
+    tol = 1e-10
+    threshold = pd.BORDER_PROBE_TOLERANCES * tol / 2
+
+    def probe(x, jac):
+        if x[0] < 0.:
+            return "left", np.array([[.25]]), x*.25
+        if x[0] < threshold:
+            return "near", None, x*.5
+        return "far", None, x*2. - 1.5*threshold
+
+    report = lambda j: pd.floquet_report(j, np.ones(1), 1)
+    fl = pd.classify_orbit(np.array([[.5]]), False, False, "near", np.zeros(1), 1,
+                           np.ones(1), tol, report, probe)
+    np.testing.assert_allclose(sorted(s["mu_max"] for s in fl["sides"]), [.25, .5], rtol=1e-12)
+    print("[PASS] difference probe stays on the adjacent side")
+
+
 def main():
+    test_edge_cell_maximum()
+    test_difference_across_two_borders()
     failed = 0
     for test in (test_saltation_against_differences, test_grazing_orbit, test_touch_borders,
                  test_edge_and_start_borders, test_jump_border, test_side_rules):
