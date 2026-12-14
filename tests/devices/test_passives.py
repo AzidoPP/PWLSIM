@@ -1,5 +1,6 @@
 """Closed-form complex impedances and an exhaustive nonnegative fit reference."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 from itertools import combinations
 import math
@@ -29,7 +30,7 @@ def test_foster_esr():
     add_esr_ladder(c, "loss", "p", 0, fit.ladder)
     other = f*1.07
     ref = z(other)
-    return max(fit.max_relative, error(impedance(c, other), ref, abs(ref))), 1e-12
+    return finite_max(fit.max_relative, error(impedance(c, other), ref, abs(ref))), 1e-12
 
 
 def test_noisy_esr_residual():
@@ -49,7 +50,7 @@ def test_noisy_esr_residual():
                 best = min(best, np.sqrt(np.mean((design@c-1)**2)))
     fit = fit_esr(f, measured, rc_hz=[2e3], rl_hz=[200e3])
     err = fit.ladder.impedance(f).real / measured-1
-    return max(error(fit.rms_relative, best), error(fit.max_relative, max(abs(err)))), 1e-12
+    return finite_max(error(fit.rms_relative, best), error(fit.max_relative, finite_max(abs(err)))), 1e-12
 
 
 def test_identified_esr_poles():
@@ -71,7 +72,7 @@ def test_identified_esr_poles():
     z = reference(other)
     flat = fit_esr(f, np.full_like(f, .12), rc_hz=[300, 1200], rl_hz=[300, 1200], refine=True)
     assert not flat.ladder.branches
-    return max(error(corners, expected, expected), error(impedance(ports, other), z, abs(z)),
+    return finite_max(error(corners, expected, expected), error(impedance(ports, other), z, abs(z)),
                error(flat.ladder.resistance, .12), fit.max_relative), 1e-11
 
 
@@ -94,7 +95,7 @@ def test_esr_step_work():
     charge_v, coil_i = i*rc*(-math.expm1(-end/tc)), i*(-math.expm1(-end/tl))
     stored = .5*(cx*charge_v**2+lx*coil_i**2)
     work = i*i*(r0*end+rc*(end+tc*math.expm1(-end/tc))-rl*tl*math.expm1(-end/tl))
-    return max(error(v, expected_v), error(r.stored_energy(), stored),
+    return finite_max(error(v, expected_v), error(r.stored_energy(), stored),
                error(-r.energy("drive"), work), r.balance()["rel"]), 1e-11
 
 
@@ -111,7 +112,7 @@ def test_ceramic_esr_esl():
         c = P.Circuit()
         add_capacitor(c, "cer", "p", 0, cap, esr=esr, esl=esl)
         ref = esr + jw*esl + 1/(jw*value*1e-6)
-        worst = max(worst, error(impedance(c, f, {"cer": voltage}), ref, abs(ref)))
+        worst = finite_max(worst, error(impedance(c, f, {"cer": voltage}), ref, abs(ref)))
     return worst, 1e-11
 
 
@@ -128,7 +129,7 @@ def test_winding_and_trace_impedance():
     c = P.Circuit()
     add_pcb_loop(c, "loop", "p", 0, forward_l=8e-9, return_l=7e-9, mutual=4.8e-9, resistance=.018)
     ref = .018+jw*5.4e-9
-    return max(winding, error(impedance(c, f), ref, abs(ref))), 1e-12
+    return finite_max(winding, error(impedance(c, f), ref, abs(ref))), 1e-12
 
 
 def test_interwinding_admittance():
@@ -142,7 +143,7 @@ def test_interwinding_admittance():
     add_winding_capacitances(c, "stray", [("x", "y", 20e-12), ("x", 0, 8e-12), ("y", 0, 13e-12)])
     r = P.ac_analysis(c, f, {"a": 1})
     jw = 2j*np.pi*f
-    return max(error(r.i("a")/jw, -28e-12), error(r.i("b")/jw, 20e-12)), 1e-12
+    return finite_max(error(r.i("a")/jw, -28e-12), error(r.i("b")/jw, 20e-12)), 1e-12
 
 
 def test_resistor_network():

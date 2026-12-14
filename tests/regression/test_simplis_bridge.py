@@ -10,6 +10,7 @@ solver errors parsed, timeout kills only the solver it started).  Part A also ch
 (project=False, POP options, print-variable limit).
 Each solver run writes into a fresh directory under the system temp directory (or $SIMPLIS_RUN_ROOT).
 run: python -B -m tests.regression.test_simplis_bridge"""
+from tests.support.numeric import finite_max
 import os
 import sys
 import math
@@ -267,7 +268,7 @@ def part_b():
         check("I_o solver dev (%s)" % start, cc["I_o"]["rel_solver"], 0.0, atol=1e-7)
         check("I_o probe vs pwlsim exact (%s)" % start, cc["I_o"]["rel_probe"], 0.0, atol=1e-6)
         check("waveforms max dev off events (%s)" % start, cc["waveform_dev_max"], 0.0, atol=2e-6)
-        worst = max(abs(q.get("power_dev_solver", 0.0)) for q in cc["quantities"] if "power_simplis" in q)
+        worst = finite_max(abs(q.get("power_dev_solver", 0.0)) for q in cc["quantities"] if "power_simplis" in q)
         check("element dissipation solver dev (%s)" % start, worst, 0.0, atol=1e-6)
         for s_ in cc["sources"]:
             check("avg current probe %s (%s)" % (s_["source"], start), s_["rel"], 0.0, atol=1e-6)

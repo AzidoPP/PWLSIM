@@ -1,5 +1,6 @@
 """Independent LC time-of-flight and work references, including subthreshold excursions."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 import math
 
@@ -30,7 +31,7 @@ def test_constant_lc_flight():
         i = initial*math.cos(angle) - (start-drive)*w*c*math.sin(angle)
         answer = resonant_transition(*pair, bus, start, target, inductance=l, current=initial, drive=drive)
         assert answer.reached == full
-        worst = max(worst, error(answer.time, angle/w), error(answer.voltage, voltage(angle), bus),
+        worst = finite_max(worst, error(answer.time, angle/w), error(answer.voltage, voltage(angle), bus),
                     error(answer.current, i, bus*w*c))
     idle = resonant_transition(*pair, bus, 0, 30, inductance=l, drive=0, current=0)
     assert not idle.reached and idle.time == idle.current == idle.voltage == 0
@@ -76,7 +77,7 @@ def test_nonlinear_lc_flight():
         c.D("rail", a, k, 0, .15, math.inf)
         r = P.Simulator(c, duration*1.05, steps=90, tol_event=1e-20).transient(duration*1.05)
         t = next(e["t"] for e in r.switching("rail") if e["new"])
-        worst = max(worst, error(predicted.time, duration), error(t, duration),
+        worst = finite_max(worst, error(predicted.time, duration), error(t, duration),
                     error(predicted.current, final_i), error(np.interp(t, *r.wave("l.i")), final_i))
     return worst, 1e-9
 
@@ -90,7 +91,7 @@ def test_small_midpoint_excursion():
     hi = ChargeCurve([0., 8., 48.], [0., 32e-9, 112e-9])
     charge = 3e-9*dc
     energy = 1.5e-9*dc**2
-    return max(error(node_charge(lo, hi, 48., a, a+dc), charge),
+    return finite_max(error(node_charge(lo, hi, 48., a, a+dc), charge),
                error(zvs_energy(lo, hi, 48., a, a+dc, drive=a), energy)), 2e-14
 
 
@@ -129,9 +130,9 @@ def test_grazing_rail_population():
             assert ans.reached == (factor >= 1.)
             if ans.reached:
                 want = sign*threshold*math.sqrt((factor-1)*(factor+1))
-                worst = max(worst, error(ans.current, want, threshold))
+                worst = finite_max(worst, error(ans.current, want, threshold))
             else:
-                worst = max(worst, error(potential(ans.voltage), .5*l*i*i, w))
+                worst = finite_max(worst, error(potential(ans.voltage), .5*l*i*i, w))
     return worst, 1e-10
 
 

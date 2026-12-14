@@ -29,6 +29,7 @@ the closed-form 2 x 2 Jacobian of the sampled PI buck (pwlx.control tests), trut
 usage: python -B -m tests.core.test_discrete"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import math
 import os
 import sys
@@ -112,7 +113,7 @@ def lowpass_step(be):
     ref = np.array(ref)
     e = 0.0
     for blk in ('F', 'G', 'L'):
-        e = max(e, _check(be, 'lowpass ' + blk, _mid(r, blk + '.y0', Ts, K), ref, rtol=1e-14))
+        e = finite_max(e, _check(be, 'lowpass ' + blk, _mid(r, blk + '.y0', Ts, K), ref, rtol=1e-14))
     print('[PASS] %s: 1-pole discrete low-pass step (z, z^-1 and state-space forms): max rel err %.1e' % (be, e))
 
 
@@ -138,12 +139,12 @@ def fir_integrators(be):
     fir = [0.5 * up(k) + 0.25 * up(k - 1) + 0.25 * up(k - 2) for k in range(K)]
     ma = [sum(up(k - j) for j in range(4)) / 4.0 for k in range(K)]
     e = _check(be, 'fir', _mid(r, 'fir.y0', Ts, K), fir, rtol=1e-14)
-    e = max(e, _check(be, 'moving average', _mid(r, 'ma.y0', Ts, K), ma, rtol=1e-14))
+    e = finite_max(e, _check(be, 'moving average', _mid(r, 'ma.y0', Ts, K), ma, rtol=1e-14))
     k = np.arange(K, dtype=float)
-    e = max(e, _check(be, 'forward', _mid(r, 'if.y0', Ts, K), 3.0 * Ts * k, scale=3 * Ts * K,
+    e = finite_max(e, _check(be, 'forward', _mid(r, 'if.y0', Ts, K), 3.0 * Ts * k, scale=3 * Ts * K,
                       rtol=1e-14))
-    e = max(e, _check(be, 'backward', _mid(r, 'ib.y0', Ts, K), 3.0 * Ts * (k + 1), scale=3 * Ts * K, rtol=1e-14))
-    e = max(e, _check(be, 'tustin', _mid(r, 'it.y0', Ts, K), 3.0 * Ts * (k + 0.5), scale=3 * Ts * K, rtol=1e-14))
+    e = finite_max(e, _check(be, 'backward', _mid(r, 'ib.y0', Ts, K), 3.0 * Ts * (k + 1), scale=3 * Ts * K, rtol=1e-14))
+    e = finite_max(e, _check(be, 'tustin', _mid(r, 'it.y0', Ts, K), 3.0 * Ts * (k + 0.5), scale=3 * Ts * K, rtol=1e-14))
     # differentiators of the ramp u_k = k (slope 1 / Ts): backward (u_k - u_k-1) / Ts, forward one sample later,
     # Tustin y_k = 2 (u_k - u_k-1) / Ts - y_k-1
     bd = np.array([(up(j) - up(j - 1)) / Ts for j in range(K)])
@@ -152,9 +153,9 @@ def fir_integrators(be):
     for j in range(K):
         y = 2.0 * (up(j) - up(j - 1)) / Ts - y
         td.append(y)
-    e = max(e, _check(be, 'backward difference', _mid(r, 'db.y0', Ts, K), bd, rtol=1e-12))
-    e = max(e, _check(be, 'forward difference', _mid(r, 'df.y0', Ts, K), fd, rtol=1e-12))
-    e = max(e, _check(be, 'tustin difference', _mid(r, 'dt.y0', Ts, K), td, rtol=1e-12))
+    e = finite_max(e, _check(be, 'backward difference', _mid(r, 'db.y0', Ts, K), bd, rtol=1e-12))
+    e = finite_max(e, _check(be, 'forward difference', _mid(r, 'df.y0', Ts, K), fd, rtol=1e-12))
+    e = finite_max(e, _check(be, 'tustin difference', _mid(r, 'dt.y0', Ts, K), td, rtol=1e-12))
     print('[PASS] %s: FIR, moving average of a ramp, forward / backward / Tustin integrators and differentiators: '
           'max rel err %.1e' % (be, e))
 
@@ -177,9 +178,9 @@ def zoh_delay_quantizer(be):
     k = np.arange(K, dtype=float)
     s = A * np.sin(2 * math.pi * f * k * Ts)
     e = _check(be, 'zoh', _mid(r, 'h.y0', Ts, K), s, scale=A, rtol=1e-13)
-    e = max(e, _check(be, 'unit delay', _mid(r, 'd.y0', Ts, K), np.where(k >= 2, k - 1.5, 0.0), rtol=1e-12))
-    e = max(e, _check(be, 'quantizer', _mid(r, 'q.y0', Ts, K), 0.5 * np.floor(s / 0.5 + 0.5), rtol=0.0))
-    e = max(e, _check(be, 'adc', _mid(r, 'adc.y0', Ts, K), np.minimum(k, 7), rtol=0.0))
+    e = finite_max(e, _check(be, 'unit delay', _mid(r, 'd.y0', Ts, K), np.where(k >= 2, k - 1.5, 0.0), rtol=1e-12))
+    e = finite_max(e, _check(be, 'quantizer', _mid(r, 'q.y0', Ts, K), 0.5 * np.floor(s / 0.5 + 0.5), rtol=0.0))
+    e = finite_max(e, _check(be, 'adc', _mid(r, 'adc.y0', Ts, K), np.minimum(k, 7), rtol=0.0))
     print('[PASS] %s: ZOH of a sine, UnitDelay(2), quantizer, 3-bit ADC staircase: max rel err %.1e' % (be, e))
 
 
@@ -218,7 +219,7 @@ def pid_antiwindup(be):
     e = 0.0
     for nm, aw in (('pc', 'clamp'), ('pt', 'track'), ('pn', 'none')):
         ref = _pid_ref(e_seq, 0.3, 40.0, 1e-4, Ts, -0.5, 1.0, aw, 200.0)
-        e = max(e, _check(be, 'pid ' + aw, _mid(r, nm + '.y0', Ts, K), ref, rtol=1e-13))
+        e = finite_max(e, _check(be, 'pid ' + aw, _mid(r, nm + '.y0', Ts, K), ref, rtol=1e-13))
     print('[PASS] %s: discrete PID with clamping / tracking / no anti-windup against its recursion: max rel err %.1e'
           % (be, e))
 
@@ -245,7 +246,7 @@ def delay_and_rates(be):
     for t in ts2:
         j = math.floor((t - 0.5 * Ts) / (2.5 * Ts))
         ref2.append(0.0 if j < 0 else max(0.0, math.floor((0.5 * Ts + 2.5 * j * Ts - d) / Ts)))
-    e = max(e, _check(be, 'rate transition', ys2, ref2, rtol=1e-12, scale=K))
+    e = finite_max(e, _check(be, 'rate transition', ys2, ref2, rtol=1e-12, scale=K))
     print('[PASS] %s: computation delay (ZOH written 0.3 Ts after the tick), rate transition between clocks: '
           'max rel err %.1e' % (be, e))
 
@@ -276,7 +277,7 @@ def event_driven_sampling(be):
     ih = names.index('h.y0')
     e = _check(be, 'sampled value', [o['x'][ih]], [h], rtol=1e-9)        # event location: bisect_rtol
     ref = [h * t1_ / (t2_ * (1 - v10)), math.exp(-tau / t2_)]
-    e = max(e, _check(be, 'event-driven jacobian', [o['Jz'][ih, names.index('C1.v')], o['Jz'][ih, names.index('C2.v')]],
+    e = finite_max(e, _check(be, 'event-driven jacobian', [o['Jz'][ih, names.index('C1.v')], o['Jz'][ih, names.index('C2.v')]],
                       ref, rtol=1e-9))
     print('[PASS] %s: ZOH clocked by a comparator bit: sampled value and its exact Jacobian through the crossing '
           '(err %.1e)' % (be, e))
@@ -380,7 +381,7 @@ def sampled_pi_event_tolerance(be):
         assert op.info['residual'] <= 1e-12, (be, br, op.info['residual'])
         names = sim.net.x_names
         x = np.array(op.info['origin_state']['x0'])
-        e = max(e, _check(be, 'pi orbit at tol 1e-12, bisect_rtol %s' % br,
+        e = finite_max(e, _check(be, 'pi orbit at tol 1e-12, bisect_rtol %s' % br,
                           [x[names.index('C.v')], x[names.index('pi.x0')]], [ref, d], rtol=1e-11))
     # a tol below the rounding unit: the events are located to eps, the convergence test reports the solve
     sim = P.Simulator(_pi_buck(be, t, tau, ref, kp, ki), t, {}, backend=be)
@@ -417,7 +418,7 @@ def pwm_sampling(be):
     off_nat = [tt for tt, v in _edges(r, 'nat') if v == 0]
     res = [m0 + m1 * math.sin(w * tt) - (tt / T - math.floor(tt / T + 1e-9)) for tt in off_nat]
     assert len(off_nat) == K
-    e = max(e, _check(be, 'natural', res, np.zeros(K), scale=1.0, rtol=1e-9))
+    e = finite_max(e, _check(be, 'natural', res, np.zeros(K), scale=1.0, rtol=1e-9))
     # natural sampling: the baseband fundamental of the PWM bit is exactly the command's (Black); 17 command periods
     # = 100 carrier periods
     c.LogicSource('Ln', 'pn', '0', 'nat', 0.0, 1.0)
@@ -428,7 +429,7 @@ def pwm_sampling(be):
     r = sim.transient(100 * T, nsamp=4)
     amp_n = 2 * abs(r.fourier('Rn.v', 17)[17])           # the span is 17 command periods
     amp_r = 2 * abs(r.fourier('Rr2.v', 17)[17])
-    e = max(e, _check(be, 'natural baseband', [amp_n], [m1], rtol=1e-9))
+    e = finite_max(e, _check(be, 'natural baseband', [amp_n], [m1], rtol=1e-9))
     assert abs(amp_r - m1) > 1e-4, (be, amp_r)
     # double-update regular sampling on a symmetric triangle: samples at the valley and the peak (clock T / 2), the
     # bit is high while the triangle is below the held command: edges at -1 + 2 (t / (T/2)) = m_k
@@ -449,7 +450,7 @@ def pwm_sampling(be):
         ref += [(k * T + mv * T / 2, 0), ((k + 1) * T - mp * T / 2, 1)]
     got = _edges(r2, 'q')
     assert [v for _, v in got] == [v for _, v in ref], (be, got)
-    e = max(e, _check(be, 'double update', [t_ for t_, _ in got], [t_ for t_, _ in ref], scale=T, rtol=2e-10))
+    e = finite_max(e, _check(be, 'double update', [t_ for t_, _ in got], [t_ for t_, _ in ref], scale=T, rtol=2e-10))
     print('[PASS] %s: regular- (single / double update) vs natural-sampled PWM: edge instants, natural baseband '
           'fundamental = command (regular %.6f vs %.6f) (err %.1e)' % (be, amp_r, m1, e))
 
@@ -493,7 +494,7 @@ def logic_gates(be):
 def _sample(r, expr, t):
     ts, ys = r.samples(expr)
     i = int(np.argmin(np.abs(ts - t)))
-    assert abs(ts[i] - t) <= 1e-9 * max(abs(t), 1e-12), (expr, t, ts[i])
+    assert abs(ts[i] - t) <= 1e-9 * finite_max(abs(t), 1e-12), (expr, t, ts[i])
     return ys[i]
 
 
@@ -678,7 +679,7 @@ def pcm_latch(be):
     e = _check(be, 'pcm avg', [op.avg('C1.v'), op.avg('L1.i')], [oref.avg('C1.v'), oref.avg('L1.i')], rtol=1e-9)
     t_off = [tt for tt, v in _edges(op, 'q') if v == 0]
     t_ref = [ev['t'] for ev in oref.events if any(n == 'gate:q' and nw == 0 for n, _, nw in ev['changes'])]
-    e = max(e, _check(be, 'pcm turn-off', t_off, t_ref, scale=T, rtol=1e-9))
+    e = finite_max(e, _check(be, 'pcm turn-off', t_off, t_ref, scale=T, rtol=1e-9))
     print('[PASS] %s: peak-current mode with clock-set / comparator-reset latch = gate + trigger realisation '
           '(avg V_o %.6f, err %.1e)' % (be, op.avg('C1.v'), e))
 
@@ -844,7 +845,7 @@ def instant_rules(be):
     assert [v for _, v in pos] == [1], (be, pos)
     e = _check(be, 'register write over the threshold', [pos[0][0]], [T], scale=T, rtol=1e-12)
     hi = [t for t, v in _edges(r, 'dt.hi') if v == 1]
-    e = max(e, _check(be, 'inertial turn-on through a reversal at one instant', hi, [1.1 * T], scale=T, rtol=1e-9))
+    e = finite_max(e, _check(be, 'inertial turn-on through a reversal at one instant', hi, [1.1 * T], scale=T, rtol=1e-9))
     print('[PASS] %s: a register written over the threshold it sat on switches its comparator; a reversal within '
           'one instant keeps an inertial turn-on due (err %.1e)' % (be, e))
 

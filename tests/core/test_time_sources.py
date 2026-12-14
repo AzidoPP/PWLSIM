@@ -30,6 +30,7 @@ tolerance 1e-12 relative to the waveform scale unless stated.
 usage: python -B -m tests.core.test_time_sources"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import math
 import os
 import sys
@@ -243,7 +244,7 @@ def damped_rlc(be):
     z0 = mp.matrix([0, 0, A * mp.sin(mp.radians(ph)), A * mp.cos(mp.radians(ph))])
     ts, ys = r.samples('C1.v')
     ref = [(mp.expm(M * (t - td)) * z0)[1] if t >= td else 0 for t in ts]
-    e = _check(be, 'damped RLC', ys, ref, scale=float(max(abs(x) for x in ref)))
+    e = _check(be, 'damped RLC', ys, ref, scale=float(finite_max(abs(x) for x in ref)))
     _keep('damped_rlc', 'x1', be, r.x1[:2])
     print('[PASS] %s: damped sine (delay, phase) into series RLC: %.1e' % (be, e))
 
@@ -461,7 +462,7 @@ def rl_pwl_switch(be):
     u = lambda s: f_pwl(s, tp, vp)
     ts, ys = r.samples('L1.i')
     ref = [_rl_reference(u, T, t, 0.0, tp)[0] for t in ts[1:]]
-    e = _check(be, 'RL PWL', ys[1:], ref, scale=float(max(abs(x) for x in ref)))
+    e = _check(be, 'RL PWL', ys[1:], ref, scale=float(finite_max(abs(x) for x in ref)))
     # monodromy of the physical state over [0, 2T]: product of the piece exponentials (linear circuit)
     x, J, _ = sim.period_map(r.x0, jac=True)
     _, aprod = _rl_reference(u, T, T, 0.0, tp)
@@ -604,7 +605,7 @@ def tabulated(be):
         _only(sim, be)
         ts, ys = r.samples('C1.v')
         ref = [first_order(gm, 1e-3, 1e3, 0.0, t, [2e-3]) for t in ts]
-        err = float(max(abs(a - b) for a, b in zip(ys, ref)))
+        err = float(finite_max(abs(a - b) for a, b in zip(ys, ref)))
         assert err <= 2e-6, (be, order, err, info)
         _keep('tabulated', 'o%d' % order, be, r.x1[:1])
         print('[PASS] %s: Tabulated order %d: %d segments, sampled error %.1e, RC response error %.1e (<= 2 rtol)'
@@ -614,7 +615,7 @@ def tabulated(be):
     gb = law.info['tabulation_error']['guaranteed_bound']
     assert gb <= 1e-6, law.info
     xs = np.linspace(0.0, 3e-3, 3001)
-    assert max(abs(law.value(x) - math.sin(2 * math.pi * x / 1e-3) ** 2) for x in xs) <= gb, law.info
+    assert finite_max(abs(law.value(x) - math.sin(2 * math.pi * x / 1e-3) ** 2) for x in xs) <= gb, law.info
     print('[PASS] %s: Tabulated with a second-derivative bound: refined to the guaranteed bound %.1e (periodic)' % (be, gb))
 
 
@@ -659,8 +660,8 @@ def law_values(be):
     for k, (law, fn) in laws.items():
         ts, ys = r.samples('V%s.v' % k)
         ref = [float(fn(t)) for t in ts]
-        e = _check(be, k, ys, ref, scale=max(1.0, max(abs(x) for x in ref)))
-        worst = max(worst, e)
+        e = _check(be, k, ys, ref, scale=max(1.0, finite_max(abs(x) for x in ref)))
+        worst = finite_max(worst, e)
         _keep('laws', k, be, ys)
     print('[PASS] %s: pulse / square / sawtooth / triangle / periodic steps / piecewise polynomial / repeated PWL '
           'values: %.1e' % (be, worst))
@@ -757,7 +758,7 @@ def dual_backend():
         sc = max(float(np.max(np.abs(a))), 1e-300)
         e = float(np.max(np.abs(a - b))) / sc
         assert e <= 1e-11, (key, e, a, b)
-        worst = max(worst, e)
+        worst = finite_max(worst, e)
     print('[PASS] dual backend: %d quantities, largest relative difference %.1e' % (
         sum(1 for d in RESULTS.values() if len(d) == 2), worst))
 

@@ -1,5 +1,6 @@
 """Single physical transition when a comparator controls two delayed complementary gates."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 import pwlsim as P
 from pwlx.smallsignal import Parameter, Threshold, floquet, linearize, sampled_parameters
@@ -37,7 +38,7 @@ def test_shared_gate_stability():
         f = floquet(orbit)
         expected = np.array([[1., total], [-1/m1, -total/m1]]) if cross else np.array([[-duty/(1-duty)]])
         assert f.method == "shared-edge variational map" and f.matrix.shape == expected.shape
-        worst = max(worst, np.max(abs(f.matrix/expected-1)), abs(f.spectral_radius-duty/(1-duty)))
+        worst = finite_max(worst, np.max(abs(f.matrix/expected-1)), abs(f.spectral_radius-duty/(1-duty)))
         ports = {"peak": (Threshold("hoff"), Threshold("lon"))}
         m = linearize(orbit, ports, {"i": "L.i"}).sampled()
         diff = sampled_parameters(orbit, {"peak": Parameter(7., lambda v: paired(straddle=cross, peak=v)[0])},
@@ -45,7 +46,7 @@ def test_shared_gate_stability():
         expected_b = np.array([0., 1/m1] if cross else [total/m1])
         # The two rows have different units (A/A and s/A). Use their physical current and trip-time gains.
         scales = [total/m1, 1/m1] if cross else [total/m1]
-        worst = max(worst, max(abs(m.B[:, 0]-expected_b)/scales), max(abs(diff.B[:, 0]-expected_b)/scales))
+        worst = finite_max(worst, finite_max(abs(m.B[:, 0]-expected_b)/scales), finite_max(abs(diff.B[:, 0]-expected_b)/scales))
     return worst, 1e-9
 
 
@@ -65,7 +66,7 @@ def test_shared_delay_spectrum():
         assert "independently perturbed" in str(error)
     else:
         raise AssertionError("independent timing could insert an ideal shoot-through state")
-    return max(abs(model.transfer("r", "i", ft/sim.T)/h-1)), 1e-9
+    return finite_max(abs(model.transfer("r", "i", ft/sim.T)/h-1)), 1e-9
 
 
 if __name__ == "__main__":

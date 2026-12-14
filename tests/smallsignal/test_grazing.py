@@ -1,5 +1,6 @@
 """Threshold contact with a smooth interior peak that is absent from the firing log."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from scipy.optimize import brentq
 import pwlsim as P
@@ -89,7 +90,7 @@ def test_unfired_grazing_threshold():
     fr = fsim.steady_state(n_init=0)
     z = linearize(fr, {"i": Source("I")}, {"v": "C.v"}).response(1000.)[0, 0]
     flat_error = abs(z/(10/(1+2j*np.pi*1000e-5))-1)
-    return max(abs(h[0, 0]), flat_error, max(abs(np.sort(smooth.transverse)-np.sort(decay)))), 1e-12, (
+    return finite_max(abs(h[0, 0]), flat_error, finite_max(abs(np.sort(smooth.transverse)-np.sort(decay)))), 1e-12, (
         f"one-sided pulse means {low.avg('Load.v'):.6g} and {high.avg('Load.v'):.6g} V")
 
 

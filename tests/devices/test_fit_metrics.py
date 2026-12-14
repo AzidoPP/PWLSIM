@@ -1,5 +1,6 @@
 """Continuous charge and energy diagnostic references and optimal work knots."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 from itertools import combinations
 import math
@@ -44,7 +45,7 @@ def test_energy_optimality():
             choices = [(0, *i, len(v)-1) for i in combinations(range(1, len(v)-1), 2)]
             best = min(cost(idx) for idx in choices)
             fit = fit_cv(v, c, 3, objective="energy") if differential else fit_qv(v, q, 3, objective="energy")
-            worst = max(worst, error(cost(np.searchsorted(v, fit.voltage)), best))
+            worst = finite_max(worst, error(cost(np.searchsorted(v, fit.voltage)), best))
     return worst, 1e-12
 
 
@@ -67,7 +68,7 @@ def test_mismatched_measurement_knots():
     def rms(delta):
         sq = sum(quad(lambda x: delta(x)**2, a, b, epsabs=1e-35)[0] for a, b in zip(knots[:-1], knots[1:]))
         return math.sqrt(sq/v[-1])
-    expected = [max(abs(delta_q(knots))), rms(delta_q), max(abs(delta_e(k)) for k in knots), rms(delta_e)]
+    expected = [finite_max(abs(delta_q(knots))), rms(delta_q), finite_max(abs(delta_e(k)) for k in knots), rms(delta_e)]
     return error([d.max_charge, d.rms_charge, d.max_energy, d.rms_energy], expected, expected), 1e-12
 
 
@@ -90,7 +91,7 @@ def test_signed_knot_selection():
         li = [[0,*p,len(v)-1] for p in combinations(range(1,len(v)-1), count-1) if origin in p]
         best = min(squared(idx) for idx in li)
         d = qv_fit_errors(fit, v, q)
-        worst = max(worst, error(squared(np.searchsorted(v,fit.voltage)), best),
+        worst = finite_max(worst, error(squared(np.searchsorted(v,fit.voltage)), best),
                     error(d.rms_charge, math.sqrt(best/(v[-1]-v[0]))))
     return worst, 1e-12
 
@@ -112,7 +113,7 @@ def test_exact_energy_optimal_junction():
         for k in (4,8,16,32):
             fit = fit_qv(v,q,k,objective="energy")
             selected = v[::256//k]
-            worst = max(worst,error(fit.voltage,selected))
+            worst = finite_max(worst,error(fit.voltage,selected))
             h = mp.log(top)/k
             per_segment = mp.mpf(c0)*v0**2*(mp.sinh(h)-h)
             for j in range(1,k+1):
@@ -120,7 +121,7 @@ def test_exact_energy_optimal_junction():
                 exact = float(mp.mpf(c0)*v0**2*(mp.log(x)+1/x-1))
                 bias = float(j*per_segment)
                 measured = fit.energy(selected[j])-exact
-                worst = max(worst,error(measured,bias),
+                worst = finite_max(worst,error(measured,bias),
                             error(fit.c_energy(selected[j]),2*(exact+bias)/selected[j]**2))
     return worst, 1e-10
 

@@ -4,6 +4,7 @@ C++ backend) return the same finite numbers.  A silent NaN, a value that differs
 of another class is a defect (the references are the other backend and the other route, no closed form).
 """
 
+from tests.support.numeric import finite_max
 import math
 
 import numpy as np
@@ -93,7 +94,7 @@ def _check_one(kind, trial, drive, label):
         return kind, label, out
     if not np.all(np.isfinite(out)):
         return kind, label, "non-finite"
-    scale = max(float(np.max(np.abs(out))), 1.)
+    scale = finite_max(float(np.max(np.abs(out))), 1.)
     spread = float(np.max(np.abs(out - out[0]))) / scale
     return (kind, label, f"routes differ by {spread:.2g}") if spread > 1e-6 else None
 

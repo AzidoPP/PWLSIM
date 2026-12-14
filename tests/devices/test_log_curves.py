@@ -1,5 +1,6 @@
 """Independent charge, energy and optimization checks on digitized logarithmic axes."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 from itertools import combinations
 import math
@@ -27,7 +28,7 @@ def test_log_integral_limits():
                 return mp.log(x) if p == 0 else mp.expm1(p*mp.log(x))/p
             q = [float(ca*a*(1+integral(mp.mpf(t)/a, 1-m))) for t in v]
             e = float(ca*a*a*(mp.mpf(".5")+integral(mp.mpf(v[-1])/a, 2-m)))
-        worst = max(worst, error(f.q(v), q, q), error(f.energy(v[-1])-d.end_energy, e))
+        worst = finite_max(worst, error(f.q(v), q, q), error(f.energy(v[-1])-d.end_energy, e))
     return worst, 1e-12
 
 
@@ -72,7 +73,7 @@ def test_log_knots_and_metrics():
             a, b = v[j:j+2]
             slope = (f.q(b)-f.q(a))/(b-a)
             roots = [a, b]
-            if min(c[j:j+2]) < slope < max(c[j:j+2]):
+            if min(c[j:j+2]) < slope < finite_max(c[j:j+2]):
                 if a == 0:
                     roots.append(b*(slope-c[j])/(c[j+1]-c[j]))
                 else:
@@ -81,7 +82,7 @@ def test_log_knots_and_metrics():
                 maxima = np.maximum(maxima, np.abs([f.q(t)-q[j]-integrate(j,t,0),
                                                     f.energy(t)-e[j]-integrate(j,t,1)]))
             sqe += quad(lambda t: (f.energy(t)-e[j]-integrate(j,t,1))**2, a, b, epsabs=1e-32)[0]
-        worst = max(worst, error(actual[col], all_costs[:,col].min()),
+        worst = finite_max(worst, error(actual[col], all_costs[:,col].min()),
                     error([d.max_charge,d.max_energy], maxima, maxima),
                     error(d.rms_charge, math.sqrt(actual[0]/v[-1])), error(d.rms_energy, math.sqrt(sqe/v[-1])))
     return worst, 1e-11

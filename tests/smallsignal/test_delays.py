@@ -1,5 +1,6 @@
 """Delayed comparator actions, augmented states and sideband transport."""
 
+from tests.support.numeric import finite_max
 from ._support import np, relative, run
 from pwlx.smallsignal import Frequency, Threshold, floquet, linearize
 from pwlx.smallsignal.examples.peak_current import current_mode
@@ -24,22 +25,22 @@ def test_delayed_current_harmonics():
         model = linearize(orbit, {"r": Threshold("peak"), "fm": Frequency()}, {"i": "L.i"})
         sampled = model.sampled()
         exact = floquet(orbit)
-        worst = max(worst, relative(sampled.A, exact.matrix))
+        worst = finite_max(worst, relative(sampled.A, exact.matrix))
         if phase:
             slope = 12*(1-duty)/18e-6
             expected_b = np.array([0., 1/slope])
         else:
             expected_b = [beta]
-        worst = max(worst, relative(sampled.B[:, 0], expected_b))
+        worst = finite_max(worst, relative(sampled.B[:, 0], expected_b))
         ft = np.array([.012, .23, .49, .8, 1.37])
         z = np.exp(2j*np.pi*ft)
         for k in (-1, 0, 2):
             measured = model.transfer("r", "i", ft*fs, sideband=k)
             h = (beta*(z-1)*np.exp(-2j*np.pi*(ft*delay/period+k*(phase/period+duty)))
                  / ((z-lam)*2j*np.pi*(ft+k)))
-            worst = max(worst, max(abs(measured/h-1)))
+            worst = finite_max(worst, finite_max(abs(measured/h-1)))
         dc_fm = model.transfer("fm", "i", 0.)
-        worst = max(worst, abs(dc_fm/(12*(1-duty)/18e-6*duty/(2*fs**2))-1))
+        worst = finite_max(worst, abs(dc_fm/(12*(1-duty)/18e-6*duty/(2*fs**2))-1))
     return worst, 1e-9
 
 
@@ -68,7 +69,7 @@ def test_multiperiod_delay():
     worst = 0.
     for k, h in model.sidebands(f, [-2, -1, 0, 1, 2]).items():
         expected = np.exp(-2j*np.pi*f*2.3*period)*(-1.)**k
-        worst = max(worst, max(abs(h[:, 0, 0]/expected-1)))
+        worst = finite_max(worst, finite_max(abs(h[:, 0, 0]/expected-1)))
     return worst, 1e-9
 
 

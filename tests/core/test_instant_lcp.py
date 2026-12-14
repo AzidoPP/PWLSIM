@@ -34,6 +34,7 @@ construction; both backends, and the two against each other:
 usage: python -B -m tests.core.test_instant_lcp"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import math
 import os
 import sys
@@ -499,7 +500,7 @@ def dual_backend():
         sc = max(float(np.max(np.abs(a))), 1e-300)
         e = float(np.max(np.abs(a - b))) / sc
         assert e <= 1e-11, (key, e, a, b)
-        worst = max(worst, e)
+        worst = finite_max(worst, e)
     print('[PASS] dual backend: %d quantities, largest relative difference %.1e' % (
         sum(1 for d in RESULTS.values() if len(d) == 2), worst))
 

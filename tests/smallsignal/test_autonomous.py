@@ -1,5 +1,6 @@
 """Analytic free-running frequency pulling, baseband and autonomous carrier sidebands."""
 
+from tests.support.numeric import finite_max
 from ._support import np, relative, run
 from pwlx.smallsignal import Source, Threshold, floquet, linearize
 import pwlsim as P
@@ -54,10 +55,10 @@ def test_autonomous_frequency_pull():
         period, _, _, dt, cap, flag = analytic(delay)
         expected = np.array([cap, flag])
         dc = model.response(0.)
-        worst = max(worst, max(abs(model.frequency_sensitivity()/(-dt/period**2)-1)),
+        worst = finite_max(worst, finite_max(abs(model.frequency_sensitivity()/(-dt/period**2)-1)),
                     np.max(abs(dc/expected-1)), relative(model.sampled().A, floquet(orbit, section="low").matrix))
         # At very low frequency the neutral phase motion has no baseband contribution.
-        worst = max(worst, np.max(abs(model.response(1e-12/period)/expected-1)))
+        worst = finite_max(worst, np.max(abs(model.response(1e-12/period)/expected-1)))
     return worst, 1e-9
 
 
@@ -78,7 +79,7 @@ def test_autonomous_event_sidebands():
         for k, response in model.sidebands(f, [-2, -1, 0, 1, 3]).items():
             sk = s+2j*np.pi*k/period
             expected = (-left*np.exp(-sk*delay)+right*np.exp(-sk*high))/period
-            worst = max(worst, max(abs(response[:, 0, 0]/expected-1)))
+            worst = finite_max(worst, finite_max(abs(response[:, 0, 0]/expected-1)))
     return worst, 1e-9
 
 
@@ -91,9 +92,9 @@ def test_autonomous_carrier_compatibility():
                   {"rc": "Cy.v", "gate": "v(flag)"}, section="low")
     f = (1+np.array([0., -1e-8, 1e-12]))/orbit.span
     z = 5100/(1+2j*np.pi*f*5100e-6)
-    worst = max(abs(m.transfer("i", "rc", f)/z-1))
+    worst = finite_max(abs(m.transfer("i", "rc", f)/z-1))
     for k in (-1, 0, 1):
-        worst = max(worst, max(abs(m.transfer("i", "gate", f, sideband=k))))
+        worst = finite_max(worst, finite_max(abs(m.transfer("i", "gate", f, sideband=k))))
     try:
         m.transfer("high", "gate", f[0])
     except ValueError as err:

@@ -22,6 +22,7 @@ S6  SRC: near-ideal normalised SRC-DCM (V_F 1e-4, R_on 1e-5): solves, g within t
 S7  CW ladder: 3-diode CW ladder with near-ideal diodes (r_on 1 mOhm, V_F 0): converges from the pre-charged and the default
     start to the same orbit; the r_on 10 ohm case gives the stored I_o.
 """
+from tests.support.numeric import finite_max
 import math
 import time
 import warnings
@@ -173,7 +174,7 @@ def test_s4_rest():
         U.check('S4 %s.coss.v = V_in / 2 (equal R_off of the legs)' % q, st[q + '.coss.v'], vin / 2, rtol=1e-6)
     U.check('S4 v(sa) = V_o / 2 (equal R_off of the stacks)', res.avg('v(sa)'), vo / 2, rtol=1e-6)
     U.check('S4 v(sb) = V_o / 2', res.avg('v(sb)'), vo / 2, rtol=1e-6)
-    il = max(abs(st[nm]) for nm in sim.net.x_names if nm.endswith('.i'))
+    il = finite_max(abs(st[nm]) for nm in sim.net.x_names if nm.endswith('.i'))
     U.check_true('S4 inductor currents at leakage level (max %.2e A)' % il, il < 1e-6)
 
 

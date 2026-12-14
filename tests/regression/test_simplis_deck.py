@@ -29,6 +29,7 @@ Part B (solver; skipped when SB.available() is False):
   B10 cross_check with export_kw xf_sense=False: the XF rows are skipped and listed, no crash
 Runs go to a fresh temp directory, removed when every check passes (SIMPLIS_TEST_KEEP=1 keeps it).
 run: python -B -m tests.regression.test_simplis_deck"""
+from tests.support.numeric import finite_max
 import os
 import sys
 import math
@@ -330,7 +331,7 @@ def part_a():
     sh = SB._shift_schedule(P.pwm(TB, D + 0.01, 0.0, ph, "g1", "g2"), -ph)
     iv1 = SB.schedule_intervals(sh, TB, ["g1", "g2"])
     iv0 = SB.schedule_intervals(P.pwm(TB, D + 0.01, 0.0, 0.0, "g1", "g2"), TB, ["g1", "g2"])
-    err = max(abs(a[0] - b[0]) + abs(a[1] - b[1]) for g in iv0 for a, b in zip(iv0[g], iv1[g]))
+    err = finite_max(abs(a[0] - b[0]) + abs(a[1] - b[1]) for g in iv0 for a, b in zip(iv0[g], iv1[g]))
     check("shifted schedule = phase-0 schedule (s)", err, 0.0, atol=1e-18)
 
     print("A11 explicit print lists of AC decks include the AC source nodes")
@@ -379,7 +380,7 @@ def part_b():
     check("required POP convergence (.dbg), default", r0.dbg["pop_required"], 1e-14, rtol=1e-9)
     check("required POP convergence (.dbg), 1e-12", r1.dbg["pop_required"], 1e-12, rtol=1e-9)
     res_ak = P.Simulator(ckt, T, gates).steady_state()
-    worst = max(abs(r1.state(s) - r0.state(s)) / float(np.max(np.abs(res_ak.wave(s)[1])))
+    worst = finite_max(abs(r1.state(s) - r0.state(s)) / float(np.max(np.abs(res_ak.wave(s)[1])))
                 for s in res_ak.sim.state_names)
     check("periodic state, criterion 1e-12 vs default (rel. to each state's swing)", worst, 0.0, atol=1e-9)
     print("   POP passes: default %s, 1e-12 %s" % (r0.dbg["pop_iterations"], r1.dbg["pop_iterations"]))
@@ -492,7 +493,7 @@ def part_b():
                          out_dir=rd("b9_all"))
     so = SB.small_signal(ck, mod, ["v(o)", "L1.i"], 1.0, 1e4, n=3, inputs=["duty", "Vin"], x0=res9.x0,
                          out_dir=rd("b9_out"), prints="outputs")
-    dev = max(float(np.max(np.abs(so["H"][i][e] / sa["H"][i][e] - 1))) for i in ("duty", "Vin")
+    dev = finite_max(float(np.max(np.abs(so["H"][i][e] / sa["H"][i][e] - 1))) for i in ("duty", "Vin")
               for e in ("v(o)", "L1.i"))
     check("transfer functions, outputs-only print vs all", dev, 0.0, atol=1e-6)
     fa = os.path.getsize(os.path.join(sa["runs"]["duty"].dir, "deck.ckt.f2"))

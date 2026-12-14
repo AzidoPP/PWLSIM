@@ -15,6 +15,7 @@ A5  the full FB LCC netlist (MOSFETs with C_oss and body diodes, FB rectifier wi
     sink) with states / replace (rectifier -> R_e, sink -> short): ac power balance
     P(source) = sum of the resistive losses (exact identity) and consistency with A1-type reduction.
 """
+from tests.support.numeric import finite_max
 import os
 import sys
 import math
@@ -154,7 +155,7 @@ def test_a2_time_domain():
             td = 2 * four[e][kk]
             ac = r.value(e)[0]
             err = abs(ac - td) / max(abs(td), 1e-300)
-            worst = max(worst, err)
+            worst = finite_max(worst, err)
             U.check('A2 harmonic %d of %s: ac_analysis vs exact periodic steady state' % (kk, e), err, 0.0,
                     atol=2e-9)
     print('  worst relative difference %.1e' % worst)

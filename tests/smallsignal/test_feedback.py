@@ -1,5 +1,6 @@
 """Closed-loop two-port probes against passive network algebra and an independent PWM harmonic sum."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from pwlx.smallsignal import bode, margins
 from pwlx.smallsignal.examples.buck_loop import example, probes
@@ -54,11 +55,11 @@ def check_loop(controller):
     point = probes()
     errors = []
     for probe, ref in ((point, dual), (point.voltage, voltage), (point.current, current)):
-        errors.append(max(abs(model.loop_gain(probe, f)/ref-1)))
+        errors.append(finite_max(abs(model.loop_gain(probe, f)/ref-1)))
     # Doubling a symmetric sum measures its truncation at all probes.
     fine = closed_form(f, controller, harmonics=48000)[0]
-    errors.append(max(abs(fine/dual-1)))
-    return max(errors), 1e-9, (
+    errors.append(finite_max(abs(fine/dual-1)))
+    return finite_max(errors), 1e-9, (
         f"averaged deviation at 170 Hz={abs(dual[0]/averaged[0]-1):.3g}, "
         f"at 0.491 fs={abs(dual[-2]/averaged[-2]-1):.3g}")
 
@@ -85,7 +86,7 @@ def test_gain_phase_margins():
     phase, = result.negative_real
     fc = fp*np.sqrt(4**(2/3)-1)
     pm = 180-3*np.degrees(np.arctan(fc/fp))
-    worst = max(abs(gain.frequency/fc-1), abs(gain.margin-pm), abs(phase.frequency/(fp*np.sqrt(3))-1),
+    worst = finite_max(abs(gain.frequency/fc-1), abs(gain.margin-pm), abs(phase.frequency/(fp*np.sqrt(3))-1),
                 abs(phase.margin-20*np.log10(2)))
     f = np.array([1., 2., 4., 8., 16.])
     ang = -100 - 40*np.log2(f)
@@ -93,7 +94,7 @@ def test_gain_phase_margins():
     db, ph = bode(h)
     found = margins(f, h)
     assert len(found.unity_gain) == len(found.negative_real) == 1
-    worst = max(worst, max(abs(ph-ang)), max(abs(db-40*np.log10(4/f))),
+    worst = finite_max(worst, finite_max(abs(ph-ang)), finite_max(abs(db-40*np.log10(4/f))),
                 abs(found.negative_real[0].frequency-4), abs(found.unity_gain[0].margin))
     return worst, 1e-9
 

@@ -1,5 +1,6 @@
 """Harmonic response and subharmonic sidebands on the actual post-flip period-two orbit."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from pwlx.smallsignal import Parameter, Threshold, linearize, sampled_parameters
 from pwlx.smallsignal.examples.peak_current import current_mode
@@ -37,8 +38,8 @@ def test_period_two_sidebands():
                        + second[j]*np.exp(-w*tb)*integral(w, tq-tb)
                        + second[j]*np.exp(-w*tq)*integral(w+reverse/ind, 2*period-tq))/(2*period)
             voltage = w*ind*current
-            worst = max(worst, abs(h[j, 0, 0]-current)/max(1., abs(current)),
-                        abs(h[j, 1, 0]-voltage)/max(1., abs(voltage)))
+            worst = finite_max(worst, abs(h[j, 0, 0]-current)/finite_max(1., abs(current)),
+                        abs(h[j, 1, 0]-voltage)/finite_max(1., abs(voltage)))
     return worst, 1e-9
 
 
@@ -53,7 +54,7 @@ def test_period_two_held_parameter():
     orbit = sim.steady_state(x0=[high], nper=2, n_init=0, tol=1e-10)
     p = Parameter(peak, lambda value: current_mode(duty, 0., peak=value)[0])
     held = sampled_parameters(orbit, {"peak": p}, {"i": "L.i"})
-    return max(abs(held.B[0, 0]/beta-1), abs(held.A[0, 0]), abs(held.period/(2*sim.T)-1)), 1e-9
+    return finite_max(abs(held.B[0, 0]/beta-1), abs(held.A[0, 0]), abs(held.period/(2*sim.T)-1)), 1e-9
 
 
 if __name__ == "__main__":

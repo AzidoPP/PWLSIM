@@ -1,4 +1,5 @@
 """Finite-resistance states, currents, diode transitions and integrals against the 50-digit modal solution."""
+from tests.support.numeric import finite_max
 import math
 
 import mpmath as mp
@@ -226,13 +227,13 @@ def test_gate_edge_conducting_loop():
             for backend in BACKENDS:
                 result = runner.run_engine(P, elements, gates, period, backend)
                 assert 'error' not in result, (r, kt, kv, ki, backend, result.get('error'))
-                scale = max(abs(float(v)) for v in ref['state'].values())
+                scale = finite_max(abs(float(v)) for v in ref['state'].values())
                 for name, value in ref['state'].items():
                     _close(result['state'][name], value * kv, scale * kv, (backend, r, name))
-                q = max(abs(float(v)) for v in ref['charge'].values())
+                q = finite_max(abs(float(v)) for v in ref['charge'].values())
                 for name, value in ref['charge'].items():
                     _close(result['charge'][name], value * ki * kt, q * ki * kt, (backend, r, name, 'charge'))
-                e = max(abs(float(v)) for v in ref['energy'].values())
+                e = finite_max(abs(float(v)) for v in ref['energy'].values())
                 for name, value in ref['energy'].items():
                     _close(result['energy'][name], value * kv * ki * kt, e * kv * ki * kt, (backend, r, name, 'energy'))
 

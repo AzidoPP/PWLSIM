@@ -19,6 +19,7 @@ agree.
 usage: python -B -m tests.core.test_chattering_kind"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import pwlsim as P  # noqa: E402
 
 
@@ -52,7 +53,7 @@ def test_sliding_segment():
         va = r.value('v(a)', 'end')
         assert abs(va - 1.0) <= 1e-12, (be, va)
         out[be] = (sl[0]['t'], va, r.avg('v(a)'))
-    d = max(abs(a - b) for a, b in zip(out['python'], out['cpp']))
+    d = finite_max(abs(a - b) for a, b in zip(out['python'], out['cpp']))
     assert d <= 1e-12, out
     print('[PASS] sliding comparator: one segment from t = %.6g s, v(a) = 1 V, lam = %.6g, backends agree (%.1e)'
           % (out['cpp'][0], 9e-3 * 11.0, d))

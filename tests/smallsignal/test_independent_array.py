@@ -1,5 +1,6 @@
 """Independent peak-current legs and cache growth of simultaneous event analysis."""
 
+from tests.support.numeric import finite_max
 import sys
 import time
 
@@ -38,7 +39,7 @@ def test_independent_phase_array():
         orbit = legs(n)
         model = linearize(orbit, {"vin": Source("V")}, {"i": "L0.i"}).sampled()
         bg = -.375**2*8e-6/(16e-6*(1-.375))
-        worst = max(worst, np.max(abs(model.A+np.eye(n)*.6)), np.max(abs(model.B[:, 0]/bg-1)))
+        worst = finite_max(worst, np.max(abs(model.A+np.eye(n)*.6)), np.max(abs(model.B[:, 0]/bg-1)))
     return worst, 1e-9
 
 

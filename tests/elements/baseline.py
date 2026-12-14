@@ -8,7 +8,7 @@ and writes <run>/RESULTS.md, <run>/RESULTS.csv and <run>/DIFF.md. With --update 
 baseline: tests/elements/baseline/*, tests/elements/RESULTS.md, tests/elements/RESULTS.csv, tests/elements/THREEWAY.csv.
 
 Exit code: 0 no regression against the stored baseline; 1 regression (a quantity or case moved to a worse verdict,
-a quantity disappeared, or with --strict an engine value changed or a case lost a reference tool); 2 the run is
+a case or quantity disappeared, or with --strict a failed verdict, engine change or lost reference); 2 the run is
 incomplete (a step failed).
 """
 import argparse
@@ -222,11 +222,20 @@ def diff(xr, cover, three, strict):
                                                                   for e in read(BASE / "events.csv")]}
     old_c = {(c["group"], c["case"]): c for c in read(BASE / "coverage.csv")}
     old_t = {r["case"]: r for r in read(BASE / "THREEWAY.csv")}
-    if not old_x and not old_t:
-        return ["No stored baseline (tests/elements/baseline is empty)."], 0
+    if not old_x or not old_t or not old_c:
+        return ["Incomplete stored baseline."], 2
     worse, better, changed, missing, lost = [], [], [], [], []
     rank = lambda v: ORDER.index(v) if v in ORDER else -1
     new_x = {key(r): r for r in xr}
+    cases = {(c["group"], c["case"]): c for c in cover}
+    elements = {r["case"]: r for r in three}
+    if len(new_x) != len(xr) or len(cases) != len(cover) or len(elements) != len(three):
+        return ["Duplicate quantity or case in the re-run."], 2
+    missing.extend(f"- elements/{name}: missing" for name in sorted(old_t.keys() - elements.keys()))
+    missing.extend(f"- {'/'.join(k)}: missing case" for k in sorted(old_c.keys() - cases.keys()))
+    failed = [f"- {'/'.join(k)}: {r.get('verdict')}" for data in
+              (new_x, cases, {("elements", name): r for name, r in elements.items()})
+              for k, r in data.items() if r.get("verdict") in FAILED or r.get("verdict") not in ORDER]
     for k, o in old_x.items():
         n = new_x.get(k)
         if n is None:
@@ -266,7 +275,13 @@ def diff(xr, cover, three, strict):
         lines += [f"## {title}", ""] + (items or ["- none"]) + [""]
     if new_keys:
         lines += ["## New quantities", ""] + [f"- {'/'.join(k)}: {new_x[k].get('verdict')}" for k in new_keys] + [""]
-    bad = bool(worse or missing or (strict and (changed or lost)))
+    added = [f"- elements/{name}: {elements[name]['verdict']}" for name in sorted(elements.keys() - old_t.keys())]
+    added.extend(f"- {'/'.join(k)}: {cases[k]['verdict']}" for k in sorted(cases.keys() - old_c.keys()))
+    if added:
+        lines += ["## New cases", ""] + added + [""]
+    if failed:
+        lines += ["## Failed verdicts", ""] + failed + [""]
+    bad = bool(worse or missing or (strict and (changed or lost or failed)))
     return lines, 1 if bad else 0
 
 
@@ -278,7 +293,9 @@ def main(argv=None):
                    help="an engine value change or a case that lost a reference tool is a regression too")
     a = p.parse_args(argv)
     xr, cover, three, steps = tables(a.run)
-    incomplete = [s for s in steps if s["rc"] not in ("0",) and not (s["step"] == "threeway" and s["rc"] == "1")]
+    incomplete = [s for s in steps if s["rc"] != "0"]
+    required = {"judge", "element-tests", "acceptance-test", "threeway"}
+    incomplete.extend(dict(step=name, rc="missing") for name in sorted(required - {s["step"] for s in steps}))
     text = results(a.run, xr, cover, three, steps)
     (a.run / "RESULTS.md").write_text(text, encoding="utf-8")
     rows = results_csv(cover, three, steps)
@@ -290,8 +307,8 @@ def main(argv=None):
     (a.run / "DIFF.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines[:40]))
     if a.update:
-        if incomplete:
-            print("refusing --update: the run is incomplete")
+        if rc == 2 or any(r["verdict"] in FAILED for r in xr + cover + three):
+            print("refusing --update: incomplete run or failed verdict")
             return 2
         BASE.mkdir(exist_ok=True)
         for name in ("crosscheck.csv", "events.csv", "coverage.csv", "SUMMARY.md"):

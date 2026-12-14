@@ -20,6 +20,7 @@ leaves isolated event times unchanged (test_event_tolerance); the refinement tha
 100 x finer: by ~1e-14 s, both backends alike)."""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import os
 import sys
 
@@ -145,8 +146,8 @@ def test_event_tolerance():
     for be in ('python', 'cpp'):
         d, f, b = times[be, 'default'], times[be, 'fine'], times[be, 'bisect']
         assert len(d) == len(f) == len(b) >= 6, (be, len(d), len(f), len(b))
-        dt_fine = max(abs(x - y) for x, y in zip(d, f))
-        dt_bis = max(abs(x - y) for x, y in zip(d, b))
+        dt_fine = finite_max(abs(x - y) for x, y in zip(d, f))
+        dt_bis = finite_max(abs(x - y) for x, y in zip(d, b))
         assert dt_fine <= 1e-13 * T, (be, 'TOL_EVENT moved isolated events', dt_fine)
         assert 0.0 < dt_bis <= 1e-9 * T, (be, 'bisect_rtol', dt_bis)
         times[be] = dt_bis

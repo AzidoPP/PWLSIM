@@ -1,5 +1,6 @@
 """Sampled held inputs, clock-aligned output, poles, finite zeros and steps."""
 
+from tests.support.numeric import finite_max
 from ._support import np, relative, run
 from ._converters import C, DUTY, T, VG, converter, reference
 from pwlx.smallsignal import Parameter, SampledModel, sampled_parameters
@@ -20,7 +21,7 @@ def check_cells(load, dcm):
             "d": Parameter(DUTY, lambda v: build(duty=v)),
             "g": Parameter(VG, lambda v: build(vg=v))},
             {"current": "L.i", "voltage": "C.v", "supply": "Vg.v"})
-        worst = max(worst, relative(orbit.x0, x), relative(model.A, a),
+        worst = finite_max(worst, relative(orbit.x0, x), relative(model.A, a),
                     relative(model.B[:, 0], b[:, 0]), relative(model.B[:, 1], b[:, 1]),
                     relative(model.C, [[1, 0], [0, 1], [0, 0]]),
                     relative(model.D, [[0, 0], [0, 0], [0, 1]]))
@@ -28,7 +29,7 @@ def check_cells(load, dcm):
         for z in (1., -.93 + .12j, .3 + .7j):
             adj = np.array([[z - a[1, 1], a[0, 1]], [a[1, 0], z - a[0, 0]]])
             expected = adj @ b / ((z - a[0, 0]) * (z - a[1, 1]) - a[0, 1] * a[1, 0])
-            worst = max(worst, relative(model.z_response(z)[:2], expected))
+            worst = finite_max(worst, relative(model.z_response(z)[:2], expected))
     return worst, 1e-9
 
 
@@ -55,9 +56,9 @@ def test_sampled_channel():
     want = (1 - .4 ** k) / .6 - .5 * (1 - .7 ** k) / .3
     zeros = model.zeros()
     assert zeros.shape == (1,)
-    return max(abs(zeros[0] - 1), max(abs(model.step(14)[:, 0] - want)),
+    return finite_max(abs(zeros[0] - 1), finite_max(abs(model.step(14)[:, 0] - want)),
                abs(model.response(.21 / T)[0, 0] - (1/(z-.4) - .5/(z-.7))),
-               max(abs(np.sort(model.poles) - [.4, .7, .93]))), 1e-12
+               finite_max(abs(np.sort(model.poles) - [.4, .7, .93]))), 1e-12
 
 
 def test_held_frequency():
@@ -107,7 +108,7 @@ def test_phase_and_reference():
     orbit = sim.steady_state(x0=guess, n_init=0, tol=1e-11)
     ref = sampled_parameters(orbit, {"peak": Parameter(7., lambda p: current_mode(duty, slope, peak=p)[0])},
                              {"i": "L.i"})
-    return max(abs(phi.B[0, 0]/expected-1),
+    return finite_max(abs(phi.B[0, 0]/expected-1),
                abs(ref.B[0, 0]/((VG/18e-6)/(VG*(1-duty)/18e-6+slope))-1)), 1e-9
 
 

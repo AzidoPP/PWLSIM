@@ -10,6 +10,7 @@ sample of computation delay z^-1 P(z).  The backward-Euler PI is C(z) = kp + ki 
   reference to output (baseband): P0/(1 + L); its sideband k: C z^-d G(s_k) H0(s_k)/T / (1 + L).
 """
 
+from tests.support.numeric import finite_max
 import math
 
 from ._support import np, relative, run
@@ -80,11 +81,11 @@ def test_multipliers():
             ref = np.sort_complex(characteristic_roots(delay))
             got = _nonzero(st.multipliers)
             assert len(got) == len(ref), (be, delay, st.multipliers, ref)
-            worst = max(worst, relative(got, ref))
+            worst = finite_max(worst, relative(got, ref))
             # the variational period map of the harmonic model (register reset maps in the saltation chain)
             model = linearize(orbit, {"ref": Source("Vr")}, {"out": "v(out)"})
             got = _nonzero(model.sampled().poles)
-            worst = max(worst, relative(got, ref))
+            worst = finite_max(worst, relative(got, ref))
             detail.append(f"{be}/d{delay}")
     return worst, 1e-9, *detail
 
@@ -99,10 +100,10 @@ def test_loop_gains():
             model = linearize(orbit, {"digital": Register(held), "analog": Source("Vi"), "ref": Source("Vr")},
                               {"out": "v(out)", "sense": "v(sense)"})
             L, measured, reference = closed_form(f, delay)
-            worst = max(worst, relative(model.digital_loop_gain("digital", f), L))
+            worst = finite_max(worst, relative(model.digital_loop_gain("digital", f), L))
             probe = Injection("analog", returned="out", driven="sense")
-            worst = max(worst, relative(model.loop_gain(probe, f), measured))
-            worst = max(worst, relative(model.transfer("ref", "out", f), reference))
+            worst = finite_max(worst, relative(model.loop_gain(probe, f), measured))
+            worst = finite_max(worst, relative(model.transfer("ref", "out", f), reference))
     return worst, 1e-9
 
 
@@ -120,7 +121,7 @@ def test_reference_sidebands():
         for k, h in bands.items():
             sk = s + 2j*np.pi*k/T
             ref = C_z*(1/(1 + sk*TAU))*(1 - np.exp(-sk*T))/sk/T/(1 + L)
-            worst = max(worst, relative(h[..., 0, 0], ref))
+            worst = finite_max(worst, relative(h[..., 0, 0], ref))
     return worst, 1e-9
 
 
@@ -134,12 +135,12 @@ def test_above_nyquist():
         model = linearize(_orbit(be, 1), {"digital": Register("d.y0"), "analog": Source("Vi")},
                           {"out": "v(out)", "sense": "v(sense)"})
         base = model.digital_loop_gain("digital", f)
-        worst = max(worst, relative(model.digital_loop_gain("digital", f + fs), base))
-        worst = max(worst, relative(model.digital_loop_gain("digital", f + 3*fs), base))
+        worst = finite_max(worst, relative(model.digital_loop_gain("digital", f + fs), base))
+        worst = finite_max(worst, relative(model.digital_loop_gain("digital", f + 3*fs), base))
         high = np.array([1.3*fs, 2.7*fs])
         _, measured, _ = closed_form(high, 1)
         probe = Injection("analog", returned="out", driven="sense")
-        worst = max(worst, relative(model.loop_gain(probe, high), measured))
+        worst = finite_max(worst, relative(model.loop_gain(probe, high), measured))
     return worst, 1e-9
 
 
@@ -161,12 +162,12 @@ def test_fractional_delay():
     for be in BACKENDS:
         sim = P.Simulator(circuit(0, fraction=delta), T, {}, backend=be)
         orbit = sim.steady_state(tol=1e-12)
-        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), np.sort_complex(roots)))
+        worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), np.sort_complex(roots)))
         model = linearize(orbit, {"digital": Register("pi.y0"), "analog": Source("Vi")},
                           {"out": "v(out)", "sense": "v(sense)"})
-        worst = max(worst, relative(model.digital_loop_gain("digital", f), L))
+        worst = finite_max(worst, relative(model.digital_loop_gain("digital", f), L))
         probe = Injection("analog", returned="out", driven="sense")
-        worst = max(worst, relative(model.loop_gain(probe, f), P0/(1 + L - P0)))
+        worst = finite_max(worst, relative(model.loop_gain(probe, f), P0/(1 + L - P0)))
     return worst, 1e-9
 
 
@@ -178,12 +179,12 @@ def test_two_samples_per_orbit():
     for be in BACKENDS:
         orbit = _orbit(be, 1, 0.5)
         ref = np.sort_complex(characteristic_roots(1, T/2)**2)
-        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), ref))
+        worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), ref))
         model = linearize(orbit, {"digital": Register("d.y0"), "ref": Source("Vr")}, {"out": "v(out)"})
         assert model.registers["d.y0"] == 2
         L, _, reference = closed_form(f, 1, T/2)
-        worst = max(worst, relative(model.digital_loop_gain("digital", f), L))
-        worst = max(worst, relative(model.transfer("ref", "out", f), reference))
+        worst = finite_max(worst, relative(model.digital_loop_gain("digital", f), L))
+        worst = finite_max(worst, relative(model.transfer("ref", "out", f), reference))
     return worst, 1e-9
 
 
@@ -206,8 +207,8 @@ def test_saturated_and_quantized():
         c.C("C", "out", "0", TAU)
         orbit = P.Simulator(c, T, {}, backend=be).steady_state(tol=1e-12)
         model = linearize(orbit, {"digital": Register("pi.y0")}, {"out": "v(out)"})
-        worst = max(worst, float(np.max(abs(model.digital_loop_gain("digital", f)))))
-        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), [a]))
+        worst = finite_max(worst, float(np.max(abs(model.digital_loop_gain("digital", f)))))
+        worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), [a]))
         q = P.Circuit("quantized")
         q.V("Vr", "ref", "0", 0.5)
         q.R("Rr", "ref", "0", 1.0)
@@ -218,7 +219,7 @@ def test_saturated_and_quantized():
         q.C("C", "out", "0", TAU)
         orbit = P.Simulator(q, T, {}, backend=be).steady_state(tol=1e-12)
         model = linearize(orbit, {"digital": Register("adc.y0"), "ref": Source("Vr")}, {"out": "v(out)"})
-        worst = max(worst, float(np.max(abs(model.transfer("ref", "out", f)))))
+        worst = finite_max(worst, float(np.max(abs(model.transfer("ref", "out", f)))))
         q.set("Vr", 0.5 - 0.03 + 0.125)            # the sampled input on the decision level between 0.5 and 0.75
         orbit = P.Simulator(q, T, {}, backend=be).steady_state(tol=1e-12)
         try:
@@ -248,7 +249,7 @@ def _period_map_check(sim, orbit, model, steps=(1e-6, 1e-7)):
     for step in steps:
         fd = np.zeros((n, n))
         for i in cols:
-            h = step*max(1., abs(x0[i]))
+            h = step*finite_max(1., abs(x0[i]))
             e = np.zeros(n)
             e[i] = h
             fd[:, i] = (end(x0 + e) - end(x0 - e))/(2*h)
@@ -281,8 +282,8 @@ def test_register_write_and_mode_action():
         assert held and orbit.info["nper"] == 2, (be, held, orbit.info["nper"])
         model = linearize(orbit, {"digital": Register("h.y0")}, {"out": "v(out)"})
         errors = _period_map_check(sim, orbit, model)
-        worst = max(worst, *errors)
-        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), _nonzero(model.sampled().poles)))
+        worst = finite_max(worst, *errors)
+        worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), _nonzero(model.sampled().poles)))
         detail.append(f"{be}: fd {errors[0]:.1e} / {errors[1]:.1e}")
     return worst, 1e-6, *detail
 
@@ -306,11 +307,11 @@ def test_quantizer_in_loop():
         c.C("C", "out", "0", TAU)
         orbit = P.Simulator(c, T, {}, backend=be).steady_state(tol=1e-12)
         model = linearize(orbit, {"digital": Register("pi.y0")}, {"out": "v(out)"})
-        worst = max(worst, float(np.max(abs(model.digital_loop_gain("digital", f)))))
-        worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), np.sort_complex([a, 1.])))
+        worst = finite_max(worst, float(np.max(abs(model.digital_loop_gain("digital", f)))))
+        worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), np.sort_complex([a, 1.])))
         v = orbit.x1[orbit.sim.net.x_names.index("C.v")]          # the sample at t0, the left limit
         ref = 0.05 - abs(v - 0.1*round(v/0.1))
-        worst = max(worst, abs(model.quantizers["adc"] - ref)/ref)
+        worst = finite_max(worst, abs(model.quantizers["adc"] - ref)/ref)
     return worst, 1e-9
 
 
@@ -333,8 +334,8 @@ def test_comparator_clocked_write():
             orbit = sim.steady_state(tol=1e-12)
             model = linearize(orbit, {"digital": Register("h.y0")}, {"out": "v(out)"})
             errors = _period_map_check(sim, orbit, model)
-            worst = max(worst, *errors)
-            worst = max(worst, relative(_nonzero(floquet(orbit).multipliers), _nonzero(model.sampled().poles)))
+            worst = finite_max(worst, *errors)
+            worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), _nonzero(model.sampled().poles)))
             detail.append(f"{be}: fd {errors[0]:.1e} / {errors[1]:.1e}")
     return worst, 1e-6, *detail
 

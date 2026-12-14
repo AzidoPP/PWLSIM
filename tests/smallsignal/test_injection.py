@@ -1,5 +1,6 @@
 """Nonlinear transient sinusoidal injection, using independent time-domain correlation."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from pwlx.smallsignal.examples.peak_current import current_mode
 from pwlx.smallsignal import Threshold, linearize
@@ -52,7 +53,7 @@ def test_sinusoidal_current_injection():
     assert np.max(abs(order-2)) < .01, order
     extrapolated = (4*gains[-1] - gains[-2])/3
     return np.max(abs(extrapolated/expected-1)), 1e-8, (
-        f"0.01 A raw={max(errors[-1]):.4g}, amplitude order={order.min():.4f}..{order.max():.4f}")
+        f"0.01 A raw={finite_max(errors[-1]):.4g}, amplitude order={order.min():.4f}..{order.max():.4f}")
 
 
 if __name__ == "__main__":

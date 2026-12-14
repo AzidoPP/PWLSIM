@@ -1,5 +1,6 @@
 """Magnetic reference solutions from Ampère's law, Faraday's law and port impedance."""
 
+from tests.support.numeric import finite_max, finite_min
 from .checks import error, run
 from itertools import combinations
 import math
@@ -32,7 +33,7 @@ def test_gapped_bh_knee():
         curve = fit_bh(h, b, turns=n, area=area, length=length, gap=gap, segments=2)
         expected = [n*n*area*mu0/(length/u+gap) for u in (mu_initial, mu_sat)]
         ik = 150*(length+mu_initial*gap)/n
-        worst = max(worst, error(curve.inductances, expected, expected), error(curve.current[1], ik),
+        worst = finite_max(worst, error(curve.inductances, expected, expected), error(curve.current[1], ik),
                     error(effective_permeability(mu_initial, length, gap), mu_initial*length/(length+mu_initial*gap)))
     return worst, 1e-12
 
@@ -52,7 +53,7 @@ def test_incremental_winding_impedance():
         c.V("v", "p", 0, 0)
         z = P.ac_analysis(c, f, {"v": 1}, states=w.controls.initial).zin("v")
         ref = 2j*np.pi*f*expected*1e-6
-        worst = max(worst, error(z, ref, abs(ref)))
+        worst = finite_max(worst, error(z, ref, abs(ref)))
     grid = np.r_[0., np.geomspace(.01, 4., 8)]
     c = P.Circuit()
     w = add_saturating_inductor(c, "l", "p", 0, FluxCurve(grid, grid*83e-6))
@@ -60,7 +61,7 @@ def test_incremental_winding_impedance():
     sim = P.Simulator(c, 100e-6)
     r = sim.transient(100e-6)
     assert len(sim.state_names) == 1 and not w.controls.crossings and not r.events
-    return max(worst, error(r.value(w.current, "end"), 3*100e-6/83e-6)), 1e-12
+    return finite_max(worst, error(r.value(w.current, "end"), 3*100e-6/83e-6)), 1e-12
 
 
 def test_signed_bh_winding():
@@ -82,8 +83,8 @@ def test_signed_bh_winding():
     def joules(b):
         mu, sat, knee = params(b)
         bk = mu0*mu*knee
-        excess = max(abs(b)-bk, 0.)
-        density = min(abs(b), bk)**2/(2*mu0*mu)+excess*knee+excess**2/(2*mu0*sat)
+        excess = finite_max(abs(b)-bk, 0.)
+        density = finite_min(abs(b), bk)**2/(2*mu0*mu)+excess*knee+excess**2/(2*mu0*sat)
         return area*(length*density+gap*b*b/(2*mu0))
     curve = fit_bh(h, field_to_b(h), turns=n, area=area, length=length, gap=gap, segments=4)
     b0, b1 = field_to_b(-200.), field_to_b(310.)
@@ -96,7 +97,7 @@ def test_signed_bh_winding():
     r = sim.transient(end)
     t, current = r.samples(w.current)
     assert not r.info["start_jumps"] and len(curve.current) == 5
-    return max(error(current, ampere(b0+voltage*t/(n*area))), error(curve.energy(ampere(b0)), joules(b0)),
+    return finite_max(error(current, ampere(b0+voltage*t/(n*area))), error(curve.energy(ampere(b0)), joules(b0)),
                error(r.stored_energy()-w.bias_energy, joules(b1)),
                error(-r.energy("v"), joules(b1)-joules(b0))), 1e-10
 
@@ -120,7 +121,7 @@ def test_square_voltage_saturation():
         [f/80e-6, 1.25+(f-100e-6)/32e-6], default=2.5+(f-140e-6)/8e-6)
     w0 = .5*(80e-6*1.25**2 + 32e-6*(2.5**2-1.25**2) + 8e-6*(i0**2-2.5**2))
     assert not r.info["start_jumps"]
-    return max(error(actual, predicted), error(r.stored_energy(), w0), error(curve.energy(i0), w0),
+    return finite_max(error(actual, predicted), error(r.stored_energy(), w0), error(curve.energy(i0), w0),
                abs(r.integral_prod(winding.voltage, winding.current))/w0), 1e-10
 
 
@@ -139,7 +140,7 @@ def test_boost_knee():
     sim = P.Simulator(c, 24e-6, {"g": [(0, 12e-6)], **w.controls.initial}, tol_event=1e-19)
     w.controls.attach(sim)
     r = sim.transient(24e-6)
-    return max(error(r.peak(w.current)["max"], 5.), error(r.value(w.current, "end"), .5),
+    return finite_max(error(r.peak(w.current)["max"], 5.), error(r.value(w.current, "end"), .5),
                error(r.power("d"), .5*12**2/1e6), r.balance()["rel"]), 1e-11
 
 
@@ -164,7 +165,7 @@ def test_periodic_saturating_winding():
     sim = P.Simulator(c, period, {**g, **w.controls.initial}, steps=64, tol_event=1e-18)
     w.controls.attach(sim)
     r = sim.steady_state(tol=1e-11, n_init=6, max_iter=20)
-    return max(error(r.value(w.current, "start"), -peak), error(r.peak(w.current)["max"], peak),
+    return finite_max(error(r.value(w.current, "start"), -peak), error(r.peak(w.current)["max"], peak),
                error(r.power("copper"), p), r.balance()["rel"]), 1e-10
 
 
@@ -185,7 +186,7 @@ def test_general_reversible_slopes():
     ref = np.sign(linkage)*np.select([f < 2, f < 7], [f/2, 1+(f-2)/5], default=2+(f-7)/3)
     final = 2+(11.5-7)/3
     work = 1+5*(4-1)/2+3*(final**2-4)/2
-    return max(error(i, ref), error(r.stored_energy()-winding.bias_energy, work),
+    return finite_max(error(i, ref), error(r.stored_energy()-winding.bias_energy, work),
                error(r.value("L.i", "end"), final)), 1e-10
 
 
@@ -209,7 +210,7 @@ def test_hysteresis_loop_area():
         r = sim.transient(period, nsamp=101)
         t, coercive = r.samples("sense.i - mag.i")
         expected = np.where(t < period/2, .2, -.2)
-        worst = max(worst, error(coercive, expected), error(r.energy(loss), target),
+        worst = finite_max(worst, error(coercive, expected), error(r.energy(loss), target),
                     error(r.integral_prod("v(port)", "sense.i"), target))
     return worst, 1e-10
 
@@ -231,7 +232,7 @@ def test_transformer_remanent_inrush():
         r = sim.transient(20e-6)
         final = residual + 80e-6
         peak = (final/80e-6 if final <= 80e-6 else 1+(final-80e-6)/8e-6)+.25
-        worst = max(worst, error(-r.value("v.i", "end"), peak), error(r.avg("v(s)"), -2.4),
+        worst = finite_max(worst, error(-r.value("v.i", "end"), peak), error(r.avg("v(s)"), -2.4),
                     error(r.energy(xf.core_loss), .25*4*20e-6))
     return worst, 1e-10
 
@@ -267,11 +268,11 @@ def test_multiwinding_impedances():
                         eq -= m[port, s] @ np.linalg.solve(m[np.ix_(s, s)], m[s, port])
                     else:
                         for k in rest:
-                            worst = max(worst, error(r.v(pins[k][0]), m[k, port]/eq))
+                            worst = finite_max(worst, error(r.v(pins[k][0]), m[k, port]/eq))
                     z = 2j*np.pi*f*eq
-                    worst = max(worst, error(r.zin("drive"), z, abs(z)))
+                    worst = finite_max(worst, error(r.zin("drive"), z, abs(z)))
     p = cantilever_parameters(m)
-    return max(worst, error(p.turns, [1., -1.7, .65]), error(p.magnetizing, 300e-6),
+    return finite_max(worst, error(p.turns, [1., -1.7, .65]), error(p.magnetizing, 300e-6),
                error([v for i, j, v in p.leakage_links], np.array([18, 24, 50])*1e-6)), 1e-12
 
 
@@ -294,7 +295,7 @@ def test_leakage_magnetizing_transformer():
         f = 50e3
         r = P.ac_analysis(c, f, {"drive": 1})
         eq = leak[0] + (1/(1/lm + 4/leak[1]) if short else lm)
-        worst = max(worst, error(r.zin("drive"), 2j*np.pi*f*eq))
+        worst = finite_max(worst, error(r.zin("drive"), 2j*np.pi*f*eq))
     return worst, 1e-12
 
 
@@ -318,7 +319,7 @@ def test_coupled_initial_flux_and_energy():
         assert not r.info["start_jumps"]
         actual = [-r.value(n+".i", "end") for n in "abc"]
         energies = [r.stored_energy(which=side) for side in ("start", "end")]
-        worst = max(worst, error(actual, final), error(energies, target), r.balance()["rel"])
+        worst = finite_max(worst, error(actual, final), error(energies, target), r.balance()["rel"])
     return worst, 1e-12
 
 
@@ -371,8 +372,8 @@ def test_winding_measurement_fit():
     noisy = fit_winding_matrix(diag[:2], [(0,1,.18*diag[0],-1),(1,0,.22*diag[1],-1)])
     predicted = (1/.18+1/.22)/(1/.18**2+1/.22**2)
     err = predicted/np.array([.18,.22])-1
-    return max(error(fit.matrix,matrix), error(ac.zin("v"),z,abs(z)), fit.max_relative,
-               error(noisy.max_relative,max(abs(err))), error(noisy.rms_relative,np.sqrt(np.mean(err**2)))), 1e-12
+    return finite_max(error(fit.matrix,matrix), error(ac.zin("v"),z,abs(z)), fit.max_relative,
+               error(noisy.max_relative,finite_max(abs(err))), error(noisy.rms_relative,np.sqrt(np.mean(err**2)))), 1e-12
 
 
 def test_sparse_multiwinding_ports():
@@ -407,7 +408,7 @@ def test_sparse_multiwinding_ports():
                 col = np.linalg.solve(h/(2j*np.pi*hz)+np.diag(g), np.eye(size)[i])
                 z = n[i]**2*col[i]
                 voltages = n*col/(n[i]*col[i])
-                worst = max(worst,error(ac.zin("source")[k],z),
+                worst = finite_max(worst,error(ac.zin("source")[k],z),
                             error([ac.v(p)[k] for p,_ in pins],voltages))
     return worst, 1e-11
 

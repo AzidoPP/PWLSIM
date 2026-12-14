@@ -8,6 +8,7 @@ has no derivative (the two sides differ and the side held depends on the history
 refused with RestingPairError naming the element and the breakpoint.
 """
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from scipy.optimize import brentq
 from pwlx.smallsignal import RestingPairError, Source, floquet, linearize
@@ -53,8 +54,8 @@ def _compare(model, pieces_by_output, period, freqs):
     worst = 0.
     for i, pieces in enumerate(pieces_by_output):
         ref = closed_harmonics(pieces, period, freqs)
-        scale = max(max(abs(ref[k]).max() for k in ORDERS), 1.)
-        worst = max(worst, max(abs(actual[k][:, i, 0]-ref[k]).max() for k in ORDERS)/scale)
+        scale = finite_max(finite_max(abs(ref[k]).max() for k in ORDERS), 1.)
+        worst = finite_max(worst, finite_max(abs(actual[k][:, i, 0]-ref[k]).max() for k in ORDERS)/scale)
     return worst
 
 
@@ -91,7 +92,7 @@ def control_region(u0, slope, intercept, low, high, element):
     v0 = v_on*(1-e1)*e2/(1-e1*e2)
     v1 = v_on+(v0-v_on)*e1
     u_range = (u0-KFB*v1, u0-KFB*v0)
-    assert low < min(u_range) and max(u_range) < high, ("orbit leaves the segment", u_range)
+    assert low < min(u_range) and finite_max(u_range) < high, ("orbit leaves the segment", u_range)
     sim, orbit = control_loop(u0, element)
     model = linearize(orbit, {"ref": Source("Vr")}, {"v": "C.v", "y": "lim.y0"})
     on, off = (DUTY*T, a_on, slope/tau), ((1-DUTY)*T, a_off, 0.)
@@ -99,7 +100,7 @@ def control_region(u0, slope, intercept, low, high, element):
     pieces_y = [(*on, -slope*KFB, slope), (*off, -slope*KFB, slope)]
     errors = (abs(orbit.x0[0]/v0-1), abs(floquet(orbit).multipliers[0]/(e1*e2)-1),
               _compare(model, [pieces_v, pieces_y], T, FREQS))
-    return max(errors)
+    return finite_max(errors)
 
 
 def test_limiter_regions():
@@ -113,7 +114,7 @@ def test_limiter_regions():
     worst, detail = 0., []
     for label, u0, slope, intercept, low, high, element in cases:
         e = control_region(u0, slope, intercept, low, high, element)
-        worst = max(worst, e)
+        worst = finite_max(worst, e)
         detail.append(f"{label}={e:.2g}")
     return worst, CLOSED_FORM_RTOL, " ".join(detail)
 
@@ -147,7 +148,7 @@ def test_limiter_crossing():
     assert crossings == 2, orbit.events
     errors = (abs(orbit.x0[0]/v0-1), abs(floquet(orbit).multipliers[0]/multiplier-1),
               _compare(model, [pieces_v, pieces_y], T, FREQS))
-    return max(errors), CLOSED_FORM_RTOL, "orbit=%.2g multiplier=%.2g transfer=%.2g" % errors
+    return finite_max(errors), CLOSED_FORM_RTOL, "orbit=%.2g multiplier=%.2g transfer=%.2g" % errors
 
 
 # ------------------------------------------------------------------------------------------------- PWL load
@@ -190,8 +191,8 @@ def test_pwl_load_regions():
         on, off = (T/2, a, 1/(R*cap)), (T/2, a, 0.)
         errors = (abs(orbit.x0[0]/v0-1), abs(floquet(orbit).multipliers[0]/(e*e)-1),
                   _compare(model, [[(*on, 1., 0.), (*off, 1., 0.)], [(*on, g, 0.), (*off, g, 0.)]], T, FREQS))
-        worst = max(worst, *errors)
-        detail.append(f"{label}={max(errors):.2g}")
+        worst = finite_max(worst, *errors)
+        detail.append(f"{label}={finite_max(errors):.2g}")
     return worst, CLOSED_FORM_RTOL, " ".join(detail)
 
 
@@ -231,7 +232,7 @@ def test_pwl_load_crossing():
     assert crossings == 2, orbit.events
     errors = (abs(orbit.x0[0]/v0-1), abs(floquet(orbit).multipliers[0]/multiplier-1),
               _compare(model, [pieces_v, pieces_i], T, FREQS))
-    return max(errors), CLOSED_FORM_RTOL, "orbit=%.2g multiplier=%.2g transfer=%.2g" % errors
+    return finite_max(errors), CLOSED_FORM_RTOL, "orbit=%.2g multiplier=%.2g transfer=%.2g" % errors
 
 
 # ---------------------------------------------------------------------------------------- PWL inductor
@@ -259,8 +260,8 @@ def test_flux_inductor_regions():
         pieces = [(period/2, a, 1/ind, 1., 0.), (period/2, a, 0., 1., 0.)]
         errors = (abs(orbit.value("L.i", "start")/i0-1), abs(floquet(orbit).multipliers[0]/(e*e)-1),
                   _compare(model, [pieces], period, freqs))
-        worst = max(worst, *errors)
-        detail.append(f"{label}={max(errors):.2g}")
+        worst = finite_max(worst, *errors)
+        detail.append(f"{label}={finite_max(errors):.2g}")
     return worst, CLOSED_FORM_RTOL, " ".join(detail)
 
 
@@ -286,14 +287,14 @@ def test_breakpoint_refused():
     worst, held = 0., []
     for limit in (.2, 1.):
         sim, orbit = control_loop(limit, ("limiter", .2, 1.), kfb=0.)
-        worst = max(worst, abs(floquet(orbit).multipliers[0]/np.exp(-T/(R*CAP))-1))
+        worst = finite_max(worst, abs(floquet(orbit).multipliers[0]/np.exp(-T/(R*CAP))-1))
         _refused(orbit, {"ref": Source("Vr")}, {"v": "C.v"}, "lim", limit)
         ramp = sim.net.nsw + [e.name for e in sim.net.d_el].index("lim.m.d%d" % (1 if limit == .2 else 2))
         key = list(orbit.key_start)
         key[ramp] = 1 - key[ramp]
         other = sim.steady_state(x0=orbit.x0, key0=tuple(key), tol=1e-12)
         assert other.key_start[ramp] != orbit.key_start[ramp], "the warm start did not hold the other side"
-        worst = max(worst, abs(other.x0[0]/orbit.x0[0]-1))
+        worst = finite_max(worst, abs(other.x0[0]/orbit.x0[0]-1))
         _refused(other, {"ref": Source("Vr")}, {"v": "C.v"}, "lim", limit)
         held.append(f"{limit:g}:{orbit.key_start[ramp]}/{other.key_start[ramp]}")
     c = P.Circuit()
@@ -306,7 +307,7 @@ def test_breakpoint_refused():
     c.C("C", "a", "0", CAP)
     sim = P.Simulator(c, T, P.pwm(T, DUTY, hi="hi", lo="lo"))
     orbit = sim.steady_state(tol=1e-12)
-    worst = max(worst, abs(orbit.value("v(nb)", "start")-LOAD_V[1]))
+    worst = finite_max(worst, abs(orbit.value("v(nb)", "start")-LOAD_V[1]))
     text = _refused(orbit, {"bias": Source("Ib")}, {"v": "C.v"}, "Rb", LOAD_V[1])
     return worst, CLOSED_FORM_RTOL, "held cold/warm " + " ".join(held), "|", text[:160]
 

@@ -1,5 +1,6 @@
 """Independent harmonic transfer formulas for clocked and state-triggered switching."""
 
+from tests.support.numeric import finite_max
 from ._support import np, relative, run
 from ._converters import C, DUTY, L, T, VG, converter, reference
 from pwlx.smallsignal.examples.peak_current import current_mode
@@ -23,9 +24,9 @@ def test_buck_harmonics():
         mixer = DUTY * np.sinc(k * DUTY) * np.exp(-1j*np.pi*k*DUTY)
         edge = VG * np.exp(-2j*np.pi*k*DUTY)
         expected = np.array([mixer, edge])
-        worst = max(worst, relative(got[:, 1], expected),
-                    max(abs(got[:, 0, 0] / (lpf*mixer) - 1)),
-                    max(abs(got[:, 0, 1] / (lpf*edge) - 1)))
+        worst = finite_max(worst, relative(got[:, 1], expected),
+                    finite_max(abs(got[:, 0, 0] / (lpf*mixer) - 1)),
+                    finite_max(abs(got[:, 0, 1] / (lpf*edge) - 1)))
     return worst, 1e-9
 
 
@@ -39,7 +40,7 @@ def test_exact_held_lift():
             orbit = converter(kind, load, dcm=dcm).steady_state(x0=x, n_init=0, tol=1e-11)
             model = linearize(orbit, {"duty": Edge(DUTY, T), "line": Source("Vg")},
                               {"i": "L.i", "v": "C.v"}).sampled()
-            worst = max(worst, relative(model.A, a), relative(model.B[:, 0], b[:, 0]),
+            worst = finite_max(worst, relative(model.A, a), relative(model.B[:, 0], b[:, 0]),
                         relative(model.B[:, 1], b[:, 1]))
     return worst, 1e-9
 
@@ -62,9 +63,9 @@ def test_current_half_clock():
         for k, h in model.sidebands(ft/T, [-1, 0, 2]).items():
             expected = (beta*(z-1) * np.exp(-2j*np.pi*k*duty)
                         / ((z-lam)*2j*np.pi*(ft+k)))
-            worst = max(worst, max(abs(h[:, 0, 0]/expected-1)))
+            worst = finite_max(worst, finite_max(abs(h[:, 0, 0]/expected-1)))
         q = 1/(np.pi*(mc*(1-duty)-.5))
-        worst = max(worst, abs(abs(model.response(.5/T)[0, 0])/q-1))
+        worst = finite_max(worst, abs(abs(model.response(.5/T)[0, 0])/q-1))
     return worst, 1e-9
 
 

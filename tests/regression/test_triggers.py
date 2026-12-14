@@ -23,6 +23,7 @@ T3  self-oscillating current-fed parallel-resonant push-pull (choke, centre-tapp
     up to one step, first order and not monotone in the step); replayed by the engine at ngspice's own switching
     instants, the difference (ngspice's integration error) falls at Gear 2's order (t3_replay).
 """
+from tests.support.numeric import finite_max
 import os
 import math
 import time
@@ -304,7 +305,7 @@ def t3_replay(q, t, ng, div):
     x0['Cr.v'] = float(vcr[0])
     r = sim.transient(t[-1], t0=t[0], x0=x0, record=True, nsamp=20)
     x1 = r.state('end')
-    st = max(abs(x1[nm] - (ng[nm][-1] if nm != 'Cr.v' else vcr[-1])) /
+    st = finite_max(abs(x1[nm] - (ng[nm][-1] if nm != 'Cr.v' else vcr[-1])) /
              np.max(np.abs(ng[nm] if nm != 'Cr.v' else vcr)) for nm in list(x0))
     iin = abs(np.trapz(ng['Lin.i'], t) / span / r.avg('Lin.i') - 1)
     prl = abs(np.trapz(ng['v(s1)'] ** 2, t) / span / q['RL'] / r.power('RL') - 1)

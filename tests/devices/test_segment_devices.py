@@ -1,5 +1,6 @@
 """Segment devices of the registry (pwlr, pwlmap, limiter, ratelimiter, clampint, lq, nmos_sat / pmos_sat, njfet /
 pjfet): closed forms on both backends, the core API and the netlist X card giving the same numbers."""
+from tests.support.numeric import finite_max
 import warnings
 
 import numpy as np
@@ -29,13 +30,13 @@ def test_mosfet_saturation_region():
     worst = 0.
     for be in BACKENDS:
         v, i = _sweep(be, "nmos_sat", dict(ron=.1, vth=2., gm=1.), 5.)
-        worst = max(worst, error(i, np.clip(v / .1, -3., 3.), 3.))
+        worst = finite_max(worst, error(i, np.clip(v / .1, -3., 3.), 3.))
         v, i = _sweep(be, "pmos_sat", dict(ron=.1, vth=2., gm=1.), -5.)
-        worst = max(worst, error(i, np.clip(v / .1, -3., 3.), 3.))
+        worst = finite_max(worst, error(i, np.clip(v / .1, -3., 3.), 3.))
         v, i = _sweep(be, "nmos_sat", dict(ron=.1, vth=2., gm=1.), 1.)
-        worst = max(worst, error(i, 0. * v, 3.))
+        worst = finite_max(worst, error(i, 0. * v, 3.))
         v, i = _sweep(be, "nmos_sat", dict(ron=.1, vth=2., gm=1., imax=1.5), 5.)
-        worst = max(worst, error(i, np.clip(v / .1, -1.5, 1.5), 3.))
+        worst = finite_max(worst, error(i, np.clip(v / .1, -1.5, 1.5), 3.))
     return worst, 1e-13
 
 
@@ -46,7 +47,7 @@ def test_jfet_pinch_off():
     for be in BACKENDS:
         for vgs, isat in ((-1., .5), (-3., 0.), (0., 1.), (.5, 1.)):
             v, i = _sweep(be, "njfet", dict(ron=1., vp=-2., idss=1.), vgs)
-            worst = max(worst, error(i, np.clip(v, -isat, isat), 1.))
+            worst = finite_max(worst, error(i, np.clip(v, -isat, isat), 1.))
     return worst, 1e-13
 
 
@@ -81,5 +82,5 @@ def test_segment_cards_and_core_api():
             build(c)
             b = P.Simulator(c, stop, {}).transient(stop, nsamp=64)
             ya, yb = a.samples(probe)[1], b.samples(probe)[1]
-            worst = max(worst, error(ya, yb, max(1., float(np.max(np.abs(yb))))))
+            worst = finite_max(worst, error(ya, yb, finite_max(1., float(np.max(np.abs(yb))))))
     return worst, 1e-12

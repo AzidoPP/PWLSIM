@@ -1,5 +1,6 @@
 """Charge and flux at ideal source constraints, including derivative readout and moving guards."""
 
+from tests.support.numeric import finite_max
 from ._support import np, relative, run
 from pwlx.smallsignal import Source, Threshold, floquet, linearize
 from pwlx.smallsignal.examples.peak_current import current_mode
@@ -21,8 +22,8 @@ def test_dependent_parallel_storage():
     projection = np.array([[c1, c2], [c1, c2]])/(c1+c2)
     a = np.exp(-period/(r*(c1+c2)))*projection
     f = np.array([0., 1200., 5000.])
-    return max(relative(h.A, a), relative(h.C, projection[:1]), relative(floquet(orbit).matrix, a),
-               max(abs(model.transfer("g", "v", f)*(1+2j*np.pi*f*r*(c1+c2))-1))), 1e-11
+    return finite_max(relative(h.A, a), relative(h.C, projection[:1]), relative(floquet(orbit).matrix, a),
+               finite_max(abs(model.transfer("g", "v", f)*(1+2j*np.pi*f*r*(c1+c2))-1))), 1e-11
 
 
 def test_source_rate_and_step_impulse():
@@ -40,22 +41,22 @@ def test_source_rate_and_step_impulse():
     model = linearize(orbit, {"v": Source("Vs"), "i": Source("Is")},
                       {"i": "C.i", "v": "v(a)", "source": "Vs.i"})
     h = model.sampled()
-    worst = max(relative(h.state_feedthrough, np.eye(2)), relative(h.clock_impulse, [[cap, 0], [0, ind], [-cap, 0]]))
+    worst = finite_max(relative(h.state_feedthrough, np.eye(2)), relative(h.clock_impulse, [[cap, 0], [0, ind], [-cap, 0]]))
     f = np.array([14., 500., .5/period, 1.21/period])
     s = 2j*np.pi*f
     for k in (-1, 0, 2):
         ohms = res+s*ind
         sinus = model.response(f, sideband=k)
         if k == 0:
-            worst = max(worst, max(abs(sinus[:, 0, 0]/(s*cap)-1)), max(abs(sinus[:, 1, 1]/ohms-1)))
+            worst = finite_max(worst, finite_max(abs(sinus[:, 0, 0]/(s*cap)-1)), finite_max(abs(sinus[:, 1, 1]/ohms-1)))
         else:
-            worst = max(worst, max(abs(sinus[:, 0, 0]/(s*cap))),
-                        max(abs(sinus[:, 1, 1]/ohms)))
+            worst = finite_max(worst, finite_max(abs(sinus[:, 0, 0]/(s*cap))),
+                        finite_max(abs(sinus[:, 1, 1]/ohms)))
         sk = s+2j*np.pi*k/period
         rate = -np.expm1(-s*period)/period
         held = model.response(f, sideband=k, hold=True)
-        worst = max(worst, max(abs(held[:, 0, 0]/(cap*rate)-1)),
-                    max(abs(held[:, 1, 1]/((ind+res/sk)*rate)-1)), max(abs(held[:, 2, 0]/(-cap*rate)-1)))
+        worst = finite_max(worst, finite_max(abs(held[:, 0, 0]/(cap*rate)-1)),
+                    finite_max(abs(held[:, 1, 1]/((ind+res/sk)*rate)-1)), finite_max(abs(held[:, 2, 0]/(-cap*rate)-1)))
     return worst, 1e-10
 
 
@@ -76,7 +77,7 @@ def test_divider_storage_constraint():
     z1, z2 = r1/(1+s*r1*c1), r2/(1+s*r2*c2)
     actual = model.response(f)[:, :, 0]
     held = model.sampled()
-    return max(max(abs(actual[:, 0]/(z2/(z1+z2))-1)), max(abs(actual[:, 1]*(-(z1+z2))-1)),
+    return finite_max(finite_max(abs(actual[:, 0]/(z2/(z1+z2))-1)), finite_max(abs(actual[:, 1]*(-(z1+z2))-1)),
                relative(held.state_feedthrough[:, 0], np.array([c2, c1])/(c1+c2))), 1e-10
 
 
@@ -101,7 +102,7 @@ def test_derivative_sensed_by_comparator():
         sk = 2j*np.pi*(ft+k)/s.T
         hi = (1-lam)*(z-1)*np.exp(-2j*np.pi*k*duty)/((z-lam)*sk*s.T)
         y = np.column_stack([hi, 18e-6*sk*hi])
-        worst = max(worst, np.max(abs(h[:, :, 1]/y-1)),
+        worst = finite_max(worst, np.max(abs(h[:, :, 1]/y-1)),
                     np.max(abs(h[:, :, 0]/(y*(2j*np.pi*ft/s.T*cap)[:, None])-1)))
     try:
         model.response(.1/s.T, hold=True)

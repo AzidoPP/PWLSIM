@@ -1,5 +1,6 @@
 """Frequency-control reversal at the maximum rectified output of a series-resonant converter."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from scipy.linalg import expm
 from scipy.optimize import brentq
@@ -45,7 +46,7 @@ def test_series_resonant_control_reversal():
         ref, derivative = mean_and_slope(f, load)
         orbit, model = example(f, load=load, magnetizing=None)
         gain = model.transfer("frequency", "dc", 0.).real
-        worst = max(worst, abs(orbit.avg("Load.v")/ref-1), abs(gain-derivative)*fr/12)
+        worst = finite_max(worst, abs(orbit.avg("Load.v")/ref-1), abs(gain-derivative)*fr/12)
         if f != peak:
             assert np.sign(gain) == np.sign(derivative)
     return worst, 1e-9, f"maximum at {peak:.5f} Hz, LC resonance {fr:.5f} Hz"

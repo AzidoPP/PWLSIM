@@ -13,6 +13,7 @@ and nothing is held (whether or not the gate schedule closes it).
 usage: python -B -m tests.core.test_conserved_quantity"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import os
 import sys
 
@@ -139,7 +140,7 @@ def test_orbit_conserved():
         d_tr = float(np.max(np.abs(np.asarray(tr.x1, float) - xs[(be, 'direct')]) / np.abs(xs[(be, 'direct')])))
         assert d_tr <= 1e-6, '%s: orbit %r, transient end %r' % (be, xs[(be, 'direct')], tr.x1)
     ref = xs[('python', 'direct')]
-    d = max(float(np.max(np.abs(v - ref) / np.maximum(np.abs(ref), 1e-3))) for v in xs.values())
+    d = finite_max(float(np.max(np.abs(v - ref) / np.maximum(np.abs(ref), 1e-3))) for v in xs.values())
     assert d <= 1e-9, xs
     print('[PASS] ideal ground switch never closed: the default call (both start modes) and route newton with the '
           'settled start hold the charge of m at %.6g (both backends agree to %.1e, the 300-period transient ends on '

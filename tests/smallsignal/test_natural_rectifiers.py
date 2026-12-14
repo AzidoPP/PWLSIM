@@ -1,5 +1,6 @@
 """Natural diode commutation with ideal transistor switches, leakage and charge storage."""
 
+from tests.support.numeric import finite_max
 from ._support import np, relative, run
 from ._converters import C, DUTY, L, T, VG, converter, fields, reference
 from pwlx.smallsignal import Edge, Source, floquet, linearize
@@ -30,7 +31,7 @@ def diode_map(kind, load, rd, dcm, ron=0.):
             return np.r_[end[:2]-x[:2], at_zero[0]]
         fit = least_squares(residual, [*xi, .21], bounds=([-np.inf, 0., 0.], [np.inf, np.inf, 1-DUTY]),
                             xtol=1e-14, ftol=1e-14, gtol=1e-14)
-        assert max(abs(residual(fit.x))) < 1e-10
+        assert finite_max(abs(residual(fit.x))) < 1e-10
         x, free = fit.x[:2], fit.x[2]
         tail = (expm(idle*(1-DUTY-free)*T) @ expm(off*free*T))[:2, :2]
     else:
@@ -59,7 +60,7 @@ def test_three_natural_diode_cells():
                 count = sum(kind == "diode off (i=0)" for e in orbit.events for kind, name in e["triggered"])
                 assert count == int(dcm)
                 held = linearize(orbit, {"d": Edge(DUTY, T), "g": Source("Vg")}, {"v": "C.v"}).sampled()
-                worst = max(worst, relative(orbit.x0, x), relative(held.A, a),
+                worst = finite_max(worst, relative(orbit.x0, x), relative(held.A, a),
                             relative(held.B[:, 0], b[:, 0]), relative(held.B[:, 1], b[:, 1]))
     return worst, 1e-9
 
@@ -80,7 +81,7 @@ def test_recorded_orbit_closure():
             else:
                 raise AssertionError("a nonclosed recorded trajectory cannot define a Floquet response")
         return 0., 0., f"reported Newton={orbit.info['residual']:.3g}, recorded={orbit.info['period_residual']:.4g}"
-    return max(relative(orbit.x0, x), relative(floquet(orbit).matrix, a)), 1e-9
+    return finite_max(relative(orbit.x0, x), relative(floquet(orbit).matrix, a)), 1e-9
 
 
 def test_diode_reverse_recovery():
@@ -105,7 +106,7 @@ def test_diode_reverse_recovery():
     tr = tau*np.log1p(charge/(ir*tau))
     edge = duty*period+tr
     logged, = [e["t"] for e in orbit.events if ("diode off (q=0)", "D") in e["triggered"]]
-    worst = max(abs(logged/edge-1), floquet(orbit).spectral_radius)
+    worst = finite_max(abs(logged/edge-1), floquet(orbit).spectral_radius)
     s = 2j*np.pi*np.array([0., .09, .49, 1.37])/period
     time = np.exp(-tr/tau+s*duty*period)*(-np.expm1(-(s+1/tau)*duty*period))/(r*ir*(s+1/tau))
     for k, h in model.sidebands(s.imag/(2*np.pi), [-2, 0, 1]).items():
@@ -113,7 +114,7 @@ def test_diode_reverse_recovery():
         window = duty*np.sinc(k*duty)*np.exp(-1j*np.pi*k*duty)
         current = window/r + (-ir-vn/(rd+r))*weight
         voltage = (vf-vn*rd/(rd+r))*weight
-        worst = max(worst, relative(h[:, 0, 0], current), relative(h[:, 1, 0], voltage))
+        worst = finite_max(worst, relative(h[:, 0, 0], current), relative(h[:, 1, 0], voltage))
     return worst, 1e-9
 
 

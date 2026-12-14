@@ -4,20 +4,21 @@ switched / segment / mode elements, the refusals, and the state-space realisatio
 The AC is one Python analysis over the compiled network that both backends run (the C++ core receives the same
 compiled matrices); the backend enters through the operating point, which is found by a run on each backend.
 References: closed forms or nodal equations written out by hand here, never the engine's matrices."""
+from tests.support.numeric import available_backends, finite_max
 import math
 import warnings
 
 import numpy as np
 import pwlsim as P
 
-BACKENDS = ('python', 'cpp') if P.cpp_available() else ('python',)
+BACKENDS = available_backends()
 F = np.geomspace(3.0, 3e5, 31)
 S = 2j * np.pi * F
 
 
 def close(name, got, want, rtol=1e-12):
     got, want = np.asarray(got, complex), np.asarray(want, complex)
-    err = float(np.max(np.abs(got - want)) / max(np.max(np.abs(want)), 1e-300))
+    err = float(np.max(np.abs(got - want)) / finite_max(np.max(np.abs(want)), 1e-300))
     assert err <= rtol, '%s: relative error %.3e > %.1e' % (name, err, rtol)
     return err
 
@@ -93,7 +94,7 @@ def test_mfb_finite_gain():
                           [-1 / R3, 1 / R3 + s * C2 * (1 + A)]])
             vx, vn = np.linalg.solve(M, [1 / R1, 0.0])
             want.append(-A * vn)
-        worst = max(worst, close('mfb A=%g' % A, got, want, 1e-11))
+        worst = finite_max(worst, close('mfb A=%g' % A, got, want, 1e-11))
     ideal = -(R2 / R1) / (S**2 * R2 * R3 * C1 * C2 + S * C2 * (R2 + R3 + R2 * R3 / R1) + 1)
     close('mfb ideal limit', got, ideal, 1e-10)
     print('PASS multiple-feedback filter, finite-gain opamp: %.1e' % worst)
@@ -271,7 +272,7 @@ def test_poles_and_scales():
         c.R('R2', 'b', '0', Rb)
         f = np.array([0.0, 1 / (2 * math.pi * Rb * 4e-6), 1.0, 1e3])
         s = 2j * np.pi * f
-        worst = max(worst, close('bleeders %g' % Rb, P.ac_analysis(c, f, drive={'E': 1.0}).v('b'),
+        worst = finite_max(worst, close('bleeders %g' % Rb, P.ac_analysis(c, f, drive={'E': 1.0}).v('b'),
                                  (1 / Rb + s * 1e-6) / (2 / Rb + s * 4e-6), 1e-14))
     c = P.Circuit()
     c.V('E', 'a', '0', 0.0)
@@ -293,7 +294,7 @@ def test_element_paths():
     c.R('Ra', 'a', '0', 1.0)
     c.G('G1', 'o', '0', ('a', '0', 3e-3))
     c.R('Ro', 'o', '0', 2e3)
-    worst = max(worst, close('vccs', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), np.full(len(F), -6.0)))
+    worst = finite_max(worst, close('vccs', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), np.full(len(F), -6.0)))
     c = P.Circuit()
     c.V('E', 'a', '0', 0.0)
     c.XF('X', [('a', '0', 1.0), ('c', '0', 2.0), ('d', '0', -3.0)])
@@ -301,20 +302,20 @@ def test_element_paths():
     c.R('Rd', 'd', '0', 9.0)
     r = P.ac_analysis(c, [1.0], drive={'E': 1.0})
     ic, idd = -2.0 / 4.0, 3.0 / 9.0                      # winding currents into their first node
-    worst = max(worst, close('xf w1', r.value('X.w1.i'), [ic]), close('xf w2', r.value('X.w2.i'), [idd]),
+    worst = finite_max(worst, close('xf w1', r.value('X.w1.i'), [ic]), close('xf w2', r.value('X.w2.i'), [idd]),
                 close('xf w0', r.value('X.w0.i'), [-(2.0 * ic - 3.0 * idd)]), close('xf v2', r.v('d'), [-3.0]))
     c = P.Circuit()
     c.V('E', 'a', '0', 0.0)
     c.SW('S', 'a', 'o', 1.0, 3e3)
     c.R('Ro', 'o', '0', 1e3)
-    worst = max(worst, close('switch off', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), np.full(len(F), 0.25)))
+    worst = finite_max(worst, close('switch off', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), np.full(len(F), 0.25)))
     tau = 1e-4
     c = P.Circuit()
     c.V('E', 'a', '0', 0.0)
     c.D('D', 'a', 'o', vf=0.6, ron=0.5, roff=1e9, tau=tau)
     c.R('Ro', 'o', '0', 9.5)
     r = P.ac_analysis(c, F, drive={'E': 1.0}, states={'D': 1})
-    worst = max(worst, close('diode charge', r.state('D.q'), 0.1 * tau / (1 + S * tau)))
+    worst = finite_max(worst, close('diode charge', r.state('D.q'), 0.1 * tau / (1 + S * tau)))
     k = 1 - 1e-9
     Ls = np.array([1e-3, 2e-3, 0.5e-3])
     Lm = np.sqrt(np.outer(Ls, Ls)) * np.where(np.eye(3) > 0, 1.0, k)
@@ -331,22 +332,22 @@ def test_element_paths():
         # winding currents i (into the first node): v = s Lm i; v1 = -7 i1, v2 = -3 i2, v0 = 1
         M = s * Lm + np.diag([0.0, 7.0, 3.0])
         want.append(np.linalg.solve(M, [1.0, 0.0, 0.0])[1])
-    worst = max(worst, close('three windings k -> 1', r.i('L1'), want, 1e-6))
+    worst = finite_max(worst, close('three windings k -> 1', r.i('L1'), want, 1e-6))
     c = P.Circuit()
     c.I('J', '0', 'a', 0.0)
     c.L('L1', 'a', 'b', 1e-3)
     c.L('L2', 'b', '0', 3e-3)
-    worst = max(worst, close('inductor cut-set', P.ac_analysis(c, F, drive={'J': 1.0}).v('a'), S * 4e-3))
+    worst = finite_max(worst, close('inductor cut-set', P.ac_analysis(c, F, drive={'J': 1.0}).v('a'), S * 4e-3))
     c = P.Circuit()
     c.V('E', 'a', '0', P.Sine(2.0, 50.0))
     c.R('R', 'a', 'o', 1e3)
     c.C('C', 'o', '0', 1e-7)
-    worst = max(worst, close('time-varying source', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), 1 / (1 + S * 1e-4)))
+    worst = finite_max(worst, close('time-varying source', P.ac_analysis(c, F, drive={'E': 1.0}).v('o'), 1 / (1 + S * 1e-4)))
     c = P.Circuit()
     c.XF('X', [('a', 'b', 1.0), ('c', '0', 4.0)])
     c.R('Rl', 'c', '0', 8.0)
     r = P.ac_analysis(c, [0.0, 1.0], drive={('a', 'b'): 1.0})
-    worst = max(worst, close('floating primary at f = 0', r.zin('Vac0'), [0.5, 0.5]))
+    worst = finite_max(worst, close('floating primary at f = 0', r.zin('Vac0'), [0.5, 0.5]))
     print('PASS element paths (VCCS, 3-winding XF, switch off, diode charge, k -> 1, cut-set, source law, floating '
           'at f = 0): %.1e' % worst)
 
@@ -427,7 +428,7 @@ def test_operating_point_both_backends():
         Z = 1 / (S * 10e-6 + 1 / 20.0 + 1 / 51.0)
         Zb = 10.0 + S * 1e-3 + Z
         Ho = (1 / 0.1) / (1 / 0.1 + 1 / 100.0 + 1 / Zb) * Z / Zb
-        worst = max(worst, close('op point v(o) [%s]' % be, r.v('o'), Ho))
+        worst = finite_max(worst, close('op point v(o) [%s]' % be, r.v('o'), Ho))
         close('op point E1 [%s]' % be, r.v('e'), 2 * Ho)
         close('op point TF readout [%s]' % be, r.v('t'), Ho / (1 + S * 1e-4))
         view = res.piece_configuration(res.pieces[-1])
@@ -438,7 +439,7 @@ def test_operating_point_both_backends():
             row = coef @ view.Y
             Hs = np.array([row[:n] @ np.linalg.solve(s * np.eye(n) - view.A, view.M[:n, n + u]) + row[n + u]
                            for s in S])
-            worst = max(worst, close('state space %s [%s]' % (out, be), r.value(out), Hs, 1e-11))
+            worst = finite_max(worst, close('state space %s [%s]' % (out, be), r.value(out), Hs, 1e-11))
     assert len(set(keys)) == 1, keys
     print('PASS operating point on %s: AC = state-space realisation, closed form: %.1e' % ('/'.join(BACKENDS), worst))
 

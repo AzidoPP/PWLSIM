@@ -19,6 +19,7 @@ refusals        named PWLError: a limiter whose image the node map does not dete
 """
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import os
 import sys
 import warnings
@@ -85,9 +86,9 @@ def odd_segments(be):
         _, yf = full.samples(expr)
         _, yh = half.samples(expr)
         scale = float(np.max(np.abs(yf)))
-        worst = max(worst, float(np.max(np.abs(yh - yf))) / scale)
+        worst = finite_max(worst, float(np.max(np.abs(yh - yf))) / scale)
     scales = np.array([np.max(np.abs(full.samples(s)[1])) for s in sim.state_names])
-    worst = max(worst, float(np.max(np.abs(half.x0 - full.x0) / scales)),
+    worst = finite_max(worst, float(np.max(np.abs(half.x0 - full.x0) / scales)),
                 half.info['symmetry_residual'], half.info['symmetry_error'])
     assert worst <= SAME_ORBIT_RTOL, (be, worst)
     print('[PASS] %s: odd limiter and PWLR under the half-period map: ramps exchanged and complemented, symmetric '
@@ -130,7 +131,7 @@ def main():
         halves[be] = odd_segments(be)
         refusals(be)
     scale = np.max(np.abs(np.vstack([halves['python'].samples(s)[1] for s in WAVES])))
-    e = max(float(np.max(np.abs(halves['cpp'].samples(s)[1] - halves['python'].samples(s)[1]))) for s in WAVES)
+    e = finite_max(float(np.max(np.abs(halves['cpp'].samples(s)[1] - halves['python'].samples(s)[1]))) for s in WAVES)
     assert e <= SAME_ORBIT_RTOL * scale, e
     assert halves['cpp'].key_start == halves['python'].key_start
     print('[PASS] dual backend: symmetric orbits agree (%.1e)' % (e / scale))

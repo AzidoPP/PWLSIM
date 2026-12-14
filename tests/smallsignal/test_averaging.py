@@ -1,5 +1,6 @@
 """High-switching-frequency limits with fixed excitation frequency and operating mode."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from ._converters import C, DUTY, L, T, VG, converter, fields
 from pwlx.smallsignal import Edge, Source, linearize
@@ -61,8 +62,8 @@ def test_ccm_averaging_order():
     finest = 0.
     for cell in ("boost", "buck-boost"):
         e = errors(cell, False)
-        worst = max(worst, np.max(abs(np.log2(e[:-1]/e[1:]) - 2)))
-        finest = max(finest, e[-1].max())
+        worst = finite_max(worst, np.max(abs(np.log2(e[:-1]/e[1:]) - 2)))
+        finest = finite_max(finest, e[-1].max())
     assert errors("buck", False).max() < 1e-12
     return worst, .04, f"target order=2, finest relative error={finest:.3g}"
 
@@ -75,8 +76,8 @@ def test_dcm_averaging_order():
     finest = 0.
     for cell in ("buck", "boost", "buck-boost"):
         e = errors(cell, True)
-        worst = max(worst, np.max(abs(np.log2(e[:-1]/e[1:]) - 1)))
-        finest = max(finest, e[-1].max())
+        worst = finite_max(worst, np.max(abs(np.log2(e[:-1]/e[1:]) - 1)))
+        finest = finite_max(finest, e[-1].max())
     return worst, .04, f"target order=1, finest relative error={finest:.3g}"
 
 

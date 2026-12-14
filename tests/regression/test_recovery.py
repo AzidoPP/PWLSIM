@@ -20,6 +20,7 @@ Evaluated with mpmath (40 digits); the snap-off q = 0 by root finding on the clo
       r_on = r_d = 1 mOhm) and a phase-shifted full bridge at large shift (lagging-leg hard
       commutation of tau body diodes): converge, energy balance, complementarity audit, Q_rr bounds.
 """
+from tests.support.numeric import finite_max
 import math
 import time
 import numpy as np
@@ -232,7 +233,7 @@ def test_r2_pwl():
     chain = mx = 0
     for dlt in np.diff(ts):
         chain = chain + 1 if dlt <= 4 * res.sim.tol_t else 0
-        mx = max(mx, chain)
+        mx = finite_max(mx, chain)
     U.check_true('R2: the cascade exceeds max_same (chain > 60 events < 4 tol_t apart) without ChatteringError', mx > 60,
                  'longest chain %d events' % mx)
 

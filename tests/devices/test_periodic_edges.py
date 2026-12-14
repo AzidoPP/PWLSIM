@@ -1,5 +1,6 @@
 """Switched-capacitor loss with partially settled edges at periodic operating point."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 import math
 
@@ -25,7 +26,7 @@ def test_hard_cycle_closed_form():
         eh = -(c1+c2)*(bus-vl)**2*math.expm1(2*a)/2
         el = -(c1+c2)*vh**2*math.expm1(2*b)/2
         cyc = hard_switching_cycle(*pair, bus, frequency=f, duty=d, ron_high=rh, ron_low=rl)
-        worst = max(worst, error([cyc.low_voltage, cyc.high_voltage], [vl,vh], bus),
+        worst = finite_max(worst, error([cyc.low_voltage, cyc.high_voltage], [vl,vh], bus),
                     error(cyc.rising_heat, eh), error(cyc.falling_heat, el), error(cyc.power, f*(eh+el)))
     return worst, 1e-12
 
@@ -77,7 +78,7 @@ def test_partial_edges_pss():
             add_mosfet(c, name, p, n, level=2, gate=ck, channel=Channel(r), caps=caps, vds0=init)
         sim = P.Simulator(c, T, P.halfbridge(T, duty=duty, names=("h","l")), steps=64, tol_event=1e-20)
         r = sim.steady_state(tol=1e-11, n_init=5, max_iter=24, nsamp=64)
-        worst = max(worst, error([pred.low_voltage, pred.high_voltage], [vl,vh], b),
+        worst = finite_max(worst, error([pred.low_voltage, pred.high_voltage], [vl,vh], b),
                     error([pred.rising_heat, pred.falling_heat], [eh,el], [eh,el]),
                     error([r.value("v(x)", "start"), r.peak("v(x)")["max"]], [vl,vh], b),
                     error([r.energy("H"), r.energy("L")], [eh,el], [eh,el]), r.balance()["rel"])

@@ -5,6 +5,7 @@ ngspice starts from the pwlsim steady state (element IC, 'uic') and runs NPER pe
 period is compared (a wrong steady state would drift).  Same linear elements; the PWL devices
 are modelled in ngspice by voltage-controlled switches (see _circuits.py).  Netlists and
 outputs: spice/engine_tests/."""
+from tests.support.numeric import finite_max
 import os
 import math
 import numpy as np
@@ -76,7 +77,7 @@ def compare_lcc(output):
     worst = 0.0
     for k, v in pairs:
         r = U.check('%s %s (pwlsim vs ngspice)' % (tag, k), v, m[k], rtol=5e-3, atol=1e-9)
-        worst = max(worst, r)
+        worst = finite_max(worst, r)
     if output == 'rc':
         rip_p = vmax - vmin
         rip_s = m['vco_max'] - m['vco_min']

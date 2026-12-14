@@ -1,5 +1,6 @@
 """A real fold of clocked RC fixed points and a complex-pair boundary of PWM feedback."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from scipy.optimize import brentq
 import pwlsim as P
@@ -42,7 +43,7 @@ def test_saddle_node_circuit():
         orbit = folded_rc(h0).steady_state(orbit="any", x0=[x], n_init=0, tol=1e-11)
         fold = saddle_node(orbit, Parameter(h0, folded_rc), scales=[1.])
         dh = -pref*(2*(1.4-hcrit)/(1-hcrit)**3 - 1/(1-hcrit)**2)*(1-xcrit)**2
-        worst = max(worst, abs(fold.parameter-hcrit), abs(fold.state[0]-xcrit),
+        worst = finite_max(worst, abs(fold.parameter-hcrit), abs(fold.state[0]-xcrit),
                     abs(abs(fold.transversality/dh)-1), abs(abs(fold.curvature/(2*kcrit))-1))
     return worst, 1e-9, f"h={hcrit:.9f} V, x={xcrit:.9f} V"
 
@@ -76,7 +77,7 @@ def test_neimark_sacker_circuit():
     hits = boundaries(scale*np.array([.96, 1.04]), evaluate, xtol=1e-10)
     hit, = hits
     assert hit.kind == "Neimark-Sacker" and hit.direction == "outward"
-    return max(abs(hit.parameter/scale-1), abs(hit.multiplier-np.exp(2j*np.pi*f/1e5))), 1e-9, (
+    return finite_max(abs(hit.parameter/scale-1), abs(hit.multiplier-np.exp(2j*np.pi*f/1e5))), 1e-9, (
         f"gain scale={scale:.9g}, oscillation={f:.6f} Hz")
 
 
@@ -125,7 +126,7 @@ def test_free_running_fold():
     spectrum = floquet(orbit, section="low")
     fold = saddle_node(orbit, Parameter(h0, build), section="low", scales=[1., 1.])
     assert len(spectrum.transverse) == 1 and spectrum.multipliers[0] == 1.
-    return max(abs(fold.parameter-hc), max(abs(fold.state-[.25, 1-2*delta])),
+    return finite_max(abs(fold.parameter-hc), finite_max(abs(fold.state-[.25, 1-2*delta])),
                abs(spectrum.transverse[0]-(1-np.sqrt(1-4*k*delta)))), 1e-9
 
 
@@ -159,7 +160,7 @@ def test_fold_with_paired_delay():
     x = 1-(1-np.sqrt(1-4*k*delta))/(2*k)
     orbit = build(h0).steady_state(orbit="any", x0=[x], n_init=0, tol=1e-10)
     fold = saddle_node(orbit, Parameter(h0, build), scales=[1.])
-    return max(abs(fold.parameter-hc), abs(fold.state[0]-(1-2*delta))), 1e-9
+    return finite_max(abs(fold.parameter-hc), abs(fold.state[0]-(1-2*delta))), 1e-9
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Independent large-signal superperiod shooting with continuously varying carrier inputs."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from ._converters import DUTY, T, VG, converter, fields, reference
 from pwlx.smallsignal import Edge, Source, linearize
@@ -110,12 +111,12 @@ def test_nonlinear_switched_cell_spectra():
                         signs.append(measured)
                         if ic == 0 and dcm and signed == amp:
                             accurate = correlate(records, f+orders/T, count, order=16)
-                            quadrature = max(quadrature, np.max(abs(accurate-measured))/amp)
+                            quadrature = finite_max(quadrature, np.max(abs(accurate-measured))/amp)
                     gains.append((signs[0]-signs[1])/(2*a))
                 # Normalize current and voltage independently across their three spectral lines.
                 scale = np.max(abs(target), axis=0)
-                raw = max(raw, np.max(abs(gains[-1]-target)/scale))
-                worst = max(worst, np.max(abs((4*gains[1]-gains[0])/3-target)/scale))
+                raw = finite_max(raw, np.max(abs(gains[-1]-target)/scale))
+                worst = finite_max(worst, np.max(abs((4*gains[1]-gains[0])/3-target)/scale))
     assert quadrature < 1e-8, quadrature
     return worst, 1e-9, f"72 complex gains, fine amplitude raw={raw:.3g}, quadrature refinement={quadrature:.3g}"
 

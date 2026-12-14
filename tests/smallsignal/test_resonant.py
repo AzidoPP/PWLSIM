@@ -1,5 +1,6 @@
 """Analytic LLC carrier mixing, its first-harmonic limit, and physical phase modulation."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from scipy.linalg import expm
 from scipy.optimize import brentq
@@ -76,15 +77,15 @@ def test_llc_frequency():
     orbit, model = example(fs, load=load)
     f = [0., 100., 2000., 18000., .49*fs, 1.17*fs]
     dc, reference = rectified_reference(fs, load, f)
-    worst = max(abs(orbit.avg("Load.v")/dc-1), max(abs(model.transfer("frequency", "dc", f)/reference[0]-1)))
+    worst = finite_max(abs(orbit.avg("Load.v")/dc-1), finite_max(abs(model.transfer("frequency", "dc", f)/reference[0]-1)))
     for k in (-2, 2):
         _, ref = rectified_reference(fs, load, f[1:], [k])
-        worst = max(worst, max(abs(model.transfer("frequency", "dc", f[1:], sideband=k)/ref[k]-1)))
+        worst = finite_max(worst, finite_max(abs(model.transfer("frequency", "dc", f[1:], sideband=k)/ref[k]-1)))
     for k in (-1, 1, 3):
         s = 2j*np.pi*np.array(f[1:])
         ht, _ = gain(s+2j*np.pi*k*fs, 1/(1/load+4/1e7))
         tank = model.transfer("frequency", "tank", f[1:], sideband=k)
-        worst = max(worst, max(abs(tank/(4*DRIVE*ht/s)-1)))
+        worst = finite_max(worst, finite_max(abs(tank/(4*DRIVE*ht/s)-1)))
     return worst, 1e-9
 
 
@@ -102,7 +103,7 @@ def test_first_harmonic_envelope():
         _, approx = rectified_reference(fs, load, f, first_harmonic=True)
         errors.append(abs(model.transfer("frequency", "dc", f)/approx[0]-1))
     orders = np.log2(np.asarray(errors[:-1])/errors[1:])
-    return np.max(abs(orders-1)), .2, f"Q=8/64 maximum errors={max(errors[0]):.3g}/{max(errors[-1]):.3g}"
+    return np.max(abs(orders-1)), .2, f"Q=8/64 maximum errors={finite_max(errors[0]):.3g}/{finite_max(errors[-1]):.3g}"
 
 
 def test_nonlinear_frequency_injection():
@@ -137,7 +138,7 @@ def test_nonlinear_frequency_injection():
     orders_measured = np.log2(errors[:-1]/errors[1:])
     assert np.max(abs(orders_measured-2)) < .04, orders_measured
     richardson = (4*measurements[-1]-measurements[-2])/3
-    return max(abs(richardson/expected-1)), 2e-8, f"30 Hz peak raw={max(errors[-1]):.4g}"
+    return finite_max(abs(richardson/expected-1)), 2e-8, f"30 Hz peak raw={finite_max(errors[-1]):.4g}"
 
 
 if __name__ == "__main__":

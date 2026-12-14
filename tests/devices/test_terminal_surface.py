@@ -1,5 +1,6 @@
 """Independent terminal admittance, charge and closed-cycle work checks."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 import numpy as np
 import pwlsim as P
@@ -33,7 +34,7 @@ def test_three_capacitance_traces():
         for src, expected in (("drain", (co, -cr)), ("gate", (-cr, ci))):
             r = P.ac_analysis(c, f, {src: 1}, bias=bias)
             for output, reference in zip(("drain", "gate"), expected):
-                worst = max(worst, error(-r.i(output)/jw, np.mean(reference[j:j+2])))
+                worst = finite_max(worst, error(-r.i(output)/jw, np.mean(reference[j:j+2])))
     return worst, 1e-12
 
 
@@ -55,7 +56,7 @@ def test_independent_digitization_axes():
     qo = np.trapz(np.interp(cuts, original_v, original_c), cuts)
     qr = np.trapz(raw[1][1], raw[1][0])
     cgs = np.interp(18.,raw[2][0],raw[2][1])-np.interp(18.,raw[1][0],raw[1][1])
-    return max(error(a.output_curve().q(48.), qo), error(surface.output_curve().q(48.), qo),
+    return finite_max(error(a.output_curve().q(48.), qo), error(surface.output_curve().q(48.), qo),
                error(a.gd.q(48.), qr), error(a.gs.incremental(3.), cgs)), 1e-12
 
 
@@ -88,10 +89,10 @@ def test_terminal_charge_cycle():
         external = -r.energy("id")-r.energy("ig")
         work += external
         abs_work += abs(external)
-        worst = max(worst, error([qd, qg], initial+injected, 25e-9), abs(qd+qg+qs)/25e-9,
+        worst = finite_max(worst, error([qd, qg], initial+injected, 25e-9), abs(qd+qg+qs)/25e-9,
                     error(cs.energy(d, g), r.stored_energy()),
                     error(external, r.stored_energy()-r.stored_energy(which="start"), 1e-6))
-    return max(worst, abs(work)/abs_work, error([d, g], [d0, g0])), 1e-9
+    return finite_max(worst, abs(work)/abs_work, error([d, g], [d0, g0])), 1e-9
 
 
 def test_off_axis_reciprocity():
@@ -125,8 +126,8 @@ def test_off_axis_reciprocity():
                 dq = (qp-qm)/(2*h)
                 correction = (qp[j]+qm[j]-2*cs.charges(d,g)[j])/4
                 de = (cs.energy(*plus)-cs.energy(*minus))/(2*h)-correction
-                worst = max(worst, error(actual,cm[:,j],scale), error(dq, cm[:,j],scale),
-                            error(de, np.dot(idx,cm[:,j]), scale*max(abs(d),abs(g))))
+                worst = finite_max(worst, error(actual,cm[:,j],scale), error(dq, cm[:,j],scale),
+                            error(de, np.dot(idx,cm[:,j]), scale*finite_max(abs(d),abs(g))))
     return worst, 1e-9
 
 
@@ -151,7 +152,7 @@ def test_nonlinear_miller_charge():
         minimum, maximum = rg*low/(hd+band/2), rg*high/(hd-band/2)
         diff = duration-centre
         bound = maximum-centre if diff >= 0 else centre-minimum
-        worst = max(worst, abs(diff)/bound)
+        worst = finite_max(worst, abs(diff)/bound)
     return worst, 1.
 
 

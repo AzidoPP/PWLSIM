@@ -1,5 +1,6 @@
 """Open terminal, zero-transfer notch, signed angular margins and a bound probe grid."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from pwlx.smallsignal import SampledModel, Source, bode, linearize, margins
 from pwlx.smallsignal.examples.buck_loop import example, probes
@@ -25,7 +26,7 @@ def test_open_terminal_and_notch():
     db, angles = bode(func(f))
     assert np.isneginf(db[1]) and np.isnan(angles[1])
     g1, g2 = margins(f, func(f), evaluate=func).unity_gain
-    return max(abs(z[1]*2j*np.pi*1500*cap-1), abs(g1.frequency/1000-1), abs(g2.frequency/3000-1),
+    return finite_max(abs(z[1]*2j*np.pi*1500*cap-1), abs(g1.frequency/1000-1), abs(g2.frequency/3000-1),
                abs(g1.margin), abs(g2.margin-180)), 1e-10
 
 
@@ -40,7 +41,7 @@ def test_bound_loop_grid():
     hit, = view.margins().unity_gain
     root = brentq(lambda f: abs(closed_form(f, "II")[0])-1, 700., 1300.)
     expected = closed_form(root, "II")[0]
-    return max(abs(hit.frequency/root-1), abs(hit.margin-(180+np.degrees(np.angle(expected))))), 1e-9
+    return finite_max(abs(hit.frequency/root-1), abs(hit.margin-(180+np.degrees(np.angle(expected))))), 1e-9
 
 
 def test_public_data_snapshot():
@@ -64,7 +65,7 @@ def test_public_data_snapshot():
     orbit = sim.steady_state(n_init=0)
     sim.clear_cache()
     h = linearize(orbit, {"line": Source("V")}, {"i": "C.i"}).transfer("line", "i", 6200.)
-    return max(abs(model.z_response(2.)[0, 0]-1/1.5), abs(h/(2j*np.pi*6200*cap)-1)), 1e-12
+    return finite_max(abs(model.z_response(2.)[0, 0]-1/1.5), abs(h/(2j*np.pi*6200*cap)-1)), 1e-12
 
 
 if __name__ == "__main__":

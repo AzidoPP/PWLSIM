@@ -1,5 +1,6 @@
 """Return ratios at a marginal closed-loop pole with divergent individual probe gains."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from scipy.optimize import brentq
 from pwlx.smallsignal import Injection, Source, floquet, linearize
@@ -24,7 +25,7 @@ def test_marginal_single_injection():
     ft = np.array([.31, .49, .5, .51, .73])
     z = np.exp(2j*np.pi*ft)
     expected = 2*(z-1)/((z+1)*2j*np.pi*ft-2*(z-1))
-    return max(abs(model.loop_gain(point, ft/sim.T)/expected-1)), 1e-10
+    return finite_max(abs(model.loop_gain(point, ft/sim.T)/expected-1)), 1e-10
 
 
 def test_marginal_dual_injection():
@@ -51,7 +52,7 @@ def test_marginal_dual_injection():
         raise AssertionError("the unnormalized physical probe excites the neutral pair")
     point = probes()
     ratios = np.array([model.loop_gain(pt, f) for pt in (point.voltage, point.current, point)])
-    return max(abs(ratios+1)), 1e-9, f"f={f:.6f} Hz"
+    return finite_max(abs(ratios+1)), 1e-9, f"f={f:.6f} Hz"
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ channel / output state ``init`` of the electrical-gate devices as given, the net
 level at t = 0, so every case states an ``init`` consistent with its gate level.
 """
 
+from tests.support.numeric import finite_max
 import math
 
 import numpy as np
@@ -315,7 +316,7 @@ def test_adv_scr_latching_and_blocking():
     for route, prefix, res in _runs(fwd, deck, {"g": [(0., 1e-4)]}, 1., t_off + 3 * t_x):
         rel = [t for t, v in _bit_changes(res, prefix.format("xx") + "q") if v == 0]
         assert len(rel) == 1, (route, rel)
-        worst_err = max(worst_err, abs(rel[0] - (t_off + t_x)) / t_x)
+        worst_err = finite_max(worst_err, abs(rel[0] - (t_off + t_x)) / t_x)
 
     def rev(c):
         c.V("Vs", "s", "0", -10.)
@@ -324,7 +325,7 @@ def test_adv_scr_latching_and_blocking():
     for route, prefix, res in _runs(rev, f"Vs s 0 -10\nR1 s a {R}\nXx a 0 g scr vf={vf} ron={ron} roff={roff} ilatch=.05\n"
                                          ".pwl_gates g (0 1e-4)\n.tran 1", {"g": [(0., 1e-4)]}, 1., 1e-3):
         assert not [c for c in _bit_changes(res, prefix.format("xx") + "q") if c[1] == 1], route
-        worst_err = max(worst_err, abs(res.value("v(a)", "end") + 10 * roff / (roff + R)) / 10)
+        worst_err = finite_max(worst_err, abs(res.value("v(a)", "end") + 10 * roff / (roff + R)) / 10)
     return worst_err, 1e-6
 
 
@@ -341,7 +342,7 @@ def test_adv_triac_both_quadrants():
             return [add_device(c, "triac", "X", "a", "0", "g", vf=vf, ron=ron, roff=roff, ilatch=.05)]
         deck = f"Vs s 0 {v}\nR1 s a 10\nXx a 0 g triac vf={vf} ron={ron} roff={roff} ilatch=.05\n.pwl_gates g (0 1e-4)\n.tran 1"
         for route, prefix, res in _runs(build, deck, {"g": [(0., 1e-4)]}, 1., 1e-3):
-            out = max(out, abs(res.value("v(a)", "end") - sign * (vf + ron * i)) / 20)
+            out = finite_max(out, abs(res.value("v(a)", "end") - sign * (vf + ron * i)) / 20)
     return out, 1e-6
 
 
@@ -404,9 +405,9 @@ def test_adv_buck_orbit_mosfet_pair():
     x0, x1 = _buck_orbit(ron, ron, vin, duty, T, L, C, R)
     err = 0.
     for be, res in _steady(deck).items():
-        err = max(err, abs(res.value("l1.i", "start") - x0[0]) / abs(x0[0]), abs(res.value("v(out)", "start") - x0[1]) / x0[1])
+        err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / abs(x0[0]), abs(res.value("v(out)", "start") - x0[1]) / x0[1])
         bal = res.balance()
-        err = max(err, bal["rel"] * 1e3)
+        err = finite_max(err, bal["rel"] * 1e3)
     return err, 1e-8
 
 
@@ -421,7 +422,7 @@ def test_adv_buck_orbit_fet_pair_with_pulse_gates():
     x0, x1 = _buck_orbit(ron, ron, vin, duty, T, L, C, R)
     err = 0.
     for be, res in _steady(deck).items():
-        err = max(err, abs(res.value("l1.i", "start") - x0[0]) / abs(x0[0]), abs(res.value("v(out)", "start") - x0[1]) / x0[1])
+        err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / abs(x0[0]), abs(res.value("v(out)", "start") - x0[1]) / x0[1])
     return err, 1e-8
 
 
@@ -441,10 +442,10 @@ def _device_energy_gap(text, instance, terminals, stop):
         kinds = res.observations.element_kinds
         inside = sum(res.energy(n) for n in kinds if n.startswith(instance + ":"))
         through = sum(sign * res.integral_prod(f"v({node})", f"{r}.i") for node, r, sign in terminals)
-        scale = max(abs(inside), abs(through), 1e-30)
-        worst_gap = max(worst_gap, abs(inside - through) / scale)
+        scale = finite_max(abs(inside), abs(through), 1e-30)
+        worst_gap = finite_max(worst_gap, abs(inside - through) / scale)
         bal = res.balance()
-        worst_gap = max(worst_gap, bal["rel"], abs(bal["tellegen"]) / max(bal["P_in"], 1e-30))
+        worst_gap = finite_max(worst_gap, bal["rel"], abs(bal["tellegen"]) / finite_max(bal["P_in"], 1e-30))
     return worst_gap
 
 
@@ -468,7 +469,7 @@ def test_adv_energy_conservation():
                            "Xb ac1 0 p 0 bridge vf=.7 ron=.1 cj=1n tau=1u\nRL p 0 100\nC1 p 0 1u", "xb",
                            [("ac1", "r1", 1), ("p", "rl", -1), ("p", "c1", -1)], 400e-6),
     ]
-    return max(gaps), 1e-8
+    return finite_max(gaps), 1e-8
 
 
 # ------------------------------------------------------------------------------------------------ refusals
@@ -625,7 +626,7 @@ def test_adv_buck_orbit_igbt_and_freewheel_diode():
     assert x0[0] > 0
     err = 0.
     for be, res in _steady(deck).items():
-        err = max(err, abs(res.value("l1.i", "start") - x0[0]) / x0[0], abs(res.value("v(out)", "start") - x0[1]) / x0[1])
+        err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / x0[0], abs(res.value("v(out)", "start") - x0[1]) / x0[1])
         # charge balance over the period: the mean capacitor current and the mean inductor voltage vanish
-        err = max(err, abs(res.avg("c1.i")) / x0[0], abs(res.avg("l1.v")) / vin)
+        err = finite_max(err, abs(res.avg("c1.i")) / x0[0], abs(res.avg("l1.v")) / vin)
     return err, 1e-8

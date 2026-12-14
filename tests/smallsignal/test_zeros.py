@@ -1,5 +1,6 @@
 """Physical nonminimum-phase zeros and state-unit invariance of SISO zero dynamics."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from ._converters import DUTY, L, T, converter
 from pwlx.smallsignal import Edge, SampledModel, linearize
@@ -16,7 +17,7 @@ def test_zero_state_units():
         model = SampledModel(a*scale[:, None]/scale[None, :], b*scale[:, None], c/scale, [[0.]],
                              1., ("u",), ("y",))
         root, = model.zeros()
-        worst = max(worst, abs(root+.105/.65))
+        worst = finite_max(worst, abs(root+.105/.65))
     return worst, 1e-12
 
 
@@ -35,7 +36,7 @@ def test_finite_zeros_and_relative_degree():
         roots = m.zeros()
         if u:
             assert len(roots) == 1
-            worst = max(worst, abs(roots[0]+1/u))
+            worst = finite_max(worst, abs(roots[0]+1/u))
         else:
             assert len(roots) == 0
     hidden = SampledModel(.7*np.eye(2), [[1.], [1.]], [[1., -1.]], [[2.]], 1., ("u",), ("y",))
@@ -60,11 +61,11 @@ def test_converter_rhp_zeros():
             b1, b2 = model.B[:, 0]
             exact = model.A[0, 0] - model.A[1, 0]*b1/b2
             assert zero.real > 1 and abs(zero.imag) < 1e-13
-            worst = max(worst, abs(zero/exact-1))
+            worst = finite_max(worst, abs(zero/exact-1))
             errors.append(abs(np.log(zero)/(t*ref)-1))
         orders = np.log2(np.asarray(errors[:-1])/errors[1:])
-        assert max(abs(orders-1)) < .1, orders
-        finest = max(finest, errors[-1])
+        assert finite_max(abs(orders-1)) < .1, orders
+        finest = finite_max(finest, errors[-1])
     assert finest < .005
     return worst, 1e-11, f"finest averaged RHP-zero rate error={finest:.4g}"
 

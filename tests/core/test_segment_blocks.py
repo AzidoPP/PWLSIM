@@ -32,6 +32,7 @@ tolerance (STEADY_TOL); the monodromy to MONODROMY_RTOL of its largest entry.
 usage: python -B -m tests.core.test_segment_blocks"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import math
 import os
 import sys
@@ -245,7 +246,7 @@ def reset_coincident(be):
     ref = np.where(t < 1.0, 2.0, np.maximum(0.5 - 0.5 * (t - 1.0), -2.0))      # samples at an instant: right limits
     errs.append(_check(be, 'reset with a source edge (rate)', y, ref))
     print('[PASS] %s: Reset at the entry / capture instant and with a source edge on both blocks (%.1e)'
-          % (be, max(errs)))
+          % (be, finite_max(errs)))
     return r
 
 
@@ -296,7 +297,7 @@ def _chain(be, block):
     sub = J[np.ix_([iv, ib], [iv, ib])]
     ref = np.array([[a, a * (math.exp(t1 / tau) - 1.0)], [0.0, 0.0]])
     e4 = _check(be, block + ' monodromy', sub, ref, scale=float(np.max(np.abs(ref))), rtol=MONODROMY_RTOL)
-    return op, max(e1, e3), e2, e4
+    return op, finite_max(e1, e3), e2, e4
 
 
 def periodic_chains(be):
@@ -449,7 +450,7 @@ def adversarial(be):
         assert 'R.x0' in str(err) and 'tracking rate limiter' in str(err), (be, str(err))
     print('[PASS] %s: adversarial: entry / capture at a source step, rates 1e-9 / 1e9 / 1e12, tracking loop and chain, '
           'loop of gain 1 refused, capacitor on a clamped integrator, tracking rate limiter in a capacitor loop '
-          'refused (%.1e)' % (be, max(errs)))
+          'refused (%.1e)' % (be, finite_max(errs)))
 
 
 def main():

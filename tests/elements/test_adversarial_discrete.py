@@ -13,6 +13,7 @@ present and fails strictly once the engine behaves.
 usage: python -B -m tests.elements.test_adversarial_discrete"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max, finite_min
 import math
 import random
 import sys
@@ -114,7 +115,7 @@ def run_both(build, check, ts=TS, nsamp=4, period=None):
         sim = sim_of(c, be, period or ts)
         r = sim.transient(info["stop"], nsamp=nsamp)
         finish(sim, be)
-        worst = max(worst, check(be, r, c) or 0.)
+        worst = finite_max(worst, check(be, r, c) or 0.)
     return worst
 
 
@@ -156,13 +157,13 @@ def check_transfer_functions():
         e = 0.
         for name, (num, den) in cases.items():
             scale = max(1., float(np.max(np.abs(dtf_ref(num, den, u)))))
-            e = max(e, close(mid(r, name + ".y0", TS, K), dtf_ref(num, den, u), scale, 1e-11, name))
+            e = finite_max(e, close(mid(r, name + ".y0", TS, K), dtf_ref(num, den, u), scale, 1e-11, name))
         # z^-1 form: sum a_k y[n-k] = sum b_k u[n-k] with a = (2, -1), b = (1, .5)
         ref, y = [], 0.
         for i in range(K):
             y = (u[i] + .5 * (u[i - 1] if i else 0.) + y) / 2.
             ref.append(y)
-        return max(e, close(mid(r, "zinv.y0", TS, K), ref, 1., 1e-12, "zinv"))
+        return finite_max(e, close(mid(r, "zinv.y0", TS, K), ref, 1., 1e-12, "zinv"))
     return run_both(build, check)
 
 
@@ -191,7 +192,7 @@ def check_discrete_lti_two_inputs_two_outputs():
             x = A @ x + B @ u
         ref = np.array(ref)
         e = close(mid(r, "F.y0", TS, K), ref[:, 0], 3., 1e-12, "y0")
-        return max(e, close(mid(r, "F.y1", TS, K), ref[:, 1], 3., 1e-12, "y1"))
+        return finite_max(e, close(mid(r, "F.y1", TS, K), ref[:, 1], 3., 1e-12, "y1"))
     return run_both(build, check)
 
 
@@ -221,12 +222,12 @@ def check_fir_and_moving_average():
         def conv(t):
             return [sum(t[k] * (u[i - k] if i >= k else 0.) for k in range(len(t))) for i in range(K)]
         for name, t in taps.items():
-            e = max(e, close(mid(r, name + ".y0", TS, K), conv(t), 3., 1e-11, name))
+            e = finite_max(e, close(mid(r, name + ".y0", TS, K), conv(t), 3., 1e-11, name))
         for n in (1, 7, 50):
-            e = max(e, close(mid(r, f"ma{n}.y0", TS, K), conv([1. / n] * n), 2., 1e-11, f"ma{n}"))
+            e = finite_max(e, close(mid(r, f"ma{n}.y0", TS, K), conv([1. / n] * n), 2., 1e-11, f"ma{n}"))
         ref_ud = [-3. if i < 120 else u[i - 120] for i in range(K)]
-        e = max(e, close(mid(r, "ud.y0", TS, K), ref_ud, 3., 1e-11, "unit delay 120"))
-        e = max(e, close(mid(r, "fd.y0", TS, K), conv(delay_line), 2., 1e-11, "fir delay line"))
+        e = finite_max(e, close(mid(r, "ud.y0", TS, K), ref_ud, 3., 1e-11, "unit delay 120"))
+        e = finite_max(e, close(mid(r, "fd.y0", TS, K), conv(delay_line), 2., 1e-11, "fir delay line"))
         return e
     return run_both(build, check)
 
@@ -264,17 +265,17 @@ def check_quantizer_and_adc_ends():
         e = 0.
         lev = lambda x, s, off=0.: math.floor((x - off) / s + .5)
         ref = [min(max(lev(x, step), -2), 2) for x in u]
-        e = max(e, close(mid(r, "qc.y0", TS, K), ref, 1., 0., "qc"))
-        e = max(e, close(mid(r, "qr.y0", TS, K), [step * k for k in ref], 1., 0., "qr"))
+        e = finite_max(e, close(mid(r, "qc.y0", TS, K), ref, 1., 0., "qc"))
+        e = finite_max(e, close(mid(r, "qr.y0", TS, K), [step * k for k in ref], 1., 0., "qr"))
         reff = [min(max(math.floor(x / step), -2), 2) * step for x in u]       # limits -1.25 / 1.25 -> levels -2 .. 2
-        e = max(e, close(mid(r, "qf.y0", TS, K), reff, 1., 0., "qf floor"))
-        e = max(e, close(mid(r, "qo.y0", TS, K), [.1 + .3 * lev(x, .3, .1) for x in u], 1e6 + 1, 1e-14, "offset"))
+        e = finite_max(e, close(mid(r, "qf.y0", TS, K), reff, 1., 0., "qf floor"))
+        e = finite_max(e, close(mid(r, "qo.y0", TS, K), [.1 + .3 * lev(x, .3, .1) for x in u], 1e6 + 1, 1e-14, "offset"))
         codes = [min(max(math.floor(x), 0), 7) for x in ua]
-        e = max(e, close(mid(r, "adc.y0", TS, len(ua)), codes, 1., 0., "adc code"))
-        e = max(e, close(mid(r, "adv.y0", TS, len(ua)), codes, 1., 0., "adc value"))
+        e = finite_max(e, close(mid(r, "adc.y0", TS, len(ua)), codes, 1., 0., "adc code"))
+        e = finite_max(e, close(mid(r, "adv.y0", TS, len(ua)), codes, 1., 0., "adc value"))
         q = 2. / 4096
         codes12 = [min(max(math.floor((x + 1) / q), 0), 4095) for x in ub]
-        e = max(e, close(mid(r, "a12.y0", TS, len(ub)), codes12, 4095., 0., "adc 12 bit"))
+        e = finite_max(e, close(mid(r, "a12.y0", TS, len(ub)), codes12, 4095., 0., "adc 12 bit"))
         return e
     return run_both(build, check)
 
@@ -326,8 +327,8 @@ def check_pid_forms():
             ref = pid_ref(e_seq, kw["ts"], kw["kp"], kw["ki"], kw.get("kd", 0.), kw.get("lower", -math.inf),
                           kw.get("upper", math.inf), kw.get("antiwindup", "clamp"),
                           kw.get("kt", 1. / kw["ts"]), kw.get("integrator", "backward"))
-            sc = max(1., max(abs(x) for x in ref))
-            e = max(e, close(mid(r, name + ".y0", TS, K), ref, sc, 1e-11, name))
+            sc = max(1., finite_max(abs(x) for x in ref))
+            e = finite_max(e, close(mid(r, name + ".y0", TS, K), ref, sc, 1e-11, name))
         return e
     return run_both(build, check)
 
@@ -389,7 +390,7 @@ def compare_bit(r, bit, ref_fn, boundaries, ts=TS, what=""):
     t, y = r.samples(f"v(p.{bit})")
     bad = []
     for ti, yi in zip(t, y):
-        if min(abs(ti - b) for b in boundaries) <= 1e-6 * ts:
+        if finite_min(abs(ti - b) for b in boundaries) <= 1e-6 * ts:
             continue
         if int(round(yi)) != ref_fn(ti):
             bad.append((round(ti / ts, 4), int(round(yi)), ref_fn(ti)))
@@ -783,7 +784,7 @@ def check_delay_beyond_period():
         def check(be, r, c):
             ref = [-5. if j + .75 - d < 0 else float(math.floor(j + .75 - d)) for j in range(10)]
             return close(mid(r, "z.y0", TS, 10, .75), ref, 5., 1e-12, "delay %g periods" % d)
-        worst = max(worst, run_both(build, check))
+        worst = finite_max(worst, run_both(build, check))
     return worst
 
 
@@ -806,12 +807,12 @@ def check_delays_up_to_one_period():
         for tag, d in (("d0", 0.), ("d3", .3), ("d75", .75), ("d1", 1.)):
             sh = lambda j: j + .5 - d       # time since tick 0 at the sample (j + 1/2) Ts
             zr = [-5. if sh(j) < 0 else u[math.floor(sh(j))] for j in range(12)]
-            e = max(e, close(mid(r, "z" + tag + ".y0", TS, 12), zr, 5., 1e-12, "zoh " + tag))
+            e = finite_max(e, close(mid(r, "z" + tag + ".y0", TS, 12), zr, 5., 1e-12, "zoh " + tag))
             fr = dtf_ref([1.], [1., -.5], u)
             fr = [0. if sh(j) < 0 else fr[math.floor(sh(j))] for j in range(12)]
-            e = max(e, close(mid(r, "f" + tag + ".y0", TS, 12), fr, 10., 1e-12, "tf " + tag))
+            e = finite_max(e, close(mid(r, "f" + tag + ".y0", TS, 12), fr, 10., 1e-12, "tf " + tag))
             pr = [0. if sh(j) < 0 else 2. * u[math.floor(sh(j))] for j in range(12)]
-            e = max(e, close(mid(r, "p" + tag + ".y0", TS, 12), pr, 20., 1e-12, "pid " + tag))
+            e = finite_max(e, close(mid(r, "p" + tag + ".y0", TS, 12), pr, 20., 1e-12, "pid " + tag))
         return e
     return run_both(build, check)
 
@@ -842,11 +843,11 @@ def check_coincident_clock_edges():
 
     def check(be, r, c):
         e = 0.
-        e = max(e, close(mid(r, "a.y0", TS, K), u[:K], K, 1e-12, "a"))
-        e = max(e, close(mid(r, "b.y0", TS, K), [0.] + u[:K - 1], K, 1e-12, "b: one-sample delay"))
-        e = max(e, close(mid(r, "slow.y0", TS, K), [2 * (j // 2) for j in range(K)], K, 1e-12, "slow"))
+        e = finite_max(e, close(mid(r, "a.y0", TS, K), u[:K], K, 1e-12, "a"))
+        e = finite_max(e, close(mid(r, "b.y0", TS, K), [0.] + u[:K - 1], K, 1e-12, "b: one-sample delay"))
+        e = finite_max(e, close(mid(r, "slow.y0", TS, K), [2 * (j // 2) for j in range(K)], K, 1e-12, "slow"))
         ref = [0.] + [2 * ((j - 1) // 2) for j in range(1, K)]
-        e = max(e, close(mid(r, "fast.y0", TS, K), ref, K, 1e-12, "fast reads slow's previous value"))
+        e = finite_max(e, close(mid(r, "fast.y0", TS, K), ref, K, 1e-12, "fast reads slow's previous value"))
         # cap: charging while the switch is on, on at [0, 1), [2, 3) ... Ts: v(w) at the tick = left limit
         tau = (100. + .1) * 1e-5
         v, ref_cap = 0., []
@@ -854,7 +855,7 @@ def check_coincident_clock_edges():
             ref_cap.append(v)                        # sampled at the tick (left limit)
             if j % 2 == 0:
                 v = 5. + (v - 5.) * math.exp(-TS / tau)
-        e = max(e, close(mid(r, "cap.y0", TS, K), ref_cap, 5., 1e-9, "capacitor state at a coincident switch edge"))
+        e = finite_max(e, close(mid(r, "cap.y0", TS, K), ref_cap, 5., 1e-9, "capacitor state at a coincident switch edge"))
         return e
 
     worst = 0.
@@ -864,7 +865,7 @@ def check_coincident_clock_edges():
         sim = sim_of(c, be, 2 * TS, {"g": [(0., TS)]})
         r = sim.transient(K * TS, nsamp=4)
         finish(sim, be)
-        worst = max(worst, check(be, r, c))
+        worst = finite_max(worst, check(be, r, c))
     return worst
 
 
@@ -889,9 +890,9 @@ def check_rate_transitions_and_orbit():
     def check(be, r, c):
         e = 0.
         zs = [3 * (j // 3) for j in range(K)]
-        e = max(e, close(mid(r, "zs.y0", TS, K), zs, K, 1e-12, "slow"))
+        e = finite_max(e, close(mid(r, "zs.y0", TS, K), zs, K, 1e-12, "slow"))
         zf = [0.] + [3. * ((j - 1) // 3) for j in range(1, K)]
-        e = max(e, close(mid(r, "zf.y0", TS, K), zf, K, 1e-12, "slow -> fast: left limit of the coincident edge"))
+        e = finite_max(e, close(mid(r, "zf.y0", TS, K), zf, K, 1e-12, "slow -> fast: left limit of the coincident edge"))
         # zq at the odd clock's edges 0.5 + 2.5 m: reads zo's value there = floor(t / Ts) (zo written at integer ticks)
         t, y = r.samples("zq.y0")
         ref = []
@@ -900,7 +901,7 @@ def check_rate_transitions_and_orbit():
             ref.append(0. if m < 0 else float(max(0, math.floor(.5 + 2.5 * m - 1e-9))))
         # zo written at tick k holds u[k] = k; at the edge 0.5 + 2.5 m the value read is that of the last tick before it
         # (at an edge that coincides with a tick, the left limit: the value written at the previous tick)
-        e = max(e, close(y, ref, K, 1e-12, "fast -> slow"))
+        e = finite_max(e, close(y, ref, K, 1e-12, "fast -> slow"))
         return e
     worst = run_both(build, check, nsamp=4)
 
@@ -960,11 +961,11 @@ def check_integrator_reset():
                 last = 1.5 * TS + 3 * TS * math.floor((ti - 1.5 * TS) / (3 * TS) + 1e-12)
                 refJ.append(5. - 6. * (ti - last))
         # the samples at a reset instant exist on both sides of the jump: compare away from the instants
-        keep = [k for k, ti in enumerate(t) if min(abs(ti - x) for x in (.5 * TS, 3.5 * TS, 6.5 * TS, 9.5 * TS,
+        keep = [k for k, ti in enumerate(t) if finite_min(abs(ti - x) for x in (.5 * TS, 3.5 * TS, 6.5 * TS, 9.5 * TS,
                                                                          1.5 * TS, 4.5 * TS, 7.5 * TS)) > 1e-9 * TS]
         pick = lambda v: np.asarray(v, float)[keep]
         e = close(pick(i), pick(refI), 2., 1e-12, "reset on rise")
-        return max(e, close(pick(j), pick(refJ), 6., 1e-12, "reset on fall"))
+        return finite_max(e, close(pick(j), pick(refJ), 6., 1e-12, "reset on fall"))
     return run_both(build, check, nsamp=6)
 
 
@@ -1105,7 +1106,7 @@ def check_discrete_in_steady_state():
             x = np.array([op.value("L1.i", "start"), op.value("v(out)", "start")])
             err = float(np.max(np.abs(x - ref)) / np.max(np.abs(ref)))
             assert err < 1e-8, (be, name, x, ref)
-            worst = max(worst, err)
+            worst = finite_max(worst, err)
     return worst
 
 

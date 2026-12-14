@@ -19,6 +19,8 @@ def main():
     r = verdict(1.0, {"a": (1.1, .001), "b": (1.0, 1e-6), "c": (1.0, 1e-6)}, closed_form=1.0)
     assert r["flagged"] == "a" and r["n_refs"] == 2 and r["verdict"] == "NO-ROUTE"
     assert verdict(None, three)["verdict"] == "ENGINE-ERROR"
+    assert verdict(float("nan"), three)["verdict"] == "ENGINE-ERROR"
+    assert verdict(1., two, route=float("nan"))["verdict"] == "ROUTE-OUT"
     assert verdict(1.0, {})["verdict"] == "NOREF"
     assert three_way_complex(1 + 1j, {"s": (1 + 1.001j, 1e-3), "p": (1 + 1j, 1e-9), "n": (1 + 1j, 1e-9)},
                              fx_tools=("s",))[2]["verdict"] == "IN"
@@ -34,8 +36,19 @@ def lost_reference():
     xr = B.read(B.BASE / "crosscheck.csv") + [dict(e, signal="events", quantity="events")
                                               for e in B.read(B.BASE / "events.csv")]
     cover, three = B.read(B.BASE / "coverage.csv"), B.read(B.BASE / "THREEWAY.csv")
-    lines, rc = B.diff(xr, cover, three, strict=True)
-    assert rc == 0 and "references lost 0" in lines[2], lines[:3]
+    # A self-comparison still rejects an OUT. Isolate changes to coverage with passing rows.
+    for table in (xr, cover, three):
+        for row in table:
+            if row["verdict"] in B.FAILED:
+                row["verdict"] = "IN"
+    assert B.diff(xr, cover, three, strict=True)[1] == 0
+    assert B.diff(xr, cover, three[:-1], strict=True)[1] == 1
+    assert B.diff(xr, cover[:-1], three, strict=True)[1] == 1
+    new = dict(three[0], case="new", verdict="OUT")
+    lines, rc = B.diff(xr, cover, three + [new], strict=True)
+    assert rc == 1 and any("elements/new: OUT" in line for line in lines)
+    assert B.diff(xr + [dict(xr[0], case="new", verdict="OUT")], cover, three, strict=True)[1] == 1
+    assert B.diff(xr + [xr[0]], cover, three, strict=True)[1] == 2
     case = next(r for r in three if "plecs" in r["refs"].split(","))
     three2 = [dict(r, refs=",".join(t for t in r["refs"].split(",") if t != "plecs"), plecs="not run")
               if r is case else r for r in three]

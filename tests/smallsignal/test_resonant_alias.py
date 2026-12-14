@@ -1,5 +1,6 @@
 """Distinguish true excitation poles from removable aliases of a periodic return."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 import pwlsim as P
 from pwlx.smallsignal import SampledModel, Source, Threshold, linearize
@@ -20,7 +21,7 @@ def test_integrator_carrier_alias():
     f = np.array([-2., -1., 1., 3.])/period
     for k, h in model.sidebands(f, [-2, -1, 0, 2]).items():
         normalized = h[:, 0, 0]*(2j*np.pi*f*cap)
-        worst = max(worst, max(abs(normalized-int(k == 0))))
+        worst = finite_max(worst, finite_max(abs(normalized-int(k == 0))))
     try:
         model.response(0.)
     except ValueError as err:
@@ -47,7 +48,7 @@ def test_lc_alias_and_true_pole():
     f = np.array([fs-f0, fs+f0, 2*fs-f0, f0*(1+1e-6)])
     s = 2j*np.pi*f
     z = s*ind/(1+s*s*ind*cap)
-    err = max(abs(model.transfer("i", "v", f)/z-1))
+    err = finite_max(abs(model.transfer("i", "v", f)/z-1))
     try:
         model.response(f0)
     except ValueError as error:
@@ -75,7 +76,7 @@ def test_sidebands_beside_removable_poles():
     for k, h in model.sidebands(f, [-1, 0, 2]).items():
         flat = h[:, :, 0]*(2j*np.pi*f*cap)[:, None]
         p = duty*np.sinc(k*duty)*np.exp(-1j*np.pi*k*duty)
-        worst = max(worst, max(abs(flat[:, 0]-int(k == 0))), max(abs(flat[:, 1]-p)))
+        worst = finite_max(worst, finite_max(abs(flat[:, 0]-int(k == 0))), finite_max(abs(flat[:, 1]-p)))
     return worst, 1e-9
 
 
@@ -95,9 +96,9 @@ def test_exact_flip_and_hidden_sampled_pole():
     cycles = f*sim.T
     gap = -np.expm1(2j*np.pi*(cycles-.5))
     expected = 2*(gap-2)/(gap*2j*np.pi*cycles)
-    near_error = max(abs(model.transfer("r", "i", f)/expected-1))
+    near_error = finite_max(abs(model.transfer("r", "i", f)/expected-1))
     hidden = SampledModel(np.diag([1., .5]), [[1.], [1.]], [[0., 1.]], [[.25]], 1., ("u",), ("y",))
-    return max(near_error, abs(hidden.response(0.)[0, 0]-2.25)), 1e-11
+    return finite_max(near_error, abs(hidden.response(0.)[0, 0]-2.25)), 1e-11
 
 
 if __name__ == "__main__":

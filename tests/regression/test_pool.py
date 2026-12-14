@@ -17,6 +17,7 @@ P4  functions given by path ('file.py:name'), frequency points through 'T' + a g
     orbits.
 P5  wall time of an 8-point sweep, workers = 2 vs 1 (reported; the machine is shared).
 """
+from tests.support.numeric import finite_max
 import os
 import time
 import numpy as np
@@ -86,8 +87,8 @@ def test_p1_p2():
     for a, b, c in zip(r2, r1, ref):
         assert a and b, (a, b)
         for k_ in ('P_in', 'I_o', 'rms_Lr'):
-            worst_pool = max(worst_pool, rel(a[k_], b[k_]))
-            worst_seq = max(worst_seq, rel(a[k_], c[k_]))
+            worst_pool = finite_max(worst_pool, rel(a[k_], b[k_]))
+            worst_seq = finite_max(worst_seq, rel(a[k_], c[k_]))
     U.check_true('P1 2 workers = in-process pool (same chains): P_in, I_o, rms(Lr.i), max rel',
                  worst_pool <= 1e-9, '%.1e' % worst_pool)
     U.check_true('P1 2 workers = sequential cold steady states (tol 1e-9): max rel', worst_seq <= 1e-7,

@@ -1,5 +1,6 @@
 """Public-element experiments for CAPABILITY.md. Benchmarks use passive sign convention."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 import math
 
@@ -24,7 +25,7 @@ def test_sources_resistance_capacitance():
         t, actual = r.samples("c.v")
         final = v + 3 * 0.4
         ref = final + (2 - final) * np.exp(-t / 0.06)
-        worst = max(worst, error(actual, ref), error(r.samples("link.i")[1], (v-ref)/3),
+        worst = finite_max(worst, error(actual, ref), error(r.samples("link.i")[1], (v-ref)/3),
                     error(r.integral("open.i"), 0, 1))
     return worst, 1e-11
 
@@ -39,7 +40,7 @@ def test_charge_segments_and_extensions():
     t, v = r.samples("c.v")
     voltage = np.where(t <= 4, -1 + t/2, t - 3)
     # E(5) = 2*(1^2)/2 + (5^2-1)/2. E(-1) = 2*(-1)^2/2.
-    return max(error(v, voltage), error(r.value("c.q", "end"), 6),
+    return finite_max(error(v, voltage), error(r.value("c.q", "end"), 6),
                error(r.stored_energy(), 13), error(r.energy("c"), 12),
                error(P.cq_capacitance(table, 1), 1.5)), 1e-10
 
@@ -56,7 +57,7 @@ def test_clocked_switch_and_diode_iv():
     r = sim.transient(1)
     c.set("v", -6)
     rev = sim.transient(1)
-    return max(error(r.integral("s.i"), 0.8), error(r.avg("d.i"), 5.2/3.2),
+    return finite_max(error(r.integral("s.i"), 0.8), error(r.avg("d.i"), 5.2/3.2),
                error(rev.avg("d.i"), -6/603)), 1e-12
 
 
@@ -67,7 +68,7 @@ def test_stored_diode_charge():
     c.D("d", "a", 0, 0.7, 0.05, 1e6, tau=2e-6, q0=1e-6)
     r = P.Simulator(c, 4e-6).transient(4e-6)
     t, q = r.samples("d.q")
-    return max(error(q, 4e-6 - 3e-6*np.exp(-t/2e-6)), error(r.avg("d.v"), 0.8)), 1e-11
+    return finite_max(error(q, 4e-6 - 3e-6*np.exp(-t/2e-6)), error(r.avg("d.v"), 0.8)), 1e-11
 
 
 def test_coupling_and_turns():
@@ -87,7 +88,7 @@ def test_coupling_and_turns():
     c.XF("x", [("p", 0, 2), ("s", 0, -3), ("t", 0, 1)])
     c.R("load", "s", 0, 9)
     x = P.ac_analysis(c, f, {"v": 1})
-    return max(error(r.zin("v"), zin, np.abs(zin)), error(x.zin("v"), 4),
+    return finite_max(error(r.zin("v"), zin, np.abs(zin)), error(x.zin("v"), 4),
                error(x.v("s"), -1.5), error(x.v("t"), .5)), 1e-11
 
 
@@ -122,13 +123,13 @@ def test_builtin_mosfet_and_digitization():
     for v, expected in ((-2., 5.), (2., 4.), (3., 3.), (8., 2.)):
         f = 2e5
         ac = P.ac_analysis(c, f, {"drive": 1}, bias={parts["coss"]: v})
-        worst = max(worst, error(-ac.i("drive")/(2j*np.pi*f), expected*1e-9))
+        worst = finite_max(worst, error(-ac.i("drive")/(2j*np.pi*f), expected*1e-9))
     c = P.Circuit()
     c.V("sink", "a", 0, -4.75)
     c.R("r", "a", "d", 2.)
     parts = c.mosfet("q", "d", 0, "g", .2, None, dict(vf=.55, ron=.1, roff=math.inf), math.inf)
     r = P.Simulator(c, 1e-3, {"g": 0}).transient(1e-3)
-    return max(worst, error(r.avg(parts["bd"]+".i"), 2.)), 1e-12
+    return finite_max(worst, error(r.avg(parts["bd"]+".i"), 2.)), 1e-12
 
 
 def test_admissible_storage_tables():

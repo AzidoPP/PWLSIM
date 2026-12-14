@@ -18,6 +18,7 @@ stored orbit class (amplitude to 1e-3 V) on the C++ backend; the Python backend 
 usage: python -B -m tests.core.test_orbit_choice [--update]   (--update rewrites the engine rows)"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import os
 
 for _v in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
@@ -57,7 +58,7 @@ def _run(sim, method, x0):
         tr = sim.transient(periods * sim.T, x0=x0, nsamp=4)
         last = sim.transient(sim.T, x0=tr.x1, nsamp=400)
         x1 = sim.transient(sim.T, x0=last.x1, nsamp=4).x1
-        closure = max(abs(a - b) for a, b in zip(x1, last.x1))
+        closure = finite_max(abs(a - b) for a, b in zip(x1, last.x1))
         return float(last.peak('v(b)')['max']), 'last-period closure %.1e' % closure
     kw = dict(x0=x0, tol=1e-10, n_init=3 if 'n_init=3' in method else 0)
     if 'route=evolve' in method:

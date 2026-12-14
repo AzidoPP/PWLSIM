@@ -1,5 +1,6 @@
 """Analytic period maps, including exact current-mode and section events."""
 
+from tests.support.numeric import finite_max, finite_min
 from ._support import np, run
 from pwlx.smallsignal import boundaries, floquet, stability
 import pwlsim as P
@@ -24,7 +25,7 @@ def test_switched_rc_rl():
         f = floquet(sim.steady_state(orbit="any"))
         ref = np.sort([np.exp(-period * (duty / 2 + (1 - duty) / 21) / cap),
                        np.exp(-period * (duty * 1.4 + (1 - duty) * 9) / ind)])
-        worst = max(worst, max(abs(np.sort(f.multipliers) / ref - 1)),
+        worst = finite_max(worst, finite_max(abs(np.sort(f.multipliers) / ref - 1)),
                     abs(f.radial_margin - (1 - ref[-1])), abs(f.decay_rate * period + np.log(ref[-1])))
     return worst, 1e-11
 
@@ -43,10 +44,10 @@ def test_peak_current_boundary():
         for duty in (critical - .045, critical, critical + .045):
             model = spectrum(duty)
             predicted = (slope - 12 * duty / 18e-6) / (slope + 12 * (1 - duty) / 18e-6)
-            worst = max(worst, min(abs(model.multipliers - predicted)))
+            worst = finite_max(worst, finite_min(abs(model.multipliers - predicted)))
         hit, = boundaries([critical - .045, critical + .045], spectrum)
         assert (hit.kind, hit.direction) == ("period-doubling", "outward")
-        worst = max(worst, abs(hit.parameter - critical))
+        worst = finite_max(worst, abs(hit.parameter - critical))
     return worst, 1e-9
 
 
@@ -61,7 +62,7 @@ def test_delayed_current_mode():
                              pending0=[(delay / 2, "g", 0)], origin=0, tol=1e-10)
     assert len(orbit.info["pending"]) == 1
     vals = np.sort(floquet(orbit).multipliers.real)
-    return max(abs(vals - [-duty / (1 - duty), 0.])), 1e-9
+    return finite_max(abs(vals - [-duty / (1 - duty), 0.])), 1e-9
 
 
 def test_autonomous_section():
@@ -85,7 +86,7 @@ def test_autonomous_section():
     result = floquet(orbit, section="low")
     transverse, = result.transverse
     assert result.multipliers[0] == 1 and result.status == "stable"
-    return max(abs(orbit.span / period - 1), abs(transverse / np.exp(-period / .005) - 1)), 1e-10
+    return finite_max(abs(orbit.span / period - 1), abs(transverse / np.exp(-period / .005) - 1)), 1e-10
 
 
 def test_crossing_types():
@@ -102,7 +103,7 @@ def test_crossing_types():
     hits = boundaries([.1, .3, .4, .6], evaluate)
     assert [(h.kind, h.direction) for h in hits] == [("saddle-node", "outward"),
                                                        ("Neimark-Sacker", "inward")]
-    return max(abs(h.parameter - x) for h, x in zip(hits, [.3, .5])), 1e-12
+    return finite_max(abs(h.parameter - x) for h, x in zip(hits, [.3, .5])), 1e-12
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ rounding only (test_arrival_on_manifold, test_switching_moves_rounding_only, tes
 usage: python -B -m tests.core.test_manifold_propagation"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import os
 import sys
 
@@ -77,7 +78,7 @@ def test_arrival_on_manifold():
         sw = _switchings(sim, r)
         assert len(sw) >= 3, '%s: %d switchings' % (be, len(sw))
         worst[be] = max(_residual(a0, np.asarray(p0.zb, float)) for p0, _, a0, _ in sw)
-    assert max(worst.values()) <= ROUNDING, 'arrival residual up to %r eps-scales' % worst
+    assert finite_max(worst.values()) <= ROUNDING, 'arrival residual up to %r eps-scales' % worst
     print('[PASS] arriving states on the constraint manifold (worst %r eps-scales)' % worst)
 
 
@@ -93,8 +94,8 @@ def test_switching_moves_rounding_only():
             assert a0.cons_x.shape == a1.cons_x.shape
             zb, za = np.asarray(p0.zb, float), np.asarray(p1.za, float)
             ratio = float(np.max(np.abs(za[:n] - zb[:n])) / (EPS * np.max(np.abs(zb[:n]))))
-            worst[be] = max(worst.get(be, 0.0), ratio)
-    assert max(worst.values()) <= ROUNDING, 'switching moved the state by up to %r eps-scales' % worst
+            worst[be] = finite_max(worst.get(be, 0.0), ratio)
+    assert finite_max(worst.values()) <= ROUNDING, 'switching moved the state by up to %r eps-scales' % worst
     print('[PASS] switchings without a new constraint move the state by rounding only (worst %r eps)' % worst)
 
 

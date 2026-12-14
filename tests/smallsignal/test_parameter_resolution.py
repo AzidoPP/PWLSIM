@@ -1,5 +1,6 @@
 """Resolution and two-sided differentiability of held scalar factory parameters."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from .test_simultaneous import independent_legs, leg_simulator
 from pwlx.smallsignal import Parameter, sampled_parameters
@@ -21,7 +22,7 @@ def test_sub_ulp_parameter():
     p = Parameter(0., build, step=2e-16)
     model = sampled_parameters(orbit, {"amps": p}, {"y": "C.v + R.v"})
     assert 100.+p.step == 100. and model.differences["amps"].error.max() < 1e-10
-    return max(abs(model.B[0, 0]-1), abs(model.D[0, 0]-1)), 1e-10
+    return finite_max(abs(model.B[0, 0]-1), abs(model.D[0, 0]-1)), 1e-10
 
 
 def test_step_control_and_cusp():
@@ -62,7 +63,7 @@ def test_parameter_splits_commuting_edges():
     orbit = independent_legs()
     m = sampled_parameters(orbit, {"a": Parameter(5., lambda p: leg_simulator(peak_a=p)[0])},
                            {"ia": "La.i", "ib": "Lb.i"})
-    return max(abs(m.B[0, 0]*(1-.375)-1), abs(m.B[1, 0]), np.max(abs(m.D))), 1e-9
+    return finite_max(abs(m.B[0, 0]*(1-.375)-1), abs(m.B[1, 0]), np.max(abs(m.D))), 1e-9
 
 
 def test_representable_parameter_steps():
@@ -86,7 +87,7 @@ def test_representable_parameter_steps():
         orbit = build(nominal).steady_state(n_init=0)
         m = sampled_parameters(orbit, {"p": Parameter(nominal, build, step)}, {"v": "R.v"})
         errors.append(abs(m.D[0, 0]-1))
-    return max(errors), 1e-11
+    return finite_max(errors), 1e-11
 
 
 if __name__ == "__main__":

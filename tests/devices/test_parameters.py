@@ -1,5 +1,6 @@
 """SI conversion, temperature interpolation, sampling and synthetic class records."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 from copy import deepcopy
 import json
@@ -40,7 +41,7 @@ def test_temperature_and_tolerance_vector():
     add_mosfet(c, "Q", "d", 0, gate="g", **mosfet_parameters(sample, level=1, segments=2))
     r = P.Simulator(c, 1e-3, {"g": 1}).transient(1e-3)
     assert source == untouched and sample.vector().names == x.names
-    return max(error(measured, want, want), error(r.avg("Q.i"), 5/(1+44*1.24e-3))), 1e-12
+    return finite_max(error(measured, want, want), error(r.avg("Q.i"), 5/(1+44*1.24e-3))), 1e-12
 
 
 def test_record_charge_and_temperature():
@@ -58,7 +59,7 @@ def test_record_charge_and_temperature():
     hot = p.vector()
     j = hot.names.index("capacitance[2]")
     assert hot.units[j] == "F" and hot.names == nominal.names
-    return max(error(data["capacitance"].q([-20, 20]), [-charge, charge]), error(data["esl"], 1.1e-9),
+    return finite_max(error(data["capacitance"].q([-20, 20]), [-charge, charge]), error(data["esl"], 1.1e-9),
                error(hot.values[j], nominal.values[j]*.96)), 1e-12
 
 
@@ -81,7 +82,7 @@ def test_class_record_models():
     pars = mosfet_parameters(p, level=3, segments=4)
     co = np.array([3600, 3140, 2210, 1300, 770, 530, 410])*1e-12
     q = np.trapz(co, [0, .5, 2, 6, 16, 32, 60])
-    return max(error(mag.current_at(flux), current), error(mag.flux(current), flux),
+    return finite_max(error(mag.current_at(flux), current), error(mag.flux(current), flux),
                error(recovery.qrr, 28.8e-9), error(pars["caps"].output_curve().q(60), q),
                error(pars["source_inductance"], 1.2e-9), error(loop.cycle_joules, expected_loss)), 1e-12
 
@@ -104,7 +105,7 @@ def test_correlated_curve_tolerance():
         q.append(cs.output_curve().q(60.))
     mean = np.dot(weights,q)/2
     sigma = math.sqrt(np.dot(weights,(np.array(q)-mean)**2)/2)
-    return max(error(mean,qnom), error(sigma,.1*qnom/math.sqrt(3.))), 1e-12
+    return finite_max(error(mean,qnom), error(sigma,.1*qnom/math.sqrt(3.))), 1e-12
 
 
 def test_unit_symbols_and_boundaries():
@@ -144,7 +145,7 @@ def test_synthetic_semiconductor_circuits():
     r = sim.transient(1.4e-6)
     # 75 °C lies two thirds of the way from 25 °C to the 1.48 factor at 100 °C.
     want = 12/(6+.036*(1+.48*2/3))
-    worst = max(error(r.value("load.i","end"),want), error(r.value("Q.gs.v","end"),10.), r.balance()["rel"])
+    worst = finite_max(error(r.value("load.i","end"),want), error(r.value("Q.gs.v","end"),10.), r.balance()["rel"])
     for part, drop in (("rectifier",1.1),("schottky",.7)):
         p = read_parameters(record(part))
         args = rectifier_parameters(p,segments=4)
@@ -153,7 +154,7 @@ def test_synthetic_semiconductor_circuits():
         add_diode(c,"d","a",0,**args)
         r = P.Simulator(c,2e-6,steps=100,tol_event=1e-19).transient(2e-6)
         assert not r.info["start_jumps"]
-        worst = max(worst,error(r.value("v(a)","end"),drop),r.balance()["rel"])
+        worst = finite_max(worst,error(r.value("v(a)","end"),drop),r.balance()["rel"])
     return worst, 1e-9
 
 
@@ -197,7 +198,7 @@ def test_synthetic_passive_circuits():
     down = sim.transient(2*dt,t0=dt,x0=up.x1,key0=up.final_key,gv0=up.final_gv,
                          pending0=up.final_pending,suppress0=up.final_suppress)
     ref = .046*34e-6*np.trapz(p.value("loop_h_up","A/m")-p.value("loop_h_down","A/m"),b)
-    return max(worst,error(-up.energy("bus")-down.energy("bus"),ref),
+    return finite_max(worst,error(-up.energy("bus")-down.energy("bus"),ref),
                error(xf.loss.joules(up)+xf.loss.joules(down),ref)), 1e-9
 
 

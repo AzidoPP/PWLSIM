@@ -1,5 +1,6 @@
 """Clock phase, shifted time origins, and detached operating-point data."""
 
+from tests.support.numeric import finite_max, finite_min
 from ._support import np, run
 from pwlx.smallsignal import Edge, Source, floquet, linearize
 from pwlx.smallsignal.examples.buck_loop import buck_loop
@@ -29,8 +30,8 @@ def test_phase_port_and_update_side():
         analog = model.transfer("phase", "v", f, sideband=k)*period/3
         held = model.transfer("phase", "v", f, sideband=k, hold=True)*period/3
         sk = s+2j*np.pi*k/period
-        worst = max(worst, max(abs(analog-(np.exp(-2j*np.pi*k*duty)-1))),
-                    max(abs(held-(np.exp(-sk*duty*period)-np.exp(-s*period)))))
+        worst = finite_max(worst, finite_max(abs(analog-(np.exp(-2j*np.pi*k*duty)-1))),
+                    finite_max(abs(held-(np.exp(-sk*duty*period)-np.exp(-s*period)))))
     return worst, 1e-10
 
 
@@ -53,8 +54,8 @@ def test_closed_loop_phase_origin():
         orbit = sim.steady_state(tol=1e-10)
         probe = linearize(orbit, line, {"v": outputs["output"]})
         for k, h in probe.sidebands(f, ref).items():
-            worst = max(worst, np.max(abs(h/ref[k]-np.exp(-2j*np.pi*k*offset))))
-        worst = max(worst, max(min(abs(floquet(orbit).multipliers-mu)) for mu in spectrum))
+            worst = finite_max(worst, np.max(abs(h/ref[k]-np.exp(-2j*np.pi*k*offset))))
+        worst = finite_max(worst, finite_max(finite_min(abs(floquet(orbit).multipliers-mu)) for mu in spectrum))
     return worst, 1e-9
 
 
@@ -88,7 +89,7 @@ def test_stale_timing_and_cache_eviction():
         assert "trigger inventory" in str(err)
     else:
         raise AssertionError("the current trigger inventory differs from the stored guard rows")
-    return max(abs(detached-d), abs(recovered-d)), 1e-12
+    return finite_max(abs(detached-d), abs(recovered-d)), 1e-12
 
 
 if __name__ == "__main__":

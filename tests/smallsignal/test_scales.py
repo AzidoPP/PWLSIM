@@ -1,5 +1,6 @@
 """Near-unity multipliers, stateless switching and cancellation at the clock."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from pwlx.smallsignal import Edge, Source, boundaries, floquet, linearize, stability, stability_sensitivity
 import pwlsim as P
@@ -27,8 +28,8 @@ def test_slow_rc():
         inc = np.expm1(-1/tau)
         continuous = 1/(1+s*tau)
         sampled = -inc/(np.expm1(s)-inc)
-        worst = max(worst, max(abs(model.transfer("line", "o", f)/continuous-1)),
-                    max(abs(held.response(f)[:, 0, 0]/sampled-1)), abs(held.map_increment[0, 0]/inc-1))
+        worst = finite_max(worst, finite_max(abs(model.transfer("line", "o", f)/continuous-1)),
+                    finite_max(abs(held.response(f)[:, 0, 0]/sampled-1)), abs(held.map_increment[0, 0]/inc-1))
     return worst, 1e-11
 
 
@@ -52,7 +53,7 @@ def test_stateless_mixer():
         p = duty*np.sinc(k*duty)*np.exp(-1j*np.pi*k*duty)
         line = (off if k == 0 else 0.) + (on-off)*p
         edge = vg*(on-off)*np.exp(-2j*np.pi*k*duty)
-        worst = max(worst, np.max(abs(h[:, 0]/[line, edge]-1)))
+        worst = finite_max(worst, np.max(abs(h[:, 0]/[line, edge]-1)))
     return worst, 1e-11
 
 
@@ -68,7 +69,7 @@ def test_weak_floquet_margin():
         c.C("C", "o", "0", 1., v0=1.)
         f = floquet(P.Simulator(c, 1.).steady_state(n_init=0))
         assert f.status == "stable"
-        worst = max(worst, abs(f.radial_margin/(-np.expm1(-1/tau))-1),
+        worst = finite_max(worst, abs(f.radial_margin/(-np.expm1(-1/tau))-1),
                     abs(f.decay_rate*tau-1), abs(f.exponents[0]*tau+1))
     def family(p):
         delta = np.diag([(p-.42)*1e-19, -.35])
@@ -76,7 +77,7 @@ def test_weak_floquet_margin():
     hit, = boundaries([.1, .9], family)
     assert hit.kind == "saddle-node" and hit.direction == "outward"
     slope = stability_sensitivity(family, .2)
-    return max(worst, abs(hit.parameter-.42), abs(slope.margin_right/(-1e-19)-1)), 1e-9
+    return finite_max(worst, abs(hit.parameter-.42), abs(slope.margin_right/(-1e-19)-1)), 1e-9
 
 
 if __name__ == "__main__":

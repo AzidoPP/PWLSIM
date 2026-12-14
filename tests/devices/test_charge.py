@@ -1,5 +1,6 @@
 """References for charge fitting, energy and constant-current commutation."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 from itertools import combinations
 import math
@@ -50,7 +51,7 @@ def test_optimal_knots():
             choices = [(0, *inner, len(v)-1) for inner in combinations(range(1, len(v)-1), segments-1)]
             optimum = min(objective(knots, v, q, source) for knots in choices)
             actual = objective(np.searchsorted(v, fit.voltage), v, q, source)
-            worst = max(worst, error(actual, optimum))
+            worst = finite_max(worst, error(actual, optimum))
     return worst, 1e-12
 
 
@@ -61,7 +62,7 @@ def test_signed_table_energy():
     refq = np.where(v < -1, v-3, np.where(v < 0, 4*v, 3*v))
     refe = np.where(v < -1, 2+(v*v-1)/2, np.where(v < 0, 2*v*v, 1.5*v*v))
     mask = v != 0
-    return max(error(curve.q(v), refq), error(curve.voltage_at(refq), v),
+    return finite_max(error(curve.q(v), refq), error(curve.voltage_at(refq), v),
                error(curve.energy(v)[mask], refe[mask], refe[mask]),
                error(curve.c_time(v)[mask], refq[mask]/v[mask]),
                error(curve.c_energy(v)[mask], 2*refe[mask]/v[mask]**2),
@@ -76,7 +77,7 @@ def test_effective_capacitance_limits():
     v = np.array([-1e250, -1e-250, 0., 1e-250, 1e250])
     expected = [1.,5.,4.,4.,2.]
     single = fit_cv([6.], [1e-9], 1, c_zero=3e-9, interpolation="loglog")
-    return max(error(c.c_time(v), expected), error(c.c_energy(v), expected),
+    return finite_max(error(c.c_time(v), expected), error(c.c_energy(v), expected),
                error(single.q(6.), 12e-9), error(single.energy(6.), 36e-9)), 1e-12
 
 
@@ -98,7 +99,7 @@ def test_junction_effective_capacitances():
         h = np.diff(fit.voltage)
         chord = np.max(c0*m/v0*(1+fit.voltage[:-1]/v0)**(-m-1)*h*h/8)
         bound = trap + chord
-        worst = max(worst, error(fit.q(grid), q, bound), error(fit.energy(grid), e, 2*grid*bound),
+        worst = finite_max(worst, error(fit.q(grid), q, bound), error(fit.energy(grid), e, 2*grid*bound),
                     error(fit.c_time(grid), q/grid, bound/grid),
                     error(fit.c_energy(grid), 2*e/grid**2, 4*bound/grid))
     return worst, 1.0
@@ -142,7 +143,7 @@ def test_current_commutation_time():
     r = P.Simulator(c, expected*1.2, steps=41).transient(expected*1.2)
     times = [e["t"] for e in r.switching("clamp") if e["new"]]
     assert len(times) == 1
-    return max(error(times[0], expected), error(node_charge(low, high, bus, 0, bus)/current, expected)), 1e-9
+    return finite_max(error(times[0], expected), error(node_charge(low, high, bus, 0, bus)/current, expected)), 1e-9
 
 
 if __name__ == "__main__":

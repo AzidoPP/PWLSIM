@@ -1,5 +1,6 @@
 """Port signs, line-to-output response and input/output driving-point impedances."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from .test_feedback import closed_form, network
 from pwlx.smallsignal import Source, linearize
@@ -79,7 +80,7 @@ def test_low_frequency_ports():
         line_error = abs(line/(duty*loaded/(1+loop))-1)
         assert output_error < .0002 and line_error < .0013
     orders = np.log2(np.asarray(deviations[:-1])/deviations[1:])
-    return max(abs(orders-2)), .18, (
+    return finite_max(abs(orders-2)), .18, (
         f"Zin={zin.real:.6g}{zin.imag:+.3g}j ohm, -Vg^2/P={target:.6g} ohm, "
         f"finest Zin/Zout/line errors={deviations[-1]:.3g}/{output_error:.3g}/{line_error:.3g}")
 

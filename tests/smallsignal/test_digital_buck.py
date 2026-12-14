@@ -14,6 +14,7 @@ A second case samples every second switching period (the orbit spans both): x_{k
 d_k.  The variational period map is also compared with central differences of the engine's own period map.
 """
 
+from tests.support.numeric import finite_max
 import math
 
 from scipy.linalg import expm
@@ -164,7 +165,7 @@ def double_update(da, db, f):
     # a sequence analyser: drive the half-step recursion from rest with e[m] = exp(s t_m) at the writes t_m = m T/2,
     # record the duty samples x[m] = y(t_m-) + e[m], and take the component at f of the second half of the record
     # (the first half lets the transient decay: max |multiplier| ^ periods below 1e-16)
-    radius = max(abs(out["multipliers"]))
+    radius = finite_max(abs(out["multipliers"]))
     periods = 2*int(np.ceil(np.log(1e-16)/np.log(radius)))
     resp = []
     for sk in np.atleast_1d(2j*np.pi*np.asarray(f, float)):
@@ -195,12 +196,12 @@ def test_double_update():
         da, db = op.x0[names.index("d.y0")], op.x1[names.index("d.y0")]
         ref = double_update(da, db, f)
         assert abs(ref["integral"]) < 1e-10, ref["integral"]
-        worst = max(worst, relative(op.x1[[names.index("L1.i"), names.index("C1.v")]], ref["x0"]))
+        worst = finite_max(worst, relative(op.x1[[names.index("L1.i"), names.index("C1.v")]], ref["x0"]))
         got = _nonzero(floquet(op).multipliers)
-        worst = max(worst, relative(got, _nonzero(ref["multipliers"])))
+        worst = finite_max(worst, relative(got, _nonzero(ref["multipliers"])))
         lin = linearize(op, {"digital": Register("d.y0")}, {"out": "v(out)"})
         assert lin.registers["d.y0"] == 2, lin.registers
-        worst = max(worst, relative(lin.digital_loop_gain("digital", f), ref["L"]))
+        worst = finite_max(worst, relative(lin.digital_loop_gain("digital", f), ref["L"]))
     return worst, 1e-9
 
 
@@ -215,7 +216,7 @@ def test_operating_point():
         for every in (1, 2):
             op = orbit(be, every)
             names = op.sim.net.x_names
-            worst = max(worst, abs(op.x0[names.index("d.y0")] - duty(every)))
+            worst = finite_max(worst, abs(op.x0[names.index("d.y0")] - duty(every)))
     return worst, 1e-10
 
 
@@ -227,9 +228,9 @@ def test_multipliers():
             ref = _nonzero(model(1., every)["multipliers"])
             got = _nonzero(floquet(op).multipliers)
             assert len(got) == len(ref), (be, every, got, ref)
-            worst = max(worst, relative(got, ref))
+            worst = finite_max(worst, relative(got, ref))
             lin = linearize(op, {"ref": Source("Vin")}, {"out": "v(out)"})
-            worst = max(worst, relative(_nonzero(lin.sampled().poles), ref))
+            worst = finite_max(worst, relative(_nonzero(lin.sampled().poles), ref))
     return worst, 1e-9
 
 
@@ -243,12 +244,12 @@ def test_loop_gains_and_closed_loop():
                                  "line": Source("Vin")}, {"out": "v(out)", "sense": "v(sense)"})
             ref = model(f/every if every > 1 else f, every)
             fx = f/every if every > 1 else f
-            worst = max(worst, relative(lin.digital_loop_gain("digital", fx), ref["L"]))
+            worst = finite_max(worst, relative(lin.digital_loop_gain("digital", fx), ref["L"]))
             if every == 1:
                 probe = Injection("analog", returned="out", driven="sense")
-                worst = max(worst, relative(lin.loop_gain(probe, f), ref["measured"]))
-                worst = max(worst, relative(lin.transfer("load", "out", f), ref["load"]))
-                worst = max(worst, relative(lin.transfer("line", "out", f), ref["line"]))
+                worst = finite_max(worst, relative(lin.loop_gain(probe, f), ref["measured"]))
+                worst = finite_max(worst, relative(lin.transfer("load", "out", f), ref["load"]))
+                worst = finite_max(worst, relative(lin.transfer("line", "out", f), ref["line"]))
     return worst, 1e-8
 
 
@@ -275,11 +276,11 @@ def test_period_map_differences():
             return r["x"]
         fd = np.zeros((n, n))
         for i in cols:
-            h = 1e-6*max(1., abs(x0[i]))
+            h = 1e-6*finite_max(1., abs(x0[i]))
             e = np.zeros(n)
             e[i] = h
             fd[:, i] = (end(x0 + e) - end(x0 - e))/(2*h)
-        worst = max(worst, relative((M @ J0)[np.ix_(cols, cols)], (J0 @ fd)[np.ix_(cols, cols)]))
+        worst = finite_max(worst, relative((M @ J0)[np.ix_(cols, cols)], (J0 @ fd)[np.ix_(cols, cols)]))
     return worst, 1e-6
 
 

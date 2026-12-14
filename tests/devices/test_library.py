@@ -7,6 +7,7 @@ Python and the C++ backend - and the worst relative deviation from the closed fo
 names, so both routes read the same outputs.
 """
 
+from tests.support.numeric import finite_max
 from dataclasses import replace
 import math
 
@@ -72,11 +73,11 @@ def case(text, expected, stop=1e-3, scale=None):
     ref = np.array([expected[p] for p in probes], float)
     scale = scale or float(np.max(np.abs(ref)))
     got = values(text, probes, stop)
-    return max(float(np.max(np.abs(np.array(v) - ref))) for v in got.values()) / scale
+    return finite_max(float(np.max(np.abs(np.array(v) - ref))) for v in got.values()) / scale
 
 
 def worst(*deviations):
-    return max(deviations), TOL
+    return finite_max(deviations), TOL
 
 
 # ------------------------------------------------------------------------------------------------ diodes
@@ -161,7 +162,7 @@ def test_mosfet_coss_card():
             add_device(c, "mosfet", "M", "d", "0", "g", ron=.01, **params)
             r = P.Simulator(c, 2e-6, {"g": ((0., 1e-6),)}, backend=be).transient(1.03e-6, nsamp=64)
             samples.append(r.samples("v(d)")[1])
-        dev = max(dev, float(np.max(np.abs(samples[0] - samples[1]))) / V)
+        dev = finite_max(dev, float(np.max(np.abs(samples[0] - samples[1]))) / V)
     for bad, word in ((dict(coss=1e-9, coss_v1=0., coss_q1=0., coss_v2=1., coss_q2=1e-9), "one of"),
                       (dict(coss_v1=0., coss_q1=0., coss_v2=1.), "pairs"),
                       (dict(coss_v1=1., coss_q1=1e-9, coss_v2=2., coss_q2=2e-9), "(0, 0)")):

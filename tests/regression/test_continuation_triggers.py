@@ -33,6 +33,7 @@ X8  SweepPool / sweep default solve: points are absolute (values / timing set by
     worker are restored to the build() values): results independent of the chain grouping.
 X11 continuation on a log path ends at exactly param = target.
 """
+from tests.support.numeric import finite_max
 import time
 import warnings
 import numpy as np
@@ -543,7 +544,7 @@ def test_x8_pool():
     worst = 0.0
     for i, (a, b, c, r) in enumerate(zip(chain, alone, rev, ref)):
         for k in r:
-            worst = max(worst, abs(a[k] / r[k] - 1), abs(b[k] / r[k] - 1), abs(c[k] / r[k] - 1))
+            worst = finite_max(worst, abs(a[k] / r[k] - 1), abs(b[k] / r[k] - 1), abs(c[k] / r[k] - 1))
     U.check('X8 one chain / single-point chains / reversed chain vs fresh circuits (max rel V_o, I_in)', worst, 0.0,
             atol=1e-8)
     U.check_true('X8 the point after {Vin: 40} is solved at the build V_in (48 V)',

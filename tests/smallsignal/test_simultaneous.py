@@ -1,5 +1,6 @@
 """Independent guards firing at a common nominal instant, and order-dependent observations."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from pwlx.smallsignal import Threshold, floquet, linearize
 import pwlsim as P
@@ -64,7 +65,7 @@ def test_simultaneous_independent_legs():
         lam = -d/(1-d)
         exact = np.eye(2)*lam
         fl = floquet(orbit)
-        worst = max(worst, np.max(abs(fl.matrix-exact)))
+        worst = finite_max(worst, np.max(abs(fl.matrix-exact)))
         model = linearize(orbit, ports(), {"ia": "La.i", "ib": "Lb.i", "va": "v(a)", "vb": "v(b)"})
         f = np.array([.045, .5, .81])/period
         s = 2j*np.pi*f
@@ -73,8 +74,8 @@ def test_simultaneous_independent_legs():
             sk = s+2j*np.pi*k/period
             h = (1-lam)*(z-1)*np.exp(-s*delay-2j*np.pi*k*d)/((z-lam)*sk*period)
             for j, ind in enumerate((16e-6, 24e-6)):
-                worst = max(worst, max(abs(gain[:, j, j]/h-1)), max(abs(gain[:, j+2, j]/(ind*sk*h)-1)),
-                            max(abs(gain[:, j, 1-j])), max(abs(gain[:, j+2, 1-j])))
+                worst = finite_max(worst, finite_max(abs(gain[:, j, j]/h-1)), finite_max(abs(gain[:, j+2, j]/(ind*sk*h)-1)),
+                            finite_max(abs(gain[:, j, 1-j])), finite_max(abs(gain[:, j+2, 1-j])))
     return worst, 1e-9
 
 
@@ -129,7 +130,7 @@ def test_remote_and_magnetic_dependence():
         direction = np.array([h, 0.])
         plus = sim.period_map(orbit.x0+direction, orbit.key_start, jac=False)[0]
         minus = sim.period_map(orbit.x0-direction, orbit.key_start, jac=False)[0]
-        mismatch = max(abs((plus-orbit.x1)/h-(orbit.x1-minus)/h))
+        mismatch = finite_max(abs((plus-orbit.x1)/h-(orbit.x1-minus)/h))
         smallest = min(smallest, mismatch)
         try:
             floquet(orbit)

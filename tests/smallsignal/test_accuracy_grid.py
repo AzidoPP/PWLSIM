@@ -1,5 +1,6 @@
 """Independent frequency/parameter grids with fixed physical scaling and analytic references."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 import pwlsim as P
 from pwlx.smallsignal import Edge, Source, Threshold, floquet, linearize
@@ -55,7 +56,7 @@ def test_pwm_filter_grid():
                     ordinary = direct[k][:, 0]/[1., 5.]
                     null = k != 0 and k*duty == round(k*duty)
                     if null:
-                        null_error = max(null_error, max(abs(got[:, 0])), max(abs(ordinary[:, 0])))
+                        null_error = finite_max(null_error, finite_max(abs(got[:, 0])), finite_max(abs(ordinary[:, 0])))
                     cols = [1] if null else [0, 1]
                     residual = abs(got[:, cols]/reference[:, cols]-1)
                     integral_errors.extend(abs(ordinary[:, cols]/reference[:, cols]-1).ravel().tolist())
@@ -71,10 +72,10 @@ def test_pwm_filter_grid():
                         where = f"worst f/fs={ft[row]:g}, k={k}, Q={quality:g}, fr/fs={ratio:g}, D={duty:g}, column={cols[col]}"
                 cases += 1
     assert null_error < 2e-13, null_error
-    return max(errors), 1e-9, (
+    return finite_max(errors), 1e-9, (
         f"{cases} points, {total} gains, p99={np.percentile(errors,99):.3g}, "
-        f"default max/p99={max(integral_errors):.3g}/{np.percentile(integral_errors,99):.3g}, "
-        f"method difference median/p99/max={np.median(pairwise):.3g}/{np.percentile(pairwise,99):.3g}/{max(pairwise):.3g}, "
+        f"default max/p99={finite_max(integral_errors):.3g}/{np.percentile(integral_errors,99):.3g}, "
+        f"method difference median/p99/max={np.median(pairwise):.3g}/{np.percentile(pairwise,99):.3g}/{finite_max(pairwise):.3g}, "
         f"exact-null absolute={null_error:.3g} V/V, {where}")
 
 
@@ -102,7 +103,7 @@ def test_current_mode_grid():
             for k, h in model.sidebands(ft/sim.T, [-2, -1, 0, 1, 3]).items():
                 expected = beta*np.exp(-2j*np.pi*k*duty)*np.exp(1j*np.pi*(ft+k))*np.sinc(ft+k)/(z-lam)
                 errors.extend((abs(h[:, 0, 0]-expected)/np.maximum(1., abs(expected))).tolist())
-    return max(errors), 1e-9, f"{stable} stable, {unstable} unstable, {len(errors)} gains, p99={np.percentile(errors,99):.3g}"
+    return finite_max(errors), 1e-9, f"{stable} stable, {unstable} unstable, {len(errors)} gains, p99={np.percentile(errors,99):.3g}"
 
 
 if __name__ == "__main__":

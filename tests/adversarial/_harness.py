@@ -6,12 +6,13 @@ compare the two backends run both regardless.  `OTHER` is the backend not under 
 Result lines (counted by tests/integration/run_all.py): `PASS <test>`, `FAIL <test>`, `XFAIL <test>` (a listed engine defect
 that still fails as recorded), `XPASS <test>` (a listed defect that no longer fails: a failure of the record, update
 the list and STATUS.md), `SKIP <test>: <reason>` (the test raised Skip: an external tool is not installed; counted as
-skipped, not as passed, exit code unaffected).  A test listed in a module's KNOWN_DEFECTS maps to its STATUS.md row ({backend: row} for a
-defect of one backend); the test asserts the correct behaviour, so it fails while the defect is there.
+skipped, not as passed, exit code unaffected).  A test listed in a module's KNOWN_DEFECTS maps to (row, exception type, message pattern) or a backend dict of such triples; the test asserts the correct behaviour, so it fails while the defect is there.
 """
 from __future__ import annotations
 
+from tests.support.numeric import available_backends
 import math
+import re
 import os
 import sys
 import time
@@ -28,7 +29,7 @@ from pwlsim._cpp_backend import resolve_backend  # noqa: E402
 INF = math.inf
 BE = resolve_backend(None)
 OTHER = 'python' if BE == 'cpp' else 'cpp'
-BOTH = ('python', 'cpp') if P.cpp_available() else ('python',)
+BOTH = available_backends()
 
 
 class Mismatch(AssertionError):
@@ -98,6 +99,9 @@ def run_tests(tests, known=None, argv=None):
     """run every test; prints one result line per test; returns the number of failures (FAIL + XPASS)"""
     known = known or {}
     only_names = set((argv if argv is not None else sys.argv[1:]) or ())
+    missing = only_names - {test.__name__ for test in tests}
+    if missing:
+        raise ValueError(f'unknown tests: {sorted(missing)}')
     failed = 0
     for test in tests:
         name = test.__name__
@@ -116,8 +120,8 @@ def run_tests(tests, known=None, argv=None):
         except Exception as exc:  # noqa: BLE001
             dt = time.perf_counter() - t0
             msg = '%s: %s' % (type(exc).__name__, str(exc).replace('\n', ' ')[:400])
-            if row:
-                print('XFAIL %s  [%s] %s  (%.1fs)' % (name, row, msg, dt))
+            if row and type(exc) is row[1] and re.search(row[2], str(exc)):
+                print('XFAIL %s  [%s] %s  (%.1fs)' % (name, row[0], msg, dt))
             else:
                 failed += 1
                 print('FAIL %s  %s  (%.1fs)' % (name, msg, dt))

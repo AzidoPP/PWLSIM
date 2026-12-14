@@ -1,5 +1,6 @@
 """Recovery, commutation heat and series-rectifier sharing references."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 import math
 
@@ -33,10 +34,10 @@ def test_lifetime_calibration():
         forward = a*slew*tau
         trr, irrm, qrr = reference(tau, forward, slew)
         p = snap_recovery(tau, forward, slew)
-        worst = max(worst, error([p.trr, p.irrm, p.qrr], [trr, irrm, qrr], [trr, irrm, qrr]))
+        worst = finite_max(worst, error([p.trr, p.irrm, p.qrr], [trr, irrm, qrr], [trr, irrm, qrr]))
         for data in (dict(trr=trr), dict(irrm=irrm), dict(qrr=qrr), dict(trr=trr, irrm=irrm, qrr=qrr)):
             fit = fit_recovery(forward, slew, **data)
-            worst = max(worst, error(fit.tau, tau))
+            worst = finite_max(worst, error(fit.tau, tau))
     return worst, 1e-11
 
 
@@ -61,8 +62,8 @@ def test_lifetime_identifiability():
                 fit = fit_recovery(i,slew,trr=float(t),forward_dwell=dwell)
                 # Algebraic work in the root and sensitivity evaluations also
                 # contributes a small absolute floating error at regular points.
-                attainable = max(128*np.finfo(float).eps, 16*cond*np.finfo(float).eps)
-                worst = max(worst, abs(fit.tau/tau-1)/attainable, abs(fit.time_condition/cond-1)/attainable)
+                attainable = finite_max(128*np.finfo(float).eps, 16*cond*np.finfo(float).eps)
+                worst = finite_max(worst, abs(fit.tau/tau-1)/attainable, abs(fit.time_condition/cond-1)/attainable)
     return worst, 1.
 
 
@@ -108,7 +109,7 @@ def commutation(forward, slew, tau, dwell=None):
 
 def test_commutated_diode():
     """Cross IF=1,3,7 A with S=10,60,200 A/µs. Compare Qrr, Irrm, trr, load heat and work."""
-    worst = max(max(commutation(i, s, 50e-9)) for i in (1., 3., 7.) for s in (10e6, 60e6, 200e6))
+    worst = finite_max(finite_max(commutation(i, s, 50e-9)) for i in (1., 3., 7.) for s in (10e6, 60e6, 200e6))
     return worst, 1e-9
 
 
@@ -125,9 +126,9 @@ def test_finite_forward_dwell():
             trr, peak, charge = reference(tau, i, slew, d)
             ans = snap_recovery(tau, i, slew, forward_dwell=d)
             inv = fit_recovery(i, slew, qrr=charge, trr=trr, irrm=peak, forward_dwell=d)
-            worst = max(worst, error(ans.qrr, charge), error(inv.tau, tau))
+            worst = finite_max(worst, error(ans.qrr, charge), error(inv.tau, tau))
     for d in (0., .1*tau, 2*tau):
-        worst = max(worst, *commutation(2.5, slew, tau, d))
+        worst = finite_max(worst, *commutation(2.5, slew, tau, d))
     try:
         fit_recovery(1., 1e7, trr=1.2e-7, forward_dwell=0.)
     except ValueError:
@@ -150,7 +151,7 @@ def test_capacitive_diode():
     t, v = r.samples("d.cj.v")
     charge = t*.025
     expected = np.where(charge < 3e-9, charge/.5e-9, 6+(charge-3e-9)/.25e-9)
-    return max(error(v, expected), error(r.integral("d.cj.i"), 8e-9),
+    return finite_max(error(v, expected), error(r.integral("d.cj.i"), 8e-9),
                error(r.integral("d.i"), 0, 8e-9)), 1e-11
 
 
@@ -173,7 +174,7 @@ def test_recovery_heat_partition():
     heat = rd*rev*rev*dt + vf*(released_charge-rev*dt)
     work = (vf-rd*rev)*(-rev)*dt
     assert e.heat > 0 > e.port_work
-    return max(error(e.heat,heat),error(e.carrier_change,-vf*released_charge),
+    return finite_max(error(e.heat,heat),error(e.carrier_change,-vf*released_charge),
                error(e.port_work,work),error(e.heat+e.stored_change,work)), 1e-11
 
 
@@ -193,12 +194,12 @@ def test_rectifier_port_work():
         r = sim.transient(150e-9)
         e = diode_energy(r,"D",law,junction=cap)
         work = -r.energy("src")
-        worst = max(worst,error(e.port_work,work),error(e.heat+e.stored_change,work))
+        worst = finite_max(worst,error(e.port_work,work),error(e.heat+e.stored_change,work))
         c.set("src",-.04)
         r = sim.transient(500e-9,t0=150e-9,x0=r.x1,key0=r.final_key,gv0=r.final_gv)
         e = diode_energy(r,"D",law,junction=cap)
         work = -r.energy("src")
-        worst = max(worst,error(e.port_work,work),error(e.heat+e.stored_change,work))
+        worst = finite_max(worst,error(e.port_work,work),error(e.heat+e.stored_change,work))
     return worst, 1e-9
 
 
@@ -218,7 +219,7 @@ def test_forward_recovery_step():
         t, voltage = r.samples("v(a)")
         ref = .8+.065*i+rf*(i-old)*np.exp(-t/tau)
         heat = rf*(i-old)**2*tau*(-math.expm1(-2*end/tau))/2
-        worst = max(worst, error(voltage, ref), error(r.energy("d.fr"), heat), r.balance()["rel"])
+        worst = finite_max(worst, error(voltage, ref), error(r.energy("d.fr"), heat), r.balance()["rel"])
     return worst, 1e-11
 
 
@@ -244,7 +245,7 @@ def test_forward_recovery_inductive_rise():
     a = i0-final-z
     i_ref = final+a*np.exp(-slow*t)+z*np.exp(-fast*t)
     v_ref = bus+lc*(slow*a*np.exp(-slow*t)+fast*z*np.exp(-fast*t))
-    return max(error(i, i_ref), error(r.samples("v(a)")[1], v_ref), r.balance()["rel"]), 1e-11
+    return finite_max(error(i, i_ref), error(r.samples("v(a)")[1], v_ref), r.balance()["rel"]), 1e-11
 
 
 def test_stack_resistive_division():
@@ -259,7 +260,7 @@ def test_stack_resistive_division():
     names = add_stack(c, "stack", 0, "bus", sections)
     c.V("supply", "bus", 0, 96.)
     r = P.Simulator(c, 1e-3).transient(1e-3)
-    return max(error([-r.avg(n+".v") for n in names], expected), error(dc_sharing(sections, 96), expected)), 1e-12
+    return finite_max(error([-r.avg(n+".v") for n in names], expected), error(dc_sharing(sections, 96), expected)), 1e-12
 
 
 def test_stack_charge_division():
@@ -275,7 +276,7 @@ def test_stack_charge_division():
     c.I("pulse", 0, "bus", .1)
     r = P.Simulator(c, 100e-9, steps=64, tol_event=1e-21).transient(100e-9)
     pure = [StackSection(DiodeLaw(), sharing_c=v*1e-9) for v in (1, 2, 4)]
-    return max(error([-r.value(n+".v", "end") for n in names], expected),
+    return finite_max(error([-r.value(n+".v", "end") for n in names], expected),
                error(capacitive_sharing(sections, sum(expected)), expected),
                error(capacitive_sharing(pure, 70), [40, 20, 10])), 1e-10
 
@@ -302,12 +303,12 @@ def test_stack_recovery_imbalance():
         r = sim.transient(hold+dt, t0=hold, x0=charged.x1, key0=charged.final_key, gv0=charged.final_gv)
         expected = reverse*np.maximum(dt-snaps, 0)/cs
         pred = reverse_charge_sharing(sections, sum(expected), recovered_charges=recovered)
-        worst = max(worst, error(pred.voltages, expected), error(pred.transferred_charge, dt*reverse),
+        worst = finite_max(worst, error(pred.voltages, expected), error(pred.transferred_charge, dt*reverse),
                     error([-r.value(d+".v", "end") for d in ds], expected),
                     error([-r.integral(d+".i") for d in ds], reverse*np.minimum(dt, snaps)))
     pre = [StackSection(DiodeLaw(), sharing_c=k*1e-9) for k in (2., 1., 3.)]
     step = reverse_charge_sharing(pre, 27., initial_voltages=[0, 5, 10], recovered_charges=[12e-9, 0, 0])
-    return max(worst, error(step.voltages, [0, 14, 13]), error(step.transferred_charge, 9e-9)), 1e-9
+    return finite_max(worst, error(step.voltages, [0, 14, 13]), error(step.transferred_charge, 9e-9)), 1e-9
 
 
 def test_loaded_hard_commutation():
@@ -352,7 +353,7 @@ def test_loaded_hard_commutation():
         first = sim.transient(pre)
         r = sim.transient(pre+window, t0=pre, x0=first.x1, key0=first.final_key, gv0=first.final_gv)
         assert not first.info["start_jumps"] and not r.info["start_jumps"]
-        worst = max(worst, error(r.energy("upper"), heat), error(r.value("v(x)", "end"), stop),
+        worst = finite_max(worst, error(r.energy("upper"), heat), error(r.value("v(x)", "end"), stop),
                     error(-r.integral("rect.i"), reverse*ts, reverse*window), r.balance()["rel"])
     return worst, 1e-9
 
@@ -394,7 +395,7 @@ def test_grading_redistribution():
     t, first = r.samples(diodes[0]+".v")
     ref = np.array([expected(i) for i in t])
     assert not r.info["start_jumps"]
-    return max(error(-first,ref,bus), error(-r.samples(diodes[1]+".v")[1],bus-ref,bus),
+    return finite_max(error(-first,ref,bus), error(-r.samples(diodes[1]+".v")[1],bus-ref,bus),
                error(dc_sharing(sections,bus)[0],target)), 1e-9
 
 

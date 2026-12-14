@@ -1,5 +1,6 @@
 """Cycle-averaged readout, physical storage impulses and nonlinear converter step response."""
 
+from tests.support.numeric import finite_max
 from ._support import np, relative, run
 from ._converters import DUTY, T, VG, converter, reference
 from .test_autonomous import analytic, oscillator
@@ -23,7 +24,7 @@ def test_mean_rc_and_charge():
     v = 1-tau/period*(1-a)*a**np.arange(8)
     current = np.r_[clamped/period, np.zeros(7)]
     measured = m.step(7)
-    return max(relative(measured[:, 0], v), relative(measured[:, 1], current)), 1e-11
+    return finite_max(relative(measured[:, 0], v), relative(measured[:, 1], current)), 1e-11
 
 
 def test_mean_free_return():
@@ -36,7 +37,7 @@ def test_mean_free_return():
     m = linearize(orbit, {"h": Threshold("high")}, {"v": "C.v", "flag": "v(flag)"},
                   section="low").sampled(readout="mean")
     expected = np.array([dcap[0], dflag[0]])
-    return max(abs(m.D[:, 0]/expected-1)), 1e-10
+    return finite_max(abs(m.D[:, 0]/expected-1)), 1e-10
 
 
 def test_converter_steps():
@@ -63,8 +64,8 @@ def test_converter_steps():
                 return np.array(samples)
             coarse = (step(.001)-step(-.001))/.002
             fine = (step(.0005)-step(-.0005))/.001
-            raw = max(raw, relative(fine, predicted))
-            worst = max(worst, relative((4*fine-coarse)/3, predicted))
+            raw = finite_max(raw, relative(fine, predicted))
+            worst = finite_max(worst, relative((4*fine-coarse)/3, predicted))
     return worst, 1e-8, f"0.0005 duty raw={raw:.3g} over 12 clocks"
 
 

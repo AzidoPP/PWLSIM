@@ -1,5 +1,6 @@
 """Single-injection general feedback theorem for voltage and current links."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from pwlx.smallsignal import Injection, Source, linearize
 from pwlx.smallsignal.examples.buck_loop import buck_loop, probes
@@ -26,10 +27,10 @@ def test_resistive_general_feedback():
     voltage = model.general_feedback(Injection("series", "r", "x"), "normal", "mix", 123.)
     current = model.general_feedback(Injection("shunt", "ir", "ix", "current"), "normal", "x", 123.)
     rho = rs/rl
-    worst = max(abs(voltage.direct-1), abs(voltage.asymptotic-mix/rho),
+    worst = finite_max(abs(voltage.direct-1), abs(voltage.asymptotic-mix/rho),
                 abs(current.direct), abs(current.asymptotic-1))
     for g in (0., .14, 1., 3.7):
-        worst = max(worst, abs(voltage.at_gain(g)-(1+mix*g)/(1+g*rho)), abs(current.at_gain(g)-g/(rho+g)))
+        worst = finite_max(worst, abs(voltage.at_gain(g)-(1+mix*g)/(1+g*rho)), abs(current.at_gain(g)-g/(rho+g)))
     return worst, 1e-12
 
 
@@ -45,10 +46,10 @@ def test_pwm_general_feedback():
     gft = model.general_feedback(probes().voltage, "load", "mix", f)
     _, tv, _, _ = closed_form(f, "III")
     _, _, _, zo, _ = network(2j*np.pi*f, "III")
-    worst = max(max(abs(gft.direct/(-zo)-1)), max(abs(gft.asymptotic/(-zo*mix/tv)-1)))
+    worst = finite_max(finite_max(abs(gft.direct/(-zo)-1)), finite_max(abs(gft.asymptotic/(-zo*mix/tv)-1)))
     for g in (.25, 1., 2.1):
         expected = -zo*(1+mix*g)/(1+g*tv)
-        worst = max(worst, max(abs(gft.at_gain(g)/expected-1)))
+        worst = finite_max(worst, finite_max(abs(gft.at_gain(g)/expected-1)))
     return worst, 1e-9
 
 

@@ -16,6 +16,7 @@ One section per circuit class; each checks the engine's behaviour against an ind
   m3  API: input errors, messages, triggers after structural changes
 Exit code 1 if any check fails; the last line '-- N checks, M failed' is read by tests/regression/run_all.py.
 """
+from tests.support.numeric import finite_max
 import os
 import sys
 import math
@@ -682,7 +683,7 @@ def m1_short_excursions():
             if not on:
                 missed += 1
             else:
-                worst = max(worst, abs(on[0] - t_ex))
+                worst = finite_max(worst, abs(on[0] - t_ex))
     true('M1 all turn-ons detected, excursion 2 sqrt(2 eps)/w >= 1.4e-8 s',
          missed == 0, '%d of %d missed' % (missed, n))
     true('M1 turn-on times vs the exact damped solution (40-digit mpmath)', worst < 2e-13,

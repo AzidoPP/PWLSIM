@@ -1,5 +1,6 @@
 """Frequency control with a conventional capacitor-filtered full-wave LLC output."""
 
+from tests.support.numeric import finite_max
 from ._support import np, relative, run
 from ._llc_reference import CR, LR, envelope, ode_cycle, ode_orbit
 from pwlx.smallsignal.examples.llc import example, llc
@@ -20,7 +21,7 @@ def test_filtered_llc_ode():
     wide = (observed(fs+h) - observed(fs-h))/(2*h)
     fine = (observed(fs+h/2) - observed(fs-h/2))/h
     expected = (4*fine-wide)/3
-    err = max(relative(orbit.x0, x), abs(orbit.avg("Load.v")/mean-1),
+    err = finite_max(relative(orbit.x0, x), abs(orbit.avg("Load.v")/mean-1),
               relative(model.sampled().B[:, 0], expected[:4]))
     return err, 2e-8
 
@@ -41,7 +42,7 @@ def test_filtered_llc_envelope():
         errors.append(np.r_[abs(orbit.avg("Load.v")/guess[-1]-1),
                             abs(model.transfer("frequency", "dc", freq)/approx-1)])
     orders = np.log2(np.asarray(errors[:-1])/errors[1:])
-    return np.max(abs(orders-1)), .25, f"Q=4/32 maximum errors={max(errors[0]):.3g}/{max(errors[-1]):.3g}"
+    return np.max(abs(orders-1)), .25, f"Q=4/32 maximum errors={finite_max(errors[0]):.3g}/{finite_max(errors[-1]):.3g}"
 
 
 def test_filtered_llc_digital_transient():
@@ -65,7 +66,7 @@ def test_filtered_llc_digital_transient():
         x, key = orbit.x0, orbit.key_start
         for _ in range(16):
             end = sim.transient(span, x0=x, key0=key, record=False)
-            if max(abs(end["x"]-x)) < 2e-12:
+            if finite_max(abs(end["x"]-x)) < 2e-12:
                 break
             x, key = end["x"], end["key"]
         else:
@@ -77,9 +78,9 @@ def test_filtered_llc_digital_transient():
     gains = []
     for amp in (100., 50.):
         gains.append((measure(amp)-measure(-amp))/(2*amp))
-    raw = max(abs(gains[-1]/expected-1))
+    raw = finite_max(abs(gains[-1]/expected-1))
     extrapolated = (4*gains[1]-gains[0])/3
-    return max(abs(extrapolated/expected-1)), 4e-8, f"50 Hz peak raw={raw:.3g}"
+    return finite_max(abs(extrapolated/expected-1)), 4e-8, f"50 Hz peak raw={raw:.3g}"
 
 
 if __name__ == "__main__":

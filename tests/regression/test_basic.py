@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Series RLC step, stiffness, hard turn-on energies, quadratic integrals, random linear circuits vs solve_ivp,
 diagnostics, chattering guard, Fourier coefficients and API checks."""
+from tests.support.numeric import finite_max
 import math
 import numpy as np
 import mpmath as mp
@@ -95,7 +96,7 @@ def test_stiff_vs_mpmath():
         if xs is None:
             continue
         err = np.max(np.abs(xs - xr) / np.array([abs(xr[0]) + 1e-3, V, V]))
-        worst = max(worst, err)
+        worst = finite_max(worst, err)
     # the same trajectory with scipy.linalg.expm steps of the same length (for comparison); the step length is
     # that of the run's single configuration, realized on demand (the C++ backend keeps its configurations in
     # its own cache, so the Python-side list of built configurations is empty there)
@@ -331,8 +332,8 @@ def test_fourier():
     for k in range(1, 16):
         # v_h = V on [0, T/2): c_k = V (1 - e^{-j k pi}) / (2 pi j k)
         ck = V * (1 - np.exp(-1j * k * math.pi)) / (2j * math.pi * k)
-        worst_v = max(worst_v, abs(cv[k] - ck) / (V / math.pi))
-        worst_i = max(worst_i, abs(ci[k] - ck / (R + 1j * k * w * L)) / (V / math.pi / R))
+        worst_v = finite_max(worst_v, abs(cv[k] - ck) / (V / math.pi))
+        worst_i = finite_max(worst_i, abs(ci[k] - ck / (R + 1j * k * w * L)) / (V / math.pi / R))
     U.check('Fourier c_k of the bridge voltage, k = 1..15 (max abs err / (V/pi))', worst_v, 0.0,
             atol=1e-12)
     U.check('Fourier c_k of the RL current, k = 1..15 (max abs err / (V/pi/R))', worst_i, 0.0,

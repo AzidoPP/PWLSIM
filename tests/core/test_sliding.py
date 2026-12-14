@@ -21,6 +21,7 @@ the comparator (the steady state equals the transient's mean).
 usage: python -B -m tests.core.test_sliding"""
 from __future__ import annotations
 
+from tests.support.numeric import finite_max
 import os
 
 import numpy as np
@@ -302,7 +303,7 @@ def test_split_runs():
             x = end_state(sim, chained(sim, cuts, tend))
             dev = float(np.max(np.abs(x - x_ref) / np.array([I, VIN])))
             assert dev <= 1e-8 * len(cuts), (be, name, x, x_ref, dev)
-            worst = max(worst, dev)
+            worst = finite_max(worst, dev)
     print('[PASS] runs split inside / at the entry / at the exit of sliding segments and at clock edges equal the '
           'single run (%.1e of scale), both backends' % worst)
 
@@ -460,7 +461,7 @@ def test_time_varying_load():
             x = end_state(sim, r)
             dev = float(np.max(np.abs(x - ref) / np.array([I, VIN])))
             assert dev <= 10 * float(sim.bisect_rtol) * tend / T, (be, name, x, ref, dev)
-            worst = max(worst, dev)
+            worst = finite_max(worst, dev)
             sl = [e for e in r.events if e.get('kind') == 'sliding']
             for tc in inside:                # the segment ends at the corner and the next starts there
                 assert any(e['t_end'] == tc for e in sl) and any(e['t'] == tc for e in sl), (be, name, tc, sl)
@@ -502,7 +503,7 @@ def test_lam_definition():
                 ends = [off(float(r.state_at(p, s)[iv])) for s in (0.0, p.tb - p.ta)]
                 d = max(abs(e['lam_min'][0] - min(ends)), abs(e['lam_max'][0] - max(ends)))
                 assert d <= 1e-12, (name, be, e, ends)
-                worst = max(worst, d)
+                worst = finite_max(worst, d)
             count[name, be] = [(e['lam_min'][0], e['lam_max'][0]) for e in sl]
         assert len(count[name, 'python']) == len(count[name, 'cpp']) and np.allclose(
             count[name, 'python'], count[name, 'cpp'], rtol=0, atol=1e-12), name
@@ -576,7 +577,7 @@ def test_comparator_delay():
             x = end_state(sim, r)
             dev = float(np.max(np.abs(x - ref) / np.array([I, VIN])))
             assert dev <= 10 * float(sim.bisect_rtol) * n_ev, (be, d, x, ref, dev, n_ev)
-            worst = max(worst, dev)
+            worst = finite_max(worst, dev)
             out[be] = x
         assert np.max(np.abs(out['python'] - out['cpp'])) <= 1e-12 * VIN, out
     # beside a sliding converter on the same clock: the delayed comparator's bit writes are scheduled instants inside
@@ -605,7 +606,7 @@ def test_comparator_delay():
             ra = alone.transient(5e-5, nsamp=2)
             na, xa = list(alone.state_names), np.asarray(ra.x1)
             n_ev = sum(1 for e in ra.events if e.get('kind') == 'state')
-            dev = max(abs(x[names.index(k_ % s_)] - xa[na.index(k_ % s_)]) / sc_ for k_, sc_ in (('L%s.i', prm[1]),
+            dev = finite_max(abs(x[names.index(k_ % s_)] - xa[na.index(k_ % s_)]) / sc_ for k_, sc_ in (('L%s.i', prm[1]),
                                                                                                 ('C%s.v', VIN)))
             assert dev <= (1e-12 if prm[3] == 0.0 else 10 * float(sim.bisect_rtol) * n_ev), (be, s_, dev)
     print('[PASS] comparator with a delay: a resolved relay cycle, no sliding segment, within %.1e of the event-by-'
@@ -767,13 +768,13 @@ def test_outputs_inside_segment():
             z = np.asarray(r.state_at(last, tau), float)
             dev = float(np.max(np.abs(z[cols] - ref(last.ta + tau)[:4]) / sc))
             assert dev <= 1e-9, (be, frac, dev)
-            worst = max(worst, dev)
+            worst = finite_max(worst, dev)
         for expr, col, scl in (('v(o)', 3, VIN), ('L2.i', 2, I)):
             pk = r.peak(expr)
             for key, sign in (('max', 1.0), ('min', -1.0)):
                 dev = abs(pk[key] - ref_ext(col, sign)) / scl
                 assert dev <= 1e-9, (be, expr, key, pk, dev)
-                worst = max(worst, dev)
+                worst = finite_max(worst, dev)
     print('[PASS] state_at and exact extrema inside a sliding segment equal the reference (%.1e of scale), both '
           'backends' % worst)
 

@@ -1,5 +1,6 @@
 """Nonlinear port measurements with coherent sine-source and sine-current injection."""
 
+from tests.support.numeric import finite_max
 from ._support import np, run
 from pwlx.smallsignal import Source, linearize
 from pwlx.smallsignal.examples.buck_loop import buck_loop
@@ -62,8 +63,8 @@ def test_nonlinear_port_injection():
             meshes.append((4*gains[-1]-gains[-2])/3)
         result = (4*meshes[1]-meshes[0])/3
         errors.append(np.max(abs(result/expected-1)))
-    assert max(abs(np.array(orders)-2)) < .05, orders
-    return max(errors), 7e-8, f"3/6 mV line, 0.5/1 mA load, mesh orders={min(orders):.3f}..{max(orders):.3f}"
+    assert finite_max(abs(np.array(orders)-2)) < .05, orders
+    return finite_max(errors), 7e-8, f"3/6 mV line, 0.5/1 mA load, mesh orders={min(orders):.3f}..{finite_max(orders):.3f}"
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ A cards), each on the Python and the C++ backend.  References:
   - logic_comparator: output bit instants on a ramp with hysteresis and propagation delay.
 """
 
+from tests.support.numeric import finite_max
 import math
 
 import numpy as np
@@ -91,7 +92,7 @@ def test_scr_r_load():
     ref = R * (on + fwd + rev) / (2 * math.pi)
     worst = 0.
     for route, prefix, res in _runs(build, {"gp": _gate(a)}, deck, T, _pss):
-        worst = max(worst, abs(res.avg("rl.v" if route == "netlist" else "RL.v") - ref) / ref)
+        worst = finite_max(worst, abs(res.avg("rl.v" if route == "netlist" else "RL.v") - ref) / ref)
         fire = [t for t, v in _bit_changes(res, prefix.format("x1" if route == "netlist" else "X1") + "q") if v == 1]
         assert len(fire) == 1 and abs(fire[0] - a / W) <= 1e-12 * T, (route, fire)
     return worst, 1e-9
@@ -127,7 +128,7 @@ def test_scr_rl_load():
     ref = VM * (math.cos(a) - math.cos(b)) / (2 * math.pi)
     worst = 0.
     for route, prefix, res in _runs(build, {"gp": _gate(a)}, deck, T, _pss):
-        worst = max(worst, abs(res.avg("v(o)") - ref) / ref)
+        worst = finite_max(worst, abs(res.avg("v(o)") - ref) / ref)
         off = [t for t, v in _bit_changes(res, prefix.format("x1" if route == "netlist" else "X1") + "q") if v == 0]
         assert len(off) == 1 and abs(off[0] - b / W) <= 1e-7 * T, (route, off, b / W)
     return worst, 1e-8
@@ -147,7 +148,7 @@ def test_triac_dimmer():
     ref = VM / math.sqrt(2) * math.sqrt(1 - a / math.pi + math.sin(2 * a) / (2 * math.pi))
     worst = 0.
     for route, prefix, res in _runs(build, {"gp": spans}, deck, T, _pss):
-        worst = max(worst, abs(res.rms("rl.v" if route == "netlist" else "RL.v") - ref) / ref)
+        worst = finite_max(worst, abs(res.rms("rl.v" if route == "netlist" else "RL.v") - ref) / ref)
     return worst, 1e-8
 
 
@@ -165,7 +166,7 @@ def test_gto_turn_off():
     ref = VM * (math.cos(a) - math.cos(c_off)) / (2 * math.pi)
     worst = 0.
     for route, prefix, res in _runs(build, dict(gp=_gate(a), go=goff), deck, T, _pss):
-        worst = max(worst, abs(res.avg("rl.v" if route == "netlist" else "RL.v") - ref) / ref)
+        worst = finite_max(worst, abs(res.avg("rl.v" if route == "netlist" else "RL.v") - ref) / ref)
     return worst, 1e-8
 
 
@@ -192,9 +193,9 @@ def test_relay_pick_drop():
         nm = prefix.format("xk1" if route == "netlist" else "K1")
         ct = _bit_changes(res, nm + "ct")
         assert [v for _, v in ct] == [1, 0], (route, ct)
-        worst = max(worst, max(abs(t - r) / 0.1 for (t, _), r in zip(ct, (t_pick + delay, t_drop + delay))))
+        worst = finite_max(worst, finite_max(abs(t - r) / 0.1 for (t, _), r in zip(ct, (t_pick + delay, t_drop + delay))))
         pick = _bit_changes(res, nm + "pick")
-        worst = max(worst, max(abs(t - r) / 0.1 for (t, _), r in zip(pick, (t_pick, t_drop))))
+        worst = finite_max(worst, finite_max(abs(t - r) / 0.1 for (t, _), r in zip(pick, (t_pick, t_drop))))
     return worst, 1e-9
 
 
@@ -215,8 +216,8 @@ def test_logic_comparator_delay():
     for route, prefix, res in _runs(build, {}, deck, 4e-3, lambda sim: sim.transient(4e-3, nsamp=40)):
         ch = _bit_changes(res, prefix.format("xu1" if route == "netlist" else "U1") + "cmp")
         assert [v for _, v in ch] == [1, 0], (route, ch)
-        worst = max(worst, max(abs(t - r) / 4e-3 for (t, _), r in zip(ch, (up, dn))))
+        worst = finite_max(worst, finite_max(abs(t - r) / 4e-3 for (t, _), r in zip(ch, (up, dn))))
         ts, ys = res.samples("rl.v" if route == "netlist" else "RL.v")
         k = int(np.argmin(np.abs(ts - 2e-3)))
-        worst = max(worst, abs(ys[k] - 5.0 * 990.0 / 1000.0) / 5.0)
+        worst = finite_max(worst, abs(ys[k] - 5.0 * 990.0 / 1000.0) / 5.0)
     return worst, 1e-9

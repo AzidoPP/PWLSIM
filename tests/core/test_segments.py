@@ -16,6 +16,7 @@ segment_steady_state     a periodic RC driven through a limiter: steady state, t
 """
 from __future__ import annotations
 
+from tests.support.numeric import finite_max, finite_min
 import math
 import os
 import sys
@@ -56,7 +57,7 @@ def pwl_map_and_limiter(be):
     e2 = _check(be, 'map', ym, np.where(u < 0, -u, 2.0 * u), 1e-13)
     # the limiter's upper segment starts where 2 sin(2 pi t) = 1
     t_up = math.asin(0.5) / (2.0 * math.pi)
-    hit = min(abs(x - t_up) for x in [e['t'] for e in r.events]) if r.events else 1.0
+    hit = finite_min(abs(x - t_up) for x in [e['t'] for e in r.events]) if r.events else 1.0
     assert hit < 1e-12, (be, hit)
     print('[PASS] %s: PWLMap / Limiter exact (%.1e, %.1e), segment change at the breakpoint (%.1e)'
           % (be, e1, e2, hit))
@@ -83,7 +84,7 @@ def pwl_resistor_sweep(be):
     e2 = _check(be, 'i(v) law', ix, _f(vb, vs, is_), 1e-13)
     # knee at v = 0.7: the source voltage there is 0.7 + 0.5 i(0.7) = 0.7035, t = (0.7035 + 2) / 4
     t_knee = (0.7 + 0.5 * 0.007 + 2.0) / 4.0
-    hit = min(abs(e['t'] - t_knee) for e in r.events)
+    hit = finite_min(abs(e['t'] - t_knee) for e in r.events)
     assert hit < 1e-12, (be, hit)
     print('[PASS] %s: PWLR sweep: KCL %.1e, law %.1e, knee at its closed-form time (%.1e)' % (be, e1, e2, hit))
     return r
@@ -207,7 +208,7 @@ def narrow_segment(be):
             assert t[0] == 0.0 and err[0] <= 1e-12, (be, w, A, y[0])
             assert np.max(err[~near]) <= 1e-12, (be, w, A, float(np.max(err[~near])))
             assert np.max(err[near], initial=0.0) <= 1.0 + 1e-12, (be, w, A, err[near])
-            worst = max(worst, float(np.max(err[~near])))
+            worst = finite_max(worst, float(np.max(err[~near])))
             at_crossing = max(at_crossing, float(np.max(err[near], initial=0.0)))
     for xs, ok in (([1.0, 1.0 + 1e-10, 2.0], False), ([1.0, 1.0 + 1e-8, 2.0], True), ([-1.0, 0.0, 1e-11, 1.0], False)):
         try:

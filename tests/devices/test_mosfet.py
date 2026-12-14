@@ -1,5 +1,6 @@
 """Independent channel, charge, work and gate-drive checks on stamped MOSFETs."""
 
+from tests.support.numeric import finite_max
 from .checks import error, run
 import math
 
@@ -37,13 +38,13 @@ def test_scheduled_channel_and_body():
             on = (1+.004*(temp-25))*.5 if level else 0.
             r = P.Simulator(c, 1e-3, {"g": [(0, .4e-3)]}).transient(1e-3)
             current = 10/(4+on)
-            worst = max(worst, error(r.avg("Q.i"), .4*current),
+            worst = finite_max(worst, error(r.avg("Q.i"), .4*current),
                         error(r.power("Q"), .4*current**2*on, 10*current),
                         r.balance()["rel"])
             if level:
                 c.set("supply", -10.)
                 reverse = P.Simulator(c, 1e-3, {"g": 0}).transient(1e-3)
-                worst = max(worst, error(reverse.avg("Q.body.i"), (10-.75)/(4+.25)))
+                worst = finite_max(worst, error(reverse.avg("Q.body.i"), (10-.75)/(4+.25)))
     return worst, 1e-12
 
 
@@ -71,7 +72,7 @@ def test_terminal_capacitance_extraction():
         a = P.ac_analysis(c, f, {"dv": 1}, bias=bias)
         b = P.ac_analysis(c, f, {"gv": 1}, bias=bias)
         port = P.ac_analysis(tied, f, {"v":1}, bias=cs.biases("Q", (v[j]+v[j+1])/2))
-        worst = max(worst, error(-port.i("v")/jw,np.mean(co[j:j+2])),
+        worst = finite_max(worst, error(-port.i("v")/jw,np.mean(co[j:j+2])),
                     error(-a.i("dv")/jw, np.mean(co[j:j+2])),
                     error(a.i("gv")/jw, np.mean(cr[j:j+2])),
                     error(-b.i("gv")/jw, np.mean(ci[j:j+2])))
@@ -105,9 +106,9 @@ def test_hard_edges_and_frequency():
         # terms in settled charge states. reproduce_recording.py isolates the recorder effect.
         sim.rec_steps_max = 1
         r = sim.transient(period)
-        worst = max(worst, error(r.energy("H"), rise), error(r.energy("L"), fall),
+        worst = finite_max(worst, error(r.energy("H"), rise), error(r.energy("L"), fall),
                     error(-r.power("bus"), f*(rise+fall)), r.balance()["rel"])
-    worst = max(worst, error(hard_edge_loss(high.output_curve(), low.output_curve(), bus), rise))
+    worst = finite_max(worst, error(hard_edge_loss(high.output_curve(), low.output_curve(), bus), rise))
     return worst, 1e-9
 
 
@@ -135,12 +136,12 @@ def test_resonant_zvs_boundary():
         if factor < 1:
             assert not hits
             peak = brentq(lambda v: potential(v)-inductance*initial**2/2, 0, bus)
-            worst = max(worst, error(r.peak("v(n)")["max"], peak))
+            worst = finite_max(worst, error(r.peak("v(n)")["max"], peak))
         else:
             assert hits
             t, i = r.wave("comm.i")
             at_rail = np.interp(hits[0], t, i)
-            worst = max(worst, error(at_rail, math.sqrt(initial**2-2*threshold/inductance)))
+            worst = finite_max(worst, error(at_rail, math.sqrt(initial**2-2*threshold/inductance)))
     return worst, 1e-9
 
 
@@ -192,7 +193,7 @@ def test_miller_plateau_time():
     for duration, headroom in zip(slew_durations(r), (6.,4.)):
         ideal = 20*.3e-9*28.8/headroom
         bound = ((1+1.3e-9*b/(.3e-9*28.8))/(1-b/(2*headroom)) - 1)*ideal
-        worst = max(worst, error(duration, ideal, bound))
+        worst = finite_max(worst, error(duration, ideal, bound))
     return worst, 1.
 
 
@@ -202,7 +203,7 @@ def test_miller_cycle_work():
     """
     r = miller_cycle(band=.24, ls=.8e-9)
     assert len(r.switching("Q")) > 2 and r.energy("Q.rg") > 0 and r.energy("Q") > 0
-    return max(r.balance()["rel"], r.balance()["storage_check"]), 1e-10
+    return finite_max(r.balance()["rel"], r.balance()["storage_check"]), 1e-10
 
 
 def test_miller_parameter_range():
@@ -219,7 +220,7 @@ def test_miller_parameter_range():
             lower = rg*(qgd-cin*band)/(head+band/2)
             upper = rg*(qgd+cin*band)/(head-band/2)
             bound = centre-lower if time < centre else upper-centre
-            worst = max(worst, abs(time-centre)/bound)
+            worst = finite_max(worst, abs(time-centre)/bound)
     return worst, 1.
 
 
@@ -249,7 +250,7 @@ def test_load_limited_gate():
     time = sol.t_events[0][0]
     vg = np.interp(end, *r.wave("Q.gs.v"))
     assert vg < 4-band/2
-    return max(error(end-released["t"],time), error(vg,sol.y_events[0][0,1])), 1e-9
+    return finite_max(error(end-released["t"],time), error(vg,sol.y_events[0][0,1])), 1e-9
 
 
 def test_gate_threshold_delays():
@@ -287,9 +288,9 @@ def test_gate_threshold_delays():
                 cap = cg[np.searchsorted(vg[1:-1],m)] + cm[np.searchsorted(vd[1:-1],drain-m)]
                 expected += gate.resistance*cap*abs(math.log((drive-left)/(drive-right)))
             event, = r.switching(name)
-            worst = max(worst, error(event["t"], expected))
+            worst = finite_max(worst, error(event["t"], expected))
         want = drain/.3 if sign > 0 else 0.
-        worst = max(worst, error(r.value("Q.i + Q.weak.i", "end"), want, drain/.3))
+        worst = finite_max(worst, error(r.value("Q.i + Q.weak.i", "end"), want, drain/.3))
     return worst, 1e-9
 
 
@@ -352,7 +353,7 @@ def test_four_level_cycle_work():
                 q_heat = (target**2*on+2*target*dv*tau*(1-a)+dv**2*tau*(1-a*a)/2)/ron
             else:
                 q_heat = ron*(bus/(ron+load))**2*on if level else 0.
-            worst = max(worst, error(r.energy("q"), q_heat, supplied))
+            worst = finite_max(worst, error(r.energy("q"), q_heat, supplied))
         else:
             supplied -= r.energy("drive")
             heat += r.energy("q.weak")+r.energy("q.rg")
@@ -361,13 +362,13 @@ def test_four_level_cycle_work():
             high = 10*(1-a)/(1-a*b)
             low = high*b
             gate_work = 10*5e-9*(high-low)
-            worst = max(worst, error(r.energy("q.rg"), gate_work))
+            worst = finite_max(worst, error(r.energy("q.rg"), gate_work))
             for name, crossing, resistance in (("q",4.2,ron/(1-ron/30)), ("q.weak",2.1,30.)):
                 delay_on = tau*math.log((10-low)/(10-crossing-.1))
                 delay_off = tau*math.log(high/(crossing-.1))
                 duration = duty*period+delay_off-delay_on
-                worst = max(worst, error(r.energy(name), bus**2*duration/resistance, supplied))
-        worst = max(worst, error(heat, supplied), abs(r.stored_energy()-r.stored_energy(which="start"))/supplied)
+                worst = finite_max(worst, error(r.energy(name), bus**2*duration/resistance, supplied))
+        worst = finite_max(worst, error(heat, supplied), abs(r.stored_energy()-r.stored_energy(which="start"))/supplied)
     return worst, 1e-12
 
 
@@ -401,14 +402,14 @@ def test_floating_gate_half_bridge():
     worst = r.balance()["rel"]
     for t, expected in ((.45*period,[upper,10.,0.,upper+10]), (.95*period,[0.,0.,10.,0.])):
         actual = [np.interp(t,*r.wave(sig)) for sig in ("v(x)","H.gs.v","L.gs.v","v(Hpin)")]
-        worst = max(worst, error(actual,expected,bus))
+        worst = finite_max(worst, error(actual,expected,bus))
     cut = r.switching("H")[0]["t"]+1e-9
     first = sim.transient(cut)
     last = sim.transient(period,t0=cut,x0=first.x1,key0=first.final_key,gv0=first.final_gv,
                          pending0=first.final_pending,suppress0=first.final_suppress)
     scale = -r.energy("rail")-r.energy("Hdrv")-r.energy("Ldrv")
     for n in ("rail","load","H","L","H.rg","L.rg","Hdrv","Ldrv"):
-        worst = max(worst, error(first.energy(n)+last.energy(n),r.energy(n),scale))
+        worst = finite_max(worst, error(first.energy(n)+last.energy(n),r.energy(n),scale))
     return worst, 1e-9
 
 

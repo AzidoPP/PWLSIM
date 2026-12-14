@@ -12,6 +12,7 @@ these laws for each circuit: the orbit from its own event equations, the variati
 matrices, the harmonic transfers from a generic envelope integral (reference_harmonics) of those pieces.
 """
 
+from tests.support.numeric import available_backends, finite_max
 import numpy as np
 from scipy.linalg import expm
 from scipy.optimize import brentq, fsolve
@@ -33,12 +34,12 @@ def both_backends(test):
     def run_both():
         results, previous = [], P.get_backend()
         try:
-            for backend in ("python", "cpp") if P.cpp_available() else ("python",):
+            for backend in available_backends():
                 P.set_backend(backend)
                 results.append((backend, test()))
         finally:
             P.set_backend(previous)
-        ratio = max(r[0]/r[1] for _, r in results)
+        ratio = finite_max(r[0]/r[1] for _, r in results)
         return (ratio, 1., *(f"[{backend}] " + " ".join(map(str, r[2:])) for backend, r in results))
     run_both.__name__, run_both.__doc__ = test.__name__, test.__doc__
     return run_both
@@ -91,9 +92,9 @@ def worst_sidebands(model, inp, outputs, pieces_of, freqs):
         got = model.sidebands(f, list(ORDERS))
         ref = reference_harmonics(pieces_of(inp), model.period, f)
         for i, name in enumerate(outputs):
-            scale = max(abs(ref[k][i]) for k in ORDERS)
+            scale = finite_max(abs(ref[k][i]) for k in ORDERS)
             o, j = model.outputs.index(name), model.inputs.index(inp)
-            worst = max(worst, max(abs(got[k][o, j]-ref[k][i]) for k in ORDERS)/scale)
+            worst = finite_max(worst, finite_max(abs(got[k][o, j]-ref[k][i]) for k in ORDERS)/scale)
     return worst
 
 
@@ -110,7 +111,7 @@ def difference_jacobian(sim, orbit, rel=1e-5):
     for j in range(len(x0)):
         lower, upper = limits.get(j, (-np.inf, np.inf))
         steps = []
-        for h in (rel*max(1., abs(x0[j])), .5*rel*max(1., abs(x0[j]))):
+        for h in (rel*finite_max(1., abs(x0[j])), .5*rel*finite_max(1., abs(x0[j]))):
             e = np.zeros(len(x0))
             e[j] = h
             side = 1. if x0[j] - h < lower else -1. if x0[j] + h > upper else 0.
@@ -127,13 +128,13 @@ def map_checks(sim, orbit, model):
     """the analytic return map (floquet, sampled model) against differences of the period map: the largest error
     in units of the differences' own error bound"""
     fd, bound = difference_jacobian(sim, orbit)
-    return max(np.max(abs(floquet(orbit).matrix - fd)/bound), np.max(abs(model.sampled().A - fd)/bound))
+    return finite_max(np.max(abs(floquet(orbit).matrix - fd)/bound), np.max(abs(model.sampled().A - fd)/bound))
 
 
 def verdict(closed, differences, labels):
     """(worst ratio to its bar, 1, detail): closed-form errors against CLOSED_FORM_RTOL, finite-difference errors
     already in units of their own error bound"""
-    ratio = max([e/CLOSED_FORM_RTOL for e in closed] + list(differences))
+    ratio = finite_max([e/CLOSED_FORM_RTOL for e in closed] + list(differences))
     detail = " ".join(f"{name}={value:.2g}" for name, value in zip(labels, (*closed, *differences)))
     return ratio, 1., detail
 
@@ -142,7 +143,7 @@ def multiplier_error(orbit, expected):
     """largest multiplier against the closed form; the remaining ones (reset by a hold or tracking) are 0"""
     lam = np.sort(abs(floquet(orbit).multipliers))[::-1]
     expected = np.sort(abs(np.atleast_1d(expected)))[::-1]
-    return max(abs(lam[:len(expected)]/expected-1).max(), lam[len(expected):].max(initial=0.))
+    return finite_max(abs(lam[:len(expected)]/expected-1).max(), lam[len(expected):].max(initial=0.))
 
 
 T = 1e-3
@@ -225,10 +226,10 @@ def test_rate_limiter_loop():
     orbit = sim.steady_state(tol=1e-12, nsamp=20)
     ref = rate_loop_closed()
     names = sim.state_names
-    orbit_error = max(abs(orbit.x0[names.index("C.v")]-ref["x0"][0]), abs(orbit.x0[names.index("rl.x0")]-ref["x0"][1]))
+    orbit_error = finite_max(abs(orbit.x0[names.index("C.v")]-ref["x0"][0]), abs(orbit.x0[names.index("rl.x0")]-ref["x0"][1]))
     catches = [e["t"] for e in orbit.events if e["triggered"] == [("rate limiter tracking", "rl")]]
     assert len(catches) == 2, orbit.events
-    timing = max(abs(np.array(catches)-ref["times"]))
+    timing = finite_max(abs(np.array(catches)-ref["times"]))
     assert timing <= sim.tol_t, (timing, sim.tol_t)
     model = linearize(orbit, {"vr": Source("Vr")}, {"v": "v(o)", "y": "rl.y0"})
     transfer = worst_sidebands(model, "vr", ("v", "y"), ref["pieces"], np.array([0., .07, .49, 1.3, 3.1])/T)
@@ -350,7 +351,7 @@ def test_clamped_pi_loop():
     orbit = sim.steady_state(tol=1e-12, nsamp=20)
     z, record = pi_closed()
     names = sim.state_names
-    orbit_error = max(abs(orbit.x0[names.index("pi.x0")]-z[0]), abs(orbit.x0[names.index("C.v")]-z[1]))
+    orbit_error = finite_max(abs(orbit.x0[names.index("pi.x0")]-z[0]), abs(orbit.x0[names.index("C.v")]-z[1]))
     modes = [m for m, _, _ in record]
     assert modes.count("upper") == 1 and modes.count("lower") == 1, record
     # event times: the closed form's against the engine's (located to its event tolerance tol_t)
@@ -375,7 +376,7 @@ def test_clamped_pi_loop():
     model = linearize(orbit, {"vr": Source("Vr"), "inj": Source("Vinj")}, {"o": "v(o)", "m": "v(m)"})
     freqs = np.array([0., .07, .49, 1.3])/T
     pieces = lambda inp: pi_pieces(record, inp)
-    transfer = max(worst_sidebands(model, inp, ("o", "m"), pieces, freqs) for inp in ("vr", "inj"))
+    transfer = finite_max(worst_sidebands(model, inp, ("o", "m"), pieces, freqs) for inp in ("vr", "inj"))
     loop = model.loop_gain(Injection("inj", "o", "m"), freqs[1:])
     ref = [reference_harmonics(pieces("inj"), T, f, (0,))[0] for f in freqs[1:]]
     ref_loop = np.array([-r[0]/r[1] for r in ref])
@@ -427,7 +428,7 @@ def test_soft_start_ramp():
     transfer = worst_sidebands(model, "rate", ("v", "y"), pieces, np.array([0., .07, .49, 1.3])/T)
     dc = abs(model.transfer("rate", "y", 0.).real/(top**2/(2*a**2*T))-1)
     holds = [e["t"] for e in orbit.events if e["triggered"] == [("integrator limit", "ss")]]
-    timing = max(abs(np.array(holds)-(t_up, T/2+t_down)))
+    timing = finite_max(abs(np.array(holds)-(t_up, T/2+t_down)))
     assert len(holds) == 2 and timing <= sim.tol_t, (orbit.events, timing)
     mult = multiplier_error(orbit, np.exp(-T/TAU))
     mapping = map_checks(sim, orbit, model)
@@ -529,10 +530,10 @@ def test_rate_limited_follower():
     slews = [e["t"] for e in orbit.events if e["triggered"] == [("rate limit", "rl")]]
     catches = [e["t"] for e in orbit.events if e["triggered"] == [("rate limiter tracking", "rl")]]
     expected = np.array(events)
-    timing = max(abs(np.array(slews)-expected[:, 0]).max(), abs(np.array(catches)-expected[:, 1]).max())
+    timing = finite_max(abs(np.array(slews)-expected[:, 0]).max(), abs(np.array(catches)-expected[:, 1]).max())
     assert len(slews) == 2 and len(catches) == 2 and timing <= sim.tol_t, (orbit.events, events, timing)
     names = sim.state_names
-    orbit_error = max(abs(orbit.x0[names.index("C1.v")]-c0[0]), abs(orbit.x0[names.index("C2.v")]-c0[1]))
+    orbit_error = finite_max(abs(orbit.x0[names.index("C1.v")]-c0[0]), abs(orbit.x0[names.index("C2.v")]-c0[1]))
     Ac = np.array([[-1/t1, 0., 0.], [1/t2, -1/t2, 0.], [0., 0., 0.]])
     track = np.array([[1., 0., 0.], [0., 1., 0.], [0., 1., 0.]])
     out_track, out_slew = np.array([[0., 1., 0.], [0., 1., 0.]]), np.array([[0., 0., 1.], [0., 1., 0.]])
@@ -588,7 +589,7 @@ def test_mode_border_refused():
     orbit = sim.steady_state(tol=1e-12, nsamp=20)
     _refused(lambda: linearize(orbit, {"zero": Source("Vz")}, {"v": "v(o)"}), "ss")
     held = linearize(orbit, {"rate": Source("Va")}, {"v": "v(o)"})      # Va does not move the resting guard
-    worst = max(worst, abs(held.transfer("rate", "v", 0.)), multiplier_error(orbit, np.exp(-T/TAU)))
+    worst = finite_max(worst, abs(held.transfer("rate", "v", 0.)), multiplier_error(orbit, np.exp(-T/TAU)))
     return worst, CLOSED_FORM_RTOL, text[:150]
 
 
@@ -622,11 +623,11 @@ def test_time_domain_injection():
         freqs = 1/(np.array([14, 3])*T)
         predicted = model.transfer("vr", "out", freqs)
         peak = orbit.peak(out)
-        rounding = 64*EPS*max(abs(peak["min"]), abs(peak["max"]))/1e-3     # the phasors' rounding over 2 a
+        rounding = 64*EPS*finite_max(abs(peak["min"]), abs(peak["max"]))/1e-3     # the phasors' rounding over 2 a
         for f, h in zip(freqs, predicted):
             coarse, fine = (sine_injection(build, value, out, f, a) for a in (2e-3, 1e-3))
             bar = abs(fine-coarse) + rounding
-            worst = max(worst, abs(fine-h)/bar)
+            worst = finite_max(worst, abs(fine-h)/bar)
             detail.append(f"{label}@{f:.0f}Hz: err={abs(fine/h-1):.2g} bar={bar/abs(h):.2g}")
     return worst, 1., " ".join(detail)
 

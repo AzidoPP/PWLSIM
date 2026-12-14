@@ -94,14 +94,13 @@ if ($Plecs) {
     $port = ([uri]$Plecs).Port
     $listening = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
     if (-not $listening -and $plecsExe -and (Test-Path -LiteralPath $plecsExe)) {
-        $before = @(Get-Process -Name PLECS* -ErrorAction SilentlyContinue | ForEach-Object Id)
         $srv = Start-Process -FilePath $plecsExe -ArgumentList "-e" -PassThru -WindowStyle Hidden
         for ($i = 0; $i -lt 60 -and -not $listening; $i++) {
             Start-Sleep -Seconds 2
             $listening = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
         }
-        $started = @($srv.Id) + @(Get-Process -Name PLECS* -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id -and $_.Id -ne $srv.Id } | ForEach-Object Id)
-        Write-Host "started PLECS server: pids $($started -join ',') listening $([bool]$listening)"
+        $started = @($srv)
+        Write-Host "started PLECS server: pid $($srv.Id) listening $([bool]$listening)"
     }
 }
 
@@ -136,10 +135,9 @@ try {
     Invoke-Step "judge" (@("-m", "tests.xval.crosscheck") + $runDirs + @("--out", (Join-Path $Out "xval"), "--summary", (Join-Path $Out "xval\SUMMARY.md"))) | Out-Null
 } finally {
     $steps | Export-Csv -NoTypeInformation -Encoding UTF8 (Join-Path $Out "steps.csv")
-    foreach ($id in $started) {
-        Stop-Process -Id $id -ErrorAction SilentlyContinue
+    foreach ($process in $started) {
+        if (-not $process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue }
     }
-    if ($started) { Write-Host "closed the PLECS processes this script started: $($started -join ',')" }
 }
 
 $extra = @("-m", "tests.elements.baseline", "--run", $Out)
