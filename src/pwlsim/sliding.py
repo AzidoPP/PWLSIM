@@ -35,6 +35,8 @@ import math
 import numpy as np
 from scipy.linalg import expm
 
+from .errors import ChatteringError
+
 SLIDING_RTOL = 1e-12        # relative tolerance of the numerically integrated (non-affine) sliding segments
 SLIDING_SAMPLES = 64        # sub-intervals per segment for the root bracketing of the exit guards
 SLIDING_ROOT_RTOL = 1e-15   # exit time located to this fraction of the segment (bisection on the exact flow)
@@ -108,12 +110,19 @@ class SlidingMode(object):
     def _Dz(self, z):
         return np.column_stack([d @ z for d in self.dM])
 
+    @staticmethod
+    def _solve(G, rhs):
+        try:
+            return np.linalg.solve(G, rhs)
+        except np.linalg.LinAlgError as exc:
+            raise ChatteringError('sliding: C D singular, no unique equivalent control') from exc
+
     def lam(self, z):
         """the shares lam_i (array of k)"""
         z = np.asarray(z, float)
         if self.affine:
             return self.L @ z
-        return -np.linalg.solve(self.C @ self._Dz(z), self.CM0 @ z)
+        return -self._solve(self.C @ self._Dz(z), self.CM0 @ z)
 
     def weights(self, z):
         """the shares of the 2^k configurations, w_b = prod_i (lam_i if bit i of b else 1 - lam_i)"""
@@ -140,10 +149,7 @@ class SlidingMode(object):
         z = np.asarray(z, float)
         D = self.D if self.affine else self._Dz(z)
         G = self.C @ D
-        try:
-            return z - D @ np.linalg.solve(G, self.C @ z)
-        except np.linalg.LinAlgError:
-            return z
+        return z - D @ self._solve(G, self.C @ z)
 
     def saltation(self, z, M_in, i=0):
         """entry from the flow z' = M_in z across surface i onto the sliding motion: S = I + (f_S - f_in) c_i / (c_i
@@ -162,7 +168,7 @@ class SlidingMode(object):
         lm = self.lam(z)
         Dz = self._Dz(z)
         G = self.C @ Dz
-        dl = -np.linalg.solve(G, self.CM0 + sum(lm[i] * self.CdM[i] for i in range(self.k)))
+        dl = -self._solve(G, self.CM0 + sum(lm[i] * self.CdM[i] for i in range(self.k)))
         return self.M0 + sum(lm[i] * self.dM[i] for i in range(self.k)) + Dz @ dl
 
     # ---------------------------------------------------------------- propagation

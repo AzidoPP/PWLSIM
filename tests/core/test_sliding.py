@@ -778,13 +778,31 @@ def test_outputs_inside_segment():
           'backends' % worst)
 
 
+def test_singular_gain():
+    from pwlsim.sliding import SlidingMode
+    from pwlsim.errors import ChatteringError
+
+    # Both switching directions vanish at y = 0 while x is away from the guard x = 0.
+    a = np.array([[0., 1.], [1., 0.]])
+    b = np.array([[0., -1.], [1., 0.]])
+    mode = SlidingMode([a, b], [[1., 0.]], [0., 1.], [1., 1.])
+    for evaluate in (mode.lam, mode.project, mode.jacobian):
+        try:
+            evaluate(np.array([1., 0.]))
+        except ChatteringError as exc:
+            assert 'C D singular' in str(exc)
+        else:
+            raise AssertionError(evaluate.__name__)
+    print('[PASS] singular sliding gain')
+
+
 def main():
     failed = 0
     for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,
-                 test_mode_algebra, test_two_surfaces,
+                 test_mode_algebra, test_singular_gain, test_two_surfaces,
                  test_outputs_inside_segment):
         try:
             test()

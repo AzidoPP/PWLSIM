@@ -1,5 +1,6 @@
 // Filippov sliding flow (python: pwlsim.sliding); see sliding.hpp
 #include "pwlsim/sliding.hpp"
+#include "pwlsim/types.hpp"
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/pyfmt.hpp"
 #include <algorithm>
@@ -242,6 +243,13 @@ bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const s
     return true;
 }
 
+static Matrix sliding_inverse(const Matrix& G) {
+    Matrix Gi;
+    if (!small_inverse(G, Gi))
+        throw PwlException(PWL_ERR_CHATTERING, "sliding: C D singular, no unique equivalent control");
+    return Gi;
+}
+
 void SlidingMode::lam(const double* z, double* out) const {
     if (affine) {
         for (int32_t i = 0; i < k; ++i) {
@@ -269,11 +277,7 @@ void SlidingMode::lam(const double* z, double* out) const {
         for (int32_t q = 0; q < N; ++q) acc += r[q] * z[q];
         h[j] = acc;
     }
-    Matrix Gi;
-    if (!small_inverse(G, Gi)) {
-        for (int32_t i = 0; i < k; ++i) out[i] = std::numeric_limits<double>::quiet_NaN();
-        return;
-    }
+    const Matrix Gi = sliding_inverse(G);
     for (int32_t i = 0; i < k; ++i) {
         double acc = 0.0;
         for (int32_t j = 0; j < k; ++j) acc += Gi(i, j) * h[j];
@@ -340,8 +344,7 @@ void SlidingMode::jacobian(const double* z, Matrix& J) const {
         for (int32_t q = 0; q < N; ++q) Dz(q, i) = dz[q];
     }
     const Matrix G = matmul(C, Dz);
-    Matrix Gi;
-    small_inverse(G, Gi);
+    const Matrix Gi = sliding_inverse(G);
     Matrix R = CM0;
     for (int32_t i = 0; i < k; ++i)
         for (int32_t r = 0; r < k; ++r)
@@ -377,8 +380,7 @@ void SlidingMode::project(std::vector<double>& z) const {
         cz[j] = acc;
     }
     const Matrix G = matmul(C, Dz);
-    Matrix Gi;
-    if (!small_inverse(G, Gi)) return;
+    const Matrix Gi = sliding_inverse(G);
     std::vector<double> s(k, 0.0);
     for (int32_t i = 0; i < k; ++i)
         for (int32_t j = 0; j < k; ++j) s[i] += Gi(i, j) * cz[j];
