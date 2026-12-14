@@ -1883,13 +1883,15 @@ struct DrivenCtx {
         const double d1 = pattern_distance(seq, 1, sc_);
         for (int32_t pp = 2; pp <= 8; ++pp) {
             if (static_cast<size_t>(2 * pp) > seq.size()) break;
-            // A period used to terminate evolution must describe the whole block of plain maps.
-            const double dp = pattern_distance(seq, pp, sc_, evolving);
+            // Closure on the last cycle, phase separation over the full block during evolution.
+            const double dp = pattern_distance(seq, pp, sc_);
             // python periodic.pattern_resolution: tol, at least the rounding of the composed map
             const double res_ = std::max(popts.tol, static_cast<double>(products()) *
                                                         std::numeric_limits<double>::epsilon());
-            if (dp <= std::max(1e3 * popts.tol, 1e-4) && d1 > 100.0 * std::max(dp, res_)) {
-                return {true, pp, dp, static_cast<int32_t>(seq.size())};
+            if (dp <= std::max(1e3 * popts.tol, 1e-4)) {
+                const double spread = evolving ? pattern_distance(seq, pp, sc_, true) : dp;
+                if (d1 > 100.0 * std::max(spread, res_))
+                    return {true, pp, dp, static_cast<int32_t>(seq.size())};
             }
         }
         return {};

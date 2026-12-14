@@ -1010,11 +1010,13 @@ def period_pattern(seq, sc_, n, tol, *, evolving=False):
     for pp in range(2, 9):
         if 2 * pp > len(seq):
             break
-        # Ending the evolution requires a consistent cycle throughout the block of plain maps.
-        # A close return at its tail alone can occur on an aperiodic trajectory.
-        dp = pattern_distance(seq, pp, sc_, n, whole=evolving)
-        if dp <= max(1e3 * tol, 1e-4) and d1 > 100.0 * max(dp, tol):
-            return pp, dp
+        # Measure closure on the last cycle. During evolution the phases must also
+        # stay distinct relative to the spread throughout the block of plain maps.
+        dp = pattern_distance(seq, pp, sc_, n)
+        if dp <= max(1e3 * tol, 1e-4):
+            spread = pattern_distance(seq, pp, sc_, n, whole=True) if evolving else dp
+            if d1 > 100.0 * max(spread, tol):
+                return pp, dp
     return None
 
 

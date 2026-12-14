@@ -144,7 +144,9 @@ def test_transient_recurrence():
     for k in range(2, 9):
         block = [(j / k, 0) for j in range(k)]
         nearby = [(v + 1e-5, bit) for v, bit in block]
-        assert identify(block + nearby + block)[0] == k
+        # Distinct phases can approach closure gradually during the block.
+        initial = [(v + 5e-4, bit) for v, bit in block]
+        assert identify(initial + nearby + block)[0] == k
         assert identify([(0., 0)] * k + nearby + block + nearby) is None
         assert identify(block + nearby + block[:-1] + [(block[-1][0], 1)]) is None
     print('[PASS] subharmonic detection throughout a block of states and gates')
