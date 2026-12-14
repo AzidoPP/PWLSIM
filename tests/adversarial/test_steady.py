@@ -455,6 +455,36 @@ def _settled_amplitude(sim, x0, periods=400):
     return float(sim.transient(sim.T, x0=tr.x1, nsamp=400).peak('v(b)')['max'])
 
 
+def hardening_multiplier():
+    """Independent shooting in (i, q). Across q = +/-1 the vector field is continuous."""
+    from scipy.linalg import expm
+    from scipy.optimize import root
+
+    # From q = -1 on the rising edge to +1 and back to +1 on the falling
+    # edge, the state and sinusoid are negated in half a period.
+    half = math.pi / 1.3
+
+    def flow(k, offset, t):
+        return expm(t * np.array([[-.02, -k, .05, 0., offset],
+                                  [1., 0., 0., 0., 0.],
+                                  [0., 0., 0., 1.3, 0.],
+                                  [0., 0., -1.3, 0., 0.],
+                                  [0., 0., 0., 0., 0.]]))
+
+    def residual(x):
+        current, phase, duration = x
+        z = [current, -1., math.sin(phase), math.cos(phase), 1.]
+        edge = flow(1., 0., duration) @ z
+        end = flow(4., 3., half - duration) @ edge
+        return [edge[1] - 1., end[1] - 1., end[0] + current]
+
+    sol = root(residual, [1.4, 2., 1.], tol=1e-12)
+    h = sol.x[2]
+    assert 0 < h < half and np.max(np.abs(residual(sol.x))) < 1e-12, sol
+    J = flow(4., 3., half - h)[:2, :2] @ flow(1., 0., h)[:2, :2]
+    return np.max(np.abs(np.linalg.eigvals(J @ J)))
+
+
 def coexisting_orbits():
     """the hardening tank (_hardening_tank) has two stable orbits (v(b) amplitude 0.0724 V and 3.2687 V, |mu|
     0.953) and an unstable one between them (3.1306 V, multipliers 1.3168 and 0.6895).  What steady_state returns
@@ -484,7 +514,7 @@ def coexisting_orbits():
     ru = sim.steady_state(x0={'L1.i': -1.362188, 'Cq.q': -1.143213}, n_init=0, orbit='any', tol=1e-11)
     fu = ru.info['floquet']
     assert fu['stability'] == 'unstable' and abs(float(ru.peak('v(b)')['max']) - 3.1306) < 1e-4, fu
-    check('unstable multiplier', [fu['mu_max']], [1.3167606941924983], rtol=1e-9)
+    check('unstable multiplier', [fu['mu_max']], [hardening_multiplier()], rtol=1e-9)
     xu = np.asarray(ru.x0, float)
     J = np.asarray(sim.period_map(xu)[1], float)
     mu, V = np.linalg.eig(J[:2, :2])

@@ -54,50 +54,56 @@ def transient_case(seed):
     return 'ok'
 
 
-def _path(edges, a, b):
-    """Oriented path through ideal branches from a to b, if one exists."""
+def _paths(edges, a, b):
+    """Simple paths a to b. A diode bounds its forward voltage only."""
     graph = collections.defaultdict(list)
     for e in edges:
         u, v = e['nodes']
         graph[u].append((v, e, 1))
-        graph[v].append((u, e, -1))
-    todo, seen = [(a, [])], {a}
+        if e['kind'] != 'D':
+            graph[v].append((u, e, -1))
+    todo = [(a, [], {a})]
     while todo:
-        node, path = todo.pop()
+        node, path, seen = todo.pop()
         if node == b:
-            return path
+            yield path
+            continue
         for other, e, sign in graph[node]:
             if other not in seen:
-                seen.add(other)
-                todo.append((other, path + [(e, sign)]))
+                todo.append((other, path + [(e, sign)], seen | {other}))
 
 
 def verify_refusal(spec, be, exc):
     """A scheduled short either closes a loop of shorts or violates KVL with continuous capacitor voltages."""
     msg = str(exc)
     switches = [e for e in spec['elements'] if e['kind'] == 'SW']
-    caps = [e for e in spec['elements'] if e['kind'] == 'C']
+    storage = [e for e in spec['elements'] if e['kind'] in ('C', 'D')]
     gates = spec['gates']
     for sw in switches:
         gate = sw['gate']
         t = gates[gate][0][0]
         on = [e for e in switches if any(a < t < b for a, b in gates[e['gate']])]
-        if _path(on, *sw['nodes']) is not None:
+        if any(_paths(on, *sw['nodes'])):
             if 'loop of voltage-defined' in msg:
                 return 'voltage loop'
             continue
-        path = _path(on + caps, *sw['nodes'])
         match = re.search(r'at t = (\S+) requires a state jump: capacitor-loop', msg)
-        if not path or not match or not math.isclose(float(match[1]), t, rel_tol=1e-12):
+        if not match or not math.isclose(float(match[1]), t, rel_tol=1e-12):
             continue
         # At t- this gate has never fired. Measure the states on the open interval,
         # then sum the oriented branch voltages around the proposed closed loop.
         before = dict(spec, gates={**gates, gate: []})
         sim = RC.simulator(before, be)
         left = H.quiet(sim.transient, t, nsamp=2)
-        drops = [sign * left.value(e['name'] + '.v', 'end') for e, sign in path if e['kind'] == 'C']
-        if abs(math.fsum(drops)) > 1e-9 * sum(map(abs, drops)):
-            return 'jump'
+        # The sum of upper bounds around a loop cannot be negative. A diode
+        # has v <= vf in either mode, independent of the chosen conducting set.
+        a, b = sw['nodes']
+        for u, v in ((a, b), (b, a)):
+            for path in _paths(on + storage, u, v):
+                bounds = [sign * left.value(e['name'] + '.v', 'end') if e['kind'] == 'C'
+                          else e.get('vf', 0.) for e, sign in path]
+                if math.fsum(bounds) < -1e-9 * sum(map(abs, bounds)):
+                    return 'jump'
     raise AssertionError(f'{be}: no circuit evidence for {exc}')
 
 

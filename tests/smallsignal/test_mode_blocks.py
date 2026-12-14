@@ -175,7 +175,7 @@ def rate_loop(vr=LOOP["vr"]):
     return P.Simulator(c, T, P.pwm(T, .5, hi="hi", lo="lo"))
 
 
-def rate_loop_closed(vr=LOOP["vr"]):
+def rate_loop_closed(vr=LOOP["vr"], low=0.):
     """orbit and variational pieces: after each edge u jumps and y slews at the rate from its value until it meets
     u = level - k v (t1), then tracks: v' = (level - (1 + k) v)/tau"""
     k, rise, fall = LOOP["k"], LOOP["rise"], LOOP["fall"]
@@ -191,8 +191,8 @@ def rate_loop_closed(vr=LOOP["vr"]):
         return t1, vinf + (v1-vinf)*np.exp(-(1+k)*(T/2-t1)/TAU)
 
     def cycle(v0):
-        t1, vh = half(v0, vr, 0., rise)
-        t2, ve = half(vh, 0., vr, -fall)
+        t1, vh = half(v0, vr, low, rise)
+        t2, ve = half(vh, low, vr, -fall)
         return ve, t1, t2
     v0 = root(lambda v: cycle(v)[0]-v, -vr, vr)
     _, t1, t2 = cycle(v0)
@@ -205,11 +205,11 @@ def rate_loop_closed(vr=LOOP["vr"]):
     out_slew, out_track = np.array([[0., 1.], [1., 0.]]), lambda g: (np.array([[0., 1.], [0., -k]]), np.array([0., g]))
 
     def pieces(_):
-        (jh, kh), (jl, kl) = track(1.), track(0.)
+        (jh, kh), (jl, kl) = track(1.), track(low / vr)
         return [(t1, slewing, zero, out_slew, np.zeros(2), jh, kh),
                 (T/2-t1, tracking, np.array([[0.], [1/TAU]]), *out_track(1.), jh, kh),
                 (t2, slewing, zero, out_slew, np.zeros(2), jl, kl),
-                (T/2-t2, tracking, zero, *out_track(0.), jl, kl)]
+                (T/2-t2, tracking, np.array([[0.], [low/(vr*TAU)]]), *out_track(low / vr), jl, kl)]
     return dict(x0=(v0, -k*v0), times=(t1, T/2+t2), pieces=pieces,
                 multiplier=lambda catches: factor(catches[0])*factor(catches[1]-T/2))
 
@@ -265,7 +265,7 @@ def clamped_pi(vr=PI["vr"]):
     return P.Simulator(c, T, P.pwm(T, .5, hi="hi", lo="lo"))
 
 
-def pi_closed(vr=PI["vr"]):
+def pi_closed(vr=PI["vr"], low=0.):
     """the hybrid orbit of (x, v) from its own laws: free x' = ki (r - v), v' = (kp (r - v) + x - v)/tau; held at a
     limit x' = 0 until the error reverses; a free integral reaching a limit holds.  Events located by brentq on the
     exact piece solutions; the fixed point by iterating the map and polishing with fsolve."""
@@ -310,7 +310,7 @@ def pi_closed(vr=PI["vr"]):
     def cycle(z, record=None):
         record = [] if record is None else record
         mode, z = half("free", vr, np.asarray(z, float), record)
-        mode, z = half(mode, 0., z, record)
+        mode, z = half(mode, low, z, record)
         assert mode == "free"
         return z
     z = np.zeros(2)

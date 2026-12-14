@@ -104,7 +104,7 @@ def test_s2_warm():
                                                                        rw.info['start_jumps'], rc.info['iterations']))
         U.check_true('S2 %s: an impulsive start jump was applied' % name, rw.info['start_jumps'] >= 1)
         U.check('S2 %s: warm orbit = cold orbit (max |dx| / scale)' % name, scale_err(rw.x0, rc.x0), 0.0, atol=1e-8)
-        U.check('S2 %s: I_o warm vs the stored cold start' % name, rw.avg('Vo.i'), st[ckey], rtol=1e-8)
+        U.check('S2 %s: I_o warm vs cold-start regression capture' % name, rw.avg('Vo.i'), st[ckey], rtol=1e-8)
 
 
 # ------------------------------------------------------------------ S3
@@ -243,7 +243,7 @@ def test_s7_cw3():
             U.check_true('S7 %s %s: audit clean' % (name, lab), res.info['complementarity']['ok'])
         U.check('S7 %s: pre-charged and default starts reach the same orbit' % name, out[(name, 'default')],
                 out[(name, 'pre-charged')], rtol=1e-7)
-    U.check('S7 r_on 10 ohm: I_o = the stored value (0.064707 A)', out[('cw3_ron10', 'default')],
+    U.check('S7 r_on 10 ohm: I_o regression capture (0.064707 A)', out[('cw3_ron10', 'default')],
             FX.load('cw3_ron10')['states']['I_o'], rtol=1e-7)
 
 

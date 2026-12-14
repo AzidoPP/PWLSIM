@@ -4,9 +4,8 @@
 Result.fourier evaluates each piece by the resolvent (M - jkw) X = rhs and falls back to the E-form, expm_e of the
 complex matrix [[M - jkw, z_a], [0, 0]], where the resolvent's error bound exceeds the tolerance.
 
-References are independent of the code path under test:
-F1  expm_e: complex scalar / 2x2 rotation generator (closed forms), stacked input; real input bit-identical to the
-    stored values (test_fourier.expected.json).
+Physical identities and numerical regression checks:
+F1  expm_e: complex scalar / 2x2 rotation generator (closed forms), stacked input; real input against a 60-digit exponential and a binary64 regression capture.
 F2  undamped LC tank whose frequency is exactly 3 w (M - 3jw singular), one-period transient: c_k in closed
     form (c_3 = V0/2, others 0); damped series RLC: closed form through the two eigenvalues.
 F3  frozen converter netlists (tests/regression/frozen/*.json): a 10-stage full bridge (FB, 36 V, 0.5 kV), Greinacher (16S, 48 V, 10 kV, shift 0.35 T) and the FB control, Greinacher variant of the LCC tank (48 V, 0.5 kV), tapped primary with the idle section through 1e9 / 1e6 ohm.  Reference: the
@@ -62,12 +61,16 @@ def test_f1_expm_e():
     Es = P.expm_e(Ms, t_)
     Ei = np.stack([P.expm_e(m_, t_) for m_ in Ms])
     U.check('F1 stacked expm_e vs individual calls', np.abs(Es - Ei).max(), 0.0, atol=1e-13)
-    # real input: bit-identical to the stored values
+    import mpmath as mp
     rng = np.random.default_rng(3)
     for trial in range(4):
         M = rng.normal(size=(9, 9)) * 10.0 ** rng.integers(0, 8, size=(9, 9)) - np.diag(rng.uniform(1, 1e9, 9))
-        U.check_true('F1 real matrix %d: bit-identical to the stored expm_e' % trial,
-                     np.array_equal(P.expm_e(M, 1e-6), np.array(REF['expm_e_real'][trial])))
+        actual = P.expm_e(M, 1e-6)
+        with mp.workdps(60):
+            ref = np.array((mp.expm(mp.matrix(M.tolist()) * 1e-6) - mp.eye(len(M))).tolist(), float)
+        U.check('F1 real matrix %d vs 60-digit exponential' % trial, np.max(abs(actual - ref)), 0., atol=2e-13)
+        U.check_true('F1 real matrix %d: binary64 engine regression' % trial,
+                     np.array_equal(actual, np.array(REF['expm_e_real'][trial])))
 
 
 # ------------------------------------------------------------------ F2

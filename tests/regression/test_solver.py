@@ -321,7 +321,7 @@ def test_p5_chained():
     print('    E_in single %.9g J, chained %.9g J' % (e1, e2))
     U.check('P5 chained input energy = single run', e2, e1, rtol=1e-11)
     U.check('P5 chained end state = single run', scale_err(b2.x1, a.x1), 0.0, atol=1e-11)
-    U.check('P5 single-run input energy = the capture (0.0192737 J)', e1, d['states']['E_single'], rtol=1e-10)
+    U.check('P5 single-run input energy regression capture (0.0192737 J)', e1, d['states']['E_single'], rtol=1e-10)
 
 
 if __name__ == '__main__':
