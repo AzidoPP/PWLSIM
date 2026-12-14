@@ -83,10 +83,10 @@ def stamp_switches():
 
 
 def _backend_of(simulator):
-    from . import _cpp_backend
+    from . import _core
     if simulator is not None and hasattr(simulator, '_python_reason'):
         return 'cpp' if simulator._python_reason() is None else 'python'
-    return _cpp_backend.resolve_backend(None)
+    return _core.resolve_backend(None)
 
 
 def _extras_of(simulator):
@@ -138,7 +138,7 @@ def execution_stamp(simulator=None, options=None, backend=None, extras=None):
     if used:
         payload['settings'] = {k: float(v) for k, v in sorted(used.items())}
     if backend == 'cpp':
-        from . import _cpp_backend
-        payload['core'] = _cpp_backend.core_identity()
+        from . import _core
+        payload['core'] = _core.core_identity()
     encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'))
     return 'pwlsim-exec:' + hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:24] + ':' + encoded

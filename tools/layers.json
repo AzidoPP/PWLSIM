@@ -1,6 +1,11 @@
 {
-  "errors": 0, "kernels": 0, "netlist": 1, "precise": 1, "mna": 2,
-  "config": 3, "events": 4, "integrate": 5, "periodic": 6,
-  "symmetry": 6, "homotopy": 7, "record": 3, "result": 4,
-  "ac": 3, "sweep": 8, "simulator": 9, "instrument": "instrument"
+  "_compat": 0, "_core": 0, "constants": 0, "conserved": 0, "errors": 0,
+  "kernels": 1, "options": 1, "sliding": 1, "validate": 1, "waveforms": 1,
+  "elements": 2, "provenance": 2,
+  "discrete": 3, "instrument": 3, "segments": 3,
+  "homotopy": 4, "netlist": 4, "precise": 4,
+  "lcp": 5, "mna": 5, "record": 5, "symmetry": 5,
+  "ac": 6, "config": 6, "events": 6, "periodic": 6,
+  "integrate": 7, "result": 7,
+  "_cpp_backend": 8, "sweep": 9, "simulator": 10
 }

@@ -258,7 +258,7 @@ class DiscreteElements(object):
     def Clock(self, name, period, offset=0.0, duty=0.5):
         """clock bit 'name': high on [offset + k period, offset + k period + duty period); its rising edges
         are the sampling instants of the blocks clocked by it (edge='rise')"""
-        from .netlist import _El
+        from .elements import _El
         period = V.real(name, 'period', period, lo=0.0, lo_open=True)
         duty = V.real(name, 'duty', duty, lo=0.0, hi=1.0, lo_open=True, hi_open=True)
         return self._add_discrete(_El('CLK', name, None, None, None, period=period,
@@ -267,7 +267,7 @@ class DiscreteElements(object):
     # ------------------------------------------------------------------ sampled blocks
     def _sampled(self, name, btype, inputs, clock, edge, F, f0, r0, regs, outputs, params=(), delay=0.0,
                  origin=None):
-        from .netlist import _El, control_terms
+        from .elements import _El, control_terms
         delay = V.real(name, 'delay', delay, lo=0.0)
         if delay > 0:
             # the computed outputs are written 'delay' after the sampling instant: the block runs under an
@@ -437,7 +437,7 @@ class DiscreteElements(object):
         of the bit 'clock': a register write onto a block state, with the exact Jacobian (that row becomes 0) and the
         saltation of an event-driven edge (an integrator reset by a comparator on its own output: a phase
         accumulator, a carrier restarted by a clock).  Owns no register; the block keeps its declared x0."""
-        from .netlist import _El
+        from .elements import _El
         value = _finite(name, 'value', value)
         return self._add_discrete(_El('SMP', name, None, None, None, btype=BLK_LINEAR, inputs=[], clock=_bit(name, clock),
                                       edge=_edge_code(name, edge), F=np.zeros((1, 1)), f0=np.array([value]),
@@ -468,7 +468,7 @@ class DiscreteElements(object):
 
     # ------------------------------------------------------------------ logic
     def _logic(self, name, op, ins, outs, delay=0.0, inertial=False, **p):
-        from .netlist import _El
+        from .elements import _El
         delay = V.real(name, 'delay', delay, lo=0.0)
         if inertial and delay <= 0:
             raise InputError('%s: an inertial delay must be > 0' % name)
@@ -550,7 +550,7 @@ class DiscreteElements(object):
         it falls through -hysteresis / 2 (two triggers on the exact trajectory; plus, minus: expressions over
         outputs or numbers); delay: propagation delay of both transitions; init: the bit at a fresh start inside the
         hysteresis band (a fresh start reads the input)"""
-        from .netlist import _El, control_terms
+        from .elements import _El, control_terms
 
         def side(x):
             return ([], V.real(name, 'level', x)) if isinstance(x, (int, float, np.integer, np.floating)) else \
@@ -570,7 +570,7 @@ class DiscreteElements(object):
         """voltage source driven by a bit: v(np_) - v(nm) = voh (bit 1) or vol (bit 0) behind rout (>= 0; the
         SIMPLIS comparator / digital output stage).  A switch-type element: its level is part of the
         configuration, a bit change rebuilds nothing."""
-        from .netlist import _El
+        from .elements import _El
         rout = V.real(name, 'rout', rout, lo=0.0)
         return self._add(_El('SW', name, self._n(np_), self._n(nm), None, ron=rout, roff=rout, gate=_bit(name, bit),
                              logic=(_finite(name, 'vol', vol), _finite(name, 'voh', voh))))

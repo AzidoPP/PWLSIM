@@ -289,7 +289,7 @@ class SegmentElements(object):
     def _signal_element(self, name, input, parts):
         """an element of a signal input: the input expression drives the internal node '<name>.inp' (an E source),
         the parts' out node is '<name>.out', read as output '<name>.y0' (a block without state)"""
-        from .netlist import control_terms
+        from .elements import control_terms
         terms, const = control_terms(name, input)
         ctrl = {}
         for nm, c in terms:
