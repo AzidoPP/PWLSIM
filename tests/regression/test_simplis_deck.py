@@ -523,6 +523,7 @@ def main():
         left = remove_tree(RUN_ROOT)
         print("   (run directory removed%s; SIMPLIS_TEST_KEEP=1 keeps it)" % (
             "" if not left else ", %d entries could not be removed" % left))
+    return int(nf != 0)
 
 
 def remove_tree(path):
@@ -543,4 +544,4 @@ def remove_tree(path):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

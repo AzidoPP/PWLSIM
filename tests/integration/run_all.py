@@ -38,6 +38,10 @@ SUITES = (
     ("options", ("-m", "tests.integration.test_event_search")),
     ("lazy_powers", ("-m", "tests.integration.test_lazy_powers")),
     ("stamp_hook", ("-m", "tests.integration.test_stamp_hook")),
+    ("views", ("-m", "tests.integration.test_views")),
+    ("replay_views", ("-m", "tests.integration.test_replay_views")),
+    ("canonical_peaks", ("-m", "tests.integration.test_canonical_peaks")),
+    ("block_dynamics", ("-m", "tests.integration.test_block_dynamics")),
     ("analysis_rc", ("-m", "pwlx.analysis.examples.rc_generic")),
     # the reference examples of examples/, run as scripts of the installed package
     ("examples", ("-m", "tests.integration.test_examples")),
@@ -81,18 +85,17 @@ def main():
                                    capture_output=True, text=True, encoding="utf-8", errors="replace")
         elapsed = time.perf_counter() - started
         passed, failed, skipped = _counts(completed.stdout)
-        if completed.returncode and not failed:
+        if not failed and (completed.returncode or not passed):
             failed = 1
-        # a suite that prints no PASS / FIXED line has verified nothing: it counts 0 / 0
         rows.append((name, completed.returncode, passed, failed, skipped, elapsed))
         print(f"{name} | {completed.returncode} | {passed} | {failed} | {skipped} | {elapsed:.3f}")
-        if completed.returncode:
+        if failed:
             tail = completed.stdout.splitlines()[-3:]
             if completed.stderr:
                 tail.extend(completed.stderr.splitlines()[-3:])
             for line in tail:
                 print(f"{name} output | {line}")
-    return int(any(row[1] for row in rows))
+    return int(any(row[3] for row in rows))
 
 
 if __name__ == "__main__":

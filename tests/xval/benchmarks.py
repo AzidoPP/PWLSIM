@@ -179,6 +179,7 @@ def periodic():
     from .psfb_reference import half_orbit
     theory=half_orbit(3e-10)
     yield Case("periodic","psfb-rectifier",d,"load.v",theory,ng_deck=ext,
+               theory_rtol=1e-7,  # half_orbit accepts this residual of the independent ODE solve
                names=tuple(n for n in read_names(d,"load.v") if n.split(".")[0] not in ("ah","al","bh","bl")))
     # Zero-leakage reference. The grounded centre tap and winding copper
     # resistance give a capacitor-input rectifier with explicit charging paths.
@@ -245,4 +246,4 @@ def devices():
             ("coil.i","avg"):(.001/2+.0003*1.75)/s.T,
             ("coil.i","rms"):math.sqrt((.001+.0003*(1+2.5+2.5**2))/(3*s.T))}
     yield Case("device","saturating-inductor",d,"coil.i",theory,
-               lambda:s.transient(s.T),transform=saturate)
+               lambda:s.transient(s.T),transform=saturate, theory_rtol=P.constants.TOL_EVENT_REL)

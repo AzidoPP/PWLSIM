@@ -279,6 +279,31 @@ def compact(value):
     return "|".join(f"{v:.12g}" for v in a) if len(a)<=12 else f"maxabs={max(abs(a)):.12g}"
 
 
+def theory_checks(case, eng):
+    """Compare every independent reference, including probes absent from external tool outputs."""
+    rows = []
+    if not eng.values:
+        raise ValueError("empty engine measurements")
+    for key, value in eng.values.items():
+        if not np.size(value) or not np.all(np.isfinite(value)):
+            raise ValueError(f"empty or nonfinite measurement {key}")
+    for (name, metric), expected in case.theory.items():
+        actual = np.asarray(eng.values[name, metric])
+        ref = np.asarray(expected)
+        if actual.shape != ref.shape or not np.all(np.isfinite(ref)):
+            raise ValueError(f"invalid reference or shape for {name}/{metric}: {ref.shape} vs {actual.shape}")
+        # DC cancellation and zero extrema use the scale of the signal over the window.
+        scale = np.abs(ref) if metric == "phasor" else np.max(np.abs(ref))
+        if metric not in ("phasor", "Qrr", "trr"):
+            scale = max(scale, eng.scales[name])
+        error = np.abs(actual - ref)
+        passed = np.all(error <= case.theory_rtol * scale)
+        rows.append(dict(group=case.group, case=case.name, signal=name, quantity=metric,
+                         engine=compact(actual), theory=compact(ref), abs_error=float(np.max(error)),
+                         rtol=case.theory_rtol, verdict="within" if passed else "above"))
+    return rows
+
+
 def compare(case,tools,folder,engine_tag="engine"):
     """engine_tag != "engine": a second engine route (other backend); its values go to <tag>_values.npz and
     its status to summary[<tag>], so the primary engine record is untouched when run directories are merged."""
@@ -287,7 +312,7 @@ def compare(case,tools,folder,engine_tag="engine"):
     span=(1. if ac else d.period if d.analysis.kind=="steady" else d.analysis.values[0])
     names=list(case.names or dict.fromkeys([*read_names(d,case.probe),*case.extra]))
     summary=dict(group=case.group,case=case.name,triage=case.tag,span=span,engine="",ngspice="",simplis="")
-    rows=[]; refs={}
+    rows=[]; refs={}; checks=[]
     try:
         res=case.native() if case.native else N.simulate(d,nsamp=384)
         eng=engine_metrics(d,res,names,span); summary["engine"]="ok"
@@ -296,6 +321,10 @@ def compare(case,tools,folder,engine_tag="engine"):
         if case.tag=="D07":
             release=next(e for e in res.switching("D") if not e["new"])
             eng.values["D.i","Qrr"]=release["Qrr"];eng.values["D.i","trr"]=release["t_rr"]
+        checks=theory_checks(case, eng)
+        failed=[f"{r['signal']}/{r['quantity']}" for r in checks if r["verdict"]!="within"]
+        if failed:
+            summary["engine"]="theory mismatch: "+", ".join(failed)
     except Exception as exc:
         eng=None; summary["engine"]=f"{type(exc).__name__}: {exc}"
     if eng:
@@ -306,7 +335,7 @@ def compare(case,tools,folder,engine_tag="engine"):
         summary[engine_tag+"_raw_events"]=str(eng.events)
     if engine_tag!="engine":
         summary[engine_tag]=summary.pop("engine")
-        return summary,[]
+        return summary,checks
     for tool,exe in tools.items():
         if exe is None:
             summary[tool]="SKIP executable absent"; continue

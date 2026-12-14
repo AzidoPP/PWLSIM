@@ -30,8 +30,6 @@ def crossing(t, y, level, rising=True, t_after=None):
 
 def compare_lcc(output):
     tag = 'lcc_' + output
-    if U.skip_without('ngspice', 'compare ' + tag + ' vs ngspice'):
-        return None, None, None
     print('== FB LCC (%s output) vs ngspice' % output)
     kw = {}
     if output == 'rc':
@@ -44,6 +42,8 @@ def compare_lcc(output):
           % (res.info['iterations'], res.info['events_per_period'], res.info['configs'], tm.dt))
     b = res.balance()
     U.check_true('%s energy balance' % tag, b['rel'] < 1e-6, 'rel %.2e' % b['rel'])
+    if U.skip_without('ngspice', 'compare ' + tag + ' vs ngspice'):
+        return None, None, None
     x0 = res.state('start')
     os.makedirs(U.SPICE_DIR, exist_ok=True)
     cir = os.path.join(U.SPICE_DIR, tag + '.cir')
@@ -108,8 +108,6 @@ def compare_lcc(output):
 
 def compare_mult(stages):
     tag = 'cw%d' % stages
-    if U.skip_without('ngspice', 'compare ' + tag + ' vs ngspice'):
-        return None
     print('== %s vs ngspice' % ('Greinacher doubler' if stages == 1 else
                                 '%d-stage Cockcroft-Walton multiplier' % stages))
     ckt, gates, T, q = CC.greinacher(stages=stages)
@@ -121,6 +119,8 @@ def compare_mult(stages):
              sim.net.n))
     b = res.balance()
     U.check_true('%s energy balance' % tag, b['rel'] < 1e-6, 'rel %.2e' % b['rel'])
+    if U.skip_without('ngspice', 'compare ' + tag + ' vs ngspice'):
+        return None
     x0 = res.state('start')
     cir = os.path.join(U.SPICE_DIR, tag + '.cir')
     with open(cir, 'w') as f:

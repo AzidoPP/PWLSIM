@@ -22,6 +22,7 @@ class Case:
     transform: object=None
     names: tuple=()
     ng_deck: object=None
+    theory_rtol: float=1e-11
 
 
 def corpus():

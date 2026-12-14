@@ -479,6 +479,7 @@ def c6_grazing():
         true('C6 grazing transient 200 T at %.0f V' % Vg, o is not None, e or 'ok')
         if o is not None and Vg in res:
             r2, e2 = attempt(sim.steady_state, x0=o['x'], key0=o['key'])
+            true('C6 steady state from transient end at %.0f V' % Vg, r2 is not None, e2 or 'ok')
             if r2 is not None:
                 check('C6   ... steady state from the transient end = cold steady state (I_o)',
                       r2.avg('Vo.i'), res[Vg].avg('Vo.i'), rtol=1e-8, atol=1e-13)

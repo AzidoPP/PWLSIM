@@ -91,6 +91,7 @@ def main():
         print("SKIP both external executables absent")
         return
     summaries=[]; rows=[]
+    metrics_file=output/("theory_checks.csv" if args.engine_route else "metrics.csv")
     groups={"corpus":corpus,"analytic":analytics,"periodic":periodic,"smallsignal":None,
             "device":devices,"writer":writer_checks,"general":general,"suite":suite}
     if args.group and set(args.group)-{*groups,"smallsignal"}:p.error("unknown case group")
@@ -105,7 +106,7 @@ def main():
             from tests.xval.small_signal import run_frequency
             s,r=run_frequency(tools.get("simplis"),output/"smallsignal",args.case or (),tools.get("plecs"))
             summaries.extend(s);rows.extend(r)
-            save(output/"cases.csv",summaries);save(output/"metrics.csv",rows)
+            save(output/"cases.csv",summaries);save(metrics_file,rows)
             continue
         need={"analytic":"analytic","periodic":"analytic","device":"devices"}.get(group)
         if need and importlib.util.find_spec("pwlx."+need) is None:
@@ -114,10 +115,15 @@ def main():
             if args.case and case.name not in args.case:continue
             s,r=compare(case,tools,output/group/case.name,"engine_route" if args.engine_route else "engine")
             summaries.append(s);rows.extend(r)
-            save(output/"cases.csv",summaries);save(output/"metrics.csv",rows)
+            save(output/"cases.csv",summaries);save(metrics_file,rows)
             print(case.name,s.get("engine",s.get("engine_route")),*(s.get(t,"") for t in tools),flush=True)
     print("completed",len(summaries),"cases",len(rows),"metric rows",flush=True)
+    missing=set(args.case or ())-{s["case"] for s in summaries}
+    if missing:
+        print("unknown or unavailable cases:", sorted(missing))
+    status="engine_route" if args.engine_route else "engine"
+    return int(bool(missing) or not summaries or not rows or any(s.get(status)!="ok" for s in summaries))
 
 
 if __name__=="__main__":
-    main()
+    raise SystemExit(main())

@@ -120,6 +120,11 @@ def window(tab,a,b):
     return ti,y
 
 
+def phasors(values):
+    return Metrics({(n,"phasor"):v for n,v in values.items()},
+                   {n:float(np.max(np.abs(v))) for n,v in values.items()},[])
+
+
 def from_table(deck,tab,names,span,start=0.):
     if deck.analysis.kind=="ac":
         from pwlx.netlist.grids import grid
@@ -127,8 +132,7 @@ def from_table(deck,tab,names,span,start=0.):
         j=np.array([np.argmin(abs(tab.t-f)) for f in fs])
         if np.max(abs(tab.t[j]/fs-1))>1e-6:
             raise ValueError(f"frequency mismatch {tab.t[j]} vs {fs}")
-        v=tab.y[names[0]][j]
-        return Metrics({(names[0],"phasor"):v},{names[0]:float(max(abs(v)))},[])
+        return phasors({n:tab.y[n][j] for n in names})
     t,y=window(tab,start,start+span)
     vals={}; scales={}
     for n,v in y.items():
@@ -148,13 +152,12 @@ def from_table(deck,tab,names,span,start=0.):
 
 def engine_metrics(deck,r,names,span):
     if deck.analysis.kind=="ac":
-        v=r.value(names[0])
-        return Metrics({(names[0],"phasor"):v},{names[0]:float(max(abs(v)))},[])
+        return phasors({n:r.value(n) for n in names})
     times=phase_mesh(span)
     vals={};scales={}; signals={}
     parts=getattr(r,"parts",(r,))
     for n in names:
-        wave=np.empty(len(times))
+        wave=np.full(len(times), np.nan)
         for part in parts:
             ids=(times>=part.t0)&(times<part.t1)
             if ids.any():
@@ -266,8 +269,8 @@ def three_way_verdict(engine, refs, closed_form=None, route=None, floor=0., clos
     d_ref = max(float(np.max(np.maximum.reduce([np.broadcast_to(d, np.shape(centre)) for d in dists]))),
                 1e-12 * scale_m, float(floor))
     out["d_ref"] = d_ref
-    if engine is None:
-        out.update(verdict="ENGINE-ERROR" if usable else "NOREF")
+    if engine is None or not np.all(np.isfinite(engine)) or not np.size(engine):
+        out.update(verdict="ENGINE-ERROR")
         return out
     d_e = float(np.max(np.abs(np.asarray(engine, dtype=float) - centre)))
     band = _band(d_e, d_ref)
@@ -281,7 +284,7 @@ def three_way_verdict(engine, refs, closed_form=None, route=None, floor=0., clos
     elif len(usable) == 2 and band != "OUT":
         if route is None:
             out["verdict"] = "NO-ROUTE"
-        elif out["route_dev"] > 10. * d_ref:
+        elif not out["route_dev"] <= 10. * d_ref:
             out["verdict"] = "ROUTE-OUT"
         else:
             out["verdict"] = band

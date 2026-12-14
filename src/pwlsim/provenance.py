@@ -45,6 +45,15 @@ def python_layers_digest():
 # option switches stated in every stamp: (stamp name, environment variable, default); the engine's own below, a user
 # library adds its switches with register_stamp_switch
 _SWITCHES = [
+    ('precision', 'PWLSIM_PRECISION', 'required'),
+    ('max_events_period', 'PWLSIM_MAX_EVENTS_PERIOD', 20000),
+    ('rec_steps_max', 'PWLSIM_REC_STEPS_MAX', 20000),
+    ('piece_steps_full', 'PWLSIM_PIECE_STEPS_FULL', 2048),
+    ('creep', 'PWLSIM_CREEP', 'off'),
+    ('creep_cap_s', 'PWLSIM_CREEP_CAP_S', '0'),
+    ('creep_k', 'PWLSIM_CREEP_K', '20'),
+    ('creep_ntarget', 'PWLSIM_CREEP_NTARGET', '5'),
+    ('check_d1c', 'PWLSIM_CHECK_D1C', '0'),
     ('lazy_powers', 'PWLSIM_STORAGE', 'off'),
     ('canonical_peaks', 'PWLSIM_CANONICAL_PEAKS', 'off'),
     ('event_search', 'PWLSIM_EVENT_SEARCH', 'bisection'),

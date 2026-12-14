@@ -71,13 +71,13 @@ class Session:
         return xmlrpc.client.ServerProxy(self.url, transport=_Transport(timeout or self.timeout), allow_none=True)
 
     def reachable(self):
-        """(True, version) or (False, reason) within 10 s."""
+        """Return a skip reason only when unconfigured. A configured endpoint must answer."""
         try:
             stats = self.proxy(10.).plecs.statistics()
         except PlecsUnreachable as exc:
             return False, str(exc)
         except (OSError, http.client.HTTPException, xmlrpc.client.Error) as exc:
-            return False, f"PLECS not reachable at {self.url}: {type(exc).__name__}: {exc}"
+            raise PlecsUnreachable(f"PLECS not reachable at {self.url}: {type(exc).__name__}: {exc}") from exc
         self.version = ".".join(str(v) for v in stats.get("version", [])[:3])
         return True, "PLECS " + self.version
 
@@ -231,10 +231,10 @@ def _ac(case, session, folder, deck, probes):
     a = deck.analysis
     freqs = np.unique(np.asarray(grid(a.mode, a.values, a.pos), dtype=float))
     source = freeze_ac(deck)
-    channel = probes[0].name
+    channels = [p.name for p in probes]
     history, tables, notes = [], [], ""
     for level, cfg in enumerate(AC_LEVELS):
-        values = []
+        values = {n: [] for n in channels}
         for k, f in enumerate(freqs):
             T = 1. / f
 
@@ -251,12 +251,13 @@ def _ac(case, session, folder, deck, probes):
             times = (np.arange(3 * n + 1) / n + cfg["periods"] - 3) * T
             opts = {"TimeSpan": float(stop), "RelTol": cfg["reltol"], "AbsTol": cfg["abstol"], "MaxStep": float(T / n), "Timeout": 300.,
                     "OutputTimes": times.tolist(), "OutputTimesOption": "specified"}
-            (((t, y),), used) = _simulate(session, case, model, [channel], folder / f"plecs{level}",
+            (((t, y),), used) = _simulate(session, case, model, channels, folder / f"plecs{level}",
                                           f"ac{level}_{k}", stop, opts, settings)
             basis = np.column_stack((np.cos(2*np.pi*f*t), -np.sin(2*np.pi*f*t), np.ones(len(t))))
-            fit = np.linalg.lstsq(basis, y[channel], rcond=None)[0]
-            values.append(fit[0] + 1j*fit[1])
-        tables.append(solvers.Table(freqs, {channel: np.asarray(values)}))
+            for p in probes:
+                fit = np.linalg.lstsq(basis, p.value(y[p.name]), rcond=None)[0]
+                values[p.name].append(fit[0] + 1j*fit[1])
+        tables.append(solvers.Table(freqs, {n: np.asarray(v) for n, v in values.items()}))
         history.append(f"{cfg['points']}/{cfg['periods']}")
         notes = (describe(used, cfg["points"]) +
                  f"; transient sine drive, quadrature fit over the last 3 of {cfg['periods']} periods")

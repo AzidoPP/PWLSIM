@@ -136,8 +136,15 @@ def unreachable_is_a_row_status():
     from tests.xval.plecs import Session
     from tests.xval.cases import Case
     from tests.xval.compare import compare
-    ok, note = Session("http://127.0.0.1:9/RPC2").reachable()
-    assert not ok and note.startswith("PLECS not reachable"), note
+    from tests.xval.plecs import PlecsUnreachable
+    assert not Session("").reachable()[0]
+    try:
+        Session("http://127.0.0.1:9/RPC2").reachable()
+    except PlecsUnreachable as exc:
+        note = str(exc)
+        assert note.startswith("PLECS not reachable"), note
+    else:
+        raise AssertionError("configured server failure was ignored")
     d = _deck("rc_charge")
     case = Case("corpus", "rc_charge", d, "c1.v")
     with tempfile.TemporaryDirectory() as folder:

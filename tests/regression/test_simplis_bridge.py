@@ -146,7 +146,7 @@ def part_a():
     d = SB.export(ckt, T, gates, "pop")
     lines = d.text.splitlines()
     assert lines[-1] == ".END"
-    check("longest line <= 160", max(len(ln) for ln in lines), 150, atol=10)
+    check_true("longest line <= 160", max(map(len, lines)) <= 160)
     txt = d.text
     for key in ("!TT2 N_WIND=2", "M-Lp-Ls 0.00038", "PWLC", "VPWLR", "VCSW", ".POP TRIG_GATE=!DPOPTRIG",
                 "TRIG_COND=0_TO_1", ".PRINT ALL", "\nIb "):
@@ -417,6 +417,7 @@ def main():
         left = remove_tree(RUN_ROOT)
         print("   (run directory removed%s; SIMPLIS_TEST_KEEP=1 keeps it)" % (
             "" if not left else ", %d entries could not be removed" % left))
+    return int(nf != 0)
 
 
 def remove_tree(path):
@@ -438,4 +439,4 @@ def remove_tree(path):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
