@@ -133,7 +133,25 @@ def test_orbit_choice(update=False):
           'the plain solve, route=evolve and the transient' % (len(got), len(saddles)))
 
 
+def test_transient_recurrence():
+    """A close return at the tail of a nonperiodic block cannot end the evolution."""
+    import numpy as np
+    from pwlsim.periodic import period_pattern
+
+    def identify(samples):
+        return period_pattern([(np.array([x]), bit) for x, bit in samples], np.ones(1), 1, 1e-10, evolving=True)
+
+    for k in range(2, 9):
+        block = [(j / k, 0) for j in range(k)]
+        nearby = [(v + 1e-5, bit) for v, bit in block]
+        assert identify(block + nearby + block)[0] == k
+        assert identify([(0., 0)] * k + nearby + block + nearby) is None
+        assert identify(block + nearby + block[:-1] + [(block[-1][0], 1)]) is None
+    print('[PASS] subharmonic detection throughout a block of states and gates')
+
+
 def main():
+    test_transient_recurrence()
     try:
         test_orbit_choice(update='--update' in sys.argv)
     except AssertionError as e:

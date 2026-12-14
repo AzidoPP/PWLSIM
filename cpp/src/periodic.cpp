@@ -1863,10 +1863,12 @@ struct DrivenCtx {
     }
 
     // python periodic.pattern_distance
-    double pattern_distance(const std::vector<PatternEntry>& seq, int32_t pp, const std::vector<double>& sc_) const {
+    double pattern_distance(const std::vector<PatternEntry>& seq, int32_t pp, const std::vector<double>& sc_,
+                            bool whole = false) const {
         if (static_cast<size_t>(2 * pp) > seq.size()) return INF;
+        const int32_t count = whole ? static_cast<int32_t>(seq.size()) - pp : pp;
         double d_ = 0.0;
-        for (int32_t i = 0; i < pp; ++i) {
+        for (int32_t i = 0; i < count; ++i) {
             const auto& A = seq[seq.size() - 1 - i];
             const auto& B = seq[seq.size() - 1 - i - pp];
             if (A.pss != B.pss || A.gv != B.gv) return INF;
@@ -1876,11 +1878,13 @@ struct DrivenCtx {
     }
 
     // python periodic.period_pattern: the period-p pattern (p = 2..8 maps) the sequence has settled to
-    SubharmRes period_pattern(const std::vector<PatternEntry>& seq, const std::vector<double>& sc_) const {
+    SubharmRes period_pattern(const std::vector<PatternEntry>& seq, const std::vector<double>& sc_,
+                             bool evolving = false) const {
         const double d1 = pattern_distance(seq, 1, sc_);
         for (int32_t pp = 2; pp <= 8; ++pp) {
             if (static_cast<size_t>(2 * pp) > seq.size()) break;
-            const double dp = pattern_distance(seq, pp, sc_);
+            // A period used to terminate evolution must describe the whole block of plain maps.
+            const double dp = pattern_distance(seq, pp, sc_, evolving);
             // python periodic.pattern_resolution: tol, at least the rounding of the composed map
             const double res_ = std::max(popts.tol, static_cast<double>(products()) *
                                                         std::numeric_limits<double>::epsilon());
@@ -2465,7 +2469,7 @@ struct DrivenCtx {
             if (seq.size() >= 16) {
                 std::vector<double> sc_ = has_last ? std::vector<double>(last.sc.begin(), last.sc.begin() + n)
                                                    : shooting_scales_sym();
-                sub = period_pattern(seq, sc_);
+                sub = period_pattern(seq, sc_, true);
                 if (sub.found) sub.p *= popts.nper;
             }
             if (used >= budget || sub.found) {

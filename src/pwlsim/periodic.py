@@ -583,7 +583,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
 
     def pattern(seq_, oo):
         pp = period_pattern(seq_, oo['sc'][:n] if oo is not None else scales()[:n], n,
-                            pattern_resolution(tol, shoot.products))
+                            pattern_resolution(tol, shoot.products), evolving=True)
         return (pp[0] * nper, pp[1]) if pp else None
 
     search = dict(route=route, orbit=orbit, left=[], met=0, grazing=0, grazing_orbits=[], side=0, evolve_periods=0,
@@ -983,13 +983,14 @@ def diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gv0, sup
     return (pp[0] * nper, pp[1], len(seq)) if pp else None
 
 
-def pattern_distance(seq, pp, sc_, n):
-    """largest scaled difference of the last pp period-end states from those pp maps earlier (seq: (x, pending,
+def pattern_distance(seq, pp, sc_, n, *, whole=False):
+    """largest scaled difference from the states pp maps earlier, over the last cycle or the entire record (seq: (x, pending,
     gates) per map), INF when their discrete states differ"""
-    if 2 * pp > len(seq):
+    count = len(seq) - pp if whole else pp
+    if len(seq) < 2 * pp:
         return INF
-    same = all(seq[-1 - i][1:] == seq[-1 - i - pp][1:] for i in range(pp))
-    d_ = max(float(np.max(np.abs(seq[-1 - i][0] - seq[-1 - i - pp][0]) / sc_)) for i in range(pp)) if n else 0.0
+    same = all(seq[-1 - i][1:] == seq[-1 - i - pp][1:] for i in range(count))
+    d_ = max(float(np.max(np.abs(seq[-1 - i][0] - seq[-1 - i - pp][0]) / sc_)) for i in range(count)) if n else 0.0
     return d_ if same else INF
 
 
@@ -1001,7 +1002,7 @@ def pattern_resolution(tol, products):
     return max(tol, products * MACHINE_EPSILON)
 
 
-def period_pattern(seq, sc_, n, tol):
+def period_pattern(seq, sc_, n, tol, *, evolving=False):
     """(p, p-map distance) of the period-p pattern (p = 2..8 maps) the sequence of period-end states has settled
     to: its p-map distance within max(1e3 tol, 1e-4) of the scales and the 1-map distance 100 times larger and
     100 times tol (a 1-map distance at the level of tol is a period-1 orbit whose p-map distance is rounding); None"""
@@ -1009,7 +1010,9 @@ def period_pattern(seq, sc_, n, tol):
     for pp in range(2, 9):
         if 2 * pp > len(seq):
             break
-        dp = pattern_distance(seq, pp, sc_, n)
+        # Ending the evolution requires a consistent cycle throughout the block of plain maps.
+        # A close return at its tail alone can occur on an aperiodic trajectory.
+        dp = pattern_distance(seq, pp, sc_, n, whole=evolving)
         if dp <= max(1e3 * tol, 1e-4) and d1 > 100.0 * max(dp, tol):
             return pp, dp
     return None
