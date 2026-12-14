@@ -13,7 +13,7 @@ import warnings
 import numpy as np
 
 from .checks import run
-from pwlsim._cpp_backend import set_backend
+from pwlsim import get_backend, set_backend
 import pwlx.netlist as N
 from pwlx.netlist.syntax import NetlistError
 
@@ -187,12 +187,13 @@ def card_order_independent():
         text = "\n".join(cards[i] for i in order)
         out = []
         for be in BACKENDS:
+            previous_backend = get_backend()
             set_backend(be)
             try:
                 res = N.simulate(N.elaborate(N.parse(text)), nsamp=4)
                 out.append((res.value("v(o)", "end"), res.value("v(p)", "end"), res.avg("v(o)")))
             finally:
-                set_backend("auto")
+                set_backend(previous_backend)
         return np.array(out)
     base = run_order(range(len(cards)))
     assert np.allclose(base[0], base[1], rtol=1e-9, atol=1e-12), base
@@ -251,11 +252,12 @@ def limits_empty_and_large():
         z = (1. + z) / (2. + z)
     ref = z / (1. + z)
     for be in BACKENDS:
+        previous_backend = get_backend()
         set_backend(be)
         try:
             got = N.simulate(deck, nsamp=2).value("v(n1)", "end")
         finally:
-            set_backend("auto")
+            set_backend(previous_backend)
         assert abs(got - ref) < 1e-13, (be, got, ref)
     return 0
 
@@ -263,11 +265,12 @@ def limits_empty_and_large():
 # ------------------------------------------------------------------------------------------------ defects
 
 def _build(text, be):
+    previous_backend = get_backend()
     set_backend(be)
     try:
         return N.simulate(N.elaborate(N.parse(BASE + text + "\n.tran 1m")), nsamp=4)
     finally:
-        set_backend("auto")
+        set_backend(previous_backend)
 
 
 def pwl_negative_repeat_refused():

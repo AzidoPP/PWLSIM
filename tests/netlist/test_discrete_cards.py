@@ -4,7 +4,7 @@ import math
 import numpy as np
 from .checks import close, run
 
-from pwlsim._cpp_backend import set_backend
+from pwlsim import get_backend, set_backend
 
 from pwlx.netlist import elaborate, parse, simulator, write, write_ngspice, write_simplis
 from pwlx.netlist.syntax import ExportError
@@ -16,6 +16,7 @@ BACKENDS = ("python", "cpp")
 def _transient(text, stop, nsamp=8, period=None):
     out = {}
     for be in BACKENDS:
+        previous_backend = get_backend()
         set_backend(be)
         try:
             sim = simulator(elaborate(parse(text + f"\n.tran {stop!r}")), steps=64)
@@ -23,7 +24,7 @@ def _transient(text, stop, nsamp=8, period=None):
             st = sim.backend_stats()
             assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
         finally:
-            set_backend("auto")
+            set_backend(previous_backend)
     return out
 
 
@@ -76,11 +77,12 @@ def hierarchy_and_round_trip():
     worst = 0.
     for d in (deck, again):
         for be in BACKENDS:
+            previous_backend = get_backend()
             set_backend(be)
             try:
                 res = simulator(d, steps=64).transient(4 * T, nsamp=8)
             finally:
-                set_backend("auto")
+                set_backend(previous_backend)
             worst = max(worst, close([res.avg("ro.v")], [0.5], tol=1e-12))
     plecs = lambda dk: build_model(dk, "m", ("v(o)",), duration=4 * T)[0]
     forms = {write_ngspice: ("d_dff", "adc_bridge", "dac_bridge"), write_simplis: ("CLK_DFF", "INV", "PUL"),

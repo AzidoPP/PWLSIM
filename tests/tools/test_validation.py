@@ -96,6 +96,22 @@ class Validation(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(baseline.main(["--run", str(TMP), "--strict"]), 2)
 
+    def test_backend_restored(self):
+        import pwlsim as P
+        from tests.devices import test_library
+        from tests.xval import sampled_loop
+        previous = P.get_backend()
+        try:
+            P.set_backend("python")
+            test_library.values("V1 a 0 1\nR1 a 0 1", ["v(a)"], 1e-3)
+            self.assertEqual(P.get_backend(), "python")
+            with patch.object(P.Simulator, "steady_state", side_effect=RuntimeError("failed")):
+                with self.assertRaisesRegex(RuntimeError, "failed"):
+                    sampled_loop.engine("cpp")
+            self.assertEqual(P.get_backend(), "python")
+        finally:
+            P.set_backend(previous)
+
     def test_steady_failure(self):
         from tests.adversarial import soak
         with patch.object(soak.P.Simulator, "steady_state", side_effect=soak.P.ConvergenceError("failed")):

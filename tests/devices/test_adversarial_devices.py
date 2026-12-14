@@ -16,7 +16,7 @@ import math
 
 import numpy as np
 import pwlsim as P
-from pwlsim._cpp_backend import set_backend
+from pwlsim import get_backend, set_backend
 
 import pwlx.netlist as N
 from pwlx.devices.library import DEVICES, REQUIRED, add_device
@@ -270,6 +270,7 @@ def _runs(build, deck, gates, period, stop):
     out = []
     for be in BACKENDS:
         for route in ("python", "netlist"):
+            previous_backend = get_backend()
             set_backend(be)
             try:
                 if route == "python":
@@ -290,7 +291,7 @@ def _runs(build, deck, gates, period, stop):
                 assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
                 out.append((route, prefix, res))
             finally:
-                set_backend("auto")
+                set_backend(previous_backend)
     return out
 
 
@@ -386,11 +387,12 @@ def _steady(text):
     """{backend: result} of the deck's steady-state analysis"""
     out = {}
     for be in BACKENDS:
+        previous_backend = get_backend()
         set_backend(be)
         try:
             out[be] = N.simulate(N.elaborate(N.parse(text)), nsamp=16)
         finally:
-            set_backend("auto")
+            set_backend(previous_backend)
     return out
 
 
@@ -434,11 +436,12 @@ def _device_energy_gap(text, instance, terminals, stop):
     towards the node when sign = +1."""
     worst_gap = 0.
     for be in BACKENDS:
+        previous_backend = get_backend()
         set_backend(be)
         try:
             res = N.simulate(N.elaborate(N.parse(text + f"\n.tran {stop!r}")), nsamp=16)
         finally:
-            set_backend("auto")
+            set_backend(previous_backend)
         kinds = res.observations.element_kinds
         inside = sum(res.energy(n) for n in kinds if n.startswith(instance + ":"))
         through = sum(sign * res.integral_prod(f"v({node})", f"{r}.i") for node, r, sign in terminals)
@@ -605,11 +608,12 @@ def test_adv_tl431_reference_at_vref():
     ckt.R("R1", "in", "k", 1e3)
     ckt.V("VR", "r", "0", 2.5)
     add_device(ckt, "tl431", "X", "k", "0", "r", vref=2.5, gm=5., v_min=2.)
+    previous_backend = get_backend()
     set_backend("python")
     try:
         got = P.Simulator(ckt, 1e-3, {}, steps=16).transient(1e-3, nsamp=2).value("v(k)", "end")
     finally:
-        set_backend("auto")
+        set_backend(previous_backend)
     assert abs(got - 12.) < 1e-9, got
     return 0., 1.
 

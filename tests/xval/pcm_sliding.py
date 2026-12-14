@@ -161,9 +161,10 @@ def deck(p, hyst=None, t_end=T_END):
 def engine(p, backend, t_end=None, steady=None):
     """window quantities of the transient and (steady=True) the steady state, run seconds"""
     import pwlx.netlist as N
-    from pwlsim._cpp_backend import set_backend
+    from pwlsim import get_backend, set_backend
     t_end = p["t_end"] if t_end is None else t_end
     steady = p["steady"] if steady is None else steady
+    previous_backend = get_backend()
     set_backend(backend)
     try:
         sim = N.simulator(deck(p, t_end=t_end), steps=32)
@@ -194,7 +195,7 @@ def engine(p, backend, t_end=None, steady=None):
             out["steady_seconds"] = time.perf_counter() - t0
         return out
     finally:
-        set_backend("auto")
+        set_backend(previous_backend)
 
 
 # ------------------------------------------------------------------------------------------------ tools

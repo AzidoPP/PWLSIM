@@ -94,8 +94,9 @@ def frequencies():
 def engine(backend="cpp"):
     """{probe: T at the tone frequencies} from the engine's orbit and small-signal model, and the orbit"""
     import pwlx.netlist as N
-    from pwlsim._cpp_backend import set_backend
+    from pwlsim import get_backend, set_backend
     from pwlx.smallsignal import Injection, Source, linearize
+    previous_backend = get_backend()
     set_backend(backend)
     try:
         sim = N.simulator(N.elaborate(N.parse(deck_text())), steps=32)
@@ -107,7 +108,7 @@ def engine(backend="cpp"):
         return orbit, {"analog": model.loop_gain(Injection("analog", returned="out", driven="sense"), f),
                        "digital": model.loop_gain(Injection("digital", returned="dn", driven="x"), f)}
     finally:
-        set_backend("auto")
+        set_backend(previous_backend)
 
 
 def phasors(t, y, f, ta, tb):

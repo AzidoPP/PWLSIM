@@ -20,7 +20,7 @@ import numpy as np
 
 from .checks import Skip, run
 import pwlsim as P
-from pwlsim._cpp_backend import set_backend
+from pwlsim import get_backend, set_backend
 import pwlx.netlist as N
 from pwlx import toolpaths as TP
 from pwlx.netlist.syntax import ExportError
@@ -222,6 +222,7 @@ def three_way(name, text, probe, closed=None, stop=1e-3, quantity="end", work=No
     summary, rows = compare(case, _tools(), work / name)
     vals = {}
     for be in ("cpp", "python"):
+        previous_backend = get_backend()
         set_backend(be)
         try:
             sim = N.simulator(deck, steps=32)
@@ -230,7 +231,7 @@ def three_way(name, text, probe, closed=None, stop=1e-3, quantity="end", work=No
             assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
             vals[be] = float(res.value(probe, quantity))
         finally:
-            set_backend("auto")
+            set_backend(previous_backend)
     refs = {}
     for tool in ("ngspice", "simplis"):
         got = [r for r in rows if r["tool"] == tool and r["signal"] == probe and r["quantity"] == quantity]

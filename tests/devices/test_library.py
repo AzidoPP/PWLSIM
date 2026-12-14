@@ -13,7 +13,7 @@ import math
 
 import numpy as np
 import pwlsim as P
-from pwlsim._cpp_backend import set_backend
+from pwlsim import get_backend, set_backend
 
 import pwlx.netlist as N
 from pwlx.netlist.circuit import build
@@ -55,6 +55,7 @@ def values(text, probes, stop):
     out = {}
     for route, make in (("python", _python_route), ("netlist", _netlist_route)):
         for be in BACKENDS:
+            previous_backend = get_backend()
             set_backend(be)
             try:
                 sim = make(text, stop)
@@ -63,7 +64,7 @@ def values(text, probes, stop):
                 assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
                 out[route, be] = [result.value(p, "end") for p in probes]
             finally:
-                set_backend("auto")
+                set_backend(previous_backend)
     return out
 
 

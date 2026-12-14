@@ -34,7 +34,7 @@ for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(k, "1")
 
 import pwlsim  # noqa: E402
-from pwlsim._cpp_backend import set_backend  # noqa: E402
+from pwlsim import get_backend, set_backend  # noqa: E402
 
 from pwlx import toolpaths as TP  # noqa: E402
 
@@ -62,7 +62,8 @@ def deck_of(row):
 
 
 def engine_value(row, backend):
-    previous = set_backend(backend)
+    previous_backend = get_backend()
+    set_backend(backend)
     try:
         import pwlx.netlist as N
         if row["engine"] != "netlist":
@@ -73,7 +74,7 @@ def engine_value(row, backend):
         assert st["fallback"] == {} and st["python" if backend == "cpp" else "cpp"] == 0, st
         return float(result.value(row["probe"], row["quantity"]))
     finally:
-        set_backend("auto")
+        set_backend(previous_backend)
 
 
 def tools_available(plecs_url):

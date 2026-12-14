@@ -18,7 +18,7 @@ import math
 
 import numpy as np
 import pwlsim as P
-from pwlsim._cpp_backend import set_backend
+from pwlsim import get_backend, set_backend
 
 import pwlx.netlist as N
 from pwlx.devices.library import add_device
@@ -51,6 +51,7 @@ def _runs(build, gates, deck, period, analysis):
     out = []
     for be in BACKENDS:
         for route in ("python", "netlist"):
+            previous_backend = get_backend()
             set_backend(be)
             try:
                 if route == "python":
@@ -66,7 +67,7 @@ def _runs(build, gates, deck, period, analysis):
                 assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
                 out.append((route, prefix, res))
             finally:
-                set_backend("auto")
+                set_backend(previous_backend)
     return out
 
 

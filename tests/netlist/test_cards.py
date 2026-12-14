@@ -7,7 +7,7 @@ import numpy as np
 
 from .checks import close, run
 import pwlsim as P
-from pwlsim._cpp_backend import set_backend
+from pwlsim import get_backend, set_backend
 from pwlx.netlist import ElaborationError, elaborate, parse, simulate
 
 TAU = 2 * math.pi
@@ -16,12 +16,13 @@ TAU = 2 * math.pi
 def both(text, nsamp=64, probe=None):
     """Results on the C++ and the Python backend; the two agree to 1e-12 of the probe's scale."""
     out = []
+    previous_backend = get_backend()
     try:
         for backend in ("cpp", "python"):
             set_backend(backend)
             out.append(simulate(elaborate(parse(text)), nsamp=nsamp))
     finally:
-        set_backend("auto")
+        set_backend(previous_backend)
     if probe:
         (t0, y0), (t1, y1) = out[0].samples(probe), out[1].samples(probe)
         close(y1, y0, scale=max(1., float(np.max(np.abs(y0)))), tol=1e-11)
