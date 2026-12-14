@@ -129,7 +129,7 @@ def observe(case,exe,tool,folder,names):
                     table.detail="trapezoidal retry: "+str(first_failure)
                 if not steady:
                     break
-                phases=phase_mesh(T)[::8]
+                phases=phase_mesh(T,case.deck)[::8]
                 settles=[]; last={}
                 for n in names:
                     if n!=case.probe and n not in [e.name+s for e in d.elements for s in
@@ -164,7 +164,7 @@ def observe(case,exe,tool,folder,names):
                 if not steady and not ac:
                     table,exact,fast=simplis_exact(case,exe,sub,exported,probes,table,options["npt"],T,level)
             start=0.
-        current=from_table(d,table,names,T,start)
+        current=from_table(d,table,names,T,start,case.deck)
         if tool=="simplis" and not steady and not ac:
             # an extremum between output points is located by SIMPLIS itself (solvers.locate_extrema)
             scales={n:max(current.scales.get(n,0.),1e-30) for n in grid.y}
@@ -239,7 +239,7 @@ def simplis_exact(case,exe,sub,exported,probes,table,npt,T,level=0):
     def deck_text(deck):
         text=N.write_simplis(deck,r_min=simplis_floor(level))
         return case.transform(text,"simplis") if case.transform else text
-    phases=phase_mesh(T)
+    phases=phase_mesh(T,case.deck)
     phase=solvers.simplis(exe,sub/"phases",deck_text(exported),probes,npt=len(phases),window=(phases[0],phases[-1]))
     measured,extended,reads=integrators(exported,probes,T)
     ends=solvers.simplis(exe,sub/"averages",deck_text(measured),extended,npt=2)
@@ -279,6 +279,32 @@ def compact(value):
     return "|".join(f"{v:.12g}" for v in a) if len(a)<=12 else f"maxabs={max(abs(a)):.12g}"
 
 
+def recorded_checks(case, eng):
+    """Independent scalar reference values and measured bars for routes without a closed form."""
+    from pathlib import Path
+    from .crosscheck import TOOLS, EPS, read
+    from .metrics import three_way_verdict
+
+    rows = []
+    for r in read(Path(__file__).parents[1] / "elements" / "baseline" / "crosscheck.csv"):
+        if (r["group"], r["case"]) != (case.group, case.name):
+            continue
+        key = r["signal"], r["quantity"]
+        if key[1] not in ("avg", "min", "max", "rms", "end"):
+            continue
+        scale = float(r["scale"])
+        refs = {t: (float(r[t]), float(r[t+"_bar"]) * scale)
+                for t in TOOLS if r[t] and r[t+"_bar"]}
+        if len(refs) < 2:
+            continue
+        value = eng.values[key]
+        result = three_way_verdict(value, refs, floor=max(EPS[t] for t in refs)*scale)
+        rows.append(dict(group=case.group, case=case.name, signal=key[0], quantity=key[1],
+                         engine=compact(value), reference=result["refs_used"], abs_error=result["d_E"],
+                         d_ref=result["d_ref"], verdict=result["band"]))
+    return rows
+
+
 def theory_checks(case, eng):
     """Compare every independent reference, including probes absent from external tool outputs."""
     rows = []
@@ -315,16 +341,20 @@ def compare(case,tools,folder,engine_tag="engine"):
     rows=[]; refs={}; checks=[]
     try:
         res=case.native() if case.native else N.simulate(d,nsamp=384)
-        eng=engine_metrics(d,res,names,span); summary["engine"]="ok"
+        eng=engine_metrics(d,res,names,span,case.readouts); summary["engine"]="ok"
         if not getattr(res,"info",{}).get("complementarity",{}).get("ok",True):
             summary["engine"]="invalid-orbit"
         if case.tag=="D07":
             release=next(e for e in res.switching("D") if not e["new"])
             eng.values["D.i","Qrr"]=release["Qrr"];eng.values["D.i","trr"]=release["t_rr"]
         checks=theory_checks(case, eng)
-        failed=[f"{r['signal']}/{r['quantity']}" for r in checks if r["verdict"]!="within"]
+        if not case.theory and engine_tag != "engine":
+            checks=recorded_checks(case, eng)
+            if not checks:
+                raise ValueError("no independent references for engine route")
+        failed=[f"{r['signal']}/{r['quantity']}" for r in checks if r["verdict"] not in ("within", "IN", "NEAR")]
         if failed:
-            summary["engine"]="theory mismatch: "+", ".join(failed)
+            summary["engine"]="reference mismatch: "+", ".join(failed)
     except Exception as exc:
         eng=None; summary["engine"]=f"{type(exc).__name__}: {exc}"
     if eng:
@@ -384,7 +414,7 @@ def compare(case,tools,folder,engine_tag="engine"):
                     if anchor is not None:
                         j=int(np.argmax(abs(np.asarray(v)-anchor)))
                         from pwlx.netlist.grids import grid
-                        axis=phase_mesh(span) if metric=="wave" else grid(d.analysis.mode,d.analysis.values,d.analysis.pos)
+                        axis=phase_mesh(span,d) if metric=="wave" else grid(d.analysis.mode,d.analysis.values,d.analysis.pos)
                         rows[-1].update(worst_coordinate=float(axis[j]),external_at_worst=compact(v[j]),
                                         anchor_at_worst=compact(np.broadcast_to(anchor,np.shape(v))[j]))
             if not ac and (obs.events or (eng and eng.events) or any(e.kind in ("d","s","w","cq") for e in d.elements)):

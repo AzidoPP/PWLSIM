@@ -34,8 +34,29 @@ def read_names(d, main):
     return list(dict.fromkeys(names))
 
 
-def phase_mesh(span):
-    return (np.arange(257)+.371)/257*span
+def phase_mesh(span, deck=None):
+    """Uniform observation times. For a pulse train choose the centre of a gap
+    between edge phases modulo the sample step. A discontinuity has two limits."""
+    step = span / 257
+    offset = .371
+    if deck is not None:
+        phases = []
+        for e in deck.elements:
+            if e.form != "pulse":
+                continue
+            _, _, delay, rise, fall, width, period = e.values
+            if period <= 0 or period >= span:
+                continue
+            starts = np.arange(delay, span, period)
+            for edge in (0., rise, rise + width, rise + width + fall):
+                instants = starts + edge
+                phases.extend((instants[instants < span] / step) % 1.)
+        if phases:
+            phases.sort()
+            gaps = np.diff([*phases, phases[0] + 1.])
+            j = np.argmax(gaps)
+            offset = (phases[j] + gaps[j] / 2) % 1.
+    return (np.arange(257)+offset)/257*span
 
 
 def positions(x):
@@ -125,7 +146,7 @@ def phasors(values):
                    {n:float(np.max(np.abs(v))) for n,v in values.items()},[])
 
 
-def from_table(deck,tab,names,span,start=0.):
+def from_table(deck,tab,names,span,start=0.,observation_deck=None):
     if deck.analysis.kind=="ac":
         from pwlx.netlist.grids import grid
         a=deck.analysis; fs=np.array(grid(a.mode,a.values,a.pos))
@@ -138,7 +159,7 @@ def from_table(deck,tab,names,span,start=0.):
     for n,v in y.items():
         lo,hi=v[:-1],v[1:]
         dt=np.diff(t)/span
-        vals[n,"wave"]=np.interp(phase_mesh(span),t,v)
+        vals[n,"wave"]=np.interp(phase_mesh(span,observation_deck or deck),t,v)
         vals[n,"avg"]=float(dt@((lo+hi)/2))
         vals[n,"rms"]=float(np.sqrt(max(0.,dt@((lo*lo+lo*hi+hi*hi)/3))))
         vals[n,"max"]=float(max(v)); vals[n,"min"]=float(min(v))
@@ -150,23 +171,24 @@ def from_table(deck,tab,names,span,start=0.):
     return Metrics(vals,scales,transitions(deck,t,y))
 
 
-def engine_metrics(deck,r,names,span):
+def engine_metrics(deck,r,names,span,readouts=None):
     if deck.analysis.kind=="ac":
         return phasors({n:r.value(n) for n in names})
-    times=phase_mesh(span)
+    times=phase_mesh(span,deck)
     vals={};scales={}; signals={}
     parts=getattr(r,"parts",(r,))
     for n in names:
+        expr=(readouts or {}).get(n,n)
         wave=np.full(len(times), np.nan)
         for part in parts:
             ids=(times>=part.t0)&(times<part.t1)
             if ids.any():
-                wave[ids]=B.pwl_eval(part,n,times[ids])
+                wave[ids]=B.pwl_eval(part,expr,times[ids])
         vals[n,"wave"]=wave
-        vals[n,"avg"]=r.avg(n); vals[n,"rms"]=r.rms(n)
-        peak=r.peak(n); vals[n,"max"]=peak["max"]; vals[n,"min"]=peak["min"]
-        vals[n,"end"]=r.value(n,"end")
-        t,signals[n]=r.wave(n); scales[n]=float(max(abs(signals[n])))
+        vals[n,"avg"]=r.avg(expr); vals[n,"rms"]=r.rms(expr)
+        peak=r.peak(expr); vals[n,"max"]=peak["max"]; vals[n,"min"]=peak["min"]
+        vals[n,"end"]=r.value(expr,"end")
+        t,signals[n]=r.wave(expr); scales[n]=float(max(abs(signals[n])))
     previous={}; actual=[]
     observable={e.name for e in deck.elements if e.kind in ("s","w","d") and
                 e.name+".i" in names and e.name+".v" in names}

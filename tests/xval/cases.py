@@ -23,6 +23,7 @@ class Case:
     names: tuple=()
     ng_deck: object=None
     theory_rtol: float=1e-11
+    readouts: dict=field(default_factory=dict)
 
 
 def corpus():
@@ -34,7 +35,7 @@ def corpus():
         theory={(c.probe,key):c.expected}
         if path.stem in ("clocked_switch","multi_interval","fullbridge_rectifier","pulse_current","pulse_voltage"):
             from .metrics import phase_mesh
-            phase=(phase_mesh(c.stop)/.001)%1.
+            phase=(phase_mesh(c.stop,deck)/.001)%1.
             if path.stem=="clocked_switch":
                 high=(phase<.25)|(phase>.75);duty=.5
             elif path.stem=="multi_interval":
@@ -192,7 +193,7 @@ def _g6a_cases():
     yield Case("general", "g6a-exp-rc", d, "v(b)", {})
 
     # 3 AM into a resistor: the output is the law itself (closed form); SIMPLIS: three native sines
-    t = phase_mesh(2e-3)
+    t = phase_mesh(2e-3, d)
     am = .5 + (2 + 1.8*np.sin(tau*1e3*t + math.radians(30)))*np.sin(tau*10e3*t + math.radians(45))
     d = N.elaborate(N.parse("V1 a 0 AM(.5 2 1.8 1k 10k 0 30 45)\nR1 a 0 10\n.tran 2m"))
     yield Case("general", "g6a-am-r", d, "v(a)", {("v(a)", "wave"): am}, points=4096)
@@ -209,7 +210,7 @@ def _g6a_cases():
     d = N.elaborate(N.parse("V1 a 0 SIN(0 1 1k)\nR1 a 0 1k\nV2 p 0 PULSE(0 1 .1m .1m .1m .3m 1m)\nR2 p 0 1k\n"
                             "E1 e 0 VALUE={2*v(a) - 3*v(p) + 0.5}\nRe e 0 1k\nH1 h 0 POLY(1) v2 .25 2k\nRh h 0 1k\n"
                             ".tran 2m"))
-    t = phase_mesh(2e-3)
+    t = phase_mesh(2e-3, d)
     yield Case("general", "g6a-value-poly", d, "v(e)",
                {("v(e)", "wave"): 2*np.sin(tau*1e3*t) - 3*_pulse_law(t, 0, 1, 1e-4, 1e-4, 1e-4, 3e-4, 1e-3) + .5},
                names=("v(e)", "v(h)"), points=2048)
@@ -265,16 +266,28 @@ def _g2_cases():
     yield Case("general", "g2-bridge-rc", deck, "v(p)", {}, bridge)
 
     # 3 PFC-type boost behind a bridge: 50 Hz line, open-loop 100 kHz gate (duty 0.5), orbit 20 ms = 2000 periods
-    def pfc():
+    def pfc(continuous=True):
+        def rectifier(name, a, k):
+            if not continuous:
+                diode(c, name, a, k)
+                return
+            # The tools use a continuous two-line characteristic. The leakage
+            # branch carries v/Roff in both modes. The parallel diode carries
+            # max(0, (v - Vf)/Ron - v/Roff), turning off at the intersection.
+            vf, ron, roff = 0.7, 0.05, 1e7
+            conductance = 1/ron - 1/roff
+            c.R("leak"+name, a, k, roff)
+            c.D(name, a, k, (vf/ron)/conductance, 1/conductance, math.inf)
+
         c = P.Circuit("g2 pfc boost")
         c.V("v1", "a", "b", P.Sine(100.0, 50.0))
-        diode(c, "d1", "a", "p")
-        diode(c, "d2", "b", "p")
-        diode(c, "d3", "0", "a")
-        diode(c, "d4", "0", "b")
+        rectifier("d1", "a", "p")
+        rectifier("d2", "b", "p")
+        rectifier("d3", "0", "a")
+        rectifier("d4", "0", "b")
         c.L("l1", "p", "x", 1e-3)
         c.SW("s1", "x", "0", 0.05, 1e7, gate="g")
-        diode(c, "d5", "x", "out")
+        rectifier("d5", "x", "out")
         c.C("c1", "out", "0", 20e-6)
         c.R("rload", "out", "0", 500.0)
         c.V("vg", "gc", "0", P.Pulse(0.0, 1.0, 0.0, 0.0, 0.0, 5e-6, 10e-6))
@@ -288,7 +301,8 @@ def _g2_cases():
     # ngspice aborts on the zero-rise pulse at the sensed switch (timestep too small): 10 ps edges centred on the
     # switching instants k 10 us and k 10 us + 5 us (the half-level crossings), no hysteresis
     ng = N.elaborate(N.parse(pfc_body % ("Vg gc 0 PULSE(0 1 {10u-5p} 10p 10p {5u-10p} 10u)", "")))
-    yield Case("general", "g2-pfc-boost", deck, "v(out)", {}, pfc, points=4096, ng_deck=ng)
+    yield Case("general", "g2-pfc-boost", deck, "v(out)", {}, pfc, points=4096, ng_deck=ng,
+               readouts={f"d{j}.i": f"d{j}.i + leakd{j}.i" for j in range(1, 6)})
 
     # 4 POP with an aperiodic PWL source held at its orbit-start value (SIMPLIS POP semantics, aperiodic='hold');
     # closed form: the switched RC with 5 V; ngspice / PLECS get the held source as DC 5 V (no hold semantics there)

@@ -317,7 +317,7 @@ def observe(case, session, folder, names):
                 # The observation phases of the last two periods are output samples themselves,
                 # so the closure test and the matched-time waves need no interpolation.
                 grid = np.unique(np.r_[np.linspace(begin, stop, (2 if steady else 1) * n + 1),
-                                       stop - T + phase_mesh(T), stop - 2*T + phase_mesh(T) if steady else []])
+                                       stop - T + phase_mesh(T, case.deck), stop - 2*T + phase_mesh(T, case.deck) if steady else []])
                 opts = {"TimeSpan": float(stop), "RelTol": cfg["reltol"], "AbsTol": cfg["abstol"], "MaxStep": float(T / steps),
                         "Timeout": 600., "OutputTimes": grid.tolist(), "OutputTimesOption": "range"}
                 ((t, y),), used = _simulate(session, case, deck, labels, sub, f"l{level}_c{cycles}", stop, opts,
@@ -331,7 +331,7 @@ def observe(case, session, folder, names):
             if steady and tail > CLOSURE and first:
                 method = "steady-state analysis"
         if method != "transient":
-            grid = np.unique(np.r_[np.linspace(0., T, n + 1), phase_mesh(T)])
+            grid = np.unique(np.r_[np.linspace(0., T, n + 1), phase_mesh(T, case.deck)])
             opts = {"TimeSpan": float(T), "RelTol": cfg["reltol"], "AbsTol": cfg["abstol"], "MaxStep": float(T / steps), "Timeout": 900.,
                     "OutputTimes": grid.tolist(), "OutputTimesOption": "range"}
             analysis = dict(period=T, tol=1e-9, init=CYCLES[0])
@@ -343,7 +343,7 @@ def observe(case, session, folder, names):
             tail = max((abs(y[nm][-1] - y[nm][0]) / max(np.max(np.abs(y[nm])), 1e-30) for nm in watched), default=0.)
         table = solvers.Table(t, y)
         start = stop - T if steady else 0.
-        metrics = from_table(deck, table, names, T, start)
+        metrics = from_table(deck, table, names, T, start, case.deck)
         how = (f"; cold start from deck ICs, {cycles} cycles" if method == "transient" else
                f"; cold transient not closed after {CYCLES[-1]} cycles -> PLECS steady-state analysis "
                f"(Tolerance 1e-9, {CYCLES[0]} init cycles)")
