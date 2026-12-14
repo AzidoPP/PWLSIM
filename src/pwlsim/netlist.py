@@ -4,7 +4,7 @@ import numpy as np
 import warnings
 from .constants import TOL_EVENT_ABS, TOL_EVENT_REL
 from .errors import InputError, PWLError
-from .elements import _El, control_terms, node_name, _parse_linear
+from .elements import _El, control_terms, node_name, _parse_linear, _isnum, _split_mul
 from .discrete import DiscreteElements, clock_edges, clock_level
 from .segments import SegmentElements
 from . import validate as V
