@@ -15,7 +15,7 @@ from .timing import gate_intervals, normal_gate
 from .sources import laplace_parts, linear_terms, mode_block, pwl_parts, steady_view, value_at
 
 
-def _gate_wave(timing, period, edge_fraction=2e-5):
+def _gate_wave(timing, period, edge_fraction=2e-5, explicit_until=None):
     """PWL control with 0.5 V at each scheduled edge, including a wrap at t=0."""
     spans = normal_gate(timing, period)
     if isinstance(spans, int):
@@ -45,6 +45,16 @@ def _gate_wave(timing, period, edge_fraction=2e-5):
         t1, y1 = points[0]
         y = y0 + (y1-y0) * (period-t0) / (t1+period-t0)
         points.insert(0, (0., y))
+    if explicit_until is not None:
+        # Only the ramp endpoints are breakpoints. Repeating the t=0 interpolation point
+        # would put a solver breakpoint exactly on the threshold at each wrap.
+        corners = [(u, v) for t, sign in changes
+                   for u, v in ((t-half, int(sign < 0)), (t+half, int(sign > 0)))]
+        table = [points[0]]
+        for k in range(-1, math.ceil(explicit_until/period) + 1):
+            table.extend((k*period + u, v) for u, v in corners if k*period + u > 0.)
+        body = " ".join(f"{number(t)} {number(y)}" for t, y in table)
+        return f"PWL({body})", initial
     points.append((period, points[0][1]))
     body = " ".join(f"{number(t)} {number(y)}" for t, y in points)
     return f"PWL({body}) r=0", initial
@@ -699,7 +709,7 @@ def write_ngspice(value, *, period=None, gates=None, tran_stop=None, clock_edge_
                     gn_src = dev_ids.allocate("gate_" + gate, "v")
                     timing = schedules.get(gate, 0)
                     law, gate_ic[gate] = _gate_wave(timing, 1. if isinstance(timing, int) else export_period(deck),
-                                                    clock_edge_fraction)
+                                                    clock_edge_fraction, explicit_until)
                     lines.append(f"{gn_src} {gn} 0 {law}")
                     gate_nodes[gate] = gn
                 ctrl, th = f"{gate_nodes[gate]} 0", "VT=0.5 VH=0"

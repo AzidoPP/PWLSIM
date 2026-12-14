@@ -159,6 +159,20 @@ class Validation(unittest.TestCase):
             argv[-1] = "missing"
             self.assertEqual(run_all.main(), 1)
 
+    def test_mode_block_refinement(self):
+        import numpy as np
+        from tests.xval.mode_blocks import within_refinement
+        h = np.array([1., 1e-3j])
+        levels = [h * 1.03, h * 1.01]
+        np.testing.assert_array_equal(within_refinement("ngspice", h, levels), [True, True])
+        levels[0][1] = levels[1][1]
+        np.testing.assert_array_equal(within_refinement("ngspice", h, levels), [True, False])
+        np.testing.assert_array_equal(within_refinement("simplis", h, levels), [True, True])
+        with self.assertRaises(ValueError):
+            within_refinement("plecs", h, [])
+        with self.assertRaises(ValueError):
+            within_refinement("ngspice", h, levels + [h * np.nan])
+
     def test_stamp(self):
         from pwlsim.provenance import execution_stamp
         stamp = execution_stamp(backend="python")

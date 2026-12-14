@@ -14,8 +14,8 @@ reverses).  The engine value is pwlx.smallsignal.linearize on the deck's own orb
            the clamped integrator as the writer's form; bar = the relaxation ladder (K and 10 K; writer tau and
            tau / 10) and SIMPLIS's stated 0.5 dB / 1 degree
   ngspice  transient of the writer's relaxed forms, one tone per run (a summed multitone source stops ngspice at the
-           first clock edges), the tone by trapezoid on a uniform grid; bar = change between steps T / 2000 and
-           T / 4000, relaxation ladder edge fraction 2e-5 and 4e-5
+           first clock edges), trapezoidal quadrature over whole clock and tone cycles; bar = change between steps T / 2000 and
+           T / 4000, relaxation time tau and 2 tau at fixed clock edge width
 
 usage: python -B -m tests.xval.mode_blocks rate|pi engine|plecs|simplis|ngspice OUTDIR
 """
@@ -189,37 +189,61 @@ def simplis(case, out):
     return freqs, levels, "SIMPLIS 8.40"
 
 
+def record_tones(t, y, start):
+    """Integrate adaptive samples over one common period of the clock and all tones."""
+    span = RECORD*T
+    stop = start + span
+    if t[0] > start or t[-1] < stop:
+        raise ValueError("incomplete mode-block measurement record")
+    u = np.r_[start, t[(t > start) & (t < stop)], stop]
+    w = np.zeros_like(u)
+    w[1:] += np.diff(u)/2
+    w[:-1] += np.diff(u)/2
+    return tones(u, np.interp(u, t, y), w, span)
+
+
 def ngspice(case, out):
     from pwlx import toolpaths
-    from pwlx.netlist.ngspice import write_ngspice
+    from pwlx.netlist import ngspice as writer
+    from unittest.mock import patch
     from . import solvers
     from .probes import Probe
     span = RECORD*T
     warm = math.ceil(40*T/span)*span
     stop = warm + span
     levels = []
-    # levels: (step T / 2000, edge 2e-5), (T / 4000, 2e-5), and the relaxation ladder (T / 2000, edge 4e-5); the edge
-    # fraction 1e-5 at T / 4000 stops ngspice at the first clock edges ('timestep too small'), so the ladder doubles it
-    for div, edge, rel in ((2000, 2e-5, 0), (4000, 2e-5, 1), (2000, 4e-5, 0)):
+    # Measure the integration and mode-block relaxation errors independently, on identical gate ramps.
+    for div, relaxation, rel in ((2000, 1, 0), (4000, 1, 1), (2000, 2, 0)):
         # one tone per run: the summed multitone source stops ngspice at the first clock edges ('timestep too small')
         level = []
         for i in range(len(FREQS)):
-            span = 1/FREQS[i]
-            warm = math.ceil(40*T/span)*span
-            stop = warm + 2*span
             ph = {}
             for sign in (1, -1):
-                text = write_ngspice(deck(case, sign*1e-3, f".tran {stop:.17g}", tone=i), clock_edge_fraction=edge)
-                tab = solvers.ngspice(toolpaths.ngspice(), out / f"ng_{case}_{div}_{i}_{'p' if sign > 0 else 'n'}",
-                                      text, [Probe("v(o)", "o")], step=T/div, end=stop, start=warm, level=rel)
-                t, y = tab.t, tab.y["v(o)"]
-                w = np.zeros_like(t)
-                w[1:] += np.diff(t)/2
-                w[:-1] += np.diff(t)/2
-                ph[sign] = tones(t, y, w, t[-1]-t[0])[i]
+                with patch.object(writer, "MODE_BLOCK_RELAXATION", relaxation*writer.MODE_BLOCK_RELAXATION):
+                    text = writer.write_ngspice(deck(case, sign*1e-3, f".tran {stop:.17g}", tone=i),
+                                                explicit_until=stop)
+                tab = solvers.ngspice(toolpaths.ngspice(), out / f"ng_{case}_{div}_{relaxation}_{i}_{'p' if sign > 0 else 'n'}",
+                                      text, [Probe("v(o)", "o")], step=T/div, end=stop, level=rel)
+                ph[sign] = record_tones(tab.t, tab.y["v(o)"], warm)[i]
             level.append(per_unit(ph[1], ph[-1], 1e-3))
         levels.append(np.array(level))
     return FREQS, levels, "ngspice 46"
+
+
+def within_refinement(tool, response, levels):
+    """Check each tone against the measured change on refinement, with the SIMPLIS-FX resolution."""
+    if not len(response) or len(levels) < 2 or any(np.shape(a) != np.shape(response) for a in levels):
+        raise ValueError("incomplete mode-block ladder")
+    if not np.all(np.isfinite(response)) or not np.all(np.isfinite(levels)):
+        raise ValueError("nonfinite mode-block response")
+    coarse, fine = levels[:2]
+    bar = abs(fine - coarse)
+    if tool == "simplis":
+        from .metrics import complex_bars
+        db, deg = complex_bars(fine, bar, fx=True)
+        ratio = response / fine
+        return (abs(20*np.log10(abs(ratio))) <= db) & (abs(np.angle(ratio, deg=True)) <= deg)
+    return abs(fine - response) <= bar
 
 
 def main():
@@ -230,12 +254,14 @@ def main():
         return
     freqs, levels, version = {"plecs": plecs, "simplis": simplis, "ngspice": ngspice}[tool](case, out)
     h = engine(case, freqs)
+    ok = within_refinement(tool, h, levels)
     for i, f in enumerate(freqs):
         e, coarse, fine = h[i], levels[0][i], levels[1][i]
         relax = f" relaxation {abs(levels[2][i]-coarse)/abs(e):.3g}" if len(levels) > 2 else ""
         print(f"{case} {version} f={f:.6g}: engine {e:.8g} tool {fine:.8g} rel {abs(fine/e-1):.3g} "
-              f"bar {abs(fine-coarse)/abs(e):.3g}{relax}")
+              f"bar {abs(fine-coarse)/abs(e):.3g}{relax} {'WITHIN' if ok[i] else 'OUTSIDE'}")
+    return int(not np.all(ok))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

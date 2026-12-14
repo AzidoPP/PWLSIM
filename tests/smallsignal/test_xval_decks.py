@@ -26,3 +26,19 @@ def test_mode_block_decks():
             ref *= hi
         errors.extend(abs(mode_blocks.engine(case) / ref - 1.))
     return np.max(errors), blocks.CLOSED_FORM_RTOL
+
+
+def test_mode_block_record():
+    # A carrier and a translated sideband have zero projection at each injected tone.
+    span = mode_blocks.RECORD * mode_blocks.T
+    t = np.linspace(0., 2*span, 4097)
+    f = mode_blocks.FREQS[1]
+    y = np.sin(2*np.pi*f*t) + np.cos(2*np.pi*t/mode_blocks.T) + np.cos(2*np.pi*(1/mode_blocks.T-f)*t)
+    measured = mode_blocks.record_tones(t, y, span)
+    try:
+        mode_blocks.record_tones(t[:-1], y[:-1], span)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete record accepted")
+    return np.max(abs(measured - np.array([0., -1j, 0.]))), 1e-12

@@ -226,7 +226,27 @@ def ngspice_explicit_repeats():
     return worst
 
 
-TESTS=[foreign_pulse_shapes,foreign_sine_and_pwl,ngspice_recovery_law,ngspice_ideal_contacts,
+def ngspice_gate_centres():
+    """A gate wrapping at zero crosses its threshold inside a ramp on every cycle."""
+    text = ("V1 i 0 1\nS1 i 0 g msw\n.model msw SW(ron=1 roff=1meg)\n"
+            ".period 1m\n.pwl_gates g (0 0.5m)\n.tran 84m")
+    lines = logical(write_ngspice(elaborate(parse(text)), explicit_until=.084))
+    gate, = [line for line in lines if 'PWL(' in line]
+    xy = np.fromstring(re.search(r"PWL\(([^)]+)\)", gate)[1], sep=' ').reshape(-1, 2)
+    assert np.all(np.diff(xy[:, 0]) > 0.) and xy[-1, 0] >= .084
+    assert xy[0, 1] == .5 and np.all(np.isin(xy[1:, 1], [0., 1.]))
+    crossings = np.flatnonzero(abs(np.diff(xy[:, 1])) == 1.)
+    t = .5*(xy[crossings, 0] + xy[crossings+1, 0])
+    expected = np.arange(1, 169)*.0005
+    # An edge just before the origin finishes its ramp in the measured interval.
+    from pwlx.netlist.ngspice import _gate_wave
+    law, _ = _gate_wave([(.0001, .000999998)], .001, explicit_until=.002)
+    start = np.fromstring(law[4:-1], sep=' ').reshape(-1, 2)
+    assert 0. < start[0, 1] < .5 and start[1, 1] == 0. and 0. < start[1, 0] < 1e-8
+    return close(t[:len(expected)], expected, scale=.084, tol=4*np.finfo(float).eps)
+
+
+TESTS=[ngspice_gate_centres,foreign_pulse_shapes,foreign_sine_and_pwl,ngspice_recovery_law,ngspice_ideal_contacts,
        reserved_node_and_control_sensor,differential_charge_ic,target_diagnostics,ngspice_explicit_repeats]
 
 if __name__ == "__main__":
