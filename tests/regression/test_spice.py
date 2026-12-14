@@ -6,8 +6,9 @@ period is compared (a wrong steady state would drift).  Same linear elements; th
 are modelled in ngspice by voltage-controlled switches (see _circuits.py).  Netlists and
 outputs: spice/engine_tests/."""
 from tests.support.numeric import finite_max
+import json
+from pathlib import Path
 import os
-import math
 import numpy as np
 from tests.support import util as U
 from tests.support import circuits as CC
@@ -29,6 +30,37 @@ def crossing(t, y, level, rising=True, t_after=None):
     return t[i] + (t[i + 1] - t[i]) * (-s[i]) / (s[i + 1] - s[i])
 
 
+def measure(tag, deck):
+    os.makedirs(U.SPICE_DIR, exist_ok=True)
+    cir = os.path.join(U.SPICE_DIR, tag + '.cir')
+    with open(cir, 'w') as f:
+        f.write(deck)
+    with U.Timer() as ts:
+        out, err = U.run_ngspice(cir)
+    with open(os.path.join(U.SPICE_DIR, tag + '.log'), 'w') as f:
+        f.write(out + '\n' + err)
+    print('  ngspice: %d periods in %.1f s' % (NPER, ts.dt))
+    return U.parse_meas(out)
+
+
+def event_times(tag, q, T):
+    t, (va, ilr, _, vd5) = U.read_wrdata(os.path.join(U.SPICE_DIR, tag + '.dat'), 4)
+    t0 = (NPER - 1) * T
+    sel = t >= t0 - 1e-15
+    phase = t[sel] - t0
+    return dict(va_rise=crossing(phase, va[sel], q['Vin']/2),
+                va_fall=crossing(phase, va[sel], q['Vin']/2, False, .4*T),
+                ilr_rise=crossing(phase, ilr[sel], 0.),
+                d5_on=crossing(phase, vd5[sel], q['d_vf']))
+
+
+def recorded(tag):
+    data = json.loads(Path(__file__).with_suffix('.expected.json').read_text(encoding='utf-8'))
+    assert data['periods'] == NPER
+    print('  recorded %s: %d periods' % (data['tool'], NPER))
+    return data['measurements'][tag]
+
+
 def compare_lcc(output):
     tag = 'lcc_' + output
     print('== FB LCC (%s output) vs ngspice' % output)
@@ -43,21 +75,12 @@ def compare_lcc(output):
           % (res.info['iterations'], res.info['events_per_period'], res.info['configs'], tm.dt))
     b = res.balance()
     U.check_true('%s energy balance' % tag, b['rel'] < 1e-6, 'rel %.2e' % b['rel'])
-    if U.skip_without('ngspice', 'compare ' + tag + ' vs ngspice'):
-        return None, None, None
-    x0 = res.state('start')
-    os.makedirs(U.SPICE_DIR, exist_ok=True)
-    cir = os.path.join(U.SPICE_DIR, tag + '.cir')
-    wv = ['v(a)', 'i(Lr)', 'i(Lk2)', 'v(r1,op)']
-    txt = CC.lcc_spice(q, x0, T, NPER, tag, wave_vars=wv, **kw)
-    with open(cir, 'w') as f:
-        f.write(txt)
-    with U.Timer() as ts:
-        out, err = U.run_ngspice(cir)
-    with open(os.path.join(U.SPICE_DIR, tag + '.log'), 'w') as f:
-        f.write(out + '\n' + err)
-    m = U.parse_meas(out)
-    print('  ngspice: %d periods in %.1f s' % (NPER, ts.dt))
+    if U.skip_without('ngspice', 'live ' + tag + ' vs ngspice'):
+        m = recorded(tag)
+    else:
+        wv = ['v(a)', 'i(Lr)', 'i(Lk2)', 'v(r1,op)']
+        m = measure(tag, CC.lcc_spice(q, res.state('start'), T, NPER, tag, wave_vars=wv, **kw))
+        m.update(event_times(tag, q, T))
     # pwlsim quantities (exact integrals; peaks from 4000 samples/period + event points)
     lr_min, lr_max = res.extrema('Lr.i')
     k2_min, k2_max = res.extrema('Lk2.i')
@@ -82,22 +105,14 @@ def compare_lcc(output):
         rip_p = vmax - vmin
         rip_s = m['vco_max'] - m['vco_min']
         U.check('%s output ripple p-p [V]' % tag, rip_p, rip_s, rtol=2e-2)
-    # event times within the last period
-    t, (va, ilr, ik2, vd5) = U.read_wrdata(os.path.join(U.SPICE_DIR, tag + '.dat'), 4)
-    t0 = (NPER - 1) * T
-    sel = t >= t0 - 1e-15
-    ts_, va_, ilr_, ik2_, vd5_ = t[sel] - t0, va[sel], ilr[sel], ik2[sel], vd5[sel]
     tp, vap = res.wave('v(a)')
     tp2, ilrp = res.wave('Lr.i')
-    ev = {}
-    ev['v(a) rising through Vin/2'] = (crossing(tp, vap, q['Vin'] / 2, True),
-                                       crossing(ts_, va_, q['Vin'] / 2, True))
-    ev['v(a) falling through Vin/2'] = (crossing(tp, vap, q['Vin'] / 2, False, 0.4 * T),
-                                        crossing(ts_, va_, q['Vin'] / 2, False, 0.4 * T))
-    ev['i(Lr) rising zero crossing'] = (crossing(tp2, ilrp, 0.0, True),
-                                        crossing(ts_, ilr_, 0.0, True))
-    d5 = [s['t'] for s in res.switching('D5') if s['new'] == 1]
-    ev['D5 turn-on (v_ak = vf)'] = (d5[0], crossing(ts_, vd5_, q['d_vf'], True))
+    ev = {
+        'v(a) rising through Vin/2': (crossing(tp, vap, q['Vin']/2), m['va_rise']),
+        'v(a) falling through Vin/2': (crossing(tp, vap, q['Vin']/2, False, .4*T), m['va_fall']),
+        'i(Lr) rising zero crossing': (crossing(tp2, ilrp, 0.), m['ilr_rise']),
+        'D5 turn-on (v_ak = vf)': (next(s['t'] for s in res.switching('D5') if s['new']), m['d5_on']),
+    }
     for k, (tp_, tsp) in ev.items():
         dt = tp_ - tsp
         print('  event %-28s pwlsim %.4f us  ngspice %.4f us  diff %+.2f ns (%.3f %% of T)'
@@ -120,18 +135,10 @@ def compare_mult(stages):
              sim.net.n))
     b = res.balance()
     U.check_true('%s energy balance' % tag, b['rel'] < 1e-6, 'rel %.2e' % b['rel'])
-    if U.skip_without('ngspice', 'compare ' + tag + ' vs ngspice'):
-        return None
-    x0 = res.state('start')
-    cir = os.path.join(U.SPICE_DIR, tag + '.cir')
-    with open(cir, 'w') as f:
-        f.write(CC.greinacher_spice(q, stages, x0, T, NPER, tag))
-    with U.Timer() as ts:
-        out, err = U.run_ngspice(cir)
-    with open(os.path.join(U.SPICE_DIR, tag + '.log'), 'w') as f:
-        f.write(out + '\n' + err)
-    m = U.parse_meas(out)
-    print('  ngspice: %d periods in %.1f s' % (NPER, ts.dt))
+    if U.skip_without('ngspice', 'live ' + tag + ' vs ngspice'):
+        m = recorded(tag)
+    else:
+        m = measure(tag, CC.greinacher_spice(q, stages, res.state('start'), T, NPER, tag))
     out_node = 'v(d%d)' % stages
     vmin, vmax = res.extrema(out_node)
     lmin, lmax = res.extrema('Lsrc.i')

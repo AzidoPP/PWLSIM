@@ -1,0 +1,63 @@
+{
+  "tool": "ngspice-46 : Circuit level simulation program",
+  "periods": 20,
+  "measurements": {
+    "lcc_vsink": {
+      "iin_avg": 6.62875,
+      "iin_rms": 9.26175,
+      "ilr_rms": 9.27161,
+      "ilr_max": 11.8159,
+      "ilr_min": -11.8159,
+      "ilk2_rms": 0.185875,
+      "ilk2_max": 0.2363,
+      "ilm_max": 0.174033,
+      "va_max": 49.027,
+      "vcs_max": 45.8457,
+      "vcpar_max": 2027.38,
+      "vr_max": 2027.38,
+      "va_rise": 4.60510749896753e-09,
+      "va_fall": 5.004605116016604e-06,
+      "ilr_rise": 9.53693143748948e-07,
+      "d5_on": 1.9307057298912294e-06,
+      "io_avg": 0.15363,
+      "io_rms": 0.179348
+    },
+    "lcc_rc": {
+      "iin_avg": 6.62833,
+      "iin_rms": 9.26717,
+      "ilr_rms": 9.27703,
+      "ilr_max": 11.8252,
+      "ilr_min": -11.8252,
+      "ilk2_rms": 0.185983,
+      "ilk2_max": 0.236484,
+      "ilm_max": 0.173915,
+      "va_max": 49.0273,
+      "vcs_max": 45.8697,
+      "vcpar_max": 2026.02,
+      "vr_max": 2026.02,
+      "va_rise": 4.599388948867659e-09,
+      "va_fall": 5.00459939307911e-06,
+      "ilr_rise": 9.548440821893828e-07,
+      "d5_on": 1.9313389623059675e-06,
+      "vco_avg": 1998.49,
+      "vco_min": 1997.43,
+      "vco_max": 1999.48
+    },
+    "cw1": {
+      "vo_avg": 1066.49,
+      "vo_max": 1071.99,
+      "vo_min": 1060.99,
+      "il_rms": 0.0747338,
+      "il_max": 0.696755,
+      "iin_avg": 0.0058267
+    },
+    "cw3": {
+      "vo_avg": 2860.14,
+      "vo_max": 2946.83,
+      "vo_min": 2774.42,
+      "il_rms": 0.370428,
+      "il_max": 2.07266,
+      "iin_avg": 0.044076
+    }
+  }
+}

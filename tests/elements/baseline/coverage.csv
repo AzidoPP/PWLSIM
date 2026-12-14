@@ -79,10 +79,18 @@ writer,arbitrary-ac-list,ok,ok,ok,1,ok,1,ok,1,0,0,0,0,0,0,0,0,1,IN
 writer,reserved-gate-name,ok,ok,ok,15,ok,15,ok,15,0,0,0,0,0,0,0,0,16,IN
 smallsignal,closed-type-III,ok,not run,N/A requested SIMPLIS-FX,0,ok,39,ok,9,0,0,0,0,9,30,0,0,0,NO-ROUTE
 smallsignal,open-PWM,ok,not run,N/A requested SIMPLIS-FX,0,ok,39,ok,9,0,0,0,0,9,30,0,0,0,NO-ROUTE
+general,ac-capacitor-loop,ok,ok,ok,2,ok,2,UnsupportedModel,0,0,0,0,0,0,2,0,0,0,SINGLE
+general,ac-coupled-leakage,ok,ok,ok,2,ok,2,ok,2,0,0,0,0,0,0,0,0,2,IN
+general,ac-gyrator,ok,ok,ok,1,ok,1,ok,1,0,0,0,0,0,0,0,0,1,IN
+general,ac-ideal-transformer,ok,ok,ok,1,ok,1,ok,1,0,0,0,0,0,0,0,0,1,IN
+general,ac-mfb-finite-gain,ok,ok,ok,1,ok,1,ok,1,0,0,0,0,0,0,0,0,1,IN
+general,ac-pi-loop,ok,ok,ok,1,ok,1,ok,1,0,0,0,0,0,0,0,0,1,IN
+general,ac-sallen-key,ok,ok,ok,1,ok,1,uncertified,1,0,0,0,0,0,0,0,0,1,IN
+general,ac-type3-laplace,ok,ok,ok,1,ok,1,ok,1,0,0,0,0,0,0,0,0,1,IN
+general,g2-pfc-boost,ok,ok,ok,82,ok,82,ok,82,0,0,0,0,0,0,0,0,83,IN
 general,g2-bridge-rc,ok,ok,uncertified,51,ok,51,ok,51,0,0,0,0,0,0,0,0,52,IN
 general,g2-cap-across-sine,ok,ok,ok,16,ok,16,ok,16,0,0,0,0,0,0,0,0,16,IN
 general,g2-half-wave-rc,ok,ok,ok,21,ok,21,ok,21,0,0,0,0,0,0,0,0,22,IN
-general,g2-pfc-boost,ok,ok,ok,82,ok,82,ok,82,0,1,0,0,0,0,0,1,81,OUT
 general,g2-pop-held-pwl,ok,ok,ok,21,ok,21,ok,21,0,0,0,0,0,0,0,0,22,IN
 general,g2-triangle-pwm,ok,ok,uncertified,20,ok,20,ok,20,0,0,0,0,0,0,0,0,21,IN
 general,g6a-am-r,ok,ok,ok,5,ok,5,ok,5,0,0,0,0,0,0,0,0,5,IN
