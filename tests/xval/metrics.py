@@ -373,7 +373,10 @@ def three_way_complex(engine, refs, closed_form=None, route=None, fx_tools=()):
         if v is None:
             continue
         mag, ph = split(v)
-        e_db, e_deg = complex_bars(v, e, t in fx_tools)
+        # Relative to the known phasor when available. Dividing by a
+        # measured zero would turn a tiny absolute error into an unlimited bar.
+        scale = v if closed_form is None else np.where(np.abs(closed_form) > 0, closed_form, v)
+        e_db, e_deg = complex_bars(scale, e, t in fx_tools)
         rm[t], rp[t] = (mag, e_db), (ph, e_deg)
     em, ep = split(engine)
     cm, cp = split(closed_form)

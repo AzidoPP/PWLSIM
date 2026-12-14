@@ -24,6 +24,9 @@ def main():
     assert verdict(1.0, {})["verdict"] == "NOREF"
     assert three_way_complex(1 + 1j, {"s": (1 + 1.001j, 1e-3), "p": (1 + 1j, 1e-9), "n": (1 + 1j, 1e-9)},
                              fx_tools=("s",))[2]["verdict"] == "IN"
+    _, _, result = three_way_complex(.25, {"zero": (0j, 1e-36), "meter": (.25+0j, 1e-11)},
+                                     closed_form=.25+0j, route=.25)
+    assert result["verdict"] == "SINGLE" and result["flagged"] == "zero", result
     print("PASS acceptance rule: IN / NEAR / OUT / SINGLE / NO-ROUTE / ROUTE-OUT / flagged / ENGINE-ERROR / NOREF / complex")
     lost_reference()
 

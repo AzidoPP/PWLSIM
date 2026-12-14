@@ -132,7 +132,9 @@ def _ac_cases():
     zin = R1 + s(fr4) * L1 - (s(fr4) * Mu)**2 / (R2 + s(fr4) * L2)
     d = N.elaborate(N.parse("V1 p 0 AC 1\nR1 p a .5\nVs a m 0\nL1 m 0 1m\nL2 b 0 4m\nR2 b 0 30\nK1 L1 L2 0.93\n"
                             "H1 h 0 Vs 7\nRh h 0 1\n.ac LIST " + " ".join("%.17g" % x for x in fr4)))
-    yield Case("general", "ac-coupled-leakage", d, "v(h)", {("v(h)", "phasor"): 7.0 / zin}, names=("v(h)", "v(b)"))
+    secondary = s(fr4) * Mu * R2 / ((R2 + s(fr4)*L2) * zin)
+    yield Case("general", "ac-coupled-leakage", d, "v(h)",
+               {("v(h)", "phasor"): 7.0 / zin, ("v(b)", "phasor"): secondary}, names=("v(h)", "v(b)"))
 
     # 5 type-3 compensator (LAPLACE with an integrator) on an error voltage
     Ki, z1, z2, p1, p2 = 2.5e3, 2 * math.pi * 300, 2 * math.pi * 1.2e3, 2 * math.pi * 9e3, 2 * math.pi * 40e3
