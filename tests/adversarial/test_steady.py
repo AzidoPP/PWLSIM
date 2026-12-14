@@ -478,11 +478,13 @@ def hardening_multiplier():
         end = flow(4., 3., half - duration) @ edge
         return [edge[1] - 1., end[1] - 1., end[0] + current]
 
-    sol = root(residual, [1.4, 2., 1.], tol=1e-12)
+    sol = root(residual, [1.5, math.pi/2, half/2], tol=1e-12)
     h = sol.x[2]
     assert 0 < h < half and np.max(np.abs(residual(sol.x))) < 1e-12, sol
     J = flow(4., 3., half - h)[:2, :2] @ flow(1., 0., h)[:2, :2]
-    return np.max(np.abs(np.linalg.eigvals(J @ J)))
+    mu = np.max(np.abs(np.linalg.eigvals(J @ J)))
+    assert mu > 1., sol
+    return mu
 
 
 def coexisting_orbits():

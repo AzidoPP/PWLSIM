@@ -88,13 +88,21 @@ def verify_refusal(spec, be, exc):
                 return 'voltage loop'
             continue
         match = re.search(r'at t = (\S+) requires a state jump: capacitor-loop', msg)
-        if not match or not math.isclose(float(match[1]), t, rel_tol=1e-12):
+        if not match:
             continue
-        # At t- this gate has never fired. Measure the states on the open interval,
-        # then sum the oriented branch voltages around the proposed closed loop.
+        period = spec['T']
+        start = round((float(match[1]) - t) / period) * period
+        if start < 0 or not math.isclose(float(match[1]), start + t, rel_tol=1e-12):
+            continue
+        # Keep every complete cycle. In the last cycle measure the capacitor
+        # voltages just before this gate closes, with its edge excluded.
+        initial = {}
+        if start:
+            prev = H.quiet(RC.simulator(spec, be).transient, start, nsamp=2)
+            initial = dict(x0=prev.x1, key0=prev.final_key)
         before = dict(spec, gates={**gates, gate: []})
         sim = RC.simulator(before, be)
-        left = H.quiet(sim.transient, t, nsamp=2)
+        left = H.quiet(sim.transient, start + t, t0=start, nsamp=2, **initial)
         # The sum of upper bounds around a loop cannot be negative. A diode
         # has v <= vf in either mode, independent of the chosen conducting set.
         a, b = sw['nodes']
