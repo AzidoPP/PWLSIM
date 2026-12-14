@@ -515,14 +515,14 @@ def _combine_points(terms, tiles, fractions):
     ph[:, 0], pl[:, 0] = 1.0, 0.0
     for k in range(1, terms.shape[0]):
         p = ph[:, k - 1] * u
-        e = _product_error(ph[:, k - 1], u) + pl[:, k - 1] * u
+        e = _product_error(ph[:, k - 1], u, p) + pl[:, k - 1] * u
         ph[:, k] = p + e
         pl[:, k] = e - (ph[:, k] - p)
     hi, lo = T[:, 0], T[:, 1]
     ph, pl = ph[:, None, :], pl[:, None, :]
     L, N, K = hi.shape
     p = hi * ph
-    sums = _running_sums((p).reshape(L * N, K), _product_error(hi, ph).reshape(L * N, K),
+    sums = _running_sums(p.reshape(L * N, K), _product_error(hi, ph, p).reshape(L * N, K),
                          (hi * pl + lo * ph).reshape(L * N, K), ((hi == 0.0) & (lo == 0.0)).reshape(L * N, K))
     return sums.reshape(2, L, N).transpose(0, 2, 1)
 

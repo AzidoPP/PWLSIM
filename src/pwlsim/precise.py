@@ -43,9 +43,8 @@ def _split(a):
     return high, a - high
 
 
-def _product_error(a, b, sa=None, sb=None):
-    """Rounding error of the elementwise products a * b (Dekker's split, no fused multiply-add needed)."""
-    p = a * b
+def _product_error(a, b, p, sa=None, sb=None):
+    """Rounding error of the rounded products p = a * b by Dekker's split."""
     a1, a2 = _split(a) if sa is None else sa
     b1, b2 = _split(b) if sb is None else sb
     return ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
@@ -97,14 +96,14 @@ def pair_neg(a):
 def pair_mul(a, b):
     """Elementwise product (broadcasting)."""
     p = a[0] * b[0]
-    e = _product_error(a[0], b[0]) + (a[0] * b[1] + a[1] * b[0])
+    e = _product_error(a[0], b[0], p) + (a[0] * b[1] + a[1] * b[0])
     return _quick_two_sum(p, e)
 
 
 def pair_times(a, factor):
     """a * factor for a binary64 factor."""
     p = a[0] * factor
-    return _quick_two_sum(p, _product_error(a[0], factor) + a[1] * factor)
+    return _quick_two_sum(p, _product_error(a[0], factor, p) + a[1] * factor)
 
 
 def pair_divide(a, b):
@@ -139,7 +138,7 @@ def pair_matmul(a, b):
         x = ah[i0:i1, :, None]
         y = bh[None, :, :]
         p = x * y
-        e = _product_error(x, y, (sa[0][i0:i1, :, None], sa[1][i0:i1, :, None]), (sb[0][None], sb[1][None]))
+        e = _product_error(x, y, p, (sa[0][i0:i1, :, None], sa[1][i0:i1, :, None]), (sb[0][None], sb[1][None]))
         cross = x * bl[None] + al[i0:i1, :, None] * y
         out = _running_sums(p, e, cross, skip[i0:i1, :, None])
         hi[i0:i1], lo[i0:i1] = out[0], out[1]
@@ -328,7 +327,7 @@ def pair_row_dots(a, b):
     ah, al = np.atleast_2d(a[0]), np.atleast_2d(a[1])
     bh, bl = np.broadcast_to(b[0], ah.shape), np.broadcast_to(b[1], ah.shape)
     p = ah * bh
-    out = _running_sums(p, _product_error(ah, bh), ah * bl + al * bh, (ah == 0.0) & (al == 0.0))
+    out = _running_sums(p, _product_error(ah, bh, p), ah * bl + al * bh, (ah == 0.0) & (al == 0.0))
     return out[0], out[1]
 
 
@@ -520,7 +519,7 @@ def _exact_residual(a, w, rhs):
     for x in (a[0], a[1]):
         for y in (w[0], w[1]):
             p = x[:, :, None] * y[None, :, :]
-            parts += [p, _product_error(x[:, :, None], y[None, :, :])]
+            parts += [p, _product_error(x[:, :, None], y[None, :, :], p)]
     terms = -np.concatenate(parts, axis=1)              # (n, 8 n, m)
     for i in range(n):
         for j in range(m):
@@ -635,14 +634,14 @@ def pair_minus(a, b):
 def pair_scaled(a, factor):
     """a * factor for a pair array and a binary64 factor."""
     p = a[0] * factor
-    return _pair_out(p, _product_error(a[0], factor) + a[1] * factor)
+    return _pair_out(p, _product_error(a[0], factor, p) + a[1] * factor)
 
 
 def pair_over(a, k):
     """a / k for a pair array and a positive integer k (exact in binary64)."""
     q1 = a[0] / k
     p = q1 * k
-    r = (a[0] - p) - _product_error(q1, float(k)) + a[1]
+    r = (a[0] - p) - _product_error(q1, float(k), p) + a[1]
     return _pair_out(q1, r / k)
 
 
@@ -655,14 +654,16 @@ def _running_sums(p, e, cross, skip):
     sum |a_hi b_hi| + gamma_K sum (|a_hi b_lo| + |a_lo b_hi|) + |a_lo b_lo|, gamma_K = K u / (1 - K u), u = 2^-53
     (product_rounding)."""
     shape = list(p.shape)
-    shape[1] = 1
-    zero = np.zeros(shape)
-    p = np.where(skip, -0.0, p)
-    s = np.add.accumulate(np.concatenate((zero, p), axis=1), axis=1)
+    shape[1] += 1
+    terms = np.empty(shape)
+    terms[:, 0] = 0.
+    terms[:, 1:] = np.where(skip, -0., p)
+    s = np.add.accumulate(terms, axis=1)
     prev, nxt = s[:, :-1], s[:, 1:]
     v = nxt - prev
-    terms = np.where(skip, -0.0, (((prev - (nxt - v)) + (p - v)) + e) + cross)
-    c = np.add.accumulate(np.concatenate((zero, terms), axis=1), axis=1)[:, -1]
+    # Reuse the zero-prefixed product buffer for the low-word summation.
+    terms[:, 1:] = np.where(skip, -0., (((prev - (nxt - v)) + (p - v)) + e) + cross)
+    c = np.add.accumulate(terms, axis=1, out=terms)[:, -1]
     return _pair_out(s[:, -1], c)
 
 
