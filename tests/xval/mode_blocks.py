@@ -13,9 +13,9 @@ reverses).  The engine value is pwlx.smallsignal.linearize on the deck's own orb
            rise / K, outer slopes eps K (positive, as VPWLR needs), its current sensed by a 0 V source, x(0) = u(0);
            the clamped integrator as the writer's form; bar = the relaxation ladder (K and 10 K; writer tau and
            tau / 10) and SIMPLIS's stated 0.5 dB / 1 degree
-  ngspice  transient of the writer's relaxed forms, one tone per run (a summed multitone source stops ngspice at the
-           first clock edges), trapezoidal quadrature over whole clock and tone cycles; bar = change between steps T / 2000 and
-           T / 4000, relaxation time tau and 2 tau at fixed clock edge width
+  ngspice  positive and negative perturbations of each tone simulated together on the same time mesh.
+           Integrate the differential output over a common clock and signal period. Compare (1 mV, T/2000)
+           with (0.5 mV, T/4000). Measure the relaxation change separately at fixed amplitude and step.
 
 usage: python -B -m tests.xval.mode_blocks rate|pi engine|plecs|simplis|ngspice OUTDIR
 """
@@ -202,30 +202,40 @@ def record_tones(t, y, start):
     return tones(u, np.interp(u, t, y), w, span)
 
 
-def ngspice(case, out):
-    from pwlx import toolpaths
+def _differential_deck(case, tone, stop, amplitude, relaxation):
+    """Both polarities see the same adaptive steps and the same clock breakpoints."""
     from pwlx.netlist import ngspice as writer
     from unittest.mock import patch
+
+    lines = ["* mode blocks: symmetric perturbations on one time grid"]
+    with patch.object(writer, "MODE_BLOCK_RELAXATION", relaxation*writer.MODE_BLOCK_RELAXATION):
+        for port, sign in (("p", 1), ("n", -1)):
+            circuit = deck(case, sign*amplitude, f".tran {stop:.17g}", tone=tone)
+            body, sep, analysis = writer.write_ngspice(circuit, explicit_until=stop).partition(".tran ")
+            if not sep or not analysis.strip().lower().endswith(".end"):
+                raise ValueError("missing transient analysis in mode-block deck")
+            lines.extend((f".subckt branch{port} o", body.rstrip(), f".ends branch{port}",
+                          f"X{port} o{port} branch{port}"))
+    return "\n".join(lines + [".tran " + analysis])
+
+
+def ngspice(case, out):
+    from pwlx import toolpaths
     from . import solvers
     from .probes import Probe
     span = RECORD*T
     warm = math.ceil(40*T/span)*span
     stop = warm + span
     levels = []
-    # Measure the integration and mode-block relaxation errors independently, on identical gate ramps.
-    for div, relaxation, rel in ((2000, 1, 0), (4000, 1, 1), (2000, 2, 0)):
-        # one tone per run: the summed multitone source stops ngspice at the first clock edges ('timestep too small')
+    for div, amplitude, relaxation, rel in ((2000, 1e-3, 1, 0), (4000, .5e-3, 1, 1), (2000, 1e-3, 2, 0)):
         level = []
         for i in range(len(FREQS)):
-            ph = {}
-            for sign in (1, -1):
-                with patch.object(writer, "MODE_BLOCK_RELAXATION", relaxation*writer.MODE_BLOCK_RELAXATION):
-                    text = writer.write_ngspice(deck(case, sign*1e-3, f".tran {stop:.17g}", tone=i),
-                                                explicit_until=stop)
-                tab = solvers.ngspice(toolpaths.ngspice(), out / f"ng_{case}_{div}_{relaxation}_{i}_{'p' if sign > 0 else 'n'}",
-                                      text, [Probe("v(o)", "o")], step=T/div, end=stop, level=rel)
-                ph[sign] = record_tones(tab.t, tab.y["v(o)"], warm)[i]
-            level.append(per_unit(ph[1], ph[-1], 1e-3))
+            text = _differential_deck(case, i, stop, amplitude, relaxation)
+            tab = solvers.ngspice(toolpaths.ngspice(), out / f"ng_{case}_{div}_{relaxation}_{i}",
+                                  text, [Probe("p", "op"), Probe("n", "on")], step=T/div, end=stop, level=rel)
+            # Subtract before integration to cancel the common switching waveform.
+            delta = record_tones(tab.t, tab.y["p"] - tab.y["n"], warm)[i]
+            level.append(delta / (-2j*amplitude))
         levels.append(np.array(level))
     return FREQS, levels, "ngspice 46"
 

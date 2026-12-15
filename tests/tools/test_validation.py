@@ -159,6 +159,30 @@ class Validation(unittest.TestCase):
             argv[-1] = "missing"
             self.assertEqual(run_all.main(), 1)
 
+    def test_mode_block_differential(self):
+        import re
+        from tests.xval import mode_blocks as mb, solvers
+        calls = []
+
+        def run(exe, directory, text, probes, *, step, end, level):
+            self.assertEqual(text.count(".tran "), 1)
+            self.assertEqual(text.count(".subckt "), 2)
+            self.assertEqual([p.channel for p in probes], ["op", "on"])
+            sources = re.findall(r"(?im)^vr a 0 SIN\(\S+ (\S+) (\S+)", text)
+            (a, f), (b, g) = [(float(x), float(y.rstrip(")"))) for x, y in sources]
+            self.assertEqual((a, f), (-b, g))
+            calls.append((a, step))
+            t = np.linspace(0., end, 8193)
+            carrier = np.cos(2*np.pi*t/mb.T)
+            response = 2*a*np.sin(2*np.pi*f*t)
+            return solvers.Table(t, {"p": carrier+response, "n": carrier-response}, "")
+
+        with patch.object(solvers, "ngspice", run), patch("pwlx.toolpaths.ngspice", return_value=None):
+            _, levels, _ = mb.ngspice("pi", TMP)
+        self.assertEqual(len(calls), 3*len(mb.FREQS))
+        self.assertEqual(calls[len(mb.FREQS)], tuple(x/2 for x in calls[0]))
+        np.testing.assert_allclose(levels, 2., rtol=1e-12, atol=1e-12)
+
     def test_mode_block_refinement(self):
         import numpy as np
         from tests.xval.mode_blocks import within_refinement
