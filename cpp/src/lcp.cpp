@@ -272,16 +272,19 @@ public:
 
     const Evaluation& evaluate(const ConfigKey& key, const std::vector<int32_t>* res) {
         MemoKey mk{key, res ? *res : std::vector<int32_t>{}};
-        auto it = memo_.find(mk);
-        if (it != memo_.end()) return it->second;
+        // The initial candidate needs no hash table. Keep its reference stable across pivots.
+        if (first_ && first_->first == mk) return first_->second;
+        if (auto it = memo_.find(mk); it != memo_.end()) return it->second;
         Evaluation ev;
-        try {
-            ev.a = p_.cache->lookup(key);
-        } catch (const PwlException& e) {
-            if (e.info.status != PWL_ERR_SINGULAR) throw;
+        auto save = [&]() -> const Evaluation& {
+            if (!first_) return first_.emplace(std::move(mk), std::move(ev)).second;
+            return memo_.emplace(std::move(mk), std::move(ev)).first->second;
+        };
+        ev.a = p_.cache->lookup_candidate(key);
+        if (!ev.a) {
             ev.status = ST_SINGULAR;
             ev.zc.assign(z_, z_ + net_.N);
-            return memo_.emplace(std::move(mk), std::move(ev)).first->second;
+            return save();
         }
         ev.status = ST_OK;
         ev.zc.assign(z_, z_ + net_.N);
@@ -340,7 +343,7 @@ public:
                 }
             }
         }
-        return memo_.emplace(std::move(mk), std::move(ev)).first->second;
+        return save();
     }
 
     int32_t status(const ConfigKey& key) { return evaluate(key, nullptr).status; }
@@ -679,6 +682,7 @@ private:
     InstantProblem& p_;
     const CompiledNet& net_;
     const double* z_;
+    std::optional<std::pair<MemoKey, Evaluation>> first_;
     std::unordered_map<MemoKey, Evaluation, MemoKeyHash> memo_;
 };
 
@@ -713,63 +717,67 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
     const double fl_v = CIRCUIT_SCALE_FLOOR * sv0;
     const double fl_q = viq ? CIRCUIT_SCALE_FLOOR * viq[2] : 0.0;
     const double arith = LCP_ARITH_FACTOR * static_cast<double>(N) * MACHINE_EPSILON;
-    std::vector<double> y0(nd), b0(nd);
-    std::vector<uint8_t> on(nd), tied(nd, 0);
+    // A zero sign denotes an unresolved pair until the Lie derivative sequence ends.
+    std::vector<double> room;
     bool any_tied = false;
     for (int32_t j = 0; j < nd; ++j) {
-        on[j] = key[nsw + j] != 0 ? 1 : 0;
-        const double* ydi = alg.Ydi.row(j);
-        const double* ydv = alg.Ydv.row(j);
-        const double* ydia = alg.Ydi_abs.row(j);
-        const double* ydva = alg.Ydv_abs.row(j);
-        const double di = dot_n(N, ydi, z);
-        const double dv = dot_n(N, ydv, z);
-        const double did = dot_n(n, ydi, f.data());
-        const double dvd = dot_n(n, ydv, f.data());
-        const double ti = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(N, ydia, z) + fl_i;
-        const double tv = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(N, ydva, z) + fl_v;
-        const double bv = tv + std::min(std::abs(dvd) * time_tol, capv);
-        const double bi = std::max(ti + std::min(std::abs(did) * time_tol, capi), bv * alg.d_sens[j]);
-        y0[j] = on[j] ? di : -dv;
-        b0[j] = on[j] ? bi : bv;
-        if (resolution && resolution[j] == RES_EXACT) b0[j] = arith * abs_dot_n(N, on[j] ? ydia : ydva, z);
-        const bool rec = net.d_xq[j] >= 0 && z[net.d_xq[j]] > fl_q;
-        if (on[j] && rec) {
+        const bool on = key[nsw + j] != 0;
+        if (on && net.d_xq[j] >= 0 && z[net.d_xq[j]] > fl_q) {
             sign[j] = 1;
-        } else if (y0[j] > b0[j]) {
+            continue;
+        }
+        const double* y = on ? alg.Ydi.row(j) : alg.Ydv.row(j);
+        const double* ya = on ? alg.Ydi_abs.row(j) : alg.Ydv_abs.row(j);
+        double y0 = dot_n(N, y, z);
+        if (!on) y0 = -y0;
+        double b0;
+        if (resolution && resolution[j] == RES_EXACT) {
+            b0 = arith * abs_dot_n(N, ya, z);
+        } else {
+            const double dvd = dot_n(n, alg.Ydv.row(j), f.data());
+            const double tv = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(N, alg.Ydv_abs.row(j), z) + fl_v;
+            const double bv = tv + std::min(std::abs(dvd) * time_tol, capv);
+            if (on) {
+                const double ti = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(N, ya, z) + fl_i;
+                const double did = dot_n(n, y, f.data());
+                b0 = std::max(ti + std::min(std::abs(did) * time_tol, capi), bv * alg.d_sens[j]);
+            } else {
+                b0 = bv;
+            }
+        }
+        if (y0 > b0) {
             sign[j] = 1;
-        } else if (y0[j] < -b0[j]) {
+        } else if (y0 < -b0) {
             sign[j] = -1;
         } else {
-            tied[j] = 1;
+            if (!any_tied) room.resize(nd);
+            room[j] = std::max(y0 + b0, 0.0);
             any_tied = true;
         }
     }
     int32_t k = 1;
-    std::vector<double> fk = f, fn(n, 0.0);
+    std::vector<double> fk = std::move(f), fn;
     while (any_tied && k <= N) {
         any_tied = false;
         for (int32_t j = 0; j < nd; ++j) {
-            if (!tied[j]) continue;
-            const double* c = on[j] ? alg.Ydi.row(j) : alg.Ydv.row(j);
-            const double* ca = on[j] ? alg.Ydi_abs.row(j) : alg.Ydv_abs.row(j);
+            if (sign[j] != 0) continue;
+            const bool on = key[nsw + j] != 0;
+            const double* c = on ? alg.Ydi.row(j) : alg.Ydv.row(j);
+            const double* ca = on ? alg.Ydi_abs.row(j) : alg.Ydv_abs.row(j);
             double yk = dot_n(n, c, fk.data());
-            if (!on[j]) yk = -yk;
+            if (!on) yk = -yk;
             const double ak = abs_dot_n(n, ca, fk.data());
             const double bk = (resolution && resolution[j] == RES_EXACT) ? arith * ak
                                                                             : RESOLUTION_RELATIVE_TOLERANCE * ak;
             if (yk > bk) {
                 sign[j] = 1;
                 level[j] = k;
-                tied[j] = 0;
             } else if (yk < -bk) {
                 sign[j] = -1;
                 level[j] = k;
-                tied[j] = 0;
-                const double room = std::max(y0[j] + b0[j], 0.0);
                 double fact = 1.0;
                 for (int32_t q = 2; q <= k; ++q) fact *= q;
-                const double e = std::pow(fact * room / -yk, 1.0 / k);
+                const double e = std::pow(fact * room[j] / -yk, 1.0 / k);
                 exit_out[j] = std::isfinite(e) ? e : INF;
             } else {
                 any_tied = true;
@@ -782,13 +790,14 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
             field = std::move(next);
             fn = field.hi;
         } else if (n > 0) {
+            fn.resize(n);
             bl.gemv(false, n, n, 1.0, alg.A.ptr(), fk.data(), 0.0, fn.data());
         }
         fk.swap(fn);
         ++k;
     }
     for (int32_t j = 0; j < nd; ++j) {
-        if (tied[j]) level[j] = k;
+        if (sign[j] == 0) level[j] = k;
     }
     if (resolution) {
         for (int32_t j = 0; j < nd; ++j) {
@@ -876,9 +885,7 @@ ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKe
     // an exact state (a run start) is decided with the arithmetic bound from the first stage: a crossing ahead of it
     // within the event-time tolerance is a later instant, located by its event function (python: lcp.solve_instant)
     std::vector<int32_t> resolution(nd, p.exact ? RES_EXACT : RES_INSTANT);
-    const std::vector<int32_t> stages = p.exact ? std::vector<int32_t>{RES_EXACT, RES_WINDOW}
-                                                : std::vector<int32_t>{RES_INSTANT, RES_EXACT, RES_WINDOW};
-    for (int32_t stage : stages) {
+    for (int32_t stage = p.exact ? RES_EXACT : RES_INSTANT; stage <= RES_WINDOW; ++stage) {
         const Evaluation* ev = nullptr;
         ConfigKey k;
         try {

@@ -848,6 +848,14 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
 }
 
 std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
+    return lookup_impl(key, SingularPolicy::Raise);
+}
+
+std::shared_ptr<const Alg> ConfigurationCache::lookup_candidate(const ConfigKey& key) {
+    return lookup_impl(key, SingularPolicy::ReturnNull);
+}
+
+std::shared_ptr<const Alg> ConfigurationCache::lookup_impl(const ConfigKey& key, SingularPolicy policy) {
     {
         std::shared_lock<std::shared_mutex> lk(mtx_);
         auto it = by_key_.find(key);
@@ -863,6 +871,7 @@ std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
     auto sit = sing_map_.find(sk);
     if (sit != sing_map_.end()) {
         sing_lru_.splice(sing_lru_.end(), sing_lru_, sit->second);
+        if (policy == SingularPolicy::ReturnNull) return nullptr;
         throw PwlException(PWL_ERR_SINGULAR, sit->second->second.first);
     }
 
@@ -881,6 +890,7 @@ std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
             sing_map_[lrit->first] = lrit;
             singular_bytes_ += sz;
             limit_algebraic_locked(budget);
+            if (policy == SingularPolicy::ReturnNull) return nullptr;
         } else {
             limit_algebraic_locked(budget);
         }

@@ -299,6 +299,8 @@ public:
     StatsSnapshot stats_snapshot() const;
 
     std::shared_ptr<const Alg> lookup(const ConfigKey& key);
+    // A singular trial is an outcome of a complementarity pivot. Other failures propagate.
+    std::shared_ptr<const Alg> lookup_candidate(const ConfigKey& key);
     PreciseRows precise_rows(const Alg& alg);
     // the generator from the exact stamps of a stiff configuration (eps |M|_1 h above the event tolerance with its own
     // base step h), null for any other: the Lie fields of the instantaneous solver's verdicts at a crossing are read
@@ -322,6 +324,8 @@ public:
     const CacheCounters& counters() const { return counters_; }
 
 private:
+    enum class SingularPolicy { Raise, ReturnNull };
+    std::shared_ptr<const Alg> lookup_impl(const ConfigKey& key, SingularPolicy policy);
     struct ElemKey {
         int32_t n_top = 0;
         int32_t N = 0;
