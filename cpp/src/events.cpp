@@ -497,12 +497,12 @@ void bisect_event(
     }
 
     // Tolerance fixed over the bracket from z_lo
-    std::vector<double> S_lo(nev), tm(nev), thr(nev), th(nev), ta(nev);
+    std::vector<double> S(nev), tm(nev), thr(nev), th(nev), ta(nev);
+    std::vector<double> zm(N);
     if (nev > 0) {
-        std::vector<double> az_lo(N);
-        for (int32_t i = 0; i < N; ++i) az_lo[i] = std::abs(z_lo[i]);
-        bl.gemv(false, nev, N, 1.0, alg.Cabs.ptr(), az_lo.data(), 0.0, S_lo.data());
-        compute_event_tolerance(nev, S_lo.data(), tolc, event_cap_or_null, tm.data());
+        for (int32_t i = 0; i < N; ++i) zm[i] = std::abs(z_lo[i]);
+        bl.gemv(false, nev, N, 1.0, alg.Cabs.ptr(), zm.data(), 0.0, S.data());
+        compute_event_tolerance(nev, S.data(), tolc, event_cap_or_null, tm.data());
         for (int32_t i = 0; i < nev; ++i) thr[i] = UNARMED_THRESHOLD_FACTOR * tm[i];
     }
 
@@ -553,7 +553,10 @@ void bisect_event(
     }
 
     bool have_xsc = false;
-    std::vector<double> xsc(n, 0.0), inc(n, 0.0), dm(N, 0.0), zm(N, 0.0), gm(nev, 0.0);
+    std::vector<double> xsc(n), inc(n), dm(track ? N : 0), gm(nev);
+    // The lower path only grows. Each upper endpoint is its prefix plus one dyadic step.
+    size_t upper_prefix = 0;
+    int32_t upper_level = 0;
     TaylorJet jet;
     bool jet_tried = false;
     double jet_off = 0.0;
@@ -621,16 +624,16 @@ void bisect_event(
             }
         }
         if (any_cross) {
-            z_hi = zm;
-            path_hi = path_lo;
-            path_hi.push_back(l);
+            z_hi.swap(zm);
+            upper_prefix = path_lo.size();
+            upper_level = l;
             cap = off + tl;
-            if (track) dz_hi = dm;
+            if (track) dz_hi.swap(dm);
         } else {
-            z_lo = zm;
+            z_lo.swap(zm);
             path_lo.push_back(l);
             off += tl;
-            if (track) dz_lo = dm;
+            if (track) dz_lo.swap(dm);
             if (any_arm) {
                 for (int32_t i = 0; i < nev; ++i) {
                     if (gm[i] < -tm[i]) armed[i] = 1;
@@ -644,16 +647,22 @@ void bisect_event(
     out_ev.z = std::move(z_hi);
     out_ev.zlo = std::move(z_lo);
     out_ev.dz = std::move(dz_hi);
-    out_ev.path_hi = std::move(path_hi);
-    out_ev.armed = armed;
+    if (upper_level) {
+        path_lo.resize(upper_prefix);
+        path_lo.push_back(upper_level);
+        out_ev.path_hi = std::move(path_lo);
+    } else {
+        out_ev.path_hi = std::move(path_hi);
+    }
     out_ev.crossed.assign(nev, 0);
 
     if (nev > 0) {
-        std::vector<double> g(nev), tg(nev), S_hi(nev), az_hi(N);
-        for (int32_t i = 0; i < N; ++i) az_hi[i] = std::abs(out_ev.z[i]);
+        auto& g = gm;
+        auto& tg = tm;
+        for (int32_t i = 0; i < N; ++i) zm[i] = std::abs(out_ev.z[i]);
         bl.gemv(false, nev, N, 1.0, alg.Cev.ptr(), out_ev.z.data(), 0.0, g.data());
-        bl.gemv(false, nev, N, 1.0, alg.Cabs.ptr(), az_hi.data(), 0.0, S_hi.data());
-        compute_event_tolerance(nev, S_hi.data(), tolc, event_cap_or_null, tg.data());
+        bl.gemv(false, nev, N, 1.0, alg.Cabs.ptr(), zm.data(), 0.0, S.data());
+        compute_event_tolerance(nev, S.data(), tolc, event_cap_or_null, tg.data());
 
         bool any_near = false;
         const double near_fac = -(RESOLUTION_RELATIVE_TOLERANCE / EVENT_RELATIVE_TOLERANCE);
@@ -675,6 +684,7 @@ void bisect_event(
             }
         }
     }
+    out_ev.armed = std::move(armed);
 }
 
 HumpResult interior_maximum(
