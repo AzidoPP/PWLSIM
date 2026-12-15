@@ -223,14 +223,6 @@ class Result(object):
         # the totals of a record with pieces on tables from the exact stamps are computed when first asked for (their
         # second moments are pair Gramians of the pieces, worth building only for a mean square or a power)
         lazy = lazy or any(getattr(p, '_precise_flow', None) is not None for p in self.pieces)
-        if not lazy:
-            I1 = np.zeros(no)
-            I2 = np.zeros(no)
-            for p in self.pieces:
-                Y = getattr(p, '_precise_outputs', self._algs[p.aid].Y)
-                I1 += p.lin(Y)
-                I2 += quadratic_rows(p, Y)
-            self._I1, self._I2 = I1, I2
         # absorbed energy of every element: int v i dt (one vectorized pass per piece)
         self.el_names = [e.name for e in circuit.elements if e.kind != 'K']
         owner, rv, ri = [], [], []
@@ -252,10 +244,16 @@ class Result(object):
             matrices = {j: self._algs[j].Y.copy(order='K') for j in {p.aid for p in self.pieces}}
             self._pending_totals = (tuple(self.pieces), matrices, owner, rv, ri)
             return
+        I1 = np.zeros(no)
+        I2 = np.zeros(no)
         acc = np.zeros(len(owner))
         for p in self.pieces:
             Y = getattr(p, '_precise_outputs', self._algs[p.aid].Y)
-            acc += quadratic_rows(p, Y[rv], Y[ri])
+            I1 += p.lin(Y)
+            squares, powers = _record.branch_products(p, Y, rv, ri)
+            I2 += squares
+            acc += powers
+        self._I1, self._I2 = I1, I2
         vi = {}
         for nm, v in zip(owner, acc):
             vi[nm] = vi.get(nm, 0.0) + v

@@ -9,14 +9,6 @@ class _LazyLapack:
 _lapack = _LazyLapack()
 
 
-def matrix_balance(*args, **kwargs):
-    from scipy.linalg import matrix_balance as _f
-    return _f(*args, **kwargs)
-
-
-def qr(*args, **kwargs):
-    from scipy.linalg import qr as _f
-    return _f(*args, **kwargs)
 import math
 import numpy as np
 from .constants import MACHINE_EPSILON, PIVOT_TIE_TOLERANCE, TAYLOR_NORM_LIMIT
@@ -113,13 +105,30 @@ def increment_moments(flow, duration, square_root=True):
     factor = samples.T * np.sqrt(_GAUSS_WEIGHTS) if square_root else None
     if depth:
         levels = expm_e(generator, 1.0, levels=depth)
+        width = 0
+        if square_root:
+            geqrf = _lapack.dgeqrf
         for level in range(depth, 0, -1):
             offset = levels[level]
             mean += 0.5 * (offset @ mean)
             if square_root:
-                second = factor + offset @ factor
-                joined = np.concatenate((factor, second), axis=1)
-                factor = qr(joined.T, mode='r', check_finite=False)[0][:n].T / math.sqrt(2.0)
+                # Only R is used. Reuse the Fortran workspace layout and triangular
+                # indices while the number of columns stays fixed.
+                if width != factor.shape[1]:
+                    width = factor.shape[1]
+                    joined = np.empty((n, 2 * width))
+                    work, info = _lapack.dgeqrf_lwork(2 * width, n)
+                    if info:
+                        raise np.linalg.LinAlgError(f"dgeqrf_lwork failed with info={info}")
+                    lwork = int(work)
+                    lower = np.tril_indices(min(2 * width, n), -1)
+                joined[:, :width] = factor
+                joined[:, width:] = factor + offset @ factor
+                packed, _, _, info = geqrf(joined.T, lwork=lwork, overwrite_a=True)
+                if info:
+                    raise np.linalg.LinAlgError(f"dgeqrf failed with info={info}")
+                packed[lower] = 0.
+                factor = packed[:n].T / math.sqrt(2.0)
     np.ldexp(mean[:-2], exponent, out=mean[:-2])
     if square_root:
         np.ldexp(factor[:-2], exponent, out=factor[:-2])
@@ -131,7 +140,10 @@ def balanced_flow(matrix):
     active = np.flatnonzero(np.any(matrix, axis=1))
     if not len(active):
         return active, np.empty(0), np.zeros((0, 0))
-    linear, (scale, _) = matrix_balance(matrix[np.ix_(active, active)], permute=False, separate=True)
+    # Without permutations every GEBAL scale is a floating-point multiplier.
+    linear, _, _, scale, info = _lapack.dgebal(matrix[np.ix_(active, active)], permute=0, scale=1)
+    if info:
+        raise np.linalg.LinAlgError(f"dgebal failed with info={info}")
     return active, scale, linear
 
 
@@ -196,15 +208,21 @@ def _wide_matmul(left, right):
     b, b_tail = right
     a0, a1 = _split_float(a)
     b0, b1 = _split_float(b)
-    total = (np.zeros((a.shape[0], b.shape[1])), np.zeros((a.shape[0], b.shape[1])))
-    for k in range(a.shape[1]):
-        u, v = a[:, k, None], b[None, k, :]
-        p0, p1 = a0[:, k, None], a1[:, k, None]
-        q0, q1 = b0[None, k, :], b1[None, k, :]
+    shape = a.shape[0], b.shape[1]
+    total = np.zeros(shape), np.zeros(shape)
+    # Batch the independent products, keeping the two-word reduction in column order.
+    # Bound the temporary arrays in elements even for large matrices.
+    chunk = max(1, (1 << 20) // max(1, shape[0] * shape[1]))
+    for j in range(0, a.shape[1], chunk):
+        k = slice(j, j + chunk)
+        u, v = a[:, k].T[:, :, None], b[k, None, :]
+        p0, p1 = a0[:, k].T[:, :, None], a1[:, k].T[:, :, None]
+        q0, q1 = b0[k, None, :], b1[k, None, :]
         product = u * v
         error = (((p0 * q0 - product) + p0 * q1) + p1 * q0) + p1 * q1
-        error += u * b_tail[None, k, :] + a_tail[:, k, None] * v
-        total = _wide_add(total, (product, error))
+        error += u * b_tail[k, None, :] + a_tail[:, k].T[:, :, None] * v
+        for terms in zip(product, error):
+            total = _wide_add(total, terms)
     return total
 
 
@@ -237,8 +255,10 @@ def refined_increment_mean(generator, duration):
         column = _forcing_columns(term)
         mean = _wide_add(mean, _wide_scale(column, high, float(coefficient - Decimal.from_float(high))))
     for _ in range(depth):
-        mean = _wide_add(mean, _wide_scale(_wide_matmul(step, mean), 0.5))
-        step = _wide_add(_wide_scale(step, 2.0), _wide_matmul(step, step))
+        # The two products have the same left operand and reduction order.
+        product = _wide_matmul(step, tuple(np.concatenate((a, b), axis=1) for a, b in zip(step, mean)))
+        mean = _wide_add(mean, _wide_scale((product[0][:, -1:], product[1][:, -1:]), 0.5))
+        step = _wide_add(_wide_scale(step, 2.0), (product[0][:, :-1], product[1][:, :-1]))
     return decimal(mean[0][:, 0]) + decimal(mean[1][:, 0])
 
 

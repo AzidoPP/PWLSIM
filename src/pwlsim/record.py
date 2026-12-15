@@ -355,8 +355,34 @@ class _FactoredPiece(_Piece):
     def quad_rows(self, Ya, Yb=None):
         if getattr(self, '_precise_flow', None) is not None:
             return self._physical_products(Ya, Yb)
+        return self._products(((Ya, Yb),))[0]
+
+    def _products(self, batches):
+        """One factorization per distinct sensitive output of the same piece."""
+        pending = {}
+        values = [self._project_rows(ya, yb, pending) for ya, yb in batches]
         duration = self._duration()
-        mean, factor = self._basis()
+        for (refined, _), jobs in pending.items():
+            first = jobs[0][0]
+            flow, output, transforms = self._output_basis(first, refined)
+            if not transforms:
+                continue
+            _, projection = increment_moments(flow, duration)
+            left = output @ projection
+            for _, second, result, i in jobs:
+                if second is None:
+                    right = left
+                else:
+                    other = second.copy()
+                    for pivot, change in transforms:
+                        other -= other[pivot] * change
+                    right = other @ projection
+                result[i] = left @ right
+        return tuple(duration * value for value in values)
+
+    def _project_rows(self, Ya, Yb, pending):
+        duration = self._duration()
+        _, factor = self._basis()
         a = self._observe(Ya)
         b = a if Yb is None else self._observe(Yb)
         left = a @ factor
@@ -391,16 +417,9 @@ class _FactoredPiece(_Piece):
                 first, second = second, first
             refined = (left_scale[i] * math.sqrt(MACHINE_EPSILON) > left_signal[i]
                        or right_scale[i] * math.sqrt(MACHINE_EPSILON) > right_signal[i])
-            flow, output, transforms = self._output_basis(first, refined)
-            if not transforms:
-                continue
-            other = output if Yb is None else second.copy()
-            if Yb is not None:
-                for pivot, change in transforms:
-                    other -= other[pivot] * change
-            _, projection = increment_moments(flow, duration)
-            result[i] = (output @ projection) @ (other @ projection)
-        return duration * result
+            pending.setdefault((refined, first.tobytes()), []).append(
+                (first, None if Yb is None else second, result, i))
+        return result
 
     def output_values(self, row, durations, states):
         """Evaluate a branch in increment coordinates where direct subtraction loses digits."""
@@ -525,6 +544,13 @@ def _combine_points(terms, tiles, fractions):
     sums = _running_sums(p.reshape(L * N, K), _product_error(hi, ph, p).reshape(L * N, K),
                          (hi * pl + lo * ph).reshape(L * N, K), ((hi == 0.0) & (lo == 0.0)).reshape(L * N, K))
     return sums.reshape(2, L, N).transpose(0, 2, 1)
+
+
+def branch_products(piece, Y, rv, ri):
+    """All squares and voltage-current products for one recorded interval."""
+    if isinstance(piece, _FactoredPiece) and getattr(piece, '_precise_flow', None) is None:
+        return piece._products(((Y, None), (Y[rv], Y[ri])))
+    return quadratic_rows(piece, Y), quadratic_rows(piece, Y[rv], Y[ri])
 
 
 def quadratic_rows(piece, Ya, Yb=None):

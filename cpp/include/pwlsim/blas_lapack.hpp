@@ -57,8 +57,13 @@ public:
     // Solve A * X = B (row-major A (n x n), B (n x nrhs) -> X (n x nrhs)), returns true on success
     bool linear_solve(const Matrix& A, const Matrix& B, Matrix& X) const;
 
-    // QR returning R (n x n upper-triangular row-major) of A (m x n, m >= n)
-    bool qr_r(const Matrix& A, Matrix& R_out) const;
+    // Reuse the LAPACK work arrays for consecutive QR factorizations of the same shape.
+    struct QRWorkspace {
+        int32_t rows = 0, cols = 0;
+        std::vector<double> tau, work;
+    };
+    // Factor an m x n column-major matrix. The upper triangle holds R on return.
+    bool qr_col(int32_t m, int32_t n, double* a, QRWorkspace& scratch) const;
 
     // Economic QR with column pivoting: A[:, piv] = Q * R
     // Matches scipy.linalg.qr(A, mode='economic', pivoting=True)

@@ -462,45 +462,26 @@ bool BlasLapack::linear_solve(const Matrix& A, const Matrix& B, Matrix& X) const
     return true;
 }
 
-bool BlasLapack::qr_r(const Matrix& A, Matrix& R_out) const {
-    int32_t m = A.rows;
-    int32_t n = A.cols;
-    int32_t k = std::min(m, n);
-    R_out.assign_zeros(k, n);
+bool BlasLapack::qr_col(int32_t m, int32_t n, double* a, QRWorkspace& scratch) const {
     if (m == 0 || n == 0) return true;
-
-    std::vector<double> colA(static_cast<size_t>(m) * n);
-    row_to_col_major(m, n, A.ptr(), colA.data());
-    std::vector<double> tau(static_cast<size_t>(k));
-    double work_q = 0.0;
-    if (ilp64_) {
-        int64_t m64 = m, n64 = n, lda64 = m, lwork = -1, info = 0;
-        reinterpret_cast<dgeqrf_fn_t<int64_t>>(fn_dgeqrf_)(
-            &m64, &n64, colA.data(), &lda64, tau.data(), &work_q, &lwork, &info);
-        if (info != 0) return false;
-        lwork = std::max<int64_t>(1, static_cast<int64_t>(work_q));
-        std::vector<double> work(static_cast<size_t>(lwork));
-        reinterpret_cast<dgeqrf_fn_t<int64_t>>(fn_dgeqrf_)(
-            &m64, &n64, colA.data(), &lda64, tau.data(), work.data(), &lwork, &info);
-        if (info != 0) return false;
-    } else {
-        int32_t lwork = -1, info = 0;
-        reinterpret_cast<dgeqrf_fn_t<int32_t>>(fn_dgeqrf_)(
-            &m, &n, colA.data(), &m, tau.data(), &work_q, &lwork, &info);
-        if (info != 0) return false;
-        lwork = std::max<int32_t>(1, static_cast<int32_t>(work_q));
-        std::vector<double> work(static_cast<size_t>(lwork));
-        reinterpret_cast<dgeqrf_fn_t<int32_t>>(fn_dgeqrf_)(
-            &m, &n, colA.data(), &m, tau.data(), work.data(), &lwork, &info);
-        if (info != 0) return false;
-    }
-    for (int32_t i = 0; i < k; ++i) {
-        double* rp = R_out.row(i);
-        for (int32_t j = i; j < n; ++j) {
-            rp[j] = colA[static_cast<size_t>(j) * m + i];
+    auto factor = [&]<class Int>() {
+        auto geqrf = reinterpret_cast<dgeqrf_fn_t<Int>>(fn_dgeqrf_);
+        Int rows = m, cols = n, lda = m, info = 0;
+        if (scratch.rows != m || scratch.cols != n) {
+            scratch.tau.resize(std::min(m, n));
+            double size = 0.;
+            Int query = -1;
+            geqrf(&rows, &cols, a, &lda, scratch.tau.data(), &size, &query, &info);
+            if (info != 0) return false;
+            scratch.work.resize(static_cast<size_t>(size));
+            scratch.rows = m;
+            scratch.cols = n;
         }
-    }
-    return true;
+        Int lwork = static_cast<Int>(scratch.work.size());
+        geqrf(&rows, &cols, a, &lda, scratch.tau.data(), scratch.work.data(), &lwork, &info);
+        return info == 0;
+    };
+    return ilp64_ ? factor.operator()<int64_t>() : factor.operator()<int32_t>();
 }
 
 bool BlasLapack::qr_pivoted_econ(const Matrix& A, Matrix& Q_out, Matrix& R_out, std::vector<int32_t>& piv_out) const {

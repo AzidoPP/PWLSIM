@@ -124,7 +124,58 @@ def dll_path_used():
     return cb._dll_path()
 
 
+def test_increment_integrals(lib):
+    """Independent decays, including a rectangular first QR block and a large binary scaling."""
+    rates = np.geomspace(1., 32., 21)
+    n = len(rates)
+    flow = np.zeros((n+2, n+2))
+    flow[:n, :n] = -np.diag(rates)
+    flow[:n, -2] = rates
+    mean, root = pk.increment_moments(flow, 1.)
+
+    def decay(k):
+        return -np.expm1(-k)/k
+
+    expected = np.r_[1 - decay(rates), 1., 1.]
+    products = np.outer(expected, expected)
+    products[:n, :n] = (1 - decay(rates)[:, None] - decay(rates)[None, :]
+                          + decay(rates[:, None] + rates[None, :]))
+    np.testing.assert_allclose(mean, expected, atol=2e-14, rtol=0.)
+    np.testing.assert_allclose(root @ root.T, products, atol=2e-14, rtol=0.)
+    mean_cpp, root_cpp = np.empty_like(mean), np.empty_like(root, order="C")
+    assert root.shape == (n+2, n+2)
+    _assert_ok(lib, lib.pwl_test_increment_moments(_dptr(flow)[0], n+2, 1., 1,
+                                                   _dptr(mean_cpp)[0], _dptr(root_cpp)[0]))
+    np.testing.assert_allclose(mean_cpp, expected, atol=2e-14, rtol=0.)
+    np.testing.assert_allclose(root_cpp @ root_cpp.T, products, atol=2e-14, rtol=0.)
+    matrix = np.array([[-1., 2.**80], [2.**-80, -1.]])
+    with np.errstate(invalid='raise'):
+        _, scale, linear = pk.balanced_flow(matrix)
+    np.testing.assert_array_equal(linear, matrix * scale / scale[:, None])
+    print('[PASS] exponential moment matrix and binary balance factors')
+
+
+def test_joint_products():
+    """Two almost equal capacitor discharges measured differentially and against either voltage."""
+    from pwlsim.record import _FactoredPiece, branch_products
+    gap = 2.**-12
+    rates = np.array([1., 1.+gap])
+    piece = _FactoredPiece(0, -np.diag(rates), 0., 1., np.ones(2), np.exp(-rates), 1., {})
+    rows = np.array([[1., -1.], [1., 0.], [0., 1.], [1., -1.]])
+    a = np.array([0, 2, 0])
+    b = np.array([1, 3, 3])
+    squares, products = branch_products(piece, rows, a, b)
+    nodes, weights = np.polynomial.legendre.leggauss(32)
+    t = .5*(nodes + 1)
+    dc = -np.exp(-t)*np.expm1(-gap*t)
+    traces = np.array([dc, np.exp(-t), np.exp(-(1+gap)*t), dc])
+    np.testing.assert_allclose(squares, traces**2 @ (.5*weights), rtol=1e-10, atol=0.)
+    np.testing.assert_allclose(products, (traces[a]*traces[b]) @ (.5*weights), rtol=1e-10, atol=0.)
+    print('[PASS] repeated differential readouts and cross products')
+
+
 def main():
+    test_joint_products()
     lib = _load_core()
     assert lib.pwl_abi_version() == 8      # the interface of c_api.h this tree binds
     blas_path = _find_openblas_dll()
@@ -132,6 +183,7 @@ def main():
     print(f"Loaded {os.path.basename(dll_path_used())} cleanly" + (" without MinGW on PATH." if os.name == "nt" else "."))
     print(f"OpenBLAS: {lib.pwl_blas_loaded_path().decode()} (ILP64={lib.pwl_blas_is_ilp64()})")
     assert lib.pwl_blas_is_ilp64() == 1
+    test_increment_integrals(lib)
 
     rng = np.random.default_rng(104729)
 

@@ -1164,7 +1164,8 @@ IncrementMoments increment_moments(const Matrix& flow, double duration, bool squ
         // Exponentials on compact n_dyn x n (bottom 2 rows of gen are 0)
         auto levels = expm_e_top(gen, n_dyn, 1.0, depth, TAYLOR_NORM_LIMIT, false);
         std::vector<double> delta_mean(n_dyn);
-        Matrix second, joined_T, R;
+        Matrix joined;
+        BlasLapack::QRWorkspace scratch;
         constexpr double inv_sqrt2 = 0.7071067811865475244;
 
         for (int32_t lv = depth; lv >= 1; --lv) {
@@ -1176,29 +1177,25 @@ IncrementMoments increment_moments(const Matrix& flow, double duration, bool squ
             }
             if (square_root) {
                 const int32_t mcols = out.factor.cols;
-                second = out.factor; // n x mcols
-                if (n_dyn > 0) {
-                    // second[:n_dyn] += off @ factor
-                    bl.gemm(false, false, n_dyn, mcols, n, 1.0, off.ptr(), n,
-                            out.factor.ptr(), mcols, 1.0, second.ptr(), mcols);
-                }
-                // joined_T has shape (2 * mcols) x n (transpose of [factor, second])
-                joined_T.resize(2 * mcols, n);
-                for (int32_t r = 0; r < n; ++r) {
-                    const double* frow = out.factor.row(r);
-                    const double* srow = second.row(r);
-                    for (int32_t c = 0; c < mcols; ++c) {
-                        joined_T(c, r) = frow[c];
-                        joined_T(mcols + c, r) = srow[c];
-                    }
-                }
-                bl.qr_r(joined_T, R); // R is min(2*mcols, n) x n
-                const int32_t r_rows = std::min(R.rows, n);
-                out.factor.assign_zeros(n, r_rows);
+                // Row-major [F, F + off F] is already column-major [F, F + off F]^T.
+                const int32_t width = 2 * mcols;
+                if (joined.cols != width) joined.resize(n, width);
                 for (int32_t i = 0; i < n; ++i) {
-                    for (int32_t j = 0; j < r_rows; ++j) {
-                        out.factor(i, j) = R(j, i) * inv_sqrt2;
-                    }
+                    std::copy_n(out.factor.row(i), mcols, joined.row(i));
+                    std::copy_n(out.factor.row(i), mcols, joined.row(i) + mcols);
+                }
+                if (n_dyn > 0)
+                    bl.gemm(false, false, n_dyn, mcols, n, 1.0, off.ptr(), n,
+                            out.factor.ptr(), mcols, 1.0, joined.ptr() + mcols, width);
+                if (!bl.qr_col(width, n, joined.ptr(), scratch))
+                    throw PwlException(PWL_ERR_INTERNAL, "QR failed in increment_moments");
+                const int32_t rank_bound = std::min(width, n);
+                if (out.factor.cols != rank_bound) out.factor.resize(n, rank_bound);
+                for (int32_t i = 0; i < n; ++i) {
+                    const int32_t count = std::min(i + 1, rank_bound);
+                    for (int32_t j = 0; j < count; ++j)
+                        out.factor(i, j) = joined(i, j) * inv_sqrt2;
+                    std::fill(out.factor.row(i) + count, out.factor.row(i) + rank_bound, 0.);
                 }
             }
         }
