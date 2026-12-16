@@ -28,11 +28,7 @@ analytic references, tool locations).
 
 ## Documentation
 
-| Document | Content |
-|---|---|
-| `docs/guide.md` | usage by task, with runnable examples (`examples/guide_*.py`, run by `python -B -m tests.integration.test_examples`) |
-| `docs/api.md` | interface specification of `pwlsim` and `pwlx.netlist` (signatures, ranges, returns, exceptions); the public names of the other `pwlx` layers by purpose |
-| `docs/reference.md` | engine reference: algorithms, constants, precision profiles, limits |
+Read [docs/start.md](docs/start.md) first; [docs/README.md](docs/README.md) lists the chapters.
 
 ## Build and install
 
