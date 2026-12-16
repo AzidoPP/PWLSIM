@@ -26,6 +26,14 @@ analytic references, tool locations).
 | `STATUS.md` | open engine items |
 | `CONTRIBUTING.md` | how changes are made and merged |
 
+## Documentation
+
+| Document | Content |
+|---|---|
+| `docs/guide.md` | usage by task, with runnable examples (`examples/guide_*.py`, run by `python -B -m tests.integration.test_examples`) |
+| `docs/api.md` | interface specification: every public name with its signature, parameters, returns and exceptions |
+| `docs/reference.md` | engine reference: algorithms, constants, precision profiles, limits |
+
 ## Build and install
 
 The C++ core is optional (without it the Python backend runs) and is built into the package folder:

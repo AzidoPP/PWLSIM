@@ -7,7 +7,11 @@ import sys
 
 from tests.support.paths import REPO, TMP
 
-SCRIPTS = ("buck_netlist.py", "buck_circuit.py", "buck_small_signal.py", "user_transformer/run.py")
+SCRIPTS = ("buck_netlist.py", "buck_circuit.py", "buck_small_signal.py", "user_transformer/run.py",
+           # the examples of docs/guide.md, in the order of its sections
+           "guide_quickstart.py", "guide_elements.py", "guide_control.py", "guide_runs.py", "guide_results.py",
+           "guide_ac.py", "guide_errors.py", "guide_netlist.py", "guide_analysis.py", "guide_small_signal.py",
+           "guide_library.py", "guide_sweep_stats.py", "guide_performance.py")
 
 
 def main():
