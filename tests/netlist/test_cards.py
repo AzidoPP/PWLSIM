@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .checks import close, run
+from .checks import agree, close, run
 import pwlsim as P
 from pwlsim import get_backend, set_backend
 from pwlx.netlist import ElaborationError, elaborate, parse, simulate
@@ -14,7 +14,8 @@ TAU = 2 * math.pi
 
 
 def both(text, nsamp=64, probe=None):
-    """Results on the C++ and the Python backend; the two agree to 1e-12 of the probe's scale."""
+    """Results on the C++ and the Python backend; the two agree within bars.TOOL_RESOLUTION of the probe's scale
+    (tests/support/bars.py)."""
     out = []
     previous_backend = get_backend()
     try:
@@ -25,7 +26,8 @@ def both(text, nsamp=64, probe=None):
         set_backend(previous_backend)
     if probe:
         (t0, y0), (t1, y1) = out[0].samples(probe), out[1].samples(probe)
-        close(y1, y0, scale=max(1., float(np.max(np.abs(y0)))), tol=1e-11)
+        # two backends: bars.TOOL_RESOLUTION of the probe's scale (tests/support/bars.py)
+        agree(y1, y0, scale=max(1., float(np.max(np.abs(y0)))), what=probe)
     return out
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .checks import bits, close, run
+from .checks import agree, bits, close, run
 import pwlsim as P
 from pwlx.netlist import NetlistSyntaxError, elaborate, evaluate, parse, parse_expression, to_circuit, write
 from pwlx.netlist._engine_access import compiled_matrices
@@ -112,15 +112,18 @@ def random_topologies():
         sa,sb=P.Simulator(c,T,gates),P.Simulator(restored,T,gates)
         for fn in (lambda s:s.transient(T,nsamp=11),lambda s:s.steady_state(nsamp=11,max_iter=50)):
             a,b=fn(sa),fn(sb)
-            bits(a.x0,b.x0)
-            bits(a.x1,b.x1)
+            # a circuit vs its written-and-read copy: bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
+            agree(a.x0,b.x0,what="x0")
+            agree(a.x1,b.x1,what="x1")
+            assert (a.key0,a.key1)==(b.key0,b.key1)
             for key in (a.key0,a.key1):
+                # matrices compiled from identical element data (values read back from their own text): exact
                 for m,n in zip(compiled_matrices(sa,key),compiled_matrices(sb,key)):
                     bits(m,n)
             scale=max(a.rms({e.name+".i":1.}) for e in c.elements if e.kind not in ("K","XF"))
             for node in nodes:
                 for x,y in zip(a.wave(f"v({node})"),b.wave(f"v({node})")):
-                    bits(x,y)
+                    agree(x,y,what=f"v({node})")
                 currents=[]
                 for e in c.elements:
                     if e.kind=="K":

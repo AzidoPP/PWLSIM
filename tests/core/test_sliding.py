@@ -11,7 +11,8 @@ engine locates every event until each state changes by less than bisect_rtol (1e
 bracket, at most four events per period: 10 bisect_rtol per period, 1e-8 of the state scale over the 10 periods.
 A boost with the same control has a state-dependent switching difference (lam rational in the state): its segments
 are integrated numerically (marked numeric) -- both backends agree and the energy balance closes.
-Checks: end states against the reference, the two backends equal (1e-12), energy balance (1e-9), the 'sliding'
+Checks: end states against the reference, the two backends equal (bars.TOOL_RESOLUTION of the scale,
+tests/support/bars.py), energy balance (1e-9), the 'sliding'
 event entries (lam in [0, 1]), Result paths on sliding pieces (integral_wave = integral, split shares add up to the
 span, Fourier dc = avg), the steady state (period-2 attractor, the same on both backends).
 With slope compensation (comparator on i_L plus a sawtooth): a threshold touched once per period is no sliding
@@ -21,6 +22,7 @@ the comparator (the steady state equals the transient's mean).
 usage: python -B -m tests.core.test_sliding"""
 from __future__ import annotations
 
+from tests.support import bars
 from tests.support.numeric import finite_max
 import os
 
@@ -204,7 +206,8 @@ def test_buck_transient():
     xp, xc = out['python'], out['cpp']
     d = max(float(np.max(np.abs(xp[0] - xc[0]))), abs(xp[1] - xc[1]), abs(xp[2] - xc[2]), abs(xp[3] - xc[3]),
             float(np.max(np.abs(xp[4] - xc[4]))) / max(float(np.max(np.abs(xp[4]))), 1e-300))
-    assert d <= 1e-12 * 12.0, (xp, xc)
+    # two backends: bars.TOOL_RESOLUTION of the 12 V scale (tests/support/bars.py)
+    assert d <= bars.TOOL_RESOLUTION * 12.0, (xp, xc)
     print('[PASS] buck with sliding: end state within %.1e of the reference, backends agree (%.1e), 9 segments'
           % (float(np.max(np.abs(out['cpp'][0] - ref) / np.array([I, VIN]))), d))
 
@@ -492,7 +495,8 @@ def test_time_varying_load():
             for tc in inside:                # the segment ends at the corner and the next starts there
                 assert any(e['t_end'] == tc for e in sl) and any(e['t'] == tc for e in sl), (be, name, tc, sl)
             out[be] = (x, [(e['t'], e['t_end']) for e in sl])
-        assert np.max(np.abs(out['python'][0] - out['cpp'][0])) <= 1e-12 * VIN, out
+        # two backends: bars.TOOL_RESOLUTION of the VIN scale (tests/support/bars.py); segment counts exact
+        assert np.max(np.abs(out['python'][0] - out['cpp'][0])) <= bars.TOOL_RESOLUTION * VIN, out
         assert len(out['python'][1]) == len(out['cpp'][1]), out
     print('[PASS] sliding under PWL / sine loads: continues across source corners, ends at the falling edge; within '
           '%.1e of the reference, both backends' % worst)
@@ -531,8 +535,9 @@ def test_lam_definition():
                 assert d <= 1e-12, (name, be, e, ends)
                 worst = finite_max(worst, d)
             count[name, be] = [(e['lam_min'][0], e['lam_max'][0]) for e in sl]
+        # two backends: lam (a share in [0, 1]) within bars.TOOL_RESOLUTION (tests/support/bars.py); counts exact
         assert len(count[name, 'python']) == len(count[name, 'cpp']) and np.allclose(
-            count[name, 'python'], count[name, 'cpp'], rtol=0, atol=1e-12), name
+            count[name, 'python'], count[name, 'cpp'], rtol=0, atol=bars.TOOL_RESOLUTION), name
     print('[PASS] lam = the off share at both ends of every segment (buck, bang-bang, boost), %.1e, both backends'
           % worst)
 
@@ -605,7 +610,8 @@ def test_comparator_delay():
             assert dev <= 10 * float(sim.bisect_rtol) * n_ev, (be, d, x, ref, dev, n_ev)
             worst = finite_max(worst, dev)
             out[be] = x
-        assert np.max(np.abs(out['python'] - out['cpp'])) <= 1e-12 * VIN, out
+        # two backends: bars.TOOL_RESOLUTION of the VIN scale (tests/support/bars.py)
+        assert np.max(np.abs(out['python'] - out['cpp'])) <= bars.TOOL_RESOLUTION * VIN, out
     # beside a sliding converter on the same clock: the delayed comparator's bit writes are scheduled instants inside
     # the other converter's segments, which continue across them; each converter ends where it ends alone
     def pair(be, parts):

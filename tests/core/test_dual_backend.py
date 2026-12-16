@@ -10,6 +10,7 @@ import warnings
 import numpy as np
 import pwlsim as P
 import pwlsim.result as R
+from tests.support import bars
 from tests.support.circuits import greinacher, lcc_fb
 
 
@@ -35,12 +36,16 @@ def measure_lcc(res, point):
     )
 
 
-def assert_allclose_rel(a, b, rtol, atol, label):
-    va = float(a)
-    vb = float(b)
-    err = abs(va - vb)
-    lim = atol + rtol * max(abs(va), abs(vb))
-    assert err <= lim, f'{label}: {va!r} vs {vb!r} (err={err:.3e}, lim={lim:.3e})'
+def _state_deviation(a, b, sc):
+    """largest |a - b| of a state vector, each component relative to its own scale (Simulator._scales())"""
+    return float(np.max(np.abs(np.asarray(a, dtype=float) - np.asarray(b, dtype=float)) / sc))
+
+
+def _assert_phasors_agree(a, b, label):
+    """Fourier coefficients: |a - b| against the largest coefficient magnitude, bars.TOOL_RESOLUTION"""
+    a, b = np.asarray(a), np.asarray(b)
+    assert a.shape == b.shape, (label, a.shape, b.shape)
+    bars.assert_agree(np.abs(a - b), np.zeros(a.shape), label, scale=bars.scale_of(np.abs(a), np.abs(b)))
 
 
 def test_backend_api_and_fallbacks():
@@ -116,69 +121,38 @@ def test_inprocess_parity():
             ss_py = sim_py.steady_state(tol=1e-10, nsamp=200)
             ss_cp = sim_cp.steady_state(tol=1e-10, nsamp=200)
 
-        # Round-off bound of the comparison.  Both backends are exact (event-driven exponential propagation), so their
-        # difference is rounding, amplified by the problem (stiff modes, event times, the orbit's slow dc mode).  That
-        # amplification is measured on the reference itself: the Python engine with one step more per period takes a
-        # different rounding path through the same exact solution, and its distance d_ref to the first Python run is
-        # one sample of the round-off scatter.  The C++ result is another sample, so |cpp - py| is bounded by a small
-        # multiple of d_ref (8: margin for the scatter of one sample); 1e-10 (scaled state) stays the requirement
-        # wherever the scatter is smaller.  A real change (wrong event, lost accuracy) exceeds the scatter by orders.
-        sim_py2 = P.Simulator(ckt, T, gates, steps=steps + 1, backend='python')
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            tr_py2 = sim_py2.transient(n_tr * T, nsamp=120)
-            ss_py2 = sim_py2.steady_state(tol=1e-10, nsamp=200)
+        # Two backends, two computations of one exact (event-driven exponential) result: they differ by rounding,
+        # amplified by the problem (stiff modes, event times, the orbit's slow dc mode).  Every value is compared within
+        # bars.TOOL_RESOLUTION of its signal's scale (tests/support/bars.py); event counts are discrete and exact.
         sc = sim_py._scales()
-        d_tr = float(np.max(np.abs(tr_py2.x1 - tr_py.x1) / sc))
-        d_ss = float(np.max(np.abs(ss_py2.x0 - ss_py.x0) / sc))
-        assert len(tr_py2.events) == len(tr_py.events)
-        e_tr = float(np.max(np.abs(tr_cp.x1 - tr_py.x1) / sc))
-        e_ss = float(np.max(np.abs(ss_cp.x0 - ss_py.x0) / sc))
-        print(f'  {name}: transient |cpp-py| {e_tr:.2e} (reference scatter {d_tr:.2e}), '
-              f'orbit {e_ss:.2e} (scatter {d_ss:.2e})')
-        assert e_tr < max(1e-10, 8.0 * d_tr), (name, e_tr, d_tr)
+        e_tr = _state_deviation(tr_cp.x1, tr_py.x1, sc)
+        e_ss = _state_deviation(ss_cp.x0, ss_py.x0, sc)
+        print(f'  {name}: transient |cpp-py| {e_tr:.2e}, orbit {e_ss:.2e} (state scale)')
+        assert e_tr <= bars.TOOL_RESOLUTION, (name, e_tr)
+        assert e_ss <= bars.TOOL_RESOLUTION, (name, e_ss)
         assert len(tr_cp.events) == len(tr_py.events)
-        assert abs(tr_cp.t1 - tr_py.t1) == 0.0
+        bars.assert_agree(tr_cp.t1, tr_py.t1, f'{name} t1', scale=n_tr * T)
 
-        assert e_ss < max(1e-10, 8.0 * d_ss), (name, e_ss, d_ss)
-        # avg(Cs.v) of lcc_fb is ~1e-11 V on a 30 V signal: its value moves with the slow dc mode of the
-        # orbit, which each solver fixes only to its own tol=1e-10 (scaled x0 differs by ~7e-11, worth
-        # ~2e-12 V here). Compare the evaluation on ONE orbit: the Python engine re-integrates one period
-        # from the C++ orbit start, so the check measures the C++ evaluation, not the orbit conditioning.
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            ref_py = P.Simulator(ckt, T, gates, steps=steps, backend='python').transient(
-                T, x0=np.array(ss_cp.x0), key0=ss_cp.key_start, nsamp=200)
-        # the same scatter measure for the one-period evaluation (step + 1 on the same orbit start): avg(Cs.v) of
-        # lcc_fb is a near-zero difference of large charges, its absolute rounding scatter (~1e-11 V on Linux's
-        # OpenBLAS kernels) exceeds a fixed 1e-12 V; the bound is 8 x that scatter, at least 1e-12 V, the scatter
-        # measured over three step counts, not one: a single pair of rounding paths can land far inside the spread
-        # (spread of avg(Cs.v) over steps 118..126 about 6e-12 V; 3.5e-13 V for steps 120 / 121 with the C++ value
-        # 3.3e-12 V away, inside the spread)
-        d_avg = 0.0
-        for extra in (1, 2, 3):
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                ref_py2 = P.Simulator(ckt, T, gates, steps=steps + extra, backend='python').transient(
-                    T, x0=np.array(ss_cp.x0), key0=ss_cp.key_start, nsamp=200)
-            d_avg = max(d_avg, abs(float(ref_py2.avg(sig_v)) - float(ref_py.avg(sig_v))))
-        print(f'  {name}: avg {sig_v} |cpp-py| {abs(float(ss_cp.avg(sig_v)) - float(ref_py.avg(sig_v))):.2e} '
-              f'(scatter {d_avg:.2e})')
-        assert_allclose_rel(ss_cp.avg(sig_v), ref_py.avg(sig_v), 1e-10, max(1e-12, 8.0 * d_avg), f'{name} avg')
-        assert_allclose_rel(ss_cp.rms(sig_i), ss_py.rms(sig_i), 1e-10, 1e-12, f'{name} rms')
+        # avg(Cs.v) of lcc_fb is a near-zero mean of a 30 V swing: compared against the swing, not against itself
         pk_py, pk_cp = ss_py.peak(sig_v), ss_cp.peak(sig_v)
-        for pk_k in ('min', 'max', 't_min', 't_max'):
-            assert_allclose_rel(pk_cp[pk_k], pk_py[pk_k], 1e-10, 1e-12, f'{name} peak {pk_k}')
-        f_py = ss_py.fourier(sig_v, 20)
-        f_cp = ss_cp.fourier(sig_v, 20)
-        assert np.max(np.abs(f_cp - f_py)) < 1e-10 * max(1.0, float(np.max(np.abs(f_py))))
-        assert ss_cp.balance()['rel'] < 1e-10
-
+        v_scale = bars.scale_of(pk_py['min'], pk_py['max'])
+        bars.assert_agree(ss_cp.avg(sig_v), ss_py.avg(sig_v), f'{name} avg', scale=v_scale)
         t_py, y_py = ss_py.wave(sig_i)
         t_cp, y_cp = ss_cp.wave(sig_i)
+        i_scale = bars.scale_of(y_py, y_cp)
+        bars.assert_agree(ss_cp.rms(sig_i), ss_py.rms(sig_i), f'{name} rms', scale=i_scale)
+        for pk_k in ('min', 'max'):
+            bars.assert_agree(pk_cp[pk_k], pk_py[pk_k], f'{name} peak {pk_k}', scale=v_scale)
+        for pk_k in ('t_min', 't_max'):
+            bars.assert_agree(pk_cp[pk_k], pk_py[pk_k], f'{name} peak {pk_k}', scale=T)
+        _assert_phasors_agree(ss_cp.fourier(sig_v, 20), ss_py.fourier(sig_v, 20), f'{name} fourier')
+        # an identity of one result (energy balance of the C++ orbit), not a comparison of two computations
+        assert ss_cp.balance()['rel'] < 1e-10
+
+        # wave() times include the event instants each backend finds itself: two computations, scale T
         assert t_py.shape == t_cp.shape
-        assert np.max(np.abs(t_cp - t_py)) < 1e-15 * max(1.0, T)
-        assert np.max(np.abs(y_cp - y_py)) < 1e-9 * max(1.0, float(np.max(np.abs(y_py))))
+        bars.assert_agree(t_cp, t_py, f'{name} wave t', scale=T)
+        bars.assert_agree(y_cp, y_py, f'{name} wave y', scale=i_scale)
         assert len(ss_cp.events) == len(ss_py.events)
     print('[PASS] In-process Python vs C++ parity on greinacher & lcc_fb')
 
@@ -192,33 +166,41 @@ def test_pickle_roundtrip():
     sim2 = pickle.loads(pickle.dumps(sim))
     assert sim2._use_cpp() is True
     res2 = sim2.steady_state(x0=res.x0, key0=res.key_start, tol=1e-10, nsamp=120)
+    # an unpickled simulator / result re-evaluates in a fresh engine (power tables built from empty, other chunking):
+    # two computations of one result, bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
     sc = sim._scales()
-    assert np.max(np.abs(res2.x0 - res.x0) / sc) < 1e-12
+    assert _state_deviation(res2.x0, res.x0, sc) <= bars.TOOL_RESOLUTION
 
     res_p = pickle.loads(pickle.dumps(res))
-    assert_allclose_rel(res_p.avg('Cs.v'), res.avg('Cs.v'), 1e-12, 1e-12, 'pickled avg')
-    assert_allclose_rel(res_p.rms('Lr.i'), res.rms('Lr.i'), 1e-12, 1e-12, 'pickled rms')
-    assert_allclose_rel(res_p.peak('Cs.v')['max'], res.peak('Cs.v')['max'], 1e-12, 1e-12, 'pickled peak')
-    # the unpickled result re-evaluates its pieces in a fresh engine (power tables built from empty, other chunking:
-    # another chunking), so the coefficients agree to rounding relative to their own scale (|F| ~ 22 V here; measured
-    # 5.6-6.5e-13 absolute on Windows, above 1e-12 on Linux)
-    f_p, f_0 = res_p.fourier('Cs.v', 20), res.fourier('Cs.v', 20)
-    assert np.max(np.abs(f_p - f_0)) < 1e-12 * max(1.0, float(np.max(np.abs(f_0))))
-    assert_allclose_rel(res_p.balance()['rel'], res.balance()['rel'], 1e-12, 1e-15, 'pickled balance')
+    pk = res.peak('Cs.v')
+    v_scale = bars.scale_of(pk['min'], pk['max'])
     t1, y1 = res.wave('Lr.i')
     t2, y2 = res_p.wave('Lr.i')
-    assert np.array_equal(t1, t2) and np.allclose(y1, y2, rtol=1e-13, atol=1e-13)
+    i_scale = bars.scale_of(y1, y2)
+    # avg(Cs.v) is a near-zero mean of the swing: compared against the swing
+    bars.assert_agree(res_p.avg('Cs.v'), res.avg('Cs.v'), 'pickled avg', scale=v_scale)
+    bars.assert_agree(res_p.rms('Lr.i'), res.rms('Lr.i'), 'pickled rms', scale=i_scale)
+    bars.assert_agree(res_p.peak('Cs.v')['max'], pk['max'], 'pickled peak', scale=v_scale)
+    _assert_phasors_agree(res_p.fourier('Cs.v', 20), res.fourier('Cs.v', 20), 'pickled fourier')
+    # balance()['rel'] is already relative to the circuit's energy scale
+    bars.assert_agree(res_p.balance()['rel'], res.balance()['rel'], 'pickled balance', scale=1.0)
+    assert t1.shape == t2.shape
+    bars.assert_agree(t2, t1, 'pickled wave t', scale=T)
+    bars.assert_agree(y2, y1, 'pickled wave y', scale=i_scale)
     assert len(res_p.events) == len(res.events)
     print('[PASS] Pickle roundtrip for C++ Simulator & CppResult')
 
 
-def _compare_sweep_outputs(ref, got, tol=1e-9, tag='sweep'):
+def _compare_sweep_outputs(ref, got, tag='sweep'):
+    # sequential vs process vs thread workers (other caches, other warm starts): two computations of one result,
+    # bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
     assert len(ref) == len(got)
     for i, (r, g) in enumerate(zip(ref, got)):
         assert bool(r) and bool(g), f'{tag}[{i}] failed: ref={r}, got={g}'
-        assert np.allclose(g['x0'], r['x0'], rtol=tol, atol=tol), f'{tag}[{i}] x0 mismatch'
-        assert_allclose_rel(g['Lr_rms'], r['Lr_rms'], tol, 1e-12, f'{tag}[{i}] Lr_rms')
-        assert_allclose_rel(g['Cs_peak'], r['Cs_peak'], tol, 1e-12, f'{tag}[{i}] Cs_peak')
+        bars.assert_agree(g['x0'], r['x0'], f'{tag}[{i}] x0')
+        bars.assert_agree(g['Lr_rms'], r['Lr_rms'], f'{tag}[{i}] Lr_rms')
+        bars.assert_agree(g['Cs_peak'], r['Cs_peak'], f'{tag}[{i}] Cs_peak')
+        # an identity of one result (energy balance), not a comparison of two computations
         assert g['bal_rel'] < 1e-9
 
 

@@ -1,6 +1,5 @@
-"""Verify Layer 1 C++ (mna + config) in pwlsim_core.dll against Python pwlsim (one BLAS thread: the 1e-12 agreement
-of the output rows Y is the agreement of one summation order; a multi-threaded BLAS reorders the sums and moves Y
-beyond it, whatever PYTHONHASHSEED is: seeds 0 .. 9 pass with one thread)."""
+"""Verify Layer 1 C++ (mna + config) in pwlsim_core.dll against Python pwlsim: the configurations' matrices agree within
+bars.TOOL_RESOLUTION of their scale (tests/support/bars.py)."""
 from __future__ import annotations
 
 import ctypes
@@ -18,6 +17,7 @@ import pwlsim as P
 from pwlsim import _cpp_backend as cb
 from pwlsim.errors import SingularConfigError
 from pwlsim.kernels import project_propagator
+from tests.support import bars
 from tests.support.circuits import greinacher, lcc_fb
 
 
@@ -118,12 +118,14 @@ def _verify_sim_configs(lib, name, sim, keys, triggers=()):
                 continue
             assert rc == 0, f"{name} key={key}: unexpected C++ error rc={rc}: {msg}"
 
+            # C++ vs Python configuration, two computations: bars.TOOL_RESOLUTION of the matrix's scale
+            # (tests/support/bars.py)
             rel_M = la.norm(cpp["M_top"] - alg_py.M[:n, :]) / max(1.0, la.norm(alg_py.M[:n, :]))
-            assert rel_M < 1e-12, f"{name} key={key}: M_top rel={rel_M}"
+            assert rel_M < bars.TOOL_RESOLUTION, f"{name} key={key}: M_top rel={rel_M}"
             rel_Y = la.norm(cpp["Y"] - alg_py.Y) / max(1.0, la.norm(alg_py.Y))
-            assert rel_Y < 1e-12, f"{name} key={key}: Y rel={rel_Y}"
+            assert rel_Y < bars.TOOL_RESOLUTION, f"{name} key={key}: Y rel={rel_Y}"
             rel_C = la.norm(cpp["Cev"] - alg_py.Cev) / max(1.0, la.norm(alg_py.Cev))
-            assert rel_C < 1e-12, f"{name} key={key}: Cev rel={rel_C}"
+            assert rel_C < bars.TOOL_RESOLUTION, f"{name} key={key}: Cev rel={rel_C}"
 
             if alg_py.cons_x is not None:
                 assert cpp["n_cons"] == alg_py.cons_x.shape[0]
@@ -132,14 +134,14 @@ def _verify_sim_configs(lib, name, sim, keys, triggers=()):
                 P_py = alg_py.cons_P @ alg_py.cons_x
                 P_cpp = cpp["cons_P"] @ cpp["cons_x"]
                 rel_proj = la.norm(P_cpp - P_py) / max(1.0, la.norm(P_py))
-                assert rel_proj < 1e-12, f"{name} key={key}: cons projector rel={rel_proj}"
+                assert rel_proj < bars.TOOL_RESOLUTION, f"{name} key={key}: cons projector rel={rel_proj}"
                 I_r = cpp["cons_x"] @ cpp["cons_P"]
                 assert la.norm(I_r - np.eye(cpp["n_cons"])) < 1e-12
             else:
                 assert cpp["n_cons"] == 0
 
             rel_h = abs(cpp["h"] - dyn_py.h) / max(1e-30, dyn_py.h)
-            assert rel_h < 1e-10, f"{name}: h mismatch {cpp['h']} vs {dyn_py.h}"
+            assert rel_h < bars.TOOL_RESOLUTION, f"{name}: h mismatch {cpp['h']} vs {dyn_py.h}"
             assert abs(cpp["L"] - dyn_py.L) <= 1, f"{name}: L mismatch {cpp['L']} vs {dyn_py.L}"
             mh_norm = float(np.linalg.norm(alg_py.M * cpp["h"], 1))
             exp_tol = max(1e-12, 1e-15 * mh_norm)
@@ -149,7 +151,8 @@ def _verify_sim_configs(lib, name, sim, keys, triggers=()):
             rel_E_sc = la.norm(cpp["E0_top"] - E_ref) / max(1.0, la.norm(E_ref))
             assert rel_E_sc < exp_tol, f"{name} key={key}: E0_top vs scipy rel={rel_E_sc}"
             rel_E0 = la.norm(cpp["E0_top"] - dyn_py.E[0, :n, :]) / max(1.0, la.norm(dyn_py.E[0, :n, :]))
-            assert rel_E0 < max(exp_tol, 10.0 * rel_h), f"{name} key={key}: E0_top rel={rel_E0}"
+            # C++ vs Python level table: bars.TOOL_RESOLUTION (tests/support/bars.py), or the base steps' own deviation
+            assert rel_E0 < max(bars.TOOL_RESOLUTION, 10.0 * rel_h), f"{name} key={key}: E0_top rel={rel_E0}"
             aug = np.zeros((2 * N, 2 * N), dtype=np.float64)
             aug[:N, :N] = alg_py.M
             aug[:N, N:] = np.eye(N)
@@ -246,7 +249,8 @@ def main():
     rc, msg, cpp2 = _cpp_lookup(lib, e2, keys_l[1], sim2.net.n, sim2.net.N, sim2.net.n_out)
     assert rc == 0, msg
     alg2_py = sim2._alg(keys_l[1])
-    assert la.norm(cpp2["M_top"] - alg2_py.M[: sim2.net.n, :]) / la.norm(alg2_py.M[: sim2.net.n, :]) < 1e-12
+    # C++ vs Python: bars.TOOL_RESOLUTION of the matrix's scale (tests/support/bars.py)
+    assert la.norm(cpp2["M_top"] - alg2_py.M[: sim2.net.n, :]) / la.norm(alg2_py.M[: sim2.net.n, :]) < bars.TOOL_RESOLUTION
     lib.pwl_engine_destroy(e2)
     lib.pwl_engine_destroy(e1)
     print("[PASS] g_fingerprint factor preservation across C/L sweep")

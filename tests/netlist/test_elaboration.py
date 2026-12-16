@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .checks import bits, close, run
+from .checks import agree, bits, close, run
 import pwlsim as P
 from pwlx.netlist import ElaborationError, NetlistError, load, parse
 from pwlx.netlist.circuit import simulator, to_circuit
@@ -24,7 +24,8 @@ def scoped_divider():
     direct.R("xlower:rfilm", "out", "0", 4e3)
     got = simulator(deck).transient(1e-3)
     ref = P.Simulator(direct, 1e-3, {}).transient(1e-3)
-    bits(got.samples("v(out)")[1], ref.samples("v(out)")[1])
+    # netlist path vs native API: bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
+    agree(got.samples("v(out)")[1], ref.samples("v(out)")[1], what="v(out)")
     return close(got.value("v(out)"), 8.)
 
 

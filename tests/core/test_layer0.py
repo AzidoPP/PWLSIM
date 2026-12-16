@@ -19,6 +19,7 @@ import scipy.linalg as la
 
 from pwlsim import kernels as pk
 from pwlsim import config as pcfg
+from tests.support import bars
 
 
 def _find_openblas_dll() -> str:
@@ -278,10 +279,11 @@ def main():
     bf_py = pk.balanced_flow(M_stiff)
     _act_py, _scl_py, flow_py = pk.increment_flow(M_stiff, init, bf_py)
     mean_py, fac_py = pk.increment_moments(flow_py, dur, square_root=True)
-    assert la.norm(mean_cpp - mean_py) / max(1.0, la.norm(mean_py)) < 1e-13
+    # C++ vs Python kernels, two computations: bars.TOOL_RESOLUTION of the result's scale (tests/support/bars.py)
+    assert la.norm(mean_cpp - mean_py) / max(1.0, la.norm(mean_py)) < bars.TOOL_RESOLUTION
     W_cpp = fac_cpp @ fac_cpp.T
     W_py = fac_py @ fac_py.T
-    assert la.norm(W_cpp - W_py) / max(1e-30, la.norm(W_py)) < 1e-12
+    assert la.norm(W_cpp - W_py) / max(1e-30, la.norm(W_py)) < bars.TOOL_RESOLUTION
     print("[PASS] balanced_flow + increment_flow + increment_moments")
 
     # Quad-precision __float128 vs Python Decimal refined_increment_mean

@@ -36,7 +36,24 @@ def close(value, reference, scale=None, tol=1e-12):
     return err
 
 
+def agree(a, b, scale=None, what="two computations"):
+    """Two computations of one result (netlist path vs native API, a circuit vs its written-and-read copy) agree within
+    bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py); returns the deviation."""
+    import numpy as np
+    from tests.support import bars
+    x, y = np.asarray(a), np.asarray(b)
+    assert x.shape == y.shape, (x.shape, y.shape)
+    if np.iscomplexobj(x) or np.iscomplexobj(y):
+        # phasors: the distance |a - b| against the largest magnitude
+        if scale is None:
+            scale = bars.scale_of(np.abs(x), np.abs(y))
+        return bars.assert_agree(np.abs(x - y), np.zeros(x.shape), what, scale=scale)
+    return bars.assert_agree(x, y, what, scale=scale)
+
+
 def bits(a, b):
+    """Exact equality, for data that is the same by construction (values read back from their own text, matrices
+    compiled from identical element data, closed forms that are exact in binary64)."""
     import numpy as np
     x, y = np.asarray(a), np.asarray(b)
     assert x.shape == y.shape and x.dtype == y.dtype, (x.shape, y.shape, x.dtype, y.dtype)

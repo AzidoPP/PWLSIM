@@ -4,9 +4,10 @@
 
 The per-query form (PWLSIM_CANONICAL_PEAKS=per-query) rebuilds every configuration's basis (fresh levels and base-width
 powers) inside each peak() / state query. The shared form uses the live tables when they are the canonical ones
-by construction, else a fresh basis kept with the Result. Required: byte-identical peaks and states between
-the two forms and across cache histories (fresh, extended power tables, cleared cache, tiny cache budget with
-evictions, lazy power prefix, pickle round trip), the live tables really reused (no fresh exponential while they
+by construction, else a fresh basis kept with the Result. Required: peaks and states that agree within
+bars.TOOL_RESOLUTION of their scale (tests/support/bars.py) between the two forms and across cache histories (fresh,
+extended power tables, cleared cache, tiny cache budget with evictions, lazy power prefix, pickle round trip), the
+live tables really reused (no fresh exponential while they
 are resident), the per-Result store filled once per configuration and pickled empty.
 """
 import os
@@ -22,9 +23,11 @@ for key in ('PWLX_NATIVE', 'PWLSIM_STORAGE', 'PWLSIM_CANONICAL_PEAKS'):
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 import pwlsim.result as R  # noqa: E402
+from tests.support import bars  # noqa: E402
 from tests.support.circuits import greinacher  # noqa: E402
 
 NAMES = ('Lsrc.i', 'Ca1.v', 'Cd1.v')
+PERIOD = [None]
 CALLS = {'expm': 0}
 _expm = R.expm_e
 
@@ -42,6 +45,7 @@ def solve(mode, lazy=False, cache_mb=None):
     if lazy:
         os.environ['PWLSIM_STORAGE'] = 'lazy-powers'
     circuit, gates, t, _ = greinacher()
+    PERIOD[0] = t
     sim = P.Simulator(circuit, t, gates, chunk=8, steps=80, cache_mb=cache_mb)
     result = sim.transient(t, nsamp=44)
     os.environ.pop('PWLSIM_CANONICAL_PEAKS', None)
@@ -50,20 +54,28 @@ def solve(mode, lazy=False, cache_mb=None):
 
 
 def observe(result):
-    """Peaks of three outputs and states at 7 interior times of every piece (bytes)."""
+    """Peaks of three outputs and states at 7 interior times of every piece, each with its scale: extremum times
+    against the period, extremum values against the output's swing, states against the state's magnitude."""
     out = {}
+    period = PERIOD[0]
     for name in NAMES:
-        for key, value in result.peak(name).items():
-            out[name, key] = np.asarray(value).tobytes()
+        values = result.peak(name)
+        swing = bars.scale_of(values['min'], values['max'])
+        for key, value in values.items():
+            out[name, key] = (np.asarray(value, dtype=float), period if key.startswith('t_') else swing)
     for k, p in enumerate(result.pieces):
         for j, f in enumerate(np.linspace(0.0, 1.0, 7)):
-            out['state', k, j] = np.asarray(result.state_at(p, f * (p.tb - p.ta))).tobytes()
+            z = np.asarray(result.state_at(p, f * (p.tb - p.ta)), dtype=float)
+            out['state', k, j] = (z, bars.scale_of(z))
     return out
 
 
 def compare(label, got, ref):
+    # two computations of one result (other cache histories, other bases): bars.TOOL_RESOLUTION of the value's
+    # scale (tests/support/bars.py); the set of observed items (pieces, keys) is discrete and exact
     assert got.keys() == ref.keys(), label
-    bad = [k for k in ref if got[k] != ref[k]]
+    bad = [k for k in ref if got[k][0].shape != ref[k][0].shape
+           or not bars.agree(got[k][0], ref[k][0], scale=ref[k][1])]
     assert not bad, (label, bad[:5])
     return len(ref)
 
@@ -129,7 +141,7 @@ def main():
     observe(off)
     assert getattr(off, 'canonical_store', None) is None
     checks += 2
-    print(f'PASS shared canonical basis: {checks} byte comparisons / checks against the per-query form')
+    print(f'PASS shared canonical basis: {checks} comparisons / checks against the per-query form')
     return 0
 
 

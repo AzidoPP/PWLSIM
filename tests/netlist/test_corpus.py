@@ -3,7 +3,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .checks import bits, close, run
+from tests.support import bars
+from .checks import agree, close, run
 from .corpus_reference import reference_cases
 import pwlsim as P
 from pwlx.netlist import elaborate, load, simulate
@@ -17,8 +18,9 @@ def compare(name, case):
     s = case.probe
     if case.kind == "ac":
         ref = P.ac_analysis(case.circuit, case.frequency, drive=case.drive)
-        bits(actual.f, ref.f)
-        bits(actual.value(s), ref.value(s))
+        # netlist path vs native API: bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
+        agree(actual.f, ref.f, what="frequencies")
+        agree(actual.value(s), ref.value(s), what=s)
         return close(actual.value(s), case.expected)
     direct = P.Simulator(case.circuit, case.period, case.gates)
     if case.segments:
@@ -32,9 +34,11 @@ def compare(name, case):
         refs = [direct.transient(case.stop,nsamp=32)]
     rs = case.ref_probe or s
     tt, yy = actual.samples(s)
-    bits(tt, np.concatenate([r.samples(rs)[0] for r in refs]))
-    bits(yy, np.concatenate([r.samples(rs)[1] for r in refs]))
-    bits(actual.value(s, "end"), refs[-1].value(rs, "end"))
+    # netlist path vs native API: bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
+    ry = np.concatenate([r.samples(rs)[1] for r in refs])
+    agree(tt, np.concatenate([r.samples(rs)[0] for r in refs]), what="sample times")
+    agree(yy, ry, what=s)
+    agree(actual.value(s, "end"), refs[-1].value(rs, "end"), scale=bars.scale_of(yy, ry), what=s+" end")
     if case.metric == "avg":
         value = actual.avg(s)
     else:

@@ -12,6 +12,7 @@ import scipy.linalg as la
 
 import pwlsim as P
 from pwlsim import _cpp_backend as cb
+from tests.support import bars
 from tests.support.circuits import greinacher, lcc_fb
 
 
@@ -323,9 +324,11 @@ def main():
     try:
         res_o, x0_o, _, info_o = _run_steady_state(lib, eng_org, sim_org, nsamp=120, origin_mode=0, orbit_any=1)
         try:
-            assert info_o["origin"] != 0.0 and abs(info_o["origin"] - py_org.info["origin"]) < 1e-12
+            # C++ vs Python instants, two computations: bars.TOOL_RESOLUTION of the period (tests/support/bars.py)
+            assert info_o["origin"] != 0.0
+            bars.assert_agree(info_o["origin"], py_org.info["origin"], 'origin', scale=T_org)
             assert len(info_o["pending"]) == 1 and tuple(info_o["pending"][0][1:]) == ("g", 0)
-            assert abs(info_o["pending"][0][0] - py_org.info["pending"][0][0]) < 1e-13
+            bars.assert_agree(info_o["pending"][0][0], py_org.info["pending"][0][0], 'pending time', scale=T_org)
             sc = sim_org._scales()[:sim_org.net.n]
             assert np.max(np.abs(x0_o - py_org.x0) / sc) < 1e-9
             _check_balance_and_avg(lib, res_o, sim_org, py_org, ["L.i", "S.i"], "origin_auto")

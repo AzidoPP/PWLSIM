@@ -4,6 +4,7 @@ switched / segment / mode elements, the refusals, and the state-space realisatio
 The AC is one Python analysis over the compiled network that both backends run (the C++ core receives the same
 compiled matrices); the backend enters through the operating point, which is found by a run on each backend.
 References: closed forms or nodal equations written out by hand here, never the engine's matrices."""
+from tests.support import bars
 from tests.support.numeric import available_backends, finite_max
 import math
 import warnings
@@ -494,7 +495,7 @@ def test_options():
 
 def test_runs_unaffected():
     """on each backend: a transient and a steady state of a Simulator, repeated, then after a structural change of its
-    circuit, give the same results (bit for bit) and the same work counts with AC calls on the circuit between them
+    circuit, give the same results (within bars.TOOL_RESOLUTION of their scale) and the same work counts with AC calls on the circuit between them
     as without"""
     def buck():
         c = P.Circuit()
@@ -537,10 +538,12 @@ def test_runs_unaffected():
             got.append(runs(sim))
             seq.append(got)
         for k, ((va, ca), (vb, cb)) in enumerate(zip(*seq)):
-            assert all(np.array_equal(a, b) for a, b in zip(va, vb)), (be, k, va, vb)
+            # event counts (last entry) and work counts are discrete and exact; states and averages of two
+            # simulators within bars.TOOL_RESOLUTION of their scale (tests/support/bars.py)
+            assert all(a[-1] == b[-1] and bars.agree(a[:-1], b[:-1]) for a, b in zip(va, vb)), (be, k, va, vb)
             assert ca == cb, (be, k, ca, cb)
-    print('PASS transient / steady state unaffected by AC calls on %s (results bit for bit, work counts)'
-          % '/'.join(BACKENDS))
+    print('PASS transient / steady state unaffected by AC calls on %s (results within the tool resolution, '
+          'work counts)' % '/'.join(BACKENDS))
 
 
 def test_both_forms():

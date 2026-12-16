@@ -29,6 +29,7 @@ the closed-form 2 x 2 Jacobian of the sampled PI buck (pwlx.control tests), trut
 usage: python -B -m tests.core.test_discrete"""
 from __future__ import annotations
 
+from tests.support import bars
 from tests.support.numeric import finite_max
 import math
 import os
@@ -914,7 +915,8 @@ def main():
         instant_rules(be)
         logic_only(be)
     Jp, Jc = results['python'][1], results['cpp'][1]
-    e = _check('both', 'dual backend jacobian', Jc, Jp, rtol=1e-11)
+    # two backends: bars.TOOL_RESOLUTION of the monodromy's largest entry (tests/support/bars.py)
+    e = _check('both', 'dual backend jacobian', Jc, Jp, rtol=bars.TOOL_RESOLUTION)
     print('[PASS] dual backend: sampled PI monodromy agrees (%.1e)' % e)
     print('ALL DISCRETE TESTS PASSED.')
 

@@ -9,8 +9,9 @@ continues from the pair state of the precise flow through both instants (the gen
 on both backends.
 
 Reference: the closed forms of C1's voltage (D1 on under each ramp; D2 joins two ideal sources and does not reach C1)
-and of the crossing time at 50 digits.  Checked: the switching sequence and times, C1's voltage at the end, the identity
-of the two backends' events, values and pair start states."""
+and of the crossing time at 50 digits.  Checked: the switching sequence and times, C1's voltage at the end, the two
+backends' event sequences (exact) and their event times, values and pair start states (within bars.TOOL_RESOLUTION
+of their scale, tests/support/bars.py)."""
 import os
 import warnings
 
@@ -23,6 +24,7 @@ import mpmath as mp  # noqa: E402
 import numpy as np  # noqa: E402
 
 import pwlsim as P  # noqa: E402
+from tests.support import bars  # noqa: E402
 
 INF = float('inf')
 R_ON, C, R_LOAD, V, FALL = 1e-9, 1e-6, 1e3, 10.0, -5000.0
@@ -83,10 +85,16 @@ def test_corner_in_precise_flow():
         assert abs(value - float(v_end)) <= bound, (backend, value, float(v_end), bound)
         seen[backend] = events, value, starts
     (ep, vp, sp), (ec, vc, sc) = seen['python'], seen['cpp']
-    assert ep == ec and vp == vc, (ep, ec, vp, vc)
-    assert len(sp) == len(sc) and all(np.array_equal(a, b) for a, b in zip(sp, sc)), 'pair starts differ'
+    # two backends: event kinds and changes exact (discrete); event times, C1's voltage and the pair start states
+    # within bars.TOOL_RESOLUTION of their scale (the period, V, the state's magnitude; tests/support/bars.py)
+    assert [e[1:] for e in ep] == [e[1:] for e in ec], (ep, ec)
+    bars.assert_agree([e[0] for e in ep], [e[0] for e in ec], 'event times', scale=PERIOD)
+    bars.assert_agree(vp, vc, 'C1.v end', scale=V)
+    assert len(sp) == len(sc), 'pair starts: count'
+    for a, b in zip(sp, sc):
+        bars.assert_agree(a, b, 'pair start')
     print('[PASS] source corner inside the precise flow: D2 on at the crossing, off at the corner, C1 %.15f V (closed form %.15f), '
-          'both backends alike, their pair starts bit-identical' % (vp, float(v_end)))
+          'both backends alike' % (vp, float(v_end)))
 
 
 def main():

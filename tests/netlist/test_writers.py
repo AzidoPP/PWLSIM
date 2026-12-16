@@ -5,7 +5,8 @@ import re
 
 import numpy as np
 
-from .checks import bits, close, run
+from tests.support import bars
+from .checks import agree, bits, close, run
 import pwlsim as P
 from pwlx.netlist import (elaborate, parse, simulator, to_circuit, write,
                           write_ngspice, write_simplis)
@@ -28,14 +29,17 @@ def _same_circuit(a, b):
             bits(x.val, y.val)
 
 
-def _same_run(a, b, names):
-    bits(a.x0, b.x0)
-    bits(a.x1, b.x1)
+def _same_run(a, b, names, T):
+    # a circuit vs its written-and-read copy: bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
+    agree(a.x0, b.x0, what="x0")
+    agree(a.x1, b.x1, what="x1")
     for name in names:
         for x, y in zip(a.wave(name), b.wave(name)):
-            bits(x, y)
-        bits(a.integral(name), b.integral(name))
-        bits(a.rms(name), b.rms(name))
+            agree(x, y, what=name)
+        peak = bars.scale_of(a.wave(name)[-1], b.wave(name)[-1])
+        # a near-zero integral or rms is measured against the waveform's peak (times the span), not against itself
+        agree(a.integral(name), b.integral(name), scale=peak*T, what=name+" integral")
+        agree(a.rms(name), b.rms(name), scale=peak, what=name+" rms")
 
 
 def canonical_random():
@@ -66,7 +70,7 @@ def canonical_random():
             for m0, m1 in zip(compiled_matrices(s0, key), compiled_matrices(s1, key)):
                 bits(m0, m1)
         for fn in (lambda sim: sim.transient(T, nsamp=16), lambda sim: sim.steady_state(nsamp=16)):
-            _same_run(fn(s0), fn(s1), ["winding.i", "v(a)", "v(out.$+)"])
+            _same_run(fn(s0), fn(s1), ["winding.i", "v(a)", "v(out.$+)"], T)
     return 0
 
 

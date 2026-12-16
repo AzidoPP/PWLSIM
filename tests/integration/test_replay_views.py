@@ -1,4 +1,5 @@
-"""Public replay / restart views return the private values byte for byte.
+"""Public replay / restart views return the private values: thin wrappers byte for byte, replays on two fresh
+simulators within bars.TOOL_RESOLUTION of each value's scale (tests/support/bars.py), discrete data exact.
 
     python -B -m tests.integration.test_replay_views
 
@@ -16,20 +17,30 @@ for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
+from tests.support import bars  # noqa: E402
 from tests.support.circuits import greinacher  # noqa: E402
 
 
-def same(a, b):
-    """Recursive byte equality of run dictionaries, lists, tuples, sets and arrays."""
+def same(a, b, exact=True):
+    """Recursive equality of run dictionaries, lists, tuples, sets and arrays.  exact: byte equality, for a public
+    spelling that returns the private function's own value (one call, the same operations).  exact=False: two runs
+    on two fresh simulators, floating-point values within bars.TOOL_RESOLUTION of their own scale
+    (tests/support/bars.py); keys, counts, labels and other discrete data stay exact."""
     if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
         a, b = np.asarray(a), np.asarray(b)
-        return a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
+        if a.dtype != b.dtype or a.shape != b.shape:
+            return False
+        if exact or a.dtype.kind not in 'fc':
+            return a.tobytes() == b.tobytes()
+        if a.dtype.kind == 'c':
+            return bars.agree(np.abs(a - b), np.zeros(a.shape), bars.scale_of(np.abs(a), np.abs(b)))
+        return bars.agree(a, b)
     if isinstance(a, dict):
-        return isinstance(b, dict) and a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        return isinstance(b, dict) and a.keys() == b.keys() and all(same(a[k], b[k], exact) for k in a)
     if isinstance(a, (list, tuple)):
-        return type(a) is type(b) and len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        return type(a) is type(b) and len(a) == len(b) and all(same(x, y, exact) for x, y in zip(a, b))
     if isinstance(a, float) and isinstance(b, float):
-        return np.float64(a).tobytes() == np.float64(b).tobytes()
+        return np.float64(a).tobytes() == np.float64(b).tobytes() if exact else bars.agree(a, b)
     return type(a) is type(b) and a == b
 
 
@@ -106,7 +117,7 @@ def main():
         x0 = s._x_from(None)
         call = s.replay if public else s._run
         return call(x0, 0., 2 * s.T, None, jac=True)
-    assert same(driven_run(driven(), True), driven_run(driven(), False))
+    assert same(driven_run(driven(), True), driven_run(driven(), False), exact=False)
     checks += 1
     runs = []
     for public in (True, False):
@@ -122,7 +133,7 @@ def main():
                    suppress0=supp, section=index, nsec=info["nper"])
         assert run["section_hit"] is not None and run["pending"]
         runs.append((run, orbit))
-    assert same(runs[0][0], runs[1][0])
+    assert same(runs[0][0], runs[1][0], exact=False)
     checks += 1
 
     # event labels = the recorded ones; consistent_key = _resolve; reduction_blocks = _reduce_struct

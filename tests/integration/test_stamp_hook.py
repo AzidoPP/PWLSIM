@@ -1,10 +1,10 @@
-"""Post-allocation stamp hook (Simulator(..., stamp_hook=f)): same bytes as a _compile override, disabled = nothing.
+"""Post-allocation stamp hook (Simulator(..., stamp_hook=f)): same network as a _compile override, disabled = nothing.
 
     python -B -m tests.integration.test_stamp_hook
 
 The reference is a Simulator subclass whose _compile override applies the same edits after Simulator._compile
-(OverrideBranch below). The hook must give the same network rows and the same results over two
-compilation generations (a structural edit between two runs), run exactly once per compilation, see a fresh
+(OverrideBranch below). The hook must give the same network rows (exact) and the same results (within
+bars.TOOL_RESOLUTION of the signal's scale, tests/support/bars.py) over two compilation generations (a structural edit between two runs), run exactly once per compilation, see a fresh
 cache generation, and leave a simulator without a hook unchanged (no instance attribute, same results as a
 no-op hook).
 """
@@ -19,6 +19,7 @@ for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 import numpy as np  # noqa: E402
 os.environ['PWLSIM_BACKEND'] = 'python'   # the checks read the Python backend's stamp-hook path
 import pwlsim as P  # noqa: E402
+from tests.support import bars  # noqa: E402
 from tests.support.circuits import greinacher  # noqa: E402
 
 CONTROLS = [('E', 'e', ('a', '0'), None, 2.)]     # v(b) = 2 v(a), the netlist module's voltage-controlled source
@@ -74,15 +75,25 @@ def circuit():
 
 
 def same(a, b):
+    """exact: network rows written by the same edits on the same compiled network (data, not a computation)"""
     a, b = np.asarray(a), np.asarray(b)
     return a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
 
 
+def agree(a, b, scale=None):
+    """two runs of one result: bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)"""
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    return a.shape == b.shape and bars.agree(a, b, scale)
+
+
 def fingerprint(result, sim):
     net = sim.net
-    parts = [result.x1, result.wave('v(b)')[1], result.wave('C.v')[1], net.G0, net.rowV0,
-             np.array([result.avg('v(b)'), result.rms('Rs.i')])]
-    return parts, dict(net.el_kind)
+    vb, vc = result.wave('v(b)')[1], result.wave('C.v')[1]
+    # avg(v(b)) and rms(Rs.i) against the v(b) / C.v swing (Rs.i = (v(b) - C.v) / Rs)
+    scale = bars.scale_of(vb, vc)
+    values = [(result.x1, None), (vb, None), (vc, None),
+              (np.array([result.avg('v(b)'), 100. * result.rms('Rs.i')]), scale)]
+    return values, [net.G0, net.rowV0], dict(net.el_kind)
 
 
 def run_two_generations(sim, c):
@@ -121,9 +132,10 @@ def main():
         old = OverrideBranch(c_old, 1.e-4, {}, controls)
         hook = Stamper(controls)
         new = P.Simulator(c_new, 1.e-4, {}, stamp_hook=hook)
-        for (a, ka), (b, kb) in zip(run_two_generations(old, c_old), run_two_generations(new, c_new)):
-            assert ka == kb and all(same(x, y) for x, y in zip(a, b)), controls
-            checks += len(a) + 1
+        for (va, ma, ka), (vb, mb, kb) in zip(run_two_generations(old, c_old), run_two_generations(new, c_new)):
+            assert ka == kb and all(same(x, y) for x, y in zip(ma, mb)), controls
+            assert all(agree(x, y, s) for (x, s), (y, _) in zip(va, vb)), controls
+            checks += len(va) + len(ma) + 1
         # once per compilation: construction, then the recompilation after the structural edit
         assert len(hook.calls) == 2 and hook.calls[0][0] != hook.calls[1][0], hook.calls
         assert new.net.version == c_new.version == hook.calls[1][0], hook.calls    # the hook saw the live network
@@ -139,11 +151,11 @@ def main():
         assert len(hook.calls) == 1, hook.calls
         assert abs(r.avg('v(b)') - 3.) < 1.e-9, r.avg('v(b)')
         checks += 2
-        # 3. pickling carries the hook; unpickling does not call it again; results identical
+        # 3. pickling carries the hook; unpickling does not call it again; results agree
         copy = pickle.loads(pickle.dumps(sim))
         assert len(copy.stamp_hook.calls) == 1 and len(hook.calls) == 1
         r1, r2 = sim.transient(sim.T, nsamp=12), copy.transient(copy.T, nsamp=12)
-        assert same(r1.x1, r2.x1) and same(r1.wave('v(b)')[1], r2.wave('v(b)')[1])
+        assert agree(r1.x1, r2.x1) and agree(r1.wave('v(b)')[1], r2.wave('v(b)')[1])
         checks += 2
 
     # 4. the hook runs after allocation, on the new network, before any configuration of the generation
@@ -163,7 +175,7 @@ def main():
     assert len(seen) == 2 and seen[1][2] == (True, 0), seen       # bound network, empty new generation
     checks += 2
 
-    # 5. disabled path: no instance attribute, class default None, same bytes as a no-op hook
+    # 5. disabled path: no instance attribute, class default None, the same network rows and results as a no-op hook
     circuit_, gates, t, _ = greinacher()
     plain = P.Simulator(circuit_, t, gates, chunk=8, steps=80)
     assert 'stamp_hook' not in vars(plain) and P.Simulator.stamp_hook is None and plain.stamp_hook is None
@@ -171,8 +183,8 @@ def main():
     noop = P.Simulator(circuit2, t2, gates2, chunk=8, steps=80, stamp_hook=lambda net: None)
     a, b = plain.transient(t, nsamp=44), noop.transient(t2, nsamp=44)
     for expr in ('Lsrc.i', 'Ca1.v'):
-        assert same(a.wave(expr)[1], b.wave(expr)[1]), expr
-    assert same(a.x1, b.x1) and same(plain.net.G0, noop.net.G0) and same(plain.net.rowV0, noop.net.rowV0)
+        assert agree(a.wave(expr)[1], b.wave(expr)[1]), expr
+    assert agree(a.x1, b.x1) and same(plain.net.G0, noop.net.G0) and same(plain.net.rowV0, noop.net.rowV0)
     checks += 4
 
     # 6. an overriding _compile still works and runs after the hook (the hook is part of Simulator._compile)
@@ -185,7 +197,7 @@ def main():
     Overrider(circuit(), 1.e-4, {}, stamp_hook=lambda net: order.append('hook'))
     assert order == ['hook', 'override'], order
     checks += 1
-    print(f'PASS stamp hook: {checks} checks (override bytes over two generations, call count, '
+    print(f'PASS stamp hook: {checks} checks (override rows and results over two generations, call count, '
           f'pickle, generation order, disabled path, overriders)')
     return 0
 

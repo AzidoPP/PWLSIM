@@ -17,6 +17,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from tests.support import bars
 from tests.support.paths import TMP
 
 import pwlsim as P  # noqa: E402
@@ -64,7 +65,8 @@ def test_selection():
         st = sim.backend_stats()
         other = 'python' if be == 'cpp' else 'cpp'
         assert st[be] > 0 and st[other] == 0 and not st['fallback'], (be, st)
-    assert abs(values['cpp'] - values['python']) <= 1e-12 * abs(values['python']), values
+    # two backends: bars.TOOL_RESOLUTION of the 1 V source scale (tests/support/bars.py)
+    bars.assert_agree(values['cpp'], values['python'], 'v(b) end', scale=1.0)
     saved = P.get_backend()
     try:
         for be in ('python', 'cpp'):

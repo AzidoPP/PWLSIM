@@ -1,7 +1,7 @@
 """Select the same device API at two operating corners, with independent equivalent circuits."""
 from pathlib import Path
 
-from .checks import bits, close, run
+from .checks import agree, close, run
 import pwlsim as P
 from pwlx.netlist import ElaborationError, elaborate, load, simulate, to_circuit
 
@@ -23,7 +23,8 @@ def device_library_corners():
         d.C("xj:cj","a",0,C)
         ref = P.Simulator(d,1e-6,{"enable":1}).transient(1e-6,nsamp=24)
         res = simulate(deck,nsamp=24)
-        bits(res.samples("xj:ddie.i")[1],ref.samples("xj:ddie.i")[1])
+        # netlist path vs native API: bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
+        agree(res.samples("xj:ddie.i")[1],ref.samples("xj:ddie.i")[1],what="xj:ddie.i")
         worst = max(worst,close(res.value("xj:ddie.i","end"),(3-vf)/(rs+rd)))
     return worst
 

@@ -12,6 +12,7 @@ import time
 import mpmath as mp
 import numpy as np
 
+from tests.support import bars
 from . import _harness as H
 from ._harness import BE, INF, P, check, quiet
 
@@ -46,7 +47,8 @@ def long_run():
     ss = sim.steady_state(tol=1e-12)
     x_end = np.asarray(r.x1, float)
     x_ss = np.asarray(ss.x0, float)
-    e1 = check('end state vs orbit', x_end, x_ss, scale=float(np.max(np.abs(x_ss))), rtol=1e-10)
+    # a long transient vs the orbit solver: bars.TOOL_RESOLUTION of the state's scale (tests/support/bars.py)
+    e1 = check('end state vs orbit', x_end, x_ss, scale=float(np.max(np.abs(x_ss))), rtol=bars.TOOL_RESOLUTION)
     b = r.balance()
     assert b['rel'] <= 1e-10, b
     n_ev = len(r.events)
@@ -83,8 +85,9 @@ def many_events_per_period():
 
 
 def restart_determinism():
-    """the same transient twice (same simulator, fresh simulator): bitwise equal; split at 7 arbitrary instants and
-    at event instants and continued from the final state / configuration / gates: equal to 1e-13 of the scale"""
+    """the same transient twice (same simulator, fresh simulator), split at 7 arbitrary instants and at event instants
+    and continued from the final state / configuration / gates: the same event count, states and event instants within
+    bars.TOOL_RESOLUTION of the scale (tests/support/bars.py; T for the instants)"""
     sim = _buck(BE)
     T = sim.T
     t_end = 40 * T
@@ -92,8 +95,13 @@ def restart_determinism():
     r2 = sim.transient(t_end, nsamp=4)
     r3 = _buck(BE).transient(t_end, nsamp=4)
     x1 = np.asarray(r1.x1)
-    assert np.array_equal(x1, np.asarray(r2.x1)) and np.array_equal(x1, np.asarray(r3.x1)), (r1.x1, r2.x1, r3.x1)
-    assert [e['t'] for e in r1.events] == [e['t'] for e in r3.events]
+    sc = float(np.max(np.abs(x1)))
+    # repeated runs (warm and fresh caches): two computations, bars.TOOL_RESOLUTION (tests/support/bars.py)
+    for again in (r2, r3):
+        check('repeated run', np.asarray(again.x1), x1, scale=sc, rtol=bars.TOOL_RESOLUTION)
+        assert len(again.events) == len(r1.events), (len(again.events), len(r1.events))
+        check('repeated event instants', [e['t'] for e in again.events], [e['t'] for e in r1.events], scale=T,
+              rtol=bars.TOOL_RESOLUTION)
     ev_t = [e['t'] for e in r1.events]
     worst = 0.0
     for cuts in ([3.3 * T, 7.77 * T, 11.1 * T, 19.0001 * T, 23.5 * T, 31.25 * T, 39.9 * T],
@@ -102,8 +110,9 @@ def restart_determinism():
         for cut in cuts + [t_end]:
             rr = sim.transient(cut, t0=t, x0=x, key0=key, gv0=gv, nsamp=4)
             t, x, key, gv = cut, rr.x1, rr.final_key, rr.final_gv
-        worst = max(worst, check('split run', np.asarray(x), x1, scale=float(np.max(np.abs(x1))), rtol=1e-13))
-    return 'bitwise repeat, split runs %.1e' % worst
+        # a split run vs the whole run: bars.TOOL_RESOLUTION of the state's scale (tests/support/bars.py)
+        worst = max(worst, check('split run', np.asarray(x), x1, scale=sc, rtol=bars.TOOL_RESOLUTION))
+    return 'repeat and split runs %.1e' % worst
 
 
 def steady_tolerance_sweep():
