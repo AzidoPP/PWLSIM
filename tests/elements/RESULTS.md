@@ -12,23 +12,23 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 
 | step | exit code | minutes | note |
 |---|---|---|---|
-| xval-corpus | 0 | 4.5 |  |
-| xval-analytic | 0 | 3.0 |  |
-| xval-periodic | 0 | 2.2 |  |
-| xval-device | 0 | 0.3 |  |
+| xval-corpus | 0 | 10.7 |  |
+| xval-analytic | 0 | 28.1 |  |
+| xval-periodic | 0 | 3.9 |  |
+| xval-device | 0 | 0.4 |  |
 | xval-writer | 0 | 0.2 |  |
-| xval-smallsignal | 0 | 7.1 |  |
-| xval-general | 0 | 8.5 |  |
+| xval-smallsignal | 0 | 21.2 |  |
+| xval-general | 0 | 15.2 |  |
 | route-corpus | 0 | 0.1 | engine only, Python backend |
-| route-analytic | 0 | 0.2 | engine only, Python backend |
-| route-periodic | 0 | 0.1 | engine only, Python backend |
-| route-device | 0 | 0.0 | engine only, Python backend |
-| route-writer | 0 | 0.0 | engine only, Python backend |
-| route-general | 0 | 6.6 | engine only, Python backend |
-| threeway | 0 | 5.6 | exit 1 = a case not passed |
+| route-analytic | 0 | 0.4 | engine only, Python backend |
+| route-periodic | 0 | 0.2 | engine only, Python backend |
+| route-device | 0 | 0.1 | engine only, Python backend |
+| route-writer | 0 | 0.1 | engine only, Python backend |
+| route-general | 0 | 8.0 | engine only, Python backend |
+| threeway | 0 | 5.4 | exit 1 = a case not passed |
 | element-tests | 0 | 0.0 | engine-only closed forms |
 | acceptance-test | 0 | 0.0 | the verdict function on hand-made cases |
-| judge | 0 | 0.4 |  |
+| judge | 0 | 0.5 |  |
 
 ## xval corpus, per case (a case takes its worst quantity)
 
@@ -40,8 +40,8 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | device | 3 | 3 | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | writer | 2 | 2 | 2 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | smallsignal | 2 | 0 | 2 | 2 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 |
-| general | 14 | 14 | 13 | 14 | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| total | 94 | 92 | 93 | 94 | 90 | 1 | 0 | 0 | 2 | 0 | 0 | 1 | 0 |
+| general | 22 | 22 | 21 | 21 | 21 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
+| total | 102 | 100 | 101 | 101 | 98 | 1 | 0 | 1 | 2 | 0 | 0 | 0 | 0 |
 
 ## xval corpus, per quantity
 
@@ -53,8 +53,8 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | device | 59 | 59 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | writer | 17 | 17 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | smallsignal | 78 | 0 | 0 | 0 | 60 | 18 | 0 | 0 | 0 | 0 |
-| general | 296 | 294 | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
-| total | 1816 | 1735 | 2 | 0 | 60 | 18 | 0 | 0 | 1 | 0 |
+| general | 306 | 304 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 |
+| total | 1826 | 1745 | 1 | 0 | 62 | 18 | 0 | 0 | 0 | 0 |
 
 ## Element three-way table (tests/elements/THREEWAY.csv)
 
@@ -82,7 +82,7 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | dev_bridge3 | -3.992015968063872 | -3.992015968063872 | -3.992015968063872 | -3.99201596806 +- 1.2e-10 | -3.992016 +- 3.99e-06 | -3.99201596806 +- 3.99e-12 | 0 | 4.02e-06 | IN |
 | dev_mosfet_body | -0.7213930348258706 | -0.7213930348258706 | -0.7213930348258706 | -0.721393034826 +- 2.16e-11 | -0.721393 +- 7.21e-07 | -0.721393034826 +- 7.21e-13 | 0 | 7.56e-07 | IN |
 | dev_nmos_ramp | 6.56742982930241 | 6.567429829342556 | 6.567429829342556 | 6.56736097195 +- 0.000352 | 6.56743 +- 1e-05 | 6.5674298293 +- 1e-11 | 4.01e-11 | 0.000421 | IN |
-| dev_igbt_on | 1.4925373134328357 | 1.492537313432836 | 1.492537313432836 | 1.49253731343 +- 4.49e-11 | 1.492547 +- 1.49e-06 | 1.49253731343 +- 1.49e-12 | 2.22e-16 | 1.12e-05 | IN |
+| dev_igbt_on | 1.4925373134328357 | 1.492537313432836 | 1.492537313432836 | 1.49253731343 +- 4.49e-11 | 1.492537 +- 1.49e-06 | 1.49253731343 +- 1.49e-12 | 2.22e-16 | 1.81e-06 | IN |
 | dev_igbt_reverse_diode | -1.516966067849132 | -1.5169660678491321 | -1.5169660678491321 | -1.51696606785 +- 4.55e-11 | -1.516966 +- 1.52e-06 | -1.51696606785 +- 1.52e-12 | 2.22e-16 | 1.58e-06 | IN |
 | dev_igbt_tail | 93.95517400607812 | 93.95517400607814 | 93.95517400607814 | 93.9554958264 +- 0.00182 | 93.9551699997 +- 9.4e-05 | 93.9551740061 +- 9.42e-11 | 1.42e-14 | 0.00215 | IN |
 | dev_npn_active | 5.0 | 4.999999999999999 | 4.999999999999999 | 4.99999999999 +- 1.5e-10 | 5.0 +- 5e-06 | 5.0 +- 5e-12 | 8.88e-16 | 5e-06 | IN |
@@ -94,7 +94,7 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | dev_opto_saturation | 0.2 | 0.19999999999999996 | 0.19999999999999996 | 0.2 +- 6e-12 | 0.2 +- 2e-07 | 0.2 +- 2e-13 | 5.55e-17 | 2e-07 | IN |
 | dev_opamp_noninverting | 0.9900990099009901 | 0.9900990099009901 | 0.9900990099009901 | 0.990099009901 +- 2.97e-11 | 0.990099 +- 9.9e-07 | 0.990099009901 +- 9.9e-13 | 0 | 1e-06 | IN |
 | dev_opamp_follower_step | 0.5746550534805069 | 0.5746550534805069 | 0.5746550534805069 | 0.57465515715 +- 6.2e-07 | 0.5746551 +- 5.75e-07 | 0.57465505348 +- 5.81e-13 | 0 | 7.24e-07 | IN |
-| dev_opamp_slew | 0.49222762314282675 | 0.49222762314282664 | 0.49222762314282664 | 0.492227623185 +- 2.66e-10 | 0.4945467 +- 4.95e-07 | 0.492227623143 +- 4.93e-13 | 1.11e-16 | 4.92e-07 | IN |
+| dev_opamp_slew | 0.49222762314282675 | 0.49222762314282664 | 0.49222762314282664 | 0.492227623185 +- 2.66e-10 | 0.4922276 +- 1.09e-06 | 0.492227623143 +- 4.93e-13 | 1.11e-16 | 1.12e-06 | IN |
 | dev_comparator_rc | 1.6483997685939005 | 1.6483997684768468 | 1.6483997684768468 | 1.64840021053 +- 2.5e-06 | 1.6484 +- 1.65e-06 | 1.64839976859 +- 1.7e-12 | 1.17e-10 | 2.94e-06 | IN |
 | dev_tl431_regulator | 5.00269886647608 | 5.002698866476081 | 5.002698866476081 | 5.00269887897 +- 2.51e-08 | 5.002699 +- 5e-06 | 5.00269886648 +- 5e-12 | 8.88e-16 | 5.14e-06 | IN |
 | dev_gyrator | 0.5 | 0.5 | 0.5 | 0.5 +- 1.5e-11 | 0.5 +- 5e-07 | 0.5 +- 5e-13 | 0 | 5e-07 | IN |
@@ -116,16 +116,16 @@ Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | reset_integrator | 0.45 | 0.44999999999999823 | 0.44999999999999823 | 0.450005923699 +- 1.17e-05 | 0.44999999999 +- 1.2e-06 | 0.45 +- 1.22e-12 | 1.78e-15 | 1.77e-05 | IN |
 | reset_integrator_start_edge | 0.65 | 0.6500000000000009 | 0.6500000000000009 | 0.650005923691 +- 1.17e-05 | 0.649999999989 +- 1.2e-06 | 0.65 +- 1.2e-12 | 8.88e-16 | 1.77e-05 | IN |
 | seg_pwlr_sweep | 0.3980099502487563 | 0.39800995024875613 | 0.39800995024875613 | 0.398009950246 +- 5.97e-11 | 0.398009999998 +- 1.99e-06 | 0.398009950249 +- 1.99e-12 | 1.67e-16 | 2.04e-06 | IN |
-| seg_pwlmap_sine | 3.8042260651806146 | 3.8042260651806163 | 3.8042260651806163 | 3.80422606518 +- 1.2e-10 | 3.80422 +- 4e-06 | 3.80422606518 +- 4e-12 | 1.78e-15 | 1.01e-05 | IN |
-| seg_limiter_sine | 1.0 | 1.0 | 1.0 | 1.0 +- 3e-11 | 0.9999985 +- 1e-06 | 1.0 +- 1e-12 | 0 | 2.5e-06 | IN |
+| seg_pwlmap_sine | 3.8042260651806146 | 3.8042260651806163 | 3.8042260651806163 | 3.80422606518 +- 1.2e-10 | 3.804226 +- 1.6e-05 | 3.80422606518 +- 4e-12 | 1.78e-15 | 1.61e-05 | IN |
+| seg_limiter_sine | 1.0 | 1.0 | 1.0 | 1.0 +- 3e-11 | 1.0 +- 4e-06 | 1.0 +- 1e-12 | 0 | 4e-06 | IN |
 | seg_lq_saturation | 0.04648952807678449 | 0.046489528076785525 | 0.046489528076785525 | 0.0464887375583 +- 5.12e-06 | 0.0464895300005 +- 2e-06 | 0.0464895280768 +- 2e-12 | 1.03e-15 | 5.91e-06 | IN |
-| dev_nmos_sat_saturation | 7.0 | 7.0 | 7.0 | 6.99999999999 +- 2.24e-10 | 7.000003 +- 7e-06 | 7.0 +- 7e-12 | 0 | 1e-05 | IN |
+| dev_nmos_sat_saturation | 7.0 | 7.0 | 7.0 | 6.99999999999 +- 2.24e-10 | 7.0 +- 1.3e-05 | 7.0 +- 7e-12 | 0 | 1.3e-05 | IN |
 | dev_njfet_saturation | 4.5 | 4.5 | 4.5 | 4.5 +- 1.44e-10 | 4.5 +- 4.5e-06 | 4.5 +- 4.5e-12 | 0 | 4.5e-06 | IN |
 | seg_ratelimiter_ramp | 1.2 | 1.2 | 1.2 | 1.19999999313 +- 1.38e-08 | 1.2 +- 1.5e-06 | 1.2 +- 1.53e-12 | 0 | 1.5e-06 | IN |
 | seg_ratelimiter_start | 0.2 | 0.19999999999999996 | 0.19999999999999996 | 0.2 +- 1.5e-11 | 0.2 +- 5e-07 | 0.2 +- 5.05e-13 | 5.55e-17 | 5e-07 | IN |
 | seg_clampint_step | 0.5 | 0.4999999999999998 | 0.4999999999999998 | 0.500023421667 +- 4.68e-05 | 0.500000000006 +- 1e-06 | 0.5 +- 1.07e-12 | 2.22e-16 | 7.03e-05 | IN |
 | dev_mosfet_coss_card | 96.70367982308963 | 96.70367982308949 | 96.70367982308949 | 96.7056831532 +- 0.0119 | 96.7036799993 +- 9.67e-05 | 96.7036798231 +- 1.49e-10 | 1.42e-13 | 0.0139 | IN |
-| dev_nmos_sat_linear | 0.09090909090909091 | 0.09090909090909091 | 0.09090909090909091 | 0.0909090909091 +- 2.74e-12 | 0.09091074 +- 9.09e-08 | 0.0909090909091 +- 9.09e-14 | 0 | 9.09e-08 | IN |
+| dev_nmos_sat_linear | 0.09090909090909091 | 0.09090909090909091 | 0.09090909090909091 | 0.0909090909091 +- 2.74e-12 | 0.09090909 +- 1.31e-07 | 0.0909090909091 +- 9.09e-14 | 0 | 1.32e-07 | IN |
 
 ## Failed quantities (OUT / ROUTE-OUT / ENGINE-ERROR) and unresolved discrete outcomes
 
@@ -133,14 +133,12 @@ Deviations relative to the largest |trace| of the signal (complex quantities: dB
 
 | case | signal | quantity | verdict | refs (flagged) | d_E | d_ref | route | cause as far as known |
 |---|---|---|---|---|---|---|---|---|
-| general/g2-pfc-boost | events | events | OUT | ngspice,plecs,simplis | - | - | - | not analysed |
 
 ## NEAR quantities (passed, listed separately)
 
 | case | signal | quantity | refs | d_E | d_ref | cause as far as known |
 |---|---|---|---|---|---|---|
 | analytic/grazing-diode-touch | C.v | min | ngspice,plecs,simplis | 1.8e-06 | 1.79e-06 | NEAR, no closed form for these extremes: the engine gives the ideal-diode value (C.v min = -1); PLECS (native ideal diode) is 9e-9 from it, SIMPLIS / ngspice model the ideal diode as 2 / 1 uOhm and sit 1.8e-6 / 2e-6 away, so the median centre is the SIMPLIS value and the engine lands just outside d_ref. Tool setting, not an engine defect (P1 record, items 'ideal-freewheel / grazing') |
-| general/g2-pfc-boost | vg.v | wave | ngspice,plecs,simplis | 0.828 | 0.428 | not analysed |
 
 ## Passed with two references (second engine route checked within 10 d_ref)
 
@@ -149,8 +147,13 @@ Deviations relative to the largest |trace| of the signal (complex quantities: dB
 | analytic/biased-rc-drop-2pow-32 | ngspice,plecs | 3 |
 | analytic/bridge-filter-rc-1.5 | ngspice,plecs | 12 |
 | analytic/diode-rectangular-recovery | ngspice,simplis | 2 |
-| analytic/multiplier-charge-domain-ratio-200 | plecs,simplis | 1 |
 | device/diode-rectangular-recovery | ngspice,simplis | 2 |
+| general/ac-coupled-leakage | ngspice,plecs | 2 |
+| general/ac-mfb-finite-gain | ngspice,plecs | 1 |
+| general/ac-pi-loop | ngspice,plecs | 1 |
+| general/ac-sallen-key | ngspice,plecs | 1 |
+| general/ac-type3-laplace | ngspice,plecs | 1 |
+| general/g2-pfc-boost | plecs,simplis | 1 |
 | general/g6a-sffm-rc | ngspice,plecs | 11 |
 | writer/arbitrary-ac-list | ngspice,plecs | 1 |
 
@@ -160,9 +163,16 @@ Deviations relative to the largest |trace| of the signal (complex quantities: dB
 |---|---|---|---|---|---|
 | smallsignal/closed-type-III | 30 | 9 | 0 | ngspice: N/A requested SIMPLIS-FX | SINGLE at the SIMPLIS-FX frequencies without a PLECS point; the PLECS model of the loop (xval/plecs_fx.closed_type3: physical buck, compensator, reset ramp, C-Script latch with a zero-crossing guard) runs at the coherent frequencies 50 / 500 / 5000 Hz |
 | smallsignal/open-PWM | 30 | 9 | 0 | ngspice: N/A requested SIMPLIS-FX | SINGLE at the SIMPLIS-FX frequencies (PLECS FRA runs only at 50 / 500 / 5000 Hz, ngspice has no FX); NO-ROUTE at the 3 PLECS frequencies: the runner has no second engine route for small-signal (the Python-backend route covers the compare() groups only; the FRA second method is G7 work) |
+| general/ac-capacitor-loop | 2 | 0 | 0 | plecs: UnsupportedModel | not analysed |
 
 ## References outside their own bar from the closed form (left out of d_ref)
 
 | case | tool | quantities | cause as far as known |
 |---|---|---|---|
+| general/ac-capacitor-loop | simplis | 2 | not analysed |
+| general/ac-coupled-leakage | simplis | 2 | not analysed |
+| general/ac-mfb-finite-gain | simplis | 1 | not analysed |
+| general/ac-pi-loop | simplis | 1 | not analysed |
+| general/ac-sallen-key | simplis | 1 | not analysed |
+| general/ac-type3-laplace | simplis | 1 | not analysed |
 | writer/arbitrary-ac-list | simplis | 1 | SIMPLIS AC amplitude 1.25e-5 from the RC closed form, bar 1e-6 (SIMPLIS-side output deviation, also seen in P1); ngspice / PLECS agree with the closed form |

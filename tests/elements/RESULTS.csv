@@ -79,10 +79,18 @@ xval,writer,arbitrary-ac-list,ok,ok,ok,ok,ok,IN,1,0,0,0,0,0,0,0,0
 xval,writer,reserved-gate-name,ok,ok,ok,ok,ok,IN,16,0,0,0,0,0,0,0,0
 xval,smallsignal,closed-type-III,ok,not run,N/A requested SIMPLIS-FX,ok,ok,NO-ROUTE,0,0,0,30,9,0,0,0,0
 xval,smallsignal,open-PWM,ok,not run,N/A requested SIMPLIS-FX,ok,ok,NO-ROUTE,0,0,0,30,9,0,0,0,0
+xval,general,ac-capacitor-loop,ok,ok,ok,ok,UnsupportedModel,SINGLE,0,0,0,2,0,0,0,0,0
+xval,general,ac-coupled-leakage,ok,ok,ok,ok,ok,IN,2,0,0,0,0,0,0,0,0
+xval,general,ac-gyrator,ok,ok,ok,ok,ok,IN,1,0,0,0,0,0,0,0,0
+xval,general,ac-ideal-transformer,ok,ok,ok,ok,ok,IN,1,0,0,0,0,0,0,0,0
+xval,general,ac-mfb-finite-gain,ok,ok,ok,ok,ok,IN,1,0,0,0,0,0,0,0,0
+xval,general,ac-pi-loop,ok,ok,ok,ok,ok,IN,1,0,0,0,0,0,0,0,0
+xval,general,ac-sallen-key,ok,ok,ok,ok,uncertified,IN,1,0,0,0,0,0,0,0,0
+xval,general,ac-type3-laplace,ok,ok,ok,ok,ok,IN,1,0,0,0,0,0,0,0,0
 xval,general,g2-bridge-rc,ok,ok,uncertified,ok,ok,IN,52,0,0,0,0,0,0,0,0
 xval,general,g2-cap-across-sine,ok,ok,ok,ok,ok,IN,16,0,0,0,0,0,0,0,0
 xval,general,g2-half-wave-rc,ok,ok,ok,ok,ok,IN,22,0,0,0,0,0,0,0,0
-xval,general,g2-pfc-boost,ok,ok,ok,ok,ok,OUT,81,1,0,0,0,0,0,1,0
+xval,general,g2-pfc-boost,ok,ok,ok,ok,ok,IN,83,0,0,0,0,0,0,0,0
 xval,general,g2-pop-held-pwl,ok,ok,ok,ok,ok,IN,22,0,0,0,0,0,0,0,0
 xval,general,g2-triangle-pwm,ok,ok,uncertified,ok,ok,IN,21,0,0,0,0,0,0,0,0
 xval,general,g6a-am-r,ok,ok,ok,ok,ok,IN,5,0,0,0,0,0,0,0,0
@@ -115,7 +123,7 @@ threeway,elements,dev_bridge,7.984031936127744,7.984031936127744,7.98403193613,7
 threeway,elements,dev_bridge3,-3.992015968063872,-3.992015968063872,-3.99201596806,-3.992016,-3.99201596806,IN,,,,,,,,,
 threeway,elements,dev_mosfet_body,-0.7213930348258706,-0.7213930348258706,-0.721393034826,-0.721393,-0.721393034826,IN,,,,,,,,,
 threeway,elements,dev_nmos_ramp,6.567429829342556,6.567429829342556,6.56736097195,6.56743,6.5674298293,IN,,,,,,,,,
-threeway,elements,dev_igbt_on,1.492537313432836,1.492537313432836,1.49253731343,1.492547,1.49253731343,IN,,,,,,,,,
+threeway,elements,dev_igbt_on,1.492537313432836,1.492537313432836,1.49253731343,1.492537,1.49253731343,IN,,,,,,,,,
 threeway,elements,dev_igbt_reverse_diode,-1.5169660678491321,-1.5169660678491321,-1.51696606785,-1.516966,-1.51696606785,IN,,,,,,,,,
 threeway,elements,dev_igbt_tail,93.95517400607814,93.95517400607814,93.9554958264,93.9551699997,93.9551740061,IN,,,,,,,,,
 threeway,elements,dev_npn_active,4.999999999999999,4.999999999999999,4.99999999999,5.0,5.0,IN,,,,,,,,,
@@ -127,7 +135,7 @@ threeway,elements,dev_opto_active,8.1,8.1,8.10000003088,8.099999,8.1,IN,,,,,,,,,
 threeway,elements,dev_opto_saturation,0.19999999999999996,0.19999999999999996,0.2,0.2,0.2,IN,,,,,,,,,
 threeway,elements,dev_opamp_noninverting,0.9900990099009901,0.9900990099009901,0.990099009901,0.990099,0.990099009901,IN,,,,,,,,,
 threeway,elements,dev_opamp_follower_step,0.5746550534805069,0.5746550534805069,0.57465515715,0.5746551,0.57465505348,IN,,,,,,,,,
-threeway,elements,dev_opamp_slew,0.49222762314282664,0.49222762314282664,0.492227623185,0.4945467,0.492227623143,IN,,,,,,,,,
+threeway,elements,dev_opamp_slew,0.49222762314282664,0.49222762314282664,0.492227623185,0.4922276,0.492227623143,IN,,,,,,,,,
 threeway,elements,dev_comparator_rc,1.6483997684768468,1.6483997684768468,1.64840021053,1.6484,1.64839976859,IN,,,,,,,,,
 threeway,elements,dev_tl431_regulator,5.002698866476081,5.002698866476081,5.00269887897,5.002699,5.00269886648,IN,,,,,,,,,
 threeway,elements,dev_gyrator,0.5,0.5,0.5,0.5,0.5,IN,,,,,,,,,
@@ -149,14 +157,14 @@ threeway,elements,coupled_near_unity,0.696734745943622,0.6967347459341221,0.6967
 threeway,elements,reset_integrator,0.44999999999999823,0.44999999999999823,0.450005923699,0.44999999999,0.45,IN,,,,,,,,,
 threeway,elements,reset_integrator_start_edge,0.6500000000000009,0.6500000000000009,0.650005923691,0.649999999989,0.65,IN,,,,,,,,,
 threeway,elements,seg_pwlr_sweep,0.39800995024875613,0.39800995024875613,0.398009950246,0.398009999998,0.398009950249,IN,,,,,,,,,
-threeway,elements,seg_pwlmap_sine,3.8042260651806163,3.8042260651806163,3.80422606518,3.80422,3.80422606518,IN,,,,,,,,,
-threeway,elements,seg_limiter_sine,1.0,1.0,1.0,0.9999985,1.0,IN,,,,,,,,,
+threeway,elements,seg_pwlmap_sine,3.8042260651806163,3.8042260651806163,3.80422606518,3.804226,3.80422606518,IN,,,,,,,,,
+threeway,elements,seg_limiter_sine,1.0,1.0,1.0,1.0,1.0,IN,,,,,,,,,
 threeway,elements,seg_lq_saturation,0.046489528076785525,0.046489528076785525,0.0464887375583,0.0464895300005,0.0464895280768,IN,,,,,,,,,
-threeway,elements,dev_nmos_sat_saturation,7.0,7.0,6.99999999999,7.000003,7.0,IN,,,,,,,,,
+threeway,elements,dev_nmos_sat_saturation,7.0,7.0,6.99999999999,7.0,7.0,IN,,,,,,,,,
 threeway,elements,dev_njfet_saturation,4.5,4.5,4.5,4.5,4.5,IN,,,,,,,,,
 threeway,elements,seg_ratelimiter_ramp,1.2,1.2,1.19999999313,1.2,1.2,IN,,,,,,,,,
 threeway,elements,seg_ratelimiter_start,0.19999999999999996,0.19999999999999996,0.2,0.2,0.2,IN,,,,,,,,,
 threeway,elements,seg_clampint_step,0.4999999999999998,0.4999999999999998,0.500023421667,0.500000000006,0.5,IN,,,,,,,,,
 threeway,elements,dev_mosfet_coss_card,96.70367982308949,96.70367982308949,96.7056831532,96.7036799993,96.7036798231,IN,,,,,,,,,
-threeway,elements,dev_nmos_sat_linear,0.09090909090909091,0.09090909090909091,0.0909090909091,0.09091074,0.0909090909091,IN,,,,,,,,,
+threeway,elements,dev_nmos_sat_linear,0.09090909090909091,0.09090909090909091,0.0909090909091,0.09090909,0.0909090909091,IN,,,,,,,,,
 engine-only,elements,tests/test_elements.py (closed forms),pass,,,,,ENGINE-ONLY,,,,,,,,,

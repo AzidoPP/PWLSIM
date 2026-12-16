@@ -57,7 +57,17 @@ def lost_reference():
     assert rc == 1 and any("elements/new: OUT" in line for line in lines)
     assert B.diff(xr + [dict(xr[0], case="new", verdict="OUT")], cover, three, strict=True)[1] == 1
     assert B.diff(xr + [xr[0]], cover, three, strict=True)[1] == 2
-    case = next(r for r in three if "plecs" in r["refs"].split(","))
+    # An engine value counts as changed only beyond the reference spread d_ref of its quantity.
+    i = next(j for j, r in enumerate(xr) if r.get("units") == "abs" and B.num(r["d_ref"]) > 0
+             and B.engine_numbers(r["engine"]) and not B.engine_numbers(r["engine"])[1]
+             and len(B.engine_numbers(r["engine"])[0]) == 1)
+    value, bar = B.engine_numbers(xr[i]["engine"])[0][0].real, B.num(xr[i]["d_ref"])
+    for shift, rc in ((.5, 0), (2., 1)):
+        moved = [dict(r, engine=f"{value + shift * bar:.17g}") if j == i else r for j, r in enumerate(xr)]
+        lines, code = B.diff(moved, cover, three, strict=True)
+        assert code == rc and ("beyond d_ref 1," if rc else "within d_ref 1 ") in lines[2], lines[:3]
+        assert B.diff(moved, cover, three, strict=False)[1] == 0
+    case =next(r for r in three if "plecs" in r["refs"].split(","))
     three2 = [dict(r, refs=",".join(t for t in r["refs"].split(",") if t != "plecs"), plecs="not run")
               if r is case else r for r in three]
     group = next(c for c in cover if int(c["plecs_quantities"] or 0) > 0)

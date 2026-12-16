@@ -10,12 +10,19 @@ baseline: tests/elements/baseline/*, tests/elements/RESULTS.md, tests/elements/R
 Exit code: 0 no regression against the stored baseline; 1 regression (a quantity or case moved to a worse verdict,
 a case or quantity disappeared, or with --strict a failed verdict, engine change or lost reference); 2 the run is
 incomplete (a step failed).
+
+An engine change is an engine value (or second-route value) that moved by more than the reference spread of its
+quantity: the stored d_ref (complex quantities: the magnitude and phase d_ref of the row's detail).  A row without
+d_ref takes the lower bound three_way_verdict gives every d_ref, 1e-12 of the signal's scale.  Smaller moves are
+listed in DIFF.md with the largest relative change and do not fail a strict run.
 """
 import argparse
+import cmath
 import csv
 import fnmatch
 import math
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -70,6 +77,66 @@ def cause_of(r, known):
 
 def key(r):
     return r["group"], r["case"], r.get("signal", "events") or "events", r.get("quantity", "events") or "events"
+
+
+_DETAIL_BARS = re.compile(r"mag .*?dref (\S+) dB; phase .*?dref (\S+) deg")
+
+
+def engine_numbers(text):
+    """(numbers, summary) of an engine cell written by compare.compact / crosscheck.fmt: the values, or for a
+    'max|.|=' / 'maxabs=' cell its largest magnitude only (summary True); None when the cell holds no number."""
+    text = (text or "").strip()
+    for prefix in ("max|.|=", "maxabs="):
+        if text.startswith(prefix):
+            value = num(text[len(prefix):])
+            return ([value], True) if math.isfinite(value) else None
+    try:
+        values = [complex(p.replace(" ", "").replace("+-", "-")) for p in
+                  text.replace("(", "").replace(")", "").split("|")]
+    except ValueError:
+        return None
+    if not values or not all(cmath.isfinite(v) for v in values):
+        return None
+    return values, False
+
+
+def change_bars(old, new):
+    """(absolute bar, magnitude bar in dB, phase bar in degrees) of a quantity: the stored reference spread d_ref
+    (the re-run's when the stored row has none), for a complex quantity the d_ref of magnitude and phase; without
+    d_ref the lower bound of every d_ref in three_way_verdict, 1e-12 of the signal's scale."""
+    bar = next((v for v in (num(old.get("d_ref")), num(new.get("d_ref"))) if math.isfinite(v)), math.nan)
+    detail = next((m for m in (_DETAIL_BARS.search(r.get("detail") or "") for r in (old, new)) if m), None)
+    if detail:
+        return bar, num(detail.group(1)), num(detail.group(2))
+    if not math.isfinite(bar):
+        scale = num(old.get("scale"))
+        bar = 1e-12 * scale if math.isfinite(scale) else math.nan
+    return bar, math.nan, math.nan
+
+
+def engine_move(old_text, new_text, bars, complex_units):
+    """(beyond, relative) of one engine cell: whether it moved beyond its bars (change_bars), and its largest
+    change relative to the larger magnitude of the two values.  A cell that holds no number in one of the runs,
+    or a different number of values, has moved beyond."""
+    if old_text == new_text:
+        return False, 0.
+    a, b = engine_numbers(old_text), engine_numbers(new_text)
+    if a is None or b is None or a[1] != b[1] or len(a[0]) != len(b[0]):
+        return True, math.inf
+    bar, bar_db, bar_deg = bars
+    beyond, relative = False, 0.
+    for x, y in zip(a[0], b[0]):
+        size = max(abs(x), abs(y))
+        relative = max(relative, abs(y - x) / size if size else 0.)
+        if complex_units:
+            db = abs(20. * math.log10(max(abs(y), 1e-300) / max(abs(x), 1e-300)))
+            deg = 0. if a[1] or not (x and y) else abs(math.degrees(cmath.phase(y / x)))
+            beyond = beyond or not (db <= bar_db and deg <= bar_deg)
+        else:
+            if not math.isfinite(bar):
+                bar = 1e-12 * size
+            beyond = beyond or not abs(y - x) <= bar
+    return beyond, relative
 
 
 def tables(run):
@@ -224,8 +291,22 @@ def diff(xr, cover, three, strict):
     old_t = {r["case"]: r for r in read(BASE / "THREEWAY.csv")}
     if not old_x or not old_t or not old_c:
         return ["Incomplete stored baseline."], 2
-    worse, better, changed, missing, lost = [], [], [], [], []
+    worse, better, changed, moved, missing, lost = [], [], [], [], [], []
+    largest = [0.]
     rank = lambda v: ORDER.index(v) if v in ORDER else -1
+
+    def compare_engine(name, o, n):
+        bars = change_bars(o, n)
+        beyond, relative = False, 0.
+        for column in ("engine", "engine_route"):
+            b, r = engine_move(o.get(column), n.get(column), bars, math.isfinite(bars[1]))
+            beyond, relative = beyond or b, max(relative, r)
+        if relative == 0. and not beyond:
+            return
+        largest[0] = max(largest[0], relative)
+        line = (f"- {name}: engine {o.get('engine')} -> {n.get('engine')} (relative change {g(relative)}, "
+                f"d_ref {g(bars[0]) if not math.isfinite(bars[1]) else g(bars[1]) + ' dB / ' + g(bars[2]) + ' deg'})")
+        (changed if beyond else moved).append(line)
     new_x = {key(r): r for r in xr}
     cases = {(c["group"], c["case"]): c for c in cover}
     elements = {r["case"]: r for r in three}
@@ -246,8 +327,8 @@ def diff(xr, cover, three, strict):
                          f"d_ref {g(o.get('d_ref'))} -> {g(n.get('d_ref'))})")
         elif rank(n.get("verdict")) > rank(o.get("verdict")):
             better.append(f"- {'/'.join(k)}: {o.get('verdict')} -> {n.get('verdict')}")
-        if k[2] != "events" and (o.get("engine"), o.get("engine_route")) != (n.get("engine"), n.get("engine_route")):
-            changed.append(f"- {'/'.join(k)}: engine {o.get('engine')} -> {n.get('engine')}")
+        if k[2] != "events":
+            compare_engine("/".join(k), o, n)
     new_keys = [k for k in new_x if k not in old_x]
     for c in cover:
         o = old_c.get((c["group"], c["case"]))
@@ -259,8 +340,7 @@ def diff(xr, cover, three, strict):
             continue
         if rank(r["verdict"]) < rank(o["verdict"]):
             worse.append(f"- elements/{r['case']}: {o['verdict']} -> {r['verdict']}")
-        if (o["engine"], o["engine_route"]) != (r["engine"], r["engine_route"]):
-            changed.append(f"- elements/{r['case']}: engine {o['engine']} -> {r['engine']}")
+        compare_engine(f"elements/{r['case']}", o, r)
     now = references(cover, three)
     for k, tools in sorted(references(list(old_c.values()), list(old_t.values())).items()):
         gone = tools - now.get(k, set())
@@ -268,10 +348,10 @@ def diff(xr, cover, three, strict):
             lost.append(f"- {'/'.join(k)}: {len(tools)} -> {len(now[k])} reference tools (lost {', '.join(sorted(gone))})")
     lines = ["# Diff against the stored baseline (tests/elements/baseline)", "",
              f"worse {len(worse)}, missing {len(missing)}, references lost {len(lost)}, better {len(better)}, "
-             f"new quantities {len(new_keys)}, engine values changed {len(changed)} (string compare at 12 significant "
-             f"digits)", ""]
+             f"new quantities {len(new_keys)}, engine values changed beyond d_ref {len(changed)}, moved within d_ref "
+             f"{len(moved)} (largest relative change {g(largest[0])})", ""]
     for title, items in (("Worse", worse), ("Missing", missing), ("References lost", lost), ("Better", better),
-                         ("Engine values changed", changed)):
+                         ("Engine values changed beyond d_ref", changed), ("Engine values moved within d_ref", moved)):
         lines += [f"## {title}", ""] + (items or ["- none"]) + [""]
     if new_keys:
         lines += ["## New quantities", ""] + [f"- {'/'.join(k)}: {new_x[k].get('verdict')}" for k in new_keys] + [""]
@@ -290,7 +370,8 @@ def main(argv=None):
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--update", action="store_true", help="make this run the stored baseline")
     p.add_argument("--strict", action="store_true",
-                   help="an engine value change or a case that lost a reference tool is a regression too")
+                   help="a failed verdict, an engine value that moved beyond the reference spread d_ref of its "
+                        "quantity, or a case that lost a reference tool is a regression too")
     p.add_argument("--csv-only", action="store_true", help="write CSV tables and print the diff to stdout")
     a = p.parse_args(argv)
     if a.csv_only and a.update:
