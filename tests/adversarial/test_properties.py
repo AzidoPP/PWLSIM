@@ -17,6 +17,7 @@ import numpy as np
 from . import _harness as H
 from . import randckt as RC
 from ._harness import BE, OTHER, P, Skip, check, quiet
+from tests.support.bars import TOOL_RESOLUTION
 from pwlx import toolpaths as TP
 
 KNOWN_DEFECTS = {}
@@ -65,18 +66,19 @@ def compare(what, a, b, peak, spec, rtol, factor=None):
 
 
 def backends_agree():
-    """transient over 3 T on both backends: states (1e-9 of their peaks), event times (1e-9 T), event count"""
+    """transient over 3 T on both backends: states (TOOL_RESOLUTION of their peaks), event times (TOOL_RESOLUTION T),
+    event count (two computations of one result: tests/support/bars.py)"""
     worst = 0.0
     nev = 0
     for seed in SEEDS:
         spec = RC.generate(seed)
         _, ra, xa, pa = run(spec, BE)
         _, rb, xb, _ = run(spec, OTHER)
-        worst = max(worst, compare('backends', xa, xb, pa, spec, 1e-9))
+        worst = max(worst, compare('backends', xa, xb, pa, spec, TOOL_RESOLUTION))
         ta, tb = [e['t'] for e in ra.events], [e['t'] for e in rb.events]
         assert len(ta) == len(tb), (seed, len(ta), len(tb))
         if ta:
-            worst = max(worst, check('event times seed %d' % seed, ta, tb, scale=spec['T'], rtol=1e-9))
+            worst = max(worst, check('event times seed %d' % seed, ta, tb, scale=spec['T'], rtol=TOOL_RESOLUTION))
         nev += len(ta)
     return '%d circuits, %d events, worst %.1e' % (len(SEEDS), nev, worst)
 
@@ -119,7 +121,7 @@ def energy_balance():
 
 def scalings_and_relabelling():
     """impedance x 7.3 (voltages same, currents / 7.3), time x 1e3 and x 1e-3 (the same states at the scaled end),
-    node renaming with element reordering (the same states): each against the original run, 1e-9 of the peaks"""
+    node renaming with element reordering (the same states): each against the original run, TOOL_RESOLUTION of the peaks"""
     worst = {'Z': 0.0, 't': 0.0, 'relabel': 0.0}
     for seed in SEEDS:
         spec = RC.generate(seed)
@@ -127,13 +129,13 @@ def scalings_and_relabelling():
         k = 7.3
         _, _, xz, _ = run(RC.scale_impedance(spec, k), BE)
         worst['Z'] = max(worst['Z'], compare('impedance x %g' % k, {n: v * (k if n.endswith('.i') else 1.0)
-                                                                     for n, v in xz.items()}, x, pk, spec, 1e-9))
+                                                                     for n, v in xz.items()}, x, pk, spec, TOOL_RESOLUTION))
         for s in (1e3, 1e-3):
             _, _, xs, _ = run(RC.scale_time(spec, s), BE)
-            worst['t'] = max(worst['t'], compare('time x %g' % s, xs, x, pk, spec, 1e-9))
+            worst['t'] = max(worst['t'], compare('time x %g' % s, xs, x, pk, spec, TOOL_RESOLUTION))
         spec2, _ = RC.relabel(spec, seed + 1000)
         _, _, xr, _ = run(spec2, BE)
-        worst['relabel'] = max(worst['relabel'], compare('relabel', xr, x, pk, spec, 1e-9))
+        worst['relabel'] = max(worst['relabel'], compare('relabel', xr, x, pk, spec, TOOL_RESOLUTION))
     return ', '.join('%s %.1e' % kv for kv in worst.items())
 
 
@@ -158,7 +160,7 @@ def superposition_linear():
 
 
 def steady_states_and_monodromy():
-    """periodic steady state of random circuits (no sine sources) on both backends: the starts agree (1e-8 of the
+    """periodic steady state of random circuits (no sine sources) on both backends: the starts agree (TOOL_RESOLUTION of the
     state peaks, floored at 1e-3 of the circuit scale), the closure of a transient from the reported start is below
     1e-9, the exact monodromy equals central differences of the period map (1e-5 of the scaled entries)"""
     worst = {'backends': 0.0, 'closure': 0.0, 'monodromy': 0.0}
@@ -201,7 +203,7 @@ def steady_case(seed, backends=(BE, OTHER)):
         worst['monodromy'] = max(worst['monodromy'], dj)
     a, b = backends
     d = float(np.max(np.abs(xs[a][0] - xs[b][0]) / xs[a][1]))
-    assert d <= 1e-8, (seed, d)
+    assert d <= TOOL_RESOLUTION, (seed, d)        # two backends' orbits: tests/support/bars.py
     worst['backends'] = d
     return worst
 

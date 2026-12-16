@@ -3,12 +3,14 @@ invariant checks of test_properties.py, an ideal-device variant whose refusals a
 states with their exact monodromy against central differences.
 
 Campaigns (fixed seed ranges; `python -B -m tests.adversarial.soak <campaign> [first count]`):
-  transient   seeds 1000..1999, finite ron / roff: both backends (1e-9 of the peaks, event times 1e-9 T), energy
-              balance (1e-9), impedance x 7.3, time x 1e3, renaming + reordering (1e-9)
+  transient   seeds 1000..1999, finite ron / roff: both backends, impedance x 7.3, time x 1e3, renaming + reordering
+              (states within TOOL_RESOLUTION of their peaks, event times within TOOL_RESOLUTION T: two computations of one
+              result, tests/support/bars.py), energy balance (1e-9)
   ideal       seeds 3000..3499, ron = 0 switches and diodes (roff finite): both backends must give the same outcome
-              (a verified switch loop or capacitor jump, or states within 1e-9); outcomes counted by class, seeds listed per class
+              (a verified switch loop or capacitor jump, or states within TOOL_RESOLUTION); outcomes counted by class, seeds
+              listed per class
   steady      seeds 5000..5199, finite ron / roff, no sine sources: test_properties.steady_case (steady state on both
-              backends at tol 1e-11, starts within 1e-8, closure of a transient from the reported start 1e-9,
+              backends at tol 1e-11, starts within TOOL_RESOLUTION, closure of a transient from the reported start 1e-9,
               monodromy of the cpp core against central differences 1e-5; scales floored at 1e-3 of the circuit
               scale)
 States are compared against max(their peak, 1e-3 x the circuit voltage / current scale) (test_properties.compare).
@@ -27,6 +29,7 @@ import warnings
 from . import _harness as H
 from . import randckt as RC
 from . import test_properties as TP
+from tests.support.bars import TOOL_RESOLUTION
 
 P = H.P
 CAMPAIGNS = {'transient': (1000, 1000), 'ideal': (3000, 500), 'steady': (5000, 200)}
@@ -36,21 +39,21 @@ def transient_case(seed):
     spec = RC.generate(seed)
     _, ra, xa, pk = TP.run(spec, 'cpp')
     _, rb, xb, _ = TP.run(spec, 'python')
-    TP.compare('backends', xa, xb, pk, spec, 1e-9)
+    TP.compare('backends', xa, xb, pk, spec, TOOL_RESOLUTION)
     ta, tb = [e['t'] for e in ra.events], [e['t'] for e in rb.events]
     assert len(ta) == len(tb), ('event count', len(ta), len(tb))
     if ta:
-        H.check('event times', ta, tb, scale=spec['T'], rtol=1e-9)
+        H.check('event times', ta, tb, scale=spec['T'], rtol=TOOL_RESOLUTION)
     b = ra.balance()
     assert b['rel'] <= 1e-9, ('balance', b['rel'])
     k = 7.3
     _, _, xz, _ = TP.run(RC.scale_impedance(spec, k), 'cpp')
-    TP.compare('impedance', {n: v * (k if n.endswith('.i') else 1.0) for n, v in xz.items()}, xa, pk, spec, 1e-9)
+    TP.compare('impedance', {n: v * (k if n.endswith('.i') else 1.0) for n, v in xz.items()}, xa, pk, spec, TOOL_RESOLUTION)
     _, _, xs, _ = TP.run(RC.scale_time(spec, 1e3), 'cpp')
-    TP.compare('time', xs, xa, pk, spec, 1e-9)
+    TP.compare('time', xs, xa, pk, spec, TOOL_RESOLUTION)
     spec2, _ = RC.relabel(spec, seed + 7)
     _, _, xr, _ = TP.run(spec2, 'cpp')
-    TP.compare('relabel', xr, xa, pk, spec, 1e-9)
+    TP.compare('relabel', xr, xa, pk, spec, TOOL_RESOLUTION)
     return 'ok'
 
 
@@ -126,7 +129,7 @@ def ideal_case(seed):
     a, b = out['cpp'], out['python']
     assert a[0] == b[0], ('outcome differs', a[0], b[0])
     if a[0] == 'ok':
-        TP.compare('backends', a[1], b[1], a[2], spec, 1e-9)
+        TP.compare('backends', a[1], b[1], a[2], spec, TOOL_RESOLUTION)
     return a[0]
 
 
