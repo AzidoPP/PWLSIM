@@ -178,24 +178,29 @@ class Validation(unittest.TestCase):
             return solvers.Table(t, {"p": carrier+response, "n": carrier-response}, "")
 
         with patch.object(solvers, "ngspice", run), patch("pwlx.toolpaths.ngspice", return_value=None):
-            _, levels, _ = mb.ngspice("pi", TMP)
+            _, levels, _, scale, reltol = mb.ngspice("pi", TMP)
         self.assertEqual(len(calls), 3*len(mb.FREQS))
         self.assertEqual(calls[len(mb.FREQS)], tuple(x/2 for x in calls[0]))
         np.testing.assert_allclose(levels, 2., rtol=1e-12, atol=1e-12)
+        # the fine level's branch peak (1 + 2 a, a = 0.5 mV) over the perturbation 2 a, and its relative tolerance
+        np.testing.assert_allclose(scale, (1 + 1e-3) / 1e-3, rtol=1e-6)
+        self.assertEqual(reltol, solvers.ngspice_reltol(1, False))
 
     def test_mode_block_refinement(self):
         import numpy as np
         from tests.xval.mode_blocks import within_refinement
         h = np.array([1., 1e-3j])
         levels = [h * 1.03, h * 1.01]
-        np.testing.assert_array_equal(within_refinement("ngspice", h, levels), [True, True])
+        np.testing.assert_array_equal(within_refinement("ngspice", h, levels, 1.), [True, True])
+        # two levels that agree by chance at a tone: the bar is what the tool can be trusted to
         levels[0][1] = levels[1][1]
-        np.testing.assert_array_equal(within_refinement("ngspice", h, levels), [True, False])
-        np.testing.assert_array_equal(within_refinement("simplis", h, levels), [True, True])
+        np.testing.assert_array_equal(within_refinement("ngspice", h, levels, 1.), [True, False])
+        np.testing.assert_array_equal(within_refinement("ngspice", h, levels, 1e3, 1e-7), [True, True])
+        np.testing.assert_array_equal(within_refinement("simplis", h, levels, np.abs(h)), [True, True])
         with self.assertRaises(ValueError):
-            within_refinement("plecs", h, [])
+            within_refinement("plecs", h, [], 1.)
         with self.assertRaises(ValueError):
-            within_refinement("ngspice", h, levels + [h * np.nan])
+            within_refinement("ngspice", h, levels + [h * np.nan], 1.)
 
     def test_stamp(self):
         from pwlsim.provenance import execution_stamp

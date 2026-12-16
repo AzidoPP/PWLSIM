@@ -46,11 +46,17 @@ def _ngraw(path):
     return names,values.reshape(count,len(names))
 
 
+def ngspice_reltol(level, active):
+    """relative tolerance of the ngspice ladder at a level: 1.6e-5 for decks with switching elements, 1e-8 for linear
+    ones, halved per level"""
+    return (1.6e-5 if active else 1e-8)/2**level
+
+
 def ngspice(exe, folder, text, probes, *, step=None, end=None, start=0., level=0,active=False,
             method="gear", timeout=100.):
     folder.mkdir(parents=True,exist_ok=True)
     cp=columns(text,probes,"ngspice")
-    rel=(1.6e-5 if active else 1e-8)/2**level
+    rel=ngspice_reltol(level,active)
     options=f".options method={method} maxord=2 trtol=50 itl4=400 reltol={rel:g} abstol={rel*1e-6:g} vntol={rel*.01:g} chgtol={rel*1e-9:g}"
     save=".save "+" ".join(f"v({n})" for _,n in cp)
     if step is not None:

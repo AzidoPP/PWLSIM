@@ -7,15 +7,17 @@ reverses).  The engine value is pwlx.smallsignal.linearize on the deck's own orb
   plecs    native Rate Limiter / Integrator with limits; transient multitone: Vr = 1 + a sum sin(2 pi f_i t) at the
            tones f_i = n_i / (N T) (whole record of N clock periods, no tone on another's second-order product or
            image), +a and -a (even orders cancel), warm-up of whole records, the tones by Gauss-Legendre quadrature
-           between the clock edges; bar = change between (a, RelTol 1e-10, 16 panels per half period) and
-           (a / 2, 1e-12, 32 panels)
+           between the clock edges; bar = compare.tool_bar of the change between (a, RelTol 1e-10, 16 panels per half
+           period) and (a / 2, 1e-12, 32 panels)
   simplis  POP + AC (SIMPLIS-FX); the rate limiter as x' = i(u - x) through a VPWLR i = K e between -fall / K and
            rise / K, outer slopes eps K (positive, as VPWLR needs), its current sensed by a 0 V source, x(0) = u(0);
            the clamped integrator as the writer's form; bar = the relaxation ladder (K and 10 K; writer tau and
            tau / 10) and SIMPLIS's stated 0.5 dB / 1 degree
   ngspice  positive and negative perturbations of each tone simulated together on the same time mesh.
-           Integrate the differential output over a common clock and signal period. Compare (1 mV, T/2000)
-           with (0.5 mV, T/4000). Measure the relaxation change separately at fixed amplitude and step.
+           Integrate the differential output over a common clock and signal period; bar = compare.tool_bar of the change
+           between (1 mV, T/2000) and (0.5 mV, T/4000), its floor the finest relative tolerance of ngspice's error
+           control on each branch's v(o), carried through the difference of the branches (max |v(o)| / 2 a).
+           Measure the relaxation change separately at fixed amplitude and step.
 
 usage: python -B -m tests.xval.mode_blocks rate|pi engine|plecs|simplis|ngspice OUTDIR
 """
@@ -115,6 +117,7 @@ def plecs(case, out):
     warm = math.ceil(40*T/span)*span
     stop = warm + span
     levels = []
+    peak = 0.
     for a, reltol, abstol, panels in ((2e-3, 1e-10, 1e-12, 16), (1e-3, 1e-12, 1e-13, 32)):
         bounds = np.arange(warm, stop + T/4, T/(2*panels))
         bounds = bounds[bounds <= stop + 1e-15]
@@ -134,8 +137,10 @@ def plecs(case, out):
                     "OutputTimes": times.tolist(), "OutputTimesOption": "specified"}
             ((t, y),) = session.run(path, labels, [opts])
             ph[sign] = tones(t, y["v(o)"], weights, span)
+            peak = max(peak, float(np.max(np.abs(y["v(o)"]))))
         levels.append(per_unit(ph[1], ph[-1], a))
-    return FREQS, levels, f"PLECS {session.version}"
+    # the tool's resolution of a branch's v(o), carried through the difference of the two branches
+    return FREQS, levels, f"PLECS {session.version}", peak / (2*a), 0.
 
 
 def own_slew(text, K, rise=4000., fall=5000., eps=1e-12):
@@ -186,7 +191,7 @@ def simplis(case, out):
             levels.append(tab["data"][:, idx[key+".real"]] + 1j*tab["data"][:, idx[key+".imag"]])
     finally:
         W.MODE_BLOCK_RELAXATION = saved
-    return freqs, levels, "SIMPLIS 8.40"
+    return freqs, levels, "SIMPLIS 8.40", np.abs(levels[-1]), 0.
 
 
 def record_tones(t, y, start):
@@ -226,9 +231,9 @@ def ngspice(case, out):
     span = RECORD*T
     warm = math.ceil(40*T/span)*span
     stop = warm + span
-    levels = []
+    levels, scale = [], []
     for div, amplitude, relaxation, rel in ((2000, 1e-3, 1, 0), (4000, .5e-3, 1, 1), (2000, 1e-3, 2, 0)):
-        level = []
+        level, peak = [], 0.
         for i in range(len(FREQS)):
             text = _differential_deck(case, i, stop, amplitude, relaxation)
             tab = solvers.ngspice(toolpaths.ngspice(), out / f"ng_{case}_{div}_{relaxation}_{i}",
@@ -236,18 +241,24 @@ def ngspice(case, out):
             # Subtract before integration to cancel the common switching waveform.
             delta = record_tones(tab.t, tab.y["p"] - tab.y["n"], warm)[i]
             level.append(delta / (-2j*amplitude))
+            peak = max(peak, float(np.max(np.abs(tab.y["p"]))), float(np.max(np.abs(tab.y["n"]))))
         levels.append(np.array(level))
-    return FREQS, levels, "ngspice 46"
+        scale.append(peak / (2*amplitude))
+    # the fine level's resolution of a branch's v(o), carried through the difference of the two branches
+    return FREQS, levels, "ngspice 46", scale[1], solvers.ngspice_reltol(1, False)
 
 
-def within_refinement(tool, response, levels):
-    """Check each tone against the measured change on refinement, with the SIMPLIS-FX resolution."""
+def within_refinement(tool, response, levels, scale, reltol=0.):
+    """Check each tone against the tool's bar (compare.tool_bar: twice the change on refinement plus what the tool can
+    be trusted to on the scale scale of the measurement, reltol its finest relative tolerance), with the SIMPLIS-FX
+    resolution."""
+    from .compare import tool_bar
     if not len(response) or len(levels) < 2 or any(np.shape(a) != np.shape(response) for a in levels):
         raise ValueError("incomplete mode-block ladder")
     if not np.all(np.isfinite(response)) or not np.all(np.isfinite(levels)):
         raise ValueError("nonfinite mode-block response")
     coarse, fine = levels[:2]
-    bar = abs(fine - coarse)
+    bar = tool_bar(tool, abs(fine - coarse), scale, reltol=reltol)
     if tool == "simplis":
         from .metrics import complex_bars
         db, deg = complex_bars(fine, bar, fx=True)
@@ -262,14 +273,17 @@ def main():
         for f, h in zip(FREQS, engine(case)):
             print(f"{case} engine f={f:.6g} H={h:.10g}")
         return
-    freqs, levels, version = {"plecs": plecs, "simplis": simplis, "ngspice": ngspice}[tool](case, out)
+    freqs, levels, version, scale, reltol = {"plecs": plecs, "simplis": simplis, "ngspice": ngspice}[tool](case, out)
     h = engine(case, freqs)
-    ok = within_refinement(tool, h, levels)
+    ok = within_refinement(tool, h, levels, scale, reltol)
+    from .compare import tool_bar
+    bars = tool_bar(tool, abs(levels[1] - levels[0]), scale, reltol=reltol)
     for i, f in enumerate(freqs):
         e, coarse, fine = h[i], levels[0][i], levels[1][i]
         relax = f" relaxation {abs(levels[2][i]-coarse)/abs(e):.3g}" if len(levels) > 2 else ""
         print(f"{case} {version} f={f:.6g}: engine {e:.8g} tool {fine:.8g} rel {abs(fine/e-1):.3g} "
-              f"bar {abs(fine-coarse)/abs(e):.3g}{relax} {'WITHIN' if ok[i] else 'OUTSIDE'}")
+              f"change {abs(fine-coarse)/abs(e):.3g} bar {np.broadcast_to(bars, h.shape)[i]/abs(e):.3g}{relax} "
+              f"{'WITHIN' if ok[i] else 'OUTSIDE'}")
     return int(not np.all(ok))
 
 

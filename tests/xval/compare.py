@@ -21,6 +21,17 @@ PIECEWISE_KINDS=("s","w","d","a","cq")
 # output at 1e-6 ohm, 4.7e-5 at 1e-8, 6e-7 at 1e-10) is measured by the ladder; SIMPLIS solves r_off / r_min ranges of
 # 1e26 (r_min 1e-14 ohm against r_max 1e12 ohm) without a change of the printed digits
 SIMPLIS_FLOOR_STEP=100.
+# What a tool's value can be trusted to beyond its refinement change, relative to the signal's scale: SIMPLIS its
+# seven printed digits, PLECS its finest RelTol, ngspice the print / round-off resolution of its raw plot or, where
+# larger, the relative tolerance of its error control at the finest level (tool_bar reltol)
+TOOL_ALLOWANCE={"simplis":1e-6,"plecs":1e-12,"ngspice":3e-11}
+
+
+def tool_bar(tool,change,scale,tail=0.,reltol=0.):
+    """error bar of a tool's value from its refinement ladder: twice the last refinement change plus what the tool
+    can be trusted to (TOOL_ALLOWANCE or its finest relative tolerance, whichever is larger, and the measured settling
+    residual tail), both relative to the signal's scale"""
+    return 2*change+(max(TOOL_ALLOWANCE.get(tool,TOOL_ALLOWANCE["ngspice"]),reltol)+tail)*scale
 
 
 def simplis_floor(level):
@@ -264,7 +275,7 @@ def tool_settings(tool,case,iters,notes):
     ron=f"ideal diode ron={max(1e-6,2e-6/2**level):g}" if ideal and (case.external or case.ng_deck) else "no ideal diode"
     if tool=="ngspice":
         active=any(e.kind in PIECEWISE_KINDS for e in d.elements)
-        rel=(1.6e-5 if active else 1e-8)/2**level
+        rel=solvers.ngspice_reltol(level,active)
         method="trap retry" if notes.startswith("trapezoidal retry") else "gear2"
         return f"ngspice {method} reltol={rel:g} abstol={rel*1e-6:g} vntol={rel*.01:g} grid={iters[-1]}; {ron}"
     pts=2001*2**level
@@ -388,9 +399,11 @@ def compare(case,tools,folder,engine_tag="engine"):
             summary[tool+"_settings"]=settings
             refs[tool]=obs
             _save_waves(folder/f"{tool}_values.npz",obs.values)
-            eps={"simplis":1e-6,"plecs":1e-12}.get(tool,3e-11)
+            dn=(case.ng_deck if tool=="ngspice" else None) or case.external or case.deck
+            reltol=solvers.ngspice_reltol(len(iters)-1,any(e.kind in PIECEWISE_KINDS for e in dn.elements)) \
+                if tool=="ngspice" else 0.
             if ac:
-                bars = {k: 2*obs.refinement[k] + (eps+tail)*abs(v) for k,v in obs.values.items()}
+                bars = {k: tool_bar(tool,obs.refinement[k],abs(v),tail,reltol) for k,v in obs.values.items()}
                 _save_waves(folder/f"{tool}_bars_values.npz",bars)
             for k,v in obs.values.items():
                 name,metric=k
@@ -400,7 +413,7 @@ def compare(case,tools,folder,engine_tag="engine"):
                     {e.name+(".i" if e.kind=="l" else ".v" if e.kind=="c" else ".q")
                      for e in d.elements if e.kind in ("l","c","cq") or e.kind=="d" and "tau" in dict(e.params)}):
                     continue
-                bar=float(np.max(bars[k])) if ac else 2*diffs[k]+(eps+tail)*scale
+                bar=float(np.max(bars[k])) if ac else tool_bar(tool,diffs[k],scale,tail,reltol)
                 err=delta(v,eng.values[k]) if eng else math.nan
                 ref=case.theory.get(k)
                 uncertified=tool in ("ngspice","plecs") and (diffs[k]/scale>3e-5 or tail>2e-5 or
