@@ -207,8 +207,10 @@ def _remove(folder):
 
 def _tools():
     tools = {"ngspice": NG, "simplis": SI}
-    if not any(tools.values()):
-        raise Skip("%s; %s" % (TP.skip_reason("ngspice"), TP.skip_reason("simplis")))
+    # the three-way verdict needs both tools: with one of them it is SINGLE, a missing tool is a SKIP
+    missing = [name for name, exe in tools.items() if not exe]
+    if missing:
+        raise Skip("; ".join(TP.skip_reason(name) for name in missing))
     return tools
 
 
