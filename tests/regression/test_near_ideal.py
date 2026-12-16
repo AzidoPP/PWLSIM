@@ -282,7 +282,9 @@ def simplis_mean(sim, sink, stem, ics=None):
         os.makedirs(SPICE_DIR, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix='simplis_%s_%s_' % (stem, tag), dir=SPICE_DIR))   # runs never reuse one
         try:
-            tab = solvers.simplis(U.TP.simplis(), folder, NL.write_simplis(ex), probes, npt=npt, conv=1e-12)
+            # the stiffest points take SIMPLIS about 90 s per run on an idle machine: the bridge's own limit, not 100 s
+            tab = solvers.simplis(U.TP.simplis(), folder, NL.write_simplis(ex), probes, npt=npt, conv=1e-12,
+                                  timeout=600.)
         except (ValueError, SimplisError) as e:
             print('    SIMPLIS %s (%s): %s' % (stem, tag, str(e)[:200]))
             return None
