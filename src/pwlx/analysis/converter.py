@@ -372,7 +372,12 @@ class SteadyStateReport:
 
 def steady_state_report(orbit, *, expressions=(), input_port=None, output_port=None,
                         stress_elements=None):
-    """Return converter-oriented loss, ripple, stress, and switching tables."""
+    """Return converter-oriented loss, ripple, stress, and switching tables.
+
+    Input power: ``input_port``'s delivered power, else the balance's P_in.  Efficiency is the output port's power
+    over the input power; without ``output_port`` it is NaN.  Every expression of ``expressions`` must be readable
+    (an unknown one raises); stress entries of ``stress_elements`` likewise, while the default element list skips
+    quantities an element does not have."""
     result = _raw(orbit)
     losses = dict(result.losses())
     balance = result.balance()

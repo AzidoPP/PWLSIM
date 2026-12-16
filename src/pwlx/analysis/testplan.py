@@ -175,9 +175,10 @@ def _expression(value, text):
 
 def _limit(value, limit):
     """(pass, reason) of a measured value against a limit: None / '' (no limit), a number or numeric text
-    (equality within 1e-9 of |target|), a pair [low, high], a dict with keys min / max / equals, JSON of a
-    dict or a pair in text, or a comparison expression of the measured value (see _expression).  A limit that is
-    none of these raises ValueError (the plan row fails with that reason) -- it never passes by default."""
+    (equality within 1e-9 of |target|: a target 0 needs exactly 0), a pair [low, high], a dict with keys min / max /
+    equals, JSON of a dict or a pair in text, or a comparison expression of the measured value (see _expression).  A
+    limit that is none of these, a range or dict whose minimum exceeds its maximum, and a non-finite measured value
+    raise ValueError (the plan row fails with that reason) -- it never passes by default."""
     if not math.isfinite(value):
         raise ValueError("a measurement must be finite")
     if limit is None or (isinstance(limit, str) and not limit.strip()):

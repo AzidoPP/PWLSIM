@@ -59,7 +59,7 @@ python -B -m tests.adversarial.soak transient 1000 2000 # soak campaigns: transi
 python -B -m tests.adversarial.soak ideal
 python -B -m tests.adversarial.soak steady
 python -B -m tests.regression.run_all                  # converter regression scripts (logs in tmp/regression)
-python -B -m tests.tools.test_release_provenance       # also test_paired_stats, test_structure, test_reference
+python -B -m tests.tools.test_release_provenance       # also test_paired_stats, test_structure, test_reference, test_validation
 powershell -NoProfile -File tests\elements\rerun_baseline.ps1 -Python <python> -Strict   # three-way element baseline
 python -B -m tools.structure --out out/structure       # structure audit; --consumers <folder> adds user code
 ~~~
@@ -101,15 +101,30 @@ them); it reports the CPU time as the ratio to the baseline's and the spread of 
 `PWLX_NATIVE=1` as an alias of `cpp`; `auto` uses the C++ core when `pwlsim/_native` loads, else Python.
 `tests/integration/test_backend_selection.py` checks selection, fallback reporting and the missing-library case.
 
-## Opt-in switches (all off by default)
+## Environment switches
+
+The opt-in switches (off by default):
 
 | Switch | Effect | Test |
 |---|---|---|
 | `PWLSIM_STORAGE=lazy-powers` (`sim.lazy_powers = True`) | Python backend: power tables filled on demand, same bytes (the C++ core keeps its own tables) | `tests/integration/test_lazy_powers.py` |
 | `PWLSIM_CANONICAL_PEAKS=1` (`sim.canonical_peaks = True`) | state and peak queries independent of the cache history; `=per-query` builds a basis per query | `tests/integration/test_canonical_peaks.py` |
-| `PWLSIM_EVENT_SEARCH=interpolation` / `verified` / `bisection` | secant probes on the event bracket / with every decision checked / counted plain bisection | `tests/integration/test_event_search.py` |
+| `PWLSIM_EVENT_SEARCH=interpolation` / `verified` / `bisection` | secant probes on the event bracket / with every decision checked / counted plain bisection; `verified` and `bisection` run on the Python backend (a C++ selection falls back, `backend_stats()`), `interpolation` probes on the Python backend only (`STATUS.md`) | `tests/integration/test_event_search.py` |
 | `PWLSIM_BLOCKS=1` | exponentials and powers by independent and lower block-triangular groups (values differ from the dense form at rounding level) | `tests/integration/test_block_dynamics.py` |
 | `PWLSIM_LAZY_RECORD=1`, `PWLSIM_TRACK_GATE_EDITS=1` | lazy recording, gate-edit tracking | - |
+| `PWLSIM_CHECK_D1C=1` | Python backend: asserts C_x D_dir = 0 on every reduced configuration of a circuit without blocks (a check: a run that violates it raises AssertionError, values are unchanged); read when `pwlsim` is imported | - |
+| `PWLSIM_CREEP=observe` / `stop`, `PWLSIM_CREEP_CAP_S`, `PWLSIM_CREEP_K` (20), `PWLSIM_CREEP_NTARGET` (5), `PWLSIM_CREEP_LOG`, `PWLSIM_CREEP_TAG` | creep stop of `continuation()`, read at every call: `stop` ends a march with a 'creep stop' ConvergenceError when the time to the target at the rate of its last two steps exceeds K x the cap time left, or after NTARGET failed attempts at the target; `observe` only logs the decisions (JSON lines) | - |
+
+Switches with a default that change results when set (stated in every execution stamp, `pwlsim.provenance`):
+
+| Switch | Effect | Test |
+|---|---|---|
+| `PWLSIM_PRECISION=required` / `fast` / `full` (`Simulator(precision=...)`) | arithmetic of stiff configurations: `required` (default) binary64 per configuration unless its criterion requires tables from the exact stamps or the precise flow; `fast` binary64 only (reported in `info['stiffness']` and warned where that misses the event tolerance); `full` the precise arithmetic for every configuration | `tests/core/test_precision_setting.py` |
+| `PWLSIM_EXTRAS=full` / `search`; `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`, `PWLSIM_REFINE_SAMPLES` = 0 / 1 (`sim.set_extras`) | output refinements, all on by default (`full`): stationary points on the extrema mesh, refined moments and samples of cancelling outputs; `search` turns them off (peaks from samples refined by bisection, plain products); the trajectory does not depend on them | - |
+| `PWLSIM_MAX_EVENTS_PERIOD=N` (`Simulator.max_events_period`) | state events allowed per period T of a run before `EventDensityError` (default 20000; 0 = no limit); read when `pwlsim` is imported | - |
+| `PWLSIM_REC_STEPS_MAX=N` (`Simulator.rec_steps_max`) | a recorded interval is split after N standard steps (default 20000; 0 = never); read when `pwlsim` is imported | - |
+| `PWLSIM_PIECE_STEPS_FULL=N` (`Simulator.piece_steps_full`) | a recorded piece with more than N steps keeps its N x N step sums instead of its step states (default 2048; 0 = never); read when `pwlsim` is imported | - |
+| `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB` | path of the BLAS / LAPACK library the C++ core binds (default: the OpenBLAS NumPy loaded) and of the C++ core library (default: `pwlsim/_native`); another library can change values at rounding level | `tests/integration/test_backend_selection.py` (`PWLSIM_CORE_LIB`) |
 
 ## Extension points for user libraries
 

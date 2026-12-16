@@ -83,6 +83,8 @@ def dc_operating_point(system, *, period=None, gates=None, branches=True,
     is true.  Diode complementarity is resolved by the engine for each branch.
     ``solutions`` therefore contains the physically admissible diode state for
     each explicit switch assignment instead of silently selecting one branch.
+    A gate held constant over the period by a schedule counts as that fixed state; a gate schedule with edges (PWM)
+    has no static operating point and raises ValueError naming the gate.
     """
     if _is_deck(system):
         from pwlx.netlist.circuit import simulator as deck_simulator
@@ -354,12 +356,16 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
     The source is held, in each of ``samples_per_cycle`` steps per injection cycle, at the injected sine's value at
     the step midpoint.  The gain is the ratio of the exact fundamental Fourier coefficients (at the injection
     frequency) of the output and of the held input over at least ``cycles`` whole injection cycles: the output's from the
-    engine's exact Fourier integral of every step, the input's in closed form.  For a linear(ised) response that is
+    engine's exact Fourier integral of every step, the input's in closed form.  Every window (settling and
+    measurement) is the smallest whole number of injection cycles after which the clocks, the gate schedule and the
+    other sources repeat as well (``pwlsim.waveforms.orbit_plan``), so a switched circuit is measured on coherent
+    records.  For a linear(ised) response that is
     the transfer function at that frequency, independent of the step count (the held input's other harmonics lie at
     other frequencies).  The run starts from ``initial`` (else the circuit's initial state); the measurement starts
     after at least ``settle_cycles`` cycles, once the gain over a common period has settled: its remaining change, estimated
-    from the decay ratio of the last two cycle-to-cycle changes, is <= ``rtol`` |gain|.  Not settled within
-    ``max_settle_cycles`` cycles: ValueError.  details[k]: dict(settle_cycles, remaining) per frequency.
+    from the decay ratio of the last two window-to-window changes, is <= ``rtol`` |gain|.  Not settled within
+    ``max_settle_cycles`` cycles: ValueError.  details[k]: dict(settle_cycles, measurement_cycles, remaining) per
+    frequency.  The source's own law is restored afterwards.
     This method is intentionally independent of the periodic small-signal module and is useful as a cross-check.
     """
     sim, circuit = as_simulator(system, period=period, gates=gates)
