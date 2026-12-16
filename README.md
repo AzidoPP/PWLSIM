@@ -82,22 +82,35 @@ a continuation) on both backends.  Each case reports its process CPU time and it
 runs of any kind), `events`, `configs` (configurations built), `propagators` (interval propagator sets built) and of
 the periodic solves `newton` (Newton and local Newton steps), `periods` (plain periods of the time evolution and of
 transient blocks), `local` (local Newton attempts), `classify` (runs of the stability classification).  The counts
-are deterministic on one platform; CPU time depends on the machine and its load.
+are deterministic on one machine; rounding-level decisions (two near-coincident events resolved as one instant or as
+two, a border candidate inside its probe band or not) move them between platforms.  CPU time depends on the machine
+and its load.
 
 ~~~sh
 python -B -m tools.bench list                                    # the cases and their classes
 python -B -m tools.bench run --backend both --out out/bench.jsonl # one line per case and backend
 python -B -m tools.bench pair --a <tree> --b <tree> --pairs 6 --core 3 --out out/pair   # two engines interleaved
-python -B -m tools.bench gate                                    # counts against tools/bench_baseline.json
+python -B -m tools.bench gate                                    # against the rows of tools/bench_baseline.json
 python -B -m tests.tools.test_bench_gate                         # the same as a test
 ~~~
 
 `pair` runs one child process per arm and pair, alternating the order of the arms, pinned to one core with `--core`
 (taskset, Linux); it prints per case the median CPU ratio b / a with its distribution-free 95 % interval
-(`tools/paired_stats.py`, at least six pairs) and every count that differs.  `gate` fails when a count differs from the
-stored baseline of this platform (every case on the C++ backend, the quick cases on the Python backend, `--full` all of
-them); it reports the CPU time as the ratio to the baseline's and the spread of `--repeat` runs without judging it.
-`--write` stores the current counts as the baseline (a change of the work the engine does, stated in its commit).
+(`tools/paired_stats.py`, at least six pairs) and every count that differs.  `gate` runs every case on the C++ backend,
+the quick cases on the Python backend (`--full` all of them) and judges each against the stored row of this platform
+(`tools/bench_baseline.json`, platform = operating system and machine, e.g. `windows-amd64`, `linux-aarch64`); it
+fails on
+- another outcome: the stability class, the error class of a refused case, or a continuous value (average, power,
+  multiplier) beyond 1e-6 of itself, the finest bar of the reference simulators (`tests/support/bars.py`);
+- more work: a count above its row by more than the spread of that count over the stored platforms (with one platform
+  stored, any increase);
+- another event structure (events per period, event and step counts of the values) than the row of this platform;
+- a platform without rows: its outcomes are judged against the stored platforms, its work and event structure are
+  listed, not judged, and the gate fails until `--write` records its rows.
+
+Less work passes and is reported.  CPU time is reported as the ratio to the row's with the spread of `--repeat` runs,
+not judged.  `--write` stores the current rows of this platform (a change of the work the engine does, stated in its
+commit).
 
 ## Backend selection
 

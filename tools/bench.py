@@ -13,10 +13,15 @@ pair: the two engines interleaved, one child process per arm and pair, the order
   the children run on that core alone (taskset); prints per case the median CPU ratio b / a with its distribution-free
   interval and confidence (tools.paired_stats, at least six pairs), every count and every discrete value that differs
   and the largest relative difference of the continuous values.
-gate: counts of the current engine against the stored baseline of this platform (tools/bench_baseline.json, key
-  platform/case/backend): a count, a discrete value (stability class, events per period, the error class of a refused
-  case) or a continuous value beyond VALUE_RTOL that differs fails, as does a case missing from the run; CPU time is
-  reported as the ratio to the baseline's with the spread of the repeats, never judged.
+gate: the current engine against the stored rows of this platform (tools/bench_baseline.json, key
+  platform/case/backend, platform = operating system and machine, e.g. linux-aarch64).  It fails on another outcome (the
+  stability class, the error class of a refused case, a continuous value beyond VALUE_RTOL), on more work (a count above
+  its row by more than the spread of that count over the platforms stored: rounding-level decisions such as two
+  near-coincident events split or merged move counts between platforms), on another event structure (events per
+  period, event and step counts of the values) than the row of this platform, and on a case missing from the run.  Less
+  work passes and is reported.  A platform without rows fails: its outcomes are judged against the rows of the stored
+  platforms, its work and event structure are listed but not judged until --write records its rows.  CPU time is
+  reported as the ratio to the row's with the spread of the repeats, never judged.
 
 Counts (per case, summed over its calls): runs (propagated runs of any kind), events (state events), configs
 (configurations built), propagators (sets of interval propagators built), and of the periodic solves: newton (Newton
@@ -44,15 +49,17 @@ import warnings  # noqa: E402
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from tests.support.bars import TOOL_RESOLUTION  # noqa: E402
 from tests.support.engine import environment as engine_environment, select  # noqa: E402
 from tests.support.paths import REPO  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "bench_baseline.json"
-# gate: continuous values (averages, multipliers) of a case may move by rounding and by the solve tolerance (1e-9 of
-# the state scales, amplified along a slow mode by 1 / (1 - mu), 1e3 for the multipliers up to 0.999 of these cases):
-# relative band of the comparison
-VALUE_RTOL = 1e-6
+# gate: continuous values (averages, powers, multipliers) agree within the finest bar of the reference simulators,
+# relative to the value (tests/support/bars.py); rounding and the solve tolerance move them far less
+VALUE_RTOL = TOOL_RESOLUTION
 DISCRETE_VALUES = ("stability", "events_per_period", "events", "steps")
+# discrete values that follow the resolution of near-coincident events (one instant or two): judged on one platform
+STRUCTURE_VALUES = ("events_per_period", "events", "steps")
 CASES = {}
 
 
@@ -858,15 +865,50 @@ def gate_runs(a):
     return rows, fails
 
 
-def cmd_gate(a):
-    """counts and values against the baseline of this platform (key platform/case/backend); CPU time as ratios"""
+def platform_key():
+    """the platform of the baseline rows: operating system and machine (rounding differs between them)"""
     import platform
+    return "%s-%s" % (platform.system().lower(), platform.machine().lower())
+
+
+def judge(ref, cur, others):
+    """(failures, notes) of a current row against the row of this platform; others: the rows of the same case and
+    backend on every stored platform (the spread of each count over them is its platform-level allowance)"""
+    fails, notes = [], []
+    disc, worst = compare_values(ref.get("values", {}), cur["values"])
+    outcome = [d for d in disc if d[0] not in STRUCTURE_VALUES]
+    structure = [d for d in disc if d[0] in STRUCTURE_VALUES]
+    if outcome:
+        fails.append("values %s" % outcome)
+    if worst > VALUE_RTOL:
+        fails.append("continuous values differ by %.1e" % worst)
+    if structure:
+        fails.append("event structure %s" % structure)
+    more, less = {}, {}
+    for k in sorted(set(ref["counts"]) | set(cur["counts"])):
+        b, c = ref["counts"].get(k, 0), cur["counts"].get(k, 0)
+        stored = [r["counts"].get(k, 0) for r in others] or [b]
+        if c > b + (max(stored) - min(stored)):
+            more[k] = (b, c)
+        elif c < b:
+            less[k] = (b, c)
+    if more:
+        fails.append("more work %s" % more)
+    if less:
+        notes.append("less work %s (--write records it)" % less)
+    return fails, notes
+
+
+def cmd_gate(a):
+    """outcomes, work and event structure against the rows of this platform (key platform/case/backend, judge());
+    CPU time as ratios"""
     rows, fails = gate_runs(a)
     if not rows:
         fails.append("no benchmark runs")
     base_path = Path(a.baseline)
     base = json.loads(base_path.read_text()) if base_path.exists() else {}
-    plat = platform.system().lower()
+    plat = platform_key()
+    stored = sorted({k.split("/")[0] for k in base})
     current = {}
     for k, run in enumerate(rows):
         for row in run:
@@ -883,28 +925,33 @@ def cmd_gate(a):
             print("FAIL", failure)
         return 1
     print("%-36s %8s %8s  %-22s %s" % ("platform/case/backend", "cpu s", "base s", "cpu / base [min max]",
-                                       "counts and values"))
+                                       "outcome, work and event structure"))
+    own_rows = any(k.startswith(plat + "/") for k in base)
+    if not own_rows and not a.write:
+        fails.append("no rows for platform %s (stored: %s): outcomes judged against the stored platforms, work and "
+                     "event structure not judged; record the rows with --write" % (plat, ", ".join(stored) or "none"))
     for key, cur in sorted(current.items()):
+        _, name, be = key.split("/")
+        others = [base[p + "/" + name + "/" + be] for p in stored if p + "/" + name + "/" + be in base]
         ref = base.get(key)
         cpu = statistics.median(cur["cpu_s"])
         if ref is None:
-            print("%-36s %8.3f %8s  %-22s %s (no baseline)" % (key, cpu, "-", "-", cur["counts"]))
-            if not a.write:
+            if own_rows and not a.write:
                 fails.append("%s: no baseline" % key)
+            bad = []
+            for other in others:
+                f_, _ = judge(other, cur, others)
+                bad += [f for f in f_ if f.startswith(("values", "continuous"))]
+            if bad and not a.write:
+                fails.append("%s: %s" % (key, "; ".join(bad)))
+            print("%-36s %8.3f %8s  %-22s %s" % (key, cpu, "-", "-", "; ".join(bad) or "no row: outcome as stored"))
             continue
         r = [c / ref["cpu_s"] for c in cur["cpu_s"]] if ref["cpu_s"] > 0 else [math.nan]
-        disc, worst = compare_values(ref.get("values", {}), cur["values"])
-        bad = []
-        if ref["counts"] != cur["counts"]:
-            bad.append("counts %s -> %s" % (ref["counts"], cur["counts"]))
-        if disc:
-            bad.append("values %s" % disc)
-        if worst > VALUE_RTOL:
-            bad.append("continuous values differ by %.1e" % worst)
+        bad, notes = judge(ref, cur, others)
         if bad:
             fails.append("%s: %s" % (key, "; ".join(bad)))
         print("%-36s %8.3f %8.3f  %.3f [%.3f %.3f]     %s" % (key, cpu, ref["cpu_s"], statistics.median(r), min(r),
-                                                              max(r), "; ".join(bad) or "equal (values %.0e)" % worst))
+                                                              max(r), "; ".join(bad + notes) or "as stored"))
     if not a.write:
         ran = set(current)
         fails += ["%s: in the baseline, not run" % k for k in sorted(base)
