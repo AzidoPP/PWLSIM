@@ -147,6 +147,14 @@ static ConfigKey make_initial_key(const CompiledNet& net, const double* z, const
     return make_scheduled_key(net, k, gv);
 }
 
+// the configuration a transition leaves: its constraint rows' rounding enters the jump allowance of the configurations
+// the transition may enter (python: IntervalState.left_rounding set around the transition)
+struct LeftRounding {
+    double& r;
+    LeftRounding(double& target, double value) : r(target) { r = value; }
+    ~LeftRounding() { r = 0.0; }
+};
+
 static void jump_allowance(const CompiledNet& net, const StateScales& scales,
                            const IntervalState& interval_state, const Alg& alg,
                            const double* x, const double* u,
@@ -190,6 +198,10 @@ static void jump_allowance(const CompiledNet& net, const StateScales& scales,
             }
             al += 2.0 * std::abs(br_diff);
         }
+        // the rounding of the constraint rows of this configuration and of the one a transition leaves
+        // (python integrate.jump_allowance)
+        const double rounding = alg.cons.rounding + interval_state.left_rounding;
+        if (rounding != 0.0) al += rounding * s;
         allow_out[i] = al;
     }
 }
@@ -4138,6 +4150,7 @@ RunOutput run_core(
                         bool& hb;
                         ~ClearBr0() { hb = false; }
                     } clr0{interval_state.has_bracket};
+                    LeftRounding left0(interval_state.left_rounding, a->cons.rounding);
                     timers::Scoped tm_rs(timers::EV_RESOLVE);
                     auto scheduled = make_scheduled_key(net, newkey, gv.data());
                     if (!ev.precise_z.empty() && ev.z == z) {
@@ -4178,6 +4191,7 @@ RunOutput run_core(
                         bool& hb;
                         ~ClearBr1() { hb = false; }
                     } clr1{interval_state.has_bracket};
+                    LeftRounding left1(interval_state.left_rounding, a->cons.rounding);
                     return settle_sensed_gates(net, cache, interval_state.resolution, tol_t, scales, a, key_new, gv,
                                                z.data(), t, triggers, pending, dlog, &armed_post, nullptr, nullptr,
                                                hook_ptr, nullptr, &gv_old);
@@ -4329,6 +4343,7 @@ RunOutput run_core(
                             bool& hb;
                             ~ClearBr() { hb = false; }
                         } clr{interval_state.has_bracket};
+                        LeftRounding left2(interval_state.left_rounding, a->cons.rounding);
                         project_state(net, opts, scales, interval_state, run_state, stats,
                                       *an, z.data(), jac ? &Jz : nullptr, true, t);
                     }
@@ -4405,6 +4420,7 @@ RunOutput run_core(
         // the instant and the logic network on all bit changes; writes of blocks clocked by logic outputs follow in
         // flush.  The arming of the guards is carried through the later jumps of the instant.
         // python: integrate.apply_instant
+        LeftRounding left_i(interval_state.left_rounding, a->cons.rounding);   // until the flush below
         InstantArming arm_i;
         if (interval_state.has_armed_end) arm_i.set(interval_state.armed_at_end, true);
         std::vector<double> z_left_i;
@@ -4583,6 +4599,7 @@ RunOutput run_core(
             }
             key = std::move(key_new);
         }
+        interval_state.left_rounding = 0.0;
         if (disc && !clocked.empty()) {
             if (jac && !has_dtau_w) run_state.jacobian_bad = true;
             key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_w ? &dtau_w : nullptr, nullptr, &arm_i);

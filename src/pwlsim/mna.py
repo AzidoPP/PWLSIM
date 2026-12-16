@@ -1,4 +1,5 @@
-from .kernels import (equilibrate, equilibrate_safe, left_null_space, right_null_space, tied_pivots,
+from .kernels import (equilibrate, equilibrate_safe, left_null_space, left_null_space_rounding, right_null_space,
+                      tied_pivots,
                       solve_factored, try_solve)
 import math
 import os
@@ -786,16 +787,18 @@ def output_coefficients(net, expr):
 def _reduce_struct(net, G, key):
     """structural part of the index reduction (depends on the MNA matrix G, i.e. on the switch /
     diode states only, not on the CQ segments): per block (loop / cut / mixed) the row indices,
-    the left null basis, the free directions and the pivot order of the redundant rows."""
+    the left null basis, the free directions, the pivot order of the redundant rows and the relative rounding of the
+    null basis (kernels.left_null_space_rounding)."""
     from scipy.linalg import qr as _qr
     dim = G.shape[0]
     rowV = net.row_types(key)
     colV = net.colV
     blocks = []
+    rounding = []
     for kind, rmask, cmask in (('loop', rowV, ~colV), ('cut', ~rowV, colV)):
         ri = np.nonzero(rmask)[0]
         ci = np.nonzero(cmask)[0]
-        Yb = left_null_space(G[ri])
+        Yb, rb = left_null_space_rounding(G[ri])
         if Yb.shape[1] == 0:
             continue
         Vb = right_null_space(G[:, ci])
@@ -804,6 +807,7 @@ def _reduce_struct(net, G, key):
         Vn = np.zeros((dim, Vb.shape[1]))
         Vn[ci] = Vb
         blocks.append([kind, ri, Yb, Y, Vn])
+        rounding.append(rb)
     # consistency with the full null space (a null vector mixing both row types would indicate a
     # loop / cut-set the separation does not represent: fall back to the joint basis)
     G2, dr, dc = equilibrate_safe(G)
@@ -814,18 +818,21 @@ def _reduce_struct(net, G, key):
     if k_full == 0 and k_sep == 0:
         k_full = 1                                    # numerically singular (rcond) only
     if k_sep != k_full or any(b_[3].shape[1] != b_[4].shape[1] for b_ in blocks):
-        Yb = left_null_space(G)
+        Yb, rb = left_null_space_rounding(G)
         if Yb.shape[1] == 0:
             U, s_, Vt = np.linalg.svd(G2)
             Yb = U[:, -1:] * dr[:, None]
+            rb = dim * MACHINE_EPSILON * s_[0] / max(s_[-1], s_[0] * MACHINE_EPSILON)
         Vb = right_null_space(G)
         if Vb.shape[1] != Yb.shape[1]:
             U, s_, Vt = np.linalg.svd(G2)
             Vb = (Vt[-Yb.shape[1]:] * dc[None, :]).T
             Vb = Vb / np.abs(Vb).max(axis=0)[None, :]
         blocks = [['mixed', np.arange(dim), Yb, Yb, Vb]]
-    for b_ in blocks:
+        rounding = [rb]
+    for b_, rb in zip(blocks, rounding):
         b_.append(tied_pivots(b_[2].T))      # ties by row index, not by round-off
+        b_.append(rb)
     return blocks
 
 
@@ -840,7 +847,8 @@ def _reduce(net, G, rhs, key, struct=None):
     The redundant equations (column-pivoted QR of each null basis) are replaced by the time
     derivatives of the constraints, (y^T Sx) xdot = (y^T Sx Dsel) w = 0, which determine the free
     directions.  struct: the cached structural part (_reduce_struct of the same G).
-    Returns (G', rhs', (Cx, Cu, kinds)) or raises SingularConfigError."""
+    Returns (G', rhs', (Cx, Cu, kinds, replaced rows, relative rounding of each constraint row)) or raises
+    SingularConfigError."""
     n = net.n
     dim = G.shape[0]
     blocks = struct if struct is not None else _reduce_struct(net, G, key)
@@ -848,8 +856,8 @@ def _reduce(net, G, rhs, key, struct=None):
     tracking = tracking_states(net, key)
     Gn = G.copy()
     rn = rhs.copy()
-    Cxs, Cus, kinds, replaced = [], [], [], []
-    for kind, ri, Yb, Y, Vn, piv in blocks:
+    Cxs, Cus, kinds, replaced, rounding = [], [], [], [], []
+    for kind, ri, Yb, Y, Vn, piv, rb in blocks:
         k = Y.shape[1]
         Cx = Y.T @ rhs[:, :n]                         # k x n
         Cu = Y.T @ rhs[:, n:]                         # k x m
@@ -893,7 +901,8 @@ def _reduce(net, G, rhs, key, struct=None):
         Cxs.append(Cx)
         Cus.append(Cu)
         kinds += [kind] * k
-    return Gn, rn, (np.vstack(Cxs), np.vstack(Cus), kinds, np.array(replaced, dtype=int))
+        rounding += [rb] * k
+    return Gn, rn, (np.vstack(Cxs), np.vstack(Cus), kinds, np.array(replaced, dtype=int), np.array(rounding))
 
 
 def _cons_normalize(net, key, Cx, Cu):

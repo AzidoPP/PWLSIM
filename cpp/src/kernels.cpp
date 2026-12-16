@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <unordered_map>
 
@@ -797,6 +798,12 @@ LUFactor factorize_lu(const Matrix& G) {
     if (info != 0) return fac;
     double anorm = fac.G2.norm1();
     double rcond = bl.dgecon_col('1', n, fac.colLU.data(), n, anorm);
+    // capped by the bound of the factors, rcond <= n min|u_ii| / |A|_1: the estimator can miss the direction of a
+    // vanishing pivot (python kernels._lu_rcond)
+    double umin = std::numeric_limits<double>::infinity();
+    for (int32_t i = 0; i < n; ++i) umin = std::min(umin, std::abs(fac.colLU[static_cast<size_t>(i) * n + i]));
+    const double bound = anorm > 0.0 ? static_cast<double>(n) * umin / anorm : 0.0;
+    rcond = std::min(rcond, bound);
     if (!(rcond >= 1e-15)) {
         fac.rcond = rcond;
         return fac;
@@ -866,7 +873,13 @@ bool try_solve(const Matrix& G, const Matrix& rhs, Matrix& X_out, double& rcond_
 }
 
 Matrix null_left(const Matrix& A, double rtol) {
+    double rounding = 0.0;
+    return null_left_rounding(A, rounding, rtol);
+}
+
+Matrix null_left_rounding(const Matrix& A, double& rounding, double rtol) {
     const int32_t r = A.rows;
+    rounding = 0.0;
     if (r == 0) return Matrix(0, 0);
     Matrix A2;
     std::vector<double> dr, dc;
@@ -884,6 +897,12 @@ Matrix null_left(const Matrix& A, double rtol) {
     for (int32_t i = 0; i < r; ++i) {
         if (sr[i] <= thresh) nul.push_back(i);
     }
+    double gap = smax;
+    bool any_above = false;
+    for (double sv : s) {
+        if (sv > thresh && (!any_above || sv < gap)) { gap = sv; any_above = true; }
+    }
+    rounding = static_cast<double>(std::max(A.rows, A.cols)) * MACHINE_EPSILON * smax / gap;
     Matrix out(r, static_cast<int32_t>(nul.size()));
     for (int32_t i = 0; i < r; ++i) {
         for (size_t k = 0; k < nul.size(); ++k) {

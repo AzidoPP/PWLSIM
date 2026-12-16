@@ -30,6 +30,7 @@ class IntervalState:
     armed_in = None
     same_flow = False
     bracket = None
+    left_rounding = 0.0         # cons_rounding of the configuration a transition leaves (jump_allowance)
     event_cap = None
     precise_start = None
     precise_end = None
@@ -228,13 +229,18 @@ def check_arrival(n, stats, constraint_rows, a, z, Jz):
     return z, Jz
 
 
-def jump_allowance(n, maximum, viq, bracket, energy_scales, kind_scales, constraint_rows, x, u):
+def jump_allowance(n, maximum, viq, bracket, energy_scales, kind_scales, constraint_rows, x, u, rounding=0.0):
     """allowed violation of the constraints of configuration a without a state jump, and their
     scale.  The constraint rows are energy-normalized (|v|^2 / 2 = energy of the jump); scale:
     running maxima of the involved states over the run plus the sources, with an absolute floor
-    at _FLOOR of the circuit voltage / current / charge scale (states near zero), and the change
+    at _FLOOR of the circuit voltage / current / charge scale (states near zero), the change
     of the constraint function across the bracket of the event that caused the configuration
-    change (event-location tolerance, e.g. a CQ breakpoint swept within ps by a hard turn-on)"""
+    change (event-location tolerance, e.g. a CQ breakpoint swept within ps by a hard turn-on), and
+    the rounding of the constraint rows (rounding: the relative rounding of this configuration's rows plus that of the
+    rows of the configuration a transition leaves, config cons_rounding): the state arrives on the manifold of the
+    rows it was propagated with, so a loop or cut-set both configurations hold shows the difference of their two
+    roundings, up to the sum times the scale (a stiff configuration's null basis is computed to its dimension times eps
+    times its condition: 2e-6 of the scale on a rectifier with 1e7 ohm off-diodes on coupled windings)"""
     Cx, Cu = constraint_rows
     xm = np.maximum(np.abs(x), maximum) if maximum is not None else np.abs(x)
     xm = np.maximum(xm, energy_scales())
@@ -245,6 +251,8 @@ def jump_allowance(n, maximum, viq, bracket, energy_scales, kind_scales, constra
     br = bracket
     if br is not None:
         allow = allow + 2.0 * np.abs(Cx @ (br[1][:n] - br[0][:n]))
+    if rounding:
+        allow = allow + rounding * sc
     return allow, sc
 
 
@@ -1058,12 +1066,15 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         # the scheduled changes of the instant (source events, edges, delayed actions, the register writes they
         # clock) together; the arming of the guards is carried through the later jumps of the instant (writes of
         # blocks clocked by logic outputs): a guard that a jump left on zero, falling, still crosses at a later one
-        ie, key, z, Jz, dtau_w, arm_end, same_flow = apply_instant(ops, t, tol_t, src, z_start, edges, ie, gv, pending, a, key, z,
-                                                        Jz, run_state, rec, triggers, dlog,
-                                                        (interval_state.armed_at_end, guard_floor), suppress, n,
-                                                        disc, deferred if disc is not None else None, logic,
-                                                        None if interval_state.precise_start is None else
-                                                        (interval_state.precise_start, nsw, nd, detector_mask))
+        interval_state.left_rounding = a.cons_rounding     # the jump allowance of the configurations of the instant
+        try:
+            ie, key, z, Jz, dtau_w, arm_end, same_flow = apply_instant(
+                ops, t, tol_t, src, z_start, edges, ie, gv, pending, a, key, z, Jz, run_state, rec, triggers, dlog,
+                (interval_state.armed_at_end, guard_floor), suppress, n, disc, deferred if disc is not None else None,
+                logic, None if interval_state.precise_start is None else
+                (interval_state.precise_start, nsw, nd, detector_mask))
+        finally:
+            interval_state.left_rounding = 0.0
         if disc is not None and deferred:
             if Jz is not None and dtau_w is None:
                 run_state.jacobian_bad = True
@@ -1954,6 +1965,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
     # the event bracket widens the jump allowance of the configurations the solver may enter (the allowance of the
     # strict projection below)
     interval_state.bracket = (ev.zlo, z)
+    interval_state.left_rounding = a.cons_rounding
     try:
         candidate = ops.scheduled_key(newkey, gv)
         precise_z = interval_state.precise_start
@@ -1974,6 +1986,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
                                                  logic=logic, gv_start=gv_old)
     finally:
         interval_state.bracket = None
+        interval_state.left_rounding = 0.0
     if any(triggers[el].delay > 0.0 for _, el, _ in sensed) and Jz is not None:
         run_state.jacobian_bad = True
     if Jz is not None and key_new != key and (writes or not field_continuous(a.M, ops.configuration(key_new).M, z)):
@@ -2036,10 +2049,12 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
                 # rounding of one step): checked, not repaired
                 z, Jz = ops.check_arrival(a, z, Jz)
             interval_state.bracket = (ev.zlo, z)
+            interval_state.left_rounding = a.cons_rounding
             try:
                 z, Jz = ops.project(an, z, Jz, True, t)
             finally:
                 interval_state.bracket = None
+                interval_state.left_rounding = 0.0
     return key_new, z, Jz, sensed
 
 

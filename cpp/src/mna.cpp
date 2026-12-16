@@ -468,12 +468,14 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
             if ((net.colV[i] != 0) == c_target) ci.push_back(i);
         }
         Matrix Gr = sub_rows(G, ri);
-        Matrix Yb = null_left(Gr);
+        double rounding = 0.0;
+        Matrix Yb = null_left_rounding(Gr, rounding);
         if (Yb.cols == 0) return;
         Matrix Gc = sub_cols(G, ci);
         Matrix Vb = null_right(Gc);
         ReduceBlock blk;
         blk.kind = kind;
+        blk.rounding = rounding;
         blk.ri = std::move(ri);
         blk.Yb = std::move(Yb);
         blk.Y.assign_zeros(dim, blk.Yb.cols);
@@ -513,7 +515,8 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
     if (k_full == 0 && k_sep == 0) k_full = 1;
     if (k_sep != k_full || mismatch) {
         rs.blocks.clear();
-        Matrix Yb = null_left(G);
+        double rounding = 0.0;
+        Matrix Yb = null_left_rounding(G, rounding);
         if (Yb.cols == 0) {
             Matrix U, Vt;
             std::vector<double> s;
@@ -521,6 +524,9 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
             Yb.resize(dim, 1);
             int32_t last_col = std::max(0, U.cols - 1);
             for (int32_t i = 0; i < dim; ++i) Yb(i, 0) = U(i, last_col) * dr[i];
+            if (!s.empty())
+                rounding = static_cast<double>(dim) * MACHINE_EPSILON * s.front() /
+                           std::max(s.back(), s.front() * MACHINE_EPSILON);
         }
         Matrix Vb = null_right(G);
         if (Vb.cols != Yb.cols) {
@@ -544,6 +550,7 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
         }
         ReduceBlock blk;
         blk.kind = 2; // mixed
+        blk.rounding = rounding;
         blk.ri.resize(dim);
         std::iota(blk.ri.begin(), blk.ri.end(), 0);
         blk.Yb = Yb;
@@ -677,6 +684,7 @@ void reduce_configuration(const CompiledNet& net, const Matrix& G, const Matrix&
             if (m > 0) std::memcpy(cons_out.Cu.row(row_off + j), Cu_b.row(j), static_cast<size_t>(m) * sizeof(double));
             cons_out.kinds.push_back(blk.kind);
         }
+        if (k > 0) cons_out.rounding = std::max(cons_out.rounding, blk.rounding);
         row_off += k;
     }
 }
@@ -733,6 +741,7 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
         if (std::abs(R(i, i)) > thresh) ++r;
     }
     nc.valid = true;
+    nc.rounding = cons.rounding;
     nc.kinds.reserve(r);
     Matrix Cx_keep(r, n), Cu_keep(r, m);
     for (int32_t i = 0; i < r; ++i) {

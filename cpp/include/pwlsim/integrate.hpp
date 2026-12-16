@@ -114,6 +114,7 @@ struct IntervalState {
     bool has_bracket = false;
     std::vector<double> bracket_lo;
     std::vector<double> bracket_hi;
+    double left_rounding = 0.0;   // cons.rounding of the configuration a transition leaves (jump_allowance)
     std::vector<double> event_cap;
     bool has_event_cap = false;
     PairState precise_endpoint;

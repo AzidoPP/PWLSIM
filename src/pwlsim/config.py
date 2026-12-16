@@ -22,7 +22,7 @@ class _Alg(object):
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
                  'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff',
-                 'trigger_rows', 'exact_rows', 'decision_flow', 'field')
+                 'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'cons_rounding')
 
     def manifold(self):
         """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
@@ -98,6 +98,8 @@ def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
     a.field = None                          # ConfigurationCache.field_generator: (setting, h, generator or None)
     a.moff = net.moff                       # key position of the first mode block
     a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
+    # relative rounding of the constraint rows: the null basis of the reduction they come from (mna._reduce)
+    a.cons_rounding = float(np.max(cons[4])) if a.cons_x is not None and cons[4].size else 0.0
     (a.M, a.A, a.Y, a.Ydi, a.Ydv, a.Ydi_abs, a.Ydv_abs, a.d_sens, a.seg_u) = state_space_rows(
         net, key, W, Wvf, a.cons_x, a.cons_P)
     # signed self-sensitivity of every diode's current to its own branch-row source: -1 / (R + R_th) for a

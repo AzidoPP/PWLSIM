@@ -216,6 +216,7 @@ struct ReduceBlock {
     Matrix Y;  // dim x k
     Matrix Vn; // dim x k
     std::vector<int32_t> piv;
+    double rounding = 0.0;  // relative rounding of the null basis (null_left_rounding)
 };
 
 struct ReduceStruct {
@@ -239,6 +240,7 @@ struct RawCons {
     Matrix Cu; // k x m
     std::vector<int32_t> kinds; // 0=loop, 1=cut, 2=mixed
     std::vector<int32_t> replaced;
+    double rounding = 0.0;  // relative rounding of the rows: the largest of their blocks' null bases
 };
 
 struct NormCons {
@@ -248,6 +250,7 @@ struct NormCons {
     Matrix P; // n x r
     std::vector<int32_t> kinds;
     std::vector<std::vector<std::string>> names;
+    double rounding = 0.0;  // relative rounding of the rows (RawCons::rounding; python config cons_rounding)
     size_t nbytes() const;
 };
 

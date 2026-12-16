@@ -313,6 +313,17 @@ def _equilibrate_safe(G):
     return G1 * dc[None, :], dr, dc
 
 
+def _lu_rcond(lu, anorm):
+    """1-norm reciprocal condition of an equilibrated matrix from its LU factors: LAPACK's estimate (dgecon, an
+    iterative estimator of |A^-1|_1 that can miss the direction of a vanishing pivot, so its rcond is an upper bound)
+    capped by the bound the factors give, rcond <= n min|u_ii| / |A|_1 (U^-1 has 1 / u_ii on its diagonal and
+    |L|_1 <= n under partial pivoting): a matrix whose factorisation shows a vanishing pivot is never accepted as
+    regular, whatever the estimator finds"""
+    rcond, _ = _lapack.dgecon(lu, anorm, norm='1')
+    bound = lu.shape[0] * float(np.min(np.abs(np.diagonal(lu)))) / anorm if anorm > 0 else 0.0
+    return min(float(rcond), bound)
+
+
 def _try_solve(G, rhs):
     """equilibrated LU solve with one step of iterative refinement; (None, rcond) if singular."""
     if G.shape[0] == 0:
@@ -322,7 +333,7 @@ def _try_solve(G, rhs):
     if info != 0:
         return None, 0.0
     anorm = np.abs(G2).sum(axis=0).max()
-    rcond, _ = _lapack.dgecon(lu, anorm, norm='1')
+    rcond = _lu_rcond(lu, anorm)
     if not rcond >= 1e-15:
         return None, rcond
     b = rhs * dr[:, None]
@@ -349,7 +360,7 @@ def _lu_cached(G, sd):
     ent = None
     if info == 0:
         anorm = np.abs(G2).sum(axis=0).max()
-        rcond, _ = _lapack.dgecon(lu, anorm, norm='1')
+        rcond = _lu_rcond(lu, anorm)
         if rcond >= 1e-15:
             ent = (lu, piv, dr, dc, G2, rcond)
     sd['lu'] = ent
@@ -371,16 +382,27 @@ def _lu_solve(ent, rhs):
 def _null_left(A, rtol=1e-13):
     """basis Y (rows of A x k) of the left null space of A (Y^T A = 0), from the SVD of the
     row/column-equilibrated matrix (scale invariant)."""
+    return _null_left_rounding(A, rtol)[0]
+
+
+def _null_left_rounding(A, rtol=1e-13):
+    """(_null_left(A), its rounding): the relative error of the computed null basis, max(A.shape) eps s_max / s_gap
+    of the equilibrated matrix (s_gap its smallest singular value above the rank threshold; the backward error of
+    the SVD, max(A.shape) eps s_max, over the gap that separates the null space from the rest).  A row combination
+    that is exact in the circuit (a loop or cut-set) is computed to this relative error."""
     r = A.shape[0]
     if r == 0:
-        return np.zeros((0, 0))
+        return np.zeros((0, 0)), 0.0
     A2, dr, dc = _equilibrate_safe(A)
     U, s, Vt = np.linalg.svd(A2, full_matrices=True)
     sr = np.zeros(r)
     sr[:len(s)] = s
     smax = s[0] if len(s) and s[0] > 0 else 1.0
-    nul = np.where(sr <= smax * rtol * max(A.shape))[0]
-    return U[:, nul] * dr[:, None]
+    thresh = smax * rtol * max(A.shape)
+    nul = np.where(sr <= thresh)[0]
+    above = s[s > thresh]
+    gap = float(above.min()) if above.size else smax
+    return U[:, nul] * dr[:, None], max(A.shape) * MACHINE_EPSILON * smax / gap
 
 
 def _null_right(A, rtol=1e-13):
@@ -693,6 +715,7 @@ factorize_cached = _lu_cached
 solve_factored = _lu_solve
 near_ideal_knee = _ni_knee
 left_null_space = _null_left
+left_null_space_rounding = _null_left_rounding
 right_null_space = _null_right
 tied_pivots = _pivots_tiesafe
 first_integral_taylor = _psi1_taylor

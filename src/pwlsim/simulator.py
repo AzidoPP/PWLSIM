@@ -716,7 +716,8 @@ class Simulator:
     def _jump_allow(self, a, x, u):
         self._sync_scales()
         return jump_allowance(self.net.n, self.scales.maximum, self.scales.viq,
-            self.interval_state.bracket, self._energy_scale_vec, self._kind_scale_vec, (a.cons_x, a.cons_u), x, u)
+            self.interval_state.bracket, self._energy_scale_vec, self._kind_scale_vec, (a.cons_x, a.cons_u), x, u,
+            a.cons_rounding + self.interval_state.left_rounding)
 
     def _state_scale_vec(self):
         self._sync_scales()

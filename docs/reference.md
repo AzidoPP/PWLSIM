@@ -158,7 +158,7 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | `pivot_budget` | lcp.py / lcp.cpp | 8 m + 64 pivots per criss-cross pass | diagnostic limit of one pass (the method is finite) | only whether an instant errors | diag |
 | `cq.segment` band | lcp.py / lcp.cpp start key | 1e-12 x max(abs q, max abs q_bp) | a CQ keeps its segment within this charge band of its boundaries | segment at an instant within the band | tol |
 | charge-departure bound | lcp.py `charge_departures`, lcp.cpp | 4 N eps sum abs(c z) (value and each Lie derivative) | a CQ at a breakpoint leaves by the first resolved derivative | segment choice at a breakpoint | arith |
-| jump allowance | integrate.py, integrate.cpp `jump_allowance` | 1e-8 relative + floor + bracket change | a transition without an impulsive jump | SingularConfigError vs projection | tol |
+| jump allowance | integrate.py, integrate.cpp `jump_allowance` | 1e-8 relative + floor + bracket change + rounding of the constraint rows of both configurations | a transition without an impulsive jump | SingularConfigError vs projection | tol |
 | `loop_jump_rtol` | simulator.py | 1e-6 | capacitor-loop violations projected instead of raised | error vs jump | tol |
 | `SIMULTANEOUS_STEP_LIMIT` | integrate.py, types.hpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
 | `sqrt(eps)` time-gradient grouping | integrate.py, integrate.cpp | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
@@ -344,4 +344,16 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
 - Event-dense circuits (PWL C_oss ringing with a loop inductance) cost ~0.5 ms per event; above `max_events_period`
   (20 000 per period) the engine stops with `EventDensityError`.
 - The engine's switches are ideal at the (delayed) gate edge; switching transitions are post-processed.
+- Events that coincide in exact arithmetic (the diagonal diodes of a symmetric bridge rectifier turning on together)
+  are one instant when rounding places them within the same-instant width (`TOL_EVENT_REL` T), else two events a few
+  widths apart: the first diode turns on carrying no current until the second joins it on the next sub-step of the
+  event search.  Which of the two happens depends on the rounding of the platform (an LCC bridge orbit: 8 events per
+  period on x86-64, 10 on ARM64).  The orbit, its outputs and its stability agree to the event tolerance either way;
+  event counts and `info['events_per_period']` are compared on one platform only (`tools.bench gate`).
+- A loop or cut-set two configurations both hold is violated at the change between them by the rounding of the two
+  constraint rows, each computed from its configuration's MNA rows to `max(rows, cols) eps cond` of their
+  equilibrated null-space problem (`kernels.left_null_space_rounding`; 2e-6 of the scale with 1e7 ohm off-diodes on coupled
+  windings): the jump allowance of the strict projection includes that rounding of both configurations
+  (`integrate.jump_allowance`), on top of `1e-8` of the constrained states' scale, the event bracket and the circuit
+  floor; a violation beyond them is refused as a state jump.
 - Further open engine items: `STATUS.md`.
