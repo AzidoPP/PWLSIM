@@ -31,7 +31,7 @@ analytic references, tool locations).
 | Document | Content |
 |---|---|
 | `docs/guide.md` | usage by task, with runnable examples (`examples/guide_*.py`, run by `python -B -m tests.integration.test_examples`) |
-| `docs/api.md` | interface specification: every public name with its signature, parameters, returns and exceptions |
+| `docs/api.md` | interface specification of `pwlsim` and `pwlx.netlist` (signatures, ranges, returns, exceptions); the public names of the other `pwlx` layers by purpose |
 | `docs/reference.md` | engine reference: algorithms, constants, precision profiles, limits |
 
 ## Build and install
