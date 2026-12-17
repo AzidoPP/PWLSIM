@@ -76,12 +76,14 @@ JSON file named by `PWLSIM_TOOLS_CONFIG`, else `tools.local.json` at the source 
 ### Performance: benchmark set and gate
 
 `tools/bench.py` runs transients and steady states of the main circuit classes (hard-switched buck / boost in CCM and
-DCM, peak-current control with and without sliding, resonant LCC / LLC with rectifiers, a Cockcroft-Walton
-multiplier, a sampled-data PI loop, segment elements, an autonomous hysteretic converter, frequency / load ladders and
-a continuation) on both backends.  Each case reports its process CPU time and its work counts: `runs` (propagated
-runs of any kind), `events`, `configs` (configurations built), `propagators` (interval propagator sets built) and of
-the periodic solves `newton` (Newton and local Newton steps), `periods` (plain periods of the time evolution and of
-transient blocks), `local` (local Newton attempts), `classify` (runs of the stability classification).  The counts
+DCM, peak-current control with and without sliding, resonant LCC / LLC with rectifiers, a resonant high-voltage
+converter with transformer winding capacitances and peak queries, a Cockcroft-Walton multiplier, a sampled-data PI
+loop, segment elements, an autonomous hysteretic converter, frequency / load ladders and a continuation) on both
+backends.  Each case reports its process CPU time and its work counts: `runs` (propagated runs of any kind),
+`events`, `configs` (configurations built), `propagators` (interval propagator sets built), of the periodic solves
+`newton` (Newton and local Newton steps), `periods` (plain periods of the time evolution and of transient blocks),
+`local` (local Newton attempts), `classify` (runs of the stability classification), and of the peak queries
+`peak_roots` (root solves) and `peak_states` (states composed inside a piece, `Result.peak_work`).  The counts
 are deterministic on one machine; rounding-level decisions (two near-coincident events resolved as one instant or as
 two, a border candidate inside its probe band or not) move them between platforms.  CPU time depends on the machine
 and its load.
@@ -93,6 +95,10 @@ python -B -m tools.bench pair --a <tree> --b <tree> --pairs 6 --core 3 --out out
 python -B -m tools.bench gate                                    # against the rows of tools/bench_baseline.json
 python -B -m tests.tools.test_bench_gate                         # the same as a test
 ~~~
+
+A release is compared against the previous release with `pair` over the whole set (`--a <previous release> --b
+<candidate>`, every case), not only each change against its direct predecessor: slowdowns that each change keeps
+small add up across a release.
 
 `pair` runs one child process per arm and pair, alternating the order of the arms, pinned to one core with `--core`
 (taskset, Linux); it prints per case the median CPU ratio b / a with its distribution-free 95 % interval

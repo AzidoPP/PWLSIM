@@ -28,7 +28,8 @@ Counts (per case, summed over its calls): runs (propagated runs of any kind), ev
 steps of the global iteration and of the local attempts), periods (plain periods of transient blocks and of the time
 evolution), local (local Newton attempts), fd (finite-difference Jacobians), classify (runs of the stability
 classification: border-log run, probes, one-sided difference Jacobians), candidates / screened (border candidates from
-the orbits' records and those no probe can reach).  The AC cases count their own work (pwlsim.ac_analysis result.work,
+the orbits' records and those no probe can reach), and of the peak queries peak_roots / peak_states (Result.peak_work:
+root solves, states composed inside a piece).  The AC cases count their own work (pwlsim.ac_analysis result.work,
 summed over the calls): ac_frequencies, ac_compiled (networks compiled), ac_structures (configuration structures
 built), ac_factorizations, ac_residuals (exact residuals of the refinement, per frequency)."""
 import os
@@ -144,6 +145,58 @@ def _llc(P, f=95e3):
     c.R("Rload", "o", "ct", 1.2)
     c.R("Rgnd", "ct", "0", 1e6)
     return c, T
+
+
+def _resonant_hv(P, f=25e3):
+    """half-bridge series-resonant converter for a high-voltage sink: split input capacitors with a clamp pair held
+    off, an input loop inductance to the bridge, switches with C_oss and body diodes, DC-blocking C_r, resonant L_r,
+    coupled transformer 1:500 with its winding capacitances, full-bridge high-voltage rectifier with junction
+    capacitances, 10 kV sink; C_oss and the junction capacitances are piecewise-linear charge curves"""
+    T = 1.0 / f
+    c = P.Circuit("resonant-hv")
+    c.V("Vin", "src", "0", 50.0)
+    c.L("Lloop", "src", "p", 5e-9)
+    c.R("Rloop", "src", "p", 5.0)
+    body = dict(vf=0.7, ron=1e-3, roff=1e6)
+    coss = [(0.0, 0.0), (1.0, 2e-9), (5.0, 6e-9), (20.0, 12e-9), (80.0, 20e-9)]     # (v, q)
+    c.mosfet("Q1", "p", "a", "g1", 2e-3, coss, body, roff=1e6)
+    c.mosfet("Q2", "a", "0", "g2", 2e-3, coss, body, roff=1e6)
+    c.mosfet("Qc1", "src", "mid", "gc1", 2e-3, coss, body, roff=1e6)     # clamp pair, held off
+    c.mosfet("Qc2", "mid", "0", "gc2", 2e-3, coss, body, roff=1e6)
+    c.C("Cs1", "src", "c1", 20e-6)
+    c.R("Rs1", "c1", "mid", 1e-3)
+    c.C("Cs2", "mid", "c2", 20e-6)
+    c.R("Rs2", "c2", "0", 1e-3)
+    c.C("Cr", "a", "r1", 100e-6)
+    c.R("Rr", "r1", "r2", 1e-3)
+    c.L("Lr", "r2", "r3", 0.5e-6)
+    c.R("Rp", "r3", "p1", 1e-3)
+    lp, ls = 2e-6, 0.5
+    m = 0.999 * (lp * ls) ** 0.5
+    c.L("Lp", "p1", "mid", lp)
+    c.R("Rsec", "s1", "s1i", 20.0)
+    c.L("Ls", "s1i", "s2", ls)
+    c.K("T", ["Lp", "Ls"], [[lp, m], [m, ls]])
+    c.C("Cw0", "s1", "s2", 10e-12)
+    c.C("Cw1", "s1", "0", 10e-12)
+    c.C("Cw2", "s2", "0", 10e-12)
+    for nm, an, ca in (("D1", "s1", "ro"), ("D2", "s2", "ro"), ("D3", "0", "s1"), ("D4", "0", "s2")):
+        c.D(nm, an, ca, 20.0, 10.0, 1e9)
+        c.CQ("Cj" + nm[1], ca, an, [(0.0, 0.0), (50.0, 1e-9), (500.0, 4e-9), (5e3, 2e-8), (15e3, 5e-8)])
+    c.V("Vo", "ro", "0", 10e3)
+    return c, T
+
+
+def _resonant_hv_gates(P, T):
+    gates = dict(P.halfbridge(T, dead=200e-9))
+    gates.update(gc1=[], gc2=[])
+    return gates
+
+
+# the peak queries of resonant_hv_peaks: states, node voltages, differences, diode voltages and currents
+RESONANT_HV_PEAKS = ("Cs1.v", "Cs2.v", "Cr.v", "Q1.v", "Q2.v", "Lr.i", "Lp.i", "Ls.i", "v(s1) - v(s2)", "v(s1)",
+                     "v(s2)", "v(a) - v(mid)", "v(p) - v(a)", "D1.v", "D1.i", "D2.v", "D2.i", "D3.v", "D3.i", "D4.v",
+                     "D4.i", "Cj1.v", "Cw0.v")
 
 
 def _pi_buck(P, t=0.1, tau=0.4, ref=0.42, kp=0.7, ki=1.6):
@@ -329,6 +382,21 @@ def llc_steady(P, be):
         sim.set_timing(T, P.halfbridge(T, dead=150e-9))
         res.append(sim.steady_state())
     return sim, res, dict(v_out=[r.avg("v(o)") - r.avg("v(ct)") for r in res])
+
+
+@case("resonant converter")
+def resonant_hv_peaks(P, be):
+    """half-bridge series-resonant converter with transformer winding capacitances and a high-voltage rectifier: one
+    cold steady state, then the exact peaks of 23 outputs with the 'search' output profile and exact peaks; the
+    work of the peak queries is counted (peak_roots: root solves, peak_states: states composed inside a piece)"""
+    ckt, T = _resonant_hv(P)
+    sim = P.Simulator(ckt, T, _resonant_hv_gates(P, T), steps=200, backend=be)
+    sim.set_extras("search", exact_peaks=True)
+    res = sim.steady_state(nsamp=2000, tol=1e-9, orbit="any")
+    peaks = [res.peak(e) for e in RESONANT_HV_PEAKS]
+    work = res.peak_work() if hasattr(res, "peak_work") else {}
+    return sim, [res], dict(peak_max=[p["max"] for p in peaks], peak_min=[p["min"] for p in peaks],
+                            p_out=res.power("Vo")), {"peak_" + k: v for k, v in work.items()}
 
 
 def _stiff_doubler(P, be, esr, precision='required'):
