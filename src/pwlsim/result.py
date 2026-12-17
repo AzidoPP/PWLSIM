@@ -112,6 +112,26 @@ def _precise_extrema(piece, algebraic, coefficients, constant, column, spectra):
         yield right, value
         left, slope = right, next_slope
 
+class MeshGrids(object):
+    """The extrema meshes and their states per piece, kept for the peak queries of one Result (Result._mesh_grid);
+    pickled empty"""
+
+    def __init__(self):
+        self.grids, self.nbytes = {}, 0
+
+    def keep(self, index, entry, size, budget):
+        old = self.grids.get(index)
+        if old is not None:
+            self.nbytes -= old[1].nbytes + old[0].nbytes
+            del self.grids[index]
+        if self.nbytes + size <= budget:
+            self.grids[index] = entry
+            self.nbytes += size
+
+    def __reduce__(self):
+        return (MeshGrids, ())
+
+
 class ObservationLayout:
     """Read-only port and energy layout for one generation of recorded samples."""
     def __init__(self, ports, energy, devices):
@@ -178,7 +198,8 @@ class Result(object):
     Exact (Gramian) quantities: avg, rms, integral, mean_square, power, losses, balance, fourier.
     Sampled: wave (uniform samples plus both sides of every event), integral_wave."""
 
-    __slots__ = ('observations', 'replay', 'diode_audit', 'canonical_store', '__dict__', '__weakref__')
+    __slots__ = ('observations', 'replay', 'diode_audit', 'canonical_store', '_peak_work', '_peak_grids', '__dict__',
+                 '__weakref__')
 
     extras = None       # output extras of the recording simulator when not all on (options.py), else None ('full')
 
@@ -610,19 +631,7 @@ class Result(object):
         A sliding piece: its segment's flow."""
         if getattr(p, 'sliding', False):
             return p.state(tau)
-        a = self._algs[p.aid]
-        inputs = getattr(self.pieces, 'peak_inputs', None)
-        if inputs is not None:
-            if getattr(self.pieces, 'peak_basis', True) == 'per-query':
-                d = canonical_basis(inputs, p.aid, memo)
-                nP = d.power_width()
-            else:
-                d, nP = self._canonical_basis(inputs, a, p.aid, memo)
-        else:
-            d = a.dyn
-            if d is None:                       # dropped by the bounded cache: rebuild (identical)
-                d = self.replay.rebuild(a)
-            nP = d.power_width()
+        d, nP = self._piece_tables(p, memo)
         h = d.h
         K = int(tau / h)
         rem = tau - K * h
@@ -662,6 +671,78 @@ class Result(object):
             z, kids = nx
         return z
 
+    def _piece_tables(self, p, memo):
+        """(propagator tables, power width) that the states of piece p are composed with (_state_at)"""
+        a = self._algs[p.aid]
+        inputs = getattr(self.pieces, 'peak_inputs', None)
+        if inputs is not None:
+            if getattr(self.pieces, 'peak_basis', True) == 'per-query':
+                d = canonical_basis(inputs, p.aid, memo)
+                return d, d.power_width()
+            return self._canonical_basis(inputs, a, p.aid, memo)
+        d = a.dyn
+        if d is None:                       # dropped by the bounded cache: rebuild (identical)
+            d = self.replay.rebuild(a)
+        return d, d.power_width()
+
+    def _turning_point(self, p, memo, z, cap, curvature, negative, work):
+        """The turning point of an output's derivative in a cell [0, cap) of piece p (offsets from the cell's left
+        mesh state z; C++ result.cpp turning_point): steps of the propagator tables (h 2^-l, l = 0 .. L: the base
+        step repeated, then each finer level once) are taken while the curvature row keeps the sign it has at z
+        (negative: below zero) and the step stays inside the cell -- the last grid point of level L before its sign
+        change, one table product per step.  (offset, state there)."""
+        d, _ = self._piece_tables(p, memo)
+        offset = 0.0
+        for level in range(d.L + 1):
+            step = math.ldexp(d.h, -level)
+            E = d.E[level]
+            while offset + step < cap:
+                moved = z + E @ z
+                work[1] += 1
+                c = float(curvature @ moved)
+                if not (c < 0.0 if negative else c > 0.0):
+                    break
+                z, offset = moved, offset + step
+                if level:
+                    break                    # a finer level is taken at most once
+        return offset, z
+
+    def _mesh_grid(self, index, piece, duration, spectra, memo, state):
+        """(mesh, states) of the extrema mesh of a piece, shared by the queries (C++ result.cpp mesh_grid): kept per
+        piece while the grids of this Result stay within the propagation cache budget (cache_mb) of its simulator;
+        under a canonical basis built per query each query composes its own"""
+        d, _ = self._piece_tables(piece, memo)
+        store = getattr(self, '_peak_grids', None)       # a slot: outside vars(result), pickled empty
+        if store is None:
+            store = self._peak_grids = MeshGrids()
+        kept = store.grids.get(index)
+        if kept is not None and kept[2] is d:
+            return kept[0], kept[1]
+        if piece.aid not in spectra:
+            spectra[piece.aid] = np.linalg.eigvals(self._algs[piece.aid].A)
+        mesh = _extrema_mesh(duration, spectra[piece.aid])
+        grid = np.stack([piece.za, *(state(piece, t) for t in mesh[1:-1]), piece.zb])
+        if getattr(self.pieces, 'peak_basis', True) != 'per-query':
+            try:
+                budget = float(self.sim.options.cache_mb) * 2.0 ** 20
+            except AttributeError:
+                budget = 0.0
+            store.keep(index, (mesh, grid, d), grid.nbytes + mesh.nbytes, budget)
+        return mesh, grid
+
+    def _peak_counts(self):
+        try:
+            return self._peak_work
+        except AttributeError:
+            self._peak_work = counts = [0, 0]
+            return counts
+
+    def peak_work(self):
+        """Work of the peak queries on this Result so far: {'roots': root solves (a bisection of the sampled method
+        counts as one), 'states': states composed inside a piece}; deterministic counts for benchmarks."""
+        roots, states = self._peak_counts()
+        return {'roots': roots, 'states': states}
+
     def peak(self, expr, ncand=3, exact=None):
         """Extrema from one-sided endpoints and stationary points of each flow.  exact=False (or the
         simulator's exact_peaks switch off): the sampled method, _peak_sampled."""
@@ -696,6 +777,11 @@ class Result(object):
         pi = np.concatenate(pp).astype(int)
         out = {}
         memo = {}
+        work = self._peak_counts()
+
+        def state(p, tau):
+            work[1] += 1
+            return self._state_at(p, tau, memo)
         for sgn, key in ((1.0, 'max'), (-1.0, 'min')):
             order = np.argsort(-sgn * y, kind='stable')
             best_v, best_t = sgn * -INF, None
@@ -727,21 +813,22 @@ class Result(object):
                 for (u0, u1) in ((lo, t[j]), (t[j], hi)):
                     if u1 <= u0:
                         continue
-                    z0 = self._state_at(p, u0 - p.ta, memo)
-                    z1 = self._state_at(p, u1 - p.ta, memo)
+                    z0 = state(p, u0 - p.ta)
+                    z1 = state(p, u1 - p.ta)
                     d0, d1 = sgn * (rd @ z0), sgn * (rd @ z1)
                     if d0 > 0 and d1 < 0:
+                        work[0] += 1
                         a_, b_ = u0, u1
                         for _ in range(60):
                             m_ = 0.5 * (a_ + b_)
                             if b_ - a_ <= 1e-15 * max(abs(m_), 1e-300):
                                 break
-                            zm = self._state_at(p, m_ - p.ta, memo)
+                            zm = state(p, m_ - p.ta)
                             if sgn * (rd @ zm) > 0:
                                 a_ = m_
                             else:
                                 b_ = m_
-                        zm = self._state_at(p, 0.5 * (a_ + b_) - p.ta, memo)
+                        zm = state(p, 0.5 * (a_ + b_) - p.ta)
                         cands.append((float(r @ zm), 0.5 * (a_ + b_)))
                 for v, tv in cands:
                     if sgn * v > sgn * best_v:
@@ -756,7 +843,12 @@ class Result(object):
         ic = self.observations.constant_column
         out = {'min': INF, 'max': -INF, 't_min': None, 't_max': None}
         spectra = {}
-        for piece in self.pieces:
+        work = self._peak_counts()
+
+        def state(piece, t):
+            work[1] += 1
+            return self._state_at(piece, t, memo)
+        for index, piece in enumerate(self.pieces):
             a = self._algs[piece.aid]
             if (hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']
                     and _cancels(piece, a, c, c0, ic)):
@@ -784,10 +876,7 @@ class Result(object):
                 times = np.array([0.0, duration])
                 states = np.stack([piece.za, piece.zb])
             else:
-                if piece.aid not in spectra:
-                    spectra[piece.aid] = np.linalg.eigvals(a.A)
-                mesh = _extrema_mesh(duration, spectra[piece.aid])
-                grid = np.stack([piece.za, *(self._state_at(piece, t, memo) for t in mesh[1:-1]), piece.zb])
+                mesh, grid = self._mesh_grid(index, piece, duration, spectra, memo, state)
                 rates = grid @ rd
                 # A turning point of the derivative can separate two
                 # stationary points even when the end slopes agree.
@@ -797,15 +886,10 @@ class Result(object):
                 split = []
                 for i in np.flatnonzero(minimum | maximum):
                     lo, hi = mesh[i:i + 2]
-                    def acceleration(t):
-                        if t == lo:
-                            return second[i]
-                        if t == hi:
-                            return second[i + 1]
-                        return curvature @ self._state_at(piece, t, memo)
-                    root = brentq(acceleration, lo, hi, xtol=max(np.spacing(duration), np.finfo(float).tiny))
-                    if lo < root < hi:
-                        split.append((i + 1, root, rd @ self._state_at(piece, root, memo)))
+                    # the derivative at its turning point in the cell (the sign change of the curvature row)
+                    offset, z = self._turning_point(piece, memo, grid[i], hi - lo, curvature, second[i] < 0.0, work)
+                    if lo < lo + offset < hi:
+                        split.append((i + 1, lo + offset, rd @ z))
                 if split:
                     indices, new_times, new_rates = zip(*split)
                     mesh = np.insert(mesh, indices, new_times)
@@ -819,12 +903,13 @@ class Result(object):
                             return rates[i]
                         if t == hi:
                             return rates[i + 1]
-                        return rd @ self._state_at(piece, t, memo)
+                        return rd @ state(piece, t)
+                    work[0] += 1
                     root = brentq(derivative, lo, hi,
                                   xtol=max(np.spacing(duration), np.finfo(float).tiny))
                     roots.append(root)
                 times = np.array([0.0, *sorted(roots), duration])
-                states = np.stack([piece.za, *(self._state_at(piece, t, memo) for t in times[1:-1]), piece.zb])
+                states = np.stack([piece.za, *(state(piece, t) for t in times[1:-1]), piece.zb])
             evaluate = getattr(piece, 'output_values', None)
             values = states @ r if evaluate is None else evaluate(r, times, states)
             for key, i in (('min', int(values.argmin())), ('max', int(values.argmax()))):

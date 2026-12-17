@@ -2185,6 +2185,13 @@ int32_t pwl_result_get_extras(const PwlResultHandle* res) {
     return (res && res->res) ? res->res->extras : pwlsim::EXTRAS_FULL;
 }
 
+int32_t pwl_result_peak_work(const PwlResultHandle* res, int64_t* out_2) {
+    if (!res || !res->res || !out_2) return PWL_STATUS_ERR_INTERNAL;
+    out_2[0] = res->res->peak_roots();
+    out_2[1] = res->res->peak_states();
+    return PWL_STATUS_OK;
+}
+
 int32_t pwl_engine_set_extras(PwlEngineHandle* eng, int32_t flags) {
     if (!eng) return PWL_STATUS_ERR_INTERNAL;
     eng->extras = flags & pwlsim::EXTRAS_FULL;

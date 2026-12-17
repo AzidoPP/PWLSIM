@@ -73,6 +73,7 @@ output name raises `InputError` that lists examples.
 | `losses()` | `{name: W}` for every `R`, `SW`, `D` |
 | `balance()` | dict `P_in`, `P_sink`, `P_diss`, `P_store`, `P_store_elements`, `residual`, `rel`, `tellegen`, `storage_check` (W; `rel` dimensionless); `P_in = P_sink + P_diss + dE/T` |
 | `peak(expr, ncand=3, exact=None)` | dict `min`, `max`, `t_min`, `t_max`; `exact=False` uses the sampled method (default: the simulator's `exact_peaks`) |
+| `peak_work()` | dict `roots` (root solves; a bisection of the sampled method counts as one), `states` (states composed inside a piece) of the peak queries on this result so far: deterministic work counts |
 | `extrema(expr)` | `(min, max)` |
 | `value(expr, which='start')` | float at `t0+` (`'start'`) or `t1-` (`'end'`); else `InputError` |
 | `fourier(expr, nmax, T=None, method='auto', info=False)` | complex `c_0 .. c_nmax`, `c_k = (1/T) int y e^{-jkwt} dt`; `T > 0` defaults to the span; `method` `'auto'`, `'resolvent'`, `'eform'`; `info=True` returns `(c, dict(eform, evaluations, error_bound, scale, parseval))` |

@@ -462,6 +462,8 @@ PWL_API int32_t pwl_engine_set_extras(PwlEngineHandle* eng, int32_t flags);
 PWL_API int32_t pwl_set_tunables(const double* values, int32_t n);
 PWL_API int32_t pwl_get_tunables(double* out, int32_t n);
 PWL_API int32_t pwl_result_get_extras(const PwlResultHandle* res);
+// work of the peak queries on the result so far: [root solves, states composed inside a piece]
+PWL_API int32_t pwl_result_peak_work(const PwlResultHandle* res, int64_t* out_2);
 PWL_API int32_t pwl_result_peak_ex(
     const PwlResultHandle* res, const double* coef, double c0, int32_t mode, int32_t ncand,
     double* out_min, double* out_max, int32_t* out_has_tmin, double* out_tmin,

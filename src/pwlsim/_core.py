@@ -539,6 +539,8 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_peak_ex.restype = ctypes.c_int32
     lib.pwl_result_get_extras.argtypes = [c_voidp]
     lib.pwl_result_get_extras.restype = ctypes.c_int32
+    lib.pwl_result_peak_work.argtypes = [c_voidp, ctypes.POINTER(ctypes.c_int64)]
+    lib.pwl_result_peak_work.restype = ctypes.c_int32
     lib.pwl_engine_set_extras.argtypes = [c_voidp, ctypes.c_int32]
     lib.pwl_engine_set_extras.restype = ctypes.c_int32
     lib.pwl_set_tunables.argtypes = [c_dptr, ctypes.c_int32]

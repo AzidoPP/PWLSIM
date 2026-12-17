@@ -3,6 +3,7 @@
 #include "pwlsim/record.hpp"
 #include "pwlsim/types.hpp"
 
+#include <atomic>
 #include <complex>
 #include <cstdint>
 #include <memory>
@@ -128,6 +129,10 @@ public:
     // mode -1: the result's exact_peaks switch, 0: sampled (largest sampled value), 1: exact (extrema mesh)
     PeakResult peak(const double* coef, double c0, int32_t mode = -1, int32_t ncand = 3) const;
     PeakResult peak_sampled(const double* coef, double c0, int32_t ncand) const;
+    // work of the peak queries so far (python Result.peak_work): root solves (a bisection of the sampled method counts
+    // as one), states composed inside a piece
+    int64_t peak_roots() const noexcept { return peak_roots_.load(std::memory_order_relaxed); }
+    int64_t peak_states() const noexcept { return peak_states_.load(std::memory_order_relaxed); }
 
     // output extras of this record (from the engine at recording time)
     int32_t extras = EXTRAS_FULL;
@@ -171,6 +176,8 @@ public:
     void piece_state(size_t i, double tau, std::vector<double>& z) const { state_at_piece(*pieces[i], tau, z, nullptr); }
 
 private:
+    mutable std::atomic<int64_t> peak_roots_{0};
+    mutable std::atomic<int64_t> peak_states_{0};
     mutable std::mutex mtx_;
     mutable bool has_totals_ = false;   // I1_ and I2_ (both)
     mutable bool has_I1_ = false;
@@ -198,7 +205,18 @@ private:
     mutable std::mutex step_mtx_;
     mutable std::unordered_map<StepKey, std::shared_ptr<const Matrix>, StepKeyHash> step_cache_;
     std::shared_ptr<const Matrix> mesh_step(const Alg& alg, double step) const;
-
+    // fills mesh_step's cache with the dyadic chain top 2^-l, l = 0 .. levels (one exponential)
+    void mesh_chain(const Alg& alg, double top, int32_t levels) const;
+    // peak(): the extrema mesh of a piece and its states (rows), shared by the queries; kept per piece while the
+    // grids of the result stay within the propagation cache budget (cache_mb)
+    struct MeshGrid {
+        std::vector<double> mesh;   // offsets from the piece start
+        std::vector<double> grid;   // mesh.size() x N
+    };
+    mutable std::mutex grid_mtx_;
+    mutable std::unordered_map<const FactoredPiece*, std::shared_ptr<const MeshGrid>> grid_cache_;
+    mutable size_t grid_bytes_ = 0;
+    std::shared_ptr<const MeshGrid> mesh_grid(const FactoredPiece& piece, int64_t& states) const;
     void eval_expr_row(const Alg& alg, const double* coef, double c0, std::vector<double>& r_out) const;
     // the expression row of a piece: N long, or 2N (configuration A's row, then B's) for a sliding piece
     void eval_piece_row(const FactoredPiece& p, const double* coef, double c0, std::vector<double>& r_out) const;

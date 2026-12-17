@@ -834,6 +834,13 @@ def _make_cpp_result_cls():
                 't_max': float(tmx.value) if hmx.value else None,
             }
 
+        def peak_work(self):
+            buf = (ctypes.c_int64 * 2)()
+            rc = self._lib.pwl_result_peak_work(self._handle, buf)
+            if rc != 0:
+                self._raise_res(rc)
+            return {'roots': int(buf[0]), 'states': int(buf[1])}
+
         def fourier(self, expr, nmax, T=None, method='auto', info=False):
             if Result._fourier_solve is not _ENGINE_FOURIER_SOLVE:
                 return super().fourier(expr, nmax, T=T, method=method, info=info)

@@ -816,6 +816,23 @@ std::shared_ptr<const Matrix> SimResult::mesh_step(const Alg& alg, double step) 
     return step_cache_.emplace(key, std::move(E)).first->second;
 }
 
+void SimResult::mesh_chain(const Alg& alg, double top, int32_t levels) const {
+    StepKey key;
+    key.alg = &alg;
+    std::memcpy(&key.step_bits, &top, sizeof(double));
+    {
+        std::lock_guard<std::mutex> lk(step_mtx_);
+        if (step_cache_.count(key)) return;
+    }
+    auto chain = expm_e_top(alg.M, net->n, top, levels, TAYLOR_NORM_LIMIT, cache ? cache->options().use_blocks : true);
+    std::lock_guard<std::mutex> lk(step_mtx_);
+    for (int32_t l = 0; l <= levels; ++l) {
+        const double step = std::ldexp(top, -l);
+        std::memcpy(&key.step_bits, &step, sizeof(double));
+        step_cache_.emplace(key, std::make_shared<const Matrix>(std::move(chain[static_cast<size_t>(l)])));
+    }
+}
+
 PeakResult SimResult::peak_sampled(const double* coef, double c0, int32_t ncand) const {
     // sampled method: candidates are the sampled values (uniform samples, both ends of every piece); the ncand
     // largest (smallest) of different pieces / times are refined by bisection on the sign of the derivative
@@ -850,6 +867,7 @@ PeakResult SimResult::peak_sampled(const double* coef, double c0, int32_t ncand)
     const double sp = std::max(span(), 1e-300);
     PeakTrie trie;
     std::vector<double> z0, z1, zm, rd(N);
+    int64_t bisections = 0, states = 0;
     for (int sgn_i = 0; sgn_i < 2; ++sgn_i) {
         const double sgn = sgn_i == 0 ? 1.0 : -1.0;
         std::vector<size_t> order(tt.size());
@@ -898,17 +916,21 @@ PeakResult SimResult::peak_sampled(const double* coef, double c0, int32_t ncand)
                 if (u1 <= u0) continue;
                 state_at_piece(p, u0 - p.ta, z0, &trie);
                 state_at_piece(p, u1 - p.ta, z1, &trie);
+                states += 2;
                 const double d0 = sgn * dot_n(N, rd.data(), z0.data());
                 const double d1 = sgn * dot_n(N, rd.data(), z1.data());
                 if (d0 > 0.0 && d1 < 0.0) {
+                    ++bisections;
                     double a_ = u0, b_ = u1;
                     for (int it = 0; it < 60; ++it) {
                         const double m_ = 0.5 * (a_ + b_);
                         if (b_ - a_ <= 1e-15 * std::max(std::abs(m_), 1e-300)) break;
                         state_at_piece(p, m_ - p.ta, zm, &trie);
+                        ++states;
                         if (sgn * dot_n(N, rd.data(), zm.data()) > 0.0) a_ = m_; else b_ = m_;
                     }
                     state_at_piece(p, 0.5 * (a_ + b_) - p.ta, zm, &trie);
+                    ++states;
                     cands.emplace_back(dot_n(N, r.data(), zm.data()), 0.5 * (a_ + b_));
                 }
             }
@@ -919,6 +941,8 @@ PeakResult SimResult::peak_sampled(const double* coef, double c0, int32_t ncand)
         if (sgn_i == 0) { out.max = best_v; out.t_max = best_t; out.has_t_max = has_t; }
         else { out.min = best_v; out.t_min = best_t; out.has_t_min = has_t; }
     }
+    peak_roots_.fetch_add(bisections, std::memory_order_relaxed);
+    peak_states_.fetch_add(states, std::memory_order_relaxed);
     return out;
 }
 
@@ -1010,6 +1034,61 @@ void precise_extrema(const FactoredPiece& piece, const double* coef, double c0, 
 }
 } // namespace
 
+std::shared_ptr<const SimResult::MeshGrid> SimResult::mesh_grid(const FactoredPiece& piece, int64_t& states) const {
+    {
+        std::lock_guard<std::mutex> lk(grid_mtx_);
+        auto it = grid_cache_.find(&piece);
+        if (it != grid_cache_.end()) return it->second;
+    }
+    const Alg& a = *piece.alg;
+    const int32_t n = net->n;
+    const int32_t N = net->N;
+    const auto& bl = BlasLapack::instance();
+    auto g = std::make_shared<MeshGrid>();
+    std::vector<double> nominal{0.0};   // the step that produced each mesh point (0: not a plain step)
+    g->mesh.push_back(0.0);
+    extrema_mesh(a, piece.duration(), [&](double end, double used) {
+        g->mesh.push_back(end);
+        nominal.push_back(used);
+    });
+    const size_t nm = g->mesh.size();
+    g->grid.resize(nm * static_cast<size_t>(N));
+    // The doubling steps s0 2^k of the mesh share one dyadic chain (one exponential of the largest, halved down by
+    // the squaring chain of expm_e_top): their propagators are taken from it, the remaining step (the cap) alone.
+    double first = 0.0, top = 0.0;
+    for (size_t i = 1; i < nm; ++i) {
+        if (nominal[i] <= 0.0) continue;
+        if (first == 0.0) first = nominal[i];
+        int e = 0;
+        if (std::frexp(nominal[i] / first, &e) == 0.5) top = std::max(top, nominal[i]);
+    }
+    if (top > first) mesh_chain(a, top, std::ilogb(top / first));
+    std::memcpy(g->grid.data(), piece.za.data(), static_cast<size_t>(N) * sizeof(double));
+    std::memcpy(g->grid.data() + (nm - 1) * N, piece.zb.data(), static_cast<size_t>(N) * sizeof(double));
+    // Mesh states by stepping: z(t_i) = z(t_{i-1}) + E(s_i) z(t_{i-1}), E(s) = e^{M s} - I for the nominal step s_i
+    // (cached per configuration and step).  The rates only bracket the stationary points; the roots and the extreme
+    // values use states composed from the piece start.  A point not reached by a plain step (degenerate spacing) is
+    // composed from the start.
+    PeakTrie trie;
+    std::vector<double> zc(piece.za);
+    std::vector<double> inc(static_cast<size_t>(std::max(n, 1)));
+    for (size_t i = 1; i + 1 < nm; ++i) {
+        if (nominal[i] > 0.0 && n > 0) {
+            auto E = mesh_step(a, nominal[i]);
+            bl.gemv(false, n, N, 1.0, E->ptr(), zc.data(), 0.0, inc.data());
+            for (int32_t q = 0; q < n; ++q) zc[q] += inc[q];
+        } else {
+            state_at_piece(piece, g->mesh[i], zc, &trie);
+            ++states;
+        }
+        std::memcpy(g->grid.data() + i * N, zc.data(), static_cast<size_t>(N) * sizeof(double));
+    }
+    const size_t bytes = (g->grid.size() + nm) * sizeof(double);
+    const double budget = cache ? cache->options().cache_mb * 1048576.0 : 0.0;
+    std::lock_guard<std::mutex> lk(grid_mtx_);
+    if (static_cast<double>(grid_bytes_ + bytes) <= budget && grid_cache_.emplace(&piece, g).second) grid_bytes_ += bytes;
+    return g;
+}
 PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t ncand) const {
     const bool exact = mode < 0 ? ((extras & EXTRA_EXACT_PEAKS) != 0) : (mode != 0);
     ExtrasScope extras_scope_(refine_moments(), refine_samples());
@@ -1018,13 +1097,24 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
     const int32_t n = net->n;
     const int32_t N = net->N;
     const auto& bl = BlasLapack::instance();
-    std::vector<double> r(N), rd(N);
+    std::vector<double> r_precise;
+    struct Rows {
+        std::vector<double> r, rd, curvature;
+        bool curved = false;
+    };
+    std::unordered_map<const Alg*, Rows> rows_of;
+    int64_t roots_solved = 0, states = 0;
+    struct Count {
+        std::atomic<int64_t>& to;
+        int64_t& value;
+        ~Count() { to.fetch_add(value, std::memory_order_relaxed); }
+    } count_roots{peak_roots_, roots_solved}, count_states{peak_states_, states};
 
     for (const auto& piece : pieces) {
         if (piece->precise && g_refine_samples) [[unlikely]] {
             // an output that cancels at an end of the piece: its extrema on the pair trajectory
-            precise_row_values(*piece, coef, c0, r);
-            if (cancels(*piece, r)) {
+            precise_row_values(*piece, coef, c0, r_precise);
+            if (cancels(*piece, r_precise)) {
                 precise_extrema(*piece, coef, c0, out);
                 continue;
             }
@@ -1041,20 +1131,26 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
             continue;
         }
         const auto& a = *piece->alg;
-        eval_expr_row(a, coef, c0, r);
-        // rd = r @ M = r[:n] @ M_top
-        rd.assign(N, 0.0);
-        if (n > 0) {
-            bl.gemv(true, n, N, 1.0, a.M_top.ptr(), r.data(), 0.0, rd.data());
+        // the output row r, its derivative row rd = r M = r[:n] M_top and curvature row rd M, once per configuration
+        auto found = rows_of.find(&a);
+        if (found == rows_of.end()) {
+            Rows rw;
+            eval_expr_row(a, coef, c0, rw.r);
+            rw.rd.assign(N, 0.0);
+            if (n > 0) bl.gemv(true, n, N, 1.0, a.M_top.ptr(), rw.r.data(), 0.0, rw.rd.data());
+            rw.curvature.assign(N, 0.0);
+            for (int32_t c = 0; c < N; ++c) {
+                double acc = 0.0;
+                for (int32_t k = 0; k < n; ++k) acc += rw.rd[k] * a.M_top(k, c);
+                rw.curvature[c] = acc;
+                if (acc != 0.0) rw.curved = true;
+            }
+            found = rows_of.emplace(&a, std::move(rw)).first;
         }
-        bool any_rdM = false;
-        std::vector<double> curvature(N, 0.0);
-        for (int32_t c = 0; c < N; ++c) {
-            double acc = 0.0;
-            for (int32_t k = 0; k < n; ++k) acc += rd[k] * a.M_top(k, c);
-            curvature[c] = acc;
-            if (acc != 0.0) any_rdM = true;
-        }
+        const std::vector<double>& r = found->second.r;
+        const std::vector<double>& rd = found->second.rd;
+        const std::vector<double>& curvature = found->second.curvature;
+        const bool any_rdM = found->second.curved;
 
         double duration = piece->duration();
         std::vector<double> times;
@@ -1065,43 +1161,22 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
             std::memcpy(states_flat.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
             std::memcpy(states_flat.data() + N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
         } else {
-            std::vector<double> mesh{0.0};
-            std::vector<double> nominal{0.0};   // the step that produced each mesh point (0: not a plain step)
-            extrema_mesh(a, duration, [&](double end, double used) {
-                mesh.push_back(end);
-                nominal.push_back(used);
-            });
-
+            std::shared_ptr<const MeshGrid> mg;
+            {
+                timers::Scoped tm_mesh(timers::PEAK_MESH);
+                mg = mesh_grid(*piece, states);
+            }
+            const std::vector<double>& mesh = mg->mesh;
+            const std::vector<double>& grid = mg->grid;
             PeakTrie trie;
             const size_t nm = mesh.size();
             std::vector<double> rates(nm), second(nm);
             std::vector<double> z_tmp;
-            rates[0] = dot_n(N, rd.data(), piece->za.data());
-            second[0] = dot_n(N, curvature.data(), piece->za.data());
-            {
-                // Mesh states by stepping: z(t_i) = z(t_{i-1}) + E(s_i) z(t_{i-1}), E(s) = e^{M s} - I for the
-                // nominal step s_i (cached per configuration and step).  The rates only bracket the stationary
-                // points; the roots and the extreme values below use states composed from the piece start.
-                // A point not reached by a plain step (degenerate spacing) is composed from the start.
-                timers::Scoped tm_mesh(timers::PEAK_MESH);
-                std::vector<double> zc(piece->za);
-                std::vector<double> inc(static_cast<size_t>(std::max(n, 1)));
-                for (size_t i = 1; i + 1 < nm; ++i) {
-                    if (nominal[i] > 0.0 && n > 0) {
-                        auto E = mesh_step(a, nominal[i]);
-                        bl.gemv(false, n, N, 1.0, E->ptr(), zc.data(), 0.0, inc.data());
-                        for (int32_t q = 0; q < n; ++q) zc[q] += inc[q];
-                    } else {
-                        state_at_piece(*piece, mesh[i], zc, &trie);
-                    }
-                    rates[i] = dot_n(N, rd.data(), zc.data());
-                    second[i] = dot_n(N, curvature.data(), zc.data());
-                }
+            for (size_t i = 0; i < nm; ++i) {
+                rates[i] = dot_n(N, rd.data(), grid.data() + i * N);
+                second[i] = dot_n(N, curvature.data(), grid.data() + i * N);
             }
             timers::Scoped tm_roots(timers::PEAK_ROOTS);
-            rates[nm - 1] = dot_n(N, rd.data(), piece->zb.data());
-            second[nm - 1] = dot_n(N, curvature.data(), piece->zb.data());
-
             std::vector<double> roots;
             for (size_t i = 1; i + 1 < nm; ++i) {
                 if (rates[i] == 0.0) roots.push_back(mesh[i]);
@@ -1117,9 +1192,42 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
                     if (t == lo) return left;
                     if (t == hi) return right;
                     state_at_piece(*piece, t, z_tmp, &trie);
+                    ++states;
                     return dot_n(N, row, z_tmp.data());
                 };
+                ++roots_solved;
                 return cpp_brentq(evaluate, lo, hi, left, right, xtol, rtol);
+            };
+            // The turning point of the derivative in the cell i (python: _turning_point): from the cell's left mesh
+            // state, steps of the propagator tables (h 2^-l, l = 0 .. L: the base step repeated, then each finer level
+            // once) are taken while the curvature row keeps the sign it has at the left end and the step stays inside
+            // the cell: the last grid point of level L before its sign change, one table product per step.  mid: its
+            // time, slope: the derivative there.
+            auto turning_point = [&](size_t i, double& mid, double& slope) {
+                auto d = get_piece_dyn(*piece);
+                const double cap = mesh[i + 1] - mesh[i];
+                const bool negative = second[i] < 0.0;
+                std::vector<double> za(grid.begin() + static_cast<std::ptrdiff_t>(i * N),
+                                       grid.begin() + static_cast<std::ptrdiff_t>((i + 1) * N));
+                std::vector<double> zm(za.size()), inc(static_cast<size_t>(n));
+                double off = 0.0;
+                for (int32_t l = 0; l <= d->L; ++l) {
+                    const double step = std::ldexp(d->h, -l);
+                    const Matrix& E = d->E(l);
+                    while (off + step < cap) {
+                        bl.gemv(false, n, N, 1.0, E.ptr(), za.data(), 0.0, inc.data());
+                        zm = za;
+                        for (int32_t q = 0; q < n; ++q) zm[q] += inc[q];
+                        ++states;
+                        const double c = dot_n(N, curvature.data(), zm.data());
+                        if (!(negative ? c < 0.0 : c > 0.0)) break;
+                        za.swap(zm);
+                        off += step;
+                        if (l > 0) break;            // a finer level is taken at most once
+                    }
+                }
+                mid = mesh[i] + off;
+                slope = dot_n(N, rd.data(), za.data());
             };
             for (size_t i = 0; i + 1 < nm; ++i) {
                 const double lo = mesh[i], hi = mesh[i+1], left = rates[i], right = rates[i+1];
@@ -1127,11 +1235,11 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
                     roots.push_back(solve(rd.data(), lo, hi, left, right));
                 } else if ((second[i] < 0. && second[i+1] > 0. && left >= 0. && right >= 0.) ||
                            (second[i] > 0. && second[i+1] < 0. && left <= 0. && right <= 0.)) {
-                    // A derivative extremum can separate two stationary points.
-                    const double mid = solve(curvature.data(), lo, hi, second[i], second[i+1]);
+                    // A derivative extremum can separate two stationary points: the derivative there, at the turning
+                    // point (the sign change of the curvature row) located on the cell's own dyadic grid
+                    double mid, slope;
+                    turning_point(i, mid, slope);
                     if (mid <= lo || mid >= hi) continue;
-                    state_at_piece(*piece, mid, z_tmp, &trie);
-                    const double slope = dot_n(N, rd.data(), z_tmp.data());
                     if (slope == 0.) roots.push_back(mid);
                     if (opposite(left, slope)) roots.push_back(solve(rd.data(), lo, mid, left, slope));
                     if (opposite(slope, right)) roots.push_back(solve(rd.data(), mid, hi, slope, right));
@@ -1148,6 +1256,7 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
             std::memcpy(states_flat.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
             for (size_t i = 1; i + 1 < nt; ++i) {
                 state_at_piece(*piece, times[i], z_tmp, &trie);
+                ++states;
                 std::memcpy(states_flat.data() + i * N, z_tmp.data(), static_cast<size_t>(N) * sizeof(double));
             }
             std::memcpy(states_flat.data() + (nt - 1) * N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
