@@ -5417,7 +5417,7 @@
   "counts": {
    "candidates": 127,
    "classify": 6,
-   "configs": 101,
+   "configs": 99,
    "events": 817,
    "fd": 0,
    "local": 0,
