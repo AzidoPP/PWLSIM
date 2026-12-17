@@ -237,8 +237,9 @@ constexpr double MODE_CONTENT_MARGIN = 1e-3;
 // rounding unit of the Schur form, its reordering and the mode coefficients, in units of n eps (python:
 // constants.MODE_ROUNDING_UNIT)
 constexpr double MODE_ROUNDING_UNIT = 64.0;
-// real flops per n^3 of the decay tiers' complex Schur form with Schur vectors (25 n^3 complex multiply-adds; python:
-// constants.MODE_TIER_COST)
+// real flops per n^3 of building a configuration's decay tiers: the Schur form with Schur vectors (the real Schur form,
+// its complex pairs triangularized), its reordering and the coarse step's arithmetic criterion (measured: 0.5 ms at
+// n = 32, about 50 n^3 multiply-adds; python: constants.MODE_TIER_COST)
 constexpr double MODE_TIER_COST = 100.0;
 
 struct Alg {

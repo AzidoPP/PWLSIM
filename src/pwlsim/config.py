@@ -417,8 +417,8 @@ class PowerPrefix(object):
 
     width is the logical width of the eager table (chunk, widened like it): it decides the reconstruction
     grouping and the eviction charge. rows is the allocated buffer, rows[:used] the initialized prefix. A
-    missing suffix is filled by the same recurrence and the same fill routine as the eager table, row by row
-    from its predecessor, so every initialized row holds the eager table's bytes."""
+    missing suffix is filled by the same fill routine as the eager table (each row from the same earlier rows,
+    fill_chunk_powers), so every initialized row holds the eager table's bytes."""
     __slots__ = ('step', 'width', 'rows', 'used', 'view', 'fill', 'counters')
 
     def __init__(self, step, width, fill, counters):

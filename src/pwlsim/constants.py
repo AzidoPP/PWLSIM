@@ -99,8 +99,9 @@ MODE_CONTENT_MARGIN = 1e-3
 # rounding unit of the Schur form, its reordering and the mode coefficients, in units of n eps (config.decay_clusters;
 # C++ config.hpp MODE_ROUNDING_UNIT)
 MODE_ROUNDING_UNIT = 64.0
-# real flops per n^3 of the decay tiers' complex Schur form with Schur vectors (25 n^3 complex multiply-adds;
-# integrate.tier_cost_steps; C++ config.hpp MODE_TIER_COST)
+# real flops per n^3 of building a configuration's decay tiers: the Schur form with Schur vectors (the real Schur form,
+# its complex pairs triangularized), its reordering and the coarse step's arithmetic criterion (measured: 0.5 ms at
+# n = 32, about 50 n^3 multiply-adds; integrate.tier_cost_steps; C++ config.hpp MODE_TIER_COST)
 MODE_TIER_COST = 100.0
 FOURIER_RELATIVE_TOLERANCE = _FOURIER_RTOL
 SHOOTING_SCALE_FLOOR = _SHOOT_FLOOR

@@ -275,7 +275,9 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   A run that does not record (Newton evaluations, probes, period maps) leaves that grid once those modes have decayed
   (`integrate.choose_stride`, `integrate.cpp choose_stride`).  The modes are taken in clusters
   (`config.decay_clusters`, `config.ConfigurationCache.step_tiers`, `config.cpp step_tiers`, once per configuration):
-  on the complex Schur form Q T Q^H of the balanced state matrix A_b = D^-1 A D (zgees), a cluster is a set of
+  on the complex Schur form Q T Q^H of the balanced state matrix A_b = D^-1 A D (its real Schur form, dgees, with the
+  2 x 2 block of every complex pair made upper triangular by the unitary rotation whose first row is the block's
+  eigenvector of the eigenvalue with Im > 0), a cluster is a set of
   eigenvalues (Im > 0) whose invariant subspace ztrsen separates from the rest of the spectrum, its estimate sep of
   sep(T11, T22) above `MODE_ROUNDING_UNIT` n eps ||T||_F (64 n eps); while it is not separated, the nearest eigenvalue
   joins it, and while the subspace's angle error eps ||T||_F / sep (LAPACK Users' Guide 4.8) exceeds 64 n eps, the
@@ -301,7 +303,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   2 |Y|_F |A_b Q1 - Q1 T11|_F.
   A cluster that is not separated from the remaining eigenvalues, or does not decay, ends
   the tiers.  An interval no longer than the tiers' cost in its base steps, MODE_TIER_COST n^3 / (2 (n + 3 n_ev) N)
-  (the Schur form with vectors against a base step, `integrate.tier_cost_steps`), keeps the base grid and builds no
+  (the Schur form with vectors, its reordering and the coarse step's criterion against a base step,
+  `integrate.tier_cost_steps`), keeps the base grid and builds no
   tiers.  From the interval start z, once the K tiers' parts are each below `MODE_CONTENT_MARGIN` / K (1e-3 / K) times
   every guard's event tolerance at z (`integrate.guard_tolerances`, the tolerance of the interval's event search,
   near-ideal knees included) for all later times (`integrate.decay_time`: the bound decreases from (m - 1) / sigma on),

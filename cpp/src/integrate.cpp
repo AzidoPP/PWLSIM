@@ -805,7 +805,7 @@ static int certify_scan(const Alg& a, const Dyn& d, int32_t n, int32_t N, int32_
 }
 
 // The cost of a configuration's decay tiers in base steps of its interval (python: integrate.tier_cost_steps): their
-// complex Schur form with Schur vectors, about 25 n^3 complex multiply-adds, MODE_TIER_COST n^3 / 2 real ones, against
+// Schur form with Schur vectors, reordering and coarse-step criterion, MODE_TIER_COST n^3 / 2 multiply-adds, against
 // a base step's (n + 3 n_ev) N (the state rows, the guard rows, their scales and derivative rows).  An interval no
 // longer than that does not consider a coarser grid: even a coarse grid from its start saves fewer steps.
 static double tier_cost_steps(int32_t n, int32_t N, int32_t nev) {
