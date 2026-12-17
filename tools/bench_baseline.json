@@ -11,7 +11,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 1.6293704489999996,
+  "cpu_s": 1.532965333,
   "values": {
    "v_1MHz": 0.6148708366783315,
    "v_sweep_end": 0.0,
@@ -30,7 +30,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 0.5246868680000008,
+  "cpu_s": 0.527343707,
   "values": {
    "v_1MHz": 0.8630412858234301,
    "v_sweep_end": 2.4347810985835117e-78,
@@ -49,7 +49,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 0.7498533750000007,
+  "cpu_s": 0.8908280170000005,
   "values": {
    "v_1MHz": 0.8630412858234301,
    "v_sweep_end": 2.4347810985835117e-78,
@@ -68,7 +68,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 0.08988167900000033,
+  "cpu_s": 0.1021600109999996,
   "values": {
    "v_1MHz": 0.00015915494107617448,
    "v_sweep_end": 1.5915494309169378e-06,
@@ -87,7 +87,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 0.08474453999999909,
+  "cpu_s": 0.08994602099999938,
   "values": {
    "v_1MHz": 0.00015915494107617448,
    "v_sweep_end": 1.5915494309169378e-06,
@@ -97,7 +97,7 @@
  "linux-aarch64/boost_ccm_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
    "events": 0,
    "fd": 0,
@@ -105,10 +105,10 @@
    "newton": 8,
    "periods": 8,
    "propagators": 2,
-   "runs": 56,
+   "runs": 48,
    "screened": 0
   },
-  "cpu_s": 0.017178904999999967,
+  "cpu_s": 0.01736098900000016,
   "values": {
    "events_per_period": [
     0,
@@ -155,7 +155,7 @@
  "linux-aarch64/boost_ccm_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
    "events": 0,
    "fd": 0,
@@ -163,10 +163,10 @@
    "newton": 8,
    "periods": 8,
    "propagators": 2,
-   "runs": 56,
+   "runs": 48,
    "screened": 0
   },
-  "cpu_s": 0.16062468999999968,
+  "cpu_s": 0.14014181799999958,
   "values": {
    "events_per_period": [
     0,
@@ -213,18 +213,18 @@
  "linux-aarch64/boost_dcm_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
-   "events": 280,
+   "events": 272,
    "fd": 0,
    "local": 16,
    "newton": 48,
    "periods": 216,
    "propagators": 3,
-   "runs": 320,
+   "runs": 312,
    "screened": 0
   },
-  "cpu_s": 0.026308487999999963,
+  "cpu_s": 0.025485623999999873,
   "values": {
    "events_per_period": [
     1,
@@ -271,18 +271,18 @@
  "linux-aarch64/boost_dcm_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
-   "events": 280,
+   "events": 272,
    "fd": 0,
    "local": 16,
    "newton": 48,
    "periods": 216,
    "propagators": 3,
-   "runs": 320,
+   "runs": 312,
    "screened": 0
   },
-  "cpu_s": 0.8342636909999999,
+  "cpu_s": 0.7396730679999997,
   "values": {
    "events_per_period": [
     1,
@@ -329,18 +329,18 @@
  "linux-aarch64/buck_boundary_ladder/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 28,
-   "events": 55,
+   "events": 50,
    "fd": 0,
    "local": 9,
    "newton": 18,
    "periods": 34,
    "propagators": 21,
-   "runs": 72,
+   "runs": 64,
    "screened": 0
   },
-  "cpu_s": 0.027993439000000064,
+  "cpu_s": 0.02742661799999979,
   "values": {
    "events_per_period": [
     0,
@@ -387,18 +387,18 @@
  "linux-aarch64/buck_boundary_ladder/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 28,
-   "events": 55,
+   "events": 50,
    "fd": 0,
    "local": 9,
    "newton": 18,
    "periods": 34,
    "propagators": 21,
-   "runs": 72,
+   "runs": 64,
    "screened": 0
   },
-  "cpu_s": 0.3431681259999997,
+  "cpu_s": 0.303761411,
   "values": {
    "events_per_period": [
     0,
@@ -445,7 +445,7 @@
  "linux-aarch64/buck_ccm_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
    "events": 0,
    "fd": 0,
@@ -453,10 +453,10 @@
    "newton": 8,
    "periods": 8,
    "propagators": 2,
-   "runs": 56,
+   "runs": 48,
    "screened": 0
   },
-  "cpu_s": 0.016324687999999865,
+  "cpu_s": 0.016588853000000015,
   "values": {
    "events_per_period": [
     0,
@@ -503,7 +503,7 @@
  "linux-aarch64/buck_ccm_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
    "events": 0,
    "fd": 0,
@@ -511,10 +511,10 @@
    "newton": 8,
    "periods": 8,
    "propagators": 2,
-   "runs": 56,
+   "runs": 48,
    "screened": 0
   },
-  "cpu_s": 0.1441646379999999,
+  "cpu_s": 0.12610021100000024,
   "values": {
    "events_per_period": [
     0,
@@ -565,7 +565,7 @@
    "propagators": 3,
    "runs": 1
   },
-  "cpu_s": 0.09545775400000012,
+  "cpu_s": 0.09553312999999997,
   "values": {
    "events": 810,
    "v_out": 13.478535384124463
@@ -574,18 +574,18 @@
  "linux-aarch64/buck_dcm_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
-   "events": 64,
+   "events": 56,
    "fd": 0,
    "local": 8,
    "newton": 46,
    "periods": 8,
    "propagators": 3,
-   "runs": 96,
+   "runs": 88,
    "screened": 0
   },
-  "cpu_s": 0.019553228000000145,
+  "cpu_s": 0.019168282999999953,
   "values": {
    "events_per_period": [
     1,
@@ -632,18 +632,18 @@
  "linux-aarch64/buck_dcm_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
-   "events": 64,
+   "events": 56,
    "fd": 0,
    "local": 8,
    "newton": 46,
    "periods": 8,
    "propagators": 3,
-   "runs": 96,
+   "runs": 88,
    "screened": 0
   },
-  "cpu_s": 0.36811520600000014,
+  "cpu_s": 0.3269871339999999,
   "values": {
    "events_per_period": [
     1,
@@ -694,7 +694,7 @@
    "propagators": 3,
    "runs": 1
   },
-  "cpu_s": 0.3213794760000006,
+  "cpu_s": 0.30187785500000075,
   "values": {
    "events": 2986,
    "i_rms": 1.7587803421426158,
@@ -712,7 +712,7 @@
    "propagators": 8,
    "runs": 53
   },
-  "cpu_s": 0.015378747999999831,
+  "cpu_s": 0.014137241000000245,
   "values": {
    "events_per_period": [
     null,
@@ -757,7 +757,7 @@
    "propagators": 8,
    "runs": 53
   },
-  "cpu_s": 0.1409927109999991,
+  "cpu_s": 0.12696677399999956,
   "values": {
    "events_per_period": [
     null,
@@ -794,18 +794,18 @@
  "linux-aarch64/lcc_frequency_ladder/cpp": {
   "counts": {
    "candidates": 204,
-   "classify": 190,
+   "classify": 180,
    "configs": 17,
-   "events": 2435,
+   "events": 2335,
    "fd": 0,
    "local": 10,
    "newton": 30,
    "periods": 10,
    "propagators": 15,
-   "runs": 244,
+   "runs": 234,
    "screened": 134
   },
-  "cpu_s": 0.31866078100000017,
+  "cpu_s": 0.2920969220000007,
   "values": {
    "events_per_period": [
     10,
@@ -860,18 +860,18 @@
  "linux-aarch64/lcc_steady/cpp": {
   "counts": {
    "candidates": 60,
-   "classify": 57,
+   "classify": 54,
    "configs": 19,
-   "events": 807,
+   "events": 777,
    "fd": 0,
    "local": 3,
    "newton": 9,
    "periods": 3,
    "propagators": 17,
-   "runs": 82,
+   "runs": 79,
    "screened": 39
   },
-  "cpu_s": 0.17713490799999976,
+  "cpu_s": 0.1853712129999998,
   "values": {
    "events_per_period": [
     10,
@@ -898,18 +898,18 @@
  "linux-aarch64/lcc_steady/python": {
   "counts": {
    "candidates": 60,
-   "classify": 57,
+   "classify": 54,
    "configs": 19,
-   "events": 807,
+   "events": 777,
    "fd": 0,
    "local": 3,
    "newton": 9,
    "periods": 3,
    "propagators": 17,
-   "runs": 82,
+   "runs": 79,
    "screened": 39
   },
-  "cpu_s": 3.037858063,
+  "cpu_s": 2.7915852600000006,
   "values": {
    "events_per_period": [
     10,
@@ -940,7 +940,7 @@
    "propagators": 1,
    "runs": 1
   },
-  "cpu_s": 0.012263021999999957,
+  "cpu_s": 0.012200574000000408,
   "values": {
    "events": 0,
    "v_out": 1.4924999999999997
@@ -953,7 +953,7 @@
    "propagators": 1,
    "runs": 1
   },
-  "cpu_s": 0.05241198299999894,
+  "cpu_s": 0.049508906000000685,
   "values": {
    "events": 0,
    "v_out": 1.4925000000000002
@@ -962,7 +962,7 @@
  "linux-aarch64/limiter_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 0,
    "configs": 16,
    "events": 0,
    "fd": 0,
@@ -970,10 +970,10 @@
    "newton": 3,
    "periods": 4,
    "propagators": 8,
-   "runs": 28,
+   "runs": 24,
    "screened": 0
   },
-  "cpu_s": 0.017690050999999762,
+  "cpu_s": 0.017457132999999736,
   "values": {
    "events_per_period": [
     0,
@@ -1004,7 +1004,7 @@
  "linux-aarch64/limiter_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 0,
    "configs": 16,
    "events": 0,
    "fd": 0,
@@ -1012,10 +1012,10 @@
    "newton": 3,
    "periods": 4,
    "propagators": 8,
-   "runs": 28,
+   "runs": 24,
    "screened": 0
   },
-  "cpu_s": 0.11057875600000067,
+  "cpu_s": 0.09768844300000001,
   "values": {
    "events_per_period": [
     0,
@@ -1046,18 +1046,18 @@
  "linux-aarch64/llc_load_ladder/cpp": {
   "counts": {
    "candidates": 46,
-   "classify": 8,
+   "classify": 0,
    "configs": 114,
-   "events": 19099,
+   "events": 18579,
    "fd": 0,
    "local": 17,
    "newton": 25,
    "periods": 242,
    "propagators": 114,
-   "runs": 298,
+   "runs": 290,
    "screened": 46
   },
-  "cpu_s": 0.5942042139999995,
+  "cpu_s": 0.5489503689999999,
   "values": {
    "events_per_period": [
     88,
@@ -1104,18 +1104,18 @@
  "linux-aarch64/llc_steady/cpp": {
   "counts": {
    "candidates": 20,
-   "classify": 3,
+   "classify": 0,
    "configs": 17,
-   "events": 3308,
+   "events": 3280,
    "fd": 0,
    "local": 6,
    "newton": 13,
    "periods": 81,
    "propagators": 17,
-   "runs": 115,
+   "runs": 112,
    "screened": 20
   },
-  "cpu_s": 0.10789110199999996,
+  "cpu_s": 0.10555301999999989,
   "values": {
    "events_per_period": [
     8,
@@ -1142,18 +1142,18 @@
  "linux-aarch64/multiplier_continuation/cpp": {
   "counts": {
    "candidates": 12,
-   "classify": 1,
+   "classify": 0,
    "configs": 35,
-   "events": 505,
+   "events": 493,
    "fd": 0,
    "local": 0,
    "newton": 5,
    "periods": 0,
    "propagators": 35,
-   "runs": 44,
+   "runs": 43,
    "screened": 12
   },
-  "cpu_s": 0.07664161099999944,
+  "cpu_s": 0.0717119799999999,
   "values": {
    "events_per_period": [
     12
@@ -1171,18 +1171,18 @@
  "linux-aarch64/multiplier_continuation/python": {
   "counts": {
    "candidates": 12,
-   "classify": 1,
+   "classify": 0,
    "configs": 35,
-   "events": 505,
+   "events": 493,
    "fd": 0,
    "local": 0,
    "newton": 5,
    "periods": 0,
    "propagators": 35,
-   "runs": 44,
+   "runs": 43,
    "screened": 12
   },
-  "cpu_s": 1.1553543359999985,
+  "cpu_s": 1.0849081199999997,
   "values": {
    "events_per_period": [
     12
@@ -1200,18 +1200,18 @@
  "linux-aarch64/multiplier_steady/cpp": {
   "counts": {
    "candidates": 36,
-   "classify": 3,
+   "classify": 0,
    "configs": 73,
-   "events": 1835,
+   "events": 1799,
    "fd": 0,
    "local": 7,
    "newton": 10,
    "periods": 107,
    "propagators": 73,
-   "runs": 136,
+   "runs": 133,
    "screened": 36
   },
-  "cpu_s": 0.21824496300000007,
+  "cpu_s": 0.21352443199999982,
   "values": {
    "events_per_period": [
     12,
@@ -1238,18 +1238,18 @@
  "linux-aarch64/pcm_newton_unstable/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 2,
    "configs": 8,
-   "events": 66434,
+   "events": 66428,
    "fd": 0,
    "local": 0,
    "newton": 25,
    "periods": 0,
    "propagators": 4,
-   "runs": 92,
+   "runs": 90,
    "screened": 0
   },
-  "cpu_s": 0.8705881629999999,
+  "cpu_s": 0.8823954189999998,
   "values": {
    "events_per_period": [
     2,
@@ -1280,18 +1280,18 @@
  "linux-aarch64/pcm_sliding_steady/cpp": {
   "counts": {
    "candidates": 4,
-   "classify": 12,
+   "classify": 9,
    "configs": 16,
-   "events": 2756,
+   "events": 2722,
    "fd": 0,
    "local": 4,
    "newton": 18,
    "periods": 4,
    "propagators": 8,
-   "runs": 987,
+   "runs": 974,
    "screened": 0
   },
-  "cpu_s": 0.1258572899999999,
+  "cpu_s": 0.12370239500000002,
   "values": {
    "events_per_period": [
     4,
@@ -1326,7 +1326,7 @@
    "propagators": 2,
    "runs": 1
   },
-  "cpu_s": 0.05732760499999978,
+  "cpu_s": 0.0566436480000001,
   "values": {
    "events": 455,
    "i_avg": 2.2595414611034563
@@ -1335,18 +1335,18 @@
  "linux-aarch64/pcm_slope_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 1,
    "configs": 16,
-   "events": 189,
+   "events": 184,
    "fd": 0,
    "local": 8,
    "newton": 14,
    "periods": 108,
    "propagators": 8,
-   "runs": 145,
+   "runs": 142,
    "screened": 0
   },
-  "cpu_s": 0.03561775899999997,
+  "cpu_s": 0.03486979000000012,
   "values": {
    "events_per_period": [
     1,
@@ -1377,18 +1377,18 @@
  "linux-aarch64/pcm_slope_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 1,
    "configs": 12,
-   "events": 189,
+   "events": 184,
    "fd": 0,
    "local": 8,
    "newton": 14,
    "periods": 108,
    "propagators": 8,
-   "runs": 145,
+   "runs": 142,
    "screened": 0
   },
-  "cpu_s": 0.5331563939999997,
+  "cpu_s": 0.48052562200000004,
   "values": {
    "events_per_period": [
     1,
@@ -1419,18 +1419,18 @@
  "linux-aarch64/pcm_trigger_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 32,
-   "events": 89,
+   "events": 81,
    "fd": 0,
    "local": 8,
    "newton": 33,
    "periods": 8,
    "propagators": 16,
-   "runs": 89,
+   "runs": 81,
    "screened": 0
   },
-  "cpu_s": 0.030387814000000013,
+  "cpu_s": 0.03011410999999997,
   "values": {
    "events_per_period": [
     1,
@@ -1477,18 +1477,18 @@
  "linux-aarch64/pcm_trigger_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 32,
-   "events": 89,
+   "events": 81,
    "fd": 0,
    "local": 8,
    "newton": 33,
    "periods": 8,
    "propagators": 16,
-   "runs": 89,
+   "runs": 81,
    "screened": 0
   },
-  "cpu_s": 0.4562680239999999,
+  "cpu_s": 0.40209990500000004,
   "values": {
    "events_per_period": [
     1,
@@ -1539,7 +1539,7 @@
    "propagators": 53,
    "runs": 3
   },
-  "cpu_s": 1.6985838439999998,
+  "cpu_s": 1.6894829319999998,
   "values": {
    "events": [
     12,
@@ -1560,7 +1560,7 @@
    "propagators": 3,
    "runs": 3
   },
-  "cpu_s": 0.05854510799999968,
+  "cpu_s": 0.06073359300000014,
   "values": {
    "v_end": [
     0.9713490513677933,
@@ -1576,7 +1576,7 @@
    "propagators": 1,
    "runs": 1
   },
-  "cpu_s": 0.0935616140000004,
+  "cpu_s": 0.08815400800000006,
   "values": {
    "n": 100000,
    "v_end": 4.323310050153275
@@ -1589,7 +1589,7 @@
    "propagators": 1,
    "runs": 1
   },
-  "cpu_s": 0.35729989100000026,
+  "cpu_s": 0.33288859199999976,
   "values": {
    "n": 100000,
    "v_end": 4.323310050153275
@@ -1611,7 +1611,7 @@
    "runs": 13,
    "screened": 86
   },
-  "cpu_s": 1.0736571750000001,
+  "cpu_s": 1.0755460529999996,
   "values": {
    "events_per_period": [
     62
@@ -1758,18 +1758,18 @@
  "linux-aarch64/sampled_pi_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 6,
+   "classify": 3,
    "configs": 18,
-   "events": 59,
+   "events": 56,
    "fd": 0,
    "local": 6,
    "newton": 17,
    "periods": 6,
    "propagators": 12,
-   "runs": 59,
+   "runs": 56,
    "screened": 0
   },
-  "cpu_s": 0.03710968500000078,
+  "cpu_s": 0.03587817799999993,
   "values": {
    "events_per_period": [
     1,
@@ -1808,18 +1808,18 @@
  "linux-aarch64/sampled_pi_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 6,
+   "classify": 3,
    "configs": 12,
-   "events": 59,
+   "events": 56,
    "fd": 0,
    "local": 6,
    "newton": 17,
    "periods": 6,
    "propagators": 12,
-   "runs": 59,
+   "runs": 56,
    "screened": 0
   },
-  "cpu_s": 0.2512816150000008,
+  "cpu_s": 0.23093894700000028,
   "values": {
    "events_per_period": [
     1,
@@ -1862,7 +1862,7 @@
    "propagators": 2,
    "runs": 1
   },
-  "cpu_s": 0.20206458499999957,
+  "cpu_s": 0.2024783809999997,
   "values": {
    "events": 899,
    "v_out": 0.44867305913685557
@@ -1871,18 +1871,18 @@
  "linux-aarch64/stiff_doubler_esr/cpp": {
   "counts": {
    "candidates": 6,
-   "classify": 7,
+   "classify": 2,
    "configs": 53,
-   "events": 1452,
+   "events": 1412,
    "fd": 0,
    "local": 7,
    "newton": 6,
    "periods": 157,
    "propagators": 38,
-   "runs": 180,
-   "screened": 3
+   "runs": 175,
+   "screened": 5
   },
-  "cpu_s": 0.24570466500000032,
+  "cpu_s": 0.2484008339999999,
   "values": {
    "events_per_period": [
     8
@@ -1901,18 +1901,18 @@
  "linux-aarch64/stiff_doubler_esr_fast/cpp": {
   "counts": {
    "candidates": 5,
-   "classify": 5,
+   "classify": 0,
    "configs": 53,
-   "events": 1606,
+   "events": 1561,
    "fd": 0,
    "local": 7,
    "newton": 6,
    "periods": 157,
    "propagators": 38,
-   "runs": 179,
-   "screened": 3
+   "runs": 174,
+   "screened": 5
   },
-  "cpu_s": 0.18683905600000017,
+  "cpu_s": 0.1798872349999998,
   "values": {
    "events_per_period": [
     9
@@ -1931,18 +1931,18 @@
  "linux-aarch64/stiff_doubler_steady/cpp": {
   "counts": {
    "candidates": 6,
-   "classify": 5,
+   "classify": 0,
    "configs": 53,
-   "events": 1436,
+   "events": 1396,
    "fd": 0,
    "local": 7,
    "newton": 6,
    "periods": 157,
    "propagators": 38,
-   "runs": 178,
-   "screened": 4
+   "runs": 173,
+   "screened": 6
   },
-  "cpu_s": 0.16101307300000034,
+  "cpu_s": 0.15579291500000014,
   "values": {
    "events_per_period": [
     8
@@ -1961,18 +1961,18 @@
  "linux-aarch64/stiff_doubler_steady_fast/cpp": {
   "counts": {
    "candidates": 6,
-   "classify": 5,
+   "classify": 0,
    "configs": 53,
-   "events": 1436,
+   "events": 1396,
    "fd": 0,
    "local": 7,
    "newton": 6,
    "periods": 157,
    "propagators": 38,
-   "runs": 178,
-   "screened": 4
+   "runs": 173,
+   "screened": 6
   },
-  "cpu_s": 0.15585151199999991,
+  "cpu_s": 0.154873598,
   "values": {
    "events_per_period": [
     8

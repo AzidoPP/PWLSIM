@@ -109,7 +109,7 @@ fails on
 - another outcome: the stability class, the error class of a refused case, or a continuous value (average, power,
   multiplier) beyond 1e-6 of itself, the finest bar of the reference simulators (`tests/support/bars.py`);
 - more work: a count above its row by more than the spread of that count over the stored platforms (with one platform
-  stored, any increase);
+  stored, any increase); `screened` (candidates no probe can reach) is not work: its changes are reported;
 - another event structure (events per period, event and step counts of the values) than the row of this platform;
 - a platform without rows: its outcomes are judged against the stored platforms, its work and event structure are
   listed, not judged, and the gate fails until `--write` records its rows.

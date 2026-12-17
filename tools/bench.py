@@ -61,6 +61,9 @@ VALUE_RTOL = TOOL_RESOLUTION
 DISCRETE_VALUES = ("stability", "events_per_period", "events", "steps")
 # discrete values that follow the resolution of near-coincident events (one instant or two): judged on one platform
 STRUCTURE_VALUES = ("events_per_period", "events", "steps")
+# counts that are not work: screened (border candidates no probe can reach) grows when the probes shrink; its changes
+# are reported, not judged
+NOT_WORK = ("screened",)
 CASES = {}
 
 
@@ -952,11 +955,14 @@ def judge(ref, cur, others):
         fails.append("continuous values differ by %.1e" % worst)
     if structure:
         fails.append("event structure %s" % structure)
-    more, less = {}, {}
+    more, less, moved = {}, {}, {}
     for k in sorted(set(ref["counts"]) | set(cur["counts"])):
         b, c = ref["counts"].get(k, 0), cur["counts"].get(k, 0)
         stored = [r["counts"].get(k, 0) for r in others] or [b]
-        if c > b + (max(stored) - min(stored)):
+        if k in NOT_WORK:
+            if c != b:
+                moved[k] = (b, c)
+        elif c > b + (max(stored) - min(stored)):
             more[k] = (b, c)
         elif c < b:
             less[k] = (b, c)
@@ -964,6 +970,8 @@ def judge(ref, cur, others):
         fails.append("more work %s" % more)
     if less:
         notes.append("less work %s (--write records it)" % less)
+    if moved:
+        notes.append("changed %s (--write records it)" % moved)
     return fails, notes
 
 

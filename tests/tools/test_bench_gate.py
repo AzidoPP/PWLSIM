@@ -49,6 +49,10 @@ class BenchGateTest(unittest.TestCase):
         # one platform stored: any increase is more work
         fails, _ = bench.judge(row, dict(row, counts={"runs": 81, "events": 700}), [row])
         self.assertTrue(any(f.startswith("more work") for f in fails))
+        # screened (border candidates no probe can reach) is not work: its increase is reported, not judged
+        fails, notes = bench.judge(row, dict(row, counts={"runs": 80, "events": 700, "screened": 5}), [row])
+        self.assertEqual(fails, [])
+        self.assertTrue(any(n.startswith("changed") for n in notes))
         # another event structure, another outcome, a continuous value beyond its bar
         for values, prefix in (({"events_per_period": [10]}, "event structure"), ({"stability": "grazing"}, "values"),
                                ({"p": 2.0 * (1 + 3 * bench.VALUE_RTOL)}, "continuous")):
