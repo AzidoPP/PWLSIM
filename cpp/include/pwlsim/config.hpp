@@ -223,8 +223,8 @@ struct StepTiers {
     std::vector<double> accuracy;    // normwise accuracy of the cluster's subspace: unit + eps ||T||_F / sep
     double rounding = 0.0;           // unit: the rounding of the products l z (componentwise)
     std::vector<double> wx, wu;      // the refined left map's error dW over D^-1 x, and through Tr^-1 over D^-1 B u:
-                                     // the error of l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2
-                                     // (python: config.step_tiers)
+                                     // the error of l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 +
+                                     // uerr |u| (python: config.step_tiers)
     std::vector<double> dinv;        // n: D^-1 of the balancing
     Matrix uerr;                     // K x (N - n): the input coefficients' error per input column (|u| weights)
     std::vector<int32_t> first;      // K + 1: the rows of tier k in lre / lim are first[k] .. first[k + 1] - 1
