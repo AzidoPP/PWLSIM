@@ -3720,13 +3720,17 @@ RunOutput run_core(
             }
         }
         if (run_state.border_log && jac) {
-            // the border test's record (python run_core blog): the interval's configuration, start and sensitivity
+            // the border test's record (python run_core blog): the interval's configuration, start, sensitivity and
+            // the absolute floor of its guards' event tolerances
             RunState::BorderEntry be;
             be.kind = 0;
             be.a = a;
             be.t = t;
             be.z = z;
             be.Jz = Jz;
+            be.floor.resize(static_cast<size_t>(a->Cev.rows));
+            for (int32_t i = 0; i < a->Cev.rows; ++i)
+                be.floor[i] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[a->ev_sk[i]] : 0.0;
             run_state.border_log->push_back(std::move(be));
         }
         const auto propagate = d->extended ? propagate_interval<true> : propagate_interval<false>;

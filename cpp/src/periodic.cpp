@@ -516,9 +516,11 @@ std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::p
     return out;
 }
 
-// python periodic.screen_border_candidates: leaves out the record's candidates at the start of an interval a state event
-// opens whose total gradient (c Jz_a plus the event-time term (c f_a) grad t_e) moves the guard over the probe radius
-// by less than its margin or its zero band; returns the number left out
+// python periodic.screen_border_candidates: leaves out the record's candidates at the start of an interval (opened by a
+// state event, a scheduled instant or the run start) whose total gradient (c Jz_a, plus the event-time term
+// (c f_a) grad t_e at a state event) moves the guard over the probe radius by less than its margin or its zero band (the
+// run's resolution at the opening: the relative band of its terms plus the floor of its event tolerance); returns the
+// number left out
 int32_t screen_border_candidates(const std::vector<RunState::BorderEntry>& log, std::vector<BorderCandidate>& cands,
                                  int32_t n, const std::vector<double>& sc, double rho) {
     auto row_times = [](const double* c, const Matrix& J) {
@@ -557,10 +559,12 @@ int32_t screen_border_candidates(const std::vector<RunState::BorderEntry>& log, 
             prev = &log[q];
             break;
         }
-        if (!prev || prev->kind != 1 || prev->t != e.t) continue;
+        // opened at a fixed time (the run start, a scheduled instant): no event-time term
+        const bool fixed_time = !prev || (prev->kind == 3 && prev->t == e.t);
+        if (!fixed_time && (prev->kind != 1 || prev->t != e.t)) continue;
         // grad t of the event (python event_time_gradient)
         std::vector<double> tg;
-        {
+        if (!fixed_time) {
             const std::vector<double> fp = rate(*prev->a, prev->z);
             for (int32_t r_ : prev->rows) {
                 const double* c = prev->a->Cev.row(r_);
@@ -570,8 +574,8 @@ int32_t screen_border_candidates(const std::vector<RunState::BorderEntry>& log, 
                 for (double& x : tg) x = -x / den;
                 break;
             }
+            if (tg.empty()) continue;
         }
-        if (tg.empty()) continue;
         const Alg& a = *e.a;
         const std::vector<double> f = rate(a, e.z);
         for (int32_t j = 0; j < a.Cev.rows; ++j) {
@@ -586,7 +590,9 @@ int32_t screen_border_candidates(const std::vector<RunState::BorderEntry>& log, 
                 w += std::abs(raw[i] + cf * t_i);
             }
             for (int32_t q = 0; q < a.Cev.cols; ++q) s0 += std::abs(c[q]) * std::abs(e.z[q]);
-            const double reach = BORDER_REACH * rho * w, band = RESOLUTION_RELATIVE_TOLERANCE * s0;
+            const double reach = BORDER_REACH * rho * w;
+            const double band = RESOLUTION_RELATIVE_TOLERANCE * s0 +
+                                (j < static_cast<int32_t>(e.floor.size()) ? e.floor[j] : 0.0);
             const std::string key = bytes(raw);
             auto it = total.find(key);
             if (it == total.end()) total.emplace(key, std::make_pair(reach, band));
@@ -1240,6 +1246,8 @@ struct DrivenEval {
     std::shared_ptr<HeldQuantities> hold;   // conserved quantities held in the Newton steps of this orbit
     bool has_floquet = false;               // classify_orbit of this evaluation (once)
     FloquetSummary floquet;
+    // the border log of the evaluated run (python oo['border_log']; the last evaluation keeps it)
+    std::shared_ptr<std::vector<RunState::BorderEntry>> blog;
 };
 
 // the signature of one map for the border test (python: pattern, key, gates and pending actions at its end)
@@ -1661,9 +1669,27 @@ struct DrivenCtx {
             std::vector<PendingAction> pe;
             std::vector<std::pair<int32_t, int32_t>> psn;
             std::vector<EventId> spn;
-            run_map(XX, has_k ? &kk : nullptr, gg, pss, use_exact, sp,
-                    oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn);
+            // python evaluate_driven_return: with exact sensitivities the evaluated run records its border log
+            std::shared_ptr<std::vector<RunState::BorderEntry>> log;
+            if (use_exact) {
+                log = std::make_shared<std::vector<RunState::BorderEntry>>();
+                run_state.border_log = log.get();
+            }
+            try {
+                run_map(XX, has_k ? &kk : nullptr, gg, pss, use_exact, sp,
+                        oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn);
+            } catch (...) {
+                run_state.border_log = nullptr;
+                throw;
+            }
+            run_state.border_log = nullptr;
             if (has_Ft) {
+                if (log && !log->empty()) {
+                    // one evaluation at a time keeps its log
+                    if (auto last = logged_.lock()) std::vector<RunState::BorderEntry>().swap(*last);
+                    logged_ = log;
+                    ev.blog = std::move(log);
+                }
                 for (int32_t i = 0; i < n; ++i) {
                     scales.maximum[i] = std::max(scales.maximum[i], std::abs(oo.x[i]));
                 }
@@ -2035,10 +2061,15 @@ struct DrivenCtx {
         const Matrix* cons = start_rows(*a, z0, n, fixed, &rest_guards);
         tracking_margins(net, *a, z0, n, timing.tolerance, rest_guards);
         const Matrix* held = (oo.hold && oo.hold->C.rows > 0) ? &oo.hold->C : nullptr;
-        // python stability: the borders near the orbit from its own record (one run with the border log)
+        // python stability: the borders near the orbit from its own record: the evaluated run's border log, else one
+        // run with it
         std::vector<RunState::BorderEntry> blog;
         bool have_log = false;
-        {
+        if (oo.blog && !oo.blog->empty()) {
+            blog.swap(*oo.blog);
+            oo.blog.reset();
+            have_log = true;
+        } else {
             timers::Scoped tm_b(timers::SS_BORDER_LOG);
             const std::vector<double> saved = scales.maximum;
             run_state.border_log = &blog;
@@ -2089,6 +2120,7 @@ struct DrivenCtx {
 
     // ---- the orbit search (python periodic: driven_newton_trial, polish_step, local_newton, escape_start,
     // evolve_orbit)
+    std::weak_ptr<std::vector<RunState::BorderEntry>> logged_;   // the evaluation log kept (evaluate)
     int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
     int64_t cnt_classify_runs = 0, cnt_border_candidates = 0, cnt_border_screened = 0;
     std::vector<std::vector<double>> search_grazing_orbits{};

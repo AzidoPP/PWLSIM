@@ -150,6 +150,7 @@ struct RunState {
         std::vector<double> z;
         Matrix Jz;
         std::vector<int32_t> rows;
+        std::vector<double> floor;      // an interval: the absolute floor of each guard's event tolerance
     };
     std::vector<BorderEntry>* border_log = nullptr;
 };

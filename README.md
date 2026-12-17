@@ -171,8 +171,8 @@ From a start state (`x0`, else the default state after `n_init` plain periods):
   quantities conserved along that pattern.  Route `'evolve'` holds the quantities of each evaluated period's pattern
   (at the iterate's value) in either mode, so its orbit keeps every quantity the transient keeps (`info['conserved']`).
 
-Stability (`info['floquet']`): the period map of a switched circuit is piecewise smooth.  One run along the orbit
-records where a border could lie within 64 tol (scaled start state): a guard that approaches zero inside an interval,
+Stability (`info['floquet']`): the period map of a switched circuit is piecewise smooth.  The run that evaluates the
+orbit (else one run along it) records where a border could lie within 64 tol (scaled start state): a guard that approaches zero inside an interval,
 a tangent contact, events that coincide or fall on a scheduled instant, a guard the start rests on.  The map is probed
 at +-64 tol along each such border's gradient that reaches it; where the switching pattern changes the orbit lies on a
 border and only one-sided monodromies exist: `sides` lists each side's multipliers (extrapolated from two probes; a

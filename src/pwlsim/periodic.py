@@ -412,9 +412,15 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         return choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, XX, kk, gg,
             pss, sp)
 
+    logged = [None]                      # the last evaluation that keeps its border log (one at a time)
+
     def evaluate(XX, kk, gg, pss, sp):
         oo = evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym,
-            nper, scales, classes, T, XX, kk, gg, pss, sp)
+            nper, scales, classes, T, XX, kk, gg, pss, sp, shoot.run_state)
+        if 'border_log' in oo:
+            if logged[0] is not None:
+                logged[0].pop('border_log', None)
+            logged[0] = oo
         rehold(oo)
         return oo
 
@@ -534,20 +540,22 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             a_start = shoot.lookup(oo['key_start'])
             rows, resting, rest_guards = start_rows(a_start, z0, n)
             rest_guards = rest_guards + tracking_margins(net, a_start, z0, n, timing.tolerance)
-            # the borders near the orbit from its own record: one run with the border log
+            # the borders near the orbit from its own record: the evaluated run's border log, else one run with it
             cands = None
             rs = shoot.run_state
             if rs is not None:
-                blog = []
-                saved = None if tracked.maximum is None else tracked.maximum.copy()
-                rs.border_log = blog
-                try:
-                    run_map(Xs_, oo['key_start'], oo['gv0'], oo['pss'], True, oo['sp0'])
-                except PWLError:
-                    blog = None
-                finally:
-                    rs.border_log = None
-                    tracked.maximum = saved
+                blog = oo.pop('border_log', None)
+                if blog is None:
+                    blog = []
+                    saved = None if tracked.maximum is None else tracked.maximum.copy()
+                    rs.border_log = blog
+                    try:
+                        run_map(Xs_, oo['key_start'], oo['gv0'], oo['pss'], True, oo['sp0'])
+                    except PWLError:
+                        blog = None
+                    finally:
+                        rs.border_log = None
+                        tracked.maximum = saved
                 if blog:
                     t_end = max([e_[1] for e_ in blog if e_[0] == 'instant'], default=None)
                     if t_end is not None:
@@ -899,8 +907,12 @@ def choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, 
 
 
 def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym, nper,
-        scales, classes, T, XX, kk, gg, pss, sp):
+        scales, classes, T, XX, kk, gg, pss, sp, run_state=None):
+    """one evaluation of the period map from XX (continued physically while the discrete structure changes); with
+    run_state and exact sensitivities the evaluated run records its border log (oo['border_log']: the record the
+    border test of this orbit reads, classify_orbit)"""
     seq, descs = [], []
+    logging = run_state is not None and use_exact
     for _s in range(40):
         if _s == 8 and org['auto'] and org['shifts'] < 4:
             # the structure does not settle at this origin (e.g. an action landing at the
@@ -910,8 +922,15 @@ def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, di
                 XX, kk, gg, pss, sp = rp
                 seq, descs = [], []
         tracked.maximum = np.abs(XX[:n]).copy()
-        oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, use_exact, sp)
+        blog = run_state.border_log = [] if logging else None
+        try:
+            oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, use_exact, sp)
+        finally:
+            if logging:
+                run_state.border_log = None
         if Ft is not None:
+            if blog:
+                oo['border_log'] = blog
             break
         # pending actions created / executed across the period boundary (or triggers
         # still suppressed at the boundary) changed the discrete structure: continue
@@ -1152,8 +1171,8 @@ def interior_maximum(M, c, Z, k, h, expm):
 
 def border_candidates(log, n, sc, rho, t_end, ncols):
     """the borders of the period map near an orbit, from the record of one run along it (run_state.border_log:
-    ('piece', a, t, z, Jz) per interval, ('event', a, t, z, Jz, crossed rows) per state event, ('instant', t) per
-    scheduled instant): [(distance, direction)] with direction the gradient of the border quantity with respect to
+    ('piece', a, t, z, Jz, floor) per interval (floor: the absolute floor of each guard's event tolerance), ('event',
+    a, t, z, Jz, crossed rows) per state event, ('instant', t) per scheduled instant): [(distance, direction)] with direction the gradient of the border quantity with respect to
     the scaled start state (x / sc) and distance the quantity's margin over the 1-norm of that gradient (the scaled
     perturbation that reaches the border), for every quantity within rho of its border:
     - a guard that approaches zero inside an interval without crossing (its interior maximum g* < 0, margin -g*,
@@ -1216,7 +1235,7 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
             if grads:
                 times.append((t, grads[0]))
         elif ent[0] == 'piece':
-            _, a, ta, za, Jza = ent
+            _, a, ta, za, Jza = ent[:5]
             tb = t_end
             nxt_ent = None
             for nxt in log[k + 1:]:
@@ -1332,14 +1351,17 @@ def event_time_gradient(ev):
 
 def screen_border_candidates(log, cands, n, sc, rho):
     """the candidates of border_candidates that a probe can reach: (kept, number left out).  A guard largest at the
-    start of an interval that a state event opens is a candidate with the gradient c Jz_a of its value at the event
-    time of the run along the orbit; a perturbed run opens that interval at its own event time t_e + grad t_e dx, where
-    the guard is c (z_a + Jz_a dx) + (c f_a) grad t_e dx to first order (f_a = M z_a, the rate after the event).  When
-    that total gradient moves the guard over the probe radius (max-norm rho in the scales, the most favourable
-    direction: rho times its scaled 1-norm, with the factor BORDER_REACH of classify_orbit) by less than its margin or
-    its zero band (RESOLUTION_RELATIVE_TOLERANCE of its terms: a value within the band that falls is below zero), no
-    probe crosses that border (a guard tied to the event, e.g. the voltage of a diode at the instant its current
-    reaches zero): the candidate is left out.  Every other candidate is kept as it is."""
+    start of an interval is a candidate with the gradient c Jz_a of its value at the opening of the run along the
+    orbit.  A perturbed run opens that interval at the same time when a scheduled instant or the run start opens it,
+    at its own event time t_e + grad t_e dx when a state event does; the guard there is c (z_a + Jz_a dx), plus
+    (c f_a) grad t_e dx at a state event, to first order (f_a = M z_a, the rate after the opening).  When that total
+    gradient moves the guard over the probe radius (max-norm rho in the scales, the most favourable direction: rho
+    times its scaled 1-norm, with the factor BORDER_REACH of classify_orbit) by less than its margin or its zero band,
+    no probe crosses that border (a guard tied to the event, e.g. the voltage of a diode at the instant its current
+    reaches zero): the candidate is left out.  The zero band is the run's own resolution of the guard at the opening:
+    RESOLUTION_RELATIVE_TOLERANCE of its terms plus the absolute floor of its event tolerance (the piece entry's
+    floor), the band in which the instant decides a value by its derivatives (a value within it that falls is below
+    zero).  Every other candidate is kept as it is."""
     S = np.asarray(sc, float)[:n]
     total = {}
     prev, last = None, None              # the entry before this one that is not a contact
@@ -1347,20 +1369,25 @@ def screen_border_candidates(log, cands, n, sc, rho):
         prev = last
         if ent[0] != 'contact':
             last = ent
-        if ent[0] != 'piece' or prev is None or prev[0] != 'event' or prev[2] != ent[2]:
+        if ent[0] != 'piece':
             continue
-        tg = event_time_gradient(prev)
-        if tg is None:
+        if prev is None or (prev[0] == 'instant' and prev[1] == ent[2]):
+            tg = 0.0                     # opened at a fixed time
+        elif prev[0] == 'event' and prev[2] == ent[2]:
+            tg = event_time_gradient(prev)
+            if tg is None:
+                continue
+            tg = np.asarray(tg, float)[:n] * S
+        else:
             continue
-        _, a, _, za, Jza = ent
+        _, a, _, za, Jza, floor = ent
         za = np.asarray(za, float)
         f = a.M @ za
-        tgs = np.asarray(tg, float)[:n] * S
         for j in range(a.Cev.shape[0]):
             c = np.asarray(a.Cev[j], float)
             raw = np.asarray(c @ Jza, float)[:n] * S
-            reach = BORDER_REACH * rho * float(np.sum(np.abs(raw + float(c @ f) * tgs)))
-            band = RESOLUTION_RELATIVE_TOLERANCE * float(np.abs(c) @ np.abs(za))
+            reach = BORDER_REACH * rho * float(np.sum(np.abs(raw + float(c @ f) * tg)))
+            band = RESOLUTION_RELATIVE_TOLERANCE * float(np.abs(c) @ np.abs(za)) + float(floor[j])
             key = raw.tobytes()
             prev_reach = total.get(key)
             total[key] = (reach, band) if prev_reach is None else (max(prev_reach[0], reach), min(prev_reach[1], band))
@@ -1372,7 +1399,6 @@ def screen_border_candidates(log, cands, n, sc, rho):
             continue
         kept.append(cand)
     return kept, len(cands) - len(kept)
-
 
 def project_direction(v, n, sc, cons_x=None, held=None, fixed=None):
     """a scaled direction with the constraint rows of the start configuration and the held quantities removed and the

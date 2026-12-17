@@ -886,8 +886,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         blog = getattr(run_state, 'border_log', None)
         if blog is not None and Jz is not None:
             # the border test's record of the orbit (periodic.border_candidates): every interval's configuration,
-            # start and sensitivity
-            blog.append(('piece', a, t, z.copy(), Jz.copy()))
+            # start, sensitivity and the absolute floor of its guards' event tolerances
+            blog.append(('piece', a, t, z.copy(), Jz.copy(), guard_floor(a)))
         interval_state.precise_end = None
         t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_stop, Jz, rec, suppress)
         if t > t_in and (not pattern or pattern[-1] != tuple(key)):
