@@ -271,8 +271,22 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   - `'full'`: the precise flow wherever eps |M|_1 h exceeds `_RTOL_G`, tables from the exact stamps everywhere else
     (a reference for the decisions of `'required'`: the same switching sequences on the frozen fixtures,
     tests/core/test_precision_setting.py).
-- `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used, the
-  largest over the configurations propagated, at least eps (the rounding of a binary64 state): eps + eps |M|_1 h or
+- Interval grid: the base step h resolves every oscillatory mode that survives a step (`n_osc` steps per half period).
+  A run that does not record (Newton evaluations, probes, period maps) leaves that grid once those modes have decayed
+  (`integrate.choose_stride`, `integrate.cpp choose_stride`; the modes, their rates, left / right eigenvectors by inverse
+  iteration on the balanced state matrix and their amplitudes in the guards: `config.ConfigurationCache.step_tiers`,
+  `config.cpp step_tiers`, once per configuration): from the interval start z, mode k's part in guard i is at most
+  2 |Cev_x v_k| (|l_k^T z| + 64 n eps |l_k|^T |z|) e^{-sigma_k t}; once it is below `MODE_CONTENT_MARGIN` (1e-3) times
+  every guard's event tolerance at z, the interval steps on 2^j base steps, j the largest with 2^j h at or below the
+  next mode's step and `h_base` where the configuration's arithmetic criterion above still gives binary64 tables
+  (searched from the step where the base table error scaled by the step ratio reaches `_RTOL_G`).  The decay time is
+  rounded up to a whole number of coarse steps, so the coarse grid and its dyadic levels are points of the base grid;
+  of the possible grids the one with the fewest steps (a later start costs L steps) is taken; the arming at the end of
+  the base part carries into the coarse part (`IntervalState.continued`).  The coarse tables are the base levels and
+  j doublings of level 0 (`Dyn::stride`, `ConfigurationCache.stride`), kept with the base propagator.  Recorded runs
+  (results, transients) keep the base grid of their pieces.  Only configurations stepped in binary64 take it.
+- `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used (per step
+  of the coarse grid where an interval takes one), the largest over the configurations propagated, at least eps (the rounding of a binary64 state): eps + eps |M|_1 h or
   the structural error for binary64 tables, eps + `PAIR_UNIT` |M|_1 h for tables from the exact stamps, eps +
   `PAIR_UNIT` (|M|_1 h + 1) for the precise flow (its tables, and the pair rounding of the stepped state); a warning
   above `_STIFF_WARN` (`'fast'`: above `_RTOL_G`).  `stiffness_span` (`info['conserved_rounding']`, the rounding scale
