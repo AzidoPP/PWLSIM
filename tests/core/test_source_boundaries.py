@@ -101,9 +101,27 @@ def test_two_stationary_points(be):
         np.testing.assert_allclose(pk[label], .09*t - t*t/2 + t**3/3, rtol=1e-12)
 
 
+def test_hidden_pair_of_a_rotation(be):
+    # y = a t + sin(theta), theta = w t + theta0 over one eighth of a turn (one extrema-mesh cell): y' = a + w cos(theta)
+    # is positive at both ends of the cell and negative between cos(theta) = -a / w on either side of pi.
+    w = 2.0 * math.pi
+    a = 0.97 * w
+    theta0 = math.pi + 0.3 - math.pi / 4.0
+    c = P.Circuit()
+    c.V("ramp", "x", "y", P.PiecewisePoly([0.], [[0., a]]))
+    c.V("turn", "y", 0, P.Sine(1.0, 1.0, phase=math.degrees(theta0)))
+    c.R("r", "x", 0, 1.)
+    pk = P.Simulator(c, 1., backend=be).transient((math.pi / 4.0) / w, nsamp=2).peak("v(x)", exact=True)
+    for label, theta in (("max", math.pi - math.acos(a / w)), ("min", math.pi + math.acos(a / w))):
+        t = (theta - theta0) / w
+        np.testing.assert_allclose(pk["t_" + label], t, rtol=1e-12)
+        np.testing.assert_allclose(pk[label], a * t + math.sin(theta), rtol=1e-12)
+
+
 if __name__ == "__main__":
     for backend in ("python", "cpp"):
         for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
-                     test_comparator_at_knot, test_comparator_cycle, test_two_stationary_points):
+                     test_comparator_at_knot, test_comparator_cycle, test_two_stationary_points,
+                     test_hidden_pair_of_a_rotation):
             test(backend)
             print("PASS", backend, test.__name__)
