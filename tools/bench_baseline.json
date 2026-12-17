@@ -3829,7 +3829,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 3.75,
+  "cpu_s": 2.921875,
   "values": {
    "v_1MHz": 0.6148708366783315,
    "v_sweep_end": 0.0,
@@ -3848,7 +3848,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 0.828125,
+  "cpu_s": 0.9375,
   "values": {
    "v_1MHz": 0.8630412858234301,
    "v_sweep_end": 2.4347810985835117e-78,
@@ -3867,7 +3867,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 0.78125,
+  "cpu_s": 0.890625,
   "values": {
    "v_1MHz": 0.8630412858234301,
    "v_sweep_end": 2.4347810985835117e-78,
@@ -3886,7 +3886,7 @@
    "propagators": 0,
    "runs": 0
   },
-  "cpu_s": 0.078125,
+  "cpu_s": 0.15625,
   "values": {
    "v_1MHz": 0.00015915494107617448,
    "v_sweep_end": 1.5915494309169378e-06,
@@ -3915,7 +3915,7 @@
  "windows-amd64/boost_ccm_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
    "events": 0,
    "fd": 0,
@@ -3923,7 +3923,7 @@
    "newton": 8,
    "periods": 8,
    "propagators": 2,
-   "runs": 56,
+   "runs": 48,
    "screened": 0
   },
   "cpu_s": 0.03125,
@@ -3973,7 +3973,7 @@
  "windows-amd64/boost_ccm_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
    "events": 0,
    "fd": 0,
@@ -3981,10 +3981,10 @@
    "newton": 8,
    "periods": 8,
    "propagators": 2,
-   "runs": 56,
+   "runs": 48,
    "screened": 0
   },
-  "cpu_s": 0.234375,
+  "cpu_s": 0.25,
   "values": {
    "events_per_period": [
     0,
@@ -4031,18 +4031,18 @@
  "windows-amd64/boost_dcm_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
-   "events": 280,
+   "events": 272,
    "fd": 0,
    "local": 16,
    "newton": 48,
    "periods": 216,
    "propagators": 3,
-   "runs": 320,
+   "runs": 312,
    "screened": 0
   },
-  "cpu_s": 0.078125,
+  "cpu_s": 0.046875,
   "values": {
    "events_per_period": [
     1,
@@ -4089,18 +4089,18 @@
  "windows-amd64/boost_dcm_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
-   "events": 280,
+   "events": 272,
    "fd": 0,
    "local": 16,
    "newton": 48,
    "periods": 216,
    "propagators": 3,
-   "runs": 320,
+   "runs": 312,
    "screened": 0
   },
-  "cpu_s": 2.078125,
+  "cpu_s": 1.8125,
   "values": {
    "events_per_period": [
     1,
@@ -4147,18 +4147,18 @@
  "windows-amd64/buck_boundary_ladder/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 28,
-   "events": 55,
+   "events": 50,
    "fd": 0,
    "local": 9,
    "newton": 18,
    "periods": 34,
    "propagators": 21,
-   "runs": 72,
+   "runs": 64,
    "screened": 0
   },
-  "cpu_s": 0.0625,
+  "cpu_s": 0.046875,
   "values": {
    "events_per_period": [
     0,
@@ -4205,18 +4205,18 @@
  "windows-amd64/buck_boundary_ladder/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 28,
-   "events": 55,
+   "events": 50,
    "fd": 0,
    "local": 9,
    "newton": 18,
    "periods": 34,
    "propagators": 21,
-   "runs": 72,
+   "runs": 64,
    "screened": 0
   },
-  "cpu_s": 1.125,
+  "cpu_s": 0.75,
   "values": {
    "events_per_period": [
     0,
@@ -4263,7 +4263,7 @@
  "windows-amd64/buck_ccm_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
    "events": 0,
    "fd": 0,
@@ -4271,10 +4271,10 @@
    "newton": 8,
    "periods": 8,
    "propagators": 2,
-   "runs": 56,
+   "runs": 48,
    "screened": 0
   },
-  "cpu_s": 0.046875,
+  "cpu_s": 0.03125,
   "values": {
    "events_per_period": [
     0,
@@ -4321,7 +4321,7 @@
  "windows-amd64/buck_ccm_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
    "events": 0,
    "fd": 0,
@@ -4329,10 +4329,10 @@
    "newton": 8,
    "periods": 8,
    "propagators": 2,
-   "runs": 56,
+   "runs": 48,
    "screened": 0
   },
-  "cpu_s": 0.21875,
+  "cpu_s": 0.296875,
   "values": {
    "events_per_period": [
     0,
@@ -4383,7 +4383,7 @@
    "propagators": 3,
    "runs": 1
   },
-  "cpu_s": 0.28125,
+  "cpu_s": 0.203125,
   "values": {
    "events": 810,
    "v_out": 13.478535384124463
@@ -4392,15 +4392,15 @@
  "windows-amd64/buck_dcm_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
-   "events": 64,
+   "events": 56,
    "fd": 0,
    "local": 8,
    "newton": 46,
    "periods": 8,
    "propagators": 3,
-   "runs": 96,
+   "runs": 88,
    "screened": 0
   },
   "cpu_s": 0.046875,
@@ -4450,18 +4450,18 @@
  "windows-amd64/buck_dcm_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 4,
-   "events": 64,
+   "events": 56,
    "fd": 0,
    "local": 8,
    "newton": 46,
    "periods": 8,
    "propagators": 3,
-   "runs": 96,
+   "runs": 88,
    "screened": 0
   },
-  "cpu_s": 0.59375,
+  "cpu_s": 0.71875,
   "values": {
    "events_per_period": [
     1,
@@ -4512,10 +4512,10 @@
    "propagators": 3,
    "runs": 1
   },
-  "cpu_s": 0.9375,
+  "cpu_s": 0.640625,
   "values": {
    "events": 2986,
-   "i_rms": 1.7587803421426165,
+   "i_rms": 1.7587803421426158,
    "v_out": 23.530311309284585
   }
  },
@@ -4575,7 +4575,7 @@
    "propagators": 8,
    "runs": 53
   },
-  "cpu_s": 0.453125,
+  "cpu_s": 0.234375,
   "values": {
    "events_per_period": [
     null,
@@ -4612,18 +4612,18 @@
  "windows-amd64/lcc_frequency_ladder/cpp": {
   "counts": {
    "candidates": 204,
-   "classify": 230,
+   "classify": 220,
    "configs": 15,
-   "events": 2267,
+   "events": 2187,
    "fd": 0,
    "local": 10,
    "newton": 30,
    "periods": 10,
    "propagators": 13,
-   "runs": 284,
+   "runs": 274,
    "screened": 114
   },
-  "cpu_s": 0.609375,
+  "cpu_s": 0.421875,
   "values": {
    "events_per_period": [
     8,
@@ -4678,18 +4678,18 @@
  "windows-amd64/lcc_steady/cpp": {
   "counts": {
    "candidates": 60,
-   "classify": 69,
+   "classify": 66,
    "configs": 17,
-   "events": 739,
+   "events": 715,
    "fd": 0,
    "local": 3,
    "newton": 9,
    "periods": 3,
    "propagators": 15,
-   "runs": 94,
+   "runs": 91,
    "screened": 33
   },
-  "cpu_s": 0.40625,
+  "cpu_s": 0.25,
   "values": {
    "events_per_period": [
     8,
@@ -4716,18 +4716,18 @@
  "windows-amd64/lcc_steady/python": {
   "counts": {
    "candidates": 60,
-   "classify": 69,
+   "classify": 66,
    "configs": 17,
-   "events": 739,
+   "events": 715,
    "fd": 0,
    "local": 3,
    "newton": 9,
    "periods": 3,
    "propagators": 15,
-   "runs": 94,
+   "runs": 91,
    "screened": 33
   },
-  "cpu_s": 13.59375,
+  "cpu_s": 6.0625,
   "values": {
    "events_per_period": [
     8,
@@ -4761,7 +4761,7 @@
   "cpu_s": 0.03125,
   "values": {
    "events": 0,
-   "v_out": 1.4925000000000002
+   "v_out": 1.4924999999999997
   }
  },
  "windows-amd64/limiter_sine_transient/python": {
@@ -4771,16 +4771,16 @@
    "propagators": 1,
    "runs": 1
   },
-  "cpu_s": 0.15625,
+  "cpu_s": 0.09375,
   "values": {
    "events": 0,
-   "v_out": 1.4925000000000002
+   "v_out": 1.4924999999999997
   }
  },
  "windows-amd64/limiter_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 0,
    "configs": 16,
    "events": 0,
    "fd": 0,
@@ -4788,7 +4788,7 @@
    "newton": 3,
    "periods": 4,
    "propagators": 8,
-   "runs": 28,
+   "runs": 24,
    "screened": 0
   },
   "cpu_s": 0.03125,
@@ -4822,7 +4822,7 @@
  "windows-amd64/limiter_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 0,
    "configs": 16,
    "events": 0,
    "fd": 0,
@@ -4830,10 +4830,10 @@
    "newton": 3,
    "periods": 4,
    "propagators": 8,
-   "runs": 28,
+   "runs": 24,
    "screened": 0
   },
-  "cpu_s": 0.4375,
+  "cpu_s": 0.1875,
   "values": {
    "events_per_period": [
     0,
@@ -4864,18 +4864,18 @@
  "windows-amd64/llc_load_ladder/cpp": {
   "counts": {
    "candidates": 46,
-   "classify": 8,
+   "classify": 0,
    "configs": 114,
-   "events": 19099,
+   "events": 18579,
    "fd": 0,
    "local": 17,
    "newton": 25,
    "periods": 242,
    "propagators": 114,
-   "runs": 298,
+   "runs": 290,
    "screened": 46
   },
-  "cpu_s": 1.328125,
+  "cpu_s": 0.859375,
   "values": {
    "events_per_period": [
     88,
@@ -4922,18 +4922,18 @@
  "windows-amd64/llc_steady/cpp": {
   "counts": {
    "candidates": 20,
-   "classify": 3,
+   "classify": 0,
    "configs": 17,
-   "events": 3308,
+   "events": 3280,
    "fd": 0,
    "local": 6,
    "newton": 13,
    "periods": 81,
    "propagators": 17,
-   "runs": 115,
+   "runs": 112,
    "screened": 20
   },
-  "cpu_s": 0.328125,
+  "cpu_s": 0.1875,
   "values": {
    "events_per_period": [
     8,
@@ -4960,18 +4960,18 @@
  "windows-amd64/multiplier_continuation/cpp": {
   "counts": {
    "candidates": 12,
-   "classify": 1,
+   "classify": 0,
    "configs": 35,
-   "events": 505,
+   "events": 493,
    "fd": 0,
    "local": 0,
    "newton": 5,
    "periods": 0,
    "propagators": 35,
-   "runs": 44,
+   "runs": 43,
    "screened": 12
   },
-  "cpu_s": 0.109375,
+  "cpu_s": 0.09375,
   "values": {
    "events_per_period": [
     12
@@ -4983,24 +4983,24 @@
     "stable"
    ],
    "steps": 1,
-   "v_out": 6084.7774395814495
+   "v_out": 6084.777439581432
   }
  },
  "windows-amd64/multiplier_continuation/python": {
   "counts": {
    "candidates": 12,
-   "classify": 1,
+   "classify": 0,
    "configs": 35,
-   "events": 505,
+   "events": 493,
    "fd": 0,
    "local": 0,
    "newton": 5,
    "periods": 0,
    "propagators": 35,
-   "runs": 44,
+   "runs": 43,
    "screened": 12
   },
-  "cpu_s": 5.6875,
+  "cpu_s": 2.09375,
   "values": {
    "events_per_period": [
     12
@@ -5012,24 +5012,24 @@
     "stable"
    ],
    "steps": 1,
-   "v_out": 6084.77743941565
+   "v_out": 6084.777439415631
   }
  },
  "windows-amd64/multiplier_steady/cpp": {
   "counts": {
    "candidates": 36,
-   "classify": 3,
+   "classify": 0,
    "configs": 73,
-   "events": 1835,
+   "events": 1799,
    "fd": 0,
    "local": 7,
    "newton": 10,
    "periods": 107,
    "propagators": 73,
-   "runs": 136,
+   "runs": 133,
    "screened": 36
   },
-  "cpu_s": 0.390625,
+  "cpu_s": 0.25,
   "values": {
    "events_per_period": [
     12,
@@ -5056,18 +5056,18 @@
  "windows-amd64/pcm_newton_unstable/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 2,
    "configs": 8,
-   "events": 66434,
+   "events": 66428,
    "fd": 0,
    "local": 0,
    "newton": 25,
    "periods": 0,
    "propagators": 4,
-   "runs": 92,
+   "runs": 90,
    "screened": 0
   },
-  "cpu_s": 3.65625,
+  "cpu_s": 2.15625,
   "values": {
    "events_per_period": [
     2,
@@ -5098,18 +5098,18 @@
  "windows-amd64/pcm_sliding_steady/cpp": {
   "counts": {
    "candidates": 4,
-   "classify": 12,
+   "classify": 9,
    "configs": 16,
-   "events": 2756,
+   "events": 2722,
    "fd": 0,
    "local": 4,
    "newton": 18,
    "periods": 4,
    "propagators": 8,
-   "runs": 987,
+   "runs": 974,
    "screened": 0
   },
-  "cpu_s": 0.15625,
+  "cpu_s": 0.25,
   "values": {
    "events_per_period": [
     4,
@@ -5144,27 +5144,27 @@
    "propagators": 2,
    "runs": 1
   },
-  "cpu_s": 0.140625,
+  "cpu_s": 0.125,
   "values": {
    "events": 455,
-   "i_avg": 2.2595415361834448
+   "i_avg": 2.2595414611034563
   }
  },
  "windows-amd64/pcm_slope_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 1,
    "configs": 16,
-   "events": 189,
+   "events": 184,
    "fd": 0,
    "local": 8,
    "newton": 14,
    "periods": 108,
    "propagators": 8,
-   "runs": 145,
+   "runs": 142,
    "screened": 0
   },
-  "cpu_s": 0.03125,
+  "cpu_s": 0.0625,
   "values": {
    "events_per_period": [
     1,
@@ -5175,13 +5175,13 @@
    "i_avg": [
     2.226969695855957,
     2.124612282731594,
-    2.145085068092766,
+    2.145085068092494,
     2.2883858834757653
    ],
    "mu_max": [
     0.9088543390148874,
     0.937046682426181,
-    0.9529974508321644,
+    0.9529974508321558,
     0.9639233058001403
    ],
    "stability": [
@@ -5195,18 +5195,18 @@
  "windows-amd64/pcm_slope_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 4,
+   "classify": 1,
    "configs": 12,
-   "events": 189,
+   "events": 184,
    "fd": 0,
    "local": 8,
    "newton": 14,
    "periods": 108,
    "propagators": 8,
-   "runs": 145,
+   "runs": 142,
    "screened": 0
   },
-  "cpu_s": 1.546875,
+  "cpu_s": 1.140625,
   "values": {
    "events_per_period": [
     1,
@@ -5217,13 +5217,13 @@
    "i_avg": [
     2.226969695855957,
     2.124612282731594,
-    2.1450850680928064,
+    2.1450850680925115,
     2.288385883475766
    ],
    "mu_max": [
     0.9088543390148874,
     0.937046682426181,
-    0.9529974508321658,
+    0.9529974508321563,
     0.9639233058001403
    ],
    "stability": [
@@ -5237,18 +5237,18 @@
  "windows-amd64/pcm_trigger_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 32,
-   "events": 89,
+   "events": 81,
    "fd": 0,
    "local": 8,
    "newton": 33,
    "periods": 8,
    "propagators": 16,
-   "runs": 89,
+   "runs": 81,
    "screened": 0
   },
-  "cpu_s": 0.078125,
+  "cpu_s": 0.046875,
   "values": {
    "events_per_period": [
     1,
@@ -5295,18 +5295,18 @@
  "windows-amd64/pcm_trigger_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 8,
+   "classify": 0,
    "configs": 32,
-   "events": 89,
+   "events": 81,
    "fd": 0,
    "local": 8,
    "newton": 33,
    "periods": 8,
    "propagators": 16,
-   "runs": 89,
+   "runs": 81,
    "screened": 0
   },
-  "cpu_s": 1.546875,
+  "cpu_s": 0.921875,
   "values": {
    "events_per_period": [
     1,
@@ -5357,7 +5357,7 @@
    "propagators": 53,
    "runs": 3
   },
-  "cpu_s": 2.296875,
+  "cpu_s": 1.625,
   "values": {
    "events": [
     12,
@@ -5378,7 +5378,7 @@
    "propagators": 3,
    "runs": 3
   },
-  "cpu_s": 1.1875,
+  "cpu_s": 1.078125,
   "values": {
    "v_end": [
     0.9713490513677936,
@@ -5394,7 +5394,7 @@
    "propagators": 1,
    "runs": 1
   },
-  "cpu_s": 0.296875,
+  "cpu_s": 0.21875,
   "values": {
    "n": 100000,
    "v_end": 4.323310050153275
@@ -5407,7 +5407,7 @@
    "propagators": 1,
    "runs": 1
   },
-  "cpu_s": 0.671875,
+  "cpu_s": 0.46875,
   "values": {
    "n": 100000,
    "v_end": 4.323310050153275
@@ -5429,7 +5429,7 @@
    "runs": 13,
    "screened": 86
   },
-  "cpu_s": 1.5,
+  "cpu_s": 1.21875,
   "values": {
    "events_per_period": [
     62
@@ -5576,18 +5576,18 @@
  "windows-amd64/sampled_pi_steady/cpp": {
   "counts": {
    "candidates": 0,
-   "classify": 6,
+   "classify": 3,
    "configs": 18,
-   "events": 59,
+   "events": 56,
    "fd": 0,
    "local": 6,
    "newton": 17,
    "periods": 6,
    "propagators": 12,
-   "runs": 59,
+   "runs": 56,
    "screened": 0
   },
-  "cpu_s": 0.125,
+  "cpu_s": 0.0625,
   "values": {
    "events_per_period": [
     1,
@@ -5626,18 +5626,18 @@
  "windows-amd64/sampled_pi_steady/python": {
   "counts": {
    "candidates": 0,
-   "classify": 6,
+   "classify": 3,
    "configs": 12,
-   "events": 59,
+   "events": 56,
    "fd": 0,
    "local": 6,
    "newton": 17,
    "periods": 6,
    "propagators": 12,
-   "runs": 59,
+   "runs": 56,
    "screened": 0
   },
-  "cpu_s": 0.78125,
+  "cpu_s": 0.453125,
   "values": {
    "events_per_period": [
     1,
@@ -5680,7 +5680,7 @@
    "propagators": 2,
    "runs": 1
   },
-  "cpu_s": 0.59375,
+  "cpu_s": 0.328125,
   "values": {
    "events": 899,
    "v_out": 0.44867305913685557
@@ -5689,18 +5689,18 @@
  "windows-amd64/stiff_doubler_esr/cpp": {
   "counts": {
    "candidates": 8,
-   "classify": 11,
+   "classify": 2,
    "configs": 53,
-   "events": 1484,
+   "events": 1412,
    "fd": 0,
    "local": 7,
    "newton": 6,
    "periods": 157,
    "propagators": 38,
-   "runs": 184,
-   "screened": 3
+   "runs": 175,
+   "screened": 7
   },
-  "cpu_s": 0.5625,
+  "cpu_s": 0.28125,
   "values": {
    "events_per_period": [
     8
@@ -5718,19 +5718,19 @@
  },
  "windows-amd64/stiff_doubler_esr_fast/cpp": {
   "counts": {
-   "candidates": 7,
-   "classify": 9,
+   "candidates": 8,
+   "classify": 2,
    "configs": 53,
-   "events": 1485,
+   "events": 1429,
    "fd": 0,
    "local": 7,
    "newton": 6,
    "periods": 157,
    "propagators": 38,
-   "runs": 183,
-   "screened": 3
+   "runs": 176,
+   "screened": 7
   },
-  "cpu_s": 0.265625,
+  "cpu_s": 0.234375,
   "values": {
    "events_per_period": [
     8
@@ -5749,18 +5749,18 @@
  "windows-amd64/stiff_doubler_steady/cpp": {
   "counts": {
    "candidates": 8,
-   "classify": 9,
+   "classify": 0,
    "configs": 53,
-   "events": 1468,
+   "events": 1396,
    "fd": 0,
    "local": 7,
    "newton": 6,
    "periods": 157,
    "propagators": 38,
-   "runs": 182,
-   "screened": 4
+   "runs": 173,
+   "screened": 8
   },
-  "cpu_s": 0.25,
+  "cpu_s": 0.234375,
   "values": {
    "events_per_period": [
     8
@@ -5779,18 +5779,18 @@
  "windows-amd64/stiff_doubler_steady_fast/cpp": {
   "counts": {
    "candidates": 8,
-   "classify": 9,
+   "classify": 0,
    "configs": 53,
-   "events": 1468,
+   "events": 1396,
    "fd": 0,
    "local": 7,
    "newton": 6,
    "periods": 157,
    "propagators": 38,
-   "runs": 182,
-   "screened": 4
+   "runs": 173,
+   "screened": 8
   },
-  "cpu_s": 0.1875,
+  "cpu_s": 0.21875,
   "values": {
    "events_per_period": [
     8
