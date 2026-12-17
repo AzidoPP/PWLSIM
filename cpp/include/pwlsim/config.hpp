@@ -128,9 +128,6 @@ struct Dyn {
     int32_t shift = 0;
     void ensure_fine() const;
 
-    // E0_xx extracted for fast recurrence P_k = E0_top + P_{k-1} + E0_xx * P_{k-1}
-    Matrix E0_xx; // n x n
-
     size_t static_nbytes = 0;
 
     // Lazy power prefix table & lazy first_integrals & lazy centered integral offsets
@@ -309,9 +306,6 @@ struct CacheCounters {
     std::atomic<int64_t> clears{0};           // explicit clear() (Simulator.clear_cache, add_trigger, ...)
     std::atomic<int64_t> trigger_clears{0};   // update_triggers(): the trigger signature changed at a sync
     std::atomic<int64_t> configs_built{0};
-    std::atomic<int64_t> elementary_hits{0};
-    std::atomic<int64_t> elementary_misses{0};
-    std::atomic<int64_t> elementary_evicted{0};
     std::atomic<int64_t> n_alg{0};
     std::atomic<int64_t> n_dyn{0};
     std::atomic<uint64_t> t_alg_ns{0};
@@ -341,12 +335,10 @@ public:
         size_t factor_count = 0;
         size_t lu_count = 0;
         size_t struct_count = 0;
-        size_t elem_count = 0;
         size_t alg_bytes = 0;
         size_t active_bytes = 0;
         size_t lu_bytes = 0;
         size_t structure_bytes = 0;
-        size_t elementary_bytes = 0;
         size_t singular_bytes = 0;
         double cache_mb = 0.0;
         double alg_mb = 0.0;
@@ -356,9 +348,6 @@ public:
         int64_t clears = 0;
         int64_t trigger_clears = 0;
         int64_t configs_built = 0;
-        int64_t elementary_hits = 0;
-        int64_t elementary_misses = 0;
-        int64_t elementary_evicted = 0;
     };
     StatsSnapshot stats_snapshot() const;
 
@@ -392,29 +381,6 @@ public:
 private:
     enum class SingularPolicy { Raise, ReturnNull };
     std::shared_ptr<const Alg> lookup_impl(const ConfigKey& key, SingularPolicy policy);
-    struct ElemKey {
-        int32_t n_top = 0;
-        int32_t N = 0;
-        uint64_t h_bits = 0;
-        int32_t levels = 0;
-        std::vector<double> m_top_data;
-        bool operator==(const ElemKey& o) const noexcept {
-            return n_top == o.n_top && N == o.N && h_bits == o.h_bits &&
-                   levels == o.levels && m_top_data == o.m_top_data;
-        }
-    };
-    struct ElemKeyHash {
-        size_t operator()(const ElemKey& k) const noexcept {
-            uint64_t h = static_cast<uint64_t>(k.n_top) * 1315423911ULL ^ k.h_bits ^ k.levels;
-            for (double v : k.m_top_data) {
-                uint64_t u;
-                std::memcpy(&u, &v, sizeof(u));
-                h ^= u + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-            }
-            return static_cast<size_t>(h);
-        }
-    };
-
     struct SingKey {
         ConfigKey key;
         bool reduce = true;
@@ -445,11 +411,6 @@ private:
     std::unordered_map<SingKey, decltype(sing_lru_)::iterator, SingKeyHash> sing_map_;
     size_t singular_bytes_ = 0;
 
-    // Elementary expm snapshots (LRU)
-    std::list<std::pair<ElemKey, std::pair<std::vector<Matrix>, size_t>>> elem_lru_;
-    std::unordered_map<ElemKey, decltype(elem_lru_)::iterator, ElemKeyHash> elem_map_;
-    size_t elementary_bytes_ = 0;
-
     // Algebraic realizations
     std::unordered_map<ConfigKey, std::shared_ptr<const Alg>, ConfigKeyHash> by_key_;
     std::vector<std::shared_ptr<const Alg>> configurations_;
@@ -479,14 +440,12 @@ private:
     const ReduceStruct& get_or_build_struct_locked(const ConfigKey& fkey, const Matrix& G, const ConfigKey& key);
     void clear_locked();
     void limit_algebraic_locked(size_t budget);
-    void trim_elementary_locked(size_t budget);
     void evict_dyn_locked(const DynKey* keep_key = nullptr);
     std::shared_ptr<const Alg> build_alg_locked(const ConfigKey& key, int32_t uid);
 
     void assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const;
     PreciseRows precise_rows_locked(const Alg& alg);
     void physical_system_locked(const Alg& alg, Matrix& G, Matrix& rhs, std::vector<int32_t>& replaced);
-    std::vector<Matrix> levels_locked(const Matrix& M, const Matrix& M_top, double h, int32_t levels);
 };
 
 } // namespace pwlsim

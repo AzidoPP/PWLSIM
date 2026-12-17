@@ -117,7 +117,8 @@ void double_e_top(const BlasLapack& bl, int32_t n_top, int32_t N, const Matrix& 
 
 // Dense top exponential (no block partitioning)
 std::vector<Matrix> expm_e_top_dense(const Matrix& M_top, int32_t n_top, int32_t N,
-                                     double tau, int32_t levels, double theta, int32_t lowest = 0) {
+                                     double tau, int32_t levels, double theta, int32_t lowest = 0,
+                                     const ManifoldMap* map = nullptr) {
     const auto& bl = BlasLapack::instance();
     if (n_top == 0 || N == 0) {
         int32_t cnt = (levels == 0) ? 1 : (levels + 1);
@@ -138,6 +139,7 @@ std::vector<Matrix> expm_e_top_dense(const Matrix& M_top, int32_t n_top, int32_t
             double_e_top(bl, n_top, N, E, En);
             E.data.swap(En.data);
         }
+        if (map) project_top(E, *map, n_top, 0.0, 1.0);
         return {std::move(E)};
     }
     std::vector<Matrix> out(static_cast<size_t>(L + 1));
@@ -145,6 +147,8 @@ std::vector<Matrix> expm_e_top_dense(const Matrix& M_top, int32_t n_top, int32_t
     for (int32_t j = L - 1; j >= lowest; --j) {
         double_e_top(bl, n_top, N, out[j + 1], out[j]);
     }
+    if (map)
+        for (int32_t j = lowest; j <= L; ++j) project_top(out[static_cast<size_t>(j)], *map, n_top, 0.0, 1.0);
     return out;
 }
 
@@ -406,7 +410,8 @@ bool block_partition(const Matrix& M, std::vector<BlockGroup>& groups_out) {
 }
 
 std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels,
-                               double theta, bool use_blocks, int32_t lowest) {
+                               double theta, bool use_blocks, int32_t lowest, const ManifoldMap* map) {
+    if (map && !map->valid) map = nullptr;
     const int32_t N = M.rows;
     if (levels == 0) lowest = 0;
     if (n_top == 0 || N == 0) {
@@ -508,12 +513,14 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
                 }
             }
         }
+        if (map)
+            for (int32_t lv = lowest; lv < cnt; ++lv) project_top(out[static_cast<size_t>(lv)], *map, n_top, 0.0, 1.0);
         return out;
     }
 
     Matrix M_top(n_top, N);
     std::memcpy(M_top.ptr(), M.ptr(), static_cast<size_t>(n_top) * N * sizeof(double));
-    return expm_e_top_dense(M_top, n_top, N, tau, levels, theta, lowest);
+    return expm_e_top_dense(M_top, n_top, N, tau, levels, theta, lowest, map);
 }
 
 std::vector<Matrix> expm_e_real(const Matrix& M, double tau, int32_t levels,

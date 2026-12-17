@@ -213,9 +213,40 @@ def _base_step(A, n, h_base, n_osc):
     return h, rho
 
 
+def complex_schur(A):
+    """A = Q T Q^H (T upper triangular, Q unitary) of a real matrix A: its real Schur form (scipy.linalg.schur, dgees)
+    with every 2 x 2 block [[a, b], [c, d]] of a complex pair made upper triangular by the rotation
+    G = [[conj v1, v2], [-v2, v1]], v = (mu - d, c) / r the block's eigenvector of its eigenvalue mu with Im > 0
+    (C++ BlasLapack::schur_complex_of_real)."""
+    import scipy.linalg
+    t, z = scipy.linalg.schur(A, output='real')
+    T, Q = t.astype(complex), z.astype(complex)
+    m = len(A) - 1
+    while m >= 1:
+        if t[m, m - 1] != 0.0:
+            a, b, c, d = t[m - 1, m - 1], t[m - 1, m], t[m, m - 1], t[m, m]
+            p = 0.5 * (a - d)
+            mu = complex(0.5 * (a + d), math.sqrt(max(-(p * p + b * c), 0.0)))
+            e = mu - d
+            r = math.sqrt(e.real * e.real + e.imag * e.imag + c * c)
+            v1, v2 = e / r, c / r
+            x, y = T[m - 1, m - 1:].copy(), T[m, m - 1:].copy()
+            T[m - 1, m - 1:] = v1.conjugate() * x + v2 * y
+            T[m, m - 1:] = -v2 * x + v1 * y
+            for X in (T[:m + 1], Q):
+                x, y = X[:, m - 1].copy(), X[:, m].copy()
+                X[:, m - 1] = x * v1 + y * v2
+                X[:, m] = -x * v2 + y * v1.conjugate()
+            T[m, m - 1] = 0.0
+            m -= 1
+        m -= 1
+    return T, Q
+
+
 def decay_clusters(A, h_base, n_osc):
     """The clusters of the oscillatory modes that set the base step of state matrix A (C++ config.cpp decay_clusters),
-    on the complex Schur form A_b = Q T Q^H of the balanced matrix A_b = D^-1 A D (zgees): every eigenvalue lambda
+    on the complex Schur form A_b = Q T Q^H of the balanced matrix A_b = D^-1 A D (complex_schur: the real Schur form
+    with the blocks of the complex pairs triangularized): every eigenvalue lambda
     with Im > 0, step pi / (n_osc Im lambda) below h_base and -Re lambda times that step below 30 (base_step) starts,
     fastest first, a cluster unless an earlier one holds it.  A cluster is the set of eigenvalues (Im > 0) whose
     invariant subspace is separated from the rest of the spectrum at the arithmetic's resolution: ztrsen's estimate
@@ -225,14 +256,13 @@ def decay_clusters(A, h_base, n_osc):
     eigenvalue joins it if the joined subspace has a larger sep (close modes of weakly coupled copies).
     Returns (T, Q, D, tnorm, unit, clusters, A_b), clusters a list of (step, members, ts, qs, sep): ts, qs the Schur
     form with the members leading; sep 0 for a cluster that is not separated (no eigenvalue left to join)."""
-    import scipy.linalg
     import scipy.linalg.lapack as lapack
     n = A.shape[0]
     # dgebal, scaling only (C++ BlasLapack::balance_scale): balanced = D^-1 A D, scale = diag(D)
     balanced, _, _, scale, info = lapack.dgebal(A, scale=1, permute=0)
     if info != 0:
         balanced, scale = A, np.ones(n)
-    T, Q = scipy.linalg.schur(balanced.astype(complex), output='complex')
+    T, Q = complex_schur(balanced)
     w = np.diag(T)
     tnorm = float(np.linalg.norm(T))
     unit = MODE_ROUNDING_UNIT * n * MACHINE_EPSILON
@@ -471,12 +501,18 @@ class _LazyDyn(_Dyn):
 
 
 def fill_chunk_powers(powers, step, start):
-    """Fill consecutive powers with one matrix-product buffer."""
-    product = np.empty_like(step)
-    for previous, current in zip(powers[start - 1:-1], powers[start:]):
-        np.matmul(step, previous, out=product)
-        np.add(previous, step, out=current)
-        current += product
+    """The powers powers[k] = Phi^(k+1) - I from k = start on (powers[:start] present, powers[0] = step), segment by
+    segment of powers of two: powers[m + j] = powers[j] + powers[m - 1] + powers[j] @ powers[m - 1] (Phi^(j+1) Phi^m),
+    one stacked product per segment (C++ config.cpp fill_power_segments); an entry's value does not depend on start."""
+    end = len(powers)
+    k = start
+    while k < end:
+        m = 1 << (k.bit_length() - 1)               # the segment m .. 2m - 1 holding k
+        stop = min(2 * m, end)
+        last = powers[m - 1]
+        np.add(powers[k - m:stop - m], last, out=powers[k:stop])
+        powers[k:stop] += np.matmul(powers[k - m:stop - m], last)
+        k = stop
 
 
 class CacheLimits:
@@ -501,10 +537,9 @@ class ConfigurationCache:
                          if counters is None else counters)
         # clears: explicit clear() (Simulator.clear_cache, add_trigger); trigger_clears: the C++ core's
         # update_triggers() path, which this backend does not have (a trigger change goes through clear_cache): 0
-        for name in ('elementary_hits', 'elementary_misses', 'elementary_evicted', 'clears', 'trigger_clears'):
+        for name in ('clears', 'trigger_clears'):
             self.counters.setdefault(name, 0)
-        self.elementary = collections.OrderedDict()
-        self.elementary_bytes = self.lu_bytes = self.structure_bytes = 0
+        self.lu_bytes = self.structure_bytes = 0
         self.factors = {} if factors is None else factors
         self.by_key = {}
         self.singular = collections.OrderedDict()
@@ -530,41 +565,11 @@ class ConfigurationCache:
             entry['struct'] = blocks
         return entry['struct']
 
-    def levels(self, M, h, levels, budget):
-        # Only the unused algebraic allowance can retain independent snapshots.
-        self.limit_algebraic(budget)
-        size = (levels + 1) * M.size * M.itemsize + M.nbytes
-        if size > budget - self.alg_bytes - self.lu_bytes - self.structure_bytes - self.singular_bytes:
-            self.counters['elementary_misses'] += 1
-            return self.exponential_levels(M, h, levels)
-        key = (M.shape, M.strides, M.dtype.str, M.tobytes(), float(h).hex(), levels)
-        snapshot = self.elementary.get(key)
-        if snapshot is not None:
-            self.elementary.move_to_end(key)
-            self.counters['elementary_hits'] += 1
-            return snapshot.copy()
-        self.counters['elementary_misses'] += 1
-        E = self.exponential_levels(M, h, levels)
-        size = E.nbytes + M.nbytes
-        if size > budget - self.alg_bytes - self.lu_bytes - self.structure_bytes - self.singular_bytes:
-            return E
-        self.trim_elementary(budget - size - self.lu_bytes - self.structure_bytes - self.singular_bytes)
-        self.elementary[key] = E.copy()
-        self.elementary_bytes += size
-        return E
-
     def limit_algebraic(self, budget):
         allowance = budget - self.lu_bytes - self.structure_bytes
         while self.singular and self.alg_bytes + self.singular_bytes > allowance:
             _, (_, size) = self.singular.popitem(last=False)
             self.singular_bytes -= size
-        self.trim_elementary(allowance - self.singular_bytes)
-
-    def trim_elementary(self, budget):
-        while self.elementary and self.elementary_bytes + self.alg_bytes > budget:
-            key, E = self.elementary.popitem(last=False)
-            self.elementary_bytes -= len(key[3]) + E.nbytes
-            self.counters['elementary_evicted'] += 1
 
     @classmethod
     def from_flat_state(cls, state):
@@ -617,12 +622,13 @@ class ConfigurationCache:
         """PWLSIM_BLOCKS=1 of the bound simulator (an unbound cache: dense exponentials and powers)."""
         return False
 
-    def exponential_levels(self, M, h, levels):
-        """expm_e(M, h, levels=levels) (an outside replacement of pwlsim.expm_e rebinds this module's expm_e)."""
+    def exponential_levels(self, M, h, levels, manifold=None):
+        """expm_e(M, h, levels=levels) in the minimal coordinates of manifold (kernels.manifold_projection; None: of
+        z): every level Pi Phi Pi - I (an outside replacement of pwlsim.expm_e rebinds this module's expm_e)."""
         if self.block_partitions():
             # (opt-in) independent / lower block-triangular groups of M, dense expm_e inside a group
-            return block_levels(M, h, levels, expm_e)
-        return expm_e(M, h, levels=levels)
+            return project_propagator(block_levels(M, h, levels, expm_e), manifold, 1.0)
+        return project_propagator(expm_e(M, h, levels=levels), manifold, 1.0)
 
     def propagate(self, algebraic):
         return self.dynamics(algebraic)
@@ -653,8 +659,7 @@ class ConfigurationCache:
         for a in self.configurations:
             a.dyn = None
         self.factors.clear()
-        self.elementary.clear()
-        self.elementary_bytes = self.lu_bytes = self.structure_bytes = 0
+        self.lu_bytes = self.structure_bytes = 0
         self.by_key = {}
         self.singular.clear()
         self.singular_bytes = 0
@@ -678,13 +683,12 @@ class ConfigurationCache:
                     entries[name] += 1
         return dict(configs=len(self.configurations), alg_mb=round(self.alg_bytes / 2**20, 1),
                     dyn=len(self.active), dyn_mb=round(self.active_bytes / 2**20, 1),
-                    payload_bytes=dict(sizes, algebraic=self.alg_bytes, elementary=self.elementary_bytes,
-                                       lu=self.lu_bytes, reduction=self.structure_bytes),
+                    payload_bytes=dict(sizes, algebraic=self.alg_bytes, lu=self.lu_bytes,
+                                       reduction=self.structure_bytes),
                     payload_entries=dict(entries, algebraic=len(self.configurations),
-                                         elementary=len(self.elementary),
                                          lu=sum(e.get('lu') is not None for e in self.factors.values()),
                                          reduction=sum('struct' in e for e in self.factors.values())),
-                    elementary_entries=len(self.elementary), lu=len(self.factors),
+                    lu=len(self.factors),
                     cache_mb=cache_mb, alg_budget_mb=alg_mb, **self.counters)
 
     def trim(self):
@@ -871,7 +875,7 @@ class ConfigurationCache:
         setting = d.built_for[0]
 
         def binary():
-            return project_propagator(self.levels(M, h, L, self.limits.algebraic_mb * 2**20), manifold, 1.0)
+            return self.exponential_levels(M, h, L, manifold)
 
         if expm_e is not _ENGINE_EXPM_E:
             return binary(), first
@@ -903,9 +907,10 @@ class ConfigurationCache:
             # the precise flow locates a crossing on the grid of level s + 53: the state at its points is a sum of
             # table steps and one Taylor series below the Taylor level (2^-53 of its tile)
             d.L = max(L, s + 53)
-        tables = self.levels(M, h, d.L, self.limits.algebraic_mb * 2**20)
+        tables = self.exponential_levels(M, h, d.L, manifold)
         for j, level in enumerate(levels):
             tables[j, :n] = level[0]
+        tables[:len(levels)] = project_propagator(tables[:len(levels)], manifold, 1.0)
         flow = precise.PreciseFlow(net, a, rows, levels, h)
         flow.charge = lambda nbytes: self.charge_propagator(a, d, nbytes)
         d.physical = flow
@@ -913,8 +918,8 @@ class ConfigurationCache:
             d.precise = flow
             # the tables' pair rounding as for binary64 stepping on them, and the pair rounding of the stepped state
             # (relative PAIR_UNIT per step)
-            return project_propagator(tables, manifold, 1.0), PAIR_UNIT * (nrm * h + 1.0)
-        return project_propagator(tables, manifold, 1.0), PAIR_UNIT * nrm * h
+            return tables, PAIR_UNIT * (nrm * h + 1.0)
+        return tables, PAIR_UNIT * nrm * h
 
     def step_tiers(self, a, d0):
         """The decay tiers of configuration a's base step (propagator d0; C++ ConfigurationCache::step_tiers): the

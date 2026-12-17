@@ -97,6 +97,13 @@ public:
     // triangular T, colQ receives the Schur vectors (column-major)
     bool schur_complex(int32_t n, std::complex<double>* colA, std::complex<double>* colQ) const;
 
+    // Complex Schur form A = Q T Q^H of a real matrix (colA n x n, column-major, unchanged) from its real Schur form
+    // (dgees, jobvs='V', sort='N'): every 2 x 2 block of a complex pair is made upper triangular by the unitary rotation
+    // whose first row is the block's eigenvector of the eigenvalue with Im > 0 (python: config.complex_schur).  colT,
+    // colQ: n x n column-major
+    bool schur_complex_of_real(int32_t n, const double* colA, std::complex<double>* colT,
+                               std::complex<double>* colQ) const;
+
     // Reordered complex Schur form (ztrsen, job='V', compq='V'): the eigenvalues T(i, i) with select[i] lead; sep: the
     // estimate of sep(T11, T22); false on an error of the routine
     bool reorder_schur_complex(int32_t n, const std::vector<bool>& select, std::complex<double>* colT,

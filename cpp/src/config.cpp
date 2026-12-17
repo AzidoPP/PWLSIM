@@ -149,19 +149,23 @@ void build_guard_rows(const CompiledNet& net, Alg& a, const std::vector<TriggerD
     }
 }
 
-void fill_chunk_powers_top(const BlasLapack& bl, int32_t n_top, int32_t N,
-                           const Matrix& E0_xx, const double* E0_top,
-                           std::vector<double>& data, int32_t start, int32_t end) {
+// The chunk powers P_k = (Phi^(k+1) - I)[:n_top, :N] of the entries start .. end - 1 (start and end powers of two, the
+// entries below start present), segment by segment: the entries m .. 2m - 1 from the first m and P_(m-1),
+// P_(m+j) = P_j + P_(m-1) + P_j,xx P_(m-1) (Phi^(j+1) Phi^m), one product over the m stacked entries.  Every segment is
+// built whole, so an entry's value does not depend on the requests that built the table.
+void fill_power_segments(const BlasLapack& bl, int32_t n_top, int32_t N, std::vector<double>& data, int32_t start,
+                         int32_t end) {
     const size_t blk_sz = static_cast<size_t>(n_top) * static_cast<size_t>(N);
-    for (int32_t k = start; k < end; ++k) {
-        const double* prev = data.data() + static_cast<size_t>(k - 1) * blk_sz;
-        double* cur = data.data() + static_cast<size_t>(k) * blk_sz;
-        for (size_t i = 0; i < blk_sz; ++i) {
-            cur[i] = prev[i] + E0_top[i];
+    for (int32_t m = start; m < end; m *= 2) {
+        const double* last = data.data() + static_cast<size_t>(m - 1) * blk_sz;
+        double* seg = data.data() + static_cast<size_t>(m) * blk_sz;
+        for (int32_t j = 0; j < m; ++j) {
+            const double* pj = data.data() + static_cast<size_t>(j) * blk_sz;
+            double* cur = seg + static_cast<size_t>(j) * blk_sz;
+            for (size_t i = 0; i < blk_sz; ++i) cur[i] = pj[i] + last[i];
         }
-        if (n_top > 0 && N > 0) {
-            bl.gemm(false, false, n_top, N, n_top, 1.0, E0_xx.ptr(), n_top, prev, N, 1.0, cur, N);
-        }
+        if (n_top > 0 && N > 0)
+            bl.gemm(false, false, m * n_top, N, n_top, 1.0, data.data(), N, last, N, 1.0, seg, N);
     }
 }
 
@@ -235,12 +239,11 @@ void Dyn::ensure_fine() const {
     timers::Scoped tm_f(timers::DYN_FINE);
     if (L > Lm) {
         // the dyadic chain of the full grid from its Taylor level L, doubled down to level Lm + 1 (the levels finer
-        // than the eager ones)
-        auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, use_blocks, Lm + 1);
+        // than the eager ones), in the minimal coordinates
+        auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, use_blocks, Lm + 1, &proj);
         size_t nb = 0;
         for (int32_t l = Lm + 1; l <= L; ++l) {
             E_top[static_cast<size_t>(l)] = std::move(full[static_cast<size_t>(l)]);
-            project_top(E_top[static_cast<size_t>(l)], proj, n, 0.0, 1.0);
             nb += E_top[static_cast<size_t>(l)].nbytes();
         }
         fine_bytes = nb;
@@ -259,25 +262,24 @@ std::shared_ptr<const PowerBlock> Dyn::get_powers(int32_t kc) const {
         return p_blk;
     }
     timers::Scoped tm_p(timers::DYN_POWERS);
+    // the table holds a power of two of entries (whole segments of fill_power_segments)
     int32_t old_used = p_blk ? p_blk->used : 0;
-    int32_t cap =std::min(power_width, std::max(target, (p_blk ? 2 * p_blk->used : 1)));
+    int32_t filled = 1;
+    while (filled < target) filled *= 2;
     auto next = std::make_shared<PowerBlock>();
     next->width = power_width;
-    next->used = target;
+    next->used = filled;
     next->n_top = n;
     next->N = N;
     const size_t blk_sz = static_cast<size_t>(n) * static_cast<size_t>(N);
-    next->data.resize(static_cast<size_t>(cap) * blk_sz);
-    if (old_used > 0 && blk_sz > 0) {
+    next->data.resize(static_cast<size_t>(filled) * blk_sz);
+    if (old_used > 0) {
         std::memcpy(next->data.data(), p_blk->data.data(), static_cast<size_t>(old_used) * blk_sz * sizeof(double));
-    } else if (blk_sz > 0) {
-        std::memcpy(next->data.data(), E_top[0].ptr(), blk_sz * sizeof(double));
+    } else {
+        if (blk_sz > 0) std::memcpy(next->data.data(), E_top[0].ptr(), blk_sz * sizeof(double));
         old_used = 1;
     }
-    if (target > old_used) {
-        fill_chunk_powers_top(BlasLapack::instance(), n, N, E0_xx, E_top[0].ptr(),
-                              next->data, old_used, target);
-    }
+    if (filled > old_used) fill_power_segments(BlasLapack::instance(), n, N, next->data, old_used, filled);
     const int64_t grew = static_cast<int64_t>(next->data.size()) - (p_blk ? static_cast<int64_t>(p_blk->data.size()) : 0);
     p_blk = next;
     if (grew != 0) charge(grew * static_cast<int64_t>(sizeof(double)));
@@ -368,14 +370,11 @@ std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
     s->E_top.resize(static_cast<size_t>(j));
     for (int32_t l = j - 1; l >= 0; --l) s->E_top[static_cast<size_t>(l)] = doubled(j - l);
     s->fine_ready.store(true, std::memory_order_relaxed);
-    s->E0_xx.resize(n, n);
-    for (int32_t i = 0; i < n; ++i)
-        std::memcpy(s->E0_xx.row(i), s->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
     {
         std::lock_guard<std::mutex> lp(p_mtx);
         s->power_width = power_width;
     }
-    size_t nb = s->E0_xx.nbytes() + s->M_src.nbytes() + s->proj.K.nbytes() + s->proj.P.nbytes();
+    size_t nb = s->M_src.nbytes() + s->proj.K.nbytes() + s->proj.P.nbytes();
     for (const auto& em : s->E_top) nb += em.nbytes();
     s->static_nbytes = nb;
     {
@@ -577,9 +576,6 @@ void ConfigurationCache::clear_locked() {
     factors_.clear();
     lu_bytes_ = 0;
     structure_bytes_ = 0;
-    elem_lru_.clear();
-    elem_map_.clear();
-    elementary_bytes_ = 0;
     by_key_.clear();
     sing_lru_.clear();
     sing_map_.clear();
@@ -622,12 +618,10 @@ ConfigurationCache::StatsSnapshot ConfigurationCache::stats_snapshot() const {
         if (ent.has_lu && ent.lu.valid) ++s.lu_count;
         if (ent.has_red) ++s.struct_count;
     }
-    s.elem_count = elem_map_.size();
     s.alg_bytes = alg_bytes_;
     s.active_bytes = active_bytes_;
     s.lu_bytes = lu_bytes_;
     s.structure_bytes = structure_bytes_;
-    s.elementary_bytes = elementary_bytes_;
     s.singular_bytes = singular_bytes_;
     s.cache_mb = opts_.cache_mb;
     s.alg_mb = opts_.alg_mb;
@@ -637,9 +631,6 @@ ConfigurationCache::StatsSnapshot ConfigurationCache::stats_snapshot() const {
     s.clears = counters_.clears.load(std::memory_order_relaxed);
     s.trigger_clears = counters_.trigger_clears.load(std::memory_order_relaxed);
     s.configs_built = counters_.configs_built.load(std::memory_order_relaxed);
-    s.elementary_hits = counters_.elementary_hits.load(std::memory_order_relaxed);
-    s.elementary_misses = counters_.elementary_misses.load(std::memory_order_relaxed);
-    s.elementary_evicted = counters_.elementary_evicted.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -705,17 +696,6 @@ const ReduceStruct& ConfigurationCache::get_or_build_struct_locked(
     return ent.red;
 }
 
-void ConfigurationCache::trim_elementary_locked(size_t budget) {
-    while (!elem_lru_.empty() && elementary_bytes_ + alg_bytes_ > budget) {
-        auto it = elem_lru_.begin();
-        size_t sz = it->second.second;
-        elem_map_.erase(it->first);
-        elem_lru_.erase(it);
-        elementary_bytes_ -= sz;
-        counters_.elementary_evicted.fetch_add(1, std::memory_order_relaxed);
-    }
-}
-
 void ConfigurationCache::limit_algebraic_locked(size_t budget) {
     size_t used_meta = lu_bytes_ + structure_bytes_;
     size_t allowance = (budget > used_meta) ? (budget - used_meta) : 0;
@@ -726,8 +706,6 @@ void ConfigurationCache::limit_algebraic_locked(size_t budget) {
         sing_lru_.erase(it);
         singular_bytes_ -= sz;
     }
-    size_t elem_budget = (allowance > singular_bytes_) ? (allowance - singular_bytes_) : 0;
-    trim_elementary_locked(elem_budget);
 }
 
 void ConfigurationCache::evict_dyn_locked(const DynKey* keep_key) {
@@ -765,41 +743,6 @@ void ConfigurationCache::detach_dyns_locked() {
         ent.second.first->sink.reset();
     }
     dyn_grown_->store(0, std::memory_order_relaxed);
-}
-
-std::vector<Matrix> ConfigurationCache::levels_locked(const Matrix& M, const Matrix& M_top, double h, int32_t levels) {
-    size_t budget = static_cast<size_t>(std::max(0.0, opts_.alg_mb * 1048576.0));
-    limit_algebraic_locked(budget);
-    size_t est_sz = static_cast<size_t>(levels + 1) * static_cast<size_t>(net_->n) *
-                    static_cast<size_t>(net_->N) * sizeof(double) + M_top.nbytes();
-    size_t fixed_used = alg_bytes_ + lu_bytes_ + structure_bytes_ + singular_bytes_;
-    if (fixed_used + est_sz > budget) {
-        counters_.elementary_misses.fetch_add(1, std::memory_order_relaxed);
-        return expm_e_top(M, net_->n, h, levels, TAYLOR_NORM_LIMIT, opts_.use_blocks);
-    }
-    ElemKey ek{net_->n, net_->N, double_bits(h), levels, M_top.data};
-    auto it = elem_map_.find(ek);
-    if (it != elem_map_.end()) {
-        elem_lru_.splice(elem_lru_.end(), elem_lru_, it->second);
-        counters_.elementary_hits.fetch_add(1, std::memory_order_relaxed);
-        return it->second->second.first; // value copy of vector<Matrix>
-    }
-    counters_.elementary_misses.fetch_add(1, std::memory_order_relaxed);
-    auto E = expm_e_top(M, net_->n, h, levels, TAYLOR_NORM_LIMIT, opts_.use_blocks);
-    size_t actual_sz = M_top.nbytes();
-    for (const auto& mat : E) actual_sz += mat.nbytes();
-    if (fixed_used + actual_sz > budget) {
-        return E;
-    }
-    size_t remain = (budget > actual_sz + lu_bytes_ + structure_bytes_ + singular_bytes_)
-                        ? (budget - actual_sz - lu_bytes_ - structure_bytes_ - singular_bytes_)
-                        : 0;
-    trim_elementary_locked(remain);
-    elem_lru_.push_back({ek, {E, actual_sz}});
-    auto lit = std::prev(elem_lru_.end());
-    elem_map_[lit->first] = lit;
-    elementary_bytes_ += actual_sz;
-    return E;
 }
 
 void ConfigurationCache::assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const {
@@ -1035,7 +978,8 @@ struct DecayCluster {
 };
 
 // The clusters of the oscillatory modes that set the base step of state matrix A (python: config.decay_clusters), on
-// the complex Schur form A_b = Q T Q^H of the balanced matrix A_b = D^-1 A D (zgees): every eigenvalue with Im > 0,
+// the complex Schur form A_b = Q T Q^H of the balanced matrix A_b = D^-1 A D (its real Schur form with the blocks of the
+// complex pairs triangularized, BlasLapack::schur_complex_of_real): every eigenvalue with Im > 0,
 // step pi / (n_osc Im lambda) below h_base and -Re lambda times that step below 30 starts, fastest first, a cluster
 // unless an earlier one holds it.  A cluster is the set of eigenvalues (Im > 0) whose invariant subspace is separated
 // from the rest of the spectrum at the arithmetic's resolution: ztrsen's estimate sep of sep(T11, T22) above unit
@@ -1053,9 +997,10 @@ bool decay_clusters(const Matrix& A, double h_base, double n_osc, std::vector<cd
     }
     T.assign(nn, cd(0.0, 0.0));
     std::vector<cd> Q(nn);
+    std::vector<double> colAb(nn);
     for (int32_t i = 0; i < n; ++i)
-        for (int32_t j = 0; j < n; ++j) T[static_cast<size_t>(j) * n + i] = cd(Ab(i, j), 0.0);
-    if (!bl.schur_complex(n, T.data(), Q.data())) return false;
+        for (int32_t j = 0; j < n; ++j) colAb[static_cast<size_t>(j) * n + i] = Ab(i, j);
+    if (!bl.schur_complex_of_real(n, colAb.data(), T.data(), Q.data())) return false;
     double ss = 0.0;
     for (const cd& c : T) ss += std::norm(c);
     tnorm = std::sqrt(ss);
@@ -1655,10 +1600,10 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         Lm = std::max(Lm, std::min(L, s + 2));
     }
     {
+        // the levels of the minimal coordinates, Pi Phi Pi - I
         timers::Scoped tm_l(timers::DYN_LEVELS);
-        E_top = levels_locked(alg->M, alg->M_top, h, Lm);
+        E_top = expm_e_top(alg->M, n, h, Lm, TAYLOR_NORM_LIMIT, opts_.use_blocks, 0, &map);
     }
-    for (int32_t l = 0; l <= Lm; ++l) project_top(E_top[static_cast<size_t>(l)], map, n, 0.0, 1.0);
     if (physical && !extended && opts_.precision == PRECISION_REQUIRED) {
         timers::Scoped tm_m(timers::DYN_STRUCTURE);
         const double structural = structural_error(*net_, alg->M, h, E_top[0], L, &alg->slow_bounds);
@@ -1677,8 +1622,8 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         // contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve there
         precise_top = std::min(L, s + 2);
         precise_E = physical_levels(precise_M->rows, n, h, precise_top);
-        // binary64 stepping: the pair levels rounded once and projected like the other binary64 levels; the pair
-        // stepping projects them on first use (Dyn::precise_table)
+        // binary64 stepping: the pair levels rounded once and projected; the pair stepping projects them on first use
+        // (Dyn::precise_table)
         for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) {
             E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
             project_top(E_top[static_cast<size_t>(l)], map, n, 0.0, 1.0);
@@ -1716,40 +1661,16 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->E_top = std::move(E_top);
     d->proj = map;
 
-    d->E0_xx.resize(n, n);
-    for (int32_t i = 0; i < n; ++i) {
-        std::memcpy(d->E0_xx.row(i), d->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
-    }
-
     size_t e_bytes = 0;
     for (const auto& em : d->E_top) e_bytes += em.nbytes();
-    d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
+    d->static_nbytes = e_bytes + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
     // the pair rows are the configuration's (charged with it, precise_rows_locked), the pair levels the propagator's
     for (const auto& e : d->precise_E) d->static_nbytes += 2 * e.hi.nbytes();
     d->power_width = opts_.chunk;
 
-    // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by
-    // block, so the values do not depend on when they are built); most configurations of a diode chain are used for
+    // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, whole segments of powers of two,
+    // so the values do not depend on when they are built); most configurations of a diode chain are used for
     // intervals of a few steps only.  CacheOptions::lazy_powers is kept for the interface.
-    if (false) {
-        // Pre-populate eager chunk powers cleanly
-        auto blk = std::make_shared<PowerBlock>();
-        blk->width = opts_.chunk;
-        blk->used = opts_.chunk;
-        blk->n_top = n;
-        blk->N = N;
-        const size_t step_sz = static_cast<size_t>(n) * static_cast<size_t>(N);
-        blk->data.resize(static_cast<size_t>(opts_.chunk) * step_sz);
-        timers::Scoped tm_p(timers::DYN_POWERS);
-        if (opts_.chunk > 0 && step_sz > 0) {
-            std::memcpy(blk->data.data(), d->E_top[0].ptr(), step_sz * sizeof(double));
-            if (opts_.chunk > 1) {
-                fill_chunk_powers_top(BlasLapack::instance(), n, N, d->E0_xx, d->E_top[0].ptr(),
-                                      blk->data, 1, opts_.chunk);
-            }
-        }
-        d->p_blk = std::move(blk);
-    }
 
     int32_t& bcnt = alg_dyn_builds_[alg->id];
     if (bcnt > 0) counters_.dyn_rebuilt.fetch_add(1, std::memory_order_relaxed);

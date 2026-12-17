@@ -996,7 +996,6 @@ int32_t pwl_engine_cache_stats_json(const PwlEngineHandle* eng, const char** out
        << ",\"dyn\":" << s.dyn_count
        << ",\"dyn_mb\":" << (std::round((static_cast<double>(s.active_bytes) / 1048576.0) * 10.0) / 10.0)
        << ",\"lu\":" << s.factor_count
-       << ",\"elementary_entries\":" << s.elem_count
        << ",\"cache_mb\":" << s.cache_mb
        << ",\"alg_budget_mb\":" << s.alg_mb
        << ",\"dyn_evicted\":" << s.dyn_evicted
@@ -1005,16 +1004,11 @@ int32_t pwl_engine_cache_stats_json(const PwlEngineHandle* eng, const char** out
        << ",\"clears\":" << s.clears
        << ",\"trigger_clears\":" << s.trigger_clears
        << ",\"configs_built\":" << s.configs_built
-       << ",\"elementary_hits\":" << s.elementary_hits
-       << ",\"elementary_misses\":" << s.elementary_misses
-       << ",\"elementary_evicted\":" << s.elementary_evicted
        << ",\"payload_bytes\":{\"algebraic\":" << s.alg_bytes
-       << ",\"elementary\":" << s.elementary_bytes
        << ",\"lu\":" << s.lu_bytes
        << ",\"reduction\":" << s.structure_bytes
        << ",\"active\":" << s.active_bytes << "}"
        << ",\"payload_entries\":{\"algebraic\":" << s.configs
-       << ",\"elementary\":" << s.elem_count
        << ",\"lu\":" << s.lu_count
        << ",\"reduction\":" << s.struct_count << "}"
        << "}";

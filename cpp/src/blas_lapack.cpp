@@ -852,6 +852,81 @@ bool BlasLapack::schur_complex(int32_t n, std::complex<double>* colA, std::compl
     return info == 0;
 }
 
+namespace {
+int64_t select_none_real(const double*, const double*) { return 0; }
+}  // namespace
+
+bool BlasLapack::schur_complex_of_real(int32_t n, const double* colA, std::complex<double>* colT,
+                                       std::complex<double>* colQ) const {
+    using cd = std::complex<double>;
+    if (n == 0) return true;
+    const size_t nn = static_cast<size_t>(n) * n;
+    std::vector<double> t(colA, colA + nn), z(nn), wr(static_cast<size_t>(n)), wi(static_cast<size_t>(n));
+    std::vector<int64_t> bwork(static_cast<size_t>(n));    // LOGICAL of either integer width, not referenced
+    double work_q = 0.0;
+    const char jobvs = 'V', sort = 'N';
+    if (ilp64_) {
+        int64_t n64 = n, sdim = 0, lwork = -1, info = 0;
+        auto f = reinterpret_cast<dgees_fn_t<int64_t>>(fn_dgees_);
+        f(&jobvs, &sort, select_none_real, &n64, t.data(), &n64, &sdim, wr.data(), wi.data(), z.data(), &n64, &work_q,
+          &lwork, bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+        lwork = std::max<int64_t>(1, static_cast<int64_t>(work_q));
+        std::vector<double> work(static_cast<size_t>(lwork));
+        f(&jobvs, &sort, select_none_real, &n64, t.data(), &n64, &sdim, wr.data(), wi.data(), z.data(), &n64,
+          work.data(), &lwork, bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+    } else {
+        int32_t sdim = 0, lwork = -1, info = 0;
+        auto f = reinterpret_cast<dgees_fn_t<int32_t>>(fn_dgees_);
+        f(&jobvs, &sort, select_none_real, &n, t.data(), &n, &sdim, wr.data(), wi.data(), z.data(), &n, &work_q, &lwork,
+          bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+        lwork = std::max<int32_t>(1, static_cast<int32_t>(work_q));
+        std::vector<double> work(static_cast<size_t>(lwork));
+        f(&jobvs, &sort, select_none_real, &n, t.data(), &n, &sdim, wr.data(), wi.data(), z.data(), &n, work.data(),
+          &lwork, bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+    }
+    for (size_t q = 0; q < nn; ++q) {
+        colT[q] = cd(t[q], 0.0);
+        colQ[q] = cd(z[q], 0.0);
+    }
+    auto T = [&](int32_t i, int32_t j) -> cd& { return colT[static_cast<size_t>(j) * n + i]; };
+    auto Q = [&](int32_t i, int32_t j) -> cd& { return colQ[static_cast<size_t>(j) * n + i]; };
+    for (int32_t m = n - 1; m >= 1; --m) {
+        if (t[static_cast<size_t>(m - 1) * n + m] == 0.0) continue;
+        // the block [[a, b], [c, d]] (rows and columns m - 1, m); mu its eigenvalue with Im > 0 and v = (mu - d, c) / r
+        // its eigenvector; G = [[conj v1, v2], [-v2, v1]] (v2 real) puts mu at (m - 1, m - 1) and 0 at (m, m - 1)
+        const double a = t[static_cast<size_t>(m - 1) * n + m - 1], b = t[static_cast<size_t>(m) * n + m - 1];
+        const double c = t[static_cast<size_t>(m - 1) * n + m], d = t[static_cast<size_t>(m) * n + m];
+        const double p = 0.5 * (a - d), disc = p * p + b * c;
+        const cd mu(0.5 * (a + d), std::sqrt(std::max(-disc, 0.0)));
+        const cd e = mu - d;
+        const double r = std::sqrt(std::norm(e) + c * c);
+        const cd v1 = e / r;
+        const double v2 = c / r;
+        for (int32_t j = m - 1; j < n; ++j) {
+            const cd x = T(m - 1, j), y = T(m, j);
+            T(m - 1, j) = std::conj(v1) * x + v2 * y;
+            T(m, j) = -v2 * x + v1 * y;
+        }
+        for (int32_t i = 0; i <= m; ++i) {
+            const cd x = T(i, m - 1), y = T(i, m);
+            T(i, m - 1) = x * v1 + y * v2;
+            T(i, m) = -x * v2 + y * std::conj(v1);
+        }
+        for (int32_t i = 0; i < n; ++i) {
+            const cd x = Q(i, m - 1), y = Q(i, m);
+            Q(i, m - 1) = x * v1 + y * v2;
+            Q(i, m) = -x * v2 + y * std::conj(v1);
+        }
+        T(m, m - 1) = cd(0.0, 0.0);
+        --m;
+    }
+    return true;
+}
+
 bool BlasLapack::reorder_schur_complex(int32_t n, const std::vector<bool>& select, std::complex<double>* colT,
                                        std::complex<double>* colQ, double& sep) const {
     using cd = std::complex<double>;

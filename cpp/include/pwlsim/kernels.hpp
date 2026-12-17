@@ -28,12 +28,15 @@ bool block_partition(const Matrix& M, std::vector<BlockGroup>& groups_out);
 std::vector<Matrix> expm_e_real(const Matrix& M, double tau, int32_t levels = 0,
                                 double theta = TAYLOR_NORM_LIMIT, bool use_blocks = true);
 
+struct ManifoldMap;
 // Compact top-rows exponential: bottom rows (n_top..N-1) of M must be zero.
 // Each returned Matrix has shape (n_top x N). If levels == 0, returns size 1.  With levels > 0 the chain is doubled
 // from its Taylor level down to level `lowest` only; the entries below it are empty (the levels it holds are those of
-// the full chain).
+// the full chain).  With a manifold map every level returned is that of the configuration's minimal coordinates,
+// Pi Phi Pi - I (project_top, beta 0, gamma 1, applied to each level of the chain).
 std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels = 0,
-                               double theta = TAYLOR_NORM_LIMIT, bool use_blocks = true, int32_t lowest = 0);
+                               double theta = TAYLOR_NORM_LIMIT, bool use_blocks = true, int32_t lowest = 0,
+                               const ManifoldMap* map = nullptr);
 
 // Complex matrix exponential E = exp(M * tau) - I (levels == 0 only, used by Fourier E-form)
 CMatrix expm_e_complex(const CMatrix& M, double tau, double theta = TAYLOR_NORM_LIMIT);

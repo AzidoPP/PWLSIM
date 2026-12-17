@@ -650,21 +650,11 @@ std::shared_ptr<const Dyn> SimResult::get_piece_dyn(const FactoredPiece& piece) 
         rebuilt->E_top = d->E_top;
     } else {
         rebuilt->E_top = expm_e_top(piece.alg->M, n, piece.canon_h, rebuilt->Lm,
-                                    TAYLOR_NORM_LIMIT, rebuilt->use_blocks);
-        for (int32_t l = 0; l <= rebuilt->Lm && l <= rebuilt->L; ++l) {
-            project_top(rebuilt->E_top[static_cast<size_t>(l)], rebuilt->proj, n, 0.0, 1.0);
-        }
+                                    TAYLOR_NORM_LIMIT, rebuilt->use_blocks, 0, &rebuilt->proj);
     }
     rebuilt->E_top.resize(static_cast<size_t>(piece.canon_levels + 1));
     rebuilt->M_src = piece.alg->M;
     if (rebuilt->Lm >= rebuilt->L) rebuilt->fine_ready.store(true, std::memory_order_relaxed);
-    if (n > 0 && !rebuilt->E_top.empty()) {
-        rebuilt->E0_xx.resize(n, n);
-        for (int32_t r = 0; r < n; ++r) {
-            std::memcpy(rebuilt->E0_xx.row(r), rebuilt->E_top[0].row(r),
-                        static_cast<size_t>(n) * sizeof(double));
-        }
-    }
     rebuilt->power_width = piece.canon_chunk;
     if (piece.canon_chunk > 0) rebuilt->get_powers(piece.canon_chunk);
     return rebuilt;
