@@ -2181,6 +2181,15 @@ struct DrivenCtx {
                      const std::vector<double>& s, std::vector<double>& hist, std::vector<double>& ehist,
                      std::vector<std::string>& modes) {
         if (!(eN > 1e-3 * popts.tol)) return;
+        // the trial keeps its own border log beside the iterate's: a rejected trial leaves the iterate its log
+        logged_.reset();
+        struct KeepLog {
+            DrivenCtx& c;
+            DrivenEval& o;
+            ~KeepLog() {
+                if (o.blog) c.logged_ = o.blog;
+            }
+        } keep{*this, o};
         try {
             auto Xtry = X;
             for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dxN[i];

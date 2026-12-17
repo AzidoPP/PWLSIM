@@ -232,6 +232,7 @@ void Dyn::ensure_fine() const {
     if (fine_ready.load(std::memory_order_acquire)) return;
     std::lock_guard<std::mutex> lk(fine_mtx);
     if (fine_ready.load(std::memory_order_relaxed)) return;
+    timers::Scoped tm_f(timers::DYN_FINE);
     if (L > Lm) {
         // the dyadic chain of the full grid (Taylor at level L, doubled down); only its levels finer than Lm are kept
         auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, use_blocks);
@@ -256,8 +257,9 @@ std::shared_ptr<const PowerBlock> Dyn::get_powers(int32_t kc) const {
     if (p_blk && p_blk->used >= target) {
         return p_blk;
     }
+    timers::Scoped tm_p(timers::DYN_POWERS);
     int32_t old_used = p_blk ? p_blk->used : 0;
-    int32_t cap = std::min(power_width, std::max(target, (p_blk ? 2 * p_blk->used : 1)));
+    int32_t cap =std::min(power_width, std::max(target, (p_blk ? 2 * p_blk->used : 1)));
     auto next = std::make_shared<PowerBlock>();
     next->width = power_width;
     next->used = target;
@@ -320,6 +322,59 @@ const double* Dyn::scan_eabs_get() const {
         charge(static_cast<int64_t>(add));
     }
     return scan_eabs.data();
+}
+
+std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
+    std::lock_guard<std::mutex> lk(stride_mtx);
+    if (static_cast<int32_t>(strides.size()) > j && strides[static_cast<size_t>(j)]) return strides[static_cast<size_t>(j)];
+    timers::Scoped tm_s(timers::DYN_STRIDE);
+    auto s = std::make_shared<Dyn>();
+    s->n = n;
+    s->N = N;
+    s->h = std::ldexp(h, j);
+    s->L = L + j;
+    s->Lm = Lm + j;
+    s->normM = normM;
+    s->rho = rho;
+    s->use_blocks = use_blocks;
+    const double nrmh = normM * s->h;
+    s->jc = (nrmh <= 0.5) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrmh / 0.5)));
+    s->error = MACHINE_EPSILON + table_error;
+    s->M_src = M_src;
+    s->proj = proj;
+    s->E_top.resize(static_cast<size_t>(s->L + 1));
+    // levels j .. Lm + j are this propagator's levels 0 .. Lm (the same steps); the coarser ones by doubling,
+    // e^{2X} - I = 2 (e^X - I) + (e^X - I)^2 on the top rows: E_2 = 2 E + E_xx E
+    const bool fine = fine_ready.load(std::memory_order_acquire);
+    const int32_t built = fine ? L : Lm;   // the finer levels too when this propagator holds them
+    for (int32_t l = 0; l <= built; ++l) s->E_top[static_cast<size_t>(l + j)] = E_top[static_cast<size_t>(l)];
+    const auto& bl = BlasLapack::instance();
+    for (int32_t l = j - 1; l >= 0; --l) {
+        const Matrix& f = s->E_top[static_cast<size_t>(l + 1)];
+        Matrix e(n, N);
+        for (size_t i = 0; i < e.size(); ++i) e.data[i] = 2.0 * f.data[i];
+        if (n > 0 && N > 0) bl.gemm(false, false, n, N, n, 1.0, f.ptr(), N, f.ptr(), N, 1.0, e.ptr(), N);
+        project_top(e, proj, n, 0.0, 1.0);
+        s->E_top[static_cast<size_t>(l)] = std::move(e);
+    }
+    if (fine || s->Lm >= s->L) s->fine_ready.store(true, std::memory_order_relaxed);
+    s->E0_xx.resize(n, n);
+    for (int32_t i = 0; i < n; ++i) std::memcpy(s->E0_xx.row(i), s->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
+    {
+        std::lock_guard<std::mutex> lp(p_mtx);
+        s->power_width = power_width;
+    }
+    size_t nb = s->E0_xx.nbytes() + s->M_src.nbytes() + s->proj.K.nbytes() + s->proj.P.nbytes();
+    for (const auto& em : s->E_top) nb += em.nbytes();
+    s->static_nbytes = nb;
+    {
+        std::lock_guard<std::mutex> ls(sink_mtx);
+        s->sink = sink;
+    }
+    charge(static_cast<int64_t>(nb));
+    if (static_cast<int32_t>(strides.size()) <= j) strides.resize(static_cast<size_t>(j) + 1);
+    strides[static_cast<size_t>(j)] = s;
+    return s;
 }
 
 int32_t Dyn::get_power_width() const {
@@ -400,6 +455,11 @@ size_t Dyn::resident_bytes() const {
     {
         std::lock_guard<std::mutex> lk(fine_mtx);
         nb += fine_bytes;
+    }
+    {
+        std::lock_guard<std::mutex> lk(stride_mtx);
+        for (const auto& s : strides)
+            if (s) nb += s->resident_bytes();
     }
     return nb;
 }
@@ -929,6 +989,209 @@ double ConfigurationCache::base_step(const Alg& alg) const {
         if (-lm.real() * hc < 30.0 && hc < h) h = hc;
     }
     return h;
+}
+
+namespace {
+
+// Right and left eigenvectors of A for its computed eigenvalue lambda by inverse iteration (two solves each with the LU
+// of A - lambda I, partial pivoting; a zero pivot replaced by eps max |A - lambda I|): A v = lambda v, u^H A = lambda
+// u^H, |v|_2 = |u|_2 = 1 (python: config.mode_vectors).
+void mode_vectors(const Matrix& A, std::complex<double> lambda, std::vector<std::complex<double>>& v,
+                  std::vector<std::complex<double>>& u) {
+    using cd = std::complex<double>;
+    const int32_t n = A.rows;
+    std::vector<cd> lu(static_cast<size_t>(n) * n);
+    std::vector<int32_t> piv(static_cast<size_t>(n));
+    double big = 0.0;
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j) {
+            cd x = A(i, j) - (i == j ? lambda : cd(0.0, 0.0));
+            lu[static_cast<size_t>(i) * n + j] = x;
+            big = std::max(big, std::abs(x));
+        }
+    const double floor = MACHINE_EPSILON * std::max(big, std::numeric_limits<double>::min());
+    auto at = [&](int32_t i, int32_t j) -> cd& { return lu[static_cast<size_t>(i) * n + j]; };
+    for (int32_t k = 0; k < n; ++k) {
+        int32_t p = k;
+        for (int32_t i = k + 1; i < n; ++i)
+            if (std::abs(at(i, k)) > std::abs(at(p, k))) p = i;
+        piv[static_cast<size_t>(k)] = p;
+        if (p != k)
+            for (int32_t j = 0; j < n; ++j) std::swap(at(k, j), at(p, j));
+        if (std::abs(at(k, k)) < floor) at(k, k) = floor;
+        for (int32_t i = k + 1; i < n; ++i) {
+            const cd f = at(i, k) / at(k, k);
+            at(i, k) = f;
+            for (int32_t j = k + 1; j < n; ++j) at(i, j) -= f * at(k, j);
+        }
+    }
+    auto normalize = [&](std::vector<cd>& x) {
+        double s = 0.0;
+        for (const cd& c : x) s += std::norm(c);
+        s = std::sqrt(s);
+        for (cd& c : x) c /= s;
+    };
+    // A - lambda I = P^T L U: solve (L U) y = P b
+    auto solve = [&](std::vector<cd>& x) {
+        for (int32_t k = 0; k < n; ++k) std::swap(x[static_cast<size_t>(k)], x[static_cast<size_t>(piv[static_cast<size_t>(k)])]);
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < i; ++j) x[static_cast<size_t>(i)] -= at(i, j) * x[static_cast<size_t>(j)];
+        for (int32_t i = n - 1; i >= 0; --i) {
+            for (int32_t j = i + 1; j < n; ++j) x[static_cast<size_t>(i)] -= at(i, j) * x[static_cast<size_t>(j)];
+            x[static_cast<size_t>(i)] /= at(i, i);
+        }
+    };
+    // (A - lambda I)^H = U^H L^H P: solve U^H w = b, L^H y = w, x = P^T y
+    auto solve_h = [&](std::vector<cd>& x) {
+        for (int32_t i = 0; i < n; ++i) {
+            for (int32_t j = 0; j < i; ++j) x[static_cast<size_t>(i)] -= std::conj(at(j, i)) * x[static_cast<size_t>(j)];
+            x[static_cast<size_t>(i)] /= std::conj(at(i, i));
+        }
+        for (int32_t i = n - 1; i >= 0; --i)
+            for (int32_t j = i + 1; j < n; ++j) x[static_cast<size_t>(i)] -= std::conj(at(j, i)) * x[static_cast<size_t>(j)];
+        for (int32_t k = n - 1; k >= 0; --k)
+            std::swap(x[static_cast<size_t>(k)], x[static_cast<size_t>(piv[static_cast<size_t>(k)])]);
+    };
+    v.assign(static_cast<size_t>(n), cd(1.0, 0.0));
+    u.assign(static_cast<size_t>(n), cd(1.0, 0.0));
+    for (int32_t it = 0; it < 2; ++it) {
+        solve(v);
+        normalize(v);
+        solve_h(u);
+        normalize(u);
+    }
+}
+
+}  // namespace
+
+const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) const {
+    std::lock_guard<std::mutex> lk(alg.tier_mtx);
+    if (alg.has_tiers && alg.tiers.h0 == d0.h) return alg.tiers;
+    timers::Scoped tm_t(timers::DYN_TIERS);
+    StepTiers t;
+    t.h0 = d0.h;
+    const int32_t n = net_->n;
+    const int32_t N = net_->N;
+    const int32_t nev = alg.Cev.rows;
+    // binary64 stepping only, and a coarser grid only where the a-priori criterion of the configuration's arithmetic
+    // (ConfigurationCache::dynamics) still gives binary64 tables at its step
+    const bool plain = !d0.extended && !d0.precise_M;
+    if (plain && n > 0 && nev > 0) {
+        alg.ensure_eigvals();
+        const auto& vals = alg.eig_A;
+        constexpr double pi = 3.14159265358979323846;
+        struct Mode { double hc, sigma; int32_t col; };
+        std::vector<Mode> modes;   // the modes base_step resolves
+        for (int32_t i = 0; i < static_cast<int32_t>(vals.size()); ++i) {
+            const double w = vals[static_cast<size_t>(i)].imag();
+            if (w <= 0.0) continue;
+            const double hc = pi / (opts_.n_osc * w);
+            const double sigma = -vals[static_cast<size_t>(i)].real();
+            if (sigma * hc < 30.0 && hc < opts_.h_base) modes.push_back({hc, sigma, i});
+        }
+        std::sort(modes.begin(), modes.end(), [](const Mode& a, const Mode& b) { return a.hc < b.hc; });
+        int32_t K = 0;
+        while (K < static_cast<int32_t>(modes.size()) && modes[static_cast<size_t>(K)].sigma > 0.0) ++K;
+        // the arithmetic of the grid of 2^j base steps (error per step; false: not binary64 there)
+        std::vector<int8_t> tried(64, 0);
+        std::vector<double> errors(64, 0.0);
+        double guard_rate = -1.0;
+        std::vector<Matrix> doubled;   // level 0 doubled i times
+        auto binary64_at = [&](int32_t j) -> bool {
+            if (tried[static_cast<size_t>(j)]) return tried[static_cast<size_t>(j)] > 0;
+            const double H = std::ldexp(d0.h, j);
+            const double first = MACHINE_EPSILON * d0.normM * H;
+            const bool stiff = first > EVENT_RELATIVE_TOLERANCE;
+            auto readout = [&]() {
+                if (guard_rate < 0.0) guard_rate = current_guard_rate(*net_, alg.Cev, alg.ev_kind, alg.ev_el);
+                return MACHINE_EPSILON * guard_rate * H;
+            };
+            bool ok = true;
+            double err = first;
+            if (opts_.precision == PRECISION_FAST) {
+                if (stiff) err = std::max(first, readout());
+            } else if (stiff) {
+                ok = opts_.precision != PRECISION_FULL && readout() <= EVENT_RELATIVE_TOLERANCE;
+                if (ok) {
+                    const auto& bl = BlasLapack::instance();
+                    if (doubled.empty()) doubled.push_back(d0.E_top[0]);
+                    while (static_cast<int32_t>(doubled.size()) <= j) {
+                        const Matrix& f = doubled.back();
+                        Matrix e(n, N);
+                        for (size_t q = 0; q < e.size(); ++q) e.data[q] = 2.0 * f.data[q];
+                        bl.gemm(false, false, n, N, n, 1.0, f.ptr(), N, f.ptr(), N, 1.0, e.ptr(), N);
+                        project_top(e, d0.proj, n, 0.0, 1.0);
+                        doubled.push_back(std::move(e));
+                    }
+                    const Matrix& table = doubled[static_cast<size_t>(j)];
+                    err = structural_error(*net_, alg.M, H, table, d0.L + j);
+                    ok = err <= EVENT_RELATIVE_TOLERANCE;
+                }
+            }
+            tried[static_cast<size_t>(j)] = ok ? 1 : -1;
+            errors[static_cast<size_t>(j)] = err;
+            return ok;
+        };
+        t.K = K;
+        t.rate.resize(static_cast<size_t>(K));
+        t.accuracy.resize(static_cast<size_t>(K));
+        t.stride.resize(static_cast<size_t>(K));
+        t.stride_error.resize(static_cast<size_t>(K));
+        t.lre.assign_zeros(K, N);
+        t.lim.assign_zeros(K, N);
+        t.labs.assign_zeros(K, N);
+        t.gain.assign_zeros(K, nev);
+        using cd = std::complex<double>;
+        std::vector<cd> v(static_cast<size_t>(n)), u(static_cast<size_t>(n)), l(static_cast<size_t>(N));
+        // the vectors of the balanced matrix T^-1 A T (v = T v_b, u = T^-1 u_b), as the eigenvalues are computed
+        Matrix Ab;
+        std::vector<double> scale;
+        if (K == 0 || !BlasLapack::instance().balance_scale(alg.A, Ab, scale)) {
+            Ab = alg.A;
+            scale.assign(static_cast<size_t>(n), 1.0);
+        }
+        for (int32_t k = 0; k < K; ++k) {
+            const Mode& md = modes[static_cast<size_t>(k)];
+            double step = opts_.h_base;
+            if (k + 1 < static_cast<int32_t>(modes.size())) step = std::min(step, modes[static_cast<size_t>(k + 1)].hc);
+            int32_t j = 0;
+            while (j < 62 && std::ldexp(d0.h, j + 1) <= step) ++j;
+            while (j > 0 && !binary64_at(j)) --j;
+            t.stride[static_cast<size_t>(k)] = j;
+            t.stride_error[static_cast<size_t>(k)] = errors[static_cast<size_t>(j)];
+            t.rate[static_cast<size_t>(k)] = md.sigma;
+            const cd lambda = vals[static_cast<size_t>(md.col)];
+            mode_vectors(Ab, lambda, v, u);
+            for (int32_t r = 0; r < n; ++r) {
+                v[static_cast<size_t>(r)] *= scale[static_cast<size_t>(r)];
+                u[static_cast<size_t>(r)] /= scale[static_cast<size_t>(r)];
+            }
+            cd s(0.0, 0.0);
+            for (int32_t r = 0; r < n; ++r) s += std::conj(u[static_cast<size_t>(r)]) * v[static_cast<size_t>(r)];
+            // l = conj(u) / (u^H v): the coefficient c = l^T x of the mode in x, plus l^T B u / lambda over the inputs
+            for (int32_t r = 0; r < n; ++r) l[static_cast<size_t>(r)] = std::conj(u[static_cast<size_t>(r)]) / s;
+            for (int32_t col = n; col < N; ++col) {
+                cd acc(0.0, 0.0);
+                for (int32_t r = 0; r < n; ++r) acc += l[static_cast<size_t>(r)] * alg.M_top(r, col);
+                l[static_cast<size_t>(col)] = acc / lambda;
+            }
+            for (int32_t col = 0; col < N; ++col) {
+                t.lre(k, col) = l[static_cast<size_t>(col)].real();
+                t.lim(k, col) = l[static_cast<size_t>(col)].imag();
+                t.labs(k, col) = std::abs(l[static_cast<size_t>(col)]);
+            }
+            t.accuracy[static_cast<size_t>(k)] = 64.0 * n * MACHINE_EPSILON;
+            for (int32_t i = 0; i < nev; ++i) {
+                cd g(0.0, 0.0);
+                const double* cr = alg.Cev.row(i);
+                for (int32_t r = 0; r < n; ++r) g += cr[r] * v[static_cast<size_t>(r)];
+                t.gain(k, i) = 2.0 * std::abs(g);
+            }
+        }
+    }
+    alg.tiers = std::move(t);
+    alg.has_tiers = true;
+    return alg.tiers;
 }
 
 std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Alg& alg) {

@@ -22,7 +22,7 @@ class _Alg(object):
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
                  'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff',
-                 'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'cons_rounding')
+                 'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'cons_rounding', 'tiers')
 
     def manifold(self):
         """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
@@ -213,6 +213,28 @@ def _base_step(A, n, h_base, n_osc):
     return h, rho
 
 
+def mode_vectors(A, lam):
+    """Right and left eigenvectors (v, u) of A for its computed eigenvalue lam by inverse iteration: two solves each
+    with the LU of A - lam I (partial pivoting; a zero pivot replaced by eps max |A - lam I|), A v = lam v,
+    u^H A = lam u^H, |v|_2 = |u|_2 = 1 (C++ config.cpp mode_vectors)."""
+    import scipy.linalg
+    n = A.shape[0]
+    B = A - lam * np.eye(n)
+    lu, piv = scipy.linalg.lu_factor(B, check_finite=False)
+    floor = MACHINE_EPSILON * max(np.abs(B).max(), np.finfo(float).tiny)
+    diag = np.abs(np.diagonal(lu))
+    for k in np.flatnonzero(diag < floor):
+        lu[k, k] = floor
+    v = np.ones(n, dtype=complex)
+    u = np.ones(n, dtype=complex)
+    for _ in range(2):
+        v = scipy.linalg.lu_solve((lu, piv), v, check_finite=False)
+        v /= np.linalg.norm(v)
+        u = scipy.linalg.lu_solve((lu, piv), u, trans=2, check_finite=False)
+        u /= np.linalg.norm(u)
+    return v, u
+
+
 _DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1', 'pst')
 
 
@@ -226,7 +248,7 @@ class _Dyn(object):
     # relative error per base step of the propagated state in the arithmetic used; built_for: the settings it was built
     # under (ConfigurationCache.dyn_settings)
     __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho', 'precise', 'physical', 'error',
-                 'built_for')
+                 'built_for', 'strides')
 
     def standard_powers(self, n):
         """Ordered powers P[k] = Phi^(k+1) - I with at least n initialized rows (the eager table)."""
@@ -606,6 +628,8 @@ class ConfigurationCache:
         physical = getattr(d, 'physical', None)
         if physical is not None:
             nb += physical.nbytes
+        for s in (getattr(d, 'strides', None) or {}).values():
+            nb += _nbytes_slots(s, _DYN_ARRAYS)
         k = id(a)
         ent = self.active.get(k)
         if ent is not None:
@@ -815,6 +839,138 @@ class ConfigurationCache:
             # (relative PAIR_UNIT per step)
             return project_propagator(tables, manifold, 1.0), PAIR_UNIT * (nrm * h + 1.0)
         return project_propagator(tables, manifold, 1.0), PAIR_UNIT * nrm * h
+
+    def step_tiers(self, a, d0):
+        """The decay tiers of configuration a's base step (propagator d0; C++ ConfigurationCache::step_tiers): the
+        oscillatory modes that set the base step (_base_step), fastest first, as a dict of arrays
+          rate      sigma_j = -Re lambda_j > 0
+          accuracy  relative accuracy of the computed coefficient, 64 n eps kappa_j
+          l         K x N complex: the mode's coefficient l_j^T z over z = [x; u] (l^T x + l^T B u / lambda,
+                    u^H v = 1, |v|_2 = 1)
+          gain      K x n_ev: 2 |Cev_x v_j| (a conjugate pair's amplitude in each guard)
+          stride    K: j of the grid of 2^j base steps once modes 0..k decayed (0: none), the largest at or below
+                    the next mode's step and h_base where the configuration's arithmetic criterion (arithmetic) still
+                    gives binary64 tables
+          error     K: the table error per step of that grid
+        None: no tier (no binary64 stepping, no resolved mode, or the fastest does not decay).  Kept with a."""
+        cached = getattr(a, 'tiers', None)
+        if cached is not None and cached[0] == d0.h and cached[1] == d0.built_for:
+            return cached[2]
+        tiers = None
+        net = self.network
+        n, N = net.n, a.M.shape[0]
+        nev = a.Cev.shape[0]
+        if getattr(d0, 'precise', None) is None and getattr(d0, 'physical', None) is None and n and nev:
+            h_base, n_osc, _, _ = self.propagation_parameters()
+            try:
+                lam = np.linalg.eigvals(a.A)
+            except np.linalg.LinAlgError:
+                lam = np.zeros(0)
+            modes = []
+            for i, lm in enumerate(lam):
+                if lm.imag <= 0.0:
+                    continue
+                hc = math.pi / (n_osc * lm.imag)
+                if -lm.real * hc < 30.0 and hc < h_base:
+                    modes.append((hc, -lm.real, i))
+            modes.sort(key=lambda m: m[0])
+            K = 0
+            while K < len(modes) and modes[K][1] > 0.0:
+                K += 1
+            if K:
+                tried = {}
+                nrm = d0.normM
+                setting = d0.built_for[0]
+
+                def binary64_at(j):
+                    if j in tried:
+                        return tried[j][0]
+                    H = math.ldexp(d0.h, j)
+                    first = MACHINE_EPSILON * nrm * H
+                    stiff = first > EVENT_RELATIVE_TOLERANCE
+                    ok, err = True, first
+                    if stiff and expm_e is _ENGINE_EXPM_E:
+                        from . import precise
+                        readout = MACHINE_EPSILON * precise.current_guard_rate(net, a) * H
+                        if setting == 'fast':
+                            err = max(first, readout)
+                        else:
+                            ok = setting != 'full' and readout <= EVENT_RELATIVE_TOLERANCE
+                            if ok:
+                                table = d0.E[0]
+                                for _ in range(j):
+                                    table = project_propagator(2.0 * table + table @ table, a.manifold(), 1.0)
+                                err = precise.structural_error(net, a, H, table, d0.L + j)
+                                ok = err <= EVENT_RELATIVE_TOLERANCE
+                    tried[j] = (ok, err)
+                    return ok
+
+                import scipy.linalg
+                balanced, (scale, _) = scipy.linalg.matrix_balance(a.A, permute=False, separate=True)
+                rate = np.empty(K)
+                accuracy = np.empty(K)
+                stride = np.zeros(K, dtype=int)
+                error = np.zeros(K)
+                l_rows = np.zeros((K, N), dtype=complex)
+                gain = np.zeros((K, nev))
+                for k in range(K):
+                    hc, sigma, i = modes[k]
+                    step = h_base if k + 1 >= len(modes) else min(h_base, modes[k + 1][0])
+                    j = 0
+                    while j < 62 and math.ldexp(d0.h, j + 1) <= step:
+                        j += 1
+                    while j > 0 and not binary64_at(j):
+                        j -= 1
+                    stride[k] = j
+                    error[k] = tried[j][1] if j else 0.0
+                    rate[k] = sigma
+                    v, u = mode_vectors(balanced, lam[i])
+                    v, u = v * scale, u / scale           # the balanced matrix's vectors: v = T v_b, u = T^-1 u_b
+                    s = np.vdot(u, v)                       # u^H v
+                    lx = np.conj(u) / s
+                    l_rows[k, :n] = lx
+                    l_rows[k, n:] = (lx @ a.M[:n, n:]) / lam[i]
+                    accuracy[k] = 64.0 * n * MACHINE_EPSILON
+                    gain[k] = 2.0 * np.abs(a.Cev[:, :n] @ v)
+                tiers = dict(rate=rate, accuracy=accuracy, l=l_rows, labs=np.abs(l_rows), gain=gain, stride=stride,
+                             error=error)
+        a.tiers = (d0.h, d0.built_for, tiers)
+        return tiers
+
+    def stride(self, a, d0, j, error):
+        """The grid of 2^j base steps of binary64 propagator d0 (C++ Dyn::stride): levels 0..j-1 doubled from level 0
+        (e^{2X} - I = 2 (e^X - I) + (e^X - I)^2, projected), levels j..L+j those of d0, its own powers; table error
+        per step `error`.  Kept with d0 and counted with it."""
+        strides = getattr(d0, 'strides', None)
+        if strides is None:
+            strides = d0.strides = {}
+        s = strides.get(j)
+        if s is not None:
+            return s
+        s = _LazyDyn()
+        s.h = math.ldexp(d0.h, j)
+        s.L = d0.L + j
+        s.normM, s.rho = d0.normM, d0.rho
+        s.precise = s.physical = None
+        s.built_for = d0.built_for
+        s.error = MACHINE_EPSILON + error
+        s.strides = None
+        E = np.empty((s.L + 1,) + d0.E.shape[1:])
+        E[j:] = d0.E
+        manifold = a.manifold()
+        for level in range(j - 1, -1, -1):
+            f = E[level + 1]
+            E[level] = project_propagator(2.0 * f + f @ f, manifold, 1.0)
+        s.E = E
+        s.Erev = E[:0:-1].copy()
+        # its powers on demand (most intervals on a coarse grid are short)
+        s.prefix_table = PowerPrefix(E[0], self.propagation_parameters()[3], self.build_powers, self.counters)
+        nrmh = s.normM * s.h
+        s.jc = 0 if nrmh <= 0.5 else int(math.ceil(math.log2(nrmh / 0.5)))
+        s.psi1 = s.pst = None
+        strides[j] = s
+        self.account(a, d0)
+        return s
 
     def powers(self, d, kc, a=None):
         """powers P[k] = Phi^(k+1) - I of the standard step, extended on demand beyond the

@@ -2654,6 +2654,7 @@ def polish_step(X, o, dxN, eN, s, tol, evaluate, jac, correction, failed, settle
     Returns (X, o, eN)."""
     if not eN > 1e-3 * tol:
         return X, o, eN
+    kept = o.get('border_log')          # a rejected trial leaves the iterate its border log
     try:
         ot = evaluate(X + dxN, o['key_next'], o['gv0'], o['pss'], o['sp0'])
         dxt, et = correction(ot, jac(ot), ot['F'])
@@ -2666,8 +2667,11 @@ def polish_step(X, o, dxN, eN, s, tol, evaluate, jac, correction, failed, settle
             ehist.append(et)
             modes.append('polish')
             return ot['X_start'], ot, et
+        ot.pop('border_log', None)
     except PWLError as err_:
         failed(err_)
+    if kept is not None:
+        o['border_log'] = kept
     return X, o, eN
 
 

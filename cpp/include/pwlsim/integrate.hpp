@@ -111,6 +111,9 @@ struct IntervalState {
     std::vector<uint8_t> armed_in;
     bool has_armed_in = false;
     bool same_flow = false;
+    // the interval continues the previous one in the same configuration without an instant between them (the
+    // coarser grid once its fast modes decayed): every guard armed at the end of the previous one stays armed
+    bool continued = false;
     bool has_bracket = false;
     std::vector<double> bracket_lo;
     std::vector<double> bracket_hi;

@@ -185,7 +185,34 @@ struct Dyn {
     // precise_flow_of), built on first use and kept with the tables it steps on
     mutable std::shared_ptr<const PreciseFlow> flow;
     double error = 0.0;   // relative error per base step of the propagated state (info['stiffness'])
+
+    // The coarse grid of 2^j base steps (j >= 1) of a binary64 propagator: levels 0..j-1 doubled from level 0, levels
+    // j..L+j those of this propagator (the same Taylor point), its own powers; built on first use and kept with this
+    // propagator (its bytes charged to it).  Interval propagation steps on it once the oscillatory modes that set the
+    // base step have decayed below the guards' event tolerances (StepTiers, choose_stride).
+    std::shared_ptr<const Dyn> stride(int32_t j, double table_error) const;
+    mutable std::mutex stride_mtx;
+    mutable std::vector<std::shared_ptr<const Dyn>> strides;
 };
+
+// The decay tiers of a configuration's base step (ConfigurationCache::step_tiers): the oscillatory modes that limit
+// its base step (ConfigurationCache::base_step), fastest first, each with its decay rate, its left eigenvector over
+// z = [x; u] (u^H v = 1, |v|_2 = 1, the input part from z' = M z: c = l^T x + l^T B u / lambda is the mode's coefficient)
+// and its amplitude in each guard row (2 |Cev_x v|, a conjugate pair).  stride[k]: the coarse grid 2^stride[k] base
+// steps once modes 0..k have decayed (0: no coarser grid).  Empty for a configuration that is not stepped in binary64
+// or whose fastest mode does not decay.
+struct StepTiers {
+    double h0 = 0.0;                 // the base step they belong to
+    int32_t K = 0;
+    std::vector<double> rate;        // sigma_j = -Re lambda_j > 0
+    std::vector<double> accuracy;    // relative accuracy of the computed coefficient: 64 n eps kappa_j
+    Matrix lre, lim, labs;           // K x N: real part, imaginary part and modulus of l_j over z
+    Matrix gain;                     // K x n_ev
+    std::vector<int32_t> stride;     // K
+    std::vector<double> stride_error;  // K: the table error per step of that grid (Dyn::error less the rounding)
+};
+// the margin of a decayed mode: its part in every guard below MODE_CONTENT_MARGIN times the guard's event tolerance
+constexpr double MODE_CONTENT_MARGIN = 1e-3;
 
 struct Alg {
     ConfigKey key;
@@ -233,6 +260,10 @@ struct Alg {
     mutable std::mutex bf_mtx;
     mutable bool has_bf = false;
     mutable BalancedFlow bf;
+
+    mutable std::mutex tier_mtx;
+    mutable bool has_tiers = false;
+    mutable StepTiers tiers;
 
     void ensure_eigvals() const;
     const BalancedFlow& get_balanced_flow() const;
@@ -310,6 +341,8 @@ public:
     // the standard step h of a configuration as dynamics() chooses it (python: ConfigurationCache.base_step)
     double base_step(const Alg& alg) const;
     std::shared_ptr<const Dyn> dynamics(const std::shared_ptr<const Alg>& alg);
+    // the decay tiers of alg's base step d0 = dynamics(alg) (built once per configuration)
+    const StepTiers& step_tiers(const Alg& alg, const Dyn& d0) const;
 
     std::vector<std::shared_ptr<const Alg>> retain_configurations() const;
     size_t config_count() const;

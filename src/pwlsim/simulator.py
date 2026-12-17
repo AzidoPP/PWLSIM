@@ -10,7 +10,7 @@ from . import config as _config_mod
 from . import record as _record_mod
 from . import result as _result_mod
 from .config import ConfigurationCache, ConfigurationView, fill_chunk_powers
-from .constants import EVENT_NAMES, MACHINE_EPSILON, current_tunables
+from .constants import CIRCUIT_SCALE_FLOOR, EVENT_NAMES, MACHINE_EPSILON, current_tunables
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
 from .events import (
     ResolutionPolicy, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
@@ -21,7 +21,7 @@ from .homotopy import _continuation_core, _param_access
 from .instrument import Instrumentation, guarded, process_clock
 from .integrate import (
     IntervalOperations, IntervalState, RunOperations, RunState, StateScales, TransientOperations,
-    consistent_start, energy_scale_vector, event_element_name, check_arrival, initial_key,
+    choose_stride, consistent_start, energy_scale_vector, event_element_name, check_arrival, initial_key,
     initial_state_vector, jump_allowance, kind_scale_vector, project_state, propagate_interval, strict_jump_ok,
     run_core, run_with_increment, sample_times, scheduled_key, start_gates, state_name_list,
     state_scale_vector, suppressed_triggers, transient_run, update_scales, warn_stiff,
@@ -456,6 +456,21 @@ class Simulator:
         first use, exactly as the engine does when it enters that configuration."""
         return ConfigurationView(self._alg(key))
 
+    def _coarse_grid(self, a, d, z, span):
+        """(s, propagator of the coarser grid or None) of an interval of configuration a (base propagator d) from z
+        over span (integrate.choose_stride)"""
+        if not a.Cev.shape[0]:
+            return 0.0, None
+        tiers = self._cache.step_tiers(a, d)
+        if tiers is None:
+            return 0.0, None
+        sc = self.scales
+        floor = (CIRCUIT_SCALE_FLOOR * sc.viq[a.ev_sk]) if sc.viq is not None else np.zeros(a.Cev.shape[0])
+        s, j, error = choose_stride(tiers, a, d.h, d.L, z, floor, sc.diode_maximum is None, span)
+        if j <= 0:
+            return 0.0, None
+        return s, self._cache.stride(a, d, j, error)
+
     def _dyn(self, a):
         return self._cache.propagate(a)
 
@@ -851,7 +866,7 @@ class Simulator:
         ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
                     self._key_from, self._u, self._start_config, self._update_scales,
                     self._interval, self._project, self._arrival_check, self._resolve,
-                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec)
+                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec, self._coarse_grid)
         return run_core(self.compiled.network.propagation_inputs(), self.timing, self.trigger_registry.items, self.options,
             self.scales, self.run_state, self.interval_state, self.instrument.stats, ops, x0, t0, t1,
             key0, jac, rec, gv0, key_prev, section, pending0, suppress0, nsec)

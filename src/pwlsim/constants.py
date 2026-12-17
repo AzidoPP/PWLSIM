@@ -93,6 +93,9 @@ def current_tunables():
 MACHINE_EPSILON = _EPS
 EVENT_NAMES = _EV_NAMES
 CIRCUIT_SCALE_FLOOR = _FLOOR
+# a mode that sets the base step counts as decayed once its part in every guard is below this fraction of the guard's
+# event tolerance (integrate.choose_stride; C++ config.hpp MODE_CONTENT_MARGIN)
+MODE_CONTENT_MARGIN = 1e-3
 FOURIER_RELATIVE_TOLERANCE = _FOURIER_RTOL
 SHOOTING_SCALE_FLOOR = _SHOOT_FLOOR
 UNARMED_THRESHOLD_FACTOR = _KTRIG

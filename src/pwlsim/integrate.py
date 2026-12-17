@@ -7,7 +7,7 @@ from .constants import (
     EV_CQDN, EV_CQUP, EV_DOFF, EV_DON, EV_IRR, EV_QOFF, EV_TRIG, EVENT_NAMES,
 )
 from .segments import MODE_EVENTS, mode_target
-from .constants import INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR, EVENT_RELATIVE_TOLERANCE, STIFFNESS_WARNING_THRESHOLD
+from .constants import INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR, EVENT_RELATIVE_TOLERANCE, STIFFNESS_WARNING_THRESHOLD, MODE_CONTENT_MARGIN
 from .errors import (
     ChatteringError, ConsistencyError, EventDensityError, InputError, PWLError,
     SingularConfigError,
@@ -29,6 +29,7 @@ class IntervalState:
     armed_at_end: object
     armed_in = None
     same_flow = False
+    continued = False      # the interval continues the previous one in the same configuration without an instant
     bracket = None
     left_rounding = 0.0         # cons_rounding of the configuration a transition leaves (jump_allowance)
     event_cap = None
@@ -90,11 +91,14 @@ class IntervalOperations:
 class RunOperations:
     __slots__ = ('configuration', 'dynamics', 'gates_at', 'edges_inside', 'initial_key', 'scheduled_key',
                  'source_vector', 'start', 'update_scales', 'interval', 'project', 'check_arrival', 'resolve',
-                 'event_name', 'edges_at', 'anchor', 'state_scales')
+                 'event_name', 'edges_at', 'anchor', 'state_scales', 'coarse')
 
     def __init__(self, configuration, dynamics, gates_at, edges_inside, initial_key, scheduled_key,
                  source_vector, start, update_scales, interval, project, check_arrival, resolve, event_name,
-                 edges_at=None, anchor=None, state_scales=None):
+                 edges_at=None, anchor=None, state_scales=None, coarse=None):
+        # (a, d, z, span) -> (s, d_coarse or None): the grid after the modes that set the base step decayed
+        # (Simulator._coarse_grid, choose_stride); None: the base grid throughout
+        self.coarse = coarse
         self.edges_at = edges_at
         self.state_scales = state_scales      # () -> the run's state scale vector (state_scale_vector)
         self.anchor = anchor
@@ -460,6 +464,46 @@ def point_arming(kinds, g, tolerance, scale, derivatives, z):
     return armed
 
 
+def choose_stride(tiers, a, h0, levels, z, floor, relative_part, span):
+    """The grid of an interval of length span from state z in configuration a (base step h0, levels L of its
+    propagator): (s, j, error), the base grid for s and the grid of 2^j base steps (table error per step `error`) after
+    it; j = 0: the base grid throughout (C++ choose_stride).  A mode of tiers (ConfigurationCache.step_tiers) counts as
+    decayed from the time its part in every guard is below MODE_CONTENT_MARGIN times that guard's event tolerance at z:
+    |part_i(t)| <= gain_i (|l^T z| + accuracy |l|^T |z|) e^{-sigma t}.  The grid with the fewest steps is taken (a later
+    start costs one dyadic start scan, L levels).  floor: the absolute floors of the guards' tolerances; relative_part
+    False: the floors only (a run that tracks near-ideal diodes narrows their tolerances to the diode knee)."""
+    if tiers is None or not span > 2.0 * h0:
+        return 0.0, 0, 0.0
+    za = np.abs(z)
+    tau = MODE_CONTENT_MARGIN * ((EVENT_RELATIVE_TOLERANCE * (a.Cabs @ za) if relative_part else 0.0) + floor)
+    best = span / h0
+    out = (0.0, 0, 0.0)
+    S = 0.0
+    for k in range(len(tiers['rate'])):
+        coefficient = abs(tiers['l'][k] @ z) + tiers['accuracy'][k] * (tiers['labs'][k] @ za)
+        part = tiers['gain'][k] * coefficient
+        q = 0.0
+        for i in np.flatnonzero(part > 0.0):
+            q = max(q, part[i] / tau[i]) if tau[i] > 0.0 else math.inf
+        s = math.log(q) / tiers['rate'][k] if q > 1.0 else 0.0
+        S = max(S, s)
+        if not S < span:
+            break
+        j = int(tiers['stride'][k])
+        if j <= 0:
+            continue
+        # the coarse grid starts on a point of its own lattice from the interval start (a whole number of its
+        # steps): its points and the dyadic points below them are points of the base grid
+        H = math.ldexp(h0, j)
+        Sq = math.ceil(S / H) * H
+        if not Sq < span:
+            continue
+        cost = Sq / h0 + (span - Sq) / H + (levels if Sq > 0.0 else 0.0)
+        if cost < best:
+            best, out = cost, (Sq, j, float(tiers['error'][k]))
+    return out
+
+
 def propagate_interval(n, options, scales, interval_state, stats, ops,
         a, d, t_a, z_a, t_b, Jz, rec, suppress=None):
     """propagate configuration 'a' from (t_a, z_a) to t_b or to the first state event.
@@ -472,6 +516,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     interval_state.precise_start = None
     carried, interval_state.armed_in = interval_state.armed_in, None
     same_flow, interval_state.same_flow = interval_state.same_flow, False
+    continued, interval_state.continued = interval_state.continued, False
     if T_int <= 0.0:
         # no time passes: the arming handed in is the arming at the end (a segment that ends at a scheduled instant
         # hands its surfaces' guards armed to the instant)
@@ -536,7 +581,11 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
             carry = kinds == EV_TRIG
             if same_flow:
                 carry |= (kinds == EV_DON) | (kinds == EV_DOFF)
-            armed |= carried & carry & ((g < -t0_) | (derivatives @ z_a > 0.0))
+            if continued:
+                # the same flow continued on a coarser grid: the arming at the end of the previous grid holds
+                armed |= carried
+            else:
+                armed |= carried & carry & ((g < -t0_) | (derivatives @ z_a > 0.0))
         if evcap is not None and np.any(t0_ < EVENT_RELATIVE_TOLERANCE * S0_ + tolc):
             stats['near_ideal'] = stats.get('near_ideal', 0) + 1
         above = g > UNARMED_THRESHOLD_FACTOR * t0_
@@ -754,6 +803,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     run_state.jacobian_nonsmooth = False
     interval_state.armed_in = None
     interval_state.same_flow = False
+    interval_state.continued = False
     interval_state.precise_start = None
     t = t0
     ie = 0
@@ -881,31 +931,50 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 interval_state.precise_start = None
                 if a.cons_x is not None:
                     z, Jz = ops.project(a, z, Jz, False, t)
-        start = z
-        t_in = t
         blog = getattr(run_state, 'border_log', None)
         if blog is not None and Jz is not None:
             # the border test's record of the orbit (periodic.border_candidates): every interval's configuration,
             # start, sensitivity and the absolute floor of its guards' event tolerances
             blog.append(('piece', a, t, z.copy(), Jz.copy(), guard_floor(a)))
-        interval_state.precise_end = None
-        t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_stop, Jz, rec, suppress)
-        if t > t_in and (not pattern or pattern[-1] != tuple(key)):
-            pattern.append(tuple(key))     # configurations with a dwell (not the passage of a cascade)
-        endpoint = getattr(ev, 'precise_z', None) if ev is not None else interval_state.precise_end
-        interval_state.precise_start = endpoint
-        if endpoint is None:
-            run_state.increments += dz
-            z = z_start + run_state.increments
-        else:
-            z = endpoint[0].copy()
-            # the increment from the run's start state, read from the pair endpoint before rounding
-            run_state.increments[:] = pair_minus(endpoint, pair_state(z_start))[0]
-        ops.update_scales(z)
-        if suppress and interval_state.armed_at_end is not None:
-            # functions that re-armed are not suppressed
-            suppress = set(f for f in suppress
-                           if not (f in a.ev_row and interval_state.armed_at_end[a.ev_row[f]]))
+        # the grid of the interval: the base grid, or from the time the oscillatory modes that set the base step have
+        # decayed below the guards' event tolerances the grid of 2^j base steps (choose_stride; C++ run_core).  A
+        # recorded run keeps the base grid of its pieces.
+        d_next, t_part = None, t_stop
+        if rec is None and ops.coarse is not None and t_stop - t > 2.0 * d.h:
+            s_split, coarse = ops.coarse(a, d, z, t_stop - t)
+            if coarse is not None:
+                stiff = max(stiff, coarse.error)
+                if s_split > 0.0:
+                    t_part, d_next = t + s_split, coarse
+                else:
+                    d = coarse
+        while True:
+            start = z
+            t_in = t
+            interval_state.precise_end = None
+            t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_part, Jz, rec, suppress)
+            if t > t_in and (not pattern or pattern[-1] != tuple(key)):
+                pattern.append(tuple(key))     # configurations with a dwell (not the passage of a cascade)
+            endpoint = getattr(ev, 'precise_z', None) if ev is not None else interval_state.precise_end
+            interval_state.precise_start = endpoint
+            if endpoint is None:
+                run_state.increments += dz
+                z = z_start + run_state.increments
+            else:
+                z = endpoint[0].copy()
+                # the increment from the run's start state, read from the pair endpoint before rounding
+                run_state.increments[:] = pair_minus(endpoint, pair_state(z_start))[0]
+            ops.update_scales(z)
+            if suppress and interval_state.armed_at_end is not None:
+                # functions that re-armed are not suppressed
+                suppress = set(f for f in suppress
+                               if not (f in a.ev_row and interval_state.armed_at_end[a.ev_row[f]]))
+            if ev is not None or d_next is None or t < t_part:
+                break
+            # the same flow continues on the coarser grid with the arming at the end of the base grid
+            interval_state.armed_in = interval_state.armed_at_end
+            interval_state.continued = True
+            d, d_next, t_part = d_next, None, t_stop
         if ev is not None:
             for contact in unresolved_contacts(a, ev, start, min(d.h, t_stop - t), ops.state_scales):
                 ev.crossed[contact] = False

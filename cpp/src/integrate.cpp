@@ -804,6 +804,56 @@ static int certify_scan(const Alg& a, const Dyn& d, int32_t n, int32_t N, int32_
     return (k_cross >= 0) ? SCAN_CROSS : SCAN_QUIET;
 }
 
+// The grid of an interval of length D from state z in configuration a (base propagator d0): (s, j), the interval steps
+// on the base grid for s and on the grid of 2^j base steps (Dyn::stride) after it; j = 0: the base grid throughout.
+// A mode that sets the base step counts as decayed from the time its part in every guard is below MODE_CONTENT_MARGIN
+// times that guard's event tolerance at z: |part_i(t)| <= gain_i (|l^T z| + accuracy |l|^T |z|) e^{-sigma t} (python:
+// integrate.choose_stride).  The grid that needs the fewest steps is taken (a later start costs one dyadic start scan,
+// L levels).  floor: the absolute floors of the guards' tolerances; relative_part false: the floors only (a run that
+// tracks near-ideal diodes narrows their tolerances to the diode knee).
+static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, const Alg& a, const Dyn& d0, const double* z,
+                                                const double* floor, bool relative_part, double D) {
+    if (tt.K == 0 || !(D > 2.0 * d0.h)) return {0.0, 0, 0.0};
+    const int32_t N = a.Cev.cols;
+    const int32_t nev = a.Cev.rows;
+    std::vector<double> tau(static_cast<size_t>(nev)), za(static_cast<size_t>(N));
+    for (int32_t c = 0; c < N; ++c) za[static_cast<size_t>(c)] = std::abs(z[c]);
+    for (int32_t i = 0; i < nev; ++i)
+        tau[static_cast<size_t>(i)] =
+            MODE_CONTENT_MARGIN * ((relative_part ? EVENT_RELATIVE_TOLERANCE * dot_n(N, a.Cabs.row(i), za.data()) : 0.0) +
+                                   floor[i]);
+    double best = D / d0.h;
+    std::tuple<double, int32_t, double> out{0.0, 0, 0.0};
+    double S = 0.0;
+    for (int32_t k = 0; k < tt.K; ++k) {
+        const double coefficient = std::hypot(dot_n(N, tt.lre.row(k), z), dot_n(N, tt.lim.row(k), z)) +
+                                   tt.accuracy[static_cast<size_t>(k)] * dot_n(N, tt.labs.row(k), za.data());
+        double q = 0.0;
+        const double* g = tt.gain.row(k);
+        for (int32_t i = 0; i < nev; ++i) {
+            const double part = g[i] * coefficient;
+            if (part <= 0.0) continue;
+            q = (tau[static_cast<size_t>(i)] > 0.0) ? std::max(q, part / tau[static_cast<size_t>(i)]) : INF;
+        }
+        const double s = (q > 1.0) ? std::log(q) / tt.rate[static_cast<size_t>(k)] : 0.0;
+        S = std::max(S, s);
+        if (!(S < D)) break;
+        const int32_t j = tt.stride[static_cast<size_t>(k)];
+        if (j <= 0) continue;
+        // the coarse grid starts on a point of its own lattice from the interval start (a whole number of its steps):
+        // its points and the dyadic points below them are points of the base grid
+        const double H = std::ldexp(d0.h, j);
+        const double Sq = std::ceil(S / H) * H;
+        if (!(Sq < D)) continue;
+        const double cost = Sq / d0.h + (D - Sq) / H + (Sq > 0.0 ? static_cast<double>(d0.L) : 0.0);
+        if (cost < best) {
+            best = cost;
+            out = {Sq, j, tt.stride_error[static_cast<size_t>(k)]};
+        }
+    }
+    return out;
+}
+
 // ============================================================================
 // Interval Propagation (Scan + Binary Exponentiation Fast Path)
 // ============================================================================
@@ -844,7 +894,9 @@ static std::pair<double, bool> propagate_interval(
     std::vector<uint8_t> carried;
     const bool has_carried = interval_state.has_armed_in;
     const bool same_flow = interval_state.same_flow;
+    const bool continued = interval_state.continued;
     interval_state.same_flow = false;
+    interval_state.continued = false;
     if (has_carried) carried.swap(interval_state.armed_in);
     interval_state.has_armed_in = false;
     dz_end_out.assign(N, 0.0);
@@ -935,6 +987,10 @@ static std::pair<double, bool> propagate_interval(
             // the same crossing when its derivative points towards it.
             for (int32_t i = 0; i < nev; ++i) {
                 if (!carried[i] || ws.armed[i]) continue;
+                if (continued) {
+                    ws.armed[i] = 1;
+                    continue;
+                }
                 const bool diode = a.ev_kind[i] == EV_DON || a.ev_kind[i] == EV_DOFF;
                 if ((a.ev_kind[i] == EV_TRIG || (same_flow && diode)) &&
                     (g0[i] < -t0_[i] || dot_n(N, a.CevM.row(i), z_a.data()) > 0.0)) ws.armed[i] = 1;
@@ -1307,6 +1363,8 @@ static std::pair<double, bool> propagate_interval(
 
         while (!has_ev && kdone < K) {
             int32_t kc = static_cast<int32_t>(std::min<int64_t>(kc_lim, K - kdone));
+            timers::count(timers::PI_CHUNKS);
+            timers::count(timers::PI_NSTEPS, kc);
             auto pblk = d.get_powers(kc);
 
             ws.inc.resize(static_cast<size_t>(kc) * n);
@@ -3312,6 +3370,7 @@ RunOutput run_core(
 
     run_state.jacobian_bad = false;
     interval_state.has_armed_in = false;
+    interval_state.continued = false;
     // Low words belong to adjacent intervals of this run only.
     interval_state.precise_endpoint.clear();
     interval_state.rounded_endpoint.clear();
@@ -3733,47 +3792,84 @@ RunOutput run_core(
                 be.floor[i] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[a->ev_sk[i]] : 0.0;
             run_state.border_log->push_back(std::move(be));
         }
-        const auto propagate = d->extended ? propagate_interval<true> : propagate_interval<false>;
-        auto [t_next, ev_hit] = propagate(
-            net, triggers, opts, tol_t, scales, interval_state, stats, ws,
-            a, d, t, z, interval_z, t_stop, jac ? &Jz : nullptr, rec,
-            suppress.empty() ? nullptr : &suppress, dz, ev, path_dummy);
-        z.swap(interval_z);  // retain the interval start for unresolved contacts
-        if (FILE* tf = trace_file()) {
-            const auto& cc = cache.counters();
-            std::fprintf(tf, "I %.17g %.17g %d %d %.6g %d %lld %lld %d %.4g ", t, t_next, ev_hit ? 1 : 0, a->id, d->h,
-                         d->L, static_cast<long long>(cc.n_alg.load()), static_cast<long long>(cc.n_dyn.load()),
-                         a->Cev.rows, d->normM * d->h);
-            for (int32_t v : key.vals) std::fputc(v ? '1' : '0', tf);
-            std::fputc('\n', tf);
-        }
-        // switching pattern: configurations with a dwell (not the passage of a cascade at one instant)
-        if (t_next > t && (pattern.empty() || !(pattern.back() == key))) pattern.push_back(key);
-        t = t_next;
-        if (interval_state.precise_endpoint.empty()) {
-            for (int32_t c = 0; c < N; ++c) {
-                run_state.increments[c] += dz[c];
-                z[c] = z_start[c] + run_state.increments[c];
-            }
-        } else {
-            // the increment from the run's start state, read from the pair endpoint before rounding
-            const auto& endpoint = interval_state.precise_endpoint;
-            for (int32_t c = 0; c < N; ++c) {
-                const DD diff = two_sum(endpoint.hi[c], -z_start[c]);
-                run_state.increments[c] = diff.hi + (diff.lo + endpoint.lo[c]);
-            }
-        }
-        scales.update(net, z.data());
-
-        if (!suppress.empty() && interval_state.has_armed_end) {
-            std::vector<EventId> to_rm;
-            for (const auto& f_ : suppress) {
-                auto it = a->ev_row.find(f_);
-                if (it != a->ev_row.end() && interval_state.armed_at_end[it->second]) {
-                    to_rm.push_back(f_);
+        // the grid of the interval: the base grid, or from the time the oscillatory modes that set the base step have
+        // decayed below the guards' event tolerances the grid of 2^j base steps (choose_stride; python: run_core).  A
+        // recorded run keeps the base grid of its pieces.
+        std::shared_ptr<const Dyn> d_next;
+        double t_part = t_stop;
+        if (!rec && !d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h) {
+            const StepTiers& tt = cache.step_tiers(*a, *d);
+            if (tt.K > 0) {
+                std::vector<double> fl(static_cast<size_t>(a->Cev.rows));
+                for (int32_t i = 0; i < a->Cev.rows; ++i)
+                    fl[static_cast<size_t>(i)] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[a->ev_sk[i]] : 0.0;
+                const auto [s_split, j, table_error] =
+                    choose_stride(tt, *a, *d, z.data(), fl.data(), !scales.track_diode, t_stop - t);
+                if (j > 0) {
+                    auto coarse = d->stride(j, table_error);
+                    stiff = std::max(stiff, coarse->error);
+                    if (s_split > 0.0) {
+                        t_part = t + s_split;
+                        d_next = std::move(coarse);
+                    } else {
+                        d = std::move(coarse);
+                    }
                 }
             }
-            for (const auto& f_ : to_rm) suppress.erase(f_);
+        }
+        bool ev_hit = false;
+        while (true) {
+            const auto propagate = d->extended ? propagate_interval<true> : propagate_interval<false>;
+            const auto [t_next, hit] = propagate(
+                net, triggers, opts, tol_t, scales, interval_state, stats, ws,
+                a, d, t, z, interval_z, t_part, jac ? &Jz : nullptr, rec,
+                suppress.empty() ? nullptr : &suppress, dz, ev, path_dummy);
+            ev_hit = hit;
+            z.swap(interval_z);  // retain the interval start for unresolved contacts
+            if (FILE* tf = trace_file()) {
+                const auto& cc = cache.counters();
+                std::fprintf(tf, "I %.17g %.17g %d %d %.6g %d %lld %lld %d %.4g ", t, t_next, ev_hit ? 1 : 0, a->id,
+                             d->h, d->L, static_cast<long long>(cc.n_alg.load()),
+                             static_cast<long long>(cc.n_dyn.load()), a->Cev.rows, d->normM * d->h);
+                for (int32_t v : key.vals) std::fputc(v ? '1' : '0', tf);
+                std::fputc('\n', tf);
+            }
+            // switching pattern: configurations with a dwell (not the passage of a cascade at one instant)
+            if (t_next > t && (pattern.empty() || !(pattern.back() == key))) pattern.push_back(key);
+            t = t_next;
+            if (interval_state.precise_endpoint.empty()) {
+                for (int32_t c = 0; c < N; ++c) {
+                    run_state.increments[c] += dz[c];
+                    z[c] = z_start[c] + run_state.increments[c];
+                }
+            } else {
+                // the increment from the run's start state, read from the pair endpoint before rounding
+                const auto& endpoint = interval_state.precise_endpoint;
+                for (int32_t c = 0; c < N; ++c) {
+                    const DD diff = two_sum(endpoint.hi[c], -z_start[c]);
+                    run_state.increments[c] = diff.hi + (diff.lo + endpoint.lo[c]);
+                }
+            }
+            scales.update(net, z.data());
+
+            if (!suppress.empty() && interval_state.has_armed_end) {
+                std::vector<EventId> to_rm;
+                for (const auto& f_ : suppress) {
+                    auto it = a->ev_row.find(f_);
+                    if (it != a->ev_row.end() && interval_state.armed_at_end[it->second]) {
+                        to_rm.push_back(f_);
+                    }
+                }
+                for (const auto& f_ : to_rm) suppress.erase(f_);
+            }
+            if (ev_hit || !d_next || t < t_part) break;
+            // the same flow continues on the coarser grid with the arming at the end of the base grid
+            interval_state.armed_in = interval_state.armed_at_end;
+            interval_state.has_armed_in = interval_state.has_armed_end;
+            interval_state.continued = true;
+            d = std::move(d_next);
+            d_next.reset();
+            t_part = t_stop;
         }
 
         if (ev_hit) {

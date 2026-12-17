@@ -24,6 +24,7 @@ enum Id : int {
     PI_STEPS, PI_REM, PI_BISECT, EV_RESOLVE, EV_SETTLE, EV_BOOK, EV_PROJECT, PI_START, CFG_LOOKUP, ALG_LU, ALG_SOLVE, ALG_REDUCE, ALG_SSR, ALG_GUARD, SC_JET, SC_JET_FAIL, BI_JET, BI_JET_FAIL, SC_T_JET, SC_T_FINE, SC_T_COARSE, SC_T_HUMP, SC_KSUM,
     // periodic solve: the stability classification (border-log run, border probes) and the local Newton attempts
     SS_CLASSIFY, SS_BORDER_LOG, SS_BORDER_PROBE, SS_LOCAL, SS_BORDER_CANDS, SS_BORDER_EXPM, SS_BORDER_SEARCH,
+    DYN_FINE, PI_NSTEPS, PI_CHUNKS, DYN_TIERS, DYN_STRIDE,
     COUNT
 };
 
@@ -48,6 +49,7 @@ inline const char* name(int id) {
         "scan.jet", "scan.jet_fail", "bisect.jet", "bisect.jet_fail", "scan.t_jet", "scan.t_fine", "scan.t_coarse", "scan.t_hump", "scan.ksum",
         "steady.classify", "steady.border_log_run", "steady.border_probe", "steady.local_newton",
         "steady.border_candidates", "steady.border_expm", "steady.border_max_search",
+        "dyn.fine", "interval.base_steps", "interval.chunks", "dyn.tiers", "dyn.stride",
     };
     return (id >= 0 && id < COUNT) ? names[id] : "?";
 }
