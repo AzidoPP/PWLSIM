@@ -117,7 +117,7 @@ void double_e_top(const BlasLapack& bl, int32_t n_top, int32_t N, const Matrix& 
 
 // Dense top exponential (no block partitioning)
 std::vector<Matrix> expm_e_top_dense(const Matrix& M_top, int32_t n_top, int32_t N,
-                                     double tau, int32_t levels, double theta) {
+                                     double tau, int32_t levels, double theta, int32_t lowest = 0) {
     const auto& bl = BlasLapack::instance();
     if (n_top == 0 || N == 0) {
         int32_t cnt = (levels == 0) ? 1 : (levels + 1);
@@ -142,7 +142,7 @@ std::vector<Matrix> expm_e_top_dense(const Matrix& M_top, int32_t n_top, int32_t
     }
     std::vector<Matrix> out(static_cast<size_t>(L + 1));
     out[L] = std::move(E);
-    for (int32_t j = L - 1; j >= 0; --j) {
+    for (int32_t j = L - 1; j >= lowest; --j) {
         double_e_top(bl, n_top, N, out[j + 1], out[j]);
     }
     return out;
@@ -185,7 +185,7 @@ void tarjan_scc(int32_t n, const std::vector<std::vector<int32_t>>& adj,
     }
 }
 
-std::vector<Matrix> block_triangular_levels(const Matrix& M_loc, double tau, int32_t L, int32_t k) {
+std::vector<Matrix> block_triangular_levels(const Matrix& M_loc, double tau, int32_t L, int32_t k, int32_t lowest) {
     const auto& bl = BlasLapack::instance();
     int32_t n = M_loc.rows;
     double scale = tau * std::ldexp(1.0, -L);
@@ -207,7 +207,7 @@ std::vector<Matrix> block_triangular_levels(const Matrix& M_loc, double tau, int
     }
 
     Matrix An(k, k), Bn(m, m), Cn(m, k);
-    for (int32_t level = L - 1; level >= 0; --level) {
+    for (int32_t level = L - 1; level >= lowest; --level) {
         // C = 2*C + C*A + B*C
         std::memcpy(Cn.ptr(), C.ptr(), C.nbytes());
         bl.gemm(false, false, m, k, k, 1.0, C.ptr(), k, A.ptr(), k, 2.0, Cn.ptr(), k);
@@ -406,11 +406,14 @@ bool block_partition(const Matrix& M, std::vector<BlockGroup>& groups_out) {
 }
 
 std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels,
-                               double theta, bool use_blocks) {
+                               double theta, bool use_blocks, int32_t lowest) {
     const int32_t N = M.rows;
+    if (levels == 0) lowest = 0;
     if (n_top == 0 || N == 0) {
         int32_t cnt = (levels == 0) ? 1 : (levels + 1);
-        return std::vector<Matrix>(static_cast<size_t>(cnt), Matrix(n_top, N, 0.0));
+        std::vector<Matrix> out(static_cast<size_t>(cnt));
+        for (int32_t lv = lowest; lv < cnt; ++lv) out[static_cast<size_t>(lv)] = Matrix(n_top, N, 0.0);
+        return out;
     }
 
     // Try block partition for medium/large systems (N >= 8)
@@ -420,7 +423,9 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
         int32_t s = (nrm <= theta) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / theta)));
         int32_t L = std::max(s, levels);
         int32_t cnt = (levels == 0) ? 1 : (L + 1);
-        std::vector<Matrix> out(static_cast<size_t>(cnt), Matrix(n_top, N, 0.0));
+        lowest = std::min(lowest, L);
+        std::vector<Matrix> out(static_cast<size_t>(cnt));
+        for (int32_t lv = lowest; lv < cnt; ++lv) out[static_cast<size_t>(lv)] = Matrix(n_top, N, 0.0);
 
         // Memoize identical local blocks (common for repeated stages in multipliers)
         struct LocalKey {
@@ -460,7 +465,7 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
                     double nrm_loc = local.norm1() * tau;
                     int32_t s_loc = (nrm_loc <= theta) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm_loc / theta)));
                     int32_t L_loc = std::max(s_loc, L);
-                    auto full_loc = block_triangular_levels(local, tau, L_loc, grp.cut);
+                    auto full_loc = block_triangular_levels(local, tau, L_loc, grp.cut, levels == 0 ? 0 : lowest);
                     if (levels == 0) {
                         loc_levels = {std::move(full_loc[0])};
                     } else {
@@ -478,11 +483,11 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
                         loc_levels.resize(static_cast<size_t>(L + 1));
                         if (local.norm1() * tau * std::ldexp(1.0, -L) <= theta) {
                             loc_levels[L] = taylor_e_top(bl, X, nc, nc);
-                            for (int32_t j = L - 1; j >= 0; --j) {
+                            for (int32_t j = L - 1; j >= lowest; --j) {
                                 double_e_top(bl, nc, nc, loc_levels[j + 1], loc_levels[j]);
                             }
                         } else {
-                            auto full_loc = expm_e_top_dense(local, nc, nc, tau, L, theta);
+                            auto full_loc = expm_e_top_dense(local, nc, nc, tau, L, theta, lowest);
                             loc_levels.assign(full_loc.begin(), full_loc.begin() + L + 1);
                         }
                     }
@@ -494,7 +499,7 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
             for (int32_t li = 0; li < nc; ++li) {
                 int32_t gi = grp.cols[li];
                 if (gi >= n_top) continue;
-                for (int32_t lv = 0; lv < cnt; ++lv) {
+                for (int32_t lv = lowest; lv < cnt; ++lv) {
                     const double* src_r = loc_mats[lv].row(li);
                     double* dst_r = out[lv].row(gi);
                     for (int32_t lj = 0; lj < nc; ++lj) {
@@ -508,7 +513,7 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
 
     Matrix M_top(n_top, N);
     std::memcpy(M_top.ptr(), M.ptr(), static_cast<size_t>(n_top) * N * sizeof(double));
-    return expm_e_top_dense(M_top, n_top, N, tau, levels, theta);
+    return expm_e_top_dense(M_top, n_top, N, tau, levels, theta, lowest);
 }
 
 std::vector<Matrix> expm_e_real(const Matrix& M, double tau, int32_t levels,

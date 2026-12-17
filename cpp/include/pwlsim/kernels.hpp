@@ -29,9 +29,11 @@ std::vector<Matrix> expm_e_real(const Matrix& M, double tau, int32_t levels = 0,
                                 double theta = TAYLOR_NORM_LIMIT, bool use_blocks = true);
 
 // Compact top-rows exponential: bottom rows (n_top..N-1) of M must be zero.
-// Each returned Matrix has shape (n_top x N). If levels == 0, returns size 1.
+// Each returned Matrix has shape (n_top x N). If levels == 0, returns size 1.  With levels > 0 the chain is doubled
+// from its Taylor level down to level `lowest` only; the entries below it are empty (the levels it holds are those of
+// the full chain).
 std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels = 0,
-                               double theta = TAYLOR_NORM_LIMIT, bool use_blocks = true);
+                               double theta = TAYLOR_NORM_LIMIT, bool use_blocks = true, int32_t lowest = 0);
 
 // Complex matrix exponential E = exp(M * tau) - I (levels == 0 only, used by Fourier E-form)
 CMatrix expm_e_complex(const CMatrix& M, double tau, double theta = TAYLOR_NORM_LIMIT);

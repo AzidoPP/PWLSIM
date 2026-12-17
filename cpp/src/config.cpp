@@ -234,8 +234,9 @@ void Dyn::ensure_fine() const {
     if (fine_ready.load(std::memory_order_relaxed)) return;
     timers::Scoped tm_f(timers::DYN_FINE);
     if (L > Lm) {
-        // the dyadic chain of the full grid (Taylor at level L, doubled down); only its levels finer than Lm are kept
-        auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, use_blocks);
+        // the dyadic chain of the full grid from its Taylor level L, doubled down to level Lm + 1 (the levels finer
+        // than the eager ones)
+        auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, use_blocks, Lm + 1);
         size_t nb = 0;
         for (int32_t l = Lm + 1; l <= L; ++l) {
             E_top[static_cast<size_t>(l)] = std::move(full[static_cast<size_t>(l)]);
@@ -1657,11 +1658,10 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         timers::Scoped tm_l(timers::DYN_LEVELS);
         E_top = levels_locked(alg->M, alg->M_top, h, Lm);
     }
+    for (int32_t l = 0; l <= Lm; ++l) project_top(E_top[static_cast<size_t>(l)], map, n, 0.0, 1.0);
     if (physical && !extended && opts_.precision == PRECISION_REQUIRED) {
         timers::Scoped tm_m(timers::DYN_STRUCTURE);
-        Matrix table = E_top[0];
-        project_top(table, map, n, 0.0, 1.0);
-        const double structural = structural_error(*net_, alg->M, h, table, L, &alg->slow_bounds);
+        const double structural = structural_error(*net_, alg->M, h, E_top[0], L, &alg->slow_bounds);
         if (structural <= EVENT_RELATIVE_TOLERANCE) {
             physical = false;
             table_error = structural;
@@ -1677,9 +1677,12 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         // contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve there
         precise_top = std::min(L, s + 2);
         precise_E = physical_levels(precise_M->rows, n, h, precise_top);
-        // binary64 stepping: the pair levels rounded once, projected with the other binary64 levels below; the pair
+        // binary64 stepping: the pair levels rounded once and projected like the other binary64 levels; the pair
         // stepping projects them on first use (Dyn::precise_table)
-        for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
+        for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) {
+            E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
+            project_top(E_top[static_cast<size_t>(l)], map, n, 0.0, 1.0);
+        }
         if (extended) {
             timers::count(timers::DYN_EXTENDED);
             // the tables' pair rounding as for binary64 stepping on them, and the pair rounding of the stepped state
@@ -1711,8 +1714,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->jc = (nrmh <= 0.5) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrmh / 0.5)));
     d->use_blocks = opts_.use_blocks;
     d->E_top = std::move(E_top);
-    d->proj = manifold_map(alg->cons, n, net_->m);
-    for (int32_t l = 0; l <= Lm && l <= L; ++l) project_top(d->E_top[static_cast<size_t>(l)], d->proj, n, 0.0, 1.0);
+    d->proj = map;
 
     d->E0_xx.resize(n, n);
     for (int32_t i = 0; i < n; ++i) {
