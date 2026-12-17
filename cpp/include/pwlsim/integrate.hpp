@@ -178,7 +178,10 @@ public:
     virtual void on_begin(double t0, double t1, const double* z0, const ConfigKey& key0,
                           const int32_t* gv0, const ConfigKey* key_prev) = 0;
     virtual bool needs_step_grid(int32_t K, double t_a, double t_b) const = 0;
+    // an interval [t_a, t_b] stepped on d (base: the configuration's base propagator, d itself or the parent of a
+    // coarse grid); continued: the same flow continues the previous interval on a coarser grid (one piece)
     virtual void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
+                          const std::shared_ptr<const Dyn>& base, bool continued,
                           double t_a, double t_b, const double* z_a, const double* z_b,
                           const double* Zg_or_null, int32_t ksteps,
                           const std::vector<int32_t>& path, PairState&& precise_start,

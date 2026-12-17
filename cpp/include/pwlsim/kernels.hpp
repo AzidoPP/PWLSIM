@@ -61,6 +61,8 @@ void project_top(Matrix& X, const ManifoldMap& map, int32_t n_top, double beta, 
 std::vector<Matrix> build_first_integrals_top(const Matrix& M, int32_t n_top, double h,
                                               const std::vector<Matrix>& E_top,
                                               const ManifoldMap* map = nullptr);
+// The first integral over 2 tau from the level of step tau: 2 psi + E_xx psi + tau E_xu (top rows)
+Matrix first_integral_doubled(const Matrix& E_half, const Matrix& psi_half, int32_t n_top, double tau_half);
 
 // Binary digits of frac in [0, 1): levels j in 1..L
 std::vector<int32_t> dyadic_bits(double frac, int32_t L);

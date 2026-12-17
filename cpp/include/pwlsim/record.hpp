@@ -18,6 +18,26 @@
 
 namespace pwlsim {
 
+// Whole steps of a step table by binary powers: z <- Phi^dk z and, with the step's first integral, I += int z dt over
+// them (top rows; the input rows of I grow by dk h u).  The tables of each distinct dk are built once per owner.
+class StepPowers {
+public:
+    StepPowers(int32_t n, int32_t N, double h, const Matrix& E0_top, const Matrix* psi0_top_or_null);
+    void advance(int64_t dk, double* z, double* I_or_null);
+
+private:
+    struct Entry {
+        int64_t dk = 0;
+        Matrix E, P;
+    };
+    const Entry& get(int64_t dk);
+    int32_t n_, N_;
+    double h_;
+    const Matrix* E0_;
+    const Matrix* psi0_;
+    std::vector<Entry> cache_;
+};
+
 class FactoredPiece {
 public:
     FactoredPiece() = default;
@@ -32,6 +52,8 @@ public:
                   int32_t canon_chunk = 0);
 
     int32_t aid() const noexcept { return alg ? alg->id : -1; }
+    // the piece continued to tb_new (end state zb_new): its moments are those of the longer interval
+    void extend(double tb_new, const double* zb_new);
     double duration() const noexcept { return precise ? precise->duration : tb - ta; }
 
     double lin_one(const double* row_N) const;
@@ -169,6 +191,9 @@ private:
 
     mutable bool has_basis_ = false;
     mutable IncrementMoments basis_;
+    // the first moments alone (linear integrals need no second-moment factor): basis_.mean where that is built
+    mutable bool has_mean_ = false;
+    mutable std::vector<double> mean_;
 
     mutable bool has_qflow_ = false;
     mutable QMatrix qflow_;
@@ -180,6 +205,7 @@ private:
 
     const Matrix& ensure_inc_flow_locked() const;
     const IncrementMoments& ensure_basis_locked() const;
+    const std::vector<double>& ensure_mean_locked() const;
     double precise_integral(const PairState& row, double dt) const;
     double precise_product(const PairState& a, const PairState& b) const;
     const QMatrix& ensure_qflow_locked() const;
@@ -257,6 +283,7 @@ public:
     bool needs_step_grid(int32_t K, double t_a, double t_b) const override;
 
     void on_piece(const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
+                  const std::shared_ptr<const Dyn>& base, bool continued,
                   double t_a, double t_b, const double* z_a, const double* z_b,
                   const double* Zg_or_null, int32_t ksteps,
                   const std::vector<int32_t>& path, PairState&& precise_start,
@@ -303,8 +330,23 @@ private:
     struct IrrTrack {
         double t_start = 0.0;
         double charge = 0.0;
+        double piece = 0.0;     // the share of the current piece
     };
     std::map<int32_t, IrrTrack> irr_;
+    // the part of the current piece recorded last (the start of its continuation on a coarser grid): the integral of
+    // the state from the piece's start to the part's start, the part's start state, whole steps and dyadic path on d,
+    // and from its grid states their sum over the whole steps and the state after them (empty without the grid)
+    struct PartStart {
+        std::shared_ptr<const Dyn> d;
+        std::vector<double> offset, z_a, grid_sum, grid_end;
+        int64_t K = 0;
+        std::vector<int32_t> path;
+        void reset(const std::shared_ptr<const Dyn>& d_, std::vector<double>&& offset_, const double* z, int32_t N,
+                   int64_t K_, const std::vector<int32_t>& path_);
+        // the integral of the state from the piece's start to the part's end
+        std::vector<double> integral(const Matrix& M, int32_t n, int32_t N) const;
+    };
+    PartStart part_;
 };
 
 } // namespace pwlsim

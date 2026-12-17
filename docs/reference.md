@@ -197,7 +197,7 @@ Not listed: constants of result.py / result.cpp (extrema mesh, Fourier, refine t
 
 ## Caches and records
 
-`sim.cache_stats()` reports configuration residency, budgets and cache activity. A recorded `Result` retains its compiled readouts and configuration handles across `sim.clear_cache()`. Pass `record="lazy"` to defer exact integrals until a query needs them. Waveform samples and events are available immediately.
+`sim.cache_stats()` reports configuration residency, budgets and cache activity. A recorded `Result` retains its compiled readouts and configuration handles across `sim.clear_cache()`. Pass `record="lazy"` to defer exact integrals until a query needs them. Waveform samples and events are available immediately.  A piece builds its first moments alone for linear integrals (averages, integrals, the diode audit's charges) and its second-moment factor at its first quadratic query (rms, products); the first moments are the same values either way.
 
 `PWLSIM_TRACK_GATE_EDITS=1` at simulator construction, or `sim.track_gate_edits = True`, enables in-place gate-edit tracking and exact restoration of omitted sweep inputs. Default off.
 
@@ -313,8 +313,13 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   grid; of the possible grids the one with the fewest steps (a later start costs L steps) is taken; the arming at the
   end of the base part carries into the coarse part (`IntervalState.continued`).  The coarse grid's own levels are j
   doublings of level 0 (`Dyn::doubled`, kept with the base propagator), its finer levels are the base propagator's
-  (`Dyn::stride`, `ConfigurationCache.stride`).  Recorded runs (results, transients) keep the base grid of their
-  pieces.  Only configurations stepped in binary64 take it.
+  (`Dyn::stride`, `ConfigurationCache.stride`).  Recorded runs (results, transients) step on the same grids: an
+  interval whose base part continues on the coarse grid is one piece (`Recorder::on_piece`, `record._Rec.piece`,
+  continued), whose moments and state queries are those of the base propagator from the piece's start; its uniform
+  samples are read from the grid states of the part they fall into and that grid's levels (the coarse grid's first
+  integrals doubled from the base ones, `first_integral_doubled`), their integrals from the piece's start (the earlier
+  part's integral from its grid states, or by binary powers of its step tables where it holds no samples).  Only
+  configurations stepped in binary64 take it.
 - `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used (per step
   of the coarse grid where an interval takes one), the largest over the configurations propagated, at least eps (the
   rounding of a binary64 state): eps + eps |M|_1 h or

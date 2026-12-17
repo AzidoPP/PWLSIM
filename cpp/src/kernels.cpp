@@ -672,25 +672,24 @@ std::vector<Matrix> build_first_integrals_top(const Matrix& M, int32_t n_top, do
     if (n_top == 0 || N == 0) return ps;
     ps[L] = psi1_taylor_top(M, n_top, std::ldexp(h, -L));
     if (map) project_top(ps[L], *map, n_top, std::ldexp(h, -L), 0.0);
-    for (int32_t j = L - 1; j >= 0; --j) {
-        const Matrix& Ej = E_top[j + 1];
-        const Matrix& Pj = ps[j + 1];
-        Matrix& out = ps[j];
-        out.resize(n_top, N);
-        std::memcpy(out.ptr(), Pj.ptr(), Pj.nbytes());
-        // out = 2 * Pj + Ej_xx * Pj
-        mul_top_xx(bl, n_top, N, 1.0, Ej.ptr(), N, Pj.ptr(), N, 2.0, out.ptr(), N);
-        // Plus Ej_xu * (tau_{j+1} * I_m) added to columns [n_top .. N-1]
-        const double tj = std::ldexp(h, -(j + 1));
-        for (int32_t r = 0; r < n_top; ++r) {
-            double* op = out.row(r);
-            const double* ep = Ej.row(r);
-            for (int32_t c = n_top; c < N; ++c) {
-                op[c] += tj * ep[c];
-            }
-        }
-    }
+    for (int32_t j = L - 1; j >= 0; --j)
+        ps[j] = first_integral_doubled(E_top[j + 1], ps[j + 1], n_top, std::ldexp(h, -(j + 1)));
     return ps;
+}
+
+Matrix first_integral_doubled(const Matrix& E_half, const Matrix& psi_half, int32_t n_top, double tau_half) {
+    const auto& bl = BlasLapack::instance();
+    const int32_t N = psi_half.cols;
+    Matrix out = psi_half;
+    if (n_top == 0 || N == 0) return out;
+    // out = 2 psi + E_xx psi, plus E_xu (tau I_m) on the input columns [n_top .. N-1]
+    mul_top_xx(bl, n_top, N, 1.0, E_half.ptr(), N, psi_half.ptr(), N, 2.0, out.ptr(), N);
+    for (int32_t r = 0; r < n_top; ++r) {
+        double* op = out.row(r);
+        const double* ep = E_half.row(r);
+        for (int32_t c = n_top; c < N; ++c) op[c] += tau_half * ep[c];
+    }
+    return out;
 }
 
 std::vector<int32_t> dyadic_bits(double frac, int32_t L) {

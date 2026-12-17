@@ -139,9 +139,9 @@ def observable_coordinates(flow, output):
 
 class _FactoredPiece(_Piece):
     """Moments of a continuous interval in coordinates centered at its initial state."""
-    __slots__ = ('_active', '_scale', '_flow', '_flow_norm', '_moments', '_storage_rows', '_matrix', '_refined_mean',
-                 '_balanced', '_precise_start', '_precise_end', '_precise_gramian', '_precise_mean', '_local_duration',
-                 '_precise_flow', '_precise_extended')
+    __slots__ = ('_active', '_scale', '_flow', '_flow_norm', '_moments', '_first', '_storage_rows', '_matrix',
+                 '_refined_mean', '_balanced', '_precise_start', '_precise_end', '_precise_gramian', '_precise_mean',
+                 '_local_duration', '_precise_flow', '_precise_extended')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
         self.aid, self.ta, self.tb, self.h = aid, ta, tb, h
@@ -150,12 +150,20 @@ class _FactoredPiece(_Piece):
         self._active, self._scale = self._balanced[:2]
         self._flow = None                       # built at the first moment query
         self._moments = None
+        self._first = None                      # the first moments alone, where the factor is not built
         self._storage_rows = storage_rows
         self._matrix = matrix
         self._refined_mean = None
 
     def _duration(self):
         return getattr(self, '_local_duration', self.tb - self.ta)
+
+    def extend(self, tb, zb):
+        """the piece continued to tb (end state zb): its moments are those of the longer interval (the increment flow
+        depends on the start only)"""
+        self.tb, self.zb = tb, zb.copy()
+        self._moments = self._first = None
+        self._refined_mean = None
 
     def bind_precise(self, flow):
         """The rows from the exact stamps of the piece's configuration: a precise.PreciseFlow shared by the pieces of the
@@ -190,6 +198,15 @@ class _FactoredPiece(_Piece):
         if self._moments is None:
             self._moments = increment_moments(self._increment(), self._duration())
         return self._moments
+
+    def _mean_moments(self):
+        """the first moments (linear integrals need no second-moment factor; the same mean as _basis)"""
+        if self._moments is not None:
+            return self._moments[0]
+        first = getattr(self, '_first', None)
+        if first is None:
+            first = self._first = increment_moments(self._increment(), self._duration(), square_root=False)[0]
+        return first
 
     def _output_basis(self, output, refined=False):
         """Use an output and its independent derivative directions as state coordinates."""
@@ -321,7 +338,7 @@ class _FactoredPiece(_Piece):
         if getattr(self, '_precise_flow', None) is not None:
             value = self._precise_linear(rows, self._duration())
             return value[0] if rows.ndim == 1 else value
-        mean, _ = self._basis()
+        mean = self._mean_moments()
         single = rows.ndim == 1
         output = self._observe(np.atleast_2d(rows))
         averages = output @ mean
@@ -1018,6 +1035,7 @@ class _Rec(object):
         self.samples = []
         self.events = []
         self.irr = {}
+        self.last_part = None        # (a, d, Zg, ksteps, path, integral to its start) of the last piece's last part
         self.lazy = False
         self.storage_rows = {}
         self.balanced = {}
@@ -1041,7 +1059,7 @@ class _Rec(object):
             if idx is not None and float(context.lookup(key).Y[idx] @ z) > 0.0:
                 current = float(context.lookup(key).Ydi[di] @ z)
                 if current < 0.0:
-                    self.irr.setdefault(di, [t0, 0.0])
+                    self.irr.setdefault(di, [t0, 0.0, 0.0])
         if key_prev is not None and tuple(key_prev) != tuple(key):
             a_old = context.lookup(tuple(key_prev))
             self.event(context, t0, 'gate', a_old, tuple(key_prev), key, z, None, gv, [])
@@ -1054,55 +1072,76 @@ class _Rec(object):
         self.key1 = key
         self.gv1 = gv.copy()
 
-    def piece(self, context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path, precise_start=None, precise_end=None):
+    def piece(self, context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path, precise_start=None, precise_end=None,
+              base=None, continued=False):
+        """one interval [t_a, t_b] stepped on d (Zg: its grid states); base: the configuration's base propagator (d
+        itself, or the parent of a coarser grid d); continued: the same flow continues the previous interval on a
+        coarser grid -- one piece, its moments and state queries those of the base propagator from its start (C++
+        Recorder::on_piece)"""
         context = recorder_inputs(context)
+        base = d if base is None else base
         aid, _, _, current_rows = a.recording_rows()
         h, levels, level_count, cutoff = d.recording_steps()
-        if context.options.canonical_peaks:
-            # Freeze the reconstruction inputs of this configuration: state queries rebuild their basis with
-            # the base chunk width, whatever the cache did to the live tables (R option).
-            inputs = vars(self.pieces).setdefault('peak_inputs', {})
-            if aid not in inputs:
-                inputs[aid] = (a.M.copy(), h, level_count, context.options.chunk, a.manifold())
-                if getattr(d, 'physical', None) is not None:
-                    inputs[aid] += (levels,)        # tables from the exact stamps, not from a.M
-                if context.options.canonical_peaks == 'per-query':
-                    vars(self.pieces)['peak_basis'] = 'per-query'   # a fresh basis per query
-        if aid not in self.storage_rows:
-            layout = context.circuit.observations
-            rows = {}
-            if a.cons_x is None:
-                for index, element in enumerate(layout.state_elements):
-                    if element.kind == 'C':
-                        output = '.i'
-                    elif element.kind == 'L' and element.name not in layout.coupled_inductors:
-                        output = '.v'
-                    else:
-                        continue
-                    rows[index] = (a.Y[layout.outputs[element.name + output]].copy(),
-                                   float(layout.energy_weights[index]))
-            self.storage_rows[aid] = rows
-        if aid not in self.balanced:
-            self.balanced[aid] = balanced_flow(a.M)
-        p = _FactoredPiece(aid, a.M, t_a, t_b, z_a, z_b, h, self.storage_rows[aid], self.balanced[aid])
         precise = getattr(d, 'physical', None)
-        if precise is not None:
-            # moments, samples and audit of the piece from the generator of the exact stamps, from the pair start of
-            # the precise flow or the binary64 start of binary64 stepping (whose later states, the end included, are
-            # then read on the pair trajectory from it where an output cancels: a current through a small resistance
-            # read from a rounded state would carry eps |v| / r)
-            p.bind_precise(precise)
-            p._precise_extended = getattr(d, 'precise', None) is not None
-            p._precise_start = pair_state(precise_start if precise_start is not None else z_a)
-            if precise_end is not None:
-                p._precise_end = precise_end.copy()
-            # the local duration h ksteps + sum h 2^-l correctly rounded (C++ Recorder::on_piece, the same terms)
-            p._local_duration = math.fsum([*exact_product(h, ksteps), *(math.ldexp(h, -l) for l in path)])
-        self.pieces.append(p)
+        last = self.pieces[-1] if self.pieces else None
+        extend = (continued and precise is None and isinstance(last, _FactoredPiece)
+                  and getattr(last, '_precise_flow', None) is None and last.aid == aid and last.tb == t_a)
+        if extend:
+            p = last
+            p.extend(t_b, z_b)
+        else:
+            if context.options.canonical_peaks:
+                # Freeze the reconstruction inputs of this configuration: state queries rebuild their basis with
+                # the base chunk width, whatever the cache did to the live tables (R option).
+                inputs = vars(self.pieces).setdefault('peak_inputs', {})
+                if aid not in inputs:
+                    base_h, base_levels, base_count, _ = base.recording_steps()
+                    inputs[aid] = (a.M.copy(), base_h, base_count, context.options.chunk, a.manifold())
+                    if getattr(base, 'physical', None) is not None:
+                        inputs[aid] += (base_levels,)   # tables from the exact stamps, not from a.M
+                    if context.options.canonical_peaks == 'per-query':
+                        vars(self.pieces)['peak_basis'] = 'per-query'   # a fresh basis per query
+            if aid not in self.storage_rows:
+                layout = context.circuit.observations
+                rows = {}
+                if a.cons_x is None:
+                    for index, element in enumerate(layout.state_elements):
+                        if element.kind == 'C':
+                            output = '.i'
+                        elif element.kind == 'L' and element.name not in layout.coupled_inductors:
+                            output = '.v'
+                        else:
+                            continue
+                        rows[index] = (a.Y[layout.outputs[element.name + output]].copy(),
+                                       float(layout.energy_weights[index]))
+                self.storage_rows[aid] = rows
+            if aid not in self.balanced:
+                self.balanced[aid] = balanced_flow(a.M)
+            p = _FactoredPiece(aid, a.M, t_a, t_b, z_a, z_b, base.h, self.storage_rows[aid], self.balanced[aid])
+            if precise is not None:
+                # moments, samples and audit of the piece from the generator of the exact stamps, from the pair start
+                # of the precise flow or the binary64 start of binary64 stepping (whose later states, the end included,
+                # are then read on the pair trajectory from it where an output cancels: a current through a small
+                # resistance read from a rounded state would carry eps |v| / r)
+                p.bind_precise(precise)
+                p._precise_extended = getattr(d, 'precise', None) is not None
+                p._precise_start = pair_state(precise_start if precise_start is not None else z_a)
+                if precise_end is not None:
+                    p._precise_end = precise_end.copy()
+                # the local duration h ksteps + sum h 2^-l correctly rounded (C++ Recorder::on_piece, the same terms)
+                p._local_duration = math.fsum([*exact_product(h, ksteps), *(math.ldexp(h, -l) for l in path)])
+            self.pieces.append(p)
+        # reverse-recovery charge: the piece's integral replaces the one of its earlier parts
         for j in list(self.irr.keys()):
             row = (PairArray(precise.rows[1][0][context.circuit.net.d_irow[j]], precise.rows[1][1][context.circuit.net.d_irow[j]])
                    if precise is not None else current_rows[j])
-            self.irr[j][1] += p.lin(row)
+            share = p.lin(row)
+            self.irr[j][1] += share - (self.irr[j][2] if extend else 0.0)
+            self.irr[j][2] = share
+        # the integral of the state from the piece's start to this part's start (the samples' integrals are the
+        # piece's); this part is the start of a continuation
+        offset = self._part_integral(context) if (extend and self.integrals) else 0.0
+        self.last_part = (a, d, Zg, ksteps, tuple(path), offset) if self.integrals else None
         # ---- samples in [t_a, t_b)
         ts = self.ts
         i0 = self.ip
@@ -1135,8 +1174,24 @@ class _Rec(object):
                     Zs[msk] += Zs[msk] @ levels[l].T
                 if not fr.any():
                     break
+            if self.integrals:
+                Ic += offset
             self.samples.append((aid, tt, Zs, Ic if self.integrals else None, len(self.pieces) - 1))
             self.ip = i1
+
+    def _part_integral(self, context):
+        """the integral of the state from the last piece's start to the end of its last part: the first integral of
+        that part's step applied to the running sum of its whole steps' start states, then its dyadic path (C++
+        Recorder::PartStart::integral)"""
+        a, d, Zg, ksteps, path, offset = self.last_part
+        ps = context.first_integrals(a, d)
+        levels = d.recording_steps()[1]
+        end = np.cumsum(Zg[:ksteps], axis=0)[-1] @ ps[0].T if ksteps > 0 else np.zeros(Zg.shape[1])
+        z = Zg[ksteps]
+        for l in path:
+            end = end + z @ ps[l].T
+            z = z + z @ levels[l].T
+        return offset + end
 
     def sliding(self, context, mode, configs, t_a, t_b, z_a, z_b, flow, surfaces=()):
         """a Filippov sliding segment on the configurations configs (2^k, bit i of the index: surface i on its second
@@ -1212,14 +1267,14 @@ class _Rec(object):
             idx = context.circuit.observations.outputs.get(diode.name + '.q')
             if key_new[nsw + di] and tau is not None and tau > 0 and idx is not None:
                 if float(a_new.Y[idx] @ z) > 0 and float(a_new.Ydi[di] @ z) < 0:
-                    self.irr.setdefault(di, [t, 0.0])
+                    self.irr.setdefault(di, [t, 0.0, 0.0])
         qrr = {}
         for (k_, e_) in evlist:
             if k_ == EV_IRR:
-                self.irr.setdefault(e_, [t, 0.0])
+                self.irr.setdefault(e_, [t, 0.0, 0.0])
             elif k_ == EV_QOFF:
                 if e_ in self.irr:
-                    t0_, acc = self.irr.pop(e_)
+                    t0_, acc, _ = self.irr.pop(e_)
                     qrr[diodes[e_].name] = dict(Qrr=-acc, t_rr=t - t0_)
                 else:
                     qrr[diodes[e_].name] = dict(Qrr=0.0, t_rr=0.0)

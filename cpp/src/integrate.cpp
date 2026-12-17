@@ -957,6 +957,7 @@ static std::pair<double, bool> propagate_interval(
     IntegratorWorkspace& ws,
     const std::shared_ptr<const Alg>& alg_ptr,
     const std::shared_ptr<const Dyn>& dyn_ptr,
+    const std::shared_ptr<const Dyn>& base_ptr,
     double t_a,
     const std::vector<double>& z_a, std::vector<double>& z_end,
     double t_b,
@@ -1983,7 +1984,7 @@ static std::pair<double, bool> propagate_interval(
         if (need_grid && has_ev && ksteps == 0) {
             std::memcpy(ws.grid_store.data(), z_a.data(), static_cast<size_t>(N) * sizeof(double));
         }
-        rec->on_piece(alg_ptr, dyn_ptr, t_a, t_end, z_a.data(), z_end.data(), gptr,
+        rec->on_piece(alg_ptr, dyn_ptr, base_ptr, continued, t_a, t_end, z_a.data(), z_end.data(), gptr,
                       static_cast<int32_t>(ksteps), path_out, std::move(record_start), interval_state.precise_endpoint);
     }
 
@@ -3869,11 +3870,11 @@ RunOutput run_core(
         }
         // the grid of the interval: the base grid, or from the time the oscillatory modes that set the base step have
         // decayed below the guards' event tolerances the grid of 2^j base steps (choose_stride; python: run_core).  A
-        // recorded run keeps the base grid of its pieces.
+        // recorded interval on two grids is one piece (its base part continued on the coarse grid).
         std::shared_ptr<const Dyn> d_next;
         const std::shared_ptr<const Dyn> d_base = d;   // the parent of a coarse grid, held while it steps
         double t_part = t_stop;
-        if (!rec && !d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h &&
+        if (!d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h &&
             (t_stop - t) / d->h > tier_cost_steps(n, N, a->Cev.rows)) {
             const StepTiers& tt = cache.step_tiers(*a, *d);
             if (tt.K > 0) {
@@ -3903,7 +3904,7 @@ RunOutput run_core(
             const auto propagate = d->extended ? propagate_interval<true> : propagate_interval<false>;
             const auto [t_next, hit] = propagate(
                 net, triggers, opts, tol_t, scales, interval_state, stats, ws,
-                a, d, t, z, interval_z, t_part, jac ? &Jz : nullptr, rec,
+                a, d, d_base, t, z, interval_z, t_part, jac ? &Jz : nullptr, rec,
                 suppress.empty() ? nullptr : &suppress, dz, ev, path_dummy);
             ev_hit = hit;
             z.swap(interval_z);  // retain the interval start for unresolved contacts

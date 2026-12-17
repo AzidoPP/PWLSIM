@@ -574,11 +574,12 @@ def choose_stride(tiers, h0, levels, z, tolerance, span):
 
 
 def propagate_interval(n, options, scales, interval_state, stats, ops,
-        a, d, t_a, z_a, t_b, Jz, rec, suppress=None):
+        a, d, t_a, z_a, t_b, Jz, rec, suppress=None, base=None):
     """propagate configuration 'a' from (t_a, z_a) to t_b or to the first state event.
     Returns (t_end, z_end, Jz, event or None, dz) with dz = z_end - z_a accumulated from the
     exact increments of the sub-steps (precise also for slow states); interval_state.armed_at_end =
-    arming status at the end."""
+    arming status at the end.  base: the configuration's base propagator when d is a coarser grid of it (the
+    recorder's piece belongs to the base propagator)."""
     T_int = t_b - t_a
     interval_state.armed_at_end = None
     precise_start = getattr(interval_state, 'precise_start', None)
@@ -753,7 +754,8 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
             grid = [z_a[None, :]]
         Zg = np.vstack(grid)[:ksteps + 1]
         if trajectory is None:
-            rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path)
+            rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path, base=d if base is None else base,
+                      continued=continued)
         else:
             rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path,
                       precise_start=trajectory.start, precise_end=interval_state.precise_end)
@@ -1004,9 +1006,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             blog.append(('piece', a, t, z.copy(), Jz.copy(), guard_floor(a)))
         # the grid of the interval: the base grid, or from the time the oscillatory modes that set the base step have
         # decayed below the guards' event tolerances the grid of 2^j base steps (choose_stride; C++ run_core).  A
-        # recorded run keeps the base grid of its pieces.
-        d_next, t_part = None, t_stop
-        if rec is None and ops.coarse is not None and t_stop - t > 2.0 * d.h:
+        # recorded interval on two grids is one piece (its base part continued on the coarse grid).
+        d_next, t_part, d_base = None, t_stop, d
+        if ops.coarse is not None and t_stop - t > 2.0 * d.h:
             s_split, coarse = ops.coarse(a, d, z, t_stop - t)
             if coarse is not None:
                 stiff = max(stiff, coarse.error)
@@ -1022,7 +1024,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             start = z
             t_in = t
             interval_state.precise_end = None
-            t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_part, Jz, rec, suppress)
+            t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_part, Jz, rec, suppress, d_base)
             if t > t_in and (not pattern or pattern[-1] != tuple(key)):
                 pattern.append(tuple(key))     # configurations with a dwell (not the passage of a cascade)
             endpoint = getattr(ev, 'precise_z', None) if ev is not None else interval_state.precise_end

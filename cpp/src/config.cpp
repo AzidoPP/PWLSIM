@@ -394,6 +394,21 @@ int32_t Dyn::get_power_width() const {
 
 std::shared_ptr<const std::vector<Matrix>> Dyn::get_first_integrals(const Matrix& M) const {
     std::lock_guard<std::mutex> lk(psi_mtx);
+    if (!psi1_top && parent) {
+        // a coarse grid: its levels shift .. L are the parent's levels 0 .. L - shift, the coarser ones doubled from
+        // them with this grid's own levels (the recurrence of build_first_integrals_top)
+        auto own = std::make_shared<std::vector<Matrix>>(static_cast<size_t>(L + 1));
+        const auto inherited = parent->get_first_integrals(M);
+        for (int32_t l = shift; l <= L; ++l)
+            (*own)[static_cast<size_t>(l)] = (*inherited)[static_cast<size_t>(l - shift)];
+        for (int32_t l = shift - 1; l >= 0; --l)
+            (*own)[static_cast<size_t>(l)] = first_integral_doubled(E(l + 1), (*own)[static_cast<size_t>(l + 1)], n,
+                                                                    std::ldexp(h, -(l + 1)));
+        psi1_top = own;
+        size_t add = 0;
+        for (const auto& m : *psi1_top) add += m.nbytes();
+        charge(static_cast<int64_t>(add));
+    }
     if (!psi1_top) {
         ensure_fine();
         psi1_top = std::make_shared<std::vector<Matrix>>(

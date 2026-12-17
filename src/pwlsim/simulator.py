@@ -842,12 +842,12 @@ class Simulator:
         label Result.events[...]['triggered'] records (= (_EV_NAMES[kind], _ev_elname(kind, element)))."""
         return EVENT_NAMES[kind], self._ev_elname(kind, element)
 
-    def _interval(self, a, d, t_a, z_a, t_b, Jz, rec, suppress=None):
+    def _interval(self, a, d, t_a, z_a, t_b, Jz, rec, suppress=None, base=None):
         rec = self._bind_recorder(rec)
         ops = IntervalOperations(self._Lb, self._chunk_P, self._chunk_limit, self._cons_bands,
                     self._violations, self._dtrack, self._ev_cap, self._hump, self._bisect)
         return propagate_interval(self.net.n, self.options, self.scales, self.interval_state,
-            self.instrument.stats, ops, a, d, t_a, z_a, t_b, Jz, rec, suppress)
+            self.instrument.stats, ops, a, d, t_a, z_a, t_b, Jz, rec, suppress, base)
 
     def _run_core(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, key_prev=None,
                   section=None, pending0=None, suppress0=None, nsec=1):

@@ -18,13 +18,14 @@ enum Id : int {
     PEAK_MESH, PEAK_ROOTS, PEAK_VALUES, OUTVAL_REFINE, RECORD_FINISH,
     RUN_CORE, RUN_CORE_RECORDED, ALG_BUILD, DYN_LOOKUP, SS_RECORD_RUN, SS_RESULT_BUILD, RES_TOTALS, RES_AUDIT,
     QROW_ROTATED, QROW_R2, QROW_R3, QROW_R4, QROW_R6, QROW_RBIG,
-    P_LIN, P_QUAD, P_QUADX, P_BASIS, P_QMEAN, P_OBASIS, P_QFLOW,
+    P_LIN, P_QUAD, P_QUADX, P_BASIS, P_QMEAN, P_OBASIS, P_QFLOW, P_MEAN,
     // propagate_interval: start-of-interval scan (full / certified) and its outcomes (counts only)
     PI_SCAN_FULL, PI_SCAN_CERT, SC_QUIET, SC_ROWS, SC_CROSS, SC_FALLBACK, SC_FB_DERIV, SC_FB_CROSS, SC_FB_ARM, SC_FB_DZERO, SC_NU, SC_NUD, SC_ZROWS, DYN_EIG, DYN_LEVELS, DYN_POWERS, DYN_BUILD, DYN_STRUCTURE, DYN_EXTENDED, DYN_PHYSICAL,
     PI_STEPS, PI_REM, PI_BISECT, EV_RESOLVE, EV_SETTLE, EV_BOOK, EV_PROJECT, PI_START, CFG_LOOKUP, ALG_LU, ALG_SOLVE, ALG_REDUCE, ALG_SSR, ALG_GUARD, SC_JET, SC_JET_FAIL, BI_JET, BI_JET_FAIL, SC_T_JET, SC_T_FINE, SC_T_COARSE, SC_T_HUMP, SC_KSUM,
     // periodic solve: the stability classification (border-log run, border probes) and the local Newton attempts
     SS_CLASSIFY, SS_BORDER_LOG, SS_BORDER_PROBE, SS_LOCAL, SS_BORDER_CANDS, SS_BORDER_EXPM, SS_BORDER_SEARCH,
     DYN_FINE, PI_NSTEPS, PI_CHUNKS, DYN_TIERS, DYN_STRIDE, PI_SPLIT_STEPS,
+    REC_PIECE, REC_SAMPLES, REC_EVENT,
     COUNT
 };
 
@@ -41,7 +42,7 @@ inline const char* name(int id) {
         "quad.rotated_moments", "quad.refine_ratio<1e2", "quad.refine_ratio<1e3", "quad.refine_ratio<1e4",
         "quad.refine_ratio<1e6", "quad.refine_ratio>=1e6",
         "piece.lin_many", "piece.quad_many", "piece.quad_many_indexed", "piece.basis_moments",
-        "piece.refined_mean(quad)", "piece.output_basis", "piece.qflow(quad)",
+        "piece.refined_mean(quad)", "piece.output_basis", "piece.qflow(quad)", "piece.first_moments",
         "interval.scan_full", "interval.scan_cert", "scan.cert_quiet", "scan.cert_rows", "scan.cert_cross",
         "scan.fallback", "scan.fallback_deriv", "scan.fallback_cross", "scan.fallback_arm", "scan.fallback_dzero", "scan.n_uncertain", "scan.n_uncertain_deriv", "scan.state_rows", "dyn.eig", "dyn.levels", "dyn.powers", "dyn.build", "dyn.structure", "dyn.extended", "dyn.physical",
         "interval.steps", "interval.remainder", "interval.bisect", "event.resolve", "event.settle", "event.book",
@@ -50,6 +51,7 @@ inline const char* name(int id) {
         "steady.classify", "steady.border_log_run", "steady.border_probe", "steady.local_newton",
         "steady.border_candidates", "steady.border_expm", "steady.border_max_search",
         "dyn.fine", "interval.base_steps", "interval.chunks", "dyn.tiers", "dyn.stride", "interval.split_steps",
+        "record.piece", "record.samples", "record.event",
     };
     return (id >= 0 && id < COUNT) ? names[id] : "?";
 }
