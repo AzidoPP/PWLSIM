@@ -93,9 +93,12 @@ def current_tunables():
 MACHINE_EPSILON = _EPS
 EVENT_NAMES = _EV_NAMES
 CIRCUIT_SCALE_FLOOR = _FLOOR
-# a mode that sets the base step counts as decayed once its part in every guard is below this fraction of the guard's
-# event tolerance (integrate.choose_stride; C++ config.hpp MODE_CONTENT_MARGIN)
+# the oscillatory modes that set the base step count as decayed once their parts in every guard sum to below this
+# fraction of the guard's event tolerance (integrate.choose_stride; C++ config.hpp MODE_CONTENT_MARGIN)
 MODE_CONTENT_MARGIN = 1e-3
+# rounding unit of the Schur form, its reordering and the mode coefficients, in units of n eps (config.decay_clusters;
+# C++ config.hpp MODE_ROUNDING_UNIT)
+MODE_ROUNDING_UNIT = 64.0
 FOURIER_RELATIVE_TOLERANCE = _FOURIER_RTOL
 SHOOTING_SCALE_FLOOR = _SHOOT_FLOOR
 UNARMED_THRESHOLD_FACTOR = _KTRIG

@@ -72,6 +72,18 @@ template <typename Int>
 using dtrsyl_fn_t = void (*)(const char*, const char*, const Int*, const Int*, const Int*, const double*, const Int*,
                              const double*, const Int*, double*, const Int*, double*, Int*, size_t, size_t);
 template <typename Int>
+using zgees_fn_t = void (*)(const char*, const char*, int64_t (*)(const std::complex<double>*), const Int*,
+                            std::complex<double>*, const Int*, Int*, std::complex<double>*, std::complex<double>*,
+                            const Int*, std::complex<double>*, const Int*, double*, int64_t*, Int*, size_t, size_t);
+template <typename Int>
+using ztrsen_fn_t = void (*)(const char*, const char*, const Int*, const Int*, std::complex<double>*, const Int*,
+                             std::complex<double>*, const Int*, std::complex<double>*, Int*, double*, double*,
+                             std::complex<double>*, const Int*, Int*, size_t, size_t);
+template <typename Int>
+using ztrsyl_fn_t = void (*)(const char*, const char*, const Int*, const Int*, const Int*, const std::complex<double>*,
+                             const Int*, const std::complex<double>*, const Int*, std::complex<double>*, const Int*,
+                             double*, Int*, size_t, size_t);
+template <typename Int>
 using zgetrf_fn_t = void (*)(const Int*, const Int*, std::complex<double>*, const Int*, Int*, Int*);
 template <typename Int>
 using zgetrs_fn_t = void (*)(const char*, const Int*, const Int*, const std::complex<double>*, const Int*,
@@ -153,10 +165,14 @@ bool BlasLapack::init_from_path(const char* dll_path, std::string& err_msg) {
             void* p_zgetrs = sym_fn("zgetrs");
             void* p_dgees  = sym_fn("dgees");
             void* p_dtrsyl = sym_fn("dtrsyl");
+            void* p_zgees  = sym_fn("zgees");
+            void* p_ztrsen = sym_fn("ztrsen");
+            void* p_ztrsyl = sym_fn("ztrsyl");
 
             if (p_ddot && p_dgemv && p_dgemm && p_dgetrf && p_dgetrs && p_dgecon &&
                 p_dgeqrf && p_dgeqp3 && p_dorgqr && p_dgesdd && p_dgeev && p_dgebal &&
-                p_dgelsd && p_dgelsy && p_dsyevd && p_zgetrf && p_zgetrs && p_dgees && p_dtrsyl) {
+                p_dgelsd && p_dgelsy && p_dsyevd && p_zgetrf && p_zgetrs && p_dgees && p_dtrsyl &&
+                p_zgees && p_ztrsen && p_ztrsyl) {
                 handle_ = lib;
                 ilp64_ = md.ilp64;
                 loaded_path_ = dll_path;
@@ -181,6 +197,9 @@ bool BlasLapack::init_from_path(const char* dll_path, std::string& err_msg) {
                 fn_zgetrs_ = p_zgetrs;
                 fn_dgees_ = p_dgees;
                 fn_dtrsyl_ = p_dtrsyl;
+                fn_zgees_ = p_zgees;
+                fn_ztrsen_ = p_ztrsen;
+                fn_ztrsyl_ = p_ztrsyl;
                 initialized_ = true;
                 return true;
             }
@@ -788,6 +807,86 @@ bool BlasLapack::sylvester(int32_t m, int32_t n, const double* colA, const doubl
     }
     int32_t isgn = -1, info = 0;
     reinterpret_cast<dtrsyl_fn_t<int32_t>>(fn_dtrsyl_)(&trans, &trans, &isgn, &m, &n, colA, &m, colB, &n, colC, &m,
+        &scale, &info, 1, 1);
+    return info >= 0;
+}
+
+namespace {
+int64_t select_none(const std::complex<double>*) { return 0; }
+}  // namespace
+
+bool BlasLapack::schur_complex(int32_t n, std::complex<double>* colA, std::complex<double>* colQ) const {
+    using cd = std::complex<double>;
+    if (n == 0) return true;
+    std::vector<cd> w(static_cast<size_t>(n));
+    std::vector<double> rwork(static_cast<size_t>(n));
+    std::vector<int64_t> bwork(static_cast<size_t>(n));    // LOGICAL of either integer width, not referenced
+    cd work_q(0.0, 0.0);
+    const char jobvs = 'V', sort = 'N';
+    if (ilp64_) {
+        int64_t n64 = n, sdim = 0, lwork = -1, info = 0;
+        auto f = reinterpret_cast<zgees_fn_t<int64_t>>(fn_zgees_);
+        f(&jobvs, &sort, select_none, &n64, colA, &n64, &sdim, w.data(), colQ, &n64, &work_q, &lwork, rwork.data(),
+          bwork.data(), &info, 1, 1);
+        if (info != 0) return false;
+        lwork = std::max<int64_t>(1, static_cast<int64_t>(work_q.real()));
+        std::vector<cd> work(static_cast<size_t>(lwork));
+        f(&jobvs, &sort, select_none, &n64, colA, &n64, &sdim, w.data(), colQ, &n64, work.data(), &lwork, rwork.data(),
+          bwork.data(), &info, 1, 1);
+        return info == 0;
+    }
+    int32_t sdim = 0, lwork = -1, info = 0;
+    auto f = reinterpret_cast<zgees_fn_t<int32_t>>(fn_zgees_);
+    f(&jobvs, &sort, select_none, &n, colA, &n, &sdim, w.data(), colQ, &n, &work_q, &lwork, rwork.data(), bwork.data(),
+      &info, 1, 1);
+    if (info != 0) return false;
+    lwork = std::max<int32_t>(1, static_cast<int32_t>(work_q.real()));
+    std::vector<cd> work(static_cast<size_t>(lwork));
+    f(&jobvs, &sort, select_none, &n, colA, &n, &sdim, w.data(), colQ, &n, work.data(), &lwork, rwork.data(),
+      bwork.data(), &info, 1, 1);
+    return info == 0;
+}
+
+bool BlasLapack::reorder_schur_complex(int32_t n, const std::vector<bool>& select, std::complex<double>* colT,
+                                       std::complex<double>* colQ, double& sep) const {
+    using cd = std::complex<double>;
+    sep = 0.0;
+    if (n == 0) return true;
+    int32_t m = 0;
+    for (int32_t i = 0; i < n; ++i) m += select[static_cast<size_t>(i)] ? 1 : 0;
+    const int32_t lw = std::max<int32_t>(1, 2 * m * (n - m));
+    std::vector<cd> w(static_cast<size_t>(n)), work(static_cast<size_t>(lw));
+    double s = 0.0;
+    const char job = 'V', compq = 'V';
+    if (ilp64_) {
+        std::vector<int64_t> sel(static_cast<size_t>(n));
+        for (int32_t i = 0; i < n; ++i) sel[static_cast<size_t>(i)] = select[static_cast<size_t>(i)] ? 1 : 0;
+        int64_t n64 = n, m64 = 0, lw64 = lw, info = 0;
+        reinterpret_cast<ztrsen_fn_t<int64_t>>(fn_ztrsen_)(&job, &compq, sel.data(), &n64, colT, &n64, colQ, &n64,
+            w.data(), &m64, &s, &sep, work.data(), &lw64, &info, 1, 1);
+        return info == 0;
+    }
+    std::vector<int32_t> sel(static_cast<size_t>(n));
+    for (int32_t i = 0; i < n; ++i) sel[static_cast<size_t>(i)] = select[static_cast<size_t>(i)] ? 1 : 0;
+    int32_t m32 = 0, lw32 = lw, info = 0;
+    reinterpret_cast<ztrsen_fn_t<int32_t>>(fn_ztrsen_)(&job, &compq, sel.data(), &n, colT, &n, colQ, &n, w.data(),
+        &m32, &s, &sep, work.data(), &lw32, &info, 1, 1);
+    return info == 0;
+}
+
+bool BlasLapack::sylvester_complex(int32_t m, int32_t n, const std::complex<double>* colA,
+                                   const std::complex<double>* colB, std::complex<double>* colC, double& scale) const {
+    scale = 1.0;
+    if (m == 0 || n == 0) return true;
+    const char trans = 'N';
+    if (ilp64_) {
+        int64_t isgn = -1, m64 = m, n64 = n, info = 0;
+        reinterpret_cast<ztrsyl_fn_t<int64_t>>(fn_ztrsyl_)(&trans, &trans, &isgn, &m64, &n64, colA, &m64, colB, &n64,
+            colC, &m64, &scale, &info, 1, 1);
+        return info >= 0;
+    }
+    int32_t isgn = -1, info = 0;
+    reinterpret_cast<ztrsyl_fn_t<int32_t>>(fn_ztrsyl_)(&trans, &trans, &isgn, &m, &n, colA, &m, colB, &n, colC, &m,
         &scale, &info, 1, 1);
     return info >= 0;
 }

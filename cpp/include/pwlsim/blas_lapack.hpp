@@ -90,6 +90,19 @@ public:
     // Sylvester equation (dtrsyl, quasi-triangular A m x m, B n x n, column-major): A X - X B = scale C, X over C
     bool sylvester(int32_t m, int32_t n, const double* colA, const double* colB, double* colC, double& scale) const;
 
+    // Complex Schur form (zgees, jobvs='V', sort='N'): colA (n x n, column-major) is overwritten by the upper triangular T,
+    // colQ receives the Schur vectors (column-major)
+    bool schur_complex(int32_t n, std::complex<double>* colA, std::complex<double>* colQ) const;
+
+    // Reordered complex Schur form (ztrsen, job='V', compq='V'): the eigenvalues T(i, i) with select[i] lead; sep: the
+    // estimate of sep(T11, T22); false on an error of the routine
+    bool reorder_schur_complex(int32_t n, const std::vector<bool>& select, std::complex<double>* colT,
+                               std::complex<double>* colQ, double& sep) const;
+
+    // Complex Sylvester equation (ztrsyl, upper triangular A m x m, B n x n, column-major): A X - X B = scale C, X over C
+    bool sylvester_complex(int32_t m, int32_t n, const std::complex<double>* colA, const std::complex<double>* colB,
+                           std::complex<double>* colC, double& scale) const;
+
     // Symmetric matrix eigendecomposition (dsyevd): A = Q * diag(w) * Q^T (ascending eigenvalues)
     bool sym_eigh(const Matrix& A, std::vector<double>& w_out, Matrix& Q_out) const;
 
@@ -134,6 +147,9 @@ private:
     void* fn_zgetrs_ = nullptr;
     void* fn_dgees_ = nullptr;
     void* fn_dtrsyl_ = nullptr;
+    void* fn_zgees_ = nullptr;
+    void* fn_ztrsen_ = nullptr;
+    void* fn_ztrsyl_ = nullptr;
 };
 
 // Layout conversion helpers

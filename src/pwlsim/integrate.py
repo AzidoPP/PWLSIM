@@ -464,28 +464,88 @@ def point_arming(kinds, g, tolerance, scale, derivatives, z):
     return armed
 
 
-def choose_stride(tiers, a, h0, levels, z, floor, relative_part, span):
-    """The grid of an interval of length span from state z in configuration a (base step h0, levels L of its
-    propagator): (s, j, error), the base grid for s and the grid of 2^j base steps (table error per step `error`) after
-    it; j = 0: the base grid throughout (C++ choose_stride).  A mode of tiers (ConfigurationCache.step_tiers) counts as
-    decayed from the time its part in every guard is below MODE_CONTENT_MARGIN times that guard's event tolerance at z:
-    |part_i(t)| <= gain_i (|l^T z| + accuracy |l|^T |z|) e^{-sigma t}.  The grid with the fewest steps is taken (a later
-    start costs one dyadic start scan, L levels).  floor: the absolute floors of the guards' tolerances; relative_part
-    False: the floors only (a run that tracks near-ideal diodes narrows their tolerances to the diode knee)."""
+def guard_tolerances(scales, knees, a, S):
+    """The event tolerances of configuration a's guards from their summed absolute terms S: (floor, knees, tolerance)
+    with the absolute floors, the near-ideal knees (knees(a) while the run tracks near-ideal diodes, else None) and
+    event_tolerance of them -- the one definition of the event search of an interval (propagate_interval) and of its
+    grid (choose_stride) (C++ guard_tolerances)."""
+    floor = (CIRCUIT_SCALE_FLOOR * scales.viq[a.ev_sk]) if scales.viq is not None else np.zeros(a.Cev.shape[0])
+    cap = knees(a) if scales.diode_maximum is not None else None
+    return floor, cap, event_tolerance(S, floor, cap)
+
+
+def tier_content(tiers, k, z):
+    """the bound at time 0 of tier k's part in every guard from state z = [x; u] (ConfigurationCache.step_tiers):
+    gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2) (C++ tier_content)"""
+    n = len(tiers['dinv'])
+    coefficient = (float(np.linalg.norm(tiers['l'][k] @ z)) + tiers['rounding'] * float(tiers['labs'][k] @ np.abs(z)) +
+                   tiers['wx'][k] * float(np.linalg.norm(tiers['dinv'] * z[:n])) +
+                   tiers['wu'][k] * float(np.linalg.norm(z[n:])))
+    return tiers['gain'][k] * coefficient
+
+
+def _log_partial_exp(m, x):
+    """log sum_{k<m} x^k / k! (x >= 0)"""
+    if x <= 0.0 or m <= 1:
+        return 0.0
+    terms = [k * math.log(x) - math.lgamma(k + 1) for k in range(m)]
+    top = max(terms)
+    return top + math.log(sum(math.exp(t - top) for t in terms))
+
+
+def decay_time(q, sigma, nu, m):
+    """The first time s >= 0 from which q e^{-sigma t} sum_{k<m} (nu t)^k / k! <= 1 for all t >= s (C++ decay_time).
+    Every term e^{-sigma t} t^k decreases for t >= k / sigma, so the bound decreases from t_m = (m - 1) / sigma: above 1
+    there, s is its crossing (bisection, the upper end); else s = 0 if the sum of the terms' maxima over [0, t_m]
+    (term k at k / sigma) keeps it within 1, t_m otherwise."""
+    if not q > 0.0:
+        return 0.0
+    if math.isinf(q):
+        return math.inf
+    lq = math.log(q)
+    if m <= 1 or nu <= 0.0:
+        return lq / sigma if lq > 0.0 else 0.0
+
+    def g(t):
+        return lq - sigma * t + _log_partial_exp(m, nu * t)
+    tm = (m - 1) / sigma
+    if g(tm) <= 0.0:
+        peaks = [k * math.log(nu * k / sigma) - k - math.lgamma(k + 1) if k else 0.0 for k in range(m)]
+        top = max(peaks)
+        return 0.0 if lq + top + math.log(sum(math.exp(p - top) for p in peaks)) <= 0.0 else tm
+    lo, hi = tm, tm + max(lq, 1.0) / sigma
+    while g(hi) > 0.0:
+        lo, hi = hi, 2.0 * hi
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if g(mid) > 0.0:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def choose_stride(tiers, h0, levels, z, tolerance, span):
+    """The grid of an interval of length span from state z (base step h0, levels L of its propagator; tolerance: the
+    guards' event tolerances at z, guard_tolerances): (s, j, error), the base grid for s and the grid of 2^j base steps
+    (table error per step `error`) after it; j = 0: the base grid throughout (C++ choose_stride).  The K tiers of
+    ConfigurationCache.step_tiers count as decayed from the time each one's part in every guard is below
+    MODE_CONTENT_MARGIN / K times that guard's event tolerance at z (their sum below MODE_CONTENT_MARGIN times it):
+    |part_i(t)| <= tier_content_i e^{-sigma t} sum_{k<m} (nu t)^k / k! (decay_time).  The grid with the fewest steps
+    is taken (a later start costs one dyadic start scan, L levels)."""
     if tiers is None or not span > 2.0 * h0:
         return 0.0, 0, 0.0
-    za = np.abs(z)
-    tau = MODE_CONTENT_MARGIN * ((EVENT_RELATIVE_TOLERANCE * (a.Cabs @ za) if relative_part else 0.0) + floor)
+    K = len(tiers['rate'])
+    tau = (MODE_CONTENT_MARGIN / K) * tolerance
     best = span / h0
     out = (0.0, 0, 0.0)
     S = 0.0
-    for k in range(len(tiers['rate'])):
-        coefficient = abs(tiers['l'][k] @ z) + tiers['accuracy'][k] * (tiers['labs'][k] @ za)
-        part = tiers['gain'][k] * coefficient
+    for k in range(K):
+        part = tier_content(tiers, k, z)
         q = 0.0
         for i in np.flatnonzero(part > 0.0):
             q = max(q, part[i] / tau[i]) if tau[i] > 0.0 else math.inf
-        s = math.log(q) / tiers['rate'][k] if q > 1.0 else 0.0
+        s = decay_time(q, tiers['rate'][k], tiers['nu'][k], int(tiers['size'][k]))
         S = max(S, s)
         if not S < span:
             break
@@ -561,18 +621,15 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         CevT = Cev.T
         CabsT = Cabs.T
         CevMT = derivatives.T
-        tolc = (CIRCUIT_SCALE_FLOOR * scales.viq[scale_kinds]) if scales.viq is not None \
-            else np.zeros(nev)
         g = trajectory.observe(trajectory.opening)[0] if trajectory is not None else Cev @ z_a
         # current scale of the near-ideal diodes: on-state currents at the standard grid
         # points (a conduction of at least one step h; turn-on cascades within a step keep the
         # classic tolerances)
         dtr = scales.diode_maximum is not None and len(current_rows) > 0
-        evcap = ops.knees(a) if scales.diode_maximum is not None else None
-        interval_state.event_cap = evcap
         S0_ = (trajectory.flow.guard_abs @ np.abs(trajectory.opening[0]) if trajectory is not None
                else Cabs @ np.abs(z_a))
-        t0_ = event_tolerance(S0_, tolc, evcap)
+        tolc, evcap, t0_ = guard_tolerances(scales, ops.knees, a, S0_)
+        interval_state.event_cap = evcap
         armed = point_arming(kinds, g, t0_, S0_, derivatives, z_a)
         if carried is not None and len(carried) == nev:
             # A re-anchor of a smooth source does not re-decide the diode

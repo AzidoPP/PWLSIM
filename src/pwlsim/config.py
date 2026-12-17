@@ -3,7 +3,7 @@ from .constants import (EV_DON, EV_QOFF, EV_DOFF, EV_IRR, EV_CQUP, EV_CQDN, EV_T
 import collections
 import math
 import numpy as np
-from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSILON, PAIR_UNIT
+from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSILON, PAIR_UNIT, MODE_ROUNDING_UNIT
 from .errors import SingularConfigError
 from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
 from .kernels import (
@@ -213,26 +213,53 @@ def _base_step(A, n, h_base, n_osc):
     return h, rho
 
 
-def mode_vectors(A, lam):
-    """Right and left eigenvectors (v, u) of A for its computed eigenvalue lam by inverse iteration: two solves each
-    with the LU of A - lam I (partial pivoting; a zero pivot replaced by eps max |A - lam I|), A v = lam v,
-    u^H A = lam u^H, |v|_2 = |u|_2 = 1 (C++ config.cpp mode_vectors)."""
+def decay_clusters(A, h_base, n_osc):
+    """The clusters of the oscillatory modes that set the base step of state matrix A (C++ config.cpp decay_clusters),
+    on the complex Schur form A_b = Q T Q^H of the balanced matrix A_b = D^-1 A D (zgees): every eigenvalue lambda
+    with Im > 0, step pi / (n_osc Im lambda) below h_base and -Re lambda times that step below 30 (base_step) starts,
+    fastest first, a cluster unless an earlier one holds it.  A cluster is the set of eigenvalues (Im > 0) whose
+    invariant subspace is separated from the rest of the spectrum at the arithmetic's resolution: ztrsen's estimate
+    sep of sep(T11, T22) above unit ||T||_F (unit = MODE_ROUNDING_UNIT n eps; the subspace's angle error is about
+    unit ||T||_F / sep, LAPACK Users' Guide 4.8); while it is not, the eigenvalue (Im > 0, in no cluster) nearest to
+    the cluster joins it (equal eigenvalues, a pair closer than the rounding).
+    Returns (T, Q, D, tnorm, unit, clusters), clusters a list of (step, members, ts, qs, sep): ts, qs the Schur form
+    with the members leading; sep 0 for a cluster that is not separated (no eigenvalue left to join)."""
     import scipy.linalg
+    import scipy.linalg.lapack as lapack
     n = A.shape[0]
-    B = A - lam * np.eye(n)
-    lu, piv = scipy.linalg.lu_factor(B, check_finite=False)
-    floor = MACHINE_EPSILON * max(np.abs(B).max(), np.finfo(float).tiny)
-    diag = np.abs(np.diagonal(lu))
-    for k in np.flatnonzero(diag < floor):
-        lu[k, k] = floor
-    v = np.ones(n, dtype=complex)
-    u = np.ones(n, dtype=complex)
-    for _ in range(2):
-        v = scipy.linalg.lu_solve((lu, piv), v, check_finite=False)
-        v /= np.linalg.norm(v)
-        u = scipy.linalg.lu_solve((lu, piv), u, trans=2, check_finite=False)
-        u /= np.linalg.norm(u)
-    return v, u
+    balanced, (scale, _) = scipy.linalg.matrix_balance(A, permute=False, separate=True)
+    T, Q = scipy.linalg.schur(balanced.astype(complex), output='complex')
+    w = np.diag(T)
+    tnorm = float(np.linalg.norm(T))
+    unit = MODE_ROUNDING_UNIT * n * MACHINE_EPSILON
+    upper = [i for i in range(n) if w[i].imag > 0.0]
+    resolved = []
+    for i in upper:
+        hc = math.pi / (n_osc * w[i].imag)
+        if -w[i].real * hc < 30.0 and hc < h_base:
+            resolved.append((hc, i))
+    resolved.sort()
+    assigned = set()
+    clusters = []
+    for hc, i in resolved:
+        if i in assigned:
+            continue
+        members = [i]
+        while True:
+            select = np.zeros(n, dtype=np.int32)
+            select[members] = 1
+            m = len(members)
+            ts, qs, _, _, _, sep, info = lapack.ztrsen(select, T, Q, job='V', lwork=max(1, 2 * m * (n - m)))
+            if info == 0 and sep > unit * tnorm:
+                break
+            rest = [j for j in upper if j not in assigned and j not in members]
+            if not rest:
+                sep = 0.0
+                break
+            members.append(min(rest, key=lambda j: min(abs(w[j] - w[c]) for c in members)))
+        assigned.update(members)
+        clusters.append((hc, members, ts, qs, float(sep)))
+    return T, Q, scale, tnorm, unit, clusters
 
 
 _DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1', 'pst')
@@ -842,17 +869,33 @@ class ConfigurationCache:
 
     def step_tiers(self, a, d0):
         """The decay tiers of configuration a's base step (propagator d0; C++ ConfigurationCache::step_tiers): the
-        oscillatory modes that set the base step (_base_step), fastest first, as a dict of arrays
-          rate      sigma_j = -Re lambda_j > 0
-          accuracy  relative accuracy of the computed coefficient, 64 n eps kappa_j
-          l         K x N complex: the mode's coefficient l_j^T z over z = [x; u] (l^T x + l^T B u / lambda,
-                    u^H v = 1, |v|_2 = 1)
-          gain      K x n_ev: 2 |Cev_x v_j| (a conjugate pair's amplitude in each guard)
-          stride    K: j of the grid of 2^j base steps once modes 0..k decayed (0: none), the largest at or below
-                    the next mode's step and h_base where the configuration's arithmetic criterion (arithmetic) still
-                    gives binary64 tables
+        clusters of the oscillatory modes that set the base step (decay_clusters), fastest first, up to the first that
+        does not decay or is not separated.  Tier k, cluster C of m eigenvalues with Schur form T11 (m x m, upper
+        triangular, its members), T = [[T11, T12], [0, T22]], R from T11 R - R T22 = T12 (ztrsyl), left map
+        W = [I R] Q^H D^-1: the cluster's part of the state's deviation from its constant-input equilibrium is
+        w = W x + T11^-1 W B u = l z, and its part in guard i at time t is 2 Re(c_i^T D Q1 e^{T11 t} w) (the conjugate
+        cluster), so with T11 = diag + N, alpha = max Re lambda over C, nu = ||N||_F (|e^{T11 t}| <= e^{alpha t}
+        e^{|N| t} componentwise, |N|^m = 0):
+          |part_i(t)| <= gain_i |w|_2 e^{-sigma t} sum_{k<m} (nu t)^k / k!.
+        As a dict:
+          rate      K: sigma = -alpha > 0
+          size      K: m
+          nu        K: ||N||_F (0 for m = 1)
+          accuracy  K: the relative (normwise) accuracy of the cluster's computed subspace and left map,
+                    unit + eps ||T||_F / sep (LAPACK Users' Guide 4.8: the angle error EPSMCH ABNRM / SEP)
+          rounding  unit: the rounding of the products l z (componentwise)
+          l         list of K arrays m x N complex: w = l z
+          labs      K x N: the column 2-norms of l
+          wx, wu    K: accuracy ||[I R] Q^H||_F and that times ||T11^-1||_F ||D^-1 B||_F: the error of l z is at most
+                    rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 (dinv: D^-1)
+          gain      K x n_ev: 2 (|Q1^T D c_i|_2 + accuracy |D c_i|_2)
+          stride    K: j of the grid of 2^j base steps once tiers 0..k decayed (0: none), the largest at or below
+                    the next cluster's step and h_base where the configuration's arithmetic criterion (arithmetic)
+                    still gives binary64 tables
           error     K: the table error per step of that grid
-        None: no tier (no binary64 stepping, no resolved mode, or the fastest does not decay).  Kept with a."""
+          eigenvalues  list of K arrays: the cluster's eigenvalues
+        None: no tier (no binary64 stepping, no resolved mode, or the fastest cluster does not decay or is not
+        separated).  Kept with a."""
         cached = getattr(a, 'tiers', None)
         if cached is not None and cached[0] == d0.h and cached[1] == d0.built_for:
             return cached[2]
@@ -863,19 +906,12 @@ class ConfigurationCache:
         if getattr(d0, 'precise', None) is None and getattr(d0, 'physical', None) is None and n and nev:
             h_base, n_osc, _, _ = self.propagation_parameters()
             try:
-                lam = np.linalg.eigvals(a.A)
-            except np.linalg.LinAlgError:
-                lam = np.zeros(0)
-            modes = []
-            for i, lm in enumerate(lam):
-                if lm.imag <= 0.0:
-                    continue
-                hc = math.pi / (n_osc * lm.imag)
-                if -lm.real * hc < 30.0 and hc < h_base:
-                    modes.append((hc, -lm.real, i))
-            modes.sort(key=lambda m: m[0])
+                T, Q, scale, tnorm, unit, clusters = decay_clusters(a.A, h_base, n_osc)
+            except (np.linalg.LinAlgError, ValueError):
+                clusters = []
             K = 0
-            while K < len(modes) and modes[K][1] > 0.0:
+            while K < len(clusters) and clusters[K][4] > 0.0 and \
+                    min(-T[i, i].real for i in clusters[K][1]) > 0.0:
                 K += 1
             if K:
                 tried = {}
@@ -906,16 +942,25 @@ class ConfigurationCache:
                     return ok
 
                 import scipy.linalg
-                balanced, (scale, _) = scipy.linalg.matrix_balance(a.A, permute=False, separate=True)
+                import scipy.linalg.lapack as lapack
                 rate = np.empty(K)
+                size = np.zeros(K, dtype=int)
+                nu = np.zeros(K)
                 accuracy = np.empty(K)
                 stride = np.zeros(K, dtype=int)
                 error = np.zeros(K)
-                l_rows = np.zeros((K, N), dtype=complex)
+                l_list = []
+                lam_list = []
+                labs = np.zeros((K, N))
                 gain = np.zeros((K, nev))
+                B = a.M[:n, n:]
+                bnorm = float(np.linalg.norm(B / scale[:, None]))     # ||D^-1 B||_F
+                Cd = a.Cev[:, :n] * scale[None, :]          # c_i^T D
+                wx = np.zeros(K)
+                wu = np.zeros(K)
                 for k in range(K):
-                    hc, sigma, i = modes[k]
-                    step = h_base if k + 1 >= len(modes) else min(h_base, modes[k + 1][0])
+                    hc, members, ts, qs, sep = clusters[k]
+                    step = h_base if k + 1 >= len(clusters) else min(h_base, clusters[k + 1][0])
                     j = 0
                     while j < 62 and math.ldexp(d0.h, j + 1) <= step:
                         j += 1
@@ -936,17 +981,34 @@ class ConfigurationCache:
                             j -= 1
                     stride[k] = j
                     error[k] = tried[j][1] if j else 0.0
-                    rate[k] = sigma
-                    v, u = mode_vectors(balanced, lam[i])
-                    v, u = v * scale, u / scale           # the balanced matrix's vectors: v = T v_b, u = T^-1 u_b
-                    s = np.vdot(u, v)                       # u^H v
-                    lx = np.conj(u) / s
-                    l_rows[k, :n] = lx
-                    l_rows[k, n:] = (lx @ a.M[:n, n:]) / lam[i]
-                    accuracy[k] = 64.0 * n * MACHINE_EPSILON
-                    gain[k] = 2.0 * np.abs(a.Cev[:, :n] @ v)
-                tiers = dict(rate=rate, accuracy=accuracy, l=l_rows, labs=np.abs(l_rows), gain=gain, stride=stride,
-                             error=error)
+                    m = len(members)
+                    T11 = ts[:m, :m]
+                    R, rscale, _ = lapack.ztrsyl(T11, ts[m:, m:], ts[:m, m:], isgn=-1)
+                    R = R / rscale
+                    QH = qs.conj().T
+                    Wb = QH[:m] + R @ QH[m:]                     # [I R] Q^H
+                    W = Wb / scale[None, :]                      # [I R] Q^H D^-1
+                    l = np.empty((m, N), dtype=complex)
+                    l[:, :n] = W
+                    l[:, n:] = scipy.linalg.solve_triangular(T11, W @ B, check_finite=False)
+                    l_list.append(l)
+                    lam_list.append(np.diag(T11).copy())
+                    labs[k] = np.linalg.norm(l, axis=0)
+                    rate[k] = min(-ts[i, i].real for i in range(m))
+                    size[k] = m
+                    nu[k] = float(np.linalg.norm(np.triu(T11, 1)))
+                    accuracy[k] = unit + MACHINE_EPSILON * tnorm / sep
+                    # the normwise error of the computed left map: accuracy ||[I R] Q^H||, on D^-1 x and through
+                    # T11^-1 on D^-1 B u
+                    wb = float(np.linalg.norm(Wb))
+                    T11inv = scipy.linalg.solve_triangular(T11, np.eye(m), check_finite=False)
+                    wx[k] = accuracy[k] * wb
+                    wu[k] = accuracy[k] * wb * float(np.linalg.norm(T11inv)) * bnorm
+                    # the guard rows on the cluster's subspace, its angle error included (the same accuracy)
+                    gain[k] = 2.0 * (np.linalg.norm(Cd @ qs[:, :m], axis=1) + accuracy[k] * np.linalg.norm(Cd, axis=1))
+                tiers = dict(rate=rate, size=size, nu=nu, accuracy=accuracy, rounding=unit, l=l_list, labs=labs,
+                             wx=wx, wu=wu, dinv=1.0 / scale, gain=gain, stride=stride, error=error,
+                             eigenvalues=lam_list)
         a.tiers = (d0.h, d0.built_for, tiers)
         return tiers
 

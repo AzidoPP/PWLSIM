@@ -804,38 +804,112 @@ static int certify_scan(const Alg& a, const Dyn& d, int32_t n, int32_t N, int32_
     return (k_cross >= 0) ? SCAN_CROSS : SCAN_QUIET;
 }
 
-// The grid of an interval of length D from state z in configuration a (base propagator d0): (s, j), the interval steps
-// on the base grid for s and on the grid of 2^j base steps (Dyn::stride) after it; j = 0: the base grid throughout.
-// A mode that sets the base step counts as decayed from the time its part in every guard is below MODE_CONTENT_MARGIN
-// times that guard's event tolerance at z: |part_i(t)| <= gain_i (|l^T z| + accuracy |l|^T |z|) e^{-sigma t} (python:
-// integrate.choose_stride).  The grid that needs the fewest steps is taken (a later start costs one dyadic start scan,
-// L levels).  floor: the absolute floors of the guards' tolerances; relative_part false: the floors only (a run that
-// tracks near-ideal diodes narrows their tolerances to the diode knee).
+// The event tolerances of configuration a's guards from their summed absolute terms S: the absolute floors, the
+// near-ideal knees (while the run tracks near-ideal diodes; the return value says whether there are any) and the
+// tolerance -- the one definition of the event search of an interval (propagate_interval) and of its grid
+// (choose_stride) (python: integrate.guard_tolerances).
+static bool guard_tolerances(const StateScales& scales, const Alg& a, const double* S, std::vector<double>& floor,
+                             std::vector<double>& knees, double* tolerance) {
+    const int32_t nev = a.Cev.rows;
+    floor.resize(static_cast<size_t>(nev));
+    for (int32_t i = 0; i < nev; ++i)
+        floor[static_cast<size_t>(i)] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[a.ev_sk[i]] : 0.0;
+    const bool has_knees = scales.track_diode && build_event_knees(&scales.diode_maximum, a, knees);
+    compute_event_tolerance(nev, S, floor.data(), has_knees ? knees.data() : nullptr, tolerance);
+    return has_knees;
+}
+
+// log sum_{q<m} x^q / q! (x >= 0)
+static double log_partial_exp(int32_t m, double x) {
+    if (!(x > 0.0) || m <= 1) return 0.0;
+    double top = -INF;
+    std::vector<double> terms(static_cast<size_t>(m));
+    for (int32_t q = 0; q < m; ++q) {
+        terms[static_cast<size_t>(q)] = q * std::log(x) - std::lgamma(q + 1.0);
+        top = std::max(top, terms[static_cast<size_t>(q)]);
+    }
+    double s = 0.0;
+    for (double v : terms) s += std::exp(v - top);
+    return top + std::log(s);
+}
+
+// The first time s >= 0 from which q e^{-sigma t} sum_{k<m} (nu t)^k / k! <= 1 for all t >= s (python:
+// integrate.decay_time).  Every term e^{-sigma t} t^k decreases for t >= k / sigma, so the bound decreases from
+// t_m = (m - 1) / sigma: above 1 there, s is its crossing (bisection, the upper end); else s = 0 if the sum of the
+// terms' maxima over [0, t_m] (term k at k / sigma) keeps it within 1, t_m otherwise.
+static double decay_time(double q, double sigma, double nu, int32_t m) {
+    if (!(q > 0.0)) return 0.0;
+    if (std::isinf(q)) return INF;
+    const double lq = std::log(q);
+    if (m <= 1 || !(nu > 0.0)) return lq > 0.0 ? lq / sigma : 0.0;
+    auto g = [&](double t) { return lq - sigma * t + log_partial_exp(m, nu * t); };
+    const double tm = (m - 1) / sigma;
+    if (g(tm) <= 0.0) {
+        double top = 0.0;
+        std::vector<double> peaks(static_cast<size_t>(m), 0.0);
+        for (int32_t k = 1; k < m; ++k) {
+            peaks[static_cast<size_t>(k)] = k * std::log(nu * k / sigma) - k - std::lgamma(k + 1.0);
+            top = std::max(top, peaks[static_cast<size_t>(k)]);
+        }
+        double s = 0.0;
+        for (double v : peaks) s += std::exp(v - top);
+        return (lq + top + std::log(s) <= 0.0) ? 0.0 : tm;
+    }
+    double lo = tm, hi = tm + std::max(lq, 1.0) / sigma;
+    while (g(hi) > 0.0) {
+        lo = hi;
+        hi = 2.0 * hi;
+    }
+    for (int32_t it = 0; it < 60; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (g(mid) > 0.0) lo = mid;
+        else hi = mid;
+    }
+    return hi;
+}
+
+// The grid of an interval of length D from state z (base propagator d0; tolerance: the guards' event tolerances at z,
+// guard_tolerances): (s, j, error), the base grid for s and the grid of 2^j base steps (Dyn::stride) after it; j = 0:
+// the base grid throughout.  The K tiers of ConfigurationCache::step_tiers count as decayed from the time each one's
+// part in every guard is below MODE_CONTENT_MARGIN / K times that guard's event tolerance at z (their sum below
+// MODE_CONTENT_MARGIN times it): |part_i(t)| <= gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2)
+// e^{-sigma t} sum_{k<m} (nu t)^k / k! (decay_time).  The grid that needs the fewest steps is taken (a later start costs one dyadic start scan, L
+// levels) (python: integrate.choose_stride).
 static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, const Alg& a, const Dyn& d0, const double* z,
-                                                const double* floor, bool relative_part, double D) {
+                                                         const double* tolerance, double D) {
     if (tt.K == 0 || !(D > 2.0 * d0.h)) return {0.0, 0, 0.0};
     const int32_t N = a.Cev.cols;
     const int32_t nev = a.Cev.rows;
-    std::vector<double> tau(static_cast<size_t>(nev)), za(static_cast<size_t>(N));
+    std::vector<double> za(static_cast<size_t>(N));
     for (int32_t c = 0; c < N; ++c) za[static_cast<size_t>(c)] = std::abs(z[c]);
-    for (int32_t i = 0; i < nev; ++i)
-        tau[static_cast<size_t>(i)] =
-            MODE_CONTENT_MARGIN * ((relative_part ? EVENT_RELATIVE_TOLERANCE * dot_n(N, a.Cabs.row(i), za.data()) : 0.0) +
-                                   floor[i]);
+    const double share = MODE_CONTENT_MARGIN / tt.K;
+    const int32_t n = static_cast<int32_t>(tt.dinv.size());
+    double xnorm = 0.0, unorm = 0.0;   // |D^-1 x|_2, |u|_2
+    for (int32_t c = 0; c < n; ++c) xnorm += (z[c] * tt.dinv[static_cast<size_t>(c)]) * (z[c] * tt.dinv[static_cast<size_t>(c)]);
+    for (int32_t c = n; c < N; ++c) unorm += z[c] * z[c];
+    xnorm = std::sqrt(xnorm);
+    unorm = std::sqrt(unorm);
     double best = D / d0.h;
     std::tuple<double, int32_t, double> out{0.0, 0, 0.0};
     double S = 0.0;
     for (int32_t k = 0; k < tt.K; ++k) {
-        const double coefficient = std::hypot(dot_n(N, tt.lre.row(k), z), dot_n(N, tt.lim.row(k), z)) +
-                                   tt.accuracy[static_cast<size_t>(k)] * dot_n(N, tt.labs.row(k), za.data());
+        double w2 = 0.0;
+        for (int32_t r = tt.first[static_cast<size_t>(k)]; r < tt.first[static_cast<size_t>(k) + 1]; ++r) {
+            const double re = dot_n(N, tt.lre.row(r), z), im = dot_n(N, tt.lim.row(r), z);
+            w2 += re * re + im * im;
+        }
+        const double coefficient = std::sqrt(w2) + tt.rounding * dot_n(N, tt.labs.row(k), za.data()) +
+                                   tt.wx[static_cast<size_t>(k)] * xnorm + tt.wu[static_cast<size_t>(k)] * unorm;
         double q = 0.0;
         const double* g = tt.gain.row(k);
         for (int32_t i = 0; i < nev; ++i) {
             const double part = g[i] * coefficient;
             if (part <= 0.0) continue;
-            q = (tau[static_cast<size_t>(i)] > 0.0) ? std::max(q, part / tau[static_cast<size_t>(i)]) : INF;
+            const double tau = share * tolerance[i];
+            q = (tau > 0.0) ? std::max(q, part / tau) : INF;
         }
-        const double s = (q > 1.0) ? std::log(q) / tt.rate[static_cast<size_t>(k)] : 0.0;
+        const double s = decay_time(q, tt.rate[static_cast<size_t>(k)], tt.nu[static_cast<size_t>(k)],
+                                    tt.size[static_cast<size_t>(k)]);
         S = std::max(S, s);
         if (!(S < D)) break;
         const int32_t j = tt.stride[static_cast<size_t>(k)];
@@ -941,11 +1015,6 @@ static std::pair<double, bool> propagate_interval(
     }
 
     if (nev > 0) {
-        ws.tolc.resize(nev);
-        for (int32_t i = 0; i < nev; ++i) {
-            ws.tolc[i] = scales.has_viq ? (CIRCUIT_SCALE_FLOOR * scales.viq[a.ev_sk[i]]) : 0.0;
-        }
-
         std::vector<double>& g0 = ws.pi_g0;
         std::vector<double>& S0 = ws.pi_S0;
         std::vector<double>& t0_ = ws.pi_t0;
@@ -954,19 +1023,7 @@ static std::pair<double, bool> propagate_interval(
         for (int32_t i = 0; i < nev; ++i) S0[i] = abs_dot_n(N, a.Cabs.row(i), z_a.data());
 
         bool dtr = scales.track_diode && !a.ev_irows.empty();
-        bool has_evcap = false;
-        if (scales.track_diode) {
-            has_evcap = build_event_knees(&scales.diode_maximum, a, ws.evcap);
-            if (has_evcap) {
-                interval_state.event_cap = ws.evcap;
-                interval_state.has_event_cap = true;
-            } else {
-                interval_state.has_event_cap = false;
-            }
-        } else {
-            interval_state.has_event_cap = false;
-        }
-        const double* cap_ptr = has_evcap ? ws.evcap.data() : nullptr;
+
 
         const PreciseFlow* precise_flow = nullptr;
         PairState precise_origin, precise_opening;
@@ -979,7 +1036,11 @@ static std::pair<double, bool> propagate_interval(
             precise_flow->project(precise_opening);
             precise_flow->observe(precise_opening, g0.data(), nullptr, S0.data());
         }
-        compute_event_tolerance(nev, S0.data(), ws.tolc.data(), cap_ptr, t0_.data());
+        // the guards' tolerances at the start (one definition with the interval's grid: guard_tolerances)
+        const bool has_evcap = guard_tolerances(scales, a, S0.data(), ws.tolc, ws.evcap, t0_.data());
+        interval_state.has_event_cap = has_evcap;
+        if (has_evcap) interval_state.event_cap = ws.evcap;
+        const double* cap_ptr = has_evcap ? ws.evcap.data() : nullptr;
         ws.armed.resize(nev);
         eval_point_arming(a, g0.data(), t0_.data(), S0.data(), z_a.data(), ws.armed.data());
         if (has_carried && static_cast<int32_t>(carried.size()) == nev) {
@@ -3800,12 +3861,13 @@ RunOutput run_core(
         if (!rec && !d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h) {
             const StepTiers& tt = cache.step_tiers(*a, *d);
             if (tt.K > 0) {
-                std::vector<double> fl(static_cast<size_t>(a->Cev.rows));
-                for (int32_t i = 0; i < a->Cev.rows; ++i)
-                    fl[static_cast<size_t>(i)] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[a->ev_sk[i]] : 0.0;
-                const auto [s_split, j, table_error] =
-                    choose_stride(tt, *a, *d, z.data(), fl.data(), !scales.track_diode, t_stop - t);
+                const int32_t nev_a = a->Cev.rows;
+                std::vector<double> Sz(static_cast<size_t>(nev_a)), fl, kn, tol(static_cast<size_t>(nev_a));
+                for (int32_t i = 0; i < nev_a; ++i) Sz[static_cast<size_t>(i)] = abs_dot_n(N, a->Cabs.row(i), z.data());
+                guard_tolerances(scales, *a, Sz.data(), fl, kn, tol.data());
+                const auto [s_split, j, table_error] = choose_stride(tt, *a, *d, z.data(), tol.data(), t_stop - t);
                 if (j > 0) {
+                    if (s_split > 0.0) timers::count(timers::PI_SPLIT_STEPS, std::llround(s_split / d->h));
                     auto coarse = d->stride(j, table_error);
                     stiff = std::max(stiff, coarse->error);
                     if (s_split > 0.0) {

@@ -195,24 +195,37 @@ struct Dyn {
     mutable std::vector<std::shared_ptr<const Dyn>> strides;
 };
 
-// The decay tiers of a configuration's base step (ConfigurationCache::step_tiers): the oscillatory modes that limit
-// its base step (ConfigurationCache::base_step), fastest first, each with its decay rate, its left eigenvector over
-// z = [x; u] (u^H v = 1, |v|_2 = 1, the input part from z' = M z: c = l^T x + l^T B u / lambda is the mode's coefficient)
-// and its amplitude in each guard row (2 |Cev_x v|, a conjugate pair).  stride[k]: the coarse grid 2^stride[k] base
-// steps once modes 0..k have decayed (0: no coarser grid).  Empty for a configuration that is not stepped in binary64
-// or whose fastest mode does not decay.
+// The decay tiers of a configuration's base step (ConfigurationCache::step_tiers; python: config.step_tiers): the
+// clusters of the oscillatory modes that limit its base step (decay_clusters: invariant subspaces of the complex Schur
+// form of the balanced state matrix, separated from the rest of the spectrum), fastest first.  Tier k, a cluster of m
+// eigenvalues: its part of the state's deviation from the constant-input equilibrium w = l z (m x N), its part in
+// guard i at time t bounded by gain_i |w|_2 e^{-rate t} sum_{q<m} (nu t)^q / q!.  stride[k]: the coarse grid
+// 2^stride[k] base steps once tiers 0..k have decayed (0: no coarser grid).  Empty for a configuration that is not
+// stepped in binary64 or whose fastest cluster does not decay or is not separated.
 struct StepTiers {
     double h0 = 0.0;                 // the base step they belong to
     int32_t K = 0;
-    std::vector<double> rate;        // sigma_j = -Re lambda_j > 0
-    std::vector<double> accuracy;    // relative accuracy of the computed coefficient: 64 n eps kappa_j
-    Matrix lre, lim, labs;           // K x N: real part, imaginary part and modulus of l_j over z
-    Matrix gain;                     // K x n_ev
+    std::vector<double> rate;        // sigma = -max Re lambda over the cluster > 0
+    std::vector<int32_t> size;       // m
+    std::vector<double> nu;          // ||N||_F of the cluster's triangular block (0 for m = 1)
+    std::vector<double> accuracy;    // normwise accuracy of the cluster's subspace and left map: unit + eps ||T||_F / sep
+    double rounding = 0.0;           // unit: the rounding of the products l z (componentwise)
+    std::vector<double> wx, wu;      // accuracy ||[I R] Q^H||_F, and that times ||T11^-1||_F ||D^-1 B||_F: the error of
+                                     // l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2
+    std::vector<double> dinv;        // n: D^-1 of the balancing
+    std::vector<int32_t> first;      // K + 1: the rows of tier k in lre / lim are first[k] .. first[k + 1] - 1
+    Matrix lre, lim;                 // (sum m) x N: real and imaginary part of l
+    Matrix labs;                     // K x N: the column 2-norms of l
+    Matrix gain;                     // K x n_ev: 2 (|Q1^T D c_i|_2 + accuracy |D c_i|_2)
     std::vector<int32_t> stride;     // K
     std::vector<double> stride_error;  // K: the table error per step of that grid (Dyn::error less the rounding)
 };
-// the margin of a decayed mode: its part in every guard below MODE_CONTENT_MARGIN times the guard's event tolerance
+// the margin of the decayed modes: their parts in every guard sum to below MODE_CONTENT_MARGIN times the guard's event
+// tolerance (python: constants.MODE_CONTENT_MARGIN)
 constexpr double MODE_CONTENT_MARGIN = 1e-3;
+// rounding unit of the Schur form, its reordering and the mode coefficients, in units of n eps (python:
+// constants.MODE_ROUNDING_UNIT)
+constexpr double MODE_ROUNDING_UNIT = 64.0;
 
 struct Alg {
     ConfigKey key;

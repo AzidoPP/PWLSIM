@@ -10,7 +10,7 @@ from . import config as _config_mod
 from . import record as _record_mod
 from . import result as _result_mod
 from .config import ConfigurationCache, ConfigurationView, fill_chunk_powers
-from .constants import CIRCUIT_SCALE_FLOOR, EVENT_NAMES, MACHINE_EPSILON, current_tunables
+from .constants import EVENT_NAMES, MACHINE_EPSILON, current_tunables
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
 from .events import (
     ResolutionPolicy, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
@@ -21,7 +21,7 @@ from .homotopy import _continuation_core, _param_access
 from .instrument import Instrumentation, guarded, process_clock
 from .integrate import (
     IntervalOperations, IntervalState, RunOperations, RunState, StateScales, TransientOperations,
-    choose_stride, consistent_start, energy_scale_vector, event_element_name, check_arrival, initial_key,
+    choose_stride, guard_tolerances, consistent_start, energy_scale_vector, event_element_name, check_arrival, initial_key,
     initial_state_vector, jump_allowance, kind_scale_vector, project_state, propagate_interval, strict_jump_ok,
     run_core, run_with_increment, sample_times, scheduled_key, start_gates, state_name_list,
     state_scale_vector, suppressed_triggers, transient_run, update_scales, warn_stiff,
@@ -464,9 +464,8 @@ class Simulator:
         tiers = self._cache.step_tiers(a, d)
         if tiers is None:
             return 0.0, None
-        sc = self.scales
-        floor = (CIRCUIT_SCALE_FLOOR * sc.viq[a.ev_sk]) if sc.viq is not None else np.zeros(a.Cev.shape[0])
-        s, j, error = choose_stride(tiers, a, d.h, d.L, z, floor, sc.diode_maximum is None, span)
+        tolerance = guard_tolerances(self.scales, self._ev_cap, a, a.Cabs @ np.abs(z))[2]
+        s, j, error = choose_stride(tiers, d.h, d.L, z, tolerance, span)
         if j <= 0:
             return 0.0, None
         return s, self._cache.stride(a, d, j, error)
