@@ -289,13 +289,13 @@ const double* Dyn::scan_eabs_get() const {
         const size_t sz = static_cast<size_t>(n) * static_cast<size_t>(N);
         std::vector<double> e(sz, 0.0);
         for (int32_t l = 1; l <= L; ++l) {
-            const double* src = E_top[l].ptr();
+            const double* src = E(l).ptr();
             for (size_t i = 0; i < sz; ++i) e[i] = std::max(e[i], std::abs(src[i]));
         }
         // rho[l][k] >= max_m |E_l[k,m]| / Emax[k,m]: |E_l| <= diag(rho_l) Emax elementwise (per-level bound)
         std::vector<double> rho(static_cast<size_t>(L + 1) * n, 0.0);
         for (int32_t l = 1; l <= L; ++l) {
-            const double* src = E_top[l].ptr();
+            const double* src = E(l).ptr();
             for (int32_t k = 0; k < n; ++k) {
                 double r = 0.0;
                 for (int32_t m = 0; m < N; ++m) {
@@ -324,9 +324,27 @@ const double* Dyn::scan_eabs_get() const {
     return scan_eabs.data();
 }
 
+const Matrix& Dyn::doubled(int32_t i) const {
+    std::lock_guard<std::mutex> lk(doubled_mtx);
+    if (doubled_levels.empty()) doubled_levels.push_back(E_top[0]);
+    const auto& bl = BlasLapack::instance();
+    while (static_cast<int32_t>(doubled_levels.size()) <= i) {
+        // e^{2X} - I = 2 (e^X - I) + (e^X - I)^2 on the top rows: E_2 = 2 E + E_xx E
+        const Matrix& f = doubled_levels.back();
+        Matrix e(n, N);
+        for (size_t q = 0; q < e.size(); ++q) e.data[q] = 2.0 * f.data[q];
+        if (n > 0 && N > 0) bl.gemm(false, false, n, N, n, 1.0, f.ptr(), N, f.ptr(), N, 1.0, e.ptr(), N);
+        project_top(e, proj, n, 0.0, 1.0);
+        charge(static_cast<int64_t>(e.nbytes()));
+        doubled_levels.push_back(std::move(e));
+    }
+    return doubled_levels[static_cast<size_t>(i)];
+}
+
 std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
     std::lock_guard<std::mutex> lk(stride_mtx);
-    if (static_cast<int32_t>(strides.size()) > j && strides[static_cast<size_t>(j)]) return strides[static_cast<size_t>(j)];
+    if (static_cast<int32_t>(strides.size()) > j && strides[static_cast<size_t>(j)])
+        return strides[static_cast<size_t>(j)];
     timers::Scoped tm_s(timers::DYN_STRIDE);
     auto s = std::make_shared<Dyn>();
     s->n = n;
@@ -342,24 +360,16 @@ std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
     s->error = MACHINE_EPSILON + table_error;
     s->M_src = M_src;
     s->proj = proj;
-    s->E_top.resize(static_cast<size_t>(s->L + 1));
-    // levels j .. Lm + j are this propagator's levels 0 .. Lm (the same steps); the coarser ones by doubling,
-    // e^{2X} - I = 2 (e^X - I) + (e^X - I)^2 on the top rows: E_2 = 2 E + E_xx E
-    const bool fine = fine_ready.load(std::memory_order_acquire);
-    const int32_t built = fine ? L : Lm;   // the finer levels too when this propagator holds them
-    for (int32_t l = 0; l <= built; ++l) s->E_top[static_cast<size_t>(l + j)] = E_top[static_cast<size_t>(l)];
-    const auto& bl = BlasLapack::instance();
-    for (int32_t l = j - 1; l >= 0; --l) {
-        const Matrix& f = s->E_top[static_cast<size_t>(l + 1)];
-        Matrix e(n, N);
-        for (size_t i = 0; i < e.size(); ++i) e.data[i] = 2.0 * f.data[i];
-        if (n > 0 && N > 0) bl.gemm(false, false, n, N, n, 1.0, f.ptr(), N, f.ptr(), N, 1.0, e.ptr(), N);
-        project_top(e, proj, n, 0.0, 1.0);
-        s->E_top[static_cast<size_t>(l)] = std::move(e);
-    }
-    if (fine || s->Lm >= s->L) s->fine_ready.store(true, std::memory_order_relaxed);
+    // levels j .. L + j are this propagator's levels 0 .. L (the same steps, read through parent); the coarser ones
+    // its doubled tables
+    s->parent = this;
+    s->shift = j;
+    s->E_top.resize(static_cast<size_t>(j));
+    for (int32_t l = j - 1; l >= 0; --l) s->E_top[static_cast<size_t>(l)] = doubled(j - l);
+    s->fine_ready.store(true, std::memory_order_relaxed);
     s->E0_xx.resize(n, n);
-    for (int32_t i = 0; i < n; ++i) std::memcpy(s->E0_xx.row(i), s->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
+    for (int32_t i = 0; i < n; ++i)
+        std::memcpy(s->E0_xx.row(i), s->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
     {
         std::lock_guard<std::mutex> lp(p_mtx);
         s->power_width = power_width;
@@ -460,6 +470,10 @@ size_t Dyn::resident_bytes() const {
         std::lock_guard<std::mutex> lk(stride_mtx);
         for (const auto& s : strides)
             if (s) nb += s->resident_bytes();
+    }
+    {
+        std::lock_guard<std::mutex> lk(doubled_mtx);
+        for (const auto& m : doubled_levels) nb += m.nbytes();
     }
     return nb;
 }
@@ -1009,14 +1023,14 @@ struct DecayCluster {
 // step pi / (n_osc Im lambda) below h_base and -Re lambda times that step below 30 starts, fastest first, a cluster
 // unless an earlier one holds it.  A cluster is the set of eigenvalues (Im > 0) whose invariant subspace is separated
 // from the rest of the spectrum at the arithmetic's resolution: ztrsen's estimate sep of sep(T11, T22) above unit
-// ||T||_F (unit = MODE_ROUNDING_UNIT n eps; the subspace's angle error is about unit ||T||_F / sep, LAPACK Users'
-// Guide 4.8); while it is not, the eigenvalue (Im > 0, in no cluster) nearest to the cluster joins it.
+// ||T||_F (unit = MODE_ROUNDING_UNIT n eps); while it is not, the eigenvalue (Im > 0, in no cluster) nearest to the
+// cluster joins it; while the separated subspace's angle error eps ||T||_F / sep (LAPACK Users' Guide 4.8) exceeds unit,
+// the nearest eigenvalue joins it if the joined subspace has a larger sep.  Ab: the balanced matrix.
 bool decay_clusters(const Matrix& A, double h_base, double n_osc, std::vector<cd>& T, std::vector<double>& scale,
-                    double& tnorm, double& unit, std::vector<DecayCluster>& clusters) {
+                    double& tnorm, double& unit, std::vector<DecayCluster>& clusters, Matrix& Ab) {
     const auto& bl = BlasLapack::instance();
     const int32_t n = A.rows;
     const size_t nn = static_cast<size_t>(n) * n;
-    Matrix Ab;
     if (!bl.balance_scale(A, Ab, scale)) {
         Ab = A;
         scale.assign(static_cast<size_t>(n), 1.0);
@@ -1074,10 +1088,92 @@ bool decay_clusters(const Matrix& A, double h_base, double n_osc, std::vector<cd
             c.members.push_back(best);
             in[static_cast<size_t>(best)] = true;
         }
+        // a separated cluster whose subspace's angle error eps ||T||_F / sep exceeds the rounding unit takes the
+        // nearest eigenvalue while that separates the joined subspace better (a larger sep)
+        while (c.sep > 0.0 && MACHINE_EPSILON * tnorm / c.sep > unit) {
+            int32_t best = -1;
+            double best_d = 0.0;
+            for (int32_t j : upper) {
+                if (assigned[static_cast<size_t>(j)] || in[static_cast<size_t>(j)]) continue;
+                double d = INF;
+                for (int32_t q : c.members) d = std::min(d, std::abs(w(j) - w(q)));
+                if (best < 0 || d < best_d) {
+                    best = j;
+                    best_d = d;
+                }
+            }
+            if (best < 0) break;
+            std::vector<bool> in2 = in;
+            in2[static_cast<size_t>(best)] = true;
+            std::vector<cd> ts2 = T, qs2 = Q;
+            double sep2 = 0.0;
+            if (!bl.reorder_schur_complex(n, in2, ts2.data(), qs2.data(), sep2) || !(sep2 > c.sep)) break;
+            c.members.push_back(best);
+            in = std::move(in2);
+            c.ts = std::move(ts2);
+            c.qs = std::move(qs2);
+            c.sep = sep2;
+        }
         for (int32_t q : c.members) assigned[static_cast<size_t>(q)] = true;
         clusters.push_back(std::move(c));
     }
     return true;
+}
+
+// (Wb A_b - T11 Wb, A_b Q1 - Q1 T11) of a cluster's computed left map Wb (row-major m x n) and Schur basis Q1 (the
+// first m columns of the column-major qs), T11 column-major m x m: each entry a compensated dot product (pair_dot, low
+// words zero) on the real and imaginary parts, rounded once (python: config.subspace_residuals).  left row-major
+// m x n, right row-major n x m.
+void subspace_residuals(const Matrix& Ab, const std::vector<cd>& Wb, const std::vector<cd>& qs,
+                        const std::vector<cd>& T11, int32_t m, std::vector<cd>& left, std::vector<cd>& right) {
+    const int32_t n = Ab.rows, K = n + 2 * m;
+    std::vector<double> a(static_cast<size_t>(K)), x(static_cast<size_t>(K)), zero(static_cast<size_t>(K), 0.0);
+    auto dot = [&]() {
+        double hi = 0.0, lo = 0.0;
+        pair_dot(a.data(), zero.data(), x.data(), zero.data(), K, hi, lo);
+        return hi + lo;
+    };
+    auto W = [&](int32_t i, int32_t c) { return Wb[static_cast<size_t>(i) * n + c]; };
+    auto T = [&](int32_t i, int32_t j) { return T11[static_cast<size_t>(j) * m + i]; };
+    auto Q = [&](int32_t r, int32_t j) { return qs[static_cast<size_t>(j) * n + r]; };
+    left.assign(static_cast<size_t>(m) * n, cd(0.0, 0.0));
+    for (int32_t i = 0; i < m; ++i)
+        for (int32_t col = 0; col < n; ++col) {
+            double re = 0.0, im = 0.0;
+            for (int32_t part = 0; part < 2; ++part) {
+                for (int32_t r = 0; r < n; ++r) {
+                    a[static_cast<size_t>(r)] = part == 0 ? W(i, r).real() : W(i, r).imag();
+                    x[static_cast<size_t>(r)] = Ab(r, col);
+                }
+                for (int32_t p = 0; p < m; ++p) {
+                    a[static_cast<size_t>(n + p)] = -T(i, p).real();
+                    x[static_cast<size_t>(n + p)] = part == 0 ? W(p, col).real() : W(p, col).imag();
+                    a[static_cast<size_t>(n + m + p)] = part == 0 ? T(i, p).imag() : -T(i, p).imag();
+                    x[static_cast<size_t>(n + m + p)] = part == 0 ? W(p, col).imag() : W(p, col).real();
+                }
+                (part == 0 ? re : im) = dot();
+            }
+            left[static_cast<size_t>(i) * n + col] = cd(re, im);
+        }
+    right.assign(static_cast<size_t>(n) * m, cd(0.0, 0.0));
+    for (int32_t r = 0; r < n; ++r)
+        for (int32_t j = 0; j < m; ++j) {
+            double re = 0.0, im = 0.0;
+            for (int32_t part = 0; part < 2; ++part) {
+                for (int32_t k = 0; k < n; ++k) {
+                    a[static_cast<size_t>(k)] = Ab(r, k);
+                    x[static_cast<size_t>(k)] = part == 0 ? Q(k, j).real() : Q(k, j).imag();
+                }
+                for (int32_t p = 0; p < m; ++p) {
+                    a[static_cast<size_t>(n + p)] = -Q(r, p).real();
+                    x[static_cast<size_t>(n + p)] = part == 0 ? T(p, j).real() : T(p, j).imag();
+                    a[static_cast<size_t>(n + m + p)] = part == 0 ? Q(r, p).imag() : -Q(r, p).imag();
+                    x[static_cast<size_t>(n + m + p)] = part == 0 ? T(p, j).imag() : T(p, j).real();
+                }
+                (part == 0 ? re : im) = dot();
+            }
+            right[static_cast<size_t>(r) * m + j] = cd(re, im);
+        }
 }
 
 }  // namespace
@@ -1099,7 +1195,8 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
         std::vector<double> scale;
         double tnorm = 0.0, unit = 0.0;
         std::vector<DecayCluster> clusters;
-        if (!decay_clusters(alg.A, opts_.h_base, opts_.n_osc, T0, scale, tnorm, unit, clusters)) clusters.clear();
+        Matrix Ab;
+        if (!decay_clusters(alg.A, opts_.h_base, opts_.n_osc, T0, scale, tnorm, unit, clusters, Ab)) clusters.clear();
         int32_t K = 0;
         while (K < static_cast<int32_t>(clusters.size())) {
             const DecayCluster& c = clusters[static_cast<size_t>(K)];
@@ -1112,7 +1209,6 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
         std::vector<int8_t> tried(64, 0);
         std::vector<double> errors(64, 0.0);
         double guard_rate = -1.0;
-        std::vector<Matrix> doubled;   // level 0 doubled i times
         auto binary64_at = [&](int32_t j) -> bool {
             if (tried[static_cast<size_t>(j)]) return tried[static_cast<size_t>(j)] > 0;
             const double H = std::ldexp(d0.h, j);
@@ -1129,18 +1225,7 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             } else if (stiff) {
                 ok = opts_.precision != PRECISION_FULL && readout() <= EVENT_RELATIVE_TOLERANCE;
                 if (ok) {
-                    const auto& bl = BlasLapack::instance();
-                    if (doubled.empty()) doubled.push_back(d0.E_top[0]);
-                    while (static_cast<int32_t>(doubled.size()) <= j) {
-                        const Matrix& f = doubled.back();
-                        Matrix e(n, N);
-                        for (size_t q = 0; q < e.size(); ++q) e.data[q] = 2.0 * f.data[q];
-                        bl.gemm(false, false, n, N, n, 1.0, f.ptr(), N, f.ptr(), N, 1.0, e.ptr(), N);
-                        project_top(e, d0.proj, n, 0.0, 1.0);
-                        doubled.push_back(std::move(e));
-                    }
-                    const Matrix& table = doubled[static_cast<size_t>(j)];
-                    err = structural_error(*net_, alg.M, H, table, d0.L + j);
+                    err = structural_error(*net_, alg.M, H, d0.doubled(j), d0.L + j, &alg.slow_bounds);
                     ok = err <= EVENT_RELATIVE_TOLERANCE;
                 }
             }
@@ -1178,7 +1263,8 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
         const auto& bl = BlasLapack::instance();
         for (int32_t k = 0; k < K; ++k) {
             const DecayCluster& c = clusters[static_cast<size_t>(k)];            double step = opts_.h_base;
-            if (k + 1 < static_cast<int32_t>(clusters.size())) step = std::min(step, clusters[static_cast<size_t>(k) + 1].hc);
+            if (k + 1 < static_cast<int32_t>(clusters.size()))
+                step = std::min(step, clusters[static_cast<size_t>(k) + 1].hc);
             int32_t j = 0;
             while (j < 62 && std::ldexp(d0.h, j + 1) <= step) ++j;
             // the largest admissible j: searched from the step at which the base table error, scaled by the step
@@ -1196,13 +1282,13 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             }
             t.stride[static_cast<size_t>(k)] = j;
             t.stride_error[static_cast<size_t>(k)] = errors[static_cast<size_t>(j)];
-            // T = [[T11, T12], [0, T22]] with the cluster leading; R from T11 R - R T22 = T12; W = [I R] Q^H D^-1
+            // T = [[T11, T12], [0, T22]] with the cluster leading; R from T11 R - R T22 = T12; Wb = [I R] Q^H
             const int32_t m = static_cast<int32_t>(c.members.size());
             const int32_t r2 = n - m;
             auto ts = [&](int32_t i, int32_t q) { return c.ts[static_cast<size_t>(q) * n + i]; };
             auto qs = [&](int32_t i, int32_t q) { return c.qs[static_cast<size_t>(q) * n + i]; };
             std::vector<cd> T11(static_cast<size_t>(m) * m), T22(static_cast<size_t>(r2) * r2),
-                R(static_cast<size_t>(m) * r2);
+                R(static_cast<size_t>(m) * r2);   // column-major
             for (int32_t q = 0; q < m; ++q)
                 for (int32_t i = 0; i < m; ++i) T11[static_cast<size_t>(q) * m + i] = ts(i, q);
             for (int32_t q = 0; q < r2; ++q)
@@ -1212,28 +1298,78 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             double rscale = 1.0;
             bl.sylvester_complex(m, r2, T11.data(), T22.data(), R.data(), rscale);
             for (cd& x : R) x /= rscale;
-            std::vector<cd> l(static_cast<size_t>(m) * N, cd(0.0, 0.0));   // row-major m x N
+            std::vector<cd> Wb(static_cast<size_t>(m) * n);   // row-major m x n
             for (int32_t i = 0; i < m; ++i)
                 for (int32_t col = 0; col < n; ++col) {
                     cd acc = std::conj(qs(col, i));
                     for (int32_t p = 0; p < r2; ++p)
                         acc += R[static_cast<size_t>(p) * m + i] * std::conj(qs(col, m + p));
-                    l[static_cast<size_t>(i) * N + col] = acc / scale[static_cast<size_t>(col)];
+                    Wb[static_cast<size_t>(i) * n + col] = acc;
                 }
-            // the input part: T11^-1 W B (back substitution)
-            for (int32_t col = n; col < N; ++col) {
-                std::vector<cd> b(static_cast<size_t>(m));
+            const double acc = unit + MACHINE_EPSILON * tnorm / c.sep;
+            t.accuracy[static_cast<size_t>(k)] = acc;
+            // one refinement of the left map from its residual res_l = Wb A_b - T11 Wb and the right residual
+            // A_b Q1 - Q1 T11, compensated (subspace_residuals); with Tr = T11 + res_l Q1 (the first-order matrix of
+            // the exact left subspace in this normalization, Wr Q1 = I), Y from T11 Y - Y T22 = (res_l Q1) R - res_l Q2
+            // and Wr = Wb - Y Q2^H (python: config.step_tiers)
+            std::vector<cd> res_l, res_r;
+            subspace_residuals(Ab, Wb, c.qs, T11, m, res_l, res_r);
+            std::vector<cd> shift(static_cast<size_t>(m) * m, cd(0.0, 0.0));   // res_l Q1, column-major
+            for (int32_t q = 0; q < m; ++q)
                 for (int32_t i = 0; i < m; ++i) {
-                    cd acc(0.0, 0.0);
-                    for (int32_t r = 0; r < n; ++r) acc += l[static_cast<size_t>(i) * N + r] * alg.M_top(r, col);
-                    b[static_cast<size_t>(i)] = acc;
+                    cd s1(0.0, 0.0);
+                    for (int32_t r = 0; r < n; ++r) s1 += res_l[static_cast<size_t>(i) * n + r] * qs(r, q);
+                    shift[static_cast<size_t>(q) * m + i] = s1;
                 }
-                for (int32_t i = m - 1; i >= 0; --i) {
-                    cd acc = b[static_cast<size_t>(i)];
-                    for (int32_t p = i + 1; p < m; ++p) acc -= T11[static_cast<size_t>(p) * m + i] * b[static_cast<size_t>(p)];
-                    b[static_cast<size_t>(i)] = acc / T11[static_cast<size_t>(i) * m + i];
+            std::vector<cd> Y(static_cast<size_t>(m) * r2);   // column-major m x r2
+            for (int32_t p = 0; p < r2; ++p)
+                for (int32_t i = 0; i < m; ++i) {
+                    cd s1(0.0, 0.0);
+                    for (int32_t q = 0; q < m; ++q)
+                        s1 += shift[static_cast<size_t>(q) * m + i] * R[static_cast<size_t>(p) * m + q];
+                    for (int32_t r = 0; r < n; ++r) s1 -= res_l[static_cast<size_t>(i) * n + r] * qs(r, m + p);
+                    Y[static_cast<size_t>(p) * m + i] = s1;
                 }
-                for (int32_t i = 0; i < m; ++i) l[static_cast<size_t>(i) * N + col] = b[static_cast<size_t>(i)];
+            double yscale = 1.0;
+            bl.sylvester_complex(m, r2, T11.data(), T22.data(), Y.data(), yscale);
+            double y2 = 0.0;
+            for (cd& x : Y) {
+                x /= yscale;
+                y2 += std::norm(x);
+            }
+            std::vector<cd> Tr(static_cast<size_t>(m) * m);   // column-major
+            for (size_t q = 0; q < Tr.size(); ++q) Tr[q] = T11[q] + shift[q];
+            std::vector<cd> l(static_cast<size_t>(m) * N, cd(0.0, 0.0));   // row-major m x N
+            double wr2 = 0.0;
+            for (int32_t i = 0; i < m; ++i)
+                for (int32_t col = 0; col < n; ++col) {
+                    cd v = Wb[static_cast<size_t>(i) * n + col];
+                    for (int32_t p = 0; p < r2; ++p) v -= Y[static_cast<size_t>(p) * m + i] * std::conj(qs(col, m + p));
+                    wr2 += std::norm(v);
+                    l[static_cast<size_t>(i) * N + col] = v / scale[static_cast<size_t>(col)];
+                }
+            // the input part Tr^-1 W B, and ||Tr^-1||_F (complex LU of the m x m Tr)
+            std::vector<cd> lu = Tr;
+            std::vector<int64_t> piv;
+            const int32_t nin = N - n;
+            std::vector<cd> rhs(static_cast<size_t>(m) * (nin + m), cd(0.0, 0.0));   // column-major [W B, I]
+            for (int32_t col = 0; col < nin; ++col)
+                for (int32_t i = 0; i < m; ++i) {
+                    cd s1(0.0, 0.0);
+                    for (int32_t r = 0; r < n; ++r) s1 += l[static_cast<size_t>(i) * N + r] * alg.M_top(r, n + col);
+                    rhs[static_cast<size_t>(col) * m + i] = s1;
+                }
+            for (int32_t i = 0; i < m; ++i) rhs[static_cast<size_t>(nin + i) * m + i] = cd(1.0, 0.0);
+            double tinv = INF;
+            if (bl.zgetrf_col(m, m, lu.data(), m, piv) == 0 &&
+                bl.zgetrs_col('N', m, nin + m, lu.data(), m, piv, rhs.data(), m) == 0) {
+                for (int32_t col = 0; col < nin; ++col)
+                    for (int32_t i = 0; i < m; ++i)
+                        l[static_cast<size_t>(i) * N + n + col] = rhs[static_cast<size_t>(col) * m + i];
+                double t2 = 0.0;
+                for (int32_t q = 0; q < m; ++q)
+                    for (int32_t i = 0; i < m; ++i) t2 += std::norm(rhs[static_cast<size_t>(nin + q) * m + i]);
+                tinv = std::sqrt(t2);
             }
             const int32_t row0 = t.first[static_cast<size_t>(k)];
             for (int32_t i = 0; i < m; ++i)
@@ -1254,29 +1390,17 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             t.rate[static_cast<size_t>(k)] = sigma;
             t.size[static_cast<size_t>(k)] = m;
             t.nu[static_cast<size_t>(k)] = std::sqrt(nu2);
-            // the rounding of the coefficient's products and the subspace's angle error eps ||T||_F / sep (LAPACK Users'
-            // Guide 4.8, EPSMCH ABNRM / SEP)
-            const double acc = unit + MACHINE_EPSILON * tnorm / c.sep;
-            t.accuracy[static_cast<size_t>(k)] = acc;
-            // the normwise error of the computed left map: accuracy ||[I R] Q^H||, on D^-1 x and through T11^-1 on
-            // D^-1 B u
-            double wb2 = 0.0;
-            for (int32_t i = 0; i < m; ++i)
-                for (int32_t col = 0; col < n; ++col) wb2 += std::norm(l[static_cast<size_t>(i) * N + col] * scale[static_cast<size_t>(col)]);
-            // ||T11^-1||_F: the inverse of the upper triangular T11 column by column
-            double ti2 = 0.0;
-            for (int32_t col = 0; col < m; ++col) {
-                std::vector<cd> x(static_cast<size_t>(m), cd(0.0, 0.0));
-                x[static_cast<size_t>(col)] = cd(1.0, 0.0);
-                for (int32_t i = m - 1; i >= 0; --i) {
-                    cd acc2 = x[static_cast<size_t>(i)];
-                    for (int32_t p = i + 1; p < m; ++p) acc2 -= T11[static_cast<size_t>(p) * m + i] * x[static_cast<size_t>(p)];
-                    x[static_cast<size_t>(i)] = acc2 / T11[static_cast<size_t>(i) * m + i];
-                }
-                for (const cd& v : x) ti2 += std::norm(v);
-            }
-            t.wx[static_cast<size_t>(k)] = acc * std::sqrt(wb2);
-            t.wu[static_cast<size_t>(k)] = acc * std::sqrt(wb2) * std::sqrt(ti2) * bnorm;
+            // the error of the refined map: the correction's own accuracy and the quadratic term of the
+            // invariant-subspace equation (its coupling the right residual), over D^-1 x; through Tr^-1 (with the error
+            // of Tr) over D^-1 B u
+            double rl2 = 0.0, rr2 = 0.0;
+            for (const cd& v : res_l) rl2 += std::norm(v);
+            for (const cd& v : res_r) rr2 += std::norm(v);
+            const double y = std::sqrt(y2), rho_l = std::sqrt(rl2), rho_r = std::sqrt(rr2);
+            const double dW = acc * y + 2.0 * y * y * rho_r / c.sep;
+            const double dT = acc * rho_l + 2.0 * y * rho_r;
+            t.wx[static_cast<size_t>(k)] = dW;
+            t.wu[static_cast<size_t>(k)] = tinv * bnorm * (dW + tinv * dT * std::sqrt(wr2));
             for (int32_t i = 0; i < nev; ++i) {
                 const double* cr = alg.Cev.row(i);
                 double g2 = 0.0;
@@ -1286,13 +1410,15 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
                     g2 += std::norm(g);
                 }
                 double c2 = 0.0;
-                for (int32_t r = 0; r < n; ++r) c2 += cr[r] * scale[static_cast<size_t>(r)] * cr[r] * scale[static_cast<size_t>(r)];
+                for (int32_t r = 0; r < n; ++r) {
+                    const double v = cr[r] * scale[static_cast<size_t>(r)];
+                    c2 += v * v;
+                }
                 // the guard rows on the cluster's subspace, its angle error included (the same accuracy)
                 t.gain(k, i) = 2.0 * (std::sqrt(g2) + acc * std::sqrt(c2));
             }
         }
-    }
-    alg.tiers = std::move(t);
+    }    alg.tiers = std::move(t);
     alg.has_tiers = true;
     return alg.tiers;
 }
@@ -1466,7 +1592,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         timers::Scoped tm_m(timers::DYN_STRUCTURE);
         Matrix table = E_top[0];
         project_top(table, map, n, 0.0, 1.0);
-        const double structural = structural_error(*net_, alg->M, h, table, L);
+        const double structural = structural_error(*net_, alg->M, h, table, L, &alg->slow_bounds);
         if (structural <= EVENT_RELATIVE_TOLERANCE) {
             physical = false;
             table_error = structural;

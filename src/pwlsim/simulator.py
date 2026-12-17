@@ -21,7 +21,8 @@ from .homotopy import _continuation_core, _param_access
 from .instrument import Instrumentation, guarded, process_clock
 from .integrate import (
     IntervalOperations, IntervalState, RunOperations, RunState, StateScales, TransientOperations,
-    choose_stride, guard_tolerances, consistent_start, energy_scale_vector, event_element_name, check_arrival, initial_key,
+    choose_stride, guard_tolerances, tier_cost_steps, consistent_start, energy_scale_vector, event_element_name,
+    check_arrival, initial_key,
     initial_state_vector, jump_allowance, kind_scale_vector, project_state, propagate_interval, strict_jump_ok,
     run_core, run_with_increment, sample_times, scheduled_key, start_gates, state_name_list,
     state_scale_vector, suppressed_triggers, transient_run, update_scales, warn_stiff,
@@ -459,7 +460,8 @@ class Simulator:
     def _coarse_grid(self, a, d, z, span):
         """(s, propagator of the coarser grid or None) of an interval of configuration a (base propagator d) from z
         over span (integrate.choose_stride)"""
-        if not a.Cev.shape[0]:
+        nev = a.Cev.shape[0]
+        if not nev or not span / d.h > tier_cost_steps(self.net.n, a.Cev.shape[1], nev):
             return 0.0, None
         tiers = self._cache.step_tiers(a, d)
         if tiers is None:

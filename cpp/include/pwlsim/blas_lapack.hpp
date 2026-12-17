@@ -85,13 +85,16 @@ public:
 
     // Ordered real Schur form (dgees sort='S'): colA (n x n, column-major) is overwritten by T, colQ receives the Schur
     // vectors (column-major); the eigenvalues for which select(re, im) is nonzero lead (k of them)
-    bool schur_sorted(int32_t n, double* colA, double* colQ, int32_t& k, int64_t (*select)(const double*, const double*)) const;
+    // (wr, wi: the eigenvalues of T in its order when given)
+    bool schur_sorted(int32_t n, double* colA, double* colQ, int32_t& k,
+                      int64_t (*select)(const double*, const double*),
+                      std::vector<double>* wr_out = nullptr, std::vector<double>* wi_out = nullptr) const;
 
     // Sylvester equation (dtrsyl, quasi-triangular A m x m, B n x n, column-major): A X - X B = scale C, X over C
     bool sylvester(int32_t m, int32_t n, const double* colA, const double* colB, double* colC, double& scale) const;
 
-    // Complex Schur form (zgees, jobvs='V', sort='N'): colA (n x n, column-major) is overwritten by the upper triangular T,
-    // colQ receives the Schur vectors (column-major)
+    // Complex Schur form (zgees, jobvs='V', sort='N'): colA (n x n, column-major) is overwritten by the upper
+    // triangular T, colQ receives the Schur vectors (column-major)
     bool schur_complex(int32_t n, std::complex<double>* colA, std::complex<double>* colQ) const;
 
     // Reordered complex Schur form (ztrsen, job='V', compq='V'): the eigenvalues T(i, i) with select[i] lead; sep: the
@@ -99,7 +102,8 @@ public:
     bool reorder_schur_complex(int32_t n, const std::vector<bool>& select, std::complex<double>* colT,
                                std::complex<double>* colQ, double& sep) const;
 
-    // Complex Sylvester equation (ztrsyl, upper triangular A m x m, B n x n, column-major): A X - X B = scale C, X over C
+    // Complex Sylvester equation (ztrsyl, upper triangular A m x m, B n x n, column-major): A X - X B = scale C, X
+    // over C
     bool sylvester_complex(int32_t m, int32_t n, const std::complex<double>* colA, const std::complex<double>* colB,
                            std::complex<double>* colC, double& scale) const;
 

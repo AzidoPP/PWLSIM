@@ -7,7 +7,8 @@ from .constants import (
     EV_CQDN, EV_CQUP, EV_DOFF, EV_DON, EV_IRR, EV_QOFF, EV_TRIG, EVENT_NAMES,
 )
 from .segments import MODE_EVENTS, mode_target
-from .constants import INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR, EVENT_RELATIVE_TOLERANCE, STIFFNESS_WARNING_THRESHOLD, MODE_CONTENT_MARGIN
+from .constants import (INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR, EVENT_RELATIVE_TOLERANCE,
+                        STIFFNESS_WARNING_THRESHOLD, MODE_CONTENT_MARGIN, MODE_TIER_COST)
 from .errors import (
     ChatteringError, ConsistencyError, EventDensityError, InputError, PWLError,
     SingularConfigError,
@@ -462,6 +463,14 @@ def point_arming(kinds, g, tolerance, scale, derivatives, z):
     if close_trigger.any():
         armed |= close_trigger & (derivatives @ z > 0.0)
     return armed
+
+
+def tier_cost_steps(n, N, nev):
+    """The cost of a configuration's decay tiers in base steps of its interval (C++ tier_cost_steps): their complex
+    Schur form with Schur vectors, about 25 n^3 complex multiply-adds, MODE_TIER_COST n^3 / 2 real ones, against a base
+    step's (n + 3 n_ev) N (the state rows, the guard rows, their scales and derivative rows).  An interval no longer
+    than that does not consider a coarser grid: even a coarse grid from its start saves fewer steps."""
+    return 0.5 * MODE_TIER_COST * float(n) ** 3 / (float(n + 3 * nev) * float(N))
 
 
 def guard_tolerances(scales, knees, a, S):

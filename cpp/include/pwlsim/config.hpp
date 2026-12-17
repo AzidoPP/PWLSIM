@@ -3,6 +3,7 @@
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/mna.hpp"
 #include "pwlsim/pair.hpp"
+#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/types.hpp"
 
 #include <atomic>
@@ -117,9 +118,14 @@ struct Dyn {
     mutable size_t fine_bytes = 0;
 
     const Matrix& E(int32_t l) const {
+        if (parent && l >= shift) return parent->E(l - shift);
         if (l > Lm && !fine_ready.load(std::memory_order_acquire)) ensure_fine();
         return E_top[static_cast<size_t>(l)];
     }
+    // a coarse grid (stride): its levels shift .. L are the levels 0 .. L - shift of parent, which holds it (whoever
+    // steps on a stride holds its parent); E_top holds its own levels 0 .. shift - 1
+    const Dyn* parent = nullptr;
+    int32_t shift = 0;
     void ensure_fine() const;
 
     // E0_xx extracted for fast recurrence P_k = E0_top + P_{k-1} + E0_xx * P_{k-1}
@@ -191,6 +197,11 @@ struct Dyn {
     // propagator (its bytes charged to it).  Interval propagation steps on it once the oscillatory modes that set the
     // base step have decayed below the guards' event tolerances (StepTiers, choose_stride).
     std::shared_ptr<const Dyn> stride(int32_t j, double table_error) const;
+    // the binary64 table of 2^i base steps: level 0 doubled i times, projected (built on first use, kept and charged
+    // with this propagator; the coarse grids' levels and the arithmetic criterion of their steps read them)
+    const Matrix& doubled(int32_t i) const;
+    mutable std::mutex doubled_mtx;
+    mutable std::vector<Matrix> doubled_levels;
     mutable std::mutex stride_mtx;
     mutable std::vector<std::shared_ptr<const Dyn>> strides;
 };
@@ -198,8 +209,9 @@ struct Dyn {
 // The decay tiers of a configuration's base step (ConfigurationCache::step_tiers; python: config.step_tiers): the
 // clusters of the oscillatory modes that limit its base step (decay_clusters: invariant subspaces of the complex Schur
 // form of the balanced state matrix, separated from the rest of the spectrum), fastest first.  Tier k, a cluster of m
-// eigenvalues: its part of the state's deviation from the constant-input equilibrium w = l z (m x N), its part in
-// guard i at time t bounded by gain_i |w|_2 e^{-rate t} sum_{q<m} (nu t)^q / q!.  stride[k]: the coarse grid
+// eigenvalues: its part of the state's deviation from the constant-input equilibrium w = l z (m x N, the left map
+// refined once from its compensated residual), its part in guard i at time t bounded by gain_i |w|_2 e^{-rate t}
+// sum_{q<m} (nu t)^q / q!.  stride[k]: the coarse grid
 // 2^stride[k] base steps once tiers 0..k have decayed (0: no coarser grid).  Empty for a configuration that is not
 // stepped in binary64 or whose fastest cluster does not decay or is not separated.
 struct StepTiers {
@@ -208,10 +220,11 @@ struct StepTiers {
     std::vector<double> rate;        // sigma = -max Re lambda over the cluster > 0
     std::vector<int32_t> size;       // m
     std::vector<double> nu;          // ||N||_F of the cluster's triangular block (0 for m = 1)
-    std::vector<double> accuracy;    // normwise accuracy of the cluster's subspace and left map: unit + eps ||T||_F / sep
+    std::vector<double> accuracy;    // normwise accuracy of the cluster's subspace: unit + eps ||T||_F / sep
     double rounding = 0.0;           // unit: the rounding of the products l z (componentwise)
-    std::vector<double> wx, wu;      // accuracy ||[I R] Q^H||_F, and that times ||T11^-1||_F ||D^-1 B||_F: the error of
-                                     // l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2
+    std::vector<double> wx, wu;      // the refined left map's error dW over D^-1 x, and through Tr^-1 over D^-1 B u:
+                                     // the error of l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2
+                                     // (python: config.step_tiers)
     std::vector<double> dinv;        // n: D^-1 of the balancing
     std::vector<int32_t> first;      // K + 1: the rows of tier k in lre / lim are first[k] .. first[k + 1] - 1
     Matrix lre, lim;                 // (sum m) x N: real and imaginary part of l
@@ -226,6 +239,9 @@ constexpr double MODE_CONTENT_MARGIN = 1e-3;
 // rounding unit of the Schur form, its reordering and the mode coefficients, in units of n eps (python:
 // constants.MODE_ROUNDING_UNIT)
 constexpr double MODE_ROUNDING_UNIT = 64.0;
+// real flops per n^3 of the decay tiers' complex Schur form with Schur vectors (25 n^3 complex multiply-adds; python:
+// constants.MODE_TIER_COST)
+constexpr double MODE_TIER_COST = 100.0;
 
 struct Alg {
     ConfigKey key;
@@ -273,6 +289,9 @@ struct Alg {
     mutable std::mutex bf_mtx;
     mutable bool has_bf = false;
     mutable BalancedFlow bf;
+
+    // the slow subspaces of the structural error of this configuration's tables at the steps met (precise_flow.hpp)
+    mutable SlowBounds slow_bounds;
 
     mutable std::mutex tier_mtx;
     mutable bool has_tiers = false;

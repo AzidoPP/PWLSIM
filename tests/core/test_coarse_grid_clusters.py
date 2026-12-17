@@ -1,10 +1,14 @@
-"""The decay bound of the coarse interval grid on clusters of oscillatory modes (config.step_tiers, integrate.choose_stride;
-C++ ConfigurationCache::step_tiers, choose_stride), against a 60-digit eigendecomposition (mpmath).
+"""The decay bound of the coarse interval grid on clusters of oscillatory modes (config.step_tiers,
+integrate.choose_stride; C++ ConfigurationCache::step_tiers, choose_stride), against a 60-digit eigendecomposition
+(mpmath).
 
 Circuits: a buck converter whose switch node rings (1 nH, 1 nF, 1 Ohm), alone ("single"), beside its mirror on -24 V
-driven by the same gate ("mirrored": two decoupled copies, every ring mode twice, excited with opposite sign), and the
-mirror with its loop inductance 1e-4 and 1e-9 relative off (two close but distinct ring modes); a peak-current buck
-whose sensed current rings, alone and mirrored (a trigger guard while the run tracks near-ideal diodes).
+driven by the same gate ("mirrored": two decoupled copies, every ring mode twice, excited with opposite sign), the
+mirror with its loop inductance 1e-4 and 1e-9 relative off (two close but distinct ring modes), the mirror with 1 fF
+between the switch nodes ("coupled C": two close modes, a coarse grid of H = 2 h whose split the bound sets), and two
+copies on 24 V the second fed by the first ("cascade": every ring eigenvalue in a Jordan block, a merged cluster with
+a nilpotent part); a peak-current buck whose sensed current rings, alone and mirrored (a trigger guard while the run
+tracks near-ideal diodes).
 
 For every interval of a period map from the orbit's start (Python backend), with the guards' event tolerances tol at
 the interval start (integrate.guard_tolerances):
@@ -12,8 +16,8 @@ the interval start (integrate.guard_tolerances):
   tier reference  max_i 2 |c_i^T P_g x~| / tol_i summed over the groups g of equal eigenvalues of the tier's cluster
                   (P_g the spectral projector of g, x~ the state's deviation from its constant-input equilibrium):
                   the envelope of the tier's part at the interval start
-  split           sum over the eigenvalues not resolved by the coarse grid of that envelope at the split time, over tol:
-                  at most MODE_CONTENT_MARGIN
+  split           the largest over t >= split time of the sum over the eigenvalue groups the coarse grid does not
+                  resolve of that envelope, over tol: at most MODE_CONTENT_MARGIN
 Bars: estimate >= reference (up to the reference's rounding), within one decade of it for a single mode; the content
 left at the split within the margin.  The C++ core: the base steps of the split intervals' base parts
 (cpp_timers 'interval.split_steps') equal the Python backend's."""
@@ -26,9 +30,14 @@ from pwlsim.integrate import guard_tolerances, tier_content
 ROUNDING = 1e-9      # the 60-digit reference against the binary64 estimate
 
 
-def ringing(be, mirrored=False, offset=0.0):
+def ringing(be, mirrored=False, offset=0.0, coupling=None):
+    """coupling 'C': 1 fF between the two switch nodes (two close modes the coarse grid resolves at H = 2 h);
+    'G': the second copy on +24 V fed with 1e-10 S times the first's snubber voltage (a block-triangular state matrix:
+    every ring eigenvalue twice in a Jordan block, one merged cluster with a nilpotent part)"""
     c = P.Circuit()
     for s, sign in (("0", 1.0), ("1", -1.0))[:2 if mirrored else 1]:
+        if coupling == "G":
+            sign = 1.0
         c.V("vin" + s, "in" + s, 0, sign * 24.)
         c.L("lp" + s, "in" + s, "a" + s, 1e-9 * (1.0 + (offset if sign < 0 else 0.0)))
         c.SW("s" + s, "a" + s, "x" + s, 1e-3, 1e6, "g")
@@ -41,6 +50,10 @@ def ringing(be, mirrored=False, offset=0.0):
         c.L("l" + s, "x" + s, "o" + s, 22e-6)
         c.C("co" + s, "o" + s, 0, 47e-6)
         c.R("rl" + s, "o" + s, 0, 3.)
+    if coupling == "C":
+        c.C("cc", "x0", "x1", 1e-15)
+    elif coupling == "G":
+        c.G("gc", 0, "x1", "1e-10*v(m0)")
     return P.Simulator(c, 10e-6, {"g": [(0., 4e-6)]}, backend=be)
 
 
@@ -77,6 +90,8 @@ CIRCUITS = {
     "mirrored 1e-9 off": lambda be: ringing(be, True, 1e-9),
     "peak current": lambda be: peak_current(be),
     "peak current mirrored": lambda be: peak_current(be, True),
+    "coupled C": lambda be: ringing(be, True, coupling="C"),
+    "cascade": lambda be: ringing(be, True, coupling="G"),
 }
 
 
@@ -99,13 +114,20 @@ def intervals(sim):
 
 
 def modal_content(a, z, n):
-    """60 digits: the eigenvalues of A (Im > 0) grouped where equal (1e-30 relative), each group's complex content
-    c_i^T P_g x~ in every guard: [(eigenvalue, content vector)]"""
+    """60 digits: the eigenvalues of A (Im > 0) in groups of equal ones, each group as its members (eigenvalue, complex
+    content c_i^T v_k w_k^T x~ in every guard).  A defective A (a Jordan block: no eigenvector basis) is perturbed by
+    1e-40 of its entries first; its equal eigenvalues then split by about 1e-20 and are grouped within 1e-15, so the
+    sum of a group's members over time is the block's t e^{lambda t} content to about 20 digits."""
     import mpmath as mp
     mp.mp.dps = 60
     A = mp.matrix(a.A.tolist())
-    E, V = mp.eig(A)
-    W = V ** -1
+    for _ in range(3):
+        try:
+            E, V = mp.eig(A)
+            W = V ** -1
+            break
+        except ZeroDivisionError:
+            A = A + mp.matrix(A.rows, A.cols, lambda i, j: A[i, j] * mp.mpf(10) ** -40 * ((7 * i + 3 * j) % 5 - 2))
     x = mp.matrix(z[:n].tolist())
     Bu = mp.matrix(a.M[:n, n:].tolist()) * mp.matrix(z[n:].tolist())
     C = mp.matrix(a.Cev[:, :n].tolist())
@@ -116,14 +138,24 @@ def modal_content(a, z, n):
             continue
         wk = W[k, :]
         coefficient = (wk * x)[0] + (wk * Bu)[0] / lam
-        part = (C * V[:, k]) * coefficient
+        member = (lam, (C * V[:, k]) * coefficient)
         for g in groups:
-            if abs(g[0] - lam) <= mp.mpf(10) ** -30 * abs(lam):
-                g[1] += part
+            if abs(g[0][0] - lam) <= mp.mpf(10) ** -15 * abs(lam):
+                g.append(member)
                 break
         else:
-            groups.append([lam, part])
-    return [(complex(lam), [2 * abs(p) for p in part]) for lam, part in groups]
+            groups.append([member])
+    return groups
+
+
+def group_content(group, t):
+    """2 |sum over the group's members of part e^{lambda t}| in every guard (binary64 array)"""
+    import mpmath as mp
+    total = None
+    for lam, part in group:
+        term = part * mp.exp(lam * t)
+        total = term if total is None else total + term
+    return np.array([2.0 * float(abs(v)) for v in total])
 
 
 def check(name, be="python", out=None):
@@ -145,33 +177,41 @@ def check(name, be="python", out=None):
         key = "".join(str(int(k)) for k in a.key)
         # every group belongs to the tier of the nearest cluster member (none: farther than 1e-6 relative)
         owner = []
-        for lam, part in groups:
+        for group in groups:
+            lam = complex(group[0][0])
             dist = [float(np.min(np.abs(m - lam))) for m in tiers["eigenvalues"]]
             k = int(np.argmin(dist))
             owner.append(k if dist[k] <= 1e-6 * abs(lam) else -1)
         for k in range(len(tiers["rate"])):
             est = tier_content(tiers, k, z)
             ref = np.zeros(len(tol))
-            for (lam, part), o in zip(groups, owner):
+            for group, o in zip(groups, owner):
                 if o == k:
-                    ref += np.array([float(p) for p in part])
+                    ref += group_content(group, 0.0)
             assert np.all(est >= ref * (1.0 - ROUNDING)), (name, key, k, est, ref)
             e, r = float(np.max(est[ok] / tol[ok])), float(np.max(ref[ok] / tol[ok]))
             if tiers["size"][k] == 1:
                 assert e <= 10.0 * r, (name, key, k, e, r)
-            rows.append((name, key, k, int(tiers["size"][k]), e, r, None, None))
+            rows.append((name, key, k, int(tiers["size"][k]), e, r, None, float(tiers["nu"][k])))
         if coarse is not None:
             H = coarse.h
-            left = np.zeros(len(tol))
-            for lam, part in groups:
+            unresolved = []
+            for group in groups:
+                lam = complex(group[0][0])
                 if math.pi / (n_osc * lam.imag) < H * (1.0 - 1e-12) and -lam.real * math.pi / (n_osc * lam.imag) < 30.0:
-                    left += np.array([float(p) for p in part]) * math.exp(lam.real * s)
-            at_split = float(np.max(left[ok] / tol[ok]))
+                    unresolved.append(group)
+            # the largest content over t >= s (sampled over ten decay times of the slowest unresolved group)
+            at_split = 0.0
+            if unresolved:
+                sigma = min(-complex(g[0][0]).real for g in unresolved)
+                for q in range(201):
+                    t = s + q * 10.0 / sigma / 200
+                    left = sum(group_content(g, t) for g in unresolved)
+                    at_split = max(at_split, float(np.max(left[ok] / tol[ok])))
             assert at_split <= MODE_CONTENT_MARGIN * (1.0 + ROUNDING), (name, key, s, at_split)
-            rows.append((name, key, None, None, None, None, s, at_split))
+            rows.append((name, key, None, None, None, None, s, at_split, round(H / d.h)))
             split_steps += int(round(s / d.h))
     return rows, split_steps
-
 
 def cpp_split_steps(name):
     import pwlsim._cpp_backend as CB
@@ -194,14 +234,16 @@ def test_coarse_grid_clusters(be):
 
 
 if __name__ == "__main__":
-    print("circuit | key | tier | size | estimate | reference | estimate / reference | split s | content / tol left")
+    print("circuit | key | tier | size | estimate | reference | estimate / reference | split s | H/h | "
+          "content / tol left after")
     for name in CIRCUITS:
         rows, steps = check(name)
         for r in rows:
             if r[2] is not None:
-                print("%s | %s | %d | %d | %.3e | %.3e | %.3g | | " % (r[0], r[1], r[2], r[3], r[4], r[5], r[4] / r[5]))
+                print("%s | %s | %d | %d (nu %.2g) | %.3e | %.3e | %.3g | | | " % (
+                    r[0], r[1], r[2], r[3], r[7], r[4], r[5], r[4] / r[5]))
             else:
-                print("%s | %s | split | | | | | %.4e | %.3e" % (r[0], r[1], r[6], r[7]))
+                print("%s | %s | split | | | | | %.4e | %d | %.3e" % (r[0], r[1], r[6], r[8], r[7]))
         got = cpp_split_steps(name)
         assert abs(got - steps) <= 0.02 * steps, (name, got, steps)
         print("%s: base steps of the split intervals, python %d, cpp %d" % (name, steps, got), flush=True)

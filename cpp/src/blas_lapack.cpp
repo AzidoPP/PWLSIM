@@ -761,7 +761,8 @@ bool BlasLapack::svd(const Matrix& A, bool compute_uv, bool full_matrices,
 }
 
 bool BlasLapack::schur_sorted(int32_t n, double* colA, double* colQ, int32_t& k,
-                              int64_t (*select)(const double*, const double*)) const {
+                              int64_t (*select)(const double*, const double*), std::vector<double>* wr_out,
+                              std::vector<double>* wi_out) const {
     k = 0;
     if (n == 0) return true;
     std::vector<double> wr(static_cast<size_t>(n)), wi(static_cast<size_t>(n));
@@ -779,6 +780,8 @@ bool BlasLapack::schur_sorted(int32_t n, double* colA, double* colQ, int32_t& k,
             wi.data(), colQ, &n64, work.data(), &lwork, bwork.data(), &info, 1, 1);
         if (info != 0) return false;
         k = static_cast<int32_t>(sdim);
+        if (wr_out) *wr_out = wr;
+        if (wi_out) *wi_out = wi;
     } else {
         int32_t sdim = 0, lwork = -1, info = 0;
         reinterpret_cast<dgees_fn_t<int32_t>>(fn_dgees_)(&jobvs, &sort, select, &n, colA, &n, &sdim, wr.data(),
@@ -790,6 +793,8 @@ bool BlasLapack::schur_sorted(int32_t n, double* colA, double* colQ, int32_t& k,
             wi.data(), colQ, &n, work.data(), &lwork, bwork.data(), &info, 1, 1);
         if (info != 0) return false;
         k = sdim;
+        if (wr_out) *wr_out = wr;
+        if (wi_out) *wi_out = wi;
     }
     return true;
 }

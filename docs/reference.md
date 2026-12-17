@@ -275,31 +275,43 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   A run that does not record (Newton evaluations, probes, period maps) leaves that grid once those modes have decayed
   (`integrate.choose_stride`, `integrate.cpp choose_stride`).  The modes are taken in clusters
   (`config.decay_clusters`, `config.ConfigurationCache.step_tiers`, `config.cpp step_tiers`, once per configuration):
-  on the complex Schur form Q T Q^H of the balanced state matrix D^-1 A D (zgees), a cluster is a set of eigenvalues
-  (Im > 0) whose invariant subspace ztrsen separates from the rest of the spectrum, its estimate sep of
-  sep(T11, T22) above `MODE_ROUNDING_UNIT` n eps ||T||_F (64 n eps; the subspace's angle error is about that over sep,
-  LAPACK Users' Guide 4.8); while it is not separated, the nearest eigenvalue joins it (equal modes of decoupled copies,
-  e.g. interleaved phases, form one cluster).  With R from T11 R - R T22 = T12 (ztrsyl), the cluster's part of the
-  state's deviation from its constant-input equilibrium is w = [I R] Q^H D^-1 (x + A^-1 B u), and with T11 = diag + N,
-  nu = ||N||_F, sigma = -max Re lambda over the cluster, its part in guard i is at most
-  2 |Q1^T D c_i|_2 |w|_2 e^{-sigma t} sum_{k<m} (nu t)^k / k! (|e^{T11 t}| <= e^{-sigma t} e^{|N| t} componentwise,
-  N nilpotent; one term for a simple mode, the polynomial factor for a cluster that is not diagonalizable).  Both
-  factors carry the error of the computed subspace, theta = 64 n eps + eps ||T||_F / sep (LAPACK Users' Guide 4.8: the
-  angle error EPSMCH ABNRM / SEP), normwise: |w|_2 + 64 n eps |l|^T |z| + theta ||[I R] Q^H||_F (|D^-1 x|_2 +
-  ||T11^-1||_F ||D^-1 B||_F |u|_2), and |Q1^T D c_i|_2 + theta |D c_i|_2.  A cluster that is not separated from the remaining
-  eigenvalues, or does not decay, ends the tiers.  From the interval start z, once the K tiers' parts are each below
-  `MODE_CONTENT_MARGIN` / K (1e-3 / K) times every guard's event tolerance at z (`integrate.guard_tolerances`, the
-  tolerance of the interval's event search, near-ideal knees included) for all later times (`integrate.decay_time`:
-  the bound decreases from (m - 1) / sigma on), the interval steps on 2^j base steps, j the largest with 2^j h at or
-  below the next cluster's step and `h_base` where the configuration's arithmetic criterion above still gives binary64
-  tables  (searched from the step where the base table error scaled by the step ratio reaches `_RTOL_G`).  The decay time is
-  rounded up to a whole number of coarse steps, so the coarse grid and its dyadic levels are points of the base grid;
-  of the possible grids the one with the fewest steps (a later start costs L steps) is taken; the arming at the end of
-  the base part carries into the coarse part (`IntervalState.continued`).  The coarse tables are the base levels and
-  j doublings of level 0 (`Dyn::stride`, `ConfigurationCache.stride`), kept with the base propagator.  Recorded runs
-  (results, transients) keep the base grid of their pieces.  Only configurations stepped in binary64 take it.
+  on the complex Schur form Q T Q^H of the balanced state matrix A_b = D^-1 A D (zgees), a cluster is a set of
+  eigenvalues (Im > 0) whose invariant subspace ztrsen separates from the rest of the spectrum, its estimate sep of
+  sep(T11, T22) above `MODE_ROUNDING_UNIT` n eps ||T||_F (64 n eps); while it is not separated, the nearest eigenvalue
+  joins it, and while the subspace's angle error eps ||T||_F / sep (LAPACK Users' Guide 4.8) exceeds 64 n eps, the
+  nearest eigenvalue joins it if the joined subspace is better separated (a larger sep): equal modes of decoupled
+  copies (interleaved phases) and close modes of weakly coupled ones form one cluster.  With R from
+  T11 R - R T22 = T12 (ztrsyl) the computed left map is W = [I R] Q^H; one refinement step takes its residuals
+  res_l = W A_b - T11 W and A_b Q1 - Q1 T11 in compensated dot products (Dot2, `precise.pair_matmul`, `pair_dot`), the
+  correction Y on the complement from T11 Y - Y T22 = (res_l Q1) R - res_l Q2 and the cluster's matrix
+  Tr = T11 + res_l Q1: W_r = W - Y Q2^H, and the cluster's part of the state's deviation from its constant-input
+  equilibrium is w = W_r D^-1 x + Tr^-1 W_r D^-1 B u.  With T11 = diag + N, nu = ||N||_F, sigma = -max Re lambda over
+  the cluster, its part in guard i is at most 2 |Q1^T D c_i|_2 |w|_2 e^{-sigma t} sum_{k<m} (nu t)^k / k!
+  (|e^{T11 t}| <= e^{-sigma t} e^{|N| t} componentwise, N nilpotent; one term for a simple mode, the polynomial factor
+  for a cluster that is not diagonalizable).  Both factors carry their errors, with theta = 64 n eps +
+  eps ||T||_F / sep: the guard rows |Q1^T D c_i|_2 + theta |D c_i|_2 (the right subspace's angle); |w|_2 +
+  64 n eps |l|^T |z| (the products) + dW |D^-1 x|_2 + ||Tr^-1||_F ||D^-1 B||_F (dW + ||Tr^-1||_F dT ||W_r||_F) |u|_2,
+  dW = theta |Y|_F + 2 |Y|_F^2 |A_b Q1 - Q1 T11|_F / sep (the correction's own error and the quadratic term of the
+  invariant-subspace equation, whose coupling block is the right residual), dT = theta |res_l|_F +
+  2 |Y|_F |A_b Q1 - Q1 T11|_F.  A cluster that is not separated from the remaining eigenvalues, or does not decay, ends
+  the tiers.  An interval no longer than the tiers' cost in its base steps, MODE_TIER_COST n^3 / (2 (n + 3 n_ev) N)
+  (the Schur form with vectors against a base step, `integrate.tier_cost_steps`), keeps the base grid and builds no
+  tiers.  From the interval start z, once the K tiers' parts are each below `MODE_CONTENT_MARGIN` / K (1e-3 / K) times
+  every guard's event tolerance at z (`integrate.guard_tolerances`, the tolerance of the interval's event search,
+  near-ideal knees included) for all later times (`integrate.decay_time`: the bound decreases from (m - 1) / sigma on),
+  the interval steps on 2^j base steps, j the largest with 2^j h at or below the next cluster's step and `h_base` where
+  the configuration's arithmetic criterion above still gives binary64 tables (searched from the step where the base
+  table error scaled by the step ratio reaches `_RTOL_G`; the structural error of a step whose slow selection a
+  configuration met before reuses that selection's |P| |M| |P|, `precise.structural_error`, `SlowBounds`).  The decay
+  time is rounded up to a whole number of coarse steps, so the coarse grid and its dyadic levels are points of the base
+  grid; of the possible grids the one with the fewest steps (a later start costs L steps) is taken; the arming at the
+  end of the base part carries into the coarse part (`IntervalState.continued`).  The coarse grid's own levels are j
+  doublings of level 0 (`Dyn::doubled`, kept with the base propagator), its finer levels are the base propagator's
+  (`Dyn::stride`, `ConfigurationCache.stride`).  Recorded runs (results, transients) keep the base grid of their
+  pieces.  Only configurations stepped in binary64 take it.
 - `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used (per step
-  of the coarse grid where an interval takes one), the largest over the configurations propagated, at least eps (the rounding of a binary64 state): eps + eps |M|_1 h or
+  of the coarse grid where an interval takes one), the largest over the configurations propagated, at least eps (the
+  rounding of a binary64 state): eps + eps |M|_1 h or
   the structural error for binary64 tables, eps + `PAIR_UNIT` |M|_1 h for tables from the exact stamps, eps +
   `PAIR_UNIT` (|M|_1 h + 1) for the precise flow (its tables, and the pair rounding of the stepped state); a warning
   above `_STIFF_WARN` (`'fast'`: above `_RTOL_G`).  `stiffness_span` (`info['conserved_rounding']`, the rounding scale

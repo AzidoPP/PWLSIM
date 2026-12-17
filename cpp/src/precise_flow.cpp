@@ -504,7 +504,18 @@ thread_local double slow_limit = 0.0;
 int64_t slow_eigenvalue(const double* re, const double* im) { return std::hypot(*re, *im) <= slow_limit ? 1 : 0; }
 } // namespace
 
-double structural_error(const CompiledNet& net, const Matrix& M, double h, const Matrix& table, int32_t doublings) {
+size_t SlowBounds::nbytes() const {
+    size_t nb = moduli.size() * sizeof(double);
+    for (const auto& kv : bound) nb += kv.second.nbytes();
+    return nb;
+}
+
+namespace {
+
+// |P| |M| |P| (state rows) of the slow projector P of M at the limit; k: the number of eigenvalues selected; false on a
+// LAPACK failure.  moduli: the eigenvalue moduli of the Schur form (python: precise.slow_bound)
+bool slow_bound(const CompiledNet& net, const Matrix& M, double limit, Matrix& out, int32_t& k,
+                std::vector<double>& moduli) {
     const int32_t n = net.n, N = M.rows;
     // the slow projector: ordered real Schur form in energy coordinates (sqrt of the stored-energy weights)
     std::vector<double> w(N, 1.0);
@@ -512,13 +523,15 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
     std::vector<double> a(static_cast<size_t>(N) * N), q(static_cast<size_t>(N) * N);   // column-major
     for (int32_t i = 0; i < N; ++i)
         for (int32_t j = 0; j < N; ++j) a[static_cast<size_t>(j) * N + i] = M(i, j) * w[i] / w[j];
-    slow_limit = EVENT_RELATIVE_TOLERANCE / (MACHINE_EPSILON * h);
-    int32_t k = 0;
-    // a LAPACK failure (the reordering or the Sylvester solve: an eigenvalue at the limit to rounding) gives no estimate:
-    // the tables from the exact stamps (python: precise.structural_error)
-    if (!BlasLapack::instance().schur_sorted(N, a.data(), q.data(), k, &slow_eigenvalue))
-        return std::numeric_limits<double>::infinity();
-    if (k == 0) return 0.0;
+    slow_limit = limit;
+    k = 0;
+    std::vector<double> wr, wi;
+    if (!BlasLapack::instance().schur_sorted(N, a.data(), q.data(), k, &slow_eigenvalue, &wr, &wi)) return false;
+    moduli.resize(static_cast<size_t>(N));
+    for (int32_t i = 0; i < N; ++i)
+        moduli[static_cast<size_t>(i)] = std::hypot(wr[static_cast<size_t>(i)], wi[static_cast<size_t>(i)]);
+    out.assign_zeros(n, N);
+    if (k == 0) return true;
     Matrix projector(N, N, 0.0);
     if (k == N) {
         for (int32_t i = 0; i < N; ++i) projector(i, i) = 1.0;
@@ -536,7 +549,7 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
         double scale = 1.0;
         if (!BlasLapack::instance().sylvester(k, r, t11.data(), t22.data(), x.data(), scale) || !std::isfinite(scale) ||
             scale == 0.0)
-            return std::numeric_limits<double>::infinity();
+            return false;
         // B = [I X] Q^T (k x N), P = Q[:, :k] B
         Matrix B(k, N, 0.0);
         for (int32_t i = 0; i < k; ++i)
@@ -552,7 +565,7 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
                 projector(i, c) = s / w[i] * w[c];
             }
     }
-    Matrix magnitude(N, N), left(N, N, 0.0), bound(N, N, 0.0);
+    Matrix magnitude(N, N), left(N, N, 0.0);
     for (size_t i = 0; i < magnitude.data.size(); ++i) magnitude.data[i] = std::abs(projector.data[i]);
     for (int32_t i = 0; i < N; ++i)
         for (int32_t j = 0; j < N; ++j) {
@@ -564,14 +577,56 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
         for (int32_t j = 0; j < N; ++j) {
             const double p = magnitude(i, j);
             if (p == 0.0) continue;
-            for (int32_t c = 0; c < N; ++c) bound(i, c) += p * left(j, c);
+            for (int32_t c = 0; c < N; ++c) out(i, c) += p * left(j, c);
         }
-    Matrix error(n, N);
-    for (int32_t i = 0; i < n; ++i)
-        for (int32_t c = 0; c < N; ++c) error(i, c) = MACHINE_EPSILON * h * bound(i, c);
-    return std::sqrt(double(doublings + 2)) * state_measure(net, error, table);
+    return true;
 }
 
+}  // namespace
+
+double structural_error(const CompiledNet& net, const Matrix& M, double h, const Matrix& table, int32_t doublings,
+                        SlowBounds* cache) {
+    const int32_t n = net.n, N = M.rows;
+    const double limit = EVENT_RELATIVE_TOLERANCE / (MACHINE_EPSILON * h);
+    const Matrix* bound = nullptr;
+    Matrix own;
+    std::unique_lock<std::mutex> lk;
+    if (cache) {
+        lk = std::unique_lock<std::mutex>(cache->mtx);
+        if (!cache->moduli.empty()) {
+            int32_t count = 0;
+            for (double v : cache->moduli) count += v <= limit ? 1 : 0;
+            const auto it = cache->bound.find(count);
+            if (it != cache->bound.end()) bound = &it->second;
+            else if (cache->failed.count(count)) return std::numeric_limits<double>::infinity();
+        }
+    }
+    if (!bound) {
+        int32_t k = 0;
+        std::vector<double> moduli;
+        // a LAPACK failure (the reordering or the Sylvester solve: an eigenvalue at the limit to rounding) gives no
+        // estimate: the tables from the exact stamps (python: precise.structural_error)
+        const bool ok = slow_bound(net, M, limit, own, k, moduli);
+        if (cache && !moduli.empty()) {
+            // stored under the count the lookup takes (the moduli of the first Schur form)
+            if (cache->moduli.empty()) cache->moduli = moduli;
+            int32_t count = 0;
+            for (double v : cache->moduli) count += v <= limit ? 1 : 0;
+            if (ok) bound = &(cache->bound[count] = std::move(own));
+            else cache->failed[count] = true;
+        } else if (ok) {
+            bound = &own;
+        }
+        if (!ok) return std::numeric_limits<double>::infinity();
+    }
+    bool any = false;
+    for (double v : bound->data) any = any || v != 0.0;
+    if (!any) return 0.0;
+    Matrix error(n, N);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t c = 0; c < N; ++c) error(i, c) = MACHINE_EPSILON * h * (*bound)(i, c);
+    return std::sqrt(double(doublings + 2)) * state_measure(net, error, table);
+}
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                      Matrix& output, double& rcond) {
     bool finite_resistance = false;

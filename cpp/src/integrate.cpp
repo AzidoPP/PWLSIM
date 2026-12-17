@@ -804,6 +804,15 @@ static int certify_scan(const Alg& a, const Dyn& d, int32_t n, int32_t N, int32_
     return (k_cross >= 0) ? SCAN_CROSS : SCAN_QUIET;
 }
 
+// The cost of a configuration's decay tiers in base steps of its interval (python: integrate.tier_cost_steps): their
+// complex Schur form with Schur vectors, about 25 n^3 complex multiply-adds, MODE_TIER_COST n^3 / 2 real ones, against
+// a base step's (n + 3 n_ev) N (the state rows, the guard rows, their scales and derivative rows).  An interval no
+// longer than that does not consider a coarser grid: even a coarse grid from its start saves fewer steps.
+static double tier_cost_steps(int32_t n, int32_t N, int32_t nev) {
+    return 0.5 * MODE_TIER_COST * std::pow(static_cast<double>(n), 3) /
+           (static_cast<double>(n + 3 * nev) * static_cast<double>(N));
+}
+
 // The event tolerances of configuration a's guards from their summed absolute terms S: the absolute floors, the
 // near-ideal knees (while the run tracks near-ideal diodes; the return value says whether there are any) and the
 // tolerance -- the one definition of the event search of an interval (propagate_interval) and of its grid
@@ -873,9 +882,10 @@ static double decay_time(double q, double sigma, double nu, int32_t m) {
 // the base grid throughout.  The K tiers of ConfigurationCache::step_tiers count as decayed from the time each one's
 // part in every guard is below MODE_CONTENT_MARGIN / K times that guard's event tolerance at z (their sum below
 // MODE_CONTENT_MARGIN times it): |part_i(t)| <= gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2)
-// e^{-sigma t} sum_{k<m} (nu t)^k / k! (decay_time).  The grid that needs the fewest steps is taken (a later start costs one dyadic start scan, L
-// levels) (python: integrate.choose_stride).
-static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, const Alg& a, const Dyn& d0, const double* z,
+// e^{-sigma t} sum_{k<m} (nu t)^k / k! (decay_time).  The grid that needs the fewest steps is taken (a later start
+// costs one dyadic start scan, L levels) (python: integrate.choose_stride).
+static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, const Alg& a, const Dyn& d0,
+                                                         const double* z,
                                                          const double* tolerance, double D) {
     if (tt.K == 0 || !(D > 2.0 * d0.h)) return {0.0, 0, 0.0};
     const int32_t N = a.Cev.cols;
@@ -885,7 +895,10 @@ static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, co
     const double share = MODE_CONTENT_MARGIN / tt.K;
     const int32_t n = static_cast<int32_t>(tt.dinv.size());
     double xnorm = 0.0, unorm = 0.0;   // |D^-1 x|_2, |u|_2
-    for (int32_t c = 0; c < n; ++c) xnorm += (z[c] * tt.dinv[static_cast<size_t>(c)]) * (z[c] * tt.dinv[static_cast<size_t>(c)]);
+    for (int32_t c = 0; c < n; ++c) {
+        const double v = z[c] * tt.dinv[static_cast<size_t>(c)];
+        xnorm += v * v;
+    }
     for (int32_t c = n; c < N; ++c) unorm += z[c] * z[c];
     xnorm = std::sqrt(xnorm);
     unorm = std::sqrt(unorm);
@@ -1023,7 +1036,6 @@ static std::pair<double, bool> propagate_interval(
         for (int32_t i = 0; i < nev; ++i) S0[i] = abs_dot_n(N, a.Cabs.row(i), z_a.data());
 
         bool dtr = scales.track_diode && !a.ev_irows.empty();
-
 
         const PreciseFlow* precise_flow = nullptr;
         PairState precise_origin, precise_opening;
@@ -3857,8 +3869,10 @@ RunOutput run_core(
         // decayed below the guards' event tolerances the grid of 2^j base steps (choose_stride; python: run_core).  A
         // recorded run keeps the base grid of its pieces.
         std::shared_ptr<const Dyn> d_next;
+        const std::shared_ptr<const Dyn> d_base = d;   // the parent of a coarse grid, held while it steps
         double t_part = t_stop;
-        if (!rec && !d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h) {
+        if (!rec && !d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h &&
+            (t_stop - t) / d->h > tier_cost_steps(n, N, a->Cev.rows)) {
             const StepTiers& tt = cache.step_tiers(*a, *d);
             if (tt.K > 0) {
                 const int32_t nev_a = a->Cev.rows;

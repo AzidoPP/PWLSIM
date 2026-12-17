@@ -415,12 +415,13 @@ def state_measure(net, error, table):
     return float(np.max(numerator[ok] / denominator[ok])) if ok.any() else 0.0
 
 
-def slow_projector(net, M, h):
+def slow_projector(net, M, h, moduli=None):
     """Spectral projector of M onto its invariant subspace of the eigenvalues whose own rounding per base step,
     eps |lambda| h, is within the event tolerance (the modes that a base step does not damp out of reach of the
     rounding).  The ordered real Schur form is taken in energy coordinates (sqrt of the stored-energy weights);
     the projector is returned in the coordinates of M.  None where M has no such eigenvalue, False where the ordered
-    Schur form or the Sylvester equation fails (a LAPACK failure never aborts a run)."""
+    Schur form or the Sylvester equation fails (a LAPACK failure never aborts a run).  moduli: a list that receives
+    the eigenvalue moduli of the Schur form."""
     from scipy.linalg import schur, solve_sylvester
     n, N = net.n, M.shape[0]
     w = np.ones(N)
@@ -432,6 +433,8 @@ def slow_projector(net, M, h):
         T, Q, k = schur(scaled, output='real', sort=lambda re, im: math.hypot(re, im) <= limit)
     except (np.linalg.LinAlgError, ValueError):
         return False                # the reordering failed (an eigenvalue at the limit to rounding)
+    if moduli is not None:
+        moduli.extend(np.abs(schur_eigenvalues(T)))
     if k == 0:
         return None
     if k == N:
@@ -446,6 +449,24 @@ def slow_projector(net, M, h):
     return projector / w[:, None] * w[None, :]
 
 
+def schur_eigenvalues(T):
+    """the eigenvalues of a real Schur form in its order (a 2 x 2 block (a, b; c, a) standardized by LAPACK:
+    a +- i sqrt(|b c|))"""
+    n = T.shape[0]
+    out = np.empty(n, dtype=complex)
+    i = 0
+    while i < n:
+        if i + 1 < n and T[i + 1, i] != 0.0:
+            a = T[i, i]
+            w = math.sqrt(abs(T[i, i + 1])) * math.sqrt(abs(T[i + 1, i]))
+            out[i], out[i + 1] = complex(a, w), complex(a, -w)
+            i += 2
+        else:
+            out[i] = T[i, i]
+            i += 1
+    return out
+
+
 def structural_error(net, algebraic, h, table, doublings):
     """First-order relative error per base step of the binary64 tables of a configuration (energy coordinates,
     precise.state_measure).  The generator is rounded entrywise by eps |M|, and every level of the doubling chain
@@ -454,15 +475,39 @@ def structural_error(net, algebraic, h, table, doublings):
     eps h |P| |M| |P|, while the damped modes forget it.  The doublings + 2 roundings (generator, Taylor base,
     one per doubling) are independent: they add like a random walk (probabilistic rounding-error analysis,
     Higham and Mary 2019), sqrt(doublings + 2) times one of them."""
-    projector = slow_projector(net, algebraic.M, h)
-    if projector is None:
+    # the slow subspaces met by this configuration (C++ SlowBounds): the eigenvalue moduli of its first Schur form and,
+    # per count k of moduli within the limit, the bound of that selection; the selections are nested in the step, so a
+    # step whose count is stored takes its bound
+    limit = EVENT_RELATIVE_TOLERANCE / (MACHINE_EPSILON * h)
+    cache = getattr(algebraic, 'slow_bounds', None)
+    if cache is None:
+        cache = algebraic.slow_bounds = {'moduli': None, 'bound': {}}
+    bound = None
+    if cache['moduli'] is not None:
+        count = int(np.sum(cache['moduli'] <= limit))
+        bound = cache['bound'].get(count)
+        if bound is False:
+            return math.inf
+    if bound is None:
+        moduli = []
+        projector = slow_projector(net, algebraic.M, h, moduli)
+        if moduli:
+            if cache['moduli'] is None:
+                cache['moduli'] = np.array(moduli)
+            count = int(np.sum(cache['moduli'] <= limit))
+        if projector is None:
+            bound = np.zeros((net.n, algebraic.M.shape[0]))
+        elif projector is not False:
+            magnitude = np.abs(projector)
+            bound = (magnitude @ (np.abs(algebraic.M) @ magnitude))[:net.n]
+        if moduli:
+            cache['bound'][count] = bound if bound is not None else False
+        if bound is None:
+            # no projector (LAPACK could not separate the spectra): no estimate, the tables from the exact stamps
+            return math.inf
+    if not bound.any():
         return 0.0
-    if projector is False:
-        # no projector (LAPACK could not separate the spectra): no estimate, the tables from the exact stamps
-        return math.inf
-    magnitude = np.abs(projector)
-    bound = magnitude @ (np.abs(algebraic.M) @ magnitude)
-    return math.sqrt(doublings + 2) * state_measure(net, MACHINE_EPSILON * h * bound[:net.n], table)
+    return math.sqrt(doublings + 2) * state_measure(net, MACHINE_EPSILON * h * bound, table)
 
 
 # ---- certified inverse of a rejected binary64 factorization

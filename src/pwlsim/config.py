@@ -22,7 +22,7 @@ class _Alg(object):
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
                  'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff',
-                 'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'cons_rounding', 'tiers')
+                 'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'cons_rounding', 'tiers', 'slow_bounds')
 
     def manifold(self):
         """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
@@ -219,11 +219,12 @@ def decay_clusters(A, h_base, n_osc):
     with Im > 0, step pi / (n_osc Im lambda) below h_base and -Re lambda times that step below 30 (base_step) starts,
     fastest first, a cluster unless an earlier one holds it.  A cluster is the set of eigenvalues (Im > 0) whose
     invariant subspace is separated from the rest of the spectrum at the arithmetic's resolution: ztrsen's estimate
-    sep of sep(T11, T22) above unit ||T||_F (unit = MODE_ROUNDING_UNIT n eps; the subspace's angle error is about
-    unit ||T||_F / sep, LAPACK Users' Guide 4.8); while it is not, the eigenvalue (Im > 0, in no cluster) nearest to
-    the cluster joins it (equal eigenvalues, a pair closer than the rounding).
-    Returns (T, Q, D, tnorm, unit, clusters), clusters a list of (step, members, ts, qs, sep): ts, qs the Schur form
-    with the members leading; sep 0 for a cluster that is not separated (no eigenvalue left to join)."""
+    sep of sep(T11, T22) above unit ||T||_F (unit = MODE_ROUNDING_UNIT n eps); while it is not, the eigenvalue
+    (Im > 0, in no cluster) nearest to the cluster joins it (equal eigenvalues, a pair closer than the rounding); while
+    the separated subspace's angle error eps ||T||_F / sep (LAPACK Users' Guide 4.8) exceeds unit, the nearest eigenvalue joins it if the joined subspace has a larger sep
+    (close modes of weakly coupled copies).
+    Returns (T, Q, D, tnorm, unit, clusters, A_b), clusters a list of (step, members, ts, qs, sep): ts, qs the Schur
+    form with the members leading; sep 0 for a cluster that is not separated (no eigenvalue left to join)."""
     import scipy.linalg
     import scipy.linalg.lapack as lapack
     n = A.shape[0]
@@ -260,9 +261,41 @@ def decay_clusters(A, h_base, n_osc):
                 sep = 0.0
                 break
             members.append(min(rest, key=lambda j: min(abs(w[j] - w[c]) for c in members)))
+        # a separated cluster whose subspace's angle error eps ||T||_F / sep exceeds the rounding unit takes the nearest
+        # eigenvalue while that separates the joined subspace better (a larger sep)
+        while sep > 0.0 and MACHINE_EPSILON * tnorm / sep > unit:
+            rest = [j for j in upper if j not in assigned and j not in members]
+            if not rest:
+                break
+            j = min(rest, key=lambda j: min(abs(w[j] - w[c]) for c in members))
+            select = np.zeros(n, dtype=np.int32)
+            select[members + [j]] = 1
+            m = len(members) + 1
+            ts2, qs2, _, _, _, sep2, info = lapack.ztrsen(select, T, Q, job='V', lwork=max(1, 2 * m * (n - m)))
+            if info != 0 or not sep2 > sep:
+                break
+            members, ts, qs, sep = members + [j], ts2, qs2, sep2
         assigned.update(members)
         clusters.append((hc, members, ts, qs, float(sep)))
-    return T, Q, scale, tnorm, unit, clusters
+    return T, Q, scale, tnorm, unit, clusters, balanced
+
+
+def subspace_residuals(balanced, W, Q1, T11):
+    """(W A_b - T11 W, A_b Q1 - Q1 T11) of a cluster's computed left map W (m x n) and Schur basis Q1 (n x m), each
+    entry a compensated dot product (precise.pair_matmul on the real and imaginary parts; C++ config.cpp
+    subspace_residuals), rounded once to binary64."""
+    from .precise import pair_matmul
+    rw, iw, rt, it = W.real, W.imag, T11.real, T11.imag
+    rq, iq = Q1.real, Q1.imag
+
+    def product(a, b):
+        hi, lo = pair_matmul((a, np.zeros_like(a)), (b, np.zeros_like(b)))
+        return hi + lo
+    left = (product(np.hstack((rw, -rt, it)), np.vstack((balanced, rw, iw))) +
+            1j * product(np.hstack((iw, -rt, -it)), np.vstack((balanced, iw, rw))))
+    right = (product(np.hstack((balanced, -rq, iq)), np.vstack((rq, rt, it))) +
+             1j * product(np.hstack((balanced, -rq, -iq)), np.vstack((iq, it, rt))))
+    return left, right
 
 
 _DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1', 'pst')
@@ -875,10 +908,11 @@ class ConfigurationCache:
         clusters of the oscillatory modes that set the base step (decay_clusters), fastest first, up to the first that
         does not decay or is not separated.  Tier k, cluster C of m eigenvalues with Schur form T11 (m x m, upper
         triangular, its members), T = [[T11, T12], [0, T22]], R from T11 R - R T22 = T12 (ztrsyl), left map
-        W = [I R] Q^H D^-1: the cluster's part of the state's deviation from its constant-input equilibrium is
-        w = W x + T11^-1 W B u = l z, and its part in guard i at time t is 2 Re(c_i^T D Q1 e^{T11 t} w) (the conjugate
-        cluster), so with T11 = diag + N, alpha = max Re lambda over C, nu = ||N||_F (|e^{T11 t}| <= e^{alpha t}
-        e^{|N| t} componentwise, |N|^m = 0):
+        Wb = [I R] Q^H refined once from its compensated residual (subspace_residuals): Wr = Wb - Y Q2^H with
+        T11 Y - Y T22 = (res_l Q1) R - res_l Q2, Tr = T11 + res_l Q1.  The cluster's part of the state's deviation from
+        its constant-input equilibrium is w = Wr D^-1 x + Tr^-1 Wr D^-1 B u = l z, and its part in guard i at time t
+        is 2 Re(c_i^T D Q1 e^{T11 t} w) (the conjugate cluster), so with T11 = diag + N, alpha = max Re lambda over C,
+        nu = ||N||_F (|e^{T11 t}| <= e^{alpha t} e^{|N| t} componentwise, |N|^m = 0):
           |part_i(t)| <= gain_i |w|_2 e^{-sigma t} sum_{k<m} (nu t)^k / k!.
         As a dict:
           rate      K: sigma = -alpha > 0
@@ -889,7 +923,9 @@ class ConfigurationCache:
           rounding  unit: the rounding of the products l z (componentwise)
           l         list of K arrays m x N complex: w = l z
           labs      K x N: the column 2-norms of l
-          wx, wu    K: accuracy ||[I R] Q^H||_F and that times ||T11^-1||_F ||D^-1 B||_F: the error of l z is at most
+          wx, wu    K: dW and ||Tr^-1||_F ||D^-1 B||_F (dW + ||Tr^-1||_F dT ||Wr||_F), dW = accuracy |Y|_F +
+                    2 |Y|_F^2 rho_r / sep, dT = accuracy |res_l|_F + 2 |Y|_F rho_r (rho_r = |A_b Q1 - Q1 T11|_F, the
+                    coupling block of the invariant-subspace equation): the error of l z is at most
                     rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 (dinv: D^-1)
           gain      K x n_ev: 2 (|Q1^T D c_i|_2 + accuracy |D c_i|_2)
           stride    K: j of the grid of 2^j base steps once tiers 0..k decayed (0: none), the largest at or below
@@ -909,7 +945,7 @@ class ConfigurationCache:
         if getattr(d0, 'precise', None) is None and getattr(d0, 'physical', None) is None and n and nev:
             h_base, n_osc, _, _ = self.propagation_parameters()
             try:
-                T, Q, scale, tnorm, unit, clusters = decay_clusters(a.A, h_base, n_osc)
+                T, Q, scale, tnorm, unit, clusters, balanced = decay_clusters(a.A, h_base, n_osc)
             except (np.linalg.LinAlgError, ValueError):
                 clusters = []
             K = 0
@@ -989,24 +1025,39 @@ class ConfigurationCache:
                     R, rscale, _ = lapack.ztrsyl(T11, ts[m:, m:], ts[:m, m:], isgn=-1)
                     R = R / rscale
                     QH = qs.conj().T
+                    Q1, Q2 = qs[:, :m], qs[:, m:]
                     Wb = QH[:m] + R @ QH[m:]                     # [I R] Q^H
-                    W = Wb / scale[None, :]                      # [I R] Q^H D^-1
+                    accuracy[k] = unit + MACHINE_EPSILON * tnorm / sep
+                    # one refinement of the left map from its residual: res_l = Wb A_b - T11 Wb and the right residual
+                    # A_b Q1 - Q1 T11, compensated (precise.subspace_residuals); the left map's correction on the
+                    # complement and of the cluster's matrix: with Tr = T11 + res_l Q1 (the first-order matrix of the
+                    # exact left subspace in this normalization, Wr Q1 = I), T11 Y - Y T22 = (res_l Q1) R - res_l Q2
+                    res_l, res_r = subspace_residuals(balanced, Wb, Q1, T11)
+                    shift = res_l @ Q1
+                    Y, yscale, _ = lapack.ztrsyl(T11, ts[m:, m:], shift @ R - res_l @ Q2, isgn=-1)
+                    Y = Y / yscale
+                    Wr = Wb - Y @ Q2.conj().T
+                    Tr = T11 + shift
+                    W = Wr / scale[None, :]                      # the refined left map over x (D^-1)
                     l = np.empty((m, N), dtype=complex)
                     l[:, :n] = W
-                    l[:, n:] = scipy.linalg.solve_triangular(T11, W @ B, check_finite=False)
+                    l[:, n:] = np.linalg.solve(Tr, W @ B)
                     l_list.append(l)
                     lam_list.append(np.diag(T11).copy())
                     labs[k] = np.linalg.norm(l, axis=0)
                     rate[k] = min(-ts[i, i].real for i in range(m))
                     size[k] = m
                     nu[k] = float(np.linalg.norm(np.triu(T11, 1)))
-                    accuracy[k] = unit + MACHINE_EPSILON * tnorm / sep
-                    # the normwise error of the computed left map: accuracy ||[I R] Q^H||, on D^-1 x and through
-                    # T11^-1 on D^-1 B u
-                    wb = float(np.linalg.norm(Wb))
-                    T11inv = scipy.linalg.solve_triangular(T11, np.eye(m), check_finite=False)
-                    wx[k] = accuracy[k] * wb
-                    wu[k] = accuracy[k] * wb * float(np.linalg.norm(T11inv)) * bnorm
+                    # the error of the refined map: the correction's own accuracy and the quadratic term of the
+                    # invariant-subspace equation (its coupling the right residual), over D^-1 x; through Tr^-1 (with
+                    # the error of Tr) over D^-1 B u
+                    y = float(np.linalg.norm(Y))
+                    rho_l, rho_r = float(np.linalg.norm(res_l)), float(np.linalg.norm(res_r))
+                    dW = accuracy[k] * y + 2.0 * y * y * rho_r / sep
+                    dT = accuracy[k] * rho_l + 2.0 * y * rho_r
+                    tinv = float(np.linalg.norm(np.linalg.inv(Tr)))
+                    wx[k] = dW
+                    wu[k] = tinv * bnorm * (dW + tinv * dT * float(np.linalg.norm(Wr)))
                     # the guard rows on the cluster's subspace, its angle error included (the same accuracy)
                     gain[k] = 2.0 * (np.linalg.norm(Cd @ qs[:, :m], axis=1) + accuracy[k] * np.linalg.norm(Cd, axis=1))
                 tiers = dict(rate=rate, size=size, nu=nu, accuracy=accuracy, rounding=unit, l=l_list, labs=labs,

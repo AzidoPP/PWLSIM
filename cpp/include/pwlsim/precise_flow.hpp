@@ -4,6 +4,9 @@
 #include "pwlsim/mna.hpp"
 #include "pwlsim/pair.hpp"
 
+#include <map>
+#include <mutex>
+
 namespace pwlsim {
 
 struct Dyn;
@@ -59,7 +62,19 @@ std::vector<PairMatrix> physical_levels(const PairMatrix& generator, int32_t n, 
 // First-order relative error per base step of the binary64 tables (table: the projected base step, n x N) seen by
 // the modes that survive a base step: sqrt(doublings + 2) eps h |P| |M| |P| in the state measure, P the slow spectral
 // projector.  python: pwlsim.precise.structural_error
-double structural_error(const CompiledNet& net, const Matrix& M, double h, const Matrix& table, int32_t doublings);
+// The slow subspaces of one configuration's generator met so far (one ordered real Schur form per selection): the
+// eigenvalue moduli of the first Schur form, and per number k of eigenvalues within the slow limit the bound
+// |P| |M| |P| (state rows) of that selection.  The selections are nested in the step (the limit falls as the step
+// grows), so the count of moduli within a limit names the selection; a step whose count is stored takes its bound.
+struct SlowBounds {
+    std::mutex mtx;
+    std::vector<double> moduli;              // empty until the first Schur form
+    std::map<int32_t, Matrix> bound;         // k -> n x N
+    std::map<int32_t, bool> failed;          // k -> the ordered Schur form or the Sylvester solve failed
+    size_t nbytes() const;
+};
+double structural_error(const CompiledNet& net, const Matrix& M, double h, const Matrix& table, int32_t doublings,
+                        SlowBounds* cache = nullptr);
 // Largest rate (1/s) at which a diode current reads capacitive states: the current guard of a conducting diode and
 // the current an off diode of finite on-resistance carries at its turn-on.  python: pwlsim.precise.current_guard_rate
 double current_guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind,
