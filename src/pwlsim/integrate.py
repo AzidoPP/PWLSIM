@@ -1011,7 +1011,11 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             if coarse is not None:
                 stiff = max(stiff, coarse.error)
                 if s_split > 0.0:
+                    # the base part a whole number of base steps: its end rounded up so that no remainder of nearly
+                    # a step is left to the dyadic levels
                     t_part, d_next = t + s_split, coarse
+                    while t_part - t < s_split:
+                        t_part = math.nextafter(t_part, math.inf)
                 else:
                     d = coarse
         while True:

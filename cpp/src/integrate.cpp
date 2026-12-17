@@ -3885,7 +3885,10 @@ RunOutput run_core(
                     auto coarse = d->stride(j, table_error);
                     stiff = std::max(stiff, coarse->error);
                     if (s_split > 0.0) {
+                        // the base part a whole number of base steps: its end rounded up so that no remainder of
+                        // nearly a step is left to the dyadic levels
                         t_part = t + s_split;
+                        while (t_part - t < s_split) t_part = std::nextafter(t_part, INF);
                         d_next = std::move(coarse);
                     } else {
                         d = std::move(coarse);
