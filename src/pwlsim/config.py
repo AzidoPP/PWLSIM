@@ -919,8 +919,21 @@ class ConfigurationCache:
                     j = 0
                     while j < 62 and math.ldexp(d0.h, j + 1) <= step:
                         j += 1
-                    while j > 0 and not binary64_at(j):
-                        j -= 1
+                    # the largest admissible j: searched from the step at which the base table error, scaled by the
+                    # step ratio, reaches the event tolerance (upwards while admissible, else downwards)
+                    err0 = d0.error - MACHINE_EPSILON
+                    je = j
+                    if err0 > 0.0:
+                        while je > 1 and math.ldexp(err0, je) > EVENT_RELATIVE_TOLERANCE:
+                            je -= 1
+                    if je > 0 and binary64_at(je):
+                        while je < j and binary64_at(je + 1):
+                            je += 1
+                        j = je
+                    else:
+                        j = je
+                        while j > 0 and not binary64_at(j):
+                            j -= 1
                     stride[k] = j
                     error[k] = tried[j][1] if j else 0.0
                     rate[k] = sigma

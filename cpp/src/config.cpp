@@ -1156,7 +1156,19 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             if (k + 1 < static_cast<int32_t>(modes.size())) step = std::min(step, modes[static_cast<size_t>(k + 1)].hc);
             int32_t j = 0;
             while (j < 62 && std::ldexp(d0.h, j + 1) <= step) ++j;
-            while (j > 0 && !binary64_at(j)) --j;
+            // the largest admissible j: searched from the step at which the base table error, scaled by the step
+            // ratio, reaches the event tolerance (upwards while admissible, else downwards)
+            const double err0 = d0.error - MACHINE_EPSILON;
+            int32_t je = j;
+            if (err0 > 0.0)
+                while (je > 1 && std::ldexp(err0, je) > EVENT_RELATIVE_TOLERANCE) --je;
+            if (je > 0 && binary64_at(je)) {
+                while (je < j && binary64_at(je + 1)) ++je;
+                j = je;
+            } else {
+                j = je;
+                while (j > 0 && !binary64_at(j)) --j;
+            }
             t.stride[static_cast<size_t>(k)] = j;
             t.stride_error[static_cast<size_t>(k)] = errors[static_cast<size_t>(j)];
             t.rate[static_cast<size_t>(k)] = md.sigma;
