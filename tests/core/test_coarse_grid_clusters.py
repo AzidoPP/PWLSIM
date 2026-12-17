@@ -21,7 +21,9 @@ the interval start (integrate.guard_tolerances):
                   resolve of that envelope, over tol: at most MODE_CONTENT_MARGIN
 Bars: estimate >= reference (up to the reference's rounding), within one decade of it for a single mode; the content
 left at the split within the margin.  The C++ core: the base steps of the split intervals' base parts
-(cpp_timers 'interval.split_steps') equal the Python backend's."""
+(cpp_timers 'interval.split_steps') equal the Python backend's.  The complex Schur form the tiers start from (the real
+Schur form with its complex pairs triangularized) within the rounding unit of the bound, at 60 digits
+(schur_form_errors)."""
 import math
 import numpy as np
 import pwlsim as P
@@ -316,6 +318,48 @@ def columns(name, limit=6):
     return out
 
 
+def schur_form_errors():
+    """The complex Schur form of the tiers (config.complex_schur: the real Schur form with every complex pair's block
+    triangularized by a rotation) against the rounding unit its bound assumes, MODE_ROUNDING_UNIT n eps: the residual
+    ||Q T Q^H - A_b||_F / ||A_b||_F and ||Q^H Q - I||_F evaluated at 60 digits, on the balanced state matrices of the
+    configurations of the bench case resonant_hv_peaks and on matrices with clustered complex pairs (two equal ring
+    modes, two 1e-9 apart, a Jordan block of a pair).  Returns the worst of both over the unit."""
+    import mpmath as mp
+    import scipy.linalg.lapack as lapack
+    from pwlsim.config import complex_schur
+    from pwlsim.constants import MODE_ROUNDING_UNIT, MACHINE_EPSILON
+    mp.mp.dps = 60
+    mats = []
+    sim = resonant("python")
+    res = sim.steady_state(nsamp=50, tol=1e-9, orbit="any")
+    seen = set()
+    for pc in res.pieces:
+        v = res.piece_configuration(pc)
+        if v.key not in seen:
+            seen.add(v.key)
+            mats.append(lapack.dgebal(v.A, scale=1, permute=0)[0])
+    ring = np.array([[-1e3, 2e8], [-2e8, -1e3]])
+    for off in (0.0, 1e-9):
+        mats.append(np.block([[ring, np.zeros((2, 2))], [np.zeros((2, 2)), ring * (1.0 + off)]]))
+    mats.append(np.block([[ring, np.eye(2) * 1e6], [np.zeros((2, 2)), ring]]))
+    worst = 0.0
+    for A in mats:
+        n = A.shape[0]
+        T, Q = complex_schur(A)
+        assert np.all(np.tril(T, -1) == 0.0)
+        Tm = mp.matrix([[mp.mpc(complex(x)) for x in row] for row in T])
+        Qm = mp.matrix([[mp.mpc(complex(x)) for x in row] for row in Q])
+        Qh = Qm.transpose_conj()
+        R = Qm * Tm * Qh - mp.matrix(A.tolist())
+        O = Qh * Qm - mp.eye(n)
+        res_rel = float(mp.mnorm(R, 'f')) / float(np.linalg.norm(A))
+        orth = float(mp.mnorm(O, 'f'))
+        unit = MODE_ROUNDING_UNIT * n * MACHINE_EPSILON
+        worst = max(worst, res_rel / unit, orth / unit)
+    assert worst <= 1.0, worst
+    return worst
+
+
 def cpp_split_steps(name):
     import pwlsim._cpp_backend as CB
     sim = CIRCUITS[name]("cpp")
@@ -337,6 +381,7 @@ def test_coarse_grid_clusters(be):
     if be == "python":
         for name in COLUMN_CIRCUITS + ("resonant_hv_peaks",):
             columns(name)
+        schur_form_errors()
 
 
 if __name__ == "__main__":
@@ -356,4 +401,6 @@ if __name__ == "__main__":
     print("circuit | worst state column error / terms | worst input column error / terms | largest cancellation in W B")
     for name in COLUMN_CIRCUITS + ("resonant_hv_peaks",):
         print("%s | %.3e | %.3e | %.3g" % ((name,) + columns(name)), flush=True)
+    print("complex Schur form of the tiers: worst residual / orthogonality over the rounding unit %.3e"
+          % schur_form_errors())
     print("PASS python, cpp: coarse grid on mode clusters against the 60-digit reference")
