@@ -31,3 +31,10 @@ over an ESR sweep with the 16 events of the zero-ESR orbit. Select the backend w
 ~~~sh
 python -B -c "from tests.regression import test_solver as t; t.test_p1_precision()"
 ~~~
+
+# Grazing touch of a clamp
+
+`python -B -m tests.repro.grazing_clamp` runs an LC tank whose voltage peak touches an ideal clamp at V0 (closed form: the
+diode never conducts) for 6 inductances, 5 capacitances and 1 to 5 periods on both backends and prints the runs in which
+the diode turns on at a touch, and the plain tank's end-state deviation from V0 per period (the side of the clamp the
+rounding puts each peak on).  Open item in `STATUS.md` (grazing touch of a clamp).

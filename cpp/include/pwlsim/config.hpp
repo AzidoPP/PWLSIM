@@ -128,6 +128,9 @@ struct Dyn {
     int32_t shift = 0;
     void ensure_fine() const;
 
+    // E0_xx extracted for fast recurrence P_k = E0_top + P_{k-1} + E0_xx * P_{k-1}
+    Matrix E0_xx; // n x n
+
     size_t static_nbytes = 0;
 
     // Lazy power prefix table & lazy first_integrals & lazy centered integral offsets

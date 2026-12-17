@@ -149,23 +149,19 @@ void build_guard_rows(const CompiledNet& net, Alg& a, const std::vector<TriggerD
     }
 }
 
-// The chunk powers P_k = (Phi^(k+1) - I)[:n_top, :N] of the entries start .. end - 1 (start and end powers of two, the
-// entries below start present), segment by segment: the entries m .. 2m - 1 from the first m and P_(m-1),
-// P_(m+j) = P_j + P_(m-1) + P_j,xx P_(m-1) (Phi^(j+1) Phi^m), one product over the m stacked entries.  Every segment is
-// built whole, so an entry's value does not depend on the requests that built the table.
-void fill_power_segments(const BlasLapack& bl, int32_t n_top, int32_t N, std::vector<double>& data, int32_t start,
-                         int32_t end) {
+void fill_chunk_powers_top(const BlasLapack& bl, int32_t n_top, int32_t N,
+                           const Matrix& E0_xx, const double* E0_top,
+                           std::vector<double>& data, int32_t start, int32_t end) {
     const size_t blk_sz = static_cast<size_t>(n_top) * static_cast<size_t>(N);
-    for (int32_t m = start; m < end; m *= 2) {
-        const double* last = data.data() + static_cast<size_t>(m - 1) * blk_sz;
-        double* seg = data.data() + static_cast<size_t>(m) * blk_sz;
-        for (int32_t j = 0; j < m; ++j) {
-            const double* pj = data.data() + static_cast<size_t>(j) * blk_sz;
-            double* cur = seg + static_cast<size_t>(j) * blk_sz;
-            for (size_t i = 0; i < blk_sz; ++i) cur[i] = pj[i] + last[i];
+    for (int32_t k = start; k < end; ++k) {
+        const double* prev = data.data() + static_cast<size_t>(k - 1) * blk_sz;
+        double* cur = data.data() + static_cast<size_t>(k) * blk_sz;
+        for (size_t i = 0; i < blk_sz; ++i) {
+            cur[i] = prev[i] + E0_top[i];
         }
-        if (n_top > 0 && N > 0)
-            bl.gemm(false, false, m * n_top, N, n_top, 1.0, data.data(), N, last, N, 1.0, seg, N);
+        if (n_top > 0 && N > 0) {
+            bl.gemm(false, false, n_top, N, n_top, 1.0, E0_xx.ptr(), n_top, prev, N, 1.0, cur, N);
+        }
     }
 }
 
@@ -262,24 +258,25 @@ std::shared_ptr<const PowerBlock> Dyn::get_powers(int32_t kc) const {
         return p_blk;
     }
     timers::Scoped tm_p(timers::DYN_POWERS);
-    // the table holds a power of two of entries (whole segments of fill_power_segments)
     int32_t old_used = p_blk ? p_blk->used : 0;
-    int32_t filled = 1;
-    while (filled < target) filled *= 2;
+    int32_t cap =std::min(power_width, std::max(target, (p_blk ? 2 * p_blk->used : 1)));
     auto next = std::make_shared<PowerBlock>();
     next->width = power_width;
-    next->used = filled;
+    next->used = target;
     next->n_top = n;
     next->N = N;
     const size_t blk_sz = static_cast<size_t>(n) * static_cast<size_t>(N);
-    next->data.resize(static_cast<size_t>(filled) * blk_sz);
-    if (old_used > 0) {
+    next->data.resize(static_cast<size_t>(cap) * blk_sz);
+    if (old_used > 0 && blk_sz > 0) {
         std::memcpy(next->data.data(), p_blk->data.data(), static_cast<size_t>(old_used) * blk_sz * sizeof(double));
-    } else {
-        if (blk_sz > 0) std::memcpy(next->data.data(), E_top[0].ptr(), blk_sz * sizeof(double));
+    } else if (blk_sz > 0) {
+        std::memcpy(next->data.data(), E_top[0].ptr(), blk_sz * sizeof(double));
         old_used = 1;
     }
-    if (filled > old_used) fill_power_segments(BlasLapack::instance(), n, N, next->data, old_used, filled);
+    if (target > old_used) {
+        fill_chunk_powers_top(BlasLapack::instance(), n, N, E0_xx, E_top[0].ptr(),
+                              next->data, old_used, target);
+    }
     const int64_t grew = static_cast<int64_t>(next->data.size()) - (p_blk ? static_cast<int64_t>(p_blk->data.size()) : 0);
     p_blk = next;
     if (grew != 0) charge(grew * static_cast<int64_t>(sizeof(double)));
@@ -370,11 +367,14 @@ std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
     s->E_top.resize(static_cast<size_t>(j));
     for (int32_t l = j - 1; l >= 0; --l) s->E_top[static_cast<size_t>(l)] = doubled(j - l);
     s->fine_ready.store(true, std::memory_order_relaxed);
+    s->E0_xx.resize(n, n);
+    for (int32_t i = 0; i < n; ++i)
+        std::memcpy(s->E0_xx.row(i), s->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
     {
         std::lock_guard<std::mutex> lp(p_mtx);
         s->power_width = power_width;
     }
-    size_t nb = s->M_src.nbytes() + s->proj.K.nbytes() + s->proj.P.nbytes();
+    size_t nb = s->E0_xx.nbytes() + s->M_src.nbytes() + s->proj.K.nbytes() + s->proj.P.nbytes();
     for (const auto& em : s->E_top) nb += em.nbytes();
     s->static_nbytes = nb;
     {
@@ -1661,15 +1661,20 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->E_top = std::move(E_top);
     d->proj = map;
 
+    d->E0_xx.resize(n, n);
+    for (int32_t i = 0; i < n; ++i) {
+        std::memcpy(d->E0_xx.row(i), d->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
+    }
+
     size_t e_bytes = 0;
     for (const auto& em : d->E_top) e_bytes += em.nbytes();
-    d->static_nbytes = e_bytes + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
+    d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
     // the pair rows are the configuration's (charged with it, precise_rows_locked), the pair levels the propagator's
     for (const auto& e : d->precise_E) d->static_nbytes += 2 * e.hi.nbytes();
     d->power_width = opts_.chunk;
 
-    // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, whole segments of powers of two,
-    // so the values do not depend on when they are built); most configurations of a diode chain are used for
+    // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by
+    // block, so the values do not depend on when they are built); most configurations of a diode chain are used for
     // intervals of a few steps only.  CacheOptions::lazy_powers is kept for the interface.
 
     int32_t& bcnt = alg_dyn_builds_[alg->id];

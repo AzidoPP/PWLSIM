@@ -417,8 +417,8 @@ class PowerPrefix(object):
 
     width is the logical width of the eager table (chunk, widened like it): it decides the reconstruction
     grouping and the eviction charge. rows is the allocated buffer, rows[:used] the initialized prefix. A
-    missing suffix is filled by the same fill routine as the eager table (each row from the same earlier rows,
-    fill_chunk_powers), so every initialized row holds the eager table's bytes."""
+    missing suffix is filled by the same recurrence and the same fill routine as the eager table, row by row
+    from its predecessor, so every initialized row holds the eager table's bytes."""
     __slots__ = ('step', 'width', 'rows', 'used', 'view', 'fill', 'counters')
 
     def __init__(self, step, width, fill, counters):
@@ -501,18 +501,12 @@ class _LazyDyn(_Dyn):
 
 
 def fill_chunk_powers(powers, step, start):
-    """The powers powers[k] = Phi^(k+1) - I from k = start on (powers[:start] present, powers[0] = step), segment by
-    segment of powers of two: powers[m + j] = powers[j] + powers[m - 1] + powers[j] @ powers[m - 1] (Phi^(j+1) Phi^m),
-    one stacked product per segment (C++ config.cpp fill_power_segments); an entry's value does not depend on start."""
-    end = len(powers)
-    k = start
-    while k < end:
-        m = 1 << (k.bit_length() - 1)               # the segment m .. 2m - 1 holding k
-        stop = min(2 * m, end)
-        last = powers[m - 1]
-        np.add(powers[k - m:stop - m], last, out=powers[k:stop])
-        powers[k:stop] += np.matmul(powers[k - m:stop - m], last)
-        k = stop
+    """Fill consecutive powers with one matrix-product buffer."""
+    product = np.empty_like(step)
+    for previous, current in zip(powers[start - 1:-1], powers[start:]):
+        np.matmul(step, previous, out=product)
+        np.add(previous, step, out=current)
+        current += product
 
 
 class CacheLimits:

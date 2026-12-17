@@ -645,35 +645,32 @@ def block_levels(M, h, L, dense):
 
 
 def block_powers(P, step, start, M, fill):
-    """Ordered powers P[k] = Phi^(k+1) - I for k >= start (P[:start] present), group by group of M's partition, by
-    the segments of the dense fill (config.fill_chunk_powers: P[m + j] = P[j] + P[m - 1] + P[j] @ P[m - 1]; fill: the
-    dense ordered fill for an independent group / no partition); a cut group [[A, 0], [C, B]] without the products of
-    its zero block."""
+    """Ordered powers P[k] = P[k-1] + step + step @ P[k-1] for k >= start, group by group of M's partition
+    (fill: the dense ordered fill for an independent group / no partition)."""
     groups = block_partition(M)
     if groups is None:
         fill(P, step, start)
         return
     P[start:] = 0.
     for rows, cols, cut in groups:
-        local = P[:, cols[:, None], cols]
+        base = step[np.ix_(cols, cols)]
+        prev = P[start - 1][np.ix_(cols, cols)]
+        local = np.empty((len(P) - start + 1, len(cols), len(cols)), dtype=P.dtype)
+        local[0] = prev
         if cut:
-            k, end = cut, len(local)
-            i = start
-            while i < end:
-                m = 1 << (i.bit_length() - 1)
-                stop = min(2 * m, end)
-                Y = local[m - 1]
-                for j in range(i - m, stop - m):
-                    X, Z = local[j], local[m + j]
-                    Z[:k, :k] = X[:k, :k] + Y[:k, :k] + X[:k, :k] @ Y[:k, :k]
-                    Z[k:, k:] = X[k:, k:] + Y[k:, k:] + X[k:, k:] @ Y[k:, k:]
-                    Z[k:, :k] = X[k:, :k] + Y[k:, :k] + X[k:, :k] @ Y[:k, :k] + X[k:, k:] @ Y[k:, :k]
-                    Z[:k, k:] = 0.
-                i = stop
+            k = cut
+            A, B, C = base[:k, :k].copy(), base[k:, k:].copy(), base[k:, :k].copy()
+            for i in range(1, len(local)):
+                Z = local[i]
+                Z[:k, :k] = prev[:k, :k] + A + A @ prev[:k, :k]
+                Z[k:, k:] = prev[k:, k:] + B + B @ prev[k:, k:]
+                Z[k:, :k] = prev[k:, :k] + C + C @ prev[:k, :k] + B @ prev[k:, :k]
+                Z[:k, k:] = 0.
+                prev = Z
         else:
-            fill(local, local[0], start)
+            fill(local, base, 1)
         loc = np.flatnonzero(np.isin(cols, rows))
-        P[start:, cols[loc, None], cols] = local[start:, loc, :]
+        P[start:, cols[loc, None], cols] = local[1:, loc, :]
 
 
 def manifold_projection(cons_x, cons_u, cons_P):
