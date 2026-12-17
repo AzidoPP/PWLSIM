@@ -1250,6 +1250,7 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
         t.gain.assign_zeros(K, nev);
         t.wx.assign(static_cast<size_t>(K), 0.0);
         t.wu.assign(static_cast<size_t>(K), 0.0);
+        t.uerr.assign_zeros(K, N - n);
         t.rounding = unit;
         t.dinv.resize(static_cast<size_t>(n));
         for (int32_t r = 0; r < n && K > 0; ++r) t.dinv[static_cast<size_t>(r)] = 1.0 / scale[static_cast<size_t>(r)];
@@ -1262,7 +1263,8 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
         bnorm = std::sqrt(bnorm);
         const auto& bl = BlasLapack::instance();
         for (int32_t k = 0; k < K; ++k) {
-            const DecayCluster& c = clusters[static_cast<size_t>(k)];            double step = opts_.h_base;
+            const DecayCluster& c = clusters[static_cast<size_t>(k)];
+            double step = opts_.h_base;
             if (k + 1 < static_cast<int32_t>(clusters.size()))
                 step = std::min(step, clusters[static_cast<size_t>(k) + 1].hc);
             int32_t j = 0;
@@ -1340,25 +1342,51 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             std::vector<cd> Tr(static_cast<size_t>(m) * m);   // column-major
             for (size_t q = 0; q < Tr.size(); ++q) Tr[q] = T11[q] + shift[q];
             std::vector<cd> l(static_cast<size_t>(m) * N, cd(0.0, 0.0));   // row-major m x N
-            double wr2 = 0.0;
+            std::vector<cd> X(static_cast<size_t>(m) * n);                    // Y Q2^H, row-major m x n
             for (int32_t i = 0; i < m; ++i)
                 for (int32_t col = 0; col < n; ++col) {
-                    cd v = Wb[static_cast<size_t>(i) * n + col];
-                    for (int32_t p = 0; p < r2; ++p) v -= Y[static_cast<size_t>(p) * m + i] * std::conj(qs(col, m + p));
-                    wr2 += std::norm(v);
-                    l[static_cast<size_t>(i) * N + col] = v / scale[static_cast<size_t>(col)];
+                    cd x(0.0, 0.0);
+                    for (int32_t p = 0; p < r2; ++p) x += Y[static_cast<size_t>(p) * m + i] * std::conj(qs(col, m + p));
+                    X[static_cast<size_t>(i) * n + col] = x;
+                    l[static_cast<size_t>(i) * N + col] =
+                        (Wb[static_cast<size_t>(i) * n + col] - x) / scale[static_cast<size_t>(col)];
                 }
-            // the input part Tr^-1 W B, and ||Tr^-1||_F (complex LU of the m x m Tr)
+            // the input part Tr^-1 (Wb - X) D^-1 B with the product compensated on the pair (Wb, -X) (the rounding of
+            // the stored Wr would be amplified by the cancellation in W B), and ||Tr^-1||_F (complex LU of Tr)
             std::vector<cd> lu = Tr;
             std::vector<int64_t> piv;
             const int32_t nin = N - n;
             std::vector<cd> rhs(static_cast<size_t>(m) * (nin + m), cd(0.0, 0.0));   // column-major [W B, I]
-            for (int32_t col = 0; col < nin; ++col)
-                for (int32_t i = 0; i < m; ++i) {
-                    cd s1(0.0, 0.0);
-                    for (int32_t r = 0; r < n; ++r) s1 += l[static_cast<size_t>(i) * N + r] * alg.M_top(r, n + col);
-                    rhs[static_cast<size_t>(col) * m + i] = s1;
+            std::vector<double> WBabs(static_cast<size_t>(m) * nin), terms(static_cast<size_t>(m) * nin);
+            {
+                std::vector<double> a(static_cast<size_t>(2 * n)), x(static_cast<size_t>(2 * n)),
+                    zero(static_cast<size_t>(2 * n), 0.0);
+                for (int32_t col = 0; col < nin; ++col) {
+                    for (int32_t r = 0; r < n; ++r)
+                        x[static_cast<size_t>(r)] = x[static_cast<size_t>(n + r)] =
+                            alg.M_top(r, n + col) / scale[static_cast<size_t>(r)];
+                    for (int32_t i = 0; i < m; ++i) {
+                        double parts[2] = {0.0, 0.0}, t1 = 0.0;
+                        for (int32_t part = 0; part < 2; ++part) {
+                            for (int32_t r = 0; r < n; ++r) {
+                                const cd w = Wb[static_cast<size_t>(i) * n + r], xx = X[static_cast<size_t>(i) * n + r];
+                                a[static_cast<size_t>(r)] = part == 0 ? w.real() : w.imag();
+                                a[static_cast<size_t>(n + r)] = part == 0 ? -xx.real() : -xx.imag();
+                            }
+                            double hi = 0.0, lo = 0.0;
+                            pair_dot(a.data(), zero.data(), x.data(), zero.data(), 2 * n, hi, lo);
+                            parts[part] = hi + lo;
+                        }
+                        for (int32_t r = 0; r < n; ++r)
+                            t1 += (std::abs(Wb[static_cast<size_t>(i) * n + r]) +
+                                   std::abs(X[static_cast<size_t>(i) * n + r])) * std::abs(x[static_cast<size_t>(r)]);
+                        const cd p(parts[0], parts[1]);
+                        rhs[static_cast<size_t>(col) * m + i] = p;
+                        WBabs[static_cast<size_t>(col) * m + i] = std::abs(p);
+                        terms[static_cast<size_t>(col) * m + i] = t1;
+                    }
                 }
+            }
             for (int32_t i = 0; i < m; ++i) rhs[static_cast<size_t>(nin + i) * m + i] = cd(1.0, 0.0);
             double tinv = INF;
             if (bl.zgetrf_col(m, m, lu.data(), m, piv) == 0 &&
@@ -1390,17 +1418,42 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             t.rate[static_cast<size_t>(k)] = sigma;
             t.size[static_cast<size_t>(k)] = m;
             t.nu[static_cast<size_t>(k)] = std::sqrt(nu2);
-            // the error of the refined map: the correction's own accuracy and the quadratic term of the
-            // invariant-subspace equation (its coupling the right residual), over D^-1 x; through Tr^-1 (with the error
-            // of Tr) over D^-1 B u
-            double rl2 = 0.0, rr2 = 0.0;
+            // the error of the refined map: the correction's own accuracy, the quadratic term of the invariant-subspace
+            // equation (its coupling the right residual) and the term the correction leaves because it is solved with
+            // T11, not Tr (Wr A_b - Tr Wr = S Y Q2^H - Y E21 Q1^H, S = res_l Q1), over D^-1 x; through Tr^-1 over
+            // D^-1 B u
+            double rl2 = 0.0, rr2 = 0.0, s2 = 0.0;
             for (const cd& v : res_l) rl2 += std::norm(v);
             for (const cd& v : res_r) rr2 += std::norm(v);
+            for (const cd& v : shift) s2 += std::norm(v);
             const double y = std::sqrt(y2), rho_l = std::sqrt(rl2), rho_r = std::sqrt(rr2);
-            const double dW = acc * y + 2.0 * y * y * rho_r / c.sep;
+            const double dW = acc * y + 2.0 * y * y * rho_r / c.sep + y * std::sqrt(s2) / c.sep;
             const double dT = acc * rho_l + 2.0 * y * rho_r;
             t.wx[static_cast<size_t>(k)] = dW;
-            t.wu[static_cast<size_t>(k)] = tinv * bnorm * (dW + tinv * dT * std::sqrt(wr2));
+            t.wu[static_cast<size_t>(k)] = tinv * bnorm * dW;
+            // the input columns Tr^-1 (W B), componentwise: the compensated product's error (unit^2 times the absolute
+            // sums, its rounding unit |W B|) and the error of Tr (its rounding and dT) through |Tr^-1| (python:
+            // config.step_tiers)
+            for (int32_t col = 0; col < nin; ++col) {
+                std::vector<double> v(static_cast<size_t>(m), 0.0);
+                for (int32_t i = 0; i < m; ++i) {
+                    const double p =
+                        unit * terms[static_cast<size_t>(col) * m + i] + WBabs[static_cast<size_t>(col) * m + i];
+                    double q2 = 0.0;
+                    for (int32_t q = 0; q < m; ++q)
+                        q2 += (unit * std::abs(Tr[static_cast<size_t>(q) * m + i]) + dT) *
+                              std::abs(l[static_cast<size_t>(q) * N + n + col]);
+                    v[static_cast<size_t>(i)] = unit * p + q2;
+                }
+                double e2 = 0.0;
+                for (int32_t i = 0; i < m; ++i) {
+                    double s1 = 0.0;
+                    for (int32_t q = 0; q < m; ++q)
+                        s1 += std::abs(rhs[static_cast<size_t>(nin + q) * m + i]) * v[static_cast<size_t>(q)];
+                    e2 += s1 * s1;
+                }
+                t.uerr(k, col) = std::isfinite(tinv) ? std::sqrt(e2) : INF;
+            }
             for (int32_t i = 0; i < nev; ++i) {
                 const double* cr = alg.Cev.row(i);
                 double g2 = 0.0;
@@ -1418,7 +1471,8 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
                 t.gain(k, i) = 2.0 * (std::sqrt(g2) + acc * std::sqrt(c2));
             }
         }
-    }    alg.tiers = std::move(t);
+    }
+    alg.tiers = std::move(t);
     alg.has_tiers = true;
     return alg.tiers;
 }

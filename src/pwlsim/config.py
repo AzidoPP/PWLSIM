@@ -221,8 +221,8 @@ def decay_clusters(A, h_base, n_osc):
     invariant subspace is separated from the rest of the spectrum at the arithmetic's resolution: ztrsen's estimate
     sep of sep(T11, T22) above unit ||T||_F (unit = MODE_ROUNDING_UNIT n eps); while it is not, the eigenvalue
     (Im > 0, in no cluster) nearest to the cluster joins it (equal eigenvalues, a pair closer than the rounding); while
-    the separated subspace's angle error eps ||T||_F / sep (LAPACK Users' Guide 4.8) exceeds unit, the nearest eigenvalue joins it if the joined subspace has a larger sep
-    (close modes of weakly coupled copies).
+    the separated subspace's angle error eps ||T||_F / sep (LAPACK Users' Guide 4.8) exceeds unit, the nearest
+    eigenvalue joins it if the joined subspace has a larger sep (close modes of weakly coupled copies).
     Returns (T, Q, D, tnorm, unit, clusters, A_b), clusters a list of (step, members, ts, qs, sep): ts, qs the Schur
     form with the members leading; sep 0 for a cluster that is not separated (no eigenvalue left to join)."""
     import scipy.linalg
@@ -278,6 +278,19 @@ def decay_clusters(A, h_base, n_osc):
         assigned.update(members)
         clusters.append((hc, members, ts, qs, float(sep)))
     return T, Q, scale, tnorm, unit, clusters, balanced
+
+
+def compensated_product(A1, A2, Bm):
+    """(A1 + A2) @ Bm for complex A1, A2 (m x n) and a real Bm (n x p), every entry a compensated dot product over the
+    2 n terms (precise.pair_matmul on the real and imaginary parts; C++ ConfigurationCache::step_tiers), rounded
+    once."""
+    from .precise import pair_matmul
+    lhs = np.vstack((Bm, Bm))
+
+    def product(a):
+        hi, lo = pair_matmul((a, np.zeros_like(a)), (lhs, np.zeros_like(lhs)))
+        return hi + lo
+    return product(np.hstack((A1.real, A2.real))) + 1j * product(np.hstack((A1.imag, A2.imag)))
 
 
 def subspace_residuals(balanced, W, Q1, T11):
@@ -923,10 +936,14 @@ class ConfigurationCache:
           rounding  unit: the rounding of the products l z (componentwise)
           l         list of K arrays m x N complex: w = l z
           labs      K x N: the column 2-norms of l
-          wx, wu    K: dW and ||Tr^-1||_F ||D^-1 B||_F (dW + ||Tr^-1||_F dT ||Wr||_F), dW = accuracy |Y|_F +
-                    2 |Y|_F^2 rho_r / sep, dT = accuracy |res_l|_F + 2 |Y|_F rho_r (rho_r = |A_b Q1 - Q1 T11|_F, the
-                    coupling block of the invariant-subspace equation): the error of l z is at most
-                    rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 (dinv: D^-1)
+          wx, wu    K: dW and ||Tr^-1||_F ||D^-1 B||_F dW, dW = accuracy |Y|_F + 2 |Y|_F^2 rho_r / sep +
+                    |Y|_F |res_l Q1|_F / sep (rho_r = |A_b Q1 - Q1 T11|_F, the coupling block of the
+                    invariant-subspace equation; the last term because Y is solved with T11, not Tr)
+          uerr      K x (N - n): per input column, |Tr^-1| (unit^2 (|Wb| + |X|) |D^-1 B_c| + unit |(W B)_c| +
+                    (unit |Tr| + dT) |l_c|) in 2-norm, dT = accuracy |res_l|_F + 2 |Y|_F rho_r: the input part
+                    Tr^-1 (Wb - X) D^-1 B (X = Y Q2^H) is a compensated product on the pair (Wb, -X); its error and
+                    the error of Tr; the error of l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 +
+                    uerr |u| (dinv: D^-1)
           gain      K x n_ev: 2 (|Q1^T D c_i|_2 + accuracy |D c_i|_2)
           stride    K: j of the grid of 2^j base steps once tiers 0..k decayed (0: none), the largest at or below
                     the next cluster's step and h_base where the configuration's arithmetic criterion (arithmetic)
@@ -997,6 +1014,7 @@ class ConfigurationCache:
                 Cd = a.Cev[:, :n] * scale[None, :]          # c_i^T D
                 wx = np.zeros(K)
                 wu = np.zeros(K)
+                uerr = np.zeros((K, N - n))
                 for k in range(K):
                     hc, members, ts, qs, sep = clusters[k]
                     step = h_base if k + 1 >= len(clusters) else min(h_base, clusters[k + 1][0])
@@ -1036,32 +1054,44 @@ class ConfigurationCache:
                     shift = res_l @ Q1
                     Y, yscale, _ = lapack.ztrsyl(T11, ts[m:, m:], shift @ R - res_l @ Q2, isgn=-1)
                     Y = Y / yscale
-                    Wr = Wb - Y @ Q2.conj().T
+                    X = Y @ Q2.conj().T
+                    Wr = Wb - X
                     Tr = T11 + shift
                     W = Wr / scale[None, :]                      # the refined left map over x (D^-1)
                     l = np.empty((m, N), dtype=complex)
                     l[:, :n] = W
-                    l[:, n:] = np.linalg.solve(Tr, W @ B)
+                    # the input part Tr^-1 (Wb - X) D^-1 B with the product compensated on the pair (Wb, -X) (the
+                    # rounding of the stored Wr would be amplified by the cancellation in W B)
+                    Bd = B / scale[:, None]
+                    WB = compensated_product(Wb, -X, Bd)
+                    l[:, n:] = np.linalg.solve(Tr, WB)
                     l_list.append(l)
                     lam_list.append(np.diag(T11).copy())
                     labs[k] = np.linalg.norm(l, axis=0)
                     rate[k] = min(-ts[i, i].real for i in range(m))
                     size[k] = m
                     nu[k] = float(np.linalg.norm(np.triu(T11, 1)))
-                    # the error of the refined map: the correction's own accuracy and the quadratic term of the
-                    # invariant-subspace equation (its coupling the right residual), over D^-1 x; through Tr^-1 (with
-                    # the error of Tr) over D^-1 B u
+                    # the error of the refined map: the correction's own accuracy, the quadratic term of the
+                    # invariant-subspace equation (its coupling the right residual) and the term the correction leaves
+                    # because it is solved with T11, not Tr (Wr A_b - Tr Wr = S Y Q2^H - Y E21 Q1^H, S = res_l Q1), over
+                    # D^-1 x; through Tr^-1 over D^-1 B u
                     y = float(np.linalg.norm(Y))
                     rho_l, rho_r = float(np.linalg.norm(res_l)), float(np.linalg.norm(res_r))
-                    dW = accuracy[k] * y + 2.0 * y * y * rho_r / sep
+                    dW = accuracy[k] * y + 2.0 * y * y * rho_r / sep + y * float(np.linalg.norm(shift)) / sep
                     dT = accuracy[k] * rho_l + 2.0 * y * rho_r
-                    tinv = float(np.linalg.norm(np.linalg.inv(Tr)))
+                    Tinv = np.linalg.inv(Tr)
                     wx[k] = dW
-                    wu[k] = tinv * bnorm * (dW + tinv * dT * float(np.linalg.norm(Wr)))
+                    wu[k] = float(np.linalg.norm(Tinv)) * bnorm * dW
+                    # the input columns Tr^-1 (W B), componentwise: the compensated product's error (unit^2 times the
+                    # absolute sums, its rounding unit |W B|) and the error of Tr (its rounding and dT) through |Tr^-1|
+                    aTi = np.abs(Tinv)
+                    terms = (np.abs(Wb) + np.abs(X)) @ np.abs(Bd)
+                    uerr[k] = np.linalg.norm(aTi @ (unit * unit * terms + unit * np.abs(WB) +
+                                                    (unit * np.abs(Tr) + dT) @ np.abs(l[:, n:])), axis=0)
                     # the guard rows on the cluster's subspace, its angle error included (the same accuracy)
                     gain[k] = 2.0 * (np.linalg.norm(Cd @ qs[:, :m], axis=1) + accuracy[k] * np.linalg.norm(Cd, axis=1))
                 tiers = dict(rate=rate, size=size, nu=nu, accuracy=accuracy, rounding=unit, l=l_list, labs=labs,
-                             wx=wx, wu=wu, dinv=1.0 / scale, gain=gain, stride=stride, error=error,
+                             wx=wx, wu=wu, uerr=uerr, dinv=1.0 / scale, gain=gain, stride=stride, error=error,
                              eigenvalues=lam_list)
         a.tiers = (d0.h, d0.built_for, tiers)
         return tiers

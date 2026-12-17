@@ -226,6 +226,7 @@ struct StepTiers {
                                      // the error of l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2
                                      // (python: config.step_tiers)
     std::vector<double> dinv;        // n: D^-1 of the balancing
+    Matrix uerr;                     // K x (N - n): the input coefficients' error per input column (|u| weights)
     std::vector<int32_t> first;      // K + 1: the rows of tier k in lre / lim are first[k] .. first[k + 1] - 1
     Matrix lre, lim;                 // (sum m) x N: real and imaginary part of l
     Matrix labs;                     // K x N: the column 2-norms of l

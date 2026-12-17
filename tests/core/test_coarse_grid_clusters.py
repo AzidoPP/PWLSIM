@@ -8,7 +8,8 @@ mirror with its loop inductance 1e-4 and 1e-9 relative off (two close but distin
 between the switch nodes ("coupled C": two close modes, a coarse grid of H = 2 h whose split the bound sets), and two
 copies on 24 V the second fed by the first ("cascade": every ring eigenvalue in a Jordan block, a merged cluster with
 a nilpotent part); a peak-current buck whose sensed current rings, alone and mirrored (a trigger guard while the run
-tracks near-ideal diodes).
+tracks near-ideal diodes).  The coefficient maps column by column against the 60-digit left map on these circuits and
+on the bench case resonant_hv_peaks (left_map_columns).
 
 For every interval of a period map from the orbit's start (Python backend), with the guards' event tolerances tol at
 the interval start (integrate.guard_tolerances):
@@ -213,6 +214,108 @@ def check(name, be="python", out=None):
             split_steps += int(round(s / d.h))
     return rows, split_steps
 
+
+def resonant(be):
+    """the public bench case resonant_hv_peaks (tools/bench.py): a half-bridge series-resonant converter with winding
+    capacitances and a high-voltage rectifier, whose input coefficients W B cancel"""
+    import tools.bench as B
+    ckt, T = B._resonant_hv(P)
+    return P.Simulator(ckt, T, B._resonant_hv_gates(P, T), steps=200, backend=be)
+
+
+def left_map_columns(sim, x0, key0, limit, kw=None):
+    """Columnwise check of the decay tiers' coefficient maps against the 60-digit left map: for the configurations met
+    by a period map from x0 (Python backend, at most `limit`), every tier's exact map over the computed Schur basis Q1
+    of its cluster (W* = (U Q1)^-1 U, U the exact left eigenvectors of the balanced matrix; T* = W* A_b Q1; a defective
+    matrix perturbed by 1e-40 first), and |error of column c|_2 against the terms choose_stride applies to it:
+    rounding |l_c| + wx (state columns, balanced coordinates) and rounding |l_c| + wu + uerr_c (input columns).
+    Returns (worst state ratio, worst input ratio, largest cancellation |W| |D^-1 B_c| / |W D^-1 B_c| of an input
+    column)."""
+    import mpmath as mp
+    from pwlsim.config import decay_clusters
+    mp.mp.dps = 60
+    seen = {}
+    inner = sim._coarse_grid
+
+    def wrapped(a, d, z, span):
+        seen.setdefault(tuple(int(k) for k in a.key), (a, d))
+        return inner(a, d, z, span)
+    sim._coarse_grid = wrapped
+    try:
+        sim.period_map(x0, key0=key0, jac=False)
+    finally:
+        sim._coarse_grid = inner
+    h_base, n_osc, _, _ = sim._cache.propagation_parameters()
+
+    def tomp(M):
+        return mp.matrix([[mp.mpc(complex(v)) for v in row] for row in np.atleast_2d(M)])
+
+    worst_x = worst_u = cancel = 0.0
+    done = 0
+    for a, d in seen.values():
+        tiers = sim._cache.step_tiers(a, d)
+        if tiers is None or done >= limit:
+            continue
+        done += 1
+        _, _, scale, _, unit, clusters, Ab = decay_clusters(a.A, h_base, n_osc)
+        n = Ab.shape[0]
+        Am = mp.matrix(Ab.tolist())
+        for _ in range(3):
+            try:
+                E, EL, _ = mp.eig(Am, left=True, right=True)
+                break
+            except ZeroDivisionError:
+                Am = Am + mp.matrix(n, n, lambda i, j: Am[i, j] * mp.mpf(10) ** -40 * ((7 * i + 3 * j) % 5 - 2))
+        B = a.M[:n, n:] / scale[:, None]
+        for k in range(len(tiers["rate"])):
+            members, qs = clusters[k][1], clusters[k][3]
+            m = len(members)
+            Q1 = tomp(qs[:, :m])
+            used = []
+            for i in range(m):
+                lam = complex(qs.conj().T[i] @ Ab @ qs[:, i])
+                j = min((j for j in range(n) if j not in used), key=lambda j: abs(complex(E[j]) - lam))
+                used.append(j)
+            U = mp.matrix(m, n)
+            for r, j in enumerate(used):
+                for c in range(n):
+                    U[r, c] = EL[j, c]
+            Ws = (U * Q1) ** -1 * U
+            Ts = Ws * Am * Q1
+            l = tiers["l"][k]
+            Wr = l[:, :n] * scale[None, :]
+            D = Ws - tomp(Wr)
+            for c in range(n):
+                err = float(mp.sqrt(sum(abs(D[i, c]) ** 2 for i in range(m))))
+                bound = tiers["rounding"] * float(np.linalg.norm(Wr[:, c])) + tiers["wx"][k]
+                worst_x = max(worst_x, err / bound if bound > 0 else (0.0 if err == 0 else math.inf))
+            if B.shape[1]:
+                Du = Ts ** -1 * (Ws * tomp(B)) - tomp(l[:, n:])
+                for c in range(B.shape[1]):
+                    err = float(mp.sqrt(sum(abs(Du[i, c]) ** 2 for i in range(m))))
+                    bound = (tiers["rounding"] * float(np.linalg.norm(l[:, n + c])) + tiers["wu"][k] +
+                             tiers["uerr"][k][c])
+                    worst_u = max(worst_u, err / bound if bound > 0 else (0.0 if err == 0 else math.inf))
+                    plain = float(np.linalg.norm(Wr @ B[:, c]))
+                    if plain > 0:
+                        cancel = max(cancel, float(np.linalg.norm(np.abs(Wr) @ np.abs(B[:, c]))) / plain)
+    return worst_x, worst_u, cancel
+
+
+COLUMN_CIRCUITS = ("single", "mirrored", "mirrored 1e-4 off", "peak current", "coupled C", "cascade")
+
+
+def columns(name, limit=6):
+    sim = resonant("python") if name == "resonant_hv_peaks" else CIRCUITS[name]("python")
+    if name == "resonant_hv_peaks":
+        res = sim.steady_state(nsamp=50, tol=1e-9, orbit="any")
+    else:
+        res = sim.steady_state(nsamp=50)
+    out = left_map_columns(sim, res.x0, res.key0, limit)
+    assert out[0] <= 1.0 and out[1] <= 1.0, (name, out)
+    return out
+
+
 def cpp_split_steps(name):
     import pwlsim._cpp_backend as CB
     sim = CIRCUITS[name]("cpp")
@@ -231,6 +334,9 @@ def test_coarse_grid_clusters(be):
         if be == "cpp":
             got = cpp_split_steps(name)
             assert abs(got - steps) <= 0.02 * steps, (name, got, steps)
+    if be == "python":
+        for name in COLUMN_CIRCUITS + ("resonant_hv_peaks",):
+            columns(name)
 
 
 if __name__ == "__main__":
@@ -247,4 +353,7 @@ if __name__ == "__main__":
         got = cpp_split_steps(name)
         assert abs(got - steps) <= 0.02 * steps, (name, got, steps)
         print("%s: base steps of the split intervals, python %d, cpp %d" % (name, steps, got), flush=True)
+    print("circuit | worst state column error / terms | worst input column error / terms | largest cancellation in W B")
+    for name in COLUMN_CIRCUITS + ("resonant_hv_peaks",):
+        print("%s | %.3e | %.3e | %.3g" % ((name,) + columns(name)), flush=True)
     print("PASS python, cpp: coarse grid on mode clusters against the 60-digit reference")

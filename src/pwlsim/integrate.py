@@ -485,11 +485,11 @@ def guard_tolerances(scales, knees, a, S):
 
 def tier_content(tiers, k, z):
     """the bound at time 0 of tier k's part in every guard from state z = [x; u] (ConfigurationCache.step_tiers):
-    gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2) (C++ tier_content)"""
+    gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 + uerr |u|) (C++ choose_stride)"""
     n = len(tiers['dinv'])
     coefficient = (float(np.linalg.norm(tiers['l'][k] @ z)) + tiers['rounding'] * float(tiers['labs'][k] @ np.abs(z)) +
                    tiers['wx'][k] * float(np.linalg.norm(tiers['dinv'] * z[:n])) +
-                   tiers['wu'][k] * float(np.linalg.norm(z[n:])))
+                   tiers['wu'][k] * float(np.linalg.norm(z[n:])) + float(tiers['uerr'][k] @ np.abs(z[n:])))
     return tiers['gain'][k] * coefficient
 
 

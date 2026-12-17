@@ -881,7 +881,8 @@ static double decay_time(double q, double sigma, double nu, int32_t m) {
 // guard_tolerances): (s, j, error), the base grid for s and the grid of 2^j base steps (Dyn::stride) after it; j = 0:
 // the base grid throughout.  The K tiers of ConfigurationCache::step_tiers count as decayed from the time each one's
 // part in every guard is below MODE_CONTENT_MARGIN / K times that guard's event tolerance at z (their sum below
-// MODE_CONTENT_MARGIN times it): |part_i(t)| <= gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2)
+// MODE_CONTENT_MARGIN times it): |part_i(t)| <= gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 +
+// uerr |u|)
 // e^{-sigma t} sum_{k<m} (nu t)^k / k! (decay_time).  The grid that needs the fewest steps is taken (a later start
 // costs one dyadic start scan, L levels) (python: integrate.choose_stride).
 static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, const Alg& a, const Dyn& d0,
@@ -912,7 +913,8 @@ static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, co
             w2 += re * re + im * im;
         }
         const double coefficient = std::sqrt(w2) + tt.rounding * dot_n(N, tt.labs.row(k), za.data()) +
-                                   tt.wx[static_cast<size_t>(k)] * xnorm + tt.wu[static_cast<size_t>(k)] * unorm;
+                                   tt.wx[static_cast<size_t>(k)] * xnorm + tt.wu[static_cast<size_t>(k)] * unorm +
+                                   dot_n(N - n, tt.uerr.row(k), za.data() + n);
         double q = 0.0;
         const double* g = tt.gain.row(k);
         for (int32_t i = 0; i < nev; ++i) {

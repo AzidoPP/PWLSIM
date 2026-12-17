@@ -627,6 +627,7 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
         for (int32_t c = 0; c < N; ++c) error(i, c) = MACHINE_EPSILON * h * (*bound)(i, c);
     return std::sqrt(double(doublings + 2)) * state_measure(net, error, table);
 }
+
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                      Matrix& output, double& rcond) {
     bool finite_resistance = false;

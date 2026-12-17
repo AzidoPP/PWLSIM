@@ -285,15 +285,21 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   res_l = W A_b - T11 W and A_b Q1 - Q1 T11 in compensated dot products (Dot2, `precise.pair_matmul`, `pair_dot`), the
   correction Y on the complement from T11 Y - Y T22 = (res_l Q1) R - res_l Q2 and the cluster's matrix
   Tr = T11 + res_l Q1: W_r = W - Y Q2^H, and the cluster's part of the state's deviation from its constant-input
-  equilibrium is w = W_r D^-1 x + Tr^-1 W_r D^-1 B u.  With T11 = diag + N, nu = ||N||_F, sigma = -max Re lambda over
+  equilibrium is w = W_r D^-1 x + Tr^-1 (W - Y Q2^H) D^-1 B u, the input product compensated on the pair
+  (W, -Y Q2^H) (the rounding of the stored W_r would be amplified by cancellation in W B).  With T11 = diag + N,
+  nu = ||N||_F, sigma = -max Re lambda over
   the cluster, its part in guard i is at most 2 |Q1^T D c_i|_2 |w|_2 e^{-sigma t} sum_{k<m} (nu t)^k / k!
   (|e^{T11 t}| <= e^{-sigma t} e^{|N| t} componentwise, N nilpotent; one term for a simple mode, the polynomial factor
   for a cluster that is not diagonalizable).  Both factors carry their errors, with theta = 64 n eps +
   eps ||T||_F / sep: the guard rows |Q1^T D c_i|_2 + theta |D c_i|_2 (the right subspace's angle); |w|_2 +
-  64 n eps |l|^T |z| (the products) + dW |D^-1 x|_2 + ||Tr^-1||_F ||D^-1 B||_F (dW + ||Tr^-1||_F dT ||W_r||_F) |u|_2,
-  dW = theta |Y|_F + 2 |Y|_F^2 |A_b Q1 - Q1 T11|_F / sep (the correction's own error and the quadratic term of the
-  invariant-subspace equation, whose coupling block is the right residual), dT = theta |res_l|_F +
-  2 |Y|_F |A_b Q1 - Q1 T11|_F.  A cluster that is not separated from the remaining eigenvalues, or does not decay, ends
+  64 n eps |l|^T |z| (the products) + dW |D^-1 x|_2 + ||Tr^-1||_F ||D^-1 B||_F dW |u|_2 + e^T |u|,
+  dW = theta |Y|_F + 2 |Y|_F^2 |A_b Q1 - Q1 T11|_F / sep + |Y|_F |res_l Q1|_F / sep (the correction's own error, the
+  quadratic term of the invariant-subspace equation, whose coupling block is the right residual, and the term the
+  correction leaves because it is solved with T11, not Tr: W_r A_b - Tr W_r = (res_l Q1) Y Q2^H - Y E21 Q1^H), and per
+  input column c, e_c = | |Tr^-1| (u^2 (|W| + |Y Q2^H|) |D^-1 B_c| + u |(W B)_c| + (u |Tr| + dT) |l_c|) |_2 with
+  u = 64 n eps (the compensated product's error and the error of Tr), dT = theta |res_l|_F +
+  2 |Y|_F |A_b Q1 - Q1 T11|_F.
+  A cluster that is not separated from the remaining eigenvalues, or does not decay, ends
   the tiers.  An interval no longer than the tiers' cost in its base steps, MODE_TIER_COST n^3 / (2 (n + 3 n_ev) N)
   (the Schur form with vectors against a base step, `integrate.tier_cost_steps`), keeps the base grid and builds no
   tiers.  From the interval start z, once the K tiers' parts are each below `MODE_CONTENT_MARGIN` / K (1e-3 / K) times
