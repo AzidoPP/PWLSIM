@@ -227,7 +227,10 @@ def decay_clusters(A, h_base, n_osc):
     import scipy.linalg
     import scipy.linalg.lapack as lapack
     n = A.shape[0]
-    balanced, (scale, _) = scipy.linalg.matrix_balance(A, permute=False, separate=True)
+    # dgebal, scaling only (C++ BlasLapack::balance_scale): balanced = D^-1 A D, scale = diag(D)
+    balanced, _, _, scale, info = lapack.dgebal(A, scale=1, permute=0)
+    if info != 0:
+        balanced, scale = A, np.ones(n)
     T, Q = scipy.linalg.schur(balanced.astype(complex), output='complex')
     w = np.diag(T)
     tnorm = float(np.linalg.norm(T))
