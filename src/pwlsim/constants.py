@@ -45,7 +45,7 @@ _PIV_TIE = 1e-9            # _reduce_struct chooses the redundant MNA rows by gr
                            # relative distance of the largest are a tie and the lowest row index wins
                            # (exact ties of symmetric circuits are not broken by round-off, so every BLAS build
                            # drops the same rows)
-PACKAGE_VERSION = '0.8.0'        # the one version of the package (pyproject.toml reads it)
+PACKAGE_VERSION = '0.9.0'        # the one version of the package (pyproject.toml reads it)
 PWLSIM_VERSION = 'pwlsim ' + PACKAGE_VERSION
 
 

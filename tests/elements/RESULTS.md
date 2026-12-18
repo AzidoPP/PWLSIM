@@ -6,7 +6,7 @@ separately; OUT / ROUTE-OUT / ENGINE-ERROR fail; SINGLE (one usable reference to
 no second engine route), NOREF (no tool value) and UNRESOLVED (the tools disagree on a discrete outcome)
 are neither passed nor failed. Error bars: tests/xval/README.md, section Acceptance rule.
 
-Engine `pwlsim 0.8.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3); ngspice `ngspice-46 : Circuit level simulation program`; SIMPLIS `simplis (SIMetrix 8.40)`; PLECS `PLECS 5.0.6`.
+Engine `pwlsim 0.9.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3); ngspice `ngspice-46 : Circuit level simulation program`; SIMPLIS `simplis (SIMetrix 8.40)`; PLECS `PLECS 5.0.6`.
 
 ## Steps
 
