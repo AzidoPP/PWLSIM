@@ -14,7 +14,7 @@ Netlist API (node names are strings, ground = '0'):
 Gate schedules: fullbridge(), halfbridge(), pushpull(), pwm() -> {gate: [(t_on, t_off), ...]};
 state-triggered gating: Simulator.add_trigger().
 
-    sim = Simulator(ckt, T, gates)
+    sim = Simulator(ckt, T, gates, precision='required')
     res = sim.steady_state()                     # periodic steady state (shooting)
     res.avg('L1.i'), res.rms('L1.i'), res.power('R1'), res.wave('L1.i'), res.events ...
 

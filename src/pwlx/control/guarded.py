@@ -2,7 +2,7 @@
 
 Each function adds cards to a `pwlsim.Circuit` and returns a dict of the names it added (bits, carriers, blocks).
 The gate bits drive the circuit's switches of the same names; build the simulator with `pwlsim.Simulator(ckt, T,
-schedule)` (the schedule holds only gates that no law drives).
+schedule, precision='required')` (the schedule holds only gates that no law drives).
 """
 import math
 

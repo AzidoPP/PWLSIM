@@ -27,7 +27,8 @@ def warm_start(result):
 
 
 class PeriodicModel:
-    """build(named_values) produces a Simulator. Each named measure maps Result to one scalar."""
+    """build(named_values) produces a Simulator (its own `precision=` statement). Each named measure maps Result to one
+    scalar."""
 
     def __init__(self, parameters, build, measures, *, tol=1e-11, nsamp=16):
         self.parameters = parameters
