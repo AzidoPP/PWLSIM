@@ -12,7 +12,7 @@ c.L("L1", "sw", "out", 100e-6)
 c.C("C1", "out", "0", 10e-6)
 c.R("RL", "out", "0", 4.0)
 T = 20e-6                                                 # 2: switching period [s] and the gate schedule
-sim = P.Simulator(c, T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]})
+sim = P.Simulator(c, T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]}, precision='required')
 res = sim.steady_state()                                  # 3: periodic steady state (Newton on the period map)
 vout = res.avg("v(out)")                                  # 4: exact average over the period [V]
 assert abs(vout - 0.4 * 12.0) < 1e-9

@@ -102,7 +102,7 @@ for frequency in (100e3, 500e3):
     for name, d, s, logic, vds in (("H", "bus", "mid", "h", bus), ("L", "mid", 0, "l", 0.)):
         add_mosfet(circuit, name, d, s, level=2, gate=logic, channel=Channel(0.8),
                    body=DiodeLaw(0.7, 0.15), caps=cs, vds0=vds)
-    sim = P.Simulator(circuit, T, P.halfbridge(T, names=("h", "l")))
+    sim = P.Simulator(circuit, T, P.halfbridge(T, names=("h", "l")), precision='required')
     sim.rec_steps_max = 1
     r = sim.transient(T)
     print(frequency, r.power("H")+r.power("L"), 2*frequency*hard_edge_loss(output, output, bus))
@@ -147,7 +147,7 @@ c.SW("sw", "mid", 0, 0, math.inf, "g")
 add_diode(c, "rect", "mid", "output", DiodeLaw(0, 0, 1e6))
 core = FluxCurve([0, 1, 6], [0, 80e-6, 120e-6])
 w = add_saturating_inductor(c, "L", "input", "mid", core, i0=0.5)
-sim = P.Simulator(c, 24e-6, {"g": [(0, 12e-6)], **w.controls.initial})
+sim = P.Simulator(c, 24e-6, {"g": [(0, 12e-6)], **w.controls.initial}, precision='required')
 w.controls.attach(sim)
 r = sim.transient(24e-6)
 print(r.peak(w.current)["max"], r.value(w.current, "end"))

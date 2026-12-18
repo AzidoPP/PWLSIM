@@ -3,6 +3,7 @@ and how Simulator.precision changes the arithmetic of stiff circuits.
 
 usage: python -B guide_errors.py"""
 import math
+import os
 import warnings
 
 import pwlsim as P
@@ -25,9 +26,17 @@ def refusals():
     print("PASS InputError            %s" % err)
     c.R("R1", "a", "0", 1.0)
     raises(P.InputError, lambda: c.R("R1", "b", "0", 1.0))                 # duplicate element name
-    raises(P.InputError, lambda: P.Simulator(c, -1.0))                     # period must be > 0
-    raises(P.InputError, lambda: P.Simulator(c, 1e-3, precision="best"))   # not one of the three settings
-    raises(P.InputError, lambda: P.Simulator(c, 1e-3).transient(1e-3, x0=[1.0, 2.0]))   # wrong state length
+    raises(P.InputError, lambda: P.Simulator(c, -1.0, precision='required'))     # period must be > 0
+    raises(P.InputError, lambda: P.Simulator(c, 1e-3, precision="best"))         # not one of the three settings
+    stated = os.environ.pop("PWLSIM_PRECISION", None)                            # a simulator needs a statement:
+    try:                                                                         # the argument or this variable
+        err = raises(P.InputError, lambda: P.Simulator(c, 1e-3))
+    finally:
+        if stated is not None:
+            os.environ["PWLSIM_PRECISION"] = stated
+    assert "PWLSIM_PRECISION" in str(err) and all(name in str(err) for name in ("'required'", "'fast'", "'full'"))
+    raises(P.InputError, lambda: P.Simulator(c, 1e-3, precision='required').transient(
+        1e-3, x0=[1.0, 2.0]))                                                    # wrong state length
     raises(ValueError, lambda: P.set_backend("gpu"))                       # backend names: auto, cpp, python
 
     # SingularConfigError: the network equations of a configuration have no unique solution
@@ -35,7 +44,7 @@ def refusals():
     s.V("V1", "a", "0", 1.0)
     s.V("V2", "a", "0", 2.0)                                               # two ideal voltage sources in parallel
     s.R("R", "a", "0", 1.0)
-    err = raises(P.SingularConfigError, lambda: P.Simulator(s, 1e-3).steady_state())
+    err = raises(P.SingularConfigError, lambda: P.Simulator(s, 1e-3, precision='required').steady_state())
     print("PASS SingularConfigError   %s..." % str(err)[:78])
 
     # LogicLoopError (an InputError): a zero-delay loop in the logic network, found when the network is compiled
@@ -43,14 +52,14 @@ def refusals():
     g.V("V", "a", "0", 1.0)
     g.R("R", "a", "0", 1.0)
     g.Logic("x", "not", ["x"])
-    err = raises(P.LogicLoopError, lambda: P.Simulator(g, 1e-3, {}).steady_state())
+    err = raises(P.LogicLoopError, lambda: P.Simulator(g, 1e-3, {}, precision='required').steady_state())
     print("PASS LogicLoopError        nodes on the loop: %s" % err.nodes)
 
     # QuasiPeriodicError (an InputError): the source period and the schedule period have no common multiple
     q = P.Circuit()
     q.V("V", "a", "0", P.Sine(1.0, 1234.5678))
     q.R("R", "a", "0", 1.0)
-    sim = P.Simulator(q, 1e-3)
+    sim = P.Simulator(q, 1e-3, precision='required')
     err = raises(P.QuasiPeriodicError, lambda: sim.steady_state())
     name, period, ratio, error = err.ratios[0]
     print("PASS QuasiPeriodicError    source %s: period %.9g s, best ratio %s, frequency error %.1e" % (
@@ -64,7 +73,7 @@ def refusals():
     r.V("V", "a", "0", P.Sine(5.0, 1e3, phase=30.0))   # a rectifier: two diode events per period
     r.D("D", "a", "b", 0.0, 0.0, P.INF)
     r.R("R", "b", "0", 1.0)
-    dense = P.Simulator(r, 1e-3)
+    dense = P.Simulator(r, 1e-3, precision='required')
     dense.max_events_period = 1
     err = raises(P.EventDensityError, lambda: dense.steady_state())
     assert isinstance(err, P.ChatteringError)

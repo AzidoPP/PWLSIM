@@ -35,18 +35,19 @@ c.SW("Sh", "in", "sw", 0.0, P.INF, gate="hi")             # ideal switch: ron = 
 c.SW("Sl", "sw", "0", 0.0, P.INF, gate="lo")
 c.L("L1", "sw", "out", 100e-6); c.C("C1", "out", "0", 10e-6); c.R("RL", "out", "0", 4.0)
 T = 20e-6
-sim = P.Simulator(c, T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]})
+sim = P.Simulator(c, T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]}, precision='required')
 res = sim.steady_state(); vout = res.avg("v(out)")        # Newton on the period map; exact average
 ```
 
 ## Core calls
 
 `Circuit` -> `Simulator` -> `transient` / `steady_state` -> `Result`. Arguments and settings: [circuit.md](circuit.md), [runs.md](runs.md); reading the `Result`: [results.md](results.md).
+`precision` has no default: every `Simulator` states it ([The precision setting](#the-precision-setting)).
 
 ```python
 Circuit(title='')
 Simulator(ckt, T, gates=None, steps=200, h=None, n_osc=12, chunk=64, levels=50, scan=True, tol_event=None,
-          reduce=True, hump=True, cache_mb=None, alg_mb=None, stamp_hook=None, backend=None, precision=None)
+          reduce=True, hump=True, cache_mb=None, alg_mb=None, stamp_hook=None, backend=None, precision=...)
 sim.transient(t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200, gv0=None, pending0=None, suppress0=None)
 sim.steady_state(*args, homotopy=None, **kw)      # kw: see the steady_state row in runs.md
 ```
@@ -83,7 +84,7 @@ length or unknown state name, `nsamp` outside `1 .. 2^31 - 1`. `T` is the period
 1. **Ideal elements are valid and preferred when the circuit is ideal** (`ron=0`, `roff=inf`, `vf=0`): ideal loops and cut-sets are reduced
    exactly, conserved quantities held (a capacitor isolated by an open switch keeps its charge). An ideal contradiction (parallel voltage
    sources of different value, current-source cut-set) raises `SingularConfigError`, never a wrong number.
-2. **Near-ideal elements cost arithmetic, not accuracy** (`ron = 1e-9`, `roff = 1e12` are stiff): the default `precision='required'` uses
+2. **Near-ideal elements cost arithmetic, not accuracy** (`ron = 1e-9`, `roff = 1e12` are stiff): `precision='required'` uses
    precise arithmetic exactly where needed ([The precision setting](#the-precision-setting)). Do not replace an ideal element by a small parasitic to help the solver.
 3. **Parasitics are never defaulted:** `SW`, `D`, `mosfet` require `ron`, `roff` (`vf`); junction and output capacitances are separate `C` /
    `CQ` (or `mosfet(coss=...)`).
@@ -108,12 +109,18 @@ length or unknown state name, `nsamp` outside `1 .. 2^31 - 1`. `T` is the period
 
 ## The precision setting
 
-`Simulator.precision` (argument, attribute, `PWLSIM_PRECISION`) selects the arithmetic of *stiff* configurations (fast time constants make
-the binary64 matrix exponential lose digits of the slow dynamics); other values raise `InputError`.
+`Simulator.precision` selects the arithmetic of *stiff* configurations (fast time constants make
+the binary64 matrix exponential lose digits of the slow dynamics). It has no default: the caller states it with the argument
+`Simulator(..., precision=...)`, else with the environment variable `PWLSIM_PRECISION` (read at every construction; the argument wins);
+with neither the construction raises `InputError` that names the three settings. Another value raises `InputError` too. Helpers that build a
+simulator (`pwlx.netlist.simulator` / `simulate` / `run`, the `pwlx.analysis` functions, the `pwlx.analytic` builders, `simplis_bridge.export`
+/ `cross_check` / `step_compare`) take the same `precision=` and forward it; a simulator built from another one (further DC branches), a
+copy and a pickle keep the setting of the one they come from. `sim.precision = ...` changes it later (a value outside the settings is
+refused when used).
 
 | Value | Behaviour | Use |
 |---|---|---|
-| `'required'` (default) | binary64 unless a computed criterion requires tables from the exact stamps or the precise flow (two binary64 words per number) | every circuit; free where binary64 suffices |
+| `'required'` | binary64 unless a computed criterion requires tables from the exact stamps or the precise flow (two binary64 words per number) | every circuit; free where binary64 suffices |
 | `'fast'` | binary64 everywhere; error reported as `eps \|M\|_1 h`; a warning names `'required'` when it exceeds the event tolerance (event times and switching sequence may then be wrong, and differ between backends) | only to measure the cost of the default on non-stiff circuits |
 | `'full'` | precise flow wherever the criterion says stiff, tables from the exact stamps elsewhere | reference for `'required'`; slower |
 
@@ -164,7 +171,7 @@ Example: `examples/guide_errors.py` (also for the precision modes).
 
 ## Environment switches and module constants
 
-Read at import: `PWLSIM_BACKEND`, `PWLX_NATIVE`, `PWLSIM_PRECISION` ([precision](#the-precision-setting)), `PWLSIM_EXTRAS`, `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`,
+Read at every `Simulator` construction: `PWLSIM_PRECISION` ([precision](#the-precision-setting)). Read at import: `PWLSIM_BACKEND`, `PWLX_NATIVE`, `PWLSIM_EXTRAS`, `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`,
 `PWLSIM_REFINE_SAMPLES` ([results.md](results.md)), `PWLSIM_CACHE_MB`, `PWLSIM_CPP_CACHE_MB`, `PWLSIM_ALG_MB`, `PWLSIM_MAX_EVENTS_PERIOD` (20000, `0` = no limit),
 `PWLSIM_REC_STEPS_MAX`, `PWLSIM_PIECE_STEPS_FULL`, `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB`; tool locations `PWLSIM_TOOLS_CONFIG`, `NGSPICE_EXE`,
 `SIMPLIS_EXE`, `PLECS_RPC`, `PLECS_SERVER_EXE`. The opt-in switches that change only how a result is computed are in `README.md`.

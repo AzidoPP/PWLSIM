@@ -54,7 +54,7 @@ def main():
     q.R("R1", "in", "a", R)
     q.L("L1", "a", "out", L)
     q.C("C1", "out", "0", C)
-    sim = P.Simulator(q, Tsw)
+    sim = P.Simulator(q, Tsw, precision='required')
     r = sim.steady_state()
     w = 2.0 * math.pi / Tsw
     zq = R + 1j * w * L + 1.0 / (1j * w * C)

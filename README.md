@@ -124,6 +124,25 @@ commit).
 `PWLX_NATIVE=1` as an alias of `cpp`; `auto` uses the C++ core when `pwlsim/_native` loads, else Python.
 `tests/integration/test_backend_selection.py` checks selection, fallback reporting and the missing-library case.
 
+## Precision
+
+`Simulator.precision` has no default: the caller states the arithmetic of the stiff configurations, as the constructor
+argument `precision=` or, without the argument, the environment variable `PWLSIM_PRECISION`; the argument wins. With
+neither, the construction raises `InputError` that names the settings and both ways of stating one.
+
+| Setting | Arithmetic of the stiff configurations |
+|---|---|
+| `required` | binary64 per configuration unless its criterion requires tables from the exact stamps or the precise flow |
+| `fast` | binary64 only (reported in `info['stiffness']` and warned where that misses the event tolerance) |
+| `full` | the precise arithmetic for every configuration |
+
+`pwlx.netlist.simulator` / `simulate` / `run`, the `pwlx.analysis` functions, the `pwlx.analytic` builders and the SIMPLIS
+bridge functions that build a simulator take `precision=` and pass it on; a simulator built from another one, a copy and a
+pickle keep the setting of the one they come from. `sim.precision = ...` changes it later. Every execution stamp states it
+(`pwlsim.provenance`). The test processes state `PWLSIM_PRECISION=required` in `tests/__init__.py`, the tool processes in
+`tools/__init__.py`, unless the variable is already set. Tests: `tests/core/test_precision_statement.py`,
+`tests/core/test_precision_setting.py`.
+
 ## Environment switches
 
 The opt-in switches (off by default):
@@ -138,11 +157,10 @@ The opt-in switches (off by default):
 | `PWLSIM_CHECK_D1C=1` | Python backend: asserts C_x D_dir = 0 on every reduced configuration of a circuit without blocks (a check: a run that violates it raises AssertionError, values are unchanged); read when `pwlsim` is imported | - |
 | `PWLSIM_CREEP=observe` / `stop`, `PWLSIM_CREEP_CAP_S`, `PWLSIM_CREEP_K` (20), `PWLSIM_CREEP_NTARGET` (5), `PWLSIM_CREEP_LOG`, `PWLSIM_CREEP_TAG` | creep stop of `continuation()`, read at every call: `stop` ends a march with a 'creep stop' ConvergenceError when the time to the target at the rate of its last two steps exceeds K x the cap time left, or after NTARGET failed attempts at the target; `observe` only logs the decisions (JSON lines) | - |
 
-Switches with a default that change results when set (stated in every execution stamp, `pwlsim.provenance`):
+Switches with a default that change results when set (stated in every execution stamp, `pwlsim.provenance`, as is `PWLSIM_PRECISION`):
 
 | Switch | Effect | Test |
 |---|---|---|
-| `PWLSIM_PRECISION=required` / `fast` / `full` (`Simulator(precision=...)`) | arithmetic of stiff configurations: `required` (default) binary64 per configuration unless its criterion requires tables from the exact stamps or the precise flow; `fast` binary64 only (reported in `info['stiffness']` and warned where that misses the event tolerance); `full` the precise arithmetic for every configuration | `tests/core/test_precision_setting.py` |
 | `PWLSIM_EXTRAS=full` / `search`; `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`, `PWLSIM_REFINE_SAMPLES` = 0 / 1 (`sim.set_extras`) | output refinements, all on by default (`full`): stationary points on the extrema mesh, refined moments and samples of cancelling outputs; `search` turns them off (peaks from samples refined by bisection, plain products); the trajectory does not depend on them | - |
 | `PWLSIM_MAX_EVENTS_PERIOD=N` (`Simulator.max_events_period`) | state events allowed per period T of a run before `EventDensityError` (default 20000; 0 = no limit); read when `pwlsim` is imported | - |
 | `PWLSIM_REC_STEPS_MAX=N` (`Simulator.rec_steps_max`) | a recorded interval is split after N standard steps (default 20000; 0 = never); read when `pwlsim` is imported | - |

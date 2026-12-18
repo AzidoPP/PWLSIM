@@ -48,7 +48,7 @@ import pwlsim as P
 import pwlx.netlist as N
 
 corpus = Path("tests/netlist/corpus")             # the corpus of the source tree
-for point in N.run(N.load(corpus / "stepped_buck.cir")):
+for point in N.run(N.load(corpus / "stepped_buck.cir"), precision='required'):
     if isinstance(point, P.SweepFailure):
         raise RuntimeError(point.message)
     print(point.parameters["duty"], point.measures["vout"], point.measures["eta"])
@@ -85,7 +85,7 @@ Rload b 0 4
 
 ```python
 deck = N.elaborate(N.load(corpus / "resonant_halfbridge.cir"))
-res = N.simulate(deck)
+res = N.simulate(deck, precision='required')
 print(res.rms("rload.i"), res.avg("cseries.v"), res.power("rload"))
 simplis_text = N.write_simplis(deck)
 ```
@@ -107,7 +107,7 @@ c.C("C1", "out", 0, 1e-6, v0=1)
 canonical = N.write(c, tran_stop=.002)
 deck = N.elaborate(N.parse(canonical))
 restored = N.to_circuit(deck)
-print(N.simulate(deck).value("v(out)", "end"))
+print(N.simulate(deck, precision='required').value("v(out)", "end"))
 print(N.write_ngspice(deck))
 ```
 

@@ -109,7 +109,8 @@ tune_periodic(model, names, targets, bounds, *, values=None, output_scale, **opt
 
 Range studies. A *solver* is `solve(point)` or `solve(point, warm=None, predictor=None)` returning a dict with `"result"`,
 `"quantities"` (a dict of floats) and optionally `"mode"` and `"warm"`; a `point` is a dict of absolute parameter values.
-`quantity` names the entry of `"quantities"` that a study reads.
+`quantity` names the entry of `"quantities"` that a study reads. A solver builds its `Simulator` with a stated `precision`; the
+command-line plan of a netlist (`pwlx.sweep.cli`) states it with the key `"precision"`, else `PWLSIM_PRECISION`.
 
 ```python
 # Parameters

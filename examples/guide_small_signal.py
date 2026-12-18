@@ -32,7 +32,7 @@ def plant():
 
 
 def main():
-    orbit = P.Simulator(plant(), T, {}).steady_state()
+    orbit = P.Simulator(plant(), T, {}, precision='required').steady_state()
     multipliers = floquet(orbit).multipliers
     assert np.all(np.abs(multipliers) < 1.0)
     print("PASS %-26s largest Floquet multiplier %.4f, mean output %.4f V" % (

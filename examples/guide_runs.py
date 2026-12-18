@@ -17,7 +17,7 @@ def transient_runs():
     c.V("Vs", "in", "0", 5.0)
     c.R("R1", "in", "out", 1e3)
     c.C("C1", "out", "0", 1e-6, v0=1.0)              # initial voltage 1 V
-    sim = P.Simulator(c, 1e-3)                       # T = 1 ms: the period only sets the sampling grid and the
+    sim = P.Simulator(c, 1e-3, precision='required')  # T = 1 ms: the period only sets the sampling grid and the
     r = sim.transient(2e-3, nsamp=100)               # period of recorded gates; nsamp = samples per period T
     check("RC transient v(out)", r.value("v(out)", "end"), 5.0 - 4.0 * math.exp(-2.0))
     t, v = r.samples("v(out)")
@@ -40,7 +40,7 @@ def buck(T=20e-6, D=0.4):
     c.L("L1", "sw", "out", 100e-6)
     c.C("C1", "out", "0", 10e-6)
     c.R("RL", "out", "0", 4.0)
-    return P.Simulator(c, T, {"hi": [(0.0, D * T)], "lo": [(D * T, T)]})
+    return P.Simulator(c, T, {"hi": [(0.0, D * T)], "lo": [(D * T, T)]}, precision='required')
 
 
 def steady_states():
@@ -75,7 +75,8 @@ def autonomous_orbit():
     c.C("C1", "a", "0", 1e-6)
     c.R("R2", "a", "n", 1e3)
     c.SW("Sd", "n", "0", 0.0, P.INF, gate="gd")       # discharge path through R2
-    sim = P.Simulator(c, 1e-3, {"gc": 1, "gd": 0})    # constant initial gate values; the triggers take over
+    # constant initial gate values; the triggers take over
+    sim = P.Simulator(c, 1e-3, {"gc": 1, "gd": 0}, precision='required')
     sim.add_trigger("hi_c", "v(a)", "gc", 0, direction=+1, const=-3.0)   # v(a) rises through 3 V: charge off
     sim.add_trigger("hi_d", "v(a)", "gd", 1, direction=+1, const=-3.0)   #                          discharge on
     sim.add_trigger("lo_c", "v(a)", "gc", 1, direction=-1, const=-1.0)   # v(a) falls through 1 V: charge on
@@ -96,7 +97,7 @@ def subharmonic_orbit():
     c.D("D", "0", "sw", 0.5, 0.0, P.INF)
     c.L("L", "sw", "o", L)
     c.V("Vo", "o", "0", Vo)
-    sim = P.Simulator(c, T, {"g": [(0.0, 0.95 * T)]})
+    sim = P.Simulator(c, T, {"g": [(0.0, 0.95 * T)]}, precision='required')
     sim.add_trigger("peak", "L.i", "g", 0, direction=+1, const=-Ipk)
     r = sim.steady_state()                           # no nper: the attractor is returned
     check("attractor span", r.span, 2.0 * T, rtol=1e-12)

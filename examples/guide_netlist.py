@@ -29,13 +29,13 @@ C1 out 0 {c} IC=0
 """
     doc = N.parse(text)                    # syntax tree with source positions; no values evaluated
     deck = N.elaborate(doc)                # one parameter point: a flat, checked Deck
-    res = N.simulate(deck)                 # a pwlsim.Result
+    res = N.simulate(deck, precision='required')   # a pwlsim.Result
     m = N.measurements(deck, res)          # {measure name: value}
     check("v(out) at 3 ms", res.value("v(out)", "end"), 5.0 * (1.0 - math.exp(-3.0)))
     check("measure PEAK", m["vpk"], 5.0 * (1.0 - math.exp(-3.0)))
     check("measure CROSS (1 tau)", m["t63"], 1e-3, rtol=1e-8)
     # a different parameter point of the same document: elaborate(document, {name: value})
-    slow = N.simulate(N.elaborate(doc, {"c": 2e-6}))
+    slow = N.simulate(N.elaborate(doc, {"c": 2e-6}), precision='required')
     check("elaborate(doc, {c: 2u})", slow.value("v(out)", "end"), 5.0 * (1.0 - math.exp(-1.5)))
 
 
@@ -118,7 +118,7 @@ Rl out 0 4
 .measure vout AVG V(out)
 """
     deck = N.elaborate(N.parse(text))
-    res = N.simulate(deck)
+    res = N.simulate(deck, precision='required')
     check("comparator PWM v(out)", N.measurements(deck, res)["vout"], 4.8, rtol=1e-8)
 
 
@@ -129,7 +129,8 @@ def writers_and_includes():
     c.C("C1", "out", "0", 1e-6, v0=1.0)
     text = N.write(c, tran_stop=0.002)                # canonical text of a Circuit (it has no analysis of its own)
     deck = N.elaborate(N.parse(text))
-    check("canonical round trip", N.simulate(deck).value("v(out)", "end"), 5.0 - 4.0 * math.exp(-2.0))
+    check("canonical round trip", N.simulate(deck, precision='required').value("v(out)", "end"),
+          5.0 - 4.0 * math.exp(-2.0))
     spice = N.write_ngspice(deck)                     # a flat ngspice deck: text only, no solver is started
     assert ".tran" in spice and "IC=1.0" in spice
     assert ".TRAN" in N.write_simplis(deck)
@@ -154,7 +155,7 @@ def writers_and_includes():
         main = Path(tmp) / "main.cir"
         main.write_text('.include "parts.lib"\nV1 a 0 1\nS1 a b gate contact\nR1 b 0 1\n.pwl_gates gate 1\n.period 1m\n.steady\n',
                         encoding="utf-8")
-        r = N.simulate(N.elaborate(N.load(main)))
+        r = N.simulate(N.elaborate(N.load(main)), precision='required')
         check("include: v(b)", r.avg("v(b)"), 1.0 / 1.1)
     # errors carry file:line:column
     for text in ("R1 a b\n", "R1 a 0 {nope}\n.tran 1m", "R1 a 0 10kOhm"):

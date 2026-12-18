@@ -18,7 +18,7 @@ def orbit():
     c.L("L1", "sw", "out", L)
     c.C("C1", "out", "0", C)
     c.R("Rload", "out", "0", R)
-    sim = P.Simulator(c, T, {"hi": [(0.0, D * T)], "lo": [(D * T, T)]})
+    sim = P.Simulator(c, T, {"hi": [(0.0, D * T)], "lo": [(D * T, T)]}, precision='required')
     return sim.steady_state()
 
 

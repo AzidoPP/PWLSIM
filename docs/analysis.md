@@ -15,16 +15,17 @@ such as `0.9 <= x <= 1.1`, anything else fails the row; text limits are parsed, 
 `time_fra` take no deck; `dc_operating_point` refuses a gate schedule with edges.
 
 ```python
-r = A.periodic(c, period=T, gates=GATES, measures={"vout": "v(out)"}, outputs=["v(out)"])
+r = A.periodic(c, period=T, gates=GATES, measures={"vout": "v(out)"}, outputs=["v(out)"], precision='required')
 rep = A.steady_state_report(r.raw, expressions=["v(out)"], input_port="Vin", output_port="RL")
-step = A.load_step(c, "RL", 4.0, 2.0, 2e-3, period=T, gates=GATES)
+step = A.load_step(c, "RL", 4.0, 2.0, 2e-3, period=T, gates=GATES, precision='required')
 ```
 
 ## Interface
 
 One-call analyses and their result types. `system` is a `pwlsim.Circuit` (wrapped in a `Simulator` built with
-`period=`, `gates=`, `simulator_options=`; no period means one second), a `pwlsim.Simulator` (used as it is; `period`,
-`gates`, `simulator_options` ignored) or an object with a `ckt` attribute that is a `Circuit`; anything else raises
+`period=`, `gates=`, `simulator_options=`; no period means one second; `precision=` states its precision, else
+`simulator_options['precision']`, else `PWLSIM_PRECISION`, else `InputError`), a `pwlsim.Simulator` (used as it is; `period`,
+`gates`, `simulator_options`, `precision` ignored; the simulators of further `dc_operating_point` branches inherit its precision) or an object with a `ckt` attribute that is a `Circuit`; anything else raises
 `TypeError`. A netlist `Deck` is accepted by `dc_operating_point`, `transient`, `periodic`, `ac_dc`, which run
 `pwlx.netlist` on it and ignore most other keywords (`dc_sweep`, `time_fra` take no deck). A *measure* is an expression
 string (read with `Result.avg`) or a callable of the result, given as `{name: measure}`. Result wrappers delegate the
@@ -59,13 +60,13 @@ PlanResult(rows: list[dict])
   .csv()  .text()  .passed  .failed
 PlanTest(name: str, analysis: str = '', parameters: dict = <factory>, measure: object = None, limit: object = None, condition: object = None, objective: str = '')
 # Analyses
-as_simulator(system, *, period=None, gates=None, simulator_options=None);  dc_operating_point(system, *, period=None, gates=None, branches=True, measures=None, nsamp=2, **solve_options);
-dc_sweep(system, parameter, values, *, measures=None, both_directions=True, period=None, gates=None, **solve_options);
-ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=None, bias=None, period=None, gates=None, operating_point=None, poles_zeros=True);  ac(system, frequencies, **options);  dc_ac(system, frequencies, **options);
-ac_periodic(orbit, inputs, outputs, *, section=None);  periodic(system, *, period=None, gates=None, initial=None, autonomous_section=None, nsamp=1000, measures=None, outputs=(), **options);
-autonomous(system, section, *, period=None, gates=None, initial=None, nsamp=1000, **options);  transient(system, stop, *, period=None, gates=None, initial=None, start=0.0, nsamp=200, record=True, simulator_options=None, measures=None, outputs=(), **options);
-quasiperiodic(system, periods, stop, *, beat_signal=None, period=None, gates=None, initial=None, nsamp=200, decimate=1, threshold=None);
-time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8, samples_per_cycle=32, period=None, gates=None, initial=None, settle_cycles=0, source_offset=None, rtol=1e-06, max_settle_cycles=2000)
+as_simulator(system, *, period=None, gates=None, simulator_options=None, precision=None);  dc_operating_point(system, *, period=None, gates=None, branches=True, measures=None, nsamp=2, precision=None, **solve_options);
+dc_sweep(system, parameter, values, *, measures=None, both_directions=True, period=None, gates=None, precision=None, **solve_options);
+ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=None, bias=None, period=None, gates=None, operating_point=None, poles_zeros=True, precision=None);  ac(system, frequencies, **options);  dc_ac(system, frequencies, **options);
+ac_periodic(orbit, inputs, outputs, *, section=None);  periodic(system, *, period=None, gates=None, initial=None, autonomous_section=None, nsamp=1000, measures=None, outputs=(), precision=None, **options);
+autonomous(system, section, *, period=None, gates=None, initial=None, nsamp=1000, precision=None, **options);  transient(system, stop, *, period=None, gates=None, initial=None, start=0.0, nsamp=200, record=True, simulator_options=None, measures=None, outputs=(), precision=None, **options);
+quasiperiodic(system, periods, stop, *, beat_signal=None, period=None, gates=None, initial=None, nsamp=200, decimate=1, threshold=None, precision=None);
+time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8, samples_per_cycle=32, period=None, gates=None, initial=None, settle_cycles=0, source_offset=None, rtol=1e-06, max_settle_cycles=2000, precision=None)
 # Waveform measures
 measure(data, operation, *args, **kwargs);  integral(data, expr=None);  average(data, expr=None);  rms(data, expr=None);  peak(data, expr=None);  minimum(data, expr=None);  maximum(data, expr=None);  peak_to_peak(data, expr=None);
 crossings(data, level=0.0, direction=0, expr=None);  rise_time(data, low=0.1, high=0.9, expr=None, occurrence=1);  fall_time(data, high=0.9, low=0.1, expr=None, occurrence=1);  settling_time(data, band=0.02, reference=None, expr=None, from_end=True);
@@ -74,12 +75,12 @@ duty(data, threshold=None, expr=None, direction=1);  fft(data, expr=None, window
 efficiency(data, output, input_port);  evaluate(expression, signals)
 # Converter studies
 steady_state_report(orbit, *, expressions=(), input_port=None, output_port=None, stress_elements=None);
-startup(system, *, input_source=None, target=None, duration=0.0, points=16, soft_start=None, prebias=None, stop=None, period=None, gates=None, start=None, nsamp=200);  transient_from_orbit(orbit, duration, *, changes=None, nsamp=200);
-load_step(system, load, initial_value, final_value, duration, *, start=None, period=None, gates=None, nsamp=200);  load_release(system, load, initial_value, duration, *, period=None, gates=None, start=None, nsamp=200);
-line_step(system, source, initial_value, final_value, duration, *, start=None, period=None, gates=None, nsamp=200);  line_ramp(system, source, initial_value, final_value, duration, *, points=16, start=None, period=None, gates=None, nsamp=200);
-short_circuit(system, load, *, initial_value=None, short_value=1e-06, duration=0.0, recovery_value=None, recovery_time=None, period=None, gates=None, nsamp=200);
-shutdown(system, source, *, initial_value=None, duration=0.0, points=16, final_value=0.0, period=None, gates=None, nsamp=200);
-long_transient(system, stop, *, period=None, gates=None, initial=None, nsamp=200, decimate=1, snapshot_interval=None, snapshot_path=None, **options);  restart_from_snapshot(system, snapshot, stop, *, period=None, gates=None, nsamp=200);
+startup(system, *, input_source=None, target=None, duration=0.0, points=16, soft_start=None, prebias=None, stop=None, period=None, gates=None, start=None, nsamp=200, precision=None);  transient_from_orbit(orbit, duration, *, changes=None, nsamp=200);
+load_step(system, load, initial_value, final_value, duration, *, start=None, period=None, gates=None, nsamp=200, precision=None);  load_release(system, load, initial_value, duration, *, period=None, gates=None, start=None, nsamp=200, precision=None);
+line_step(system, source, initial_value, final_value, duration, *, start=None, period=None, gates=None, nsamp=200, precision=None);  line_ramp(system, source, initial_value, final_value, duration, *, points=16, start=None, period=None, gates=None, nsamp=200, precision=None);
+short_circuit(system, load, *, initial_value=None, short_value=1e-06, duration=0.0, recovery_value=None, recovery_time=None, period=None, gates=None, nsamp=200, precision=None);
+shutdown(system, source, *, initial_value=None, duration=0.0, points=16, final_value=0.0, period=None, gates=None, nsamp=200, precision=None);
+long_transient(system, stop, *, period=None, gates=None, initial=None, nsamp=200, decimate=1, snapshot_interval=None, snapshot_path=None, precision=None, **options);  restart_from_snapshot(system, snapshot, stop, *, period=None, gates=None, nsamp=200, precision=None);
 loop_gain(orbit, inputs, outputs, injection, frequencies);  control_to_output(orbit, inputs, outputs, input_name, output_name, frequencies);  line_to_output(orbit, inputs, outputs, input_name, output_name, frequencies);
 output_impedance(orbit, inputs, outputs, injection, voltage, current, frequencies);  input_impedance(orbit, inputs, outputs, injection, voltage, current, frequencies);  middlebrook_check(output_impedance, source_impedance, *, margin_db=0.0);
 multi_tone(orbit, inputs, outputs, tones, phasors);  averaged_model(frequencies, response, order=2)

@@ -25,7 +25,7 @@ def devices():
     c.R("R1", "s", "m", 1e3)
     c.R("R2", "m", "o", 10e3)
     add_device(c, "opamp", "U1", "0", "m", "o", "0", gain=1e5, vol=-12.0, voh=12.0)
-    r = P.Simulator(c, 1e-3).steady_state()
+    r = P.Simulator(c, 1e-3, precision='required').steady_state()
     check("opamp closed-loop gain", r.avg("v(o)"), -10.0 / (1.0 + 11.0 / 1e5))
     try:
         add_device(c, "opamp", "U2", "0", "m", "o", "0", gain=1e5)     # vol, voh are required

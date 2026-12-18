@@ -26,7 +26,7 @@ def build_buck():
     c.C("C1", "out", "0", 10e-6)
     c.R("RL", "out", "0", 4.0)
     T = 20e-6
-    return P.Simulator(c, T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]})
+    return P.Simulator(c, T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]}, precision='required')
 
 
 def measure_vout(result, point):
@@ -57,7 +57,7 @@ R2 out 0 1k
 
 def solve(point):
     deck = N.elaborate(N.parse(DECK), point)
-    result = N.simulate(deck, nsamp=1)
+    result = N.simulate(deck, nsamp=1, precision='required')
     return {"result": result, "quantities": N.measurements(deck, result)}
 
 
@@ -89,7 +89,7 @@ def build_halfbridge(p):
     c.R("R", "b", "0", 3.0)
     AXES.apply(c, p)                   # sets the element bound to each coordinate: R -> element R
     T = 1.0 / p["f"]
-    return P.Simulator(c, T, P.halfbridge(T, 0.37, names=("hi", "lo")))
+    return P.Simulator(c, T, P.halfbridge(T, 0.37, names=("hi", "lo")), precision='required')
 
 
 def statistics():

@@ -19,7 +19,7 @@ def buck():
 
 
 def main():
-    sim = P.Simulator(buck(), T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]})
+    sim = P.Simulator(buck(), T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]}, precision='required')
     first = sim.steady_state()
     built = sim.stats["n_alg"]                        # configuration structures built so far
     print("PASS %-26s first solve builds %d configurations (switch states)" % ("cold solve", built))

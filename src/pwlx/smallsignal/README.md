@@ -117,7 +117,7 @@ c.ZOH("d", "pi.y0", "clk")
 c.Carrier("car", P.Sawtooth(0., 1., 1e-5))
 c.Comparator("q", "d.y0", "car")
 c.Logic("qn", "not", ["q"])
-orbit = P.Simulator(c, 1e-5, {}).steady_state()
+orbit = P.Simulator(c, 1e-5, {}, precision='required').steady_state()
 
 print(floquet(orbit).multipliers)
 model = linearize(orbit, {"digital": Register("d.y0"), "analog": Source("Vi"), "line": Source("Vin")},

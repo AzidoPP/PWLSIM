@@ -27,7 +27,7 @@ Rload out 0 4
 
 def solve():
     """the measures of the steady state: dict(vout=..., ipeak=...)"""
-    point, = N.run(N.parse(DECK))
+    point, = N.run(N.parse(DECK), precision='required')
     if isinstance(point, P.SweepFailure):
         raise RuntimeError(point.message)
     return point.measures

@@ -17,7 +17,7 @@ the orbit state; one pending at the period end is carried (`res.info['pending']`
 (peak-current mode: schedule turns on, trigger turns off, the schedule's off edge is the backstop).
 
 ```python
-sim = P.Simulator(c, 10e-6, {"g": [(0.0, 9.5e-6)]})                 # clock turns the switch on at t = 0
+sim = P.Simulator(c, 10e-6, {"g": [(0.0, 9.5e-6)]}, precision='required')  # clock turns the switch on at t = 0
 sim.add_trigger("peak", "L.i", "g", 0, direction=+1, const=-3.0)    # L.i - 3 A rising through 0: gate := 0
 ```
 
@@ -136,7 +136,7 @@ transient_steps(sim, intervals, *, start=None, nsamp=64)
 - `ramp_source`: two capacitor banks switched alternately; `shape` `'rising'`, `'falling'`, `'triangle'`; `low < high` [V]; `phase` [s]; ValueError for existing element names or bad rails.
 - `gate_outputs`: `dead_time > 0` goes through `Circuit.DeadTime`; ValueError for equal gate names or dead time without a complement.
 - `Crossing`: at the directed zero (`direction` -1, 0, +1) of `signal` the gate takes `value` (0 or 1) after `delay` [s].
-- `GateControl`: `attach(sim)` registers the crossings with `add_trigger`; `simulator(ckt, period, **options)` = `Simulator(ckt, period, self.gates, **options)` with crossings attached.
+- `GateControl`: `attach(sim)` registers the crossings with `add_trigger`; `simulator(ckt, period, **options)` = `Simulator(ckt, period, self.gates, **options)` with crossings attached (`options` state `precision=`, else `PWLSIM_PRECISION`).
 - `voltage_pwm`: duty `(command - low) / (high - low)`; `edge` `'trailing'`, `'leading'`, `'double'`.
 - `current_mode`: `mode` `'peak'` (clock-set) or `'valley'` (clock-reset); `sense` and `command` in the same units; `slope` [sense units / s]; `max_interval` fraction of the period in (0, 1]; `delay` [s] comparator delay.
 - `phase_shift_bridge`: `gates = (A_high, A_low, B_high, B_low)` distinct; leg B lags A by `shift` cycles in (0, 0.5); `dead_time` in [0, T/2).

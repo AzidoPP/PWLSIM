@@ -14,7 +14,7 @@ T = 1e-3        # period of the simulator [s]; the circuits below have no gate s
 
 def dc(c, **kw):
     """DC steady state of a circuit without switching: a Result over one period T"""
-    return P.Simulator(c, T).steady_state(**kw)
+    return P.Simulator(c, T, precision='required').steady_state(**kw)
 
 
 def check(name, value, expected, rtol=1e-9):
@@ -44,7 +44,7 @@ def sources_and_laws():
     c.R("R2", "b", "0", 50.0)
     c.V("Vp", "p", "0", P.Pulse(v1=0.0, v2=5.0, delay=0.0, rise=0.0, fall=0.0, width=0.25e-3, period=1e-3))
     c.R("R3", "p", "0", 1.0)
-    r = P.Simulator(c, T).steady_state()        # sources with period 1 ms: the orbit spans one period
+    r = P.Simulator(c, T, precision='required').steady_state()  # sources with period 1 ms: the orbit spans one period
     check("sine offset avg", r.avg("v(a)"), 1.0)
     check("sine rms", r.rms("v(a)"), math.sqrt(1.0 + 2.0**2 / 2.0))
     check("current source v(b)", r.avg("v(b)"), 0.01 * 50.0)
@@ -61,7 +61,7 @@ def switches_and_diodes():
     c.C("C1", "out", "0", 100e-6)
     c.R("RL", "out", "0", 2.0)
     Tsw = 10e-6
-    sim = P.Simulator(c, Tsw, {"g": [(0.0, 0.4 * Tsw)]})
+    sim = P.Simulator(c, Tsw, {"g": [(0.0, 0.4 * Tsw)]}, precision='required')
     r = sim.steady_state()
     # ideal elements; the load draws a continuous inductor current here: v_out = D V_in
     check("diode buck v(out)", r.avg("v(out)"), 0.4 * 12.0, rtol=1e-6)
@@ -83,7 +83,7 @@ def magnetics():
     c.L("Lb", "b", "0", 4e-3)
     c.K("K1", ["La", "Lb"], [[1e-3, 1.5e-3], [1.5e-3, 4e-3]])    # k = 1.5e-3 / sqrt(1e-3 * 4e-3) = 0.75
     c.R("Rb", "b", "0", 10.0)
-    r = P.Simulator(c, T).steady_state()
+    r = P.Simulator(c, T, precision='required').steady_state()
     check("ideal XF v(s)", r.rms("v(s)"), 40.0)
     check("XF load power", r.power("RL"), 40.0**2 / 80.0)
     check("coupled L at DC", r.avg("La.i"), 5.0)       # inductors are shorts at DC, Rs only limits the primary
@@ -115,7 +115,7 @@ def segment_elements():
     c.R("Rin", "in", "0", 1e3)
     c.Limiter("LIM", "v(in)", -1.0, 2.0)               # y = min(max(u, lower), upper)
     c.PWLMap("MAP", "v(in)", [-3.0, 0.0, 3.0], [0.0, 0.0, 6.0])   # PWL function through (xs, ys)
-    r = P.Simulator(c, T).steady_state()
+    r = P.Simulator(c, T, precision='required').steady_state()
     # the limiter output over one sine period: time share of the three segments of arcsin(1/3), arcsin(2/3)
     a_lo, a_hi = math.asin(1.0 / 3.0), math.asin(2.0 / 3.0)
     lo_time = 2.0 * a_lo / (2.0 * math.pi)             # fraction of the period below -1 V
@@ -136,7 +136,7 @@ def device_models():
     c.V("Vbus", "bus", "0", 100.0)
     c.R("Rload", "bus", "c", 10.0)
     add_device(c, "igbt", "Q1", "c", "0", "g", vce0=1.2, rce=0.02, dvf=1.5, dron=0.01)
-    sim = P.Simulator(c, T, {"g": 1})                  # constant gate: always on
+    sim = P.Simulator(c, T, {"g": 1}, precision='required')                  # constant gate: always on
     r = sim.steady_state()
     i_c = (100.0 - 1.2) / (10.0 + 0.02)
     check("igbt on-state v(c)", r.avg("v(c)"), 1.2 + 0.02 * i_c)

@@ -22,7 +22,7 @@ c.R("load", "out", "0", 4)
 spec = Compensator(258, (1500, 3000), (22000, 48000))
 amp = compensator_block(c, "amp", {"reference.v": 1, "output.v": -1}, spec)
 guarded_voltage_pwm(c, "pwm", 10e-6, linear((1, amp), (1/12, "reference.v")), "hi", complement="lo")
-orbit = P.Simulator(c, 10e-6, {}).steady_state(x0={"power.i": 1.25, "output.v": 5.0}, tol=1e-9)
+orbit = P.Simulator(c, 10e-6, {}, precision='required').steady_state(x0={"power.i": 1.25, "output.v": 5.0}, tol=1e-9)
 print(orbit.avg("output.v"))                     # 5 V
 ~~~
 

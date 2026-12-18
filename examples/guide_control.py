@@ -22,7 +22,7 @@ def scheduled_gates():
     c.L("L1", "sw", "out", 100e-6)
     c.C("C1", "out", "0", 10e-6)
     c.R("RL", "out", "0", 4.0)
-    r = P.Simulator(c, T, g).steady_state()
+    r = P.Simulator(c, T, g, precision='required').steady_state()
     check("scheduled buck v(out)", r.avg("v(out)"), 0.4 * 12.0)
     # dead time: each gate's on-edge moves later by 'dead' seconds (both switches are open in between)
     gd = P.pwm(T, 0.4, dead=0.5e-6)
@@ -40,7 +40,7 @@ def triggered_gates():
     c.L("L", "sw", "o", L)
     c.V("Vo", "o", "0", Vo)                          # a stiff output keeps the closed form short
     # the clock turns the switch on at t = 0; the schedule's off edge at 0.95 T is a fallback only
-    sim = P.Simulator(c, T, {"g": [(0.0, 0.95 * T)]})
+    sim = P.Simulator(c, T, {"g": [(0.0, 0.95 * T)]}, precision='required')
     sim.add_trigger("peak", "L.i", "g", 0, direction=+1, const=-Ipk)     # L.i - Ipk rising through 0: gate := 0
     r = sim.steady_state()
     m1, m2 = (Vin - Vo) / L, Vo / L                  # slopes with the switch on / off
@@ -65,7 +65,7 @@ def comparator_pwm():
     c.L("L1", "sw", "out", 100e-6)
     c.C("C1", "out", "0", 10e-6)
     c.R("RL", "out", "0", 4.0)
-    r = P.Simulator(c, T, {}).steady_state()
+    r = P.Simulator(c, T, {}, precision='required').steady_state()
     check("comparator PWM v(out)", r.avg("v(out)"), D * 12.0, rtol=1e-8)
 
 
@@ -86,7 +86,7 @@ def sampled_loop():
     c.Carrier("car", P.Sawtooth(0.0, 1.0, T))
     c.Comparator("q", "d.y0", "car")
     c.Logic("qn", "not", ["q"])
-    sim = P.Simulator(c, T, {})
+    sim = P.Simulator(c, T, {}, precision='required')
     r = sim.steady_state()
     # at the clock edge (the end of the period) the sampled error is zero: the integrator has settled
     check("sampled output error", r.value("v(out)", "end"), 5.0, rtol=1e-6)

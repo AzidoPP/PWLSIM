@@ -22,7 +22,7 @@ def linear_quantities():
     c.R("R1", "in", "x", R)
     c.L("L1", "x", "0", L)
     T = 1.0 / f
-    r = P.Simulator(c, T).steady_state()               # a periodic source: the orbit spans its period
+    r = P.Simulator(c, T, precision='required').steady_state()  # a periodic source: the orbit spans its period
     w = 2.0 * math.pi * f
     Z = complex(R, w * L)
     I = A / abs(Z)                                     # peak current
@@ -67,7 +67,7 @@ def converter_quantities():
     c.L("L1", "sw", "out", 100e-6)
     c.C("C1", "out", "0", 10e-6)
     c.R("RL", "out", "0", 4.0)
-    r = P.Simulator(c, T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]}).steady_state()
+    r = P.Simulator(c, T, {"hi": [(0.0, 0.4 * T)], "lo": [(0.4 * T, T)]}, precision='required').steady_state()
     b = r.balance()
     assert b["rel"] < 1e-9
     print("PASS %-26s P_in %.6f W = P_diss %.6f W (relative residual below 1e-9)" % ("power balance", b["P_in"], b["P_diss"]))

@@ -56,7 +56,7 @@ def build(p):
     c.R("R", "b", "0", 3.)
     axes.apply(c, p)
     T = 1 / p["f"]
-    return P.Simulator(c, T, P.halfbridge(T, .37, names=("hi", "lo")))
+    return P.Simulator(c, T, P.halfbridge(T, .37, names=("hi", "lo")), precision='required')
 
 model = PeriodicModel(axes, build, {"loss_W": lambda r: r.power("R")})
 s = sensitivities(model)

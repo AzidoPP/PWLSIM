@@ -17,7 +17,7 @@ time, `int i dt`, `int i^2 dt`, absorbed energy per state (divide by `span`). `e
 views.
 
 ```python
-r = P.Simulator(c, T).steady_state()           # sine source through R and L: the orbit spans its period
+r = P.Simulator(c, T, precision='required').steady_state()  # sine source through R and L: the orbit spans its period
 r.rms("L1.i"); r.peak("L1.i")["max"]; r.fourier("L1.i", 3)[1]; r.integral_wave("L1.i")
 r.balance(); r.losses(); r.split("Sh")["on"]; r.switching("Sh"); r.audit()      # converter: events, losses, balance
 ```

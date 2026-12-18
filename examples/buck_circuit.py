@@ -20,7 +20,7 @@ def buck():
 
 
 def main():
-    sim = P.Simulator(buck(), T, {"hi": [(0.0, D * T)], "lo": [(D * T, T)]})
+    sim = P.Simulator(buck(), T, {"hi": [(0.0, D * T)], "lo": [(D * T, T)]}, precision='required')
     res = sim.steady_state()
     vout = res.avg("C1.v")
     exact = D * 12.0 * 4.0 / (4.0 + 0.01)

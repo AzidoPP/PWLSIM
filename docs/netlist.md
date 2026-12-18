@@ -9,8 +9,8 @@ tool's. Calls: see Interface.
 
 ```python
 doc = N.parse(text); deck = N.elaborate(doc, {"c": 2e-6})    # syntax tree; one checked flat Deck (overrides .param)
-res = N.simulate(deck); m = N.measurements(deck, res)        # pwlsim.Result (.tran/.steady) or ACResult (.ac)
-points = N.run(N.parse(stepped_deck))                        # one OperatingPoint per .step value
+res = N.simulate(deck, precision='required'); m = N.measurements(deck, res)        # pwlsim.Result (.tran/.steady) or ACResult (.ac)
+points = N.run(N.parse(stepped_deck), precision='required')                        # one OperatingPoint per .step value
 ```
 
 ### Dialect
@@ -85,12 +85,12 @@ for steady states). A refusal is an `ExportError` with the card position.
 | `parse(text, filename='<string>')` | | `Document(cards, file)`, immutable syntax tree | `NetlistSyntaxError` |
 | `load(path)` | UTF-8, BOM allowed; `.include` and `.lib "path" section` expanded relative to the including file | `Document` | `ElaborationError` (unreadable file, include cycle, nesting over 64, library section not found exactly once), `NetlistSyntaxError` |
 | `elaborate(document, parameters=None)` | `{name: value}` overrides `.param`; every name must be declared | `Deck(title, elements, period, gates, analysis, measures, parameters, pos)` | `ElaborationError`, `TopologyError` |
-| `simulate(deck, *, nsamp=None)` | `nsamp` positive integer: uniform samples per reference period (default 1000 `.steady`, 200 `.tran`); tabulated laws reported in `result.info['tabulation']` | `pwlsim.Result` (`.tran`, `.steady`) or `pwlsim.ACResult` (`.ac`) | `ElaborationError` (no analysis, empty circuit, bad `nsamp`, mode block with `.ac`), `QuasiPeriodicError`, engine errors |
-| `simulator(deck, **options)` | `options`: `Simulator` arguments (`precision=`, `backend=`, ...) | configured `pwlsim.Simulator` (sensed switches start from the gate state consistent with their hysteresis) | `ElaborationError` |
+| `simulate(deck, *, nsamp=None, precision=None)` | `nsamp` positive integer: uniform samples per reference period (default 1000 `.steady`, 200 `.tran`); tabulated laws reported in `result.info['tabulation']`; `precision`: the `Simulator` setting (else `PWLSIM_PRECISION`, else `InputError`; an `.ac` deck builds no `Simulator`) | `pwlsim.Result` (`.tran`, `.steady`) or `pwlsim.ACResult` (`.ac`) | `ElaborationError` (no analysis, empty circuit, bad `nsamp`, mode block with `.ac`), `QuasiPeriodicError`, engine errors |
+| `simulator(deck, **options)` | `options`: `Simulator` arguments (`precision=`, which must be stated here or by `PWLSIM_PRECISION`, `backend=`, ...) | configured `pwlsim.Simulator` (sensed switches start from the gate state consistent with their hysteresis) | `ElaborationError` |
 | `to_circuit(deck)` | every card except sensed switches; timing in `deck.period`, `deck.gates` | `pwlsim.Circuit` | `ElaborationError` |
 | `measurements(deck, result)` | time-domain `Result` of the deck | `{measure name: float}` | `ElaborationError` for an AC result |
 | `sweep_points(document, parameters=None)` | first `.step` is the outermost loop | iterator of absolute parameter dicts | `ElaborationError` (undeclared or duplicate step parameter) |
-| `run(document, *, parameters=None, nsamp=None)` | solved in the calling process | list of `OperatingPoint(parameters, result, measures)` or `pwlsim.SweepFailure`, one per point | |
+| `run(document, *, parameters=None, nsamp=None, precision=None)` | solved in the calling process, `precision` as for `simulate` | list of `OperatingPoint(parameters, result, measures)` or `pwlsim.SweepFailure`, one per point | |
 | `write(value, *, period=None, gates=None, tran_stop=None)` | `value`: `Deck` or `Circuit`; `period`, `gates` for a `Circuit` steady state; `tran_stop` [s] target transient | canonical deck text | `ExportError` |
 | `write_ngspice(value, *, period=None, gates=None, tran_stop=None, clock_edge_fraction=2e-05, explicit_until=None)` | `clock_edge_fraction`: ramp width of an instantaneous edge as a fraction of the period; `explicit_until` [s]: write every repeating `PWL` as an explicit table up to that time | ngspice deck text | `ExportError` (Writing decks above) |
 | `write_simplis(value, *, period=None, gates=None, tran_stop=None, r_min=1e-06)` | `r_min` [ohm] written for `ron = 0` | SIMPLIS deck text | `ExportError` |
@@ -147,7 +147,7 @@ below; the docstrings are the specification.
 SimplisError();  ExportError();  SolverError(msg, run=None);  SolverNotFound();  solver_path(exe=None);  available(exe=None);  fnum(x)
 Deck(b, **kw)
   .write(path)  .node_column(node)  .column_aliases(node)  .summary()
-diode_vpwlr(vf, ron, roff, r_min=1e-06, r_max=1000000000000.0);  consistent_start(ckt, T, gates=None, x0=None, sim=None, want_result=False);  schedule_intervals(gates, T, gate_names)
+diode_vpwlr(vf, ron, roff, r_min=1e-06, r_max=1000000000000.0);  consistent_start(ckt, T, gates=None, x0=None, sim=None, want_result=False, precision=None);  schedule_intervals(gates, T, gate_names)
 Modulator()
   .gates()
 PWM(T, duty, hi='g1', lo='g2', dead=0.0, phase=0.0, ctrl='duty', hyst=1e-09, hyst_comp=True)
@@ -156,7 +156,7 @@ PhaseShift(T, phi, names=('g1', 'g2', 'g3', 'g4'), dead=0.0, ctrl='phi', hyst=1e
   .gates()  .emit(b, ac=False, step=None)
 VCO(f, names=('g1', 'g2', 'g3', 'g4'), dead=0.0, f_scale=None, bridge='full', ctrl='f', v_pp=1.0, c_osc=1e-09)
   .gates()  .emit(b, ac=False, step=None)
-export(ckt, T=None, gates=None, analysis='pop', *, sim=None, modulator=None, x0=None, title=None, pop=None, tran=None, ac=None, ac_input=None, step=None, npt=None, options=None, r_min=1e-06, r_max=1000000000000.0, tau_model='charge', xf_sense=True, t_trig=0.0, hyst_v=None, line=None, probes=None, probe_ic=None, prints='all', cap_networks=None, project=True);
+export(ckt, T=None, gates=None, analysis='pop', *, sim=None, modulator=None, x0=None, title=None, pop=None, tran=None, ac=None, ac_input=None, step=None, npt=None, options=None, r_min=1e-06, r_max=1000000000000.0, tau_model='charge', xf_sense=True, t_trig=0.0, hyst_v=None, line=None, probes=None, probe_ic=None, prints='all', cap_networks=None, project=True, precision=None);
 read_table(path);  read_init(path);  read_err(path);  read_dbg(path);  read_log(path)
 Waves(deck, tab, t_offset=0.0)
   .window(t0=None, t1=None)  .avg(expr, t0=None, t1=None)  .rms(expr, t0=None, t1=None)  .power(element, t0=None, t1=None)  .peak(expr, t0=None, t1=None)  .at(expr, times)  .probe(name)  .probe_avg(name, t0=None, t1=None, snap=1e-12)
@@ -165,11 +165,11 @@ ACData(deck, tab)
 SimplisRun(**kw)
   .summary()  .state(name)
 run(deck, out_dir=None, timeout=600.0, exe=None, name='deck', raise_on_error=True, keep_tables=None);  sample_clusters(t, T, rel=1e-15);  PwlGrid(res, t, T=None, tol_abs=1e-12, tol_rel=5e-08);  pwl_eval(res, expr, t);  pwl_state_at(res, t);
-cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start='pwl', npt=20001, elements=None, waves=None, timeout=600.0, export_kw=None, steady_kw=None, run_kw=None, grid=True, modulator=None, output=None);
+cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start='pwl', npt=20001, elements=None, waves=None, timeout=600.0, export_kw=None, steady_kw=None, run_kw=None, grid=True, modulator=None, output=None, precision=None);
 cross_check_table(cc, kinds=('avg', 'rms', 'power'), top=None);  jsonable(obj);  modulator_schedule(mod, value=None);
 small_signal(ckt, modulator, outputs, f1, f2, n=10, gates=None, inputs=None, out_dir=None, x0=None, timeout=3600.0, export_kw=None, sweep='DEC', probe_currents=True, tau_probe=10.0, prints='all');  fd_gain(fun, x, h, richardson=True, levels=2);
 pwl_fd_gain(sim, modulator, expr, h, value=None, res0=None, line=None, steady_kw=None, gates=None, levels=2);  rational_fit(f, H, nz, npole, iters=12, w_ref=None);  fit_step(fit, t);
-step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None, inp=None, x0=None, out_dir=None, timeout=3600.0, export_kw=None, nsamp_pwl=400, npt_per_period=1000, steady_kw=None, res0=None, prints=None, avg_method='auto');
+step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None, inp=None, x0=None, out_dir=None, timeout=3600.0, export_kw=None, nsamp_pwl=400, npt_per_period=1000, steady_kw=None, res0=None, prints=None, avg_method='auto', precision=None);
 bode_points(points, make, outputs, f1, f2, n=10, inputs=None, out_dir=None, timeout=3600.0, export_kw=None, fd=None);  export_design(ckt, T, gates, path, analysis='pop+tran', modulator=None, x0=None, info=None, tran_periods=20, **kw);
 pwl_sine_response(sim, mod, expr, N, amp, gates=None, res0=None, n_skip=2, n_meas=2, nsamp=8, line=None, steady_kw=None);
 simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None, t_settle=None, n_meas=2, out_dir=None, timeout=1200.0, npt_per_period=400, tau_probe=10.0, export_kw=None, method='probe')
@@ -179,7 +179,7 @@ simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None, t_s
 - `SimplisError`: base class of the bridge's errors; `ExportError` (a circuit / schedule that cannot be translated), `SolverError` (the solver failed; `.run` holds the `SimplisRun` with the messages) and `SolverNotFound` derive from it.
 - `solver_path`: the argument `exe` if given, else `SIMPLIS_EXE`, else the installation found by `pwlx.toolpaths`.
 - `diode_vpwlr`: VPWLR two-segment model of pwlsim's diode: off `i = v / r_off`, on `i = (v - v_F) / r_on`.
-- `consistent_start`: pwlsim's projected start state (`Result.x0` of a 1e-9 T transient) of `x0`.
+- `consistent_start`: pwlsim's projected start state (`Result.x0` of a 1e-9 T transient) of `x0`; `export`, `cross_check`, `step_compare` and `consistent_start` build their `Simulator` with `precision` (else that of the `sim` given, else `PWLSIM_PRECISION`, else `InputError`).
 - `schedule_intervals`: `{gate: 'const0' | 'const1' | [(t_on, width), ...]}` with pwlsim's own reading of the schedule (intervals modulo T, edges within 1e-12 T snapped together).
 - `Modulator`: base class: `emit(b, ac, step)` -> `dict(gates={gate: node}, trigger, t_trig, ctrl, period=T, notes)`.
 - `export`: pwlsim circuit + gate schedule (or modulator) -> `Deck`.

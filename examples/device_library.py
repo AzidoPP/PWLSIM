@@ -10,6 +10,6 @@ c.V("Vdrv", "drv", "0", 5.)
 c.R("Rb", "drv", "b", 4.3e3)
 c.R("Rc", "bus", "k", 10e3)
 add_device(c, "npn", "Q2", "k", "b", "0", bf=50, vbe=0.7, vbc=0.5)
-r = P.Simulator(c, 1e-3, {"g": [(0., 0.5e-3)]}).transient(0.25e-3)
+r = P.Simulator(c, 1e-3, {"g": [(0., 0.5e-3)]}, precision='required').transient(0.25e-3)
 print(r.value("v(c)", "end"), r.value("v(k)", "end"))      # 1.2 + 0.02 i_c and v_ce(sat) = 0.2 V
 print(describe("igbt"))

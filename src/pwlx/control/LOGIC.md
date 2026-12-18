@@ -56,7 +56,7 @@ c.Clock("sample", period)
 c.DiscretePID("pi", "0.42 - C.v", "sample", ts=period, kp=0.7, ki=1.6, lower=0, upper=1, antiwindup="track",
               i0=0.34)
 sampled_pwm(c, "pulse", period, "pi.y0", "hi", clock="sample", complement="lo")
-orbit = P.Simulator(c, period, {}).steady_state(tol=1e-11)
+orbit = P.Simulator(c, period, {}, precision='required').steady_state(tol=1e-11)
 print(orbit.x0[0])                                # sampled output 0.42 V
 ```
 

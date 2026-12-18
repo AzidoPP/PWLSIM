@@ -35,7 +35,7 @@ def converter(xf):
 
 def main():
     xf = Transformer(Design())
-    sim = P.Simulator(converter(xf), T, P.fullbridge(T))
+    sim = P.Simulator(converter(xf), T, P.fullbridge(T), precision='required')
     res = sim.steady_state()
     vout = res.avg("Cout.v")
     balance = res.balance()

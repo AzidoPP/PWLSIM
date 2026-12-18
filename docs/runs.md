@@ -134,7 +134,7 @@ Constructor signature: [start.md](start.md#core-calls).
 | `cache_mb`, `alg_mb` | budgets [MB] of propagation data / algebraic structures; beyond them data is dropped and rebuilt with identical results | defaults `PWLSIM_CACHE_MB` (384), `PWLSIM_ALG_MB` (256) |
 | `stamp_hook` | `f(net)` called after every compilation; may edit `net.G0`, `net.rowV0`, `net.el_kind` in place | callable or `None` |
 | `backend` | `'cpp'`, `'python'`, `'auto'`, `None` (process preference) | else `ValueError` |
-| `precision` | `'required'`, `'fast'`, `'full'`, `None` (then `PWLSIM_PRECISION`, else `'required'`); [start.md](start.md#the-precision-setting) | else `InputError` |
+| `precision` | `'required'`, `'fast'`, `'full'`; no default: the argument, else `PWLSIM_PRECISION`, else `InputError`; [start.md](start.md#the-precision-setting) | else `InputError` |
 
 Read-only properties: `T`, `ckt`, `net`, `gates`, `g0`, `edges`, `h_base`, `steps`, `n_osc`, `chunk`, `levels`, `scan`,
 `hump`, `reduce`, `tol_event`, `tol_t`, `state_names`, `state_kinds` (`'C'`, `'L'`, `'CQ'`, `'B'` block, `'G'` generator,
@@ -145,7 +145,7 @@ Settings assignable between calls (`sim.name = value`):
 
 | Attribute | Default | Meaning |
 |---|---|---|
-| `precision` | `'required'` | arithmetic of stiff configurations |
+| `precision` | the stated setting | arithmetic of stiff configurations |
 | `cache_mb`, `alg_mb`, `cpp_cache_mb`, `chunk_max` | 384, 256, 192, 512 | memory budgets [MB]; largest chunk width |
 | `max_events`, `max_events_period` | 200000, 20000 | state events per run / per period before `EventDensityError` (`0` = no limit) |
 | `max_same`, `max_cascade` | 60, 20000 | re-entries of a configuration within one event cluster / events per cluster before `ChatteringError` |

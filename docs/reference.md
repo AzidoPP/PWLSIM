@@ -235,9 +235,11 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
 
 ## Known limits (engine)
 
-- Arithmetic of stiff configurations, `Simulator.precision` (constructor argument `precision=`, also through
-  `pwlx.netlist.simulator(deck, precision=...)`; environment `PWLSIM_PRECISION`; same on both backends):
-  - `'required'` (default): per configuration, binary64 unless its computed criterion requires the precise arithmetic
+- Arithmetic of stiff configurations, `Simulator.precision` (no default: constructor argument `precision=`, also through
+  `pwlx.netlist.simulator(deck, precision=...)`, else environment `PWLSIM_PRECISION`, else `InputError`; same on both
+  backends; the C++ core refuses a configuration's propagator while none is stated, its numbers are 1 `'required'`,
+  2 `'fast'`, 3 `'full'`, 0 not stated):
+  - `'required'`: per configuration, binary64 unless its computed criterion requires the precise arithmetic
     (`config.ConfigurationCache.arithmetic`, `config.cpp dynamics`).  (1) eps |M|_1 h, the first-order effect of the
     generator's rounding per base step h, within the event tolerance `_RTOL_G`: binary64.  (2) Above it, the structural
     error of the binary64 tables: sqrt(L + 2) eps h |P| |M| |P| in energy coordinates (sqrt of the stored-energy
