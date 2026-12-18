@@ -25,9 +25,11 @@ class PreciseFlow;
 using PreciseRows = std::pair<std::shared_ptr<const PairOperator>, std::shared_ptr<const PairMatrix>>;
 
 // Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics; python: config.arithmetic)
-constexpr int32_t PRECISION_REQUIRED = 0;   // binary64 unless the configuration's criterion requires the precise arithmetic
-constexpr int32_t PRECISION_FAST = 1;       // binary64 only
-constexpr int32_t PRECISION_FULL = 2;       // the precise arithmetic for every configuration
+// Not stated (also a zeroed option struct): no configuration is propagated and no run option is accepted with it.
+constexpr int32_t PRECISION_UNSET = 0;
+constexpr int32_t PRECISION_REQUIRED = 1;   // binary64 unless the configuration's criterion requires the precise arithmetic
+constexpr int32_t PRECISION_FAST = 2;       // binary64 only
+constexpr int32_t PRECISION_FULL = 3;       // the precise arithmetic for every configuration
 
 struct CacheOptions {
     bool reduce = true;
@@ -40,7 +42,7 @@ struct CacheOptions {
     double alg_mb = 128.0;
     bool use_blocks = true;
     bool lazy_powers = false;
-    int32_t precision = PRECISION_REQUIRED;
+    int32_t precision = PRECISION_UNSET;
 };
 
 struct DynKey {
@@ -49,7 +51,7 @@ struct DynKey {
     uint64_t n_osc_bits = 0;
     int32_t levels = 0;
     int32_t chunk = 0;
-    int32_t precision = PRECISION_REQUIRED;
+    int32_t precision = PRECISION_UNSET;
 
     bool operator==(const DynKey& o) const noexcept {
         return alg_id == o.alg_id && h_base_bits == o.h_base_bits &&
@@ -380,6 +382,8 @@ public:
         std::shared_lock<std::shared_mutex> lk(mtx_);
         return opts_;
     }
+    // the stated precision setting; PwlException (PWL_ERR_INPUT) while none is stated
+    int32_t stated_precision() const;
     const CacheCounters& counters() const { return counters_; }
 
 private:
@@ -433,7 +437,7 @@ private:
     std::unordered_map<int32_t, int32_t> alg_dyn_builds_;
     // field_generator: the decision by configuration id, with the precision setting and base step it was taken for
     struct FieldDecision {
-        int32_t precision = PRECISION_REQUIRED;
+        int32_t precision = PRECISION_UNSET;
         double h = 0.0;
         std::shared_ptr<const PairOperator> generator;
     };

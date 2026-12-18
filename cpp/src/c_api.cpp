@@ -1034,7 +1034,10 @@ int32_t pwl_engine_update_cache_options(
         opts.use_blocks = (use_blocks != 0);
         opts.lazy_powers = (lazy_powers != 0);
         eng->run_opts.reduce = opts.reduce;
-        if (eng->cache) eng->cache->update_options(opts);
+        if (eng->cache) {
+            opts.precision = eng->cache->options().precision;   // stated by pwl_engine_set_run_options
+            eng->cache->update_options(opts);
+        }
         return PWL_STATUS_OK;
     });
 }
@@ -1425,6 +1428,9 @@ int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* op
         eng->run_opts.search_mode = static_cast<pwlsim::SearchMode>(opts->search_mode);
         auto co = eng->cache->options();
         co.reduce = eng->run_opts.reduce;
+        if (opts->precision == pwlsim::PRECISION_UNSET)
+            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT,
+                                       "PwlRunOptions.precision is not stated: 1 'required', 2 'fast' or 3 'full'");
         if (opts->precision < pwlsim::PRECISION_REQUIRED || opts->precision > pwlsim::PRECISION_FULL)
             throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "PwlRunOptions.precision out of range");
         co.precision = opts->precision;

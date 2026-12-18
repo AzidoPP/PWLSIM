@@ -66,6 +66,7 @@ def _build_engine(lib, sim, search_mode=0):
         loop_jump_rtol=float(sim.loop_jump_rtol),
         bisect_rtol=float(sim.bisect_rtol),
         search_mode=int(search_mode),
+        precision=cb.precision_code(sim.options.arithmetic_setting()),
     )
     rc = lib.pwl_engine_set_run_options(eng, ctypes.byref(ro))
     assert rc == 0

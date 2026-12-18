@@ -1441,7 +1441,7 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
 std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Alg& alg) {
     // the decision is kept with what it depends on (the precision setting and the base step) and taken again when
     // they change
-    const int32_t precision = opts_.precision;
+    const int32_t precision = stated_precision();
     const double h = base_step(alg);
     {
         std::shared_lock<std::shared_mutex> lk(mtx_);
@@ -1517,6 +1517,15 @@ std::shared_ptr<const PairOperator> Dyn::pair_power(int32_t b) const {
     return pair_powers[static_cast<size_t>(b)];
 }
 
+int32_t ConfigurationCache::stated_precision() const {
+    const int32_t precision = opts_.precision;
+    if (precision < PRECISION_REQUIRED || precision > PRECISION_FULL)
+        throw PwlException(PWL_ERR_INPUT,
+                           "Simulator.precision is not stated: the arithmetic of the stiff configurations is "
+                           "'required', 'fast' or 'full'");
+    return precision;
+}
+
 std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
     timers::Scoped tm_(timers::DYN_LOOKUP);
     DynKey dk{
@@ -1525,7 +1534,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         double_bits(opts_.n_osc),
         opts_.levels,
         opts_.chunk,
-        opts_.precision
+        stated_precision()
     };
 
     {

@@ -21,6 +21,13 @@ from tests.support import bars
 from tests.support.circuits import greinacher, lcc_fb
 
 
+def state_precision(lib, eng, sim):
+    """state the precision of `sim` on an engine made by pwl_engine_create (the core refuses a configuration's
+    propagator until a precision is stated)"""
+    options = cb.PwlRunOptions(*cb.CppEngine._run_opts_tuple(None, sim))
+    assert lib.pwl_engine_set_run_options(eng, ctypes.byref(options)) == 0
+
+
 def _cpp_lookup(lib, eng, key, n, N, n_out):
     k_arr = np.asarray(key, dtype=np.int32)
     alg_id = ctypes.c_int32(-1)
@@ -100,6 +107,7 @@ def _verify_sim_configs(lib, name, sim, keys, triggers=()):
     )
     eng = lib.pwl_engine_create(ctypes.byref(desc), None)
     assert eng, f"{name}: pwl_engine_create failed: {lib.pwl_last_error_message()}"
+    state_precision(lib, eng, sim)
     try:
         net = sim.net
         n, N, n_out = net.n, net.N, net.n_out
@@ -227,6 +235,7 @@ def main():
     d1, _k1 = cb.pack_net_desc(sim1.net, h_base=sim1.h_base)
     e1 = lib.pwl_engine_create(ctypes.byref(d1), None)
     assert e1
+    state_precision(lib, e1, sim1)
     for k in keys_l:
         rc, msg, _ = _cpp_lookup(lib, e1, k, sim1.net.n, sim1.net.N, sim1.net.n_out)
         assert rc == 0, msg
@@ -241,6 +250,7 @@ def main():
     d2, _k2 = cb.pack_net_desc(sim2.net, h_base=sim2.h_base)
     e2 = lib.pwl_engine_create(ctypes.byref(d2), e1)
     assert e2
+    state_precision(lib, e2, sim2)
     assert lib.pwl_engine_g_fingerprint(e1) == lib.pwl_engine_g_fingerprint(e2)
     cfg2, fac2, dyn2, na2, nd2 = [ctypes.c_int64(0) for _ in range(5)]
     lib.pwl_engine_cache_stats(e2, ctypes.byref(cfg2), ctypes.byref(fac2), ctypes.byref(dyn2), ctypes.byref(na2), ctypes.byref(nd2))
