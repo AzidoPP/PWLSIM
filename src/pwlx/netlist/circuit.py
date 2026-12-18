@@ -196,7 +196,8 @@ def _stop(deck):
 
 def simulator(deck, **options):
     """One core Simulator for the deck (any source law, controlled source, block, scheduled or sensed switch).
-    Sensed switches start from the gate state consistent with their hysteresis at t = 0."""
+    Sensed switches start from the gate state consistent with their hysteresis at t = 0.  ``options`` are the
+    Simulator's arguments, ``precision=`` among them (else PWLSIM_PRECISION, else InputError)."""
     steady = bool(deck.analysis and deck.analysis.kind == "steady")
     period = period_of(deck)
     ckt, gates, triggers, laws = build(deck, steady, _stop(deck))

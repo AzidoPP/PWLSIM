@@ -16,7 +16,7 @@ def sokal_values(quality):
     return resistance, inductance, 1/(inductance-reactance), 1/math.pi
 
 
-def circuit(values, switch_r, x):
+def circuit(values, switch_r, x, precision=None):
     resistance, inductance, series, shunt = values
     c = P.Circuit()
     c.I("feed", "0", "d", 1.)
@@ -26,7 +26,7 @@ def circuit(values, switch_r, x):
     c.R("load", "r", "k", resistance)
     c.C("series", "k", "0", series, v0=x[1])
     period = 2*math.pi
-    return P.Simulator(c, period, {"g": [(math.pi, period)]}, steps=48)
+    return P.Simulator(c, period, {"g": [(math.pi, period)]}, steps=48, precision=precision)
 
 
 def ideal_interval(values, off, x, time):

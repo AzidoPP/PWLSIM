@@ -16,11 +16,11 @@ def circuit():
 
 def main():
     c = circuit()
-    dc = dc_operating_point(c, measures={"out": "v(out)"})
+    dc = dc_operating_point(c, measures={"out": "v(out)"}, precision="required")
     assert abs(dc.values[0]["out"] - 5.0) < 1e-10
-    run = transient(c, 0.01, nsamp=200)
+    run = transient(c, 0.01, nsamp=200, precision="required")
     ac = ac_dc(c, np.geomspace(1.0, 1e5, 40), drive={"Vin": 1.0},
-               output="v(out)", source="Vin")
+               output="v(out)", source="Vin", precision="required")
     f3 = 1.0/(2*np.pi*1_000.0*1e-6)
     assert abs(float(ac.poles[0]) + f3) < 1e-7
     print(f"DC v(out) = {dc.values[0]['out']:.9g} V")

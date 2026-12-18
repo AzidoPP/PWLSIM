@@ -19,15 +19,15 @@ def circuit():
 def main():
     c, gates = circuit()
     started = startup(c, input_source="Vin", duration=1e-3, stop=2e-3,
-                      period=1e-3, gates=gates, nsamp=32)
+                      period=1e-3, gates=gates, nsamp=32, precision="required")
     stepped = load_step(c, "Load", 10.0, 20.0, 1e-3, period=1e-3,
-                        gates=gates, nsamp=32)
+                        gates=gates, nsamp=32, precision="required")
     ramp = line_ramp(c, "Vin", 6.0, 12.0, 1e-3, period=1e-3,
-                     gates=gates, nsamp=16)
+                     gates=gates, nsamp=16, precision="required")
     long = long_transient(c, 2e-3, period=1e-3, gates=gates,
-                          snapshot_interval=1e-3, nsamp=16)
+                          snapshot_interval=1e-3, nsamp=16, precision="required")
     restarted = restart_from_snapshot(c, long.metadata["snapshots"][-1],
-                                      3e-3, period=1e-3, gates=gates, nsamp=16)
+                                      3e-3, period=1e-3, gates=gates, nsamp=16, precision="required")
     report = steady_state_report(stepped.raw if hasattr(stepped, "raw") else stepped,
                                  expressions=("v(out)",), input_port="Vin", output_port="Load")
     print("startup samples", len(started.raw.samples("v(out)" )[0]))

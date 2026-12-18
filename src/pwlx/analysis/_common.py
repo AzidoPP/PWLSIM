@@ -17,12 +17,14 @@ import numpy as np
 import pwlsim as P
 
 
-def as_simulator(system, *, period=None, gates=None, simulator_options=None):
+def as_simulator(system, *, period=None, gates=None, simulator_options=None, precision=None):
     """Return ``(simulator, circuit)`` for a Simulator or Circuit.
 
     A bare circuit has no time base in the netlist API.  A one-second period
     is used for static analyses, and callers doing dynamic work should supply
     a real period.  Existing simulators are returned without modification.
+    The Simulator built for a circuit takes ``precision`` (else the one in ``simulator_options``, else the
+    environment variable PWLSIM_PRECISION, else InputError).
     """
     if isinstance(system, P.Simulator):
         return system, system.ckt
@@ -30,6 +32,8 @@ def as_simulator(system, *, period=None, gates=None, simulator_options=None):
         return system, system.ckt
     if isinstance(system, P.Circuit):
         options = dict(simulator_options or {})
+        if precision is not None:
+            options["precision"] = precision
         return P.Simulator(system, 1.0 if period is None else float(period), gates or {}, **options), system
     raise TypeError("analysis expects a pwlsim.Circuit or pwlsim.Simulator")
 

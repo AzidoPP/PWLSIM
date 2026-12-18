@@ -52,11 +52,12 @@ def sweep_points(document, parameters=None):
             stack.append((point, choices(len(stack), point)))
 
 
-def run(document, *, parameters=None, nsamp=None):
-    """Return one OperatingPoint or SweepFailure per point. All solves run in the calling process."""
+def run(document, *, parameters=None, nsamp=None, precision=None):
+    """Return one OperatingPoint or SweepFailure per point. All solves run in the calling process, each with the
+    Simulator setting ``precision`` (else PWLSIM_PRECISION, else InputError)."""
     def solve(doc, point, warm):
         deck = elaborate(doc, point)
-        result = simulate(deck, nsamp=nsamp)
+        result = simulate(deck, nsamp=nsamp, precision=precision)
         return OperatingPoint(point.copy(), result, measurements(deck, result)), None
 
     with P.SweepPool(lambda: document, workers=1, solve=solve) as pool:

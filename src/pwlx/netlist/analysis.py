@@ -20,8 +20,9 @@ def _tabulation(sim, result):
     return result
 
 
-def simulate(deck, *, nsamp=None):
-    """Return a native Result or ACResult. nsamp is the uniform samples per reference period."""
+def simulate(deck, *, nsamp=None, precision=None):
+    """Return a native Result or ACResult. nsamp is the uniform samples per reference period; precision is the
+    Simulator's (else PWLSIM_PRECISION, else InputError; an AC deck builds no Simulator)."""
     a = deck.analysis
     if a is None:
         raise ElaborationError(deck.pos, "expected .tran, .steady or .ac to simulate")
@@ -33,7 +34,7 @@ def simulate(deck, *, nsamp=None):
         nsamp = 1000 if a.kind == "steady" else 200
     if not isinstance(nsamp, int) or nsamp < 1:
         raise ElaborationError(a.pos, "nsamp must be a positive integer")
-    sim = simulator(deck)
+    sim = simulator(deck, precision=precision)
     if a.kind == "steady":
         try:
             res = sim.steady_state(nsamp=nsamp, aperiodic="hold" if a.mode == "hold" else "refuse")

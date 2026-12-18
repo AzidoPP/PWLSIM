@@ -53,7 +53,7 @@ def voltage_buck(line=12.0, load=4.0, reference=5.0, *, values=BuckValues()):
                           error_integral=integral)
     command = linear((1, feedback), (q.reference_feedforward, "reference.v"))
     drive = voltage_pwm(c, "mod", q.period, command, "hi", complement="lo")
-    return drive.simulator(c, q.period, steps=48, tol_event=q.period*1e-13)
+    return drive.simulator(c, q.period, steps=48, tol_event=q.period*1e-13, precision='required')
 
 
 def peak_boost(line, bus_voltage, peak_command, slope=0.0, *, period=10e-6, inductance=10e-6,
@@ -76,7 +76,7 @@ def peak_boost(line, bus_voltage, peak_command, slope=0.0, *, period=10e-6, indu
     c.D("rectifier", "sw", "out", 0, rectifier_resistance, 1e6)
     ctl = current_mode(c, "peak", period, "power.i", peak_command, "q",
                        max_interval=0.93, slope=slope)
-    return ctl.simulator(c, period, steps=64, tol_event=period*1e-13)
+    return ctl.simulator(c, period, steps=64, tol_event=period*1e-13, precision='required')
 
 
 def cot_buck(load, *, line=9.0, threshold=3.5, on_time=3e-6, inductance=48e-6,
@@ -100,4 +100,4 @@ def cot_buck(load, *, line=9.0, threshold=3.5, on_time=3e-6, inductance=48e-6,
             node = "storage"
         c.C("output", node, "0", capacitance, v0=1.01*threshold)
     law = constant_time("timer", "v(out)", threshold, "q", on_time=on_time)
-    return law.simulator(c, 3*on_time, steps=48, tol_event=on_time*1e-13)
+    return law.simulator(c, 3*on_time, steps=48, tol_event=on_time*1e-13, precision='required')

@@ -658,15 +658,18 @@ def _emit_tau_diode(b, e, x0, x_names, r_min, r_max, hyst_v):
 # =============================================================================================================
 # gate schedules: fixed timing (PUL sources)
 # =============================================================================================================
-def consistent_start(ckt, T, gates=None, x0=None, sim=None, want_result=False):
+def consistent_start(ckt, T, gates=None, x0=None, sim=None, want_result=False, precision=None):
     """pwlsim's projected start state (Result.x0 of a 1e-9 T transient: the start projection onto the loop / cut-set
     constraints of the start configuration, with impulsive jumps for start states no configuration accepts) of x0
-    (vector over the state names or {state: value}; None = element initial values).  Returns (vector, names)."""
+    (vector over the state names or {state: value}; None = element initial values).  Returns (vector, names).
+    The Simulator built here takes `precision`, else that of `sim`, else PWLSIM_PRECISION (else InputError)."""
     import pwlsim as P
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if sim is None or sim.ckt is not ckt:
-            sim = P.Simulator(ckt, T, {g: v for g, v in (gates or {}).items()})
+            if precision is None and sim is not None:
+                precision = sim.precision
+            sim = P.Simulator(ckt, T, {g: v for g, v in (gates or {}).items()}, precision=precision)
         names = list(sim.state_names)
         if isinstance(x0, dict):
             base = np.array(sim.net.x0_default, float)
@@ -1078,7 +1081,7 @@ def _refuse_triggers(sim, where):
 def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None, x0=None, title=None,
            pop=None, tran=None, ac=None, ac_input=None, step=None, npt=None, options=None, r_min=R_MIN_DEFAULT,
            r_max=R_MAX_DEFAULT, tau_model="charge", xf_sense=True, t_trig=0.0, hyst_v=None, line=None,
-           probes=None, probe_ic=None, prints="all", cap_networks=None, project=True):
+           probes=None, probe_ic=None, prints="all", cap_networks=None, project=True, precision=None):
     """pwlsim circuit + gate schedule (or modulator) -> Deck.
 
     ckt        pwlsim.Circuit (or pass sim=Simulator: its circuit, T and schedule are used; state triggers are not
@@ -1133,7 +1136,9 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
     project    True (default): the start state is pwlsim's projection of x0 (consistent_start; needs one pwlsim
                transient step, i.e. a dense matrix exponential of the circuit's size).  False: x0 (None or a dict
                {state: value}) is written as given (the caller guarantees KVL / KCL consistency, else SIMPLIS stops
-               with error 5013); for very large circuits (thousands of states), not with cap_networks."""
+               with error 5013); for very large circuits (thousands of states), not with cap_networks.
+    precision  the Simulator setting of the projection's transient (project=True): the argument, else that of `sim`,
+               else PWLSIM_PRECISION (else InputError)"""
     import pwlsim as P
     x0_given = x0 is not None
     if sim is not None:
@@ -1167,7 +1172,7 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
     # cut-sets (error 5013 'violation of KVL and/or KCL at t = 0'): start from pwlsim's own projected (charge / flux
     # conserving) start state of x0 (or of the element initial values)
     if project:
-        x0, x_names, r_start = consistent_start(ckt, T, gates, x0, sim=sim, want_result=True)
+        x0, x_names, r_start = consistent_start(ckt, T, gates, x0, sim=sim, want_result=True, precision=precision)
     else:
         if cap_networks:
             raise ExportError("cap_networks needs project=True (branch voltages from the consistent start)")
@@ -2174,7 +2179,7 @@ def _event_mask(t, T, rel=1e-9):
 
 def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", npt=20001, elements=None,
                 waves=None, timeout=600.0, export_kw=None, steady_kw=None, run_kw=None, grid=True, modulator=None,
-                output=None):
+                output=None, precision=None):
     """the same circuit and operating point solved by pwlsim steady_state and SIMPLIS POP.
 
     res        pwlsim steady-state Result (computed here with sim.steady_state(**steady_kw) if None; its cpu and wall
@@ -2194,6 +2199,8 @@ def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", np
                and a note says so.
     A Simulator (sim, or res.sim) with state triggers (add_trigger) is refused (ExportError): the deck would hold
     the fixed schedule only.
+    precision  the Simulator setting where this call builds the Simulator (sim and res None): the argument, else
+               PWLSIM_PRECISION (else InputError)
     Returns a dict: states (+ states_skipped), quantities (+ quantities_skipped), I_o, waveforms, timing, deck / run
     summary, notes, explain (texts), plus the SimplisRun ('_run') and the pwlsim Result ('_res') (drop the '_' keys
     before json.dump)."""
@@ -2202,7 +2209,7 @@ def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", np
     export_kw = dict(export_kw or {})
     run_kw = dict(run_kw or {})
     if sim is None:
-        sim = res.sim if res is not None else P.Simulator(ckt, T, gates)
+        sim = res.sim if res is not None else P.Simulator(ckt, T, gates, precision=precision)
     _refuse_triggers(sim, "cross_check")
     if res is not None and getattr(res, "sim", None) is not sim:
         _refuse_triggers(res.sim, "cross_check (res.sim)")
@@ -2243,6 +2250,7 @@ def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", np
         if pk_out not in cprb:
             cprb[pk_out] = (out_expr, 10.0 * T, res.avg(out_expr))
     export_kw["probes"] = dict(cprb, **export_kw.get("probes", {}))
+    export_kw.setdefault("precision", sim.precision)
     if modulator is not None:
         g_ex = {k: v for k, v in (gates or {}).items() if k not in modulator.gates()}
         deck = export(ckt, T, g_ex, "pop", modulator=modulator, x0=(res.x0 if start == "pwl" else None), npt=npt,
@@ -2685,7 +2693,7 @@ def fit_step(fit, t):
 
 def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None, inp=None, x0=None, out_dir=None,
                  timeout=3600.0, export_kw=None, nsamp_pwl=400, npt_per_period=1000, steady_kw=None, res0=None,
-                 prints=None, avg_method="auto"):
+                 prints=None, avg_method="auto", precision=None):
     """large-signal step of the control (or of a V source, inp='Vin') at t_s = n_before T: SIMPLIS POP + TRAN with a
     PWL control source against a pwlsim transient started from its periodic state with the new schedule (VCO:
     period 1/(f + delta)) -- per-period averages of `expr` in both.  SIMPLIS averages: avg_method 'probe' (filtered
@@ -2694,7 +2702,8 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
     Time origin: SIMPLIS starts the TRAN after POP at the POP trigger, pwlsim t = deck.t_trig (PWM as the only gate
     driver: its phase; README sec. 5.1), and the step is at t_s after it; the pwlsim transient therefore starts at
     t0 = t_trig from the periodic state at that instant.  Times in the result ('t', 't_step') are SIMPLIS times (from the trigger).
-    A res0 of a Simulator with state triggers is refused (ExportError).
+    A res0 of a Simulator with state triggers is refused (ExportError).  precision: the Simulator setting of the
+    pwlsim run (else PWLSIM_PRECISION, else InputError).
     Returns dict(t (period ends after the step), avg_simplis, avg_simplis_trapz, avg_simplis_probe, avg_pwl, dev
     (max |difference| / |final change|), final change, t_trig, the SimplisRun)."""
     import pwlsim as P
@@ -2705,7 +2714,7 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
     gg = {k: v for k, v in (gates or {}).items() if k not in modulator.gates()}
     if res0 is not None:
         _refuse_triggers(getattr(res0, "sim", None), "step_compare (res0)")
-    sim = P.Simulator(ckt, T0, _merge_gates(gg, g0))
+    sim = P.Simulator(ckt, T0, _merge_gates(gg, g0), precision=precision)
     if res0 is None:
         res0 = sim.steady_state(**steady_kw)
     # new schedule after the step
@@ -2723,6 +2732,7 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
     # SIMPLIS
     kw = dict(export_kw)
     kw["probes"] = dict(kw.get("probes", {}), step=(expr, 10.0 * T0, res0.avg(expr)))
+    kw.setdefault("precision", sim.precision)
     kw.setdefault("prints", list(prints) if prints else ["probe:step", expr])
     deck = export(ckt, T0, gg, "pop+tran", modulator=modulator, x0=res0.x0, step=dict(input=inp, t=t_s,
                                                                                         delta=dv_ctrl),

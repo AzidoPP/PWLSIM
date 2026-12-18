@@ -27,7 +27,7 @@ def _buck(p):
     c.C("filter", "out", "0", p["C"])
     c.R("load", "out", "0", 4.)
     T = 1/p["frequency"]
-    return P.Simulator(c, T, P.halfbridge(T, .4, names=("hi", "lo")), steps=24)
+    return P.Simulator(c, T, P.halfbridge(T, .4, names=("hi", "lo")), steps=24, precision='required')
 
 
 def _ripple(r):
@@ -59,7 +59,7 @@ def _tank(p):
     c.C("C", "a", "out", 100e-9)
     c.R("load", "out", "0", 4.)
     T = 1/50e3
-    return P.Simulator(c, T, P.halfbridge(T, .5, names=("hi", "lo")), steps=24)
+    return P.Simulator(c, T, P.halfbridge(T, .5, names=("hi", "lo")), steps=24, precision='required')
 
 
 def _gain(r):
@@ -88,7 +88,7 @@ def _divider(p):
     c.V("test", "out", "0", 1.)
     c.R("top", "out", "fb", p["top"])
     c.R("bottom", "fb", "0", p["bottom"])
-    return P.Simulator(c, 1., steps=4)
+    return P.Simulator(c, 1., steps=4, precision='required')
 
 
 def _setpoint(r):

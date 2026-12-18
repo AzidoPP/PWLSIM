@@ -21,7 +21,7 @@ class OperatingPoint:
     turns: float = 1.5
 
 
-def ccm_simulator(topology, p, *, reduce=True, reverse_r=np.inf, zero_current_switch=False):
+def ccm_simulator(topology, p, *, reduce=True, reverse_r=np.inf, zero_current_switch=False, precision=None):
     """Build a signed two-state stage with its flyback inductance referred to the primary."""
     c = P.Circuit(topology)
     c.V("E", "in", "0", p.voltage)
@@ -51,7 +51,7 @@ def ccm_simulator(topology, p, *, reduce=True, reverse_r=np.inf, zero_current_sw
     gates = {"g": [(0., edge)]}
     if zero_current_switch:
         gates["rect"] = [(edge, p.period)]
-    sim = P.Simulator(c, p.period, gates, steps=32, reduce=reduce)
+    sim = P.Simulator(c, p.period, gates, steps=32, reduce=reduce, precision=precision)
     if zero_current_switch:
         sim.add_trigger("rectifier-zero", "L.i", "rect", 0, direction=-1)
     return sim

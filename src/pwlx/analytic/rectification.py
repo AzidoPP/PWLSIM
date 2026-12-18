@@ -7,7 +7,8 @@ import pwlsim as P
 from pwlx.analytic.reference import affine_map, bisect_zero, modal_moments, scalar_response
 
 
-def rectifier_simulator(bridge, impedance, load, capacitance, amplitude, initial, *, drop=0., diode_r=0.):
+def rectifier_simulator(bridge, impedance, load, capacitance, amplitude, initial, *, drop=0., diode_r=0.,
+                        precision=None):
     """The unloaded generator has angular frequency 1 rad/s and impedance Z ohms."""
     c = P.Circuit()
     c.C("Cg", "s", "0", 1 / impedance)
@@ -25,7 +26,7 @@ def rectifier_simulator(bridge, impedance, load, capacitance, amplitude, initial
         c.D("Ap", "s", "p", drop, diode_r, np.inf)
         c.R("R", "p", "0", load)
         c.C("Co", "p", "0", capacitance, v0=initial)
-    return P.Simulator(c, 2 * math.pi, steps=64)
+    return P.Simulator(c, 2 * math.pi, steps=64, precision=precision)
 
 
 def sine_angles(bridge, load, capacitance):
@@ -157,7 +158,8 @@ def lossy_rectifier_wave(t,bridge,impedance,load,cap,amplitude,diode_r,drop):
     return vg,vc,np.array(edges),losses
 
 
-def multiplier(stages, amplitude, capacitance, charge, load_mode, width=0.025, source_ratio=None, reverse_stages=False):
+def multiplier(stages, amplitude, capacitance, charge, load_mode, width=0.025, source_ratio=None, reverse_stages=False,
+               precision=None):
     """Half-wave Cockcroft-Walton ladder. One-second clock, bipolar charge windows."""
     c = P.Circuit()
     c.V("E", "plus", "0", amplitude)
@@ -190,7 +192,7 @@ def multiplier(stages, amplitude, capacitance, charge, load_mode, width=0.025, s
         c.SW("bypass", "0", "sink", 0., np.inf, gate="bypass")
         gates["draw"] = pulses
         gates["bypass"] = list(zip([0.] + [b for _, b in pulses], [a for a, _ in pulses] + [1.]))
-    return P.Simulator(c, 1., gates, steps=24)
+    return P.Simulator(c, 1., gates, steps=24, precision=precision)
 
 
 def packet_levels(stages, amplitude, charge_per_cap, early_fraction):

@@ -75,7 +75,7 @@ def _static_gates(gates, period):
 
 
 def dc_operating_point(system, *, period=None, gates=None, branches=True,
-                       measures=None, nsamp=2, **solve_options):
+                       measures=None, nsamp=2, precision=None, **solve_options):
     """Solve the static operating point and retain every explicit switch branch.
 
     A circuit without a clock is solved by a one-period shooting map with no
@@ -85,15 +85,17 @@ def dc_operating_point(system, *, period=None, gates=None, branches=True,
     each explicit switch assignment instead of silently selecting one branch.
     A gate held constant over the period by a schedule counts as that fixed state; a gate schedule with edges (PWM)
     has no static operating point and raises ValueError naming the gate.
+    ``precision``: the Simulator's setting for a circuit or deck (else PWLSIM_PRECISION, else InputError); a Simulator
+    brings its own, which the simulators of further branches inherit.
     """
     if _is_deck(system):
         from pwlx.netlist.circuit import simulator as deck_simulator
-        sim = deck_simulator(system)
+        sim = deck_simulator(system, precision=precision)
         _static_gates(sim.gates, sim.T)
         result = sim.steady_state(nsamp=max(1, int(nsamp)), **solve_options)
         return DCResult((result,), (dict(getattr(sim, "gates", {})),),
                         (_measure_values(result, measures),), metadata={"branches": 1})
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     fixed = gates if gates is not None else getattr(sim, "gates", {})
     fixed = _static_gates(fixed, sim.T)
     combinations = _gate_combinations(circuit, fixed, branches)
@@ -103,7 +105,7 @@ def dc_operating_point(system, *, period=None, gates=None, branches=True,
         if isinstance(system, P.Simulator) and len(combinations) == 1 and (gates is None or assignment == sim.gates):
             candidate = sim
         else:
-            candidate = P.Simulator(clone_circuit(circuit), base_period, assignment)
+            candidate = P.Simulator(clone_circuit(circuit), base_period, assignment, precision=sim.precision)
         result = candidate.steady_state(nsamp=max(1, int(nsamp)), **solve_options)
         solutions.append(result)
         used_gates.append(dict(assignment))
@@ -125,8 +127,8 @@ def _set_parameter(circuit, parameter, value):
         raise ValueError(f"DC sweep parameter {parameter!r} is not a scalar element value")
 
 
-def _sweep_direction(system, parameter, values, measures, direction, *, period, gates, solve_options):
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+def _sweep_direction(system, parameter, values, measures, direction, *, period, gates, precision, solve_options):
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     parameter_restore = element_setting(circuit[parameter])
     previous = None
     records, measured = [], {}
@@ -153,18 +155,19 @@ def _sweep_direction(system, parameter, values, measures, direction, *, period, 
 
 
 def dc_sweep(system, parameter, values, *, measures=None, both_directions=True,
-             period=None, gates=None, **solve_options):
-    """Trace a DC transfer curve, retaining forward and reverse hysteresis paths."""
+             period=None, gates=None, precision=None, **solve_options):
+    """Trace a DC transfer curve, retaining forward and reverse hysteresis paths (``precision`` as for
+    dc_operating_point)."""
     values = np.asarray(values, dtype=float)
     if values.ndim != 1 or not len(values) or not np.all(np.isfinite(values)):
         raise ValueError("values must be a finite one-dimensional sequence")
     forward, f_meas = _sweep_direction(system, parameter, values, measures,
-                                       range(len(values)), period=period, gates=gates,
+                                       range(len(values)), period=period, gates=gates, precision=precision,
                                        solve_options=solve_options)
     if both_directions:
         reverse_indices = range(len(values)-1, -1, -1)
         reverse, r_meas = _sweep_direction(system, parameter, values, measures,
-                                            reverse_indices, period=period, gates=gates,
+                                            reverse_indices, period=period, gates=gates, precision=precision,
                                             solve_options=solve_options)
     else:
         reverse, r_meas = forward, f_meas
@@ -174,13 +177,14 @@ def dc_sweep(system, parameter, values, *, measures=None, both_directions=True,
 
 def transient(system, stop, *, period=None, gates=None, initial=None, start=0.0,
               nsamp=200, record=True, simulator_options=None, measures=None,
-              outputs=(), **options):
-    """Run a generic transient from arbitrary initial state."""
+              outputs=(), precision=None, **options):
+    """Run a generic transient from arbitrary initial state (``precision`` as for dc_operating_point)."""
     if _is_deck(system):
         from pwlx.netlist.analysis import simulate as simulate_deck
-        result = simulate_deck(system, nsamp=int(nsamp))
+        result = simulate_deck(system, nsamp=int(nsamp), precision=precision)
         return AnalysisResult(result, "transient", metadata={"deck": True})
-    sim, _ = as_simulator(system, period=period, gates=gates, simulator_options=simulator_options)
+    sim, _ = as_simulator(system, period=period, gates=gates, simulator_options=simulator_options,
+                          precision=precision)
     options = dict(options)
     if initial is not None:
         options["x0"] = initial
@@ -192,13 +196,14 @@ def transient(system, stop, *, period=None, gates=None, initial=None, start=0.0,
 
 
 def periodic(system, *, period=None, gates=None, initial=None, autonomous_section=None,
-             nsamp=1000, measures=None, outputs=(), **options):
-    """Find a periodic operating point of a driven or autonomous PWL circuit."""
+             nsamp=1000, measures=None, outputs=(), precision=None, **options):
+    """Find a periodic operating point of a driven or autonomous PWL circuit (``precision`` as for
+    dc_operating_point)."""
     if _is_deck(system):
         from pwlx.netlist.analysis import simulate as simulate_deck
-        result = simulate_deck(system, nsamp=int(nsamp))
+        result = simulate_deck(system, nsamp=int(nsamp), precision=precision)
         return AnalysisResult(result, "periodic", metadata={"deck": True})
-    sim, _ = as_simulator(system, period=period, gates=gates)
+    sim, _ = as_simulator(system, period=period, gates=gates, precision=precision)
     if autonomous_section is None:
         if initial is not None:
             options["x0"] = initial
@@ -213,14 +218,14 @@ def periodic(system, *, period=None, gates=None, initial=None, autonomous_sectio
                           metadata={"autonomous": autonomous_section is not None})
 
 
-def autonomous(system, section, *, period=None, gates=None, initial=None, nsamp=1000, **options):
+def autonomous(system, section, *, period=None, gates=None, initial=None, nsamp=1000, precision=None, **options):
     """Convenience alias for an autonomous periodic section solve."""
     return periodic(system, period=period, gates=gates, initial=initial,
-                    autonomous_section=section, nsamp=nsamp, **options)
+                    autonomous_section=section, nsamp=nsamp, precision=precision, **options)
 
 
 def quasiperiodic(system, periods, stop, *, beat_signal=None, period=None, gates=None,
-                  initial=None, nsamp=200, decimate=1, threshold=None):
+                  initial=None, nsamp=200, decimate=1, threshold=None, precision=None):
     """Run a long transient for multiple clocks and report the expected beat.
 
     The core engine records a prescribed time base.  Independent source or
@@ -239,7 +244,7 @@ def quasiperiodic(system, periods, stop, *, beat_signal=None, period=None, gates
     else:
         beat_period = 1.0 / beat_frequency
     result = transient(system, stop, period=period, gates=gates, initial=initial,
-                       nsamp=max(1, int(nsamp)//max(1, int(decimate))))
+                       nsamp=max(1, int(nsamp)//max(1, int(decimate))), precision=precision)
     measured = math.nan
     if beat_signal is not None:
         from .measure import frequency
@@ -279,7 +284,7 @@ def _fit_poles_zeros(frequencies, gain, order):
 
 
 def ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=None,
-          bias=None, period=None, gates=None, operating_point=None, poles_zeros=True):
+          bias=None, period=None, gates=None, operating_point=None, poles_zeros=True, precision=None):
     """Classical small-signal AC at a DC operating point.
 
     ``drive`` follows :func:`pwlsim.ac_analysis`.  The configuration is the
@@ -291,7 +296,7 @@ def ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=N
         from pwlx.netlist.ac import ac as ac_deck
         raw = ac_deck(system)
         return ACResult(raw, np.asarray(raw.f, float), metadata={"deck": True})
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     if operating_point is None:
         operating_point = dc_operating_point(sim, branches=False, nsamp=2).raw
     point = getattr(operating_point, "raw", operating_point)
@@ -350,7 +355,7 @@ small_signal = ac_periodic
 
 def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
              samples_per_cycle=32, period=None, gates=None, initial=None,
-             settle_cycles=0, source_offset=None, rtol=1e-6, max_settle_cycles=2000):
+             settle_cycles=0, source_offset=None, rtol=1e-6, max_settle_cycles=2000, precision=None):
     """Measure a frequency response by piecewise-constant time-domain injection.
 
     The source is held, in each of ``samples_per_cycle`` steps per injection cycle, at the injected sine's value at
@@ -367,8 +372,9 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
     ``max_settle_cycles`` cycles: ValueError.  details[k]: dict(settle_cycles, measurement_cycles, remaining) per
     frequency.  The source's own law is restored afterwards.
     This method is intentionally independent of the periodic small-signal module and is useful as a cross-check.
+    ``precision`` as for dc_operating_point.
     """
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     frequencies = np.atleast_1d(np.asarray(frequencies, float))
     if np.any(frequencies <= 0) or not np.all(np.isfinite(frequencies)):
         raise ValueError("time_fra frequencies must be positive and finite")

@@ -40,7 +40,7 @@ def reset_current(p, reverse_r):
                               rise, fall, tau, (1+p.reset)*p.voltage/reverse_r)
 
 
-def simulator(p, reverse_reset, reverse_freewheel, output, v0, il0, im0):
+def simulator(p, reverse_reset, reverse_freewheel, output, v0, il0, im0, precision=None):
     c = P.Circuit()
     c.V("E", "p", "0", p.voltage)
     c.SW("Q", "s", "0", 0., np.inf, gate="g")
@@ -57,7 +57,7 @@ def simulator(p, reverse_reset, reverse_freewheel, output, v0, il0, im0):
     else:
         c.V("clamp", "out", "0", output)
     c.R("load", "out", "0", p.load)
-    return P.Simulator(c, p.period, {"g": [(0., p.duty*p.period)]}, steps=37)
+    return P.Simulator(c, p.period, {"g": [(0., p.duty*p.period)]}, steps=37, precision=precision)
 
 
 def output_modes(p,free_r):

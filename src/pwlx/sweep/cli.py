@@ -37,9 +37,11 @@ def _netlist_solver(plan, space):
     path = Path(source)
     text = path.read_text(encoding="utf-8") if path.exists() else str(source)
     document = netlist.parse(text, filename=str(path) if path.exists() else "<plan>")
+    precision = plan.get("precision")           # the plan states the Simulator's precision, else PWLSIM_PRECISION
+
     def solve(point):
         deck = netlist.elaborate(document, point)
-        result = netlist.simulate(deck)
+        result = netlist.simulate(deck, precision=precision)
         return {"result": result, "quantities": netlist.measurements(deck, result)}
     return solve
 

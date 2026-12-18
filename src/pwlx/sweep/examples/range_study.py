@@ -14,7 +14,7 @@ R1 out 0 r
 
 def solve(point):
     deck = elaborate(parse(DECK), point)
-    result = simulate(deck, nsamp=1)
+    result = simulate(deck, nsamp=1, precision="required")
     return {"result": result, "quantities": measurements(deck, result)}
 
 

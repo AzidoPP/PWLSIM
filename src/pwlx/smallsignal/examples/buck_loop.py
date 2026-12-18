@@ -47,7 +47,7 @@ def buck_loop(controller="II", *, period=10e-6, duty=.38, vg=12., load=2.4, gain
     ramp0 = ramp_cap/period*reset_r + reset_phase*decay/(1-decay)
     gates = P.pwm(period, .94, hi="hi", lo="lo")
     gates["reset"] = [(reset_phase*period, period)]
-    sim = P.Simulator(c, period, gates, steps=48, tol_event=period*1e-14)
+    sim = P.Simulator(c, period, gates, steps=48, tol_event=period*1e-14, precision='required')
     guard = {name: -coeff for name, coeff in control.items()}
     guard["Ramp.v"] = 1.
     for name, gate, state in (("upper off", "hi", 0), ("lower on", "lo", 1)):

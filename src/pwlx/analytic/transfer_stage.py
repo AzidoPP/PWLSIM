@@ -24,7 +24,7 @@ class TransferParts:
     diode_drop: float = 0.26
 
 
-def simulator(cuk, p, *, reverse_r=np.inf, zero_current_switch=False, reduce=False):
+def simulator(cuk, p, *, reverse_r=np.inf, zero_current_switch=False, reduce=False, precision=None):
     c = P.Circuit()
     c.V("E", "p", "0", p.supply)
     c.L("A", "p", "w1", p.l1)
@@ -46,7 +46,7 @@ def simulator(cuk, p, *, reverse_r=np.inf, zero_current_switch=False, reduce=Fal
     gates = {"g": [(0., edge)]}
     if zero_current_switch:
         gates["rect"] = [(edge,p.period)]
-    sim = P.Simulator(c,p.period,gates,steps=31,reduce=reduce)
+    sim = P.Simulator(c,p.period,gates,steps=31,reduce=reduce,precision=precision)
     if zero_current_switch:
         sim.add_trigger("sum-zero","A.i + B.i","rect",0,direction=-1)
     return sim

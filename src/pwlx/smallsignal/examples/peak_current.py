@@ -33,7 +33,7 @@ def current_mode(duty, slope, *, delay=0.0, phase=0.0, peak=7.0, sine=None):
         c.C("Tone", "tone", "0", cap, v0=amplitude)
         c.L("Lt", "tone", "0", 1/(cap*(2*np.pi*frequency)**2))
         expr["Tone.v"] = -1.
-    sim = P.Simulator(c, period, gates, steps=48, tol_event=1e-18)
+    sim = P.Simulator(c, period, gates, steps=48, tol_event=1e-18, precision='required')
     sim.add_trigger("peak", expr, "g", 0, const=-peak, delay=delay)
     m1 = vg * (1. - duty) / ind
     trip = duty * period - delay

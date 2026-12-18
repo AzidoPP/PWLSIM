@@ -10,7 +10,7 @@ R1 amp out 1k
 C1 out 0 1u
 .tran 5m
 """
-    return simulate(elaborate(parse(deck)))
+    return simulate(elaborate(parse(deck)), precision="required")
 
 
 def diode_clipper():
@@ -20,7 +20,7 @@ R1 in out 2
 D1 out 0 clamp
 .tran 1m
 """
-    return simulate(elaborate(parse(deck)))
+    return simulate(elaborate(parse(deck)), precision="required")
 
 
 def class_d_filter():
@@ -32,7 +32,7 @@ R1 out 0 3
 .pwl_gates g (.75m 1.25m)
 .tran 2m
 """
-    return simulate(elaborate(parse(deck)))
+    return simulate(elaborate(parse(deck)), precision="required")
 
 
 def main():

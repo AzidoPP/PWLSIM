@@ -72,15 +72,16 @@ def _ramp_values(start, final, duration, points):
 
 def startup(system, *, input_source=None, target=None, duration=0.0, points=16,
             soft_start=None, prebias=None, stop=None, period=None, gates=None,
-            start=None, nsamp=200):
+            start=None, nsamp=200, precision=None):
     """Start from zero stored energy with an optional input and reference ramp.
 
     ``soft_start`` is a mapping from source names to final values or a mapping
     to ``(initial, final)`` pairs.  ``prebias`` uses engine state names and is
     applied before the first interval.  A final ``stop`` extends the run after
-    the ramp for observing regulation.
+    the ramp for observing regulation.  The functions of this module build the Simulator of a circuit with
+    ``precision`` (else the environment variable PWLSIM_PRECISION, else InputError); a Simulator brings its own.
     """
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     baseline = source_settings(circuit)
     duration = float(duration)
     if duration < 0 or not math.isfinite(duration):
@@ -143,9 +144,9 @@ transient_from_periodic = transient_from_orbit
 
 
 def load_step(system, load, initial_value, final_value, duration, *, start=None,
-              period=None, gates=None, nsamp=200):
+              period=None, gates=None, nsamp=200, precision=None):
     """Apply a load step or release.  A release is represented by ``final_value``."""
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     baseline = source_settings(circuit)
     load_original = baseline.get(load, circuit[load].val)
     try:
@@ -170,16 +171,16 @@ def load_step(system, load, initial_value, final_value, duration, *, start=None,
 
 
 def line_step(system, source, initial_value, final_value, duration, *, start=None,
-              period=None, gates=None, nsamp=200):
+              period=None, gates=None, nsamp=200, precision=None):
     """Apply an input line step to a source element."""
     return _source_step(system, source, initial_value, final_value, duration,
-                        "line_step", start=start, period=period, gates=gates, nsamp=nsamp)
+                        "line_step", start=start, period=period, gates=gates, nsamp=nsamp, precision=precision)
 
 
 def line_ramp(system, source, initial_value, final_value, duration, *, points=16,
-              start=None, period=None, gates=None, nsamp=200):
+              start=None, period=None, gates=None, nsamp=200, precision=None):
     """Apply a finite-slope line ramp with exact piecewise-constant updates."""
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     baseline = source_settings(circuit)
     try:
         circuit.set(source, float(initial_value))
@@ -194,18 +195,18 @@ def line_ramp(system, source, initial_value, final_value, duration, *, points=16
 
 
 def load_release(system, load, initial_value, duration, *, period=None, gates=None,
-                 start=None, nsamp=200):
+                 start=None, nsamp=200, precision=None):
     """Release a load by setting its scalar value to an effectively open circuit."""
     element = system.ckt[load] if isinstance(system, P.Simulator) else system[load]
     final = np.inf if element.kind == "R" else 0.0
     if element.kind == "R" and not np.isfinite(final):
         final = 1e30
     return load_step(system, load, initial_value, final, duration, start=start,
-                     period=period, gates=gates, nsamp=nsamp)
+                     period=period, gates=gates, nsamp=nsamp, precision=precision)
 
 
-def _source_step(system, source, initial, final, duration, name, *, start, period, gates, nsamp):
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+def _source_step(system, source, initial, final, duration, name, *, start, period, gates, nsamp, precision):
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     baseline = source_settings(circuit)
     try:
         circuit.set(source, float(initial))
@@ -221,9 +222,9 @@ def _source_step(system, source, initial, final, duration, name, *, start, perio
 
 def short_circuit(system, load, *, initial_value=None, short_value=1e-6,
                   duration=0.0, recovery_value=None, recovery_time=None,
-                  period=None, gates=None, nsamp=200):
+                  period=None, gates=None, nsamp=200, precision=None):
     """Short a load and optionally restore it after a fault interval."""
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     baseline = source_settings(circuit)
     load_original = baseline.get(load, circuit[load].val)
     original = circuit[load].val if initial_value is None else float(initial_value)
@@ -248,9 +249,9 @@ def short_circuit(system, load, *, initial_value=None, short_value=1e-6,
 
 
 def shutdown(system, source, *, initial_value=None, duration=0.0, points=16,
-             final_value=0.0, period=None, gates=None, nsamp=200):
+             final_value=0.0, period=None, gates=None, nsamp=200, precision=None):
     """Ramp a source down and record the non-steady-state shutdown response."""
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     baseline = source_settings(circuit)
     value = circuit[source].val if initial_value is None else float(initial_value)
     if int(points) < 1:
@@ -308,11 +309,11 @@ class Snapshot:
 
 def long_transient(system, stop, *, period=None, gates=None, initial=None,
                    nsamp=200, decimate=1, snapshot_interval=None, snapshot_path=None,
-                   **options):
+                   precision=None, **options):
     """Run a long transient with decimated recording and optional snapshots."""
     if not math.isfinite(float(stop)) or float(stop) <= 0:
         raise ValueError("stop must be positive and finite")
-    sim, circuit = as_simulator(system, period=period, gates=gates)
+    sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     decimate = max(1, int(decimate))
     if snapshot_interval is None:
         result = sim.transient(float(stop), x0=initial, nsamp=max(1, int(nsamp)//decimate), **options)
@@ -343,11 +344,12 @@ def long_transient(system, stop, *, period=None, gates=None, initial=None,
     return AnalysisResult(result, "long_transient", metadata={"snapshots": snapshots, "decimate": decimate})
 
 
-def restart_from_snapshot(system, snapshot, stop, *, period=None, gates=None, nsamp=200):
+def restart_from_snapshot(system, snapshot, stop, *, period=None, gates=None, nsamp=200, precision=None):
     """Continue a transient from a :class:`Snapshot`."""
     if isinstance(snapshot, (str, Path)):
         snapshot = Snapshot.load(snapshot)
-    sim, circuit = as_simulator(system, period=period or snapshot.period, gates=snapshot.gates)
+    sim, circuit = as_simulator(system, period=period or snapshot.period, gates=snapshot.gates,
+                                precision=precision)
     for name, value in snapshot.sources.items():
         if name in circuit:
             circuit.set(name, value)

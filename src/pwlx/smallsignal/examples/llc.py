@@ -25,7 +25,7 @@ def llc(frequency=115e3, *, load=9., drive=12., output_cap=None, reverse=1e7, ma
         c.C("Cout", "out", "0", output_cap)
     period = 1/frequency
     return P.Simulator(c, period, P.pwm(period, .5, hi="hi", lo="lo"),
-                       steps=64, tol_event=period*1e-14)
+                       steps=64, tol_event=period*1e-14, precision='required')
 
 
 def example(frequency=115e3, *, load=9., output_cap=None, reverse=1e7, magnetizing=110e-6):
