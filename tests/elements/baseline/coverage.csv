@@ -57,7 +57,7 @@ analytic,bridge-filter-rc-1.5,ok,ok,ok,58,ok,46,ok,58,0,0,0,0,0,0,0,0,59,IN
 analytic,buck-ccm-lossy,ok,ok,ok,37,ok,37,ok,37,0,0,0,0,0,0,0,0,38,IN
 analytic,class-e-exact-q8,ok,ok,ok,28,ok,28,ok,28,0,0,0,0,0,0,0,0,29,IN
 analytic,diode-rectangular-recovery,ok,ok,ok,38,ok,38,ok,36,0,0,0,0,0,0,0,0,39,IN
-analytic,grazing-diode-touch,ok,ok,ok,22,ok,22,ok,22,0,0,0,0,0,0,0,1,22,NEAR
+analytic,grazing-diode-touch,ok,ok,ok,22,ok,22,ok,22,0,0,0,0,0,0,0,0,23,IN
 analytic,grounded-rc-drop-2pow-40,ok,ok,ok,11,ok,11,ok,11,0,0,0,0,0,0,0,0,11,IN
 analytic,ideal-freewheel-two-element-reduced,ok,ok,ok,17,ok,17,ok,17,0,0,0,0,0,0,0,0,18,IN
 analytic,llc-above-np,ok,ok,uncertified,58,ok,58,ok,58,0,0,0,0,0,0,0,0,59,IN
