@@ -45,7 +45,7 @@ def python_layers_digest():
 # option switches stated in every stamp: (stamp name, environment variable, default); the engine's own below, a user
 # library adds its switches with register_stamp_switch
 _SWITCHES = [
-    ('precision', 'PWLSIM_PRECISION', 'required'),
+    ('precision', 'PWLSIM_PRECISION', None),     # no default: a stamp without a simulator or statement shows null
     ('max_events_period', 'PWLSIM_MAX_EVENTS_PERIOD', 20000),
     ('rec_steps_max', 'PWLSIM_REC_STEPS_MAX', 20000),
     ('piece_steps_full', 'PWLSIM_PIECE_STEPS_FULL', 2048),

@@ -32,7 +32,7 @@ from .netlist import (
     GateTiming, TriggerRegistry, edges_at, gate_snapshot, gate_vector, gates_at, interior_edges,
     pending_gates, pending_names,
 )
-from .options import EXTRA_PROFILES, EXTRA_SWITCHES, PRECISION_SETTINGS, SolverOptions, extras_from_environment
+from .options import EXTRA_PROFILES, EXTRA_SWITCHES, SolverOptions, extras_from_environment, stated_precision
 from .periodic import (
     DiscreteOrbit, HalfWaveShooting, OrbitOutput, ShootingSteps, autonomous_entry,
     discrete_structure, finite_difference_map, least_squares, newton_correction, period_map,
@@ -69,7 +69,12 @@ def owned_field(group, name, default=_MISSING):
 class Simulator:
     """exact PWL simulator of a Circuit with periodic time-based gating.
 
-    Simulator(ckt, T, gates, steps=200, h=None, n_osc=12, chunk=64, levels=50)
+    Simulator(ckt, T, gates, steps=200, h=None, n_osc=12, chunk=64, levels=50, precision=...)
+      precision  the arithmetic of the stiff configurations, always stated by the caller: the argument, else the
+             environment variable PWLSIM_PRECISION, else InputError.  'required': binary64 per configuration, the
+             precise arithmetic where a computed criterion requires it; 'fast': binary64 only (reported and warned
+             where that misses the event tolerance); 'full': the precise arithmetic for every configuration.
+             sim.precision = ... changes it later
       T      period of the gate schedule [s]
       gates  {gate: [(t_on, t_off), ...] or 0/1}  (see fullbridge(), pwm() ...)
       steps  standard step h = T/steps (fixed at construction so that the exponential cache
@@ -206,12 +211,7 @@ class Simulator:
             self.block_dynamics = True
         for _name, _value in extras_from_environment().items():
             setattr(self, _name, _value)
-        precision = os.environ.get('PWLSIM_PRECISION') if precision is None else precision
-        if precision is not None:
-            if precision not in PRECISION_SETTINGS:
-                _V.refuse('Simulator', 'precision', precision,
-                          'must be one of %s' % ', '.join(map(repr, PRECISION_SETTINGS)))
-            self.precision = precision
+        self.precision = stated_precision(precision)
         search = os.environ.get('PWLSIM_EVENT_SEARCH')
         if search in ('bisection', 'interpolation', 'verified'):
             self.event_search = search
@@ -544,11 +544,11 @@ class Simulator:
                            # fraction of its scale across the bisection bracket
     start_fire = True      # diode functions beyond threshold at an interval start are not suppressed
     near_ideal = True      # near-ideal diode tolerances (_NI_* constants); False: the plain _RTOL_G tolerances
-    precision = 'required'  # arithmetic of the stiff configurations (config.ConfigurationCache.arithmetic): 'required',
-                           # per configuration binary64 unless its computed criterion requires tables from the exact
-                           # resistor stamps or the precise flow; 'fast', binary64 only (info['stiffness'] and the
-                           # warning report where that misses the event tolerance); 'full', the precise arithmetic for
-                           # every configuration.  Constructor argument precision=, environment PWLSIM_PRECISION
+    # precision (instance attribute, no class default): arithmetic of the stiff configurations
+    #   (config.ConfigurationCache.arithmetic): 'required', per configuration binary64 unless its computed criterion
+    #   requires tables from the exact resistor stamps or the precise flow; 'fast', binary64 only (info['stiffness']
+    #   and the warning report where that misses the event tolerance); 'full', the precise arithmetic for every
+    #   configuration.  Stated by the constructor argument precision=, else the environment PWLSIM_PRECISION
     _ss_mode0 = 'newton'   # initial mode of steady_state ('newton', 'ptc' or 'picard'; private)
     _ss_subharmonic = True  # a failed steady_state checks the transient for a period-k pattern
     steady_start = 'direct'  # steady_state route 'newton': 'settled' = Newton from a settled switching pattern (plain

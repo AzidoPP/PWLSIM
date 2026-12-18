@@ -1,11 +1,12 @@
 """Simulator.precision: the arithmetic of stiff configurations (config.ConfigurationCache.arithmetic, config.cpp).
 
 - the setting is a constructor argument (also through the netlist entry point, which passes Simulator options), an
-  instance attribute and the environment variable PWLSIM_PRECISION; other values are refused;
+  instance attribute and the environment variable PWLSIM_PRECISION; other values are refused (the statement itself:
+  tests/core/test_precision_statement.py);
 - 'fast' propagates every configuration in binary64 (no generator from the exact stamps, no precise flow) and reports
   the binary64 error: on a near-ideal diode circuit it exceeds the event tolerance, and the warning says so and names
   precision='required' as the remedy;
-- 'required' (default) and 'full' (the precise arithmetic for every configuration) agree within the error they report,
+- 'required' and 'full' (the precise arithmetic for every configuration) agree within the error they report,
   on both backends, on three circuits: a capacitor decaying through 1 mOhm to ground beside slow dynamics (the
   generator's rounding does not reach the surviving modes: binary64 by the structural criterion), a switch and a plain
   resistor of 1e-9 / 1e-10 ohm between capacitors (tables from the exact stamps) and the near-ideal two-diode circuit of
@@ -62,7 +63,7 @@ def test_setting_values():
         except P.InputError:
             continue
         raise AssertionError('precision=%r accepted' % (bad,))
-    sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)
+    sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision='required')
     assert sim.precision == 'required'
     sim.precision = 'fast'
     assert sim.options.arithmetic_setting() == 'fast'

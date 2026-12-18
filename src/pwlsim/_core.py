@@ -153,7 +153,7 @@ class PwlRunOptions(ctypes.Structure):
         ('loop_jump_rtol', ctypes.c_double),
         ('bisect_rtol', ctypes.c_double),
         ('search_mode', ctypes.c_int32),
-        ('precision', ctypes.c_int32),        # Simulator.precision: 0 'required', 1 'fast', 2 'full'
+        ('precision', ctypes.c_int32),        # options.precision_code: 1 required, 2 fast, 3 full; 0 refused
     ]
 
 

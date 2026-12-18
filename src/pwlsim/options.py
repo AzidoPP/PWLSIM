@@ -19,8 +19,45 @@ EXTRA_ENV = {'exact_peaks': 'PWLSIM_EXACT_PEAKS', 'refine_moments': 'PWLSIM_REFI
              'refine_samples': 'PWLSIM_REFINE_SAMPLES'}
 
 
-# Simulator.precision: the arithmetic of stiff configurations (config.ConfigurationCache.arithmetic)
+# Simulator.precision: the arithmetic of stiff configurations (config.ConfigurationCache.arithmetic); there is no
+# default, the caller states one (Simulator(precision=...), else the environment PWLSIM_PRECISION)
 PRECISION_SETTINGS = ('required', 'fast', 'full')
+PRECISION_MEANING = (
+    ('required', "binary64 per configuration, the precise arithmetic where a computed criterion of the configuration "
+                 "requires it"),
+    ('fast', "binary64 only; where that misses the event tolerance the run reports it (info['stiffness']) and warns"),
+    ('full', "the precise arithmetic for every configuration"),
+)
+
+
+def precision_code(setting):
+    """The number the C++ core carries for a setting: 1 'required', 2 'fast', 3 'full' (0 is not stated)."""
+    return PRECISION_SETTINGS.index(setting) + 1
+
+
+def precision_unstated(owner='Simulator'):
+    """The refusal of a simulator built without a precision statement."""
+    from .errors import InputError
+    return InputError('%s: precision is not stated; state it with the argument precision=... or the environment '
+                      'variable PWLSIM_PRECISION (the argument wins over the variable), one of:\n%s'
+                      % (owner, '\n'.join("  %r: %s" % item for item in PRECISION_MEANING)))
+
+
+def stated_precision(argument=None, environ=None):
+    """The precision a caller states: the argument, else the environment variable PWLSIM_PRECISION; InputError when
+    neither is present or the value is not one of PRECISION_SETTINGS."""
+    from . import validate as _V
+    if argument is not None:
+        name, value = 'precision', argument
+    else:
+        import os
+        value = (os.environ if environ is None else environ).get('PWLSIM_PRECISION')
+        if value is None:
+            raise precision_unstated()
+        name = 'PWLSIM_PRECISION'
+    if value not in PRECISION_SETTINGS:
+        _V.refuse('Simulator', name, value, 'must be one of %s' % ', '.join(map(repr, PRECISION_SETTINGS)))
+    return value
 
 
 def extras_from_environment(environ=None):
@@ -78,7 +115,9 @@ class SolverOptions:
         return self.block_dynamics
 
     def arithmetic_setting(self):
-        value = self.precision
+        if 'precision' not in self.overrides:
+            raise precision_unstated()
+        value = self.overrides['precision']
         if value not in PRECISION_SETTINGS:
             from .errors import InputError
             raise InputError('Simulator.precision must be one of %s, got %r'

@@ -11,7 +11,7 @@ from ._core import (
     _dll_path, _find_openblas_dll, get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend,
 )
 from .constants import INF
-from .options import PRECISION_SETTINGS
+from .options import precision_code
 
 _KIND_TO_CODE = {
     'V': 0, 'I': 1, 'R': 2, 'C': 3, 'CQ': 4,
@@ -1280,7 +1280,7 @@ class CppEngine:
             float(sim.loop_jump_rtol),
             float(sim.bisect_rtol),
             sm,
-            PRECISION_SETTINGS.index(sim.options.arithmetic_setting()),
+            precision_code(sim.options.arithmetic_setting()),
         )
 
     def sync(self, sim, sym_override=None):

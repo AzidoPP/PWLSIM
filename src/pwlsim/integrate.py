@@ -1258,7 +1258,7 @@ def state_name_list(names):
     return list(names)
 
 
-def warn_stiff(what, s, precision='required'):
+def warn_stiff(what, s, precision):
     """Warn when the propagation error per base step of the arithmetic used (info['stiffness']) exceeds the warning
     threshold, or with precision='fast' the event tolerance: there the binary64 arithmetic can move event times and
     the decisions taken at them (the switching sequence) beyond the event tolerance."""

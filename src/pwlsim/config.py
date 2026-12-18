@@ -602,8 +602,9 @@ class ConfigurationCache:
 
     @staticmethod
     def arithmetic_setting():
-        """Simulator.precision of the bound simulator (an unbound cache: the default)."""
-        return 'required'
+        """Simulator.precision of the bound simulator (an unbound cache has none: InputError)."""
+        from .options import precision_unstated
+        raise precision_unstated()
 
     def dyn_settings(self):
         """Everything a configuration's propagator depends on besides the configuration: the precision setting and
