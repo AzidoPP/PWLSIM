@@ -57,7 +57,7 @@ def test_screen():
     keep = PP.screen_border_candidates
     PP.screen_border_candidates = lambda log, cands, n, sc, rho: (list(cands), 0)
     try:
-        ref = solves("python")
+        ref = solves("python")          # the patch reaches the Python solver only
     finally:
         PP.screen_border_candidates = keep
     for k in range(2):

@@ -81,7 +81,7 @@ def test_no_difference_jacobian():
             seen['one-sided'] += 1
         return orig(run_state, Jz, status)
 
-    I.record_composition = counting
+    I.record_composition = counting      # counts in the python run only: the C++ core has no such probe
     try:
         out = {}
         for be in ('python', 'cpp'):

@@ -32,7 +32,7 @@ class IdealTopologyTests(unittest.TestCase):
 
         circuit = P.Circuit()
         circuit.L('L', 'x', 0, 1.0)
-        sim = P.Simulator(circuit, 1.0, reduce=False)
+        sim = P.Simulator(circuit, 1.0, reduce=False, backend='python')      # the Python builder is wrapped below
         with patch.object(config, '_build_alg', wraps=config._build_alg) as build:
             messages = []
             for _ in range(2):

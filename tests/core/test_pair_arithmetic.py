@@ -25,7 +25,7 @@ import pwlsim as P  # noqa: E402
 from pwlsim import _cpp_backend as cb  # noqa: E402
 from pwlsim import precise  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
-from tests.support import core_kernels  # noqa: E402
+from tests.support import core_kernels, internals  # noqa: E402
 from tests.support import frozen as FX  # noqa: E402
 
 
@@ -164,8 +164,7 @@ def test_fixture_kernels():
     for name, sim in runs:
         net = sim.net
         n = net.n
-        for a in list(sim._cache.configurations):
-            d = sim._dyn(a)
+        for a, d in internals.cached_dynamics(sim):
             flow = d.physical
             if flow is None:
                 continue
@@ -220,7 +219,7 @@ def test_certified_solve():
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             sim.transient(1e-3, nsamp=2).pieces
-        for key in sorted({a.key for a in sim._cache.configurations}):
+        for key in sorted(set(internals.cached_keys(sim))):
             G, Sx, Su = configuration_matrices(net, key)
             rhs = np.hstack([Sx, Su])
             _, dr, dc = equilibrate(G)

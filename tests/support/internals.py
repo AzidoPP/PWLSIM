@@ -52,19 +52,24 @@ def violations(sim, key, z):
 
 
 # ---------------------------------------------------------------- arithmetic chosen per configuration (Python backend)
+def configurations(sim):
+    """the configurations in the simulator's Python cache, in the order they were built (.key, .dyn)"""
+    return list(sim._cache.configurations)
+
+
 def cached_keys(sim):
     """keys of the configurations in the simulator's Python cache"""
-    return [a.key for a in sim._cache.configurations]
+    return [a.key for a in configurations(sim)]
 
 
 def cached_dynamics(sim):
     """(configuration, propagator) of every configuration in the cache, the propagator built on demand"""
-    return [(a, sim._dyn(a)) for a in list(sim._cache.configurations)]
+    return [(a, sim._dyn(a)) for a in configurations(sim)]
 
 
 def built_dynamics(sim):
     """the propagators the runs have built so far"""
-    return [a.dyn for a in sim._cache.configurations if a.dyn is not None]
+    return [a.dyn for a in configurations(sim) if a.dyn is not None]
 
 
 def exact_stamp_tables(sim):
@@ -80,6 +85,47 @@ def binary64_only(sim):
 def precise_starts(result):
     """start states of the pieces the extended (pair) flow propagates"""
     return [np.asarray(p._precise_start) for p in result.pieces if getattr(p, '_precise_start', None) is not None]
+
+
+def python_cache(sim):
+    """the simulator's Python cache (base_step, propagate, propagation_parameters, step_tiers of a configuration)"""
+    return sim._cache
+
+
+def guard_knees(sim):
+    """per-guard knee values the event tolerances are taken from"""
+    return sim._ev_cap
+
+
+def extend_power_table(sim, configuration, width):
+    """build the power table of a cached configuration up to `width` steps"""
+    sim._chunk_P(configuration.dyn, width, configuration)
+
+
+def record_configurations(result):
+    """the cache entries a Python record's pieces index by their aid (.key, .Y, .dyn)"""
+    return result._algs
+
+
+def fourier_solve(result, matrices, rhs, row):
+    """the solves of one piece's Fourier integrals: (x, w) with matrices x = rhs and matrices^T w = row"""
+    return result._fourier_solve(matrices, rhs, row)
+
+
+# ---------------------------------------------------------------- switches without a public name
+def uses_cpp(sim):
+    """whether the simulator's next run is the C++ backend's"""
+    return sim._use_cpp()
+
+
+def no_subharmonic_diagnosis(sim):
+    """a failed steady_state of `sim` does not search the transient for a period-k pattern"""
+    sim._ss_subharmonic = False
+
+
+def element_names(circuit):
+    """the names the circuit's element index holds"""
+    return sorted(circuit._byname)
 
 
 # ---------------------------------------------------------------- schedule

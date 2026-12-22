@@ -22,7 +22,7 @@ import warnings
 
 import numpy as np
 
-from tests.support import bars
+from tests.support import bars, internals
 from tests.support import util as U
 import pwlsim as P
 from tests.support import frozen as FX
@@ -156,7 +156,7 @@ def eform_count_range(res, expr, nmax):
     its upper end is.  A non-finite solution (an undamped mode exactly at k w) counts as certain."""
     import scipy.linalg as sl
     eps = np.finfo(float).eps
-    c, c0 = res._coef(expr)
+    c, c0 = res.output_coefficients(expr)
     N = res.observations.dimension
     ic = res.observations.constant_column
     kw = np.arange(1, nmax + 1) * (2 * math.pi / res.span)
@@ -167,7 +167,7 @@ def eform_count_range(res, expr, nmax):
     c_lu, c_r = math.sqrt(2) * gam(3 * N + 2), math.sqrt(2) * gam(N + 3)
     rows, Sp = [], []
     for p in res.pieces:
-        r = c @ res._algs[p.aid].Y
+        r = c @ res.piece_configuration(p).Y
         r[ic] += c0
         tau = p.tb - p.ta
         rows.append(r)
@@ -179,11 +179,11 @@ def eform_count_range(res, expr, nmax):
         tau = p.tb - p.ta
         if tau <= 0 or getattr(p, 'sliding', False):
             continue
-        M = res._algs[p.aid].M
+        M = res.piece_configuration(p).M
         thr = max(lim, 0.1 * eps * float(np.abs(M).sum(axis=0).max()) * tau * s_p)
         Ms = M[None, :, :] - 1j * kw[:, None, None] * I[None, :, :]
         rhs = np.exp(-1j * kw * tau)[:, None] * p.zb[None, :] - p.za[None, :]
-        X, Wa = res._fourier_solve(Ms, rhs, r)
+        X, Wa = internals.fourier_solve(res, Ms, rhs, r)
         for k in range(len(kw)):
             if not (np.all(np.isfinite(X[k])) and np.all(np.isfinite(Wa[k]))):
                 certain += 1

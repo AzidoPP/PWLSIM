@@ -33,7 +33,7 @@ def _plain(v):
 
 def dump_circuit(ckt):
     out = []
-    for e in ckt._els:
+    for e in ckt.elements:
         out.append(dict(kind=e.kind, name=e.name, n1=e.n1, n2=e.n2, val=_plain(e.val), p=_plain(dict(e.p))))
     return dict(title=ckt.title, elements=out)
 
@@ -104,9 +104,9 @@ def with_esr(d, cname, r):
     return d
 
 
-def load_sim(d, P, ckt=None):
+def load_sim(d, P, ckt=None, **options):
     ckt = load_circuit(d['circuit'], P) if ckt is None else ckt
-    kw = dict(d['kw'])
+    kw = dict(d['kw'], **options)
     sim = P.Simulator(ckt, d['T'], load_gates(d['gates']), h=d['h'], **kw)
     for k, v in d.get('attr', {}).items():
         setattr(sim, k, v)

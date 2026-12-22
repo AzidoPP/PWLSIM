@@ -9,6 +9,7 @@ from scipy.integrate import solve_ivp, quad
 from tests.support import internals
 from tests.support import util as U
 import pwlsim as P
+from pwlsim.netlist import _compile_gates
 
 
 # ------------------------------------------------------------------------------ 1. RLC step
@@ -448,7 +449,7 @@ def test_chattering_guard():
 def test_api():
     print('== API: expressions, gate schedules, transient/steady-state consistency')
     T = 1e-5
-    g0, edges = P._compile_gates(P.fullbridge(T, dead=1e-7, shift=2e-6), T, ['g1', 'g2', 'g3', 'g4'])
+    g0, edges = _compile_gates(P.fullbridge(T, dead=1e-7, shift=2e-6), T, ['g1', 'g2', 'g3', 'g4'])
     # leg B at phase T/2 - shift = 3 us: g3 on [3.1, 8.0) us, g4 on [8.1, 13.0) us
     exp = [(1e-7, 0, 1), (3e-6, 3, 0), (3.1e-6, 2, 1), (5e-6, 0, 0), (5.1e-6, 1, 1),
            (8e-6, 2, 0), (8.1e-6, 3, 1)]

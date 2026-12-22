@@ -77,6 +77,7 @@ import numpy as np  # noqa: E402
 from tests.support import util as U  # noqa: E402
 import pwlsim as P  # noqa: E402
 from tests.support import frozen as FX  # noqa: E402
+from tests.support import internals  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPICE_DIR = os.path.join(os.path.dirname(U.SPICE_DIR), 'near_ideal')
@@ -472,7 +473,7 @@ def test_n4_src_vf_sweep():
     gates = {'g1': [(0, t_on)], 'g4': [(0, t_on)], 'g2': [(T / 2, T / 2 + t_on)], 'g3': [(T / 2, T / 2 + t_on)]}
     for vf in (1e-3, 5e-4, 2e-4, 1e-4, 5e-5):
         sim = P.Simulator(src_circ(P, k, M, vf, vf / 10, 1e-4), T, gates, steps=400)
-        sim._ss_subharmonic = False
+        internals.no_subharmonic_diagnosis(sim)
         try:
             res = quiet(sim.steady_state, tol=1e-10, max_iter=150, nsamp=400)
             g = res.power('Vo') / M / (4 * F / math.pi)
@@ -568,7 +569,7 @@ def same_orbit(tag, sim, res, x_stored, tol=1e-9):
         orbit lands on res to 1 % of their distance (+ 1e-12): their difference is the stored orbit's own
         non-closure, x_s - x* = (I - J)^-1 (x_s - F(x_s)) to first order.  A stored orbit of another engine is
         compared by this instead of bit for bit: both are approximations of the same fixed point."""
-    sc = np.asarray(sim._scales(), float)
+    sc = internals.scales(sim)
     key = res.key_start
 
     def F(x):
@@ -640,7 +641,7 @@ def test_a1_attributes():
         err = P.ConvergenceError('forced failure of the direct solve')
         err.engine_errors, err.last_engine_error, err.subharmonic = 3, 'ConsistencyError: forced', 2
         raise err
-    s = FX.load_sim(d, P)
+    s = FX.load_sim(d, P, backend='python')     # the direct solve is replaced on the Python Simulator
     s._steady_state_core = forced
     try:
         quiet(s.steady_state, homotopy='Vin')

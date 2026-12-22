@@ -23,6 +23,7 @@ for _k in ("MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
 import numpy as np                   # noqa: E402
 import pwlsim as P                   # noqa: E402
 from pwlx import simplis_bridge as SB          # noqa: E402
+from tests.support import internals               # noqa: E402
 from tests.support.circuits import all_kinds    # noqa: E402
 from tests.support.paths import remove_tree      # noqa: E402
 from tests.support.util import check, check_true, RESULTS, skip, TP     # noqa: E402
@@ -108,7 +109,7 @@ def part_a():
         ts = (np.arange(997) + 0.5) / 997 * T
         bad = 0
         for t in ts:
-            gv = sim._gates_at(t)
+            gv = internals.gates_at(sim, t)
             for j, g in enumerate(names):
                 ivg = iv[g]
                 if isinstance(ivg, str):

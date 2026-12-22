@@ -19,7 +19,7 @@ import sys
 
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
-from tests.support import bars  # noqa: E402
+from tests.support import bars, internals  # noqa: E402
 from tests.support.circuits import lcc_fb  # noqa: E402
 
 
@@ -36,8 +36,9 @@ def test_materialised_pieces_no_python_tables():
     sim = _sim()
     r = sim.steady_state(nsamp=400)
     pieces = r.pieces
-    algs = r._algs
-    st = sim.instrument.cache_statistics(sim._cache)
+    algs = internals.record_configurations(r)
+    cache = internals.python_cache(sim)
+    st = sim.instrument.cache_statistics(cache)
     assert st['dyn'] == 0 and st['dyn_mb'] == 0.0, st
     oi = sim.net.out_index
     Y = algs[pieces[0].aid].Y
@@ -49,9 +50,9 @@ def test_materialised_pieces_no_python_tables():
     assert abs(e_py - e_cpp) <= 1e-9 * scale, (e_py, e_cpp, scale)
     for p_ in pieces[:20]:
         a = algs[p_.aid]
-        assert p_.h == sim._cache.base_step(a), (p_.h, sim._cache.base_step(a))
+        assert p_.h == cache.base_step(a), (p_.h, cache.base_step(a))
     # the tables are still available on demand (built then, identical h)
-    d = sim._cache.propagate(algs[pieces[0].aid])
+    d = cache.propagate(algs[pieces[0].aid])
     assert d.h == pieces[0].h
     del row_v, row_i
     print('[PASS] materialised pieces: no Python tables built (%d pieces, %d configurations)' % (

@@ -72,6 +72,15 @@ def bare_engine(sim):
         lib.pwl_engine_destroy(handle)
 
 
+def result_value(result, expr, t):
+    """output expression of a C++ result at a time inside its record (pwl_result_value)"""
+    c, c0 = result._coef_arr(expr)
+    value = ctypes.c_double()
+    rc = result._lib.pwl_result_value(result._handle, c.ctypes.data_as(_D), c0, float(t), ctypes.byref(value))
+    assert rc == 0, rc
+    return value.value
+
+
 def lookup_configuration(handle, key, net):
     """(status, message, configuration) of a configuration key on an engine of the network `net`: the matrices,
     constraint rows and projector, base step, level count and the first level table and first integral (top rows)"""

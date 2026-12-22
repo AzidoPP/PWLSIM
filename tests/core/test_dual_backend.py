@@ -58,7 +58,7 @@ def test_backend_api_and_fallbacks():
             assert P.get_backend() == mode
             ckt, gates, T, _ = greinacher()
             sim = P.Simulator(ckt, T, gates, steps=80)
-            assert sim._use_cpp() is exp, f'global backend={mode}: _use_cpp={sim._use_cpp()}'
+            assert internals.uses_cpp(sim) is exp, f'global backend={mode}: uses_cpp={internals.uses_cpp(sim)}'
 
         try:
             P.set_backend('invalid-engine')
@@ -69,36 +69,36 @@ def test_backend_api_and_fallbacks():
         # Per-instance override ignores global preference
         P.set_backend('python')
         ckt, gates, T, _ = greinacher()
-        assert P.Simulator(ckt, T, gates, steps=80, backend='cpp')._use_cpp() is True
+        assert internals.uses_cpp(P.Simulator(ckt, T, gates, steps=80, backend='cpp')) is True
 
         P.set_backend('cpp')
-        assert P.Simulator(ckt, T, gates, steps=80, backend='python')._use_cpp() is False
+        assert internals.uses_cpp(P.Simulator(ckt, T, gates, steps=80, backend='python')) is False
 
         # Automatic fallback to Python for opt-in diagnostic modes / monkeypatched hooks
         os.environ['PWLSIM_CANONICAL_PEAKS'] = '1'
         try:
-            assert P.Simulator(ckt, T, gates, steps=80)._use_cpp() is False
+            assert internals.uses_cpp(P.Simulator(ckt, T, gates, steps=80)) is False
         finally:
             os.environ.pop('PWLSIM_CANONICAL_PEAKS', None)
 
         os.environ['PWLSIM_EVENT_SEARCH'] = 'bisection'
         try:
-            assert P.Simulator(ckt, T, gates, steps=80)._use_cpp() is False
+            assert internals.uses_cpp(P.Simulator(ckt, T, gates, steps=80)) is False
         finally:
             os.environ.pop('PWLSIM_EVENT_SEARCH', None)
 
         sim_m = P.Simulator(ckt, T, gates, steps=80)
-        assert sim_m._use_cpp() is True
+        assert internals.uses_cpp(sim_m) is True
         # restore the class attribute itself (the staticmethod descriptor); restoring the unwrapped
         # function would turn it into a bound method and break every later Python-backend fourier()
         orig_desc = R.Result.__dict__['_fourier_solve']
         orig_fs = R.Result._fourier_solve
         try:
             R.Result._fourier_solve = staticmethod(lambda *a, **kw: orig_fs(*a, **kw))
-            assert sim_m._use_cpp() is False
+            assert internals.uses_cpp(sim_m) is False
         finally:
             R.Result._fourier_solve = orig_desc
-        assert sim_m._use_cpp() is True
+        assert internals.uses_cpp(sim_m) is True
     finally:
         P.set_backend(orig)
     print('[PASS] Backend selector API, per-instance override, and auto fallbacks')
@@ -112,8 +112,8 @@ def test_inprocess_parity():
     for name, (ckt, gates, T), steps, sig_v, sig_i, n_tr in configs:
         sim_py = P.Simulator(ckt, T, gates, steps=steps, backend='python')
         sim_cp = P.Simulator(ckt, T, gates, steps=steps, backend='cpp')
-        assert sim_py._use_cpp() is False
-        assert sim_cp._use_cpp() is True
+        assert internals.uses_cpp(sim_py) is False
+        assert internals.uses_cpp(sim_cp) is True
 
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
@@ -161,11 +161,11 @@ def test_inprocess_parity():
 def test_pickle_roundtrip():
     ckt, gates, T, _ = lcc_fb()
     sim = P.Simulator(ckt, T, gates, steps=100, backend='cpp')
-    assert sim._use_cpp() is True
+    assert internals.uses_cpp(sim) is True
     res = sim.steady_state(tol=1e-10, nsamp=120)
 
     sim2 = pickle.loads(pickle.dumps(sim))
-    assert sim2._use_cpp() is True
+    assert internals.uses_cpp(sim2) is True
     res2 = sim2.steady_state(x0=res.x0, key0=res.key_start, tol=1e-10, nsamp=120)
     # an unpickled simulator / result re-evaluates in a fresh engine (power tables built from empty, other chunking):
     # two computations of one result, bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)

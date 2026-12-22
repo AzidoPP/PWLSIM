@@ -122,7 +122,7 @@ def multi_input(be):
     print('[PASS] %s: E = 2 v(a) - 3 R1.i + 0.5, offset by set(), H / F on resistor / inductor currents' % be)
 
 
-def _converter(core):
+def _converter(core, backend=None):
     """Buck with a freewheel diode, plus E (driving an RC), G (from the RC), H (on the input source) and F (on
     the E source).  core=True: Circuit.E/G/F/H; False: zero-volt branches whose rows the stamp hook writes."""
     c = P.Circuit('conv-core' if core else 'conv-hook')
@@ -156,8 +156,8 @@ def _converter(core):
     T = 10e-6
     gates = P.pwm(T, 0.4, hi='g', lo=None)
     if core:
-        return P.Simulator(c, T, gates, steps=50)
-    return b.simulator(T, gates, steps=50)
+        return P.Simulator(c, T, gates, steps=50, backend=backend)
+    return b.simulator(T, gates, steps=50, backend=backend)
 
 
 class _HookBuilder:
@@ -207,8 +207,7 @@ class _HookBuilder:
 def hook_equivalence(be):
     out = {}
     for core in (True, False):
-        sim = _converter(core)
-        sim._backend_pref = be
+        sim = _converter(core, be)
         tr = sim.transient(40e-6, nsamp=16)
         ss = sim.steady_state(tol=1e-10)
         _only(sim, be)
