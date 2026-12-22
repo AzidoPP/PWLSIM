@@ -588,9 +588,8 @@ class ConfigurationCache:
             self.counters['trims'] += 1
 
     def account(self, a, d):
-        """(re)count the propagation data of configuration a (holding d) and evict the least recently used
-        configurations beyond cache_mb (never a itself).  The counted bytes live in the LRU entry, so the
-        accounting stays right when a caller drops a.dyn itself."""
+        """(re)count the propagation data of configuration a (holding d) and keep the budget.  The counted bytes live in
+        the LRU entry, so the accounting stays right when a caller drops a.dyn itself."""
         if a.dyn is not d:
             return                      # d was already evicted (still in use by a caller): not cached
         nb = _nbytes_slots(d, _DYN_ARRAYS)
@@ -603,19 +602,19 @@ class ConfigurationCache:
         if ent is not None:
             self.active_bytes += nb - ent[1]
             ent[1] = nb
-            self.active.move_to_end(k)
         else:
             self.active[k] = [a, nb]
             self.active_bytes += nb
+        self.evict_propagators(a)
+
+    def evict_propagators(self, a):
+        """Drop the least recently used propagators beyond cache_mb, never that of configuration a, the one in use."""
+        self.active.move_to_end(id(a))
         budget = self.limits.propagation_mb * 2.0 ** 20
         while self.active_bytes > budget and len(self.active) > 1:
-            k0, ent0 = next(iter(self.active.items()))
-            if ent0[0] is a:
-                self.active.move_to_end(k0)
-                continue
-            del self.active[k0]
-            self.active_bytes -= ent0[1]
-            ent0[0].dyn = None
+            _, (oldest, nbytes) = self.active.popitem(last=False)
+            self.active_bytes -= nbytes
+            oldest.dyn = None
             self.counters['dyn_evicted'] += 1
 
     def charge_algebraic(self, a, nbytes):
@@ -626,11 +625,13 @@ class ConfigurationCache:
 
     def charge_propagator(self, a, d, nbytes):
         """Bytes built later for propagator d of configuration a or for one of its coarser grids (chunk powers; the
-        precise flow's projected tables, readers and powers): counted in the LRU entry of a's cached propagator."""
+        precise flow's projected tables, readers and powers): counted in the LRU entry of a's cached propagator, the
+        budget kept as when a propagator is added."""
         entry = self.active.get(id(a))
         if entry is not None and entry[0] is a and a.dyn is not None and (d is a.dyn or d in a.dyn.strides.values()):
             entry[1] += nbytes
             self.active_bytes += nbytes
+            self.evict_propagators(a)
 
     def lookup(self, key):
         a = self.by_key.get(key)

@@ -1,5 +1,5 @@
 """The powers of the standard step of the Python backend, filled on demand: every row against the matrix exponential, the
-same rows whatever steps were asked for before, and their bytes in the account of the cache.
+same rows whatever steps were asked for before, and their bytes in the account and the budget of the cache.
 
     python -B -m tests.core.test_power_table"""
 import numpy as np
@@ -50,6 +50,21 @@ def test_account():
     print('PASS %d bytes of %d propagators' % (held, len(built)))
 
 
+def test_budget(chunk=512, runs=6):
+    """tables that grow while no configuration is built stay within the budget of the cache, that of the propagator in
+    use aside"""
+    circuit, gates, period, _ = greinacher()
+    for cache_mb in (0.1, 0.3, 0.6):
+        sim = P.Simulator(circuit, period, gates, chunk=chunk, cache_mb=cache_mb, backend='python')
+        cache, use = internals.python_cache(sim), []
+        for _ in range(runs):
+            sim.transient(period, nsamp=2)
+            use.append(cache.active_bytes / (cache_mb * 2 ** 20))
+            assert use[-1] <= 1.0 or sim.cache_stats()['dyn'] == 1, (cache_mb, use)
+        print('PASS budget %.1f MB: at most %.2f of it held after a run' % (cache_mb, max(use)))
+
+
 if __name__ == '__main__':
     test_rows()
     test_account()
+    test_budget()
