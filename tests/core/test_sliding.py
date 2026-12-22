@@ -1028,6 +1028,54 @@ def test_surfaces_of_different_speed():
     print('[PASS] two surfaces of different speed slide together')
 
 
+def test_threshold_touched_from_above():
+    """the node leaves the threshold for a short dip of its supply and comes back: the trigger that fired on the way
+    down fires again on the next one, although its function came back to zero without passing below it.  The run ends
+    a sixth of a period after the last dip, long enough for the node to be back at the threshold"""
+    f, count = 5e3, 0
+    for be in ('python', 'cpp'):
+        for eps in np.geomspace(1e-6, 3e-2, 60 if be == 'cpp' else 8):
+            c = P.Circuit()
+            c.V('v', 'in', '0', P.Sine(1.0 + eps, f, offset=2.0))
+            c.R('r', 'in', 'out', 1e3)
+            c.R('load', 'out', '0', 1e3)
+            c.C('c', 'out', '0', 1e-7, v0=0.45)
+            c.Comparator('cmp', 'v(out)', 0.5)
+            c.SW('s', 'out', '0', 10.0, 1e6, 'cmp')
+            v = P.Simulator(c, 1e-3, {}, backend=be).transient(9.9e-4, nsamp=2).value('v(out)', 'end')
+            assert abs(v - 0.5) <= bars.TOOL_RESOLUTION, (be, eps, v)
+            count += 1
+    print('[PASS] threshold touched from above: the node held in %d runs' % count)
+
+
+def test_segment_over_a_source_corner():
+    """a segment that ends at the corner of the triangle it follows goes on with the slope after the corner: the node is
+    on the triangle 0.1 ms after its tops at 0.5 and 1.5 ms"""
+    count = 0
+    for be in ('python', 'cpp'):
+        for va, vb, vbs, fb, C1, C2, rc in ((2.1627, 3.8267, 0.8394, 3701.7, 1.1019e-07, 7.0299e-08, 334.38),
+                                            (4.4866, -0.2671, 0.9031, 2620.0, 1.0584e-07, 6.764e-08, 201.91),
+                                            (4.0441, 1.5195, 2.788, 2144.1, 2.7298e-07, 8.4722e-08, 374.57),
+                                            (6.7127, 3.0211, 0.882, 3823.0, 2.5241e-07, 3.2306e-08, 132.28),
+                                            (4.0733, -0.1532, 3.5027, 2062.8, 1.9338e-07, 9.1537e-08, 253.9)):
+            c = P.Circuit()
+            c.V('va', 'ia', '0', va)
+            c.V('vb', 'ib', '0', P.Sine(vbs, fb, offset=vb))
+            for i, C_, source in ((1, C1, 'ia'), (2, C2, 'ib')):
+                c.R('r%d' % i, source, 'o%d' % i, 1e3)
+                c.R('l%d' % i, 'o%d' % i, '0', 1e3)
+                c.C('c%d' % i, 'o%d' % i, '0', C_, v0=-0.2)
+            c.R('rc', 'o1', 'o2', rc)
+            c.Carrier('car', P.Triangle(0.0, 1.0, 1e-3))
+            c.Comparator('q', 'v(o1) - car', 0.0)
+            c.SW('s', 'o1', '0', 10.0, 1e6, 'q')
+            sim = P.Simulator(c, 1e-3, {}, backend=be)
+            for t in (6e-4, 1.6e-3):
+                v = sim.transient(t, nsamp=2).value('v(o1)', 'end')
+                assert abs(v - 0.8) <= bars.TOOL_RESOLUTION, (be, va, t, v)
+                count += 1
+    print('[PASS] segments over a source corner follow the new slope in %d runs' % count)
+
 def main():
     failed = 0
     for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
@@ -1036,6 +1084,7 @@ def main():
                  test_small_hysteresis,
                  test_mode_algebra, test_singular_gain, test_continued_field, test_exit_before_pole,
                  test_guard_dips_inside_step, test_exit_where_the_grip_ends, test_surfaces_of_different_speed,
+                 test_threshold_touched_from_above, test_segment_over_a_source_corner,
                  test_staggered_sensitivity, test_two_surfaces,
                  test_sliding_spectrum_and_competing_peaks,
                  test_outputs_inside_segment):

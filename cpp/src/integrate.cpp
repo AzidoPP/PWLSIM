@@ -2815,6 +2815,19 @@ void StateScales::state_scale_vector(const CompiledNet& net, std::vector<double>
 
 namespace {
 
+// drop from the suppressed triggers those whose function in configuration a does not rise at z (field: the state's rate
+// where it is not the configuration's own; python: release_turned)
+void release_turned(std::unordered_set<EventId, EventIdHash>& suppress, const Alg& a, const double* z,
+                    const double* field = nullptr) {
+    for (auto it = suppress.begin(); it != suppress.end();) {
+        const auto row = it->kind == EV_TRIG ? a.ev_row.find(*it) : a.ev_row.end();
+        const bool turned = row != a.ev_row.end() &&
+                            (field ? dot_n(a.Cev.cols, a.Cev.row(row->second), field)
+                                   : dot_n(a.CevM.cols, a.CevM.row(row->second), z)) <= 0.0;
+        it = turned ? suppress.erase(it) : std::next(it);
+    }
+}
+
 // python integrate.SlidingWatch: event steps of one trigger firing each, grouped by surface (a trigger and its partner,
 // whose guard is the same function with the opposite sign); a group's steps alternate when each reverses the
 // switching of the one before, still when every state is within SLIDING_STATE_FRACTION of its scale of the group's
@@ -2962,13 +2975,6 @@ struct SlidingWatch {
         last_pseudo = false;
         if (gi >= 0) {
             SlidingGroup& g = groups[gi];
-            if (g.alt.back()->carried && g.alt.back()->t == st->t) {
-                // a surface carried across the scheduled instant its segment ended at: it holds at the state after
-                // the instant (the time sources' generators re-anchored there; python SlidingWatch.push)
-                auto cs = std::make_shared<SlidingStep>(*g.alt.back());
-                cs->z = st->z;
-                g.alt.back() = cs;
-            }
             const SlidingStep& pv = *g.alt.back();
             if (!(pv.id == st->id) && !st->flip.empty() && st->flip == pv.flip.reversed()) {
                 g.count = still(pv, *st, scale, n) ? g.count + 1 : 0;
@@ -2999,6 +3005,24 @@ struct SlidingWatch {
                << "threshold, and no sliding segment can be formed: " << reason;
             throw PwlException(PWL_ERR_CHATTERING, os.str());
         }
+    }
+
+    // a scheduled instant at t left the state z: a surface whose segment ended there holds at the state after it (the
+    // time sources' generators re-anchored); an alternation from before the instant is forgotten (python:
+    // SlidingWatch.instant)
+    void instant(double t, const std::vector<double>& z) {
+        std::vector<SlidingGroup> held;
+        for (auto& g : groups) {
+            if (!g.alt.back()->carried || g.alt.back()->t != t) continue;
+            auto st = std::make_shared<SlidingStep>(*g.alt.back());
+            st->z = z;
+            st->group = static_cast<int32_t>(held.size());
+            g.count = 0;
+            g.alt.assign(1, st);
+            held.push_back(std::move(g));
+        }
+        groups = std::move(held);
+        if (groups.empty()) last.reset();
     }
 
     bool ready() const {
@@ -3742,6 +3766,8 @@ RunOutput run_core(
             for (const auto& e : pair_ids) suppress.erase(e);
             if (withJ) Jz = std::move(Jent);
             const auto& ax = configs[b];
+            if (!suppress.empty())
+                release_turned(suppress, *ax, seg.z.data(), mode.motion(seg.z.data(), zs.data()).data());
             interval_state.armed_in.assign(static_cast<size_t>(ax->Cev.rows), 0);
             for (size_t i = 0; i < ax->ev_id.size(); ++i) {
                 const EventId& e = ax->ev_id[i];
@@ -3831,17 +3857,7 @@ RunOutput run_core(
             if (t_cap < t_stop) t_stop = t_cap;
         }
 
-        if (!suppress.empty()) {
-            std::vector<EventId> drop_list;
-            for (const auto& f_ : suppress) {
-                if (f_.kind != EV_TRIG) continue;
-                auto it = a->ev_row.find(f_);
-                if (it != a->ev_row.end() && dot_n(N, a->CevM.row(it->second), z.data()) <= 0.0) {
-                    drop_list.push_back(f_);
-                }
-            }
-            for (const auto& f_ : drop_list) suppress.erase(f_);
-        }
+        release_turned(suppress, *a, z.data());
 
         if (!net.seg.empty()) {
             // the held values of the configuration's modes (segments.hpp anchor_modes): the increment carries the move
@@ -3943,6 +3959,7 @@ RunOutput run_core(
                     }
                 }
                 for (const auto& f_ : to_rm) suppress.erase(f_);
+                release_turned(suppress, *a, z.data());
             }
             if (ev_hit || !d_next || t < t_part) break;
             // the same flow continues on the coarser grid with the arming at the end of the base grid
@@ -4791,6 +4808,7 @@ RunOutput run_core(
             interval_state.armed_in = arm_i.v;
             interval_state.has_armed_in = true;
         }
+        sliding.instant(t, z);
     }
 
     if (has_src) {

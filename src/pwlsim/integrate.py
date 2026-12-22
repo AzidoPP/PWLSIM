@@ -979,16 +979,12 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             t_cap = t + options.rec_steps_max * d.h
             if t_cap < t_stop:
                 t_stop = t_cap
-        if suppress:
-            # a trigger that fired stays suppressed while its function keeps rising (the
-            # same crossing continues, e.g. a tank voltage still falling after the turn-on it
-            # triggered); it is released when the function re-arms below zero or turns
-            # (derivative <= 0 at the start of an interval: a later rise is a new crossing,
-            # e.g. the sliding mode of a zero-hysteresis comparator)
-            for f_ in [f_ for f_ in suppress if f_[0] == EV_TRIG]:
-                r_ = a.ev_row.get(f_)
-                if r_ is not None and a.CevM[r_] @ z <= 0.0:
-                    suppress.discard(f_)
+        # a trigger that fired stays suppressed while its function keeps rising (the
+        # same crossing continues, e.g. a tank voltage still falling after the turn-on it
+        # triggered); it is released when the function re-arms below zero or turns
+        # (derivative <= 0 at the start or at the end of an interval: a later rise is a new crossing,
+        # e.g. the sliding mode of a zero-hysteresis comparator)
+        release_turned(suppress, a, z)
         if ops.anchor is not None:
             # the held values of the configuration's modes (segments.anchor): the increment carries the move, and
             # the constraints of the configuration follow it (a capacitor on a block output)
@@ -1041,6 +1037,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 # functions that re-armed are not suppressed
                 suppress = set(f for f in suppress
                                if not (f in a.ev_row and interval_state.armed_at_end[a.ev_row[f]]))
+                release_turned(suppress, a, z)
             if ev is not None or d_next is None or t < t_part:
                 break
             # the same flow continues on the coarser grid with the arming at the end of the base grid
@@ -1224,6 +1221,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             interval_state.precise_start = None
         interval_state.armed_in = arm_end
         interval_state.same_flow = same_flow
+        sliding.instant(t, z)
     if sources is not None and sources.active:
         # the generators end the run at their closed-form right limit at t: a step of a source at the
         # run end (e.g. a pulse edge at the orbit boundary) then gives w(t0 + T_orb) = W(t0) exactly, the period residual
@@ -1646,6 +1644,15 @@ def initialize_run_scales(scales, options, z, ops, n, nd, kinds, element_kinds, 
     scales.diode_maximum = np.zeros(nd) if (options.near_ideal and nd and detector_mask.any()) else None
 
 
+def release_turned(suppress, a, z, field=None):
+    """drop from suppress the triggers whose function in configuration a does not rise at z (field: the state's rate
+    where it is not the configuration's own)"""
+    for f_ in [f_ for f_ in suppress if f_[0] == EV_TRIG]:
+        r_ = a.ev_row.get(f_)
+        if r_ is not None and (a.CevM[r_] @ z if field is None else a.Cev[r_] @ field) <= 0.0:
+            suppress.discard(f_)
+
+
 def cluster_kind(n_times, span, tol_t):
     """which kind of chattering a cluster of events (consecutive events <= 4 tol_t apart) is: a cycle of
     configurations at one instant, or events accumulating at advancing times (sliding along a guard / Zeno-like)"""
@@ -1780,10 +1787,6 @@ class SlidingWatch:
         st['group'] = gkey
         self.last = st
         g = self.groups.get(gkey)
-        if g is not None and g['alt'][-1].get('carried') and g['alt'][-1]['t'] == st['t']:
-            # a surface carried across the scheduled instant its segment ended at: it holds at the state after the
-            # instant (the time sources' generators re-anchored there)
-            g['alt'][-1] = dict(g['alt'][-1], z=st['z'])
         if g is not None and g['alt'][-1]['ids'][0] != fid and self._reverses(st['flip'], g['alt'][-1]['flip']):
             g['count'] = g['count'] + 1 if self._still(g['alt'][-1], st, scale, n) else 0
             g['alt'] = (g['alt'] + [st])[-(SLIDING_ALTERNATIONS + 2):]
@@ -1810,6 +1813,14 @@ class SlidingWatch:
             st = dict(s['last'], z=np.asarray(z, float).copy(), t=t, M=M, Jz=None, carried=True)
             self.groups[s['group']] = dict(count=0, alt=[st])
         self.last = dict(key_after=tuple(key), gv=np.array(gv, copy=True), group=None)
+
+    def instant(self, t, z):
+        """a scheduled instant at t left the state z: a surface whose segment ended there holds at the state after it (the
+        time sources' generators re-anchored); an alternation from before the instant is forgotten"""
+        self.groups = {gkey: dict(count=0, alt=[dict(g['alt'][-1], z=np.array(z, dtype=float))])
+                       for gkey, g in self.groups.items() if g['alt'][-1].get('carried') and g['alt'][-1]['t'] == t}
+        if not self.groups:
+            self.last = None
 
     def ready(self):
         """the group of the last step has SLIDING_ENTRY - 1 still alternations"""
@@ -2009,7 +2020,9 @@ def slide_segment(seg, t, t_stop, z, Jz, z_start, run_state, rec, ops, names=Non
             armed[r_] = True
     seg['left'] = reason[1] if reason is not None and reason[0] in ('lam0', 'lam1') else None
     seg['M_exit'] = a_x.M
-    return t + tau, z_new, Jz, key, gv.copy(), seg['suppress'] - seg['pair_ids'], armed
+    suppress = seg['suppress'] - seg['pair_ids']
+    release_turned(suppress, a_x, z_e, mode.motion(z_e, seg['z']))
+    return t + tau, z_new, Jz, key, gv.copy(), suppress, armed
 
 
 def density_cause(top):

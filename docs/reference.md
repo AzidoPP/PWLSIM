@@ -110,6 +110,8 @@ Python path taken.
   gate vector carried over from another state, as an orbit solver's iterate): that bit takes its input's level and the
   logic settles on it.  A comparator that has just fired is within its tolerance and keeps its bit; a run that starts
   at a section crossing keeps the crossing's bits.
+- A trigger fires once per crossing.  It is ready again when its function has gone below zero, or has turned (its slope
+  is not positive at the start or the end of an interval between events, or where a sliding segment ends).
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
   element, card, device parameter or run argument: the rules of `pwlsim/validate.py`, applied where the input enters
