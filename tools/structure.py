@@ -514,17 +514,17 @@ def inspect(lib, layerfile, out):
         evidence = ", ".join(sorted({s[2] for s in sites}))
         proposal = {"__file__": "importlib module spec origin or source manifest",
                     "_alg": "read-only configuration query", "_dyn": "read-only configuration query",
-                    "_alg_list": "configuration iterator", "_parse_linear": "public expression parser",
+                    "_parse_linear": "public expression parser",
                     "_pivots_tiesafe": "public numerical kernel if callers require pivot indices"}.get(name)
         groups = [
             ({"_El","_add","_els","_byname","_node_names"}, "Circuit.elements, indexed element lookup or public element builders"),
-            ({"_algs","_alg_cache","_state_at"}, "read-only result configuration and state sampling API"),
+            ({"_algs","_state_at"}, "read-only result configuration and state sampling API"),
             ({"_compile_gates","_val_t_on"}, "compiled schedule query or caller-owned schedule metadata"),
             ({"_FLOOR","_KTRIG","_NI_THG","_RTOL_G","_RTOL_R","_THETA","_tolg"}, "explicit numerical tolerance settings or diagnostic query"),
             ({"_m1_cache","_m1_limited","_m1_order"}, "driver-owned cache state keyed by simulator"),
             ({"_fourier_eform","_fourier_solve","_coef"}, "Result.fourier or a read-only Fourier diagnostic interface"),
-            ({"_settle","_jac_bad","_steady_state_core","_ss_subharmonic","_violations"}, "solver option or diagnostic callback on the public analysis"),
-            ({"_scales_vi","_state_scale_vec","__dict__"}, "typed read-only state and scaling diagnostics"),
+            ({"_settle","_steady_state_core","_ss_subharmonic","_violations"}, "solver option or diagnostic callback on the public analysis"),
+            ({"_state_scale_vec","__dict__"}, "typed read-only state and scaling diagnostics"),
             ({"__init__"}, "construction through a caller-provided simulator or result factory"),
         ]
         if not proposal:

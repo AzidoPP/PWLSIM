@@ -32,7 +32,7 @@ from .netlist import (
 from .options import EXTRA_PROFILES, EXTRA_SWITCHES, SolverOptions, extras_from_environment, stated_precision
 from .periodic import (
     DiscreteOrbit, HalfWaveShooting, OrbitOutput, ShootingSteps, autonomous_entry,
-    discrete_structure, finite_difference_map, least_squares, newton_correction, period_map,
+    discrete_structure, least_squares, newton_correction, period_map,
     shooting_scales, solve_driven_orbit, solve_section_orbit, structure_error,
 )
 from .record import RecordedCircuit, RecorderInputs, RecordingSession
@@ -134,30 +134,9 @@ class Simulator:
     g0 = owned_field('timing', 'initial')
     edges = owned_field('timing', 'edges')
     tol_t = owned_field('timing', 'tolerance')
-    _gates_checked = owned_field('timing', 'checked')
-    _compiled_gates = owned_field('timing', 'compiled_inputs')
     ckt = owned_field('compiled', 'circuit')
     net = owned_field('compiled', 'network')
     triggers = owned_field('trigger_registry', 'items')
-    _track = owned_field('scales', 'tracking', False)
-    _xmax = owned_field('scales', 'maximum', None)
-    _scales_vi = owned_field('scales', 'viq', None)
-    _dimax = owned_field('scales', 'diode_maximum', None)
-    _kind_masks = owned_field('scales', 'kind_masks')
-    _uI = owned_field('scales', 'current_sources')
-    _uV = owned_field('scales', 'voltage_sources')
-    _E_scale = owned_field('scales', 'energy')
-    _armed_end = owned_field('interval_state', 'armed_at_end')
-    _bracket = owned_field('interval_state', 'bracket', None)
-    _evcap = owned_field('interval_state', 'event_cap', None)
-    _busy = owned_field('run_state', 'busy', False)
-    _density_abort = owned_field('run_state', 'density_abort', None)
-    _dacc = owned_field('run_state', 'increments', None)
-    _jac_bad = owned_field('run_state', 'jacobian_bad')
-    _start_jumps = owned_field('run_state', 'start_jumps')
-    _start_proj = owned_field('run_state', 'start_projections')
-    _start_energy = owned_field('run_state', 'start_energy')
-    _sym = owned_field('symmetry_state', 'permutation', None)
     stats = owned_field('instrument', 'stats')
 
     # Live class defaults can be changed between calls. Instance overrides have normal precedence.
@@ -237,8 +216,7 @@ class Simulator:
 
     # ------------------------------------------------------------------ setup / caches
     def _compile(self):
-        previous = getattr(self, '_cache', None)
-        cache = previous.new_generation() if previous is not None else ConfigurationCache()
+        cache = ConfigurationCache() if self._cache is None else self._cache.new_generation()
         self.net = CompiledNetwork(self.ckt, cache.factor_entries())
         self._cache = cache
         self._bind_output_layout()
@@ -269,6 +247,7 @@ class Simulator:
         self.symmetry_state = SymmetryState()
         self.instrument = Instrumentation()
         self.sweep_state = None
+        self._cache = None
         self._backend_pref = None
         self._cpp_engine = None
 
@@ -295,10 +274,7 @@ class Simulator:
 
     def _use_cpp(self):
         reason = self._python_reason()
-        inst = self.instrument
-        counts = getattr(inst, 'backend_counts', None)
-        if counts is None:
-            counts = inst.backend_counts = {}
+        counts = self.instrument.backend_counts
         key = 'cpp' if reason is None else 'python:' + reason
         counts[key] = counts.get(key, 0) + 1
         return reason is None
@@ -306,8 +282,7 @@ class Simulator:
     def _python_reason(self):
         """None when this call runs on the C++ backend, else why it runs on Python: 'selected' (backend
         'python', or 'auto' without the library) or the condition that forces the fallback."""
-        pref = getattr(self, '_backend_pref', None)
-        if _cb.resolve_backend(pref) != 'cpp':
+        if _cb.resolve_backend(self._backend_pref) != 'cpp':
             return 'selected'
         if self.canonical_peaks:
             return 'canonical_peaks'
@@ -317,27 +292,23 @@ class Simulator:
         """Which backend the calls of this simulator ran on: {'cpp': n, 'python': n, 'fallback': {reason: n}}.
         Every backend decision counts (public calls and the internal ones they make); 'fallback' lists the
         decisions where the C++ backend was selected but a condition forced Python ('selected' = Python chosen)."""
-        counts = getattr(self.instrument, 'backend_counts', None) or {}
-        py ={k[7:]: v for k, v in counts.items() if k.startswith('python:')}
+        counts = self.instrument.backend_counts
+        py = {k[7:]: v for k, v in counts.items() if k.startswith('python:')}
         return dict(cpp=counts.get('cpp', 0), python=sum(py.values()),
                     fallback={k: v for k, v in py.items() if k != 'selected'})
 
     def _get_cpp(self):
-        eng = getattr(self, '_cpp_engine', None)
-        if eng is None:
-            eng = _cb.CppEngine(self)
-            self._cpp_engine = eng
+        if self._cpp_engine is None:
+            self._cpp_engine = _cb.CppEngine(self)
         else:
-            eng.sync(self)
-        return eng
+            self._cpp_engine.sync(self)
+        return self._cpp_engine
 
     def _attach_shared_cpp(self, root_cpp_engine):
-        eng = getattr(self, '_cpp_engine', None)
-        if eng is None:
-            eng = _cb.CppEngine(self, factor_donor=root_cpp_engine)
-            self._cpp_engine = eng
-        eng.attach_shared(root_cpp_engine, self)
-        return eng
+        if self._cpp_engine is None:
+            self._cpp_engine = _cb.CppEngine(self, factor_donor=root_cpp_engine)
+        self._cpp_engine.attach_shared(root_cpp_engine, self)
+        return self._cpp_engine
 
     def __reduce_ex__(self, protocol):
         return _unpickled, (type(self), PICKLE_LAYOUT), self.__getstate__()
@@ -352,29 +323,19 @@ class Simulator:
         self._bind_output_layout()
         self._bind_propagation_cache()
 
-    def retain_configurations(self):
-        return self._cache.retain()
-
     def configuration_count(self):
-        if self._use_cpp() and getattr(self, '_cpp_engine', None) is not None:
+        if self._use_cpp() and self._cpp_engine is not None:
             return max(len(self._cache), self._cpp_engine.configuration_count())
         return len(self._cache)
-
-    _alg_list = owned_field('_cache', 'configurations')
-    _alg_cache = owned_field('_cache', 'by_key')
-    _lru = owned_field('_cache', 'active')
-    _lru_bytes = owned_field('_cache', 'active_bytes')
-    _alg_bytes = owned_field('_cache', 'alg_bytes')
-    _cstat = owned_field('_cache', 'counters')
 
     def clear_cache(self):
         """Release all configuration data. Retained records keep their configuration identities."""
         self._cache.clear()
-        if getattr(self, '_cpp_engine', None) is not None:
+        if self._cpp_engine is not None:
             self._cpp_engine.clear_cache()
 
     def cache_stats(self):
-        if self._use_cpp() and getattr(self, '_cpp_engine', None) is not None:
+        if self._use_cpp() and self._cpp_engine is not None:
             return self._cpp_engine.cache_stats()
         return self.instrument.cache_statistics(self._cache)
 
@@ -384,20 +345,16 @@ class Simulator:
 
     def prepare_public_call(self):
         # (compatibility) module-level settings assigned on the package take effect at the next solve
-        if getattr(self.timing, 'period', None) is not None:
-            self.timing.refresh_tolerance(self.options.tol_event)
+        self.timing.refresh_tolerance(self.options.tol_event)
         self._tunables_used = current_tunables()
         self._trim_caches()
-        if self._use_cpp() and getattr(self, '_cpp_engine', None) is not None:
+        if self._use_cpp() and self._cpp_engine is not None:
             # Trim the existing cache only. Synchronization needs the new
             # generator layout built by _check after a source law change.
             self._cpp_engine.trim_cache()
 
     def _trim_caches(self):
         self._cache.trim()
-
-    def _lru_account(self, a, d):
-        self._cache.account(a, d)
 
     def _alg(self, key):
         return self._cache.lookup(key)
@@ -458,12 +415,10 @@ class Simulator:
                 self.clear_cache()
             self._canonical_options = numeric
         if self.ckt.version != self.net.version:
-            old_gates = getattr(self, 'gates', None)
             self._compile()
             self.trigger_registry.rebind(self._parse, self.net.gate_names)
-            if hasattr(self, 'T'):
-                self.set_timing(self.T, old_gates)
-        elif self.track_gate_edits and getattr(self, '_compiled_gates', None) != gate_snapshot(self.gates, self.net.gate_names):
+            self.set_timing(self.T, self.gates)
+        elif self.track_gate_edits and self.timing.compiled_inputs != gate_snapshot(self.gates, self.net.gate_names):
             self.set_timing(self.T, self.gates)
         self.timing.sources = self._source_group()
 
@@ -508,7 +463,6 @@ class Simulator:
     #   requires tables from the exact resistor stamps or the precise flow; 'fast', binary64 only (info['stiffness']
     #   and the warning report where that misses the event tolerance); 'full', the precise arithmetic for every
     #   configuration.  Stated by the constructor argument precision=, else the environment PWLSIM_PRECISION
-    _ss_mode0 = 'newton'   # initial mode of steady_state ('newton', 'ptc' or 'picard'; private)
     _ss_subharmonic = True  # a failed steady_state checks the transient for a period-k pattern
     steady_start = 'direct'  # steady_state route 'newton': 'settled' = Newton from a settled switching pattern (plain
                            # periods until two consecutive periods visit the same configurations in the same order,
@@ -595,7 +549,7 @@ class Simulator:
         problem = InstantProblem(self._try_lookup_strict, self.net, self.scales.viq, self.timing.tolerance,
                                  bool(jump or self.resolution_policy.allow_jump), self._jump_ok, self._impulses,
                                  self._network_active(), stats,
-                                 exact=bool(getattr(self.resolution_policy, 'exact', False)), precise_z=precise_z, roots=roots,
+                                 exact=self.resolution_policy.exact, precise_z=precise_z, roots=roots,
                                  contact_key=contact_key, banded=banded, field_z=field_z,
                                  field_of=self._cache.field_generator, flow_of=self._decision_flow,
                                  precise_crossing=precise_crossing)
@@ -672,29 +626,20 @@ class Simulator:
     def _arrival_check(self, a, z, Jz):
         return check_arrival(self.net.n, self.instrument.stats, (a.cons_x, a.cons_u), a, z, Jz)
 
-    def _sync_scales(self):
-        """No-op kept for callers: the C++ backend copies its run scales into self.scales after each of its own
-        runs (CppEngine.sync_stats). Pulling them here, inside the Python numerics, overwrote the scales of a
-        Python-path run whenever a C++ engine was attached (a fallback solve then depended on that engine)."""
-        return None
-
     def _jump_allow(self, a, x, u):
-        self._sync_scales()
         return jump_allowance(self.net.n, self.scales.maximum, self.scales.viq,
             self.interval_state.bracket, self._energy_scale_vec, self._kind_scale_vec, (a.cons_x, a.cons_u), x, u,
             a.cons_rounding + self.interval_state.left_rounding)
 
     def _state_scale_vec(self):
-        self._sync_scales()
         return state_scale_vector(self.net.n, self.scales.maximum, self.scales.viq,
             self._energy_scale_vec, self._kind_scale_vec)
 
     def _energy_scale_vec(self):
-        return energy_scale_vector(self.net.n, self.net.w_diag, getattr(self.scales, 'energy', 0.0))
+        return energy_scale_vector(self.net.n, self.net.w_diag, self.scales.energy)
 
     def _kind_scale_vec(self):
-        return kind_scale_vector(self.net.n, self.scales.viq, self.scales.kind_masks,
-                                 getattr(self.scales, 'signal', 0.0))
+        return kind_scale_vector(self.net.n, self.scales.viq, self.scales.kind_masks, self.scales.signal)
 
     def _update_scales(self, z):
         return update_scales(self.net.n, self.scales, self.net.w_diag, self.net.L_min, self.net.C_max, z)
@@ -826,7 +771,7 @@ class Simulator:
         gv0 None, the bits of a fresh start; given (the bits of an earlier orbit, a continuation step whose
         parameter changed), those bits with the comparator levels and combinational outputs of the left limit at
         x0.  Without a discrete layer gv0 is returned as it is (None: the schedule at t0+)"""
-        if getattr(self.timing, 'discrete', None) is None:
+        if self.timing.discrete is None:
             return gv0
         ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
                     self._key_from, self._u, self._start_config, self._update_scales,
@@ -910,7 +855,7 @@ class Simulator:
             self._sym_check_schedule, self._sym_check_traj, pairs, nodes, negate, keep, check)
 
     def clear_symmetry(self):
-        if getattr(self, '_cpp_engine', None) is not None:
+        if self._cpp_engine is not None:
             self._cpp_engine.clear_symmetry()
         return clear_permutation(self.symmetry_state)
 
@@ -943,11 +888,7 @@ class Simulator:
         return period_map(self._x_from, self._run, self.timing.period, self.compiled, x0, key0, jac)
 
     def _scales(self):
-        self._sync_scales()
         return shooting_scales(self.net, self.scales, self.timing.period)
-
-    def _fd_jac(self, x, key, o, sc, T=None, **kw):
-        return finite_difference_map(self.net, self.timing.period, self._run, x, key, o, sc, T, **kw)
 
     def _newton_step(self, J, F, key_start, delta=None, sc=None, conserved=None, products=0, drift_components=None):
         return newton_correction(self.net, self._alg, self._lstsq, J, F, key_start, delta, sc, conserved, products, drift_components)

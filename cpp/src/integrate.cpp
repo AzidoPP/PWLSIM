@@ -44,24 +44,12 @@ inline double abs_dot_n(int32_t len, const double* aabs, const double* x) noexce
 }
 
 inline void apply_E_top_vec(const BlasLapack& bl, int32_t n, int32_t N,
-                            const double* E_top, const double* z_in,
-                            double* inc_buf, double* dz_inout, double* z_out,
-                            const double* z_anchor) {
+                            const double* E_top, const double* z_in, double* inc_buf, double* z_out) {
     if (n > 0) {
         bl.gemv(false, n, N, 1.0, E_top, z_in, 0.0, inc_buf);
-        if (dz_inout && z_anchor) {
-            for (int32_t i = 0; i < n; ++i) {
-                dz_inout[i] += inc_buf[i];
-                z_out[i] = z_anchor[i] + dz_inout[i];
-            }
-            for (int32_t i = n; i < N; ++i) {
-                z_out[i] = z_anchor[i] + dz_inout[i];
-            }
-        } else {
-            for (int32_t i = 0; i < n; ++i) z_out[i] = z_in[i] + inc_buf[i];
-            if (z_out != z_in) {
-                for (int32_t i = n; i < N; ++i) z_out[i] = z_in[i];
-            }
+        for (int32_t i = 0; i < n; ++i) z_out[i] = z_in[i] + inc_buf[i];
+        if (z_out != z_in) {
+            for (int32_t i = n; i < N; ++i) z_out[i] = z_in[i];
         }
     } else if (z_out != z_in) {
         std::memcpy(z_out, z_in, static_cast<size_t>(N) * sizeof(double));
@@ -218,22 +206,17 @@ static void project_state(const CompiledNet& net, const RunOptions& opts,
         }
         if (any_exceed && opts.loop_jump_rtol > 0.0) {
             bool all_ok = true;
-            double max_rel = 0.0;
             for (int32_t i = 0; i < r; ++i) {
                 double av = std::abs(v[i]);
                 if (av > allow[i]) {
                     double rel = av / (sc[i] + 1e-300);
-                    if (alg.cons.kinds[i] == 0 && rel <= opts.loop_jump_rtol) {
-                        max_rel = std::max(max_rel, rel);
-                    } else {
+                    if (alg.cons.kinds[i] != 0 || !(rel <= opts.loop_jump_rtol)) {
                         all_ok = false;
                         break;
                     }
                 }
             }
             if (all_ok) {
-                ++stats.loop_jumps;
-                stats.loop_jump_max = std::max(stats.loop_jump_max, max_rel);
                 for (int32_t i = 0; i < r; ++i) allow[i] = std::max(allow[i], std::abs(v[i]));
                 any_exceed = false;
             }
@@ -727,8 +710,6 @@ static std::pair<double, bool> propagate_interval(
         }
         // the guards' tolerances at the start (one definition with the interval's grid: guard_tolerances)
         const bool has_evcap = guard_tolerances(scales, a, S0.data(), ws.tolc, ws.evcap, t0_.data());
-        interval_state.has_event_cap = has_evcap;
-        if (has_evcap) interval_state.event_cap = ws.evcap;
         const double* cap_ptr = has_evcap ? ws.evcap.data() : nullptr;
         ws.armed.resize(nev);
         eval_point_arming(a, g0.data(), t0_.data(), S0.data(), z_a.data(), ws.armed.data());
@@ -1303,7 +1284,7 @@ static std::pair<double, bool> propagate_interval(
                 }
 
                 for (int32_t l : bits) {
-                    apply_E_top_vec(bl, n, N, d.E(l).ptr(), zp.data(), inc_l.data(), nullptr, zn.data(), nullptr);
+                    apply_E_top_vec(bl, n, N, d.E(l).ptr(), zp.data(), inc_l.data(), zn.data());
                     for (int32_t c = 0; c < n; ++c) {
                         dn[c] = dp[c] + inc_l[c];
                         zn[c] = z_a[c] + dn[c];
@@ -1500,7 +1481,7 @@ static std::pair<double, bool> propagate_interval(
                         bl.gemm(false, false, n, N, n, 1.0, acc.ptr(), N, pow_E.ptr(), N, 1.0, tmp.ptr(), N);
                         acc.data.swap(tmp.data);
                         if (track) {
-                            apply_E_top_vec(bl, n, N, acc.ptr(), zk.data(), inc_s.data(), nullptr, z_sample.data(), nullptr);
+                            apply_E_top_vec(bl, n, N, acc.ptr(), zk.data(), inc_s.data(), z_sample.data());
                             for (int32_t c = 0; c < n; ++c) {
                                 scales.maximum[c] = std::max(scales.maximum[c], std::abs(z_sample[c]));
                             }
@@ -1513,7 +1494,7 @@ static std::pair<double, bool> propagate_interval(
                         bl.gemm(false, false, n, N, n, 1.0, pow_E.ptr(), N, pow_E.ptr(), N, 2.0, tmp.ptr(), N);
                         pow_E.data.swap(tmp.data);
                         if (track) {
-                            apply_E_top_vec(bl, n, N, pow_E.ptr(), zk.data(), inc_s.data(), nullptr, z_sample.data(), nullptr);
+                            apply_E_top_vec(bl, n, N, pow_E.ptr(), zk.data(), inc_s.data(), z_sample.data());
                             for (int32_t c = 0; c < n; ++c) {
                                 scales.maximum[c] = std::max(scales.maximum[c], std::abs(z_sample[c]));
                             }
@@ -3009,12 +2990,12 @@ RunOutput run_core(
         return key_new;
     };
 
-    // the register writes of the blocks clocked at t_ (collected by the settlements of the instant); z_gen_left:
-    // generator states at their left limits (a run start at a source knot).  python: integrate.run_core flush
+    // the register writes of the blocks clocked at t_ (collected by the settlements of the instant); python:
+    // integrate.run_core flush
     // arm: the arming of the guards of configuration key_ at this instant, carried through the writes (nullptr: no
     // history)
     auto flush = [&](double t_, ConfigKey key_, Matrix* Jz_, RecorderSink* rec_, const std::vector<double>* dtau,
-                     const std::vector<double>* z_gen_left, InstantArming* arm) -> ConfigKey {
+                     InstantArming* arm) -> ConfigKey {
         while (!clocked.empty()) {
             std::vector<int32_t> blocks_ = clocked;
             clocked.clear();
@@ -3023,13 +3004,7 @@ RunOutput run_core(
             if (Jz_ && dtau) {
                 for (double g : *dtau) if (g != 0.0) { corr = true; break; }
             }
-            std::vector<double> z_left = z;
-            if (z_gen_left && srcs) {
-                for (const auto& g : srcs->gens) {
-                    for (int32_t i = 0; i < g.dim; ++i) z_left[g.offset + i] = (*z_gen_left)[g.offset + i];
-                }
-                z_gen_left = nullptr;
-            }
+            const std::vector<double> z_left = z;
             std::vector<std::vector<double>> vecs;
             if (corr) {
                 std::vector<double> f(N, 0.0);
@@ -3045,22 +3020,14 @@ RunOutput run_core(
         return key_;
     };
 
-    if (disc && !clocked.empty()) {
-        key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, z_left0.empty() ? nullptr : &z_left0,
-                    nullptr);
-        z_left0.clear();
-    }
+    if (!clocked.empty()) key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr);
     if (!z_left0.empty()) {
         std::vector<double> zl = z;
         for (const auto& g : srcs->gens) {
             for (int32_t i = 0; i < g.dim; ++i) zl[g.offset + i] = z_left0[g.offset + i];
         }
-        InstantArming arm0;
         key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, a0, nullptr, nullptr, nullptr, zero_grad_ptr,
-                         false, nullptr, &arm0);
-        if (disc && !clocked.empty()) {
-            key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr, &arm0);
-        }
+                         false, nullptr, nullptr);
     }
     if (disc && !gv0_or_null) {
         // a fresh start: the comparators read their inputs after the start's register writes (the configuration
@@ -3072,7 +3039,7 @@ RunOutput run_core(
             InstantArming arm0;
             key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, cache.lookup(key), nullptr, nullptr, nullptr,
                              zero_grad_ptr, false, nullptr, &arm0);
-            if (!clocked.empty()) key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr, &arm0);
+            if (!clocked.empty()) key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, &arm0);
         }
     }
 
@@ -3883,7 +3850,7 @@ RunOutput run_core(
                         std::vector<double> zg(jac ? static_cast<size_t>(Jz.cols) : 0, 0.0);
                         disc->settle(t, gv_sec, gv, pending, dlog, jac ? &zg : nullptr, clocked, withdrawn);
                         if (!clocked.empty()) {
-                            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, nullptr, nullptr, nullptr);
+                            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, nullptr, nullptr);
                         }
                     }
                 }
@@ -3989,7 +3956,6 @@ RunOutput run_core(
                 for (size_t i = 0; i < ev.armed.size(); ++i) {
                     armed_post[i] = (ev.armed[i] && !ev.crossed[i]) ? 1 : 0;
                 }
-                std::vector<PendingAction> dummy_p;
                 timers::Scoped tm_se(timers::EV_SETTLE);
                 interval_state.has_bracket = true;
                 interval_state.bracket_lo = ev.zlo;
@@ -4183,7 +4149,7 @@ RunOutput run_core(
                 if (disc && !clocked.empty()) {
                     if (jac && !has_dtau_ev) run_state.jacobian_bad = true;   // sampling without a defined time
                     key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_ev ? &dtau_ev : nullptr,
-                                nullptr, nullptr);
+                                nullptr);
                 }
                 {
                     auto st = std::make_shared<SlidingStep>();
@@ -4410,7 +4376,7 @@ RunOutput run_core(
         interval_state.left_rounding = 0.0;
         if (disc && !clocked.empty()) {
             if (jac && !has_dtau_w) run_state.jacobian_bad = true;
-            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_w ? &dtau_w : nullptr, nullptr, &arm_i);
+            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_w ? &dtau_w : nullptr, &arm_i);
         }
         if (arm_i.valid) {
             interval_state.same_flow = !jump_i && !bits_i;

@@ -135,7 +135,6 @@ class SolverOptions:
     start_fire = override('start_fire')
     near_ideal = override('near_ideal')
     precision = override('precision')
-    shooting_mode = override('_ss_mode0')
     diagnose_subharmonics = override('_ss_subharmonic')
 
     @property

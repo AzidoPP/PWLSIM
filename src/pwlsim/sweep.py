@@ -177,7 +177,7 @@ def _sweep_apply(sim, p, T, gates):
     base = None if sim.sweep_state is None else sim.sweep_state.baseline
     if base is None:
         if sim.track_gate_edits:
-            schedule = getattr(sim.timing, 'compiled_inputs', None)
+            schedule = sim.timing.compiled_inputs
             if schedule is None:
                 schedule = gate_snapshot(sim.gates, sim.net.gate_names)
                 sim.timing.compiled_inputs = schedule
@@ -223,7 +223,7 @@ def _sweep_apply(sim, p, T, gates):
             sim.set_timing(T_, g_)
         return
     wanted = gate_snapshot(g_, sim.net.gate_names)
-    compiled_gates = getattr(sim.timing, 'compiled_inputs', None)
+    compiled_gates = sim.timing.compiled_inputs
     if gates is None:
         if T_ == sim.T and wanted == compiled_gates == gate_snapshot(sim.gates, sim.net.gate_names):
             return

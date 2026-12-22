@@ -41,17 +41,15 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
 // Complex matrix exponential E = exp(M * tau) - I (levels == 0 only, used by Fourier E-form)
 CMatrix expm_e_complex(const CMatrix& M, double tau, double theta = TAYLOR_NORM_LIMIT);
 
-// Exact integral Taylor bases on compact top rows (n_top x N):
+// Exact integral Taylor basis on compact top rows (n_top x N):
 // psi1(tau) = int_0^tau exp(M s) ds  (bottom N - n_top rows are [0, tau * I])
-// pt(tau)   = int_0^tau (exp(M s) - I) ds (bottom N - n_top rows are 0)
 Matrix psi1_taylor_top(const Matrix& M, int32_t n_top, double tau, double tol = 1e-19);
-Matrix pt_taylor_top(const Matrix& M, int32_t n_top, double tau, double tol = 1e-19);
 
 // Map of a configuration's minimal coordinates written in z = [x; u]: Pi = I - Z K, Z = [P; 0], K = [C' c']
 // (k x N), K Z = I.  project_top replaces the top rows X (n_top x N) of an augmented propagator table whose bottom
 // rows are [0, beta I] by the top rows of Pi X Pi - gamma Z K:
-//   levels E (beta 0, gamma 1) -> Pi E Pi - Z K = G - I with G = Pi Phi Pi; first integrals psi1 (beta tau, gamma 0);
-//   offsets pt (beta 0, gamma tau).  The configuration's flow keeps K z constant, so the propagator of the redundant z
+//   levels E (beta 0, gamma 1) -> Pi E Pi - Z K = G - I with G = Pi Phi Pi; first integrals psi1 (beta tau, gamma 0).
+// The configuration's flow keeps K z constant, so the propagator of the redundant z
 // carries the constraint residual with multiplier 1 (rounding accumulates in it); G maps onto the manifold (multiplier
 // 0), and the doubling / power / integral recurrences of the tables are unchanged (python: kernels.project_propagator).
 struct ManifoldMap {
@@ -121,10 +119,8 @@ struct IncrementMoments {
 
 IncrementMoments increment_moments(const Matrix& flow, double duration, bool square_root = true);
 
-// Quad-precision (__float128) increment mean (bottom 2 rows of flow are zero)
+// Increment mean of a quad-precision (__float128) generator (bottom 2 rows of flow are zero)
 std::vector<qreal> refined_increment_mean(const QMatrix& generator, double duration);
-// the same in software __float128 (reference; ~10x slower)
-std::vector<qreal> refined_increment_mean_quad(const QMatrix& generator, double duration);
 
 struct CoordTransform {
     int32_t pivot = 0;

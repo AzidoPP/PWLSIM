@@ -1056,7 +1056,7 @@ class _Rec(object):
         base = d if base is None else base
         aid, _, _, current_rows = a.recording_rows()
         h, levels, level_count, cutoff = d.recording_steps()
-        precise = getattr(d, 'physical', None)
+        precise = d.physical
         last = self.pieces[-1] if self.pieces else None
         extend = (continued and precise is None and isinstance(last, _FactoredPiece)
                   and getattr(last, '_precise_flow', None) is None and last.aid == aid and last.tb == t_a)
@@ -1071,7 +1071,7 @@ class _Rec(object):
                 if aid not in inputs:
                     base_h, base_levels, base_count, _ = base.recording_steps()
                     inputs[aid] = (a.M.copy(), base_h, base_count, context.options.chunk, a.manifold())
-                    if getattr(base, 'physical', None) is not None:
+                    if base.physical is not None:
                         inputs[aid] += (base_levels,)   # tables from the exact stamps, not from a.M
                     if context.options.canonical_peaks == 'per-query':
                         vars(self.pieces)['peak_basis'] = 'per-query'   # a fresh basis per query
@@ -1098,7 +1098,7 @@ class _Rec(object):
                 # are then read on the pair trajectory from it where an output cancels: a current through a small
                 # resistance read from a rounded state would carry eps |v| / r)
                 p.bind_precise(precise)
-                p._precise_extended = getattr(d, 'precise', None) is not None
+                p._precise_extended = d.precise is not None
                 p._precise_start = pair_state(precise_start if precise_start is not None else z_a)
                 if precise_end is not None:
                     p._precise_end = precise_end.copy()
@@ -1216,7 +1216,7 @@ class _Rec(object):
             if key_old[jj] != key_new[jj]:
                 ch.append((e.name, int(key_old[jj]), int(key_new[jj])))
         net = context.circuit.net
-        for j, sb in enumerate(getattr(net, 'seg', ())):
+        for j, sb in enumerate(net.seg):
             jj = net.moff + j
             if key_old[jj] != key_new[jj]:
                 ch.append((sb.name, int(key_old[jj]), int(key_new[jj])))

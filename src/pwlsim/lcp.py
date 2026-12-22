@@ -670,9 +670,8 @@ def _check_unique(problem, z, key, a, zc, sign):
     that rests on its threshold; NonUniqueConfigError when it is consistent with a different trajectory"""
     net = problem.net
     nsw, nd = net.nsw, net.nd
-    d_self = getattr(a, 'd_self', None)
     for j in range(nd):
-        if d_self is not None and sign[j] != 0 and _port_passive(net.d_el[j], key[nsw + j], d_self[j]):
+        if sign[j] != 0 and _port_passive(net.d_el[j], key[nsw + j], a.d_self[j]):
             continue
         cand = _flip(key, nsw, (j,))
         status, b, zb, sb, _, _ = problem.evaluate(cand, z)

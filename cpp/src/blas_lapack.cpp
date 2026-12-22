@@ -72,10 +72,6 @@ template <typename Int>
 using dtrsyl_fn_t = void (*)(const char*, const char*, const Int*, const Int*, const Int*, const double*, const Int*,
                              const double*, const Int*, double*, const Int*, double*, Int*, size_t, size_t);
 template <typename Int>
-using zgees_fn_t = void (*)(const char*, const char*, int64_t (*)(const std::complex<double>*), const Int*,
-                            std::complex<double>*, const Int*, Int*, std::complex<double>*, std::complex<double>*,
-                            const Int*, std::complex<double>*, const Int*, double*, int64_t*, Int*, size_t, size_t);
-template <typename Int>
 using ztrsen_fn_t = void (*)(const char*, const char*, const Int*, const Int*, std::complex<double>*, const Int*,
                              std::complex<double>*, const Int*, std::complex<double>*, Int*, double*, double*,
                              std::complex<double>*, const Int*, Int*, size_t, size_t);
@@ -165,14 +161,13 @@ bool BlasLapack::init_from_path(const char* dll_path, std::string& err_msg) {
             void* p_zgetrs = sym_fn("zgetrs");
             void* p_dgees  = sym_fn("dgees");
             void* p_dtrsyl = sym_fn("dtrsyl");
-            void* p_zgees  = sym_fn("zgees");
             void* p_ztrsen = sym_fn("ztrsen");
             void* p_ztrsyl = sym_fn("ztrsyl");
 
             if (p_ddot && p_dgemv && p_dgemm && p_dgetrf && p_dgetrs && p_dgecon &&
                 p_dgeqrf && p_dgeqp3 && p_dorgqr && p_dgesdd && p_dgeev && p_dgebal &&
                 p_dgelsd && p_dgelsy && p_dsyevd && p_zgetrf && p_zgetrs && p_dgees && p_dtrsyl &&
-                p_zgees && p_ztrsen && p_ztrsyl) {
+                p_ztrsen && p_ztrsyl) {
                 handle_ = lib;
                 ilp64_ = md.ilp64;
                 loaded_path_ = dll_path;
@@ -197,7 +192,6 @@ bool BlasLapack::init_from_path(const char* dll_path, std::string& err_msg) {
                 fn_zgetrs_ = p_zgetrs;
                 fn_dgees_ = p_dgees;
                 fn_dtrsyl_ = p_dtrsyl;
-                fn_zgees_ = p_zgees;
                 fn_ztrsen_ = p_ztrsen;
                 fn_ztrsyl_ = p_ztrsyl;
                 initialized_ = true;
@@ -814,42 +808,6 @@ bool BlasLapack::sylvester(int32_t m, int32_t n, const double* colA, const doubl
     reinterpret_cast<dtrsyl_fn_t<int32_t>>(fn_dtrsyl_)(&trans, &trans, &isgn, &m, &n, colA, &m, colB, &n, colC, &m,
         &scale, &info, 1, 1);
     return info >= 0;
-}
-
-namespace {
-int64_t select_none(const std::complex<double>*) { return 0; }
-}  // namespace
-
-bool BlasLapack::schur_complex(int32_t n, std::complex<double>* colA, std::complex<double>* colQ) const {
-    using cd = std::complex<double>;
-    if (n == 0) return true;
-    std::vector<cd> w(static_cast<size_t>(n));
-    std::vector<double> rwork(static_cast<size_t>(n));
-    std::vector<int64_t> bwork(static_cast<size_t>(n));    // LOGICAL of either integer width, not referenced
-    cd work_q(0.0, 0.0);
-    const char jobvs = 'V', sort = 'N';
-    if (ilp64_) {
-        int64_t n64 = n, sdim = 0, lwork = -1, info = 0;
-        auto f = reinterpret_cast<zgees_fn_t<int64_t>>(fn_zgees_);
-        f(&jobvs, &sort, select_none, &n64, colA, &n64, &sdim, w.data(), colQ, &n64, &work_q, &lwork, rwork.data(),
-          bwork.data(), &info, 1, 1);
-        if (info != 0) return false;
-        lwork = std::max<int64_t>(1, static_cast<int64_t>(work_q.real()));
-        std::vector<cd> work(static_cast<size_t>(lwork));
-        f(&jobvs, &sort, select_none, &n64, colA, &n64, &sdim, w.data(), colQ, &n64, work.data(), &lwork, rwork.data(),
-          bwork.data(), &info, 1, 1);
-        return info == 0;
-    }
-    int32_t sdim = 0, lwork = -1, info = 0;
-    auto f = reinterpret_cast<zgees_fn_t<int32_t>>(fn_zgees_);
-    f(&jobvs, &sort, select_none, &n, colA, &n, &sdim, w.data(), colQ, &n, &work_q, &lwork, rwork.data(), bwork.data(),
-      &info, 1, 1);
-    if (info != 0) return false;
-    lwork = std::max<int32_t>(1, static_cast<int32_t>(work_q.real()));
-    std::vector<cd> work(static_cast<size_t>(lwork));
-    f(&jobvs, &sort, select_none, &n, colA, &n, &sdim, w.data(), colQ, &n, work.data(), &lwork, rwork.data(),
-      bwork.data(), &info, 1, 1);
-    return info == 0;
 }
 
 namespace {

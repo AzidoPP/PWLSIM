@@ -69,7 +69,7 @@ def conservation_graph(net):
                 flux_edges.append((a, b, -1, 3, lrow.get(e.name, [(net.xi[e.name], float(e.val))]), e.name))
             elif kind == 'R' and float(e.val) == 0.0:
                 flux_edges.append((a, b, -1, 3, [], e.name))
-    registers = net.discrete.circulating() if getattr(net, 'discrete', None) is not None else []
+    registers = net.discrete.circulating() if net.discrete is not None else []
     return dict(nodes=list(net.nodes), ground=ground, charge_edges=charge_edges, capacitors=capacitors,
                 flux_edges=flux_edges, registers=registers)
 

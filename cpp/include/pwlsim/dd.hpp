@@ -46,10 +46,6 @@ inline DD dd_add(DD a, DD b) noexcept {
     return quick_two_sum(s.hi, s.lo);
 }
 
-inline DD dd_sub(DD a, DD b) noexcept {
-    return dd_add(a, DD{-b.hi, -b.lo});
-}
-
 inline DD dd_mul(DD a, DD b) noexcept {
     DD p = two_prod(a.hi, b.hi);
     p.lo += a.hi * b.lo + a.lo * b.hi;

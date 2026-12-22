@@ -843,7 +843,6 @@ PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle
 
         net->x_names = unpack_zstrings(desc->x_names_z, net->n);
         net->x_el_names = unpack_zstrings(desc->x_el_names_z, net->n);
-        net->u_names = unpack_zstrings(desc->u_names_z, net->m);
         net->out_names = unpack_zstrings(desc->out_names_z, net->n_out);
         net->sw_names = unpack_zstrings(desc->sw_names_z, net->nsw);
         net->d_names = unpack_zstrings(desc->d_names_z, net->nd);
@@ -2547,7 +2546,6 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const pwlsim::CompiledNet& net, con
     o.symmetry_mode = p->symmetry_mode;
     o.origin_mode = p->origin_mode;
     o.origin_s = p->origin_s;
-    o.shooting_mode = p->shooting_mode;
     o.diagnose_subharmonics = (p->diagnose_subharmonics != 0);
     o.t_max = p->t_max;
     o.settle = (p->start_settled != 0);

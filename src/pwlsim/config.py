@@ -1,5 +1,5 @@
 from .constants import (EV_DON, EV_QOFF, EV_DOFF, EV_IRR, EV_CQUP, EV_CQDN, EV_TRIG, EV_HOLD, EV_RELEASE, EV_SLEW,
-                        EV_TRACK, EVENT_NAMES)
+                        EV_TRACK)
 import collections
 import functools
 import math
@@ -26,10 +26,9 @@ class _Alg(object):
     def manifold(self):
         """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
         constraints; kernels.manifold_projection)."""
-        zk = getattr(self, 'manifold_zk', False)
-        if zk is False:
-            zk = self.manifold_zk = manifold_projection(self.cons_x, self.cons_u, self.cons_P)
-        return zk
+        if self.manifold_zk is False:
+            self.manifold_zk = manifold_projection(self.cons_x, self.cons_u, self.cons_P)
+        return self.manifold_zk
 
     def diode_rows(self):
         """Dynamics, current/voltage rows, absolute rows and threshold sensitivity in diode order."""
@@ -75,7 +74,7 @@ class _Alg(object):
         """The rows from the exact stamps as a precise.PreciseFlow for decisions on a pair state (the propagator's
         where it has one from them, else one kept with the configuration: a decision on a pair state may ask for the
         same configuration many times); what it builds later is charged to the algebraic budget of the cache."""
-        if self.dyn is not None and getattr(self.dyn, 'physical', None) is not None:
+        if self.dyn is not None and self.dyn.physical is not None:
             return self.dyn.physical
         if self.decision_flow is None:
             from .precise import PreciseFlow
@@ -93,7 +92,8 @@ def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
     W, Wvf, cons, rcond = solve_configuration(net, key, reduce, cache.lu, cache.structure)
     a = _Alg()
     a.key, a.id, a.rcond, a.dyn = key, uid, rcond, None
-    a.exact_rows = a.decision_flow = None
+    a.exact_rows = a.decision_flow = a.tiers = a.slow_bounds = None
+    a.manifold_zk = False                   # _Alg.manifold: computed at the first call
     a.field = None                          # ConfigurationCache.field_generator: (setting, h, generator or None)
     a.moff = net.moff                       # key position of the first mode block
     a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
@@ -354,6 +354,10 @@ class _Dyn(object):
     # under (ConfigurationCache.dyn_settings)
     __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho', 'precise', 'physical', 'error',
                  'built_for', 'strides')
+
+    def __init__(self):
+        self.precise = self.physical = self.psi1 = self.pst = None
+        self.strides = {}                   # {j: the grid of 2^j base steps} (ConfigurationCache.stride)
 
     def standard_powers(self, n):
         """Ordered powers P[k] = Phi^(k+1) - I with at least n initialized rows (the eager table)."""
@@ -680,10 +684,9 @@ class ConfigurationCache:
         if a.dyn is not d:
             return                      # d was already evicted (still in use by a caller): not cached
         nb = _nbytes_slots(d, _DYN_ARRAYS)
-        physical = getattr(d, 'physical', None)
-        if physical is not None:
-            nb += physical.nbytes
-        for s in (getattr(d, 'strides', None) or {}).values():
+        if d.physical is not None:
+            nb += d.physical.nbytes
+        for s in d.strides.values():
             nb += _nbytes_slots(s, _DYN_ARRAYS)
         k = id(a)
         ent = self.active.get(k)
@@ -781,45 +784,41 @@ class ConfigurationCache:
             if k in self.active:
                 self.active.move_to_end(k)
             return d
-        if d is None:
-            now = self.now
-            t0 = now()
-            lazy = self.lazy_power_rows()
-            d = _LazyDyn() if lazy else _Dyn()
-            n = self.network.n
-            h_base, n_osc, levels, chunk = self.propagation_parameters()
-            stats = self.counter_values()
-            M = a.M
-            h, d.rho = _base_step(a.A, n, h_base, n_osc)
-            d.h = h
-            nrm = np.abs(M).sum(axis=0).max()
-            d.normM = nrm
-            s = 0 if nrm * h <= TAYLOR_NORM_LIMIT else int(math.ceil(math.log2(nrm * h / TAYLOR_NORM_LIMIT)))
-            d.L = max(levels, s + 2)
-            d.precise = d.physical = None
-            d.built_for = settings
-            d.E, table_error = self.arithmetic(a, d, s)
-            # d.error: relative error per base step of the propagated state, the rounding of a binary64 state included
-            d.error = MACHINE_EPSILON + table_error
-            d.Erev = d.E[:0:-1].copy()              # levels L, L-1, ..., 1
-            E0 = d.E[0]
-            if lazy:
-                d.prefix_table = PowerPrefix(E0, chunk, self.counters)
-            else:
-                P = np.empty((chunk,) + M.shape)
-                P[0] = E0
-                self.fill_powers(P, E0, 1, a)
-                d.P = P
-            d.jc = 0 if nrm * h <= 0.5 else int(math.ceil(math.log2(nrm * h / 0.5)))
-            d.psi1 = None
-            d.pst = None
-            a.dyn = d
-            if a.n_dyn_built:
-                self.counters['dyn_rebuilt'] += 1
-            a.n_dyn_built += 1
-            self.account(a, d)
-            stats['n_dyn'] += 1
-            stats['t_dyn'] += now() - t0
+        now = self.now
+        t0 = now()
+        lazy = self.lazy_power_rows()
+        d = _LazyDyn() if lazy else _Dyn()
+        n = self.network.n
+        h_base, n_osc, levels, chunk = self.propagation_parameters()
+        stats = self.counter_values()
+        M = a.M
+        h, d.rho = _base_step(a.A, n, h_base, n_osc)
+        d.h = h
+        nrm = np.abs(M).sum(axis=0).max()
+        d.normM = nrm
+        s = 0 if nrm * h <= TAYLOR_NORM_LIMIT else int(math.ceil(math.log2(nrm * h / TAYLOR_NORM_LIMIT)))
+        d.L = max(levels, s + 2)
+        d.built_for = settings
+        d.E, table_error = self.arithmetic(a, d, s)
+        # d.error: relative error per base step of the propagated state, the rounding of a binary64 state included
+        d.error = MACHINE_EPSILON + table_error
+        d.Erev = d.E[:0:-1].copy()              # levels L, L-1, ..., 1
+        E0 = d.E[0]
+        if lazy:
+            d.prefix_table = PowerPrefix(E0, chunk, self.counters)
+        else:
+            P = np.empty((chunk,) + M.shape)
+            P[0] = E0
+            self.fill_powers(P, E0, 1, a)
+            d.P = P
+        d.jc = 0 if nrm * h <= 0.5 else int(math.ceil(math.log2(nrm * h / 0.5)))
+        a.dyn = d
+        if a.n_dyn_built:
+            self.counters['dyn_rebuilt'] += 1
+        a.n_dyn_built += 1
+        self.account(a, d)
+        stats['n_dyn'] += 1
+        stats['t_dyn'] += now() - t0
         return d
 
     def arithmetic(self, a, d, s):
@@ -930,14 +929,14 @@ class ConfigurationCache:
           eigenvalues  list of K arrays: the cluster's eigenvalues
         None: no tier (no binary64 stepping, no resolved mode, or the fastest cluster does not decay or is not
         separated).  Kept with a."""
-        cached = getattr(a, 'tiers', None)
+        cached = a.tiers
         if cached is not None and cached[0] == d0.h and cached[1] == d0.built_for:
             return cached[2]
         tiers = None
         net = self.network
         n, N = net.n, a.M.shape[0]
         nev = a.Cev.shape[0]
-        if getattr(d0, 'precise', None) is None and getattr(d0, 'physical', None) is None and n and nev:
+        if d0.precise is None and d0.physical is None and n and nev:
             h_base, n_osc, _, _ = self.propagation_parameters()
             try:
                 T, Q, scale, tnorm, unit, clusters, balanced = decay_clusters(a.A, h_base, n_osc)
@@ -1078,20 +1077,15 @@ class ConfigurationCache:
         """The grid of 2^j base steps of binary64 propagator d0 (C++ Dyn::stride): levels 0..j-1 doubled from level 0
         (e^{2X} - I = 2 (e^X - I) + (e^X - I)^2, projected), levels j..L+j those of d0, its own powers; table error
         per step `error`.  Kept with d0 and counted with it."""
-        strides = getattr(d0, 'strides', None)
-        if strides is None:
-            strides = d0.strides = {}
-        s = strides.get(j)
+        s = d0.strides.get(j)
         if s is not None:
             return s
         s = _LazyDyn()
         s.h = math.ldexp(d0.h, j)
         s.L = d0.L + j
         s.normM, s.rho = d0.normM, d0.rho
-        s.precise = s.physical = None
         s.built_for = d0.built_for
         s.error = MACHINE_EPSILON + error
-        s.strides = None
         E = np.empty((s.L + 1,) + d0.E.shape[1:])
         E[j:] = d0.E
         manifold = a.manifold()
@@ -1104,8 +1098,7 @@ class ConfigurationCache:
         s.prefix_table = PowerPrefix(E[0], self.propagation_parameters()[3], self.counters)
         nrmh = s.normM * s.h
         s.jc = 0 if nrmh <= 0.5 else int(math.ceil(math.log2(nrmh / 0.5)))
-        s.psi1 = s.pst = None
-        strides[j] = s
+        d0.strides[j] = s
         self.account(a, d0)
         return s
 

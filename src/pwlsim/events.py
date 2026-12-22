@@ -49,8 +49,13 @@ def _first_cross(G, TOL, armed, supp=None):
 
 class _Event(object):
     """state event found inside an interval"""
-    __slots__ = ('t', 'z', 'crossed', 'zlo', 'armed', 'dz', 'precise_z', 'precise_contact', 'bracketed_guard',
-                 'field_z')
+    __slots__ = ('z', 'crossed', 'zlo', 'armed', 'dz', 'precise_z', 'precise_contact', 'bracketed_guard', 'field_z')
+
+    def __init__(self, z, crossed, zlo, armed, dz, precise_z=None, precise_contact=None, bracketed_guard=None):
+        self.z, self.crossed, self.zlo, self.armed, self.dz = z, crossed, zlo, armed, dz
+        # of the precise flow: the pair state, (trajectory, propagator, left state) and the one guard bracketed
+        self.precise_z, self.precise_contact, self.bracketed_guard = precise_z, precise_contact, bracketed_guard
+        self.field_z = None         # the pair state of a crossing found in binary64 steps on tables from the exact stamps
 
 
 class _TaylorTile:
@@ -244,19 +249,12 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
         return options.hump and maximum.any(), maximum
 
     def make_event(left, right, right_sample, tick, level, tolerance=None):
-        ev = _Event()
         crossed = crossing(right_sample[0], right_sample[2] if tolerance is None else tolerance)
-        ev.precise_z = right
-        ev.precise_contact = trajectory, d, left
         hits = np.flatnonzero(crossed)
         gl = sample(left)[0]
-        ev.bracketed_guard = (int(hits[0]) if len(hits) == 1 and gl[hits[0]] <= 0 <= right_sample[0][hits[0]]
-                              else None)
-        ev.z = right[0].copy()
-        ev.zlo = left[0].copy()
-        ev.dz = pair_minus(right, origin)[0]
-        ev.crossed = crossed
-        ev.armed = armed.copy()
+        bracketed = int(hits[0]) if len(hits) == 1 and gl[hits[0]] <= 0 <= right_sample[0][hits[0]] else None
+        ev = _Event(right[0].copy(), crossed, left[0].copy(), armed.copy(), pair_minus(right, origin)[0],
+                    precise_z=right, precise_contact=(trajectory, d, left), bracketed_guard=bracketed)
         return ev, tick + (full >> level)
 
     def resolve(left, left_sample, tick):
@@ -601,13 +599,7 @@ def bisect_event(n, event_cap, bisect_rtol, scale_vector,
         f = matrix @ z_hi
         gd = Cev @ f
         crossed = crossed | (near & (gd > RESOLUTION_RELATIVE_TOLERANCE * (Cabs @ np.abs(f))))
-    ev = _Event()
-    ev.z = z_hi
-    ev.crossed = crossed
-    ev.zlo = z_lo
-    ev.armed = armed
-    ev.dz = dz_hi
-    return ev, path_hi
+    return _Event(z_hi, crossed, z_lo, armed, dz_hi), path_hi
 
 
 def interior_maximum(rows, steps, Rz, Rd, G, D, TOL, lev, armed0, supp, Lb):
@@ -748,13 +740,13 @@ def unresolved_contacts(configuration, crossing, start, limit, state_scale=None)
     error accumulates from there), not only by their values at the interval start: an interval that starts at the
     contact itself has |start| ~ 0 in the touching components.  The scale therefore takes, per state component, the
     larger of |start| + |z - start| and the run's state scale (state_scale_vector)."""
-    if hasattr(crossing, 'precise_contact'):
+    if crossing.precise_contact is not None:
         yield from _unresolved_precise_contacts(crossing, limit)
         return
     a = configuration
     z = crossing.z
-    field_z = getattr(crossing, 'field_z', None)
-    physical = getattr(a.dyn, 'physical', None) if field_z is not None else None
+    field_z = crossing.field_z
+    physical = a.dyn.physical if field_z is not None and a.dyn is not None else None
     if physical is not None:
         # a stiff configuration on tables from the exact stamps: its Lie fields on the pair state of the crossing (on
         # the binary64 state, its rounding along the fast modes, carried through the stiff generator, decides the

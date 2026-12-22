@@ -1,4 +1,4 @@
-from .kernels import (equilibrate, equilibrate_safe, left_null_space, left_null_space_rounding, right_null_space,
+from .kernels import (equilibrate, equilibrate_safe, left_null_space_rounding, right_null_space,
                       tied_pivots,
                       solve_factored, try_solve)
 import math
@@ -178,7 +178,6 @@ class _Net(object):
             for k in range(b.p['C'].shape[0]):
                 self.sig['%s.y%d' % (b.name, k)] = nn + nb + ns_
                 ns_ += 1
-        self.nsig = ns_
         dim = self.dim = nn + nb + ns_
         G = np.zeros((dim, dim))
         conductance_errors = {}
@@ -643,11 +642,6 @@ class _Net(object):
         s = min(max(s, 0), len(vb) - 2)
         return qb[s] + C[s] * (v - vb[s])
 
-    def cq_v_of_q(self, c, q):
-        vb, qb, C = self.cq_v[c], self.cq_q[c], self.cq_C[c]
-        s = self.cq_segment(c, q)
-        return vb[s] + (q - qb[s]) / C[s]
-
     def cq_segment(self, c, q, prev=None, tol=0.0):
         """segment index of CQ number c for charge q (0..K-2, end segments extended).
         Within tol of the boundaries of segment 'prev' that segment is kept."""
@@ -735,10 +729,6 @@ class _Net(object):
 
     def coefficients(self, expr):
         return linear_coefficients(self.n_out, self.out_index, self.out_names, expr)
-
-    def resolution_inputs(self):
-        """Discrete layout used to resolve diode states and charge segments."""
-        return self.nsw, self.nd, self.ncq, self.cq_x, self.cq_q, self.cq_segment, self.d_el
 
     def guard_layout(self):
         """Switch/diode counts, augmented dimensions and the stored-charge breakpoints."""
@@ -885,7 +875,7 @@ def _reduce(net, G, rhs, key, struct=None):
         # charges, which no constraint contains: Sx has no such column), nonzero when a constraint contains block
         # states (a capacitor across a source controlled by a block)
         CD = Cx @ Ddir if n else np.zeros((k, rn.shape[1]))
-        if CHECK_D1C[0] and getattr(net, 'n_phys', n) == n:
+        if CHECK_D1C[0] and net.n_phys == n:
             # neutrality assertion of D1 c on circuits without blocks (PWLSIM_CHECK_D1C=1, test runs only)
             CHECK_D1C[1] += 1
             if CD.any():
@@ -914,7 +904,7 @@ def _cons_normalize(net, key, Cx, Cu):
     in the loops; |C' x + c' u|^2 / 2 is the energy such a jump would dissipate.  Returns
     (C', c', P, indices of the kept rows of Cx)."""
     from scipy.linalg import qr as _qr
-    if getattr(net, 'n_phys', net.n) < net.n:
+    if net.n_phys < net.n:
         # a constraint with no physical state cannot be met by moving physical states: an
         # inconsistent source / block configuration (e.g. a source controlled by a block in parallel with a voltage
         # source).  Same relative rank bound as below.

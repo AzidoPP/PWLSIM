@@ -106,7 +106,6 @@ class PwlNetDesc(ctypes.Structure):
 
         ('x_names_z', ctypes.c_char_p),
         ('x_el_names_z', ctypes.c_char_p),
-        ('u_names_z', ctypes.c_char_p),
         ('out_names_z', ctypes.c_char_p),
         ('sw_names_z', ctypes.c_char_p),
         ('d_names_z', ctypes.c_char_p),
@@ -169,7 +168,6 @@ class PwlPeriodicOptions(ctypes.Structure):
         ('symmetry_mode', ctypes.c_int32),
         ('origin_mode', ctypes.c_int32),
         ('origin_s', ctypes.c_double),
-        ('shooting_mode', ctypes.c_int32),
         ('diagnose_subharmonics', ctypes.c_int32),
         ('t_max', ctypes.c_double),
         ('has_x0', ctypes.c_int32),

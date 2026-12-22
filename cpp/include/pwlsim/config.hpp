@@ -135,23 +135,20 @@ struct Dyn {
 
     size_t static_nbytes = 0;
 
-    // Lazy power prefix table & lazy first_integrals & lazy centered integral offsets
+    // Lazy power prefix table and first integrals
     mutable std::mutex p_mtx;
     mutable std::shared_ptr<const PowerBlock> p_blk;
     mutable int32_t power_width = 0;
 
     mutable std::mutex psi_mtx;
     mutable std::shared_ptr<const std::vector<Matrix>> psi1_top;
-    mutable std::shared_ptr<const std::vector<Matrix>> pst_top;
 
     std::shared_ptr<const PowerBlock> get_powers(int32_t kc) const;
     int32_t get_power_width() const;
     std::shared_ptr<const std::vector<Matrix>> get_first_integrals(const Matrix& M) const;
-    std::shared_ptr<const std::vector<Matrix>> get_integral_offsets(const Matrix& M) const;
     int32_t chunk_limit(double h_base, int32_t chunk, int32_t chunk_max) const noexcept;
     int32_t bisection_levels(double tol_t) const noexcept;
     size_t resident_bytes() const;
-    size_t logical_bytes() const;
 
     // Cache accounting: the propagation cache charges a Dyn its resident bytes when it is inserted; tables built later
     // (chunk powers, fine levels, integral tables) add their bytes to the cache's growth counter `sink`
@@ -336,7 +333,6 @@ public:
         size_t active_bytes = 0;
         size_t lu_bytes = 0;
         size_t structure_bytes = 0;
-        size_t singular_bytes = 0;
         double cache_mb = 0.0;
         double alg_mb = 0.0;
         int64_t dyn_evicted = 0;
@@ -363,9 +359,7 @@ public:
     // the decay tiers of alg's base step d0 = dynamics(alg) (built once per configuration)
     const StepTiers& step_tiers(const Alg& alg, const Dyn& d0) const;
 
-    std::vector<std::shared_ptr<const Alg>> retain_configurations() const;
     size_t config_count() const;
-    size_t alg_count() const;
     size_t dyn_count() const;
     size_t factor_count() const;
     std::shared_ptr<const CompiledNet> net() const { return net_; }

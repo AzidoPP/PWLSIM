@@ -216,7 +216,6 @@ typedef struct PwlNetDesc {
     // NUL-separated string tables (each containing exact count entries)
     const char* x_names_z;
     const char* x_el_names_z;
-    const char* u_names_z;
     const char* out_names_z;
     const char* sw_names_z;
     const char* d_names_z;
@@ -546,7 +545,6 @@ typedef struct PwlPeriodicOptions {
     int32_t symmetry_mode;       // 0=False, 1=True, 2='fallback'
     int32_t origin_mode;         // 0='auto', 1=fixed s, 2=('auto', s)
     double  origin_s;
-    int32_t shooting_mode;       // 0='newton', 1='ptc', 2='picard'
     int32_t diagnose_subharmonics;
     double  t_max;
 

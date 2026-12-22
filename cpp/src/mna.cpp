@@ -67,22 +67,6 @@ Matrix sub_cols(const Matrix& M, const std::vector<int32_t>& cols) {
 // ============================================================================
 // CQElement
 // ============================================================================
-double CQElement::q_of_v(double vv) const {
-    const int32_t K = static_cast<int32_t>(v.size());
-    if (K < 2) return 0.0;
-    auto it = std::upper_bound(v.begin(), v.end(), vv);
-    int32_t s = static_cast<int32_t>(it - v.begin()) - 1;
-    s = std::min(std::max(s, 0), K - 2);
-    return q[s] + C[s] * (vv - v[s]);
-}
-
-double CQElement::v_of_q(double qq) const {
-    const int32_t K = static_cast<int32_t>(q.size());
-    if (K < 2) return 0.0;
-    int32_t s = segment(qq);
-    return v[s] + (qq - q[s]) / C[s];
-}
-
 int32_t CQElement::segment(double qq, int32_t prev, double tol) const {
     const int32_t K = static_cast<int32_t>(q.size());
     if (K < 2) return 0;
@@ -134,8 +118,8 @@ void CompiledNet::finalize_derived() {
     const auto& bl = BlasLapack::instance();
     for (auto& kg : kgroups) {
         if (kg.Lm.rows > 0) {
-            Matrix I = Matrix::eye(kg.Lm.rows);
-            if (!bl.linear_solve(kg.Lm, I, kg.Lm_inv)) {
+            Matrix inverse;
+            if (!bl.linear_solve(kg.Lm, Matrix::eye(kg.Lm.rows), inverse)) {
                 throw PwlException(PWL_ERR_INPUT, "Coupled inductor matrix is singular: " + kg.name);
             }
             if (!bl.sym_eigh(kg.Lm, kg.lam, kg.Q)) {
@@ -167,14 +151,14 @@ void CompiledNet::finalize_derived() {
                 auto itv = out_index.find(pfx + ".v");
                 auto iti = out_index.find(pfx + ".i");
                 if (itv != out_index.end() && iti != out_index.end()) {
-                    el_vi_pairs.push_back({i, de.name, de.kind, itv->second, iti->second});
+                    el_vi_pairs.push_back({de.name, itv->second, iti->second});
                 }
             }
         } else {
             auto itv = out_index.find(de.name + ".v");
             auto iti = out_index.find(de.name + ".i");
             if (itv != out_index.end() && iti != out_index.end()) {
-                el_vi_pairs.push_back({i, de.name, de.kind, itv->second, iti->second});
+                el_vi_pairs.push_back({de.name, itv->second, iti->second});
             }
         }
     }

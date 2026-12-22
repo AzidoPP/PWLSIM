@@ -652,8 +652,7 @@ class GateTiming:
                 self.initial[bit] = value
             for (bit, P, off, high) in self.clocks:
                 self.initial[bit] = clock_level((bit, P, off, high), 0.0, 1e-12 * self.period)
-        if track_edits:
-            self.compiled_inputs = _gate_snapshot(gates, gate_names)
+        self.compiled_inputs = _gate_snapshot(gates, gate_names) if track_edits else None
         self.refresh_tolerance(tol_event)
         self.checked = False
 
@@ -668,7 +667,7 @@ class GateTiming:
         """refuse a bit that the discrete layer reads (a clock, a data or logic input) and that neither the discrete
         layer, the schedule nor a trigger drives (InputError naming the reader); warn (once per schedule) about switch
         gates that nothing drives: those switches are permanently off"""
-        if getattr(self, 'checked', False):
+        if self.checked:
             return
         sched = set((self.gates or {}).keys())
         trig = set(gate_names[tr.gate] for tr in triggers)
@@ -720,7 +719,7 @@ class TriggerRegistry:
     def set_circuit(self, parse, gate_names, specs):
         """the triggers of the circuit's comparators (name, terms, const, direction, bit, value, delay) ahead of
         the triggers added by the simulator's add_trigger"""
-        user = [tr for tr in self.items if not getattr(tr, 'circuit', False)]
+        user = [tr for tr in self.items if not tr.circuit]
         if not specs and len(user) == len(self.items):
             return
         self.items = []

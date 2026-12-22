@@ -14,7 +14,6 @@ public:
     static BlasLapack& instance();
 
     bool init_from_path(const char* dll_path, std::string& err_msg);
-    bool is_initialized() const noexcept { return initialized_; }
     bool is_ilp64() const noexcept { return ilp64_; }
     const std::string& loaded_path() const noexcept { return loaded_path_; }
 
@@ -93,10 +92,6 @@ public:
     // Sylvester equation (dtrsyl, quasi-triangular A m x m, B n x n, column-major): A X - X B = scale C, X over C
     bool sylvester(int32_t m, int32_t n, const double* colA, const double* colB, double* colC, double& scale) const;
 
-    // Complex Schur form (zgees, jobvs='V', sort='N'): colA (n x n, column-major) is overwritten by the upper
-    // triangular T, colQ receives the Schur vectors (column-major)
-    bool schur_complex(int32_t n, std::complex<double>* colA, std::complex<double>* colQ) const;
-
     // Complex Schur form A = Q T Q^H of a real matrix (colA n x n, column-major, unchanged) from its real Schur form
     // (dgees, jobvs='V', sort='N'): every 2 x 2 block of a complex pair is made upper triangular by the unitary rotation
     // whose first row is the block's eigenvector of the eigenvalue with Im > 0 (python: config.complex_schur).  colT,
@@ -158,7 +153,6 @@ private:
     void* fn_zgetrs_ = nullptr;
     void* fn_dgees_ = nullptr;
     void* fn_dtrsyl_ = nullptr;
-    void* fn_zgees_ = nullptr;
     void* fn_ztrsen_ = nullptr;
     void* fn_ztrsyl_ = nullptr;
 };

@@ -1175,8 +1175,8 @@ def coexisting(P):
 
 @case('orbit/boundary_routes')
 def boundary_routes(P):
-    """a buck next to the DCM boundary by Newton from a settled pattern, by finite differences, in the pseudo-transient
-    mode, and with too few iterations and periods (refused)"""
+    """a buck next to the DCM boundary by Newton from a settled pattern, by finite differences, and with
+    too few iterations and periods (refused)"""
     from tools import bench as B
     T = 1e-5
 
@@ -1186,11 +1186,6 @@ def boundary_routes(P):
     sim.steady_start = 'settled'
     sim.steady_state(route='newton', nsamp=8)
     simulator().steady_state(route='newton', jacobian='fd', nsamp=8)
-    ckt, T1 = _light_multiplier(P)
-    for mode in ('ptc', 'picard', 'transient'):
-        sim = P.Simulator(ckt, T1, P.halfbridge(T1, dead=0.2e-6), steps=100)
-        sim._ss_mode0 = mode
-        refused(P, sim.steady_state, route='newton', nsamp=8, max_transient=200, n_init=0)
     refused(P, simulator().steady_state, route='newton', max_iter=2, max_transient=0, n_init=0)
 
 

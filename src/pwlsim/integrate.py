@@ -54,13 +54,14 @@ class RunState:
     increments = None
     busy = False
     density_abort = None
+    register_rounding = None    # per state: rounding bound of the register writes of the run
     source_jumps = ()           # [(t, J)] constraint projections at source steps of the current run
     border_log = None           # a list: the run records its intervals / events / instants (periodic.border_candidates)
 
 
 class StateScales:
     """Trajectory scale observations and masks for the current compiled network."""
-    energy: float
+    energy = 0.0
     kind_masks: tuple
     current_sources: object
     voltage_sources: object
@@ -582,8 +583,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     recorder's piece belongs to the base propagator)."""
     T_int = t_b - t_a
     interval_state.armed_at_end = None
-    precise_start = getattr(interval_state, 'precise_start', None)
-    interval_state.precise_start = None
+    precise_start, interval_state.precise_start = interval_state.precise_start, None
     carried, interval_state.armed_in = interval_state.armed_in, None
     same_flow, interval_state.same_flow = interval_state.same_flow, False
     continued, interval_state.continued = interval_state.continued, False
@@ -624,7 +624,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
             supp = None
     hump = options.hump
     trajectory = None
-    if getattr(d, 'precise', None) is not None:
+    if d.precise is not None:
         start = precise_start if precise_start is not None and np.array_equal(precise_start[0], z_a) else z_a
         trajectory = d.precise.trajectory(start)
     if nev:
@@ -736,7 +736,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         stepped = advance_event_free(d, options, scales, n, grid, track, Jz, z_a, zero, (h, E, L), (K, rem))
         z_end, dz_end, Jz, ksteps, path = stepped
     # ---- finish
-    if ev is not None and trajectory is None and getattr(d, 'physical', None) is not None:
+    if ev is not None and trajectory is None and d.physical is not None:
         # binary64 stepping on tables from the exact stamps: the verdicts at the crossing read the vector field of a
         # stiff configuration on the pair trajectory to it (the binary64 state's rounding along the fast modes,
         # carried through the stiff generator, would exceed the field of the surviving modes)
@@ -776,7 +776,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     if section is None:
         check_edge_density(timing, options, t0, t1)
     z, gv, edges, key = prepare_run_start(ops, x0, t0, t1, key0, gv0, section, n, N, state_names)
-    sources = getattr(timing, 'sources', None)
+    sources = timing.sources
     if sources is not None:
         # generator states from the closed form at t0 (anchored: not unknowns, not taken from x0)
         sources.anchor_into(z, t0, timing.tolerance)
@@ -815,7 +815,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         # absolute floor of the event tolerance of the guards of configuration c (as in propagate_interval)
         return CIRCUIT_SCALE_FLOOR * scales.viq[c.ev_sk] if scales.viq is not None else np.zeros(len(c.ev_sk))
 
-    disc = getattr(timing, 'discrete', None)
+    disc = timing.discrete
     logic = None
     if disc is not None:
         def logic(t_, prev_, gv_, pending_, dlog_, grad_):
@@ -879,21 +879,15 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     tol_t = timing.tolerance
 
     if disc is not None:
-        def flush(t_, key_, z_, Jz_, rec_, dtau, armed_=None, z_gen_left=None):
+        def flush(t_, key_, z_, Jz_, rec_, dtau, armed_=None):
             # the register writes of the blocks clocked at t_ (deferred by the settlements of the instant);
-            # armed_: the arming of the guards of configuration key_ at this instant (None: no history);
-            # z_gen_left: generator states at their left limits (a run start at a source knot)
+            # armed_: the arming of the guards of configuration key_ at this instant (None: no history)
             while deferred:
                 blocks_ = list(deferred)
                 deferred.clear()
                 a_ = ops.configuration(key_)
                 corr = Jz_ is not None and dtau is not None and bool(np.any(dtau))
                 z_left = z_
-                if z_gen_left is not None:
-                    z_left = z_.copy()
-                    for off_, g_ in sources.entries:
-                        z_left[off_:off_ + g_.dim] = z_gen_left[off_:off_ + g_.dim]
-                    z_gen_left = None
                 z_, Jz_, mapped = disc.write(blocks_, a_, z_, Jz_, (a_.M @ z_,) if corr else (),
                                              run_state.register_rounding)
                 ri_ = disc.reg_index
@@ -906,17 +900,14 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             return key_, z_, Jz_, armed_
 
         if deferred:
-            key, z, Jz, _ = flush(t0, key, z, Jz, None, None, z_gen_left=z_left0)
-            z_left0 = None
+            key, z, Jz, _ = flush(t0, key, z, Jz, None, None)
     if z_left0 is not None:
         zl_ = z.copy()
         for off_, g_ in sources.entries:
             zl_[off_:off_ + g_.dim] = z_left0[off_:off_ + g_.dim]
-        key, z, Jz, armed0 = input_jump(ops, t0, key, z, zl_, Jz, gv, a0, run_state, triggers, pending, dlog,
-                                        (None, guard_floor), suppress, None, n, logic=logic,
-                                        delay_gradient=np.zeros(n + np0) if jac else None)
-        if disc is not None and deferred:
-            key, z, Jz, _ = flush(t0, key, z, Jz, None, None, armed0)
+        key, z, Jz, _ = input_jump(ops, t0, key, z, zl_, Jz, gv, a0, run_state, triggers, pending, dlog,
+                                   (None, guard_floor), suppress, None, n,
+                                   delay_gradient=np.zeros(n + np0) if jac else None)
     if disc is not None and gv0 is None:
         # a fresh start: the comparators read their inputs after the start's register writes (the configuration
         # follows their bits)
@@ -999,7 +990,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 interval_state.precise_start = None
                 if a.cons_x is not None:
                     z, Jz = ops.project(a, z, Jz, False, t)
-        blog = getattr(run_state, 'border_log', None)
+        blog = run_state.border_log
         if blog is not None and Jz is not None:
             # the border test's record of the orbit (periodic.border_candidates): every interval's configuration,
             # start, sensitivity and the absolute floor of its guards' event tolerances
@@ -1027,7 +1018,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_part, Jz, rec, suppress, d_base)
             if t > t_in and (not pattern or pattern[-1] != tuple(key)):
                 pattern.append(tuple(key))     # configurations with a dwell (not the passage of a cascade)
-            endpoint = getattr(ev, 'precise_z', None) if ev is not None else interval_state.precise_end
+            endpoint = ev.precise_z if ev is not None else interval_state.precise_end
             interval_state.precise_start = endpoint
             if endpoint is None:
                 run_state.increments += dz
@@ -1600,7 +1591,7 @@ def start_gates(ops, timing, triggers, x0, t0, gv0, n, N, state_names):
     None: a fresh start) or from gv0 (the bits of an earlier orbit, sequential states kept), the left-limit
     comparator levels and combinational outputs of left_limit_bits; its runs settle the edges at t0 from there"""
     z, gv, _, key = prepare_run_start(ops, x0, t0, t0, None, gv0, None, n, N, state_names)
-    sources = getattr(timing, 'sources', None)
+    sources = timing.sources
     if sources is not None:
         sources.anchor_into(z, t0, timing.tolerance)
     return left_limit_bits(timing.discrete, ops, triggers, key, z, gv, t0)[1]
@@ -1626,7 +1617,7 @@ def initialize_run_scales(scales, options, z, ops, n, nd, kinds, element_kinds, 
         scales.maximum = np.abs(z[:n]).copy()
     kinds_ = np.array(kinds) if n else np.zeros(0, dtype=str)
     scales.kind_masks = (kinds_ == 'C', kinds_ == 'L', (kinds_ == 'CQ') | (kinds_ == 'Dq'))
-    gcls = getattr(scales, 'generator_class', None)
+    gcls = scales.generator_class
     if (kinds_ == 'G').any() and gcls is not None:
         # generator states join the scale class of their consumer: V source -> V, I source -> A, carrier ->
         # signal (no stored energy: their energy weight is 0)
@@ -1664,7 +1655,7 @@ def check_edge_density(timing, options, t0, t1):
     lim = options.max_events_period * n_per_run if options.max_events_period else INF
     if options.max_events:
         lim = min(lim, options.max_events)
-    for (bit, P, off, high) in getattr(timing, 'clocks', ()):
+    for (bit, P, off, high) in timing.clocks:
         edges = 2.0 * (t1 - t0) / P
         if edges > lim:
             err_ = EventDensityError(
@@ -2113,8 +2104,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
         if precise_z is None:
             # the Lie fields of the crossing's stiff candidates on the pair state of the crossing (its binary64 value
             # is this state to its rounding)
-            field_z = getattr(ev, 'field_z', None)
-            key_new = ops.resolve(z, candidate) if field_z is None else ops.resolve(z, candidate, field_z=field_z)
+            key_new = ops.resolve(z, candidate, field_z=ev.field_z)
         else:
             roots = {a.ev_el[i] for i in idx if a.ev_kind[i] in (EV_DON, EV_DOFF)}
             contact_key = (a.key if len(idx) == 1 and idx[0] == ev.bracketed_guard and

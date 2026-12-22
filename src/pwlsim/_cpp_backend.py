@@ -361,7 +361,6 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
     # Strings
     desc.x_names_z = zbuf(net.x_names)
     desc.x_el_names_z = zbuf([e.name for e in net.x_el])
-    desc.u_names_z = zbuf(net.u_names)
     desc.out_names_z = zbuf(net.out_names)
     desc.sw_names_z = zbuf([e.name for e in net.sw_el])
     desc.d_names_z = zbuf([e.name for e in net.d_el])
@@ -1077,7 +1076,7 @@ def _make_cpp_result_cls():
                 # compose states.  Building them here for every configuration of the record put a second
                 # copy of the C++ propagators (322-379 MB on a hard-switched converter ladder) into the Python
                 # cache at the first res.pieces access (a turn-on energy evaluated from the pieces).
-                h_piece = cache.base_step(a) if hasattr(cache, 'base_step') else cache.propagate(a).h
+                h_piece = cache.base_step(a)
                 cls = _CppSlidingPiece if i in sliding_pieces else _FactoredPiece
                 pieces.append(cls(
                     laid, a.M, float(tas[i]), float(tbs[i]), zas[i], zbs[i],
@@ -1088,7 +1087,7 @@ def _make_cpp_result_cls():
                         # the rows from the exact stamps are solved when a piece of the configuration is first
                         # queried in pair arithmetic (kept with the configuration, _Alg.precise_flow)
                         precise_cache[laid] = functools.partial(
-                            a.precise_flow, self.net, cache if hasattr(cache, 'charge_algebraic') else None)
+                            a.precise_flow, self.net, cache)
                     pieces[-1].bind_precise(precise_cache[laid])
                     pieces[-1]._local_duration = durations[i]
                     # the pair start state (hi, lo) of the piece
@@ -1247,7 +1246,7 @@ class CppEngine:
             int(sim.levels),
             int(sim.chunk),
             int(sim.chunk_max),
-            float(min(sim.cache_mb, getattr(sim, 'cpp_cache_mb', sim.cache_mb))),
+            float(min(sim.cache_mb, sim.cpp_cache_mb)),
             float(sim.alg_mb),
             1 if sim.block_dynamics else 0,
             1 if sim.lazy_powers else 0,
@@ -1911,9 +1910,6 @@ class CppEngine:
         else:
             org_mode, org_s = 1, float(origin)
 
-        sm = getattr(sim.options, 'shooting_mode', 'newton')
-        sm_code = {'ptc': 1, 'picard': 2, 'transient': 3}.get(sm, 0)
-
         has_x0 = 0
         x0_ptr = c_dptr()
         if x0 is not None:
@@ -1956,8 +1952,7 @@ class CppEngine:
             symmetry_mode=sym_mode,
             origin_mode=org_mode,
             origin_s=org_s,
-            shooting_mode=sm_code,
-            diagnose_subharmonics=1 if getattr(sim.options, 'diagnose_subharmonics', True) else 0,
+            diagnose_subharmonics=1 if sim.options.diagnose_subharmonics else 0,
             t_max=0.0 if t_max is None else float(t_max),
             has_x0=has_x0,
             x0=x0_ptr,
@@ -1972,8 +1967,8 @@ class CppEngine:
             pend0_val=pv_a.ctypes.data_as(c_i32p) if npd else c_i32p(),
             num_suppress0=nsup,
             supp0_trig_idx=sup_a.ctypes.data_as(c_i32p) if nsup else c_i32p(),
-            start_settled=1 if getattr(sim.options, 'steady_start', 'direct') == 'settled' else 0,
-            n_settle=int(getattr(sim.options, 'n_settle', 25)),
+            start_settled=1 if sim.options.steady_start == 'settled' else 0,
+            n_settle=int(sim.options.n_settle),
             orbit_any=1 if orbit == 'any' else 0,
             route_evolve=1 if route == 'evolve' else 0,
         )

@@ -198,7 +198,7 @@ def physical_rows(net, algebraic):
     key = algebraic.key
     n, N = net.n, net.N
     matrix, rhs, replaced, (selector, direct) = net.physical_system(key, algebraic.cons_x is not None)
-    tail = getattr(net, 'G0_tail', None)
+    tail = net.G0_tail
     tail = np.zeros_like(matrix) if tail is None else np.array(tail, dtype=float)
     tail[net.sw_rows] = 0
     tail[replaced] = 0
@@ -479,7 +479,7 @@ def structural_error(net, algebraic, h, table, doublings):
     # per count k of moduli within the limit, the bound of that selection; the selections are nested in the step, so a
     # step whose count is stored takes its bound
     limit = EVENT_RELATIVE_TOLERANCE / (MACHINE_EPSILON * h)
-    cache = getattr(algebraic, 'slow_bounds', None)
+    cache = algebraic.slow_bounds
     if cache is None:
         cache = algebraic.slow_bounds = {'moduli': None, 'bound': {}}
     bound = None
@@ -517,7 +517,7 @@ def _has_voltage_loop(net, matrix):
     nn = net.nn
     rows = matrix[nn:]
     candidates = ~np.any(rows[:, nn:], axis=1)
-    tail = getattr(net, 'G0_tail', None)
+    tail = net.G0_tail
     if tail is not None:
         candidates &= ~np.any(tail[nn:], axis=1)
     parent = list(range(nn + 1))
@@ -602,7 +602,7 @@ def certified_solve(net, matrix, rhs, dr, dc):
     n = len(matrix)
     u = 2.0 ** -53
     rows, columns = np.asarray(dr, dtype=float)[:, None], np.asarray(dc, dtype=float)[None, :]
-    tail = getattr(net, 'G0_tail', None)
+    tail = net.G0_tail
     tail = np.zeros((n, n)) if tail is None else np.array(tail, dtype=float)
     tail[net.sw_rows] = 0.0
     a = _two_sum(np.asarray(matrix, dtype=float) * rows * columns, tail * rows * columns)

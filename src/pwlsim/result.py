@@ -313,14 +313,6 @@ class Result(object):
         return value
 
     # ------------------------------------------------------------------ exact integrals
-    def _cross(self, a, b):
-        ia, ib = self.observations.outputs[a], self.observations.outputs[b]
-        s = 0.0
-        for p in self.pieces:
-            Y = getattr(p, '_precise_outputs', self._algs[p.aid].Y)
-            s += quadratic_form(p, Y[ia], Y[ib])
-        return s
-
     def output_coefficients(self, expr):
         """Output row of an expression over the recorded outputs: (coefficients, constant), y = c . Y z + c0.
         The coefficients are a new array."""

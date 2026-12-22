@@ -18,8 +18,6 @@ namespace pwlsim {
 // ============================================================================
 inline constexpr double INF = std::numeric_limits<double>::infinity();
 inline constexpr double MACHINE_EPSILON = std::numeric_limits<double>::epsilon(); // 2.220446049250313e-16
-inline constexpr double TOL_EVENT_ABS = 1e-12;
-inline constexpr double TOL_EVENT_REL = 1e-9;
 inline constexpr double TAYLOR_NORM_LIMIT = 0.25;
 // the module settings that user code may assign on the Python package (pwlsim._RTOL_G = ...):
 // runtime values of the process, set by pwl_set_tunables before every call (python: constants.CORE_TUNABLES, in
@@ -118,10 +116,6 @@ struct Matrix {
         data.assign(static_cast<size_t>(r) * static_cast<size_t>(c), 0.0);
     }
 
-    void set_zero() {
-        std::fill(data.begin(), data.end(), 0.0);
-    }
-
     double* ptr() { return data.data(); }
     const double* ptr() const { return data.data(); }
     size_t size() const { return data.size(); }
@@ -159,17 +153,6 @@ struct Matrix {
         double m = 0.0;
         for (double s : col_sums) {
             if (s > m) m = s;
-        }
-        return m;
-    }
-
-    double norm_inf() const {
-        double m = 0.0;
-        for (int32_t i = 0; i < rows; ++i) {
-            const double* rp = row(i);
-            double rs = 0.0;
-            for (int32_t j = 0; j < cols; ++j) rs += std::abs(rp[j]);
-            if (rs > m) m = rs;
         }
         return m;
     }

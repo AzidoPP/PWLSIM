@@ -95,7 +95,7 @@ def shooting_scales(net, state_scales, period):
         elif k in kscale:
             fl = _SHOOT_FLOOR * float(sv[kscale[k]])
         else:
-            fl = _SHOOT_FLOOR * float(getattr(state_scales, 'signal', 0.0))     # class 'signal' ('B', 'H')
+            fl = _SHOOT_FLOOR * float(state_scales.signal)     # class 'signal' ('B', 'H')
         sc[sel] = np.maximum(xm[sel], max(fl, 1e-300))
     if sv is not None and sv[0] > 0:
         # an inductor current is resolved to the current that the rounding of the circuit
@@ -110,23 +110,6 @@ def shooting_scales(net, state_scales, period):
                 flL = np.where(lw > 0, 1e-6 * float(sv[0]) * period / lw, 0.0)
             sc[Lm] = np.maximum(sc[Lm], flL)
     return sc
-
-
-def finite_difference_map(net, period, propagate, x, key, o, sc, T=None, **kw):
-    """finite-difference monodromy; columns from the precise period increments 'dx'
-    (x(T) = x_start + dx), so that slow modes keep their precision"""
-    n = net.n
-    J = np.empty((n, n))
-    for j in range(n):
-        dxj = 1e-7 * sc[j]
-        xp = x.copy()
-        xp[j] += dxj
-        op = propagate(xp, 0.0, period if T is None else T, key, **kw)
-        if 'dx' in op and 'dx' in o:
-            J[:, j] = ((op['x_start'] - o['x_start']) + (op['dx'] - o['dx'])) / dxj
-        else:
-            J[:, j] = (op['x'] - o['x']) / dxj
-    return J
 
 
 def newton_correction(net, lookup, least_squares, J, F, key_start, delta=None, sc=None, conserved=None, products=0, drift_components=None):
@@ -1447,7 +1430,7 @@ def tracking_margins(net, a, z, n, time_tolerance):
     its position check x - u against the band of the instant (segments.departures): a start beyond the band slews"""
     from .segments import RATE
     out = []
-    for j, sb in enumerate(getattr(net, 'seg', None) or ()):
+    for j, sb in enumerate(net.seg):
         if sb.kind != RATE or a.key[net.moff + j] != 0:
             continue
         u = np.asarray(a.seg_u[j], float)
@@ -2440,7 +2423,7 @@ def iterate_driven_orbit(tracked, policy, shoot, outcomes, cnt, eng, net, n, eva
     try:
         o = evaluate(X, key, gv, pss, sp)
         X = o['X_start']
-        mode = policy.shooting_mode
+        mode = 'newton'
         g_retry = INF
         pic = []
         pic_best = INF

@@ -116,8 +116,6 @@ struct IntervalState {
     std::vector<double> bracket_lo;
     std::vector<double> bracket_hi;
     double left_rounding = 0.0;   // cons.rounding of the configuration a transition leaves (jump_allowance)
-    std::vector<double> event_cap;
-    bool has_event_cap = false;
     PairState precise_endpoint;
     std::vector<double> rounded_endpoint;
 };
@@ -160,10 +158,8 @@ struct IntegrateStats {
     int64_t n_runs = 0;
     int64_t n_events = 0;
     int64_t start_jumps = 0;
-    int64_t loop_jumps = 0;
     int64_t start_fire = 0;
     int64_t near_ideal = 0;
-    double loop_jump_max = 0.0;
     double drift_max = 0.0;
     double t_simulated = 0.0;
     InstantStats lcp;            // counters of the instantaneous solver

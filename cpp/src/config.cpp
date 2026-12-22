@@ -379,35 +379,6 @@ std::shared_ptr<const std::vector<Matrix>> Dyn::get_first_integrals(const Matrix
     return psi1_top;
 }
 
-std::shared_ptr<const std::vector<Matrix>> Dyn::get_integral_offsets(const Matrix& M) const {
-    std::lock_guard<std::mutex> lk(psi_mtx);
-    if (!pst_top) {
-        ensure_fine();
-        auto vec = std::make_shared<std::vector<Matrix>>(static_cast<size_t>(L + 1));
-        (*vec)[L] = pt_taylor_top(M, n, h * std::ldexp(1.0, -L));
-        project_top((*vec)[L], proj, n, 0.0, h * std::ldexp(1.0, -L));
-        const auto& bl = BlasLapack::instance();
-        for (int32_t j = L - 1; j >= 0; --j) {
-            double tj1 = h * std::ldexp(1.0, -(j + 1));
-            const Matrix& next_pt = (*vec)[j + 1];
-            const Matrix& next_E = E_top[j + 1];
-            Matrix cur(n, N);
-            if (n > 0 && N > 0) {
-                for (size_t i = 0; i < cur.size(); ++i) {
-                    cur.data[i] = 2.0 * next_pt.data[i] + tj1 * next_E.data[i];
-                }
-                bl.gemm(false, false, n, N, n, 1.0, next_E.ptr(), N, next_pt.ptr(), N, 1.0, cur.ptr(), N);
-            }
-            (*vec)[j] = std::move(cur);
-        }
-        pst_top = vec;
-        size_t add = 0;
-        for (const auto& m : *pst_top) add += m.nbytes();
-        charge(static_cast<int64_t>(add));
-    }
-    return pst_top;
-}
-
 int32_t Dyn::chunk_limit(double h_base, int32_t chunk, int32_t chunk_max) const noexcept {
     if (h >= 0.25 * h_base) return chunk;
     if (N <= 0) return chunk;
@@ -430,7 +401,6 @@ size_t Dyn::resident_bytes() const {
     {
         std::lock_guard<std::mutex> lk(psi_mtx);
         if (psi1_top) for (const auto& m : *psi1_top) nb += m.nbytes();
-        if (pst_top) for (const auto& m : *pst_top) nb += m.nbytes();
     }
     {
         std::lock_guard<std::mutex> lk(fine_mtx);
@@ -444,24 +414,6 @@ size_t Dyn::resident_bytes() const {
     {
         std::lock_guard<std::mutex> lk(doubled_mtx);
         for (const auto& m : doubled_levels) nb += m.nbytes();
-    }
-    return nb;
-}
-
-size_t Dyn::logical_bytes() const {
-    size_t nb = static_nbytes;
-    {
-        std::lock_guard<std::mutex> lk(p_mtx);
-        nb += static_cast<size_t>(power_width) * static_cast<size_t>(n) * static_cast<size_t>(N) * sizeof(double);
-    }
-    {
-        std::lock_guard<std::mutex> lk(psi_mtx);
-        if (psi1_top) for (const auto& m : *psi1_top) nb += m.nbytes();
-        if (pst_top) for (const auto& m : *pst_top) nb += m.nbytes();
-    }
-    {
-        std::lock_guard<std::mutex> lk(fine_mtx);
-        nb += fine_bytes;
     }
     return nb;
 }
@@ -577,7 +529,6 @@ ConfigurationCache::StatsSnapshot ConfigurationCache::stats_snapshot() const {
     s.active_bytes = active_bytes_;
     s.lu_bytes = lu_bytes_;
     s.structure_bytes = structure_bytes_;
-    s.singular_bytes = singular_bytes_;
     s.cache_mb = opts_.cache_mb;
     s.alg_mb = opts_.alg_mb;
     s.dyn_evicted = counters_.dyn_evicted.load(std::memory_order_relaxed);
@@ -597,19 +548,9 @@ void ConfigurationCache::clear_dyns() {
     active_bytes_ = 0;
 }
 
-std::vector<std::shared_ptr<const Alg>> ConfigurationCache::retain_configurations() const {
-    std::shared_lock<std::shared_mutex> lk(mtx_);
-    return configurations_;
-}
-
 size_t ConfigurationCache::config_count() const {
     std::shared_lock<std::shared_mutex> lk(mtx_);
     return configurations_.size();
-}
-
-size_t ConfigurationCache::alg_count() const {
-    std::shared_lock<std::shared_mutex> lk(mtx_);
-    return by_key_.size();
 }
 
 size_t ConfigurationCache::dyn_count() const {
@@ -627,7 +568,6 @@ FactorEntry& ConfigurationCache::get_or_build_lu_locked(const ConfigKey& fkey, c
     if (!ent.has_lu) {
         ent.lu = factorize_lu(G);
         ent.has_lu = true;
-        ent.lu_singular = !ent.lu.valid;
         if (ent.lu.valid) {
             ent.lu_bytes = ent.lu.colLU.size() * sizeof(double) +
                            ent.lu.ipiv.size() * sizeof(int64_t) +

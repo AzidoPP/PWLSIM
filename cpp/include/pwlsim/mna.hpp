@@ -27,7 +27,6 @@ struct KGroup {
     std::string name;
     std::vector<int32_t> x_indices;
     Matrix Lm;
-    Matrix Lm_inv;
     std::vector<double> lam; // ascending eigenvalues of Lm
     Matrix Q;                // eigenvectors (Lm = Q * diag(lam) * Q^T)
 };
@@ -40,8 +39,6 @@ struct CQElement {
     std::vector<double> q; // breakpoints, len K
     std::vector<double> C; // slopes d q / d v, len K - 1
 
-    double q_of_v(double vv) const;
-    double v_of_q(double qq) const;
     int32_t segment(double qq, int32_t prev = -1, double tol = 0.0) const;
     double energy(double qq) const;
 };
@@ -95,9 +92,7 @@ struct DiagElement {
 };
 
 struct ElementVIPair {
-    int32_t el_idx = -1;
     std::string el_name;
-    int32_t el_kind = 0;
     int32_t v_row = -1;
     int32_t i_row = -1;
 };
@@ -179,7 +174,6 @@ struct CompiledNet {
     // Names & diagnostics
     std::vector<std::string> x_names;
     std::vector<std::string> x_el_names;
-    std::vector<std::string> u_names;
     std::vector<double> u0;         // default source vector (m), u0[ic] = 1.0
     std::vector<uint8_t> u_is_V;    // length m
     std::vector<uint8_t> u_is_I;    // length m
@@ -228,7 +222,6 @@ struct FactorEntry {
     LUFactor lu;
     ReduceStruct red;
     bool has_lu = false;
-    bool lu_singular = false;
     bool has_red = false;
     size_t lu_bytes = 0;
     size_t struct_bytes = 0;

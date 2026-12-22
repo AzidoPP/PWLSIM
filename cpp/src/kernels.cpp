@@ -621,33 +621,6 @@ Matrix psi1_taylor_top(const Matrix& M, int32_t n_top, double tau, double tol) {
     return P;
 }
 
-Matrix pt_taylor_top(const Matrix& M, int32_t n_top, double tau, double tol) {
-    const auto& bl = BlasLapack::instance();
-    const int32_t N = M.rows;
-    Matrix acc(n_top, N, 0.0);
-    if (n_top == 0 || N == 0) return acc;
-
-    Matrix M_top(n_top, N);
-    std::memcpy(M_top.ptr(), M.ptr(), static_cast<size_t>(n_top) * N * sizeof(double));
-    Matrix term(n_top, N, 0.0);
-    for (int32_t i = 0; i < n_top; ++i) term(i, i) = tau;
-    Matrix next(n_top, N, 0.0);
-
-    for (int k = 1; k < 60; ++k) {
-        const double sc = tau / static_cast<double>(k + 1);
-        mul_top_xx(bl, n_top, N, sc, term.ptr(), N, M_top.ptr(), N, 0.0, next.ptr(), N);
-        term.data.swap(next.data);
-        double tmax = 0.0, amax = 0.0;
-        for (size_t i = 0; i < acc.size(); ++i) {
-            acc.data[i] += term.data[i];
-            tmax = std::max(tmax, std::abs(term.data[i]));
-            amax = std::max(amax, std::abs(acc.data[i]));
-        }
-        if (tmax <= tol * std::max(amax, 1e-300)) break;
-    }
-    return acc;
-}
-
 void project_top(Matrix& X, const ManifoldMap& map, int32_t n_top, double beta, double gamma) {
     if (!map.valid) return;
     const int32_t k = map.K.rows;
@@ -1239,94 +1212,6 @@ IncrementMoments increment_moments(const Matrix& flow, double duration, bool squ
     return out;
 }
 
-std::vector<qreal> refined_increment_mean_quad(const QMatrix& generator, double duration) {
-    const int32_t n = generator.rows;
-    const int32_t n_dyn = std::max(0, n - 2);
-    // Compute 1-norm in double to match Python's depth choice
-    double norm1 = 0.0;
-    for (int32_t j = 0; j < n; ++j) {
-        double cs = 0.0;
-        for (int32_t i = 0; i < n_dyn; ++i) cs += std::abs(static_cast<double>(generator(i, j)));
-        norm1 = std::max(norm1, cs);
-    }
-    int32_t depth = 0;
-    double arg = std::max(1.0, 4.0 * norm1 * duration);
-    if (arg > 1.0) depth = std::max<int32_t>(0, static_cast<int32_t>(std::ceil(std::log2(arg))));
-
-    // scale = duration * 2^-depth in qreal
-    qreal qdur = static_cast<qreal>(duration);
-    qreal qscale = qdur;
-    for (int32_t d = 0; d < depth; ++d) qscale *= qreal(0.5);
-
-    QMatrix x(n_dyn, n, qreal(0));
-    for (int32_t i = 0; i < n_dyn; ++i) {
-        for (int32_t j = 0; j < n; ++j) x(i, j) = generator(i, j) * qscale;
-    }
-
-    QMatrix step = x;
-    QMatrix term = x;
-    QMatrix next(n_dyn, n, qreal(0));
-    std::vector<qreal> mean(n, qreal(0));
-    for (int32_t i = 0; i < n_dyn; ++i) {
-        mean[i] = qreal(0.5) * (x(i, n - 2) + x(i, n - 1));
-    }
-    if (n >= 2) {
-        mean[n - 2] = qreal(1);
-        mean[n - 1] = qreal(1);
-    }
-
-    auto qmul_top = [&](const QMatrix& A, const QMatrix& B, QMatrix& C) {
-        for (int32_t i = 0; i < n_dyn; ++i) {
-            qreal* cp = C.row(i);
-            std::fill_n(cp, n, qreal(0));
-            const qreal* ap = A.row(i);
-            // Bottom 2 rows of B are 0
-            for (int32_t p = 0; p < n_dyn; ++p) {
-                qreal av = ap[p];
-                if (av == qreal(0)) continue;
-                const qreal* bp = B.row(p);
-                for (int32_t j = 0; j < n; ++j) cp[j] += av * bp[j];
-            }
-        }
-    };
-
-    for (int k = 2; k < 25; ++k) {
-        qmul_top(term, x, next);
-        const qreal inv_k = qreal(1) / static_cast<qreal>(k);
-        const qreal inv_kp1 = qreal(1) / static_cast<qreal>(k + 1);
-        for (int32_t i = 0; i < n_dyn; ++i) {
-            qreal* tp = term.row(i);
-            qreal* sp = step.row(i);
-            const qreal* np = next.row(i);
-            for (int32_t j = 0; j < n; ++j) {
-                qreal tv = np[j] * inv_k;
-                tp[j] = tv;
-                sp[j] += tv;
-            }
-            mean[i] += (tp[n - 2] + tp[n - 1]) * inv_kp1;
-        }
-    }
-
-    std::vector<qreal> dm(n_dyn);
-    for (int32_t d = 0; d < depth; ++d) {
-        for (int32_t i = 0; i < n_dyn; ++i) {
-            const qreal* sp = step.row(i);
-            qreal acc = qreal(0);
-            for (int32_t j = 0; j < n; ++j) acc += sp[j] * mean[j];
-            dm[i] = qreal(0.5) * acc;
-        }
-        for (int32_t i = 0; i < n_dyn; ++i) mean[i] += dm[i];
-
-        qmul_top(step, step, next);
-        for (int32_t i = 0; i < n_dyn; ++i) {
-            qreal* sp = step.row(i);
-            const qreal* np = next.row(i);
-            for (int32_t j = 0; j < n; ++j) sp[j] = qreal(2) * sp[j] + np[j];
-        }
-    }
-    return mean;
-}
-
 namespace {
 inline DD dd_of(qreal q) noexcept {
     const double hi = static_cast<double>(q);
@@ -1344,10 +1229,9 @@ inline DD dd_recip(double k) noexcept {
 inline void dd_fma_acc(DD& c, DD a, DD b) noexcept { c = dd_add(c, dd_mul(a, b)); }
 }  // namespace
 
-// Same algorithm as refined_increment_mean_quad (Taylor series of the scaled generator, depth doublings), carried
-// in double-double (106-bit significand, hardware FMA) instead of software __float128 (113 bits): ~10x faster.
-// The result feeds a double; its error stays at the 1e-31 level relative to the terms (the quad version 1e-34),
-// far below what reaches the rounded value.
+// The Taylor series of the scaled generator and depth doublings, carried in double-double (106-bit significand,
+// hardware FMA).  The result feeds a double; its error stays at the 1e-31 level relative to the terms, far below what
+// reaches the rounded value.
 std::vector<qreal> refined_increment_mean(const QMatrix& generator, double duration) {
     const int32_t n = generator.rows;
     const int32_t n_dyn = std::max(0, n - 2);

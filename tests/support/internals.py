@@ -12,17 +12,18 @@ def scales(sim):
 
 def state_maximum(sim):
     """running maximum of each state's magnitude"""
-    return np.asarray(sim._xmax, float)
+    return np.asarray(sim.scales.maximum, float)
 
 
 def set_state_scales(sim, z):
     """the scales of a simulator that has seen the augmented state z = [x; u] and nothing else"""
     net = sim.net
     kinds = np.array(net.x_kind)
-    sim._xmax = np.abs(z[:net.n]).copy()
-    sim._kind_masks = (kinds == 'C', kinds == 'L', (kinds == 'CQ') | (kinds == 'Dq'))
-    sim._uV = np.array([net.el_kind.get(name) == 'V' for name in net.u_names])
-    sim._uI = np.array([net.el_kind.get(name) == 'I' for name in net.u_names])
+    scales = sim.scales
+    scales.maximum = np.abs(z[:net.n]).copy()
+    scales.kind_masks = (kinds == 'C', kinds == 'L', (kinds == 'CQ') | (kinds == 'Dq'))
+    scales.voltage_sources = np.array([net.el_kind.get(name) == 'V' for name in net.u_names])
+    scales.current_sources = np.array([net.el_kind.get(name) == 'I' for name in net.u_names])
     sim._update_scales(z)
 
 

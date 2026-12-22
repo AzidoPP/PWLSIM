@@ -3445,10 +3445,7 @@ PeriodicOutput solve_driven_orbit(
     o = ctx.evaluate(X, has_k, key, gv, pss, sp);
     X = o.X_start;
 
-    // initial mode (Simulator._ss_mode0): 0 newton, 1 ptc, 2 picard, 3 transient (plain periods first)
-    std::string mode = (popts.shooting_mode == 1) ? "ptc"
-                     : (popts.shooting_mode == 2) ? "picard"
-                     : (popts.shooting_mode == 3) ? "transient" : "newton";
+    std::string mode = "newton";
     double g_retry = INF;
     std::vector<std::pair<std::vector<double>, std::vector<double>>> pic;
     double pic_best = INF;

@@ -48,7 +48,6 @@ struct PeriodicOptions {
     int32_t symmetry_mode = 0;  // 0=False, 1=True, 2='fallback'
     int32_t origin_mode = 0;    // 0='auto', 1=fixed s, 2=('auto', s)
     double origin_s = 0.0;
-    int32_t shooting_mode = 0;  // 0='newton', 1='ptc', 2='picard', 3='transient'
     bool diagnose_subharmonics = true;
     double t_max = 0.0;         // for autonomous (<= 0 means default 10 * period)
     bool settle = false;        // Newton from a settled switching pattern (python: Simulator.steady_start)
