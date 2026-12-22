@@ -320,6 +320,22 @@ def part_a():
                (sl[2] == "0" or ("V(%s)" % sl[2]) in prl), " ".join(prl))
     check_true("print list = v(o) + the AC-source nodes", len(prl) == 1 + 1 + (sl[2] != "0") + 1, " ".join(prl))
 
+    print("A12 one POP trigger: PhaseShift beside scheduled or constant gates")
+    extra = psfb()
+    extra.SW("Qx", "o", "x", ron=0.1, roff=1e8, gate="gx")
+    extra.R("Rx", "x", "0", 100.0)
+    ps = SB.PhaseShift(TB, 0.4)
+    for what, ckt_, gates_ in (("the modulator alone", psfb(), {}), ("a scheduled gate", extra, {"gx": [(0.0, 0.5 * TB)]}),
+                               ("a constant gate", extra, {"gx": 1}), ("an unscheduled gate", extra, {})):
+        d = SB.export(ckt_, TB, gates_, "pop", modulator=ps)
+        first = [q.split()[0] for q in d.text.splitlines() if q.split()]
+        refs = [n for n in first if n.startswith("VPOPREF")]
+        trigs = [n for n in first if n.startswith("!DPOPTRIG")]
+        check_true("%s: one POPREF source and one trigger, the .POP gate" % what,
+                   len(refs) == 1 and trigs == [d.trigger], "%s %s %s" % (refs, trigs, d.trigger))
+    d = SB.export(extra, TB, {"gx": 1}, "tran", modulator=ps, tran=dict(t_stop=2 * TB))
+    check_true("a transient deck has no POP trigger", "POPTRIG" not in d.text and "POPREF" not in d.text)
+
 
 # ------------------------------------------------------------------------------------------------- part B
 def part_b():

@@ -182,7 +182,7 @@ simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None, t_s
 - `diode_vpwlr`: VPWLR two-segment model of pwlsim's diode: off `i = v / r_off`, on `i = (v - v_F) / r_on`.
 - `consistent_start`: pwlsim's projected start state (`Result.x0` of a 1e-9 T transient) of `x0`; `export`, `cross_check`, `step_compare` and `consistent_start` build their `Simulator` with `precision` (else that of the `sim` given, else `PWLSIM_PRECISION`, else `InputError`).
 - `schedule_intervals`: `{gate: 'const0' | 'const1' | [(t_on, width), ...]}` with pwlsim's own reading of the schedule (intervals modulo T, edges within 1e-12 T snapped together).
-- `Modulator`: base class: `emit(b, ac, step)` -> `dict(gates={gate: node}, trigger, t_trig, ctrl, period=T, notes)`.
+- `Modulator`: base class: `emit(b, ac, step)` -> `dict(gates={gate: node}, trigger, t_trig, ctrl, period=T, notes)`; the deck's one POP trigger is `trigger` (a comparator of the modulator) or a comparator on the 0/5 V node `trigger_node`, and a clock of its own when fixed-time gates run beside the modulator (not beside a `VCO`).
 - `export`: pwlsim circuit + gate schedule (or modulator) -> `Deck`; `V` / `I` sources are written as DC values: a time-varying source, a block, a carrier or a discrete element of the circuit raises `ExportError` naming it.
 - `read_table`: SIMPLIS text table (.t2 transient / POP, .f2 AC) -> `dict(kind, names, data (npts x nvars+1), header)`.
 - `read_init`: 'State of Exit' file (.init) -> `{'V(C1)': float, 'I(L1)': float, 'S1': 'OPEN', '!RD1': 1, ...}` (17 digits).

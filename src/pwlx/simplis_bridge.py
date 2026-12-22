@@ -787,13 +787,7 @@ def _emit_clock_trigger(b, T, t_trig, edges=()):
     nclk = b.auxiliary("~popclk", alias="pop_clk")
     b.add(b.dev("V", "POPCLK"), nclk, 0, "PUL", "V1=0", "V2=" + fnum(LOGIC_V), "FREQ=" + fnum(1.0 / T),
           "DRATIO=" + fnum(dr), "DELAY=" + fnum(t_trig), "OFF_UNTIL_DELAY=NO")
-    nref = b.auxiliary("~popref")
-    b.add(b.dev("V", "POPREF"), nref, 0, "DC", fnum(0.5 * LOGIC_V))
-    ntr = b.auxiliary("~poptrig", alias="pop_trig")
-    mc = _comp_model(b, 0.2 * LOGIC_V, hint="POPTRIG")
-    name = b.dev("!D", "POPTRIG")
-    b.add(name, ntr, 0, nclk, nref, mc, "IC=0")
-    return name
+    return _emit_trigger_on(b, nclk)
 
 
 # =============================================================================================================
@@ -849,7 +843,8 @@ def _dead_time(b, q, dead, name, lm):
 
 class Modulator(object):
     """base class: emit(b, ac, step) -> dict(gates={gate: node}, trigger=(device or None), t_trig, ctrl={...},
-    period=T, notes=[...])"""
+    period=T, notes=[...]).  The POP trigger comes from at most one of trigger, a comparator of the modulator, and
+    trigger_node, a 0/5 V node that rises at t_trig"""
     T = None
 
     def gates(self):
@@ -965,25 +960,22 @@ class PhaseShift(Modulator):
         a_hi, a_lo = _dead_time(b, qa, self.dead, "psA", lm)
         b_hi, b_lo = _dead_time(b, qb, self.dead, "psB", lm)
         g = dict(zip(self.names, (a_hi, a_lo, b_hi, b_lo)))
-        trig = _emit_trigger_on(b, qa, "PSA")
         if self.hyst_comp:
             note = ("PhaseShift: leg-B edges by ramp comparators, hysteresis %g V compensated by the ramp offset %g V "
                     "(edges at their nominal levels)" % (self.hyst, v1))
         else:
             note = ("PhaseShift: leg-B edges by ramp comparators, hysteresis %g V -> edge offset %g T"
                     % (self.hyst, 0.5 * self.hyst))
-        return dict(gates=g, trigger=trig, t_trig=0.0,
+        return dict(gates=g, trigger=None, trigger_node=qa, t_trig=0.0,
                     ctrl={self.ctrl: dict(node=nc, dc=self.phi, source=src, gain=1.0, unit="1",
                                           variable="phi (fraction of T/2)")},
                     notes=[note])
 
 
-def _emit_trigger_on(b, node, hint):
-    """POP trigger comparator on an existing 0/5 V node (rising edge)"""
+def _emit_trigger_on(b, node):
+    """the deck's POP trigger: a comparator on the 0/5 V node (rising edge); returns its device name"""
     nref = b.auxiliary("~popref")
-    if not getattr(b, "_popref_done", False):
-        b.add(b.dev("V", "POPREF"), nref, 0, "DC", fnum(0.5 * LOGIC_V))
-        b._popref_done = True
+    b.add(b.dev("V", "POPREF"), nref, 0, "DC", fnum(0.5 * LOGIC_V))
     ntr = b.auxiliary("~poptrig", alias="pop_trig")
     name = b.dev("!D", "POPTRIG")
     b.add(name, ntr, 0, node, nref, _comp_model(b, 0.2 * LOGIC_V, hint="POPTRIG"), "IC=0")
@@ -1333,8 +1325,11 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
     # POP trigger
     trigger, tt = None, None
     if do_pop:
-        if mod_out is not None and mod_out.get("trigger") and (isinstance(modulator, VCO) or not rest):
-            trigger, tt = mod_out["trigger"], mod_out["t_trig"]
+        # the modulator's own edge unless fixed-time gates run beside it (a VCO has no other period to lock to)
+        own = (mod_out or {}) if isinstance(modulator, VCO) or not rest else {}
+        if own.get("trigger") or own.get("trigger_node") is not None:
+            trigger = own.get("trigger") or _emit_trigger_on(b, own["trigger_node"])
+            tt = own["t_trig"]
         else:
             trigger = _emit_clock_trigger(b, T, t_trig, sched_edges)
             tt = float(t_trig) % T
