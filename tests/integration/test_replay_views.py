@@ -1,16 +1,10 @@
-"""Public replay / restart views return the private values: thin wrappers byte for byte, replays on two fresh
-simulators within bars.TOOL_RESOLUTION of each value's scale (tests/support/bars.py), discrete data exact.
+"""Public replay / restart views: schedule, pending actions, suppressed guards and event labels against the declared
+circuit, a replay against the recorded run and the periodic orbit, reduction_blocks against the null spaces of the
+matrix it describes; every returned container is the caller's own and unknown names are refused.
 
     python -B -m tests.integration.test_replay_views
-
-Simulator.replay = _run, pending_actions = _pend_list, suppressed_guards = _supp_ids, consistent_key = _resolve,
-event_label = (_EV_NAMES[kind], _ev_elname), source_vector = _u, gate_edges = _edge_list, gate_edges_at =
-_edges_at; package root reduction_blocks = _reduce_struct. Replays are compared on two fresh simulators (one per
-spelling) so that cache warmth cannot hide a difference; returned containers must be the caller's own.
 """
 import os
-import sys
-from pathlib import Path
 
 for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
     os.environ[key] = '1'
@@ -19,29 +13,6 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 from tests.support import bars  # noqa: E402
 from tests.support.circuits import greinacher  # noqa: E402
-
-
-def same(a, b, exact=True):
-    """Recursive equality of run dictionaries, lists, tuples, sets and arrays.  exact: byte equality, for a public
-    spelling that returns the private function's own value (one call, the same operations).  exact=False: two runs
-    on two fresh simulators, floating-point values within bars.TOOL_RESOLUTION of their own scale
-    (tests/support/bars.py); keys, counts, labels and other discrete data stay exact."""
-    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
-        a, b = np.asarray(a), np.asarray(b)
-        if a.dtype != b.dtype or a.shape != b.shape:
-            return False
-        if exact or a.dtype.kind not in 'fc':
-            return a.tobytes() == b.tobytes()
-        if a.dtype.kind == 'c':
-            return bars.agree(np.abs(a - b), np.zeros(a.shape), bars.scale_of(np.abs(a), np.abs(b)))
-        return bars.agree(a, b)
-    if isinstance(a, dict):
-        return isinstance(b, dict) and a.keys() == b.keys() and all(same(a[k], b[k], exact) for k in a)
-    if isinstance(a, (list, tuple)):
-        return type(a) is type(b) and len(a) == len(b) and all(same(x, y, exact) for x, y in zip(a, b))
-    if isinstance(a, float) and isinstance(b, float):
-        return np.float64(a).tobytes() == np.float64(b).tobytes() if exact else bars.agree(a, b)
-    return type(a) is type(b) and a == b
 
 
 def oscillator(delay=2e-4):
@@ -69,112 +40,233 @@ def driven():
     return P.Simulator(circuit, t, gates, chunk=8, steps=80)
 
 
-def main():
-    checks = 0
-    # source vector: same bytes, a new array each call
-    sim = driven()
-    u = sim.source_vector()
-    assert same(u, sim._u()) and u is not sim.source_vector()
-    u[:] = -7.
-    assert same(sim.source_vector(), sim._u())
-    checks += 2
+def three_gates():
+    """period 1 s: g1 on in (1/4, 1/2), g2 in (1/2, 3/4), g3 from 3/4 to the period's end"""
+    c = P.Circuit()
+    c.V('V', 'a', 0, 1.)
+    for k in (1, 2, 3):
+        c.SW('S%d' % k, 'a', 'b%d' % k, 1., 1e6, gate='g%d' % k)
+        c.R('R%d' % k, 'b%d' % k, 0, 1.)
+    return P.Simulator(c, 1.0, {'g1': [(.25, .5)], 'g2': [(.5, .75)], 'g3': [(.75, 1.0)]})
 
-    # schedule views at the period wrap, at edges and between edges; inner lists are the caller's own
-    T = sim.T
-    for t0, t1 in ((0., T), (-.5 * T, 2.5 * T), (.1 * T, .1 * T), (.3 * T, 3. * T)):
-        public, private = sim.gate_edges(t0, t1), sim._edge_list(t0, t1)
-        assert same(public, private), (t0, t1)
-        ids = [id(changes) for _, changes in public]
-        assert len(set(ids)) == len(ids)
-        checks += 2
-    times = sorted({t for t, _ in sim._edge_list(-T, 2 * T)} | {0., T, .37 * T, 1.37 * T})
-    for t in times:
-        assert same(sim.gate_edges_at(t), sim._edges_at(t)), t
-        checks += 1
-    assert any(sim.gate_edges_at(t) for t in times)
 
-    # pending actions / suppressed guards
-    osc = oscillator()
-    names = osc.net.gate_names
-    for pending in ([], None, [(3e-4, 'g', 1), (1e-4, 0, 0)], [(2e-4, names[0], 1.)]):
-        assert same(osc.pending_actions(pending), osc._pend_list(pending)), pending
-        checks += 1
-    for bad in ([(1e-4, 'nope', 1)],):
-        for call in (osc.pending_actions, osc._pend_list):
-            try:
-                call(bad)
-            except P.InputError:
-                checks += 1
-            else:
-                raise AssertionError('unknown gate accepted')
-    for names_ in ((), None, ('low',), ['high', 'low'], [(P.EV_TRIG, 0, 1)]):
-        a, b = osc.suppressed_guards(names_), osc._supp_ids(names_)
-        assert a == b and type(a) is type(b) is frozenset, names_
-        checks += 1
-
-    # replay = _run on two fresh simulators: driven (Jacobian) and autonomous section with pending + suppressed
-    def driven_run(s, public):
-        x0 = s._x_from(None)
-        call = s.replay if public else s._run
-        return call(x0, 0., 2 * s.T, None, jac=True)
-    assert same(driven_run(driven(), True), driven_run(driven(), False), exact=False)
-    checks += 1
-    runs = []
-    for public in (True, False):
-        s = oscillator()
-        orbit = autonomous_orbit(s)
-        info = orbit.info
-        gv = [info["gv0"][name] for name in s.net.gate_names]
-        pend = (s.pending_actions if public else s._pend_list)(info["pending"])
-        supp = (s.suppressed_guards if public else s._supp_ids)(info["suppress"])
-        index = [tr.name for tr in s.triggers].index("low")
-        call = s.replay if public else s._run
-        run = call(orbit.x0, 0.0, 1.25 * orbit.span, orbit.key_start, jac=True, gv0=gv, pending0=pend,
-                   suppress0=supp, section=index, nsec=info["nper"])
-        assert run["section_hit"] is not None and run["pending"]
-        runs.append((run, orbit))
-    assert same(runs[0][0], runs[1][0], exact=False)
-    checks += 1
-
-    # event labels = the recorded ones; consistent_key = _resolve; reduction_blocks = _reduce_struct
-    s = oscillator()
-    orbit = autonomous_orbit(s)
-    for piece in orbit.pieces:
-        alg = orbit.piece_configuration(piece)
-        for kind, element, sign in alg.ev_id:
-            assert s.event_label(kind, element) == (P._EV_NAMES[kind], s._ev_elname(kind, element))
-            checks += 1
-        assert s.consistent_key(piece.za, alg.key) == s._resolve(piece.za, alg.key)
-        checks += 1
-    recorded = {tuple(label) for e in orbit.events for label in e["triggered"]}
-    labels = {s.event_label(k, e) for p in orbit.pieces for k, e, _ in orbit.piece_configuration(p).ev_id}
-    assert recorded and recorded <= labels, (recorded, labels)
-    checks += 1
-    d = driven()
-    for sim_, result in ((d, d.transient(d.T, nsamp=20)), (s, orbit)):
-        net = sim_.net
-        for full in {result.piece_configuration(p).key for p in result.pieces}:
-            # as the small-signal adapter builds G for a key (switch / diode rows from the templates)
-            key = tuple(full[:net.nsw + net.nd])
-            g = net.G0.copy()
-            if key:
-                g[net.sw_rows] = net.sw_tpl[np.arange(len(key)), np.asarray(key)]
-            a, b = P.reduction_blocks(net, g, full), P._reduce_struct(net, g, full)
-            assert same(a, b)
-            checks += 1
-    # a configuration with a capacitor loop has blocks; the public call returns them unchanged
+def capacitor_loop():
     c = P.Circuit()
     c.V('V', 'a', 0, 1.)
     c.R('R', 'a', 'b', 1.)
     c.C('C1', 'b', 0, 1e-6)
     c.C('C2', 'b', 0, 2e-6)
-    loop = P.Simulator(c, 1e-3, {})
-    net = loop.net
-    key = tuple(loop.transient(loop.T, nsamp=4).final_key)
-    a, b = P.reduction_blocks(net, net.G0.copy(), key), P._reduce_struct(net, net.G0.copy(), key)
-    assert a and same(a, b), a
-    checks += 1
-    print(f'PASS public replay views: {checks} checks against the private values')
+    return P.Simulator(c, 1e-3, {})
+
+
+def inductor_cut():
+    c = P.Circuit()
+    c.V('V', 'a', 0, 1.)
+    c.R('R', 'a', 'b', 1.)
+    c.L('L1', 'b', 'm', 1e-3)
+    c.L('L2', 'm', 0, 2e-3)
+    return P.Simulator(c, 1e-3, {})
+
+
+def loop_and_cut():
+    c = P.Circuit()
+    c.V('V', 'a', 0, 1.)
+    c.R('R', 'a', 'b', 1.)
+    c.L('L1', 'b', 'm', 1e-3)
+    c.L('L2', 'm', 'o', 2e-3)
+    c.C('C1', 'o', 0, 1e-6)
+    c.C('C2', 'o', 0, 2e-6)
+    return P.Simulator(c, 1e-3, {})
+
+
+def refused(call):
+    try:
+        call()
+    except P.InputError:
+        return True
+    return False
+
+
+def check_source_vector():
+    sim = driven()
+    net = sim.net
+    u = sim.source_vector()
+    result = sim.transient(sim.T, nsamp=20)
+    # the u a run starts with is the input part of its augmented state
+    assert np.array_equal(u, result.pieces[0].za[len(sim.state_names):])
+    assert len(u) == len(net.u_names) and u[net.ui['Vin']] == greinacher()[3]['Vin'] and u[net.ic] == 1.
+    kept = u.copy()
+    u[:] = -7.
+    assert np.array_equal(sim.source_vector(), kept)
+    return 3
+
+
+def check_gate_edges():
+    sim = three_gates()
+    g1, g2, g3 = (sim.net.gate_names.index(g) for g in ('g1', 'g2', 'g3'))
+    at = {.25: [(g1, 1)], .5: [(g1, 0), (g2, 1)], .75: [(g2, 0), (g3, 1)], 0.: [(g3, 0)]}
+
+    def plain(changes):
+        return sorted((int(g), int(v)) for g, v in changes)
+    checks = 0
+    for t0, t1 in ((0., 1.), (-.5, 2.5), (.1, .1), (.3, 3.)):
+        want = [(k + ph, sorted(at[ph])) for k in range(-1, 4) for ph in (0., .25, .5, .75) if t0 < k + ph < t1]
+        got = sim.gate_edges(t0, t1)
+        assert [(t, plain(changes)) for t, changes in got] == want, (t0, t1, got)
+        assert len({id(changes) for _, changes in got}) == len(got)
+        for _, changes in got:
+            changes.append(None)
+        got.append(None)
+        assert [(t, plain(changes)) for t, changes in sim.gate_edges(t0, t1)] == want, (t0, t1)
+        checks += 3
+    for t in (0., .25, .37, .5, .75, 1., 1.37, 3.25):
+        want = sorted(at.get(t % 1.0, []))
+        got = sim.gate_edges_at(t)
+        assert plain(got) == want, (t, got)
+        got.append(None)
+        assert plain(sim.gate_edges_at(t)) == want, t
+        checks += 2
+    return checks
+
+
+def check_pending_and_suppressed():
+    sim = oscillator()
+    g = sim.net.gate_names.index('g')
+    checks = 0
+    for given, want in (([], []), (None, []), ([(3e-4, 'g', 1), (1e-4, g, 0)], [(1e-4, g, 0), (3e-4, g, 1)]),
+                        ([(2e-4, 'g', 1.)], [(2e-4, g, 1)])):
+        got = sim.pending_actions(given)
+        assert got == want and got is not given, (given, got)
+        assert all(type(t) is float and type(i) is int and type(v) is int for t, i, v in got)
+        got.append(None)
+        assert sim.pending_actions(given) == want
+        checks += 3
+    assert refused(lambda: sim.pending_actions([(1e-4, 'nope', 1)]))
+    index = [tr.name for tr in sim.triggers].index
+    low, high = (P.EV_TRIG, index('low'), -1), (P.EV_TRIG, index('high'), 1)     # the directions declared
+    for given, want in (((), ()), (None, ()), (('low',), (low,)), (['high', 'low'], (high, low)),
+                        ([(P.EV_TRIG, 0, 1)], ((P.EV_TRIG, 0, 1),))):
+        got = sim.suppressed_guards(given)
+        assert type(got) is frozenset and got == frozenset(want), (given, got)
+        checks += 1
+    assert refused(lambda: sim.suppressed_guards(('nope',)))
+    return checks + 2
+
+
+def check_replay_of_run():
+    """a replay is the engine's continuation: it ends where the recorded run ends, and its Jacobian is the derivative
+    of its end state"""
+    recorded = driven()
+    result = recorded.transient(2 * recorded.T, nsamp=20)
+    sim = driven()
+    x0 = np.array(result.x0, float)
+    run = sim.replay(x0, 0., 2 * sim.T, None, jac=True)
+    bars.assert_agree(run['x'], result.x1, 'end state')
+    assert tuple(run['key']) == tuple(result.final_key) and run['t'] == result.t1
+    bars.assert_agree(run['dx'], np.asarray(run['x']) - np.asarray(run['x_start']), 'increment',
+                      scale=bars.scale_of(run['x']))
+    assert not run['jac_bad']
+    direction = 1e-6 * np.maximum(np.abs(x0), 1.)
+    plus, minus = (driven().replay(x0 + s * direction, 0., 2 * sim.T, None)['x'] for s in (1., -1.))
+    derivative = (np.asarray(plus) - np.asarray(minus)) / 2.
+    bars.assert_agree(run['Jz'][:len(x0), :len(x0)] @ direction, derivative, 'Jacobian', rel=1e-5)
+    kept = np.array(run['x'])
+    run['x'][:] = -7.
+    again = sim.replay(x0, 0., 2 * sim.T, None)
+    assert again is not run
+    bars.assert_agree(again['x'], kept, 'second replay')
+    return 6
+
+
+def check_replay_of_orbit():
+    """from the orbit's start with its pending actions and suppressed guards to the next crossing of the section: one
+    period, back at the start"""
+    sim = oscillator()
+    orbit = autonomous_orbit(sim)
+    info = orbit.info
+    gv = [info["gv0"][name] for name in sim.net.gate_names]
+    pend = sim.pending_actions(info["pending"])
+    index = [tr.name for tr in sim.triggers].index("low")
+    run = sim.replay(orbit.x0, 0.0, 1.25 * orbit.span, orbit.key_start, jac=True, gv0=gv, pending0=pend,
+                     suppress0=sim.suppressed_guards(info["suppress"]), section=index, nsec=info["nper"])
+    assert run['section_hit'] is not None and run['pending']
+    bars.assert_agree(run['t'], orbit.span, 'period')
+    bars.assert_agree(run['x'], orbit.x0, 'closure')
+    assert [(g, v) for _, g, v, _ in run['pending']] == [(g, v) for _, g, v in pend]
+    bars.assert_agree([t - run['t'] for t, _, _, _ in run['pending']], [t for t, _, _ in pend], 'pending times',
+                      scale=orbit.span)
+    return 5, sim, orbit
+
+
+def check_labels_and_keys(sim, orbit):
+    """event labels name the declared trigger / diode; consistent_key returns the recorded configuration inside a
+    piece, from that key and from the key with every diode changed"""
+    checks = 0
+    for k, trigger in enumerate(sim.triggers):
+        assert sim.event_label(P.EV_TRIG, k) == ('trigger', trigger.name)
+        checks += 1
+    recorded = {tuple(label) for e in orbit.events for label in e["triggered"]}
+    labels = {sim.event_label(k, e) for p in orbit.pieces for k, e, _ in orbit.piece_configuration(p).ev_id}
+    assert recorded and recorded <= labels, (recorded, labels)
+    d = driven()
+    net = d.net
+    for j, diode in enumerate(net.d_el):
+        assert d.event_label(P.EV_DON, j) == ('diode on', diode.name)
+        checks += 1
+    result = d.transient(d.T, nsamp=20)
+    for sim_, res in ((sim, orbit), (d, result)):
+        nsw, nd = sim_.net.nsw, sim_.net.nd
+        for piece in res.pieces:
+            key = res.piece_configuration(piece).key
+            z = res.state_at(piece, .5 * (piece.tb - piece.ta))
+            assert sim_.consistent_key(z, key) == key, (piece.ta, key)
+            other = tuple(1 - v if nsw <= i < nsw + nd else v for i, v in enumerate(key))
+            assert sim_.consistent_key(z, other) == key, (piece.ta, key, other)
+            checks += 2
+    return checks + 1
+
+
+def check_blocks(sim, key, kinds):
+    """blocks of the configuration's matrix G: left null vectors and free directions that span its null spaces"""
+    net = sim.net
+    # as the small-signal adapter builds G for a key (switch / diode rows from the templates)
+    switching = tuple(key[:net.nsw + net.nd])
+    g = net.G0.copy()
+    if switching:
+        g[net.sw_rows] = net.sw_tpl[np.arange(len(switching)), np.asarray(switching)]
+    blocks = P.reduction_blocks(net, g, key)
+    assert tuple(sorted(b[0] for b in blocks)) == kinds, (blocks, kinds)
+    # rows and columns scaled to unit maximum, so that the rank does not depend on the units
+    largest = np.abs(g).max(axis=1, keepdims=True)
+    scaled = g / np.where(largest > 0., largest, 1.)
+    largest = np.abs(scaled).max(axis=0, keepdims=True)
+    scaled = scaled / np.where(largest > 0., largest, 1.)
+    assert sum(b[3].shape[1] for b in blocks) == len(g) - np.linalg.matrix_rank(scaled)
+    checks = 2
+    for _, rows, basis, full, free, pivots, _ in blocks:
+        count = full.shape[1]
+        assert np.all(np.abs(full.T @ g) <= 1e-12 * (np.abs(full).T @ np.abs(g)))
+        assert np.all(np.abs(g @ free) <= 1e-12 * (np.abs(g) @ np.abs(free)))
+        assert np.linalg.matrix_rank(full) == count and np.linalg.matrix_rank(free) == count
+        outside = np.delete(full, rows, axis=0)
+        assert np.array_equal(full[rows], basis) and not outside.any()
+        assert np.linalg.matrix_rank(basis[pivots[:count]]) == count
+        checks += 5
+    kept = len(blocks)
+    blocks.append(None)
+    assert len(P.reduction_blocks(net, g, key)) == kept
+    return checks + 1
+
+
+def main():
+    checks = check_source_vector() + check_gate_edges() + check_pending_and_suppressed() + check_replay_of_run()
+    count, osc, orbit = check_replay_of_orbit()
+    checks += count
+    checks += check_labels_and_keys(osc, orbit)
+    for circuit, kinds in ((capacitor_loop, ('loop',)), (inductor_cut, ('cut',)), (loop_and_cut, ('cut', 'loop'))):
+        sim = circuit()
+        checks += check_blocks(sim, sim.transient(sim.T, nsamp=4).final_key, kinds)
+    print(f'PASS public replay views: {checks} checks')
     return 0
 
 

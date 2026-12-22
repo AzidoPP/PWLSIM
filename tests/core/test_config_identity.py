@@ -24,6 +24,7 @@ import sys
 
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
+from tests.support import core_kernels  # noqa: E402
 
 T = 10e-6
 GATES_A = {'g1': [(0.0, 0.4 * T)]}
@@ -113,17 +114,7 @@ def _interior(r, be):
     of the record's configurations (pwl_result_value); the Python Result has no interior value (start / end only)"""
     if be != 'cpp':
         return np.zeros(0)
-    import ctypes
-    out = []
-    for e in ('v(m)', 'L1.i', 'v(o)'):
-        ca, c0 = r._coef_arr(e)
-        for t in TIMES:
-            v = ctypes.c_double()
-            rc = r._lib.pwl_result_value(r._handle, ca.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), c0,
-                                         float(t), ctypes.byref(v))
-            assert rc == 0, rc
-            out.append(v.value)
-    return np.array(out)
+    return np.array([core_kernels.result_value(r, e, t) for e in ('v(m)', 'L1.i', 'v(o)') for t in TIMES])
 
 
 def _counts(sim):

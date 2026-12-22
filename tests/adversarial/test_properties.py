@@ -18,6 +18,7 @@ from . import _harness as H
 from . import randckt as RC
 from ._harness import BE, OTHER, P, Skip, check, quiet
 from tests.support.bars import TOOL_RESOLUTION
+from tests.support.outcomes import assert_same_outcome
 from pwlx import toolpaths as TP
 
 KNOWN_DEFECTS = {}
@@ -65,9 +66,16 @@ def compare(what, a, b, peak, spec, rtol, factor=None):
     return worst
 
 
+def same_outcome(ra, rb, spec, what):
+    """two backends' runs of one circuit have the same discrete outcome, with event times within TOOL_RESOLUTION T;
+    returns the largest deviation of an event time relative to T"""
+    per_span = spec['T'] / (ra.t1 - ra.t0)
+    return assert_same_outcome(ra, rb, what, rel=TOOL_RESOLUTION * per_span) / per_span
+
+
 def backends_agree():
-    """transient over 3 T on both backends: states (TOOL_RESOLUTION of their peaks), event times (TOOL_RESOLUTION T),
-    event count (two computations of one result: tests/support/bars.py)"""
+    """transient over 3 T on both backends: states (TOOL_RESOLUTION of their peaks), the discrete outcome and event
+    times (TOOL_RESOLUTION T): two computations of one result (tests/support/bars.py)"""
     worst = 0.0
     nev = 0
     for seed in SEEDS:
@@ -75,11 +83,8 @@ def backends_agree():
         _, ra, xa, pa = run(spec, BE)
         _, rb, xb, _ = run(spec, OTHER)
         worst = max(worst, compare('backends', xa, xb, pa, spec, TOOL_RESOLUTION))
-        ta, tb = [e['t'] for e in ra.events], [e['t'] for e in rb.events]
-        assert len(ta) == len(tb), (seed, len(ta), len(tb))
-        if ta:
-            worst = max(worst, check('event times seed %d' % seed, ta, tb, scale=spec['T'], rtol=TOOL_RESOLUTION))
-        nev += len(ta)
+        worst = max(worst, same_outcome(ra, rb, spec, 'seed %d' % seed))
+        nev += len(ra.events)
     return '%d circuits, %d events, worst %.1e' % (len(SEEDS), nev, worst)
 
 

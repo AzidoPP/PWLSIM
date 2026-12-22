@@ -376,22 +376,6 @@ def _bind_signatures(lib) -> None:
     lib.pwl_engine_get_scales.argtypes = [c_voidp, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p]
     lib.pwl_engine_get_scales.restype = ctypes.c_int32
 
-    lib.pwl_test_lookup_config.argtypes = [
-        c_voidp, c_i32p, ctypes.c_int32,
-        c_i32p, c_dptr,
-        c_dptr, c_dptr,
-        c_i32p, c_dptr, c_dptr, c_dptr,
-        c_i32p, c_dptr,
-        c_dptr, c_i32p, c_dptr,
-        c_dptr, c_dptr,
-    ]
-    lib.pwl_test_lookup_config.restype = ctypes.c_int32
-    lib.pwl_test_pair_kernel.argtypes = [ctypes.c_int32, c_i32p, c_dptr, c_dptr]
-    lib.pwl_test_pair_kernel.restype = ctypes.c_int32
-    lib.pwl_test_certified_solve.argtypes = [c_voidp, c_i32p, ctypes.c_int32, c_dptr, c_dptr, ctypes.c_int32, c_dptr,
-                                             c_dptr, c_i32p]
-    lib.pwl_test_certified_solve.restype = ctypes.c_int32
-
     lib.pwl_engine_set_sources.argtypes = [c_voidp, c_dptr, ctypes.c_int32]
     lib.pwl_engine_set_sources.restype = ctypes.c_int32
     if hasattr(lib, 'pwl_engine_set_generators'):

@@ -6,8 +6,10 @@ import math
 import numpy as np
 import mpmath as mp
 from scipy.integrate import solve_ivp, quad
+from tests.support import internals
 from tests.support import util as U
 import pwlsim as P
+from pwlsim.netlist import _compile_gates
 
 
 # ------------------------------------------------------------------------------ 1. RLC step
@@ -101,7 +103,7 @@ def test_stiff_vs_mpmath():
     # that of the run's single configuration, realized on demand (the C++ backend keeps its configurations in
     # its own cache, so the Python-side list of built configurations is empty there)
     from scipy.linalg import expm as sexpm
-    d = sim._dyn(sim._alg(res.final_key))
+    d = internals.dynamics(sim, res.final_key)
     Mn = np.zeros((4, 4))
     Mn[:3, :3] = A
     Mn[:3, 3] = b
@@ -409,9 +411,9 @@ def test_diagnostics():
     ckt.SW('S2', 'o', 'o2', ron=0.0, roff=P.INF, gate='g2')
     sim = P.Simulator(ckt, 1e-5, {'g': [(0, 5e-6)], 'g2': 1})
     res = sim.steady_state()
-    a = sim._alg(res.key_start)
+    a = sim.configuration(res.key_start)
     U.check_true('T-model cut-set and capacitor loop reduced (constraints found)',
-                 a.cons_x is not None and a.cons_x.shape[0] >= 2, str(a.cons_names))
+                 a.cons_x is not None and a.cons_x.shape[0] >= 2, str(a.constraint_states))
     i_k1, i_m, i_k2 = (res.value(n_, 'start') for n_ in ('Lk1.i', 'Lm.i', 'Lk2.i'))
     U.check('T-model KCL i_Lk1 = i_Lm + (N2/N1) i_Lk2 kept exactly', i_k1, i_m + 2.0 * i_k2,
             atol=1e-12 * max(abs(i_k1), 1.0))
@@ -447,7 +449,7 @@ def test_chattering_guard():
 def test_api():
     print('== API: expressions, gate schedules, transient/steady-state consistency')
     T = 1e-5
-    g0, edges = P._compile_gates(P.fullbridge(T, dead=1e-7, shift=2e-6), T, ['g1', 'g2', 'g3', 'g4'])
+    g0, edges = _compile_gates(P.fullbridge(T, dead=1e-7, shift=2e-6), T, ['g1', 'g2', 'g3', 'g4'])
     # leg B at phase T/2 - shift = 3 us: g3 on [3.1, 8.0) us, g4 on [8.1, 13.0) us
     exp = [(1e-7, 0, 1), (3e-6, 3, 0), (3.1e-6, 2, 1), (5e-6, 0, 0), (5.1e-6, 1, 1),
            (8e-6, 2, 0), (8.1e-6, 3, 1)]

@@ -20,6 +20,7 @@ from pwlsim import get_backend, set_backend
 
 import pwlx.netlist as N
 from pwlx.devices.library import DEVICES, REQUIRED, add_device
+from tests.support import internals
 from .test_library import case, worst
 
 BACKENDS = ("python", "cpp")
@@ -526,14 +527,14 @@ def test_adv_refusals_every_device():
         ckt = P.Circuit()
         ckt.V("V1", "a", "0", 5.)
         (ckt.R if kind == "relay" else lambda n, *a: ckt.Logic(n, "buf", ["g"]))(late, *(("a", "0", 1.) if kind == "relay" else ()))
-        before = (len(ckt.elements), len(ckt.discrete), sorted(ckt._byname), ckt.version)
+        before = (len(ckt.elements), len(ckt.discrete), internals.element_names(ckt), ckt.version)
         try:
             add_device(ckt, kind, "Xs", *pins, **params)
         except ValueError:
             pass
         else:
             raise AssertionError(f"{kind}: a taken internal name was accepted")
-        assert before == (len(ckt.elements), len(ckt.discrete), sorted(ckt._byname), ckt.version), kind
+        assert before == (len(ckt.elements), len(ckt.discrete), internals.element_names(ckt), ckt.version), kind
         count += 1
     return 0., 1.
 

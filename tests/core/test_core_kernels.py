@@ -1,112 +1,21 @@
-"""Verify Layer 0 C++ kernels in pwlsim_core.dll against Python pwlsim.kernels & SciPy."""
+"""The C++ core's linear-algebra and exponential kernels against pwlsim.kernels and SciPy.
+
+    python -B -m tests.core.test_core_kernels"""
 from __future__ import annotations
 
 import ctypes
-import glob
 import os
-import sys
 import time
 
-# Strip MinGW bin directory from PATH BEFORE importing numpy/loading DLL
-# to verify pwlsim_core.dll has zero external MinGW runtime dependencies.
-_path_parts = os.environ.get("PATH", "").split(os.pathsep)
-_clean_parts = [p for p in _path_parts if "mingw" not in p.lower()]
-os.environ["PATH"] = os.pathsep.join(_clean_parts)
+# strip MinGW from PATH before numpy and the core are loaded: the library has no MinGW runtime dependency
+os.environ["PATH"] = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if "mingw" not in p.lower())
 
+import numpy as np  # noqa: E402
+import scipy.linalg as la  # noqa: E402
 
-import numpy as np
-import scipy.linalg as la
-
-from pwlsim import kernels as pk
-from pwlsim import config as pcfg
-from tests.support import bars
-
-
-def _find_openblas_dll() -> str:
-    # the same choice as the bridge (Windows numpy.libs/*.dll, Linux numpy.libs/*.so*)
-    from pwlsim import _cpp_backend as cb
-    return cb._find_openblas_dll()
-
-
-def _load_core():
-    from pwlsim import _cpp_backend as cb
-    dll_path = cb._dll_path()
-    if not os.path.exists(dll_path):
-        raise FileNotFoundError(dll_path)
-    lib = ctypes.CDLL(dll_path)
-
-    c_dptr = ctypes.POINTER(ctypes.c_double)
-    c_i32p = ctypes.POINTER(ctypes.c_int32)
-
-    lib.pwl_abi_version.restype = ctypes.c_int32
-    lib.pwl_last_error_message.restype = ctypes.c_char_p
-    lib.pwl_init_blas.argtypes = [ctypes.c_char_p]
-    lib.pwl_init_blas.restype = ctypes.c_int32
-    lib.pwl_blas_is_ilp64.restype = ctypes.c_int32
-    lib.pwl_blas_loaded_path.restype = ctypes.c_char_p
-
-    lib.pwl_test_expm_e.argtypes = [
-        c_dptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_double,
-        ctypes.c_int32, ctypes.c_int32, c_dptr,
-    ]
-    lib.pwl_test_expm_e.restype = ctypes.c_int32
-
-    lib.pwl_test_psi1_taylor_top.argtypes = [
-        c_dptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_double, c_dptr,
-    ]
-    lib.pwl_test_psi1_taylor_top.restype = ctypes.c_int32
-
-    lib.pwl_test_build_first_integrals_top.argtypes = [
-        c_dptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_double, ctypes.c_int32, c_dptr,
-    ]
-    lib.pwl_test_build_first_integrals_top.restype = ctypes.c_int32
-
-    lib.pwl_test_expm_e_complex.argtypes = [c_dptr, ctypes.c_int32, ctypes.c_double, c_dptr]
-    lib.pwl_test_expm_e_complex.restype = ctypes.c_int32
-
-    lib.pwl_test_balanced_flow.argtypes = [c_dptr, ctypes.c_int32, c_i32p, c_i32p, c_dptr, c_dptr]
-    lib.pwl_test_balanced_flow.restype = ctypes.c_int32
-
-    lib.pwl_test_increment_flow.argtypes = [c_dptr, ctypes.c_int32, c_dptr, ctypes.c_int32, c_dptr, c_i32p]
-    lib.pwl_test_increment_flow.restype = ctypes.c_int32
-
-    lib.pwl_test_increment_moments.argtypes = [c_dptr, ctypes.c_int32, ctypes.c_double, ctypes.c_int32, c_dptr, c_dptr]
-    lib.pwl_test_increment_moments.restype = ctypes.c_int32
-
-    lib.pwl_test_refined_increment_mean.argtypes = [c_dptr, ctypes.c_int32, ctypes.c_double, c_dptr]
-    lib.pwl_test_refined_increment_mean.restype = ctypes.c_int32
-
-    lib.pwl_test_lu_solve.argtypes = [c_dptr, ctypes.c_int32, c_dptr, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
-    lib.pwl_test_lu_solve.restype = ctypes.c_int32
-
-    lib.pwl_test_null_left.argtypes = [c_dptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_double, c_dptr, c_i32p]
-    lib.pwl_test_null_left.restype = ctypes.c_int32
-
-    lib.pwl_test_null_right.argtypes = [c_dptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_double, c_dptr, c_i32p]
-    lib.pwl_test_null_right.restype = ctypes.c_int32
-
-    lib.pwl_test_pivots_tiesafe.argtypes = [c_dptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_double, c_i32p, c_i32p]
-    lib.pwl_test_pivots_tiesafe.restype = ctypes.c_int32
-
-    lib.pwl_test_qr_pivoted.argtypes = [c_dptr, ctypes.c_int32, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
-    lib.pwl_test_qr_pivoted.restype = ctypes.c_int32
-
-    lib.pwl_test_eigvals.argtypes = [c_dptr, ctypes.c_int32, c_dptr]
-    lib.pwl_test_eigvals.restype = ctypes.c_int32
-
-    lib.pwl_test_sym_eigh.argtypes = [c_dptr, ctypes.c_int32, c_dptr, c_dptr]
-    lib.pwl_test_sym_eigh.restype = ctypes.c_int32
-
-    lib.pwl_test_balance_scale.argtypes = [c_dptr, ctypes.c_int32, c_dptr, c_dptr]
-    lib.pwl_test_balance_scale.restype = ctypes.c_int32
-
-    lib.pwl_test_lstsq.argtypes = [c_dptr, ctypes.c_int32, ctypes.c_int32, c_dptr, ctypes.c_int32, c_dptr]
-    lib.pwl_test_lstsq.restype = ctypes.c_int32
-
-    lib.pwl_test_zlu_solve.argtypes = [c_dptr, ctypes.c_int32, c_dptr, ctypes.c_int32, ctypes.c_int32, c_dptr, c_i32p]
-    lib.pwl_test_zlu_solve.restype = ctypes.c_int32
-
-    return lib
+from pwlsim import _core  # noqa: E402
+from pwlsim import kernels as pk  # noqa: E402
+from tests.support import bars, core_kernels  # noqa: E402
 
 
 def _dptr(arr: np.ndarray):
@@ -118,11 +27,6 @@ def _assert_ok(lib, code: int):
     if code != 0:
         msg = lib.pwl_last_error_message().decode("utf-8", errors="replace")
         raise RuntimeError(f"C++ call failed ({code}): {msg}")
-
-
-def dll_path_used():
-    from pwlsim import _cpp_backend as cb
-    return cb._dll_path()
 
 
 def test_increment_integrals(lib):
@@ -177,11 +81,9 @@ def test_joint_products():
 
 def main():
     test_joint_products()
-    lib = _load_core()
-    assert lib.pwl_abi_version() == 8      # the interface of c_api.h this tree binds
-    blas_path = _find_openblas_dll()
-    _assert_ok(lib, lib.pwl_init_blas(blas_path.encode("utf-8")))
-    print(f"Loaded {os.path.basename(dll_path_used())} cleanly" + (" without MinGW on PATH." if os.name == "nt" else "."))
+    lib = core_kernels.library()
+    assert lib.pwl_abi_version() == _core._ABI
+    print("Loaded the core" + (" without MinGW on PATH." if os.name == "nt" else "."))
     print(f"OpenBLAS: {lib.pwl_blas_loaded_path().decode()} (ILP64={lib.pwl_blas_is_ilp64()})")
     assert lib.pwl_blas_is_ilp64() == 1
     test_increment_integrals(lib)
@@ -390,7 +292,7 @@ def main():
         Xz = Xz_i[0::2].reshape(6, 2) + 1j * Xz_i[1::2].reshape(6, 2)
         assert la.norm(mat @ Xz - Bz) < 1e-12
     print("[PASS] LU, null_left/right, pivots_tiesafe, qr_pivoted, eigvals, sym_eigh, balance_scale, lstsq, zlu (N/T/C)")
-    print("ALL LAYER 0 KERNEL TESTS PASSED.")
+    print("ALL CORE-KERNEL TESTS PASSED.")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,6 @@ D2  phase-shifted bridge lagging-leg gate event (frozen netlist, 48 V, 10 kV, 40
 D3  a genuine jump is still an error: two capacitors at different voltages connected by an ideal switch (state
     jump needed) raise SingularConfigError; drift_max of D1 / D2 at rounding level (<= 1e-6).
 """
-import copy
 import time
 import warnings
 
@@ -26,20 +25,10 @@ from tests.support import util as U
 import pwlsim as P
 from tests.support import frozen as FX
 
+
 def scale_err(xa, xb):
     sc = np.maximum(np.abs(xb), 1e-3 * np.abs(xb).max())
     return float(np.max(np.abs(xa - xb) / sc))
-
-
-def with_esr(d, cname, r):
-    """the fixture with a series resistance r inserted between capacitor cname and its second node"""
-    d = copy.deepcopy(d)
-    els = d['circuit']['elements']
-    e = [x for x in els if x['name'] == cname][0]
-    n2 = e['n2']
-    e['n2'] = n2 + '_esr'
-    els.append(dict(kind='R', name='R' + cname + '_esr', n1=n2 + '_esr', n2=n2, val=r, p={}))
-    return d
 
 
 def test_d1_t07():
@@ -64,7 +53,7 @@ def test_d1_t07():
         # |lambda| ~ 1 / (R C_j), limits the precision: test_solver P1)
         dev = {}
         for R in (1e-1, 1e-2, 1e-3):
-            se = FX.load_sim(with_esr(d, 'C1', R), P)
+            se = FX.load_sim(FX.with_esr(d, 'C1', R), P)
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
                 re = se.steady_state(tol=1e-9)

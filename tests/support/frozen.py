@@ -4,6 +4,7 @@
 Every element of a Circuit in netlist order (kind, name, nodes, value, parameters), the Simulator settings, the gate
 schedule, the triggers and the start states, as JSON (floats round-trip exactly).  load_sim() / load_case() rebuild an
 identical Circuit / Simulator with the public API (same element order -> same state vector)."""
+import copy
 import json
 import os
 
@@ -32,7 +33,7 @@ def _plain(v):
 
 def dump_circuit(ckt):
     out = []
-    for e in ckt._els:
+    for e in ckt.elements:
         out.append(dict(kind=e.kind, name=e.name, n1=e.n1, n2=e.n2, val=_plain(e.val), p=_plain(dict(e.p))))
     return dict(title=ckt.title, elements=out)
 
@@ -92,9 +93,20 @@ def dump_sim(sim, **states):
     return d
 
 
-def load_sim(d, P, ckt=None):
+def with_esr(d, cname, r):
+    """the fixture with a series resistance r inserted between capacitor cname and its second node"""
+    d = copy.deepcopy(d)
+    els = d['circuit']['elements']
+    e = [x for x in els if x['name'] == cname][0]
+    n2 = e['n2']
+    e['n2'] = n2 + '_esr'
+    els.append(dict(kind='R', name='R' + cname + '_esr', n1=n2 + '_esr', n2=n2, val=r, p={}))
+    return d
+
+
+def load_sim(d, P, ckt=None, **options):
     ckt = load_circuit(d['circuit'], P) if ckt is None else ckt
-    kw = dict(d['kw'])
+    kw = dict(d['kw'], **options)
     sim = P.Simulator(ckt, d['T'], load_gates(d['gates']), h=d['h'], **kw)
     for k, v in d.get('attr', {}).items():
         setattr(sim, k, v)

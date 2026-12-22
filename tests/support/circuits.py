@@ -7,6 +7,7 @@ linear elements.  ngspice models of the PWL devices:
             turn-on at v_ak = vf, turn-off at i = 0 (v_ak = vf): the PWL diode of pwlsim
   ideal transformer: E (voltage) + F (current) controlled sources with a 0-V current sensor."""
 import math
+import random
 import numpy as np
 from tests.support import util as U
 import pwlsim as P
@@ -253,3 +254,211 @@ def greinacher_spice(q, stages, x0, T, nper, name, tstep_div=4000, reltol=1e-6, 
     w('.endc')
     w('.end')
     return '\n'.join(L) + '\n'
+
+
+# ---------------------------------------------------------------------------------------------
+# small circuits for the comparisons of the two backends
+# ---------------------------------------------------------------------------------------------
+def coupled_charge(switched=False):
+    """coupled inductors, an ideal transformer, a diode with stored charge and a PWL capacitor; switched: S1 (gate g1)
+    chops the primary"""
+    ckt = P.Circuit('K-CQ-XF')
+    ckt.V('Vin', 'in', '0', 12.0)
+    ckt.R('Rin', 'in', 'p', 0.5)
+    primary = 'sw' if switched else 'p'
+    if switched:
+        ckt.SW('S1', 'p', 'sw', gate='g1', ron=0.05, roff=1e6)
+    ckt.L('L1', primary, '0', 100e-6)
+    ckt.L('L2', 's', '0', 400e-6)
+    ckt.K('K12', ['L1', 'L2'], np.array([[100e-6, 150e-6], [150e-6, 400e-6]]))
+    ckt.XF('X1', [(primary, '0', 1.0), ('x2', '0', 2.0)])
+    ckt.D('D1', 's', 'out', vf=0.7, ron=0.05, roff=1e7, tau=1e-7)
+    ckt.CQ('Cnl', 'out', '0', np.array([[-10.0, -5e-9], [0.0, 0.0], [5.0, 5e-9], [20.0, 10e-9]]))
+    ckt.R('Rload', 'out', 'x2', 10.0)
+    return ckt
+
+
+def hysteretic_buck(backend, ron=10e-3, i0=0.0, v0=10.0):
+    """simulator of a buck whose switch two output comparators drive: trigger 'ov' turns it off at once above 12.2 V,
+    'uv' turns it on 200 ns after the output falls below 11.8 V"""
+    ckt = P.Circuit('HystBuck')
+    ckt.V('Vin', 'in', '0', 24.0)
+    ckt.SW('S1', 'in', 'sw', gate='g1', ron=ron, roff=1e7)
+    ckt.D('D1', '0', 'sw', vf=0.7, ron=ron, roff=1e7)
+    ckt.L('L1', 'sw', 'out', 50e-6, i0=i0)
+    ckt.C('Co', 'out', '0', 10e-6, v0=v0)
+    ckt.R('Rl', 'out', '0', 5.0)
+    sim = P.Simulator(ckt, 20e-6, {'g1': 1}, steps=100, backend=backend)
+    sim.add_trigger('ov', 'v(out) - 12.2', 'g1', 0, direction=1, delay=0.0)
+    sim.add_trigger('uv', 'v(out) - 11.8', 'g1', 1, direction=-1, delay=200e-9)
+    return sim
+
+
+# ---------------------------------------------------------------------------------------------
+# every element kind, the clocked PI buck
+# ---------------------------------------------------------------------------------------------
+def all_kinds(vo=60.0):
+    """every element kind: V, I, R, C, CQ, L, K, XF (negative turns), SW, D (MOSFET cells, rectifier);
+    (circuit, period, gates)"""
+    T = 1 / 100e3
+    ckt = P.Circuit("allkinds")
+    ckt.V("Vin", "p", "0", 48.0)
+    body = dict(vf=0.8, ron=20e-3, roff=1e7)
+    ckt.mosfet("Q1", "p", "a", "g1", ron=10e-3, coss=1e-9, body=body, roff=1e7)
+    ckt.mosfet("Q2", "a", "0", "g2", ron=10e-3, coss=P.qv_from_cv([0, 10, 30, 60], [3e-9, 1.5e-9, 0.8e-9, 0.6e-9]),
+               body=body, roff=1e7)
+    ckt.L("Lr", "a", "a1", 10e-6)
+    ckt.C("Cr", "a1", "pm", 330e-9)
+    ckt.L("Lp", "pm", "0", 200e-6)
+    ckt.L("Ls", "s1", "s0", 200e-6 * 4)
+    ckt.K("Kx", ["Lp", "Ls"], [[200e-6, 0.95 * 2 * 200e-6], [0.95 * 2 * 200e-6, 800e-6]])
+    ckt.XF("T2", [("pm", "0", 1), ("t1", "t0", -2)])
+    ckt.R("Rt", "t1", "t0", 1e3)
+    ckt.R("Rt0", "t0", "0", 1e6)
+    for d_, a_, k_ in (("D5", "s1", "op"), ("D6", "s0", "op"), ("D7", "on", "s1"), ("D8", "on", "s0")):
+        ckt.D(d_, a_, k_, vf=1.0, ron=0.5, roff=1e8)
+        ckt.C("Cj" + d_[1], a_, k_, 20e-12)
+    ckt.V("Vo", "op", "on", vo)
+    ckt.R("Rgo", "on", "0", 1e6)
+    ckt.I("Ib", "p", "0", 0.01)
+    return ckt, T, P.halfbridge(T, dead=100e-9)
+
+
+def pi_buck(t=0.1, tau=0.4, ref=0.42, kp=0.7, ki=1.6):
+    """buck stage with an RC output under a clocked PI controller and a sawtooth PWM of period t"""
+    c = P.Circuit("pi")
+    c.V("E", "bus", "0", 1)
+    c.SW("high", "bus", "sw", 0, math.inf, "q")
+    c.SW("low", "sw", "0", 0, math.inf, "qn")
+    c.R("R", "sw", "out", 1)
+    c.C("C", "out", "0", tau, v0=0.3)
+    c.Clock("clk", t)
+    c.DiscretePID("pi", "%r - v(out)" % ref, "clk", ts=t, kp=kp, ki=ki, lower=0.0, upper=1.0,
+                  antiwindup="track", i0=0.34)
+    c.Carrier("car", P.Sawtooth(0.0, 1.0, t))
+    c.Comparator("q", "pi.y0", "car")
+    c.Logic("qn", "not", ["q"])
+    return c
+
+
+# ---------------------------------------------------------------------------------------------
+# series-resonant converter with a Cockcroft-Walton multiplier, seeded random circuits
+# ---------------------------------------------------------------------------------------------
+def src_multiplier(RL=2e6):
+    """48 V half bridge Q1 / Q2 (C_oss 1 nF), L_r 20 uH, C_r 330 nF, star-model transformer 20:1000, series R_s and
+    C_s, 3-stage Cockcroft-Walton (6 x 10 nF, diodes with 1 pF across each), load RL at the top node n6"""
+    ckt = P.Circuit('SRC + 3-stage CW')
+    ckt.V('Vin', 'p', '0', 48.0)
+    for name, drain, source, gate in (('Q1', 'p', 'a', 'g1'), ('Q2', 'a', '0', 'g2')):
+        ckt.SW(name, drain, source, ron=8e-3, roff=1e8, gate=gate)
+        ckt.D(name + '.bd', source, drain, vf=0.8, ron=15e-3, roff=1e8)
+        ckt.C(name + '.coss', drain, source, 1e-9)
+    ckt.L('Lr', 'a', 'a1', 20e-6)
+    ckt.R('Rlr', 'a1', 'a2', 20e-3)
+    ckt.C('Cr', 'a2', 'a3', 330e-9)
+    ckt.L('T3.Llk0', 'a3', 'T3_0', 190.3e-9 * 400 / 2)
+    ckt.L('T3.Llk1', 's2', 'T3_1', 190.3e-9 * 1e6 / 2)
+    ckt.XF('T3', [('T3_0', '0', 20), ('T3_1', '0', 1000)])
+    ckt.L('T3.Lm', 'T3_0', '0', 1688e-9 * 400)
+    ckt.R('Rs', 's2', 'r1', 100.0)
+    ckt.C('Cs', 'r1', '0', 13e-12)
+    for name, a, b in (('C1', 'r1', 'n1'), ('C2', 'n2', '0'), ('C3', 'n1', 'n3'), ('C4', 'n4', 'n2'),
+                       ('C5', 'n3', 'n5'), ('C6', 'n6', 'n4')):
+        ckt.C(name, a, b, 10e-9)
+    for k, (a, b) in enumerate((('0', 'n1'), ('n1', 'n2'), ('n2', 'n3'), ('n3', 'n4'), ('n4', 'n5'), ('n5', 'n6')), 1):
+        ckt.D('D%d' % k, a, b, vf=10.0, ron=20.0, roff=1e10)
+        ckt.C('Cj%d' % k, a, b, 1e-12)
+    ckt.R('RL', 'n6', '0', RL)
+    return ckt
+
+
+def random_circuit(seed, extreme=False):
+    """a random connected circuit of R, L, C, D, SW, V and I with random multi-interval gate schedules, two of them
+    with nearly coincident edges; extreme widens the range of on and off resistances.  (circuit, gates, period)"""
+    rng = random.Random(seed)
+    ckt = P.Circuit('random %d' % seed)
+    nodes = ['n%d' % k for k in range(1, rng.randint(4, 6) + 1)]
+    allnodes = nodes + ['0']
+    T = 10e-6
+    gates = {}
+    count = dict(R=0, C=0, L=0, D=0, S=0)
+
+    def logu(a, b):
+        return math.exp(rng.uniform(math.log(a), math.log(b)))
+
+    def name(kind):
+        count[kind] += 1
+        return '%s%d' % (kind, count[kind])
+
+    def resistor(a, b, lo=1e-1, hi=1e4):
+        ckt.R(name('R'), a, b, logu(lo, hi))
+
+    def capacitor(a, b):
+        ckt.C(name('C'), a, b, logu(1e-9, 1e-6))
+
+    def inductor(a, b):
+        ckt.L(name('L'), a, b, logu(1e-6, 1e-3))
+
+    def diode(a, b):
+        ron = logu(1e-3, 1.0) if not extreme else logu(1e-6, 10.0)
+        roff = logu(1e5, 1e9) if not extreme else logu(1e6, 1e14)
+        ckt.D(name('D'), a, b, vf=rng.uniform(0.0, 2.0), ron=ron, roff=roff)
+
+    def switch(a, b):
+        element = name('S')
+        gate = 'g%d' % count['S']
+        ron = logu(1e-3, 1.0) if not extreme else logu(1e-6, 1.0)
+        roff = logu(1e5, 1e9) if not extreme else logu(1e6, 1e14)
+        ckt.SW(element, a, b, ron=ron, roff=roff, gate=gate)
+        pts = sorted(rng.uniform(0, T) for _ in range(2 * rng.randint(1, 3)))
+        gates[gate] = list(zip(pts[::2], pts[1::2]))
+
+    # spanning tree (connectivity), each tree edge a random element
+    order = nodes[:]
+    rng.shuffle(order)
+    for k, node in enumerate(order):
+        other = '0' if k == 0 else rng.choice(order[:k] + ['0'])
+        kind = rng.choice(['R', 'R', 'LR', 'S', 'D'])
+        if kind == 'R':
+            resistor(node, other)
+        elif kind == 'LR':
+            mid = 'm%d_%d' % (seed, k)
+            inductor(node, mid)
+            resistor(mid, other, 1e-2, 1e2)
+        elif kind == 'S':
+            switch(node, other)
+        elif rng.random() < 0.5:
+            diode(node, other)
+        else:
+            diode(other, node)
+    # a dc path for every node (large R to ground) with probability 0.5
+    for node in nodes:
+        if rng.random() < 0.5:
+            resistor(node, '0', 1e3, 1e7)
+    for _ in range(rng.randint(2, 4)):
+        capacitor(*rng.sample(allnodes, 2))
+    for _ in range(rng.randint(0, 2)):
+        a, b = rng.sample(allnodes, 2)
+        mid = 'x%d_%d' % (seed, count['L'])
+        inductor(a, mid)
+        resistor(mid, b, 1e-2, 1e2)
+    for _ in range(rng.randint(1, 2)):
+        diode(*rng.sample(allnodes, 2))
+    for _ in range(rng.randint(0, 1)):
+        switch(*rng.sample(allnodes, 2))
+    # source: V with series R into a random node
+    node = rng.choice(nodes)
+    ckt.V('V1', 'vs', '0', rng.uniform(5.0, 50.0))
+    ckt.R('Rv', 'vs', node, logu(0.05, 10.0))
+    if rng.random() < 0.5:
+        a, b = rng.sample(allnodes, 2)
+        ckt.I('I1', a, b, rng.uniform(-1.0, 1.0))
+        ckt.R('Ri', a, b, logu(10.0, 1e3))
+    # near-simultaneous edges: an edge of the second switch tied to one of the first with a tiny offset
+    tied = sorted(gates)
+    if len(tied) >= 2 and rng.random() < 0.7:
+        offset = rng.choice([0.0, 1e-15, 1e-13 * T, 3e-12 * T, 1e-11 * T, 1e-9 * T])
+        b0 = gates[tied[0]][0][1]
+        b1 = gates[tied[1]][0][1]
+        gates[tied[1]][0] = (b0 + offset, max(b1, b0 + offset + 0.05 * T))
+    return ckt, gates, T

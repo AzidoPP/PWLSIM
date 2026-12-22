@@ -44,6 +44,8 @@ for _k in ("MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
 import numpy as np                   # noqa: E402
 import pwlsim as P                   # noqa: E402
 from pwlx import simplis_bridge as SB          # noqa: E402
+from tests.support.circuits import all_kinds    # noqa: E402
+from tests.support.paths import remove_tree      # noqa: E402
 from tests.support.util import check, check_true, RESULTS, skip, TP     # noqa: E402
 
 warnings.simplefilter("ignore")
@@ -57,7 +59,7 @@ def rd(tag):
 
 # ------------------------------------------------------------------------------------------------- circuits
 def buck(D=0.4, vin=24.0):
-    """buck of test_simplis_bridge / verify_simplis_handdecks (100 kHz, 47 uH, 47 uF, 2 ohm)"""
+    """buck of test_simplis_bridge (100 kHz, 47 uH, 47 uF, 2 ohm)"""
     ckt = P.Circuit("buck")
     ckt.V("Vin", "p", "0", vin)
     body = dict(vf=0.7, ron=10e-3, roff=1e8)
@@ -70,34 +72,8 @@ def buck(D=0.4, vin=24.0):
     return ckt
 
 
-def all_kinds(vo=60.0):
-    """identical to test_simplis_bridge.all_kinds (every element kind)"""
-    T = 1 / 100e3
-    ckt = P.Circuit("allkinds")
-    ckt.V("Vin", "p", "0", 48.0)
-    body = dict(vf=0.8, ron=20e-3, roff=1e7)
-    ckt.mosfet("Q1", "p", "a", "g1", ron=10e-3, coss=1e-9, body=body, roff=1e7)
-    ckt.mosfet("Q2", "a", "0", "g2", ron=10e-3, coss=P.qv_from_cv([0, 10, 30, 60], [3e-9, 1.5e-9, 0.8e-9, 0.6e-9]),
-               body=body, roff=1e7)
-    ckt.L("Lr", "a", "a1", 10e-6)
-    ckt.C("Cr", "a1", "pm", 330e-9)
-    ckt.L("Lp", "pm", "0", 200e-6)
-    ckt.L("Ls", "s1", "s0", 200e-6 * 4)
-    ckt.K("Kx", ["Lp", "Ls"], [[200e-6, 0.95 * 2 * 200e-6], [0.95 * 2 * 200e-6, 800e-6]])
-    ckt.XF("T2", [("pm", "0", 1), ("t1", "t0", -2)])
-    ckt.R("Rt", "t1", "t0", 1e3)
-    ckt.R("Rt0", "t0", "0", 1e6)
-    for d_, a_, k_ in (("D5", "s1", "op"), ("D6", "s0", "op"), ("D7", "on", "s1"), ("D8", "on", "s0")):
-        ckt.D(d_, a_, k_, vf=1.0, ron=0.5, roff=1e8)
-        ckt.C("Cj" + d_[1], a_, k_, 20e-12)
-    ckt.V("Vo", "op", "on", vo)
-    ckt.R("Rgo", "on", "0", 1e6)
-    ckt.I("Ib", "p", "0", 0.01)
-    return ckt, T, P.halfbridge(T, dead=100e-9)
-
-
 def lowercase_circuit():
-    """verify_simplis_edges E7 / exp/e15_lowercase.py: every element name lowercase"""
+    """every element name lowercase"""
     ckt = P.Circuit("lower")
     ckt.V("vin", "p", "0", 24.0)
     ckt.SW("s1", "p", "x", ron=0.05, roff=1e7, gate="g1")
@@ -110,7 +86,7 @@ def lowercase_circuit():
 
 
 def triggered_buck():
-    """verify_simplis_modulators M3: fixed schedule g1 0.6 T, but peak-current triggers on L1.i switch g1 off / g2
+    """fixed schedule g1 0.6 T, but peak-current triggers on L1.i switch g1 off / g2
     on at 4.6 A"""
     ckt = buck(0.4)
     gates = {"g1": [(0.0, 0.6 * TB)], "g2": [(0.6 * TB, TB)]}
@@ -121,7 +97,7 @@ def triggered_buck():
 
 
 def psfb():
-    """verify_simplis_modulators M1: non-isolated phase-shifted full bridge, 48 V, 100 kHz"""
+    """non-isolated phase-shifted full bridge, 48 V, 100 kHz"""
     ckt = P.Circuit("psfb_nonisolated")
     ckt.V("Vin", "p", "0", 48.0)
     body = dict(vf=0.8, ron=10e-3, roff=1e8)
@@ -358,7 +334,7 @@ def part_b():
         check("step_compare dev, phase %.1f T" % ph, st["dev"], 0.0, atol=1e-5)
         check("Waves.t_offset = deck.t_trig (phase %.1f T)" % ph, st["run"].waves.t_offset, st["deck"].t_trig,
               atol=1e-20)
-        # independent reference in SIMPLIS's frame (verify_simplis_edges E1): the phase-0 orbit and schedule
+        # independent reference in SIMPLIS's frame: the phase-0 orbit and schedule
         resA = P.Simulator(ck, T0, P.pwm(T0, D, 0.0, 0.0, "g1", "g2")).steady_state()
         simB = P.Simulator(ck, T0, P.pwm(T0, D + dD, 0.0, 0.0, "g1", "g2"))
         ref = [resA.avg("v(o)")] * 2
@@ -525,23 +501,6 @@ def main():
         print("   (run directory removed%s; SIMPLIS_TEST_KEEP=1 keeps it)" % (
             "" if not left else ", %d entries could not be removed" % left))
     return int(nf != 0)
-
-
-def remove_tree(path):
-    """delete this suite's own run directory (SIMPLIS writes read-only .t0 / .tc files: clear the flag first on
-    Windows); returns the number of entries left (0 = removed)"""
-    import stat
-
-    def onerror(func, p, exc):
-        try:
-            os.chmod(p, stat.S_IWRITE)
-            func(p)
-        except OSError:
-            pass
-    shutil.rmtree(path, onerror=onerror)
-    if not os.path.exists(path):
-        return 0
-    return sum(len(f) + len(d) for _, d, f in os.walk(path)) or 1
 
 
 if __name__ == "__main__":

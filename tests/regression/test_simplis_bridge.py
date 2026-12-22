@@ -23,6 +23,9 @@ for _k in ("MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
 import numpy as np                   # noqa: E402
 import pwlsim as P                   # noqa: E402
 from pwlx import simplis_bridge as SB          # noqa: E402
+from tests.support import internals               # noqa: E402
+from tests.support.circuits import all_kinds    # noqa: E402
+from tests.support.paths import remove_tree      # noqa: E402
 from tests.support.util import check, check_true, RESULTS, skip, TP     # noqa: E402
 
 warnings.simplefilter("ignore")
@@ -34,32 +37,6 @@ def rd(tag):
 
 
 # ------------------------------------------------------------------------------------------------- circuits
-def all_kinds(vo=60.0):
-    """every element kind: V, I, R, C, CQ, L, K, XF (negative turns), SW, D (MOSFET cells, rectifier)"""
-    T = 1 / 100e3
-    ckt = P.Circuit("allkinds")
-    ckt.V("Vin", "p", "0", 48.0)
-    body = dict(vf=0.8, ron=20e-3, roff=1e7)
-    ckt.mosfet("Q1", "p", "a", "g1", ron=10e-3, coss=1e-9, body=body, roff=1e7)
-    ckt.mosfet("Q2", "a", "0", "g2", ron=10e-3, coss=P.qv_from_cv([0, 10, 30, 60], [3e-9, 1.5e-9, 0.8e-9, 0.6e-9]),
-               body=body, roff=1e7)
-    ckt.L("Lr", "a", "a1", 10e-6)
-    ckt.C("Cr", "a1", "pm", 330e-9)
-    ckt.L("Lp", "pm", "0", 200e-6)
-    ckt.L("Ls", "s1", "s0", 200e-6 * 4)
-    ckt.K("Kx", ["Lp", "Ls"], [[200e-6, 0.95 * 2 * 200e-6], [0.95 * 2 * 200e-6, 800e-6]])
-    ckt.XF("T2", [("pm", "0", 1), ("t1", "t0", -2)])
-    ckt.R("Rt", "t1", "t0", 1e3)
-    ckt.R("Rt0", "t0", "0", 1e6)
-    for d_, a_, k_ in (("D5", "s1", "op"), ("D6", "s0", "op"), ("D7", "on", "s1"), ("D8", "on", "s0")):
-        ckt.D(d_, a_, k_, vf=1.0, ron=0.5, roff=1e8)
-        ckt.C("Cj" + d_[1], a_, k_, 20e-12)
-    ckt.V("Vo", "op", "on", vo)
-    ckt.R("Rgo", "on", "0", 1e6)
-    ckt.I("Ib", "p", "0", 0.01)
-    return ckt, T, P.halfbridge(T, dead=100e-9)
-
-
 def tau_bridge(tau=200e-9):
     T = 1 / 100e3
     ckt = P.Circuit("taubridge")
@@ -132,7 +109,7 @@ def part_a():
         ts = (np.arange(997) + 0.5) / 997 * T
         bad = 0
         for t in ts:
-            gv = sim._gates_at(t)
+            gv = internals.gates_at(sim, t)
             for j, g in enumerate(names):
                 ivg = iv[g]
                 if isinstance(ivg, str):
@@ -419,24 +396,6 @@ def main():
         print("   (run directory removed%s; SIMPLIS_TEST_KEEP=1 keeps it)" % (
             "" if not left else ", %d entries could not be removed" % left))
     return int(nf != 0)
-
-
-def remove_tree(path):
-    """delete this suite's own run directory; SIMPLIS writes read-only .t0 / .tc files, which shutil.rmtree cannot
-    delete on Windows without clearing the read-only flag.  Returns the number of entries left (0 = removed)."""
-    import shutil
-    import stat
-
-    def onerror(func, p, exc):
-        try:
-            os.chmod(p, stat.S_IWRITE)
-            func(p)
-        except OSError:
-            pass
-    shutil.rmtree(path, onerror=onerror)
-    if not os.path.exists(path):
-        return 0
-    return sum(len(f) + len(d) for _, d, f in os.walk(path)) or 1
 
 
 if __name__ == "__main__":

@@ -25,6 +25,8 @@ import numpy as np  # noqa: E402
 
 import pwlsim as P  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
+from tests.support import internals  # noqa: E402
+from tests.support.outcomes import assert_same_outcome, events_signature  # noqa: E402
 
 BACKENDS = ('python', 'cpp')
 TOL = P.constants.EVENT_RELATIVE_TOLERANCE
@@ -95,7 +97,7 @@ def test_fast_reports_binary64():
         assert stiffness > TOL, (backend, stiffness)
         assert any("precision='required'" in m for m in messages), (backend, messages)
         if backend == 'python':
-            dyns = [a.dyn for a in sim._cache.configurations if a.dyn is not None]
+            dyns = internals.built_dynamics(sim)
             assert dyns and all(d.physical is None and d.precise is None for d in dyns)
         _, _, messages, _ = run(case, backend, 'required')
         assert not any('stiff configurations' in m for m in messages), (backend, messages)
@@ -127,9 +129,8 @@ def test_required_against_full():
 
 def doubler(esr, backend, **settings):
     """The P1 doubler of tests/regression/test_solver with a series resistance esr in C1."""
-    from tests.regression.test_solver import with_esr
     from tests.support import frozen as FX
-    d = with_esr(FX.load('doubler_jump_0p4171'), 'C1', esr)
+    d = FX.with_esr(FX.load('doubler_jump_0p4171'), 'C1', esr)
     kw = dict(d['kw'])
     kw.update(h=settings.pop('h', d['h']))
     kw.update(settings)
@@ -174,8 +175,7 @@ def test_settings_change_on_one_simulator():
     precision, base step and n_osc gives the events and values of a fresh Simulator with the new settings (the
     propagators and the field decisions are taken again for what they depend on), both backends."""
     def run(sim, d):
-        result = sim.transient(2 * d['T'], nsamp=8)
-        return [(e['t'], e['kind'], tuple(e.get('changes', ()))) for e in result.events], result.avg('Vo.i')
+        return sim.transient(2 * d['T'], nsamp=8)
 
     for backend in BACKENDS:
         switched, d = doubler(1e-6, backend, precision='fast')
@@ -189,7 +189,8 @@ def test_settings_change_on_one_simulator():
             setattr(switched, name, value)
             fresh, _ = doubler(1e-6, backend, **fresh_settings)
             got, want = run(switched, d), run(fresh, d)
-            assert got == want, (backend, name, value, len(got[0]), len(want[0]), got[1], want[1])
+            assert_same_outcome(got, want, '%s, %s = %r' % (backend, name, value), rel=0)
+            assert got.avg('Vo.i') == want.avg('Vo.i'), (backend, name, value, got.avg('Vo.i'), want.avg('Vo.i'))
     print('[PASS] precision, h and n_osc changed on one Simulator: the events and values of a fresh Simulator, '
           'both backends')
 
@@ -201,7 +202,7 @@ def test_lapack_failure():
     import scipy.linalg
     case = decay_to_ground()
     _, _, _, sim = run(case, 'python', 'required')
-    assert not any(a.dyn is not None and a.dyn.physical is not None for a in sim._cache.configurations)
+    assert not internals.exact_stamp_tables(sim)
 
     def failing(*args, **kwargs):
         raise np.linalg.LinAlgError('reordering failed')
@@ -211,12 +212,8 @@ def test_lapack_failure():
         sim = run(case, 'python', 'required')[3]
     finally:
         scipy.linalg.schur = original
-    assert any(a.dyn is not None and a.dyn.physical is not None for a in sim._cache.configurations)
+    assert internals.exact_stamp_tables(sim)
     print('[PASS] LAPACK failure in the structural estimate: tables from the exact stamps, the run completes')
-
-
-def _switching(result):
-    return [(e['kind'], tuple(sorted(tuple(c[:3]) for c in e.get('changes', ())))) for e in result.events]
 
 
 def test_switching_sequences():
@@ -239,10 +236,15 @@ def test_switching_sequences():
                 for precision in ('required', 'full'):
                     sim = FX.load_sim(d, P)
                     sim.precision = precision
-                    seqs[precision] = _switching(sim.transient(2 * d['T'], nsamp=4))
-                assert seqs['required'] == seqs['full'], (backend, name, len(seqs['required']), len(seqs['full']))
+                    seqs[precision] = events_signature(sim.transient(2 * d['T'], nsamp=4))
+                # The two diodes of a mirrored commutation cross within rounding of each other and switch in one event,
+                # for which 'required' records both crossings as triggers and 'full' one: the triggers of these
+                # fixtures are not compared.
+                part = slice(2) if name in mirrored else slice(None)
+                a, b = ([e[part] for e in seqs[precision]] for precision in ('required', 'full'))
+                assert a == b, (backend, name, len(a), len(b))
                 if name in mirrored:
-                    for _, changes in seqs['full']:
+                    for _, changes, _ in seqs['full']:
                         switched = {c[0] for c in changes}
                         for a, b in (('Q2.bd', 'Q3.bd'), ('Q1.bd', 'Q4.bd')):
                             assert (a in switched) == (b in switched), (backend, name, changes)

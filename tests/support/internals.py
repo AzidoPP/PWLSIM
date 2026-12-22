@@ -1,0 +1,139 @@
+"""The engine internals that tests read, in one place: a change inside the engine is followed here and not in the
+tests.  What the public API gives (configuration(), piece_configuration(), replay(), source_vector(),
+consistent_key(), ...) is taken from the public API."""
+import numpy as np
+
+
+# ---------------------------------------------------------------- scales
+def scales(sim):
+    """per-state scales of the shooting solver"""
+    return np.asarray(sim._scales(), float)
+
+
+def state_maximum(sim):
+    """running maximum of each state's magnitude"""
+    return np.asarray(sim._xmax, float)
+
+
+def set_state_scales(sim, z):
+    """the scales of a simulator that has seen the augmented state z = [x; u] and nothing else"""
+    net = sim.net
+    kinds = np.array(net.x_kind)
+    sim._xmax = np.abs(z[:net.n]).copy()
+    sim._kind_masks = (kinds == 'C', kinds == 'L', (kinds == 'CQ') | (kinds == 'Dq'))
+    sim._uV = np.array([net.el_kind.get(name) == 'V' for name in net.u_names])
+    sim._uI = np.array([net.el_kind.get(name) == 'I' for name in net.u_names])
+    sim._update_scales(z)
+
+
+# ---------------------------------------------------------------- one configuration (Python backend)
+def dynamics(sim, key):
+    """propagator of a configuration: base step h, level count L, level tables E"""
+    return sim._dyn(sim._alg(key))
+
+
+def manifold(sim, key):
+    """the constraint manifold of a configuration (kernels.project_propagator)"""
+    return sim._alg(key).manifold()
+
+
+def constraint_bands(sim, key, z):
+    """(current bands, voltage bands) of the diodes of a configuration at the augmented state z"""
+    return sim._cons_bands(sim._alg(key), z)
+
+
+def diode_rows(sim, key):
+    return sim._alg(key).diode_rows()
+
+
+def violations(sim, key, z):
+    """the diodes of configuration `key` whose state is inconsistent at z"""
+    return sim._violations(sim._alg(key), z, key)
+
+
+# ---------------------------------------------------------------- arithmetic chosen per configuration (Python backend)
+def configurations(sim):
+    """the configurations in the simulator's Python cache, in the order they were built (.key, .dyn)"""
+    return list(sim._cache.configurations)
+
+
+def cached_keys(sim):
+    """keys of the configurations in the simulator's Python cache"""
+    return [a.key for a in configurations(sim)]
+
+
+def cached_dynamics(sim):
+    """(configuration, propagator) of every configuration in the cache, the propagator built on demand"""
+    return [(a, sim._dyn(a)) for a in configurations(sim)]
+
+
+def built_dynamics(sim):
+    """the propagators the runs have built so far"""
+    return [a.dyn for a in configurations(sim) if a.dyn is not None]
+
+
+def exact_stamp_tables(sim):
+    """whether some built propagator takes its tables from the exact stamps"""
+    return any(d.physical is not None for d in built_dynamics(sim))
+
+
+def binary64_only(sim):
+    """whether every built propagator is plain binary64 (no exact stamps, no extended flow)"""
+    return all(d.physical is None and d.precise is None for d in built_dynamics(sim))
+
+
+def precise_starts(result):
+    """start states of the pieces the extended (pair) flow propagates"""
+    return [np.asarray(p._precise_start) for p in result.pieces if getattr(p, '_precise_start', None) is not None]
+
+
+def python_cache(sim):
+    """the simulator's Python cache (base_step, propagate, propagation_parameters, step_tiers of a configuration)"""
+    return sim._cache
+
+
+def guard_knees(sim):
+    """per-guard knee values the event tolerances are taken from"""
+    return sim._ev_cap
+
+
+def extend_power_table(sim, configuration, width):
+    """build the power table of a cached configuration up to `width` steps"""
+    sim._chunk_P(configuration.dyn, width, configuration)
+
+
+def record_configurations(result):
+    """the cache entries a Python record's pieces index by their aid (.key, .Y, .dyn)"""
+    return result._algs
+
+
+def fourier_solve(result, matrices, rhs, row):
+    """the solves of one piece's Fourier integrals: (x, w) with matrices x = rhs and matrices^T w = row"""
+    return result._fourier_solve(matrices, rhs, row)
+
+
+# ---------------------------------------------------------------- switches without a public name
+def uses_cpp(sim):
+    """whether the simulator's next run is the C++ backend's"""
+    return sim._use_cpp()
+
+
+def no_subharmonic_diagnosis(sim):
+    """a failed steady_state of `sim` does not search the transient for a period-k pattern"""
+    sim._ss_subharmonic = False
+
+
+def element_names(circuit):
+    """the names the circuit's element index holds"""
+    return sorted(circuit._byname)
+
+
+# ---------------------------------------------------------------- schedule
+def gates_at(sim, t):
+    """the gate levels the schedule holds at time t, in the order of net.gate_names"""
+    return sim._gates_at(t)
+
+
+def gate_vector(sim, values=None):
+    """values ({gate: level}, a vector or None for the schedule's) as the vector a run takes, in net.gate_names order"""
+    return sim._gv_vec(values)

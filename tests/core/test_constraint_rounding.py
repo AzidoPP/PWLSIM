@@ -23,7 +23,8 @@ import numpy as np
 import pwlsim as P
 from pwlsim import integrate as I
 from pwlsim import simulator as S
-from tests.support import bars
+from tests.support import bars, internals
+from tests.support.outcomes import assert_same_outcome
 
 T = 10e-6
 
@@ -66,8 +67,8 @@ def test_shared_cut_set_projects():
         bars.assert_agree(x['Ls1.i'] + x['Ls2.i'] + x['Lo.i'], 0.0, backend + ' cut-set', scale=np.max(np.abs(i_lo)))
     if len(runs) == 2:
         (sp, rp), (sc, rc) = runs['python'], runs['cpp']
-        assert [e['triggered'] for e in rp.events] == [e['triggered'] for e in rc.events]
-        assert np.all(np.abs(rc.x1 - rp.x1) <= bars.TOOL_RESOLUTION * sp._scales()), 'backends: end state'
+        assert_same_outcome(rp, rc, 'backends')
+        assert np.all(np.abs(rc.x1 - rp.x1) <= bars.TOOL_RESOLUTION * internals.scales(sp)), 'backends: end state'
     print('[PASS] shared cut-set: one period from rest on %s, %d events' % (sorted(runs), len(runs['python'][1].events)))
 
 

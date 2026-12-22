@@ -29,7 +29,8 @@ the closed-form 2 x 2 Jacobian of the sampled PI buck (pwlx.control tests), trut
 usage: python -B -m tests.core.test_discrete"""
 from __future__ import annotations
 
-from tests.support import bars
+from tests.support import bars, internals
+from tests.support.circuits import pi_buck
 from tests.support.numeric import finite_max
 import math
 import os
@@ -270,7 +271,7 @@ def event_driven_sampling(be):
     names = sim.net.x_names
     x0 = np.zeros(len(names))
     x0[names.index('C1.v')], x0[names.index('C2.v')] = v10, v20
-    o = sim.replay(x0, 0.0, 2e-3, jac=True, gv0=sim._gv_vec({'cmp': 0}))
+    o = sim.replay(x0, 0.0, 2e-3, jac=True, gv0=internals.gate_vector(sim, {'cmp': 0}))
     _only(sim, be)
     assert not o['jac_bad']
     tau = t1_ * math.log((1 - v10) / 0.5)
@@ -305,27 +306,11 @@ def clock_orbit(be):
     print('[PASS] %s: clock of period 5 T / 2 -> orbit nper = 5 (info %s)' % (be, op.info['source_ratios']))
 
 
-def _pi_buck(be, t, tau, ref, kp, ki):
-    c = P.Circuit('pi')
-    c.V('E', 'bus', '0', 1)
-    c.SW('high', 'bus', 'sw', 0, math.inf, 'q')
-    c.SW('low', 'sw', '0', 0, math.inf, 'qn')
-    c.R('R', 'sw', 'out', 1)
-    c.C('C', 'out', '0', tau, v0=0.3)
-    c.Clock('clk', t)
-    c.DiscretePID('pi', '%r - v(out)' % ref, 'clk', ts=t, kp=kp, ki=ki, lower=0.0, upper=1.0,
-                  antiwindup='track', i0=0.34)
-    c.Carrier('car', P.Sawtooth(0.0, 1.0, t))
-    c.Comparator('q', 'pi.y0', 'car')
-    c.Logic('qn', 'not', ['q'])
-    return c
-
-
 def sampled_pi_buck(be):
     """the clocked PI of pwlx/control/LOGIC.md: sampled output 0.42 V at the fixed point, duty
     d = 1 + tau / T ln(a + (1 - a) r), Jacobian [[a - b (kp + ki T), b], [-ki T, 1]] (b = T / tau e^-(1-d)T/tau)"""
     t, tau, ref, kp, ki = 0.1, 0.4, 0.42, 0.7, 1.6
-    sim = P.Simulator(_pi_buck(be, t, tau, ref, kp, ki), t, {}, backend=be)
+    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {}, backend=be)
     op = sim.steady_state(tol=1e-11)
     _only(sim, be)
     a = math.exp(-t / tau)
@@ -337,7 +322,7 @@ def sampled_pi_buck(be):
     x = np.array(st['x0'])
     _check(be, 'pi orbit', [x[names.index('C.v')], x[names.index('pi.x0')]], [ref, d], rtol=1e-10)
     _check(be, 'pi average', [op.avg('C.v')], [d], rtol=1e-10)
-    o = sim.replay(x, 0.0, t, key0=st['key0'], jac=True, gv0=sim._gv_vec(st['gv0']),
+    o = sim.replay(x, 0.0, t, key0=st['key0'], jac=True, gv0=internals.gate_vector(sim, st['gv0']),
                    pending0=sim.pending_actions(st['pending0']), suppress0=sim.suppressed_guards(st['suppress0']))
     assert not o['jac_bad']
     iv, iI = names.index('C.v'), names.index('pi.x0')
@@ -352,7 +337,7 @@ def sampled_pi_tight(be):
     computed by cancellation) are judged by the rounding bound of their own map, not by tol x the signal scale, so
     the solve converges; the orbit as at 1e-11"""
     t, tau, ref, kp, ki = 0.1, 0.4, 0.42, 0.7, 1.6
-    sim = P.Simulator(_pi_buck(be, t, tau, ref, kp, ki), t, {}, backend=be)
+    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {}, backend=be)
     sim.bisect_rtol = 1e-14
     op = sim.steady_state(tol=1e-13)
     names = sim.net.x_names
@@ -372,7 +357,7 @@ def sampled_pi_event_tolerance(be):
     d = 1 + tau / t * math.log(math.exp(-t / tau) + (1 - math.exp(-t / tau)) * ref)
     e = 0.0
     for br, used in ((None, 1e-12), (1e-14, 1e-14)):
-        sim = P.Simulator(_pi_buck(be, t, tau, ref, kp, ki), t, {}, backend=be)
+        sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {}, backend=be)
         if br is not None:
             sim.bisect_rtol = br
         op = sim.steady_state(tol=1e-12)
@@ -385,7 +370,7 @@ def sampled_pi_event_tolerance(be):
         e = finite_max(e, _check(be, 'pi orbit at tol 1e-12, bisect_rtol %s' % br,
                           [x[names.index('C.v')], x[names.index('pi.x0')]], [ref, d], rtol=1e-11))
     # a tol below the rounding unit: the events are located to eps, the convergence test reports the solve
-    sim = P.Simulator(_pi_buck(be, t, tau, ref, kp, ki), t, {}, backend=be)
+    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {}, backend=be)
     try:
         sim.steady_state(tol=1e-300, max_iter=2, max_transient=0)
     except P.ConvergenceError:

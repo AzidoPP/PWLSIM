@@ -23,7 +23,7 @@ for key in ('PWLX_NATIVE', 'PWLSIM_STORAGE', 'PWLSIM_CANONICAL_PEAKS'):
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 import pwlsim.result as R  # noqa: E402
-from tests.support import bars  # noqa: E402
+from tests.support import bars, internals  # noqa: E402
 from tests.support.circuits import greinacher  # noqa: E402
 
 NAMES = ('Lsrc.i', 'Ca1.v', 'Cd1.v')
@@ -46,7 +46,8 @@ def solve(mode, lazy=False, cache_mb=None):
         os.environ['PWLSIM_STORAGE'] = 'lazy-powers'
     circuit, gates, t, _ = greinacher()
     PERIOD[0] = t
-    sim = P.Simulator(circuit, t, gates, chunk=8, steps=80, cache_mb=cache_mb)
+    # the Python backend: the checks count its exponentials and read its power tables
+    sim = P.Simulator(circuit, t, gates, chunk=8, steps=80, cache_mb=cache_mb, backend='python')
     result = sim.transient(t, nsamp=44)
     os.environ.pop('PWLSIM_CANONICAL_PEAKS', None)
     os.environ.pop('PWLSIM_STORAGE', None)
@@ -88,7 +89,7 @@ def main():
 
     sim, res = solve('1')
     assert getattr(res.pieces, 'peak_basis', True) is True
-    resident = {p.aid for p in res.pieces if res._algs[p.aid].dyn is not None}
+    resident = {p.aid for p in res.pieces if internals.record_configurations(res)[p.aid].dyn is not None}
     assert resident, 'no resident live table to reuse'
     CALLS['expm'] = 0
     checks += compare('fresh history', observe(res), reference)
@@ -96,10 +97,10 @@ def main():
     assert getattr(res, 'canonical_store', None) is None, 'store used although the live tables were resident'
     checks += 1
 
-    for a in sim._alg_list:                    # history: oscillation-limited extension of every power table
+    for a in internals.configurations(sim):    # history: oscillation-limited extension of every power table
         if a.dyn is not None:
-            sim._chunk_P(a.dyn, 3 * a.dyn.power_width(), a)
-    assert any(a.dyn is not None and a.dyn.power_width() > 8 for a in sim._alg_list)
+            internals.extend_power_table(sim, a, 3 * a.dyn.power_width())
+    assert any(a.dyn is not None and a.dyn.power_width() > 8 for a in internals.configurations(sim))
     checks += compare('extended tables', observe(res), reference)
 
     sim.clear_cache()                          # history: retained record, no live tables
@@ -131,7 +132,7 @@ def main():
     lsim, lres = solve('1', lazy=True)         # lazy power prefix as the live tables
     CALLS['expm'] = 0
     checks += compare('lazy powers', observe(lres), reference)
-    lresident = {p.aid for p in lres.pieces if lres._algs[p.aid].dyn is not None}
+    lresident = {p.aid for p in lres.pieces if internals.record_configurations(lres)[p.aid].dyn is not None}
     assert CALLS['expm'] == len({p.aid for p in lres.pieces} - lresident), ('lazy live tables', CALLS)
     lsim.clear_cache()
     checks += compare('lazy powers, cleared', observe(lres), reference) + 1

@@ -19,6 +19,7 @@ import pwlsim as P
 from pwlsim import kernels as K
 from pwlsim import mna
 from tests.regression import test_near_ideal as T
+from tests.support import core_kernels
 from tests.support import frozen as FX
 
 
@@ -56,22 +57,9 @@ def test_pivot_bound():
 
 def cpp_configuration(sim, key):
     """(constraint rows, M_top) of the configuration built by the C++ core"""
-    import ctypes
-    from pwlsim import _cpp_backend as cb
-    from tests.core.test_layer1 import _cpp_lookup, state_precision
-    net = sim.net
-    lib = cb.get_lib()
-    desc, keep = cb.pack_net_desc(net, (), reduce=sim.reduce, h_base=sim.h_base, n_osc=sim.n_osc, levels=sim.levels,
-                                  chunk=sim.chunk, chunk_max=sim.chunk_max, cache_mb=sim.cache_mb, alg_mb=sim.alg_mb,
-                                  use_blocks=True, lazy_powers=False)
-    engine = lib.pwl_engine_create(ctypes.byref(desc), None)
-    state_precision(lib, engine, sim)
-    try:
-        rc, msg, out = _cpp_lookup(lib, engine, key, net.n, net.N, net.n_out)
-        assert rc == 0, msg
-        return out['n_cons'], out['M_top']
-    finally:
-        lib.pwl_engine_destroy(engine)
+    status, message, out = core_kernels.lookup_configuration(core_kernels.engine_handle(sim), key, sim.net)
+    assert status == 0, message
+    return out['n_cons'], out['M']
 
 
 def test_reduced_on_both_backends():

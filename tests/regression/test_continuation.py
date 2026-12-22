@@ -16,43 +16,21 @@ C3  continuation with a setter (switching frequency 100 -> 70 kHz through set_ti
 """
 import math
 import time
-import random
 import numpy as np
 from tests.support import util as U
 from tests.support import circuits as CC
 import pwlsim as P
-from . import verify_spice_cw as CWm
 
-F_CW, RL_CW, DEAD_CW = 51275.69144099609, 20566829.22092645, 1.0640909647028016e-07
-
-
-def r6_case():
-    """the failing CW point of verify_random.r6_survey (seed 7): replay of its random
-    sequence (120 LCC points, then 40 CW points)"""
-    rng = random.Random(7)
-    for i in range(120):
-        f = rng.uniform(40e3, 140e3)
-        rng.uniform(300.0, 10000.0)
-        rng.uniform(50e-9, 400e-9)
-        rng.uniform(0.0, 0.35) * (0.5 / f) if rng.random() < 0.5 else 0.0
-    for i in range(40):
-        f = rng.uniform(25e3, 60e3)
-        RL = math.exp(rng.uniform(math.log(2e5), math.log(5e7)))
-        dead = rng.uniform(80e-9, 300e-9)
-        if abs(f - 51.3e3) < 0.1e3 and abs(RL / 2.06e7 - 1) < 0.01:
-            return f, RL, dead
-    raise RuntimeError('R6 case not found')
+F_CW, RL_CW, DEAD_CW = 51275.69144099609, 20566829.22092645, 1.0640909647028016e-07      # a light-load CW point
 
 
 def test_c1_cw_light_load():
     print('== C1 light-load 3-stage Cockcroft-Walton from rest')
-    f, RL, dead = r6_case()
-    U.check('C1 replayed R6 case: f', f, F_CW, rtol=1e-12)
-    U.check('C1 replayed R6 case: R_L', RL, RL_CW, rtol=1e-12)
+    f, RL, dead = F_CW, RL_CW, DEAD_CW
     T = 1 / f
-    x0 = {'Q1.coss.v': 24.0, 'Q2.coss.v': 24.0}            # as in the survey
-    d = CWm.build(RL=RL)
-    sim = P.Simulator(d.ckt, T, P.halfbridge(T, 0.5, dead))
+    x0 = {'Q1.coss.v': 24.0, 'Q2.coss.v': 24.0}
+    ckt = CC.src_multiplier(RL=RL)
+    sim = P.Simulator(ckt, T, P.halfbridge(T, 0.5, dead))
     t0 = time.perf_counter()
     try:
         sim.steady_state(x0=x0, max_transient=300)
@@ -80,7 +58,7 @@ def test_c1_cw_light_load():
     U.check('C1 orbit closes over 200 further periods (max |dx| / scale)',
             float(np.max(np.abs(tr['x'] - res.x0) / sc)), 0.0, atol=1e-9)
     # steady_state(homotopy=...) : the same orbit from one call
-    sim2 = P.Simulator(d.ckt, T, P.halfbridge(T, 0.5, dead))
+    sim2 = P.Simulator(ckt, T, P.halfbridge(T, 0.5, dead))
     res2 = sim2.steady_state(x0=x0, homotopy='RL', max_transient=300)
     U.check('C1 steady_state(homotopy="RL"): V_o equal to continuation()', res2.avg('v(n6)'), vo, rtol=1e-10)
     # independent reference: physical transient from the 15.1 MOhm orbit, extrapolated along the
@@ -88,16 +66,16 @@ def test_c1_cw_light_load():
     J = sim.period_map(res.x0, res.key_start)[1]
     mu = np.linalg.eigvals(J)
     mu = mu[np.argsort(-np.abs(mu))]
-    d.ckt.set('RL', 15.1e6)
+    ckt.set('RL', 15.1e6)
     r15 = sim.steady_state(x0=res.x0, key0=res.key_start)
-    d.ckt.set('RL', RL)
+    ckt.set('RL', RL)
     x, k = r15.x0.copy(), r15.key_start
     i6 = sim.state_names.index('C6.v')
     blk, nblk = 50, 12
     vs = []
     t0 = time.perf_counter()
     for j in range(nblk):
-        o = sim._run(x, 0.0, blk * T, k)
+        o = sim.replay(x, 0.0, blk * T, key0=k)
         x, k = o['x'], o['key']
         vs.append(x[i6])
     lam = float(np.real(mu[0])) ** blk

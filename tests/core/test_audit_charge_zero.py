@@ -19,6 +19,7 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 
 from tests.support import frozen as F  # noqa: E402
+from tests.support.outcomes import assert_same_outcome  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'resonant_bridge_orbit.json')
 
@@ -37,18 +38,18 @@ def _record(be, x0):
 def test_recorded_orbit():
     """one period recorded from the returned state: the audit passes on both backends, same event count"""
     d = _case()
-    n_ev = {}
+    runs = {}
     for be in ('python', 'cpp'):
         sim, r = _record(be, d['x0'])
         assert sim.backend_stats()['cpp' if be == 'python' else 'python'] == 0, '%s: other backend ran' % be
         au = r.audit()
         assert au['ok'], '%s: audit %r' % (be, au)
-        n_ev[be] = len(r.events)
+        runs[be] = r
         # the case is the one the test is about: Q3.bd turns on with zero stored charge inside the period
         assert any(ch[:3] == ('Q3.bd', 0, 1) for ev in r.events for ch in ev['changes']), \
             '%s: Q3.bd does not turn on in the period' % be
-    assert n_ev['python'] == n_ev['cpp'] > 0, n_ev
-    print('[PASS] recorded orbit audits ok on both backends (%d events)' % n_ev['cpp'])
+    assert_same_outcome(runs['python'], runs['cpp'], 'backends')
+    print('[PASS] recorded orbit audits ok on both backends (%d events)' % len(runs['cpp'].events))
 
 
 def test_sign_symmetric():

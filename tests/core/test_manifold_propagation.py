@@ -27,6 +27,7 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 
 from tests.support import frozen as F  # noqa: E402
+from tests.support.outcomes import assert_same_outcome  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'bridge_rectifier_loop_constraints.json')
 EPS = np.finfo(float).eps
@@ -59,7 +60,7 @@ def _switchings(sim, r):
         k0 = tuple(r.piece_configuration(p0).key)
         k1 = tuple(r.piece_configuration(p1).key)
         if p0.tb == p1.ta and k0 != k1:
-            out.append((p0, p1, sim._alg(k0), sim._alg(k1)))
+            out.append((p0, p1, sim.configuration(k0), sim.configuration(k1)))
     return out
 
 
@@ -116,7 +117,6 @@ def test_no_false_pair():
     reversal of any element, the same event sequence on both backends"""
     d = _case()
     te = d['t_event']
-    seqs = {}
     for be in ('python', 'cpp'):
         _, r = _run(be)
         ev = r.events
@@ -126,9 +126,8 @@ def test_no_false_pair():
                 if name == 'D3d' and te - 1e-9 <= e['t'] <= te + 1e-9]
         assert len(near) == 1 and near[0][1] == 0, '%s: D3d changes around the turn-off %r' % (be, near)
         assert abs(near[0][0] - te) <= 1e-14, '%s: D3d off at %r, recorded event %r' % (be, near[0][0], te)
-        seqs[be] = [tuple(c) for e in ev for c in e['changes']]
-    assert seqs['python'] == seqs['cpp'], seqs
-    print('[PASS] no false D3d on/off pair, same %d changes on both backends' % len(seqs['cpp']))
+    assert_same_outcome(_run('python')[1], _run('cpp')[1], 'backends')
+    print('[PASS] no false D3d on/off pair, the same outcome on both backends (%d events)' % len(ev))
 
 
 def main():

@@ -29,6 +29,7 @@ import numpy as np
 import pwlsim as P
 from pwlsim.constants import MODE_CONTENT_MARGIN
 from pwlsim.integrate import guard_tolerances, tier_content
+from tests.support import internals
 
 ROUNDING = 1e-9      # the 60-digit reference against the binary64 estimate
 
@@ -166,14 +167,15 @@ def check(name, be="python", out=None):
     sim = CIRCUITS[name](be)
     res, seen = intervals(sim)
     n = sim.compiled.network.n
-    h_base, n_osc, _, _ = sim._cache.propagation_parameters()
+    cache = internals.python_cache(sim)
+    h_base, n_osc, _, _ = cache.propagation_parameters()
     rows = []
     split_steps = 0
     for a, d, z, span, s, coarse in seen:
-        tiers = sim._cache.step_tiers(a, d)
+        tiers = cache.step_tiers(a, d)
         if tiers is None:
             continue
-        tol = guard_tolerances(sim.scales, sim._ev_cap, a, a.Cabs @ np.abs(z))[2]
+        tol = guard_tolerances(sim.scales, internals.guard_knees(sim), a, a.Cabs @ np.abs(z))[2]
         ok = tol > 0.0
         assert ok.any()
         groups = modal_content(a, z, n)
@@ -247,7 +249,8 @@ def left_map_columns(sim, x0, key0, limit, kw=None):
         sim.period_map(x0, key0=key0, jac=False)
     finally:
         sim._coarse_grid = inner
-    h_base, n_osc, _, _ = sim._cache.propagation_parameters()
+    cache = internals.python_cache(sim)
+    h_base, n_osc, _, _ = cache.propagation_parameters()
 
     def tomp(M):
         return mp.matrix([[mp.mpc(complex(v)) for v in row] for row in np.atleast_2d(M)])
@@ -255,7 +258,7 @@ def left_map_columns(sim, x0, key0, limit, kw=None):
     worst_x = worst_u = cancel = 0.0
     done = 0
     for a, d in seen.values():
-        tiers = sim._cache.step_tiers(a, d)
+        tiers = cache.step_tiers(a, d)
         if tiers is None or done >= limit:
             continue
         done += 1

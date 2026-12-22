@@ -1,6 +1,8 @@
 """Observation of core bits in the control tests: a 1 V level per bit and its recorded edges."""
 import math
 
+from tests.support import internals
+
 
 def watch(c, *bits):
     """node `bit` at 1 V while the bit is high (switch `bit.watch` from a 1 V rail into 1 ohm)"""
@@ -21,7 +23,7 @@ def orbit_map(sim, op, span, pending_shift=None):
     if pending_shift is not None:
         k, dt = pending_shift
         pending[k] = (pending[k][0] + dt, *pending[k][1:])
-    o = sim.replay(st["x0"], s, s + span, key0=st["key0"], jac=True, gv0=sim._gv_vec(st["gv0"]),
+    o = sim.replay(st["x0"], s, s + span, key0=st["key0"], jac=True, gv0=internals.gate_vector(sim, st["gv0"]),
                    pending0=sim.pending_actions(pending), suppress0=sim.suppressed_guards(st["suppress0"]))
     if o["jac_bad"]:
         raise AssertionError("the exact map has no defined Jacobian on this orbit")

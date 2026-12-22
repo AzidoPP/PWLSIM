@@ -202,7 +202,7 @@ def engine_metrics(deck,r,names,span,readouts=None):
                 e.name+".i" in names and e.name+".v" in names}
     for part in parts:
         for piece in part.pieces:
-            config=dict(zip(part.sw_names,part._algs[piece.aid].key))
+            config=dict(zip(part.sw_names,part.piece_configuration(piece).key))
             for n in sorted(observable.intersection(config,previous)):
                 if config[n]!=previous[n]:
                     actual.append((piece.ta,n+"="+str(config[n])))

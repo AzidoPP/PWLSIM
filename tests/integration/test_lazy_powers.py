@@ -16,6 +16,7 @@ for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 import numpy as np  # noqa: E402
 os.environ['PWLSIM_BACKEND'] = 'python'   # the checks read the Python backend's power tables (_LazyDyn)
 import pwlsim as P  # noqa: E402
+from tests.support import internals  # noqa: E402
 from tests.support.circuits import greinacher  # noqa: E402
 
 
@@ -44,9 +45,9 @@ def main():
     eager_sim, eager = solve(False)
     lazy_sim, lazy = solve(True)
     checks = 0
-    kinds = {type(a.dyn).__name__ for a in lazy_sim._alg_list if a.dyn is not None}
+    kinds = {type(d).__name__ for d in internals.built_dynamics(lazy_sim)}
     assert kinds == {'_LazyDyn'}, kinds
-    for a_e, a_l in zip(eager_sim._alg_list, lazy_sim._alg_list):
+    for a_e, a_l in zip(internals.configurations(eager_sim), internals.configurations(lazy_sim)):
         if a_e.dyn is None or a_l.dyn is None:
             continue
         table = a_l.dyn.prefix_table

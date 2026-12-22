@@ -12,8 +12,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
-import stat
 import tempfile
 
 import numpy as np
@@ -24,7 +22,7 @@ from pwlsim import get_backend, set_backend
 import pwlx.netlist as N
 from pwlx import toolpaths as TP
 from pwlx.netlist.syntax import ExportError
-from tests.support.paths import REPO as ROOT
+from tests.support.paths import REPO as ROOT, remove_tree
 from tests.xval.plecs_model import UnsupportedModel, build_model
 
 HERE = Path(__file__).resolve().parent
@@ -197,14 +195,6 @@ def _scratch(prefix):
     return Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT / "tmp"))
 
 
-def _remove(folder):
-    """delete a scratch folder (SIMPLIS leaves read-only files in it)"""
-    def writable(function, path, _):
-        os.chmod(path, stat.S_IWRITE)
-        function(path)
-    shutil.rmtree(folder, onerror=writable)
-
-
 def _tools():
     tools = {"ngspice": NG, "simplis": SI}
     # the three-way verdict needs both tools: with one of them it is SINGLE, a missing tool is a SKIP
@@ -282,7 +272,7 @@ def tools_agree_with_the_engine():
             verdict, cpp, py, refs = three_way(name, text, probe, closed, stop, work=work)
             assert verdict["verdict"] in PASS, (name, verdict["verdict"], cpp, py, refs, closed)
     finally:
-        _remove(work)
+        remove_tree(work)
     return len(_CARDS)
 
 
@@ -309,7 +299,7 @@ def large_deck_through_ngspice():
         assert abs(float(got[0]["external"]) - ref) < 1e-9, (got[0]["external"], ref)
         assert abs(float(got[0]["engine"]) - ref) < 1e-12, (got[0]["engine"], ref)
     finally:
-        _remove(work)
+        remove_tree(work)
     return 0
 
 
@@ -330,7 +320,7 @@ def simplis_counts_the_start_edge():
             verdict, cpp, py, refs = three_way(name, text, "v(o)", closed, stop, work=work)
             assert verdict["verdict"] in PASS, (name, verdict["verdict"], cpp, refs)
     finally:
-        _remove(work)
+        remove_tree(work)
     return 0
 
 
@@ -368,7 +358,7 @@ def plecs_carries_computation_delays_of_one_and_several_periods():
             eng = [float(np.interp(s, ts, ys)) for s in times]
             assert np.allclose(eng, ref, rtol=0, atol=1e-12), (periods, eng, ref)
     finally:
-        _remove(work)
+        remove_tree(work)
     return 0
 
 DOUBLER = """Vp p 0 15
@@ -414,7 +404,7 @@ def simplis_values_off_its_output_grid():
         exported, probes = readouts(deck, ["d1.i"])
         grid = solvers.simplis(SI, work / "grid", N.write_simplis(exported), probes, npt=2001)
     finally:
-        _remove(work)
+        remove_tree(work)
     worst = 0.
     for (name, quantity), value in obs.values.items():
         scale = engine.scales[name]
@@ -452,7 +442,7 @@ def simplis_extremum_between_output_points():
     try:
         obs, changes, _, _, _, _ = observe(Case("adversarial", "pump", deck, "v(o)"), SI, "simplis", work, names)
     finally:
-        _remove(work)
+        remove_tree(work)
     key = ("d2.q", "max")
     scale = engine.scales["d2.q"]
     bar = 2. * changes[key] + 1e-6 * scale

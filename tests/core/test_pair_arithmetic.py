@@ -25,11 +25,12 @@ import pwlsim as P  # noqa: E402
 from pwlsim import _cpp_backend as cb  # noqa: E402
 from pwlsim import precise  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
+from tests.support import core_kernels, internals  # noqa: E402
 from tests.support import frozen as FX  # noqa: E402
 
 
 def _kernel(op, dims, inputs, size):
-    lib = cb.get_lib()
+    lib = core_kernels.library()
     d = np.asarray(dims, dtype=np.int32)
     x = np.ascontiguousarray(np.concatenate([np.ravel(np.asarray(v, dtype=float)) for v in inputs]))
     out = np.empty(size)
@@ -138,8 +139,7 @@ def _cases():
         yield name, (lambda d=d: FX.load_sim(d, P)), d['T']
     elements, gates, period = circuits.share2d(1e-9)
     yield 'share2d 1e-9', (lambda: P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)), period
-    from tests.regression.test_solver import with_esr
-    d = with_esr(FX.load('doubler_jump_0p4171'), 'C1', 1e-6)
+    d = FX.with_esr(FX.load('doubler_jump_0p4171'), 'C1', 1e-6)
     yield 'P1 doubler, ESR 1e-6', (lambda d=d: FX.load_sim(d, P)), d['T']
 
 
@@ -164,8 +164,7 @@ def test_fixture_kernels():
     for name, sim in runs:
         net = sim.net
         n = net.n
-        for a in list(sim._cache.configurations):
-            d = sim._dyn(a)
+        for a, d in internals.cached_dynamics(sim):
             flow = d.physical
             if flow is None:
                 continue
@@ -189,16 +188,17 @@ def test_fixture_kernels():
 
 def _certify(sim, key, matrix, rhs):
     """(solution or None, rcond) of the C++ certified solve on the given matrix."""
-    engine = sim._get_cpp()
+    lib = core_kernels.library()
+    handle = core_kernels.engine_handle(sim)
     k = np.asarray(key, dtype=np.int32)
     G = np.ascontiguousarray(matrix, dtype=float)
     b = np.ascontiguousarray(rhs, dtype=float)
     out = np.empty_like(b)
     rcond, ok = ctypes.c_double(), ctypes.c_int32()
-    rc = engine.lib.pwl_test_certified_solve(engine.handle, k.ctypes.data_as(cb.c_i32p), len(k),
+    rc = lib.pwl_test_certified_solve(handle, k.ctypes.data_as(cb.c_i32p), len(k),
                                              G.ctypes.data_as(cb.c_dptr), b.ctypes.data_as(cb.c_dptr), b.shape[1],
                                              out.ctypes.data_as(cb.c_dptr), ctypes.byref(rcond), ctypes.byref(ok))
-    assert rc == 0, engine.lib.pwl_engine_last_error(engine.handle)
+    assert rc == 0, lib.pwl_engine_last_error(handle)
     return (out if ok.value else None), rcond.value
 
 
@@ -219,7 +219,7 @@ def test_certified_solve():
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             sim.transient(1e-3, nsamp=2).pieces
-        for key in sorted({a.key for a in sim._cache.configurations}):
+        for key in sorted(set(internals.cached_keys(sim))):
             G, Sx, Su = configuration_matrices(net, key)
             rhs = np.hstack([Sx, Su])
             _, dr, dc = equilibrate(G)
