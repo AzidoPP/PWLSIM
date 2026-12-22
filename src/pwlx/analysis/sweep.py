@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import inspect
 import itertools
 import math
 
 import numpy as np
+
+from ._common import measure_result, named_measures
 
 
 @dataclass
@@ -24,25 +27,12 @@ class SweepResult:
 
 
 def _call(analyse, point):
+    """analyse(**point) when the signature of analyse takes the parameters by name, else analyse(point)"""
     try:
+        inspect.signature(analyse).bind(**point)
+    except (TypeError, ValueError):             # ValueError: a callable without a signature
         return analyse(point)
-    except TypeError as first:
-        try:
-            return analyse(**point)
-        except TypeError:
-            raise first
-
-
-def _extract(result, measure):
-    if measure is None:
-        return None
-    if callable(measure):
-        return measure(result)
-    if hasattr(result, "scalars") and measure in result.scalars:
-        return result.scalars[measure]
-    if hasattr(result, "avg"):
-        return result.avg(measure)
-    raise ValueError(f"cannot measure {measure!r} from analysis result")
+    return analyse(**point)
 
 
 def multi_step(analyse, cases, *, measures=None, continue_on_error=True):
@@ -56,26 +46,22 @@ def multi_step(analyse, cases, *, measures=None, continue_on_error=True):
         points = tuple(dict(zip(names, values)) for values in itertools.product(*(cases[n] for n in names)))
     else:
         points = tuple(dict(point) for point in cases)
+    named = named_measures(measures)
     results, failures, waveforms = [], [], []
-    scalar_rows = {str(name): [] for name in (dict(measures or {}) if isinstance(measures, dict) else (measures,) if measures else ())}
+    scalar_rows = {name: [] for name in named}
     for index, point in enumerate(points):
         try:
             result = _call(analyse, point)
-            results.append(result)
-            waveforms.append(getattr(result, "waveforms", {}))
-            if isinstance(measures, dict):
-                for name, measure in measures.items():
-                    scalar_rows[str(name)].append(_extract(result, measure))
-            elif measures is not None:
-                scalar_rows[str(measures)].append(_extract(result, measures))
+            row = {name: measure_result(result, measure) for name, measure in named.items()}
         except Exception as error:
             if not continue_on_error:
                 raise
             failures.append((index, f"{type(error).__name__}: {error}"))
-            results.append(None)
-            waveforms.append({})
-            for row in scalar_rows.values():
-                row.append(math.nan)
+            result, row = None, dict.fromkeys(named, math.nan)
+        results.append(result)
+        waveforms.append(getattr(result, "waveforms", {}))
+        for name, value in row.items():
+            scalar_rows[name].append(value)
     return SweepResult(points, tuple(results), {name: np.asarray(row) for name, row in scalar_rows.items()},
                        tuple(waveforms), tuple(failures))
 
@@ -89,6 +75,8 @@ def _sample_value(spec, rng):
             return float(rng.normal(spec["mean"], spec["sigma"]))
         if kind in ("choice", "discrete"):
             return rng.choice(spec["values"], p=spec.get("probabilities"))
+        if kind != "uniform":
+            raise ValueError(f"unknown distribution {kind!r}: uniform, normal, choice or discrete")
         return float(rng.uniform(spec["low"], spec["high"]))
     if isinstance(spec, (tuple, list)) and len(spec) == 2:
         return float(rng.uniform(spec[0], spec[1]))

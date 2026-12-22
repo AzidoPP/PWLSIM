@@ -15,7 +15,7 @@ import numpy as np
 import pwlsim as P
 
 from ._common import (ACResult, AnalysisResult, DCResult, DCSweepResult,
-                      as_simulator, restored, switch_gates, switch_states)
+                      as_simulator, measure_result, named_measures, restored, switch_gates, switch_states)
 
 
 def _is_deck(system):
@@ -53,14 +53,7 @@ def _continuation(result):
 
 
 def _measure_values(result, measures):
-    if measures is None:
-        return {}
-    if callable(measures):
-        measures = {getattr(measures, "__name__", "value"): measures}
-    values = {}
-    for name, expression in dict(measures).items():
-        values[name] = float(expression(result) if callable(expression) else result.avg(expression))
-    return values
+    return {name: float(measure_result(result, measure)) for name, measure in named_measures(measures).items()}
 
 
 def _static_gates(gates, period):
@@ -129,7 +122,8 @@ def _set_parameter(circuit, parameter, value):
 def _sweep_direction(system, parameter, values, measures, direction, *, period, gates, precision, solve_options):
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
     previous = None
-    records, measured = [], {}
+    records = [None] * len(values)
+    measured = {name: np.empty(len(values)) for name in named_measures(measures)}
     with restored(circuit, [parameter]):
         for index in direction:
             point = float(values[index])
@@ -142,12 +136,10 @@ def _sweep_direction(system, parameter, values, measures, direction, *, period, 
             except (P.PWLError, np.linalg.LinAlgError):
                 # A fresh solve is useful when a hysteretic branch disappears.
                 result = sim.steady_state(**solve_options)
-            records.append(result)
-            previous = result
-            for name, expression in dict(measures or {}).items():
-                value = expression(result) if callable(expression) else result.avg(expression)
-                measured.setdefault(name, []).append(float(value))
-    return tuple(records), {name: np.asarray(values_, float) for name, values_ in measured.items()}
+            records[index] = previous = result
+            for name, value in _measure_values(result, measures).items():
+                measured[name][index] = value
+    return tuple(records), measured
 
 
 def dc_sweep(system, parameter, values, *, measures=None, both_directions=True,
@@ -254,7 +246,7 @@ quasi_periodic = quasiperiodic
 
 
 def _fit_poles_zeros(frequencies, gain, order):
-    """Fit a modest continuous-time rational model to complex AC samples."""
+    """poles and zeros, Hz-equivalent (s / (2 pi)), of a modest rational model fitted to complex AC samples"""
     f = np.asarray(frequencies, float)
     h = np.asarray(gain, complex)
     if f.ndim != 1 or h.ndim != 1 or len(f) != len(h) or order < 1:
@@ -276,7 +268,7 @@ def _fit_poles_zeros(frequencies, gain, order):
     num = x[n:][::-1]
     poles = np.roots(den)
     zeros = np.roots(num) if np.any(abs(num) > 1e-14 * max(abs(num).max(), 1.0)) else np.empty(0, complex)
-    return poles, zeros
+    return poles / (2.0 * np.pi), zeros / (2.0 * np.pi)
 
 
 def ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=None,
@@ -286,7 +278,7 @@ def ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=N
     ``drive`` follows :func:`pwlsim.ac_analysis`.  The configuration is the
     one of ``operating_point`` (switch, diode and segment pair states, CQ
     segments and voltages, mode-block modes; a Result of one configuration),
-    ``states`` switch / diode states over it.
+    ``states`` switch / diode states over it.  ``poles`` and ``zeros`` are Hz-equivalent (s / (2 pi)).
     """
     if _is_deck(system):
         from pwlx.netlist.ac import ac as ac_deck

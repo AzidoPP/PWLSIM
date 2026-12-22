@@ -16,6 +16,8 @@ from typing import Any, Iterable, Mapping
 import numpy as np
 import pwlsim as P
 
+from .measure import measure as waveform_measure
+
 
 def as_simulator(system, *, period=None, gates=None, simulator_options=None, precision=None):
     """Return ``(simulator, circuit)`` for a Simulator or Circuit.
@@ -36,6 +38,31 @@ def as_simulator(system, *, period=None, gates=None, simulator_options=None, pre
             options["precision"] = precision
         return P.Simulator(system, 1.0 if period is None else float(period), gates or {}, **options), system
     raise TypeError("analysis expects a pwlsim.Circuit or pwlsim.Simulator")
+
+
+def named_measures(measures):
+    """{name: measure} of the `measures` of a study: None, one measure (an expression string or a callable of the
+    result, listed under itself or the function's name) or a mapping of names to measures"""
+    if measures is None:
+        return {}
+    if isinstance(measures, Mapping):
+        return {str(name): measure for name, measure in measures.items()}
+    if callable(measures):
+        return {getattr(measures, "__name__", "value"): measures}
+    return {str(measures): measures}
+
+
+def measure_result(result, measure):
+    """one measure of one result: a callable of the result; a name among its scalars; an expression the result
+    averages (`avg`); else the name of a waveform measurement (pwlx.analysis.measure)"""
+    if callable(measure):
+        return measure(result)
+    scalars = getattr(result, "scalars", None)
+    if scalars and measure in scalars:
+        return scalars[measure]
+    if hasattr(result, "avg"):
+        return result.avg(measure)
+    return waveform_measure(result, measure)
 
 
 def element_setting(element):

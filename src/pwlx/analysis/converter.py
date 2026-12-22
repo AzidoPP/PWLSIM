@@ -180,9 +180,7 @@ def load_release(system, load, initial_value, duration, *, period=None, gates=No
                  start=None, nsamp=200, precision=None):
     """Release a load by setting its scalar value to an effectively open circuit."""
     element = system.ckt[load] if isinstance(system, P.Simulator) else system[load]
-    final = np.inf if element.kind == "R" else 0.0
-    if element.kind == "R" and not np.isfinite(final):
-        final = 1e30
+    final = 1e30 if element.kind == "R" else 0.0
     return load_step(system, load, initial_value, final, duration, start=start,
                      period=period, gates=gates, nsamp=nsamp, precision=precision)
 
@@ -464,8 +462,8 @@ def averaged_model(frequencies, response, order=2):
     response = np.asarray(response, complex)
     poles, zeros = _fit_poles_zeros(frequencies, response, int(order))
     # Refit coefficients using the pole/zero roots and a least-squares gain.
-    denominator = np.poly(poles) if len(poles) else np.array([1.0])
-    numerator = np.poly(zeros) if len(zeros) else np.array([1.0])
+    denominator = np.poly(2*np.pi*poles) if len(poles) else np.array([1.0])
+    numerator = np.poly(2*np.pi*zeros) if len(zeros) else np.array([1.0])
     s = 2j*np.pi*frequencies
     basis = np.polyval(numerator, s)/np.polyval(denominator, s)
     gain = np.vdot(basis, response)/max(float(np.vdot(basis, basis).real), 1e-300)

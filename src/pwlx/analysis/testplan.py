@@ -10,6 +10,11 @@ import math
 import operator
 from pathlib import Path
 
+from ._common import measure_result
+
+_KEYS = {"name", "label", "analysis", "parameters", "params", "measure", "limit"}     # of a JSON test
+
+
 @dataclass(frozen=True)
 class PlanTest:
     name: str
@@ -17,8 +22,6 @@ class PlanTest:
     parameters: dict = field(default_factory=dict)
     measure: object = None
     limit: object = None
-    condition: object = None
-    objective: str = ""
 
 
 @dataclass
@@ -37,7 +40,6 @@ class PlanResult:
         if not self.rows:
             return ""
         fields = list(self.rows[0])
-        lines = []
         from io import StringIO
         stream = StringIO()
         writer = csv.DictWriter(stream, fieldnames=fields)
@@ -57,10 +59,12 @@ def _from_json(value):
         tests = value.get("tests", [value])
     else:
         tests = value
+    unknown = sorted({key for item in tests for key in item} - _KEYS)
+    if unknown:
+        raise ValueError(f"unknown keys of a test plan: {unknown}")
     return tuple(PlanTest(str(item.get("name", item.get("label", f"test_{i}"))),
                           str(item.get("analysis", "")), dict(item.get("parameters", item.get("params", {}))),
-                          item.get("measure"), item.get("limit"), item.get("condition"),
-                          str(item.get("objective", ""))) for i, item in enumerate(tests))
+                          item.get("measure"), item.get("limit")) for i, item in enumerate(tests))
 
 
 def parse_plan(plan):
@@ -233,17 +237,7 @@ def run_plan(plan, *, runner=None, analyse=None, output_csv=None, output_text=No
     for test in tests:
         try:
             result = runner(test)
-            if test.measure is None:
-                value = result
-            elif callable(test.measure):
-                value = test.measure(result)
-            elif hasattr(result, "scalars") and test.measure in result.scalars:
-                value = result.scalars[test.measure]
-            elif hasattr(result, "avg"):
-                value = result.avg(test.measure)
-            else:
-                from .measure import measure
-                value = measure(result, test.measure)
+            value = result if test.measure is None else measure_result(result, test.measure)
             ok, reason = _limit(float(value), test.limit)
             rows.append({"name": test.name, "analysis": test.analysis, "value": float(value),
                          "pass": bool(ok), "reason": reason})
