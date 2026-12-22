@@ -45,15 +45,9 @@ def _check(t, y):
     return t, y
 
 
-def _exact(data, name, expr):
-    raw = data.raw if hasattr(data, "raw") else data
-    return getattr(raw, name)(expr)
-
-
 def integral(data, expr=None):
-    raw = data.raw if hasattr(data, "raw") else data
-    if expr is not None and hasattr(raw, "integral") and not hasattr(data, "results"):
-        return float(raw.integral(expr))
+    if expr is not None and hasattr(data, "integral"):
+        return float(data.integral(expr))
     t, y = _unwrap(data, expr)
     if len(t) == 1:
         return 0.0
@@ -61,9 +55,8 @@ def integral(data, expr=None):
 
 
 def average(data, expr=None):
-    raw = data.raw if hasattr(data, "raw") else data
-    if expr is not None and hasattr(raw, "avg") and not hasattr(data, "results"):
-        return float(raw.avg(expr))
+    if expr is not None and hasattr(data, "avg"):
+        return float(data.avg(expr))
     t, y = _unwrap(data, expr)
     span = t[-1] - t[0]
     return float(np.trapz(np.real(y), t) / span) if span > 0 else float(np.real(y[-1]))
@@ -73,9 +66,8 @@ mean = average
 
 
 def rms(data, expr=None):
-    raw = data.raw if hasattr(data, "raw") else data
-    if expr is not None and hasattr(raw, "rms") and not hasattr(data, "results"):
-        return float(raw.rms(expr))
+    if expr is not None and hasattr(data, "rms"):
+        return float(data.rms(expr))
     t, y = _unwrap(data, expr)
     span = t[-1] - t[0]
     if span <= 0:

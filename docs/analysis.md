@@ -42,7 +42,7 @@ per period.
 AnalysisResult(raw: Any, name: str = 'analysis', scalars: dict[str, Any] = <factory>, waveforms: dict[str, tuple[ndarray, ndarray]] = <factory>, metadata: dict[str, Any] = <factory>)
   .wave(expr, events=True)  .measure(operation, *args, **kwargs)  .summary(exprs=())  .result
 RunResult(results: tuple[Any, ...], name: str = 'transient', metadata: dict[str, Any] = <factory>)
-  .wave(expr, events=True)  .samples(expr)  .average(expr)  .rms(expr)  .raw  .final  .t0  .t1  .span  .events
+  .wave(expr, events=True)  .samples(expr)  .integral(expr)  .avg(expr)  .average(expr)  .rms(expr)  .raw  .final  .t0  .t1  .span  .events
 DCResult(solutions: tuple[Any, ...], gates: tuple[Mapping[str, int], ...], values: tuple[dict[str, float], ...], selected: int = 0, metadata: dict[str, Any] = <factory>)
   .branch(index)  .raw  .result
 DCSweepResult(parameter: str, values: ndarray, forward: tuple[Any, ...], reverse: tuple[Any, ...], forward_measurements: dict[str, ndarray], reverse_measurements: dict[str, ndarray], metadata: dict[str, Any] = <factory>)
@@ -92,7 +92,7 @@ run_plan(plan, *, runner=None, analyse=None, output_csv=None, output_text=None)
 ```
 
 - `AnalysisResult`: `raw`, `scalars` ({measure: float}), `waveforms` ({str(expr): (t, y)}); `wave(expr)` falls back to `waveforms[expr]` (KeyError if absent), `summary()` to a text of `scalars`.
-- `RunResult`: contiguous transient results in time order (ValueError if empty); `raw`/`final` = last; `t0`, `t1`, `span`, `events` over all; `wave` joins the results keeping from the second on only samples after the previous `t1`; `average`, `rms`: trapezoid of the joined waveform.
+- `RunResult`: contiguous transient results in time order (ValueError if empty); `raw`/`final` = last; `t0`, `t1`, `span`, `events` over all; `wave` joins the results keeping from the second on only samples after the previous `t1`; `integral`, `avg` (= `average`), `rms`: exact over all results; other attributes delegate to the last.
 - `DCResult`: one entry per admissible switch assignment; `raw`/`result` = `solutions[selected]`; iteration gives `solutions`; `metadata`: `branches`, `switch_gates`, `states` (per solution `{element: bool}` of switches and diodes in the first piece); `branch(index)` raises IndexError.
 - `DCSweepResult`: `forward*` and `reverse*` both follow the order of `values` (the reverse pass is solved from the last value to the first; with `both_directions=False` they are the forward objects); `hysteresis` = `{name: (forward, reverse)}`.
 - `ACResult`: wraps `pwlsim.ACResult`; `phase` unwrapped, degrees by default; `bode` -> (dB, degrees); `impedance(source)` = `raw.zin`; units of `poles` / `zeros`: see `ac_dc`.
@@ -107,7 +107,7 @@ run_plan(plan, *, runner=None, analyse=None, output_csv=None, output_text=None)
 - `quasiperiodic`: `periods`: at least two positive finite clock periods [s]; beat frequency = smallest difference of the clock frequencies (`beat_period` is `inf` if 0); adds `periods`, `beat_frequency`, `beat_period`, `measured_beat` (from `measure.frequency` of `beat_signal`, else NaN) to `metadata`.
 - `time_fra`: piecewise-constant injection into the time domain; `source`: a `V` or `I` name; `amplitude` finite non-zero; `samples_per_cycle` below 8 is raised to 8; `rtol` relative to the gain; `source_offset` default the source value; ValueError if not settled within `max_settle_cycles`; the source law is restored.
 - `measure`: `operation`: a mapping `{name: operation}` (returns a dict), a callable `operation(data, ...)`, or a function name of this module (case-insensitive; `-` and space as `_`; aliases `mean`/`avg`, `p2p`/`peakpeak`, `min`, `max`, `settling`, `risetime`, `falltime`); unknown name: ValueError.
-- `integral`: exact (`raw.integral(expr)`) for a `Result` / `AnalysisResult` with `expr`, else trapezoid; `average`, `rms`, `peak` (dict `max`, `t_max`, `min`, `t_min`) likewise exact for a `Result` with `expr`.
+- `integral`: exact (`data.integral(expr)`) for a `Result` / `AnalysisResult` / `RunResult` with `expr`, else trapezoid; `average`, `rms` likewise; `peak` (dict `max`, `t_max`, `min`, `t_min`) exact for a `Result` / `AnalysisResult` with `expr`, else from the samples.
 - `settling_time`: time from the first sample to the one after which the signal stays within `band * abs(reference)` of `reference` (default the last value; absolute `band` if the reference is 0); `inf` if the last sample is outside.
 - `overshoot`: `max(0, (max - ref) / abs(ref))`, `ref` default the last value (`max(y, 0)` if 0); `undershoot` is `max(0, (ref - min) / abs(ref))`.
 - `fft`: samples resampled uniformly (endpoint excluded); `window` `'hann'`, `'hamming'`, `'blackman'`, `None` / `'rect'`; spectrum divided by `sum(window) / 2` (peak amplitude per bin); `n` FFT length >= 2.

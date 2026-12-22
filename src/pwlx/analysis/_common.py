@@ -16,7 +16,7 @@ from typing import Any, Iterable, Mapping
 import numpy as np
 import pwlsim as P
 
-from .measure import average, measure as waveform_measure, rms
+from .measure import measure as waveform_measure
 
 
 def as_simulator(system, *, period=None, gates=None, simulator_options=None, precision=None):
@@ -166,7 +166,8 @@ class AnalysisResult:
 class RunResult:
     """A sequence of contiguous transient results.
 
-    Engine results remain available in ``results``.
+    Engine results remain available in ``results``.  The integral quantities (``integral``, ``avg``, ``rms``) are
+    exact over all of them; other attributes delegate to the last one.
     """
 
     results: tuple[Any, ...]
@@ -222,11 +223,18 @@ class RunResult:
     def samples(self, expr):
         return self.wave(expr, events=False)
 
-    def average(self, expr):
-        return average(self, expr)
+    def integral(self, expr):
+        """exact int y dt over all runs"""
+        return math.fsum(result.integral(expr) for result in self.results)
+
+    def avg(self, expr):
+        return self.integral(expr) / self.span
+
+    average = avg
 
     def rms(self, expr):
-        return rms(self, expr)
+        square = math.fsum(result.integral_sq(expr) for result in self.results) / self.span
+        return math.sqrt(max(square, 0.0))
 
 
 @dataclass

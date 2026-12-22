@@ -245,6 +245,27 @@ def test_parameter_studies():
     print("PASS parameter studies: one row per point, one call per point, unknown forms refused")
 
 
+def test_measures_of_a_run_over_intervals():
+    """a study of several intervals is measured over all of them: a ramp from 0 to 1 V in four equal steps has the
+    mean (1 + 2 + 3 + 4) / 16 = 0.625 V and the mean square (1 + 4 + 9 + 16) / 64"""
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import average, integral, line_ramp, multi_step, rms
+
+    c = P.Circuit()
+    c.V("Vin", "in", 0, 0.)
+    c.R("r", "in", 0, 1.)
+    run = line_ramp(c, "Vin", 0., 1., 1e-3, points=4, period=1e-3, precision="required")
+    mean, effective = .625, math.sqrt(30. / 64.)
+    np.testing.assert_allclose([run.avg("v(in)"), run.average("v(in)"), average(run, "v(in)"),
+                                run.integral("v(in)"), integral(run, "v(in)"), run.rms("v(in)"), rms(run, "v(in)")],
+                               [mean, mean, mean, 1e-3 * mean, 1e-3 * mean, effective, effective], rtol=1e-12)
+    assert run_plan("ramp | line | v(in) | 0.625", runner=lambda test: run).passed == 1
+    np.testing.assert_allclose(multi_step(lambda point: run, [{"point": 1.}], measures="v(in)").scalars["v(in)"],
+                               [mean], rtol=1e-12)
+    print("PASS measures of a ramp in four intervals: mean and rms over all of them")
+
+
 def test_dc_sweep_order():
     """the reverse pass of a dc sweep is listed like the forward one, in the order of the values: a comparator with
     hysteresis (on above 2.25 V, off below 0.75 V) closes a switch into a 1 Ohm load"""
@@ -304,7 +325,8 @@ def test_settling_time():
 
 
 TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore, test_static_analysis_domains, test_circuit_copy,
-         test_studies_restore_what_they_change, test_parameter_studies, test_dc_sweep_order,
+         test_studies_restore_what_they_change, test_parameter_studies, test_measures_of_a_run_over_intervals,
+         test_dc_sweep_order,
          test_poles_and_zeros_in_hz, test_settling_time]
 
 
