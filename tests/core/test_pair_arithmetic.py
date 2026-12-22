@@ -25,11 +25,12 @@ import pwlsim as P  # noqa: E402
 from pwlsim import _cpp_backend as cb  # noqa: E402
 from pwlsim import precise  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
+from tests.support import core_kernels  # noqa: E402
 from tests.support import frozen as FX  # noqa: E402
 
 
 def _kernel(op, dims, inputs, size):
-    lib = cb.get_lib()
+    lib = core_kernels.library()
     d = np.asarray(dims, dtype=np.int32)
     x = np.ascontiguousarray(np.concatenate([np.ravel(np.asarray(v, dtype=float)) for v in inputs]))
     out = np.empty(size)
@@ -189,16 +190,17 @@ def test_fixture_kernels():
 
 def _certify(sim, key, matrix, rhs):
     """(solution or None, rcond) of the C++ certified solve on the given matrix."""
-    engine = sim._get_cpp()
+    lib = core_kernels.library()
+    handle = core_kernels.engine_handle(sim)
     k = np.asarray(key, dtype=np.int32)
     G = np.ascontiguousarray(matrix, dtype=float)
     b = np.ascontiguousarray(rhs, dtype=float)
     out = np.empty_like(b)
     rcond, ok = ctypes.c_double(), ctypes.c_int32()
-    rc = engine.lib.pwl_test_certified_solve(engine.handle, k.ctypes.data_as(cb.c_i32p), len(k),
+    rc = lib.pwl_test_certified_solve(handle, k.ctypes.data_as(cb.c_i32p), len(k),
                                              G.ctypes.data_as(cb.c_dptr), b.ctypes.data_as(cb.c_dptr), b.shape[1],
                                              out.ctypes.data_as(cb.c_dptr), ctypes.byref(rcond), ctypes.byref(ok))
-    assert rc == 0, engine.lib.pwl_engine_last_error(engine.handle)
+    assert rc == 0, lib.pwl_engine_last_error(handle)
     return (out if ok.value else None), rcond.value
 
 
