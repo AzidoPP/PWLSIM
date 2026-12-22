@@ -169,7 +169,6 @@ public:
     std::vector<double> viq_audit;
     bool has_viq_audit = false;
     bool near_ideal = true;
-    bool canonical_peaks = false;
     bool store_integrals = true;
 
     // the state of piece i at offset tau (a sliding segment: its flow)

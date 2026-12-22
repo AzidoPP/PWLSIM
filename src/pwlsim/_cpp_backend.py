@@ -1262,14 +1262,12 @@ class CppEngine:
         )
 
     def _run_opts_tuple(self, sim):
-        cp = 1 if sim.canonical_peaks else 0
         return (
             1 if sim.reduce else 0,
             1 if sim.hump else 0,
             1 if sim.scan else 0,
             1 if sim.start_fire else 0,
             1 if sim.near_ideal else 0,
-            cp,
             int(sim.max_same),
             int(sim.max_cascade),
             int(sim.max_events),

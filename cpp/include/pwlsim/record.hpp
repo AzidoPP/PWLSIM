@@ -43,13 +43,9 @@ public:
     FactoredPiece() = default;
     FactoredPiece(std::shared_ptr<const CompiledNet> net,
                   std::shared_ptr<const Alg> alg,
-                  std::shared_ptr<const Dyn> dyn,
                   double ta, double tb,
                   const double* za_in, const double* zb_in,
-                  double h_val,
-                  bool canonical_peaks = false,
-                  int32_t canon_levels = 0,
-                  int32_t canon_chunk = 0);
+                  double h_val);
 
     int32_t aid() const noexcept { return alg ? alg->id : -1; }
     // the piece continued to tb_new (end state zb_new): its moments are those of the longer interval
@@ -78,7 +74,6 @@ public:
 
     std::shared_ptr<const CompiledNet> net;
     std::shared_ptr<const Alg> alg;
-    mutable std::shared_ptr<const Dyn> dyn;        // pinned only for canonical_peaks (own propagator); else empty
     mutable std::weak_ptr<const Dyn> dyn_weak;     // the cache's propagator, while the cache keeps it
     double ta = 0.0;
     double tb = 0.0;
@@ -129,10 +124,6 @@ public:
     double h = 0.0;
     std::vector<double> za;
     std::vector<double> zb;
-    bool canonical_peaks = false;
-    double canon_h = 0.0;
-    int32_t canon_levels = 0;
-    int32_t canon_chunk = 0;
 
     // a Filippov sliding segment on k surfaces (python: record._SlidingPiece): algs are its 2^k configurations (bit i
     // of the index: surface i on its second side; alg = algs[0]); rows of expressions are 2^k N long (each
@@ -272,8 +263,7 @@ public:
              std::vector<TriggerDef> triggers,
              std::vector<double> sample_times,
              bool store_integrals = true,
-             int32_t piece_steps_full = 2048,
-             bool canonical_peaks = false);
+             int32_t piece_steps_full = 2048);
 
     void set_audit_info(const std::vector<double>& viq, bool has_viq, bool near_ideal);
 
@@ -307,7 +297,6 @@ public:
     size_t ip = 0;
     bool store_integrals = true;
     int32_t piece_steps_full = 2048;
-    bool canonical_peaks = false;
 
     std::vector<std::shared_ptr<FactoredPiece>> pieces;
     std::vector<SampleBlock> samples;

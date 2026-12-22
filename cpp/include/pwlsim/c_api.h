@@ -298,7 +298,6 @@ typedef struct PwlRunOptions {
     int32_t scan;
     int32_t start_fire;
     int32_t near_ideal;
-    int32_t canonical_peaks;
     int32_t max_same;
     int32_t max_cascade;
     int32_t max_events;

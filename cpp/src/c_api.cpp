@@ -1416,7 +1416,6 @@ int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* op
         eng->run_opts.scan = (opts->scan != 0);
         eng->run_opts.start_fire = (opts->start_fire != 0);
         eng->run_opts.near_ideal = (opts->near_ideal != 0);
-        eng->run_opts.canonical_peaks = (opts->canonical_peaks != 0);
         eng->run_opts.max_same = opts->max_same;
         eng->run_opts.max_cascade = opts->max_cascade;
         eng->run_opts.max_events = opts->max_events;
@@ -1699,8 +1698,7 @@ int32_t pwl_engine_run_recorded(
         std::vector<double> ts;
         if (ts_uniform && num_ts > 0) ts.assign(ts_uniform, ts_uniform + num_ts);
         pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts),
-                             (store_integrals != 0), eng->run_opts.piece_steps_full,
-                             eng->run_opts.canonical_peaks);
+                             (store_integrals != 0), eng->run_opts.piece_steps_full);
 
         pwlsim::StateScales scales;
         pwlsim::RunState run_state;
@@ -1805,8 +1803,7 @@ int32_t pwl_engine_run_recorded_ex(
         std::vector<double> ts;
         if (ts_uniform && num_ts > 0) ts.assign(ts_uniform, ts_uniform + num_ts);
         pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts),
-                             (store_integrals != 0), eng->run_opts.piece_steps_full,
-                             eng->run_opts.canonical_peaks);
+                             (store_integrals != 0), eng->run_opts.piece_steps_full);
 
         auto out = pwlsim::run_core(
             net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,

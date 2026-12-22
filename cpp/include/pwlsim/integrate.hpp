@@ -72,7 +72,6 @@ struct RunOptions {
     bool scan = true;
     bool start_fire = true;
     bool near_ideal = true;
-    bool canonical_peaks = false;
     int32_t max_same = 60;
     int32_t max_cascade = 20000;
     int32_t max_events = 200000;

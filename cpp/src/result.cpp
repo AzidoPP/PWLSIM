@@ -111,7 +111,6 @@ struct PeakTrie {
         }
     };
     std::unordered_map<RootKey, std::unique_ptr<TrieNode>, RootHash> roots;
-    std::unordered_map<int32_t, std::shared_ptr<const Dyn>> canon_dyns;
 };
 
 void binary_advance_top(const BlasLapack& bl, int32_t n, int32_t N, const Matrix& E0_top,
@@ -164,7 +163,6 @@ SimResult::SimResult(Recorder&& rec, double period, std::string kind_)
       viq_audit(std::move(rec.viq_audit)),
       has_viq_audit(rec.has_viq_audit),
       near_ideal(rec.near_ideal),
-      canonical_peaks(rec.canonical_peaks),
       store_integrals(rec.store_integrals) {}
 
 int32_t SimResult::single_pure_output(const double* coef, double c0) const noexcept {
@@ -623,48 +621,10 @@ void SimResult::integral_wave(const double* coef, double c0,
 }
 
 std::shared_ptr<const Dyn> SimResult::get_piece_dyn(const FactoredPiece& piece) const {
-    if (!piece.canonical_peaks) {
-        if (auto d = piece.dyn_weak.lock()) return d;
-        auto d = cache->dynamics(piece.alg);
-        piece.dyn_weak = d;      // not pinned: the cache's budget decides how long it lives
-        return d;
-    }
-    auto d = piece.dyn;
-    bool match = (d && d->h == piece.canon_h && d->L == piece.canon_levels &&
-                  d->get_power_width() == piece.canon_chunk);
-    if (match) return d;
-
-    auto rebuilt = std::make_shared<Dyn>();
-    const int32_t n = net->n;
-    const int32_t N = net->N;
-    rebuilt->n = n;
-    rebuilt->N = N;
-    rebuilt->h = piece.canon_h;
-    rebuilt->L = piece.canon_levels;
-    rebuilt->use_blocks = cache->options().use_blocks;
-    // the same construction as ConfigurationCache::dynamics (levels 0..Lm now, the finer ones on demand)
-    rebuilt->Lm = dyn_matrix_levels(piece.alg->M_top.norm1() * piece.canon_h, piece.canon_levels, n, N);
-    rebuilt->proj = manifold_map(piece.alg->cons, n, net->m);
-    if (piece.precise && d) {
-        rebuilt->Lm = d->Lm;
-        rebuilt->E_top = d->E_top;
-    } else {
-        rebuilt->E_top = expm_e_top(piece.alg->M, n, piece.canon_h, rebuilt->Lm,
-                                    TAYLOR_NORM_LIMIT, rebuilt->use_blocks, 0, &rebuilt->proj);
-    }
-    rebuilt->E_top.resize(static_cast<size_t>(piece.canon_levels + 1));
-    rebuilt->M_src = piece.alg->M;
-    if (rebuilt->Lm >= rebuilt->L) rebuilt->fine_ready.store(true, std::memory_order_relaxed);
-    if (n > 0 && !rebuilt->E_top.empty()) {
-        rebuilt->E0_xx.resize(n, n);
-        for (int32_t r = 0; r < n; ++r) {
-            std::memcpy(rebuilt->E0_xx.row(r), rebuilt->E_top[0].row(r),
-                        static_cast<size_t>(n) * sizeof(double));
-        }
-    }
-    rebuilt->power_width = piece.canon_chunk;
-    if (piece.canon_chunk > 0) rebuilt->get_powers(piece.canon_chunk);
-    return rebuilt;
+    if (auto d = piece.dyn_weak.lock()) return d;
+    auto d = cache->dynamics(piece.alg);
+    piece.dyn_weak = d;      // not pinned: the cache's budget decides how long it lives
+    return d;
 }
 
 void SimResult::state_at_piece(const FactoredPiece& piece, double tau,

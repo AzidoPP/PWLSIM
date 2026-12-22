@@ -158,23 +158,14 @@ thread_local bool g_refine_samples = true;
 FactoredPiece::FactoredPiece(
     std::shared_ptr<const CompiledNet> net_,
     std::shared_ptr<const Alg> alg_,
-    std::shared_ptr<const Dyn> dyn_,
     double ta_, double tb_,
     const double* za_in, const double* zb_in,
-    double h_val,
-    bool canonical_peaks_,
-    int32_t canon_levels_,
-    int32_t canon_chunk_)
+    double h_val)
     : net(std::move(net_)),
       alg(std::move(alg_)),
-      dyn(std::move(dyn_)),
       ta(ta_),
       tb(tb_),
-      h(h_val),
-      canonical_peaks(canonical_peaks_),
-      canon_h(h_val),
-      canon_levels(canon_levels_),
-      canon_chunk(canon_chunk_) {
+      h(h_val) {
     const int32_t N = alg->M.rows;
     za.assign(za_in, za_in + N);
     zb.assign(zb_in, zb_in + N);
@@ -1405,15 +1396,13 @@ Recorder::Recorder(std::shared_ptr<const CompiledNet> net_,
                    std::vector<TriggerDef> triggers_,
                    std::vector<double> sample_times,
                    bool store_integrals_,
-                   int32_t piece_steps_full_,
-                   bool canonical_peaks_)
+                   int32_t piece_steps_full_)
     : net(std::move(net_)),
       cache(std::move(cache_)),
       triggers(std::move(triggers_)),
       ts(std::move(sample_times)),
       store_integrals(store_integrals_),
-      piece_steps_full(piece_steps_full_),
-      canonical_peaks(canonical_peaks_) {}
+      piece_steps_full(piece_steps_full_) {}
 
 void Recorder::PartStart::reset(const std::shared_ptr<const Dyn>& d_, std::vector<double>&& offset_, const double* z,
                                 int32_t N, int64_t K_, const std::vector<int32_t>& path_) {
@@ -1533,12 +1522,9 @@ void Recorder::on_piece(
         p = pieces.back();
         p->extend(t_b, z_b);
     } else {
-        int32_t cl = canonical_peaks ? (base->precise_M ? base->L : cache->options().levels) : 0;
-        int32_t cc = canonical_peaks ? cache->options().chunk : 0;
         // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
         // queries fetch it from the cache again (SimResult::get_piece_dyn)
-        p = std::make_shared<FactoredPiece>(net, a, canonical_peaks ? base : std::shared_ptr<const Dyn>(),
-                                            t_a, t_b, z_a, z_b, base->h, canonical_peaks, cl, cc);
+        p = std::make_shared<FactoredPiece>(net, a, t_a, t_b, z_a, z_b, base->h);
         p->dyn_weak = base;
         if (d->precise_M) {
             p->precise = std::make_unique<FactoredPiece::PreciseRecord>();

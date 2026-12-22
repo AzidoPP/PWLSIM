@@ -143,7 +143,6 @@ class PwlRunOptions(ctypes.Structure):
         ('scan', ctypes.c_int32),
         ('start_fire', ctypes.c_int32),
         ('near_ideal', ctypes.c_int32),
-        ('canonical_peaks', ctypes.c_int32),
         ('max_same', ctypes.c_int32),
         ('max_cascade', ctypes.c_int32),
         ('max_events', ctypes.c_int32),
