@@ -19,8 +19,8 @@ analytic references, tool locations).
 | `src/pwlsim/` | the engine package; `src/pwlsim/_native/` holds the built C++ core |
 | `src/pwlx/` | the add-on layers; `pwlx.simplis_bridge` and `pwlx.toolpaths` are the tool layer next to the netlist writers |
 | `cpp/` | the C++ core sources (`include/`, `src/`, `build_info.cmake`) |
-| `tests/` | one test tree, run as modules from this folder: `core/` (engine and C++ core), `adversarial/` (incl. the soak campaign), `integration/` (suite runner, options, views, examples), `elements/` (element table and the three-way baseline with ngspice / SIMPLIS / PLECS), `xval/` (the three-way cross-validation runner), `regression/` (converter regression scripts and frozen circuits), `witness/`, `repro/` (numerical reproductions with independent references), `analytic/`, `devices/`, `control/`, `netlist/`, `smallsignal/`, `stats/`, `sweep/`, `analysis/`, `tools/`; shared helpers in `tests/support/` |
-| `tools/` | gate tools: paired timing statistics, structure audit, metamorphic checks, differential campaign |
+| `tests/` | one test tree, run as modules from this folder, `run_all.py` runs the whole gate: `core/` (engine and C++ core), `adversarial/` (incl. the soak campaign), `integration/` (suite runner, options, views, examples), `elements/` (element table and the three-way baseline with ngspice / SIMPLIS / PLECS), `xval/` (the three-way cross-validation runner), `regression/` (converter regression scripts and frozen circuits), `witness/`, `repro/` (numerical reproductions with independent references), `analytic/`, `devices/`, `control/`, `netlist/`, `smallsignal/`, `stats/`, `sweep/`, `analysis/`, `tools/`; shared helpers in `tests/support/` |
+| `tools/` | gate tools: benchmark set, golden record of outcomes, paired timing statistics, structure audit, metamorphic checks, differential campaign |
 | `examples/` | reference usage of the installed package, each a script with its own checks |
 | `docs/reference.md` | engine reference: numerical constants, precision profiles, module overview, arguments, limits |
 | `STATUS.md` | open engine items |
@@ -57,13 +57,21 @@ thread (`OMP_NUM_THREADS=MKL_NUM_THREADS=OPENBLAS_NUM_THREADS=1`). The engine un
 source trees or two environments). Scratch goes to `tmp/`, reports to `out/` (both ignored by Git).
 
 ~~~sh
-python -B -m tests.integration.run_all                 # every suite (one row per suite); --suite NAME, --engine TREE
-for f in tests/core/test_*.py; do python -B -m tests.core.$(basename $f .py); done     # engine and C++ core tests
+python -B -m tests.run_all --tier stage                # after a change
+python -B -m tests.run_all --tier merge                # before a merge: everything below
+~~~
+
+`stage` runs the golden check, `tests/core` and `tests/tools` with the benchmark gate; `merge` adds the integration
+suites and the regression scripts on both backends, the soak campaigns and the structure audit. Every suite is a process
+of its own, `--jobs` of them at a time (default 6), each started while the machine has 3 GB of memory available. One line
+per suite is printed, the tail of a failed one too; the full outputs are in `out/gate/`. `--only PATTERN` selects suites,
+`--tools` uses ngspice, SIMPLIS and PLECS and adds the three-way element baseline. The parts alone:
+
+~~~sh
+python -B -m tests.core.test_discrete                  # one engine or C++ core test: any module of tests/core, tests/tools
+python -B -m tests.integration.run_all                 # the integration suites, one row per suite; --suite NAME
+python -B -m tests.regression.run_all                  # converter regression scripts (logs in tmp/regression); [names]
 python -B -m tests.adversarial.soak transient 1000 2000 # soak campaigns: transient / ideal / steady [first count]
-python -B -m tests.adversarial.soak ideal
-python -B -m tests.adversarial.soak steady
-python -B -m tests.regression.run_all                  # converter regression scripts (logs in tmp/regression)
-python -B -m tests.tools.test_release_provenance       # also test_paired_stats, test_structure, test_reference, test_validation
 powershell -NoProfile -File tests\elements\rerun_baseline.ps1 -Python <python> -Strict   # three-way element baseline
 python -B -m tools.structure --out out/structure       # structure audit; --consumers <folder> adds user code
 ~~~
@@ -72,6 +80,22 @@ python -B -m tools.structure --out out/structure       # structure audit; --cons
 case. External tool locations (ngspice, SIMPLIS, PLECS) come from `pwlx.toolpaths`: environment variables, then the
 JSON file named by `PWLSIM_TOOLS_CONFIG`, else `tools.local.json` at the source tree root (copy
 `tools.local.example.json`), then PATH; a missing tool is a named, counted SKIP.
+
+### Golden record: what changed between two builds
+
+`tools/golden.py` records the outcomes of about 170 small cases (stored converters, the benchmark circuits, random
+circuits, and one named circuit per engine path) on both backends and compares another build with the record. It detects
+changes and says nothing about correctness, so the record belongs to one platform and is not part of the source tree.
+
+~~~sh
+python -B -m tools.golden record                       # local/golden/<platform>.json.gz: before a change
+python -B -m tools.golden check                        # after it; --backend cpp|python|both, --only PATTERN
+python -B -m tools.golden diff <record> <record>       # two records; `list` names the cases
+~~~
+
+The discrete outcome (events, configurations, stability class, refusal, backend that ran) must be equal, times and values
+within 1e-6 of their scale; the largest deviation of each case and changed work counters are printed. A change that is
+meant to alter outcomes records again in the same step.
 
 ### Performance: benchmark set and gate
 
