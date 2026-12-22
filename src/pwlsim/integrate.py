@@ -1261,11 +1261,11 @@ def warn_stiff(what, s, precision):
                       "tables from the exact resistor stamps or the precise flow; docs/reference.md, "
                       "info['stiffness'])" % (what, s))
 
-def transient_run(ops, gate_names, triggers, lazy, result_factory,
+def transient_run(ops, gate_names, triggers, result_factory,
         t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200, gv0=None, pending0=None, suppress0=None):
     """simulate from t0 to t_end (gate schedule repeated with period T).  x0: vector or
     {state name: value} (others from the element initial conditions).  nsamp = uniform
-    samples per period T.  record='lazy' defers piece integrals and output totals until accessed.
+    samples per period T.  record: True (or 'lazy', the same) or False.
     gv0: gate vector at t0+ ({gate: 0/1} or array; default: the
     schedule at t0+; a given gv0 is used as it is, the scheduled edges at exactly t0 are
     not applied on top of it); pending0: delayed trigger actions pending at t0,
@@ -1282,8 +1282,6 @@ def transient_run(ops, gate_names, triggers, lazy, result_factory,
     'pending' with absolute times, 'suppress' as event ids)."""
     x = ops.initial_state(x0)
     rec = Recorder(ops.sample_times(t0, t_end, nsamp)) if record else None
-    if rec is not None:
-        rec.lazy = lazy or record == 'lazy'
     tt = time.perf_counter()
     gv = None if gv0 is None else ops.gates(gv0)
     p0 = [(t0 + t_, g_, v_) for (t_, g_, v_) in ops.pending(pending0)]

@@ -715,7 +715,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         info['cpu_transfer_s'] = now() - t1
     info['suppress'] = sorted(set(triggers[f[1]].name for f in spr))
     info['stiffness'] = o.get('stiffness', 0.0)
-    return record_driven_solution(record, info, outcomes, shoot, policy, o, n, make_result,
+    return record_driven_solution(record, info, outcomes, shoot, o, n, make_result,
         (x, kr, gr, p0, spr), (Tp_, nsamp, now, t1, t_start), (sym, org, sym_reject, sym_verdict))
 
 
@@ -818,7 +818,7 @@ def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, s
             np.array([k_ == 'G' for k_ in net.x_kind], bool) | resting)
         o['floquet'].pop('_J_worst', None)
     return record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outcomes, discrete, shoot,
-        policy, make_result, (hist, ehist, cnt), (now, t_start, sj0, tol, record, nsamp, t_max, si, nper, orbit))
+        make_result, (hist, ehist, cnt), (now, t_start, sj0, tol, record, nsamp, t_max, si, nper, orbit))
 
 
 def choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, XX, kk, gg, pss, sp):
@@ -2845,7 +2845,7 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
         modes.append('evolve')
 
 
-def record_driven_solution(record, info, outcomes, shoot, policy, o, n, make_result, start, sampling,
+def record_driven_solution(record, info, outcomes, shoot, o, n, make_result, start, sampling,
         validation):
     x, kr, gr, p0, spr = start
     Tp_, nsamp, now, t1, t_start = sampling
@@ -2856,7 +2856,6 @@ def record_driven_solution(record, info, outcomes, shoot, policy, o, n, make_res
         outcomes.warn('steady state', info['stiffness'])
         return x, kr, info
     rec = Recorder(outcomes.sample_times(0.0, Tp_, nsamp))
-    rec.lazy = policy.lazy_recording or record == 'lazy'
     ofin = shoot.propagate(x, 0.0, Tp_, kr, rec=rec, key_prev=kr, gv0=gr, pending0=p0, suppress0=spr)
     info['cpu_record_s'] = now() - t1
     info['cpu_total_s'] = now() - t_start
@@ -3012,7 +3011,7 @@ def iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_ja
 
 
 def record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outcomes, discrete, shoot,
-        policy, make_result, history, sampling):
+        make_result, history, sampling):
     hist, ehist, cnt = history
     now, t_start, sj0, tol, record, nsamp, t_max, si, nper, orbit = sampling
     Tp = o['t']
@@ -3055,7 +3054,6 @@ def record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outc
     if not record:
         return X[:n], Tp, info
     rec = Recorder(outcomes.sample_times(0.0, Tp, nsamp, T=Tp))
-    rec.lazy = policy.lazy_recording or record == 'lazy'
     p0 = [(t_, gi, v) for t_, (gi, v) in zip(X[n:], o['pss'])]
     ofin = shoot.propagate(X[:n], 0.0, t_max, o['key'], rec=rec, gv0=o['gv0'], section=si,
                      pending0=p0, suppress0=o['sp0'], nsec=nper)

@@ -4082,7 +4082,6 @@ PeriodicOutput solve_driven_orbit(
 
     timers::Scoped tm_build(timers::SS_RESULT_BUILD);
     auto sim_res = std::make_shared<SimResult>(std::move(rec), T, "steady_state");
-    // totals are computed on first request (SimResult::ensure_I1 / ensure_I2 / ensure_vi)
     AuditResult au = sim_res->audit(1e-6);
     info.has_complementarity = true;
     info.complementarity = au;
@@ -4776,7 +4775,6 @@ PeriodicOutput solve_section_core(
     build_stiff_warning("autonomous steady state", info.stiffness, cache->options().precision, info.warnings);
 
     auto sim_res = std::make_shared<SimResult>(std::move(rec), Tp, "autonomous");
-    // totals are computed on first request (SimResult::ensure_I1 / ensure_I2 / ensure_vi)
     res_out.has_result = true;
     res_out.result = std::move(sim_res);
     res_out.x0.assign(X.begin(), X.begin() + n);

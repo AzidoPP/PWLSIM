@@ -149,7 +149,6 @@ class SolverOptions:
         self.overrides['steady_start'] = value
 
     n_settle = override('n_settle')
-    lazy_recording = override('lazy_recording')
     lazy_powers = override('lazy_powers')
     canonical_peaks = override('canonical_peaks')
     track_gate_edits = override('track_gate_edits')

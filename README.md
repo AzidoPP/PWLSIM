@@ -177,7 +177,7 @@ The opt-in switches (off by default):
 | `PWLSIM_STORAGE=lazy-powers` (`sim.lazy_powers = True`) | Python backend: power tables filled on demand, same bytes (the C++ core keeps its own tables) | `tests/integration/test_lazy_powers.py` |
 | `PWLSIM_CANONICAL_PEAKS=1` (`sim.canonical_peaks = True`) | Python backend (a C++ selection falls back, `backend_stats()`): state and peak queries independent of the cache history; `=per-query` builds a basis per query | `tests/integration/test_canonical_peaks.py` |
 | `PWLSIM_BLOCKS=1` | exponentials and powers by independent and lower block-triangular groups (values differ from the dense form at rounding level) | `tests/integration/test_block_dynamics.py` |
-| `PWLSIM_LAZY_RECORD=1`, `PWLSIM_TRACK_GATE_EDITS=1` | lazy recording, gate-edit tracking | - |
+| `PWLSIM_TRACK_GATE_EDITS=1` | gate-edit tracking | - |
 | `PWLSIM_CHECK_D1C=1` | Python backend: asserts C_x D_dir = 0 on every reduced configuration of a circuit without blocks (a check: a run that violates it raises AssertionError, values are unchanged); read when `pwlsim` is imported | - |
 | `PWLSIM_CREEP=observe` / `stop`, `PWLSIM_CREEP_CAP_S`, `PWLSIM_CREEP_K` (20), `PWLSIM_CREEP_NTARGET` (5), `PWLSIM_CREEP_LOG`, `PWLSIM_CREEP_TAG` | creep stop of `continuation()`, read at every call: `stop` ends a march with a 'creep stop' ConvergenceError when the time to the target at the rate of its last two steps exceeds K x the cap time left, or after NTARGET failed attempts at the target; `observe` only logs the decisions (JSON lines) | - |
 

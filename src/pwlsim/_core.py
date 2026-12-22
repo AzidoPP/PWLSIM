@@ -160,7 +160,6 @@ class PwlPeriodicOptions(ctypes.Structure):
         ('n_init', ctypes.c_int32),
         ('nsamp', ctypes.c_int32),
         ('record', ctypes.c_int32),
-        ('lazy_recording', ctypes.c_int32),
         ('jacobian_exact', ctypes.c_int32),
         ('max_transient', ctypes.c_int32),
         ('nper', ctypes.c_int32),
@@ -441,7 +440,7 @@ def _bind_signatures(lib) -> None:
     lib.pwl_engine_run_recorded.argtypes = [
         c_voidp, c_dptr, ctypes.c_double, ctypes.c_double,
         c_i32p, ctypes.c_int32, c_i32p, c_i32p, ctypes.c_int32,
-        c_dptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        c_dptr, ctypes.c_int32,
         ctypes.c_char_p, c_voidpp, c_i64p, c_dptr, c_charpp,
     ]
     lib.pwl_engine_run_recorded.restype = ctypes.c_int32
@@ -450,7 +449,7 @@ def _bind_signatures(lib) -> None:
         c_i32p, ctypes.c_int32, c_i32p, c_i32p, ctypes.c_int32,
         c_dptr, c_i32p, c_i32p, ctypes.c_int32,
         c_i32p, ctypes.c_int32,
-        c_dptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        c_dptr, ctypes.c_int32,
         ctypes.c_char_p, c_voidpp, c_i64p, c_dptr, c_charpp,
     ]
     lib.pwl_engine_run_recorded_ex.restype = ctypes.c_int32

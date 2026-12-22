@@ -18,12 +18,12 @@
 
 namespace pwlsim {
 
-// Whole steps of a step table by binary powers: z <- Phi^dk z and, with the step's first integral, I += int z dt over
+// Whole steps of a step table by binary powers: z <- Phi^dk z and, from the step's first integral, I += int z dt over
 // them (top rows; the input rows of I grow by dk h u).  The tables of each distinct dk are built once per owner.
 class StepPowers {
 public:
-    StepPowers(int32_t n, int32_t N, double h, const Matrix& E0_top, const Matrix* psi0_top_or_null);
-    void advance(int64_t dk, double* z, double* I_or_null);
+    StepPowers(int32_t n, int32_t N, double h, const Matrix& E0_top, const Matrix& psi0_top);
+    void advance(int64_t dk, double* z, double* I);
 
 private:
     struct Entry {
@@ -219,8 +219,7 @@ struct SampleBlock {
     int32_t piece_idx = -1;
     std::vector<double> t;   // ns
     Matrix Z;                // ns x N
-    bool has_Ic = false;
-    Matrix Ic;               // ns x N (integral from piece start to t[i])
+    Matrix Ic;               // ns x N (integral from piece start to t[i]); empty for a sliding segment
 };
 
 struct EventChange {
@@ -261,8 +260,7 @@ public:
     Recorder(std::shared_ptr<const CompiledNet> net,
              std::shared_ptr<ConfigurationCache> cache,
              std::vector<TriggerDef> triggers,
-             std::vector<double> sample_times,
-             bool store_integrals = true);
+             std::vector<double> sample_times);
 
     void set_audit_info(const std::vector<double>& viq, bool has_viq, bool near_ideal);
 
@@ -294,7 +292,6 @@ public:
     std::vector<TriggerDef> triggers;
     std::vector<double> ts;
     size_t ip = 0;
-    bool store_integrals = true;
 
     std::vector<std::shared_ptr<FactoredPiece>> pieces;
     std::vector<SampleBlock> samples;

@@ -162,8 +162,7 @@ SimResult::SimResult(Recorder&& rec, double period, std::string kind_)
       gv_end(std::move(rec.gv_end)),
       viq_audit(std::move(rec.viq_audit)),
       has_viq_audit(rec.has_viq_audit),
-      near_ideal(rec.near_ideal),
-      store_integrals(rec.store_integrals) {}
+      near_ideal(rec.near_ideal) {}
 
 int32_t SimResult::single_pure_output(const double* coef, double c0) const noexcept {
     if (c0 != 0.0 || !coef || !net) return -1;
@@ -332,7 +331,6 @@ void SimResult::ensure_I1() const {
         for (int32_t i = 0; i < n_out; ++i) I1_[i] += tmp[i];
     }
     has_I1_ = true;
-    has_totals_ = has_I1_ && has_I2_;
 }
 
 void SimResult::ensure_I2() const {
@@ -347,7 +345,6 @@ void SimResult::ensure_I2() const {
         for (int32_t i = 0; i < n_out; ++i) I2_[i] += tmp[i];
     }
     has_I2_ = true;
-    has_totals_ = has_I1_ && has_I2_;
 }
 
 void SimResult::ensure_vi() const {
@@ -368,7 +365,6 @@ void SimResult::ensure_vi() const {
             for (int32_t i = 0; i < npairs; ++i) vi_pair_acc[i] += tmp[i];
         }
     }
-    vi_list_.clear();
     vi_map_.clear();
     for (const auto& de : net->diag_elements) {
         if (de.kind == 9) continue; // skip K
@@ -376,10 +372,6 @@ void SimResult::ensure_vi() const {
     }
     for (int32_t i = 0; i < npairs; ++i) {
         vi_map_[net->el_vi_pairs[i].el_name] += vi_pair_acc[i];
-    }
-    for (const auto& de : net->diag_elements) {
-        if (de.kind == 9) continue;
-        vi_list_.emplace_back(de.name, vi_map_[de.name]);
     }
     has_vi_ = true;
 }
@@ -602,9 +594,6 @@ void SimResult::integral_wave(const double* coef, double c0,
                                                : pieces[k]->lin_one(r.data()));
     }
     for (const auto& blk : samples) {
-        if (!blk.has_Ic && !store_integrals) {
-            throw PwlException(PWL_ERR_PWL, "run recorded without integrals");
-        }
         const auto& piece = *pieces[blk.piece_idx];
         eval_piece_row(*pieces[blk.piece_idx],coef, c0, r);
         const size_t nb = blk.t.size();

@@ -51,7 +51,7 @@ def run():
     try:
         options = SimpleNamespace(
             lazy_powers=False, canonical_peaks=False,
-            block_dynamics=False, lazy_recording=False, track_gate_edits=False,
+            block_dynamics=False, track_gate_edits=False,
         )
         pure = execution_stamp(options=options, backend='python')
         compiled = execution_stamp(options=options, backend='cpp')

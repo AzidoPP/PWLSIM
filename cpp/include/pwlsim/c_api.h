@@ -387,7 +387,6 @@ PWL_API int32_t pwl_engine_run_recorded(
     const int32_t* gv0_or_null,
     const int32_t* key_prev_or_null, int32_t key_prev_len,
     const double* ts_uniform, int32_t num_ts,
-    int32_t lazy_only, int32_t store_integrals,
     const char* kind,
     PwlResultHandle** out_res,
     int64_t* out_n_ev, double* out_stiffness,
@@ -401,7 +400,6 @@ PWL_API int32_t pwl_engine_run_recorded_ex(
     const double* pend0_t, const int32_t* pend0_gate, const int32_t* pend0_val, int32_t num_pend0,
     const int32_t* supp0_trig_idx, int32_t num_supp0,
     const double* ts_uniform, int32_t num_ts,
-    int32_t lazy_only, int32_t store_integrals,
     const char* kind,
     PwlResultHandle** out_res,
     int64_t* out_n_ev, double* out_stiffness,
@@ -537,7 +535,6 @@ typedef struct PwlPeriodicOptions {
     int32_t n_init;
     int32_t nsamp;
     int32_t record;
-    int32_t lazy_recording;
     int32_t jacobian_exact;
     int32_t max_transient;
     int32_t nper;

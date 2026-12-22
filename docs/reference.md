@@ -197,7 +197,7 @@ Not listed: constants of result.py / result.cpp (extrema mesh, Fourier, refine t
 
 ## Caches and records
 
-`sim.cache_stats()` reports configuration residency, budgets and cache activity. A recorded `Result` retains its compiled readouts and configuration handles across `sim.clear_cache()`. Pass `record="lazy"` to defer exact integrals until a query needs them. Waveform samples and events are available immediately.  A piece builds its first moments alone for linear integrals (averages, integrals, the diode audit's charges) and its second-moment factor at its first quadratic query (rms, products); the first moments are the same values either way.
+`sim.cache_stats()` reports configuration residency, budgets and cache activity. A recorded `Result` retains its compiled readouts and configuration handles across `sim.clear_cache()`. The run records states, waveform samples and events; the exact integrals are computed when a query first needs them.  A piece builds its first moments alone for linear integrals (averages, integrals, the diode audit's charges) and its second-moment factor at its first quadratic query (rms, products); the first moments are the same values either way.
 
 `PWLSIM_TRACK_GATE_EDITS=1` at simulator construction, or `sim.track_gate_edits = True`, enables in-place gate-edit tracking and exact restoration of omitted sweep inputs. Default off.
 

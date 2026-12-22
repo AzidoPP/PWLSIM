@@ -138,7 +138,6 @@ class Simulator:
     # ladders of a hard-switched converter the C++ cache filled the full 384 MB and the freed tables stayed committed
     # in the CRT heap (a 1.5 GB process limit was reached); with 192 MB the same ladder peaks at 1.40 GB.
     cpp_cache_mb = float(os.environ.get('PWLSIM_CPP_CACHE_MB', 192))
-    lazy_recording = False
     track_gate_edits = False
     lazy_powers = False         # PWLSIM_STORAGE=lazy-powers: power tables filled on demand (same bytes)
     canonical_peaks = False     # PWLSIM_CANONICAL_PEAKS=1: state reconstruction independent of cache history
@@ -208,7 +207,6 @@ class Simulator:
         self.n_osc = n_osc
         self.chunk = int(chunk)
         self.levels = int(levels)
-        self.lazy_recording = os.environ.get("PWLSIM_LAZY_RECORD") == "1"
         self.scan = scan
         self.tol_event = tol_event
         self._compile()
@@ -792,7 +790,7 @@ class Simulator:
                   pending0=None, suppress0=None):
         """simulate from t0 to t_end (gate schedule repeated with period T).  x0: vector or
         {state name: value} (others from the element initial conditions).  nsamp = uniform
-        samples per period T.  record='lazy' defers piece integrals and output totals until accessed.
+        samples per period T.  record: True (or 'lazy', the same) or False.
         gv0: gate vector at t0+ ({gate: 0/1} or array; default: the
         schedule at t0+; a given gv0 is used as it is, the scheduled edges at exactly t0 are
         not applied on top of it); pending0: delayed trigger actions pending at t0,
@@ -822,7 +820,7 @@ class Simulator:
         ops = TransientOperations(self._x_from, self._sample_times, self._gv_vec, self._pend_list,
                     self._supp_ids, self._run, self._edges_at, self._warn_stiff)
         return transient_run(ops, self.net.gate_names, self.trigger_registry.items,
-            self.options.lazy_recording, partial(Result, self), t_end, x0, t0, key0, record, nsamp, gv0,
+            partial(Result, self), t_end, x0, t0, key0, record, nsamp, gv0,
             pending0, suppress0)
 
     def set_symmetry(self, pairs=(), nodes=(), negate=(), keep=(), check=True):

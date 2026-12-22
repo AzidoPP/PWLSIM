@@ -6,7 +6,7 @@ Examples: `examples/guide_runs.py`, `examples/guide_performance.py`. Conventions
 
 `sim.transient(t_end, x0=None, t0=0.0, ...)`: `x0` a vector in `sim.state_names` order or `{state name: value}` (others take element initial
 conditions). `nsamp` is samples **per period `T`** (`nsamp (t_end - t0) / T` samples at `t0 + k T / nsamp`; the end is not a sample).
-`record='lazy'` defers exact integrals, `False` returns the raw run dict. `gv0`: gate vector at `t0+`, used as given (scheduled edges at
+`record=False` returns the raw run dict (`'lazy'` is accepted for `True`). `gv0`: gate vector at `t0+`, used as given (scheduled edges at
 exactly `t0` not applied on top); `pending0`: `[(t_rel, gate, value), ...]` relative to `t0`; `suppress0`: triggers that fired just before
 `t0`. Ideal constraints can force a jump of a capacitor voltage or inductor current at the start or at a source step:
 `res.info['start_jumps']`, `['start_jump_energy']`, `['source_jumps']` [J]. Assignable `Simulator` settings are listed under Interface; ranges:
@@ -108,7 +108,7 @@ opposite / same sign. `steady_state(symmetry=True)` shoots over `T/2`; the map i
 
 Cost in order: **configurations** (the first call builds per configuration met its reduced network, exponentials (0.5 to 2 MB at 20
 to 35 states) and factorizations; count `sim.stats['n_alg']`); **events** (about 0.5 ms each; `info['events_per_period']`);
-**records** (`nsamp` costs time and memory; `record=False`, `'lazy'`; a `Result` keeps its circuit, pieces, samples and the
+**records** (`nsamp` costs time and memory; `record=False`; a `Result` keeps its circuit, pieces, samples and the
 `Simulator`: extract numbers, drop it); **cold starts** (a warm start usually needs one iteration). Reuse one `Simulator` per circuit
 structure and change values only: a changed `V` / `I` or controlled-source offset keeps every cache, any passive, switch or diode
 change rebuilds at the next call. Budgets `cache_mb` (384; C++ caps its propagator cache at `cpp_cache_mb` = 192) and `alg_mb` (256); a
@@ -155,13 +155,13 @@ Settings assignable between calls (`sim.name = value`):
 | `steady_start`, `n_settle` | `'direct'`, 25 | start mode of `route='newton'` (`'direct'` or `'settled'`); periods of the settling phase |
 | `rec_steps_max` | 20000 | a recorded interval is split after this many standard steps (`0` = never) |
 | `exact_peaks`, `refine_moments`, `refine_samples` | `True` | output extras (`set_extras`) |
-| `lazy_powers`, `canonical_peaks`, `block_dynamics`, `lazy_recording`, `track_gate_edits` | off | opt-in switches of `README.md` |
+| `lazy_powers`, `canonical_peaks`, `block_dynamics`, `track_gate_edits` | off | opt-in switches of `README.md` |
 
 Methods:
 
 | Signature | Meaning, returns, exceptions |
 |---|---|
-| `transient` (signature: [start.md](start.md#core-calls)) | `Result` (`record=True`), `Result` with deferred integrals (`'lazy'`), or the raw run dict (`False`: keys `z x key key_start gv gv_next gv_end Jz t n_ev pending section_hit x_start dx jac_bad jac_nonsmooth suppress delayed start_jumps start_jump_energy stiffness source_jumps`). `Result` extras: `final_key`, `final_gv`, `final_pending`, `final_suppress`. `InputError`: `t_end <= t0`, `x0` of wrong length or unknown state name, `nsamp` outside `1 .. 2^31 - 1` |
+| `transient` (signature: [start.md](start.md#core-calls)) | `Result` (`record=True`) or the raw run dict (`False`: keys `z x key key_start gv gv_next gv_end Jz t n_ev pending section_hit x_start dx jac_bad jac_nonsmooth suppress delayed start_jumps start_jump_energy stiffness source_jumps`). `Result` extras: `final_key`, `final_gv`, `final_pending`, `final_suppress`. `InputError`: `t_end <= t0`, `x0` of wrong length or unknown state name, `nsamp` outside `1 .. 2^31 - 1` |
 | `steady_state` (signature: [start.md](start.md#core-calls)) | periodic steady state; `args` / `kw` are `x0, key0, tol=1e-9, max_iter=300, n_init=3, nsamp=1000, record=True, verbose=False, jacobian='exact', max_transient=3000, gv0=None, pending0=None, symmetry=False, origin='auto', suppress0=None, nper=1, orbit='stable', route=None` plus the wrapper arguments `attractor=True`, `aperiodic='refuse'`, `snap=None` (meanings: [Driven orbits](#driven-orbits)). `Result`, or `(x0, key, info)` when `record=False`. Raises `ConvergenceError` (`UnstableOrbitError`, `StructureError`), `QuasiPeriodicError`, `SymmetryError`, `InputError`, `SingularConfigError`, `ChatteringError` |
 | `steady_state_autonomous(section, x0=None, gv0=None, t_max=None, tol=1e-09, max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False, pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1, **kw)` | free-running orbit on the section of the trigger `section`; `kw`: `aperiodic` (`'refuse'`, `'hold'`), `orbit`; other keywords raise `TypeError`; a circuit with clocks raises `InputError` |
 | `steady_state_continuation(param, target, **kw)` | `pwlsim.continuation(self, param, target, **kw)` |

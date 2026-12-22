@@ -489,7 +489,7 @@ EXTRAS = {'refine_moments': True, 'refine_samples': True}
 def recorded_span(rec):
     """Capture the named endpoint, sample and integral containers of a completed recorder."""
     return ((rec.t0, rec.t_end), (rec.z0, rec.z1), (rec.key0, rec.key1), rec.gv0,
-            rec.pieces, rec.samples, rec.events, rec.lazy)
+            rec.pieces, rec.samples, rec.events)
 
 
 class RecordedCircuit:
@@ -781,16 +781,14 @@ class _RecordedPeriod(list):
 class _Rec(object):
     """recorder used by Simulator._run (pieces with exact Gramians, samples, event log)"""
 
-    def __init__(self, ts, integrals=True):
+    def __init__(self, ts):
         self.ts = np.asarray(ts, float)
         self.ip = 0
-        self.integrals = integrals
         self.pieces = _RecordedPeriod()
         self.samples = []
         self.events = []
         self.irr = {}
         self.last_part = None        # (a, d, Zg, ksteps, path, integral to its start) of the last piece's last part
-        self.lazy = False
         self.storage_rows = {}
         self.balanced = {}
 
@@ -891,8 +889,8 @@ class _Rec(object):
             self.irr[j][2] = share
         # the integral of the state from the piece's start to this part's start (the samples' integrals are the
         # piece's); this part is the start of a continuation
-        offset = self._part_integral(context) if (extend and self.integrals) else 0.0
-        self.last_part = (a, d, Zg, ksteps, tuple(path), offset) if self.integrals else None
+        offset = self._part_integral(context) if extend else 0.0
+        self.last_part = (a, d, Zg, ksteps, tuple(path), offset)
         # ---- samples in [t_a, t_b)
         ts = self.ts
         i0 = self.ip
@@ -908,26 +906,23 @@ class _Rec(object):
             fr = (dl - k * h) / h
             fr = np.clip(fr, 0.0, 1.0 - 1e-16)
             Zs = Zg[k].copy()
-            if self.integrals:
-                ps = context.first_integrals(a, d)
-                cs = np.cumsum(Zg, axis=0)
-                Ic = np.zeros_like(Zs)
-                m = k > 0
-                if m.any():
-                    Ic[m] = cs[k[m] - 1] @ ps[0].T
+            ps = context.first_integrals(a, d)
+            cs = np.cumsum(Zg, axis=0)
+            Ic = np.zeros_like(Zs)
+            m = k > 0
+            if m.any():
+                Ic[m] = cs[k[m] - 1] @ ps[0].T
             for l in range(1, level_count + 1):
                 fr = fr * 2.0
                 msk = fr >= 1.0
                 if msk.any():
                     fr[msk] -= 1.0
-                    if self.integrals:
-                        Ic[msk] += Zs[msk] @ ps[l].T
+                    Ic[msk] += Zs[msk] @ ps[l].T
                     Zs[msk] += Zs[msk] @ levels[l].T
                 if not fr.any():
                     break
-            if self.integrals:
-                Ic += offset
-            self.samples.append((aid, tt, Zs, Ic if self.integrals else None, len(self.pieces) - 1))
+            Ic += offset
+            self.samples.append((aid, tt, Zs, Ic, len(self.pieces) - 1))
             self.ip = i1
 
     def _part_integral(self, context):

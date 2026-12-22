@@ -41,7 +41,6 @@ struct PeriodicOptions {
     int32_t n_init = 3;
     int32_t nsamp = 1000;
     bool record = true;
-    bool lazy_recording = false;
     bool jacobian_exact = true; // true: exact saltation, false: fd
     int32_t max_transient = 3000;
     int32_t nper = 1;

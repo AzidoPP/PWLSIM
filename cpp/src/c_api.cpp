@@ -1670,7 +1670,6 @@ int32_t pwl_engine_run_recorded(
     const int32_t* gv0_or_null,
     const int32_t* key_prev_or_null, int32_t key_prev_len,
     const double* ts_uniform, int32_t num_ts,
-    int32_t lazy_only, int32_t store_integrals,
     const char* kind,
     PwlResultHandle** out_res,
     int64_t* out_n_ev, double* out_stiffness,
@@ -1695,8 +1694,7 @@ int32_t pwl_engine_run_recorded(
 
         std::vector<double> ts;
         if (ts_uniform && num_ts > 0) ts.assign(ts_uniform, ts_uniform + num_ts);
-        pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts),
-                             (store_integrals != 0));
+        pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts));
 
         pwlsim::StateScales scales;
         pwlsim::RunState run_state;
@@ -1715,7 +1713,6 @@ int32_t pwl_engine_run_recorded(
 
         auto res = std::make_shared<pwlsim::SimResult>(
             std::move(rec), eng->timing.period, kind ? std::string(kind) : std::string("transient"));
-        // totals on first request (SimResult::ensure_I1 / ensure_I2 / ensure_vi)
 
         res->extras = eng->extras;
         auto* h = new PwlResultHandle();
@@ -1761,7 +1758,6 @@ int32_t pwl_engine_run_recorded_ex(
     const double* pend0_t, const int32_t* pend0_gate, const int32_t* pend0_val, int32_t num_pend0,
     const int32_t* supp0_trig_idx, int32_t num_supp0,
     const double* ts_uniform, int32_t num_ts,
-    int32_t lazy_only, int32_t store_integrals,
     const char* kind,
     PwlResultHandle** out_res,
     int64_t* out_n_ev, double* out_stiffness,
@@ -1800,8 +1796,7 @@ int32_t pwl_engine_run_recorded_ex(
 
         std::vector<double> ts;
         if (ts_uniform && num_ts > 0) ts.assign(ts_uniform, ts_uniform + num_ts);
-        pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts),
-                             (store_integrals != 0));
+        pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts));
 
         auto out = pwlsim::run_core(
             net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,
@@ -1820,7 +1815,6 @@ int32_t pwl_engine_run_recorded_ex(
 
         auto res = std::make_shared<pwlsim::SimResult>(
             std::move(rec), eng->timing.period, kind ? std::string(kind) : std::string("transient"));
-        // totals on first request (SimResult::ensure_I1 / ensure_I2 / ensure_vi)
 
         res->extras = eng->extras;
         auto* h = new PwlResultHandle();
@@ -2405,7 +2399,7 @@ int32_t pwl_result_sample_meta(
             if (out_aid) out_aid[i] = blk.aid;
             if (out_piece_idx) out_piece_idx[i] = blk.piece_idx;
             if (out_counts) out_counts[i] = static_cast<int32_t>(blk.t.size());
-            if (out_has_ic) out_has_ic[i] = blk.has_Ic ? 1 : 0;
+            if (out_has_ic) out_has_ic[i] = blk.Ic.rows > 0 ? 1 : 0;
         }
         return PWL_STATUS_OK;
     });
@@ -2425,7 +2419,7 @@ int32_t pwl_result_sample_grid_ex(
             if (out_t) std::memcpy(out_t + off, blk.t.data(), ns * sizeof(double));
             if (out_Z) std::memcpy(out_Z + off * static_cast<size_t>(N), blk.Z.ptr(),
                                    ns * static_cast<size_t>(N) * sizeof(double));
-            if (out_Ic_or_null && blk.has_Ic && blk.Ic.rows == static_cast<int32_t>(ns) && blk.Ic.cols == N) {
+            if (out_Ic_or_null && blk.Ic.rows == static_cast<int32_t>(ns) && blk.Ic.cols == N) {
                 std::memcpy(out_Ic_or_null + off * static_cast<size_t>(N), blk.Ic.ptr(),
                             ns * static_cast<size_t>(N) * sizeof(double));
             }
@@ -2538,7 +2532,6 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const pwlsim::CompiledNet& net, con
     o.n_init = p->n_init;
     o.nsamp = p->nsamp;
     o.record = (p->record != 0);
-    o.lazy_recording = (p->lazy_recording != 0);
     o.jacobian_exact = (p->jacobian_exact != 0);
     o.max_transient = p->max_transient;
     o.nper = p->nper;

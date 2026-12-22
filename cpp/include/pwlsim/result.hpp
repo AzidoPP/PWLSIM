@@ -104,9 +104,9 @@ public:
     double energy_element(const std::string& el_name) const;
     double power_element(const std::string& el_name) const;
 
-    // Bulk totals, each part computed once on first request: ensure_vi (int v i dt of every element: balance,
-    // losses, energies), ensure_I1 / ensure_I2 (int y dt, int y^2 dt of every output; the moments of the outputs
-    // that cancel are refined per row, the expensive part).  ensure_totals = all three.
+    // Totals, each kind computed at its first use in one pass over the pieces: ensure_I1 (int y dt of every output),
+    // ensure_I2 (int y^2 dt of every output), ensure_vi (int v i dt of every element: balance, losses, energies; alone,
+    // because the moments of the outputs that cancel are refined per row, the expensive part); ensure_totals: all three.
     void ensure_totals() const;
     void ensure_vi() const;
     void ensure_I1() const;
@@ -169,7 +169,6 @@ public:
     std::vector<double> viq_audit;
     bool has_viq_audit = false;
     bool near_ideal = true;
-    bool store_integrals = true;
 
     // the state of piece i at offset tau (a sliding segment: its flow)
     void piece_state(size_t i, double tau, std::vector<double>& z) const { state_at_piece(*pieces[i], tau, z, nullptr); }
@@ -178,13 +177,11 @@ private:
     mutable std::atomic<int64_t> peak_roots_{0};
     mutable std::atomic<int64_t> peak_states_{0};
     mutable std::mutex mtx_;
-    mutable bool has_totals_ = false;   // I1_ and I2_ (both)
     mutable bool has_I1_ = false;
     mutable bool has_I2_ = false;
     mutable bool has_vi_ = false;
     mutable std::vector<double> I1_;
     mutable std::vector<double> I2_;
-    mutable std::vector<std::pair<std::string, double>> vi_list_;
     mutable std::unordered_map<std::string, double> vi_map_;
     mutable std::vector<std::pair<std::string, double>> losses_cache_;
     mutable bool has_losses_ = false;

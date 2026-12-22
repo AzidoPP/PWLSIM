@@ -52,11 +52,11 @@ inline uint64_t hash_doubles(const double* p, int32_t n) noexcept {
 
 } // namespace
 
-// The tables of dk uniform steps of size h by binary exponentiation of the step table: E = Phi^dk - I and, with the
+// The tables of dk uniform steps of size h by binary exponentiation of the step table: E = Phi^dk - I and, from the
 // first integral of the step, P = int_0^{dk h} Phi(s) ds (top rows); one pair per distinct dk, kept for the calls of
 // one owner (the same operations for the same dk).
-StepPowers::StepPowers(int32_t n, int32_t N, double h, const Matrix& E0_top, const Matrix* psi0_top_or_null)
-    : n_(n), N_(N), h_(h), E0_(&E0_top), psi0_(psi0_top_or_null) {}
+StepPowers::StepPowers(int32_t n, int32_t N, double h, const Matrix& E0_top, const Matrix& psi0_top)
+    : n_(n), N_(N), h_(h), E0_(&E0_top), psi0_(&psi0_top) {}
 
 const StepPowers::Entry& StepPowers::get(int64_t dk) {
     for (const auto& e : cache_)
@@ -68,21 +68,16 @@ const StepPowers::Entry& StepPowers::get(int64_t dk) {
     Matrix pow_E = *E0_;
     out.E = Matrix::zeros(n, N);
     Matrix tmp_E(n, N);
-    Matrix pow_P, tmp_P;
-    if (psi0_) {
-        pow_P = *psi0_;
-        out.P = Matrix::zeros(n, N);
-        tmp_P.resize(n, N);
-    }
+    Matrix pow_P = *psi0_;
+    out.P = Matrix::zeros(n, N);
+    Matrix tmp_P(n, N);
     int64_t rem = dk;
     while (rem > 0) {
         if (rem & 1LL) {
-            if (psi0_) {
-                // P = P + pow_P + pow_P[:, :n] @ E
-                for (size_t i = 0; i < out.P.size(); ++i) tmp_P.data[i] = out.P.data[i] + pow_P.data[i];
-                bl.gemm(false, false, n, N, n, 1.0, pow_P.ptr(), N, out.E.ptr(), N, 1.0, tmp_P.ptr(), N);
-                out.P.data.swap(tmp_P.data);
-            }
+            // P = P + pow_P + pow_P[:, :n] @ E
+            for (size_t i = 0; i < out.P.size(); ++i) tmp_P.data[i] = out.P.data[i] + pow_P.data[i];
+            bl.gemm(false, false, n, N, n, 1.0, pow_P.ptr(), N, out.E.ptr(), N, 1.0, tmp_P.ptr(), N);
+            out.P.data.swap(tmp_P.data);
             // E = E + pow_E + pow_E[:, :n] @ E
             for (size_t i = 0; i < out.E.size(); ++i) tmp_E.data[i] = out.E.data[i] + pow_E.data[i];
             bl.gemm(false, false, n, N, n, 1.0, pow_E.ptr(), N, out.E.ptr(), N, 1.0, tmp_E.ptr(), N);
@@ -90,12 +85,10 @@ const StepPowers::Entry& StepPowers::get(int64_t dk) {
         }
         rem >>= 1;
         if (rem > 0) {
-            if (psi0_) {
-                // pow_P = 2 * pow_P + pow_P[:, :n] @ pow_E
-                for (size_t i = 0; i < pow_P.size(); ++i) tmp_P.data[i] = 2.0 * pow_P.data[i];
-                bl.gemm(false, false, n, N, n, 1.0, pow_P.ptr(), N, pow_E.ptr(), N, 1.0, tmp_P.ptr(), N);
-                pow_P.data.swap(tmp_P.data);
-            }
+            // pow_P = 2 * pow_P + pow_P[:, :n] @ pow_E
+            for (size_t i = 0; i < pow_P.size(); ++i) tmp_P.data[i] = 2.0 * pow_P.data[i];
+            bl.gemm(false, false, n, N, n, 1.0, pow_P.ptr(), N, pow_E.ptr(), N, 1.0, tmp_P.ptr(), N);
+            pow_P.data.swap(tmp_P.data);
             // pow_E = 2 * pow_E + pow_E[:, :n] @ pow_E
             for (size_t i = 0; i < pow_E.size(); ++i) tmp_E.data[i] = 2.0 * pow_E.data[i];
             bl.gemm(false, false, n, N, n, 1.0, pow_E.ptr(), N, pow_E.ptr(), N, 1.0, tmp_E.ptr(), N);
@@ -106,25 +99,20 @@ const StepPowers::Entry& StepPowers::get(int64_t dk) {
     return cache_.back();
 }
 
-void StepPowers::advance(int64_t dk, double* z, double* I_or_null) {
+void StepPowers::advance(int64_t dk, double* z, double* I) {
     const int32_t n = n_, N = N_;
     if (dk <= 0) return;
     const double dt = static_cast<double>(dk) * h_;
     if (n <= 0) {
-        if (I_or_null)
-            for (int32_t i = 0; i < N; ++i) I_or_null[i] += dt * z[i];
+        for (int32_t i = 0; i < N; ++i) I[i] += dt * z[i];
         return;
     }
     const auto& bl = BlasLapack::instance();
     const Entry& e = get(dk);
-    if (I_or_null) {
-        if (psi0_) {
-            std::vector<double> inc_I(static_cast<size_t>(n), 0.0);
-            bl.gemv(false, n, N, 1.0, e.P.ptr(), z, 0.0, inc_I.data());
-            for (int32_t i = 0; i < n; ++i) I_or_null[i] += inc_I[static_cast<size_t>(i)];
-        }
-        for (int32_t i = n; i < N; ++i) I_or_null[i] += dt * z[i];
-    }
+    std::vector<double> inc_I(static_cast<size_t>(n), 0.0);
+    bl.gemv(false, n, N, 1.0, e.P.ptr(), z, 0.0, inc_I.data());
+    for (int32_t i = 0; i < n; ++i) I[i] += inc_I[static_cast<size_t>(i)];
+    for (int32_t i = n; i < N; ++i) I[i] += dt * z[i];
     std::vector<double> dz(static_cast<size_t>(n), 0.0);
     bl.gemv(false, n, N, 1.0, e.E.ptr(), z, 0.0, dz.data());
     for (int32_t i = 0; i < n; ++i) z[i] += dz[static_cast<size_t>(i)];
@@ -1394,13 +1382,11 @@ void FactoredPiece::output_values(
 Recorder::Recorder(std::shared_ptr<const CompiledNet> net_,
                    std::shared_ptr<ConfigurationCache> cache_,
                    std::vector<TriggerDef> triggers_,
-                   std::vector<double> sample_times,
-                   bool store_integrals_)
+                   std::vector<double> sample_times)
     : net(std::move(net_)),
       cache(std::move(cache_)),
       triggers(std::move(triggers_)),
-      ts(std::move(sample_times)),
-      store_integrals(store_integrals_) {}
+      ts(std::move(sample_times)) {}
 
 void Recorder::PartStart::reset(const std::shared_ptr<const Dyn>& d_, std::vector<double>&& offset_, const double* z,
                                 int32_t N, int64_t K_, const std::vector<int32_t>& path_) {
@@ -1430,7 +1416,7 @@ std::vector<double> Recorder::PartStart::integral(const Matrix& M, int32_t n, in
         z = grid_end;
     } else {
         z = z_a;
-        StepPowers powers(n, N, h, d->E_top[0], &(*ps)[0]);
+        StepPowers powers(n, N, h, d->E_top[0], (*ps)[0]);
         powers.advance(K, z.data(), I.data());
     }
     for (int32_t l : path) {
@@ -1560,10 +1546,8 @@ void Recorder::on_piece(
 
     // the integral of the state from the piece's start to this part's start (the samples' integrals are the piece's)
     std::vector<double> offset;
-    if (store_integrals) {
-        if (extend) offset = part_.integral(a->M, n, N);
-        else offset.assign(static_cast<size_t>(N), 0.0);
-    }
+    if (extend) offset = part_.integral(a->M, n, N);
+    else offset.assign(static_cast<size_t>(N), 0.0);
     const double h = d->h;
     const int32_t L = d->L;
     // Even a positive interval shorter than an ulp of the clock owns its opening sample.
@@ -1573,15 +1557,13 @@ void Recorder::on_piece(
     const size_t i1 = static_cast<size_t>(it_end - ts.begin());
     const int32_t nsamp = i1 > ip ? static_cast<int32_t>(i1 - ip) : 0;
     std::shared_ptr<const std::vector<Matrix>> ps_ptr;
-    if (store_integrals && nsamp > 0) ps_ptr = d->get_first_integrals(a->M);
+    if (nsamp > 0) ps_ptr = d->get_first_integrals(a->M);
 
     // this part as the start of a continuation: the integral to its start, its whole steps and its dyadic path
-    if (store_integrals) part_.reset(d, std::move(offset), z_a, N, ksteps, path);
-    std::vector<double>* cs_sum = nullptr;
-    if (store_integrals && Zg_or_null != nullptr) {
+    part_.reset(d, std::move(offset), z_a, N, ksteps, path);
+    if (Zg_or_null != nullptr) {
         const double* last = Zg_or_null + static_cast<size_t>(ksteps) * N;
         part_.grid_end.assign(last, last + N);
-        cs_sum = &part_.grid_sum;
     }
 
     timers::Scoped tm_samples_(timers::REC_SAMPLES);
@@ -1592,8 +1574,7 @@ void Recorder::on_piece(
         blk.piece_idx = static_cast<int32_t>(pieces.size()) - 1;
         blk.t.assign(ts.begin() + static_cast<ptrdiff_t>(ip), ts.begin() + static_cast<ptrdiff_t>(i1));
         blk.Z.resize(nsamp, N);
-        blk.has_Ic = store_integrals;
-        if (store_integrals) blk.Ic.assign_zeros(nsamp, N);
+        blk.Ic.assign_zeros(nsamp, N);
     }
     // the fractions of a step beyond each sample's grid state, then their dyadic levels: per level one product for
     // all samples whose bit is set, the integrals carried along (python: record._Rec.piece)
@@ -1619,18 +1600,16 @@ void Recorder::on_piece(
                 for (int32_t r = 0; r < m; ++r)
                     std::memcpy(sub.row(r), blk.Z.row(rows[static_cast<size_t>(r)]),
                                 static_cast<size_t>(N) * sizeof(double));
-                if (store_integrals) {
-                    const double tl = h * std::ldexp(1.0, -l);
-                    if (n > 0) {
-                        prod.resize(m, n);
-                        const Matrix& psi = (*ps_ptr)[static_cast<size_t>(l)];
-                        bl.gemm(false, true, m, n, N, 1.0, sub.ptr(), N, psi.ptr(), N, 0.0, prod.ptr(), n);
-                    }
-                    for (int32_t r = 0; r < m; ++r) {
-                        double* ir = blk.Ic.row(rows[static_cast<size_t>(r)]);
-                        for (int32_t j = 0; j < n; ++j) ir[j] += prod(r, j);
-                        for (int32_t j = n; j < N; ++j) ir[j] += tl * sub(r, j);
-                    }
+                const double tl = h * std::ldexp(1.0, -l);
+                if (n > 0) {
+                    prod.resize(m, n);
+                    const Matrix& psi = (*ps_ptr)[static_cast<size_t>(l)];
+                    bl.gemm(false, true, m, n, N, 1.0, sub.ptr(), N, psi.ptr(), N, 0.0, prod.ptr(), n);
+                }
+                for (int32_t r = 0; r < m; ++r) {
+                    double* ir = blk.Ic.row(rows[static_cast<size_t>(r)]);
+                    for (int32_t j = 0; j < n; ++j) ir[j] += prod(r, j);
+                    for (int32_t j = n; j < N; ++j) ir[j] += tl * sub(r, j);
                 }
                 if (n > 0) {
                     prod.resize(m, n);
@@ -1646,36 +1625,29 @@ void Recorder::on_piece(
     };
     if (Zg_or_null != nullptr) {
         // the grid states of the part, their running sums for the integrals
-        std::vector<double> cs;
-        if (store_integrals) {
-            cs.resize(static_cast<size_t>(ksteps + 1) * N);
-            for (int32_t j = 0; j < N; ++j) cs[j] = Zg_or_null[j];
-            for (int32_t r = 1; r <= ksteps; ++r) {
-                const double* pr = Zg_or_null + static_cast<size_t>(r) * N;
-                const double* prev = cs.data() + static_cast<size_t>(r - 1) * N;
-                double* cur = cs.data() + static_cast<size_t>(r) * N;
-                for (int32_t j = 0; j < N; ++j) cur[j] = prev[j] + pr[j];
-            }
-            if (cs_sum) {
-                if (ksteps > 0) cs_sum->assign(cs.data() + static_cast<size_t>(ksteps - 1) * N,
-                                               cs.data() + static_cast<size_t>(ksteps) * N);
-                else cs_sum->assign(static_cast<size_t>(N), 0.0);
-            }
+        std::vector<double> cs(static_cast<size_t>(ksteps + 1) * N);
+        for (int32_t j = 0; j < N; ++j) cs[j] = Zg_or_null[j];
+        for (int32_t r = 1; r <= ksteps; ++r) {
+            const double* pr = Zg_or_null + static_cast<size_t>(r) * N;
+            const double* prev = cs.data() + static_cast<size_t>(r - 1) * N;
+            double* cur = cs.data() + static_cast<size_t>(r) * N;
+            for (int32_t j = 0; j < N; ++j) cur[j] = prev[j] + pr[j];
         }
+        if (ksteps > 0) part_.grid_sum.assign(cs.data() + static_cast<size_t>(ksteps - 1) * N,
+                                              cs.data() + static_cast<size_t>(ksteps) * N);
+        else part_.grid_sum.assign(static_cast<size_t>(N), 0.0);
         for (int32_t s = 0; s < nsamp; ++s) {
             double dl = blk.t[s] - t_a;
             int32_t k = std::clamp(static_cast<int32_t>(std::floor(dl / h)), 0, ksteps);
             double fr = std::clamp((dl - static_cast<double>(k) * h) / h, 0.0, 1.0 - 1e-16);
             std::memcpy(blk.Z.row(s), Zg_or_null + static_cast<size_t>(k) * N, static_cast<size_t>(N) * sizeof(double));
-            if (store_integrals) {
-                double* ir = blk.Ic.row(s);
-                if (k > 0) {
-                    const double* cprev = cs.data() + static_cast<size_t>(k - 1) * N;
-                    if (n > 0) bl.gemv(false, n, N, 1.0, (*ps_ptr)[0].ptr(), cprev, 0.0, ir);
-                    for (int32_t j = n; j < N; ++j) ir[j] = h * cprev[j];
-                }
-                for (int32_t j = 0; j < N; ++j) ir[j] += part_.offset[static_cast<size_t>(j)];
+            double* ir = blk.Ic.row(s);
+            if (k > 0) {
+                const double* cprev = cs.data() + static_cast<size_t>(k - 1) * N;
+                if (n > 0) bl.gemv(false, n, N, 1.0, (*ps_ptr)[0].ptr(), cprev, 0.0, ir);
+                for (int32_t j = n; j < N; ++j) ir[j] = h * cprev[j];
             }
+            for (int32_t j = 0; j < N; ++j) ir[j] += part_.offset[static_cast<size_t>(j)];
             frac[static_cast<size_t>(s)] = fr;
         }
         descend();
@@ -1687,17 +1659,17 @@ void Recorder::on_piece(
         std::vector<double> z_k(z_a, z_a + N);
         std::vector<double> I_k(part_.offset);
         I_k.resize(static_cast<size_t>(N), 0.0);
-        StepPowers powers(n, N, h, d->E_top[0], store_integrals ? &(*ps_ptr)[0] : nullptr);
+        StepPowers powers(n, N, h, d->E_top[0], (*ps_ptr)[0]);
         for (int32_t s = 0; s < nsamp; ++s) {
             double dl = blk.t[s] - t_a;
             int64_t ks = std::clamp<int64_t>(static_cast<int64_t>(std::floor(dl / h)), 0, k_max);
             double fr = std::clamp((dl - static_cast<double>(ks) * h) / h, 0.0, 1.0 - 1e-16);
             if (ks > k_cur) {
-                powers.advance(ks - k_cur, z_k.data(), store_integrals ? I_k.data() : nullptr);
+                powers.advance(ks - k_cur, z_k.data(), I_k.data());
                 k_cur = ks;
             }
             std::memcpy(blk.Z.row(s), z_k.data(), static_cast<size_t>(N) * sizeof(double));
-            if (store_integrals) std::memcpy(blk.Ic.row(s), I_k.data(), static_cast<size_t>(N) * sizeof(double));
+            std::memcpy(blk.Ic.row(s), I_k.data(), static_cast<size_t>(N) * sizeof(double));
             frac[static_cast<size_t>(s)] = fr;
         }
         descend();
@@ -1863,7 +1835,6 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
         blk.t.assign(ts.begin() + static_cast<std::ptrdiff_t>(ip), ts.begin() + static_cast<std::ptrdiff_t>(i1));
         blk.Z = Matrix(static_cast<int32_t>(blk.t.size()), N, 0.0);
         for (size_t k = 0; k < blk.t.size(); ++k) flow(blk.t[k] - t_a, blk.Z.row(static_cast<int32_t>(k)));
-        blk.has_Ic = false;
         samples.push_back(std::move(blk));
         ip = i1;
     }

@@ -501,7 +501,7 @@ def _restore_pickled_result(fields, slots):
 
 
 # ============================================================================
-# Lazy High-Speed CppResult Subclass of Result
+# Result over a record of the C++ core
 # ============================================================================
 def _make_cpp_result_cls():
     import json
@@ -510,8 +510,6 @@ def _make_cpp_result_cls():
     from .kernels import balanced_flow
     from .record import RecordedCircuit, _FactoredPiece, _RecordedPeriod
     from .result import Result
-
-    _REAL_DICT = Result.__dict__['__dict__']      # the instance-dict slot descriptor of Result
 
     class _CppSlidingPiece(_FactoredPiece):
         """a sliding segment of a C++ record: its states come from the segment's flow in the C++ record (the
@@ -534,17 +532,15 @@ def _make_cpp_result_cls():
             return out
 
     class CppResult(Result):
-        """High-speed C++-backed Result preserving full API and lazy Python fallback compatibility.
-
-        Bridge state lives in slots, so vars(result) holds the same public record as the Python Result
-        (harness snapshots and other code that walks the instance dict see no ctypes objects)."""
+        """Result over a record held by the C++ core: its queries are the core's, the events, pieces and samples are
+        read from it at their first use.  The bridge state lives in slots: vars(result) holds the public record only."""
 
         __slots__ = ('_lib', '_handle', '_finalizer', '_n_pieces', '_n_samples', '_n_events',
                      '_total_sample_rows', '_gv_end_raw', '_el_set', '_loss_names', '_coef_cache',
                      '_py_cache')
         _stamp_backend = 'cpp'
 
-        def __init__(self, sim, lib, handle, kind='transient', info=None, lazy=False):
+        def __init__(self, sim, lib, handle, kind='transient', info=None):
             self.sim = sim
             # the Python configuration-cache generation of the recorded circuit: pieces / configurations
             # materialized later (r.pieces, r._algs) must describe the circuit as recorded, not the simulator
@@ -628,17 +624,6 @@ def _make_cpp_result_cls():
             if fl != 7:
                 self.extras = {'exact_peaks': bool(fl & 1), 'refine_moments': bool(fl & 2),
                                'refine_samples': bool(fl & 4)}
-
-        @property
-        def __dict__(self):
-            """The instance dict, completed by the output totals (_I1, _I2, _vi) on access.  The Python Result
-            computes them when it is built; here they are computed only on request (the C++ queries compute the
-            rows they need), so code that walks vars(result) -- snapshots, harnesses -- still sees the same record.
-            Attribute access does not go through this property."""
-            d = _REAL_DICT.__get__(self)
-            if not ('_I1' in d and '_I2' in d and '_vi' in d):
-                self._ensure_totals()
-            return d
 
         def _raise_res(self, rc: int) -> None:
             msg = self._lib.pwl_result_last_error(self._handle).decode('utf-8', errors='replace')
@@ -920,29 +905,22 @@ def _make_cpp_result_cls():
                 lines.append('  %-16s avg %.6g  rms %.6g' % (ex, self.avg(ex), self.rms(ex)))
             return '\n'.join(lines)
 
-        def _ensure_totals(self):
-            d0 = _REAL_DICT.__get__(self)
-            if '_I1' in d0 and '_I2' in d0 and '_vi' in d0:
-                return
-            no = self.observations.output_count
-            ne = len(self.el_names)
-            I1 = np.empty(no, dtype=np.float64)
-            I2 = np.empty(no, dtype=np.float64)
-            vi_arr = np.empty(ne, dtype=np.float64)
-            rc = self._lib.pwl_result_totals(
-                self._handle,
-                I1.ctypes.data_as(c_dptr) if no else c_dptr(),
-                I2.ctypes.data_as(c_dptr) if no else c_dptr(),
-                vi_arr.ctypes.data_as(c_dptr) if ne else c_dptr(),
-            )
+        @functools.cached_property
+        def _totals(self):
+            """int y dt and int y^2 dt of every output, {element: int v i dt}"""
+            no, ne = self.observations.output_count, len(self.el_names)
+            I1, I2, vi = np.empty(no), np.empty(no), np.empty(ne)
+            rc = self._lib.pwl_result_totals(self._handle, *(a.ctypes.data_as(c_dptr) for a in (I1, I2, vi)))
             if rc != 0:
                 self._raise_res(rc)
-            self._I1 = I1
-            self._I2 = I2
-            self._vi = dict(zip(self.el_names, vi_arr.tolist()))
+            return I1, I2, dict(zip(self.el_names, vi.tolist()))
+
+        _I1 = property(lambda self: self._totals[0])
+        _I2 = property(lambda self: self._totals[1])
+        _vi = property(lambda self: self._totals[2])
 
         def _ensure_events(self):
-            if 'events' in _REAL_DICT.__get__(self):
+            if 'events' in vars(self):
                 return
             nev = self._n_events
             ns = self.observations.switch_count + self.observations.diode_count
@@ -1003,8 +981,7 @@ def _make_cpp_result_cls():
             self.events = ev_list
 
         def _ensure_pieces_and_samples(self):
-            d0 = _REAL_DICT.__get__(self)
-            if 'pieces' in d0 and '_algs' in d0 and 'samples_raw' in d0:
+            if 'pieces' in vars(self):
                 return
             npieces = self._n_pieces
             N = self.observations.dimension
@@ -1149,25 +1126,21 @@ def _make_cpp_result_cls():
             self.replay = circuit
 
         def __getattr__(self, name):
-            if name in ('_I1', '_I2', '_vi'):
-                self._ensure_totals()
-                return _REAL_DICT.__get__(self)[name]
             if name == 'events':
                 self._ensure_events()
-                return _REAL_DICT.__get__(self)['events']
-            if name in ('pieces', '_algs', 'samples_raw', 'replay'):
+            elif name in ('pieces', '_algs', 'samples_raw', 'replay'):
                 self._ensure_pieces_and_samples()
-                if name == 'replay':
-                    return self.replay
-                return _REAL_DICT.__get__(self)[name]
-            raise AttributeError(name)
+            else:
+                raise AttributeError(name)
+            return getattr(self, name)
 
         def __reduce_ex__(self, protocol):
-            self._ensure_totals()
             self._ensure_events()
             self._ensure_pieces_and_samples()
+            fields = {k: v for k, v in vars(self).items() if k != '_totals'}
+            fields.update(_I1=self._I1, _products=(self._I2, self._vi))
             slots = dict(observations=self.observations, replay=self.replay, diode_audit=self.diode_audit)
-            return _restore_pickled_result, (dict(vars(self)), slots)
+            return _restore_pickled_result, (fields, slots)
 
     return CppResult
 
@@ -1764,7 +1737,6 @@ class CppEngine:
         gv_arr = np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32) if gv0 is not None else np.empty(0, dtype=np.int32)
         npd, pt_a, pg_a, pv_a, nsup, sup_a = self._pack_pend_supp(sim, pending0, suppress0, offset=float(t0))
 
-        lazy_only = 1 if (sim.lazy_recording or record == 'lazy') else 0
         res_h = c_voidp()
         n_ev = ctypes.c_int64()
         stiff = ctypes.c_double()
@@ -1785,7 +1757,7 @@ class CppEngine:
             nsup,
             ts.ctypes.data_as(c_dptr) if ts.size else c_dptr(),
             int(ts.size),
-            lazy_only, 1, b'transient',
+            b'transient',
             ctypes.byref(res_h), ctypes.byref(n_ev), ctypes.byref(stiff), ctypes.byref(meta_json),
         )
         self.sync_stats(sim)
@@ -1808,7 +1780,7 @@ class CppEngine:
             source_jumps=[(float(a_), float(b_)) for a_, b_ in meta.get('source_jumps', ())],
         )
         res_cls = _get_cpp_result_cls()
-        res = res_cls(sim, self.lib, res_h.value, kind='transient', info=info, lazy=bool(lazy_only))
+        res = res_cls(sim, self.lib, res_h.value, kind='transient', info=info)
         fk = meta.get('final_key')
         if fk is not None:
             res.final_key = tuple(int(v) for v in fk)
@@ -1940,7 +1912,6 @@ class CppEngine:
             n_init=int(n_init),
             nsamp=int(nsamp),
             record=1 if record else 0,
-            lazy_recording=1 if (sim.lazy_recording or record == 'lazy') else 0,
             jacobian_exact=0 if jacobian == 'fd' else 1,
             max_transient=int(max_transient),
             nper=int(nper),
@@ -2050,8 +2021,7 @@ class CppEngine:
             return x0_out, tuple(int(v) for v in key_out), info
 
         res_cls = _get_cpp_result_cls()
-        res = res_cls(sim, self.lib, res_h.value, kind='steady_state', info=info,
-                      lazy=bool(sim.lazy_recording or record == 'lazy'))
+        res = res_cls(sim, self.lib, res_h.value, kind='steady_state', info=info)
         # periodic.py: res.key_start = the configuration at the start of the shooting interval before the
         # edges at the origin (key returned by the solver); key0 of the record is the key after them
         res.key_start = tuple(int(v) for v in key_out)
@@ -2112,8 +2082,7 @@ class CppEngine:
             return x0_out, float(Tp_out.value), info
 
         res_cls = _get_cpp_result_cls()
-        res = res_cls(sim, self.lib, res_h.value, kind='autonomous', info=info,
-                      lazy=bool(sim.lazy_recording or record == 'lazy'))
+        res = res_cls(sim, self.lib, res_h.value, kind='autonomous', info=info)
         # periodic.py: res.key_start = the configuration at the start of the shooting interval before the
         # edges at the origin (key returned by the solver); key0 of the record is the key after them
         res.key_start = tuple(int(v) for v in key_out)

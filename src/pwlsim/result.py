@@ -1,9 +1,11 @@
 from . import record as _record
 from . import validate as _V
-from .record import quadratic_form, quadratic_rows, recorded_span
+from .record import quadratic_form, recorded_span
 from .netlist import linear_coefficients
+import itertools
 import math
 from collections import ChainMap
+from functools import cached_property
 import numpy as np
 
 
@@ -141,6 +143,16 @@ class ObservationLayout:
          self.coupled_inductors, self.state_indices, self.charge_capacitors, self.charge_energy) = energy
         (self.switching_elements, self.diodes, self.switch_count, self.diode_count,
          self.charge_indices, self.near_ideal_diodes, self.element_kinds) = devices
+        # the ports whose int v i dt is the energy of an element (its own, every winding of a transformer): owner, rows
+        ports = [(name, port) for name, kind in self.element_kinds.items() if kind != 'K'
+                 for port in (self._windings(name) if kind == 'XF' else (name,))]
+        self.port_elements = [name for name, _ in ports]
+        self.port_voltages = np.array([self.outputs[port + '.v'] for _, port in ports], dtype=int)
+        self.port_currents = np.array([self.outputs[port + '.i'] for _, port in ports], dtype=int)
+
+    def _windings(self, name):
+        return itertools.takewhile(lambda port: port + '.v' in self.outputs,
+                                   ('%s.w%d' % (name, j) for j in itertools.count()))
 
     def coefficients(self, expression):
         return linear_coefficients(self.output_count, self.outputs, self.output_names, expression)
@@ -210,12 +222,8 @@ class Result(object):
         ex = sim.extras()
         if not all(ex.values()):
             self.extras = ex
-        with _extras_scope(ex):
-            self._build(sim, rec, kind, info)
-
-    def _build(self, sim, rec, kind, info):
         self.sim = sim
-        times, states, keys, gate_values, pieces, samples, events, lazy = recorded_span(rec)
+        times, states, keys, gate_values, pieces, samples, events = recorded_span(rec)
         self.replay = circuit = pieces.circuit
         self.diode_audit = pieces.audit_scales, pieces.near_ideal
         self.net = circuit.net
@@ -236,45 +244,38 @@ class Result(object):
         sliding_algs = vars(pieces).get('sliding_algs')
         # the configurations of the pieces; a sliding piece's entry carries the outputs of both configurations
         self._algs = ChainMap(sliding_algs, circuit.configurations) if sliding_algs else circuit.configurations
-        no = layout.output_count
-        # the totals of a record with pieces on tables from the exact stamps are computed when first asked for (their
-        # second moments are pair Gramians of the pieces, worth building only for a mean square or a power)
-        lazy = lazy or any(getattr(p, '_precise_flow', None) is not None for p in self.pieces)
-        # absorbed energy of every element: int v i dt (one vectorized pass per piece)
         self.el_names = [e.name for e in circuit.elements if e.kind != 'K']
-        owner, rv, ri = [], [], []
-        oi = layout.outputs
-        for e in circuit.elements:
-            if e.kind == 'K':
-                continue
-            if e.kind == 'XF':
-                for j in range(len(e.val)):
-                    owner.append(e.name)
-                    rv.append(oi['%s.w%d.v' % (e.name, j)])
-                    ri.append(oi['%s.w%d.i' % (e.name, j)])
-            else:
-                owner.append(e.name)
-                rv.append(oi[e.name + '.v'])
-                ri.append(oi[e.name + '.i'])
-        rv, ri = np.array(rv, dtype=int), np.array(ri, dtype=int)
-        if lazy:
-            matrices = {j: self._algs[j].Y.copy(order='K') for j in {p.aid for p in self.pieces}}
-            self._pending_totals = (tuple(self.pieces), matrices, owner, rv, ri)
-            return
-        I1 = np.zeros(no)
-        I2 = np.zeros(no)
-        acc = np.zeros(len(owner))
-        for p in self.pieces:
-            Y = getattr(p, '_precise_outputs', self._algs[p.aid].Y)
-            I1 += p.lin(Y)
-            squares, powers = _record.branch_products(p, Y, rv, ri)
-            I2 += squares
-            acc += powers
-        self._I1, self._I2 = I1, I2
-        vi = {}
-        for nm, v in zip(owner, acc):
-            vi[nm] = vi.get(nm, 0.0) + v
-        self._vi = vi
+
+    # The totals of a record are computed at their first use, each in one vectorized pass over the pieces: the first
+    # moments alone, and the second moments of the outputs with the energies of the elements (one factor per piece).
+    @cached_property
+    def _I1(self):
+        """int y dt of every output"""
+        total = np.zeros(self.observations.output_count)
+        with _extras_scope(self.extras_in_force()):
+            for p in self.pieces:
+                total += p.lin(getattr(p, '_precise_outputs', self._algs[p.aid].Y))
+        return total
+
+    @cached_property
+    def _products(self):
+        """(int y^2 dt of every output, {element: int v i dt}, the energy it absorbs)"""
+        layout = self.observations
+        squares = np.zeros(layout.output_count)
+        energies = np.zeros(len(layout.port_elements))
+        with _extras_scope(self.extras_in_force()):
+            for p in self.pieces:
+                Y = getattr(p, '_precise_outputs', self._algs[p.aid].Y)
+                own, ports = _record.branch_products(p, Y, layout.port_voltages, layout.port_currents)
+                squares += own
+                energies += ports
+        elements = {}
+        for name, energy in zip(layout.port_elements, energies):
+            elements[name] = elements.get(name, 0.0) + energy
+        return squares, elements
+
+    _I2 = property(lambda self: self._products[0])
+    _vi = property(lambda self: self._products[1])
 
     _stamp_backend = 'python'       # the backend that produces this class of Result (CppResult: 'cpp')
 
@@ -289,28 +290,6 @@ class Result(object):
             off = ','.join(k for k, v in self.extras.items() if not v)
             stamp = (stamp + ';extras-off=' + off) if isinstance(stamp, str) else dict(stamp, extras=dict(self.extras))
         return stamp
-
-    def __getattr__(self, name):
-        if name not in ('_I1', '_I2', '_vi') or '_pending_totals' not in self.__dict__:
-            raise AttributeError(name)
-        pieces, matrices, owners, rv, ri = self._pending_totals
-        if name == '_vi':
-            acc = np.zeros(len(owners))
-            for piece in pieces:
-                Y = getattr(piece, '_precise_outputs', matrices[piece.aid])
-                acc += quadratic_rows(piece, Y[rv], Y[ri])
-            value = {}
-            for owner, v in zip(owners, acc):
-                value[owner] = value.get(owner, 0.0) + v
-        else:
-            value = np.zeros(self.observations.output_count)
-            for piece in pieces:
-                Y = getattr(piece, '_precise_outputs', matrices[piece.aid])
-                value += piece.lin(Y) if name == '_I1' else quadratic_rows(piece, Y)
-        setattr(self, name, value)
-        if all(k in self.__dict__ for k in ('_I1', '_I2', '_vi')):
-            del self._pending_totals
-        return value
 
     # ------------------------------------------------------------------ exact integrals
     def output_coefficients(self, expr):
@@ -508,21 +487,15 @@ class Result(object):
                                    if hasattr(p, '_precise_outputs') else p.lin(r))
         ts, ys = [], []
         for (aid, tt, Zs, Ic, ip) in self.samples_raw:
-            if Ic is None and not getattr(self.pieces[ip], 'sliding', False):
-                raise PWLError('run recorded without integrals')
             r = c @ self._algs[aid].Y
             piece = self.pieces[ip]
             durations = tt - piece.ta
             ts.append(tt)
             r[ic] += c0
-            partial_integral = getattr(piece, 'partial_integral', None)
             if hasattr(piece, '_precise_outputs'):
                 ys.append(tot[ip] + np.array([piece.precise_expression(c, c0, ic, dt) for dt in durations]))
-            elif partial_integral is not None:
-                integrated = np.array([partial_integral(r, dt) for dt in durations])
-                ys.append(tot[ip] + integrated)
             else:
-                ys.append(tot[ip] + Ic @ r)
+                ys.append(tot[ip] + np.array([piece.partial_integral(r, dt) for dt in durations]))
         t = np.concatenate(ts) if ts else np.zeros(0)
         y = np.concatenate(ys) if ys else np.zeros(0)
         return t, y
@@ -1289,8 +1262,8 @@ def _scoped(method):
     return scoped
 
 
-# Result queries that evaluate piece moments or output values under the Result's switches (lazy totals included)
-for _name in ('__getattr__', 'integral', 'avg', 'integral_sq', 'mean_square', 'rms', 'integral_prod', 'power',
+# Result queries that evaluate piece moments or output values under the Result's switches
+for _name in ('integral', 'avg', 'integral_sq', 'mean_square', 'rms', 'integral_prod', 'power',
               'energy', 'losses', 'balance', 'wave', 'samples', 'integral_wave', 'split', 'flux', 'extrema',
               'value', 'peak', 'harmonic_rms', 'summary'):
     if _name in Result.__dict__:

@@ -56,7 +56,6 @@ _SWITCHES = [
     ('lazy_powers', 'PWLSIM_STORAGE', 'off'),
     ('canonical_peaks', 'PWLSIM_CANONICAL_PEAKS', 'off'),
     ('block_dynamics', 'PWLSIM_BLOCKS', 'off'),
-    ('lazy_recording', 'PWLSIM_LAZY_RECORD', 'off'),
     ('track_gate_edits', 'PWLSIM_TRACK_GATE_EDITS', 'off'),
 ]
 

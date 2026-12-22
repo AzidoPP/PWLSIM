@@ -51,7 +51,7 @@ sim.transient(t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200, gv0=Non
 sim.steady_state(*args, homotopy=None, **kw)      # kw: see the steady_state row in runs.md
 ```
 
-`transient` returns a `Result` (`record=True`), a `Result` with deferred integrals (`'lazy'`) or the raw run dict (`False`);
+`transient` returns a `Result` (`record=True`) or the raw run dict (`False`);
 `steady_state` a `Result` over one orbit, or `(x0, key, info)` with `record=False`. `InputError` for `t_end <= t0`, `x0` of wrong
 length or unknown state name, `nsamp` outside `1 .. 2^31 - 1`. `T` is the period [s], `> 0`; `gates` is `{gate: schedule}`
 ([control.md](control.md#gates-triggers-discrete-layer)).
