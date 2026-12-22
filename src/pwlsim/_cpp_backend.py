@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import json
+import math
 import os
 import numpy as np
 
 from ._core import (
-    PwlNetDesc, PwlRunOptions, PwlPeriodicOptions, c_dptr, c_i32p, c_i64p, c_u8p, c_voidp,
+    PwlNetDesc, PwlRunOptions, PwlRunStart, PwlRunOutput, PwlPeriodicOptions, c_dptr, c_i32p, c_i64p, c_u8p, c_voidp,
     _dll_path, _find_openblas_dll, get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend,
 )
 from .constants import INF
@@ -393,6 +395,18 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
 # ============================================================================
 # Error Translator
 # ============================================================================
+def _pointer(a):
+    """the C pointer to a float64 / int32 array, null for None and an empty one"""
+    if a is None or not a.size:
+        return None
+    return a.ctypes.data_as(c_dptr if a.dtype == np.float64 else c_i32p)
+
+
+def _number(value):
+    """a number of the core's JSON text, where null stands for nan"""
+    return math.nan if value is None else float(value)
+
+
 def _unpickle_none():
     return None
 
@@ -420,7 +434,6 @@ def _floquet_sides(info):
 
 
 def _raise_cpp_error(lib, eng, rc: int) -> None:
-    import json
     from .errors import (
         ChatteringError, ConsistencyError, ConvergenceError, EventDensityError,
         InputError, PWLError, SingularConfigError, StructureError, SymmetryError,
@@ -504,7 +517,6 @@ def _restore_pickled_result(fields, slots):
 # Result over a record of the C++ core
 # ============================================================================
 def _make_cpp_result_cls():
-    import json
     import weakref
     from .errors import PWLError
     from .kernels import balanced_flow
@@ -526,7 +538,7 @@ def _make_cpp_result_cls():
             out = np.empty(N, dtype=np.float64)
             taus = np.array([float(tau)], dtype=np.float64)
             rc = res._lib.pwl_result_piece_states(res._handle, self._index, 1, taus.ctypes.data_as(c_dptr),
-                                                  out.ctypes.data_as(c_dptr), c_i32p())
+                                                  out.ctypes.data_as(c_dptr))
             if rc != 0:
                 res._raise_res(rc)
             return out
@@ -536,8 +548,7 @@ def _make_cpp_result_cls():
         read from it at their first use.  The bridge state lives in slots: vars(result) holds the public record only."""
 
         __slots__ = ('_lib', '_handle', '_finalizer', '_n_pieces', '_n_samples', '_n_events',
-                     '_total_sample_rows', '_gv_end_raw', '_el_set', '_loss_names', '_coef_cache',
-                     '_py_cache')
+                     '_total_sample_rows', '_el_set', '_loss_names', '_coef_cache', '_py_cache')
         _stamp_backend = 'cpp'
 
         def __init__(self, sim, lib, handle, kind='transient', info=None):
@@ -590,7 +601,6 @@ def _make_cpp_result_cls():
             k0_arr = np.empty(klen, dtype=np.int32)
             k1_arr = np.empty(klen, dtype=np.int32)
             gv0_arr = np.empty(ngates, dtype=np.int32)
-            gve_arr = np.empty(ngates, dtype=np.int32)
             rc = lib.pwl_result_states(
                 handle,
                 x0_arr.ctypes.data_as(c_dptr) if n else c_dptr(),
@@ -599,7 +609,6 @@ def _make_cpp_result_cls():
                 k0_arr.ctypes.data_as(c_i32p) if klen else c_i32p(),
                 k1_arr.ctypes.data_as(c_i32p) if klen else c_i32p(),
                 gv0_arr.ctypes.data_as(c_i32p) if ngates else c_i32p(),
-                gve_arr.ctypes.data_as(c_i32p) if ngates else c_i32p(),
             )
             if rc != 0:
                 raise PWLError(lib.pwl_result_last_error(handle).decode('utf-8', errors='replace'))
@@ -615,7 +624,6 @@ def _make_cpp_result_cls():
                 self.key_start = self.key0
                 self.final_key = self.key1
             self.gv0 = gv0_arr.astype(np.int8, copy=False)
-            self._gv_end_raw = gve_arr.astype(np.int8, copy=False)
             self.el_names = [e.name for e in sim.ckt.elements if e.kind != 'K']
             self._el_set = frozenset(self.el_names)
             self._loss_names = [e.name for e in sim.ckt.elements if e.kind in ('R', 'SW', 'D')]
@@ -801,7 +809,7 @@ def _make_cpp_result_cls():
             mn, mx = ctypes.c_double(), ctypes.c_double()
             hmn, hmx = ctypes.c_int32(), ctypes.c_int32()
             tmn, tmx = ctypes.c_double(), ctypes.c_double()
-            rc = self._lib.pwl_result_peak_ex(
+            rc = self._lib.pwl_result_peak(
                 self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0,
                 -1 if exact is None else (1 if exact else 0), int(ncand),
                 ctypes.byref(mn), ctypes.byref(mx),
@@ -968,14 +976,14 @@ def _make_cpp_result_cls():
                     dvdt_before=dvdt[i],
                 )
                 if p.get('qrr'):
-                    ent['qrr'] = {str(dn): dict(Qrr=float(q['Qrr']), t_rr=float(q['t_rr']))
-                                  for dn, q in p['qrr'].items()}
+                    ent['qrr'] = {str(diode): dict(Qrr=_number(charge), t_rr=_number(duration))
+                                  for diode, charge, duration in p['qrr']}
                 if p.get('k') == 'sliding':
                     # a sliding segment (python record.RecordingSession.sliding): its span, surfaces and range of
                     # every lam, no port values
                     ent = dict(t=float(et[i]), kind='sliding', piece=int(ep[i]), changes=[], triggered=[],
-                               t_end=float(p['te']), surfaces=[tuple(str(x) for x in s_) for s_ in p['sf']],
-                               lam_min=[float(x) for x in p['lmin']], lam_max=[float(x) for x in p['lmax']],
+                               t_end=_number(p['te']), surfaces=[tuple(str(x) for x in s_) for s_ in p['sf']],
+                               lam_min=[_number(x) for x in p['lmin']], lam_max=[_number(x) for x in p['lmax']],
                                numeric=bool(p['num']))
                 ev_list.append(ent)
             self.events = ev_list
@@ -1101,7 +1109,7 @@ def _make_cpp_result_cls():
                 t_all = np.empty(nrows, dtype=np.float64)
                 Z_all = np.empty((nrows, N), dtype=np.float64)
                 Ic_all = np.empty((nrows, N), dtype=np.float64) if has_any_ic else None
-                rc = self._lib.pwl_result_sample_grid_ex(
+                rc = self._lib.pwl_result_sample_grid(
                     self._handle,
                     t_all.ctypes.data_as(c_dptr),
                     Z_all.ctypes.data_as(c_dptr),
@@ -1532,13 +1540,9 @@ class CppEngine:
     def configuration_count(self) -> int:
         if not self.handle:
             return 0
-        c = ctypes.c_int64()
-        if self.lib.pwl_engine_cache_stats(self.handle, ctypes.byref(c), c_i64p(), c_i64p(), c_i64p(), c_i64p()) == 0:
-            return int(c.value)
-        return 0
+        return int(self._read_stats()[0][6])
 
     def cache_stats(self):
-        import json
         if not self.handle:
             return {}
         jp = ctypes.c_char_p()
@@ -1546,26 +1550,63 @@ class CppEngine:
             return json.loads(jp.value.decode('utf-8'))
         return {}
 
-    def _pack_pend_supp(self, sim, pending0, suppress0, offset=0.0):
-        pt, pg, pv = [], [], []
-        if pending0:
-            for item in sim._pend_list(pending0):
-                pt.append(offset + float(item[0]))
-                pg.append(int(item[1]))
-                pv.append(int(item[2]))
-        npd = len(pt)
-        if npd:
-            pt_a = np.asarray(pt, dtype=np.float64)
-            pg_a = np.asarray(pg, dtype=np.int32)
-            pv_a = np.asarray(pv, dtype=np.int32)
-        else:
-            pt_a = np.empty(0, dtype=np.float64)
-            pg_a = pv_a = np.empty(0, dtype=np.int32)
-        supp_set = sim._supp_ids(suppress0)
-        supp_idx = sorted(set(int(f[1]) for f in supp_set)) if supp_set else []
-        nsup = len(supp_idx)
-        sup_a = np.asarray(supp_idx, dtype=np.int32) if nsup else np.empty(0, dtype=np.int32)
-        return npd, pt_a, pg_a, pv_a, nsup, sup_a
+    def _pack_start(self, sim, x0, key0, gv0, pending0, suppress0, offset=0.0):
+        """(PwlRunStart, the arrays it points to) from the arguments of a public call: x0 a state vector or None, the
+        times of pending0 relative to `offset`"""
+        def ints(values):
+            return np.asarray(values, dtype=np.int32)
+        pending = sim._pend_list(pending0) if pending0 else []
+        suppressed = sorted({int(guard[1]) for guard in sim._supp_ids(suppress0) or ()})
+        arrays = [None if x0 is None else np.ascontiguousarray(x0, dtype=np.float64),
+                  None if key0 is None else ints(key0),
+                  None if gv0 is None else np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32),
+                  np.array([offset + float(p[0]) for p in pending]), ints([p[1] for p in pending]),
+                  ints([p[2] for p in pending]), ints(suppressed)]
+        x, key, gates, times, gate, value, triggers = map(_pointer, arrays)
+        return PwlRunStart(x, key, 0 if key0 is None else len(key0), gates, len(pending), times, gate, value,
+                           len(suppressed), triggers), arrays
+
+    def _run(self, sim, call, start, t0, t1, *args, jac=False):
+        """One run of the core from `start` (_pack_start): call(handle, start, t0, t1, *args, output) and its outcome as
+        the raw run dict."""
+        net = sim.net
+        start, arrays = start
+        states = np.empty((3, net.n))
+        keys = np.empty((2, net.nkey), dtype=np.int32)
+        gates = np.empty((2, len(net.gate_names)), dtype=np.int32)
+        Jz = np.empty((net.N, net.n + start.num_pending0)) if jac else None
+        out = PwlRunOutput(*map(_pointer, (*states, *keys, *gates, Jz)))
+        rc = call(self.handle, ctypes.byref(start), float(t0), float(t1), *args, ctypes.byref(out))
+        self.sync_stats(sim)
+        if rc != 0:
+            _raise_cpp_error(self.lib, self.handle, rc)
+        meta = json.loads(out.meta_json)
+        gv_end, gv_next = gates.astype(np.int8)
+        return dict(
+            z=np.concatenate([states[0], np.asarray(sim._u(), dtype=np.float64)]),
+            x=states[0],
+            key=tuple(keys[0].tolist()),
+            key_start=tuple(keys[1].tolist()),
+            gv=gv_end,
+            gv_next=gv_next,
+            gv_end=gv_end,
+            Jz=Jz[:, :out.jcols] if jac else None,
+            t=float(out.t_end),
+            n_ev=int(out.n_ev),
+            pending=[(_number(t), gate, value, None if gradient is None else np.asarray(gradient, dtype=np.float64))
+                     for t, gate, value, gradient in meta['pending']],
+            section_hit=None if meta['sec_hit'] is None else tuple(meta['sec_hit']),
+            x_start=states[1],
+            dx=states[2],
+            jac_bad=bool(out.jac_bad),
+            jac_nonsmooth=bool(out.jac_nonsmooth),
+            suppress=frozenset(map(tuple, meta['suppress'])),
+            delayed=[tuple(map(_number, pair)) for pair in meta['delayed']],
+            start_jumps=[(name, _number(size)) for name, size in meta['start_jumps']],
+            start_jump_energy=[(name, *map(_number, energies)) for name, *energies in meta['start_jump_energy']],
+            stiffness=float(out.stiffness),
+            source_jumps=[tuple(map(_number, pair)) for pair in meta['source_jumps']],
+        )
 
     def _emit_warnings(self, wlist):
         import warnings
@@ -1604,268 +1645,58 @@ class CppEngine:
             _raise_cpp_error(self.lib, self.handle, rc)
         return float(err.value), (worst.value.decode('utf-8') if worst.value else '')
 
-    def run_raw(self, sim, x0, t0, t1, key0=None, jac=False, gv0=None,
-                pending0=None, suppress0=None, section=None, nsec=1, apply_end_edges=False):
-        import json
-        from .constants import EV_TRIG
+    def run_raw(self, sim, x0, t0, t1, key0=None, jac=False, gv0=None, pending0=None, suppress0=None, section=None,
+                nsec=1):
+        """a run that is not recorded: the raw run dict"""
         self.sync(sim)
-        net = sim.net
-        n = net.n
-        N = net.N
-        klen = net.nkey
-        ngates = len(net.gate_names)
+        if section is None:
+            section = -1
+        elif not isinstance(section, (int, np.integer)):
+            section = self._trigger_index(sim, section)
+        return self._run(sim, self.lib.pwl_engine_run_raw, self._pack_start(sim, x0, key0, gv0, pending0, suppress0),
+                         t0, t1, 1 if jac else 0, int(section), int(nsec), jac=jac)
 
-        x_arr = np.ascontiguousarray(x0, dtype=np.float64)
-        k0_arr = np.ascontiguousarray(key0, dtype=np.int32) if key0 is not None else np.empty(0, dtype=np.int32)
-        gv_arr = np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32) if gv0 is not None else np.empty(0, dtype=np.int32)
-        npd, pt_a, pg_a, pv_a, nsup, sup_a = self._pack_pend_supp(sim, pending0, suppress0, offset=0.0)
-        sec_idx = -1
-        if section is not None:
-            if isinstance(section, (int, np.integer)):
-                sec_idx = int(section)
-            else:
-                names = [tr.name for tr in sim.triggers]
-                if section not in names:
-                    from .errors import InputError
-                    raise InputError('unknown trigger %r' % (section,))
-                sec_idx = names.index(section)
-
-        out_x = np.empty(n, dtype=np.float64)
-        out_xs = np.empty(n, dtype=np.float64)
-        out_dx = np.empty(n, dtype=np.float64)
-        out_k = np.empty(klen, dtype=np.int32)
-        out_ks = np.empty(klen, dtype=np.int32)
-        out_gvn = np.empty(ngates, dtype=np.int32)
-        out_gve = np.empty(ngates, dtype=np.int32)
-        out_t = ctypes.c_double()
-        out_nev = ctypes.c_int64()
-        out_stiff = ctypes.c_double()
-        jcols_c = ctypes.c_int32()
-        max_jcols = n + npd
-        out_Jz = np.empty((N, max_jcols), dtype=np.float64) if jac else np.empty((0, 0), dtype=np.float64)
-        out_jb = ctypes.c_int32()
-        out_jns = ctypes.c_int32()
-        extra_p = ctypes.c_char_p()
-
-        rc = self.lib.pwl_engine_run_raw_ex(
-            self.handle,
-            x_arr.ctypes.data_as(c_dptr) if n else c_dptr(),
-            float(t0), float(t1),
-            k0_arr.ctypes.data_as(c_i32p) if k0_arr.size else c_i32p(), int(k0_arr.size),
-            gv_arr.ctypes.data_as(c_i32p) if gv_arr.size else c_i32p(),
-            1 if jac else 0,
-            pt_a.ctypes.data_as(c_dptr) if npd else c_dptr(),
-            pg_a.ctypes.data_as(c_i32p) if npd else c_i32p(),
-            pv_a.ctypes.data_as(c_i32p) if npd else c_i32p(),
-            npd,
-            sup_a.ctypes.data_as(c_i32p) if nsup else c_i32p(),
-            nsup,
-            sec_idx, int(nsec),
-            out_x.ctypes.data_as(c_dptr) if n else c_dptr(),
-            out_xs.ctypes.data_as(c_dptr) if n else c_dptr(),
-            out_dx.ctypes.data_as(c_dptr) if n else c_dptr(),
-            out_k.ctypes.data_as(c_i32p) if klen else c_i32p(),
-            out_ks.ctypes.data_as(c_i32p) if klen else c_i32p(),
-            out_gvn.ctypes.data_as(c_i32p) if ngates else c_i32p(),
-            out_gve.ctypes.data_as(c_i32p) if ngates else c_i32p(),
-            ctypes.byref(out_t), ctypes.byref(out_nev), ctypes.byref(out_stiff),
-            out_Jz.ctypes.data_as(c_dptr) if out_Jz.size else c_dptr(),
-            ctypes.byref(jcols_c), ctypes.byref(out_jb), ctypes.byref(out_jns),
-            ctypes.byref(extra_p),
-        )
-        self.sync_stats(sim)
-        if rc != 0:
-            _raise_cpp_error(self.lib, self.handle, rc)
-
-        ex = json.loads(extra_p.value.decode('utf-8')) if extra_p.value else {}
-        u_arr = np.asarray(sim._u(), dtype=np.float64)
-        z_out = np.concatenate([out_x, u_arr])
-        pend = [(float(p[0]), int(p[1]), int(p[2]),
-                 None if p[3] is None else np.asarray(p[3], dtype=np.float64))
-                for p in ex.get('pending', ())]
-        supp = frozenset((int(s[0]), int(s[1]), int(s[2])) for s in ex.get('suppress', ()))
-        sh = ex.get('sec_hit')
-        Jz_res = out_Jz[:, :int(jcols_c.value)] if jac else None
-        gv_end = out_gve.astype(np.int8, copy=False)
-        gv_next = out_gvn.astype(np.int8, copy=False)
-        return dict(
-            z=z_out,
-            x=out_x,
-            key=tuple(int(v) for v in out_k),
-            key_start=tuple(int(v) for v in out_ks),
-            gv=gv_next if apply_end_edges else gv_end,
-            gv_next=gv_next,
-            gv_end=gv_end,
-            Jz=Jz_res,
-            t=float(out_t.value),
-            n_ev=int(out_nev.value),
-            pending=pend,
-            section_hit=tuple(sh) if sh is not None else None,
-            x_start=out_xs,
-            dx=out_dx,
-            jac_bad=bool(out_jb.value),
-            jac_nonsmooth=bool(out_jns.value),
-            suppress=supp,
-            delayed=[tuple(d_) for d_ in ex.get('delayed', ())],
-            start_jumps=[(str(a_), float(b_)) for a_, b_ in ex.get('start_jumps', ())],
-            start_jump_energy=[tuple(je) for je in ex.get('start_jump_energy', ())],
-            stiffness=float(out_stiff.value),
-            source_jumps=[(float(a_), float(b_)) for a_, b_ in ex.get('source_jumps', ())],
-        )
+    @staticmethod
+    def _trigger_index(sim, name):
+        names = [tr.name for tr in sim.triggers]
+        if name not in names:
+            from .errors import InputError
+            raise InputError('unknown trigger %r' % (name,))
+        return names.index(name)
 
     def transient(self, sim, t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200,
                   gv0=None, pending0=None, suppress0=None):
-        import json
         import time
         from .integrate import warn_stiff
 
         self.sync(sim)
-        x_init = np.ascontiguousarray(sim._x_from(x0), dtype=np.float64)
-        if not record:
-            raw = self.run_raw(sim, x_init, t0, t_end, key0=key0, jac=False, gv0=gv0,
-                               pending0=[(t0 + p[0], p[1], p[2]) for p in sim._pend_list(pending0)] if pending0 else None,
-                               suppress0=suppress0, apply_end_edges=True)
-            if raw['start_jumps']:
-                self._emit_start_jump_warning(raw['start_jump_energy'])
-            return raw
-
         t_start = time.perf_counter()
-        net = sim.net
-        n = net.n
+        start = self._pack_start(sim, sim._x_from(x0), key0, gv0, pending0, suppress0, offset=float(t0))
+        if not record:
+            run = self._run(sim, self.lib.pwl_engine_run_raw, start, t0, t_end, 0, -1, 1)
+            run['gv'] = run['gv_next']
+            self._emit_start_jump_warning(run['start_jump_energy'])
+            return run
+
         ts = np.ascontiguousarray(sim._sample_times(t0, t_end, nsamp), dtype=np.float64)
-        k0_arr = np.ascontiguousarray(key0, dtype=np.int32) if key0 is not None else np.empty(0, dtype=np.int32)
-        gv_arr = np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32) if gv0 is not None else np.empty(0, dtype=np.int32)
-        npd, pt_a, pg_a, pv_a, nsup, sup_a = self._pack_pend_supp(sim, pending0, suppress0, offset=float(t0))
-
-        res_h = c_voidp()
-        n_ev = ctypes.c_int64()
-        stiff = ctypes.c_double()
-        meta_json = ctypes.c_char_p()
-
-        rc = self.lib.pwl_engine_run_recorded_ex(
-            self.handle,
-            x_init.ctypes.data_as(c_dptr) if n else c_dptr(),
-            float(t0), float(t_end),
-            k0_arr.ctypes.data_as(c_i32p) if k0_arr.size else c_i32p(), int(k0_arr.size),
-            gv_arr.ctypes.data_as(c_i32p) if gv_arr.size else c_i32p(),
-            c_i32p(), 0,
-            pt_a.ctypes.data_as(c_dptr) if npd else c_dptr(),
-            pg_a.ctypes.data_as(c_i32p) if npd else c_i32p(),
-            pv_a.ctypes.data_as(c_i32p) if npd else c_i32p(),
-            npd,
-            sup_a.ctypes.data_as(c_i32p) if nsup else c_i32p(),
-            nsup,
-            ts.ctypes.data_as(c_dptr) if ts.size else c_dptr(),
-            int(ts.size),
-            b'transient',
-            ctypes.byref(res_h), ctypes.byref(n_ev), ctypes.byref(stiff), ctypes.byref(meta_json),
-        )
-        self.sync_stats(sim)
-        if rc != 0:
-            _raise_cpp_error(self.lib, self.handle, rc)
-
-        meta = json.loads(meta_json.value.decode('utf-8')) if meta_json.value else {}
-        sj = [(str(a_), float(b_)) for a_, b_ in meta.get('start_jumps', ())]
-        sje = [(str(e[0]), float(e[1]), float(e[2]), float(e[3])) for e in meta.get('start_jump_energy', ())]
-        if sj:
-            self._emit_start_jump_warning(sje)
-        warn_stiff('transient', float(stiff.value), sim.options.precision)
-
-        info = dict(
-            cpu_s=time.perf_counter() - t_start,
-            events=int(n_ev.value),
-            start_jumps=sj,
-            start_jump_energy=sje,
-            stiffness=float(stiff.value),
-            source_jumps=[(float(a_), float(b_)) for a_, b_ in meta.get('source_jumps', ())],
-        )
-        res_cls = _get_cpp_result_cls()
-        res = res_cls(sim, self.lib, res_h.value, kind='transient', info=info)
-        fk = meta.get('final_key')
-        if fk is not None:
-            res.final_key = tuple(int(v) for v in fk)
-        fgv = meta.get('final_gv')
-        res.final_gv = np.asarray(fgv, dtype=np.int8) if fgv is not None else np.zeros(0, dtype=np.int8)
-        res.final_pending = [(float(p[0]), str(p[1]), int(p[2])) for p in meta.get('final_pending', ())]
-        res.final_suppress = list(meta.get('final_suppress', ()))
+        handle = c_voidp()
+        run = self._run(sim, self.lib.pwl_engine_run_recorded, start, t0, t_end, _pointer(ts), int(ts.size),
+                        ctypes.byref(handle))
+        self._emit_start_jump_warning(run['start_jump_energy'])
+        warn_stiff('transient', run['stiffness'], sim.options.precision)
+        info = dict(cpu_s=time.perf_counter() - t_start, events=run['n_ev'], start_jumps=run['start_jumps'],
+                    start_jump_energy=run['start_jump_energy'], stiffness=run['stiffness'],
+                    source_jumps=run['source_jumps'])
+        res = _get_cpp_result_cls()(sim, self.lib, handle.value, kind='transient', info=info)
+        res.final_key, res.final_gv = run['key'], run['gv_next']
+        res.final_pending = [(t - run['t'], sim.net.gate_names[gate], value) for t, gate, value, _ in run['pending']]
+        res.final_suppress = sorted({sim.triggers[guard[1]].name for guard in run['suppress']})
         return res
-
-    def period_map(self, sim, x0, key0=None, jac=True):
-        import json
-        self.sync(sim)
-        net = sim.net
-        n = net.n
-        klen = net.nkey
-        ngates = len(net.gate_names)
-
-        x_in = np.ascontiguousarray(sim._x_from(x0), dtype=np.float64)
-        k0_arr = np.ascontiguousarray(key0, dtype=np.int32) if key0 is not None else np.empty(0, dtype=np.int32)
-        out_x = np.empty(n, dtype=np.float64)
-        out_J = np.empty((n, n), dtype=np.float64) if jac else np.empty((0, 0), dtype=np.float64)
-        out_k = np.empty(klen, dtype=np.int32)
-        out_ks = np.empty(klen, dtype=np.int32)
-        out_gv = np.empty(ngates, dtype=np.int32)
-        out_dx = np.empty(n, dtype=np.float64)
-        nev = ctypes.c_int64()
-        stiff = ctypes.c_double()
-        jb = ctypes.c_int32()
-        rj = ctypes.c_char_p()
-
-        rc = self.lib.pwl_engine_period_map(
-            self.handle,
-            x_in.ctypes.data_as(c_dptr) if n else c_dptr(),
-            k0_arr.ctypes.data_as(c_i32p) if k0_arr.size else c_i32p(), int(k0_arr.size),
-            1 if jac else 0,
-            out_x.ctypes.data_as(c_dptr) if n else c_dptr(),
-            out_J.ctypes.data_as(c_dptr) if out_J.size else c_dptr(),
-            out_k.ctypes.data_as(c_i32p) if klen else c_i32p(),
-            out_ks.ctypes.data_as(c_i32p) if klen else c_i32p(),
-            out_gv.ctypes.data_as(c_i32p) if ngates else c_i32p(),
-            out_dx.ctypes.data_as(c_dptr) if n else c_dptr(),
-            ctypes.byref(nev), ctypes.byref(stiff), ctypes.byref(jb), ctypes.byref(rj),
-        )
-        self.sync_stats(sim)
-        if rc != 0:
-            _raise_cpp_error(self.lib, self.handle, rc)
-
-        ex = json.loads(rj.value.decode('utf-8')) if rj.value else {}
-        u_arr = np.asarray(sim._u(), dtype=np.float64)
-        pend = [(float(p[0]), int(p[1]), int(p[2]),
-                 None if p[3] is None else np.asarray(p[3], dtype=np.float64))
-                for p in ex.get('pending', ())]
-        supp = frozenset((int(s[0]), int(s[1]), int(s[2])) for s in ex.get('suppress', ()))
-        raw = dict(
-            z=np.concatenate([out_x, u_arr]),
-            x=out_x,
-            key=tuple(int(v) for v in out_k),
-            key_start=tuple(int(v) for v in out_ks),
-            gv=out_gv.astype(np.int8, copy=False),
-            # the Python raw dict carries the propagation Jacobian of the augmented state z = [x; u]
-            # (N x n); the input rows stay zero (u is constant over the period)
-            Jz=(np.vstack([out_J, np.zeros((u_arr.size, n))]) if jac else None),
-            t=float(ex.get('t', sim.T)),
-            n_ev=int(nev.value),
-            pending=pend,
-            section_hit=None,
-            x_start=np.asarray(ex.get('x_start', ()), dtype=np.float64),
-            dx=out_dx,
-            jac_bad=bool(jb.value),
-            jac_nonsmooth=bool(ex.get('jac_nonsmooth', False)),
-            suppress=supp,
-            delayed=[tuple(d_) for d_ in ex.get('delayed', ())],
-            start_jumps=[(str(a_), float(b_)) for a_, b_ in ex.get('start_jumps', ())],
-            start_jump_energy=[tuple(je) for je in ex.get('start_jump_energy', ())],
-            stiffness=float(stiff.value),
-        )
-        return out_x, (out_J if jac else None), raw
 
     def _build_popts(self, sim, *, tol=1e-9, max_iter=300, n_init=3, nsamp=1000, record=True,
                      jacobian='exact', max_transient=3000, nper=1, symmetry=False,
                      origin='auto', x0=None, key0=None, gv0=None, pending0=None, suppress0=None,
                      t_max=None, orbit='stable', route='newton'):
-        from .errors import InputError
-        keep = []
-
         sym_mode = 0
         if symmetry:
             sym_mode = 2 if (isinstance(symmetry, str) and symmetry == 'fallback') else 1
@@ -1877,35 +1708,7 @@ class CppEngine:
         else:
             org_mode, org_s = 1, float(origin)
 
-        has_x0 = 0
-        x0_ptr = c_dptr()
-        if x0 is not None:
-            xa = np.ascontiguousarray(sim._x_from(x0), dtype=np.float64)
-            keep.append(xa)
-            has_x0 = 1
-            x0_ptr = xa.ctypes.data_as(c_dptr) if xa.size else c_dptr()
-
-        has_k0 = 0
-        k0_ptr = c_i32p()
-        k0_len = 0
-        if key0 is not None:
-            ka = np.ascontiguousarray(key0, dtype=np.int32)
-            keep.append(ka)
-            has_k0 = 1
-            k0_len = int(ka.size)
-            k0_ptr = ka.ctypes.data_as(c_i32p) if ka.size else c_i32p()
-
-        has_gv0 = 0
-        gv0_ptr = c_i32p()
-        if gv0 is not None:
-            ga = np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32)
-            keep.append(ga)
-            has_gv0 = 1
-            gv0_ptr = ga.ctypes.data_as(c_i32p) if ga.size else c_i32p()
-
-        npd, pt_a, pg_a, pv_a, nsup, sup_a = self._pack_pend_supp(sim, pending0, suppress0, offset=0.0)
-        keep.extend([pt_a, pg_a, pv_a, sup_a])
-
+        start, keep = self._pack_start(sim, None if x0 is None else sim._x_from(x0), key0, gv0, pending0, suppress0)
         popts = PwlPeriodicOptions(
             tol=float(tol),
             max_iter=int(max_iter),
@@ -1920,19 +1723,7 @@ class CppEngine:
             origin_s=org_s,
             diagnose_subharmonics=1 if sim.options.diagnose_subharmonics else 0,
             t_max=0.0 if t_max is None else float(t_max),
-            has_x0=has_x0,
-            x0=x0_ptr,
-            has_key0=has_k0,
-            key0=k0_ptr,
-            key0_len=k0_len,
-            has_gv0=has_gv0,
-            gv0=gv0_ptr,
-            num_pending0=npd,
-            pend0_t=pt_a.ctypes.data_as(c_dptr) if npd else c_dptr(),
-            pend0_gate=pg_a.ctypes.data_as(c_i32p) if npd else c_i32p(),
-            pend0_val=pv_a.ctypes.data_as(c_i32p) if npd else c_i32p(),
-            num_suppress0=nsup,
-            supp0_trig_idx=sup_a.ctypes.data_as(c_i32p) if nsup else c_i32p(),
+            start=start,
             start_settled=1 if sim.options.steady_start == 'settled' else 0,
             n_settle=int(sim.options.n_settle),
             orbit_any=1 if orbit == 'any' else 0,
@@ -1963,8 +1754,6 @@ class CppEngine:
                      nsamp=1000, record=True, verbose=False, jacobian='exact',
                      max_transient=3000, gv0=None, pending0=None, symmetry=False,
                      origin='auto', suppress0=None, nper=1, orbit='stable', route='newton'):
-        import json
-
         # Match Python validation of symmetry state/version before entering C++
         sym_ov = None
         if symmetry:
@@ -2031,19 +1820,12 @@ class CppEngine:
                                 max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False,
                                 pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1,
                                 orbit='stable'):
-        import json
-        from .errors import InputError
-
         self.sync(sim)
         net = sim.net
         n = net.n
         klen = net.nkey
 
-        names = [tr.name for tr in sim.triggers]
-        if section not in names:
-            raise InputError('unknown trigger %r' % (section,))
-        sec_idx = names.index(section)
-
+        sec_idx = self._trigger_index(sim, section)
         popts, _keep = self._build_popts(
             sim, tol=tol, max_iter=max_iter, n_init=n_init, nsamp=nsamp, record=record,
             jacobian='exact', max_transient=max_transient, nper=nper, symmetry=False,

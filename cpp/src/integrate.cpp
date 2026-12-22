@@ -4399,7 +4399,7 @@ RunOutput run_core(
     // no projection of the final state onto its own configuration: the propagators keep it on the
     // constraint manifold
 
-    if (rec) rec->on_end(t, z.data(), key, gv.data());
+    if (rec) rec->on_end(t, z.data(), key);
 
     RunOutput out;
     out.z = std::move(z);

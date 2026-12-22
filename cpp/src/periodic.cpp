@@ -3317,30 +3317,6 @@ double check_half_trajectory(
     return max_e;
 }
 
-PeriodMapOutput compute_period_map(
-    const CompiledNet& net, ConfigurationCache& cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state, IntervalState& interval_state,
-    IntegrateStats& stats, const double* x0, const ConfigKey* key0_or_null, bool jac) {
-    const double* xp = x0 ? x0 : net.x0_default.data();
-    auto raw = run_core(net, cache, triggers, timing, run_opts, u_vec,
-                        scales, run_state, interval_state, stats,
-                        xp, 0.0, timing.period, key0_or_null, jac);
-    PeriodMapOutput out;
-    out.x = raw.x;
-    out.has_jac = jac;
-    if (jac) {
-        const int32_t n = net.n;
-        out.J.resize(n, n);
-        for (int32_t r = 0; r < n; ++r) {
-            std::memcpy(out.J.row(r), raw.Jz.row(r), static_cast<size_t>(n) * sizeof(double));
-        }
-    }
-    out.raw = std::move(raw);
-    return out;
-}
-
 // ============================================================================
 // solve_driven_orbit
 // ============================================================================
@@ -4045,7 +4021,6 @@ PeriodicOutput solve_driven_orbit(
 
     if (!popts.record) {
         build_stiff_warning("steady state", info.stiffness, cache->options().precision, info.warnings);
-        res_out.has_result = false;
         res_out.x0 = std::move(x);
         res_out.key = std::move(kr);
         return res_out;
@@ -4062,9 +4037,6 @@ PeriodicOutput solve_driven_orbit(
                          p0.empty() ? nullptr : &p0,
                          spr_s.empty() ? nullptr : &spr_s);
     rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
-    for (const auto& [gi, val] : timing.edges_at(ofin.t)) {
-        if (gi >= 0 && gi < static_cast<int32_t>(rec.gv_end.size())) rec.gv_end[gi] = val;
-    }
 
     info.cpu_record_s = now_s() - t1;
     info.cpu_total_s = now_s() - t_start;
@@ -4087,7 +4059,6 @@ PeriodicOutput solve_driven_orbit(
     info.complementarity = au;
     build_audit_warning(au, info.warnings);
 
-    res_out.has_result = true;
     res_out.result = std::move(sim_res);
     res_out.x0 = std::move(x);
     res_out.key = std::move(kr);
@@ -4752,7 +4723,6 @@ PeriodicOutput solve_section_core(
     }
 
     if (!popts.record) {
-        res_out.has_result = false;
         res_out.x0.assign(X.begin(), X.begin() + n);
         res_out.period = Tp;
         res_out.key = o.key;
@@ -4775,7 +4745,6 @@ PeriodicOutput solve_section_core(
     build_stiff_warning("autonomous steady state", info.stiffness, cache->options().precision, info.warnings);
 
     auto sim_res = std::make_shared<SimResult>(std::move(rec), Tp, "autonomous");
-    res_out.has_result = true;
     res_out.result = std::move(sim_res);
     res_out.x0.assign(X.begin(), X.begin() + n);
     res_out.period = Tp;

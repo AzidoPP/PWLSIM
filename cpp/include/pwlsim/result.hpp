@@ -164,7 +164,6 @@ public:
     ConfigKey key_start;
     ConfigKey final_key;
     std::vector<int32_t> gv0;
-    std::vector<int32_t> gv_end;
 
     std::vector<double> viq_audit;
     bool has_viq_audit = false;

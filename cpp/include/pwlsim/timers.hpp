@@ -11,7 +11,7 @@ namespace pwlsim::timers {
 
 enum Id : int {
     // C API entry points (one crossing each)
-    API_RUN_RAW = 0, API_RUN_RECORDED, API_PERIOD_MAP, API_STEADY, API_STEADY_AUTO, API_ENGINE_CREATE,
+    API_RUN_RAW = 0, API_RUN_RECORDED, API_STEADY, API_STEADY_AUTO, API_ENGINE_CREATE,
     API_RES_SCALAR, API_RES_TOTALS, API_RES_BALANCE, API_RES_LOSSES, API_RES_WAVE, API_RES_IWAVE, API_RES_VALUE,
     API_RES_PEAK, API_RES_PEAK_MANY, API_RES_FOURIER, API_RES_AUDIT, API_RES_SPLIT, API_RES_EXPORT, API_RES_OTHER,
     // inner sections
@@ -31,7 +31,7 @@ enum Id : int {
 
 inline const char* name(int id) {
     static const char* names[] = {
-        "api.run_raw", "api.run_recorded", "api.period_map", "api.steady_state", "api.steady_state_autonomous",
+        "api.run_raw", "api.run_recorded", "api.steady_state", "api.steady_state_autonomous",
         "api.engine_create",
         "api.result.scalar", "api.result.totals", "api.result.balance", "api.result.losses", "api.result.wave",
         "api.result.integral_wave", "api.result.value", "api.result.peak", "api.result.peak_many",

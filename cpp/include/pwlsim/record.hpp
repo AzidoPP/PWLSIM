@@ -281,7 +281,7 @@ public:
                   const int32_t* gv_old_or_null, const int32_t* gv_new,
                   const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) override;
 
-    void on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) override;
+    void on_end(double t, const double* z, const ConfigKey& key) override;
 
     void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs, double t_a,
                     double t_b, const double* z_a, const double* z_b, const std::function<void(double, double*)>& flow,
@@ -304,7 +304,6 @@ public:
     ConfigKey key_start;
     ConfigKey final_key;
     std::vector<int32_t> gv0;
-    std::vector<int32_t> gv_end;
 
     std::vector<double> viq_audit;
     bool has_viq_audit = false;

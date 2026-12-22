@@ -1452,7 +1452,6 @@ void Recorder::on_begin(double t0_, double t1_, const double* z0_, const ConfigK
     final_key = key0_;
     if (gv0_ && ngates > 0) gv0.assign(gv0_, gv0_ + ngates);
     else gv0.clear();
-    gv_end = gv0;
     ip = 0;
     pieces.clear();
     samples.clear();
@@ -1840,14 +1839,11 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     }
 }
 
-void Recorder::on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) {
+void Recorder::on_end(double t, const double* z, const ConfigKey& key) {
     t1 = t;
     const int32_t N = net->N;
     z1.assign(z, z + N);
     final_key = key;
-    if (gv && !net->gate_names.empty()) {
-        gv_end.assign(gv, gv + net->gate_names.size());
-    }
 }
 
 } // namespace pwlsim

@@ -747,9 +747,7 @@ class Simulator:
         if rec is None and key_prev is None and self._use_cpp():
             out = self._get_cpp().run_raw(
                 self, x0, t0, t1, key0=key0, jac=jac, gv0=gv0,
-                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec,
-                apply_end_edges=False,
-            )
+                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
             self.run_state.increments = out['dx']
             self.run_state.jacobian_bad = out['jac_bad']
             self.run_state.jacobian_nonsmooth = out['jac_nonsmooth']
@@ -877,11 +875,9 @@ class Simulator:
 
     @guarded
     def period_map(self, x0, key0=None, jac=True):
-        """x(T) and the monodromy matrix dx(T)/dx(0) (exact, with saltation matrices)."""
+        """(x(T), the monodromy matrix dx(T)/dx(0) (exact, with saltation matrices; None with jac=False), the raw run
+        dict of replay())."""
         self._check()
-        self._check_gates()
-        if self._use_cpp():
-            return self._get_cpp().period_map(self, x0, key0=key0, jac=jac)
         return period_map(self._x_from, self._run, self.timing.period, self.compiled, x0, key0, jac)
 
     def _scales(self):

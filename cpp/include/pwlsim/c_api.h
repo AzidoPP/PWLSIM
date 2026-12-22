@@ -249,15 +249,10 @@ PWL_API PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngi
 PWL_API PwlEngineHandle* pwl_engine_clone_shared(const PwlEngineHandle* src);
 PWL_API void             pwl_engine_destroy(PwlEngineHandle* eng);
 PWL_API const char*      pwl_engine_last_error(const PwlEngineHandle* eng);
-PWL_API int32_t          pwl_engine_last_status(const PwlEngineHandle* eng);
-PWL_API uint64_t         pwl_engine_g_fingerprint(const PwlEngineHandle* eng);
-PWL_API int32_t          pwl_engine_cache_stats(
-    const PwlEngineHandle* eng, int64_t* out_configs, int64_t* out_factors,
-    int64_t* out_dyns, int64_t* out_n_alg, int64_t* out_n_dyn);
 PWL_API const char*      pwl_engine_error_details_json(const PwlEngineHandle* eng);
 PWL_API int32_t          pwl_engine_clear_cache(PwlEngineHandle* eng);
 PWL_API int32_t          pwl_engine_trim_cache(PwlEngineHandle* eng);
-PWL_API int32_t          pwl_engine_cache_stats_json(const PwlEngineHandle* eng, const char** out_json);
+PWL_API int32_t          pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json);
 PWL_API int32_t          pwl_engine_update_cache_options(
     PwlEngineHandle* eng, int32_t reduce, double h_base, double n_osc,
     int32_t levels, int32_t chunk, int32_t chunk_max,
@@ -353,57 +348,56 @@ PWL_API int32_t pwl_engine_set_triggers(
 
 PWL_API int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* opts);
 
-PWL_API int32_t pwl_engine_run_raw(
-    PwlEngineHandle* eng, const double* x0, double t0, double t1,
-    const int32_t* key0_or_null, int32_t key0_len,
-    const int32_t* gv0_or_null, int32_t jac,
-    double* out_x, double* out_dx, int32_t* out_key, int32_t* out_gv,
-    double* out_t_end, int64_t* out_n_ev, double* out_stiffness,
-    double* out_Jz_or_null, int32_t* out_jac_bad, int32_t* out_jac_nonsmooth);
+// The start of a run or of a periodic solve.  A null pointer or a zero count: not given (x0: the default state of a run,
+// key0: resolved from the state and the gates, gv0: the schedule at the start).
+typedef struct PwlRunStart {
+    const double*  x0;              // n
+    const int32_t* key0;
+    int32_t        key0_len;
+    const int32_t* gv0;             // one per gate
+    int32_t        num_pending0;    // delayed gate actions: due time, gate, value
+    const double*  pend0_t;
+    const int32_t* pend0_gate;
+    const int32_t* pend0_val;
+    int32_t        num_suppress0;   // triggers that fired just before the start
+    const int32_t* supp0_trig_idx;
+} PwlRunStart;
 
-PWL_API int32_t pwl_engine_run_raw_ex(
-    PwlEngineHandle* eng, const double* x0, double t0, double t1,
-    const int32_t* key0_or_null, int32_t key0_len,
-    const int32_t* gv0_or_null, int32_t jac,
-    const double* pend0_t, const int32_t* pend0_gate, const int32_t* pend0_val, int32_t num_pend0,
-    const int32_t* supp0_trig_idx, int32_t num_supp0,
-    int32_t section, int32_t nsec,
-    double* out_x, double* out_x_start, double* out_dx,
-    int32_t* out_key, int32_t* out_key_start,
-    int32_t* out_gv_next, int32_t* out_gv_end,
-    double* out_t_end, int64_t* out_n_ev, double* out_stiffness,
-    double* out_Jz_or_null, int32_t* out_jcols,
-    int32_t* out_jac_bad, int32_t* out_jac_nonsmooth,
-    const char** out_extra_json);
+// What a run returns.  The arrays are the caller's (null: not wanted): n states, the key, one entry per gate, Jz N x
+// (n + num_pending0).  meta_json holds until the next run of the engine: the section hit, pending actions with their
+// time gradients, suppressed triggers, delayed actions and the jumps of the start and of source steps.
+typedef struct PwlRunOutput {
+    double*     x;
+    double*     x_start;
+    double*     dx;
+    int32_t*    key;
+    int32_t*    key_start;
+    int32_t*    gv_end;             // the gates before the scheduled edges at the end time
+    int32_t*    gv_next;            // ... and after them (a run that ends on a section: gv_end)
+    double*     Jz;                 // N x jcols, with jac
+    double      t_end;
+    int64_t     n_ev;
+    double      stiffness;
+    int32_t     jcols;
+    int32_t     jac_bad;
+    int32_t     jac_nonsmooth;
+    const char* meta_json;
+} PwlRunOutput;
+
+// a run from t0 to t1, or to the nsec-th crossing of the trigger `section` (-1: none); jac: with the state Jacobian
+PWL_API int32_t pwl_engine_run_raw(
+    PwlEngineHandle* eng, const PwlRunStart* start, double t0, double t1, int32_t jac, int32_t section, int32_t nsec,
+    PwlRunOutput* out);
 
 // ============================================================================
-// Layer 4 Recorded Transient Simulation & Lazy SimResult API
+// Layer 4 Recorded Transient Simulation & SimResult API
 // ============================================================================
 typedef struct PwlResultHandle PwlResultHandle;
 
+// the same run recorded, with the output samples at the times ts
 PWL_API int32_t pwl_engine_run_recorded(
-    PwlEngineHandle* eng, const double* x0, double t0, double t1,
-    const int32_t* key0_or_null, int32_t key0_len,
-    const int32_t* gv0_or_null,
-    const int32_t* key_prev_or_null, int32_t key_prev_len,
-    const double* ts_uniform, int32_t num_ts,
-    const char* kind,
-    PwlResultHandle** out_res,
-    int64_t* out_n_ev, double* out_stiffness,
-    const char** out_warnings_json);
-
-PWL_API int32_t pwl_engine_run_recorded_ex(
-    PwlEngineHandle* eng, const double* x0, double t0, double t1,
-    const int32_t* key0_or_null, int32_t key0_len,
-    const int32_t* gv0_or_null,
-    const int32_t* key_prev_or_null, int32_t key_prev_len,
-    const double* pend0_t, const int32_t* pend0_gate, const int32_t* pend0_val, int32_t num_pend0,
-    const int32_t* supp0_trig_idx, int32_t num_supp0,
-    const double* ts_uniform, int32_t num_ts,
-    const char* kind,
-    PwlResultHandle** out_res,
-    int64_t* out_n_ev, double* out_stiffness,
-    const char** out_meta_json);
+    PwlEngineHandle* eng, const PwlRunStart* start, double t0, double t1, const double* ts, int32_t num_ts,
+    PwlResultHandle** out_res, PwlRunOutput* out);
 
 PWL_API void        pwl_result_destroy(PwlResultHandle* res);
 PWL_API const char* pwl_result_last_error(const PwlResultHandle* res);
@@ -418,7 +412,7 @@ PWL_API int32_t pwl_result_states(
     const PwlResultHandle* res,
     double* out_x0, double* out_x1, double* out_u,
     int32_t* out_key0, int32_t* out_key1,
-    int32_t* out_gv0, int32_t* out_gv_end);
+    int32_t* out_gv0);
 
 PWL_API int32_t pwl_result_integral(const PwlResultHandle* res, const double* coef, double c0, double* out_val);
 PWL_API int32_t pwl_result_avg(const PwlResultHandle* res, const double* coef, double c0, double* out_val);
@@ -450,7 +444,7 @@ PWL_API int32_t pwl_result_integral_wave(
 PWL_API int32_t pwl_result_value(const PwlResultHandle* res, const double* coef, double c0, double t, double* out_val);
 
 // Output extras: bit 1 exact_peaks, 2 refine_moments, 4 refine_samples (7 = 'full', 0 = 'search').
-// peak_ex mode: -1 the result's exact_peaks switch, 0 sampled (largest sampled value), 1 exact; ncand as Python peak().
+// peak mode: -1 the result's exact_peaks switch, 0 sampled (largest sampled value), 1 exact; ncand as Python peak().
 PWL_API int32_t pwl_engine_set_extras(PwlEngineHandle* eng, int32_t flags);
 // (compatibility) process-wide module settings (python constants.CORE_TUNABLES order, n = 8), set before every call
 PWL_API int32_t pwl_set_tunables(const double* values, int32_t n);
@@ -458,16 +452,10 @@ PWL_API int32_t pwl_get_tunables(double* out, int32_t n);
 PWL_API int32_t pwl_result_get_extras(const PwlResultHandle* res);
 // work of the peak queries on the result so far: [root solves, states composed inside a piece]
 PWL_API int32_t pwl_result_peak_work(const PwlResultHandle* res, int64_t* out_2);
-PWL_API int32_t pwl_result_peak_ex(
+PWL_API int32_t pwl_result_peak(
     const PwlResultHandle* res, const double* coef, double c0, int32_t mode, int32_t ncand,
     double* out_min, double* out_max, int32_t* out_has_tmin, double* out_tmin,
     int32_t* out_has_tmax, double* out_tmax);
-PWL_API int32_t pwl_result_peak(
-    const PwlResultHandle* res, const double* coef, double c0,
-    double* out_min, double* out_max,
-    int32_t* out_has_tmin, double* out_tmin,
-    int32_t* out_has_tmax, double* out_tmax);
-
 PWL_API int32_t pwl_result_fourier(
     const PwlResultHandle* res, const double* coef, double c0,
     int32_t nmax, double T_override, int32_t method,
@@ -487,9 +475,6 @@ PWL_API int32_t pwl_result_split(
     const PwlResultHandle* res, const char* sw_or_diode_name,
     double* out_on_4, double* out_off_4);
 
-PWL_API int32_t pwl_result_sample_grid(
-    const PwlResultHandle* res, double* out_t, double* out_Z);
-
 // Propagated durations of stiff pieces, negative for ordinary and sliding pieces.
 PWL_API int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out);
 
@@ -501,10 +486,9 @@ PWL_API int32_t pwl_result_pieces_meta(
     int32_t* out_aid, double* out_ta, double* out_tb,
     double* out_za, double* out_zb);
 
-// the states of a piece at offsets taus (count of them) into out_Z (count x N); out_sliding: 1 for a sliding segment
+// the states of a piece at offsets taus (count of them) into out_Z (count x N)
 PWL_API int32_t pwl_result_piece_states(
-    const PwlResultHandle* res, int32_t piece, int32_t count, const double* taus, double* out_Z,
-    int32_t* out_sliding);
+    const PwlResultHandle* res, int32_t piece, int32_t count, const double* taus, double* out_Z);
 
 PWL_API int32_t pwl_result_piece_keys(
     const PwlResultHandle* res,
@@ -515,7 +499,7 @@ PWL_API int32_t pwl_result_sample_meta(
     int32_t* out_aid, int32_t* out_piece_idx,
     int32_t* out_counts, int32_t* out_has_ic);
 
-PWL_API int32_t pwl_result_sample_grid_ex(
+PWL_API int32_t pwl_result_sample_grid(
     const PwlResultHandle* res,
     double* out_t, double* out_Z, double* out_Ic_or_null);
 
@@ -544,19 +528,7 @@ typedef struct PwlPeriodicOptions {
     int32_t diagnose_subharmonics;
     double  t_max;
 
-    int32_t        has_x0;
-    const double*  x0;
-    int32_t        has_key0;
-    const int32_t* key0;
-    int32_t        key0_len;
-    int32_t        has_gv0;
-    const int32_t* gv0;
-    int32_t        num_pending0;
-    const double*  pend0_t;
-    const int32_t* pend0_gate;
-    const int32_t* pend0_val;
-    int32_t        num_suppress0;
-    const int32_t* supp0_trig_idx;
+    PwlRunStart    start;            // pending times relative to the start
     int32_t        start_settled;    // 1: Newton from a settled switching pattern; 0: at once ('direct')
     int32_t        n_settle;         // plain periods of one settling phase at most
     int32_t        orbit_any;        // 1: orbit='any' (whatever its stability); 0: 'stable'
@@ -577,14 +549,6 @@ PWL_API int32_t pwl_engine_clear_symmetry(PwlEngineHandle* eng);
 PWL_API int32_t pwl_engine_check_symmetry_trajectory(
     PwlEngineHandle* eng, const double* x_or_null, int32_t nper,
     double* out_err, const char** out_worst_desc);
-
-PWL_API int32_t pwl_engine_period_map(
-    PwlEngineHandle* eng, const double* x0,
-    const int32_t* key0_or_null, int32_t key0_len, int32_t jac,
-    double* out_x, double* out_J_or_null,
-    int32_t* out_key, int32_t* out_key_start, int32_t* out_gv,
-    double* out_dx, int64_t* out_n_ev, double* out_stiffness,
-    int32_t* out_jac_bad, const char** out_raw_json);
 
 PWL_API int32_t pwl_engine_steady_state(
     PwlEngineHandle* eng, const PwlPeriodicOptions* popts,

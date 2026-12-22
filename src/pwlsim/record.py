@@ -815,12 +815,11 @@ class _Rec(object):
             a_old = context.lookup(tuple(key_prev))
             self.event(context, t0, 'gate', a_old, tuple(key_prev), key, z, None, gv, [])
 
-    def end(self, context, t, z, key, gv):
+    def end(self, context, t, z, key):
         self.pieces.seal(*context.audit_settings())
         self.t_end = t
         self.z1 = z.copy()
         self.key1 = key
-        self.gv1 = gv.copy()
 
     def piece(self, context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path, precise_start=None, precise_end=None,
               base=None, continued=False):

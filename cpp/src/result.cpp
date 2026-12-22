@@ -159,7 +159,6 @@ SimResult::SimResult(Recorder&& rec, double period, std::string kind_)
       key_start(std::move(rec.key_start)),
       final_key(std::move(rec.final_key)),
       gv0(std::move(rec.gv0)),
-      gv_end(std::move(rec.gv_end)),
       viq_audit(std::move(rec.viq_audit)),
       has_viq_audit(rec.has_viq_audit),
       near_ideal(rec.near_ideal) {}

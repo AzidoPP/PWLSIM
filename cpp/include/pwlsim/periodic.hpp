@@ -169,19 +169,11 @@ struct PeriodicInfo {
 };
 
 struct PeriodicOutput {
-    bool has_result = false;
-    std::shared_ptr<SimResult> result;
+    std::shared_ptr<SimResult> result;   // null: not recorded
     std::vector<double> x0;
     ConfigKey key;
-    double period = 0.0; // autonomous period when !has_result
+    double period = 0.0; // of an autonomous orbit
     PeriodicInfo info;
-};
-
-struct PeriodMapOutput {
-    std::vector<double> x;
-    Matrix J; // n x n (if jac)
-    bool has_jac = false;
-    RunOutput raw;
 };
 
 std::vector<double> sample_times(double period, double t0, double t1, double nsamp, double T_override = 0.0);
@@ -234,13 +226,6 @@ double check_half_trajectory(
     const RunOptions& run_opts, const double* u_vec,
     const SymmetrySpec& sym, IntegrateStats& stats,
     std::string& worst_desc_out, const double* x_or_null = nullptr, int32_t nper = 2);
-
-PeriodMapOutput compute_period_map(
-    const CompiledNet& net, ConfigurationCache& cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state, IntervalState& interval_state,
-    IntegrateStats& stats, const double* x0, const ConfigKey* key0_or_null, bool jac);
 
 PeriodicOutput solve_driven_orbit(
     const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,

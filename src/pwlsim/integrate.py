@@ -1238,7 +1238,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                pattern=tuple(pattern), source_jumps=list(run_state.source_jumps),
                register_rounding=run_state.register_rounding.copy())
     if rec is not None:
-        rec.end(t, z, key, gv)
+        rec.end(t, z, key)
     return out
 
 

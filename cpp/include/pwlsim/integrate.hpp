@@ -182,7 +182,7 @@ public:
                           const ConfigKey& key_old, const ConfigKey& key_new, const double* z,
                           const int32_t* gv_old_or_null, const int32_t* gv_new,
                           const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) = 0;
-    virtual void on_end(double t, const double* z, const ConfigKey& key, const int32_t* gv) = 0;
+    virtual void on_end(double t, const double* z, const ConfigKey& key) = 0;
     // a Filippov sliding segment on the configurations configs (2^k, bit i: surface i on its second side) over
     // [t_a, t_b]; surfaces: the trigger pair of each (python: record.RecordingSession.sliding)
     virtual void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,

@@ -586,6 +586,22 @@ void write_json_num(std::ostringstream& os, double v) {
     }
 }
 
+template <typename Range, typename Write>
+void write_json_list(std::ostringstream& os, const Range& items, Write&& write) {
+    os << "[";
+    bool first = true;
+    for (const auto& item : items) {
+        if (!first) os << ",";
+        first = false;
+        write(item);
+    }
+    os << "]";
+}
+
+void write_json_nums(std::ostringstream& os, const std::vector<double>& values) {
+    write_json_list(os, values, [&](double v) { write_json_num(os, v); });
+}
+
 std::string serialize_error_info_json(const pwlsim::ErrorInfo& err) {
     std::ostringstream os;
     os << "{\"status\":" << static_cast<int32_t>(err.status) << ",\"message\":";
@@ -645,15 +661,14 @@ struct PwlEngineHandle {
     pwlsim::IntegrateStats stats;
     pwlsim::ErrorInfo last_error;
     std::string last_error_json;
-    std::string last_warnings_json;
-    std::string last_periodic_json;
-    std::string last_sym_worst;
+    // the text an endpoint returns, one per kind; each holds until the next call of its kind
+    std::string run_json, orbit_json, cache_json, symmetry_worst;
 };
 
 struct PwlResultHandle {
     std::shared_ptr<pwlsim::SimResult> res;
     std::string last_error;
-    std::string last_json_buf;
+    std::string events_json;
 };
 
 namespace {
@@ -723,6 +738,125 @@ void push_trigger_ids(const std::vector<pwlsim::TriggerDef>& triggers, int32_t t
     const int32_t dir = (ti >= 0 && ti < static_cast<int32_t>(triggers.size())) ? triggers[ti].direction : 0;
     if (dir >= 0) out.push_back({pwlsim::EV_TRIG, ti, 1});
     if (dir <= 0) out.push_back({pwlsim::EV_TRIG, ti, -1});
+}
+
+const double* input_vector(const PwlEngineHandle& eng) {
+    return eng.u_vec.empty() ? eng.net->u0.data() : eng.u_vec.data();
+}
+
+struct RunStart {
+    const double* x0 = nullptr;
+    pwlsim::ConfigKey key0;
+    const int32_t* gv0 = nullptr;
+    std::vector<pwlsim::PendingAction> pending0;
+    std::vector<pwlsim::EventId> suppress0;
+};
+
+RunStart read_run_start(const PwlEngineHandle& eng, const PwlRunStart& s) {
+    RunStart start;
+    if (eng.net->n > 0) start.x0 = s.x0;
+    if (s.key0 && s.key0_len > 0) start.key0.vals.assign(s.key0, s.key0 + s.key0_len);
+    if (!eng.net->gate_names.empty()) start.gv0 = s.gv0;
+    for (int32_t i = 0; i < s.num_pending0; ++i)
+        start.pending0.push_back({s.pend0_t[i], s.pend0_gate[i], s.pend0_val[i], false, {}});
+    for (int32_t i = 0; i < s.num_suppress0; ++i) push_trigger_ids(eng.triggers, s.supp0_trig_idx[i], start.suppress0);
+    return start;
+}
+
+std::string run_meta_json(const pwlsim::RunOutput& run) {
+    std::ostringstream os;
+    auto pair = [&](const std::pair<double, double>& p) {
+        os << "[";
+        write_json_num(os, p.first);
+        os << ",";
+        write_json_num(os, p.second);
+        os << "]";
+    };
+    os << "{\"sec_hit\":";
+    if (run.has_sec_hit) os << "[" << run.sec_hit.first << "," << run.sec_hit.second << "]";
+    else os << "null";
+    os << ",\"pending\":";
+    write_json_list(os, run.pending, [&](const pwlsim::PendingAction& pa) {
+        os << "[";
+        write_json_num(os, pa.t);
+        os << "," << pa.gate << "," << pa.value << ",";
+        if (pa.has_dtdx) write_json_nums(os, pa.dtdx);
+        else os << "null";
+        os << "]";
+    });
+    os << ",\"suppress\":";
+    write_json_list(os, run.suppress, [&](const pwlsim::EventId& id) {
+        os << "[" << id.kind << "," << id.el << "," << id.sign << "]";
+    });
+    os << ",\"delayed\":";
+    write_json_list(os, run.delayed, pair);
+    os << ",\"start_jumps\":";
+    write_json_list(os, run.start_jumps, [&](const std::pair<std::string, double>& jump) {
+        os << "[";
+        write_json_str(os, jump.first);
+        os << ",";
+        write_json_num(os, jump.second);
+        os << "]";
+    });
+    os << ",\"start_jump_energy\":";
+    write_json_list(os, run.start_jump_energy, [&](const pwlsim::StartJumpEnergy& jump) {
+        os << "[";
+        write_json_str(os, jump.element);
+        for (double energy : {jump.resistive_J, jump.vf_J, jump.total_J}) {
+            os << ",";
+            write_json_num(os, energy);
+        }
+        os << "]";
+    });
+    os << ",\"source_jumps\":";
+    write_json_list(os, run.source_jumps, pair);
+    os << "}";
+    return os.str();
+}
+
+template <typename T>
+void copy_out(const std::vector<T>& values, T* out) {
+    if (out && !values.empty()) std::memcpy(out, values.data(), values.size() * sizeof(T));
+}
+
+// the run of the endpoints below: from a given start, recorded by rec when given
+void run_engine(PwlEngineHandle& eng, const PwlRunStart* given, double t0, double t1, bool jac, int32_t section,
+                int32_t nsec, pwlsim::Recorder* rec, PwlRunOutput* out) {
+    if (!given || !out) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "a run needs a PwlRunStart and a PwlRunOutput");
+    PublicRunGuard guard(eng.run_state);
+    const auto& net = *eng.net;
+    const RunStart start = read_run_start(eng, *given);
+    const auto run = pwlsim::run_core(
+        net, *eng.cache, eng.triggers, eng.timing, eng.run_opts, input_vector(eng), eng.scales, eng.run_state,
+        eng.interval_state, eng.stats, start.x0 ? start.x0 : net.x0_default.data(), t0, t1,
+        start.key0.vals.empty() ? nullptr : &start.key0, jac, rec, start.gv0, nullptr, section, &start.pending0,
+        &start.suppress0, nsec);
+    copy_out(run.x, out->x);
+    copy_out(run.x_start, out->x_start);
+    copy_out(run.dx, out->dx);
+    copy_out(run.key.vals, out->key);
+    copy_out(run.key_start.vals, out->key_start);
+    copy_out(run.gv, out->gv_end);
+    auto gv_next = run.gv;
+    if (section < 0)
+        for (const auto& [gate, value] : eng.timing.edges_at(run.t)) gv_next[gate] = value;
+    copy_out(gv_next, out->gv_next);
+    if (jac) copy_out(run.Jz.data, out->Jz);
+    out->t_end = run.t;
+    out->n_ev = run.n_ev;
+    out->stiffness = run.stiffness;
+    out->jcols = jac ? run.Jz.cols : 0;
+    out->jac_bad = run.jac_bad ? 1 : 0;
+    out->jac_nonsmooth = run.jac_nonsmooth ? 1 : 0;
+    eng.run_json = run_meta_json(run);
+    out->meta_json = eng.run_json.c_str();
+}
+
+PwlResultHandle* make_result_handle(const PwlEngineHandle& eng, std::shared_ptr<pwlsim::SimResult> result) {
+    result->extras = eng.extras;
+    auto* handle = new PwlResultHandle();
+    handle->res = std::move(result);
+    return handle;
 }
 } // namespace
 
@@ -957,11 +1091,6 @@ const char* pwl_engine_last_error(const PwlEngineHandle* eng) {
     return eng->last_error.message.c_str();
 }
 
-int32_t pwl_engine_last_status(const PwlEngineHandle* eng) {
-    if (!eng) return PWL_STATUS_ERR_INTERNAL;
-    return static_cast<int32_t>(eng->last_error.status);
-}
-
 const char* pwl_engine_error_details_json(const PwlEngineHandle* eng) {
     if (!eng) return "{}";
     if (eng->last_error_json.empty()) return "{}";
@@ -985,19 +1114,20 @@ int32_t pwl_engine_trim_cache(PwlEngineHandle* eng) {
     });
 }
 
-int32_t pwl_engine_cache_stats_json(const PwlEngineHandle* eng, const char** out_json) {
+int32_t pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json) {
     if (!eng || !eng->cache) return PWL_STATUS_ERR_INTERNAL;
     auto s = eng->cache->stats_snapshot();
+    auto megabytes = [](size_t bytes) { return std::round(static_cast<double>(bytes) / 1048576.0 * 10.0) / 10.0; };
     std::ostringstream os;
-    os << std::setprecision(17);
-    os << "{\"configs\":" << s.configs
-       << ",\"alg_mb\":" << (std::round((static_cast<double>(s.alg_bytes) / 1048576.0) * 10.0) / 10.0)
-       << ",\"dyn\":" << s.dyn_count
-       << ",\"dyn_mb\":" << (std::round((static_cast<double>(s.active_bytes) / 1048576.0) * 10.0) / 10.0)
-       << ",\"lu\":" << s.factor_count
-       << ",\"cache_mb\":" << s.cache_mb
-       << ",\"alg_budget_mb\":" << s.alg_mb
-       << ",\"dyn_evicted\":" << s.dyn_evicted
+    os << "{\"configs\":" << s.configs << ",\"alg_mb\":";
+    write_json_num(os, megabytes(s.alg_bytes));
+    os << ",\"dyn\":" << s.dyn_count << ",\"dyn_mb\":";
+    write_json_num(os, megabytes(s.active_bytes));
+    os << ",\"lu\":" << s.factor_count << ",\"cache_mb\":";
+    write_json_num(os, s.cache_mb);
+    os << ",\"alg_budget_mb\":";
+    write_json_num(os, s.alg_mb);
+    os << ",\"dyn_evicted\":" << s.dyn_evicted
        << ",\"dyn_rebuilt\":" << s.dyn_rebuilt
        << ",\"trims\":" << s.trims
        << ",\"clears\":" << s.clears
@@ -1011,8 +1141,8 @@ int32_t pwl_engine_cache_stats_json(const PwlEngineHandle* eng, const char** out
        << ",\"lu\":" << s.lu_count
        << ",\"reduction\":" << s.struct_count << "}"
        << "}";
-    const_cast<PwlEngineHandle*>(eng)->last_warnings_json = os.str();
-    if (out_json) *out_json = eng->last_warnings_json.c_str();
+    eng->cache_json = os.str();
+    if (out_json) *out_json = eng->cache_json.c_str();
     return PWL_STATUS_OK;
 }
 
@@ -1104,22 +1234,6 @@ int32_t pwl_engine_get_scales(
     if (out_viq_4) {
         for (int i = 0; i < 4; ++i) out_viq_4[i] = eng->scales.viq[i];
     }
-    return PWL_STATUS_OK;
-}
-
-uint64_t pwl_engine_g_fingerprint(const PwlEngineHandle* eng) {
-    return (eng && eng->net) ? eng->net->g_fingerprint : 0ULL;
-}
-
-int32_t pwl_engine_cache_stats(
-    const PwlEngineHandle* eng, int64_t* out_configs, int64_t* out_factors,
-    int64_t* out_dyns, int64_t* out_n_alg, int64_t* out_n_dyn) {
-    if (!eng || !eng->cache) return PWL_STATUS_ERR_INTERNAL;
-    if (out_configs) *out_configs = static_cast<int64_t>(eng->cache->config_count());
-    if (out_factors) *out_factors = static_cast<int64_t>(eng->cache->factor_count());
-    if (out_dyns) *out_dyns = static_cast<int64_t>(eng->cache->dyn_count());
-    if (out_n_alg) *out_n_alg = eng->cache->counters().n_alg.load(std::memory_order_relaxed);
-    if (out_n_dyn) *out_n_dyn = eng->cache->counters().n_dyn.load(std::memory_order_relaxed);
     return PWL_STATUS_OK;
 }
 
@@ -1436,199 +1550,11 @@ int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* op
 }
 
 int32_t pwl_engine_run_raw(
-    PwlEngineHandle* eng, const double* x0, double t0, double t1,
-    const int32_t* key0_or_null, int32_t key0_len,
-    const int32_t* gv0_or_null, int32_t jac,
-    double* out_x, double* out_dx, int32_t* out_key, int32_t* out_gv,
-    double* out_t_end, int64_t* out_n_ev, double* out_stiffness,
-    double* out_Jz_or_null, int32_t* out_jac_bad, int32_t* out_jac_nonsmooth) {
+    PwlEngineHandle* eng, const PwlRunStart* start, double t0, double t1, int32_t jac, int32_t section, int32_t nsec,
+    PwlRunOutput* out) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RUN_RAW);
     return wrap_eng(eng, [&]() -> int32_t {
-        const auto& net = *eng->net;
-        const double* x0_ptr = x0 ? x0 : net.x0_default.data();
-        pwlsim::ConfigKey key0;
-        const pwlsim::ConfigKey* key0_ptr = nullptr;
-        if (key0_or_null && key0_len > 0) {
-            key0.vals.assign(key0_or_null, key0_or_null + key0_len);
-            key0_ptr = &key0;
-        }
-        auto out = pwlsim::run_core(
-            net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            eng->u_vec.empty() ? net.u0.data() : eng->u_vec.data(),
-            eng->scales, eng->run_state, eng->interval_state, eng->stats,
-            x0_ptr, t0, t1, key0_ptr, (jac != 0), nullptr, gv0_or_null);
-
-        if (out_x && net.n > 0) std::memcpy(out_x, out.x.data(), static_cast<size_t>(net.n) * sizeof(double));
-        if (out_dx && net.n > 0) std::memcpy(out_dx, out.dx.data(), static_cast<size_t>(net.n) * sizeof(double));
-        if (out_key && !out.key.vals.empty()) {
-            std::memcpy(out_key, out.key.vals.data(), out.key.vals.size() * sizeof(int32_t));
-        }
-        if (out_gv && !out.gv.empty()) {
-            // Apply final edges at t_end matching transient(record=False)
-            auto gv_next = out.gv;
-            for (const auto& [gi, val] : eng->timing.edges_at(out.t)) gv_next[gi] = val;
-            std::memcpy(out_gv, gv_next.data(), gv_next.size() * sizeof(int32_t));
-        }
-        if (out_t_end) *out_t_end = out.t;
-        if (out_n_ev) *out_n_ev = out.n_ev;
-        if (out_stiffness) *out_stiffness = out.stiffness;
-        if (out_Jz_or_null && jac && out.Jz.rows > 0 && out.Jz.cols > 0) {
-            std::memcpy(out_Jz_or_null, out.Jz.ptr(), out.Jz.nbytes());
-        }
-        if (out_jac_bad) *out_jac_bad = out.jac_bad ? 1 : 0;
-        if (out_jac_nonsmooth) *out_jac_nonsmooth = out.jac_nonsmooth ? 1 : 0;
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_engine_run_raw_ex(
-    PwlEngineHandle* eng, const double* x0, double t0, double t1,
-    const int32_t* key0_or_null, int32_t key0_len,
-    const int32_t* gv0_or_null, int32_t jac,
-    const double* pend0_t, const int32_t* pend0_gate, const int32_t* pend0_val, int32_t num_pend0,
-    const int32_t* supp0_trig_idx, int32_t num_supp0,
-    int32_t section, int32_t nsec,
-    double* out_x, double* out_x_start, double* out_dx,
-    int32_t* out_key, int32_t* out_key_start,
-    int32_t* out_gv_next, int32_t* out_gv_end,
-    double* out_t_end, int64_t* out_n_ev, double* out_stiffness,
-    double* out_Jz_or_null, int32_t* out_jcols,
-    int32_t* out_jac_bad, int32_t* out_jac_nonsmooth,
-    const char** out_extra_json) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RUN_RAW);
-    return wrap_eng(eng, [&]() -> int32_t {
-        const auto& net = *eng->net;
-        const double* x0_ptr = x0 ? x0 : net.x0_default.data();
-        pwlsim::ConfigKey key0;
-        const pwlsim::ConfigKey* key0_ptr = nullptr;
-        if (key0_or_null && key0_len > 0) {
-            key0.vals.assign(key0_or_null, key0_or_null + key0_len);
-            key0_ptr = &key0;
-        }
-        std::vector<pwlsim::PendingAction> p0;
-        if (num_pend0 > 0 && pend0_t && pend0_gate && pend0_val) {
-            p0.reserve(static_cast<size_t>(num_pend0));
-            for (int32_t i = 0; i < num_pend0; ++i) {
-                p0.push_back({pend0_t[i], pend0_gate[i], pend0_val[i], false, {}});
-            }
-        }
-        std::vector<pwlsim::EventId> sp0;
-        if (num_supp0 > 0 && supp0_trig_idx) {
-            for (int32_t i = 0; i < num_supp0; ++i) {
-                push_trigger_ids(eng->triggers, supp0_trig_idx[i], sp0);
-            }
-        }
-        auto out = pwlsim::run_core(
-            net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            eng->u_vec.empty() ? net.u0.data() : eng->u_vec.data(),
-            eng->scales, eng->run_state, eng->interval_state, eng->stats,
-            x0_ptr, t0, t1, key0_ptr, (jac != 0), nullptr, gv0_or_null,
-            nullptr, section,
-            p0.empty() ? nullptr : &p0,
-            sp0.empty() ? nullptr : &sp0,
-            nsec);
-
-        if (out_x && net.n > 0) std::memcpy(out_x, out.x.data(), static_cast<size_t>(net.n) * sizeof(double));
-        if (out_x_start && net.n > 0) std::memcpy(out_x_start, out.x_start.data(), static_cast<size_t>(net.n) * sizeof(double));
-        if (out_dx && net.n > 0) std::memcpy(out_dx, out.dx.data(), static_cast<size_t>(net.n) * sizeof(double));
-        if (out_key && !out.key.vals.empty()) {
-            std::memcpy(out_key, out.key.vals.data(), out.key.vals.size() * sizeof(int32_t));
-        }
-        if (out_key_start && !out.key_start.vals.empty()) {
-            std::memcpy(out_key_start, out.key_start.vals.data(), out.key_start.vals.size() * sizeof(int32_t));
-        }
-        if (out_gv_end && !out.gv.empty()) {
-            std::memcpy(out_gv_end, out.gv.data(), out.gv.size() * sizeof(int32_t));
-        }
-        if (out_gv_next && !out.gv.empty()) {
-            auto gv_next = out.gv;
-            if (section < 0) {
-                for (const auto& [gi, val] : eng->timing.edges_at(out.t)) gv_next[gi] = val;
-            }
-            std::memcpy(out_gv_next, gv_next.data(), gv_next.size() * sizeof(int32_t));
-        }
-        if (out_t_end) *out_t_end = out.t;
-        if (out_n_ev) *out_n_ev = out.n_ev;
-        if (out_stiffness) *out_stiffness = out.stiffness;
-        if (out_jcols) *out_jcols = jac ? out.Jz.cols : 0;
-        if (out_Jz_or_null && jac && out.Jz.rows > 0 && out.Jz.cols > 0) {
-            std::memcpy(out_Jz_or_null, out.Jz.ptr(), out.Jz.nbytes());
-        }
-        if (out_jac_bad) *out_jac_bad = out.jac_bad ? 1 : 0;
-        if (out_jac_nonsmooth) *out_jac_nonsmooth = out.jac_nonsmooth ? 1 : 0;
-
-        std::ostringstream os;
-        os << "{\"sec_hit\":";
-        if (out.has_sec_hit) os << "[" << out.sec_hit.first << "," << out.sec_hit.second << "]";
-        else os << "null";
-        os << ",\"pending\":[";
-        for (size_t i = 0; i < out.pending.size(); ++i) {
-            if (i > 0) os << ",";
-            const auto& pa = out.pending[i];
-            os << "[";
-            write_json_num(os, pa.t);
-            os << "," << pa.gate << "," << pa.value << ",";
-            if (pa.has_dtdx) {
-                os << "[";
-                for (size_t c = 0; c < pa.dtdx.size(); ++c) {
-                    if (c > 0) os << ",";
-                    write_json_num(os, pa.dtdx[c]);
-                }
-                os << "]";
-            } else {
-                os << "null";
-            }
-            os << "]";
-        }
-        os << "],\"suppress\":[";
-        for (size_t i = 0; i < out.suppress.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[" << out.suppress[i].kind << "," << out.suppress[i].el << "," << out.suppress[i].sign << "]";
-        }
-        os << "],\"delayed\":[";
-        for (size_t i = 0; i < out.delayed.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[";
-            write_json_num(os, out.delayed[i].first);
-            os << ",";
-            write_json_num(os, out.delayed[i].second);
-            os << "]";
-        }
-        os << "],\"start_jumps\":[";
-        for (size_t i = 0; i < out.start_jumps.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[";
-            write_json_str(os, out.start_jumps[i].first);
-            os << ",";
-            write_json_num(os, out.start_jumps[i].second);
-            os << "]";
-        }
-        os << "],\"start_jump_energy\":[";
-        for (size_t i = 0; i < out.start_jump_energy.size(); ++i) {
-            if (i > 0) os << ",";
-            const auto& je = out.start_jump_energy[i];
-            os << "[";
-            write_json_str(os, je.element);
-            os << ",";
-            write_json_num(os, je.resistive_J);
-            os << ",";
-            write_json_num(os, je.vf_J);
-            os << ",";
-            write_json_num(os, je.total_J);
-            os << "]";
-        }
-        os << "],\"source_jumps\":[";
-        for (size_t i = 0; i < out.source_jumps.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[";
-            write_json_num(os, out.source_jumps[i].first);
-            os << ",";
-            write_json_num(os, out.source_jumps[i].second);
-            os << "]";
-        }
-        os << "]}";
-        eng->last_warnings_json = os.str();
-        if (out_extra_json) *out_extra_json = eng->last_warnings_json.c_str();
+        run_engine(*eng, start, t0, t1, jac != 0, section, nsec, nullptr, out);
         return PWL_STATUS_OK;
     });
 }
@@ -1665,236 +1591,17 @@ int32_t wrap_res(const PwlResultHandle* h, Fn&& fn) {
 extern "C" {
 
 int32_t pwl_engine_run_recorded(
-    PwlEngineHandle* eng, const double* x0, double t0, double t1,
-    const int32_t* key0_or_null, int32_t key0_len,
-    const int32_t* gv0_or_null,
-    const int32_t* key_prev_or_null, int32_t key_prev_len,
-    const double* ts_uniform, int32_t num_ts,
-    const char* kind,
-    PwlResultHandle** out_res,
-    int64_t* out_n_ev, double* out_stiffness,
-    const char** out_warnings_json) {
+    PwlEngineHandle* eng, const PwlRunStart* start, double t0, double t1, const double* ts, int32_t num_ts,
+    PwlResultHandle** out_res, PwlRunOutput* out) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RUN_RECORDED);
     return wrap_eng(eng, [&]() -> int32_t {
         if (!out_res) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null out_res");
         *out_res = nullptr;
-        const auto& net = *eng->net;
-        const double* x0_ptr = x0 ? x0 : net.x0_default.data();
-        pwlsim::ConfigKey key0, key_prev;
-        const pwlsim::ConfigKey* key0_ptr = nullptr;
-        const pwlsim::ConfigKey* key_prev_ptr = nullptr;
-        if (key0_or_null && key0_len > 0) {
-            key0.vals.assign(key0_or_null, key0_or_null + key0_len);
-            key0_ptr = &key0;
-        }
-        if (key_prev_or_null && key_prev_len > 0) {
-            key_prev.vals.assign(key_prev_or_null, key_prev_or_null + key_prev_len);
-            key_prev_ptr = &key_prev;
-        }
-
-        std::vector<double> ts;
-        if (ts_uniform && num_ts > 0) ts.assign(ts_uniform, ts_uniform + num_ts);
-        pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts));
-
-        pwlsim::StateScales scales;
-        pwlsim::RunState run_state;
-        pwlsim::IntervalState interval_state;
-        auto out = pwlsim::run_core(
-            net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            eng->u_vec.empty() ? net.u0.data() : eng->u_vec.data(),
-            scales, run_state, interval_state, eng->stats,
-            x0_ptr, t0, t1, key0_ptr, false, &rec, gv0_or_null, key_prev_ptr);
-
-        std::vector<double> viq_audit_vec(scales.viq.begin(), scales.viq.end());
-        rec.set_audit_info(viq_audit_vec, scales.has_viq, eng->run_opts.near_ideal);
-        for (const auto& [gi, val] : eng->timing.edges_at(out.t)) {
-            if (gi >= 0 && gi < static_cast<int32_t>(rec.gv_end.size())) rec.gv_end[gi] = val;
-        }
-
-        auto res = std::make_shared<pwlsim::SimResult>(
-            std::move(rec), eng->timing.period, kind ? std::string(kind) : std::string("transient"));
-
-        res->extras = eng->extras;
-        auto* h = new PwlResultHandle();
-        h->res = std::move(res);
-        *out_res = h;
-        if (out_n_ev) *out_n_ev = out.n_ev;
-        if (out_stiffness) *out_stiffness = out.stiffness;
-
-        std::ostringstream os;
-        os << "{\"start_jumps\":[";
-        for (size_t i = 0; i < out.start_jumps.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[";
-            write_json_str(os, out.start_jumps[i].first);
-            os << "," << std::setprecision(17) << out.start_jumps[i].second << "]";
-        }
-        os << "],\"start_jump_energy\":[";
-        for (size_t i = 0; i < out.start_jump_energy.size(); ++i) {
-            if (i > 0) os << ",";
-            const auto& je = out.start_jump_energy[i];
-            os << "[";
-            write_json_str(os, je.element);
-            os << "," << std::setprecision(17) << je.resistive_J
-               << "," << je.vf_J << "," << je.total_J << "]";
-        }
-        os << "],\"source_jumps\":[";
-        for (size_t i = 0; i < out.source_jumps.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[" << std::setprecision(17) << out.source_jumps[i].first << "," << out.source_jumps[i].second << "]";
-        }
-        os << "]}";
-        eng->last_warnings_json = os.str();
-        if (out_warnings_json) *out_warnings_json = eng->last_warnings_json.c_str();
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_engine_run_recorded_ex(
-    PwlEngineHandle* eng, const double* x0, double t0, double t1,
-    const int32_t* key0_or_null, int32_t key0_len,
-    const int32_t* gv0_or_null,
-    const int32_t* key_prev_or_null, int32_t key_prev_len,
-    const double* pend0_t, const int32_t* pend0_gate, const int32_t* pend0_val, int32_t num_pend0,
-    const int32_t* supp0_trig_idx, int32_t num_supp0,
-    const double* ts_uniform, int32_t num_ts,
-    const char* kind,
-    PwlResultHandle** out_res,
-    int64_t* out_n_ev, double* out_stiffness,
-    const char** out_meta_json) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RUN_RECORDED);
-    return wrap_eng(eng, [&]() -> int32_t {
-        PublicRunGuard guard(eng->run_state);
-        if (!out_res) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null out_res");
-        *out_res = nullptr;
-        const auto& net = *eng->net;
-        const double* x0_ptr = x0 ? x0 : net.x0_default.data();
-        pwlsim::ConfigKey key0, key_prev;
-        const pwlsim::ConfigKey* key0_ptr = nullptr;
-        const pwlsim::ConfigKey* key_prev_ptr = nullptr;
-        if (key0_or_null && key0_len > 0) {
-            key0.vals.assign(key0_or_null, key0_or_null + key0_len);
-            key0_ptr = &key0;
-        }
-        if (key_prev_or_null && key_prev_len > 0) {
-            key_prev.vals.assign(key_prev_or_null, key_prev_or_null + key_prev_len);
-            key_prev_ptr = &key_prev;
-        }
-        std::vector<pwlsim::PendingAction> p0;
-        if (num_pend0 > 0 && pend0_t && pend0_gate && pend0_val) {
-            p0.reserve(static_cast<size_t>(num_pend0));
-            for (int32_t i = 0; i < num_pend0; ++i) {
-                p0.push_back({pend0_t[i], pend0_gate[i], pend0_val[i], false, {}});
-            }
-        }
-        std::vector<pwlsim::EventId> sp0;
-        if (num_supp0 > 0 && supp0_trig_idx) {
-            for (int32_t i = 0; i < num_supp0; ++i) {
-                push_trigger_ids(eng->triggers, supp0_trig_idx[i], sp0);
-            }
-        }
-
-        std::vector<double> ts;
-        if (ts_uniform && num_ts > 0) ts.assign(ts_uniform, ts_uniform + num_ts);
-        pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts));
-
-        auto out = pwlsim::run_core(
-            net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            eng->u_vec.empty() ? net.u0.data() : eng->u_vec.data(),
-            eng->scales, eng->run_state, eng->interval_state, eng->stats,
-            x0_ptr, t0, t1, key0_ptr, false, &rec, gv0_or_null, key_prev_ptr,
-            -1, p0.empty() ? nullptr : &p0, sp0.empty() ? nullptr : &sp0);
-
-        std::vector<double> viq_audit_vec(eng->scales.viq.begin(), eng->scales.viq.end());
-        rec.set_audit_info(viq_audit_vec, eng->scales.has_viq, eng->run_opts.near_ideal);
-        auto gv_next = out.gv;
-        for (const auto& [gi, val] : eng->timing.edges_at(out.t)) {
-            if (gi >= 0 && gi < static_cast<int32_t>(gv_next.size())) gv_next[gi] = val;
-        }
-        rec.gv_end = out.gv;
-
-        auto res = std::make_shared<pwlsim::SimResult>(
-            std::move(rec), eng->timing.period, kind ? std::string(kind) : std::string("transient"));
-
-        res->extras = eng->extras;
-        auto* h = new PwlResultHandle();
-        h->res = std::move(res);
-        *out_res = h;
-        if (out_n_ev) *out_n_ev = out.n_ev;
-        if (out_stiffness) *out_stiffness = out.stiffness;
-
-        std::ostringstream os;
-        os << "{\"start_jumps\":[";
-        for (size_t i = 0; i < out.start_jumps.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[";
-            write_json_str(os, out.start_jumps[i].first);
-            os << ",";
-            write_json_num(os, out.start_jumps[i].second);
-            os << "]";
-        }
-        os << "],\"start_jump_energy\":[";
-        for (size_t i = 0; i < out.start_jump_energy.size(); ++i) {
-            if (i > 0) os << ",";
-            const auto& je = out.start_jump_energy[i];
-            os << "[";
-            write_json_str(os, je.element);
-            os << ",";
-            write_json_num(os, je.resistive_J);
-            os << ",";
-            write_json_num(os, je.vf_J);
-            os << ",";
-            write_json_num(os, je.total_J);
-            os << "]";
-        }
-        os << "],\"source_jumps\":[";
-        for (size_t i = 0; i < out.source_jumps.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[";
-            write_json_num(os, out.source_jumps[i].first);
-            os << ",";
-            write_json_num(os, out.source_jumps[i].second);
-            os << "]";
-        }
-        os << "],\"final_key\":[";
-        for (size_t i = 0; i < out.key.vals.size(); ++i) {
-            if (i > 0) os << ",";
-            os << out.key.vals[i];
-        }
-        os << "],\"final_gv\":[";
-        for (size_t i = 0; i < gv_next.size(); ++i) {
-            if (i > 0) os << ",";
-            os << gv_next[i];
-        }
-        os << "],\"final_pending\":[";
-        for (size_t i = 0; i < out.pending.size(); ++i) {
-            if (i > 0) os << ",";
-            const auto& pa = out.pending[i];
-            os << "[";
-            write_json_num(os, pa.t - out.t);
-            os << ",";
-            std::string gn = (pa.gate >= 0 && pa.gate < static_cast<int32_t>(net.gate_names.size()))
-                                 ? net.gate_names[pa.gate]
-                                 : std::string();
-            write_json_str(os, gn);
-            os << "," << pa.value << "]";
-        }
-        os << "],\"final_suppress\":[";
-        std::vector<std::string> snames;
-        for (const auto& fid : out.suppress) {
-            if (fid.el >= 0 && fid.el < static_cast<int32_t>(eng->triggers.size())) {
-                snames.push_back(eng->triggers[fid.el].name);
-            }
-        }
-        std::sort(snames.begin(), snames.end());
-        snames.erase(std::unique(snames.begin(), snames.end()), snames.end());
-        for (size_t i = 0; i < snames.size(); ++i) {
-            if (i > 0) os << ",";
-            write_json_str(os, snames[i]);
-        }
-        os << "]}";
-        eng->last_warnings_json = os.str();
-        if (out_meta_json) *out_meta_json = eng->last_warnings_json.c_str();
+        pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::vector<double>(ts, ts + num_ts));
+        run_engine(*eng, start, t0, t1, false, -1, 1, &rec, out);
+        rec.set_audit_info({eng->scales.viq.begin(), eng->scales.viq.end()}, eng->scales.has_viq,
+                           eng->run_opts.near_ideal);
+        *out_res = make_result_handle(*eng, std::make_shared<pwlsim::SimResult>(std::move(rec), eng->timing.period));
         return PWL_STATUS_OK;
     });
 }
@@ -1936,7 +1643,7 @@ int32_t pwl_result_states(
     const PwlResultHandle* res,
     double* out_x0, double* out_x1, double* out_u,
     int32_t* out_key0, int32_t* out_key1,
-    int32_t* out_gv0, int32_t* out_gv_end) {
+    int32_t* out_gv0) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_OTHER);
     return wrap_res(res, [&]() -> int32_t {
         const auto& r = *res->res;
@@ -1952,7 +1659,6 @@ int32_t pwl_result_states(
             std::memcpy(out_key1, r.final_key.vals.data(), r.final_key.vals.size() * sizeof(int32_t));
         }
         if (out_gv0 && !r.gv0.empty()) std::memcpy(out_gv0, r.gv0.data(), r.gv0.size() * sizeof(int32_t));
-        if (out_gv_end && !r.gv_end.empty()) std::memcpy(out_gv_end, r.gv_end.data(), r.gv_end.size() * sizeof(int32_t));
         return PWL_STATUS_OK;
     });
 }
@@ -2134,24 +1840,6 @@ int32_t pwl_result_value(const PwlResultHandle* res, const double* coef, double 
 }
 
 int32_t pwl_result_peak(
-    const PwlResultHandle* res, const double* coef, double c0,
-    double* out_min, double* out_max,
-    int32_t* out_has_tmin, double* out_tmin,
-    int32_t* out_has_tmax, double* out_tmax) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_PEAK);
-    return wrap_res(res, [&]() -> int32_t {
-        auto p = res->res->peak(coef, c0, -1, 3);
-        if (out_min) *out_min = p.min;
-        if (out_max) *out_max = p.max;
-        if (out_has_tmin) *out_has_tmin = p.has_t_min ? 1 : 0;
-        if (out_tmin) *out_tmin = p.t_min;
-        if (out_has_tmax) *out_has_tmax = p.has_t_max ? 1 : 0;
-        if (out_tmax) *out_tmax = p.t_max;
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_peak_ex(
     const PwlResultHandle* res, const double* coef, double c0, int32_t mode, int32_t ncand,
     double* out_min, double* out_max,
     int32_t* out_has_tmin, double* out_tmin,
@@ -2288,25 +1976,6 @@ int32_t pwl_result_split(
     });
 }
 
-int32_t pwl_result_sample_grid(
-    const PwlResultHandle* res, double* out_t, double* out_Z) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
-    return wrap_res(res, [&]() -> int32_t {
-        const auto& r = *res->res;
-        const int32_t N = r.net->N;
-        size_t off = 0;
-        for (const auto& blk : r.samples) {
-            const size_t ns = blk.t.size();
-            if (ns == 0) continue;
-            if (out_t) std::memcpy(out_t + off, blk.t.data(), ns * sizeof(double));
-            if (out_Z) std::memcpy(out_Z + off * static_cast<size_t>(N), blk.Z.ptr(),
-                                   ns * static_cast<size_t>(N) * sizeof(double));
-            off += ns;
-        }
-        return PWL_STATUS_OK;
-    });
-}
-
 int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out) {
     return wrap_res(res, [&]() -> int32_t {
         const auto& pieces = res->res->pieces;
@@ -2353,14 +2022,11 @@ int32_t pwl_result_pieces_meta(
 }
 
 int32_t pwl_result_piece_states(
-    const PwlResultHandle* res, int32_t piece, int32_t count, const double* taus, double* out_Z,
-    int32_t* out_sliding) {
+    const PwlResultHandle* res, int32_t piece, int32_t count, const double* taus, double* out_Z) {
     return wrap_res(res, [&]() -> int32_t {
         const auto& r = *res->res;
         if (piece < 0 || piece >= static_cast<int32_t>(r.pieces.size()))
             throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "piece index out of range");
-        const auto& p = *r.pieces[static_cast<size_t>(piece)];
-        if (out_sliding) *out_sliding = p.sliding ? 1 : 0;
         const size_t N = static_cast<size_t>(r.net->N);
         std::vector<double> z;
         for (int32_t i = 0; i < count; ++i) {
@@ -2370,6 +2036,7 @@ int32_t pwl_result_piece_states(
         return PWL_STATUS_OK;
     });
 }
+
 int32_t pwl_result_piece_keys(
     const PwlResultHandle* res,
     int32_t* out_keys) {
@@ -2405,7 +2072,7 @@ int32_t pwl_result_sample_meta(
     });
 }
 
-int32_t pwl_result_sample_grid_ex(
+int32_t pwl_result_sample_grid(
     const PwlResultHandle* res,
     double* out_t, double* out_Z, double* out_Ic_or_null) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
@@ -2440,6 +2107,13 @@ int32_t pwl_result_events_data(
         const auto& r = *res->res;
         const size_t ns = static_cast<size_t>(r.net->nsw + r.net->nd);
         std::ostringstream os;
+        auto names = [&](const std::pair<std::string, std::string>& p) {
+            os << "[";
+            write_json_str(os, p.first);
+            os << ",";
+            write_json_str(os, p.second);
+            os << "]";
+        };
         os << "[";
         for (size_t i = 0; i < r.events.size(); ++i) {
             const auto& ev = r.events[i];
@@ -2464,53 +2138,39 @@ int32_t pwl_result_events_data(
             os << "{\"k\":";
             write_json_str(os, ev.kind);
             if (ev.kind == "sliding") {
-                auto arr = [&](const std::vector<double>& v) {
-                    os << "[";
-                    for (size_t j = 0; j < v.size(); ++j) os << (j ? "," : "") << std::setprecision(17) << v[j];
-                    os << "]";
-                };
-                os << ",\"te\":" << std::setprecision(17) << ev.t_end << ",\"lmin\":";
-                arr(ev.lam_min);
+                os << ",\"te\":";
+                write_json_num(os, ev.t_end);
+                os << ",\"lmin\":";
+                write_json_nums(os, ev.lam_min);
                 os << ",\"lmax\":";
-                arr(ev.lam_max);
-                os << ",\"sf\":[";
-                for (size_t j = 0; j < ev.surfaces.size(); ++j) {
-                    os << (j ? "," : "") << "[";
-                    write_json_str(os, ev.surfaces[j].first);
-                    os << ",";
-                    write_json_str(os, ev.surfaces[j].second);
-                    os << "]";
-                }
-                os << "],\"num\":" << (ev.numeric ? "true" : "false");
+                write_json_nums(os, ev.lam_max);
+                os << ",\"sf\":";
+                write_json_list(os, ev.surfaces, names);
+                os << ",\"num\":" << (ev.numeric ? "true" : "false");
             }
-            os << ",\"c\":[";
-            for (size_t j = 0; j < ev.changes.size(); ++j) {
-                if (j > 0) os << ",";
+            os << ",\"c\":";
+            write_json_list(os, ev.changes, [&](const pwlsim::EventChange& change) {
                 os << "[";
-                write_json_str(os, ev.changes[j].name);
-                os << "," << ev.changes[j].old_val << "," << ev.changes[j].new_val << "]";
-            }
-            os << "],\"tr\":[";
-            for (size_t j = 0; j < ev.triggered.size(); ++j) {
-                if (j > 0) os << ",";
+                write_json_str(os, change.name);
+                os << "," << change.old_val << "," << change.new_val << "]";
+            });
+            os << ",\"tr\":";
+            write_json_list(os, ev.triggered, names);
+            os << ",\"qrr\":";
+            write_json_list(os, ev.qrr, [&](const pwlsim::EventQrr& recovery) {
                 os << "[";
-                write_json_str(os, ev.triggered[j].first);
+                write_json_str(os, recovery.diode_name);
                 os << ",";
-                write_json_str(os, ev.triggered[j].second);
+                write_json_num(os, recovery.Qrr);
+                os << ",";
+                write_json_num(os, recovery.t_rr);
                 os << "]";
-            }
-            os << "],\"qrr\":{";
-            for (size_t j = 0; j < ev.qrr.size(); ++j) {
-                if (j > 0) os << ",";
-                write_json_str(os, ev.qrr[j].diode_name);
-                os << ":{\"Qrr\":" << std::setprecision(17) << ev.qrr[j].Qrr
-                   << ",\"t_rr\":" << ev.qrr[j].t_rr << "}";
-            }
-            os << "}}";
+            });
+            os << "}";
         }
         os << "]";
-        res->last_json_buf = os.str();
-        if (out_json) *out_json = res->last_json_buf.c_str();
+        res->events_json = os.str();
+        if (out_json) *out_json = res->events_json.c_str();
         return PWL_STATUS_OK;
     });
 }
@@ -2522,9 +2182,7 @@ int32_t pwl_result_events_data(
 // ============================================================================
 namespace {
 
-
-pwlsim::PeriodicOptions unpack_periodic_opts(const pwlsim::CompiledNet& net, const std::vector<pwlsim::TriggerDef>& triggers,
-                                             const PwlPeriodicOptions* p) {
+pwlsim::PeriodicOptions unpack_periodic_opts(const PwlEngineHandle& eng, const PwlPeriodicOptions* p) {
     pwlsim::PeriodicOptions o;
     if (!p) return o;
     o.tol = p->tol;
@@ -2545,29 +2203,15 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const pwlsim::CompiledNet& net, con
     o.orbit_any = (p->orbit_any != 0);
     o.route_evolve = (p->route_evolve != 0);
 
-    if (p->has_x0 && p->x0 && net.n > 0) {
-        o.has_x0 = true;
-        o.x0.assign(p->x0, p->x0 + net.n);
-    }
-    if (p->has_key0 && p->key0 && p->key0_len > 0) {
-        o.has_key0 = true;
-        o.key0.vals.assign(p->key0, p->key0 + p->key0_len);
-    }
-    if (p->has_gv0 && p->gv0 && !net.gate_names.empty()) {
-        o.has_gv0 = true;
-        o.gv0.assign(p->gv0, p->gv0 + net.gate_names.size());
-    }
-    if (p->num_pending0 > 0 && p->pend0_t && p->pend0_gate && p->pend0_val) {
-        o.pending0.reserve(static_cast<size_t>(p->num_pending0));
-        for (int32_t i = 0; i < p->num_pending0; ++i) {
-            o.pending0.push_back({p->pend0_t[i], p->pend0_gate[i], p->pend0_val[i], false, {}});
-        }
-    }
-    if (p->num_suppress0 > 0 && p->supp0_trig_idx) {
-        for (int32_t i = 0; i < p->num_suppress0; ++i) {
-            push_trigger_ids(triggers, p->supp0_trig_idx[i], o.suppress0);
-        }
-    }
+    RunStart start = read_run_start(eng, p->start);
+    o.has_x0 = start.x0 != nullptr;
+    if (o.has_x0) o.x0.assign(start.x0, start.x0 + eng.net->n);
+    o.has_key0 = !start.key0.vals.empty();
+    o.key0 = std::move(start.key0);
+    o.has_gv0 = start.gv0 != nullptr;
+    if (o.has_gv0) o.gv0.assign(start.gv0, start.gv0 + eng.net->gate_names.size());
+    o.pending0 = std::move(start.pending0);
+    o.suppress0 = std::move(start.suppress0);
     return o;
 }
 
@@ -2864,6 +2508,16 @@ std::string serialize_periodic_info_json(
     return os.str();
 }
 
+void write_orbit(PwlEngineHandle& eng, pwlsim::PeriodicOutput& orbit, bool autonomous, PwlResultHandle** out_res,
+                 double* out_x0, int32_t* out_key, const char** out_info_json) {
+    if (out_res) *out_res = orbit.result ? make_result_handle(eng, std::move(orbit.result)) : nullptr;
+    orbit.x0.resize(static_cast<size_t>(eng.net->n));
+    copy_out(orbit.x0, out_x0);
+    copy_out(orbit.key.vals, out_key);
+    eng.orbit_json = serialize_periodic_info_json(*eng.net, eng.triggers, orbit.info, autonomous);
+    if (out_info_json) *out_info_json = eng.orbit_json.c_str();
+}
+
 } // namespace
 
 extern "C" {
@@ -2922,125 +2576,11 @@ int32_t pwl_engine_check_symmetry_trajectory(
         std::string worst;
         double err = pwlsim::check_half_trajectory(
             *eng->net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            eng->u_vec.empty() ? eng->net->u0.data() : eng->u_vec.data(),
+            input_vector(*eng),
             eng->symmetry, eng->stats, worst, x_or_null, nper);
-        eng->last_sym_worst = std::move(worst);
+        eng->symmetry_worst = std::move(worst);
         if (out_err) *out_err = err;
-        if (out_worst_desc) *out_worst_desc = eng->last_sym_worst.c_str();
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_engine_period_map(
-    PwlEngineHandle* eng, const double* x0,
-    const int32_t* key0_or_null, int32_t key0_len, int32_t jac,
-    double* out_x, double* out_J_or_null,
-    int32_t* out_key, int32_t* out_key_start, int32_t* out_gv,
-    double* out_dx, int64_t* out_n_ev, double* out_stiffness,
-    int32_t* out_jac_bad, const char** out_raw_json) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_PERIOD_MAP);
-    return wrap_eng(eng, [&]() -> int32_t {
-        PublicRunGuard guard(eng->run_state);
-        const auto& net = *eng->net;
-        pwlsim::ConfigKey key0;
-        const pwlsim::ConfigKey* key0_ptr = nullptr;
-        if (key0_or_null && key0_len > 0) {
-            key0.vals.assign(key0_or_null, key0_or_null + key0_len);
-            key0_ptr = &key0;
-        }
-        auto pm = pwlsim::compute_period_map(
-            net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            eng->u_vec.empty() ? net.u0.data() : eng->u_vec.data(),
-            eng->scales, eng->run_state, eng->interval_state, eng->stats,
-            x0, key0_ptr, jac != 0);
-
-        const int32_t n = net.n;
-        if (out_x && n > 0) std::memcpy(out_x, pm.x.data(), static_cast<size_t>(n) * sizeof(double));
-        if (out_J_or_null && pm.has_jac && pm.J.rows > 0 && pm.J.cols > 0) {
-            std::memcpy(out_J_or_null, pm.J.ptr(), pm.J.nbytes());
-        }
-        if (out_key && !pm.raw.key.vals.empty()) {
-            std::memcpy(out_key, pm.raw.key.vals.data(), pm.raw.key.vals.size() * sizeof(int32_t));
-        }
-        if (out_key_start && !pm.raw.key_start.vals.empty()) {
-            std::memcpy(out_key_start, pm.raw.key_start.vals.data(), pm.raw.key_start.vals.size() * sizeof(int32_t));
-        }
-        if (out_gv && !pm.raw.gv.empty()) {
-            std::memcpy(out_gv, pm.raw.gv.data(), pm.raw.gv.size() * sizeof(int32_t));
-        }
-        if (out_dx && n > 0) std::memcpy(out_dx, pm.raw.dx.data(), static_cast<size_t>(n) * sizeof(double));
-        if (out_n_ev) *out_n_ev = pm.raw.n_ev;
-        if (out_stiffness) *out_stiffness = pm.raw.stiffness;
-        if (out_jac_bad) *out_jac_bad = pm.raw.jac_bad ? 1 : 0;
-
-        std::ostringstream os;
-        os << "{\"t\":";
-        write_json_num(os, pm.raw.t);
-        os << ",\"jac_nonsmooth\":" << (pm.raw.jac_nonsmooth ? "true" : "false");
-        os << ",\"x_start\":[";
-        for (size_t i = 0; i < pm.raw.x_start.size(); ++i) {
-            if (i > 0) os << ",";
-            write_json_num(os, pm.raw.x_start[i]);
-        }
-        os << "],\"start_jumps\":[";
-        for (size_t i = 0; i < pm.raw.start_jumps.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[";
-            write_json_str(os, pm.raw.start_jumps[i].first);
-            os << ",";
-            write_json_num(os, pm.raw.start_jumps[i].second);
-            os << "]";
-        }
-        os << "],\"start_jump_energy\":[";
-        for (size_t i = 0; i < pm.raw.start_jump_energy.size(); ++i) {
-            if (i > 0) os << ",";
-            const auto& je = pm.raw.start_jump_energy[i];
-            os << "[";
-            write_json_str(os, je.element);
-            os << ",";
-            write_json_num(os, je.resistive_J);
-            os << ",";
-            write_json_num(os, je.vf_J);
-            os << ",";
-            write_json_num(os, je.total_J);
-            os << "]";
-        }
-        os << "],\"pending\":[";
-        for (size_t i = 0; i < pm.raw.pending.size(); ++i) {
-            if (i > 0) os << ",";
-            const auto& pa = pm.raw.pending[i];
-            os << "[";
-            write_json_num(os, pa.t);
-            os << "," << pa.gate << "," << pa.value << ",";
-            if (pa.has_dtdx) {
-                os << "[";
-                for (size_t c = 0; c < pa.dtdx.size(); ++c) {
-                    if (c > 0) os << ",";
-                    write_json_num(os, pa.dtdx[c]);
-                }
-                os << "]";
-            } else {
-                os << "null";
-            }
-            os << "]";
-        }
-        os << "],\"suppress\":[";
-        for (size_t i = 0; i < pm.raw.suppress.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[" << pm.raw.suppress[i].kind << "," << pm.raw.suppress[i].el << "," << pm.raw.suppress[i].sign << "]";
-        }
-        os << "],\"delayed\":[";
-        for (size_t i = 0; i < pm.raw.delayed.size(); ++i) {
-            if (i > 0) os << ",";
-            os << "[";
-            write_json_num(os, pm.raw.delayed[i].first);
-            os << ",";
-            write_json_num(os, pm.raw.delayed[i].second);
-            os << "]";
-        }
-        os << "]}";
-        eng->last_periodic_json = os.str();
-        if (out_raw_json) *out_raw_json = eng->last_periodic_json.c_str();
+        if (out_worst_desc) *out_worst_desc = eng->symmetry_worst.c_str();
         return PWL_STATUS_OK;
     });
 }
@@ -3052,32 +2592,11 @@ int32_t pwl_engine_steady_state(
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_STEADY);
     return wrap_eng(eng, [&]() -> int32_t {
         PublicRunGuard guard(eng->run_state);
-        const auto& net = *eng->net;
-        auto popts = unpack_periodic_opts(net, eng->triggers, popts_in);
-        auto out = pwlsim::solve_driven_orbit(
-            net, eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            eng->u_vec.empty() ? net.u0.data() : eng->u_vec.data(),
-            eng->scales, eng->run_state, eng->interval_state, eng->stats,
-            eng->symmetry.active ? &eng->symmetry : nullptr, popts);
-
-        if (out_res) {
-            if (out.has_result && out.result) {
-                out.result->extras = eng->extras;
-                auto* h = new PwlResultHandle();
-                h->res = std::move(out.result);
-                *out_res = h;
-            } else {
-                *out_res = nullptr;
-            }
-        }
-        if (out_x0 && net.n > 0 && out.x0.size() >= static_cast<size_t>(net.n)) {
-            std::memcpy(out_x0, out.x0.data(), static_cast<size_t>(net.n) * sizeof(double));
-        }
-        if (out_key && !out.key.vals.empty()) {
-            std::memcpy(out_key, out.key.vals.data(), out.key.vals.size() * sizeof(int32_t));
-        }
-        eng->last_periodic_json = serialize_periodic_info_json(net, eng->triggers, out.info, false);
-        if (out_info_json) *out_info_json = eng->last_periodic_json.c_str();
+        auto orbit = pwlsim::solve_driven_orbit(
+            *eng->net, eng->cache, eng->triggers, eng->timing, eng->run_opts, input_vector(*eng), eng->scales,
+            eng->run_state, eng->interval_state, eng->stats, eng->symmetry.active ? &eng->symmetry : nullptr,
+            unpack_periodic_opts(*eng, popts_in));
+        write_orbit(*eng, orbit, false, out_res, out_x0, out_key, out_info_json);
         return PWL_STATUS_OK;
     });
 }
@@ -3090,34 +2609,12 @@ int32_t pwl_engine_steady_state_autonomous(
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_STEADY_AUTO);
     return wrap_eng(eng, [&]() -> int32_t {
         PublicRunGuard guard(eng->run_state);
-        const auto& net = *eng->net;
-        auto popts = unpack_periodic_opts(net, eng->triggers, popts_in);
-        std::string sname = section_name ? std::string(section_name) : std::string();
-        auto out = pwlsim::solve_section_orbit(
-            net, eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            eng->u_vec.empty() ? net.u0.data() : eng->u_vec.data(),
-            eng->scales, eng->run_state, eng->interval_state, eng->stats,
-            section_idx, sname, popts);
-
-        if (out_res) {
-            if (out.has_result && out.result) {
-                out.result->extras = eng->extras;
-                auto* h = new PwlResultHandle();
-                h->res = std::move(out.result);
-                *out_res = h;
-            } else {
-                *out_res = nullptr;
-            }
-        }
-        if (out_x0 && net.n > 0 && out.x0.size() >= static_cast<size_t>(net.n)) {
-            std::memcpy(out_x0, out.x0.data(), static_cast<size_t>(net.n) * sizeof(double));
-        }
-        if (out_key && !out.key.vals.empty()) {
-            std::memcpy(out_key, out.key.vals.data(), out.key.vals.size() * sizeof(int32_t));
-        }
-        if (out_period) *out_period = out.period;
-        eng->last_periodic_json = serialize_periodic_info_json(net, eng->triggers, out.info, true);
-        if (out_info_json) *out_info_json = eng->last_periodic_json.c_str();
+        auto orbit = pwlsim::solve_section_orbit(
+            *eng->net, eng->cache, eng->triggers, eng->timing, eng->run_opts, input_vector(*eng), eng->scales,
+            eng->run_state, eng->interval_state, eng->stats, section_idx, section_name ? section_name : "",
+            unpack_periodic_opts(*eng, popts_in));
+        write_orbit(*eng, orbit, true, out_res, out_x0, out_key, out_info_json);
+        if (out_period) *out_period = orbit.period;
         return PWL_STATUS_OK;
     });
 }

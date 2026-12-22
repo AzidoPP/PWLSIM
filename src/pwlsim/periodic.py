@@ -71,7 +71,7 @@ class HalfWaveShooting:
 
 
 def period_map(initial, propagate, period, compiled, x0, key0=None, jac=True):
-    """x(T) and the monodromy matrix dx(T)/dx(0) (exact, with saltation matrices)."""
+    """(x(T), the monodromy matrix dx(T)/dx(0), the raw run dict): Simulator.period_map"""
     o = propagate(initial(x0), 0.0, period, key0, jac=jac)
     return o['x'], (o['Jz'][:compiled.network.n] if jac else None), o
 
