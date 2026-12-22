@@ -90,7 +90,9 @@ def main():
         rows.append((name, completed.returncode, passed, failed, skipped, elapsed))
         print(f"{name} | {completed.returncode} | {passed} | {failed} | {skipped} | {elapsed:.3f}")
         if failed:
-            tail = completed.stdout.splitlines()[-3:]
+            lines = completed.stdout.splitlines()
+            named = [line for line in lines[:-3] if line.lstrip().startswith(("FAIL", "XPASS", "ERROR"))]
+            tail = named[:20] + lines[-3:]
             if completed.stderr:
                 tail.extend(completed.stderr.splitlines()[-3:])
             for line in tail:

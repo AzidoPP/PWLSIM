@@ -58,7 +58,9 @@ def run_sim(c, be, period=1e-3, gates=None, tmax=1e-3, nsamp=4, x0=None, **kw):
 
 
 def probe_child(code, backend, timeout=20., mem_gb=1.5):
-    """run ``code`` (after the pwlsim import) in a child process: ('ok', stdout) | ('timeout', '') | ('memory', '')"""
+    """run ``code`` (after the pwlsim import) in a child process: ('ok', stdout) | ('timeout', '') | ('memory', '').
+    ``timeout`` counts the processor time of the child, so a busy machine does not shorten it; a child that waits
+    without computing ends after 20 times that in wall time."""
     env = dict(os.environ, OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                PWLSIM_BACKEND=backend, PYTHONIOENCODING="utf-8")
     pre = "import math, pwlsim as P\nnan = float('nan'); inf = float('inf')\n"
@@ -69,13 +71,14 @@ def probe_child(code, backend, timeout=20., mem_gb=1.5):
     outcome = None
     while child.poll() is None:
         try:
-            used = sum(getattr(p.memory_info(), "private", p.memory_info().rss)
-                       for p in [proc] + proc.children(recursive=True))
+            tree = [proc] + proc.children(recursive=True)
+            spent = sum(sum(p.cpu_times()[:2]) for p in tree)
+            used = sum(getattr(p.memory_info(), "private", p.memory_info().rss) for p in tree)
         except psutil.Error:
-            used = 0
+            spent = used = 0
         if used > mem_gb * 2 ** 30:
             outcome = "memory"
-        elif time.monotonic() - start > timeout:
+        elif spent > timeout or time.monotonic() - start > 20 * timeout:
             outcome = "timeout"
         if outcome:
             for p in proc.children(recursive=True) + [proc]:
