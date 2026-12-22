@@ -4,8 +4,7 @@
                                                tests/core, tests/tools with the bench gate
   python -B -m tests.run_all --tier merge      before a merge: stage, the integration suites and the regression scripts
                                                on both backends, the soak campaigns
-  --jobs N        suites at a time, and worker processes of the golden check (default: by the free cores and memory, at
-                  most 6)
+  --jobs N        suites at a time, and worker processes of the golden check (default: by the free cores and memory)
   --only PATTERN  suites whose name contains or matches PATTERN
   --tools         use ngspice, SIMPLIS and PLECS where they are installed, and run the three-way element baseline;
                   without it no suite finds a tool and each test that needs one prints SKIP

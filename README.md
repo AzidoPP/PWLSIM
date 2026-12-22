@@ -63,7 +63,7 @@ python -B -m tests.run_all --tier merge                # before a merge: everyth
 
 `stage` runs the golden check, `tests/core` and `tests/tools` with the benchmark gate; `merge` adds the integration
 suites and the regression scripts on both backends, the soak campaigns and the structure audit. Every suite is a process
-of its own, `--jobs` of them at a time (default: by the idle cores and the free memory, at most 6), each started while the
+of its own, `--jobs` of them at a time (default: by the idle cores and the free memory), each started while the
 machine has 3 GB of memory available. One line per suite is printed, the tail of a failed one too; the full outputs are in
 `out/gate/`. `--only PATTERN` selects suites, `--tools` uses ngspice, SIMPLIS and PLECS and adds the three-way element
 baseline. The parts alone:

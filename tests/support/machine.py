@@ -6,7 +6,7 @@ import psutil
 
 MIN_FREE_GB = 3.0
 WORKER_GB = 0.5             # one process of a batch
-MAX_JOBS = 6
+SPARE_CORES = 4             # left to the rest of the machine
 
 
 def free_gb():
@@ -22,9 +22,9 @@ def wait_for_memory(minimum=MIN_FREE_GB):
 
 
 def default_jobs():
-    """processes a batch may use now: the idle cores and the memory above MIN_FREE_GB, 1 to MAX_JOBS"""
+    """processes a batch may use now, at least 1: by the idle cores less SPARE_CORES and the memory above MIN_FREE_GB"""
     idle = psutil.cpu_count() * (1.0 - psutil.cpu_percent(interval=0.5) / 100.0)
-    return int(max(1, min(MAX_JOBS, idle, (free_gb() - MIN_FREE_GB) / WORKER_GB)))
+    return int(max(1, min(idle - SPARE_CORES, (free_gb() - MIN_FREE_GB) / WORKER_GB)))
 
 
 def end_tree(process):
