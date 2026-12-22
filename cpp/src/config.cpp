@@ -283,47 +283,6 @@ std::shared_ptr<const PowerBlock> Dyn::get_powers(int32_t kc) const {
     return p_blk;
 }
 
-const double* Dyn::scan_eabs_get() const {
-    if (scan_eabs.empty() && n > 0 && N > 0) {
-        ensure_fine();
-        const size_t sz = static_cast<size_t>(n) * static_cast<size_t>(N);
-        std::vector<double> e(sz, 0.0);
-        for (int32_t l = 1; l <= L; ++l) {
-            const double* src = E(l).ptr();
-            for (size_t i = 0; i < sz; ++i) e[i] = std::max(e[i], std::abs(src[i]));
-        }
-        // rho[l][k] >= max_m |E_l[k,m]| / Emax[k,m]: |E_l| <= diag(rho_l) Emax elementwise (per-level bound)
-        std::vector<double> rho(static_cast<size_t>(L + 1) * n, 0.0);
-        for (int32_t l = 1; l <= L; ++l) {
-            const double* src = E(l).ptr();
-            for (int32_t k = 0; k < n; ++k) {
-                double r = 0.0;
-                for (int32_t m = 0; m < N; ++m) {
-                    const size_t i = static_cast<size_t>(k) * N + m;
-                    if (e[i] > 0.0) r = std::max(r, std::abs(src[i]) / e[i]);
-                }
-                rho[static_cast<size_t>(l) * n + k] = std::min(1.0, r * (1.0 + 0x1p-50));
-            }
-        }
-        // sigma[l][k] = max_{l <= l' <= L} rho[l'][k]: one bound for all levels at or finer than l
-        std::vector<double> sigma(rho.size(), 0.0);
-        for (int32_t k = 0; k < n; ++k) {
-            double mx = 0.0;
-            for (int32_t l = L; l >= 1; --l) {
-                mx = std::max(mx, rho[static_cast<size_t>(l) * n + k]);
-                sigma[static_cast<size_t>(l) * n + k] = mx;
-            }
-        }
-        scan_eabs = std::move(e);
-        scan_rho = std::move(rho);
-        scan_sigma = std::move(sigma);
-        const size_t add = sz * sizeof(double) + 2 * scan_rho.size() * sizeof(double);
-        scan_bytes += add;
-        charge(static_cast<int64_t>(add));
-    }
-    return scan_eabs.data();
-}
-
 const Matrix& Dyn::doubled(int32_t i) const {
     std::lock_guard<std::mutex> lk(doubled_mtx);
     if (doubled_levels.empty()) doubled_levels.push_back(E_top[0]);
@@ -472,10 +431,6 @@ size_t Dyn::resident_bytes() const {
         std::lock_guard<std::mutex> lk(psi_mtx);
         if (psi1_top) for (const auto& m : *psi1_top) nb += m.nbytes();
         if (pst_top) for (const auto& m : *pst_top) nb += m.nbytes();
-    }
-    {
-        std::lock_guard<std::mutex> lk(scan_mtx);
-        nb += scan_bytes;
     }
     {
         std::lock_guard<std::mutex> lk(fine_mtx);

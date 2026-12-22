@@ -144,16 +144,6 @@ struct Dyn {
     mutable std::shared_ptr<const std::vector<Matrix>> psi1_top;
     mutable std::shared_ptr<const std::vector<Matrix>> pst_top;
 
-    // Certified start-of-interval scan (integrate.cpp certify_scan), built on first use:
-    //   scan_eabs   n x N, elementwise max over the levels l = 1..L of |E_top[l]|
-    //   scan_rho / scan_sigma  per-level bounds relative to scan_eabs (see config.cpp)
-    mutable std::mutex scan_mtx;
-    mutable std::vector<double> scan_eabs;
-    mutable std::vector<double> scan_rho;    // (L+1) x n: |E_l[k,:]| <= scan_rho[l][k] scan_eabs[k,:]
-    mutable std::vector<double> scan_sigma;  // (L+1) x n: max of scan_rho over the levels l..L
-    mutable size_t scan_bytes = 0;
-    const double* scan_eabs_get() const;                                  // caller holds scan_mtx
-
     std::shared_ptr<const PowerBlock> get_powers(int32_t kc) const;
     int32_t get_power_width() const;
     std::shared_ptr<const std::vector<Matrix>> get_first_integrals(const Matrix& M) const;
@@ -164,7 +154,7 @@ struct Dyn {
     size_t logical_bytes() const;
 
     // Cache accounting: the propagation cache charges a Dyn its resident bytes when it is inserted; tables built later
-    // (chunk powers, fine levels, integral tables, scan bounds) add their bytes to the cache's growth counter `sink`
+    // (chunk powers, fine levels, integral tables) add their bytes to the cache's growth counter `sink`
     // while the Dyn is in the cache (ConfigurationCache::evict_dyn_locked collects them).
     mutable std::mutex sink_mtx;
     mutable std::shared_ptr<std::atomic<int64_t>> sink;

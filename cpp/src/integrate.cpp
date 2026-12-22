@@ -13,7 +13,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -103,16 +102,11 @@ struct IntegratorWorkspace {
     std::vector<uint8_t> supp;
     std::vector<uint8_t> armed;
     std::vector<uint8_t> armed_next;
-    std::vector<uint8_t> armed2;
     std::vector<double> g_prev;
     std::vector<double> d_prev;
     std::vector<double> state_scale;
     std::vector<double> grid_store; // flat (rows * N) when needed
-    // certify_scan work buffers
-    std::vector<double> sc_az, sc_dz, sc_A, sc_B, sc_TL, sc_TH, sc_Ad, sc_Bd, sc_d0, sc_g, sc_Z, sc_tmp;
-    std::vector<uint8_t> sc_have;
-    std::vector<int32_t> sc_U, sc_UD;
-    // propagate_interval per-call buffers (start values, full scan)
+    // propagate_interval per-call buffers (start values, start-of-interval scan)
     std::vector<double> pi_g0, pi_S0, pi_t0, pi_dZs, pi_Zs, pi_G, pi_Zabs, pi_S, pi_TOL;
     // Taylor jet of the fine scan levels
     TaylorJet jet;
@@ -120,15 +114,6 @@ struct IntegratorWorkspace {
     std::vector<uint8_t> pi_above;
     std::vector<int32_t> pi_lv;
 };
-
-// Diagnostic interval trace (PWLSIM_TRACE=<file>): one line per propagated interval, appended.
-static FILE* trace_file() {
-    static FILE* fp = []() -> FILE* {
-        const char* p = std::getenv("PWLSIM_TRACE");
-        return (p && *p) ? std::fopen(p, "a") : nullptr;
-    }();
-    return fp;
-}
 
 static ConfigKey make_scheduled_key(const CompiledNet& net, const ConfigKey& key, const int32_t* gv) {
     ConfigKey k = key;
@@ -491,317 +476,6 @@ static void eval_point_arming(const Alg& alg, const double* g, const double* tol
         }
         armed_out[i] = arm ? 1 : 0;
     }
-}
-
-// ============================================================================
-// Certified start-of-interval scan
-// ============================================================================
-// The full scan (propagate_interval, step 1) evaluates the states Zs_i = fl(z_a + fl(E_l z_a)), l = L - i,
-// i = 0..cnt-1, the event values G_ij = fl(c_j Zs_i), the tolerances TOL_ij from S_ij = fl(|c_j| |Zs_i|), runs
-// first_crossing over the rows (crossing / arming decisions) and, with the hump check, looks for a sign change
-// + -> - of D_ij = fl((CM)_j Zs_i) between consecutive rows j0..kk.  Its outcome is fully determined by the
-// results of these comparisons.  certify_scan decides each comparison from bounds instead and reports
-// SCAN_FALLBACK as soon as one of them cannot be decided; then the full scan runs.  Bounds (u = 2^-53,
-// gamma_N <= N u / (1 - N u), "exact" = exact arithmetic with the stored E_l, so no propagator error enters):
-//   dz := Emax |z_a| (1 + gN),  Emax = elementwise max_{l=1..L} |E_l|  >=  |E_l z_a| for every scan level;
-//   |Zs_i - z_a| <= (1+u)(1+gamma_N) |E_l||z_a| + u |z_a|  (bottom rows N-n are exact copies of z_a);
-//   with A_j = |c_j||z_a|, B_j = |c_j| dz:  |G_ij - g0_j| <= 1.02 B_j + 3 gamma_N A_j  (g0 = fl(c_j z_a));
-//   S_ij in [(A_j - 1.02 B_j - u A_j)(1 - gamma_N), (A_j + 1.02 B_j + u A_j)(1 + gamma_N)], and TOL is monotone
-//   in S on each branch of near_ideal_knee, which gives TOL_lo <= TOL_ij <= TOL_hi.
-// Quiet rows: a row j whose interval [g0 - dG, g0 + dG] stays on one side of every threshold it is compared with
-// (armed: < 0; unarmed: >= -TOL_lo and, unless suppressed, <= 100 TOL_lo) neither crosses nor arms at any scan
-// point; a derivative row with |d0| > dD (same bound with CM) keeps its sign, so it cannot give a + -> - pair.
-// Other rows: per-level bounds B_l (scan_rho / scan_sigma) certify the fine points; the remaining points are
-// evaluated from the scan state Zs_r itself (computed only for those levels) with an error bound against the full
-// scan's own value; each decision is taken only when value +- bound lies on one side of the threshold interval,
-// rows in order, arming carried as in first_crossing.
-// gN = 4 (N + 4) u > 3 gamma_N; every comparison gets a further slack of 4 u times its magnitudes.
-enum ScanCertStatus { SCAN_FALLBACK = 0, SCAN_QUIET = 1, SCAN_CROSS = 2 };
-
-// Off by default (measured: no net gain over the full scan);
-// PWLSIM_SCAN_CERT=1 switches it on (results are identical either way).
-static bool scan_cert_enabled() {
-    static const bool on = [] {
-        const char* e = std::getenv("PWLSIM_SCAN_CERT");
-        return e && e[0] == '1';
-    }();
-    return on;
-}
-
-static int certify_scan(const Alg& a, const Dyn& d, int32_t n, int32_t N, int32_t nev,
-                        const double* z_a, const double* g0, const double* S0, const double* tolc,
-                        const double* cap, const uint8_t* armed, const uint8_t* supp,
-                        int32_t cnt, int32_t L, bool hump, int32_t j0,
-                        IntegratorWorkspace& ws, uint8_t* armed_next, int32_t& k_cross) {
-    constexpr double u = 0x1p-53;
-    const double gN = 4.0 * static_cast<double>(N + 4) * u;
-    k_cross = -1;
-    if (n <= 0 || nev <= 0 || cnt <= 0) return SCAN_FALLBACK;
-    std::lock_guard<std::mutex> lk(d.scan_mtx);
-    const double* Eabs = d.scan_eabs_get();
-    const double* rho = d.scan_rho.data();
-
-    // bounds of TOL over the scan points of row j, given the bound B of |c_j| |Zs - z_a| (see above)
-    auto tol_bounds = [&](int32_t j, double A, double Alo, double B, double& TL, double& TH) -> bool {
-        const double Slo = std::max(0.0, Alo - 1.02 * B - u * A) * (1.0 - gN);
-        const double Shi = (A + 1.02 * B + u * A) * (1.0 + gN);
-        double tlo = EVENT_RELATIVE_TOLERANCE * Slo * (1.0 - 4.0 * u);
-        double thi = EVENT_RELATIVE_TOLERANCE * Shi * (1.0 + 4.0 * u);
-        if (cap && std::isfinite(cap[j])) {
-            // near_ideal_knee(t0, S, k, c) = min(t0, max(k eps S, c^2 / t0)) <= t0: the upper bound stays thi
-            const double c = cap[j];
-            if (thi > 0.0 && tlo > 0.0 && c != 0.0) {
-                tlo = std::min(tlo, std::max((NEAR_IDEAL_NOISE_FACTOR * MACHINE_EPSILON) * Slo, (c * c) / thi))
-                      * (1.0 - 8.0 * u);
-            } else {
-                tlo = 0.0;
-            }
-        }
-        if (!(tlo >= 0.0) || !std::isfinite(thi)) return false;
-        TL = (tlo + tolc[j]) * (1.0 - 4.0 * u);
-        TH = (thi + tolc[j]) * (1.0 + 4.0 * u);
-        return true;
-    };
-
-    ws.sc_az.resize(N);
-    ws.sc_dz.resize(n);
-    for (int32_t i = 0; i < N; ++i) {
-        if (!std::isfinite(z_a[i])) return SCAN_FALLBACK;
-        ws.sc_az[i] = std::abs(z_a[i]);
-    }
-    for (int32_t k = 0; k < n; ++k) {
-        const double* er = Eabs + static_cast<size_t>(k) * N;
-        double s = 0.0;
-        for (int32_t m = 0; m < N; ++m) s += er[m] * ws.sc_az[m];
-        ws.sc_dz[k] = s * (1.0 + gN);
-    }
-    ws.sc_A.resize(nev); ws.sc_B.resize(nev); ws.sc_TL.resize(nev); ws.sc_TH.resize(nev);
-    ws.sc_Ad.resize(nev); ws.sc_Bd.resize(nev); ws.sc_d0.resize(nev);
-    ws.sc_U.clear();
-    ws.sc_UD.clear();
-    for (int32_t j = 0; j < nev; ++j) {
-        if (!std::isfinite(g0[j]) || !std::isfinite(S0[j])) return SCAN_FALLBACK;
-        const double* ca = a.Cabs.row(j);
-        double b = 0.0;
-        for (int32_t k = 0; k < n; ++k) b += ca[k] * ws.sc_dz[k];
-        const double A = S0[j] * (1.0 + gN), Alo = S0[j] * (1.0 - gN);
-        const double B = b * (1.0 + gN);
-        const double dG = 1.02 * B + gN * A;
-        double TL, TH;
-        if (!tol_bounds(j, A, Alo, B, TL, TH)) return SCAN_FALLBACK;
-        ws.sc_A[j] = A; ws.sc_B[j] = B; ws.sc_TL[j] = TL; ws.sc_TH[j] = TH;
-        const double g = g0[j];
-        const double sig = 4.0 * u * (std::abs(g) + dG + 100.0 * TH);
-        bool quiet;
-        if (armed[j]) {
-            quiet = g + dG + sig < 0.0;
-        } else {
-            quiet = (g - dG - sig >= -TL) &&
-                    ((supp && supp[j]) || g + dG + sig <= 100.0 * TL * (1.0 - 4.0 * u));
-        }
-        if (!quiet) ws.sc_U.push_back(j);
-        if (hump) {
-            const double* cm = a.CevM.row(j);
-            double d0 = 0.0, ad = 0.0, bd = 0.0;
-            for (int32_t m = 0; m < N; ++m) {
-                d0 += cm[m] * z_a[m];
-                ad += std::abs(cm[m]) * ws.sc_az[m];
-            }
-            for (int32_t k = 0; k < n; ++k) bd += std::abs(cm[k]) * ws.sc_dz[k];
-            if (!std::isfinite(d0) || !std::isfinite(ad)) return SCAN_FALLBACK;
-            const double Ad = ad * (1.0 + gN), Bd = bd * (1.0 + gN);
-            ws.sc_Ad[j] = Ad; ws.sc_Bd[j] = Bd; ws.sc_d0[j] = d0;
-            const bool zero_row = (ad == 0.0 && bd == 0.0);
-            const double dD = 1.02 * Bd + gN * Ad;
-            if (!zero_row && !(std::abs(d0) - dD - 4.0 * u * (std::abs(d0) + dD) > 0.0)) ws.sc_UD.push_back(j);
-        }
-    }
-    std::memcpy(armed_next, armed, static_cast<size_t>(nev));
-    if (ws.sc_U.empty() && ws.sc_UD.empty()) return SCAN_QUIET;
-    timers::count(timers::SC_NU, static_cast<int64_t>(ws.sc_U.size()));
-    timers::count(timers::SC_NUD, static_cast<int64_t>(ws.sc_UD.size()));
-
-    // Per row j: the coarsest level lq_j such that the quiet test holds with the bound sigma_l (max of the
-    // per-level bounds over l..L) -- then every scan point at a level >= lq_j is quiet for j.  The coarser points
-    // are evaluated from the scan state itself, Zs_r = z_a + E_l z_a (the full scan's gemv), shared by all rows j:
-    // |fl(c_j Zs_r) - G_rj| <= 5 gamma_N (A_j + B_l) < 2 gN (A_j + B_l) whatever the summation orders.
-    // Same for the derivative sign (ld_j).
-    const double* sigma = d.scan_sigma.data();
-    const int32_t lmin = L - cnt + 1;
-    auto quiet_at = [&](int32_t j, double B) -> bool {
-        const double A = ws.sc_A[j];
-        double TL, TH;
-        if (!tol_bounds(j, A, S0[j] * (1.0 - gN), B, TL, TH)) return false;
-        const double dG = 1.02 * B + gN * A, g = g0[j];
-        const double sig = 4.0 * u * (std::abs(g) + dG + 100.0 * TH);
-        if (armed[j]) return g + dG + sig < 0.0;
-        return (g - dG - sig >= -TL) && ((supp && supp[j]) || g + dG + sig <= 100.0 * TL * (1.0 - 4.0 * u));
-    };
-    auto sig_bound = [&](const double* absrow, int32_t l) -> double {
-        const double* sl = sigma + static_cast<size_t>(l) * n;
-        double s = 0.0;
-        for (int32_t k = 0; k < n; ++k) s += sl[k] * absrow[k] * ws.sc_dz[k];
-        return s * (1.0 + gN);
-    };
-    // smallest l in [lmin, L+1] with pred(l') true for all l' in [l, L] (pred monotone: true at l => true above)
-    auto coarsest = [&](auto&& pred) -> int32_t {
-        if (!pred(L)) return L + 1;
-        int32_t lo = lmin, hi = L;
-        while (lo < hi) {
-            const int32_t mid = lo + (hi - lo) / 2;
-            if (pred(mid)) hi = mid; else lo = mid + 1;
-        }
-        return lo;
-    };
-    const auto& bl = BlasLapack::instance();
-    ws.sc_Z.resize(static_cast<size_t>(cnt) * N);
-    ws.sc_have.assign(cnt, 0);
-    ws.sc_tmp.resize(std::max(n, 1));
-    auto zrow = [&](int32_t r) -> const double* {
-        double* zr = ws.sc_Z.data() + static_cast<size_t>(r) * N;
-        if (!ws.sc_have[r]) {
-            timers::count(timers::SC_ZROWS);
-            bl.gemv(false, n, N, 1.0, d.E(L - r).ptr(), z_a, 0.0, ws.sc_tmp.data());
-            for (int32_t c = 0; c < n; ++c) zr[c] = z_a[c] + ws.sc_tmp[c];
-            for (int32_t c = n; c < N; ++c) zr[c] = z_a[c] + 0.0;
-            ws.sc_have[r] = 1;
-        }
-        return zr;
-    };
-
-    const int32_t nu = static_cast<int32_t>(ws.sc_U.size());
-    std::vector<int32_t> lq(nu);
-    for (int32_t q = 0; q < nu; ++q) {
-        const int32_t j = ws.sc_U[q];
-        const double* ca = a.Cabs.row(j);
-        lq[q] = coarsest([&](int32_t l) { return quiet_at(j, std::min(ws.sc_B[j], sig_bound(ca, l))); });
-    }
-    const int32_t nud = static_cast<int32_t>(ws.sc_UD.size());
-    std::vector<int32_t> ld(nud, lmin);
-    if (hump) {
-        std::vector<uint8_t> inU(nev, 0);
-        for (int32_t j : ws.sc_U) inU[j] = 1;
-        std::vector<double> acm(n);
-        for (int32_t q = 0; q < nud; ++q) {
-            const int32_t j = ws.sc_UD[q];
-            const double* cm = a.CevM.row(j);
-            const double Ad = ws.sc_Ad[j], d0 = ws.sc_d0[j];
-            // a quiet-g row whose tangent test certainly fails never reaches the bisection (see below)
-            if (!inU[j]) {
-                const double A = ws.sc_A[j], B = ws.sc_B[j];
-                const double dG = 1.02 * B + gN * A;
-                const double dD = 1.02 * ws.sc_Bd[j] + gN * Ad;
-                const double ub = g0[j] + 3.0 * dG + (std::abs(d0) + dD) * d.h;
-                const double thr = armed[j] ? 0.0 : 100.0 * ws.sc_TL[j] * (1.0 - 4.0 * u);
-                const double sg = 8.0 * u * (std::abs(g0[j]) + 3.0 * dG + (std::abs(d0) + dD) * d.h + thr);
-                if ((!armed[j] && supp && supp[j]) || ub + sg < thr) continue;   // ld = lmin: never examined
-            }
-            for (int32_t k = 0; k < n; ++k) acm[k] = std::abs(cm[k]);
-            ld[q] = coarsest([&](int32_t l) {
-                const double Bd = std::min(ws.sc_Bd[j], sig_bound(acm.data(), l));
-                const double dD = 1.02 * Bd + gN * Ad;
-                return std::abs(d0) - dD - 4.0 * u * (std::abs(d0) + dD) > 0.0;
-            });
-        }
-    }
-
-    // first_crossing over the rows, only the non-quiet points evaluated
-    if (nu > 0) {
-        ws.sc_g.resize(static_cast<size_t>(nu) * 2);
-        for (int32_t r = 0; r < cnt; ++r) {
-            const int32_t lvl = L - r;
-            bool crossed = false, unsure = false, any = false;
-            for (int32_t q = 0; q < nu; ++q) {
-                ws.sc_g[2 * q + 1] = -1.0;            // marks "quiet at this point"
-                if (lvl >= lq[q]) continue;
-                any = true;
-                const int32_t j = ws.sc_U[q];
-                const double* zr = zrow(r);
-                const double* c = a.Cev.row(j);
-                const double* ca = a.Cabs.row(j);
-                double g = 0.0, S = 0.0;
-                for (int32_t m = 0; m < N; ++m) {
-                    g += c[m] * zr[m];
-                    S += ca[m] * std::abs(zr[m]);
-                }
-                if (!std::isfinite(g) || !std::isfinite(S)) return SCAN_FALLBACK;
-                const double* rl = rho + static_cast<size_t>(lvl) * n;
-                double bl_ = 0.0;
-                for (int32_t k = 0; k < n; ++k) bl_ += rl[k] * ca[k] * ws.sc_dz[k];
-                const double Bl = std::min(ws.sc_B[j], bl_ * (1.0 + gN));
-                const double A = ws.sc_A[j];
-                const double eps = 2.0 * gN * (A + Bl) + 4.0 * u * std::abs(g);
-                // S of the full scan at this point: within gN (S + A + B_l) of the value here
-                double TL, TH;
-                const double dS = gN * (S + A + Bl);
-                if (!tol_bounds(j, S + dS, std::max(0.0, S - dS), 0.0, TL, TH)) return SCAN_FALLBACK;
-                if (armed_next[j]) {
-                    if (g - eps >= 0.0) crossed = true;
-                    else if (!(g + eps < 0.0)) unsure = true;
-                } else {
-                    if (!(supp && supp[j])) {
-                        if (g - eps > 100.0 * TH * (1.0 + 4.0 * u)) crossed = true;
-                        else if (!(g + eps <= 100.0 * TL * (1.0 - 4.0 * u))) unsure = true;
-                    }
-                    // arming decision of this point (applied only when the row has no crossing)
-                    if (g + eps < -TH) ws.sc_g[2 * q] = 1.0;
-                    else if (g - eps >= -TL) ws.sc_g[2 * q] = 0.0;
-                    else ws.sc_g[2 * q] = 2.0;
-                    ws.sc_g[2 * q + 1] = 1.0;
-                }
-            }
-            if (!any) continue;
-            if (crossed) { k_cross = r; break; }
-            if (unsure) { timers::count(timers::SC_FB_CROSS); return SCAN_FALLBACK; }
-            for (int32_t q = 0; q < nu; ++q) {
-                if (ws.sc_g[2 * q + 1] < 0.0) continue;
-                const int32_t j = ws.sc_U[q];
-                if (ws.sc_g[2 * q] == 2.0) { timers::count(timers::SC_FB_ARM); return SCAN_FALLBACK; }
-                if (ws.sc_g[2 * q] == 1.0) armed_next[j] = 1;
-            }
-        }
-    }
-
-    // hump check of the full scan: a + -> - pair of D between consecutive rows j0..kk.  A pair is harmless when
-    // interior_maximum certainly skips it: for a row j with quiet g (all scan values in [g0 - dG, g0 + dG],
-    // arming constant) its tangent test 2 gt - max(g_i, g_i+1) < thr, gt = g_i + D_i s, s in [0, h/2], holds for
-    // every admissible value when g0 + 3 dG + 2 (|d0| + dD) h/2 < thr_lo (thr = 0 armed, 100 TOL unarmed).
-    const int32_t kk = (k_cross >= 0) ? k_cross : (cnt - 1);
-    if (hump && kk - j0 >= 1 && nud > 0) {
-        for (int32_t q = 0; q < nud; ++q) {
-            if (ld[q] <= lmin) continue;
-            const int32_t j = ws.sc_UD[q];
-            const double d0 = ws.sc_d0[j];
-            const double eps0 = 2.0 * gN * (ws.sc_Ad[j] + ws.sc_Bd[j]);
-            bool prev_pos = false;   // D of the previous row may be > 0
-            for (int32_t r = j0; r <= kk; ++r) {
-                const int32_t lvl = L - r;
-                bool may_pos, may_neg;
-                double dv = d0, eps = 0.0;
-                if (lvl >= ld[q]) {
-                    may_pos = d0 > 0.0;
-                    may_neg = d0 < 0.0;
-                } else {
-                    const double* zr = zrow(r);
-                    const double* cm = a.CevM.row(j);
-                    double s = 0.0;
-                    for (int32_t m = 0; m < N; ++m) s += cm[m] * zr[m];
-                    dv = s;
-                    if (!std::isfinite(dv)) return SCAN_FALLBACK;
-                    eps = eps0 + 4.0 * u * std::abs(dv);
-                    may_pos = dv + eps > 0.0;
-                    may_neg = dv - eps < 0.0;
-                }
-                if (r > j0 && prev_pos && may_neg) {
-                    timers::count(timers::SC_FB_DERIV);
-                    if (std::abs(dv) <= eps) timers::count(timers::SC_FB_DZERO);
-                    return SCAN_FALLBACK;
-                }
-                prev_pos = may_pos;
-            }
-        }
-    }
-    return (k_cross >= 0) ? SCAN_CROSS : SCAN_QUIET;
 }
 
 // The cost of a configuration's decay tiers in base steps of its interval (python: integrate.tier_cost_steps): their
@@ -1194,46 +868,8 @@ static std::pair<double, bool> propagate_interval(
                                : std::max<int32_t>(1, static_cast<int32_t>(std::floor(std::log2(h / T_int))) + 1);
             while (lmin <= L && h * std::ldexp(1.0, -lmin) >= T_int) ++lmin;
             int32_t cnt = L - lmin + 1;
-            int cert = SCAN_FALLBACK;
-            if (cnt > 0 && scan_cert_enabled()) {
-                timers::Scoped tm_c(timers::PI_SCAN_CERT);
-                ws.armed_next.resize(nev);
-                int32_t kc = -1;
-                cert = certify_scan(a, d, n, N, nev, z_a.data(), g0.data(), S0.data(), ws.tolc.data(), cap_ptr,
-                                    ws.armed.data(), supp_ptr, cnt, L, opts.hump,
-                                    std::max<int32_t>(L - Lb + 1, 0), ws, ws.armed_next.data(), kc);
-                if (cert == SCAN_QUIET) {
-                    timers::count(timers::SC_QUIET);
-                    if (!ws.sc_U.empty() || !ws.sc_UD.empty()) timers::count(timers::SC_ROWS);
-                    ws.armed = ws.armed_next;
-                } else if (cert == SCAN_CROSS) {
-                    // the full scan's crossing at row kc: its bisection from the same two scan states
-                    timers::count(timers::SC_CROSS);
-                    auto scan_row = [&](int32_t r, std::vector<double>& dzr, std::vector<double>& zr) {
-                        dzr.assign(N, 0.0);
-                        zr.resize(N);
-                        if (n > 0) bl.gemv(false, n, N, 1.0, d.E(L - r).ptr(), z_a.data(), 0.0, dzr.data());
-                        for (int32_t c = 0; c < N; ++c) zr[c] = z_a[c] + dzr[c];
-                    };
-                    std::vector<double> dz_hi, z_hi;
-                    scan_row(kc, dz_hi, z_hi);
-                    if (kc == 0) {
-                        std::vector<double> zero_dz(N, 0.0);
-                        run_bisect(z_a.data(), {}, L, z_hi.data(), {L}, ws.armed_next.data(),
-                                   zero_dz.data(), dz_hi.data(), 0.0);
-                    } else {
-                        std::vector<double> dz_lo, z_lo;
-                        scan_row(kc - 1, dz_lo, z_lo);
-                        run_bisect(z_lo.data(), {L - (kc - 1)}, L - (kc - 1), z_hi.data(), {L - kc},
-                                   ws.armed_next.data(), dz_lo.data(), dz_hi.data(), 0.0);
-                    }
-                    ws.armed = ev_out.armed;
-                } else {
-                    timers::count(timers::SC_FALLBACK);
-                }
-            }
-            if (cnt > 0 && cert == SCAN_FALLBACK) {
-                timers::Scoped tm_s(timers::PI_SCAN_FULL);
+            if (cnt > 0) {
+                timers::Scoped tm_s(timers::PI_SCAN);
                 std::vector<int32_t>& lv = ws.pi_lv;
                 lv.resize(cnt);
                 for (int32_t i = 0; i < cnt; ++i) lv[i] = L - i;
@@ -1256,7 +892,7 @@ static std::pair<double, bool> propagate_interval(
                 // and their scales S = S0 + sum tau^k Cabs (sgn(z_a) u_k) (+ exact terms for the state components
                 // whose sign differs from z_a's).  Same quantities as the matrix rows up to round-off.
                 int32_t nf = 0;
-                if (n > 0 && cnt > 0 && L > d.Lm) {
+                if (n > 0 && L > d.Lm) {
                     nf = std::min<int32_t>(cnt, L - d.Lm);
                     timers::Scoped tm_j(timers::SC_T_JET);
                     ws.jet.build(a, z_a.data(), ws.state_scale.data(), h * std::ldexp(1.0, -(d.Lm + 1)));
@@ -3908,14 +3544,6 @@ RunOutput run_core(
                 suppress.empty() ? nullptr : &suppress, dz, ev, path_dummy);
             ev_hit = hit;
             z.swap(interval_z);  // retain the interval start for unresolved contacts
-            if (FILE* tf = trace_file()) {
-                const auto& cc = cache.counters();
-                std::fprintf(tf, "I %.17g %.17g %d %d %.6g %d %lld %lld %d %.4g ", t, t_next, ev_hit ? 1 : 0, a->id,
-                             d->h, d->L, static_cast<long long>(cc.n_alg.load()),
-                             static_cast<long long>(cc.n_dyn.load()), a->Cev.rows, d->normM * d->h);
-                for (int32_t v : key.vals) std::fputc(v ? '1' : '0', tf);
-                std::fputc('\n', tf);
-            }
             // switching pattern: configurations with a dwell (not the passage of a cascade at one instant)
             if (t_next > t && (pattern.empty() || !(pattern.back() == key))) pattern.push_back(key);
             t = t_next;
