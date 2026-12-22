@@ -6,8 +6,9 @@ The per-query form (PWLSIM_CANONICAL_PEAKS=per-query) rebuilds every configurati
 powers) inside each peak() / state query. The shared form uses the live tables when they are the canonical ones
 by construction, else a fresh basis kept with the Result. Required: peaks and states that agree within
 bars.TOOL_RESOLUTION of their scale (tests/support/bars.py) between the two forms and across cache histories (fresh,
-extended power tables, cleared cache, tiny cache budget with evictions, pickle round trip), the live tables really reused (no fresh exponential while they
-are resident), the per-Result store filled once per configuration and pickled empty.
+extended power tables, cleared cache, tiny cache budget with evictions, pickle round trip), the live tables really
+reused (no fresh exponential while they are resident), the per-Result store filled once per configuration and pickled
+empty.
 """
 import os
 import pickle
