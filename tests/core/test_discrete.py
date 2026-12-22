@@ -29,7 +29,7 @@ the closed-form 2 x 2 Jacobian of the sampled PI buck (pwlx.control tests), trut
 usage: python -B -m tests.core.test_discrete"""
 from __future__ import annotations
 
-from tests.support import bars
+from tests.support import bars, internals
 from tests.support.numeric import finite_max
 import math
 import os
@@ -270,7 +270,7 @@ def event_driven_sampling(be):
     names = sim.net.x_names
     x0 = np.zeros(len(names))
     x0[names.index('C1.v')], x0[names.index('C2.v')] = v10, v20
-    o = sim.replay(x0, 0.0, 2e-3, jac=True, gv0=sim._gv_vec({'cmp': 0}))
+    o = sim.replay(x0, 0.0, 2e-3, jac=True, gv0=internals.gate_vector(sim, {'cmp': 0}))
     _only(sim, be)
     assert not o['jac_bad']
     tau = t1_ * math.log((1 - v10) / 0.5)
@@ -337,7 +337,7 @@ def sampled_pi_buck(be):
     x = np.array(st['x0'])
     _check(be, 'pi orbit', [x[names.index('C.v')], x[names.index('pi.x0')]], [ref, d], rtol=1e-10)
     _check(be, 'pi average', [op.avg('C.v')], [d], rtol=1e-10)
-    o = sim.replay(x, 0.0, t, key0=st['key0'], jac=True, gv0=sim._gv_vec(st['gv0']),
+    o = sim.replay(x, 0.0, t, key0=st['key0'], jac=True, gv0=internals.gate_vector(sim, st['gv0']),
                    pending0=sim.pending_actions(st['pending0']), suppress0=sim.suppressed_guards(st['suppress0']))
     assert not o['jac_bad']
     iv, iI = names.index('C.v'), names.index('pi.x0')

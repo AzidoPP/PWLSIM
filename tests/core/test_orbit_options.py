@@ -105,7 +105,7 @@ def test_coupled_charge():
     a, b = orbits(build, 'coupled charge', nsamp=120)
     sim = build('python')
     sim.steady_state(nsamp=120)
-    same_states(b.x0, a.x0, internals.scales(sim)[:sim.net.n], 1e-7, 'x0')
+    same_states(b.x0, a.x0, internals.scales(sim), 1e-7, 'x0')
     same_power(a, b, ['Rload.v', 'D1.i', 'Cnl.q'], 'coupled charge')
     print('[PASS] coupled inductors with stored charge: orbit')
 
@@ -138,7 +138,7 @@ def test_origin_auto():
     bars.assert_agree(b.info['pending'][0][0], a.info['pending'][0][0], 'pending time', scale=PERIOD)
     sim = peak_current_buck('python')
     sim.steady_state(**options)
-    same_states(b.x0, a.x0, internals.scales(sim)[:sim.net.n], 1e-9, 'x0')
+    same_states(b.x0, a.x0, internals.scales(sim), 1e-9, 'x0')
     same_power(a, b, ['L.i', 'S.i'], 'origin auto')
     print('[PASS] origin=\'auto\': origin %.6e s with the turn-off pending there' % b.info['origin'])
 
@@ -151,7 +151,7 @@ def test_autonomous():
     assert abs(b.T - a.T) <= 1e-8 * a.T, (b.T, a.T)
     sim = build('python')
     sim.steady_state_autonomous('uv', nsamp=200)
-    same_states(b.x0, a.x0, internals.scales(sim)[:sim.net.n], 1e-7, 'x0')
+    same_states(b.x0, a.x0, internals.scales(sim), 1e-7, 'x0')
     same_power(a, b, ['v(out)', 'L1.i'], 'autonomous')
     (_, ta, _), (_, tb, _) = (build(be).steady_state_autonomous('uv', record=False) for be in ('python', 'cpp'))
     assert abs(tb - ta) <= 1e-8 * ta, (tb, ta)

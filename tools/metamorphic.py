@@ -41,6 +41,7 @@ def scaled(spec,z,t,v):
 
 def capture(r, signals, period, scales=(1.,1.,1.)):
     import numpy as np
+    from tests.support.outcomes import event_signature
     z,t,v = scales
     values = {}
     for name in signals:
@@ -58,7 +59,7 @@ def capture(r, signals, period, scales=(1.,1.,1.)):
         if not 2e-13 < time < 1.-2e-13:
             continue
         times.append(time)
-        seq.append((e["kind"],tuple(sorted(map(tuple,e["changes"]))),tuple(sorted(map(tuple,e["triggered"])))))
+        seq.append(event_signature(e))
     values["event_times/T"] = np.array(times)
     values["sample_times/T"] = (ts-r.t0)/period
     return seq,values

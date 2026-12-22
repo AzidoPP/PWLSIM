@@ -24,7 +24,8 @@ import mpmath as mp  # noqa: E402
 import numpy as np  # noqa: E402
 
 import pwlsim as P  # noqa: E402
-from tests.support import bars  # noqa: E402
+from tests.support import bars, internals  # noqa: E402
+from tests.support.outcomes import assert_same_outcome  # noqa: E402
 
 INF = float('inf')
 R_ON, C, R_LOAD, V, FALL = 1e-9, 1e-6, 1e3, 10.0, -5000.0
@@ -64,31 +65,29 @@ def run(backend):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         result = sim.transient(PERIOD, nsamp=8)
-    events = [(e['t'], e['kind'], tuple(c[:3] for c in e.get('changes', ()))) for e in result.events]
-    starts = [np.asarray(p._precise_start) for p in result.pieces if getattr(p, '_precise_start', None) is not None]
-    return result, events, starts
+    return result, internals.precise_starts(result)
 
 
 def test_corner_in_precise_flow():
     v_end = reference()
     seen = {}
     for backend in ('python', 'cpp'):
-        result, events, starts = run(backend)
+        result, starts = run(backend)
+        events = result.events
         assert len(starts) == 3, (backend, 'the precise flow does not continue through the instants', len(starts))
         crossing = T1 - CLAMP_BELOW / (V / T1)                       # exact in binary64
-        switched = [(t, c[0], c[2]) for t, _, cs in events for c in cs]
+        switched = [(e['t'], c[0], c[2]) for e in events for c in e['changes']]
         assert [(name, new) for _, name, new in switched] == [('D2', 1), ('D2', 0)], (backend, events)
         for (t, name, new), target in zip(switched, (crossing, T1)):
             assert abs(t - target) <= 4 * math.ulp(PERIOD), (backend, name, new, t, target)
         value = result.value('C1.v', 'end')
         bound = 256 * math.ulp(V)
         assert abs(value - float(v_end)) <= bound, (backend, value, float(v_end), bound)
-        seen[backend] = events, value, starts
-    (ep, vp, sp), (ec, vc, sc) = seen['python'], seen['cpp']
-    # two backends: event kinds and changes exact (discrete); event times, C1's voltage and the pair start states
-    # within bars.TOOL_RESOLUTION of their scale (the period, V, the state's magnitude; tests/support/bars.py)
-    assert [e[1:] for e in ep] == [e[1:] for e in ec], (ep, ec)
-    bars.assert_agree([e[0] for e in ep], [e[0] for e in ec], 'event times', scale=PERIOD)
+        seen[backend] = result, value, starts
+    (rp, vp, sp), (rc, vc, sc) = seen['python'], seen['cpp']
+    # two backends: the same outcome; event times, C1's voltage and the pair start states within
+    # bars.TOOL_RESOLUTION of their scale (the period, V, the state's magnitude; tests/support/bars.py)
+    assert_same_outcome(rp, rc, 'backends')
     bars.assert_agree(vp, vc, 'C1.v end', scale=V)
     assert len(sp) == len(sc), 'pair starts: count'
     for a, b in zip(sp, sc):

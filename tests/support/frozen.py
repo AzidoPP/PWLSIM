@@ -4,6 +4,7 @@
 Every element of a Circuit in netlist order (kind, name, nodes, value, parameters), the Simulator settings, the gate
 schedule, the triggers and the start states, as JSON (floats round-trip exactly).  load_sim() / load_case() rebuild an
 identical Circuit / Simulator with the public API (same element order -> same state vector)."""
+import copy
 import json
 import os
 
@@ -89,6 +90,17 @@ def dump_sim(sim, **states):
                             direction=int(t.direction), delay=float(t.delay), const=float(t.const_user))
                        for t in sim.triggers],
              states=_plain(states))
+    return d
+
+
+def with_esr(d, cname, r):
+    """the fixture with a series resistance r inserted between capacitor cname and its second node"""
+    d = copy.deepcopy(d)
+    els = d['circuit']['elements']
+    e = [x for x in els if x['name'] == cname][0]
+    n2 = e['n2']
+    e['n2'] = n2 + '_esr'
+    els.append(dict(kind='R', name='R' + cname + '_esr', n1=n2 + '_esr', n2=n2, val=r, p={}))
     return d
 
 

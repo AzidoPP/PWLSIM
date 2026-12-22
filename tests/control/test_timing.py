@@ -5,6 +5,7 @@ import numpy as np
 from scipy.linalg import expm
 from scipy.optimize import brentq
 import pwlsim as P
+from tests.support import internals
 from pwlx.control import phase_oscillator, phase_shift_bridge, sampled_phase_bridge, transient_steps, voltage_pwm
 from ._power_reference import affine, close_pulse
 from .test_modulation import monitor
@@ -137,7 +138,7 @@ def test_current_tuned_resonant_oscillator(check):
     section = np.eye(3)-np.outer(end, norm)/end[2]
     expected = section@expm(a*((1-d)*t))@salt@expm(a*(d*t))
     names_ = [tr.name for tr in sim.trigger_registry.items]
-    o = sim.replay(ss.x0, 0.0, 1.5*t, key0=ss.key0, jac=True, gv0=sim._gv_vec(ss.info["gv0"]),
+    o = sim.replay(ss.x0, 0.0, 1.5*t, key0=ss.key0, jac=True, gv0=internals.gate_vector(sim, ss.info["gv0"]),
                    pending0=sim.pending_actions(ss.info["pending"]), section=names_.index(law["cycle"] + ".on"))
     check.equal(bool(o["jac_bad"]), False)
     jz = o["Jz"][np.ix_([il, vc, ph], [il, vc, ph])]

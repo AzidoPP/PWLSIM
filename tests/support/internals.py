@@ -83,6 +83,11 @@ def precise_starts(result):
 
 
 # ---------------------------------------------------------------- schedule
-def schedule_gates(sim):
-    """the gate vector of the schedule at t = 0+"""
-    return sim._gv_vec(None)
+def gates_at(sim, t):
+    """the gate levels the schedule holds at time t, in the order of net.gate_names"""
+    return sim._gates_at(t)
+
+
+def gate_vector(sim, values=None):
+    """values ({gate: level}, a vector or None for the schedule's) as the vector a run takes, in net.gate_names order"""
+    return sim._gv_vec(values)

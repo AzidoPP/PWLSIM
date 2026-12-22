@@ -21,6 +21,8 @@ import pwlsim as P
 from . import circuits
 from . import mp_reference
 from . import runner
+from tests.support import frozen as FX
+from tests.support.outcomes import events_signature
 
 INF = float('inf')
 BACKENDS = ('python', 'cpp')
@@ -135,12 +137,11 @@ def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7, 1e-8)):
     """Largest Floquet multiplier of the P1 doubler orbit over its ESR: mu(R) - mu(0) against the ESR law b R, b
     from R = 0.2 .. 0.025 where the R - C_j loop is not stiff (the multiplier of a vanishing series resistance tends
     to that of the R = 0 orbit)."""
-    from tests.regression import test_solver as t
-    d = t.FX.load('doubler_jump_0p4171')
+    d = FX.load('doubler_jump_0p4171')
 
     def mu(R, be):
-        e = t.with_esr(d, 'C1', R) if R > 0 else d
-        sim = P.Simulator(t.FX.load_circuit(e['circuit'], P), e['T'], t.FX.load_gates(e['gates']), h=e['h'],
+        e = FX.with_esr(d, 'C1', R) if R > 0 else d
+        sim = P.Simulator(FX.load_circuit(e['circuit'], P), e['T'], FX.load_gates(e['gates']), h=e['h'],
                           backend=be, **dict(e['kw']))
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
@@ -153,10 +154,6 @@ def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7, 1e-8)):
             print('floquet %-6s R %.0e: mu_max - mu(0) - b R = %+.1e (mu(0) %.13f)' % (be, R, mu(R, be) - m0 - b * R, m0))
 
 
-def _sequence(result):
-    return [(e['kind'], tuple(sorted(tuple(c[:3]) for c in e.get('changes', ())))) for e in result.events]
-
-
 def _perturbed(label, make, t_end, x0, be, count=4, factor=4.0):
     """The switching sequence of a run from x0 against runs from x0 moved by `factor` times the error the run reports
     (info['stiffness'], relative per base step) in every state, with random signs: the discrete outcome must not hang
@@ -165,13 +162,13 @@ def _perturbed(label, make, t_end, x0, be, count=4, factor=4.0):
         warnings.simplefilter('ignore')
         base = make().transient(t_end, x0=x0, nsamp=4)
         sigma = base.info['stiffness']
-        ref = _sequence(base)
+        ref = events_signature(base)
         rng = np.random.default_rng(1213)
         floor = 1e-3 * max(abs(v) for v in x0.values()) if x0 else 0.0
         changed = 0
         for _ in range(count):
             moved = {k: v + factor * sigma * max(abs(v), floor) * rng.choice((-1.0, 1.0)) for k, v in x0.items()}
-            changed += _sequence(make().transient(t_end, x0=moved, nsamp=4)) != ref
+            changed += events_signature(make().transient(t_end, x0=moved, nsamp=4)) != ref
     print('noise %-6s %-26s %3d events, start moved by %g x %.1e: %d of %d sequences differ'
           % (be, label, len(ref), factor, sigma, changed, count))
     return changed
@@ -181,8 +178,7 @@ def noise(rs=(0.0, 1e-2, 1e-4, 1e-6, 1e-7, 1e-8)):
     """Discrete outcomes against starts moved by a few units of the reported error: the near-ideal circuits of this
     file and of tests/core/test_near_ideal_finite, and the P1 doubler orbit (start from its steady state) at the ESR
     values of the P1 table, both backends."""
-    from tests.regression import test_solver as t
-    d = t.FX.load('doubler_jump_0p4171')
+    d = FX.load('doubler_jump_0p4171')
     cases = [('share2d %g' % r, circuits.share2d(r)) for r in (1e-6, 1e-9, 1e-12)]
     cases += [('pump 1e-9', circuits.pump(1e-9)), ('three_diode_loop 1e-9', circuits.three_diode_loop(1e-9))]
     failed = 0
@@ -195,10 +191,10 @@ def noise(rs=(0.0, 1e-2, 1e-4, 1e-6, 1e-7, 1e-8)):
                 x0 = make().transient(period, nsamp=2).state('start')
             failed += _perturbed(label, make, period, x0, be)
         for R in rs:
-            e = t.with_esr(d, 'C1', R) if R > 0 else d
+            e = FX.with_esr(d, 'C1', R) if R > 0 else d
 
             def make(e=e):
-                return P.Simulator(t.FX.load_circuit(e['circuit'], P), e['T'], t.FX.load_gates(e['gates']),
+                return P.Simulator(FX.load_circuit(e['circuit'], P), e['T'], FX.load_gates(e['gates']),
                                    h=e['h'], backend=be, **dict(e['kw']))
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')

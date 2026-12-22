@@ -6,6 +6,7 @@ import math
 import numpy as np
 import mpmath as mp
 from scipy.integrate import solve_ivp, quad
+from tests.support import internals
 from tests.support import util as U
 import pwlsim as P
 
@@ -101,7 +102,7 @@ def test_stiff_vs_mpmath():
     # that of the run's single configuration, realized on demand (the C++ backend keeps its configurations in
     # its own cache, so the Python-side list of built configurations is empty there)
     from scipy.linalg import expm as sexpm
-    d = sim._dyn(sim._alg(res.final_key))
+    d = internals.dynamics(sim, res.final_key)
     Mn = np.zeros((4, 4))
     Mn[:3, :3] = A
     Mn[:3, 3] = b
@@ -409,9 +410,9 @@ def test_diagnostics():
     ckt.SW('S2', 'o', 'o2', ron=0.0, roff=P.INF, gate='g2')
     sim = P.Simulator(ckt, 1e-5, {'g': [(0, 5e-6)], 'g2': 1})
     res = sim.steady_state()
-    a = sim._alg(res.key_start)
+    a = sim.configuration(res.key_start)
     U.check_true('T-model cut-set and capacitor loop reduced (constraints found)',
-                 a.cons_x is not None and a.cons_x.shape[0] >= 2, str(a.cons_names))
+                 a.cons_x is not None and a.cons_x.shape[0] >= 2, str(a.constraint_states))
     i_k1, i_m, i_k2 = (res.value(n_, 'start') for n_ in ('Lk1.i', 'Lm.i', 'Lk2.i'))
     U.check('T-model KCL i_Lk1 = i_Lm + (N2/N1) i_Lk2 kept exactly', i_k1, i_m + 2.0 * i_k2,
             atol=1e-12 * max(abs(i_k1), 1.0))

@@ -37,6 +37,7 @@ from tests.support.numeric import finite_max
 import time
 import warnings
 import numpy as np
+from tests.support import internals
 from tests.support import util as U
 import pwlsim as P
 
@@ -133,8 +134,8 @@ def test_x1_continuation():
     sim = P.Simulator(ckt, Tb, P.fullbridge(Tb, dead=0.02 * Tb))
     one = sim.transient(6 * Tb, record=True, nsamp=10)
     x, e, tr = chained(sim, [Tb] * 6)
-    U.check_true('X1 full bridge: final_gv at t = kT = schedule at 0+', np.array_equal(tr.final_gv, sim._gv_vec(None)),
-                 '%s vs %s' % (list(tr.final_gv), list(sim._gv_vec(None))))
+    U.check_true('X1 full bridge: final_gv at t = kT = schedule at 0+', np.array_equal(tr.final_gv, internals.gate_vector(sim)),
+                 '%s vs %s' % (list(tr.final_gv), list(internals.gate_vector(sim))))
     # the integrals of this circuit (C_oss with 10 mOhm, body diodes with 1e9 ohm) resolve to about 30 x
     # info['stiffness'] = 30 eps |lambda|max h (3.3e-12 here): splitting the same run at T / 2, T or 3 T, or
     # running it on the other backend, moves the input energy by 3e-12 .. 3e-11

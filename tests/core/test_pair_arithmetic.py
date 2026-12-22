@@ -139,8 +139,7 @@ def _cases():
         yield name, (lambda d=d: FX.load_sim(d, P)), d['T']
     elements, gates, period = circuits.share2d(1e-9)
     yield 'share2d 1e-9', (lambda: P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)), period
-    from tests.regression.test_solver import with_esr
-    d = with_esr(FX.load('doubler_jump_0p4171'), 'C1', 1e-6)
+    d = FX.with_esr(FX.load('doubler_jump_0p4171'), 'C1', 1e-6)
     yield 'P1 doubler, ESR 1e-6', (lambda d=d: FX.load_sim(d, P)), d['T']
 
 

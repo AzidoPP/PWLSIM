@@ -6,6 +6,7 @@ import math
 import numpy as np
 from tests.support import util as U
 from tests.support import circuits as CC
+from tests.support import internals
 import pwlsim as P
 from .test_devices import coss_curve
 
@@ -18,7 +19,7 @@ def test_lcc_nonlinear_coss():
         res = sim.steady_state()
     b = res.balance()
     print('  %d Newton it., %d events/period, %d configs, %.3f s, P_out %.2f W'
-          % (res.info['iterations'], res.info['events_per_period'], len(sim._alg_list), tm.dt,
+          % (res.info['iterations'], res.info['events_per_period'], sim.configuration_count(), tm.dt,
              res.power('Vo')))
     U.check_true('nonlinear-Coss LCC energy balance', b['rel'] < 1e-6, 'rel %.2e' % b['rel'])
     on = [e for e in res.switching('Q1') if e['new'] == 1][0]
@@ -155,7 +156,7 @@ def test_long_transient():
     res = sim.steady_state()
     with U.Timer() as tm:
         tr = sim.transient(200 * T, x0=res.x0, key0=res.key_start, record=False)
-    dx = np.max(np.abs(tr['x'] - res.x0) / np.maximum(np.abs(sim._xmax), 1e-3))
+    dx = np.max(np.abs(tr['x'] - res.x0) / np.maximum(np.abs(internals.state_maximum(sim)), 1e-3))
     print('  200 periods in %.2f s (%.1f ms/period)' % (tm.dt, tm.dt / 200 * 1e3))
     U.check('state after 200 periods vs PSS (max rel.)', dx, 0.0, atol=1e-8)
 

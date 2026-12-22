@@ -45,6 +45,7 @@ import mpmath as mp
 
 
 import pwlsim as P  # noqa: E402
+from tests.support import internals  # noqa: E402
 from tests.support.outcomes import assert_backends_kept, end_signature, events_signature  # noqa: E402
 
 BACKENDS = ('python', 'cpp')
@@ -454,12 +455,11 @@ def band_gap(be):
         # the band of the instant in the margin x = E - vf - v_C of the diode: the larger of the voltage band bv of
         # the off configuration and the current band bi of the on configuration divided by the sensitivity of its
         # diode current to x
-        a_off, a_on = sim._alg((0,)), sim._alg((1,))
         u = sim.source_vector()
         z0 = np.r_[[E - vf], u]
-        _, bv = sim._cons_bands(a_off, z0)
-        bi_on, _ = sim._cons_bands(a_on, z0)
-        sens = float(a_on.diode_rows()[5][0])
+        _, bv = internals.constraint_bands(sim, (0,), z0)
+        bi_on, _ = internals.constraint_bands(sim, (1,), z0)
+        sens = float(internals.diode_rows(sim, (1,))[5][0])
         b = max(float(bv[0]), float(bi_on[0]) / sens if sens > 0 else 0.0, 1e-15)
         for k in np.arange(-3.0, 3.0001, 0.25):
             x0 = [E - vf - k * b]

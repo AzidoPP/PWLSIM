@@ -97,7 +97,7 @@ def test_c1_cw_light_load():
     vs = []
     t0 = time.perf_counter()
     for j in range(nblk):
-        o = sim._run(x, 0.0, blk * T, k)
+        o = sim.replay(x, 0.0, blk * T, key0=k)
         x, k = o['x'], o['key']
         vs.append(x[i6])
     lam = float(np.real(mu[0])) ** blk

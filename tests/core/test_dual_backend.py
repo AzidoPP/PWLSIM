@@ -10,8 +10,9 @@ import warnings
 import numpy as np
 import pwlsim as P
 import pwlsim.result as R
-from tests.support import bars
+from tests.support import bars, internals
 from tests.support.circuits import greinacher, lcc_fb
+from tests.support.outcomes import assert_same_outcome
 
 
 def build_lcc_cpp():
@@ -37,7 +38,7 @@ def measure_lcc(res, point):
 
 
 def _state_deviation(a, b, sc):
-    """largest |a - b| of a state vector, each component relative to its own scale (Simulator._scales())"""
+    """largest |a - b| of a state vector, each component relative to its own scale (the simulator's)"""
     return float(np.max(np.abs(np.asarray(a, dtype=float) - np.asarray(b, dtype=float)) / sc))
 
 
@@ -123,14 +124,15 @@ def test_inprocess_parity():
 
         # Two backends, two computations of one exact (event-driven exponential) result: they differ by rounding,
         # amplified by the problem (stiff modes, event times, the orbit's slow dc mode).  Every value is compared within
-        # bars.TOOL_RESOLUTION of its signal's scale (tests/support/bars.py); event counts are discrete and exact.
-        sc = sim_py._scales()
+        # bars.TOOL_RESOLUTION of its signal's scale (tests/support/bars.py); the discrete outcome is exact.
+        sc = internals.scales(sim_py)
+        assert_same_outcome(tr_py, tr_cp, name + ' transient')
+        assert_same_outcome(ss_py, ss_cp, name + ' orbit')
         e_tr = _state_deviation(tr_cp.x1, tr_py.x1, sc)
         e_ss = _state_deviation(ss_cp.x0, ss_py.x0, sc)
         print(f'  {name}: transient |cpp-py| {e_tr:.2e}, orbit {e_ss:.2e} (state scale)')
         assert e_tr <= bars.TOOL_RESOLUTION, (name, e_tr)
         assert e_ss <= bars.TOOL_RESOLUTION, (name, e_ss)
-        assert len(tr_cp.events) == len(tr_py.events)
         bars.assert_agree(tr_cp.t1, tr_py.t1, f'{name} t1', scale=n_tr * T)
 
         # avg(Cs.v) of lcc_fb is a near-zero mean of a 30 V swing: compared against the swing, not against itself
@@ -153,7 +155,6 @@ def test_inprocess_parity():
         assert t_py.shape == t_cp.shape
         bars.assert_agree(t_cp, t_py, f'{name} wave t', scale=T)
         bars.assert_agree(y_cp, y_py, f'{name} wave y', scale=i_scale)
-        assert len(ss_cp.events) == len(ss_py.events)
     print('[PASS] In-process Python vs C++ parity on greinacher & lcc_fb')
 
 
@@ -168,7 +169,8 @@ def test_pickle_roundtrip():
     res2 = sim2.steady_state(x0=res.x0, key0=res.key_start, tol=1e-10, nsamp=120)
     # an unpickled simulator / result re-evaluates in a fresh engine (power tables built from empty, other chunking):
     # two computations of one result, bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py)
-    sc = sim._scales()
+    sc = internals.scales(sim)
+    assert_same_outcome(res, res2, 'unpickled simulator')
     assert _state_deviation(res2.x0, res.x0, sc) <= bars.TOOL_RESOLUTION
 
     res_p = pickle.loads(pickle.dumps(res))
@@ -187,7 +189,7 @@ def test_pickle_roundtrip():
     assert t1.shape == t2.shape
     bars.assert_agree(t2, t1, 'pickled wave t', scale=T)
     bars.assert_agree(y2, y1, 'pickled wave y', scale=i_scale)
-    assert len(res_p.events) == len(res.events)
+    assert_same_outcome(res, res_p, 'pickled result')
     print('[PASS] Pickle roundtrip for C++ Simulator & CppResult')
 
 

@@ -18,6 +18,7 @@ import sys
 
 
 import pwlsim as P  # noqa: E402
+from tests.support.outcomes import assert_same_outcome  # noqa: E402
 
 
 def _circuit():
@@ -42,7 +43,7 @@ def _run(be, q0):
     r = sim.transient(1e-6, x0=x0, key0=(1, 1), nsamp=10)
     other = 'cpp' if be == 'python' else 'python'
     assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % be
-    return [(ev['triggered'], ev['changes']) for ev in r.events], r.final_key
+    return r
 
 
 def test_sign_independent():
@@ -52,10 +53,12 @@ def test_sign_independent():
         for q0 in (1e-29, -1e-29):
             out[(be, q0)] = _run(be, q0)
     ref = out[('python', 1e-29)]
-    assert all(v == ref for v in out.values()), out
+    for case, r in out.items():
+        assert_same_outcome(ref, r, '%s q0 = %g' % case)
     # D1 without stored charge and at -2.7 A does not conduct; D2 (1 nC, +1.3 A) keeps conducting
-    assert tuple(ref[1]) == (0, 1) and not ref[0], ref
-    print('[PASS] resolution independent of the sign of a round-off stored charge: %r' % (ref,))
+    key = tuple(int(v) for v in ref.final_key)
+    assert key == (0, 1) and not ref.events, (key, ref.events)
+    print('[PASS] resolution independent of the sign of a round-off stored charge: configuration %r, no event' % (key,))
 
 
 def main():

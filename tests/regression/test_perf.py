@@ -32,7 +32,7 @@ def timed(fn, *a, **k):
 def row(name, sim, res, dt, extra=''):
     info = res.info if hasattr(res, 'info') else {}
     print('  %-46s %3d st %3d cfg %4s ev/T %3s it %7.3f s  (Newton %.3f, record+result %.3f) %s'
-          % (name, sim.net.n, len(sim._alg_list), info.get('events_per_period', '-'),
+          % (name, sim.net.n, sim.configuration_count(), info.get('events_per_period', '-'),
              info.get('iterations', '-'), dt, info.get('cpu_s', float('nan')),
              dt - info.get('cpu_s', 0.0), extra))
 
@@ -60,7 +60,7 @@ def bench_lcc():
         ts.append(d)
         po.append(r.power('Vo'))
     print('  frequency sweep 95..115 kHz, 12 points: %.3f s/point (max %.3f), configs cached: %d,'
-          ' P_out %.1f..%.1f W' % (np.mean(ts), np.max(ts), len(sim._alg_list), min(po), max(po)))
+          ' P_out %.1f..%.1f W' % (np.mean(ts), np.max(ts), sim.configuration_count(), min(po), max(po)))
     # raw period cost
     sim.set_timing(1 / q['f'], P.fullbridge(1 / q['f'], dead=q['dead']))
     n = 20

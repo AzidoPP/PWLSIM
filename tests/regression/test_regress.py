@@ -32,6 +32,7 @@ from pwlx import toolpaths as TP  # noqa: E402
 
 NGSPICE = TP.ngspice()     # Path or None
 from tests.support.util import SPICE_DIR  # noqa: E402
+from tests.support import internals  # noqa: E402
 CHECKS = []
 SKIPPED = []
 
@@ -232,11 +233,10 @@ def c1_zero_start():
     true('C1 transient() from the zero state', rt is not None, et or 'ok')
     # projector: energy-normalized constraint rows, C' P = I; one projection to rounding level
     net = sim3.net
-    z = np.concatenate([net.x0_default, sim3._u()])
-    key = tuple(sim3._initial_key(z, sim3._gates_at(0.0)))
-    a = sim3._alg(key)
+    z = np.concatenate([net.x0_default, sim3.source_vector()])
+    a = sim3.configuration(rt.key0)
     CP = a.cons_x @ a.cons_P
-    true('C1 projector C\'P = I (%d constraints: %s)' % (len(a.cons_kind), a.cons_kind),
+    true('C1 projector C\'P = I (%d constraints: %s)' % (len(a.constraint_kinds), a.constraint_kinds),
          np.abs(CP - np.eye(len(CP))).max() < 1e-12, 'max |C\'P - I| %.1e'
          % np.abs(CP - np.eye(len(CP))).max())
     x, u = z[:net.n], z[net.n:]
@@ -270,18 +270,12 @@ def c2_bands():
     sim = P.Simulator(ck, 1e-6, {})
     net = sim.net
     for delta in (1e-9, 1e-8, 1e-7):
-        z = np.concatenate([[0.7 - delta], sim._u()])
-        sim._xmax = np.abs(z[:net.n]).copy()
-        kinds_ = np.array(net.x_kind)
-        sim._kind_masks = (kinds_ == 'C', kinds_ == 'L', (kinds_ == 'CQ') | (kinds_ == 'Dq'))
-        sim._uV = np.array([net.el_kind.get(nm) == 'V' for nm in net.u_names])
-        sim._uI = np.array([net.el_kind.get(nm) == 'I' for nm in net.u_names])
-        sim._update_scales(z)
+        z = np.concatenate([[0.7 - delta], sim.source_vector()])
+        internals.set_state_scales(sim, z)
         k_on = (1,)
-        a_on = sim._alg(k_on)
-        i_on = (a_on.Ydi @ z)[0]
-        viol_on = sim._violations(a_on, z, k_on)
-        k, err = attempt(sim._resolve, z, (0,))
+        i_on = sim.configuration(k_on).Y[net.out_index['D.i']] @ z
+        viol_on = internals.violations(sim, k_on, z)
+        k, err = attempt(sim.consistent_key, z, (0,))
         true('C2 v_C = vf - %.0e V: on state (i = %.2e A, di/dt > 0) consistent; resolve -> %s'
              % (delta, i_on, k if err is None else err[:60]), len(viol_on) == 0 and k == (1,))
     # full transient through the threshold: turn-on time vs the closed form
@@ -367,7 +361,7 @@ def c4_globalization():
             x = r.x0.copy()
             k = r.key_start
             for i in range(100):
-                o = sim._run(x, 0.0, Tc, k)
+                o = sim.replay(x, 0.0, Tc, key0=k)
                 x, k = o['x'], o['key']
             sc = np.maximum(np.abs(r.x0), 1e-3 * np.abs(r.x0).max())
             d = float(np.max(np.abs(x - r.x0) / sc))
@@ -381,7 +375,7 @@ def c5_charge_bound(sim, r, ntau, R):
     1. orbit identity: KCL at the output node, i_L = C_o dv_o/dt + v_o / R, integrated over the recorded period gives
        <i_L> - <v_o>/R = C_o (v_o(T) - v_o(0)) / T, hence cb = ntau (v_o(T) - v_o(0)) / <v_o>;
     2. convergence test: the recorded period's residual is info['period_residual'] = max_i |x_i(T) - x_i(0)| / sc_i
-       with the shooting scales sc (the running maximum of each state, floored; Simulator._scales() after the solve,
+       with the shooting scales sc (the running maximum of each state, floored; the simulator's scales after the solve,
        never below the scale of the test), so |v_o(T) - v_o(0)| <= period_residual sc_v;
     3. rounding of the two averages: each is a sum over the n_p pieces of an output row (length N, the augmented
        dimension) times the piece's first integral tau z_a + Pt z_a (two more terms per row entry): a sum of
@@ -390,7 +384,7 @@ def c5_charge_bound(sim, r, ntau, R):
        (<v_o> / R) for the difference of the two.
     cb <= ntau period_residual sc_v / <v_o> + gamma_m (rms(i_L) + rms(v_o) / R) / (<v_o> / R)."""
     i = r.observations.state_names.index('Co.v')
-    sc_v = float(sim._scales()[i])
+    sc_v = float(internals.scales(sim)[i])
     vavg = r.avg('Co.v')
     eps = np.finfo(float).eps
     m = len(r.pieces) * (r.observations.dimension + 2)

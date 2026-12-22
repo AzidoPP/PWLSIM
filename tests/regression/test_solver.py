@@ -28,7 +28,7 @@ P4  current-fed converter (frozen current-fed design A, autonomous orbit at 4 kV
 P5  LCC: chained one-period transients with gv0 = final_gv (frozen 14-stage LCC circuit, 39 V, 10 kV, 61.268 kHz)
     equal one two-period run.
 """
-import copy
+
 import time
 import warnings
 
@@ -37,26 +37,13 @@ import numpy as np
 from tests.support import util as U
 import pwlsim as P
 from tests.support import frozen as FX
+from tests.support import internals
+from tests.support.outcomes import events_signature
 
 def scale_err(xa, xb):
     sc = np.maximum(np.abs(xb), 1e-3 * np.abs(xb).max())
     return float(np.max(np.abs(xa - xb) / sc))
 
-
-def switching_sequence(res):
-    """the orbit's events as (kind, changes) in time order (an event that changes nothing: a crossing the instant
-    solver rejected)"""
-    return [(ev['kind'], tuple(ev['changes'])) for ev in res.events]
-
-
-def with_esr(d, cname, r):
-    d = copy.deepcopy(d)
-    els = d['circuit']['elements']
-    e = [x for x in els if x['name'] == cname][0]
-    n2 = e['n2']
-    e['n2'] = n2 + '_esr'
-    els.append(dict(kind='R', name='R' + cname + '_esr', n1=n2 + '_esr', n2=n2, val=r, p={}))
-    return d
 
 
 # ------------------------------------------------------------------ P1
@@ -69,15 +56,15 @@ def test_p1_precision():
         r0 = sim.steady_state(tol=1e-9)
     io0 = r0.avg('Vo.i')
     st0 = r0.info['stiffness']
-    seq0 = switching_sequence(r0)
+    seq0 = events_signature(r0)                # an event with no change: a crossing the instant solver rejected
 
     def rel_io(R):
-        se = FX.load_sim(with_esr(d, 'C1', R), P)
+        se = FX.load_sim(FX.with_esr(d, 'C1', R), P)
         with warnings.catch_warnings(record=True) as wl:
             warnings.simplefilter('always')
             re = se.steady_state(tol=1e-9)
         return ((re.avg('Vo.i') - io0) / io0, re.info['stiffness'],
-                any('stiff configurations' in str(w.message) for w in wl), switching_sequence(re))
+                any('stiff configurations' in str(w.message) for w in wl), events_signature(re))
     # the physical ESR effect a R (+ O(R^2)), from R = 0.2 ... 0.025 ohm where the R - C_j loop is not stiff
     # (indicator ~2e-9): a = the mean of f(R) / R; its uncertainty u_a = the spread of f(R) / R over these points
     # (rounding, convergence tolerance and any R^2 term together), carried into every point below as u_a R
@@ -123,10 +110,10 @@ def test_p1_precision():
         warnings.simplefilter('ignore')
         res = sim.steady_state(x0=np.array(d['states']['x0']), key0=tuple(d['states']['key0']))
     n, N = res.net.n, res.net.N
-    sc = sim._scales()
+    sc = internals.scales(sim)
     ip = int(np.argmax([p.tb - p.ta for p in res.pieces]))
     p = res.pieces[ip]
-    a = res._algs[p.aid]
+    a = res.piece_configuration(p)
     tau = p.tb - p.ta
     mp.mp.dps = 60
     Mm = mp.matrix(N, N)
@@ -150,7 +137,7 @@ def test_p1_precision():
 
 
 # ------------------------------------------------------------------ P2
-def cw_light():
+def cw_light(backend=None):
     """a voltage doubler with a light load (fast to solve)"""
     ckt = P.Circuit('dbl')
     ckt.V('Vin', 'p', '0', 100.0)
@@ -163,12 +150,12 @@ def cw_light():
     ckt.C('Co', 'o', '0', 1e-6)
     ckt.R('RL', 'o', '0', 1e4)
     T = 1 / 50e3
-    return P.Simulator(ckt, T, P.halfbridge(T, dead=0.2e-6))
+    return P.Simulator(ckt, T, P.halfbridge(T, dead=0.2e-6), backend=backend)
 
 
 def test_p2_homotopy():
     print('P2 homotopy / continuation catch every failure class')
-    sim = cw_light()
+    sim = cw_light('python')                   # the fault is injected into the Python solver
     ref = sim.steady_state()
     core = sim._steady_state_core
     calls = dict(n=0)
