@@ -149,7 +149,7 @@ def initial_key(nsw, nd, ncq, charge_indices, charge_segment, scheduled, z, gv, 
     return scheduled(key, gv)
 
 
-def project_state(n, run_state, stats, jump_allowance, loop_tolerance, describe_key,
+def project_state(n, run_state, jump_allowance, loop_tolerance, describe_key,
         projection, a, z, Jz, strict, t=None):
     """enforce the algebraic constraints of configuration a (cut-sets / loops reduced by
     _reduce) on z (and on the sensitivity Jz).  strict: a violation beyond rounding means
@@ -170,9 +170,6 @@ def project_state(n, run_state, stats, jump_allowance, loop_tolerance, describe_
             lp = np.array([k_ == 'loop' for k_ in kinds], dtype=bool)
             ok_ = (np.abs(v) <= allow) | (lp & (rel <= loop_tolerance))
             if np.all(ok_):
-                m_ = float(np.max(np.where(np.abs(v) > allow, rel, 0.0)))
-                stats['loop_jumps'] = stats.get('loop_jumps', 0) + 1
-                stats['loop_jump_max'] = max(stats.get('loop_jump_max', 0.0), m_)
                 allow = np.maximum(allow, np.abs(v))
         if np.any(np.abs(v) > allow):
             i = int(np.argmax(np.abs(v) / allow))

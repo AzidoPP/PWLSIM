@@ -133,9 +133,8 @@ def execution_stamp(simulator=None, options=None, backend=None, extras=None):
     timing = getattr(simulator, 'timing', None) if simulator is not None else None
     if getattr(timing, 'tolerance', None) is not None:
         payload['tol_event'] = float(timing.tolerance)
-    used = getattr(simulator, '_tunables_used', None) if simulator is not None else None
-    if used:
-        payload['settings'] = {k: float(v) for k, v in sorted(used.items())}
+    if simulator is not None and simulator._tunables_used:
+        payload['settings'] = {k: float(v) for k, v in sorted(simulator._tunables_used.items())}
     if backend == 'cpp':
         from . import _core
         payload['core'] = _core.core_identity()

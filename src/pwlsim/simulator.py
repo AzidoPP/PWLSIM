@@ -431,9 +431,9 @@ class Simulator:
         net = self.net
         if not net.gen_list:
             return None
-        hold = vars(self).get('_source_hold') or {}
+        hold = self._source_hold or {}
         sig = (net.version, self.ckt.src_version, tuple(sorted(hold.items())))
-        grp = vars(self).get('_src_group')
+        grp = self._src_group
         if grp is None or grp[0] != sig:
             from .waveforms import SourceGroup
             entries = [(off, e.p['law'].gens[gi]) for (e, gi, off, g) in net.gen_list]
@@ -473,7 +473,9 @@ class Simulator:
                            # settled pattern are held); 'direct' = Newton at once (the default: production ladders of
                            # converter solves are 9-17 % slower in steady-state CPU with 'settled')
     n_settle = 25          # plain periods of one settling phase at most (then Newton from where it is)
-
+    _source_hold = None    # {generator: hold time} during a steady-state solve that holds sources
+    _src_group = None      # (signature, SourceGroup) of the live source laws
+    _tunables_used = None  # module settings in force at the last public call
 
     def set_timing(self, T, gates=None):
         """Compile a new period and gate schedule, retaining configuration data."""
@@ -497,7 +499,7 @@ class Simulator:
 
     def _u(self):
         u = self.net.source_vector(self.ckt)
-        hold = vars(self).get('_source_hold')
+        hold = self._source_hold
         if hold:
             # a held generator (aperiodic='hold' / idle_in_steady_state): its value at the hold time joins the
             # source's offset column for the solve; the generator itself is zero and has no events
@@ -623,7 +625,7 @@ class Simulator:
             self._key_from, z, gv, self.net.nmode)
 
     def _project(self, a, z, Jz, strict, t=None):
-        return project_state(self.net.n, self.run_state, self.instrument.stats, self._jump_allow,
+        return project_state(self.net.n, self.run_state, self._jump_allow,
             self.options.loop_jump_rtol, self.net.describe_key, a.projection_rows(), a, z, Jz, strict, t)
 
     def _arrival_check(self, a, z, Jz):
@@ -931,7 +933,7 @@ class Simulator:
         if self.net.gen_list:
             from .waveforms import orbit_plan
             hold = orbit_plan(self.net.gen_list, self.timing.period, None, aperiodic, None, 0.0, autonomous=True)[1]
-            prev = vars(self).get('_source_hold')
+            prev = self._source_hold
             self._source_hold = hold
             try:
                 return self._steady_state_autonomous_dispatch(section, x0, gv0, t_max, tol, max_iter, n_init, nsamp,
@@ -984,7 +986,7 @@ class Simulator:
         self._check()
         src_info = None
         restore = []
-        prev_hold = vars(self).get('_source_hold')
+        prev_hold = self._source_hold
         clocks = [(self.net.gate_names[c[0]], c[1]) for c in self.timing.clocks]
         if self.net.gen_list or clocks:
             # the orbit spans the common period of the schedule, the sources and the clocks: nper=None (the
@@ -1027,7 +1029,7 @@ class Simulator:
         info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
         if isinstance(info, dict):
             info['tol_event'] = float(self.timing.tolerance)
-            info['settings'] = dict(getattr(self, '_tunables_used', None) or current_tunables())
+            info['settings'] = dict(self._tunables_used)
         return out
 
     def _steady_state_attractor(self, args, homotopy, kw):

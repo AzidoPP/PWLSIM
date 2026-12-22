@@ -2308,8 +2308,8 @@ class SettledPattern:
     (an ideal switch / diode open over the whole period) can be held (conserved.held_quantities, orbit=)."""
 
     def __init__(self, policy, cnt, run_map):
-        self.mode = 'settled' if getattr(policy, 'steady_start', 'direct') == 'settled' else 'direct'
-        self.n_settle = int(getattr(policy, 'n_settle', 25))
+        self.mode = policy.steady_start
+        self.n_settle = int(policy.n_settle)
         self.cnt = cnt
         self.run_map = run_map
         self.sig = None              # signature of the settled pattern

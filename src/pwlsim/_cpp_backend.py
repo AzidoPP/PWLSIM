@@ -195,11 +195,10 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
     desc.num_triggers = len(trgs)
 
     desc.G0 = arr_f64(net.G0)
-    tail = getattr(net, 'G0_tail', None)
-    if tail is not None:
-        if np.shape(tail) != (net.dim, net.dim):
+    if net.G0_tail is not None:
+        if np.shape(net.G0_tail) != (net.dim, net.dim):
             raise ValueError('G0_tail must have the shape of G0')
-        desc.G0_tail = arr_f64(tail)
+        desc.G0_tail = arr_f64(net.G0_tail)
     desc.Sx0 = arr_f64(net.Sx0)
     desc.Su0 = arr_f64(net.Su0)
     desc.rowV0 = arr_u8(net.rowV0)
@@ -1196,13 +1195,16 @@ class CppEngine:
         self._net_version = -1
         self._u_bytes = None
         self._timing_sig = None
-        self._timing_fast = None
         self._trig_sig = None
-        self._trig_fast = None
         self._run_opts_sig = None
         self._cache_opts_sig = None
         self._sym_sig = None
+        self._extras_sig = None
+        self._gen_sig = None        # (network version, id of the group), the group itself kept in _gen_keep
+        self._gen_keep = None
         self._desc_keep = None
+        self._stats_last = None     # the counters already added to sim.stats
+        self._lcp_last = None
         self.sync(sim)
 
     def __del__(self):
@@ -1230,9 +1232,7 @@ class CppEngine:
                 self._net_version = root_engine._net_version
                 self._u_bytes = root_engine._u_bytes
                 self._timing_sig = root_engine._timing_sig
-                self._timing_fast = root_engine._timing_fast
                 self._trig_sig = root_engine._trig_sig
-                self._trig_fast = root_engine._trig_fast
                 self._run_opts_sig = root_engine._run_opts_sig
                 self._cache_opts_sig = root_engine._cache_opts_sig
                 self._sym_sig = root_engine._sym_sig
@@ -1300,7 +1300,6 @@ class CppEngine:
             _set_mode_blocks(lib, new_h, net)
             if net.discrete is not None:
                 ints, reals = net.discrete.pack()
-                self._disc_keep = (ints, reals)
                 rc = lib.pwl_engine_set_discrete(new_h, ints.ctypes.data_as(c_i32p), int(ints.size),
                                                  reals.ctypes.data_as(c_dptr) if reals.size else c_dptr(),
                                                  int(reals.size))
@@ -1338,7 +1337,7 @@ class CppEngine:
         # 2b. generators of the time-varying sources (laws, holds): re-uploaded when their group changes
         grp = sim._source_group()
         g_sig = (self._net_version, id(grp))
-        if g_sig != getattr(self, '_gen_sig', None):
+        if g_sig != self._gen_sig:
             _upload_generators(lib, self.handle, grp)
             self._gen_sig = g_sig
             self._gen_keep = grp
@@ -1423,7 +1422,7 @@ class CppEngine:
         # 7. Output extras (options.py switches -> bit flags)
         ex = sim.options.extras()
         fl = (1 if ex['exact_peaks'] else 0) | (2 if ex['refine_moments'] else 0) | (4 if ex['refine_samples'] else 0)
-        if fl != getattr(self, '_extras_sig', None):
+        if fl != self._extras_sig:
             lib.pwl_engine_set_extras(self.handle, fl)
             self._extras_sig = fl
 
@@ -1489,9 +1488,8 @@ class CppEngine:
         cur = self._read_stats()
         if cur is None:
             return
-        last = getattr(self, '_stats_last', None)
         i9, f5 = cur
-        li, lf = last if last is not None else (np.zeros(9, dtype=np.int64), np.zeros(5, dtype=np.float64))
+        li, lf = self._stats_last
         st = sim.instrument.stats
         for j, k in enumerate(self._STAT_COUNTS):
             st[k] = int(st.get(k, 0)) + int(i9[j] - li[j])
@@ -1502,8 +1500,6 @@ class CppEngine:
         # counters of the instantaneous solver (sim.stats['lcp'], as on the Python path)
         from .lcp import InstantStats
         l8 = self._read_lcp()
-        ll = getattr(self, '_lcp_last', None)
-        ll = np.zeros(9, dtype=np.int64) if ll is None else ll
         lcp = st.get('lcp')
         if not isinstance(lcp, InstantStats):
             lcp = st['lcp'] = InstantStats()
@@ -1511,7 +1507,7 @@ class CppEngine:
             if k == 'max_level':
                 lcp[k] = max(int(lcp[k]), int(l8[j]))
             else:
-                lcp[k] = int(lcp[k]) + int(l8[j] - ll[j])
+                lcp[k] = int(lcp[k]) + int(l8[j] - self._lcp_last[j])
         self._lcp_last = l8
         # the run scales of this C++ run become the simulator's (the Python engine tracks them across runs)
         self.sync_scales(sim)
