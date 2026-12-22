@@ -301,18 +301,51 @@ def test_gyrator():
 
 # ------------------------------------------------------------------------------------------------ registry
 
+# a value of every required parameter of every kind
+SAMPLE = {"bf": 50, "bf1": 20, "bf2": 30, "vbe": .7, "vbc": .5, "vz": 5, "vbr": 6, "ron": .1, "vth": 2,
+          "roff": 1e9, "led_vf": 1.2, "ctr": .5, "gain": 1e3, "vol": 0, "voh": 5, "rout": 10, "vref": 2.5,
+          "gm": 5, "v_min": 2, "g": 1e-3, "vf": 1.8, "r_coil": 100, "l_coil": 1, "i_pick": .06,
+          "i_drop": .02, "ilatch": 1e-3, "v1": -1, "i1": -1, "v2": 1, "i2": 1, "x1": -1, "y1": -1, "x2": 1, "y2": 1,
+          "lo": -1, "hi": 1, "rise": 1, "fall": 1, "f1": -1, "f2": 1, "vp": -2, "idss": 1}
+
+
+def _required(dev):
+    return {p.name: SAMPLE[p.name] for p in dev.params if p.default is REQUIRED}
+
+
+# source voltages behind the pins [V], by pin position: a comparator that starts with its initial (low) output, a
+# shunt regulator above its reference
+BIAS = (3., .5, 1.2, -.7, 2.)
+BIAS_OF = {"comparator": (.5, 3., 1.2, -.7), "tl431": (6., 0., 3.)}
+
+
+def test_every_kind_through_add_device():
+    """Every registered kind: add_device and the netlist X card give the same pin voltages, each pin driven by a
+    source behind 100 Ohm and each gate pin held high."""
+    deviations = []
+    for name, dev in DEVICES.items():
+        cards = [f"V{k} s{k} 0 {bias}\nR{k} s{k} {pin}{k} 100"
+                 for k, (pin, bias) in enumerate(zip(dev.pins, BIAS_OF.get(name, BIAS))) if pin not in dev.signals]
+        nodes = [pin if pin in dev.signals else f"{pin}{k}" for k, pin in enumerate(dev.pins)]
+        given = " ".join(f"{key}={value}" for key, value in _required(dev).items())
+        cards.append(f"X1 {' '.join(nodes)} {name} {given}")
+        cards += [f".pwl_gates {pin} 1" for pin in dev.signals]
+        probes = [f"v({node})" for pin, node in zip(dev.pins, nodes) if pin not in dev.signals]
+        got = values("\n".join(cards), probes, 1e-3)
+        ref = np.array(got["netlist", "cpp"])
+        deviations.append(finite_max(float(np.max(np.abs(np.array(v) - ref))) for v in got.values())
+                          / float(np.max(np.abs(ref))))
+    return worst(*deviations)
+
+
 def test_registry_contract():
     """Every device: documented parameters with units, a card form that parses for its required parameters, an
     ideal-diode count; unknown and missing parameters are refused; a refused build leaves the circuit unchanged."""
-    sample = {"bf": 50, "bf1": 20, "bf2": 30, "vbe": .7, "vbc": .5, "vz": 5, "vbr": 6, "ron": .1, "vth": 2,
-              "roff": 1e9, "led_vf": 1.2, "ctr": .5, "gain": 1e3, "vol": 0, "voh": 5, "rout": 10, "vref": 2.5,
-              "gm": 5, "v_min": 2, "g": 1e-3, "vf": 1.8, "r_coil": 100, "l_coil": 1, "i_pick": .06,
-              "i_drop": .02, "ilatch": 1e-3, "v1": -1, "i1": -1, "v2": 1, "i2": 1, "x1": -1, "y1": -1, "x2": 1, "y2": 1, "lo": -1, "hi": 1, "rise": 1, "fall": 1, "f1": -1, "f2": 1, "vp": -2, "idss": 1}
     count = 0
     for name, dev in DEVICES.items():
         assert dev.summary and dev.limits and set(dev.writers) == {"ngspice", "simplis", "plecs"}, name
         assert all(p.unit and p.doc for p in dev.params), name
-        given = {p.name: sample[p.name] for p in dev.params if p.default is REQUIRED}
+        given = _required(dev)
         N.parse(subcircuit_text(name, given))
         assert 0 <= diode_count(name, **given) <= 6, name
         count += 1

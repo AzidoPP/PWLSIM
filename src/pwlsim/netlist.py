@@ -441,6 +441,14 @@ class Circuit(DiscreteElements, SegmentElements):
         return self.version, self.elements, MappingProxyType(self._byname)
 
 
+# the methods of Circuit that add elements: what a builder that collects calls before applying them has to offer
+ELEMENT_METHODS = (
+    'R', 'C', 'CQ', 'L', 'K', 'XF', 'V', 'I', 'E', 'G', 'H', 'F', 'SW', 'D', 'mosfet', 'Carrier',
+    'LTI', 'TF', 'Integrator', 'RateLimiter', 'PWLMap', 'Limiter', 'PWLR', 'LQ',
+    'Clock', 'DiscreteLTI', 'DiscreteTF', 'ZOH', 'UnitDelay', 'FIR', 'MovingAverage', 'Quantizer', 'ADC', 'Reset',
+    'DiscretePID', 'Logic', 'FlipFlop', 'Latch', 'Counter', 'OneShot', 'DeadTime', 'Comparator', 'LogicSource')
+
+
 # =============================================================================================
 # gate schedules: {gate_name: [(t_on, t_off), ...]} -- the gate is high for t_on <= t < t_off,
 # read modulo the period T (t_off may exceed T: wrap-around), or {gate_name: 0/1} (constant)
