@@ -6,8 +6,7 @@ The per-query form (PWLSIM_CANONICAL_PEAKS=per-query) rebuilds every configurati
 powers) inside each peak() / state query. The shared form uses the live tables when they are the canonical ones
 by construction, else a fresh basis kept with the Result. Required: peaks and states that agree within
 bars.TOOL_RESOLUTION of their scale (tests/support/bars.py) between the two forms and across cache histories (fresh,
-extended power tables, cleared cache, tiny cache budget with evictions, lazy power prefix, pickle round trip), the
-live tables really reused (no fresh exponential while they
+extended power tables, cleared cache, tiny cache budget with evictions, pickle round trip), the live tables really reused (no fresh exponential while they
 are resident), the per-Result store filled once per configuration and pickled empty.
 """
 import os
@@ -17,7 +16,7 @@ from pathlib import Path
 
 for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
     os.environ[key] = '1'
-for key in ('PWLX_NATIVE', 'PWLSIM_STORAGE', 'PWLSIM_CANONICAL_PEAKS'):
+for key in ('PWLX_NATIVE', 'PWLSIM_CANONICAL_PEAKS'):
     os.environ.pop(key, None)
 
 import numpy as np  # noqa: E402
@@ -40,17 +39,14 @@ def counted_expm(*args, **kwargs):
 R.expm_e = counted_expm
 
 
-def solve(mode, lazy=False, cache_mb=None):
+def solve(mode, cache_mb=None):
     os.environ['PWLSIM_CANONICAL_PEAKS'] = mode
-    if lazy:
-        os.environ['PWLSIM_STORAGE'] = 'lazy-powers'
     circuit, gates, t, _ = greinacher()
     PERIOD[0] = t
     # the Python backend: the checks count its exponentials and read its power tables
     sim = P.Simulator(circuit, t, gates, chunk=8, steps=80, cache_mb=cache_mb, backend='python')
     result = sim.transient(t, nsamp=44)
     os.environ.pop('PWLSIM_CANONICAL_PEAKS', None)
-    os.environ.pop('PWLSIM_STORAGE', None)
     return sim, result
 
 
@@ -99,8 +95,8 @@ def main():
 
     for a in internals.configurations(sim):    # history: oscillation-limited extension of every power table
         if a.dyn is not None:
-            internals.extend_power_table(sim, a, 3 * a.dyn.power_width())
-    assert any(a.dyn is not None and a.dyn.power_width() > 8 for a in internals.configurations(sim))
+            internals.power_table(a, 3 * a.dyn.width)
+    assert any(a.dyn is not None and a.dyn.width > 8 for a in internals.configurations(sim))
     checks += compare('extended tables', observe(res), reference)
 
     sim.clear_cache()                          # history: retained record, no live tables
@@ -128,14 +124,6 @@ def main():
 
     _, small = solve('1', cache_mb=0.025)      # history: evictions during the run
     checks += compare('tiny cache budget', observe(small), reference)
-
-    lsim, lres = solve('1', lazy=True)         # lazy power prefix as the live tables
-    CALLS['expm'] = 0
-    checks += compare('lazy powers', observe(lres), reference)
-    lresident = {p.aid for p in lres.pieces if internals.record_configurations(lres)[p.aid].dyn is not None}
-    assert CALLS['expm'] == len({p.aid for p in lres.pieces} - lresident), ('lazy live tables', CALLS)
-    lsim.clear_cache()
-    checks += compare('lazy powers, cleared', observe(lres), reference) + 1
 
     _, off = solve('0')                        # option off: no frozen inputs, no store
     assert getattr(off.pieces, 'peak_inputs', None) is None

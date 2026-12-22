@@ -45,21 +45,19 @@ def version_identities():
 def run():
     version_identities()
     saved = {name: os.environ.get(name) for name in (
-        "PWLSIM_STORAGE", "PWLSIM_CANONICAL_PEAKS",
-        "PWLSIM_BLOCKS", "PWLSIM_TEST_USER_SWITCH",
+        "PWLSIM_CANONICAL_PEAKS", "PWLSIM_BLOCKS", "PWLSIM_TEST_USER_SWITCH",
     )}
     try:
         options = SimpleNamespace(
-            lazy_powers=False, canonical_peaks=False,
-            block_dynamics=False, track_gate_edits=False,
+            canonical_peaks=False, block_dynamics=False, track_gate_edits=False,
         )
         pure = execution_stamp(options=options, backend='python')
         compiled = execution_stamp(options=options, backend='cpp')
         assert pure != compiled and '"core"' in compiled and '"core"' not in pure
-        options.lazy_powers = True
-        lazy = execution_stamp(options=options, backend='python')
-        assert pure != lazy
-        assert lazy == execution_stamp(options=options, backend='python')
+        options.canonical_peaks = True
+        canonical = execution_stamp(options=options, backend='python')
+        assert pure != canonical
+        assert canonical == execution_stamp(options=options, backend='python')
         for name in saved:
             os.environ.pop(name, None)
         script = "from pwlsim.provenance import execution_stamp; print(execution_stamp())"
@@ -78,7 +76,7 @@ def run():
         assert _options(execution_stamp(options=options, backend='python'))['user_switch'] == '1'
         options.user_switch = True
         assert _options(execution_stamp(options=options, backend='python'))['user_switch'] == 'on'
-        for name, environment in (('user_switch', 'OTHER_VARIABLE'), ('lazy_powers', 'OTHER_VARIABLE')):
+        for name, environment in (('user_switch', 'OTHER_VARIABLE'), ('canonical_peaks', 'OTHER_VARIABLE')):
             try:
                 register_stamp_switch(name, environment)
             except ValueError:

@@ -74,13 +74,12 @@ class StateScales:
 
 
 class IntervalOperations:
-    __slots__ = ('bisection_levels', 'powers', 'chunk_limit', 'bands', 'violations', 'observe_current',
+    __slots__ = ('bisection_levels', 'chunk_limit', 'bands', 'violations', 'observe_current',
                  'knees', 'interior_maximum', 'bisect')
 
-    def __init__(self, bisection_levels, powers, chunk_limit, bands, violations, observe_current, knees,
+    def __init__(self, bisection_levels, chunk_limit, bands, violations, observe_current, knees,
                  interior_maximum, bisect):
         self.bisection_levels = bisection_levels
-        self.powers = powers
         self.chunk_limit = chunk_limit
         self.bands = bands
         self.violations = violations
@@ -1331,9 +1330,9 @@ def advance_event_free(d, options, scales, n, grid, track, Jz, z_a, zero, step_g
     kdone = 0
     while kdone < K:
         kc = min(options.chunk, K - kdone)
-        Pk = d.standard_powers(kc)
+        Pk = d.powers(kc)
         if grid is not None or track:
-            inc = Pk[:kc] @ zk
+            inc = Pk @ zk
             Z = zk + inc
             if grid is not None:
                 grid.append(Z)
@@ -1430,8 +1429,8 @@ def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, 
     d_prev = None
     while ev is None and kdone < K:
         kc = min(kc_lim, K - kdone)
-        Pk = d.standard_powers(kc) if kc <= d.power_width() else ops.powers(d, kc, a)
-        inc = Pk[:kc] @ zk
+        Pk = d.powers(kc)
+        inc = Pk @ zk
         Z = zk + inc
         G = Z @ CevT
         TOL = event_tolerance(np.abs(Z) @ CabsT, tolc, evcap)

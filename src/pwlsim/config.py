@@ -180,10 +180,6 @@ def _nbytes_slots(o, names):
     """bytes of the numpy arrays held in the slots 'names' of o (memory accounting of the caches)"""
     nb = 0
     for k in names:
-        if k == 'P' and isinstance(o, _LazyDyn):
-            # charged at the logical width, as the eager table, so the eviction order is the eager table's
-            nb += o.prefix_table.logical_bytes()
-            continue
         x = getattr(o, k, None)
         if isinstance(x, np.ndarray):
             nb += x.nbytes
@@ -351,21 +347,34 @@ class _Dyn(object):
     # output rows and pair tables from the exact stamps (precise.PreciseFlow: the precise flow's, or those of binary64
     # stepping on tables from the exact stamps), None where the tables come from the binary64 generator; error:
     # relative error per base step of the propagated state in the arithmetic used; built_for: the settings it was built
-    # under (ConfigurationCache.dyn_settings)
-    __slots__ = ('h', 'L', 'E', 'P', 'psi1', 'normM', 'Erev', 'rho', 'precise', 'physical', 'error',
-                 'built_for', 'strides')
+    # under (ConfigurationCache.dyn_settings); P: the chunk powers built so far, rows 0 .. filled - 1 (powers); width: the
+    # longest chunk of standard steps taken at once; charge(self, bytes): told by how much P grows (the cache's account)
+    __slots__ = ('h', 'L', 'E', 'P', 'filled', 'width', 'charge', 'psi1', 'normM', 'Erev', 'rho', 'precise', 'physical',
+                 'error', 'built_for', 'strides')
 
     def __init__(self):
         self.precise = self.physical = self.psi1 = None
         self.strides = {}                   # {j: the grid of 2^j base steps} (ConfigurationCache.stride)
 
-    def standard_powers(self, n):
-        """Ordered powers P[k] = Phi^(k+1) - I with at least n initialized rows (the eager table)."""
-        return self.P
+    def start_powers(self, width, charge=None):
+        self.P = self.E[:1].copy()
+        self.filled, self.width, self.charge = 1, width, charge
 
-    def power_width(self):
-        """Logical width of the power table: it sets the chunk grouping of state reconstruction."""
-        return self.P.shape[0]
+    def powers(self, n):
+        """The chunk powers P[k] = Phi^(k+1) - I of the standard step, k < n, each built from its predecessor when a chunk
+        first needs it (C++ Dyn::get_powers); a chunk beyond the width widens it."""
+        if n > self.width:
+            self.width = max(n, 2 * self.width)
+        if n > self.filled:
+            if n > len(self.P):
+                rows = np.empty((min(self.width, max(n, 2 * len(self.P))),) + self.P.shape[1:])
+                rows[:self.filled] = self.P[:self.filled]
+                if self.charge is not None:
+                    self.charge(self, rows.nbytes - self.P.nbytes)
+                self.P = rows
+            fill_chunk_powers(self.P[:n], self.E[0], self.filled)
+            self.filled = n
+        return self.P[:n]
 
     def dyadic_steps(self):
         return self.h, self.E, self.L
@@ -410,87 +419,6 @@ class ConfigurationView(object):
         if self.cons_x is None:
             return identity, np.zeros((state_count, self.M.shape[1] - state_count))
         return identity - self.cons_P @ self.cons_x, -self.cons_P @ self.cons_u
-
-
-class PowerPrefix(object):
-    """Ordered standard-step powers filled on demand (option PWLSIM_STORAGE=lazy-powers).
-
-    width is the logical width of the eager table (chunk, widened like it): it decides the reconstruction
-    grouping and the eviction charge. rows is the allocated buffer, rows[:used] the initialized prefix. A
-    missing suffix is filled by the same recurrence and the same fill routine as the eager table, row by row
-    from its predecessor, so every initialized row holds the eager table's bytes."""
-    __slots__ = ('step', 'width', 'rows', 'used', 'view', 'counters')
-
-    def __init__(self, step, width, counters):
-        self.step = step
-        self.width = width
-        self.counters = counters
-        self.rows = step[None].copy()
-        self.used = 1
-        self.view = self.rows[:1]
-
-    def prefix(self, n):
-        """The initialized rows, at least min(n, width) of them (a view; stable until the prefix grows)."""
-        n = min(n, self.width)
-        if n > self.used:
-            if n > len(self.rows):
-                capacity = min(self.width, max(n, 2 * len(self.rows)))
-                rows = np.empty((capacity,) + self.step.shape, dtype=self.step.dtype)
-                rows[:self.used] = self.rows[:self.used]
-                self.rows = rows
-            fill_chunk_powers(self.rows[:n], self.step, self.used)
-            self.counters['powers_filled'] = self.counters.get('powers_filled', 0) + n - self.used
-            self.used = n
-            self.view = self.rows[:n]
-        return self.view
-
-    def widen(self, kc):
-        """Widen the logical width exactly as the eager table grows (max(kc, 2 width))."""
-        if kc > self.width:
-            self.width = max(kc, 2 * self.width)
-            return True
-        return False
-
-    def logical_bytes(self):
-        return self.width * self.step.nbytes
-
-    def allocated_bytes(self):
-        return self.rows.nbytes
-
-    def __getstate__(self):
-        # A pickled table is complete.
-        self.prefix(self.width)
-        return dict(step=self.step, width=self.width, rows=self.rows, used=self.used,
-                    counters=self.counters)
-
-    def __setstate__(self, state):
-        for name, value in state.items():
-            setattr(self, name, value)
-        self.view = self.rows[:self.used]
-
-
-class _LazyDyn(_Dyn):
-    """Configuration dynamics whose power table is a PowerPrefix."""
-    __slots__ = ('prefix_table',)
-
-    @property
-    def P(self):
-        # Outside readers of dyn.P see the complete table of the logical width, as with the eager table.
-        return self.prefix_table.prefix(self.prefix_table.width)
-
-    def standard_powers(self, n):
-        return self.prefix_table.prefix(n)
-
-    def power_width(self):
-        return self.prefix_table.width
-
-    def __getstate__(self):
-        names = [k for k in _Dyn.__slots__ + _LazyDyn.__slots__ if k != 'P']
-        return {k: getattr(self, k) for k in names if hasattr(self, k)}
-
-    def __setstate__(self, state):
-        for name, value in state.items():
-            setattr(self, name, value)
 
 
 # =============================================================================================
@@ -577,7 +505,6 @@ class ConfigurationCache:
         self.propagation_parameters = options.propagation_parameters
         self.now = instrumentation.now
         self.counter_values = instrumentation.counter_values
-        self.lazy_power_rows = options.lazy_power_rows
         self.block_partitions = options.block_partitions
         self.arithmetic_setting = options.arithmetic_setting
 
@@ -649,10 +576,6 @@ class ConfigurationCache:
         entries = dict.fromkeys(_DYN_ARRAYS, 0)
         for a, _ in self.active.values():
             for name in sizes:
-                if name == 'P' and isinstance(a.dyn, _LazyDyn):
-                    sizes[name] += a.dyn.prefix_table.allocated_bytes()      # resident, not logical
-                    entries[name] += 1
-                    continue
                 arr = getattr(a.dyn, name, None)
                 if arr is not None:
                     sizes[name] += arr.nbytes
@@ -712,10 +635,10 @@ class ConfigurationCache:
             self.alg_bytes += nbytes
 
     def charge_propagator(self, a, d, nbytes):
-        """Bytes built later for propagator d of configuration a (the precise flow's projected tables, readers and
-        powers): counted in its LRU entry while d is a's cached propagator."""
+        """Bytes built later for propagator d of configuration a or for one of its coarser grids (chunk powers; the
+        precise flow's projected tables, readers and powers): counted in the LRU entry of a's cached propagator."""
         entry = self.active.get(id(a))
-        if a.dyn is d and entry is not None and entry[0] is a:
+        if entry is not None and entry[0] is a and a.dyn is not None and (d is a.dyn or d in a.dyn.strides.values()):
             entry[1] += nbytes
             self.active_bytes += nbytes
 
@@ -783,8 +706,7 @@ class ConfigurationCache:
             return d
         now = self.now
         t0 = now()
-        lazy = self.lazy_power_rows()
-        d = _LazyDyn() if lazy else _Dyn()
+        d = _Dyn()
         n = self.network.n
         h_base, n_osc, levels, chunk = self.propagation_parameters()
         stats = self.counter_values()
@@ -800,14 +722,7 @@ class ConfigurationCache:
         # d.error: relative error per base step of the propagated state, the rounding of a binary64 state included
         d.error = MACHINE_EPSILON + table_error
         d.Erev = d.E[:0:-1].copy()              # levels L, L-1, ..., 1
-        E0 = d.E[0]
-        if lazy:
-            d.prefix_table = PowerPrefix(E0, chunk, self.counters)
-        else:
-            P = np.empty((chunk,) + M.shape)
-            P[0] = E0
-            self.fill_powers(P, E0, 1, a)
-            d.P = P
+        d.start_powers(chunk, functools.partial(self.charge_propagator, a))
         a.dyn = d
         if a.n_dyn_built:
             self.counters['dyn_rebuilt'] += 1
@@ -1076,7 +991,7 @@ class ConfigurationCache:
         s = d0.strides.get(j)
         if s is not None:
             return s
-        s = _LazyDyn()
+        s = _Dyn()
         s.h = math.ldexp(d0.h, j)
         s.L = d0.L + j
         s.normM, s.rho = d0.normM, d0.rho
@@ -1090,40 +1005,10 @@ class ConfigurationCache:
             E[level] = project_propagator(2.0 * f + f @ f, manifold, 1.0)
         s.E = E
         s.Erev = E[:0:-1].copy()
-        # its powers on demand (most intervals on a coarse grid are short)
-        s.prefix_table = PowerPrefix(E[0], self.propagation_parameters()[3], self.counters)
+        s.start_powers(self.propagation_parameters()[3], functools.partial(self.charge_propagator, a))
         d0.strides[j] = s
         self.account(a, d0)
         return s
-
-    def powers(self, d, kc, a=None):
-        """powers P[k] = Phi^(k+1) - I of the standard step, extended on demand beyond the
-        default chunk (configurations whose step is limited by a fast oscillatory mode)"""
-        if isinstance(d, _LazyDyn):
-            table = d.prefix_table
-            if table.widen(kc) and a is not None:
-                self.account(a, d)
-            return table.prefix(kc)
-        P = d.P
-        if kc <= P.shape[0]:
-            return P
-        m = P.shape[0]
-        new = np.empty((max(kc, 2 * m),) + P.shape[1:])
-        new[:m] = P
-        self.fill_powers(new, d.E[0], m, a)
-        d.P = new
-        if a is not None:
-            self.account(a, d)
-        return new
-
-    def fill_powers(self, powers, step, start, a):
-        """Ordered powers from row start on: the engine's fill, or group by group of a.M's partition (PWLSIM_BLOCKS=1;
-        an extension without its configuration and the lazy prefix use the engine's fill)."""
-        if a is not None and self.block_partitions() and a.cons_x is None:
-            # (a projected step does not keep M's partition: dense fill)
-            block_powers(powers, step, start, a.M, fill_chunk_powers)
-        else:
-            fill_chunk_powers(powers, step, start)
 
     @staticmethod
     def chunk_limit(d, h_base, chunk, chunk_max):

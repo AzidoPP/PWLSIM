@@ -139,7 +139,6 @@ class Simulator:
     # in the CRT heap (a 1.5 GB process limit was reached); with 192 MB the same ladder peaks at 1.40 GB.
     cpp_cache_mb = float(os.environ.get('PWLSIM_CPP_CACHE_MB', 192))
     track_gate_edits = False
-    lazy_powers = False         # PWLSIM_STORAGE=lazy-powers: power tables filled on demand (same bytes)
     canonical_peaks = False     # PWLSIM_CANONICAL_PEAKS=1: state reconstruction independent of cache history
                                 # ('per-query': a fresh basis per peak()/state query)
     block_dynamics = False      # PWLSIM_BLOCKS=1: exponentials / powers by independent and triangular blocks
@@ -187,8 +186,6 @@ class Simulator:
             self.stamp_hook = stamp_hook
         if os.environ.get('PWLSIM_TRACK_GATE_EDITS') == '1':
             self.track_gate_edits = True
-        if os.environ.get('PWLSIM_STORAGE') == 'lazy-powers':
-            self.lazy_powers = True
         canonical = os.environ.get('PWLSIM_CANONICAL_PEAKS')
         if canonical == '1':
             self.canonical_peaks = True
@@ -391,9 +388,6 @@ class Simulator:
 
     def _dyn(self, a):
         return self._cache.propagate(a)
-
-    def _chunk_P(self, d, kc, a=None):
-        return self._cache.powers(d, kc, a)
 
     def _chunk_limit(self, d):
         return self._cache.chunk_limit(d, self.h_base, self.chunk, self.chunk_max)
@@ -735,7 +729,7 @@ class Simulator:
 
     def _interval(self, a, d, t_a, z_a, t_b, Jz, rec, suppress=None, base=None):
         rec = self._bind_recorder(rec)
-        ops = IntervalOperations(self._Lb, self._chunk_P, self._chunk_limit, self._cons_bands,
+        ops = IntervalOperations(self._Lb, self._chunk_limit, self._cons_bands,
                     self._violations, self._dtrack, self._ev_cap, self._hump, self._bisect)
         return propagate_interval(self.net.n, self.options, self.scales, self.interval_state,
             self.instrument.stats, ops, a, d, t_a, z_a, t_b, Jz, rec, suppress, base)

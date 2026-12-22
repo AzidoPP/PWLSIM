@@ -131,7 +131,6 @@ class PwlNetDesc(ctypes.Structure):
         ('cache_mb', ctypes.c_double),
         ('alg_mb', ctypes.c_double),
         ('use_blocks', ctypes.c_int32),
-        ('lazy_powers', ctypes.c_int32),
     ]
 
 
@@ -376,7 +375,7 @@ def _bind_signatures(lib) -> None:
     lib.pwl_engine_update_cache_options.argtypes = [
         c_voidp, ctypes.c_int32, ctypes.c_double, ctypes.c_double,
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
-        ctypes.c_double, ctypes.c_double, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_double, ctypes.c_double, ctypes.c_int32,
     ]
     lib.pwl_engine_update_cache_options.restype = ctypes.c_int32
     lib.pwl_engine_get_stats.argtypes = [c_voidp, c_i64p, c_dptr]

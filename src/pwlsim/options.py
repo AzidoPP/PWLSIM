@@ -105,9 +105,6 @@ class SolverOptions:
     def reduction_policy(self):
         return self.reduce
 
-    def lazy_power_rows(self):
-        return self.lazy_powers
-
     def block_partitions(self):
         return self.block_dynamics
 
@@ -149,7 +146,6 @@ class SolverOptions:
         self.overrides['steady_start'] = value
 
     n_settle = override('n_settle')
-    lazy_powers = override('lazy_powers')
     canonical_peaks = override('canonical_peaks')
     track_gate_edits = override('track_gate_edits')
     block_dynamics = override('block_dynamics')

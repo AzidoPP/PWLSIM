@@ -41,7 +41,6 @@ struct CacheOptions {
     double cache_mb = 256.0;
     double alg_mb = 128.0;
     bool use_blocks = true;
-    bool lazy_powers = false;
     int32_t precision = PRECISION_UNSET;
 };
 
@@ -134,7 +133,7 @@ struct Dyn {
 
     size_t static_nbytes = 0;
 
-    // Lazy power prefix table and first integrals
+    // chunk powers and first integrals, built on demand
     mutable std::mutex p_mtx;
     mutable std::shared_ptr<const PowerBlock> p_blk;
     mutable int32_t power_width = 0;

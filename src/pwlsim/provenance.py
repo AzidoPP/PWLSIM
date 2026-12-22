@@ -53,7 +53,6 @@ _SWITCHES = [
     ('creep_k', 'PWLSIM_CREEP_K', '20'),
     ('creep_ntarget', 'PWLSIM_CREEP_NTARGET', '5'),
     ('check_d1c', 'PWLSIM_CHECK_D1C', '0'),
-    ('lazy_powers', 'PWLSIM_STORAGE', 'off'),
     ('canonical_peaks', 'PWLSIM_CANONICAL_PEAKS', 'off'),
     ('block_dynamics', 'PWLSIM_BLOCKS', 'off'),
     ('track_gate_edits', 'PWLSIM_TRACK_GATE_EDITS', 'off'),
@@ -107,9 +106,7 @@ def execution_stamp(simulator=None, options=None, backend=None, extras=None):
     values = {}
     for name, environment, default in _SWITCHES:
         value = _value(simulator, options, name, environment, default)
-        if environment == 'PWLSIM_STORAGE':
-            value = bool(value is True or value == 'lazy-powers')
-        elif value is True:
+        if value is True:
             value = 'on'
         elif value is False or value is None:
             value = 'off' if default == 'off' else default

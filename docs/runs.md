@@ -155,7 +155,7 @@ Settings assignable between calls (`sim.name = value`):
 | `steady_start`, `n_settle` | `'direct'`, 25 | start mode of `route='newton'` (`'direct'` or `'settled'`); periods of the settling phase |
 | `rec_steps_max` | 20000 | a recorded interval is split after this many standard steps (`0` = never) |
 | `exact_peaks`, `refine_moments`, `refine_samples` | `True` | output extras (`set_extras`) |
-| `lazy_powers`, `canonical_peaks`, `block_dynamics`, `track_gate_edits` | off | opt-in switches of `README.md` |
+| `canonical_peaks`, `block_dynamics`, `track_gate_edits` | off | opt-in switches of `README.md` |
 
 Methods:
 

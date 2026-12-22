@@ -98,9 +98,9 @@ def guard_knees(sim):
     return sim._ev_cap
 
 
-def extend_power_table(sim, configuration, width):
-    """build the power table of a cached configuration up to `width` steps"""
-    sim._chunk_P(configuration.dyn, width, configuration)
+def power_table(configuration, steps):
+    """the powers of the standard step of a cached configuration up to `steps` steps, built on demand"""
+    return configuration.dyn.powers(steps)
 
 
 def record_configurations(result):

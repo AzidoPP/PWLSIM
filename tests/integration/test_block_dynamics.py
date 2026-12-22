@@ -14,7 +14,7 @@ from pathlib import Path
 
 for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
     os.environ[key] = '1'
-for key in ('PWLX_NATIVE', 'PWLSIM_BLOCKS', 'PWLSIM_CANONICAL_PEAKS', 'PWLSIM_STORAGE'):
+for key in ('PWLX_NATIVE', 'PWLSIM_BLOCKS', 'PWLSIM_CANONICAL_PEAKS'):
     os.environ.pop(key, None)
 
 import numpy as np  # noqa: E402

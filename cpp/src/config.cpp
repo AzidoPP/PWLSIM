@@ -1576,7 +1576,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
 
     // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by
     // block, so the values do not depend on when they are built); most configurations of a diode chain are used for
-    // intervals of a few steps only.  CacheOptions::lazy_powers is kept for the interface.
+    // intervals of a few steps only.
 
     int32_t& bcnt = alg_dyn_builds_[alg->id];
     if (bcnt > 0) counters_.dyn_rebuilt.fetch_add(1, std::memory_order_relaxed);

@@ -1043,7 +1043,6 @@ PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle
         opts.cache_mb = desc->cache_mb;
         opts.alg_mb = desc->alg_mb;
         opts.use_blocks = (desc->use_blocks != 0);
-        opts.lazy_powers = (desc->lazy_powers != 0);
 
         auto eng = new PwlEngineHandle();
         eng->net = net;
@@ -1149,7 +1148,7 @@ int32_t pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json)
 int32_t pwl_engine_update_cache_options(
     PwlEngineHandle* eng, int32_t reduce, double h_base, double n_osc,
     int32_t levels, int32_t chunk, int32_t chunk_max,
-    double cache_mb, double alg_mb, int32_t use_blocks, int32_t lazy_powers) {
+    double cache_mb, double alg_mb, int32_t use_blocks) {
     return wrap_eng(eng, [&]() -> int32_t {
         pwlsim::CacheOptions opts;
         opts.reduce = (reduce != 0);
@@ -1161,7 +1160,6 @@ int32_t pwl_engine_update_cache_options(
         opts.cache_mb = cache_mb;
         opts.alg_mb = alg_mb;
         opts.use_blocks = (use_blocks != 0);
-        opts.lazy_powers = (lazy_powers != 0);
         eng->run_opts.reduce = opts.reduce;
         if (eng->cache) {
             opts.precision = eng->cache->options().precision;   // stated by pwl_engine_set_run_options

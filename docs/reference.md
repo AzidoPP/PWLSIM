@@ -201,7 +201,7 @@ Not listed: constants of result.py / result.cpp (extrema mesh, Fourier, refine t
 
 `PWLSIM_TRACK_GATE_EDITS=1` at simulator construction, or `sim.track_gate_edits = True`, enables in-place gate-edit tracking and exact restoration of omitted sweep inputs. Default off.
 
-`PWLSIM_STORAGE=lazy-powers` at simulator construction (or `sim.lazy_powers = True` before the first solve) fills each configuration's ordered standard-step power table only as far as a step actually needs it, with the eager table's recurrence, logical width and eviction charge; results are bitwise those of the eager table. `cache_stats()` then reports the resident bytes of the power tables and a `powers_filled` counter. Default off.
+The ordered powers of a configuration's standard step are filled as far as a chunk of steps first needs them, each from its predecessor, and charged to the cache as they grow.
 
 `PWLSIM_CANONICAL_PEAKS=1` at simulator construction (or `sim.canonical_peaks = True`) makes exact state queries (`Result.peak`, `Result._state_at`) independent of cache history: the recorder freezes each configuration's dynamics, step, level count and base chunk width, and a query rebuilds that basis instead of using the live, possibly extended or evicted, tables. Values can differ from the default path at round-off level (measured on a gate of fixed circuits: 71 of 25 553 quantities, at most 3.96e-11 absolute). Default off.
 

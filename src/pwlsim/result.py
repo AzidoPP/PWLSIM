@@ -18,7 +18,7 @@ from .errors import PWLError
 from .kernels import near_ideal_knee
 from .kernels import dyadic_bits, expm_e, project_propagator
 from .precise import PairArray
-from .config import ConfigurationView, _Dyn, fill_chunk_powers
+from .config import ConfigurationView, _Dyn
 
 
 def _extrema_mesh(duration, eigenvalues):
@@ -168,9 +168,8 @@ def canonical_basis(inputs, aid, memo):
         d = _Dyn()
         d.h, d.L = h, L
         d.E = inputs[aid][5] if len(inputs[aid]) > 5 else project_propagator(expm_e(M, h, levels=L), projection, 1.0)
-        d.P = np.empty((width,) + M.shape)
-        d.P[0] = d.E[0]
-        fill_chunk_powers(d.P, d.E[0], 1)
+        d.start_powers(width)
+        d.powers(width)
         if memo is not None:
             memo[key] = d
     return d
@@ -553,7 +552,7 @@ class Result(object):
         M, h, L, width = inputs[aid][:4]
         d = a.dyn
         if (d is not None and (len(inputs[aid]) <= 5 or d.E is inputs[aid][5])
-                and d.h == h and d.L == L and d.power_width() >= width
+                and d.h == h and d.L == L and d.width >= width
                 and not self.sim.options.block_dynamics and np.array_equal(a.M, M)):
             return d, width
         store = getattr(self, 'canonical_store', None)     # a slot: outside vars(result), pickled empty
@@ -578,7 +577,7 @@ class Result(object):
         if rem < 0:
             K -= 1
             rem += h
-        P = d.standard_powers(min(max(K, 1), nP))
+        P = d.powers(min(max(K, 1), nP))
         if memo is None:
             z = p.za.copy()
             while K > 0:
@@ -589,11 +588,9 @@ class Result(object):
                 z = z + d.E[l] @ z
             return z
         E = d.E
-        rk = (id(p), id(P), id(E))
-        node = memo.get(rk)
-        if node is None or node[2] is not P or node[3] is not E:
-            node = [p.za, {}, P, E]          # P, E held: the ids stay valid while the memo lives
-            memo[rk] = node
+        node = memo.get((id(p), id(d)))
+        if node is None:
+            node = memo[id(p), id(d)] = [p.za, {}, d]        # d held: its id stays valid while the memo lives
         z, kids = node[0], node[1]
         while K > 0:
             k = min(K, nP)
@@ -618,12 +615,12 @@ class Result(object):
         if inputs is not None:
             if getattr(self.pieces, 'peak_basis', True) == 'per-query':
                 d = canonical_basis(inputs, p.aid, memo)
-                return d, d.power_width()
+                return d, d.width
             return self._canonical_basis(inputs, a, p.aid)
         d = a.dyn
         if d is None:                       # dropped by the bounded cache: rebuild (identical)
             d = self.replay.rebuild(a)
-        return d, d.power_width()
+        return d, d.width
 
     def _turning_point(self, p, memo, z, cap, curvature, negative, work):
         """The turning point of an output's derivative in a cell [0, cap) of piece p (offsets from the cell's left
