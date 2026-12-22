@@ -74,9 +74,12 @@ def outcome(result):
 
 def refusal(error, names=()):
     """the discrete outcome of a refused problem: the error class and which of `names` (elements, gates, triggers of
-    the circuit) its message mentions"""
+    the circuit) its message mentions, as such or as the element of a state or output ('<name>.<suffix>')"""
     words = set(re.findall(r"[^\s,;:()\[\]{}'\"=]+", str(error)))
-    return dict(error=type(error).__name__, names=tuple(sorted(str(n) for n in names if str(n) in words)))
+
+    def mentioned(name):
+        return name in words or any(word.startswith(name + '.') for word in words)
+    return dict(error=type(error).__name__, names=tuple(sorted(str(n) for n in names if mentioned(str(n)))))
 
 
 def times_of(result):

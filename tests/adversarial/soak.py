@@ -34,10 +34,11 @@ from tests.support.outcomes import refusal
 
 P = H.P
 CAMPAIGNS = {'transient': (1000, 1000), 'ideal': (3000, 500), 'steady': (5000, 200)}
-# ideal seeds whose refusal names other elements on the two backends: one class and one verified reason, but the diode
-# verdicts at the rounding level of the projected state differ, and with them the configuration the message quotes
-# (one diode more on in one backend, at the same instant)
-REFUSAL_NAMES_DIFFER = {3171, 23356}
+# ideal seeds whose refusal names other elements on the two backends: one class and one verified reason at one instant,
+# but the quoted diode configurations differ (and with them, where a conducting diode adds a loop, the constraint
+# named).  Their conducting ideal diodes lie off the path of the capacitor impulse, so their impulse charge is zero up
+# to a rounding residue; the sign of the residue, which is each backend's own, decides which of them stays on
+REFUSAL_NAMES_DIFFER = {3171, 23356, 3367}
 
 
 def transient_case(seed):
