@@ -15,8 +15,7 @@ import numpy as np
 import pwlsim as P
 
 from ._common import (ACResult, AnalysisResult, DCResult, DCSweepResult,
-                      as_simulator, clone_circuit, element_setting,
-                      switch_gates, switch_states)
+                      as_simulator, restored, switch_gates, switch_states)
 
 
 def _is_deck(system):
@@ -105,7 +104,7 @@ def dc_operating_point(system, *, period=None, gates=None, branches=True,
         if isinstance(system, P.Simulator) and len(combinations) == 1 and (gates is None or assignment == sim.gates):
             candidate = sim
         else:
-            candidate = P.Simulator(clone_circuit(circuit), base_period, assignment, precision=sim.precision)
+            candidate = P.Simulator(circuit.copy(), base_period, assignment, precision=sim.precision)
         result = candidate.steady_state(nsamp=max(1, int(nsamp)), **solve_options)
         solutions.append(result)
         used_gates.append(dict(assignment))
@@ -129,10 +128,9 @@ def _set_parameter(circuit, parameter, value):
 
 def _sweep_direction(system, parameter, values, measures, direction, *, period, gates, precision, solve_options):
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
-    parameter_restore = element_setting(circuit[parameter])
     previous = None
     records, measured = [], {}
-    try:
+    with restored(circuit, [parameter]):
         for index in direction:
             point = float(values[index])
             _set_parameter(circuit, parameter, point)
@@ -149,8 +147,6 @@ def _sweep_direction(system, parameter, values, measures, direction, *, period, 
             for name, expression in dict(measures or {}).items():
                 value = expression(result) if callable(expression) else result.avg(expression)
                 measured.setdefault(name, []).append(float(value))
-    finally:
-        circuit.set(parameter, parameter_restore)
     return tuple(records), {name: np.asarray(values_, float) for name, values_ in measured.items()}
 
 
@@ -382,11 +378,10 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
         raise ValueError("time_fra amplitude must be finite and nonzero")
     if source_offset is None:
         source_offset = float(circuit[source].val)
-    baseline = element_setting(circuit[source])
     gains = np.empty(len(frequencies), complex)
     details = []
     state, continuation, t = initial, {}, 0.0
-    try:
+    with restored(circuit, [source]):
         for k, frequency in enumerate(frequencies):
             count = max(8, int(samples_per_cycle))
             cycle = 1.0 / frequency
@@ -459,8 +454,6 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
             gains[k] = Ysum / Usum
             details.append(dict(settle_cycles=n_done, measurement_cycles=windows * window,
                                 remaining=float(remaining / abs(history[-1])) if history[-1] else 0.))
-    finally:
-        circuit.set(source, baseline)
     return AnalysisResult(FRAResult(frequencies, gains, details), "time_fra",
                           metadata={"source": source, "output": output, "amplitude": amplitude})
 

@@ -1,4 +1,5 @@
 from types import MappingProxyType
+import copy
 import math
 import numpy as np
 import warnings
@@ -429,6 +430,11 @@ class Circuit(DiscreteElements, SegmentElements):
             else:
                 out['coss'] = self.CQ(name + '.coss', d, s, coss)
         return out
+
+    def copy(self):
+        """an independent Circuit with the same declarations: the elements with their values, initial values and
+        source laws, the blocks, carriers and the discrete layer.  A Circuit holds no Simulator, so none is copied"""
+        return copy.deepcopy(self)
 
     def summary(self):
         lines = []

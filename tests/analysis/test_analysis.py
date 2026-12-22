@@ -123,7 +123,89 @@ def test_static_analysis_domains():
     print("PASS static points, power reports, coherent FRA and measurement limits")
 
 
-TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore, test_static_analysis_domains]
+def test_circuit_copy():
+    """Circuit.copy declares the same circuit (values, laws, blocks, carriers, discrete layer) and shares nothing:
+    a static analysis of a Circuit with controlled sources, a block and a comparator matches the dc closed form, and
+    an edit of the original does not reach the copy"""
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import dc_operating_point
+
+    c = P.Circuit("copied")
+    c.V("Vin", "in", 0, 2.)
+    c.TF("f", "v(in)", [1.], [1e-3, 1.])                      # dc gain 1: f.y0 = 2
+    c.E("e", "x", 0, {"f.y0": 3.})                            # v(x) = 6
+    c.R("r", "x", "y", 1000.)
+    c.SW("s", "y", 0, 1., 1e9, "over")
+    c.Comparator("over", "v(in)", 1.)                         # v(in) = 2 > 1: s is on
+    c.SW("g", "x", "z", 1., 1e9, "free")
+    c.R("rz", "z", 0, 1000.)
+    c.F("F", 0, "q", "e", 2.)                                 # 2 i(e), i(e) the current into the + terminal of e
+    c.R("rq", "q", 0, 1000.)
+    both = dc_operating_point(c)
+    assert [g["free"] for g in both.gates] == [0, 1] and all("over" not in g for g in both.gates), both.gates
+    for gates, solution in zip(both.gates, both.solutions):
+        series = 1000. + (1. if gates["free"] else 1e9)
+        np.testing.assert_allclose([solution.value(p, "end") for p in ("v(y)", "v(z)", "v(q)")],
+                                   [6. / 1001., 6000. / series, -2000. * (6. / 1001. + 6. / series)], rtol=1e-12)
+
+    law = P.Sine(2., 1., offset=3.)
+    c.V("src", "a", 0, law)
+    c.Carrier("saw", P.Sawtooth(0., 1., 1.))
+    copied, text = c.copy(), c.summary()
+    assert copied.summary() == text and copied.title == "copied"
+    assert [len(copied.blocks), len(copied.carriers), len(copied.discrete)] == [1, 1, 1]
+    c.set("src", 0.)
+    c.set("r", 5.)
+    c.R("more", "a", 0, 1.)
+    assert copied["r"].val == 1000. and "more" not in copied
+    np.testing.assert_allclose(copied["src"].p["law"].value(.25), 5., rtol=1e-15)
+    print("PASS circuit copy: static analysis of controlled sources, block and comparator; independent copy")
+
+
+def test_studies_restore_what_they_change():
+    """a study leaves the caller's circuit as it found it, whatever it changes: a load resistor set by a perturbation,
+    the law of a source replaced by a restart from a snapshot or by a failed step"""
+    import os
+    import tempfile
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import Snapshot, periodic, restart_from_snapshot, transient_from_orbit
+    from pwlx.control.transient import transient_steps
+
+    c = P.Circuit()
+    c.V("v", "in", 0, 1.)
+    c.R("r", "in", "out", 1000.)
+    c.R("load", "out", 0, 1000.)
+    c.C("c", "out", 0, 1e-6)
+    orbit = periodic(c, period=1e-3, precision="required")
+    stepped = transient_from_orbit(orbit, 1e-2, changes={"load": 500.})
+    np.testing.assert_allclose(stepped.value("v(out)", "end"), 1. / 3., rtol=1e-11)
+    assert c["load"].val == 1000.
+
+    drive = P.Sine(2., 1., offset=3.)
+    d = P.Circuit()
+    d.V("src", "x", 0, drive)
+    d.R("series", "x", "out", 1.)
+    d.R("load", "out", 0, 1.)
+    sim = P.Simulator(d, 1., precision="required")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "snapshot")
+        Snapshot.from_result(sim.transient(.125)).save(path)
+        d.set("src", .5)
+        again = restart_from_snapshot(sim, path, .375)
+    np.testing.assert_allclose(again.value("v(out)", "end"), 1.5 + math.sin(.75 * math.pi), rtol=1e-12)
+    assert d["src"].val == .5 and "law" not in d["src"].p
+
+    d.set("src", drive)
+    with np.testing.assert_raises(P.PWLError):
+        transient_steps(sim, [(.1, {"src": 1.}), (.2, {"series": 0., "load": 0.})])
+    assert d["src"].p["law"] is drive and d["series"].val == 1. and d["load"].val == 1.
+    print("PASS studies restore load values and source laws")
+
+
+TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore, test_static_analysis_domains, test_circuit_copy,
+         test_studies_restore_what_they_change]
 
 
 def run_all():

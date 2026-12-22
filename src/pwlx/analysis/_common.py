@@ -8,8 +8,8 @@ waveforms.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-import copy
 import math
 from typing import Any, Iterable, Mapping
 
@@ -43,6 +43,21 @@ def element_setting(element):
     return element.p.get("law", element.val)
 
 
+@contextmanager
+def restored(circuit, names, *, only_on_error=False):
+    """set the elements `names` back to their present values (a source to its law) when the block ends, or only
+    when it raises"""
+    before = [(name, element_setting(circuit[name])) for name in names]
+    failed = True
+    try:
+        yield
+        failed = False
+    finally:
+        if failed or not only_on_error:
+            for name, value in before:
+                circuit.set(name, value)
+
+
 def source_settings(circuit):
     return {e.name: element_setting(e) for e in circuit.elements if e.kind in ("V", "I")}
 
@@ -52,11 +67,14 @@ def source_values(circuit):
 
 
 def switch_gates(circuit):
+    """the gates of the switches that the circuit's discrete layer does not drive"""
+    driven = {e.name for e in circuit.discrete if e.kind in ("CLK", "CMP")}
+    driven.update(bit for e in circuit.discrete if e.kind == "LOG" for bit in e.p["outs"])
     names = []
     for element in circuit.elements:
         if element.kind == "SW":
             gate = element.p.get("gate", element.name)
-            if gate not in names:
+            if gate not in names and gate not in driven:
                 names.append(gate)
     return tuple(names)
 
@@ -266,35 +284,6 @@ class ACResult:
 
     def impedance(self, source):
         return self.raw.zin(source)
-
-
-def clone_circuit(circuit):
-    """Clone a Circuit through its public element constructors."""
-    out = P.Circuit(circuit.title)
-    for e in circuit.elements:
-        if e.kind == "R":
-            out.R(e.name, e.n1, e.n2, e.val)
-        elif e.kind == "C":
-            out.C(e.name, e.n1, e.n2, e.val, v0=e.p.get("v0", 0.0))
-        elif e.kind == "CQ":
-            out.CQ(e.name, e.n1, e.n2, e.val, v0=e.p.get("v0", 0.0))
-        elif e.kind == "L":
-            out.L(e.name, e.n1, e.n2, e.val, i0=e.p.get("i0", 0.0))
-        elif e.kind == "K":
-            out.K(e.name, e.p["lnames"], e.val)
-        elif e.kind == "XF":
-            out.XF(e.name, e.val)
-        elif e.kind == "V":
-            out.V(e.name, e.n1, e.n2, e.val)
-        elif e.kind == "I":
-            out.I(e.name, e.n1, e.n2, e.val)
-        elif e.kind == "SW":
-            out.SW(e.name, e.n1, e.n2, e.p["ron"], e.p["roff"], e.p.get("gate"))
-        elif e.kind == "D":
-            out.D(e.name, e.n1, e.n2, e.p["vf"], e.p["ron"], e.p["roff"], e.p.get("tau"), e.p.get("q0", 0.0))
-        else:
-            raise TypeError(f"cannot clone unsupported element kind {e.kind}")
-    return out
 
 
 def initial_state_for(sim, initial):
