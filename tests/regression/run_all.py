@@ -19,6 +19,15 @@ HERE = Path(__file__).resolve().parent
 EACH = ('test_continuation_triggers', 'test_near_ideal', 'test_starts', 'test_triggers')
 
 
+def child(name, scratch):
+    """(arguments of python -B, environment changes) of one script with its temporary files in `scratch`"""
+    module = 'tests.regression.' + name
+    command = ['-m', 'tests.regression.run_each', module] if name in EACH else ['-m', module]
+    scratch = str(scratch)
+    return command, dict(MKL_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', PYTHONIOENCODING='utf-8',
+                         PWLSIM_TEST_CONTINUE='1', TMP=scratch, TEMP=scratch, TMPDIR=scratch, SIMPLIS_RUN_ROOT=scratch)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--engine', type=Path, help='source tree of the engine (default: the importable pwlsim)')
@@ -28,18 +37,15 @@ def main():
     out = TMP / 'regression'
     out.mkdir(parents=True, exist_ok=True)
     env = environment(args.engine)
-    env.update(MKL_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', PYTHONIOENCODING='utf-8',
-               PWLSIM_TEST_CONTINUE='1', TMP=str(out), TEMP=str(out), TMPDIR=str(out), SIMPLIS_RUN_ROOT=str(out))
     rows = []
     for name in names:
-        module = 'tests.regression.' + name
-        cmd = [sys.executable, '-B', '-m', 'tests.regression.run_each', module] if name in EACH else \
-            [sys.executable, '-B', '-m', module]
+        command, changes = child(name, out)
         log = out / (name + '.log')
         t0 = time.time()
         try:
             with open(log, 'w', encoding='utf-8') as f:
-                rc = subprocess.run(cmd, cwd=REPO, stdout=f, stderr=subprocess.STDOUT, env=env, timeout=3600).returncode
+                rc = subprocess.run([sys.executable, '-B', *command], cwd=REPO, stdout=f, stderr=subprocess.STDOUT,
+                                    env=dict(env, **changes), timeout=3600).returncode
         except subprocess.TimeoutExpired:
             rc = 'timeout'
         lines = [ln.strip() for ln in log.read_text(encoding='utf-8', errors='replace').splitlines() if ln.strip()]
