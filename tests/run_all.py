@@ -4,7 +4,7 @@
                                                tests/core, tests/tools with the bench gate
   python -B -m tests.run_all --tier merge      before a merge: stage, the integration suites and the regression scripts
                                                on both backends, the soak campaigns
-  --jobs N        suites at a time, and worker processes of the golden check (default: by the free cores and memory)
+  --jobs N        suites at a time, and worker processes of the golden check (default: all cores but four)
   --only PATTERN  suites whose name contains or matches PATTERN
   --tools         use ngspice, SIMPLIS and PLECS where they are installed, and run the three-way element baseline;
                   without it no suite finds a tool and each test that needs one prints SKIP
@@ -12,7 +12,7 @@
 
 The suites are found by name (tests/core/test_*.py, tests/tools/test_*.py, tests/regression/test_*.py) or in the table of
 tests/integration/run_all.py.  A suite that runs both backends itself runs once.  They start longest first by the times
-of the last run (local/gate_seconds.json), each only while the machine has the memory for it (tests/support/machine.py).
+of the last run (local/gate_seconds.json), each only while the machine has room for it (tests/support/machine.py).
 The full output of a suite is out/gate/<suite>.log; a failed one is printed with its last lines.  Exit code 1 on any
 failure."""
 import argparse
@@ -29,7 +29,7 @@ import time
 from tests.integration.run_all import SUITES
 from tests.regression.run_all import child as regression_child
 from tests.support.engine import environment
-from tests.support.machine import MIN_FREE_GB, default_jobs, end_tree, free_gb
+from tests.support.machine import MIN_FREE_GB, default_jobs, end_tree, free_gb, room
 from tests.support.paths import REPO, TMP
 
 LOGS = REPO / 'out' / 'gate'
@@ -142,10 +142,10 @@ def run_suites(plan, jobs, env, seconds):
             busy = {base(r['name']) for r in running}
             ready = next((s for s in waiting if base(s[0]) not in busy), None)
             if ready and len(running) < jobs and 'golden' not in busy and (ready[0] != 'golden' or not running):
-                if free_gb() >= MIN_FREE_GB:
+                if room() if running else free_gb() >= MIN_FREE_GB:
                     waiting.remove(ready)
                     running.append(start(ready[0], ready[1], dict(env, **ready[2])))
-                    time.sleep(1.0)         # its memory shows before the next start is judged
+                    time.sleep(1.0)         # its load shows before the next start is judged
                     continue
                 if not running and not told:
                     print('waiting: %.1f GB of memory available, %.1f needed' % (free_gb(), MIN_FREE_GB), flush=True)

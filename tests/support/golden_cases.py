@@ -184,9 +184,9 @@ def cut_runs(P):
 @case('start/carrier_reset')
 def carrier_reset(P):
     """the sampled PI loop continued at the instant where its clock ticks and its carrier resets, and inside a period"""
-    from tests.core import test_discrete as D
+    from tests.support.circuits import pi_buck
     T = 0.1
-    sim = P.Simulator(D._pi_buck(None, T, 0.4, 0.42, 0.7, 1.6), T, {})
+    sim = P.Simulator(pi_buck(T), T, {})
     chained(sim, [T, 2 * T, 2.4 * T, 3 * T], 5 * T)
 
 

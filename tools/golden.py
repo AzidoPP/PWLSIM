@@ -4,7 +4,7 @@
   python -B -m tools.golden check  [--against FILE] [--backend B]     run the cases again, compare with the record
   python -B -m tools.golden diff A B                                  compare two records
   python -B -m tools.golden list                                      the cases
-  (record and check: --only PATTERN, --jobs N (default: by the free cores and memory); check also
+  (record and check: --only PATTERN, --jobs N (default: all cores but four); check also
   --backend cpp|python|both)
 
 This is a change detector between two builds, not a reference of correctness: the record holds what the recorded build

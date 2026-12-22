@@ -4,7 +4,7 @@ import multiprocessing
 from multiprocessing.connection import wait
 import time
 
-from .machine import MIN_FREE_GB, free_gb, wait_for_memory
+from .machine import room, wait_for_memory
 
 
 def _serve(connection, function):
@@ -49,13 +49,13 @@ class _Worker:
 def run_each(function, plan, jobs, limit):
     """yield (item, function(*item), None), or (item, None, reason) for a call whose process ended or that ran longer
     than limit(item) seconds, in the order they finish; the calls start in the order of the plan, a further worker only
-    while the machine has the memory for it"""
+    while the machine has room for it"""
     context = multiprocessing.get_context('spawn')
     waiting, workers = list(plan), []
     wait_for_memory()
     try:
         while waiting or workers:
-            if waiting and len(workers) < max(1, jobs) and (not workers or free_gb() >= MIN_FREE_GB):
+            if waiting and len(workers) < max(1, jobs) and (not workers or room()):
                 workers.append(_Worker(context, function))
                 workers[-1].give(waiting.pop(0))
                 continue

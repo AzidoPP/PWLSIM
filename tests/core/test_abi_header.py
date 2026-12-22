@@ -2,8 +2,8 @@
 
 Compared: every exported function (argument count and types, return type), every struct (fields, their order, types
 and array lengths) and every status number (the exception class the backend raises for it).  The declarations are
-collected by running the binding code of pwlsim._core, and of tests/core/test_layer0.py for the kernels only that test
-binds, on an object that records what is set; the library is not loaded.  Every difference is printed."""
+collected by running the binding code of pwlsim._core, and of tests/support/core_kernels.py for the kernels only tests
+call, on an object that records what is set; the library is not loaded.  Every difference is printed."""
 from __future__ import annotations
 
 import ctypes
@@ -13,7 +13,7 @@ import types
 from unittest import mock
 
 from pwlsim import _core, _cpp_backend, errors
-from tests.core import test_layer0
+from tests.support import core_kernels
 from tests.support.paths import REPO
 
 HEADER = REPO / 'cpp' / 'include' / 'pwlsim' / 'c_api.h'
@@ -88,14 +88,12 @@ class Recorded:
 
 
 def bound():
-    """{function: [(return type, argument types), ...]} of the package and of the kernel test"""
+    """{function: [(return type, argument types), ...]} of the package and of the test kernels"""
     package, kernels = Recorded(), Recorded()
     _core._bind_signatures(package)
     with mock.patch.object(_core, 'get_lib', return_value=package), mock.patch.object(_core, '_CORE_IDENTITY', {}):
         _core.core_identity()
-    with mock.patch.object(ctypes, 'CDLL', return_value=kernels), \
-            mock.patch.object(_cpp_backend, '_dll_path', return_value=str(HEADER)):
-        test_layer0._load_core()
+    core_kernels.declare(kernels)
     out = {}
     for lib in (package, kernels):
         for name, fn in vars(lib).items():
