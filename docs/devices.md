@@ -89,4 +89,4 @@ mosfet_parameters(p, *, level, segments);  magnetic_curve(p, *, segments=None); 
 
 - `Device`: `resolve(given, instance=None)` checks the parameters where the device is added (unknown or missing, a required one given as None, a card parameter that is not a real finite number).
 - `Stamp`: result of `add_device`: `elements` (local name -> circuit element name), `nodes` (internal node names), `diodes` (count), `controls` (`GateControls` of sensed switches).
-- `add_device`: all elements are validated before the circuit changes; returns a `Stamp`; `InputError` for a wrong pin count or a missing required parameter; the kinds `clampint` and `ratelimiter` raise `AttributeError` (use `Circuit.Integrator(lower=, upper=)`, `Circuit.RateLimiter`).
+- `add_device`: all elements are validated before the circuit changes; returns a `Stamp`; `InputError` for a wrong pin count or a missing required parameter.
