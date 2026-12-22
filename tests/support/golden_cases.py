@@ -73,8 +73,9 @@ def frozen(name, P):
     FX.load_sim(d, P).steady_state(nsamp=64, **kw)
 
 
+MINUTES_ON_PYTHON = ('src_triggered', 'src_xf_vf1e-03', 'src_xf_vf1e-04')
 for _name in FROZEN:
-    add('frozen/' + _name, partial(frozen, _name), CPP if _name in ('src_triggered', 'src_xf_vf1e-04') else BOTH)
+    add('frozen/' + _name, partial(frozen, _name), CPP if _name in MINUTES_ON_PYTHON else BOTH)
 
 
 @case('frozen/current_fed_ninit')
