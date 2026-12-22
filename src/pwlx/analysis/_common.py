@@ -167,8 +167,7 @@ class AnalysisResult:
 class RunResult:
     """A sequence of contiguous transient results.
 
-    Engine results remain available in ``results``.  ``wave`` joins their
-    sampled traces and removes duplicate continuation endpoints.
+    Engine results remain available in ``results``.
     """
 
     results: tuple[Any, ...]
@@ -208,6 +207,8 @@ class RunResult:
         return getattr(self.raw, name)
 
     def wave(self, expr, events=True):
+        """the sampled traces of the runs joined; a later run gives only the samples after the end of the one before
+        it, so a boundary sample is taken once, from the earlier run"""
         times, values = [], []
         for index, result in enumerate(self.results):
             t, y = result.wave(expr, events=events)

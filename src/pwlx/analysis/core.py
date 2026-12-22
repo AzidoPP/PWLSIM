@@ -346,7 +346,7 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
              settle_cycles=0, source_offset=None, rtol=1e-6, max_settle_cycles=2000, precision=None):
     """Measure a frequency response by piecewise-constant time-domain injection.
 
-    The source is held, in each of ``samples_per_cycle`` steps per injection cycle, at the injected sine's value at
+    The source is held, in each of ``samples_per_cycle`` (at least 8) steps per injection cycle, at the injected sine's value at
     the step midpoint.  The gain is the ratio of the exact fundamental Fourier coefficients (at the injection
     frequency) of the output and of the held input over at least ``cycles`` whole injection cycles: the output's from the
     engine's exact Fourier integral of every step, the input's in closed form.  Every window (settling and

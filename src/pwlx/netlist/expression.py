@@ -223,6 +223,7 @@ def evaluate(expr, lookup=None):
 
 
 def parse_expression(text, filename="<expression>"):
+    """the syntax tree of one expression (syntax.Expr); NetlistSyntaxError if the text is not exactly one"""
     lines = list(tokenize(text, filename))
     if len(lines) != 1:
         pos = lines[1][0].pos if lines else Position(filename, 1, 1)

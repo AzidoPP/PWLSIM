@@ -42,7 +42,6 @@ def _python_route(text, stop):
     sim = P.Simulator(ckt, deck.period or stop, gates, steps=16)
     for s in stamps:
         s.controls.attach(sim)
-    assert sum(s.diodes for s in stamps) <= 6, "configuration search enumerates at most 6 ideal diodes"
     return sim
 
 
@@ -119,8 +118,9 @@ def test_bridges():
     b = "V1 ac1 ac2 {v}\nXb ac1 ac2 p 0 bridge vf=1 ron=.1\nRL p 0 100"
     return worst(case(b.format(v=10), {"v(p)": 100 * i1}),
                  case(b.format(v=-10), {"v(p)": 100 * i1}),
-                 case("Va a 0 10\nVb b 0 -5\nVc c 0 2\nXb a b c p n bridge3 vf=1 ron=.1\nRL p 0 50\nRN n 0 50",
-                      {"v(p)": 50 * ip, "v(n)": -50 * i_n}))
+                 case("Va a 0 10\nVb b 0 -5\nVc c 0 2\nXb a b c p n bridge3 vf=1 ron=.1\nRL p 0 50\nRN n 0 50\n"
+                      "Xc a b c q m bridge3 vf=1 ron=.1\nRQ q 0 50\nRM m 0 50",          # twelve ideal diodes
+                      {"v(p)": 50 * ip, "v(n)": -50 * i_n, "v(q)": 50 * ip, "v(m)": -50 * i_n}))
 
 
 # ------------------------------------------------------------------------------------------------ switches
@@ -347,7 +347,7 @@ def test_registry_contract():
         assert all(p.unit and p.doc for p in dev.params), name
         given = _required(dev)
         N.parse(subcircuit_text(name, given))
-        assert 0 <= diode_count(name, **given) <= 6, name
+        assert diode_count(name, **given) >= 0, name
         count += 1
     assert "npn (c, b, e)" in describe("npn")
     ckt = P.Circuit()

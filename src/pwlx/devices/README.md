@@ -24,7 +24,7 @@ Xq2 k b 0 npn bf=50 vbe=0.7 vbc=0.5
 
 `add_device` returns a `Stamp`: the core names of the elements (`Q2.dbe`, `Q2.fc`, ...; the main element is called by the device name), the internal nodes (`Q2.xe`), the number of ideal diodes, and the gate controls of devices whose switches sense a voltage (`nmos`, `pmos`, `comparator`): merge `stamp.controls.initial` into the gate schedule, then `stamp.controls.attach(simulator)`. In a netlist the X card names the device; a deck subcircuit of the same name takes precedence; elements are `<instance>:<card>` (`xq2:dbe`). `subcircuit_text(kind, params)` shows the card form. The ngspice, SIMPLIS and PLECS writers receive the flattened network.
 
-The configuration of ideal diodes at an instant is found by enumerating at most 6 ideal diodes per circuit; the third column gives each device's count with its default parameters (`diode_count`).
+The third column gives each device's number of ideal diodes with its default parameters (`diode_count`).
 
 | Device | Pins | Diodes | Model |
 |---|---|---:|---|
