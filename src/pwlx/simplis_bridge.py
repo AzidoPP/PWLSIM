@@ -45,6 +45,7 @@ import warnings
 import numpy as np
 
 from pwlsim.constants import PACKAGE_VERSION as __version__  # noqa: E402  (the package version)
+from pwlx.analysis._common import restored
 from pwlx.netlist.export_common import unwritable
 
 # run() defaults that a sweep can change for all runs it makes (e.g. RUN_DEFAULTS['keep_tables'] = False)
@@ -1179,12 +1180,12 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
         notes.append("start state written without projection (project=False): element initial values%s" % (
             " and %d given states" % len(x0) if x0 else ""))
     skip = set()
-    restored = []
+    networks = []
     for rec in (cap_networks or []):
         for el in rec.get("elements", []):
             if el[0] in ("C", "XF"):
                 skip.add(el[1])
-        restored.append(rec)
+        networks.append(rec)
     gnames = _gate_names(ckt)
     mod_out = None
     mod_gates = modulator.gates() if modulator is not None else set()
@@ -1217,7 +1218,7 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
         notes.append("schedule entries for unused gates ignored: %s" % sorted(unknown))
     dev, info, sense, aux = _emit_circuit(b, ckt, x0, x_names, r_min, r_max, tau_model, xf_sense, hyst_v, notes,
                                           lambda g: gate_nodes[g], skip=skip)
-    for j, rec in enumerate(restored):
+    for j, rec in enumerate(networks):
         for k, ((na_, nb_), cval) in enumerate(sorted(rec["caps"].items())):
             if cval == 0.0:
                 continue
@@ -2621,19 +2622,16 @@ def pwl_fd_gain(sim, modulator, expr, h, value=None, res0=None, line=None, stead
     x_ws, k_ws = res0.x0, res0.key_start
 
     if line is not None:
-        v0 = float(sim.ckt[line].val)
-
         def fun(v):
             sim.ckt.set(line, v)
             sim.set_timing(T0, g0)
             r = sim.steady_state(x0=x_ws, key0=k_ws, **steady_kw)
             return r.avg(expr)
         try:
-            out = fd_gain(fun, v0, h, levels=levels)
+            with restored(sim.ckt, [line]):
+                return fd_gain(fun, float(sim.ckt[line].val), h, levels=levels)
         finally:
-            sim.ckt.set(line, v0)
             sim.set_timing(T0, g0)
-        return out
     x0v = (modulator.duty if isinstance(modulator, PWM) else modulator.phi if isinstance(modulator, PhaseShift)
            else modulator.f) if value is None else value
 
@@ -2763,20 +2761,18 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
         g_new = _shift_schedule(g_new, -tt)
     else:
         x_s, k_s = res0.x0, res0.key_start
-    if line is not None:
-        vline = float(ckt[line].val)
-        ckt.set(line, vline + delta)
     try:
-        sim.set_timing(T1, g_new)
-        rt = sim.transient(n_after * T1, x0=x_s, key0=k_s, nsamp=nsamp_pwl)
+        with restored(ckt, [] if line is None else [line]):
+            if line is not None:
+                ckt.set(line, float(ckt[line].val) + delta)
+            sim.set_timing(T1, g_new)
+            rt = sim.transient(n_after * T1, x0=x_s, key0=k_s, nsamp=nsamp_pwl)
         tw, iw = rt.integral_wave(expr)
         for k in range(1, n_after + 1):
             ia = np.interp((k - 1) * T1, tw, iw) if k > 1 else 0.0
             ib = np.interp(k * T1, tw, iw) if k * T1 <= tw[-1] else rt.integral(expr)
             avg_p.append((ib - ia) / T1)
     finally:
-        if line is not None:
-            ckt.set(line, vline)
         sim.set_timing(T0, _merge_gates(gg, g0))
     avg_s, avg_p = np.array(avg_s), np.array(avg_p)
     final = avg_p[-1] - avg_p[0]
@@ -3004,30 +3000,29 @@ def pwl_sine_response(sim, mod, expr, N, amp, gates=None, res0=None, n_skip=2, n
     x, key = res0.x0, res0.key_start
     acc = 0.0 + 0.0j
     try:
-        for k in range(n_per):
-            Tk = tk[k + 1] - tk[k]
-            sched = {}
-            for g, iv in ints.items():
-                loc = [(max(a, tk[k]) - tk[k], min(b, tk[k + 1]) - tk[k]) for a, b in iv
-                       if b > tk[k] and a < tk[k + 1]]
-                loc = [(a, b) for a, b in loc if b - a > 1e-12 * Tk]
-                sched[g] = loc if loc else 0
-            for g, v in base.items():
-                sched[g] = v
-            if line is not None:
-                sim.ckt.set(line, v_line + amp * math.sin(w * tk[k]))
-            sim.set_timing(Tk, sched)
-            if k >= N * n_skip:
-                r = sim.transient(Tk, x0=x, key0=key, nsamp=nsamp)
-                c1 = r.fourier(expr, 1, T=1.0 / f_m)[1]
-                acc += c1 * (1.0 / f_m) * np.exp(-1j * w * tk[k])
-                x, key = r.x1, r.final_key
-            else:
-                o = sim.transient(Tk, x0=x, key0=key, record=False)      # settling: no recording
-                x, key = o["x"], o["key"]
+        with restored(sim.ckt, [] if line is None else [line]):
+            for k in range(n_per):
+                Tk = tk[k + 1] - tk[k]
+                sched = {}
+                for g, iv in ints.items():
+                    loc = [(max(a, tk[k]) - tk[k], min(b, tk[k + 1]) - tk[k]) for a, b in iv
+                           if b > tk[k] and a < tk[k + 1]]
+                    loc = [(a, b) for a, b in loc if b - a > 1e-12 * Tk]
+                    sched[g] = loc if loc else 0
+                for g, v in base.items():
+                    sched[g] = v
+                if line is not None:
+                    sim.ckt.set(line, v_line + amp * math.sin(w * tk[k]))
+                sim.set_timing(Tk, sched)
+                if k >= N * n_skip:
+                    r = sim.transient(Tk, x0=x, key0=key, nsamp=nsamp)
+                    c1 = r.fourier(expr, 1, T=1.0 / f_m)[1]
+                    acc += c1 * (1.0 / f_m) * np.exp(-1j * w * tk[k])
+                    x, key = r.x1, r.final_key
+                else:
+                    o = sim.transient(Tk, x0=x, key0=key, record=False)      # settling: no recording
+                    x, key = o["x"], o["key"]
     finally:
-        if line is not None:
-            sim.ckt.set(line, v_line)
         sim.set_timing(T0, _merge_gates(base, g0))
     Tw = tk[n_per] - tk[N * n_skip]
     c = acc / Tw

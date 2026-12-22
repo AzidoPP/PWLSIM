@@ -336,6 +336,18 @@ def part_a():
     d = SB.export(extra, TB, {"gx": 1}, "tran", modulator=ps, tran=dict(t_stop=2 * TB))
     check_true("a transient deck has no POP trigger", "POPTRIG" not in d.text and "POPREF" not in d.text)
 
+    print("A13 the pwlsim studies of a line source give a driven source its law back")
+    law = P.Sine(1.0, 1.0 / TB, offset=24.0)
+    ck = buck()
+    ck.set("Vin", law)
+    sim = P.Simulator(ck, TB, P.pwm(TB, 0.4, 0.0, 0.0, "g1", "g2"))
+    res = sim.steady_state()
+    for what, study in (
+            ("pwl_fd_gain", lambda: SB.pwl_fd_gain(sim, mod, "v(o)", 0.1, res0=res, line="Vin")),
+            ("pwl_sine_response", lambda: SB.pwl_sine_response(sim, mod, "v(o)", 50, 1e-3, res0=res, line="Vin"))):
+        raises(P.InputError, study)         # a constant line has none of the generator states of res0
+        check_true("%s: Vin keeps its law" % what, ck["Vin"].p.get("law") is law, str(ck["Vin"].p))
+
 
 # ------------------------------------------------------------------------------------------------- part B
 def part_b():
