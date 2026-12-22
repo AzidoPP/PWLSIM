@@ -847,14 +847,14 @@ def test_singular_gain():
     a = np.array([[0., 1.], [1., 0.]])
     b = np.array([[0., -1.], [1., 0.]])
     mode = SlidingMode([a, b], [[1., 0.]], [0., 1.], [1., 1.])
-    for evaluate in (mode.lam, mode.project):
-        try:
-            evaluate(np.array([1., 0.]))
-        except ChatteringError as exc:
-            assert 'C D singular' in str(exc)
-        else:
-            raise AssertionError(evaluate.__name__)
-    # the continued field and its derivative are finite there
+    try:
+        mode.lam(np.array([1., 0.]))
+    except ChatteringError as exc:
+        assert 'C D singular' in str(exc)
+    else:
+        raise AssertionError('no share is defined there')
+    # the move onto the surface, the continued field and its derivative are finite there
+    assert np.allclose(mode.project(np.array([1., 0.])), 0.0, rtol=0, atol=1e-15)
     f, J = mode.continued(np.array([1., 0.]), -2.0, True)
     assert np.all(np.isfinite(f)) and np.all(np.isfinite(J))
     print('[PASS] singular sliding gain')
@@ -969,6 +969,65 @@ def test_guard_dips_inside_step():
     print('[PASS] guard dips inside the segments found at their instants (%.1e of the period)' % worst)
 
 
+def test_exit_where_the_grip_ends():
+    """a current-controlled full bridge fed from a capacitor that a load current J discharges: the inductor current
+    slides at I with equal shares, the capacitor voltage falls by J / C, and at v = 0 neither side moves the current any
+    more (numerator and denominator of the share vanish together).  From there the run stays on one of the two sides
+    (both are solutions): v = -/+ (I +/- J) Z sin(w t).  The state is continuous at the exit: one inductor, and two in
+    parallel whose split a wrong move onto the surface would change"""
+    V0, C_, L_ = 1.0, 1e-4, 1e-3
+    worst = 0.0
+    for be in ('python', 'cpp'):
+        for parallel in (False, True):
+            for I, J in ((0.2, 1.0), (0.7, 0.3), (0.53, 0.56)):
+                c = P.Circuit()
+                c.C('C1', 'p', '0', C_, v0=V0)
+                c.I('J', 'p', '0', J)
+                for name, a, b, bit in (('S1', 'p', 'a', 'n'), ('S2', 'a', '0', 'cmp'), ('S3', 'p', 'b', 'cmp'),
+                                        ('S4', 'b', '0', 'n')):
+                    c.SW(name, a, b, 0.0, float('inf'), bit)
+                Le = L_ * (0.37 / 1.37 if parallel else 1.0)
+                c.L('L1', 'a', 'b', L_, i0=0.95 * I * (0.27 if parallel else 1.0))
+                if parallel:
+                    c.L('L2', 'a', 'b', 0.37 * L_, i0=0.95 * I * 0.73)
+                c.Comparator('cmp', {'L1.i': 1.0, 'L2.i': 1.0} if parallel else 'L1.i', I)
+                c.Logic('n', 'not', ['cmp'])
+                w, Z = 1.0 / np.sqrt(Le * C_), np.sqrt(Le / C_)
+                cosine, sine = 0.95 * I + J, V0 / Z
+                size, lead = np.hypot(cosine, sine), np.arctan2(sine, cosine)
+                t_in = (lead - np.arccos((I + J) / size)) / w           # the current reaches I
+                v_in = V0 * np.cos(w * t_in) - cosine * Z * np.sin(w * t_in)
+                t_out = t_in + v_in * C_ / J
+                t_end = 1.4 * t_out
+                r = P.Simulator(c, 1e-3, {}, backend=be).transient(t_end, nsamp=3)
+                left = [e['t_end'] for e in r.events if e['kind'] == 'sliding'][-1]
+                v = r.value('C1.v', 'end')
+                turn = np.sin(w * (t_end - t_out))
+                error = min(abs(v + (I + J) * Z * turn), abs(v - (I - J) * Z * turn))
+                worst = max(worst, error, abs(left - t_out) * J / C_, r.balance()['rel'])
+                assert worst <= bars.TOOL_RESOLUTION, (be, parallel, I, J, v, error, left, t_out, r.balance()['rel'])
+    print('[PASS] exit where neither side moves the surface: closed form and energy balance %.1e' % worst)
+
+
+def test_surfaces_of_different_speed():
+    """two clamps without a common element, one 1e14 times slower than the other: the ratio of their speeds is no
+    coupling, both slide in one segment"""
+    for be in ('python', 'cpp'):
+        c = P.Circuit()
+        c.V('v', 'in', '0', 3.0)
+        for i, C_, v0 in ((1, 1e-12, 0.45), (2, 100.0, 0.5 * (1 - 1e-5))):
+            c.R('r%d' % i, 'in', 'o%d' % i, 1e3)
+            c.R('l%d' % i, 'o%d' % i, '0', 1e3)
+            c.C('c%d' % i, 'o%d' % i, '0', C_, v0=v0)
+            c.Comparator('q%d' % i, 'v(o%d)' % i, 0.5)
+            c.SW('s%d' % i, 'o%d' % i, '0', 10.0, 1e6, 'q%d' % i)
+        r = P.Simulator(c, 0.5, {}, backend=be).transient(0.5, nsamp=3)
+        v = [r.value('v(o%d)' % i, 'end') for i in (1, 2)]
+        assert max(abs(x - 0.5) for x in v) <= bars.TOOL_RESOLUTION and len(r.events) < 50, (be, v, len(r.events))
+        assert any(len(e['lam_min']) == 2 for e in r.events if e['kind'] == 'sliding'), be
+    print('[PASS] two surfaces of different speed slide together')
+
+
 def main():
     failed = 0
     for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
@@ -976,7 +1035,8 @@ def main():
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,
                  test_mode_algebra, test_singular_gain, test_continued_field, test_exit_before_pole,
-                 test_guard_dips_inside_step, test_staggered_sensitivity, test_two_surfaces,
+                 test_guard_dips_inside_step, test_exit_where_the_grip_ends, test_surfaces_of_different_speed,
+                 test_staggered_sensitivity, test_two_surfaces,
                  test_sliding_spectrum_and_competing_peaks,
                  test_outputs_inside_segment):
         try:

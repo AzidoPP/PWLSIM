@@ -50,7 +50,7 @@ SLIDING_STEP_SAMPLES = 8    # ... and per integration step of a numerically inte
 SLIDING_SHARE_MARGIN = 1.0  # a share is continued to this distance outside [0, 1] in the trial steps past an exit
 SLIDING_ROOT_RTOL = 1e-15   # exit time located to this fraction of the segment (bisection on the exact flow)
 SLIDING_ADDITIVE_RTOL = 1e-11   # switchings act additively: residual of M_b - M_0 - sum D_i within this of the terms
-SLIDING_GAIN_RCOND = 1e-12      # C D regular: reciprocal condition number above this
+SLIDING_GAIN_RCOND = 1e-12      # C D regular: reciprocal condition number of |C_i D_i|^-1/2 C D |C_j D_j|^-1/2 above this
 
 
 class SlidingCoupled(ValueError):
@@ -102,10 +102,21 @@ class SlidingMode(object):
             self.D = D
             self.L = -np.linalg.solve(G, self.CM0)
             self.MS = M0 + D @ self.L
+            self.onto = D @ np.linalg.inv(G)
+        else:
+            # the shortest way onto the surfaces in the metric of the switching directions D_i z of all states of the
+            # scale: it moves what the switchings move, and stays regular where C D(z) vanishes along the segment
+            box = np.maximum(self.scale, np.abs(z))
+            V = np.hstack([d * box for d in self.dM])
+            self.onto = np.linalg.solve(self.C @ V @ V.T @ self.C.T, self.C @ V @ V.T).T
 
     def _check_gain(self, G):
-        if np.any(np.diag(G) == 0.0):
+        """C D regular, judged after scaling every surface and every switching direction to a unit diagonal: the ratio of
+        the surfaces' speeds (two converters of different time scale) is no coupling"""
+        own = np.sqrt(np.abs(np.diag(G)))
+        if np.any(own == 0.0):
             raise ValueError('sliding: the two sides of a surface move it alike (c_i D_i = 0)')
+        G = G / own[:, None] / own
         if self.k > 1:
             try:
                 rc = 1.0 / (np.linalg.norm(G, 1) * np.linalg.norm(np.linalg.inv(G), 1))
@@ -154,11 +165,9 @@ class SlidingMode(object):
         return bool(np.all(lm > 0.0) and np.all(lm < 1.0) and np.all(self.gains(z) < 0.0))
 
     def project(self, z):
-        """z moved onto every surface C z = 0 along the switching directions D(z)"""
+        """z moved onto every surface C z = 0 along the switching directions"""
         z = np.asarray(z, float)
-        D = self.D if self.affine else self._Dz(z)
-        G = self.C @ D
-        return z - D @ self._solve(G, self.C @ z)
+        return z - self.onto @ (self.C @ z)
 
     def saltation(self, z):
         """At entry, C J_out = 0 and the sensitivity jump lies in the switching directions D(z).
@@ -197,6 +206,10 @@ class SlidingMode(object):
             dl = -self._solve(self.C @ Dz, self.CM0 + sum(lm[i] * self.CdM[i] for i in range(self.k)))
             J = J + Dz[:, inside] @ dl[inside]
         return f, J
+
+    def motion(self, z, z0):
+        """the field at z on a segment entered at z0, finite at its exit too"""
+        return self.MS @ z if self.affine else self.continued(z, self._cramer(z0)[1])[0]
 
     # ---------------------------------------------------------------- propagation
     def propagate(self, z0, tau_max, exits=None, Jz=None):

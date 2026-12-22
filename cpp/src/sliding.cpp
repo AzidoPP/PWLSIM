@@ -162,6 +162,13 @@ void sliding_mix_weights(const double* lam, int32_t k, double* out) {
     }
 }
 
+static Matrix sliding_inverse(const Matrix& G) {
+    Matrix Gi;
+    if (!small_inverse(G, Gi))
+        throw PwlException(PWL_ERR_CHATTERING, "sliding: C D singular, no unique equivalent control");
+    return Gi;
+}
+
 bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const std::vector<double>& z,
                        const std::vector<double>& scale_, std::string& reason) {
     Ms = Ms_;
@@ -241,38 +248,61 @@ bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const s
         for (int32_t r = 0; r < N; ++r)
             for (int32_t c = 0; c < N; ++c) Dz(r, i) += dM[i](r, c) * z[c];
     const Matrix G = matmul(C, Dz);
+    // C D regular, judged after scaling every surface and every switching direction to a unit diagonal: the ratio of the
+    // surfaces' speeds (two converters of different time scale) is no coupling (python: SlidingMode._check_gain)
+    std::vector<double> own(k);
     for (int32_t i = 0; i < k; ++i) {
-        if (G(i, i) == 0.0) {
+        own[i] = std::sqrt(std::abs(G(i, i)));
+        if (own[i] == 0.0) {
             reason = "sliding: the two sides of a surface move it alike (c_i D_i = 0)";
             return false;
         }
     }
-    Matrix Gi;
-    const bool ok = small_inverse(G, Gi);
-    if (k > 1 && (!ok || 1.0 / (norm1(G) * norm1(Gi)) <= SLIDING_GAIN_RCOND)) {
+    Matrix Gu = G, Gi;
+    for (int32_t i = 0; i < k; ++i)
+        for (int32_t j = 0; j < k; ++j) Gu(i, j) = G(i, j) / own[i] / own[j];
+    const bool ok = small_inverse(Gu, Gi);
+    const double rc = ok ? 1.0 / (norm1(Gu) * norm1(Gi)) : 0.0;
+    if (k > 1 && rc <= SLIDING_GAIN_RCOND) {
         coupled = true;
         std::ostringstream os;
         os << "the switchings do not move the " << k << " surfaces independently (C D singular, reciprocal "
-           << "condition " << pyfmt::e(ok ? 1.0 / (norm1(G) * norm1(Gi)) : 0.0, 1)
+           << "condition " << pyfmt::e(rc, 1)
            << "): no unique equivalent control";
         reason = os.str();
         return false;
     }
+    for (int32_t i = 0; i < k; ++i)
+        for (int32_t j = 0; j < k; ++j) Gi(i, j) = Gi(i, j) / own[i] / own[j];
     if (affine) {
         D = Dz;
+        onto = matmul(D, Gi);
         L = matmul(Gi, CM0);
         for (int32_t i = 0; i < k; ++i)
             for (int32_t c = 0; c < N; ++c) L(i, c) = -L(i, c);
         MS = matadd(M0, matmul(D, L));
+    } else {
+        // the shortest way onto the surfaces in the metric of the switching directions D_i z of all states of the
+        // scale: it moves what the switchings move, and stays regular where C D(z) vanishes along the segment
+        // (python: SlidingMode.onto)
+        Matrix Vt(k * N, N, 0.0);
+        for (int32_t i = 0; i < k; ++i)
+            for (int32_t c = 0; c < N; ++c)
+                for (int32_t r = 0; r < N; ++r)
+                    Vt(i * N + c, r) = dM[i](r, c) * std::max(scale[c], std::abs(z[c]));
+        Matrix CV(k, k * N, 0.0), G2(k, k, 0.0);
+        for (int32_t j = 0; j < k; ++j)
+            for (int32_t q = 0; q < k * N; ++q)
+                for (int32_t r = 0; r < N; ++r) CV(j, q) += C(j, r) * Vt(q, r);
+        for (int32_t i = 0; i < k; ++i)
+            for (int32_t j = 0; j < k; ++j)
+                for (int32_t q = 0; q < k * N; ++q) G2(i, j) += CV(i, q) * CV(j, q);
+        const Matrix W = matmul(sliding_inverse(G2), matmul(CV, Vt));
+        onto = Matrix(N, k, 0.0);
+        for (int32_t i = 0; i < k; ++i)
+            for (int32_t r = 0; r < N; ++r) onto(r, i) = W(i, r);
     }
     return true;
-}
-
-static Matrix sliding_inverse(const Matrix& G) {
-    Matrix Gi;
-    if (!small_inverse(G, Gi))
-        throw PwlException(PWL_ERR_CHATTERING, "sliding: C D singular, no unique equivalent control");
-    return Gi;
 }
 
 void SlidingMode::lam(const double* z, double* out) const {
@@ -413,8 +443,19 @@ Matrix SlidingMode::directions(const double* z) const {
     return Dz;
 }
 
+std::vector<double> SlidingMode::motion(const double* z, const double* z0) const {
+    std::vector<double> f(N), n0(k);
+    if (affine) {
+        matvec(MS, z, f.data());
+        return f;
+    }
+    double d0 = 0.0;
+    cramer(z0, n0.data(), d0);
+    continued(z, d0, f.data(), nullptr);
+    return f;
+}
+
 void SlidingMode::project(std::vector<double>& z) const {
-    const Matrix Dz = directions(z.data());
     std::vector<double> cz(k, 0.0);
     for (int32_t j = 0; j < k; ++j) {
         const double* c = C.row(j);
@@ -422,14 +463,9 @@ void SlidingMode::project(std::vector<double>& z) const {
         for (int32_t q = 0; q < N; ++q) acc += c[q] * z[q];
         cz[j] = acc;
     }
-    const Matrix G = matmul(C, Dz);
-    const Matrix Gi = sliding_inverse(G);
-    std::vector<double> s(k, 0.0);
-    for (int32_t i = 0; i < k; ++i)
-        for (int32_t j = 0; j < k; ++j) s[i] += Gi(i, j) * cz[j];
     for (int32_t q = 0; q < N; ++q) {
         double acc = 0.0;
-        for (int32_t i = 0; i < k; ++i) acc += Dz(q, i) * s[i];
+        for (int32_t i = 0; i < k; ++i) acc += onto(q, i) * cz[i];
         z[q] -= acc;
     }
 }

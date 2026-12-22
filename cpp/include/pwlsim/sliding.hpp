@@ -35,6 +35,7 @@ struct SlidingMode {
     Matrix CM0;                          // k x N
     std::vector<Matrix> CdM;             // k matrices k x N
     Matrix MS, D, L;                     // affine case: N x N, N x k, k x N
+    Matrix onto;                         // N x k: C onto = 1, in the span of the switching directions (project)
     std::vector<double> scale;
     bool affine = false;
     bool coupled = false;                // init failed because the switchings interact / C D is singular
@@ -47,6 +48,8 @@ struct SlidingMode {
     void cramer(const double* z, double* N_, double& d) const;    // lam_i = N_i / d
     // the field with the shares held outside [0, 1] (python: SlidingMode.continued) and, when J is given, its derivative
     void continued(const double* z, double d0, double* f, Matrix* J) const;
+    // the field at z on a segment entered at z0, finite at its exit too (python: SlidingMode.motion)
+    std::vector<double> motion(const double* z, const double* z0) const;
     void gains(const double* z, double* out) const;               // c_i D_i z
     bool attractive(const double* z) const;
     void project(std::vector<double>& z) const;
