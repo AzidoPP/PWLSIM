@@ -1,6 +1,7 @@
 from .constants import (EV_DON, EV_QOFF, EV_DOFF, EV_IRR, EV_CQUP, EV_CQDN, EV_TRIG, EV_HOLD, EV_RELEASE, EV_SLEW,
                         EV_TRACK, EVENT_NAMES)
 import collections
+import functools
 import math
 import numpy as np
 from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSILON, PAIR_UNIT, MODE_ROUNDING_UNIT
@@ -82,7 +83,7 @@ class _Alg(object):
             from .precise import PreciseFlow
             flow = PreciseFlow(net, self, self.pair_rows(net, cache))
             if cache is not None:
-                flow.charge = lambda nbytes: cache.charge_algebraic(self, nbytes)
+                flow.charge = functools.partial(cache.charge_algebraic, self)
             self.decision_flow = flow
         return self.decision_flow
 
@@ -907,7 +908,7 @@ class ConfigurationCache:
             tables[j, :n] = level[0]
         tables[:len(levels)] = project_propagator(tables[:len(levels)], manifold, 1.0)
         flow = precise.PreciseFlow(net, a, rows, levels, h)
-        flow.charge = lambda nbytes: self.charge_propagator(a, d, nbytes)
+        flow.charge = functools.partial(self.charge_propagator, a, d)
         d.physical = flow
         if extended:
             d.precise = flow

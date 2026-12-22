@@ -1141,10 +1141,12 @@ void subspace_residuals(const Matrix& Ab, const std::vector<cd>& Wb, const std::
 
 const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) const {
     std::lock_guard<std::mutex> lk(alg.tier_mtx);
-    if (alg.has_tiers && alg.tiers.h0 == d0.h) return alg.tiers;
+    const DynKey built_for = propagator_key(alg);
+    if (alg.has_tiers && alg.tiers.h0 == d0.h && alg.tiers.built_for == built_for) return alg.tiers;
     timers::Scoped tm_t(timers::DYN_TIERS);
     StepTiers t;
     t.h0 = d0.h;
+    t.built_for = built_for;
     const int32_t n = net_->n;
     const int32_t N = net_->N;
     const int32_t nev = alg.Cev.rows;
@@ -1526,16 +1528,14 @@ int32_t ConfigurationCache::stated_precision() const {
     return precision;
 }
 
+DynKey ConfigurationCache::propagator_key(const Alg& alg) const {
+    return DynKey{alg.id, double_bits(opts_.h_base), double_bits(opts_.n_osc), opts_.levels, opts_.chunk,
+                  stated_precision()};
+}
+
 std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
     timers::Scoped tm_(timers::DYN_LOOKUP);
-    DynKey dk{
-        alg->id,
-        double_bits(opts_.h_base),
-        double_bits(opts_.n_osc),
-        opts_.levels,
-        opts_.chunk,
-        stated_precision()
-    };
+    const DynKey dk = propagator_key(*alg);
 
     {
         std::shared_lock<std::shared_mutex> lk(mtx_);

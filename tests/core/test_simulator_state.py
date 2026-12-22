@@ -1,0 +1,108 @@
+"""What a Simulator keeps between calls, on both backends: nothing derived from an earlier setting is used after the
+setting changes, a simulator that has run is picklable, a start gate mapping is accepted wherever a start gate vector is,
+and every recorded piece names its configuration."""
+import math
+import pickle
+import warnings
+
+import numpy as np
+
+import pwlsim as P
+from tests.support.bars import assert_agree
+from tests.support.outcomes import assert_same_outcome
+
+BACKENDS = ('python', 'cpp')
+
+
+def ringing_buck(backend, precision, **settings):
+    """a buck converter with a 160 MHz ring at its switch node (the coarse interval grid applies once the ring has
+    decayed) and 1 nF behind 1 nOhm across its output, so that the precision setting decides whether a coarse grid
+    keeps binary64 tables"""
+    c = P.Circuit()
+    c.V('vin', 'in', 0, 24.0)
+    c.L('lp', 'in', 'a', 1e-9)
+    c.SW('s', 'a', 'x', 1e-3, 1e6, 'g')
+    c.C('cp', 'x', 'm', 1e-9)
+    c.R('rp', 'm', 0, 1.0)
+    c.D('d', 0, 'x', 0.7, 10e-3, math.inf)
+    c.L('l', 'x', 'o', 22e-6)
+    c.C('co', 'o', 0, 47e-6)
+    c.R('rl', 'o', 0, 3.0)
+    c.R('rf', 'o', 'f', 1e-9)
+    c.C('cf', 'f', 0, 1e-9)
+    return P.Simulator(c, 10e-6, {'g': [(0.0, 4e-6)]}, backend=backend, precision=precision, **settings)
+
+
+def period(sim):
+    """(end state of one period from rest, the grids it stepped on: the base steps taken by the C++ core, the coarse
+    grids of the configurations on the Python backend)"""
+    from pwlsim._cpp_backend import cpp_timers
+    x0 = np.zeros(len(sim.state_names))
+    cpp_timers(enable=True, reset=True)
+    x = sim.period_map(x0, jac=False)[0]
+    steps = cpp_timers()['interval.base_steps'][0]
+    cpp_timers(enable=False, reset=True)
+    if steps:
+        return x, steps
+    tiers = [a.tiers[2] for a in sim._cache.configurations if getattr(a, 'tiers', None)]
+    return x, sorted(tuple(int(j) for j in t['stride']) for t in tiers if t is not None)
+
+
+def test_settings_change():
+    """precision and base step changed on one simulator: the grids and the period map of a fresh one"""
+    warnings.simplefilter('ignore')
+    for backend in BACKENDS:
+        sim = ringing_buck(backend, 'fast')
+        seen = {}
+        for precision, h in (('fast', None), ('required', None), ('fast', None), ('fast', 1e-10), ('required', 1e-10)):
+            sim.precision = precision
+            if h is not None:
+                sim.h_base = h
+            fresh = ringing_buck(backend, precision, **({} if h is None else {'h': h}))
+            (x, grids), (y, expected) = period(sim), period(fresh)
+            what = '%s, precision %s, h %s' % (backend, precision, h)
+            assert grids == expected, (what, grids, expected)
+            assert_agree(x, y, what)
+            seen[precision, h] = grids
+        assert seen['fast', None] != seen['required', None], (backend, 'the settings do not differ in their grids')
+        print('[PASS] %s: grids after a change of precision and base step equal those of a fresh simulator' % backend)
+
+
+def test_pickle_after_a_run():
+    warnings.simplefilter('ignore')
+    for backend in BACKENDS:
+        for precision in ('required', 'fast', 'full'):
+            sim = ringing_buck(backend, precision)
+            a = sim.transient(2e-5, nsamp=5)
+            b = pickle.loads(pickle.dumps(sim)).transient(2e-5, nsamp=5)
+            assert_same_outcome(a, b, '%s %s: pickled after a run' % (backend, precision))
+        print('[PASS] %s: a simulator pickled after a run gives the same run' % backend)
+
+
+def test_start_gates():
+    for backend in BACKENDS:
+        sim = ringing_buck(backend, 'required')
+        x0 = np.zeros(len(sim.state_names))
+        a, b = (sim.replay(x0, 5e-6, 9e-6, gv0=gates)['x'] for gates in ({'g': 1}, [1]))
+        assert_agree(a, b, '%s: replay from a gate mapping and from a gate vector' % backend)
+        assert abs(a[sim.state_names.index('l.i')]) > 1.0, 'the switch did not conduct'
+    print('[PASS] replay takes the start gates as a mapping or a vector, both backends')
+
+
+def test_sliding_piece_key():
+    """a sliding piece names the configuration with every surface on its first side"""
+    from tests.core import test_sliding
+    keys = {}
+    for backend in BACKENDS:
+        r = test_sliding.buck(backend).transient(7.29e-5, nsamp=2)
+        assert any(getattr(p, 'sliding', False) for p in r.pieces)
+        keys[backend] = [tuple(int(v) for v in r.piece_configuration(p).key) for p in r.pieces]
+    assert keys['python'] == keys['cpp'], keys
+    print('[PASS] configuration keys of %d pieces, sliding ones included, equal on both backends' % len(keys['cpp']))
+
+
+if __name__ == '__main__':
+    test_settings_change()
+    test_pickle_after_a_run()
+    test_start_gates()
+    test_sliding_piece_key()

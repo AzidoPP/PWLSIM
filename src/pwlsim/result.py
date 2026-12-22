@@ -342,8 +342,10 @@ class Result(object):
         return np.array(c, dtype=float), c0
 
     def piece_configuration(self, piece):
-        """Read-only realization (ConfigurationView) of the configuration a recorded piece belongs to."""
-        return ConfigurationView(self._algs[piece.aid])
+        """Read-only realization (ConfigurationView) of the configuration a recorded piece belongs to; of a sliding piece
+        the one with every surface on its first side."""
+        aid = piece.aid
+        return ConfigurationView(self._algs[aid[1] if isinstance(aid, tuple) else aid])
 
     def state_at(self, piece, tau):
         """Exact state z = [x; u] at time piece.ta + tau inside a recorded piece (dyadic composition)."""

@@ -819,15 +819,15 @@ class Simulator:
         """Advance the state x0 from t0 to t1 without recording (= _run): the engine's own continuation of a run.
 
         key0: start configuration key (None: resolved from x0 and the gates); jac: carry the state Jacobian;
-        gv0: gate vector at t0+ (as given, the scheduled edges at exactly t0 are not applied on top);
-        pending0: pending_actions(...) with times relative to t0; suppress0: suppressed_guards(...);
+        gv0: gate levels at t0+, {gate: 0/1} or a vector (as given, the scheduled edges at exactly t0 are not
+        applied on top); pending0: pending_actions(...) with times relative to t0; suppress0: suppressed_guards(...);
         section: trigger index whose nsec-th crossing ends the run (a Poincare section) instead of t1.
         Returns today's raw run dict (new): x, z, t, key, key_start, gv, Jz, x_start (start after projection),
         dx (exact increment, x_end = x_start + dx), jac_bad, n_ev, pending [(t, gate index, value, d t / d z0 or
         None)], delayed, suppress, section_hit, start_jumps, start_jump_energy, stiffness. Like the engine's
         internal runs it does not trim the configuration cache first (public calls such as transient do)."""
-        return self._run(x0, t0, t1, key0, jac=jac, gv0=gv0, pending0=pending0, suppress0=suppress0,
-                         section=section, nsec=nsec)
+        return self._run(x0, t0, t1, key0, jac=jac, gv0=None if gv0 is None else self._gv_vec(gv0),
+                         pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
 
     def consistent_key(self, z, key, forced=()):
         """Consistent configuration key at the augmented state z = [x; u], starting from `key` (= _resolve): the

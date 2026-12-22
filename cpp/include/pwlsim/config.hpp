@@ -218,6 +218,7 @@ struct Dyn {
 // stepped in binary64 or whose fastest cluster does not decay or is not separated.
 struct StepTiers {
     double h0 = 0.0;                 // the base step they belong to
+    DynKey built_for;                // the configuration and the settings they belong to
     int32_t K = 0;
     std::vector<double> rate;        // sigma = -max Re lambda over the cluster > 0
     std::vector<int32_t> size;       // m
@@ -384,6 +385,8 @@ public:
     }
     // the stated precision setting; PwlException (PWL_ERR_INPUT) while none is stated
     int32_t stated_precision() const;
+    // what the propagator and the decay tiers of alg depend on: the configuration and the settings in force
+    DynKey propagator_key(const Alg& alg) const;
     const CacheCounters& counters() const { return counters_; }
 
 private:
