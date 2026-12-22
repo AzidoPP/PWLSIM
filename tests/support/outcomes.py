@@ -10,7 +10,7 @@ discrete outcome exactly:
   number of periods, the attractor and the conserved families
 - a refused problem: the class of the error and the circuit elements its message names
 
-The order in which the changes of one instant are listed is not an outcome.  Continuous values (event times, states)
+The order in which the changes of one instant are listed is not an outcome, nor is a piece without duration.  Continuous values (event times, states)
 are compared with a bar (`tests.support.bars`), work counters (iterations, runs, configurations built) are reported by
 `work_of_orbit` and never judged here."""
 import re
@@ -34,8 +34,10 @@ def events_signature(result):
 
 
 def piece_keys(result):
-    """the configuration key of every recorded piece"""
-    return tuple(_bits(result.piece_configuration(p).key) for p in result.pieces)
+    """the configuration key of every recorded piece that lasts, of a sliding segment its surfaces"""
+    surfaces = {e['piece']: _pairs(e['surfaces']) for e in result.events if e['kind'] == 'sliding'}
+    return tuple(surfaces[k] if getattr(p, 'sliding', False) else _bits(result.piece_configuration(p).key)
+                 for k, p in enumerate(result.pieces) if p.tb > p.ta)
 
 
 def end_signature(result):

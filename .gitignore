@@ -3,6 +3,7 @@ __pycache__/
 *.egg-info/
 /out/
 /tmp/
+/local/
 /build_cpp/
 /build_sh/
 /build/
