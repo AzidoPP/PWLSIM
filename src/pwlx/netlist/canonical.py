@@ -7,6 +7,7 @@ import numpy as np
 import pwlsim as P
 
 from .deck import Analysis, Deck, Device
+from .export_common import unwritable
 from .syntax import ExportError, Position
 
 
@@ -35,9 +36,9 @@ def as_deck(value, period=None, gates=None, tran_stop=None):
         return replace(value, analysis=Analysis(value.pos, "tran", (float(tran_stop),)))
     if not isinstance(value, P.Circuit):
         raise TypeError("expected Deck or pwlsim.Circuit")
-    if value.discrete:
-        raise ExportError(pos, f"{value.discrete[0].name}: the discrete layer of a Circuit (clocks, sampled blocks, "
-                               "logic, comparators on output expressions) has no card form; write it as A cards")
+    why = unwritable(value, laws=True)
+    if why:
+        raise ExportError(pos, why)
     elements = []
     for e in value.elements:
         kind = e.kind.lower()

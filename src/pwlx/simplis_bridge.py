@@ -45,6 +45,7 @@ import warnings
 import numpy as np
 
 from pwlsim.constants import PACKAGE_VERSION as __version__  # noqa: E402  (the package version)
+from pwlx.netlist.export_common import unwritable
 
 # run() defaults that a sweep can change for all runs it makes (e.g. RUN_DEFAULTS['keep_tables'] = False)
 RUN_DEFAULTS = dict(keep_tables=True)
@@ -1085,7 +1086,8 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
     """pwlsim circuit + gate schedule (or modulator) -> Deck.
 
     ckt        pwlsim.Circuit (or pass sim=Simulator: its circuit, T and schedule are used; state triggers are not
-               translated and raise ExportError)
+               translated and raise ExportError).  Sources are written as their DC values: a time-varying source, a
+               block, a carrier or a discrete element raises ExportError naming it
     T, gates   period and pwlsim gate schedule {gate: [(t_on, t_off)] | 0/1}; gates driven by `modulator` may be
                omitted from it
     analysis   'tran', 'pop', 'ac' (POP + AC), 'pop+tran' (POP, then a transient from the periodic state), or a
@@ -1146,6 +1148,9 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
         ckt = sim.ckt
         T = sim.T if T is None else T
         gates = sim.gates if gates is None else gates
+    why = unwritable(ckt, laws=False)
+    if why:
+        raise ExportError(why)
     if modulator is not None and modulator.T is not None:
         T = modulator.T if T is None else T
     if T is None:

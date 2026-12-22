@@ -29,6 +29,20 @@ class Identifiers:
         return candidate
 
 
+def unwritable(circuit, *, laws):
+    """why a writer that takes a Circuit cannot write it, naming the element, or None.  The writers emit its network
+    elements only: no block, carrier or discrete element, and a time-varying source only when ``laws``."""
+    discrete = circuit.discrete + [e for e in circuit.elements if "logic" in e.p]       # a LogicSource is a switch
+    for elements, what in ((circuit.blocks, "a block"), (circuit.carriers, "a carrier"),
+                           (discrete, "the discrete layer of a Circuit (write it as A cards)")):
+        if elements:
+            return f"{elements[0].name}: {what} has no card form"
+    driven = [] if laws else [e.name for e in circuit.elements if "law" in e.p]
+    if driven:
+        return f"{driven[0]}: a time-varying source cannot be written from a Circuit"
+    return None
+
+
 def freeze_ac(deck):
     """Use the same linearized elements as the engine's fixed-configuration phasor API."""
     out = []

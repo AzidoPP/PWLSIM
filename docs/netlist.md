@@ -64,7 +64,8 @@ card). Errors are `NetlistError` subclasses (`pos` = `file:line:column`): `Netli
 
 `write` (canonical), `write_ngspice`, `write_simplis` return text for one evaluated parameter point and launch nothing; a `Circuit`
 round-trips through `write` and `elaborate` (`to_circuit(deck)` returns it) but has no analysis: give `tran_stop=` (and `period=`, `gates=`
-for steady states). A refusal is an `ExportError` with the card position.
+for steady states). A refusal is an `ExportError` with the card position. Blocks, carriers and the discrete layer of a
+`Circuit` have no card form and are refused naming the element (as `simplis_bridge.export` refuses them).
 
 | Target | Behaviour |
 |---|---|
@@ -182,7 +183,7 @@ simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None, t_s
 - `consistent_start`: pwlsim's projected start state (`Result.x0` of a 1e-9 T transient) of `x0`; `export`, `cross_check`, `step_compare` and `consistent_start` build their `Simulator` with `precision` (else that of the `sim` given, else `PWLSIM_PRECISION`, else `InputError`).
 - `schedule_intervals`: `{gate: 'const0' | 'const1' | [(t_on, width), ...]}` with pwlsim's own reading of the schedule (intervals modulo T, edges within 1e-12 T snapped together).
 - `Modulator`: base class: `emit(b, ac, step)` -> `dict(gates={gate: node}, trigger, t_trig, ctrl, period=T, notes)`.
-- `export`: pwlsim circuit + gate schedule (or modulator) -> `Deck`.
+- `export`: pwlsim circuit + gate schedule (or modulator) -> `Deck`; `V` / `I` sources are written as DC values: a time-varying source, a block, a carrier or a discrete element of the circuit raises `ExportError` naming it.
 - `read_table`: SIMPLIS text table (.t2 transient / POP, .f2 AC) -> `dict(kind, names, data (npts x nvars+1), header)`.
 - `read_init`: 'State of Exit' file (.init) -> `{'V(C1)': float, 'I(L1)': float, 'S1': 'OPEN', '!RD1': 1, ...}` (17 digits).
 - `Waves`: time-domain table (.t2 of TRAN or POP) with pwlsim-name access; `power(element)`: passive convention, `XF` sums over windings; `at(expr, times)`: linear interpolation.
