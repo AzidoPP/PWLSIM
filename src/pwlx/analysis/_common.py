@@ -16,7 +16,7 @@ from typing import Any, Iterable, Mapping
 import numpy as np
 import pwlsim as P
 
-from .measure import measure as waveform_measure
+from .measure import average, measure as waveform_measure, rms
 
 
 def as_simulator(system, *, period=None, gates=None, simulator_options=None, precision=None):
@@ -152,8 +152,7 @@ class AnalysisResult:
         return self.waveforms[expr]
 
     def measure(self, operation, *args, **kwargs):
-        from .measure import measure
-        return measure(self.raw, operation, *args, **kwargs)
+        return waveform_measure(self.raw, operation, *args, **kwargs)
 
     def summary(self, exprs=()):
         if hasattr(self.raw, "summary"):
@@ -224,11 +223,9 @@ class RunResult:
         return self.wave(expr, events=False)
 
     def average(self, expr):
-        from .measure import average
         return average(self, expr)
 
     def rms(self, expr):
-        from .measure import rms
         return rms(self, expr)
 
 
