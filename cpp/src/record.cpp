@@ -1236,7 +1236,7 @@ void FactoredPiece::partial_integrals(const double* row_N, const double* dts, in
             }
             if (P == nullptr && steps.size() < 4) {
                 for (size_t e = 0; e < A.size(); ++e) gen.data[e] = A.data[e] * s;
-                auto Es = expm_e_top(gen, m - 2, 1.0, 0, TAYLOR_NORM_LIMIT, false);
+                auto Es = expm_e_top(gen, m - 2, 1.0);
                 steps.emplace_back(s, std::move(Es[0]));
                 P = &steps.back().second;
             }
@@ -1248,7 +1248,7 @@ void FactoredPiece::partial_integrals(const double* row_N, const double* dts, in
             IncrementMoments mom = increment_moments(flow, dt, false);
             for (int32_t q = 0; q < k; ++q) v[q] = dt * mom.mean[q];
             for (size_t e = 0; e < flow.size(); ++e) genf.data[e] = flow.data[e] * dt;
-            auto Ez = expm_e_top(genf, k - 2, 1.0, 0, TAYLOR_NORM_LIMIT, false);
+            auto Ez = expm_e_top(genf, k - 2, 1.0);
             for (int32_t r = 0; r < k - 2; ++r) v[k + r] = Ez[0](r, k - 2) + Ez[0](r, k - 1);
             v[2 * k - 2] = 1.0;
             v[2 * k - 1] = 1.0;
@@ -1320,7 +1320,7 @@ void FactoredPiece::output_values(
     std::vector<std::pair<double, Matrix>> steps;   // (step, G(step)) seen in this call
     auto exp_top = [&](double tau) -> Matrix {
         for (size_t e = 0; e < flow_rot.size(); ++e) gen.data[e] = flow_rot.data[e] * tau;
-        auto Es = expm_e_top(gen, n_top, 1.0, 0, TAYLOR_NORM_LIMIT, false);
+        auto Es = expm_e_top(gen, n_top, 1.0);
         return std::move(Es[0]);
     };
     const auto& bl = BlasLapack::instance();

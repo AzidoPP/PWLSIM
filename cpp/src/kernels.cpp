@@ -3,8 +3,6 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <numeric>
-#include <unordered_map>
 
 namespace pwlsim {
 
@@ -115,419 +113,46 @@ void double_e_top(const BlasLapack& bl, int32_t n_top, int32_t N, const Matrix& 
     mul_top_xx(bl, n_top, N, 1.0, E_in.ptr(), N, E_in.ptr(), N, 2.0, E_out.ptr(), N);
 }
 
-// Dense top exponential (no block partitioning)
-std::vector<Matrix> expm_e_top_dense(const Matrix& M_top, int32_t n_top, int32_t N,
-                                     double tau, int32_t levels, double theta, int32_t lowest = 0,
-                                     const ManifoldMap* map = nullptr) {
-    const auto& bl = BlasLapack::instance();
-    if (n_top == 0 || N == 0) {
-        int32_t cnt = (levels == 0) ? 1 : (levels + 1);
-        return std::vector<Matrix>(static_cast<size_t>(cnt), Matrix(n_top, N, 0.0));
-    }
-    double nrm = M_top.norm1() * tau;
-    int32_t s = (nrm <= theta) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / theta)));
-    int32_t L = std::max(s, levels);
-    double scale = tau * std::ldexp(1.0, -L);
-    Matrix X_top(n_top, N);
-    for (size_t i = 0; i < M_top.size(); ++i) {
-        X_top.data[i] = M_top.data[i] * scale;
-    }
-    Matrix E = taylor_e_top(bl, X_top, n_top, N);
-    if (levels == 0) {
-        Matrix En(n_top, N);
-        for (int32_t j = 0; j < L; ++j) {
-            double_e_top(bl, n_top, N, E, En);
-            E.data.swap(En.data);
-        }
-        if (map) project_top(E, *map, n_top, 0.0, 1.0);
-        return {std::move(E)};
-    }
-    std::vector<Matrix> out(static_cast<size_t>(L + 1));
-    out[L] = std::move(E);
-    for (int32_t j = L - 1; j >= lowest; --j) {
-        double_e_top(bl, n_top, N, out[j + 1], out[j]);
-    }
-    if (map)
-        for (int32_t j = lowest; j <= L; ++j) project_top(out[static_cast<size_t>(j)], *map, n_top, 0.0, 1.0);
-    return out;
-}
-
-// Tarjan SCC & topological order for block_partition
-void tarjan_scc(int32_t n, const std::vector<std::vector<int32_t>>& adj,
-                std::vector<int32_t>& comp_id, int32_t& num_comp) {
-    comp_id.assign(static_cast<size_t>(n), -1);
-    std::vector<int32_t> dfn(n, -1), low(n, -1), st;
-    std::vector<bool> on_st(n, false);
-    int32_t timer = 0;
-    num_comp = 0;
-
-    auto dfs = [&](auto& self, int32_t u) -> void {
-        dfn[u] = low[u] = timer++;
-        st.push_back(u);
-        on_st[u] = true;
-        for (int32_t v : adj[u]) {
-            if (dfn[v] < 0) {
-                self(self, v);
-                if (low[v] < low[u]) low[u] = low[v];
-            } else if (on_st[v]) {
-                if (dfn[v] < low[u]) low[u] = dfn[v];
-            }
-        }
-        if (low[u] == dfn[u]) {
-            while (true) {
-                int32_t w = st.back();
-                st.pop_back();
-                on_st[w] = false;
-                comp_id[w] = num_comp;
-                if (w == u) break;
-            }
-            ++num_comp;
-        }
-    };
-    for (int32_t i = 0; i < n; ++i) {
-        if (dfn[i] < 0) dfs(dfs, i);
-    }
-}
-
-std::vector<Matrix> block_triangular_levels(const Matrix& M_loc, double tau, int32_t L, int32_t k, int32_t lowest) {
-    const auto& bl = BlasLapack::instance();
-    int32_t n = M_loc.rows;
-    double scale = tau * std::ldexp(1.0, -L);
-    Matrix X(n, n);
-    for (size_t i = 0; i < M_loc.size(); ++i) X.data[i] = M_loc.data[i] * scale;
-    Matrix seed = taylor_e_top(bl, X, n, n);
-
-    std::vector<Matrix> out(static_cast<size_t>(L + 1), Matrix(n, n, 0.0));
-    out[L] = seed;
-
-    int32_t m = n - k;
-    Matrix A(k, k), B(m, m), C(m, k);
-    for (int32_t i = 0; i < k; ++i) {
-        for (int32_t j = 0; j < k; ++j) A(i, j) = seed(i, j);
-    }
-    for (int32_t i = 0; i < m; ++i) {
-        for (int32_t j = 0; j < m; ++j) B(i, j) = seed(k + i, k + j);
-        for (int32_t j = 0; j < k; ++j) C(i, j) = seed(k + i, j);
-    }
-
-    Matrix An(k, k), Bn(m, m), Cn(m, k);
-    for (int32_t level = L - 1; level >= lowest; --level) {
-        // C = 2*C + C*A + B*C
-        std::memcpy(Cn.ptr(), C.ptr(), C.nbytes());
-        bl.gemm(false, false, m, k, k, 1.0, C.ptr(), k, A.ptr(), k, 2.0, Cn.ptr(), k);
-        bl.gemm(false, false, m, k, m, 1.0, B.ptr(), m, C.ptr(), k, 1.0, Cn.ptr(), k);
-
-        // A = 2*A + A*A
-        std::memcpy(An.ptr(), A.ptr(), A.nbytes());
-        bl.gemm(false, false, k, k, k, 1.0, A.ptr(), k, A.ptr(), k, 2.0, An.ptr(), k);
-
-        // B = 2*B + B*B
-        std::memcpy(Bn.ptr(), B.ptr(), B.nbytes());
-        bl.gemm(false, false, m, m, m, 1.0, B.ptr(), m, B.ptr(), m, 2.0, Bn.ptr(), m);
-
-        A.data.swap(An.data);
-        B.data.swap(Bn.data);
-        C.data.swap(Cn.data);
-
-        Matrix& blk = out[level];
-        for (int32_t i = 0; i < k; ++i) {
-            for (int32_t j = 0; j < k; ++j) blk(i, j) = A(i, j);
-        }
-        for (int32_t i = 0; i < m; ++i) {
-            for (int32_t j = 0; j < m; ++j) blk(k + i, k + j) = B(i, j);
-            for (int32_t j = 0; j < k; ++j) blk(k + i, j) = C(i, j);
-        }
-    }
-    return out;
-}
-
 } // namespace
 
 // ============================================================================
-// Block Partition & Exponentials
+// Exponentials
 // ============================================================================
-bool block_partition(const Matrix& M, std::vector<BlockGroup>& groups_out) {
-    groups_out.clear();
-    const int32_t N = M.rows;
-    if (N == 0) return true;
-
-    std::vector<int32_t> evolving, fixed;
-    std::vector<bool> is_evolving(N, false);
-    for (int32_t i = 0; i < N; ++i) {
-        const double* rp = M.row(i);
-        bool nz = false;
-        for (int32_t j = 0; j < N; ++j) {
-            if (rp[j] != 0.0) { nz = true; break; }
-        }
-        if (nz) {
-            evolving.push_back(i);
-            is_evolving[i] = true;
-        } else {
-            fixed.push_back(i);
-        }
-    }
-    if (evolving.empty()) return true;
-
-    const int32_t ne = static_cast<int32_t>(evolving.size());
-    std::vector<int32_t> ev_pos(N, -1);
-    for (int32_t idx = 0; idx < ne; ++idx) ev_pos[evolving[idx]] = idx;
-
-    // Undirected connected components on M[evolving, evolving] != 0
-    std::vector<std::vector<int32_t>> uadj(ne);
-    for (int32_t i = 0; i < ne; ++i) {
-        int32_t r = evolving[i];
-        const double* rp = M.row(r);
-        for (int32_t j = 0; j < ne; ++j) {
-            if (i != j && rp[evolving[j]] != 0.0) {
-                uadj[i].push_back(j);
-                uadj[j].push_back(i);
-            }
-        }
-    }
-    std::vector<int32_t> label(ne, -1);
-    int32_t ncomp = 0;
-    std::vector<int32_t> q;
-    for (int32_t i = 0; i < ne; ++i) {
-        if (label[i] >= 0) continue;
-        label[i] = ncomp;
-        q.assign(1, i);
-        for (size_t head = 0; head < q.size(); ++head) {
-            int32_t u = q[head];
-            for (int32_t v : uadj[u]) {
-                if (label[v] < 0) {
-                    label[v] = ncomp;
-                    q.push_back(v);
-                }
-            }
-        }
-        ++ncomp;
-    }
-
-    for (int32_t lb = 0; lb < ncomp; ++lb) {
-        BlockGroup grp;
-        for (int32_t i = 0; i < ne; ++i) {
-            if (label[i] == lb) grp.rows.push_back(evolving[i]);
-        }
-        std::vector<int32_t> inputs;
-        for (int32_t c : fixed) {
-            bool used = false;
-            for (int32_t r : grp.rows) {
-                if (M(r, c) != 0.0) { used = true; break; }
-            }
-            if (used) inputs.push_back(c);
-        }
-        grp.cols = grp.rows;
-        grp.cols.insert(grp.cols.end(), inputs.begin(), inputs.end());
-
-        const int32_t nc_cols = static_cast<int32_t>(grp.cols.size());
-        grp.cut = 0;
-        if (nc_cols >= 8) {
-            // Directed edges in submatrix M[cols, cols] != 0
-            // Note: Tarjan returns components in reverse topological order!
-            std::vector<std::vector<int32_t>> dadj(nc_cols);
-            for (int32_t i = 0; i < nc_cols; ++i) {
-                int32_t gi = grp.cols[i];
-                const double* rp = M.row(gi);
-                for (int32_t j = 0; j < nc_cols; ++j) {
-                    if (rp[grp.cols[j]] != 0.0) dadj[i].push_back(j);
-                }
-            }
-            std::vector<int32_t> scc_id;
-            int32_t nscc = 0;
-            tarjan_scc(nc_cols, dadj, scc_id, nscc);
-            if (nscc > 1) {
-                // Tarjan's order: if edge dst -> src (meaning row `dst` reads col `src`),
-                // then `src` has lower scc_id (Wait: dfs(dst) explores src and finishes src first,
-                // so src gets scc_id = 0, dst gets scc_id = 1).
-                // Wait: verify! If A depends on B (edge A -> B), A is in bottom block (row A, col B nonzero),
-                // so B must come BEFORE A in `order` so M_perm is lower block triangular [[B, 0], [C, A]]!
-                // Since dfs(A) visits B, B finishes first -> B gets smaller scc_id!
-                // Let's also explicitly topo-sort the DAG of SCCs where deps[dst] = {src} so order is 100% guaranteed.
-                std::vector<std::vector<int32_t>> scc_nodes(nscc);
-                for (int32_t i = 0; i < nc_cols; ++i) scc_nodes[scc_id[i]].push_back(i);
-                std::vector<std::vector<int32_t>> dag_children(nscc);
-                std::vector<int32_t> indeg(nscc, 0);
-                for (int32_t dst = 0; dst < nc_cols; ++dst) {
-                    for (int32_t src : dadj[dst]) {
-                        int32_t sd = scc_id[dst], ss = scc_id[src];
-                        if (sd != ss) {
-                            dag_children[ss].push_back(sd);
-                        }
-                    }
-                }
-                for (int32_t s = 0; s < nscc; ++s) {
-                    auto& ch = dag_children[s];
-                    std::sort(ch.begin(), ch.end());
-                    ch.erase(std::unique(ch.begin(), ch.end()), ch.end());
-                    for (int32_t c : ch) indeg[c]++;
-                }
-                std::vector<int32_t> ready;
-                for (int32_t s = 0; s < nscc; ++s) {
-                    if (indeg[s] == 0) ready.push_back(s);
-                }
-                std::vector<int32_t> topo_sccs;
-                while (!ready.empty()) {
-                    int32_t s = ready.back();
-                    ready.pop_back();
-                    topo_sccs.push_back(s);
-                    for (int32_t c : dag_children[s]) {
-                        if (--indeg[c] == 0) ready.push_back(c);
-                    }
-                }
-                if (static_cast<int32_t>(topo_sccs.size()) == nscc) {
-                    std::vector<int32_t> order;
-                    std::vector<int32_t> prefix_sizes;
-                    order.reserve(nc_cols);
-                    int32_t cum = 0;
-                    for (int32_t s : topo_sccs) {
-                        for (int32_t loc : scc_nodes[s]) order.push_back(grp.cols[loc]);
-                        cum += static_cast<int32_t>(scc_nodes[s].size());
-                        if (cum < nc_cols) prefix_sizes.push_back(cum);
-                    }
-                    if (!prefix_sizes.empty()) {
-                        int32_t best = prefix_sizes[0];
-                        double target = 0.5 * nc_cols;
-                        double best_d = std::abs(best - target);
-                        for (int32_t sz : prefix_sizes) {
-                            double d = std::abs(sz - target);
-                            if (d < best_d) { best_d = d; best = sz; }
-                        }
-                        if (best >= 0.15 * nc_cols && best <= 0.85 * nc_cols) {
-                            grp.cols = std::move(order);
-                            grp.cut = best;
-                        }
-                    }
-                }
-            }
-        }
-        groups_out.push_back(std::move(grp));
-    }
-    if (groups_out.size() == 1 && groups_out[0].cut == 0 &&
-        static_cast<double>(groups_out[0].cols.size()) >= 0.93 * static_cast<double>(N)) {
-        return false;
-    }
-    return true;
-}
-
-std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels,
-                               double theta, bool use_blocks, int32_t lowest, const ManifoldMap* map) {
+std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels, double theta,
+                               int32_t lowest, const ManifoldMap* map) {
+    const auto& bl = BlasLapack::instance();
     if (map && !map->valid) map = nullptr;
     const int32_t N = M.rows;
     if (levels == 0) lowest = 0;
     if (n_top == 0 || N == 0) {
-        int32_t cnt = (levels == 0) ? 1 : (levels + 1);
-        std::vector<Matrix> out(static_cast<size_t>(cnt));
-        for (int32_t lv = lowest; lv < cnt; ++lv) out[static_cast<size_t>(lv)] = Matrix(n_top, N, 0.0);
+        std::vector<Matrix> out(static_cast<size_t>(levels) + 1);
+        for (int32_t j = lowest; j <= levels; ++j) out[static_cast<size_t>(j)] = Matrix(n_top, N, 0.0);
         return out;
     }
-
-    // Try block partition for medium/large systems (N >= 8)
-    std::vector<BlockGroup> groups;
-    if (use_blocks && N >= 8 && block_partition(M, groups)) {
-        double nrm = M.norm1() * tau;
-        int32_t s = (nrm <= theta) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / theta)));
-        int32_t L = std::max(s, levels);
-        int32_t cnt = (levels == 0) ? 1 : (L + 1);
-        lowest = std::min(lowest, L);
-        std::vector<Matrix> out(static_cast<size_t>(cnt));
-        for (int32_t lv = lowest; lv < cnt; ++lv) out[static_cast<size_t>(lv)] = Matrix(n_top, N, 0.0);
-
-        // Memoize identical local blocks (common for repeated stages in multipliers)
-        struct LocalKey {
-            int32_t dim, cut;
-            std::vector<double> vals;
-            bool operator==(const LocalKey& o) const {
-                return dim == o.dim && cut == o.cut && vals == o.vals;
-            }
-        };
-        struct LocalKeyHash {
-            size_t operator()(const LocalKey& k) const noexcept {
-                uint64_t h = static_cast<uint64_t>(k.dim) * 1315423911ULL ^ static_cast<uint64_t>(k.cut);
-                for (double d : k.vals) {
-                    uint64_t u;
-                    std::memcpy(&u, &d, sizeof(u));
-                    h ^= u + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-                }
-                return static_cast<size_t>(h);
-            }
-        };
-        std::unordered_map<LocalKey, std::vector<Matrix>, LocalKeyHash> memo;
-
-        for (const auto& grp : groups) {
-            const int32_t nc = static_cast<int32_t>(grp.cols.size());
-            Matrix local(nc, nc, 0.0);
-            for (int32_t i = 0; i < nc; ++i) {
-                int32_t gi = grp.cols[i];
-                const double* rp = M.row(gi);
-                double* lp = local.row(i);
-                for (int32_t j = 0; j < nc; ++j) lp[j] = rp[grp.cols[j]];
-            }
-            LocalKey lk{nc, grp.cut, local.data};
-            auto it = memo.find(lk);
-            if (it == memo.end()) {
-                std::vector<Matrix> loc_levels;
-                if (grp.cut > 0) {
-                    double nrm_loc = local.norm1() * tau;
-                    int32_t s_loc = (nrm_loc <= theta) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm_loc / theta)));
-                    int32_t L_loc = std::max(s_loc, L);
-                    auto full_loc = block_triangular_levels(local, tau, L_loc, grp.cut, levels == 0 ? 0 : lowest);
-                    if (levels == 0) {
-                        loc_levels = {std::move(full_loc[0])};
-                    } else {
-                        loc_levels.assign(full_loc.begin(), full_loc.begin() + L + 1);
-                    }
-                } else {
-                    if (levels == 0) {
-                        loc_levels = expm_e_top_dense(local, nc, nc, tau, 0, theta);
-                    } else {
-                        // Use exact common L for levels > 0 so level indices align cleanly
-                        double scale = tau * std::ldexp(1.0, -L);
-                        const auto& bl = BlasLapack::instance();
-                        Matrix X(nc, nc);
-                        for (size_t idx = 0; idx < local.size(); ++idx) X.data[idx] = local.data[idx] * scale;
-                        loc_levels.resize(static_cast<size_t>(L + 1));
-                        if (local.norm1() * tau * std::ldexp(1.0, -L) <= theta) {
-                            loc_levels[L] = taylor_e_top(bl, X, nc, nc);
-                            for (int32_t j = L - 1; j >= lowest; --j) {
-                                double_e_top(bl, nc, nc, loc_levels[j + 1], loc_levels[j]);
-                            }
-                        } else {
-                            auto full_loc = expm_e_top_dense(local, nc, nc, tau, L, theta, lowest);
-                            loc_levels.assign(full_loc.begin(), full_loc.begin() + L + 1);
-                        }
-                    }
-                }
-                it = memo.emplace(std::move(lk), std::move(loc_levels)).first;
-            }
-            const auto& loc_mats = it->second;
-            // Scatter evolving rows < n_top back into `out`
-            for (int32_t li = 0; li < nc; ++li) {
-                int32_t gi = grp.cols[li];
-                if (gi >= n_top) continue;
-                for (int32_t lv = lowest; lv < cnt; ++lv) {
-                    const double* src_r = loc_mats[lv].row(li);
-                    double* dst_r = out[lv].row(gi);
-                    for (int32_t lj = 0; lj < nc; ++lj) {
-                        dst_r[grp.cols[lj]] = src_r[lj];
-                    }
-                }
-            }
+    Matrix X(n_top, N);
+    std::memcpy(X.ptr(), M.ptr(), X.nbytes());
+    const double nrm = X.norm1() * tau;
+    const int32_t s = (nrm <= theta) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / theta)));
+    const int32_t L = std::max(s, levels);
+    const double scale = tau * std::ldexp(1.0, -L);
+    for (double& x : X.data) x *= scale;
+    Matrix E = taylor_e_top(bl, X, n_top, N);
+    if (levels == 0) {
+        Matrix doubled(n_top, N);
+        for (int32_t j = 0; j < L; ++j) {
+            double_e_top(bl, n_top, N, E, doubled);
+            E.data.swap(doubled.data);
         }
-        if (map)
-            for (int32_t lv = lowest; lv < cnt; ++lv) project_top(out[static_cast<size_t>(lv)], *map, n_top, 0.0, 1.0);
-        return out;
+        if (map) project_top(E, *map, n_top, 0.0, 1.0);
+        return {std::move(E)};
     }
-
-    Matrix M_top(n_top, N);
-    std::memcpy(M_top.ptr(), M.ptr(), static_cast<size_t>(n_top) * N * sizeof(double));
-    return expm_e_top_dense(M_top, n_top, N, tau, levels, theta, lowest, map);
-}
-
-std::vector<Matrix> expm_e_real(const Matrix& M, double tau, int32_t levels,
-                                double theta, bool use_blocks) {
-    const int32_t N = M.rows;
-    auto top = expm_e_top(M, N, tau, levels, theta, use_blocks);
-    return top;
+    std::vector<Matrix> out(static_cast<size_t>(L) + 1);
+    out[static_cast<size_t>(L)] = std::move(E);
+    for (int32_t j = L - 1; j >= lowest; --j)
+        double_e_top(bl, n_top, N, out[static_cast<size_t>(j) + 1], out[static_cast<size_t>(j)]);
+    if (map)
+        for (int32_t j = lowest; j <= L; ++j) project_top(out[static_cast<size_t>(j)], *map, n_top, 0.0, 1.0);
+    return out;
 }
 
 CMatrix expm_e_complex(const CMatrix& M, double tau, double theta) {
@@ -1165,7 +790,7 @@ IncrementMoments increment_moments(const Matrix& flow, double duration, bool squ
 
     if (depth > 0) {
         // Exponentials on compact n_dyn x n (bottom 2 rows of gen are 0)
-        auto levels = expm_e_top(gen, n_dyn, 1.0, depth, TAYLOR_NORM_LIMIT, false);
+        auto levels = expm_e_top(gen, n_dyn, 1.0, depth);
         std::vector<double> delta_mean(n_dyn);
         Matrix joined;
         BlasLapack::QRWorkspace scratch;

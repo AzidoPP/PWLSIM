@@ -215,21 +215,12 @@ const char* pwl_blas_loaded_path(void) {
 
 int32_t pwl_test_expm_e(
     const double* M, int32_t N, int32_t n_top, double tau,
-    int32_t levels, int32_t use_blocks, double* out_E_all) {
+    int32_t levels, double* out_E_all) {
     return wrap_call([&]() -> int32_t {
         auto mat = mat_from_raw(M, N, N);
-        std::vector<pwlsim::Matrix> res;
-        if (n_top >= N) {
-            res = pwlsim::expm_e_real(mat, tau, levels, pwlsim::TAYLOR_NORM_LIMIT, use_blocks != 0);
-        } else {
-            res = pwlsim::expm_e_top(mat, n_top, tau, levels, pwlsim::TAYLOR_NORM_LIMIT, use_blocks != 0);
-        }
-        // the caller's buffer holds levels + 1 matrices; the block-partitioned path returns its own finer levels
-        // beyond them (L = max(squarings, levels)), which are not copied
-        int32_t expected_count = (levels == 0) ? 1 : levels + 1;
-        size_t block_elems = static_cast<size_t>(std::min(n_top, N)) * static_cast<size_t>(N);
-        int32_t count = std::min(expected_count, static_cast<int32_t>(res.size()));
-        for (int32_t j = 0; j < count; ++j) {
+        const auto res = pwlsim::expm_e_top(mat, n_top, tau, levels);
+        const size_t block_elems = static_cast<size_t>(n_top) * static_cast<size_t>(N);
+        for (int32_t j = 0; j <= levels; ++j) {
             std::memcpy(out_E_all + static_cast<size_t>(j) * block_elems,
                         res[j].ptr(), block_elems * sizeof(double));
         }
@@ -252,7 +243,7 @@ int32_t pwl_test_build_first_integrals_top(
     double* out_psi1_all) {
     return wrap_call([&]() -> int32_t {
         auto mat = mat_from_raw(M, N, N);
-        auto E_top = pwlsim::expm_e_top(mat, n_top, h, levels, pwlsim::TAYLOR_NORM_LIMIT, true);
+        auto E_top = pwlsim::expm_e_top(mat, n_top, h, levels);
         auto psi_top = pwlsim::build_first_integrals_top(mat, n_top, h, E_top);
         size_t block_elems = static_cast<size_t>(n_top) * static_cast<size_t>(N);
         for (size_t j = 0; j < psi_top.size(); ++j) {
@@ -1042,7 +1033,6 @@ PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle
         opts.chunk_max = desc->chunk_max;
         opts.cache_mb = desc->cache_mb;
         opts.alg_mb = desc->alg_mb;
-        opts.use_blocks = (desc->use_blocks != 0);
 
         auto eng = new PwlEngineHandle();
         eng->net = net;
@@ -1148,7 +1138,7 @@ int32_t pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json)
 int32_t pwl_engine_update_cache_options(
     PwlEngineHandle* eng, int32_t reduce, double h_base, double n_osc,
     int32_t levels, int32_t chunk, int32_t chunk_max,
-    double cache_mb, double alg_mb, int32_t use_blocks) {
+    double cache_mb, double alg_mb) {
     return wrap_eng(eng, [&]() -> int32_t {
         pwlsim::CacheOptions opts;
         opts.reduce = (reduce != 0);
@@ -1159,7 +1149,6 @@ int32_t pwl_engine_update_cache_options(
         opts.chunk_max = chunk_max;
         opts.cache_mb = cache_mb;
         opts.alg_mb = alg_mb;
-        opts.use_blocks = (use_blocks != 0);
         eng->run_opts.reduce = opts.reduce;
         if (eng->cache) {
             opts.precision = eng->cache->options().precision;   // stated by pwl_engine_set_run_options

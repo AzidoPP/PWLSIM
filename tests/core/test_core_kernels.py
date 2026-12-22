@@ -90,12 +90,11 @@ def main():
 
     rng = np.random.default_rng(104729)
 
-    # 1. expm_e: compact top-rows, multi-level dyadic, and large SCC block-partitioned
-    for (n_top, m, use_blk) in [(4, 3, 0), (10, 4, 1), (22, 6, 1)]:
+    # 1. expm_e: compact top rows, multi-level dyadic; dense matrices and one of decoupled and one-way coupled groups
+    for (n_top, m) in [(4, 3), (10, 4), (22, 6)]:
         N = n_top + m
         M = np.zeros((N, N), dtype=np.float64)
         if n_top == 22:
-            # Lower block-triangular + decoupled channels to exercise Tarjan SCC
             M[:6, :6] = -np.eye(6) * 15.0 + 0.5 * rng.standard_normal((6, 6))
             M[6:14, 6:14] = -np.eye(8) * 3.0 + rng.standard_normal((8, 8))
             M[6:14, :6] = 0.2 * rng.standard_normal((8, 6))
@@ -108,7 +107,7 @@ def main():
         out = np.empty((levels + 1, n_top, N), dtype=np.float64)
         pM, _M = _dptr(M)
         pOut, _ = _dptr(out)
-        _assert_ok(lib, lib.pwl_test_expm_e(pM, N, n_top, tau, levels, use_blk, pOut))
+        _assert_ok(lib, lib.pwl_test_expm_e(pM, N, n_top, tau, levels, pOut))
 
         for j in range(levels + 1):
             ref = la.expm(M * (tau * (2.0 ** -j)))[:n_top, :]
@@ -117,7 +116,7 @@ def main():
                 got[r, r] += 1.0
             rel = la.norm(got - ref) / max(1.0, la.norm(ref))
             assert rel < 1e-13, f"expm_e mismatch N={N} lvl={j}: rel={rel}"
-    print("[PASS] expm_e_top + multi-level dyadic + Tarjan SCC block partition")
+    print("[PASS] expm_e_top + multi-level dyadic")
 
     # 2. psi1_taylor_top & build_first_integrals_top
     M = np.zeros((9, 9), dtype=np.float64)

@@ -12,7 +12,7 @@ _i, _f = ctypes.c_int32, ctypes.c_double
 
 # pwl_test_<name>: argument types (every one returns a status, 0 = success)
 SIGNATURES = dict(
-    expm_e=[_D, _i, _i, _f, _i, _i, _D],
+    expm_e=[_D, _i, _i, _f, _i, _D],
     psi1_taylor_top=[_D, _i, _i, _f, _D],
     build_first_integrals_top=[_D, _i, _i, _f, _i, _D],
     expm_e_complex=[_D, _i, _f, _D],

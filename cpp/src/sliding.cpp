@@ -46,7 +46,7 @@ Matrix matadd(const Matrix& A, const Matrix& B) {
 }
 
 Matrix expm_full(const Matrix& M, double tau) {
-    std::vector<Matrix> E = expm_e_real(M, tau, 0);
+    std::vector<Matrix> E = expm_e_top(M, M.rows, tau);
     Matrix R = E[0];
     for (int32_t i = 0; i < R.rows; ++i) R(i, i) += 1.0;
     return R;

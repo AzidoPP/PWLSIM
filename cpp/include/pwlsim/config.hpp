@@ -40,7 +40,6 @@ struct CacheOptions {
     int32_t chunk_max = 512;
     double cache_mb = 256.0;
     double alg_mb = 128.0;
-    bool use_blocks = true;
     int32_t precision = PRECISION_UNSET;
 };
 
@@ -103,7 +102,6 @@ struct Dyn {
     int32_t Lm = 0;     // levels 0..Lm built eagerly; Lm+1..L on demand (ensure_fine)
     double normM = 0.0;
     double rho = 0.0;
-    bool use_blocks = true;
 
     // Compact E_top[0..L], each matrix is (n x N), representing exp(M * h * 2^-j) - I.  Entries Lm+1..L are empty
     // until ensure_fine() (read them through E(l)).

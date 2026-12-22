@@ -50,7 +50,7 @@ PWL_API const char* pwl_timers_json(void);
 // ============================================================================
 PWL_API int32_t pwl_test_expm_e(
     const double* M, int32_t N, int32_t n_top, double tau,
-    int32_t levels, int32_t use_blocks, double* out_E_all);
+    int32_t levels, double* out_E_all);
 
 PWL_API int32_t pwl_test_psi1_taylor_top(
     const double* M, int32_t N, int32_t n_top, double tau, double* out_psi1);
@@ -241,7 +241,6 @@ typedef struct PwlNetDesc {
     int32_t chunk_max;
     double  cache_mb;
     double  alg_mb;
-    int32_t use_blocks;
 } PwlNetDesc;
 
 PWL_API PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from);
@@ -255,7 +254,7 @@ PWL_API int32_t          pwl_engine_cache_stats_json(PwlEngineHandle* eng, const
 PWL_API int32_t          pwl_engine_update_cache_options(
     PwlEngineHandle* eng, int32_t reduce, double h_base, double n_osc,
     int32_t levels, int32_t chunk, int32_t chunk_max,
-    double cache_mb, double alg_mb, int32_t use_blocks);
+    double cache_mb, double alg_mb);
 PWL_API int32_t          pwl_engine_get_stats(
     const PwlEngineHandle* eng, int64_t* out_i64_9, double* out_f64_5);
 /* active elements (core controlled sources, blocks): the instantaneous solver checks non-uniqueness */

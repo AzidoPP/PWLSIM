@@ -39,7 +39,6 @@ SUITES = (
     ("views", ("-m", "tests.integration.test_views")),
     ("replay_views", ("-m", "tests.integration.test_replay_views")),
     ("canonical_peaks", ("-m", "tests.integration.test_canonical_peaks")),
-    ("block_dynamics", ("-m", "tests.integration.test_block_dynamics")),
     ("analysis_rc", ("-m", "pwlx.analysis.examples.rc_generic")),
     # the reference examples of examples/, run as scripts of the installed package
     ("examples", ("-m", "tests.integration.test_examples")),

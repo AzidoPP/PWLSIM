@@ -597,7 +597,7 @@ void unresolved_contacts(
 
         double lo = 0.0, hi = 2.0 * turn;
         auto eval_inc = [&](double dt, std::vector<double>& ztmp) {
-            auto E_top = expm_e_top(alg.M, n, dt, 0, TAYLOR_NORM_LIMIT, true);
+            auto E_top = expm_e_top(alg.M, n, dt);
             ztmp.resize(N);
             std::memcpy(ztmp.data(), crossing.z.data(), static_cast<size_t>(N) * sizeof(double));
             if (n > 0) {

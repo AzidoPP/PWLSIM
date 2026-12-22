@@ -8,8 +8,7 @@ from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSI
 from .errors import SingularConfigError
 from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
 from .kernels import (
-    factorize_cached, first_integral_taylor, expm_e, block_levels, block_powers,
-    manifold_projection, project_propagator,
+    factorize_cached, first_integral_taylor, expm_e, manifold_projection, project_propagator,
 )
 
 
@@ -505,7 +504,6 @@ class ConfigurationCache:
         self.propagation_parameters = options.propagation_parameters
         self.now = instrumentation.now
         self.counter_values = instrumentation.counter_values
-        self.block_partitions = options.block_partitions
         self.arithmetic_setting = options.arithmetic_setting
 
     @staticmethod
@@ -520,17 +518,9 @@ class ConfigurationCache:
         rebuilt (as the C++ cache keys its propagators)."""
         return (self.arithmetic_setting(),) + tuple(self.propagation_parameters())
 
-    @staticmethod
-    def block_partitions():
-        """PWLSIM_BLOCKS=1 of the bound simulator (an unbound cache: dense exponentials and powers)."""
-        return False
-
     def exponential_levels(self, M, h, levels, manifold=None):
         """expm_e(M, h, levels=levels) in the minimal coordinates of manifold (kernels.manifold_projection; None: of
         z): every level Pi Phi Pi - I."""
-        if self.block_partitions():
-            # (opt-in) independent / lower block-triangular groups of M, dense expm_e inside a group
-            return project_propagator(block_levels(M, h, levels, expm_e), manifold, 1.0)
         return project_propagator(expm_e(M, h, levels=levels), manifold, 1.0)
 
     def propagate(self, algebraic):

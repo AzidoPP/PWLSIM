@@ -236,7 +236,7 @@ void Dyn::ensure_fine() const {
     if (L > Lm) {
         // the dyadic chain of the full grid from its Taylor level L, doubled down to level Lm + 1 (the levels finer
         // than the eager ones), in the minimal coordinates
-        auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, use_blocks, Lm + 1, &proj);
+        auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, Lm + 1, &proj);
         size_t nb = 0;
         for (int32_t l = Lm + 1; l <= L; ++l) {
             E_top[static_cast<size_t>(l)] = std::move(full[static_cast<size_t>(l)]);
@@ -313,7 +313,6 @@ std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
     s->Lm = Lm + j;
     s->normM = normM;
     s->rho = rho;
-    s->use_blocks = use_blocks;
     s->error = MACHINE_EPSILON + table_error;
     s->M_src = M_src;
     s->proj = proj;
@@ -461,7 +460,7 @@ void ConfigurationCache::update_triggers(std::vector<TriggerDef> triggers) {
 void ConfigurationCache::update_options(const CacheOptions& opts) {
     std::unique_lock<std::shared_mutex> lk(mtx_);
     bool clear_dyn = (opts.h_base != opts_.h_base || opts.n_osc != opts_.n_osc ||
-                      opts.levels != opts_.levels || opts.use_blocks != opts_.use_blocks);
+                      opts.levels != opts_.levels);
     bool clear_red = (opts.reduce != opts_.reduce);
     opts_ = opts;
     if (clear_red) {
@@ -1504,7 +1503,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     {
         // the levels of the minimal coordinates, Pi Phi Pi - I
         timers::Scoped tm_l(timers::DYN_LEVELS);
-        E_top = expm_e_top(alg->M, n, h, Lm, TAYLOR_NORM_LIMIT, opts_.use_blocks, 0, &map);
+        E_top = expm_e_top(alg->M, n, h, Lm, TAYLOR_NORM_LIMIT, 0, &map);
     }
     if (physical && !extended && opts_.precision == PRECISION_REQUIRED) {
         timers::Scoped tm_m(timers::DYN_STRUCTURE);
@@ -1558,7 +1557,6 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->normM = nrm;
     d->rho = alg->eig_rho;
     d->error = MACHINE_EPSILON + table_error;
-    d->use_blocks = opts_.use_blocks;
     d->E_top = std::move(E_top);
     d->proj = map;
 

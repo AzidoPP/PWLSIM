@@ -755,7 +755,7 @@ std::shared_ptr<const Matrix> SimResult::mesh_step(const Alg& alg, double step) 
         auto it = step_cache_.find(key);
         if (it != step_cache_.end()) return it->second;
     }
-    auto Es = expm_e_top(alg.M, net->n, step, 0, TAYLOR_NORM_LIMIT, cache ? cache->options().use_blocks : true);
+    auto Es = expm_e_top(alg.M, net->n, step);
     auto E = std::make_shared<const Matrix>(std::move(Es[0]));
     std::lock_guard<std::mutex> lk(step_mtx_);
     return step_cache_.emplace(key, std::move(E)).first->second;
@@ -769,7 +769,7 @@ void SimResult::mesh_chain(const Alg& alg, double top, int32_t levels) const {
         std::lock_guard<std::mutex> lk(step_mtx_);
         if (step_cache_.count(key)) return;
     }
-    auto chain = expm_e_top(alg.M, net->n, top, levels, TAYLOR_NORM_LIMIT, cache ? cache->options().use_blocks : true);
+    auto chain = expm_e_top(alg.M, net->n, top, levels);
     std::lock_guard<std::mutex> lk(step_mtx_);
     for (int32_t l = 0; l <= levels; ++l) {
         const double step = std::ldexp(top, -l);

@@ -153,7 +153,7 @@ def _set_mode_blocks(lib, handle, net):
 
 def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
                   levels=4, chunk=64, chunk_max=512, cache_mb=256.0,
-                  alg_mb=128.0, use_blocks=True):
+                  alg_mb=128.0):
     """Serialize a post-hook CompiledNetwork + triggers + cache options into PwlNetDesc."""
     keep = []
 
@@ -386,7 +386,6 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
     desc.chunk_max = int(chunk_max)
     desc.cache_mb = float(cache_mb)
     desc.alg_mb = float(alg_mb)
-    desc.use_blocks = 1 if use_blocks else 0
 
     return desc, keep
 
@@ -1228,7 +1227,6 @@ class CppEngine:
             int(sim.chunk_max),
             float(min(sim.cache_mb, sim.cpp_cache_mb)),
             float(sim.alg_mb),
-            1 if sim.block_dynamics else 0,
         )
 
     def _run_opts_tuple(self, sim):
@@ -1260,7 +1258,6 @@ class CppEngine:
                 net, sim.triggers,
                 reduce=bool(co[0]), h_base=co[1], n_osc=co[2], levels=co[3],
                 chunk=co[4], chunk_max=co[5], cache_mb=co[6], alg_mb=co[7],
-                use_blocks=bool(co[8]),
             )
             donor = None
             if self.handle is not None:

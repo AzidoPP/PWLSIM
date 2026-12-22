@@ -169,7 +169,7 @@ std::vector<BorderCandidate> border_candidates(
     };
     auto expm_full = [](const Matrix& M, double tau) {
         timers::Scoped tm_e(timers::SS_BORDER_EXPM);
-        Matrix R = expm_e_real(M, tau, 0)[0];
+        Matrix R = expm_e_top(M, M.rows, tau)[0];
         for (int32_t i = 0; i < R.rows; ++i) R(i, i) += 1.0;
         return R;
     };

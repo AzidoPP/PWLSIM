@@ -13,30 +13,13 @@ namespace pwlsim {
 // Compact Matrix Exponentials (E = exp(M*tau) - I) & Integrals
 // ============================================================================
 
-// Partition indices for block-triangular / decoupled dynamics
-struct BlockGroup {
-    std::vector<int32_t> rows; // evolving rows in global coordinates
-    std::vector<int32_t> cols; // evolving rows + used constant columns
-    int32_t cut = 0;           // > 0 means lower block-triangular split at `cut`
-};
-
-// Returns empty optional-equivalent (false) when one dense group covers >= 93% of M
-bool block_partition(const Matrix& M, std::vector<BlockGroup>& groups_out);
-
-// Full matrix exponential levels E[j] = exp(M * tau * 2^-j) - I, j = 0..max(s, levels)
-// When levels == 0, returns vector of length 1 containing E[0] = exp(M * tau) - I.
-std::vector<Matrix> expm_e_real(const Matrix& M, double tau, int32_t levels = 0,
-                                double theta = TAYLOR_NORM_LIMIT, bool use_blocks = true);
-
 struct ManifoldMap;
-// Compact top-rows exponential: bottom rows (n_top..N-1) of M must be zero.
-// Each returned Matrix has shape (n_top x N). If levels == 0, returns size 1.  With levels > 0 the chain is doubled
-// from its Taylor level down to level `lowest` only; the entries below it are empty (the levels it holds are those of
+// The top rows (n_top x N) of E[j] = exp(M tau 2^-j) - I, j = 0 .. max(s, levels), of a matrix whose rows n_top .. N-1 are
+// zero (s: the squarings the norm of M tau needs); levels 0: E[0] alone.  With levels > 0 the chain is doubled from its Taylor level down to level `lowest` only; the entries below it are empty (the levels it holds are those of
 // the full chain).  With a manifold map every level returned is that of the configuration's minimal coordinates,
 // Pi Phi Pi - I (project_top, beta 0, gamma 1, applied to each level of the chain).
 std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels = 0,
-                               double theta = TAYLOR_NORM_LIMIT, bool use_blocks = true, int32_t lowest = 0,
-                               const ManifoldMap* map = nullptr);
+                               double theta = TAYLOR_NORM_LIMIT, int32_t lowest = 0, const ManifoldMap* map = nullptr);
 
 // Complex matrix exponential E = exp(M * tau) - I (levels == 0 only, used by Fourier E-form)
 CMatrix expm_e_complex(const CMatrix& M, double tau, double theta = TAYLOR_NORM_LIMIT);

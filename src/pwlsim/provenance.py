@@ -54,7 +54,6 @@ _SWITCHES = [
     ('creep_ntarget', 'PWLSIM_CREEP_NTARGET', '5'),
     ('check_d1c', 'PWLSIM_CHECK_D1C', '0'),
     ('canonical_peaks', 'PWLSIM_CANONICAL_PEAKS', 'off'),
-    ('block_dynamics', 'PWLSIM_BLOCKS', 'off'),
     ('track_gate_edits', 'PWLSIM_TRACK_GATE_EDITS', 'off'),
 ]
 

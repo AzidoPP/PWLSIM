@@ -105,9 +105,6 @@ class SolverOptions:
     def reduction_policy(self):
         return self.reduce
 
-    def block_partitions(self):
-        return self.block_dynamics
-
     def arithmetic_setting(self):
         if 'precision' not in self.overrides:
             raise precision_unstated()
@@ -148,7 +145,6 @@ class SolverOptions:
     n_settle = override('n_settle')
     canonical_peaks = override('canonical_peaks')
     track_gate_edits = override('track_gate_edits')
-    block_dynamics = override('block_dynamics')
     exact_peaks = override('exact_peaks')
     refine_moments = override('refine_moments')
     refine_samples = override('refine_samples')

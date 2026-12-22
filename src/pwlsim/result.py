@@ -546,14 +546,14 @@ class Result(object):
     def _canonical_basis(self, inputs, a, aid):
         """Canonical basis of configuration a (PWLSIM_CANONICAL_PEAKS=1) and its chunk width. The live tables
         are used when they are the canonical ones by construction: same frozen M, step h and level count, at
-        least the base width of ordered powers (rows 0..width-1 do not depend on later extension), built without
-        block partitions - the same functions on the same operands as canonical_basis. Otherwise a fresh basis is
-        built once and kept with this Result."""
+        least the base width of ordered powers (rows 0..width-1 do not depend on later extension) - the same
+        functions on the same operands as canonical_basis. Otherwise a fresh basis is built once and kept with this
+        Result."""
         M, h, L, width = inputs[aid][:4]
         d = a.dyn
         if (d is not None and (len(inputs[aid]) <= 5 or d.E is inputs[aid][5])
                 and d.h == h and d.L == L and d.width >= width
-                and not self.sim.options.block_dynamics and np.array_equal(a.M, M)):
+                and np.array_equal(a.M, M)):
             return d, width
         store = getattr(self, 'canonical_store', None)     # a slot: outside vars(result), pickled empty
         if store is None:

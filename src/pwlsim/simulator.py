@@ -141,7 +141,6 @@ class Simulator:
     track_gate_edits = False
     canonical_peaks = False     # PWLSIM_CANONICAL_PEAKS=1: state reconstruction independent of cache history
                                 # ('per-query': a fresh basis per peak()/state query)
-    block_dynamics = False      # PWLSIM_BLOCKS=1: exponentials / powers by independent and triangular blocks
     stamp_hook = None           # post-allocation stamp hook f(net), called at the end of every compilation
     exact_peaks = True          # output extras (options.py; PWLSIM_EXTRAS=full|search, PWLSIM_EXACT_PEAKS, ...)
     refine_moments = True
@@ -191,8 +190,6 @@ class Simulator:
             self.canonical_peaks = True
         elif canonical == 'per-query':
             self.canonical_peaks = 'per-query'
-        if os.environ.get('PWLSIM_BLOCKS') == '1':
-            self.block_dynamics = True
         for _name, _value in extras_from_environment().items():
             setattr(self, _name, _value)
         self.precision = stated_precision(precision)
