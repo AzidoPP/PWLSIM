@@ -214,7 +214,8 @@ def pending_actions(P):
 
 @case('start/given_bits')
 def given_bits(P):
-    """a run started with a comparator bit its input contradicts, and one with a bit that rests on its threshold"""
+    """a run started with a comparator bit its input contradicts, and one with bits whose inputs rest on their thresholds or
+    lie within the tolerance of them"""
     from tests.core import test_sliding as SL
     sim = SL.buck_comp(None, 0.75, 0.02)
     sim.transient(SL.T, x0=np.zeros(len(sim.state_names)), gv0={'ck': 1, 'pk': 1, 'q': 0}, nsamp=4)
@@ -228,9 +229,11 @@ def given_bits(P):
     c.R('R5', 'w', '0', 1e3)
     c.V('Vp', 'p', '0', P.Pulse(0.0, 1.0, delay=0.25e-3, width=0.25e-3, period=1e-3))
     c.R('Rp', 'p', '0', 1e3)
+    c.Comparator('below', 'v(e)', 2.5 + 2e-10)
+    c.Comparator('above', 'v(e)', 2.5 - 2e-10)
     sim = P.Simulator(c, 1e-3, {})
     for bit in (0, 1):
-        sim.transient(2e-3, gv0={'eq': bit}, nsamp=4)
+        sim.transient(2e-3, gv0={'eq': bit, 'below': bit, 'above': bit}, nsamp=4)
 
 
 @case('start/register_at_knot')
@@ -277,6 +280,45 @@ def clock_without_comparator(P):
     chained(sim, [T, 1.4 * T], 3 * T)
     sim.steady_state(nsamp=8)
 
+
+@case('start/near_threshold')
+def near_threshold(P):
+    """a clamp whose voltage starts a fraction of the event-time tolerance before and behind its threshold: the start is
+    decided on the exact state, a crossing ahead of it is an event"""
+    sim = ramp_clamp(P, 0)
+    for ahead in (0.3, -0.3):
+        sim.transient(1e-4, x0={'C.v': 0.7 - ahead * 1e3 * sim.timing.tolerance}, nsamp=4)
+
+
+@case('start/replay')
+def replay_starts(P):
+    """raw runs: pending actions given out of order; a section whose trigger's function lies within rounding below its
+    threshold at the start (at a late start its crossing has the start's own time)"""
+    sim = switched_pair(P, {'g0': 0, 'g1': 0})
+    for t_end in (8e-4, 3e-4):
+        sim.replay(np.zeros(1), 0.0, t_end, pending0=[(4e-4, 0, 1), (2e-4, 1, 1)], jac=True)
+    c = P.Circuit()
+    c.I('I', '0', 'a', 1.0)
+    c.C('C', 'a', '0', 1e-6)
+    c.R('R', 'a', '0', 1e3)
+    c.SW('S', 'a', 'b', 1.0, 1e9, 'g')
+    c.R('Rb', 'b', '0', 0.1)
+    sim = P.Simulator(c, 1e-6, {})
+    sim.add_trigger('up', 'v(a)', 'g', 1, direction=1, const=-1.0)
+    sim.add_trigger('dn', 'v(a)', 'g', 0, direction=-1, const=-0.5)
+    for t0 in (0.0, 1.0):
+        sim.replay([1.0 - 60 * 2.0 ** -53], t0, t0 + 1e-4, gv0=np.array([0], np.int8), section=0, jac=True)
+
+
+@case('start/cut_in_delay')
+def cut_in_delay(P):
+    """a run cut between the crossing of a delayed comparator and its action"""
+    sim = delayed_relay(P)
+    r = sim.transient(6e-5, nsamp=4)
+    t = next(e['t'] for e in r.events if ('trigger', 'hi.on') in [tuple(x) for x in e['triggered']])
+    chained(sim, [t + 0.5e-6], 6e-5)
+
+
 @case('start/impulsive')
 def impulsive(P):
     """starts moved onto a capacitor loop and an inductor cut-set; a run that needs such a jump later is refused"""
@@ -296,6 +338,32 @@ def impulsive(P):
 
 
 # --------------------------------------------------------------------------------------------- instants of the run
+def switched_pair(P, gates, source=5.0):
+    """a source that two switches connect to a load each, one with a small capacitor"""
+    c = P.Circuit()
+    c.V('V', 'i', '0', source)
+    for k in range(2):
+        c.SW('S%d' % k, 'i', 'q%d' % k, 1.0, 1e9, 'g%d' % k)
+        c.R('R%d' % k, 'q%d' % k, '0', 1e3)
+    c.C('C', 'q0', '0', 1e-9)
+    return P.Simulator(c, 1e-3, gates)
+
+
+def delayed_relay(P):
+    """a hysteretic buck by a comparator with a delay of 1 us; a second comparator switches within that delay"""
+    c = P.Circuit()
+    c.V('V', 'in', '0', 10.0)
+    c.SW('S', 'in', 'x', 0.01, 1e6, 'on')
+    c.D('D', '0', 'x', 0.5, 0.01, 1e6)
+    c.L('L', 'x', 'o', 50e-6)
+    c.C('C', 'o', '0', 10e-6)
+    c.R('R', 'o', '0', 5.0)
+    c.Comparator('hi', 'L.i', 1.2, hysteresis=0.4, delay=1e-6)
+    c.Logic('on', 'not', ['hi'])
+    c.Comparator('aux', 'L.i', 1.42, hysteresis=0.02)
+    return P.Simulator(c, 2e-5, {})
+
+
 def ramp_clamp(P, edges, t_corner=None):
     """1 mA into 1 uF clamped at 0.7 V (the diode turns on at 0.7 ms) next to a switched divider and, with t_corner, a
     source corner on the clamp's node"""
@@ -450,6 +518,192 @@ def joined_sensitivity(P):
     for edges, corner in (([(0.7e-3, 0.9e-3)], None), ([(0.7e-3 + 0.3 * tol, 0.9e-3)], None), (0, 0.7e-3)):
         sim = ramp_clamp(P, edges, corner)
         sim.period_map(np.zeros(len(sim.state_names)))
+
+
+@case('instant/event_at_end')
+def event_at_end(P):
+    """a clamp reached exactly at the end of a run, where a gate edge opens the next run (dyadic numbers: exact)"""
+    T = 2.0 ** -10
+    c = P.Circuit()
+    c.I('I', '0', 'a', T)
+    c.C('C', 'a', '0', T * T)
+    c.D('D', 'a', '0', 0.75, 1.0, INF)
+    c.SW('S', 'a', 'b', 10.0, INF, 'g')
+    c.R('R', 'b', '0', 1e4)
+    for gates in ({'g': [(0.75 * T, 0.875 * T)]}, {'g': 0}):
+        chained(P.Simulator(c, T, gates, steps=256), [0.75 * T], T)
+
+
+@case('instant/turn_at_threshold')
+def turn_at_threshold(P):
+    """a slow source that turns down, or steps down, within the event-time tolerance after it reached a diode's threshold:
+    at the end of the run, and with a gate edge 0.9 tolerances after the turn"""
+    T = 1e-3
+    for tail in (1.0, 0.5):
+        for ahead, edge in ((0.1, None), (0.9, 0.9)):
+            c = P.Circuit()
+            c.V('V', 's', '0', P.PWL([0.0, T, T, 2 * T], [1.0, 1.0001, 1.0001 if tail == 1.0 else tail, tail]))
+            c.R('R', 's', 'a', 1e3)
+            c.D('D', 'a', '0', 1.0001 - ahead * 1e-13, 0.0, INF)
+            c.SW('S', 's', 'x', 1.0, 1e9, 'g')
+            c.C('Cx', 'x', '0', 1e-9)
+            c.R('Rx', 'x', '0', 1.0)
+            gates = {'g': 0 if edge is None else [(T + edge * 1e-12, 1.5 * T)]}
+            P.Simulator(c, 4 * T, gates).transient(T if edge is None else 1.2 * T, nsamp=4)
+
+
+@case('instant/slow_threshold')
+def slow_threshold(P):
+    """a slowly rising source within the tolerance of a diode's threshold when its generator is anchored anew after a
+    period, and when a gate switches"""
+    T = 1e-3
+    for law, edges in ((P.Sine(1e-6, 1 / T, offset=1.0), 0),
+                       (P.PWL([0, 2 * T], [1.0 - 1e-6, 1.0 + 1e-6]), [(T, 1.5 * T)])):
+        for below in (3e-11, 1e-10):
+            c = P.Circuit()
+            c.V('V', 's', '0', law)
+            c.R('R', 's', 'a', 1.0)
+            c.D('D', 'a', '0', 1.0 + below, 0.0, INF)
+            c.V('Vx', 'x', '0', 1.0)
+            c.SW('S', 'x', 'y', 1.0, 1e9, 'g')
+            c.R('Ry', 'y', '0', 1e3)
+            c.C('Cy', 'y', '0', 1e-9)
+            P.Simulator(c, 2 * T, {'g': edges}).transient(2 * T, t0=0.0 if edges else 0.6 * T, nsamp=4)
+
+
+@case('instant/top_at_threshold')
+def top_at_threshold(P):
+    """a parabola with dyadic coefficients whose top touches a trigger's threshold: no event, the trigger suppressed until
+    its function has left the threshold; and a second, lower top of a decaying sine that crosses between two steps while
+    the trigger fired at the first one"""
+    c = P.Circuit()
+    c.I('I', '0', 'a', P.PWL([0, 2, 4], [1.0, -1.0, -3.0]))
+    c.C('C', 'a', '0', 1.0, v0=-0.5)
+    c.V('Vx', 'x', '0', 1.0)
+    c.SW('S', 'x', 'y', 1.0, 1e9, 'g')
+    c.R('R', 'y', '0', 1e3)
+    sim = P.Simulator(c, 4.0, {'g': 0}, steps=256)
+    sim.add_trigger('up', 'v(a)', 'g', 1, direction=1)
+    for end in (1.0 + 2.0 ** -20, 1.5):
+        sim.transient(end, nsamp=4)
+    T = 1e-3
+    for height in (0.005, 0.01, 0.015):
+        c = P.Circuit()
+        c.V('V', 's', '0', P.Sine(1.0, 1 / T))
+        c.R('R', 's', '0', 1.0)
+        c.R('Re', 'e', '0', 1e3)
+        c.C('C', 'e', '0', 0.5e-6, v0=1.0)
+        c.SW('S', 's', 'y', 1.0, 1e9, 'g')
+        c.R('Ry', 'y', '0', 1e3)
+        sim = P.Simulator(c, 4 * T, {'g': 0}, steps=4)
+        sim.add_trigger('up', 'v(s) + v(e)', 'g', 1, direction=1, const=height - 1.0 - math.exp(-2.5))
+        sim.transient(2 * T, nsamp=4)
+
+
+@case('instant/sensed_jump')
+def sensed_jump(P):
+    """a trigger's function that jumps over its threshold at a gate edge, or by another trigger's switching, and still
+    rises at the end of the run; two triggers fired by one edge, the first with the longer delay"""
+    for gate in ([(2e-4, 1e-3)], 0):
+        c = P.Circuit()
+        c.V('V', 'i', '0', 5.0)
+        c.V('Vr', 'r', '0', P.PWL([0, 1e-3], [0.0, 1.0]))
+        c.R('Rr', 'r', '0', 1.0)
+        c.SW('S', 'i', 'a', 1.0, 1e9, 'g')
+        c.R('R', 'a', 'b', 1e3)
+        c.C('C', 'b', '0', 1e-6)
+        c.R('Ra', 'a', '0', 100.0)
+        c.SW('S2', 'i', 'q', 1.0, 1e9, 'g2')
+        c.R('Rq', 'q', '0', 1e3)
+        sim = P.Simulator(c, 1e-3, {'g': gate, 'g2': 0})
+        if not gate:
+            sim.add_trigger('on', 'v(r)', 'g', 1, direction=1, const=-0.2)
+        sim.add_trigger('hi', 'v(a) + C.v', 'g2', 1, direction=1, const=-1.0)
+        sim.transient(4e-4, nsamp=4)
+    sim = switched_pair(P, {'g0': 0, 'g1': 0}, P.Steps([2e-4], [5.0], initial=0.0))
+    sim.add_trigger('slow', 'v(i)', 'g0', 1, direction=1, const=-1.0, delay=2e-4)
+    sim.add_trigger('quick', 'v(i)', 'g1', 1, direction=1, const=-2.0, delay=1e-4)
+    sim.transient(8e-4, nsamp=4)
+
+
+@case('instant/idle_write')
+def idle_write(P):
+    """a delayed action that writes the level its gate has, due within the tolerance of a diode's event"""
+    sim = ramp_clamp(P, 0)
+    sim.transient(1.2e-3, pending0=[(0.7e-3 + 0.3 * sim.timing.tolerance, 'g', 0)], nsamp=4)
+
+
+@case('instant/delayed_clock_write')
+def delayed_clock_write(P):
+    """a ramp that reaches a held level at the instant at which a delayed clock renews the level: no event before it"""
+    T = 2.0 ** -10
+    c = P.Circuit()
+    c.V('Vr', 'r', '0', P.PWL([0, 4 * T], [0.0, 4.0]))
+    c.R('Rr', 'r', '0', 1.0)
+    c.V('Vs', 's', '0', P.Steps([0.5 * T], [2.25], initial=1.25))
+    c.R('Rs', 's', '0', 1.0)
+    c.Clock('ck', T, duty=0.5)
+    c.Logic('late', 'buf', ['ck'], delay=0.25 * T)
+    c.ZOH('h', 'v(s)', 'late', y0=1.25)
+    c.Comparator('q', 'v(r) - h.y0', 0.0)
+    c.SW('S', 's', 'a', 1.0, 1e9, 'q')
+    c.R('R', 'a', '0', 1e3)
+    c.C('C', 'a', '0', 1e-9)
+    P.Simulator(c, T, {}).transient(3 * T, nsamp=4)
+
+
+@case('instant/bracket_allowance')
+def bracket_allowance(P):
+    """a coarsely located event on a fast ramp, later a switch that joins two capacitors with a small voltage difference:
+    refused, the bracket of the event widens the allowance of its own transition only"""
+    T = 1e-3
+    for difference in (3e-8, 1e-6):
+        c = P.Circuit()
+        c.I('I', '0', 'a', P.PWL([0, 1e-7, 1e-7, T], [1.0, 1.0, 0.0, 0.0]))
+        c.C('C1', 'a', '0', 1e-7)
+        c.C('C2', 'b', '0', 1e-7, v0=1.0 + difference)
+        c.SW('S', 'a', 'b', 0.0, INF, 'g')
+        c.V('Vx', 'x', '0', 1.0)
+        c.SW('S2', 'x', 'y', 1.0, 1e9, 'h')
+        c.R('R', 'y', '0', 1e3)
+        sim = P.Simulator(c, T, {'g': [(0.5 * T, 0.8 * T)], 'h': 0})
+        sim.bisect_rtol = 1.0
+        sim.add_trigger('half', 'v(a)', 'h', 1, direction=1, const=-0.5)
+        refused(P, sim.transient, T, nsamp=4)
+
+
+@case('instant/repeated_logic')
+def repeated_logic(P):
+    """a one-shot triggered again while its pulse lasts, plain and retriggerable; registers in a chain on one clock; an
+    inertial delay whose pending rise is cancelled by a clock edge and wanted again by the register that a logic output
+    clocks at the same instant"""
+    T = 1e-4
+    for again in (False, True):
+        c = P.Circuit()
+        c.V('V', 'i', '0', P.PWL([0.0, 1e-3], [0.0, 1.0]))
+        c.R('Ri', 'i', '0', 1e3)
+        c.Clock('ck', 0.2 * T, duty=0.5)
+        c.OneShot('os', 'ck', 0.5 * T, retrigger=again)
+        c.SW('S', 'i', 'a', 1.0, 1e9, 'os')
+        c.R('R', 'a', '0', 1e3)
+        c.ZOH('h1', 'v(i)', 'ck')
+        c.ZOH('h2', 'h1.y0', 'ck')
+        c.ZOH('h3', 'h2.y0', 'ck')
+        P.Simulator(c, T, {}).transient(1.9 * T, nsamp=4)
+    c = P.Circuit()
+    c.V('V', 's', '0', 1.0)
+    c.R('Rs', 's', '0', 1.0)
+    c.Clock('ck', T, offset=0.3 * T, duty=0.4)
+    c.Logic('nk', 'not', ['ck'])
+    c.ZOH('h', 'v(s)', 'nk', edge='fall')
+    c.Comparator('c', 'h.y0', 0.5)
+    c.Logic('x', 'or', ['nk', 'c'])
+    c.Logic('y', 'and', ['x', 'e'])
+    c.Logic('d', 'buf', ['y'], delay=0.2 * T, inertial=True)
+    c.SW('S', 's', 'a', 1.0, 1e9, 'd')
+    c.R('R', 'a', '0', 1e3)
+    P.Simulator(c, T, {'e': [(0.2 * T, 0.9 * T)]}).transient(0.95 * T, nsamp=4)
+
 
 @case('instant/triggers')
 def triggers(P):
@@ -625,6 +879,19 @@ def recovery_cell(P):
         P.Simulator(c, T, gates).transient(200e-9, nsamp=8)
 
 
+@case('charge/on_breakpoint')
+def on_breakpoint(P):
+    """a PWL capacitor that starts exactly on a breakpoint of its charge, charged up and down from it"""
+    for current in (1e-3, -1e-3):
+        c = P.Circuit()
+        c.I('I', '0', 'a', current)
+        c.CQ('Cn', 'a', '0', [(-10.0, -10e-9), (0.0, 0.0), (5.0, 10e-9), (20.0, 100e-9)])
+        P.Simulator(c, 1e-5, {}).transient(4e-6, x0={'Cn.q': 10e-9}, nsamp=4)
+        c.R('R', 'a', 'b', 1e3)
+        c.SW('S', 'b', '0', 1.0, 1e9, 'g')
+        P.Simulator(c, 1e-5, {'g': [(1e-6, 2e-6)]}).transient(4e-6, x0={'Cn.q': 10e-9}, nsamp=4)
+
+
 @case('charge/sync_buck')
 def sync_buck(P):
     """steady states of a synchronous buck with PWL output charges, without and with stored charge in the body diodes"""
@@ -712,6 +979,20 @@ def ringing(P):
         sim.period_map(r.x0)
         sim.transient(2 * sim.T, x0=r.x0, record=False)
 
+
+@case('stiff/shared_cut_set')
+def shared_cut_set(P):
+    """an inductor cut-set that every configuration of a stiff rectifier holds, its rows known to 1e-5 of the scale: from
+    rest, and with the precision changed on one simulator"""
+    from tests.core import test_constraint_rounding as CR
+    for roff in (1e10, 1e7):
+        CR.simulator(roff, None).transient(CR.T, nsamp=4)
+    sim = CR.simulator(1e10, None)
+    for precision, end in (('fast', 0.05), ('required', 1.0)):
+        sim.precision = precision
+        sim.transient(end * CR.T, nsamp=4)
+
+
 @case('stiff/setting_change')
 def setting_change(P):
     """one simulator whose precision, step and reduction change between its runs"""
@@ -741,12 +1022,21 @@ def _light_multiplier(P):
 
 @case('options/no_reduction')
 def no_reduction(P):
-    """reduce=False, hump=False and scan=False on a doubler"""
+    """reduce=False, hump=False and scan=False on a doubler; inductors in series, refused until reduce is switched on"""
     ckt, T = _light_multiplier(P)
     for kw in (dict(reduce=False), dict(hump=False), dict(scan=False)):
         sim = P.Simulator(ckt, T, P.halfbridge(T, dead=0.2e-6), steps=100, **kw)
         sim.transient(3 * T, nsamp=8)
         sim.steady_state(nsamp=8)
+    c = P.Circuit()
+    c.V('V', 'a', '0', 5.0)
+    c.L('L1', 'a', 'b', 1e-3)
+    c.L('L2', 'b', 'c', 2e-3)
+    c.R('R', 'c', '0', 10.0)
+    sim = P.Simulator(c, 1e-3, {})
+    for value in (False, True):
+        sim.reduce = value
+        refused(P, sim.transient, 1e-3, nsamp=4)
 
 
 @case('options/recorded_steps')
@@ -797,6 +1087,29 @@ def symmetry_full_bridge(P):
                      negate=['Lr', 'Cs', 'Lk1', 'Lm', 'Lk2', 'Cpar'])
     sim.steady_state(symmetry=True, nsamp=16)
     sim.steady_state(symmetry=True, record=False)
+
+
+@case('symmetry/pending_gates')
+def symmetry_pending(P):
+    """a clocked half bridge with delayed gates whose turn-off is pending at the half period"""
+    T = 1e-5
+    c = P.Circuit()
+    c.V('Vp', 'p', '0', 10.0)
+    c.V('Vn', '0', 'n', 10.0)
+    for k, (a, b) in enumerate((('p', 'x'), ('x', 'n'))):
+        c.Clock('ck%d' % k, T, offset=0.5 * k * T, duty=0.45)
+        c.Logic('g%d' % k, 'buf', ['ck%d' % k], delay=0.1 * T)
+        c.SW('S%d' % k, a, b, 0.1, 1e6, 'g%d' % k)
+    c.SW('T0', 'p', 'u', 1.0, 1e6, 'ck0')
+    c.SW('T1', 'w', 'n', 1.0, 1e6, 'ck1')
+    c.R('Ru', 'u', '0', 100.0)
+    c.R('Rw', '0', 'w', 100.0)
+    c.L('L', 'x', 'o', 1e-5)
+    c.R('R', 'o', '0', 3.0)
+    sim = P.Simulator(c, T, {})
+    sim.set_symmetry(pairs=[('S0', 'S1'), ('T0', 'T1'), ('Ru', 'Rw'), ('Vp', 'Vn')], nodes=[('p', 'n'), ('u', 'w')],
+                     negate=['L', 'R'])
+    sim.steady_state(symmetry=True, nsamp=8)
 
 
 # ---------------------------------------------------------------------------------------------------- periodic solves
@@ -960,6 +1273,79 @@ def borders(P):
         sim.steady_state(orbit='any', route='newton', tol=1e-10, nsamp=8)
         refused(P, sim.steady_state, tol=1e-10, nsamp=8, max_transient=200)
     OB.rate_circuit(None).steady_state(orbit='any', route='newton', tol=1e-10, nsamp=8)
+
+
+@case('orbit/border_kinds')
+def border_kinds(P):
+    """an orbit next to each kind of border: a peak just below and just above a limit, a guard largest at a gate edge just
+    below and just above zero, an event just before and just after a clock edge, two events that follow each other, a peak
+    that touches an ideal clamp (dyadic numbers: exact)"""
+    from tests.core import test_orbit_border as OB
+    kw = dict(orbit='any', route='newton', nsamp=8)
+    for d in (1e-10, -1e-10):
+        for kind in ('limiter', 'clamp'):
+            OB.touch_circuit(kind, d, None).steady_state(**kw)
+        OB.edge_circuit(0.1 * d, None).steady_state(tol=1e-10, **kw)
+    T = 1e-5
+
+    def buck(longest):
+        c = P.Circuit()
+        c.V('Vin', 'in', '0', 10.0)
+        c.SW('S1', 'in', 'sw', 0.0, INF, 'g')
+        c.D('D1', '0', 'sw', 0.0, 0.0, INF)
+        c.L('L1', 'sw', 'm', 10e-6, i0=1.0)
+        c.R('RL', 'm', 'o', 0.3)
+        c.V('Vo', 'o', '0', 3.0)
+        c.Clock('ck', T, duty=0.01)
+        c.Clock('win', T, duty=longest / T)
+        c.Comparator('pk', 'L1.i', 5.0)
+        c.Latch('q', 'ck', 'pk')
+        c.Logic('g', 'and', ['q', 'win'])
+        return P.Simulator(c, T, {})
+    t = next(e['t'] for e in buck(0.9 * T).steady_state(nsamp=8, tol=1e-11).events if e['kind'] == 'state')
+    for ahead in (5e-9, -5e-9):
+        buck(t + ahead * T).steady_state(**kw)
+    T = 1e-3
+    c = P.Circuit()
+    c.V('V', 's', '0', P.Square(0.0, 1.0, T))
+    for k, d in enumerate((0.0, 2e-8)):
+        c.R('R%d' % k, 's', 'a%d' % k, 1e3)
+        c.C('C%d' % k, 'a%d' % k, '0', 3e-7)
+        c.Comparator('q%d' % k, 'v(a%d)' % k, 0.5 + d)
+        c.SW('S%d' % k, 'a%d' % k, 'b%d' % k, 1.0, 1e9, 'q%d' % k)
+        c.R('Rb%d' % k, 'b%d' % k, '0', 5e3)
+    P.Simulator(c, T, {}).steady_state(**kw)
+    c = P.Circuit()
+    c.I('I', '0', 'a', P.PWL([0, 2, 2, 4], [1.0, -1.0, 0.0, 0.0], period=4.0))
+    c.C('C', 'a', '0', 1.0)
+    c.V('Vh', 'h', '0', 0.5)
+    c.D('D', 'a', 'h', 0.0, 0.0, INF)
+    c.SW('S', 'a', 'e', 0.0, INF, 'g')
+    c.R('R', 'e', '0', 2.0 ** -9)
+    P.Simulator(c, 4.0, {'g': [(2.0, 4.0)]}, steps=256).steady_state(**kw)
+
+
+@case('orbit/section_place')
+def section_place(P):
+    """autonomous orbits whose section lies between the crossing of a delayed comparator and its action, and a fraction of
+    the event-time tolerance before and after a diode's threshold"""
+    sim = delayed_relay(P)
+    r = sim.transient(2e-4, nsamp=4)
+    sim.steady_state_autonomous('aux.on', x0=r.x1, gv0=r.final_gv, pending0=r.final_pending,
+                                suppress0=r.final_suppress, t_max=1e-4, nsamp=8)
+    for ahead in (0.3, -0.3):
+        c = P.Circuit()
+        c.I('I', '0', 'a', 1e-3)
+        c.C('C', 'a', '0', 1e-6)
+        c.SW('S', 'a', 'b', 1.0, INF, 'g')
+        c.R('R', 'b', '0', 100.0)
+        c.V('Vh', 'h', '0', 0.5)
+        c.D('D', 'a', 'h', 0.5 + ahead * 1e-9, 100.0, INF)
+        sim = P.Simulator(c, 1e-3, {'g': 0})
+        sim.add_trigger('up', 'v(a)', 'g', 1, direction=1, const=-1.0, delay=1e-4)
+        sim.add_trigger('dn', 'v(a)', 'g', 0, direction=-1, const=-0.4)
+        sim.steady_state_autonomous('up', x0={'C.v': 1.0}, gv0={'g': 0}, pending0=[(1e-4, 'g', 1)], suppress0=['up'],
+                                    t_max=5e-3, nsamp=8)
 
 @case('orbit/autonomous')
 def autonomous(P):
