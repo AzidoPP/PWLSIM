@@ -262,8 +262,7 @@ public:
              std::shared_ptr<ConfigurationCache> cache,
              std::vector<TriggerDef> triggers,
              std::vector<double> sample_times,
-             bool store_integrals = true,
-             int32_t piece_steps_full = 2048);
+             bool store_integrals = true);
 
     void set_audit_info(const std::vector<double>& viq, bool has_viq, bool near_ideal);
 
@@ -296,7 +295,6 @@ public:
     std::vector<double> ts;
     size_t ip = 0;
     bool store_integrals = true;
-    int32_t piece_steps_full = 2048;
 
     std::vector<std::shared_ptr<FactoredPiece>> pieces;
     std::vector<SampleBlock> samples;

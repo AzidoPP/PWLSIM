@@ -314,8 +314,6 @@ std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
     s->normM = normM;
     s->rho = rho;
     s->use_blocks = use_blocks;
-    const double nrmh = normM * s->h;
-    s->jc = (nrmh <= 0.5) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrmh / 0.5)));
     s->error = MACHINE_EPSILON + table_error;
     s->M_src = M_src;
     s->proj = proj;
@@ -1560,7 +1558,6 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->normM = nrm;
     d->rho = alg->eig_rho;
     d->error = MACHINE_EPSILON + table_error;
-    d->jc = (nrmh <= 0.5) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrmh / 0.5)));
     d->use_blocks = opts_.use_blocks;
     d->E_top = std::move(E_top);
     d->proj = map;

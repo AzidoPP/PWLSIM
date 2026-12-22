@@ -45,10 +45,11 @@ Method:
     start / source step only with impulses in the conducting direction, a least-index criss-cross in
     configuration space; non-unique configurations of active networks are reported; simultaneous
     crossings are switched together; a chattering guard;
-  * exact integrals: per piece the Gramian W = int z z^T (doubling chain from a Taylor base)
-    and a start-centred form int z z^T = tau z0 z0^T + z0 d1^T + d1 z0^T + V(z0 z0^T); each
-    quadratic output integral uses the representation with the smaller rounding bound (no
-    negative exponentials: valid for stiff circuits, unlike the Van Loan block form);
+  * exact integrals: per piece the first moments and a factor of the second moments of the state's
+    displacement from the piece's start (Gauss quadrature on a dyadic sub-interval of bounded norm,
+    then doublings, the factor compressed by QR: no negative exponentials, valid for stiff
+    circuits, unlike the Van Loan block form); an output that cancels is integrated in coordinates
+    aligned with it;
   * periodic steady state by Newton shooting with the exact monodromy matrix (saltation matrices
     at state events, projection at constraint changes); convergence on the period residual and
     the Newton correction (slow Floquet modes); globalized by natural-monotonicity line search,
@@ -74,8 +75,7 @@ from .errors import (  # noqa: E402
 )
 from .kernels import (
     _bits, _equilibrate, _equilibrate_safe, _lu_cached, _lu_solve, _null_left, _null_right,
-    _pivots_tiesafe, _psi1_taylor, _pt_taylor, _taylor_E, _try_solve, _v_chain, _v_taylor,
-    _w_chain, _w_taylor, expm_e,
+    _pivots_tiesafe, _psi1_taylor, _taylor_E, _try_solve, expm_e,
 )
 from .netlist import (
     Circuit, _El, _Trigger, _compile_gates, _isnum, _parse_linear, _split_mul, fullbridge,
@@ -94,7 +94,7 @@ from .config import (
 )
 from .events import _Event, _first_cross, _tolg
 from .kernels import _ni_knee
-from .record import _Piece, _Rec, _gramian, _make_piece, _integrate_piece, _DeferredPiece, _RecordedBasis, _RecordedPeriod
+from .record import _Rec, _RecordedPeriod
 from .result import Result
 from .periodic import _cycle_period
 from .homotopy import _continuation_core, _param_access
@@ -177,10 +177,7 @@ _install(sys.modules[__package__], {
     '_parse_linear': 'parse_linear_terms',
     '_pivots_tiesafe': 'tied_pivots',
     '_psi1_taylor': 'first_integral_taylor',
-    '_pt_taylor': 'centered_integral_taylor',
     '_reduce_struct': 'reduction_structure',
     '_tolg': 'event_tolerance',
     '_try_solve': 'try_solve',
-    '_v_chain': 'centered_gramian_chain',
-    '_w_chain': 'gramian_chain',
 }, fixed=_constants_module.FIXED, tunables=_constants_module.TUNABLES)

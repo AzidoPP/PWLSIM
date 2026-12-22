@@ -188,7 +188,6 @@ Switches with a default that change results when set (stated in every execution 
 | `PWLSIM_EXTRAS=full` / `search`; `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`, `PWLSIM_REFINE_SAMPLES` = 0 / 1 (`sim.set_extras`) | output refinements, all on by default (`full`): stationary points on the extrema mesh, refined moments and samples of cancelling outputs; `search` turns them off (peaks from samples refined by bisection, plain products); the trajectory does not depend on them | - |
 | `PWLSIM_MAX_EVENTS_PERIOD=N` (`Simulator.max_events_period`) | state events allowed per period T of a run before `EventDensityError` (default 20000; 0 = no limit); read when `pwlsim` is imported | - |
 | `PWLSIM_REC_STEPS_MAX=N` (`Simulator.rec_steps_max`) | a recorded interval is split after N standard steps (default 20000; 0 = never); read when `pwlsim` is imported | - |
-| `PWLSIM_PIECE_STEPS_FULL=N` (`Simulator.piece_steps_full`) | a recorded piece with more than N steps keeps its N x N step sums instead of its step states (default 2048; 0 = never); read when `pwlsim` is imported | - |
 | `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB` | path of the BLAS / LAPACK library the C++ core binds (default: the OpenBLAS NumPy loaded) and of the C++ core library (default: `pwlsim/_native`); another library can change values at rounding level | `tests/integration/test_backend_selection.py` (`PWLSIM_CORE_LIB`) |
 
 ## Extension points for user libraries

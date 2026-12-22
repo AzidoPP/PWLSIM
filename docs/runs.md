@@ -153,7 +153,7 @@ Settings assignable between calls (`sim.name = value`):
 | `loop_jump_rtol` | `1e-6` | capacitor-loop violations below this are projected, not raised |
 | `near_ideal`, `start_fire` | `True`, `True` | arming of the current zero crossing of near-ideal conducting diodes; a diode event function beyond the unarmed threshold at an interval start fires |
 | `steady_start`, `n_settle` | `'direct'`, 25 | start mode of `route='newton'` (`'direct'` or `'settled'`); periods of the settling phase |
-| `rec_steps_max`, `piece_steps_full` | 20000, 2048 | a recorded interval is split after this many standard steps; a piece with more steps keeps N x N step sums (`0` = never) |
+| `rec_steps_max` | 20000 | a recorded interval is split after this many standard steps (`0` = never) |
 | `exact_peaks`, `refine_moments`, `refine_samples` | `True` | output extras (`set_extras`) |
 | `lazy_powers`, `canonical_peaks`, `block_dynamics`, `lazy_recording`, `track_gate_edits` | off | opt-in switches of `README.md` |
 

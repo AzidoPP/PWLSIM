@@ -175,7 +175,7 @@ Example: `examples/guide_errors.py` (also for the precision modes).
 
 Read at every `Simulator` construction: `PWLSIM_PRECISION` ([precision](#the-precision-setting)). Read at import: `PWLSIM_BACKEND`, `PWLX_NATIVE`, `PWLSIM_EXTRAS`, `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`,
 `PWLSIM_REFINE_SAMPLES` ([results.md](results.md)), `PWLSIM_CACHE_MB`, `PWLSIM_CPP_CACHE_MB`, `PWLSIM_ALG_MB`, `PWLSIM_MAX_EVENTS_PERIOD` (20000, `0` = no limit),
-`PWLSIM_REC_STEPS_MAX`, `PWLSIM_PIECE_STEPS_FULL`, `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB`; tool locations `PWLSIM_TOOLS_CONFIG`, `NGSPICE_EXE`,
+`PWLSIM_REC_STEPS_MAX`, `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB`; tool locations `PWLSIM_TOOLS_CONFIG`, `NGSPICE_EXE`,
 `SIMPLIS_EXE`, `PLECS_RPC`, `PLECS_SERVER_EXE`. The opt-in switches that change only how a result is computed are in `README.md`.
 `pwlsim.TOL_EVENT_ABS` (`1e-12` s), `TOL_EVENT_REL` (`1e-9`) may be assigned (effect at the next solve); `INF`, `PACKAGE_VERSION`,
 `PWLSIM_VERSION`, `BLAS_INFO` raise `AttributeError` on assignment.

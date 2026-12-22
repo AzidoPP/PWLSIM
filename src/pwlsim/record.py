@@ -5,110 +5,7 @@ import numpy as np
 from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON
 from .precise import (PairArray, PreciseFlow, exact_product, pair_gramian, pair_matmul, pair_mean, pair_mul,
                       pair_row_dots, pair_rows_of, pair_state, pair_times)
-from .kernels import (balanced_flow, centered_gramian_chain, expm_e, gramian_chain, increment_flow,
-                      increment_moments, refined_increment_mean)
-
-
-
-def gramian_from_levels(matrix, h, levels, cutoff, Zg, ksteps, path, chain=None):
-    """W = int z z^T dt over a piece (ksteps standard steps, then the dyadic path). chain: the Gramian chain
-    to use (default: gramian_chain as bound at call time)."""
-    if chain is None:
-        chain = gramian_chain
-    N = matrix.shape[0]
-    W = np.zeros((N, N))
-    if ksteps > 0:
-        G = Zg[:ksteps]
-        W += chain(matrix, levels, h, G.T @ G, cutoff, {0})[0]
-    if path:
-        zp = Zg[ksteps]
-        S = np.outer(zp, zp)
-        need = set(path)
-        Wl = chain(matrix, levels, h, S, max(cutoff, max(need)), need)
-        acc = Wl[path[-1]]
-        for l in reversed(path[:-1]):
-            El = levels[l]
-            X = El @ acc
-            acc = Wl[l] + acc + X + X.T + X @ El.T
-        W += acc
-    return W
-
-
-def _gramian(a, d, Zg, ksteps, path):
-    _, matrix = flow_operands(a)
-    h, levels, cutoff = step_operands(d)
-    return gramian_from_levels(matrix, h, levels, cutoff, Zg, ksteps, path)
-
-
-class _Piece(object):
-    """one configuration interval [ta, tb]: K standard steps of length h (start states Zg) and a
-    dyadic remainder path from zP (length tP).  Stores what is needed for exact integrals of any
-    output expression."""
-    __slots__ = ('aid', 'ta', 'tb', 'za', 'zb', 'h', 'Zg', 'D1g', 'Vb', 'zP', 'tP', 'd1P', 'VP',
-                 'Iz', 'W', 'SZ', 'CZ', 'SZa', 'CZa')
-
-    def lin(self, r):
-        """int (r.z) dt"""
-        return r @ self.Iz
-
-    def quad(self, ra, rb=None):
-        """int (ra.z)(rb.z) dt"""
-        Ya = ra[None, :]
-        Yb = None if rb is None else rb[None, :]
-        return float(self.quad_rows(Ya, Yb)[0])
-
-    def quad_rows(self, Ya, Yb=None):
-        """int (Ya z)_i (Yb z)_i dt for all rows i.  Two exact representations are evaluated:
-        the Gramian W (precise when states change strongly within a step, e.g. stiff discharges)
-        and the start-centred form (precise for small differences of large, slowly varying
-        states, e.g. mOhm ESR currents on kV capacitors); per row the one with the smaller
-        rounding bound (sum of absolute values of the summed terms) is returned."""
-        same = Yb is None
-        if same:
-            Yb = Ya
-        aYa, aYb = np.abs(Ya), np.abs(Yb)
-        # Gramian form
-        qW = np.einsum('ij,jk,ik->i', Ya, self.W, Yb)
-        eW = np.einsum('ij,jk,ik->i', aYa, np.abs(self.W), aYb)
-        # centred form
-        qC = np.zeros(Ya.shape[0])
-        eC = np.zeros(Ya.shape[0])
-        if self.Zg is not None:
-            A = self.Zg @ Ya.T
-            B = A if same else self.Zg @ Yb.T
-            DA = self.D1g @ Ya.T
-            DB = DA if same else self.D1g @ Yb.T
-            t1 = self.h * A * B
-            t2 = A * DB + B * DA
-            v = np.einsum('ij,jk,ik->i', Ya, self.Vb, Yb)
-            qC += t1.sum(axis=0) + t2.sum(axis=0) + v
-            aZ = np.abs(self.Zg)
-            pa = aZ @ aYa.T
-            pb = pa if same else aZ @ aYb.T
-            eC += (np.abs(t1) + np.abs(A * DB) + np.abs(B * DA)
-                   + self.h * (np.abs(A) * pb + np.abs(B) * pa)).sum(axis=0) \
-                + np.einsum('ij,jk,ik->i', aYa, np.abs(self.Vb), aYb)
-        elif getattr(self, 'SZ', None) is not None:
-            # long piece stored by its step sums SZ = sum z z^T, CZ = sum z d1^T: the same centred-form
-            # integral (sums rearranged); the rounding bound is an upper bound through |z| |z|^T, |z| |d1|^T sums
-            v = np.einsum('ij,jk,ik->i', Ya, self.Vb, Yb)
-            qC += self.h * np.einsum('ij,jk,ik->i', Ya, self.SZ, Yb) \
-                + np.einsum('ij,jk,ik->i', Ya, self.CZ, Yb) + np.einsum('ij,jk,ik->i', Yb, self.CZ, Ya) + v
-            eC += 3.0 * self.h * np.einsum('ij,jk,ik->i', aYa, self.SZa, aYb) \
-                + np.einsum('ij,jk,ik->i', aYa, self.CZa, aYb) + np.einsum('ij,jk,ik->i', aYb, self.CZa, aYa) \
-                + np.einsum('ij,jk,ik->i', aYa, np.abs(self.Vb), aYb)
-        if self.zP is not None:
-            a = Ya @ self.zP
-            b = a if same else Yb @ self.zP
-            da = Ya @ self.d1P
-            db = da if same else Yb @ self.d1P
-            v = np.einsum('ij,jk,ik->i', Ya, self.VP, Yb)
-            qC += self.tP * a * b + a * db + b * da + v
-            az = np.abs(self.zP)
-            eC += self.tP * np.abs(a * b) + np.abs(a * db) + np.abs(b * da) \
-                + self.tP * (np.abs(a) * (aYb @ az) + np.abs(b) * (aYa @ az)) \
-                + np.einsum('ij,jk,ik->i', aYa, np.abs(self.VP), aYb)
-        return np.where(eC < eW, qC, qW)
+from .kernels import balanced_flow, expm_e, increment_flow, increment_moments, refined_increment_mean
 
 
 def observable_coordinates(flow, output):
@@ -134,11 +31,12 @@ def observable_coordinates(flow, output):
     return np.asarray(flow, dtype=float), transforms
 
 
-class _FactoredPiece(_Piece):
-    """Moments of a continuous interval in coordinates centered at its initial state."""
-    __slots__ = ('_active', '_scale', '_flow', '_flow_norm', '_moments', '_first', '_storage_rows', '_matrix',
-                 '_refined_mean', '_balanced', '_precise_start', '_precise_end', '_precise_gramian', '_precise_mean',
-                 '_local_duration', '_precise_flow', '_precise_extended')
+class _FactoredPiece:
+    """One configuration interval [ta, tb] with the end states za, zb (h: the base step of its propagator): its moments in
+    coordinates centered at the initial state give the exact integrals of any output expression."""
+    __slots__ = ('aid', 'ta', 'tb', 'za', 'zb', 'h', '_active', '_scale', '_flow', '_flow_norm', '_moments', '_first',
+                 '_storage_rows', '_matrix', '_refined_mean', '_balanced', '_precise_start', '_precise_end',
+                 '_precise_gramian', '_precise_mean', '_local_duration', '_precise_flow', '_precise_extended')
 
     def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
         self.aid, self.ta, self.tb, self.h = aid, ta, tb, h
@@ -304,6 +202,7 @@ class _FactoredPiece(_Piece):
             return values[0], values[1]
 
         return observe, curved
+
     def _physical_products(self, Ya, Yb):
         """Integrals of (a z)(b z) over the piece on the pair trajectory: a^T W b times the duration, W the pair mean of
         z z^T (precise.pair_gramian, kept); a row that reads only states the configuration keeps constant (zero rows of
@@ -332,6 +231,7 @@ class _FactoredPiece(_Piece):
         return products
 
     def lin(self, rows):
+        """int (rows.z) dt (one row or a matrix of rows)"""
         if getattr(self, '_precise_flow', None) is not None:
             value = self._precise_linear(rows, self._duration())
             return value[0] if rows.ndim == 1 else value
@@ -366,7 +266,12 @@ class _FactoredPiece(_Piece):
         mean, _ = increment_moments(self._increment(), duration, square_root=False)
         return duration * (self._observe(row) @ mean)
 
+    def quad(self, ra, rb=None):
+        """int (ra.z)(rb.z) dt"""
+        return float(self.quad_rows(ra[None, :], None if rb is None else rb[None, :])[0])
+
     def quad_rows(self, Ya, Yb=None):
+        """int (Ya z)_i (Yb z)_i dt for all rows i"""
         if getattr(self, '_precise_flow', None) is not None:
             return self._physical_products(Ya, Yb)
         return self._products(((Ya, Yb),))[0]
@@ -577,133 +482,6 @@ def quadratic_form(piece, ra, rb=None):
     return piece.quad(ra, rb)
 
 
-def _make_piece(context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path):
-    return _integrate_piece(a, d, context.offsets(a, d), context.options.piece_steps_full,
-                            t_a, t_b, z_a, z_b, Zg, ksteps, path)
-
-
-def moment_chains():
-    """(gramian_chain, centered_gramian_chain) as bound now (an outside replacement is called)."""
-    return gramian_chain, centered_gramian_chain
-
-
-def flow_operands(flow):
-    """An interval can supply its live configuration or its retained (identity, matrix) pair."""
-    return flow if isinstance(flow, tuple) else (flow.id, flow.M)
-
-
-def step_operands(steps):
-    """Exact integration uses the step duration, exponential levels and doubling cutoff."""
-    return steps if isinstance(steps, tuple) else (steps.h, steps.E, steps.jc)
-
-
-def _integrate_piece(a, d, PT, full_steps, t_a, t_b, z_a, z_b, Zg, ksteps, path):
-    identity, matrix = flow_operands(a)
-    h, levels, cutoff = step_operands(d)
-    gramian, centred = moment_chains()
-    p = _Piece()
-    p.aid, p.ta, p.tb = identity, t_a, t_b
-    p.za, p.zb = z_a.copy(), z_b.copy()
-    p.h = h
-    N = matrix.shape[0]
-    Iz = np.zeros(N)
-    if ksteps > 0:
-        G = np.array(Zg[:ksteps])
-        p.Zg = G
-        p.D1g = G @ PT[0].T
-        S = G.T @ G
-        p.Vb = centred(matrix, levels, PT, h, S, cutoff, {0})[0]
-        Iz += h * G.sum(axis=0) + p.D1g.sum(axis=0)
-    else:
-        p.Zg = p.D1g = p.Vb = None
-    if path:
-        zp = Zg[ksteps].copy()
-        S = np.outer(zp, zp)
-        need = set(path)
-        Vl = centred(matrix, levels, PT, h, S, max(cutoff, max(need)), need)
-        lr = path[-1]
-        accV = Vl[lr]
-        accP = PT[lr].copy()
-        acct = h * 2.0 ** (-lr)
-        for l in reversed(path[:-1]):
-            El = levels[l]
-            ES = El @ S
-            Y = accP @ S
-            Z = (Y + El @ Y) @ El.T                     # Phi_a Pt_b S E_a^T
-            X = El @ accV
-            accV = Vl[l] + acct * (ES @ El.T) + Z + Z.T + accV + X + X.T + X @ El.T
-            accP = PT[l] + acct * El + accP + El @ accP
-            acct += h * 2.0 ** (-l)
-        p.zP = zp
-        p.tP = acct
-        p.d1P = accP @ zp
-        p.VP = accV
-        Iz += acct * zp + p.d1P
-    else:
-        p.zP = p.d1P = p.VP = None
-        p.tP = 0.0
-    p.Iz = Iz
-    p.W = gramian_from_levels(matrix, h, levels, cutoff, Zg, ksteps, path, gramian)
-    p.SZ = None
-    if p.Zg is not None and full_steps and ksteps > full_steps:
-        G, D = p.Zg, p.D1g
-        aG = np.abs(G)
-        p.SZ, p.CZ = G.T @ G, G.T @ D
-        p.SZa, p.CZa = aG.T @ aG, aG.T @ np.abs(D)
-        p.Zg = p.D1g = None
-    return p
-
-
-class _RecordedBasis:
-    """Private copies of the numerical inputs shared by recorded pieces of one configuration."""
-    def __init__(self, a, d, pt, step_limit):
-        identity, matrix = flow_operands(a)
-        h, levels, cutoff = step_operands(d)
-        self.flow = identity, matrix.copy(order='K')
-        self.steps = h, levels.copy(order='K'), cutoff
-        self.offsets = pt.copy(order='K')
-        self.piece_steps_full = step_limit
-
-
-class _DeferredPiece(_Piece):
-    def __init__(self, basis, ta, tb, za, zb, grid, steps, path):
-        self.aid, self.h = basis.flow[0], basis.steps[0]
-        self.ta, self.tb, self.za, self.zb = ta, tb, za.copy(), zb.copy()
-        self._pending = (basis, grid.copy(order='K'), steps, tuple(path))
-
-    def __getattr__(self, name):
-        pending = self.__dict__.get('_pending')
-        if pending is None or name not in _Piece.__slots__:
-            raise AttributeError(name)
-        basis, grid, steps, path = pending
-        if name == 'Iz':
-            # Reverse-charge audits and linear means need only the first moment.
-            h, levels, _ = basis.steps
-            pt = basis.offsets
-            value = np.zeros(basis.flow[1].shape[0])
-            if steps:
-                G = grid[:steps]
-                value += h * G.sum(axis=0) + (G @ pt[0].T).sum(axis=0)
-            if path:
-                last = path[-1]
-                acc = pt[last].copy()
-                duration = h * 2.0 ** (-last)
-                for level in reversed(path[:-1]):
-                    E = levels[level]
-                    acc = pt[level] + duration * E + acc + E @ acc
-                    duration += h * 2.0 ** (-level)
-                value += duration * grid[steps] + acc @ grid[steps]
-            self.Iz = value
-            return value
-        full = _integrate_piece(basis.flow, basis.steps, basis.offsets, basis.piece_steps_full,
-                                self.ta, self.tb, self.za, self.zb, grid, steps, path)
-        for field in _Piece.__slots__:
-            if field not in ('aid', 'ta', 'tb', 'za', 'zb', 'h') and hasattr(full, field):
-                setattr(self, field, getattr(full, field))
-        del self._pending
-        return getattr(self, name)
-
-
 # Output extras in force for the current Result query (set by result.py around each query; options.py).
 EXTRAS = {'refine_moments': True, 'refine_samples': True}
 
@@ -730,13 +508,12 @@ class RecordedCircuit:
 
 class RecorderInputs:
     """Operations and policies used only while collecting an interval and its events."""
-    __slots__ = ('circuit', 'lookup', 'first_integrals', 'offsets', 'event_name', 'audit_settings', 'options')
+    __slots__ = ('circuit', 'lookup', 'first_integrals', 'event_name', 'audit_settings', 'options')
 
-    def __init__(self, circuit, lookup, first_integrals, offsets, event_name, audit_settings, options):
+    def __init__(self, circuit, lookup, first_integrals, event_name, audit_settings, options):
         self.circuit = circuit
         self.lookup = lookup
         self.first_integrals = first_integrals
-        self.offsets = offsets
         self.event_name = event_name
         self.audit_settings = audit_settings
         self.options = options
@@ -1055,7 +832,7 @@ class _Rec(object):
         Recorder::on_piece)"""
         base = d if base is None else base
         aid, _, _, current_rows = a.recording_rows()
-        h, levels, level_count, cutoff = d.recording_steps()
+        h, levels, level_count = d.dyadic_steps()
         precise = d.physical
         last = self.pieces[-1] if self.pieces else None
         extend = (continued and precise is None and isinstance(last, _FactoredPiece)
@@ -1069,7 +846,7 @@ class _Rec(object):
                 # the base chunk width, whatever the cache did to the live tables (R option).
                 inputs = vars(self.pieces).setdefault('peak_inputs', {})
                 if aid not in inputs:
-                    base_h, base_levels, base_count, _ = base.recording_steps()
+                    base_h, base_levels, base_count = base.dyadic_steps()
                     inputs[aid] = (a.M.copy(), base_h, base_count, context.options.chunk, a.manifold())
                     if base.physical is not None:
                         inputs[aid] += (base_levels,)   # tables from the exact stamps, not from a.M
@@ -1159,7 +936,7 @@ class _Rec(object):
         Recorder::PartStart::integral)"""
         a, d, Zg, ksteps, path, offset = self.last_part
         ps = context.first_integrals(a, d)
-        levels = d.recording_steps()[1]
+        levels = d.E
         end = np.cumsum(Zg[:ksteps], axis=0)[-1] @ ps[0].T if ksteps > 0 else np.zeros(Zg.shape[1])
         z = Zg[ksteps]
         for l in path:

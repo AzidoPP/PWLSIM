@@ -8,7 +8,7 @@ from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSI
 from .errors import SingularConfigError
 from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
 from .kernels import (
-    factorize_cached, first_integral_taylor, centered_integral_taylor, expm_e, block_levels, block_powers,
+    factorize_cached, first_integral_taylor, expm_e, block_levels, block_powers,
     manifold_projection, project_propagator,
 )
 
@@ -340,7 +340,7 @@ def subspace_residuals(balanced, W, Q1, T11):
     return left, right
 
 
-_DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1', 'pst')
+_DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1')
 
 
 # =============================================================================================
@@ -352,11 +352,11 @@ class _Dyn(object):
     # stepping on tables from the exact stamps), None where the tables come from the binary64 generator; error:
     # relative error per base step of the propagated state in the arithmetic used; built_for: the settings it was built
     # under (ConfigurationCache.dyn_settings)
-    __slots__ = ('h', 'L', 'E', 'P', 'jc', 'psi1', 'normM', 'pst', 'Erev', 'rho', 'precise', 'physical', 'error',
+    __slots__ = ('h', 'L', 'E', 'P', 'psi1', 'normM', 'Erev', 'rho', 'precise', 'physical', 'error',
                  'built_for', 'strides')
 
     def __init__(self):
-        self.precise = self.physical = self.psi1 = self.pst = None
+        self.precise = self.physical = self.psi1 = None
         self.strides = {}                   # {j: the grid of 2^j base steps} (ConfigurationCache.stride)
 
     def standard_powers(self, n):
@@ -372,9 +372,6 @@ class _Dyn(object):
 
     def interval_steps(self):
         return self.h, self.E, self.L, self.Erev
-
-    def recording_steps(self):
-        return self.h, self.E, self.L, self.jc
 
 
 class ConfigurationView(object):
@@ -811,7 +808,6 @@ class ConfigurationCache:
             P[0] = E0
             self.fill_powers(P, E0, 1, a)
             d.P = P
-        d.jc = 0 if nrm * h <= 0.5 else int(math.ceil(math.log2(nrm * h / 0.5)))
         a.dyn = d
         if a.n_dyn_built:
             self.counters['dyn_rebuilt'] += 1
@@ -1096,8 +1092,6 @@ class ConfigurationCache:
         s.Erev = E[:0:-1].copy()
         # its powers on demand (most intervals on a coarse grid are short)
         s.prefix_table = PowerPrefix(E[0], self.propagation_parameters()[3], self.counters)
-        nrmh = s.normM * s.h
-        s.jc = 0 if nrmh <= 0.5 else int(math.ceil(math.log2(nrmh / 0.5)))
         d0.strides[j] = s
         self.account(a, d0)
         return s
@@ -1150,20 +1144,6 @@ class ConfigurationCache:
             d.psi1 = ps
             self.account(a, d)
         return d.psi1
-
-    def integral_offsets(self, a, d):
-        """Pt_j = int_0^{h 2^-j} (e^{Ms} - I) ds for all levels (E-form chain)."""
-        if d.pst is None:
-            L = d.L
-            pt = np.empty_like(d.E)
-            tL = d.h * 2.0 ** (-L)
-            pt[L] = project_propagator(centered_integral_taylor(a.M, tL), a.manifold(), tL)
-            for j in range(L - 1, -1, -1):
-                tj1 = d.h * 2.0 ** (-(j + 1))
-                pt[j] = 2.0 * pt[j + 1] + d.E[j + 1] @ pt[j + 1] + tj1 * d.E[j + 1]
-            d.pst = pt
-            self.account(a, d)
-        return d.pst
 
     @staticmethod
     def bisection_levels(d, tol_t):

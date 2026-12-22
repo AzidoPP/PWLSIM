@@ -102,7 +102,6 @@ struct Dyn {
     double h = 0.0;
     int32_t L = 0;
     int32_t Lm = 0;     // levels 0..Lm built eagerly; Lm+1..L on demand (ensure_fine)
-    int32_t jc = 0;
     double normM = 0.0;
     double rho = 0.0;
     bool use_blocks = true;

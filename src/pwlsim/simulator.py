@@ -403,9 +403,6 @@ class Simulator:
     def _psi1(self, a, d):
         return self._cache.first_integrals(a, d)
 
-    def _ptilde(self, a, d):
-        return self._cache.integral_offsets(a, d)
-
     def _Lb(self, d):
         return self._cache.bisection_levels(d, self.tol_t)
 
@@ -454,9 +451,6 @@ class Simulator:
     rec_steps_max = int(os.environ.get('PWLSIM_REC_STEPS_MAX', 20000))
                            # a recorded interval is split after this many standard steps (the step states
                            # of an interval are held until it ends); 0 = off
-    piece_steps_full = int(os.environ.get('PWLSIM_PIECE_STEPS_FULL', 2048))
-                           # a recorded piece with more steps keeps N x N step sums instead of its K x N step
-                           # states (Result memory independent of the step count); 0 = never
     bisect_rtol = 1e-10    # an event state is refined until every state changes by less than this
                            # fraction of its scale across the bisection bracket
     start_fire = True      # diode functions beyond threshold at an interval start are not suppressed
@@ -606,7 +600,7 @@ class Simulator:
     def recording_context(self):
         circuit = RecordedCircuit(self.net, self.timing.period, self.ckt.elements, self._cache.retain(),
                                   self._cache.propagate, self.compiled.observations, self.compiled.event_ports)
-        return RecorderInputs(circuit, self._alg, self._psi1, self._ptilde, self._ev_elname,
+        return RecorderInputs(circuit, self._alg, self._psi1, self._ev_elname,
                               self.recorded_audit_settings, self.options)
 
     def recorded_audit_settings(self):

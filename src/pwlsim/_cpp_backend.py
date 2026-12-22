@@ -1264,7 +1264,6 @@ class CppEngine:
             int(sim.max_events),
             int(sim.max_events_period),
             int(sim.rec_steps_max),
-            int(sim.piece_steps_full),
             float(sim.loop_jump_rtol),
             float(sim.bisect_rtol),
             precision_code(sim.options.arithmetic_setting()),

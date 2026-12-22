@@ -77,7 +77,6 @@ struct RunOptions {
     int32_t max_events = 200000;
     int32_t max_events_period = 20000;
     int32_t rec_steps_max = 20000;
-    int32_t piece_steps_full = 2048;
     double loop_jump_rtol = 1e-6;
     double bisect_rtol = 1e-10;
 };

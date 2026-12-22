@@ -32,8 +32,8 @@ def environment(scratch):
         os.environ[key] = "1"
     for key in list(os.environ):
         if key.startswith("PWLSIM_CREEP") or key in (
-                "PWLSIM_CACHE_MB", "PWLSIM_ALG_MB", "PWLSIM_MAX_EVENTS_PERIOD", "PWLSIM_REC_STEPS_MAX",
-                "PWLSIM_PIECE_STEPS_FULL"):
+                "PWLSIM_CACHE_MB", "PWLSIM_ALG_MB", "PWLSIM_MAX_EVENTS_PERIOD",
+                "PWLSIM_REC_STEPS_MAX"):
             del os.environ[key]
     scratch = Path(scratch).resolve()
     scratch.mkdir(parents=True, exist_ok=True)

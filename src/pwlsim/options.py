@@ -130,7 +130,6 @@ class SolverOptions:
     chunk_max = override('chunk_max')
     loop_jump_rtol = override('loop_jump_rtol')
     rec_steps_max = override('rec_steps_max')
-    piece_steps_full = override('piece_steps_full')
     bisect_rtol = override('bisect_rtol')
     start_fire = override('start_fire')
     near_ideal = override('near_ideal')

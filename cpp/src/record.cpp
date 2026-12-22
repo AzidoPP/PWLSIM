@@ -1395,14 +1395,12 @@ Recorder::Recorder(std::shared_ptr<const CompiledNet> net_,
                    std::shared_ptr<ConfigurationCache> cache_,
                    std::vector<TriggerDef> triggers_,
                    std::vector<double> sample_times,
-                   bool store_integrals_,
-                   int32_t piece_steps_full_)
+                   bool store_integrals_)
     : net(std::move(net_)),
       cache(std::move(cache_)),
       triggers(std::move(triggers_)),
       ts(std::move(sample_times)),
-      store_integrals(store_integrals_),
-      piece_steps_full(piece_steps_full_) {}
+      store_integrals(store_integrals_) {}
 
 void Recorder::PartStart::reset(const std::shared_ptr<const Dyn>& d_, std::vector<double>&& offset_, const double* z,
                                 int32_t N, int64_t K_, const std::vector<int32_t>& path_) {
@@ -1497,9 +1495,12 @@ void Recorder::on_begin(double t0_, double t1_, const double* z0_, const ConfigK
     }
 }
 
+// an interval of more steps hands no grid of its step states: its samples are reached by binary powers of the step table
+static constexpr int32_t STEP_GRID_MAX = 2048;
+
 bool Recorder::needs_step_grid(int32_t K, double /*t_a*/, double t_b) const {
     if (ip >= ts.size() || ts[ip] >= t_b) return false;
-    return K <= piece_steps_full && K <= 2048;
+    return K <= STEP_GRID_MAX;
 }
 
 void Recorder::on_piece(

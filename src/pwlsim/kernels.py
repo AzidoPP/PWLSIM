@@ -447,119 +447,6 @@ def _pivots_tiesafe(B, rtol=PIVOT_TIE_TOLERANCE):
     return np.array(piv + [j for j in range(m) if avail[j]], dtype=int)
 
 
-# =============================================================================================
-# exact integrals
-#
-# Over a sub-step of length tau from z0:  z(s) = z0 + E(s) z0,  E(s) = e^{Ms} - I, hence
-#   int z dt     = tau z0 + Pt z0,                         Pt(tau) = int_0^tau E(s) ds
-#   int z z^T dt = tau z0 z0^T + z0 d1^T + d1 z0^T + V(z0 z0^T),  d1 = Pt z0,
-#                  V(S) = int_0^tau E(s) S E(s)^T ds.
-# Quadratic integrals of an output y = c.z are then assembled from pointwise output values
-# (c.z0, c.d1) plus the small 'change' term c^T V c.  (Forming c^T W c from the full Gramian
-# W = int z z^T loses digits quadratically when y is a small difference of large states, e.g.
-# the current of a mOhm ESR on a kV capacitor.)
-# Doubling (exact, only products of 'change' quantities, valid for stiff M):
-#   E(a+s) = E_a + Phi_a E(s)  ->
-#   Pt_{a+b} = Pt_a + tau_b E_a + Phi_a Pt_b
-#   V_{a+b}(S) = V_a(S) + tau_b E_a S E_a^T + E_a S Pt_b^T Phi_a^T + Phi_a Pt_b S E_a^T
-#                + Phi_a V_b(S) Phi_a^T
-# Base: Taylor series at h 2^-j with ||M h 2^-j|| <= 1/2.
-# =============================================================================================
-def _pt_taylor(M, tau, tol=1e-19):
-    """Pt(tau) = int_0^tau (e^{Ms} - I) ds = sum_{k>=1} M^k tau^{k+1} / (k+1)!"""
-    n = M.shape[0]
-    term = tau * np.eye(n)
-    acc = np.zeros((n, n))
-    for k in range(1, 60):
-        term = term @ M * (tau / (k + 1))
-        acc += term
-        if np.abs(term).max() <= tol * max(np.abs(acc).max(), 1e-300):
-            break
-    return acc
-
-
-def _v_taylor(M, S, tau, tol=1e-19):
-    """V(S) = int_0^tau E(s) S E(s)^T ds = tau sum_{k,l>=1} B_k S B_l^T / (k+l+1),
-    B_k = (M tau)^k / k!"""
-    n = M.shape[0]
-    X = M * tau
-    B = []
-    Bk = np.eye(n)
-    for k in range(1, 60):
-        Bk = Bk @ X / k
-        B.append(Bk)
-        if np.abs(Bk).max() <= tol * max(np.abs(B[0]).max(), 1e-300):
-            break
-    K = len(B)
-    V = np.zeros((n, n))
-    for k in range(K):
-        Pk = B[k] @ S
-        Qk = np.zeros((n, n))
-        for l in range(K):
-            Qk += B[l] / (k + l + 3.0)
-        V += Pk @ Qk.T
-    return tau * V
-
-
-def _v_chain(M, E, PT, h, S, jb, need):
-    """V_l(S) for the levels l in 'need' (all <= jb): Taylor at level jb, then doubling."""
-    V = _v_taylor(M, S, h * 2.0 ** (-jb))
-    out = {}
-    if jb in need:
-        out[jb] = V
-    lo = min(need)
-    for j in range(jb - 1, lo - 1, -1):
-        Ej = E[j + 1]
-        Pj = PT[j + 1]
-        tj = h * 2.0 ** (-(j + 1))
-        X = Ej @ V
-        PVP = V + X + X.T + X @ Ej.T                    # Phi V Phi^T
-        Y = Pj @ S
-        Z = (Y + Ej @ Y) @ Ej.T                         # Phi Pt S E^T
-        ES = Ej @ S
-        V = V + PVP + Z + Z.T + tj * (ES @ Ej.T)
-        if j in need:
-            out[j] = V
-    return out
-
-
-def _w_taylor(M, S, tau, tol=1e-19):
-    """W(S) = int_0^tau e^{Ms} S e^{M^T s} ds by Taylor series in L(S) = M S + S M^T."""
-    W = tau * S
-    T = S
-    c = tau
-    nrm = None
-    for k in range(1, 60):
-        X = M @ T
-        T = X + X.T
-        c = c * tau / (k + 1)
-        dW = c * T
-        W = W + dW
-        dmax = np.abs(dW).max()
-        if nrm is None:
-            nrm = max(dmax, 1e-300)
-        elif dmax <= tol * nrm:
-            break
-    return W
-
-
-def _w_chain(M, E, h, S, jb, need):
-    """W_l(S) = int_0^{h 2^-l} e^{Ms} S e^{M^T s} ds for the levels in 'need' (<= jb):
-    Taylor at level jb and doubling W(2tau) = W + Phi W Phi^T = 2W + X + X^T + X E^T."""
-    W = _w_taylor(M, S, h * 2.0 ** (-jb))
-    out = {}
-    if jb in need:
-        out[jb] = W
-    lo = min(need)
-    for j in range(jb - 1, lo - 1, -1):
-        Ej = E[j + 1]
-        X = Ej @ W
-        W = 2.0 * W + X + X.T + X @ Ej.T
-        if j in need:
-            out[j] = W
-    return out
-
-
 def _ni_knee(t0, S, k, c):
     """near-ideal reduction of a classic rounding tolerance t0 (summed absolute terms S): t0
     where t0 <= c (c = knee, inf where none), else max(k eps S, c^2 / t0) -- the classic value itself
@@ -696,8 +583,7 @@ def project_propagator(X, projection, gamma=0.0):
     every state onto the constraint manifold, so the residual after a step is that step's rounding only.  The
     E-form tables follow with the same doubling / power / integral recurrences:
       levels       E~ = G - I = Pi E Pi - Z K          (gamma = 1)
-      first integ. psi~ = int G = Pi psi Pi            (gamma = 0)
-      offsets      pt~ = int (G - I) = Pi pt Pi - tau Z K   (gamma = tau)"""
+      first integ. psi~ = int G = Pi psi Pi            (gamma = 0)"""
     if projection is None:
         return X
     Z, K = projection
@@ -719,7 +605,4 @@ left_null_space_rounding = _null_left_rounding
 right_null_space = _null_right
 tied_pivots = _pivots_tiesafe
 first_integral_taylor = _psi1_taylor
-centered_integral_taylor = _pt_taylor
 try_solve = _try_solve
-centered_gramian_chain = _v_chain
-gramian_chain = _w_chain

@@ -1420,7 +1420,6 @@ int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* op
         eng->run_opts.max_events = opts->max_events;
         eng->run_opts.max_events_period = opts->max_events_period;
         eng->run_opts.rec_steps_max = opts->rec_steps_max;
-        eng->run_opts.piece_steps_full = opts->piece_steps_full;
         eng->run_opts.loop_jump_rtol = opts->loop_jump_rtol;
         eng->run_opts.bisect_rtol = opts->bisect_rtol;
         auto co = eng->cache->options();
@@ -1697,7 +1696,7 @@ int32_t pwl_engine_run_recorded(
         std::vector<double> ts;
         if (ts_uniform && num_ts > 0) ts.assign(ts_uniform, ts_uniform + num_ts);
         pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts),
-                             (store_integrals != 0), eng->run_opts.piece_steps_full);
+                             (store_integrals != 0));
 
         pwlsim::StateScales scales;
         pwlsim::RunState run_state;
@@ -1802,7 +1801,7 @@ int32_t pwl_engine_run_recorded_ex(
         std::vector<double> ts;
         if (ts_uniform && num_ts > 0) ts.assign(ts_uniform, ts_uniform + num_ts);
         pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::move(ts),
-                             (store_integrals != 0), eng->run_opts.piece_steps_full);
+                             (store_integrals != 0));
 
         auto out = pwlsim::run_core(
             net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,

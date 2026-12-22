@@ -1042,12 +1042,12 @@ def no_reduction(P):
 
 @case('options/recorded_steps')
 def recorded_steps(P):
-    """recorded intervals split after a few steps, pieces that keep step sums, a lazy record and a raw run"""
+    """recorded intervals split after a few steps, sampled densely and hardly, a lazy record and a raw run"""
     ckt, T = _light_multiplier(P)
     sim = P.Simulator(ckt, T, P.halfbridge(T, dead=0.2e-6), steps=100)
-    for name, value in (('rec_steps_max', 5), ('piece_steps_full', 4)):
-        setattr(sim, name, value)
-        sim.transient(2 * T, nsamp=32)
+    sim.rec_steps_max = 5
+    for nsamp in (32, 1):
+        sim.transient(2 * T, nsamp=nsamp)
     sim.transient(2 * T, nsamp=8, record='lazy')
     sim.transient(2 * T, record=False)
     sim.steady_state(nsamp=8, record=False)

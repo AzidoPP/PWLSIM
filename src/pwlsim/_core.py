@@ -147,7 +147,6 @@ class PwlRunOptions(ctypes.Structure):
         ('max_events', ctypes.c_int32),
         ('max_events_period', ctypes.c_int32),
         ('rec_steps_max', ctypes.c_int32),
-        ('piece_steps_full', ctypes.c_int32),
         ('loop_jump_rtol', ctypes.c_double),
         ('bisect_rtol', ctypes.c_double),
         ('precision', ctypes.c_int32),        # options.precision_code: 1 required, 2 fast, 3 full; 0 refused
