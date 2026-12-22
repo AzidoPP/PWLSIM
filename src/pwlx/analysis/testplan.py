@@ -55,11 +55,12 @@ class PlanResult:
 
 
 def _from_json(value):
-    if isinstance(value, dict):
-        tests = value.get("tests", [value])
+    """the tests of a JSON plan: an object with `tests` alone, a list of tests or one test"""
+    if isinstance(value, dict) and "tests" in value:
+        tests, beside = value["tests"], set(value) - {"tests"}
     else:
-        tests = value
-    unknown = sorted({key for item in tests for key in item} - _KEYS)
+        tests, beside = [value] if isinstance(value, dict) else value, set()
+    unknown = sorted(beside | {key for item in tests for key in item} - _KEYS)
     if unknown:
         raise ValueError(f"unknown keys of a test plan: {unknown}")
     return tuple(PlanTest(str(item.get("name", item.get("label", f"test_{i}"))),

@@ -239,6 +239,9 @@ def test_parameter_studies():
         parse_plan('[{"name": "t", "condition": "x > 0"}]')
     with np.testing.assert_raises_regex(ValueError, "objective"):
         parse_plan('{"tests": [{"name": "t", "objective": "minimise"}]}')
+    for key in ("condition", "objective", "limit"):
+        with np.testing.assert_raises_regex(ValueError, key):
+            parse_plan('{"tests": [{"name": "t"}], "%s": "< 1"}' % key)
     print("PASS parameter studies: one row per point, one call per point, unknown forms refused")
 
 
