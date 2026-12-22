@@ -9,22 +9,6 @@ from pwlx import simplis_bridge as B
 from .compare import save
 
 
-def orbit_view(r):
-    """Bind integrated read-only accessors on private benchmark copies for a tagged engine."""
-    if hasattr(r,"piece_configuration"):
-        return r
-    from copy import copy
-    view=copy(r); view.sim=copy(r.sim)
-    view.piece_configuration=lambda p:r._algs[p.aid]
-    view.output_coefficients=r._coef
-    for name,old in [("configuration","_alg"),("source_vector","_u"),("gate_edges","_edge_list"),
-                     ("gate_edges_at","_edges_at"),("pending_actions","_pend_list"),
-                     ("suppressed_guards","_supp_ids"),("replay","_run"),("consistent_key","_resolve")]:
-        setattr(view.sim,name,getattr(r.sim,old))
-    view.sim.event_label=lambda code,element:(P._EV_NAMES[code],r.sim._ev_elname(code,element))
-    return view
-
-
 def _buck():
     from pwlx.smallsignal import Edge,Source,linearize
     T=1e-5; duty=.38
@@ -34,7 +18,7 @@ def _buck():
     c.R("ESR","out","cap",.06);c.C("C","cap",0,8e-6)
     c.R("Load","out",0,2.4);c.I("Sink","out",0,0.)
     sim=P.Simulator(c,T,P.pwm(T,duty,hi="hi",lo="lo"),steps=48)
-    orbit=orbit_view(sim.steady_state())
+    orbit=sim.steady_state()
     return orbit,linearize(orbit,{"duty":Edge(duty,T),"line":Source("Vg"),"load":Source("Sink")},{"out":"v(out)"})
 
 
@@ -147,7 +131,7 @@ def run_frequency(exe,folder,selected=(),plecs=None):
         try:
             if closed:
                 sim,outputs=buck_loop("III")
-                orbit=orbit_view(sim.steady_state())
+                orbit=sim.steady_state()
                 model=linearize(orbit,{n:Source(k) for n,k in [("series","Vs"),("shunt","Ip"),
                                 ("line","Vg"),("load","Sink")]},outputs)
             else:

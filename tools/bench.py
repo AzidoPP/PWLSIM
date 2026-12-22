@@ -202,22 +202,6 @@ RESONANT_HV_PEAKS = ("Cs1.v", "Cs2.v", "Cr.v", "Q1.v", "Q2.v", "Lr.i", "Lp.i", "
                      "D4.i", "Cj1.v", "Cw0.v")
 
 
-def _pi_buck(P, t=0.1, tau=0.4, ref=0.42, kp=0.7, ki=1.6):
-    c = P.Circuit("pi")
-    c.V("E", "bus", "0", 1)
-    c.SW("high", "bus", "sw", 0, math.inf, "q")
-    c.SW("low", "sw", "0", 0, math.inf, "qn")
-    c.R("R", "sw", "out", 1)
-    c.C("C", "out", "0", tau, v0=0.3)
-    c.Clock("clk", t)
-    c.DiscretePID("pi", "%r - v(out)" % ref, "clk", ts=t, kp=kp, ki=ki, lower=0.0, upper=1.0,
-                  antiwindup="track", i0=0.34)
-    c.Carrier("car", P.Sawtooth(0.0, 1.0, t))
-    c.Comparator("q", "pi.y0", "car")
-    c.Logic("qn", "not", ["q"])
-    return c
-
-
 # ------------------------------------------------------------------------------------------------------------- cases
 
 @case("hard-switched transient")
@@ -467,10 +451,11 @@ def multiplier_steady(P, be):
 @case("sampled-data loop", quick=True)
 def sampled_pi_steady(P, be):
     """clocked PI loop of a buck (sampled PID, sawtooth PWM): steady states at 6 references"""
+    from tests.support import circuits as CC
     t = 0.1
     res, sims = [], []
     for ref in (0.3, 0.36, 0.42, 0.48, 0.54, 0.6):
-        sims.append(P.Simulator(_pi_buck(P, t, ref=ref), t, {}, backend=be))
+        sims.append(P.Simulator(CC.pi_buck(t, ref=ref), t, {}, backend=be))
         res.append(sims[-1].steady_state(tol=1e-11))
     return sims, res, dict(v_out=[r.avg("C.v") for r in res])
 
@@ -478,8 +463,9 @@ def sampled_pi_steady(P, be):
 @case("sampled-data loop")
 def sampled_pi_transient(P, be):
     """clocked PI loop of a buck: 300 sample periods of transient"""
+    from tests.support import circuits as CC
     t = 0.1
-    sim = P.Simulator(_pi_buck(P, t), t, {}, backend=be)
+    sim = P.Simulator(CC.pi_buck(t), t, {}, backend=be)
     r = sim.transient(300 * t)
     return sim, [], dict(v_out=r.avg("C.v"), events=len(r.events))
 
