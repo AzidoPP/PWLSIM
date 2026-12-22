@@ -66,7 +66,7 @@ _EV_NAMES = {EV_DON: 'diode on', EV_QOFF: 'diode off (q=0)', EV_DOFF: 'diode off
 # their module globals (Python layers, _compat bindings) and pwl_set_tunables (C++ core, pushed before every call).
 # FIXED names raise at assignment (_compat): constants, version / BLAS information, and the two numerical parameters
 # that configuration data cached across solves is built with.  The other module-level names (_EV_NAMES,
-# _DYN_ARRAYS, _PH_DEPTH, _PH_NONE, _SWEEP_W, _NUMPY_PRELOADED, __all__) are tables / internal state, not settings.
+# _DYN_ARRAYS, _SWEEP_W, _NUMPY_PRELOADED, __all__) are tables / internal state, not settings.
 TUNABLES = ('TOL_EVENT_ABS', 'TOL_EVENT_REL', '_RTOL_G', '_RTOL_R', '_FLOOR', '_KTRIG', '_NI_KG', '_NI_THG',
             '_STIFF_WARN', '_FOURIER_RTOL', '_SHOOT_FLOOR')
 # the C++ core's runtime values (cpp/include/pwlsim/types.hpp, pwl_set_tunables), in this order

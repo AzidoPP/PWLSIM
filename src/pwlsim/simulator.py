@@ -15,7 +15,7 @@ from .events import (
 )
 from .lcp import InstantProblem, InstantStats, solve_instant
 from .homotopy import _continuation_core, _param_access
-from .instrument import Instrumentation, guarded, process_clock
+from .instrument import Instrumentation, guarded
 from .integrate import (
     IntervalOperations, IntervalState, RunOperations, RunState, StateScales, TransientOperations,
     choose_stride, guard_tolerances, tier_cost_steps, consistent_start, energy_scale_vector, event_element_name,
@@ -35,7 +35,7 @@ from .periodic import (
     discrete_structure, finite_difference_map, least_squares, newton_correction, period_map,
     shooting_scales, solve_driven_orbit, solve_section_orbit, structure_error,
 )
-from .record import RecordedCircuit, Recorder, RecorderInputs, RecordingSession
+from .record import RecordedCircuit, RecorderInputs, RecordingSession
 from .segments import anchor as anchor_modes
 from .result import ObservationLayout, Result
 from .symmetry import (
@@ -44,6 +44,7 @@ from .symmetry import (
 )
 
 
+PICKLE_LAYOUT = 1       # what a pickled Simulator, or a Result with its Simulator, holds; raised with every change of it
 _MISSING = object()
 
 
@@ -61,6 +62,15 @@ def owned_field(group, name, default=_MISSING):
                         lambda sim: delattr(getattr(sim, group), name))
     field.class_default = default
     return field
+
+
+def _unpickled(cls, layout=None):
+    """the Simulator that a pickle fills with its state, refused before any of the state is built when the pickle was
+    written with another object layout"""
+    if layout != PICKLE_LAYOUT:
+        raise InputError('Simulator: a pickle written with another object layout than this pwlsim reads (layout %s, '
+                         'not %d): build the simulator, and solve its results, again' % (layout, PICKLE_LAYOUT))
+    return object.__new__(cls)
 
 
 class Simulator:
@@ -167,6 +177,10 @@ class Simulator:
     exact_peaks = True          # output extras (options.py; PWLSIM_EXTRAS=full|search, PWLSIM_EXACT_PEAKS, ...)
     refine_moments = True
     refine_samples = True
+
+    def __new__(cls, *args, **kw):
+        # without arguments: a pickle that states no layout
+        return _unpickled(cls) if cls is Simulator and not args and not kw else super().__new__(cls)
 
     def __init__(self, ckt, T, gates=None, steps=200, h=None, n_osc=12, chunk=64, levels=50,
                  scan=True, tol_event=None, reduce=True, hump=True, cache_mb=None, alg_mb=None,
@@ -325,35 +339,16 @@ class Simulator:
         eng.attach_shared(root_cpp_engine, self)
         return eng
 
+    def __reduce_ex__(self, protocol):
+        return _unpickled, (type(self), PICKLE_LAYOUT), self.__getstate__()
+
     def __setstate__(self, state):
-        if isinstance(state, tuple):
-            custom, owners = state
-            self.__dict__ = custom if custom is not None else {}
-            self.sweep_state = None
-            for name, value in owners.items():
-                setattr(self, name, value)
-            if not hasattr(self, '_backend_pref'):
-                self._backend_pref = None
-            self._cpp_engine = None
-            if '_sweep_base' in vars(self):
-                self._sweep_base = vars(self).pop('_sweep_base')
-            if not isinstance(self.interval_state, IntervalState):
-                old_interval = self.interval_state
-                self.interval_state = IntervalState(old_interval)
-                for field in ('bracket', 'event_cap', 'armed_at_end'):
-                    if hasattr(old_interval, field):
-                        setattr(self.interval_state, field, getattr(old_interval, field))
-            self.options.overrides = vars(self)
-            self._bind_output_layout()
-            self._bind_propagation_cache()
-            return
-        state = state.copy()
-        self._initialize_owners()
-        if '_cache' not in state:
-            state['_cache'] = ConfigurationCache.from_flat_state(state)
-        for name, value in state.items():
+        fields, owners = state
+        vars(self).update(fields)
+        for name, value in owners.items():
             setattr(self, name, value)
-        self._cpp_engine = None
+        self.sweep_state = self._cpp_engine = None
+        self.options.overrides = vars(self)
         self._bind_output_layout()
         self._bind_propagation_cache()
 
@@ -382,21 +377,6 @@ class Simulator:
         if self._use_cpp() and getattr(self, '_cpp_engine', None) is not None:
             return self._cpp_engine.cache_stats()
         return self.instrument.cache_statistics(self._cache)
-
-    @property
-    def _sweep_base(self):
-        if self.sweep_state is None:
-            raise AttributeError('_sweep_base')
-        return self.sweep_state.baseline
-
-    @_sweep_base.setter
-    def _sweep_base(self, baseline):
-        from .sweep import SweepState
-        self.sweep_state = SweepState(baseline)
-
-    @_sweep_base.deleter
-    def _sweep_base(self):
-        self.sweep_state = None
 
     @property
     def resolution_policy(self):
@@ -676,8 +656,7 @@ class Simulator:
     def _bind_recorder(self, recorder):
         if recorder is None or isinstance(recorder, RecordingSession):
             return recorder
-        inputs = self.recording_context() if isinstance(recorder, Recorder) else self
-        return RecordingSession(recorder, inputs)
+        return RecordingSession(recorder, self.recording_context())
 
     def _key_from(self, key, gv):
         return scheduled_key(self.net.nsw, self.net.sw_gate, key, gv)
@@ -1421,14 +1400,6 @@ def fha_initial_state(sim, freq, drive, states=None, replace=None, bias=None, dc
     return initial_phasor_readout(sim.net.phasor_state_inputs(), r, bias, dc)
 
 
-def restore_recorded_circuit(client, net, period, configurations):
-    """Supply recording context for a file or client using the flat Result layout."""
-    if net is None:
-        return client.recording_context().circuit
-    return RecordedCircuit(net, period, net.ckt.elements, configurations, client._dyn,
-                           ObservationLayout(*net.observation_inputs()), net.event_log_inputs())
-
-
 def continuation(sim, param, target, start=None, x0=None, key0=None, steps=None, scale='auto',
                  max_halvings=10, record=True, verbose=False, section=None, **kw):
     """steady state at param = target by natural-parameter continuation (see _continuation_core);
@@ -1437,8 +1408,7 @@ def continuation(sim, param, target, start=None, x0=None, key0=None, steps=None,
     had = '_ss_subharmonic' in sim.__dict__
     old = sim.__dict__.get('_ss_subharmonic')
     sim._ss_subharmonic = False
-    instrument = getattr(sim, 'instrument', None)
-    clock = process_clock if instrument is None else instrument.clock
+    clock = sim.instrument.clock
     tok = clock.enter('homotopy', force=True)
     try:
         return _continuation_core(sim, param, target, start=start, x0=x0, key0=key0, steps=steps,

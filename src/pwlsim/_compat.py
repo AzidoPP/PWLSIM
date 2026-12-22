@@ -82,7 +82,7 @@ class _PublicModule(ModuleType):
             namespace.pop(key, None)
 
 
-def install(package, deferred, loaders, layer_setup, canonical_names, state_aliases, fixed=None, tunables=()):
+def install(package, deferred, loaders, layer_setup, canonical_names, fixed=None, tunables=()):
     prefix = package.__package__ + '.'
     layers = [vars(m) for n, m in tuple(sys.modules.items())
               if n.startswith(prefix) and n != __name__ and m is not None]
@@ -90,8 +90,6 @@ def install(package, deferred, loaders, layer_setup, canonical_names, state_alia
     package._canonical_names = canonical_names
     for namespace in layers:
         register_bindings(package._bindings, canonical_names, namespace)
-    for name, destination in state_aliases.items():
-        package._bindings[name].append(destination)
     package._loaders = loaders
     package._layer_setup = layer_setup
     package._deferred = deferred

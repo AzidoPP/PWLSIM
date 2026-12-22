@@ -11,7 +11,7 @@ An assignment reaches the layer modules that bound the name (_compat); the setti
   Python layers read their module globals, the C++ core receives them (pwl_set_tunables) before every call;
 - INF, _EPS, BLAS_INFO, PWLSIM_VERSION, PACKAGE_VERSION, _THETA, _PIV_TIE raise AttributeError at assignment.
 The other module-level names user code can see are tables / internal
-state (_EV_NAMES, _DYN_ARRAYS, _PH_DEPTH, _PH_NONE, _SWEEP_W, _NUMPY_PRELOADED, __all__).
+state (_EV_NAMES, _DYN_ARRAYS, _SWEEP_W, _NUMPY_PRELOADED, __all__).
 
 What the event tolerance controls (measured): the width within which events count as one instant and the
 consistency bands of the configuration at an instant -- not the location of an isolated event, which is the root of
@@ -33,7 +33,7 @@ import pwlsim as PW  # noqa: E402
 SETTINGS = ('TOL_EVENT_ABS', 'TOL_EVENT_REL', '_RTOL_G', '_RTOL_R', '_FLOOR', '_KTRIG', '_NI_KG', '_NI_THG',
                  '_STIFF_WARN', '_FOURIER_RTOL', '_THETA', '_PIV_TIE')
 CONSTANTS = ('INF', '_EPS', 'BLAS_INFO', 'PWLSIM_VERSION')
-INTERNAL_NAMES = ('_NUMPY_PRELOADED', '__all__', '_PH_DEPTH', '_PH_NONE', '_EV_NAMES', '_DYN_ARRAYS', '_SWEEP_W')
+INTERNAL_NAMES = ('_NUMPY_PRELOADED', '__all__', '_EV_NAMES', '_DYN_ARRAYS', '_SWEEP_W')
 CANONICAL = {'_RTOL_G': 'EVENT_RELATIVE_TOLERANCE', '_RTOL_R': 'RESOLUTION_RELATIVE_TOLERANCE',
              '_FLOOR': 'CIRCUIT_SCALE_FLOOR', '_KTRIG': 'UNARMED_THRESHOLD_FACTOR', '_NI_KG': 'NEAR_IDEAL_NOISE_FACTOR',
              '_NI_THG': 'NEAR_IDEAL_CURRENT_FRACTION', '_STIFF_WARN': 'STIFFNESS_WARNING_THRESHOLD',

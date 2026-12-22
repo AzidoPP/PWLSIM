@@ -578,7 +578,6 @@ def quadratic_form(piece, ra, rb=None):
 
 
 def _make_piece(context, a, d, t_a, t_b, z_a, z_b, Zg, ksteps, path):
-    context = recorder_inputs(context)
     return _integrate_piece(a, d, context.offsets(a, d), context.options.piece_steps_full,
                             t_a, t_b, z_a, z_b, Zg, ksteps, path)
 
@@ -665,14 +664,6 @@ class _RecordedBasis:
         self.offsets = pt.copy(order='K')
         self.piece_steps_full = step_limit
 
-    def __setstate__(self, state):
-        if 'alg' in state:
-            alg, dyn = state.pop('alg'), state.pop('dyn')
-            state['flow'] = alg.id, alg.M
-            state['steps'] = dyn.h, dyn.E, dyn.jc
-            state['offsets'] = dyn.pst
-        self.__dict__.update(state)
-
 
 class _DeferredPiece(_Piece):
     def __init__(self, basis, ta, tb, za, zb, grid, steps, path):
@@ -717,16 +708,10 @@ class _DeferredPiece(_Piece):
 EXTRAS = {'refine_moments': True, 'refine_samples': True}
 
 
-def recorded_audit(pieces):
-    if hasattr(pieces, 'audit_scales'):
-        return pieces.audit_scales, pieces.near_ideal
-    return None
-
-
 def recorded_span(rec):
     """Capture the named endpoint, sample and integral containers of a completed recorder."""
     return ((rec.t0, rec.t_end), (rec.z0, rec.z1), (rec.key0, rec.key1), rec.gv0,
-            rec.pieces, rec.samples, rec.events, getattr(rec, 'lazy', False))
+            rec.pieces, rec.samples, rec.events, rec.lazy)
 
 
 class RecordedCircuit:
@@ -755,11 +740,6 @@ class RecorderInputs:
         self.event_name = event_name
         self.audit_settings = audit_settings
         self.options = options
-
-
-def recorder_inputs(value):
-    """The recorder inputs of a Simulator recording adapter (RecorderInputs, or a client that provides them)."""
-    return value if isinstance(value, RecorderInputs) else RecorderInputs.from_client(value)
 
 
 class _MixScalar(object):
@@ -1038,7 +1018,6 @@ class _Rec(object):
         self.balanced = {}
 
     def begin(self, context, t0, t1, z, key, gv, key_prev):
-        context = recorder_inputs(context)
         self.pieces.circuit = context.circuit
         self.t0, self.t1 = t0, t1
         self.z0 = z.copy()
@@ -1062,7 +1041,6 @@ class _Rec(object):
             self.event(context, t0, 'gate', a_old, tuple(key_prev), key, z, None, gv, [])
 
     def end(self, context, t, z, key, gv):
-        context = recorder_inputs(context)
         self.pieces.seal(*context.audit_settings())
         self.t_end = t
         self.z1 = z.copy()
@@ -1075,7 +1053,6 @@ class _Rec(object):
         itself, or the parent of a coarser grid d); continued: the same flow continues the previous interval on a
         coarser grid -- one piece, its moments and state queries those of the base propagator from its start (C++
         Recorder::on_piece)"""
-        context = recorder_inputs(context)
         base = d if base is None else base
         aid, _, _, current_rows = a.recording_rows()
         h, levels, level_count, cutoff = d.recording_steps()
@@ -1194,7 +1171,6 @@ class _Rec(object):
         """a Filippov sliding segment on the configurations configs (2^k, bit i of the index: surface i on its second
         side): a _SlidingPiece, its Result entry (outputs of every configuration), the samples inside it, and an event
         entry 'sliding' with the surfaces (their trigger pairs) and the range of every lam over the whole segment"""
-        context = recorder_inputs(context)
         # the segment starts at the first crossing of the alternation: the pieces, samples and events recorded after
         # it (the chattering reversals within the event resolution) are replaced by the segment
         while self.pieces and self.pieces[-1].ta >= t_a:
@@ -1226,7 +1202,6 @@ class _Rec(object):
             self.ip = i1
 
     def event(self, context, t, kind, a_old, key_old, key_new, z, gv_old, gv_new, evlist):
-        context = recorder_inputs(context)
         switches, capacitors, diodes, gate_names, nsw, nd, vrows, irows = context.circuit.event_ports
         a_new = context.lookup(key_new)
         _, flow_matrix, before_rows, _ = a_old.recording_rows()

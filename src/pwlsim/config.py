@@ -562,22 +562,6 @@ class ConfigurationCache:
             _, (_, size) = self.singular.popitem(last=False)
             self.singular_bytes -= size
 
-    @classmethod
-    def from_flat_state(cls, state):
-        """the cache of a pickled Simulator state that holds the cache fields in the state itself"""
-        cache = cls(state.pop('_cstat'), state['net'].sd_cache)
-        cache.by_key = state.pop('_alg_cache')
-        cache.configurations = state.pop('_alg_list')
-        cache.active = state.pop('_lru')
-        cache.alg_bytes = state.pop('_alg_bytes')
-        cache.active_bytes = state.pop('_lru_bytes')
-        return cache
-
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-        self.__dict__.setdefault('singular', collections.OrderedDict())
-        self.__dict__.setdefault('singular_bytes', 0)
-
     def new_generation(self):
         return type(self)(self.counters)
 

@@ -170,6 +170,15 @@ def test_pickle_roundtrip():
     bars.assert_agree(t2, t1, 'pickled wave t', scale=T)
     bars.assert_agree(y2, y1, 'pickled wave y', scale=i_scale)
     assert_same_outcome(res, res_p, 'pickled result')
+    # a pickle that states another object layout, or none, is refused by name before its state is built
+    build, (cls, layout), _ = sim.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
+    for attempt in (lambda: build(cls, layout + 1), lambda: cls.__new__(cls)):
+        try:
+            attempt()
+        except P.InputError as err:
+            assert 'layout' in str(err), err
+        else:
+            raise AssertionError('a pickle of another layout was accepted')
     print('[PASS] Pickle roundtrip for C++ Simulator & CppResult')
 
 

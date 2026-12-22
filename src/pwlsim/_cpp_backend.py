@@ -492,14 +492,14 @@ def _raise_cpp_error(lib, eng, rc: int) -> None:
     raise PWLError(msg)
 
 
-def _restore_pickled_result(state_dict, observations, replay, diode_audit):
+def _restore_pickled_result(fields, slots):
+    """a pickled C++ result is loaded as a Python Result"""
     from .result import Result
-    obj = Result.__new__(Result)
-    obj.observations = observations
-    obj.replay = replay
-    obj.diode_audit = diode_audit
-    obj.__dict__.update(state_dict)
-    return obj
+    result = Result.__new__(Result)
+    vars(result).update(fields)
+    for name, value in slots.items():
+        setattr(result, name, value)
+    return result
 
 
 # ============================================================================
@@ -1100,9 +1100,7 @@ def _make_cpp_result_cls():
                 if cls is _CppSlidingPiece:
                     pieces[-1].bind(self, i)
 
-            dau = self.diode_audit
-            if dau is not None:
-                pieces.seal(dau[0], dau[1])
+            pieces.seal(*self.diode_audit)
             circuit = RecordedCircuit(
                 self.net, self.T, self.net.ckt.elements, algs, cache.propagate,
                 self.observations, self.net.event_log_inputs(),
@@ -1170,12 +1168,8 @@ def _make_cpp_result_cls():
             self._ensure_totals()
             self._ensure_events()
             self._ensure_pieces_and_samples()
-            d = {}
-            for k, v in _REAL_DICT.__get__(self).items():
-                if k in ('_lib', '_handle', '_finalizer', '_coef_cache'):
-                    continue
-                d[k] = v
-            return (_restore_pickled_result, (d, self.observations, self.replay, self.diode_audit))
+            slots = dict(observations=self.observations, replay=self.replay, diode_audit=self.diode_audit)
+            return _restore_pickled_result, (dict(vars(self)), slots)
 
     return CppResult
 

@@ -58,9 +58,8 @@ Method:
 """
 
 from .instrument import (
-    BLAS_INFO, _NUMPY_PRELOADED, _PH_DEPTH, _PH_NONE, __all__, _k, _lapack, _phase_in,
-    _phase_out, blas_check, collections, functools, itertools, math, np, os, sys, time,
-    warnings,
+    BLAS_INFO, _NUMPY_PRELOADED, __all__, _k, _lapack, blas_check, collections, functools, itertools, math, np, os,
+    sys, time, warnings,
 )
 from .constants import (
     EV_DON, EV_QOFF, EV_DOFF, EV_IRR, EV_CQUP, EV_CQDN, EV_TRIG, EV_HOLD, EV_RELEASE, EV_SLEW, EV_TRACK, _EV_NAMES,
@@ -82,7 +81,7 @@ from .netlist import (
     Circuit, _El, _Trigger, _compile_gates, _isnum, _parse_linear, _split_mul, fullbridge,
     halfbridge, pushpull, pwm, qv_from_cv,
 )
-from .instrument import guarded as _cache_guard, _creep_settings, process_clock, set_phase_hook
+from .instrument import guarded as _cache_guard, set_phase_hook
 from .provenance import register_stamp_switch
 from .mna import _reduce_struct, _reduce, _cons_normalize, _diagnose, _branch_open
 from .mna import reduction_blocks
@@ -100,8 +99,7 @@ from .result import Result
 from .periodic import _cycle_period
 from .homotopy import _continuation_core, _param_access
 from ._cpp_backend import cpp_available, get_backend, set_backend
-from .simulator import Simulator, continuation, fha_initial_state, _fha_states, restore_recorded_circuit
-from .record import RecorderInputs
+from .simulator import Simulator, continuation, fha_initial_state, _fha_states
 from .errors import QuasiPeriodicError
 from .errors import NonUniqueConfigError    # the configuration at an instant is not decided: reported
 from .discrete import (   # clocks, sampled blocks, logic network (Circuit methods); z-domain helpers
@@ -118,11 +116,7 @@ _SWEEP_W = {}           # state of a sweep worker process (context, functions, w
 from ._compat import install as _install
 from . import constants as _constants_module
 
-# The flat construction and pickle APIs supply an opaque simulator to the recorder boundary.
 sys.modules[__package__ + '.homotopy'].continuation = continuation
-RecorderInputs.from_client = staticmethod(Simulator.recording_context)
-Result.restore_circuit = staticmethod(restore_recorded_circuit)
-Result.restore_audit = staticmethod(Simulator.recorded_audit_settings)
 
 
 def _load_ac():
@@ -189,7 +183,4 @@ _install(sys.modules[__package__], {
     '_try_solve': 'try_solve',
     '_v_chain': 'centered_gramian_chain',
     '_w_chain': 'gramian_chain',
-}, {
-    '_PH_DEPTH': (vars(process_clock), 'depth'),
-    '_PH_NONE': (vars(process_clock), 'no_token'),
 }, fixed=_constants_module.FIXED, tunables=_constants_module.TUNABLES)

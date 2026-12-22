@@ -114,7 +114,8 @@ the binary64 matrix exponential lose digits of the slow dynamics). It has no def
 with neither the construction raises `InputError` that names the three settings. Another value raises `InputError` too. Helpers that build a
 simulator (`pwlx.netlist.simulator` / `simulate` / `run`, the `pwlx.analysis` functions, the `pwlx.analytic` builders, `simplis_bridge.export`
 / `cross_check` / `step_compare`) take the same `precision=` and forward it; a simulator built from another one (further DC branches), a
-copy and a pickle keep the setting of the one they come from. `sim.precision = ...` changes it later (a value outside the settings is
+copy and a pickle keep the setting of the one they come from (a pickle of a simulator or result is read by a version
+with the same object layout, else refused with `InputError`). `sim.precision = ...` changes it later (a value outside the settings is
 refused when used).
 
 | Value | Behaviour | Use |
@@ -194,8 +195,7 @@ Public: names in a package's `__all__` or in the `__init__` of a `pwlx` sub-pack
 the docstring of a public name; class members without a leading underscore that belong to the documented interface (including the read-only
 views named in the root `README.md`, "Public engine views for add-on modules"). Left out: underscore names, submodules (`pwlsim.integrate`,
 `.lcp`, `.mna`, ...), the settings machinery (`Simulator.options`, `.timing`, `.compiled`, `.scales`, `.run_state`, `.interval_state`,
-`.symmetry_state`, `.sweep_state`, `.instrument`, `.trigger_registry`), `pwlsim.RecorderInputs`, `pwlsim.restore_recorded_circuit`, and
-helpers imported from numpy and the standard library.
+`.symmetry_state`, `.sweep_state`, `.instrument`, `.trigger_registry`), and helpers imported from numpy and the standard library.
 
 Unless stated, both backends give the same discrete outcomes (switching sequences, event counts, error classes) and values equal to
 round-off; their result classes differ in name (`pwlsim._cpp_backend.CppResult`, `pwlsim.Result`) but not in public members.

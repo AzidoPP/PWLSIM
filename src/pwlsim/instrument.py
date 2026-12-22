@@ -99,8 +99,7 @@ if not BLAS_INFO['ok']:
 class PhaseClock:
     """Run-clock hooks and environment-backed continuation observations for one engine."""
     def __init__(self):
-        self.depth = [0]
-        self.no_token = ()
+        self.depth = 0
         self.hook = None
 
     @staticmethod
@@ -112,19 +111,19 @@ class PhaseClock:
         return os.environ.get('PWLSIM_CREEP_TAG', '')
 
     def enter(self, name, force=False):
-        self.depth[0] += 1
-        if self.depth[0] > 1 and not force:
-            return self.no_token
+        self.depth += 1
+        if self.depth > 1 and not force:
+            return ()
         f = self.hook
         if f is None:
-            return self.no_token
+            return ()
         try:
             return (f(name),)
         except Exception:  # noqa: BLE001  (diagnostic only)
-            return self.no_token
+            return ()
 
     def leave(self, tok):
-        self.depth[0] = max(0, self.depth[0] - 1)
+        self.depth = max(0, self.depth - 1)
         if not tok:
             return
         f = self.hook
@@ -156,8 +155,6 @@ class PhaseClock:
 
 # A driver can nest a solve on a second simulator inside one phase.
 process_clock = PhaseClock()
-_PH_DEPTH = process_clock.depth
-_PH_NONE = process_clock.no_token
 
 
 def set_phase_hook(hook):
@@ -168,18 +165,6 @@ def set_phase_hook(hook):
     previous = process_clock.hook
     process_clock.hook = hook
     return previous
-
-
-def _phase_in(name, force=False):
-    return process_clock.enter(name, force)
-
-
-def _phase_out(tok):
-    return process_clock.leave(tok)
-
-
-def _creep_settings():
-    return process_clock.creep_settings()
 
 
 class Instrumentation:

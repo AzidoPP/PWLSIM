@@ -445,10 +445,6 @@ class ResolutionPolicy:
     exact = False
 
 
-# Read flat pickles of the combined policy and propagation handoff.
-IntervalState = ResolutionPolicy
-
-
 def track_diode_currents(maxima, monitored, G):
     """running maximum (per run) of the on-state current of every diode with a finite r_on > 0:
     G = event-function values of configuration a at time points (rows) or one point; the on-diode

@@ -1,6 +1,6 @@
 from . import record as _record
 from . import validate as _V
-from .record import quadratic_form, quadratic_rows, recorded_audit, recorded_span
+from .record import quadratic_form, quadratic_rows, recorded_span
 from .netlist import linear_coefficients
 import math
 from collections import ChainMap
@@ -152,8 +152,7 @@ def canonical_basis(inputs, aid, memo):
     key = ('canonical_basis', aid)
     d = memo.get(key) if memo is not None else None
     if d is None:
-        M, h, L, width = inputs[aid][:4]
-        projection = inputs[aid][4] if len(inputs[aid]) > 4 else None
+        M, h, L, width, projection = inputs[aid][:5]
         d = _Dyn()
         d.h, d.L = h, L
         d.E = inputs[aid][5] if len(inputs[aid]) > 5 else project_propagator(expm_e(M, h, levels=L), projection, 1.0)
@@ -208,7 +207,7 @@ class Result(object):
         return dict(self.extras) if self.extras else dict.fromkeys(_EXTRA_SWITCHES, True)
 
     def __init__(self, sim, rec, kind='transient', info=None):
-        ex = _simulator_extras(sim)
+        ex = sim.extras()
         if not all(ex.values()):
             self.extras = ex
         with _extras_scope(ex):
@@ -217,11 +216,8 @@ class Result(object):
     def _build(self, sim, rec, kind, info):
         self.sim = sim
         times, states, keys, gate_values, pieces, samples, events, lazy = recorded_span(rec)
-        circuit = getattr(pieces, 'circuit', None)
-        if circuit is None:
-            circuit = self.restore_circuit(sim, None, None, None)
-        self.replay = circuit
-        self.diode_audit = recorded_audit(pieces)
+        self.replay = circuit = pieces.circuit
+        self.diode_audit = pieces.audit_scales, pieces.near_ideal
         self.net = circuit.net
         self.observations = layout = circuit.observations
         self.kind = kind
@@ -237,7 +233,7 @@ class Result(object):
         self.pieces = pieces
         self.samples_raw = samples
         self.events = events
-        sliding_algs = vars(pieces).get('sliding_algs') if hasattr(pieces, '__dict__') else None
+        sliding_algs = vars(pieces).get('sliding_algs')
         # the configurations of the pieces; a sliding piece's entry carries the outputs of both configurations
         self._algs = ChainMap(sliding_algs, circuit.configurations) if sliding_algs else circuit.configurations
         no = layout.output_count
@@ -295,16 +291,6 @@ class Result(object):
         return stamp
 
     def __getattr__(self, name):
-        if name == 'diode_audit' and 'pieces' in self.__dict__:
-            self.diode_audit = recorded_audit(self.pieces)
-            return self.diode_audit
-        if name == 'replay' and 'net' in self.__dict__:
-            self.replay = self.restore_circuit(self.sim, self.net, self.T, self._algs)
-            return self.replay
-        if name == 'observations' and 'net' in self.__dict__:
-            # Records loaded from a flat pickle still carry the original compiled network.
-            self.observations = self.replay.observations
-            return self.observations
         if name not in ('_I1', '_I2', '_vi') or '_pending_totals' not in self.__dict__:
             raise AttributeError(name)
         pieces, matrices, owners, rv, ri = self._pending_totals
@@ -593,35 +579,21 @@ class Result(object):
             lam = lam - np.trapz(lam, t) / (t[-1] - t[0])
         return t, lam
 
-    def _canonical_basis(self, inputs, a, aid, memo):
+    def _canonical_basis(self, inputs, a, aid):
         """Canonical basis of configuration a (PWLSIM_CANONICAL_PEAKS=1) and its chunk width. The live tables
         are used when they are the canonical ones by construction: same frozen M, step h and level count, at
-        least the base width of ordered powers (rows 0..width-1 do not depend on later extension), built by the
-        engine's own routines (no compiled kernels, the engine's power fill) - the same functions on the same
-        operands as canonical_basis. Otherwise a fresh basis is built once and kept with this Result."""
+        least the base width of ordered powers (rows 0..width-1 do not depend on later extension), built without
+        block partitions - the same functions on the same operands as canonical_basis. Otherwise a fresh basis is built once and kept with this Result."""
         M, h, L, width = inputs[aid][:4]
         d = a.dyn
         if (d is not None and (len(inputs[aid]) <= 5 or d.E is inputs[aid][5])
                 and d.h == h and d.L == L and d.power_width() >= width
-                and self._engine_tables() and np.array_equal(a.M, M)):
+                and not self.sim.options.block_dynamics and np.array_equal(a.M, M)):
             return d, width
         store = getattr(self, 'canonical_store', None)     # a slot: outside vars(result), pickled empty
         if store is None:
-            try:
-                budget = float(self.sim.options.cache_mb) * 2.0 ** 20
-            except AttributeError:              # a client without solver options: per-query bases
-                return canonical_basis(inputs, aid, memo), width
-            store = self.canonical_store = CanonicalBases(budget)
+            store = self.canonical_store = CanonicalBases(float(self.sim.options.cache_mb) * 2.0 ** 20)
         return store.basis(inputs, aid), width
-
-    def _engine_tables(self):
-        """True when the recording simulator builds its level and power tables with the routines that
-        canonical_basis calls (the engine's own ordered power fill)."""
-        try:
-            options = self.sim.options
-            return not options.block_dynamics
-        except AttributeError:
-            return False
 
     def _state_at(self, p, tau, memo=None):
         """exact state at time p.ta + tau inside piece p (dyadic composition).
@@ -681,7 +653,7 @@ class Result(object):
             if getattr(self.pieces, 'peak_basis', True) == 'per-query':
                 d = canonical_basis(inputs, p.aid, memo)
                 return d, d.power_width()
-            return self._canonical_basis(inputs, a, p.aid, memo)
+            return self._canonical_basis(inputs, a, p.aid)
         d = a.dyn
         if d is None:                       # dropped by the bounded cache: rebuild (identical)
             d = self.replay.rebuild(a)
@@ -941,7 +913,7 @@ class Result(object):
             return out
         names = [e.name for e in layout.diodes]
         sel = layout.charge_indices >= 0
-        sv, near_ideal = self.diode_audit if self.diode_audit is not None else self.restore_audit(self.sim)
+        sv, near_ideal = self.diode_audit
         Vs = sv[0] if sv is not None else 1.0
         Is = sv[1] if sv is not None else 1.0
         # zero band of a stored charge: the absolute floor of the engine's q = 0 guard (QOFF rows,
@@ -1291,13 +1263,6 @@ class Result(object):
 
 
 _EXTRA_SWITCHES = ('exact_peaks', 'refine_moments', 'refine_samples')
-
-
-def _simulator_extras(sim):
-    """{switch: bool} of a simulator (all on for clients without the options)."""
-    options = getattr(sim, 'options', None)
-    get = getattr(options, 'extras', None)
-    return get() if get is not None else dict.fromkeys(_EXTRA_SWITCHES, True)
 
 
 class _extras_scope(object):
