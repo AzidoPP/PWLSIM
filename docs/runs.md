@@ -155,7 +155,7 @@ Settings assignable between calls (`sim.name = value`):
 | `steady_start`, `n_settle` | `'direct'`, 25 | start mode of `route='newton'` (`'direct'` or `'settled'`); periods of the settling phase |
 | `rec_steps_max`, `piece_steps_full` | 20000, 2048 | a recorded interval is split after this many standard steps; a piece with more steps keeps N x N step sums (`0` = never) |
 | `exact_peaks`, `refine_moments`, `refine_samples` | `True` | output extras (`set_extras`) |
-| `lazy_powers`, `canonical_peaks`, `block_dynamics`, `event_search`, `lazy_recording`, `track_gate_edits` | off | opt-in switches of `README.md` |
+| `lazy_powers`, `canonical_peaks`, `block_dynamics`, `lazy_recording`, `track_gate_edits` | off | opt-in switches of `README.md` |
 
 Methods:
 
@@ -172,7 +172,6 @@ Methods:
 | `set_extras(profile=None, **switches)`, `extras()` | profile `'full'` or `'search'`; switches `exact_peaks`, `refine_moments`, `refine_samples`; `extras()` returns `{switch: bool}` |
 | `backend_stats()` | `{'cpp': n, 'python': n, 'fallback': {reason: n}}` |
 | `cache_stats()`, `configuration_count()`, `clear_cache()` | residency and counters of the configuration cache (fields count differently on the two backends); number of configurations; release all configuration data (results stay valid) |
-| `event_search_counts()` | counters of the opt-in event search |
 
 Engine views (read-only; contracts in the docstrings, `tests/integration/test_views.py`, `test_replay_views.py`):
 

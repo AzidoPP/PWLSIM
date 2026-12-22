@@ -529,103 +529,8 @@ def try_configuration(lookup, k):
         return None
 
 
-def interpolate_bracket(E, Cev, h, level, stop, z_lo, z_hi, path_lo, path_hi, z0, dz_lo, dz_hi, armed, supp,
-                        tm, th, ta, thresholds, verify, counts):
-    """Safeguarded secant / inverse-quadratic probes on the dyadic prefix tree of a regular bracket
-    (PWLSIM_EVENT_SEARCH=interpolation|verified). Leaf j of the depth-d tree is the state after the binary
-    digits of j taken as accepted low sub-steps from the coarsest level down - the bisection's own operands in
-    its own order - so a probe at j is reached by one mat-vec per digit not yet cached. Up to five probes
-    narrow the leaf interval to one leaf; then the bisection's decisions are replayed in their original order
-    (arming updates at every accepted low; with verify also every crossed midpoint is checked), and any
-    disagreement returns None (the plain bisection runs). Returns ((z_lo, dz_lo, off, path_lo),
-    (z_hi, dz_hi, cap, path_hi), level + depth, armed, th, ta) or None."""
-    depth = min(stop - level, 25)
-    if depth < 5:
-        return None
-    nbin = 1 << depth
-    active = np.isfinite(th)
-    if not active.any():
-        return None
-    initial = th[active]
-    scale = np.maximum(np.maximum(np.abs((Cev @ z_lo)[active] - initial), np.abs((Cev @ z_hi)[active] - initial)),
-                       1e-300)
-
-    def sign(z):
-        return float(np.max(((Cev @ z)[active] - initial) / scale))
-    fl, fr = sign(z_lo), sign(z_hi)
-    if not (fl < 0 <= fr):
-        return None
-    counts['trials'] += 1
-    track = z0 is not None
-    cache = {0: (z_lo, dz_lo, 0.0, list(path_lo)), nbin: (z_hi, dz_hi, h * 2.0 ** (-level), list(path_hi))}
-
-    def at(index):
-        node = cache.get(index)
-        if node is not None:
-            return node
-        bit = index & -index                    # the prefix without the lowest set digit
-        lev = level + depth - (bit.bit_length() - 1)
-        z, dz, offset, path = at(index - bit)
-        inc = E[lev] @ z
-        if track:
-            dz = dz + inc
-            z = z0 + dz
-        else:
-            z, dz = z + inc, None
-        node = cache[index] = (z, dz, offset + h * 2.0 ** (-lev), path + [lev])
-        counts['matvecs'] += 1
-        return node
-    left, right, third = 0, nbin, None
-    for _ in range(5):
-        if right - left <= 1:
-            break
-        x = left - fl * (right - left) / (fr - fl)
-        if third is not None:
-            c, fc = third
-            den = ((fl - fr) * (fl - fc), (fr - fl) * (fr - fc), (fc - fl) * (fc - fr))
-            if all(den):
-                q = left * fr * fc / den[0] + right * fl * fc / den[1] + c * fl * fr / den[2]
-                if left < q < right:
-                    x = q
-        if not np.isfinite(x):
-            return None
-        index = max(left + 1, min(right - 1, int(round(x))))
-        f = sign(at(index)[0])
-        if not np.isfinite(f):
-            return None
-        if f >= 0:
-            third, right, fr = (right, fr), index, f
-        else:
-            third, left, fl = (left, fl), index, f
-    if right - left != 1:
-        return None
-    low, high = 0, nbin                         # replay of the bisection's decisions, original order
-    while high - low > 1:
-        mid = (low + high) // 2
-        crossed = mid >= right
-        if verify or not crossed:
-            gm = Cev @ at(mid)[0]
-            if (gm >= th).any() != crossed:
-                return None
-            if not crossed and (gm < ta).any():
-                armed = armed | (gm < -tm)
-                una = ~armed if supp is None else (~armed & ~supp)
-                th, ta = thresholds(armed, una)
-        if crossed:
-            high = mid
-        else:
-            low = mid
-    lo, hi = at(left), at(right)
-    if not (Cev @ hi[0] >= th).any():
-        return None
-    counts['hits'] += 1
-    counts['levels'] += depth
-    return lo, hi, level + depth, armed, th, ta
-
-
 def bisect_event(n, event_cap, bisect_rtol, scale_vector,
-        rows, steps, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp=None, tolc=0.0, z0=None, dz_lo=None, dz_hi=None, cap=None,
-        search=None):
+        rows, steps, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp=None, tolc=0.0, z0=None, dz_lo=None, dz_hi=None, cap=None):
     """bisection on the exact solution (one mat-vec per halving).  The bracket starts at
     z_lo (not crossed) and ends at z_hi (crossed) a time 'cap' later (default h 2^-lev);
     candidates beyond the end of the bracket are skipped, so the bracket need not be one
@@ -653,17 +558,6 @@ def bisect_event(n, event_cap, bisect_rtol, scale_vector,
         cap = h * 2.0 ** (-lev)
     off = 0.0                  # time of z_lo after the bracket start
     track = z0 is not None
-    counts = None
-    if search is not None:
-        # PWLSIM_EVENT_SEARCH (opt-in): 'bisection' only counts mat-vecs; 'interpolation' / 'verified' first
-        # probe the regular bracket's dyadic leaves (interpolate_bracket), then the loop below continues
-        mode, counts = search
-        if mode in ('interpolation', 'verified') and cap == h * 2.0 ** (-lev):
-            found = interpolate_bracket(E, Cev, h, lev, min(Lb, levels), z_lo, z_hi, path_lo, path_hi, z0, dz_lo,
-                                        dz_hi, armed, supp, tm, th, ta, thresholds, mode == 'verified', counts)
-            if found is not None:
-                (z_lo, dz_lo, off, path_lo), (z_hi, dz_hi, cap, path_hi), lev, armed, th, ta = found
-                una = ~armed if supp is None else (~armed & ~supp)
     for l in range(lev + 1, levels + 1):
         if l > Lb:
             if n == 0:
@@ -677,8 +571,6 @@ def bisect_event(n, event_cap, bisect_rtol, scale_vector,
         if off + tl >= cap * (1.0 - 1e-15):
             continue                                  # beyond (or at) the bracket end
         inc = E[l] @ z_lo
-        if counts is not None:
-            counts['matvecs'] += 1
         if track:
             dm = dz_lo + inc
             zm = z0 + dm

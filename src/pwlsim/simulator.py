@@ -166,7 +166,6 @@ class Simulator:
     lazy_powers = False         # PWLSIM_STORAGE=lazy-powers: power tables filled on demand (same bytes)
     canonical_peaks = False     # PWLSIM_CANONICAL_PEAKS=1: state reconstruction independent of cache history
                                 # ('per-query': a fresh basis per peak()/state query)
-    event_search = None         # PWLSIM_EVENT_SEARCH=bisection|interpolation|verified (counts in event_search_counts())
     block_dynamics = False      # PWLSIM_BLOCKS=1: exponentials / powers by independent and triangular blocks
     stamp_hook = None           # post-allocation stamp hook f(net), called at the end of every compilation
     exact_peaks = True          # output extras (options.py; PWLSIM_EXTRAS=full|search, PWLSIM_EXACT_PEAKS, ...)
@@ -212,9 +211,6 @@ class Simulator:
         for _name, _value in extras_from_environment().items():
             setattr(self, _name, _value)
         self.precision = stated_precision(precision)
-        search = os.environ.get('PWLSIM_EVENT_SEARCH')
-        if search in ('bisection', 'interpolation', 'verified'):
-            self.event_search = search
         self.ckt = ckt
         self.reduce = reduce
         self.hump = hump
@@ -306,8 +302,6 @@ class Simulator:
             return 'selected'
         if self.options.fill_chunk_powers is not fill_chunk_powers:
             return 'fill_chunk_powers replaced'
-        if self.event_search in ('bisection', 'verified'):
-            return 'event_search=%s' % self.event_search
         if self.canonical_peaks:
             return 'canonical_peaks'
         if _config_mod.expm_e is not _config_mod._ENGINE_EXPM_E:
@@ -673,16 +667,7 @@ class Simulator:
                 z0=None, dz_lo=None, dz_hi=None, cap=None):
         return bisect_event(self.net.n, self.interval_state.event_cap, self.options.bisect_rtol,
             self._state_scale_vec, a.bracket_rows(), d.dyadic_steps(), z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp, tolc, z0,
-            dz_lo, dz_hi, cap,
-            None if self.event_search is None else (self.event_search, self.event_search_counts()))
-
-    def event_search_counts(self):
-        """Counters of the opt-in event search (PWLSIM_EVENT_SEARCH): mat-vecs of the Python bracket loop and of
-        the interpolation probes, interpolation trials / hits / skipped levels (one dict per simulator)."""
-        counts = vars(self).get('_event_search_counts')
-        if counts is None:
-            counts = self._event_search_counts = dict(trials=0, hits=0, levels=0, matvecs=0)
-        return counts
+            dz_lo, dz_hi, cap)
 
     def _hump(self, a, d, Rz, Rd, G, D, TOL, lev, armed0, supp, Lb):
         return interior_maximum(a.derivative_rows(), d.dyadic_steps(), Rz, Rd, G, D, TOL, lev, armed0, supp, Lb)

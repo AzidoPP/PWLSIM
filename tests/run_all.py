@@ -38,7 +38,7 @@ TIMEOUT = 4 * 3600.0
 TAIL = 25
 
 # integration suites that choose their backends themselves
-SELF_BACKEND = ('native', 'options', 'lazy_powers', 'stamp_hook')
+SELF_BACKEND = ('native', 'lazy_powers', 'stamp_hook')
 THREE_WAY = 'elements/three_way'            # the element baseline: nothing without the external tools
 HOURS = {'regression/test_near_ideal [python]': 'takes hours: PWLSIM_BACKEND=python python -B -m '
                                                 'tests.regression.run_all test_near_ideal'}

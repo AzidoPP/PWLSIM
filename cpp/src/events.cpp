@@ -6,11 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <numeric>
-#include <set>
-#include <sstream>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace pwlsim {
 
@@ -35,205 +30,6 @@ void compute_f_top(const Alg& alg, const double* z, std::vector<double>& f_top) 
     if (n > 0) {
         BlasLapack::instance().gemv(false, n, N, 1.0, alg.M_top.ptr(), z, 0.0, f_top.data());
     }
-}
-
-bool interpolate_bracket(
-    const Alg& alg, const Dyn& dyn, int32_t N,
-    int32_t level, int32_t stop,
-    const std::vector<double>& z_lo_in, const std::vector<double>& z_hi_in,
-    const std::vector<int32_t>& path_lo_in, const std::vector<int32_t>& path_hi_in,
-    const double* z0_or_null, const std::vector<double>& dz_lo_in, const std::vector<double>& dz_hi_in,
-    std::vector<uint8_t>& armed, const uint8_t* supp_or_null,
-    const std::vector<double>& tm, const std::vector<double>& thr,
-    std::vector<double>& th, std::vector<double>& ta,
-    bool verify, EventSearchStats* stats,
-    std::vector<double>& z_lo_out, std::vector<double>& dz_lo_out, double& off_out, std::vector<int32_t>& path_lo_out,
-    std::vector<double>& z_hi_out, std::vector<double>& dz_hi_out, double& cap_out, std::vector<int32_t>& path_hi_out,
-    int32_t& new_lev_out) {
-    const int32_t depth = std::min(stop - level, 25);
-    if (depth < 5) return false;
-    const uint32_t nbin = 1u << depth;
-    const int32_t nev = alg.Cev.rows;
-    const int32_t n = dyn.n;
-
-    std::vector<int32_t> active;
-    active.reserve(nev);
-    for (int32_t i = 0; i < nev; ++i) {
-        if (std::isfinite(th[i])) active.push_back(i);
-    }
-    if (active.empty()) return false;
-
-    std::vector<double> scale(active.size());
-    std::vector<double> glo(nev), ghi(nev);
-    if (nev > 0) {
-        BlasLapack::instance().gemv(false, nev, N, 1.0, alg.Cev.ptr(), z_lo_in.data(), 0.0, glo.data());
-        BlasLapack::instance().gemv(false, nev, N, 1.0, alg.Cev.ptr(), z_hi_in.data(), 0.0, ghi.data());
-    }
-    for (size_t k = 0; k < active.size(); ++k) {
-        int32_t r = active[k];
-        double init = th[r];
-        scale[k] = std::max({std::abs(glo[r] - init), std::abs(ghi[r] - init), 1e-300});
-    }
-
-    auto eval_sign = [&](const std::vector<double>& z) -> double {
-        double m = -INF;
-        for (size_t k = 0; k < active.size(); ++k) {
-            int32_t r = active[k];
-            double gv = dot_n(N, alg.Cev.row(r), z.data());
-            double val = (gv - th[r]) / scale[k];
-            if (val > m) m = val;
-        }
-        return m;
-    };
-
-    double fl = eval_sign(z_lo_in);
-    double fr = eval_sign(z_hi_in);
-    if (!(fl < 0.0 && fr >= 0.0)) return false;
-
-    if (stats) ++stats->trials;
-    const bool track = (z0_or_null != nullptr);
-
-    struct Node {
-        std::vector<double> z;
-        std::vector<double> dz;
-        double offset = 0.0;
-        std::vector<int32_t> path;
-    };
-    std::unordered_map<uint32_t, Node> cache;
-    cache.emplace(0u, Node{z_lo_in, dz_lo_in, 0.0, path_lo_in});
-    cache.emplace(nbin, Node{z_hi_in, dz_hi_in, dyn.h * std::ldexp(1.0, -level), path_hi_in});
-
-    std::vector<double> inc_buf(static_cast<size_t>(n));
-    const auto& bl = BlasLapack::instance();
-
-    auto at = [&](auto& self, uint32_t index) -> const Node& {
-        auto it = cache.find(index);
-        if (it != cache.end()) return it->second;
-        uint32_t bit = index & (~index + 1u); // lowest set bit
-        int tz = __builtin_ctz(bit);
-        int32_t lev = level + depth - tz;
-        const Node& parent = self(self, index - bit);
-        Node nd_new;
-        if (n > 0) {
-            bl.gemv(false, n, N, 1.0, dyn.E(lev).ptr(), parent.z.data(), 0.0, inc_buf.data());
-        }
-        if (track) {
-            nd_new.dz = parent.dz;
-            nd_new.z.resize(N);
-            for (int32_t i = 0; i < n; ++i) {
-                nd_new.dz[i] += inc_buf[i];
-                nd_new.z[i] = z0_or_null[i] + nd_new.dz[i];
-            }
-            for (int32_t i = n; i < N; ++i) nd_new.z[i] = z0_or_null[i] + nd_new.dz[i];
-        } else {
-            nd_new.z = parent.z;
-            for (int32_t i = 0; i < n; ++i) nd_new.z[i] += inc_buf[i];
-        }
-        nd_new.offset = parent.offset + dyn.h * std::ldexp(1.0, -lev);
-        nd_new.path = parent.path;
-        nd_new.path.push_back(lev);
-        if (stats) ++stats->matvecs;
-        return cache.emplace(index, std::move(nd_new)).first->second;
-    };
-
-    uint32_t left = 0, right = nbin;
-    bool has_third = false;
-    uint32_t third_c = 0;
-    double third_fc = 0.0;
-
-    for (int iter = 0; iter < 5; ++iter) {
-        if (right - left <= 1) break;
-        double dl = static_cast<double>(left);
-        double dr = static_cast<double>(right);
-        double x = dl - fl * (dr - dl) / (fr - fl);
-        if (has_third) {
-            double dc = static_cast<double>(third_c);
-            double d0 = (fl - fr) * (fl - third_fc);
-            double d1 = (fr - fl) * (fr - third_fc);
-            double d2 = (third_fc - fl) * (third_fc - fr);
-            if (d0 != 0.0 && d1 != 0.0 && d2 != 0.0) {
-                double q = dl * fr * third_fc / d0 + dr * fl * third_fc / d1 + dc * fl * fr / d2;
-                if (dl < q && q < dr) x = q;
-            }
-        }
-        if (!std::isfinite(x)) return false;
-        long long idx_ll = std::llround(x);
-        uint32_t index = static_cast<uint32_t>(std::clamp<long long>(
-            idx_ll, static_cast<long long>(left + 1), static_cast<long long>(right - 1)));
-        double f = eval_sign(at(at, index).z);
-        if (!std::isfinite(f)) return false;
-        if (f >= 0.0) {
-            third_c = right; third_fc = fr; has_third = true;
-            right = index; fr = f;
-        } else {
-            third_c = left; third_fc = fl; has_third = true;
-            left = index; fl = f;
-        }
-    }
-    if (right - left != 1) return false;
-
-    auto update_th = [&]() {
-        for (int32_t i = 0; i < nev; ++i) {
-            if (armed[i]) {
-                th[i] = 0.0;
-                ta[i] = -INF;
-            } else {
-                bool una = !supp_or_null || !supp_or_null[i];
-                th[i] = una ? std::nextafter(thr[i], INF) : INF;
-                ta[i] = -tm[i];
-            }
-        }
-    };
-
-    uint32_t low = 0, high = nbin;
-    std::vector<double> gm(nev);
-    while (high - low > 1) {
-        uint32_t mid = low + (high - low) / 2;
-        bool crossed = (mid >= right);
-        if (verify || !crossed) {
-            const auto& mz = at(at, mid).z;
-            bl.gemv(false, nev, N, 1.0, alg.Cev.ptr(), mz.data(), 0.0, gm.data());
-            bool any_cross = false;
-            bool any_arm = false;
-            for (int32_t i = 0; i < nev; ++i) {
-                if (gm[i] >= th[i]) any_cross = true;
-                if (gm[i] < ta[i]) any_arm = true;
-            }
-            if (any_cross != crossed) return false;
-            if (!crossed && any_arm) {
-                for (int32_t i = 0; i < nev; ++i) {
-                    if (gm[i] < -tm[i]) armed[i] = 1;
-                }
-                update_th();
-            }
-        }
-        if (crossed) high = mid;
-        else low = mid;
-    }
-
-    const Node& lo_node = at(at, left);
-    const Node& hi_node = at(at, right);
-    bl.gemv(false, nev, N, 1.0, alg.Cev.ptr(), hi_node.z.data(), 0.0, gm.data());
-    bool any_hi = false;
-    for (int32_t i = 0; i < nev; ++i) {
-        if (gm[i] >= th[i]) { any_hi = true; break; }
-    }
-    if (!any_hi) return false;
-
-    if (stats) {
-        ++stats->hits;
-        stats->levels += depth;
-    }
-    z_lo_out = lo_node.z;
-    dz_lo_out = lo_node.dz;
-    off_out = lo_node.offset;
-    path_lo_out = lo_node.path;
-    z_hi_out = hi_node.z;
-    dz_hi_out = hi_node.dz;
-    cap_out = hi_node.offset;
-    path_hi_out = hi_node.path;
-    new_lev_out = level + depth;
-    return true;
 }
 
 } // namespace
@@ -475,7 +271,6 @@ void bisect_event(
     const double* tolc, const double* event_cap_or_null,
     const double* z0_or_null, const double* dz_lo_in, const double* dz_hi_in,
     double cap_in, double bisect_rtol, const std::vector<double>& state_scale_vec,
-    EventSearchStats* search_stats,
     EventCrossing& out_ev) {
     const int32_t n = net.n;
     const int32_t N = net.N;
@@ -522,35 +317,6 @@ void bisect_event(
 
     double cap = (cap_in > 0.0) ? cap_in : (h * std::ldexp(1.0, -lev_in));
     double off = 0.0;
-    int32_t lev = lev_in;
-
-    if (search_stats &&
-        (search_stats->mode == SearchMode::Interpolation || search_stats->mode == SearchMode::Verified) &&
-        cap == h * std::ldexp(1.0, -lev)) {
-        std::vector<double> nz_lo, ndz_lo, nz_hi, ndz_hi;
-        std::vector<int32_t> npath_lo, npath_hi;
-        double noff = 0.0, ncap = 0.0;
-        int32_t nlev = lev;
-        if (interpolate_bracket(
-                alg, dyn, N, lev, std::min(Lb, levels),
-                z_lo, z_hi, path_lo, path_hi,
-                z0_or_null, dz_lo, dz_hi, armed, supp_or_null,
-                tm, thr, th, ta,
-                search_stats->mode == SearchMode::Verified, search_stats,
-                nz_lo, ndz_lo, noff, npath_lo,
-                nz_hi, ndz_hi, ncap, npath_hi, nlev)) {
-            z_lo.swap(nz_lo);
-            if (track) dz_lo.swap(ndz_lo);
-            off = noff;
-            path_lo.swap(npath_lo);
-            z_hi.swap(nz_hi);
-            if (track) dz_hi.swap(ndz_hi);
-            cap = ncap;
-            path_hi.swap(npath_hi);
-            lev = nlev;
-            refresh_th_ta();
-        }
-    }
 
     bool have_xsc = false;
     std::vector<double> xsc(n), inc(n), dm(track ? N : 0), gm(nev);
@@ -561,7 +327,7 @@ void bisect_event(
     bool jet_tried = false;
     double jet_off = 0.0;
 
-    for (int32_t l = lev + 1; l <= levels; ++l) {
+    for (int32_t l = lev_in + 1; l <= levels; ++l) {
         if (l > Lb) {
             if (n == 0) break;
             if (!have_xsc) {
@@ -599,7 +365,6 @@ void bisect_event(
                 bl.gemv(false, n, N, 1.0, dyn.E(l).ptr(), z_lo.data(), 0.0, inc.data());
             }
         }
-        if (search_stats) ++search_stats->matvecs;
         if (track) {
             for (int32_t i = 0; i < n; ++i) {
                 dm[i] = dz_lo[i] + inc[i];

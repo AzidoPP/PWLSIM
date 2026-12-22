@@ -34,8 +34,7 @@ SUITES = (
     ("elements", ("-m", "tests.elements.run_elements")),
     # backend selection, fallback reporting and missing-library behaviour of the compiled path (the C++ core)
     ("native", ("-m", "tests.integration.test_backend_selection")),
-    # opt-in storage / event-search modes and the stamp hook: Python-backend internals, byte-identical to the default
-    ("options", ("-m", "tests.integration.test_event_search")),
+    # opt-in storage mode and the stamp hook: Python-backend internals, byte-identical to the default
     ("lazy_powers", ("-m", "tests.integration.test_lazy_powers")),
     ("stamp_hook", ("-m", "tests.integration.test_stamp_hook")),
     ("views", ("-m", "tests.integration.test_views")),

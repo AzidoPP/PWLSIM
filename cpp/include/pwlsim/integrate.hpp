@@ -81,7 +81,6 @@ struct RunOptions {
     int32_t piece_steps_full = 2048;
     double loop_jump_rtol = 1e-6;
     double bisect_rtol = 1e-10;
-    SearchMode search_mode = SearchMode::Plain;
 };
 
 struct StateScales {
@@ -168,7 +167,6 @@ struct IntegrateStats {
     double loop_jump_max = 0.0;
     double drift_max = 0.0;
     double t_simulated = 0.0;
-    EventSearchStats search;
     InstantStats lcp;            // counters of the instantaneous solver
 };
 

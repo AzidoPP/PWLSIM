@@ -9,7 +9,7 @@ import threading
 import numpy as np
 
 
-_ABI = 8                                 # the core interface this binding is written for (pwl_abi_version)
+_ABI = 9                                 # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -152,7 +152,6 @@ class PwlRunOptions(ctypes.Structure):
         ('piece_steps_full', ctypes.c_int32),
         ('loop_jump_rtol', ctypes.c_double),
         ('bisect_rtol', ctypes.c_double),
-        ('search_mode', ctypes.c_int32),
         ('precision', ctypes.c_int32),        # options.precision_code: 1 required, 2 fast, 3 full; 0 refused
     ]
 

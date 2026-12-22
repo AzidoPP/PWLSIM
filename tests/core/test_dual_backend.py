@@ -81,12 +81,6 @@ def test_backend_api_and_fallbacks():
         finally:
             os.environ.pop('PWLSIM_CANONICAL_PEAKS', None)
 
-        os.environ['PWLSIM_EVENT_SEARCH'] = 'bisection'
-        try:
-            assert internals.uses_cpp(P.Simulator(ckt, T, gates, steps=80)) is False
-        finally:
-            os.environ.pop('PWLSIM_EVENT_SEARCH', None)
-
         sim_m = P.Simulator(ckt, T, gates, steps=80)
         assert internals.uses_cpp(sim_m) is True
         # restore the class attribute itself (the staticmethod descriptor); restoring the unwrapped

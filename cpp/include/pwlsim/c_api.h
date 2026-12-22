@@ -307,7 +307,6 @@ typedef struct PwlRunOptions {
     int32_t piece_steps_full;
     double  loop_jump_rtol;
     double  bisect_rtol;
-    int32_t search_mode;
     int32_t precision;     // Simulator.precision: 1 'required', 2 'fast', 3 'full' (config.hpp PRECISION_*); 0 refused
 } PwlRunOptions;
 

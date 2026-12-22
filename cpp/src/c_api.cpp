@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 8;   // the interface of c_api.h; a binding checks it before any other call
+    return 9;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -1425,7 +1425,6 @@ int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* op
         eng->run_opts.piece_steps_full = opts->piece_steps_full;
         eng->run_opts.loop_jump_rtol = opts->loop_jump_rtol;
         eng->run_opts.bisect_rtol = opts->bisect_rtol;
-        eng->run_opts.search_mode = static_cast<pwlsim::SearchMode>(opts->search_mode);
         auto co = eng->cache->options();
         co.reduce = eng->run_opts.reduce;
         if (opts->precision == pwlsim::PRECISION_UNSET)

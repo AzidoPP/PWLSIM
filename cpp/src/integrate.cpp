@@ -854,9 +854,7 @@ static std::pair<double, bool> propagate_interval(
             timers::Scoped tm_bi(timers::PI_BISECT);
             bisect_event(net, a, d, z_lo, p_lo, lev_lo, z_hi, p_hi, arm_use, Lb, supp_ptr,
                          ws.tolc.data(), cap_ptr, z_a.data(), dz_lo, dz_hi, cap_val,
-                         opts.bisect_rtol, ws.state_scale,
-                         (opts.search_mode == SearchMode::Plain) ? nullptr : &stats.search,
-                         ev_out);
+                         opts.bisect_rtol, ws.state_scale, ev_out);
             path_out.swap(ev_out.path_hi);
             has_ev = true;
         };

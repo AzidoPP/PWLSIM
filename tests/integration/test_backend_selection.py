@@ -89,10 +89,10 @@ def test_selection():
 def test_fallback_reporting():
     """a C++-selected simulator using a Python-only option runs on Python and reports the reason"""
     sim = P.Simulator(_rc(), 1e-3, {}, backend='cpp')
-    sim.event_search = 'bisection'
+    sim.canonical_peaks = True
     sim.transient(1e-3)
     st = sim.backend_stats()
-    assert st['cpp'] == 0 and st['python'] > 0 and st['fallback'].get('event_search=bisection', 0) > 0, st
+    assert st['cpp'] == 0 and st['python'] > 0 and st['fallback'].get('canonical_peaks', 0) > 0, st
     print('PASS fallback reporting: %r' % (st,))
 
 

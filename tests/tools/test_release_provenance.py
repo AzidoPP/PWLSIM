@@ -45,12 +45,12 @@ def version_identities():
 def run():
     version_identities()
     saved = {name: os.environ.get(name) for name in (
-        "PWLSIM_STORAGE", "PWLSIM_CANONICAL_PEAKS", "PWLSIM_EVENT_SEARCH",
+        "PWLSIM_STORAGE", "PWLSIM_CANONICAL_PEAKS",
         "PWLSIM_BLOCKS", "PWLSIM_TEST_USER_SWITCH",
     )}
     try:
         options = SimpleNamespace(
-            lazy_powers=False, canonical_peaks=False, event_search=None,
+            lazy_powers=False, canonical_peaks=False,
             block_dynamics=False, lazy_recording=False, track_gate_edits=False,
         )
         pure = execution_stamp(options=options, backend='python')

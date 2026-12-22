@@ -22,7 +22,7 @@ Put `src/` on `PYTHONPATH`; build the C++ core once (`build.ps1` / `build.sh`), 
 OpenBLAS may commit gigabytes; `pwlsim.blas_check()`). Python 3.12+, numpy, scipy.
 
 Backend: `Simulator(backend=...)`, `pwlsim.set_backend(name)`, environment `PWLSIM_BACKEND` (`PWLX_NATIVE=1` = `cpp`); `auto` (default) uses
-C++ when the core loads. `sim.backend_stats()['fallback']` says C++ was selected but a call ran in Python (an opt-in event-search mode, a
+C++ when the core loads. `sim.backend_stats()['fallback']` says C++ was selected but a call ran in Python (`canonical_peaks`, a
 replaced private hook). Result type names differ by backend; members do not.
 
 `examples/guide_quickstart.py`:

@@ -149,21 +149,6 @@ private:
 void precise_contacts(const PreciseFlow& flow, const EventCrossing& event, double limit,
                       std::vector<int32_t>& contacts);
 
-enum class SearchMode : int32_t {
-    Plain = 0,
-    BisectionCount = 1,
-    Interpolation = 2,
-    Verified = 3
-};
-
-struct EventSearchStats {
-    SearchMode mode = SearchMode::Plain;
-    int64_t trials = 0;
-    int64_t hits = 0;
-    int64_t levels = 0;
-    int64_t matvecs = 0;
-};
-
 // ============================================================================
 // Tolerance, Diode Tracking & Complementarity Resolution
 // ============================================================================
@@ -203,7 +188,7 @@ ConfigKey resolve_configuration(
     const double* z, const ConfigKey& start_key);
 
 // ============================================================================
-// First Crossing, Dyadic Bisection, Interpolation & Hump Detection
+// First Crossing, Dyadic Bisection & Hump Detection
 // ============================================================================
 // Returns row index k >= 0 (with `armed_out` updated to arming status just BEFORE row k),
 // or -1 (with `armed_out` updated to arming status AFTER the last row).
@@ -240,7 +225,6 @@ void bisect_event(
     const double* tolc, const double* event_cap_or_null,
     const double* z0_or_null, const double* dz_lo_in, const double* dz_hi_in,
     double cap_in, double bisect_rtol, const std::vector<double>& state_scale_vec,
-    EventSearchStats* search_stats,
     EventCrossing& out_ev);
 
 struct HumpResult {

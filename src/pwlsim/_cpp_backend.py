@@ -1262,7 +1262,6 @@ class CppEngine:
         )
 
     def _run_opts_tuple(self, sim):
-        sm = 1 if sim.event_search == 'interpolation' else 0
         cp = 1 if sim.canonical_peaks else 0
         return (
             1 if sim.reduce else 0,
@@ -1279,7 +1278,6 @@ class CppEngine:
             int(sim.piece_steps_full),
             float(sim.loop_jump_rtol),
             float(sim.bisect_rtol),
-            sm,
             precision_code(sim.options.arithmetic_setting()),
         )
 
