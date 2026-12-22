@@ -102,7 +102,7 @@ Python path taken.
   event budget).  A comparator resting exactly on its threshold keeps its bit through instants that do not move its
   input.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
   products the averages (1 - lam) y_A^2 + lam y_B^2; `Result.events` has a `'sliding'` entry per segment (span, range
-  of lam).  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
+  of lam) in place of the pair's own firings; every other event stays listed.  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
   that is not attractive.
 - Comparator bits at a run start: a fresh start reads every comparator from its input; a continued run (`gv0` given)
