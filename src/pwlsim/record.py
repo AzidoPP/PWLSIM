@@ -111,9 +111,6 @@ class _Piece(object):
         return np.where(eC < eW, qC, qW)
 
 
-_ENGINE_QUAD_ROWS = _Piece.quad_rows       # compiled kernels replace only this evaluation, never a patched one
-
-
 def observable_coordinates(flow, output):
     """Align an output and its independent derivative directions with state axes (the two constant
     coordinates of increment_flow stay fixed)."""

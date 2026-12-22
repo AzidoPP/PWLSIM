@@ -1,12 +1,12 @@
-"""Post-allocation stamp hook (Simulator(..., stamp_hook=f)): same network as a _compile override, disabled = nothing.
+"""Post-allocation stamp hook (Simulator(..., stamp_hook=f)): the edited network is the simulated one, disabled = nothing.
 
     python -B -m tests.integration.test_stamp_hook
 
-The reference is a Simulator subclass whose _compile override applies the same edits after Simulator._compile
-(OverrideBranch below). The hook must give the same network rows (exact) and the same results (within
-bars.TOOL_RESOLUTION of the signal's scale, tests/support/bars.py) over two compilation generations (a structural edit between two runs), run exactly once per compilation, see a fresh
-cache generation, and leave a simulator without a hook unchanged (no instance attribute, same results as a
-no-op hook).
+The hook must give the network rows of the same edits on the unedited network (exact) and the results of the circuit
+whose controlled source is an element (Circuit.E, Circuit.G; within bars.TOOL_RESOLUTION of the signal's scale,
+tests/support/bars.py) over two compilation generations (a structural edit between two runs), run exactly once per
+compilation, see a fresh cache generation, and leave a simulator without a hook unchanged (no instance attribute, same
+results as a no-op hook).
 """
 import os
 import pickle
@@ -26,7 +26,7 @@ CONTROLS = [('E', 'e', ('a', '0'), None, 2.)]     # v(b) = 2 v(a), the netlist m
 
 
 def stamp(net, controls):
-    # edits applied after Simulator._compile: controlled-source rows of the netlist module
+    # the rows of a controlled source written into the branch row of a source
     for name, kind, nodes, sensor, gain in controls:
         row = net.nn + net.br[name]
         coeff = net.G0[row]
@@ -45,16 +45,6 @@ def stamp(net, controls):
             coeff[net.nn + net.br[sensor]] -= gain
 
 
-class OverrideBranch(P.Simulator):
-    def __init__(self, circuit, period, gates, controls, **options):
-        self.branch_controls = controls
-        super().__init__(circuit, period, gates, **options)
-
-    def _compile(self):
-        super()._compile()
-        stamp(self.net, self.branch_controls)
-
-
 class Stamper:
     """A picklable hook that records what it saw."""
     def __init__(self, controls):
@@ -65,10 +55,10 @@ class Stamper:
         stamp(net, self.controls)
 
 
-def circuit():
+def circuit(source=lambda c: c.V('E', 'b', 0, 0.)):
     c = P.Circuit()
     c.V('V', 'a', 0, 1.)
-    c.V('E', 'b', 0, 0.)
+    source(c)
     c.R('Rs', 'b', 'c', 100.)
     c.C('C', 'c', 0, 1.e-6)
     return c
@@ -86,21 +76,20 @@ def agree(a, b, scale=None):
     return a.shape == b.shape and bars.agree(a, b, scale)
 
 
-def fingerprint(result, sim):
-    net = sim.net
+def fingerprint(result):
     vb, vc = result.wave('v(b)')[1], result.wave('C.v')[1]
     # avg(v(b)) and rms(Rs.i) against the v(b) / C.v swing (Rs.i = (v(b) - C.v) / Rs)
     scale = bars.scale_of(vb, vc)
-    values = [(result.x1, None), (vb, None), (vc, None),
-              (np.array([result.avg('v(b)'), 100. * result.rms('Rs.i')]), scale)]
-    return values, [net.G0, net.rowV0], dict(net.el_kind)
+    return [(result.x1, None), (vb, None), (vc, None),
+            (np.array([result.avg('v(b)'), 100. * result.rms('Rs.i')]), scale)]
 
 
 def run_two_generations(sim, c):
+    """per compilation of sim: the results of a run, its network and the unedited network of the same circuit"""
     prints = []
     for generation in range(2):
         result = sim.transient(sim.T, nsamp=12)
-        prints.append(fingerprint(result, sim))
+        prints.append((fingerprint(result), sim.net, P.Simulator(c, sim.T, {}).net))
         if generation == 0:
             c.R('extra', 'c', 0, 1.e6)          # structural edit: recompilation at the next call
     return prints
@@ -126,16 +115,18 @@ def test_native_hook():
 def main():
     test_native_hook()
     checks = 0
-    # 1. hook against the _compile override, two compilation generations, also for a current-defined row (f / g)
-    for controls in (CONTROLS, [('E', 'g', ('a', '0'), None, 1.e-3)]):
-        c_old, c_new = circuit(), circuit()
-        old = OverrideBranch(c_old, 1.e-4, {}, controls)
+    # 1. hook against the element, two compilation generations, also for a current-defined row (f / g)
+    for controls, element in ((CONTROLS, lambda c: c.E('E', 'b', 0, '2*v(a)')),
+                              ([('E', 'g', ('a', '0'), None, 1.e-3)], lambda c: c.G('E', 'b', 0, '0.001*v(a)'))):
+        c_ref, c_new = circuit(element), circuit()
+        ref = P.Simulator(c_ref, 1.e-4, {})
         hook = Stamper(controls)
         new = P.Simulator(c_new, 1.e-4, {}, stamp_hook=hook)
-        for (va, ma, ka), (vb, mb, kb) in zip(run_two_generations(old, c_old), run_two_generations(new, c_new)):
-            assert ka == kb and all(same(x, y) for x, y in zip(ma, mb)), controls
+        for (va, _, _), (vb, net, plain) in zip(run_two_generations(ref, c_ref), run_two_generations(new, c_new)):
+            stamp(plain, controls)
+            assert plain.el_kind == net.el_kind and same(plain.G0, net.G0) and same(plain.rowV0, net.rowV0), controls
             assert all(agree(x, y, s) for (x, s), (y, _) in zip(va, vb)), controls
-            checks += len(va) + len(ma) + 1
+            checks += len(va) + 3
         # once per compilation: construction, then the recompilation after the structural edit
         assert len(hook.calls) == 2 and hook.calls[0][0] != hook.calls[1][0], hook.calls
         assert new.net.version == c_new.version == hook.calls[1][0], hook.calls    # the hook saw the live network
@@ -187,18 +178,8 @@ def main():
     assert agree(a.x1, b.x1) and same(plain.net.G0, noop.net.G0) and same(plain.net.rowV0, noop.net.rowV0)
     checks += 4
 
-    # 6. an overriding _compile still works and runs after the hook (the hook is part of Simulator._compile)
-    order = []
-
-    class Overrider(P.Simulator):
-        def _compile(self):
-            super()._compile()
-            order.append('override')
-    Overrider(circuit(), 1.e-4, {}, stamp_hook=lambda net: order.append('hook'))
-    assert order == ['hook', 'override'], order
-    checks += 1
-    print(f'PASS stamp hook: {checks} checks (override rows and results over two generations, call count, '
-          f'pickle, generation order, disabled path, overriders)')
+    print(f'PASS stamp hook: {checks} checks (rows and results over two generations, call count, '
+          f'pickle, generation order, disabled path)')
     return 0
 
 

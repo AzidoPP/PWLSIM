@@ -12,8 +12,6 @@ from .kernels import (
     manifold_projection, project_propagator,
 )
 
-_ENGINE_EXPM_E = expm_e      # the engine's own exponential (a replacement makes the C++ backend fall back)
-
 
 # =============================================================================================
 # per-configuration algebraic data
@@ -420,12 +418,11 @@ class PowerPrefix(object):
     grouping and the eviction charge. rows is the allocated buffer, rows[:used] the initialized prefix. A
     missing suffix is filled by the same recurrence and the same fill routine as the eager table, row by row
     from its predecessor, so every initialized row holds the eager table's bytes."""
-    __slots__ = ('step', 'width', 'rows', 'used', 'view', 'fill', 'counters')
+    __slots__ = ('step', 'width', 'rows', 'used', 'view', 'counters')
 
-    def __init__(self, step, width, fill, counters):
+    def __init__(self, step, width, counters):
         self.step = step
         self.width = width
-        self.fill = fill
         self.counters = counters
         self.rows = step[None].copy()
         self.used = 1
@@ -440,7 +437,7 @@ class PowerPrefix(object):
                 rows = np.empty((capacity,) + self.step.shape, dtype=self.step.dtype)
                 rows[:self.used] = self.rows[:self.used]
                 self.rows = rows
-            self.fill(self.rows[:n], self.step, self.used)
+            fill_chunk_powers(self.rows[:n], self.step, self.used)
             self.counters['powers_filled'] = self.counters.get('powers_filled', 0) + n - self.used
             self.used = n
             self.view = self.rows[:n]
@@ -460,7 +457,7 @@ class PowerPrefix(object):
         return self.rows.nbytes
 
     def __getstate__(self):
-        # A pickled table is complete; the fill routine (a bound solver option) is not pickled.
+        # A pickled table is complete.
         self.prefix(self.width)
         return dict(step=self.step, width=self.width, rows=self.rows, used=self.used,
                     counters=self.counters)
@@ -469,7 +466,6 @@ class PowerPrefix(object):
         for name, value in state.items():
             setattr(self, name, value)
         self.view = self.rows[:self.used]
-        self.fill = None
 
 
 class _LazyDyn(_Dyn):
@@ -596,7 +592,6 @@ class ConfigurationCache:
         self.propagation_parameters = options.propagation_parameters
         self.now = instrumentation.now
         self.counter_values = instrumentation.counter_values
-        self.build_powers = options.build_chunk_powers
         self.lazy_power_rows = options.lazy_power_rows
         self.block_partitions = options.block_partitions
         self.arithmetic_setting = options.arithmetic_setting
@@ -620,7 +615,7 @@ class ConfigurationCache:
 
     def exponential_levels(self, M, h, levels, manifold=None):
         """expm_e(M, h, levels=levels) in the minimal coordinates of manifold (kernels.manifold_projection; None: of
-        z): every level Pi Phi Pi - I (an outside replacement of pwlsim.expm_e rebinds this module's expm_e)."""
+        z): every level Pi Phi Pi - I."""
         if self.block_partitions():
             # (opt-in) independent / lower block-triangular groups of M, dense expm_e inside a group
             return project_propagator(block_levels(M, h, levels, expm_e), manifold, 1.0)
@@ -825,7 +820,7 @@ class ConfigurationCache:
             d.Erev = d.E[:0:-1].copy()              # levels L, L-1, ..., 1
             E0 = d.E[0]
             if lazy:
-                d.prefix_table = PowerPrefix(E0, chunk, self.build_powers, self.counters)
+                d.prefix_table = PowerPrefix(E0, chunk, self.counters)
             else:
                 P = np.empty((chunk,) + M.shape)
                 P[0] = E0
@@ -847,8 +842,8 @@ class ConfigurationCache:
         """The tables of configuration a (levels 0 .. d.L, projected onto its constraint manifold) and the relative
         error per base step of its propagation in the arithmetic chosen for it, the rounding of the state aside.
 
-        binary64     eps |M|_1 h (the first-order effect of the generator's rounding) within the event tolerance, or
-                     a user exponential: tables from the binary64 generator, error eps |M|_1 h;
+        binary64     eps |M|_1 h (the first-order effect of the generator's rounding) within the event tolerance:
+                     tables from the binary64 generator, error eps |M|_1 h;
                      above it, the structural error of those tables (precise.structural_error: the rounding seen by
                      the modes that survive a base step) within the tolerance: the same tables, that error;
         physical     above both: tables from the generator of the exact resistor stamps (precise.physical_rows) in
@@ -873,8 +868,6 @@ class ConfigurationCache:
         def binary():
             return self.exponential_levels(M, h, L, manifold)
 
-        if expm_e is not _ENGINE_EXPM_E:
-            return binary(), first
         stiff = first > EVENT_RELATIVE_TOLERANCE
         if not stiff and setting != 'full':
             return binary(), first
@@ -982,7 +975,7 @@ class ConfigurationCache:
                     first = MACHINE_EPSILON * nrm * H
                     stiff = first > EVENT_RELATIVE_TOLERANCE
                     ok, err = True, first
-                    if stiff and expm_e is _ENGINE_EXPM_E:
+                    if stiff:
                         from . import precise
                         readout = MACHINE_EPSILON * precise.current_guard_rate(net, a) * H
                         if setting == 'fast':
@@ -1124,7 +1117,7 @@ class ConfigurationCache:
         s.E = E
         s.Erev = E[:0:-1].copy()
         # its powers on demand (most intervals on a coarse grid are short)
-        s.prefix_table = PowerPrefix(E[0], self.propagation_parameters()[3], self.build_powers, self.counters)
+        s.prefix_table = PowerPrefix(E[0], self.propagation_parameters()[3], self.counters)
         nrmh = s.normM * s.h
         s.jc = 0 if nrmh <= 0.5 else int(math.ceil(math.log2(nrmh / 0.5)))
         s.psi1 = s.pst = None
@@ -1137,8 +1130,6 @@ class ConfigurationCache:
         default chunk (configurations whose step is limited by a fast oscillatory mode)"""
         if isinstance(d, _LazyDyn):
             table = d.prefix_table
-            if table.fill is None:                  # unpickled complete table
-                table.fill = self.build_powers
             if table.widen(kc) and a is not None:
                 self.account(a, d)
             return table.prefix(kc)
@@ -1159,9 +1150,9 @@ class ConfigurationCache:
         an extension without its configuration and the lazy prefix use the engine's fill)."""
         if a is not None and self.block_partitions() and a.cons_x is None:
             # (a projected step does not keep M's partition: dense fill)
-            block_powers(powers, step, start, a.M, self.build_powers)
+            block_powers(powers, step, start, a.M, fill_chunk_powers)
         else:
-            self.build_powers(powers, step, start)
+            fill_chunk_powers(powers, step, start)
 
     @staticmethod
     def chunk_limit(d, h_base, chunk, chunk_max):

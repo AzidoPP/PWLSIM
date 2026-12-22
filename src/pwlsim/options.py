@@ -105,9 +105,6 @@ class SolverOptions:
     def reduction_policy(self):
         return self.reduce
 
-    def build_chunk_powers(self, powers, step, start):
-        self.fill_chunk_powers(powers, step, start)
-
     def lazy_power_rows(self):
         return self.lazy_powers
 
@@ -124,7 +121,6 @@ class SolverOptions:
                              % (', '.join(map(repr, PRECISION_SETTINGS)), value))
         return value
 
-    fill_chunk_powers = override('_fill_chunk_powers')
     cache_mb = override('cache_mb')
     alg_mb = override('alg_mb')
     max_same = override('max_same')

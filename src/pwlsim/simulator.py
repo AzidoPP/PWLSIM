@@ -6,10 +6,7 @@ import numpy as np
 
 from . import _cpp_backend as _cb
 from . import validate as _V
-from . import config as _config_mod
-from . import record as _record_mod
-from . import result as _result_mod
-from .config import ConfigurationCache, ConfigurationView, fill_chunk_powers
+from .config import ConfigurationCache, ConfigurationView
 from .constants import EVENT_NAMES, MACHINE_EPSILON, current_tunables
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
 from .events import (
@@ -154,7 +151,6 @@ class Simulator:
     stats = owned_field('instrument', 'stats')
 
     # Live class defaults can be changed between calls. Instance overrides have normal precedence.
-    _fill_chunk_powers = staticmethod(fill_chunk_powers)
     cache_mb = float(os.environ.get('PWLSIM_CACHE_MB', 384))
     alg_mb = float(os.environ.get('PWLSIM_ALG_MB', 256))
     # C++ backend: cap of its propagator / power-table cache (MB), min(cache_mb, cpp_cache_mb).  On long steady-state
@@ -239,7 +235,6 @@ class Simulator:
         self.scales.generator_class = dict(self.net.g_class) if self.net.gen_list else None
         hook = self.stamp_hook
         if hook is not None:
-            # last step of the compilation, where an overriding _compile ran its own edits after super()
             tail = self.net.G0_tail
             if tail is not None:
                 before = self.net.G0.copy()
@@ -300,18 +295,8 @@ class Simulator:
         pref = getattr(self, '_backend_pref', None)
         if _cb.resolve_backend(pref) != 'cpp':
             return 'selected'
-        if self.options.fill_chunk_powers is not fill_chunk_powers:
-            return 'fill_chunk_powers replaced'
         if self.canonical_peaks:
             return 'canonical_peaks'
-        if _config_mod.expm_e is not _config_mod._ENGINE_EXPM_E:
-            return 'expm_e replaced'
-        if _record_mod._Piece.quad_rows is not _record_mod._ENGINE_QUAD_ROWS:
-            return 'quad_rows replaced'
-        if _result_mod.Result._fourier_solve is not _result_mod._ENGINE_FOURIER_SOLVE:
-            return '_fourier_solve replaced'
-        if _private_hooks_replaced(self):
-            return 'private hook replaced'
         return None
 
     def backend_stats(self):
@@ -1413,34 +1398,6 @@ class Simulator:
         if isinstance(info, dict):
             info['bisect_rtol'] = rho
         return out
-
-
-# Private methods through which the Python numerical layers call back into the Simulator (_run, _newton_step,
-# _scales, _fd_jac, _interval, _resolve, ...).  The C++ core runs the whole solve inside the library and cannot
-# call a replaced one, so a simulator whose private method is replaced on the instance or on a class (tests patch
-# _run / _newton_step to inject failures) runs on the Python backend.
-_PRIVATE_HOOKS = {name: obj for name, obj in vars(Simulator).items()
-                  if name.startswith('_') and not name.startswith('__')
-                  and (callable(obj) or isinstance(obj, (staticmethod, classmethod)))}
-_PRIVATE_HOOK_NAMES = frozenset(_PRIVATE_HOOKS)
-
-
-def _private_hooks_replaced(sim):
-    d = getattr(sim, '__dict__', None)
-    if d and not _PRIVATE_HOOK_NAMES.isdisjoint(d):
-        return True
-    cls = type(sim)
-    if cls is not Simulator:
-        for base in cls.__mro__:
-            if base is Simulator:
-                break
-            if not _PRIVATE_HOOK_NAMES.isdisjoint(vars(base)):
-                return True
-    own = vars(Simulator)
-    for name, obj in _PRIVATE_HOOKS.items():
-        if own.get(name) is not obj:
-            return True
-    return False
 
 
 def _fha_states(sim, r, bias):

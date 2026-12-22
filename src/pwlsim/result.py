@@ -619,7 +619,7 @@ class Result(object):
         canonical_basis calls (the engine's own ordered power fill)."""
         try:
             options = self.sim.options
-            return options.fill_chunk_powers is fill_chunk_powers and not options.block_dynamics
+            return not options.block_dynamics
         except AttributeError:
             return False
 
@@ -1288,9 +1288,6 @@ class Result(object):
         for ex in exprs:
             lines.append('  %-16s avg %.6g  rms %.6g' % (ex, self.avg(ex), self.rms(ex)))
         return '\n'.join(lines)
-
-
-_ENGINE_FOURIER_SOLVE = Result._fourier_solve    # compiled kernels replace only this solve, never a patched one
 
 
 _EXTRA_SWITCHES = ('exact_peaks', 'refine_moments', 'refine_samples')

@@ -155,8 +155,38 @@ def cw_light(backend=None):
 
 def test_p2_homotopy():
     print('P2 homotopy / continuation catch every failure class')
-    sim = cw_light('python')                   # the fault is injected into the Python solver
+    results = {}
+    for be in ('python', 'cpp') if P.cpp_available() else ('python',):
+        # the time evolution of 25 periods is too short for the output capacitor at this load: the direct solve fails,
+        # the march from a heavier load reaches the orbit by Newton steps from its neighbours
+        direct = None
+        try:
+            cw_light(be).steady_state(max_transient=25)
+        except P.UnstableOrbitError as e:
+            direct = e
+        res = cw_light(be).steady_state(max_transient=25, homotopy='RL')
+        results[be] = res.avg('Co.v')
+        path = res.info['continuation']
+        U.check_true('P2 %s: the direct solve fails (%s), the homotopy in RL reaches the target (%s)'
+                     % (be, type(direct).__name__, [(round(p_['value'], 1), p_['ok']) for p_ in path]),
+                     direct is not None and len(path) > 1 and path[-1]['ok'] and path[-1]['value'] == 1e4)
+        # two Newton steps reach the orbit from no start, whatever the resistor across the source: both attempts fail
+        sim = cw_light(be)
+        sim.ckt.R('Rp', 'p', '0', 1e3)
+        error = None
+        try:
+            sim.steady_state(route='newton', max_iter=2, max_transient=0, homotopy='Rp')
+        except P.ConvergenceError as e:
+            error = e
+        U.check_true('P2 %s: the homotopy fails too: both errors named, engine_errors the 5 failed starting values, the '
+                     'last of them kept, chained to the error of the march' % be,
+                     error is not None and 'homotopy in Rp failed too' in str(error) and error.engine_errors == 5
+                     and error.last_engine_error.startswith('ConvergenceError')
+                     and isinstance(error.__cause__, P.ConvergenceError), repr(error)[:160])
+    sim = cw_light('python')                   # an error no circuit raises on demand: injected into the Python solver
     ref = sim.steady_state()
+    for be, value in results.items():
+        U.check('P2 %s: homotopy result = the direct steady state (V_o)' % be, value, ref.avg('Co.v'), rtol=1e-8)
     core = sim._steady_state_core
     calls = dict(n=0)
 

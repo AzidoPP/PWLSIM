@@ -9,7 +9,6 @@ import warnings
 
 import numpy as np
 import pwlsim as P
-import pwlsim.result as R
 from tests.support import bars, internals
 from tests.support.circuits import greinacher, lcc_fb
 from tests.support.outcomes import assert_same_outcome
@@ -74,25 +73,12 @@ def test_backend_api_and_fallbacks():
         P.set_backend('cpp')
         assert internals.uses_cpp(P.Simulator(ckt, T, gates, steps=80, backend='python')) is False
 
-        # Automatic fallback to Python for opt-in diagnostic modes / monkeypatched hooks
+        # Fallback to Python for a Python-only option
         os.environ['PWLSIM_CANONICAL_PEAKS'] = '1'
         try:
             assert internals.uses_cpp(P.Simulator(ckt, T, gates, steps=80)) is False
         finally:
             os.environ.pop('PWLSIM_CANONICAL_PEAKS', None)
-
-        sim_m = P.Simulator(ckt, T, gates, steps=80)
-        assert internals.uses_cpp(sim_m) is True
-        # restore the class attribute itself (the staticmethod descriptor); restoring the unwrapped
-        # function would turn it into a bound method and break every later Python-backend fourier()
-        orig_desc = R.Result.__dict__['_fourier_solve']
-        orig_fs = R.Result._fourier_solve
-        try:
-            R.Result._fourier_solve = staticmethod(lambda *a, **kw: orig_fs(*a, **kw))
-            assert internals.uses_cpp(sim_m) is False
-        finally:
-            R.Result._fourier_solve = orig_desc
-        assert internals.uses_cpp(sim_m) is True
     finally:
         P.set_backend(orig)
     print('[PASS] Backend selector API, per-instance override, and auto fallbacks')

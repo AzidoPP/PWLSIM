@@ -511,7 +511,7 @@ def _make_cpp_result_cls():
     from .errors import PWLError
     from .kernels import balanced_flow
     from .record import RecordedCircuit, _FactoredPiece, _RecordedPeriod
-    from .result import _ENGINE_FOURIER_SOLVE, Result
+    from .result import Result
 
     _REAL_DICT = Result.__dict__['__dict__']      # the instance-dict slot descriptor of Result
 
@@ -842,8 +842,6 @@ def _make_cpp_result_cls():
             return {'roots': int(buf[0]), 'states': int(buf[1])}
 
         def fourier(self, expr, nmax, T=None, method='auto', info=False):
-            if Result._fourier_solve is not _ENGINE_FOURIER_SOLVE:
-                return super().fourier(expr, nmax, T=T, method=method, info=info)
             nmax_i, T_ov = self._fourier_arguments(nmax, T, method)
             mcode = 0 if method == 'auto' else (1 if method == 'resolvent' else 2)
             ca, c0 = self._coef_arr(expr)
