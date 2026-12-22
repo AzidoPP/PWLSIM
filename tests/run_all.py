@@ -4,7 +4,8 @@
                                                tests/core, tests/tools with the bench gate
   python -B -m tests.run_all --tier merge      before a merge: stage, the integration suites and the regression scripts
                                                on both backends, the soak campaigns
-  --jobs N        suites at a time (default 6)
+  --jobs N        suites at a time, and worker processes of the golden check (default: by the free cores and memory, at
+                  most 6)
   --only PATTERN  suites whose name contains or matches PATTERN
   --tools         use ngspice, SIMPLIS and PLECS where they are installed, and run the three-way element baseline;
                   without it no suite finds a tool and each test that needs one prints SKIP
@@ -29,7 +30,7 @@ import time
 from tests.integration.run_all import SUITES
 from tests.regression.run_all import child as regression_child
 from tests.support.engine import environment
-from tests.support.machine import MIN_FREE_GB, free_gb
+from tests.support.machine import MIN_FREE_GB, default_jobs, end_tree, free_gb
 from tests.support.paths import REPO, TMP
 
 LOGS = REPO / 'out' / 'gate'
@@ -135,8 +136,7 @@ def run_suites(plan, jobs, env, seconds):
             for run in [r for r in running if r['process'].poll() is not None or
                         time.perf_counter() - r['started'] > TIMEOUT]:
                 if run['process'].poll() is None:
-                    run['process'].kill()
-                    run['process'].wait()
+                    end_tree(run['process'])
                 running.remove(run)
                 if finish(run, seconds):
                     failed.append(run['name'])
@@ -154,18 +154,19 @@ def run_suites(plan, jobs, env, seconds):
             time.sleep(0.2)
     finally:
         for run in running:
-            run['process'].kill()
+            end_tree(run['process'])
     return failed
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--tier', choices=('stage', 'merge'), default='stage')
-    p.add_argument('--jobs', type=int, default=6)
+    p.add_argument('--jobs', type=int, default=0)
     p.add_argument('--only', default='')
     p.add_argument('--tools', action='store_true')
     p.add_argument('--engine', type=Path)
     a = p.parse_args(argv)
+    a.jobs = a.jobs or default_jobs()
     env = environment(a.engine)
     env.update(OMP_NUM_THREADS='1', MKL_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', PYTHONIOENCODING='utf-8')
     if not a.tools:

@@ -4,7 +4,8 @@
   python -B -m tools.golden check  [--against FILE] [--backend B]     run the cases again, compare with the record
   python -B -m tools.golden diff A B                                  compare two records
   python -B -m tools.golden list                                      the cases
-  (record and check: --only PATTERN, --jobs N; check also --backend cpp|python|both)
+  (record and check: --only PATTERN, --jobs N (default: by the free cores and memory, at most 6); check also
+  --backend cpp|python|both)
 
 This is a change detector between two builds, not a reference of correctness: the record holds what the recorded build
 does, right or wrong, on one platform.  It is not part of the source tree: local/golden/<platform>.json.gz by default,
@@ -13,13 +14,14 @@ written by `record` alone.  Correctness is judged by the suites, which compare w
 Per case (tests/support/golden_cases.py) and backend the record holds one entry per outermost engine call: the discrete
 outcome (tests/support/outcomes.py: events, configurations, end data, orbit class, or the refusal with the elements it
 names), the backend that ran and the reasons of a fallback, the event times relative to the span, the start and end
-state, the mean and rms of every state, the balance, the Floquet multiplier, a Jacobian where the call returns one, and
-the work counters.
+state, the mean and rms of every state, the balance, the energy of the state jumps, the due times of pending actions, the
+Floquet multipliers, a Jacobian and its validity where the call returns one, and the work counters.
 
 `check` and `diff` judge the outcome exactly and the times and values within tests/support/bars.TOOL_RESOLUTION of
 their scale (a state: its largest value or rms, at least 1e-3 of the largest state of its kind and 1e-6 of the largest
 of all).  The largest deviation of every case is printed: about 1e-12 is a change of rounding, 1e-7 a change of the
-computation.  Work counters that change are printed, not judged.  The exit code is 1 on any difference.
+computation.  Work counters that change are printed, not judged.  The exit code is 1 on any difference, and on a case
+whose process ends or that runs far longer than in the record.
 
 Left out are cases whose outcome rounding decides: a contact that grazes its threshold (tests/repro/grazing_clamp.py),
 the scan of states inside the band of a threshold, a crossing half a time tolerance after another instant and a loop of
@@ -33,14 +35,12 @@ for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ[_k] = "1"
 
 import argparse  # noqa: E402
-import concurrent.futures as futures  # noqa: E402
 import contextlib  # noqa: E402
 import fnmatch  # noqa: E402
 import functools  # noqa: E402
 import gzip  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
-import multiprocessing  # noqa: E402
 from pathlib import Path  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
@@ -51,11 +51,14 @@ import numpy as np  # noqa: E402
 from tests.support import outcomes  # noqa: E402
 from tests.support.bars import TOOL_RESOLUTION  # noqa: E402
 from tests.support.golden_cases import BOTH, CASES  # noqa: E402
-from tests.support.machine import wait_for_memory  # noqa: E402
+from tests.support.machine import default_jobs  # noqa: E402
 from tests.support.paths import REPO  # noqa: E402
+from tests.support.workers import run_each  # noqa: E402
 
 SCALE_FLOOR = 1e-3          # of the largest state of its kind: the scale of a state that stays near zero
 ZERO_FLOOR = 1e-6           # of the largest state: the scale of a kind whose states are all zero up to rounding
+LIMIT = 1800.0              # seconds of a case without a stored duration
+SHORTEST_LIMIT = 180.0      # of one with it: at least this, 20 stored durations otherwise
 STATS = ('n_runs', 'n_events', 'n_alg', 'n_dyn', 'near_ideal')
 CALLS = ('transient', 'steady_state', 'steady_state_autonomous', 'period_map', 'replay')
 
@@ -85,16 +88,32 @@ def _scales(sim, *magnitudes):
     return np.maximum(top, ZERO_FLOOR * top.max()) if len(top) else top
 
 
+def _energies(sim, info, *states):
+    """[energy of the jumps at source steps and register writes, of the jumps at the start] of a run, and its scale: the
+    energy stored at the largest magnitude of every state"""
+    top = np.max(np.abs(np.array(states, dtype=float)), axis=0)
+    jumps = [sum(e for _, e in info.get('source_jumps') or ()), sum(e[1] for e in info.get('start_jump_energy') or ())]
+    return jumps, max(0.5 * float(np.asarray(sim.net.w_diag) @ (top * top)), *np.abs(jumps))
+
+
+def _pending(entry, actions, span, since=0.0):
+    """the due times of the pending actions, and their time gradients where the run carried a Jacobian"""
+    if actions and span:
+        entry['values']['pending'] = ([a[0] - since for a in actions], span)
+    gradients = [a[3] for a in actions if len(a) > 3 and a[3] is not None]
+    if gradients:
+        entry['values']['pending_gradient'] = (np.ravel(gradients), float(np.max(np.abs(gradients))))
+
+
 def _orbit(entry, info, span):
     floquet = info.get('floquet') or {}
-    mu = floquet.get('mu_max')
-    if mu is not None:
-        entry['values']['mu_max'] = ([mu], max(1.0, abs(mu)))
+    mu = [floquet.get('mu_max')] + [side.get('mu_max') for side in floquet.get('sides', ())]
+    mu = [m for m in mu if m is not None and np.isfinite(m)]
+    if mu:
+        entry['values']['mu_max'] = (mu, max(1.0, *np.abs(mu)))
     if 'period' in info:
         entry['values']['period'] = ([info['period']], info['period'])
-    pending = [p[0] for p in info.get('pending') or ()]
-    if pending and span:
-        entry['values']['pending'] = (pending, span)
+    _pending(entry, info.get('pending') or (), span)
     entry['work'].update(outcomes.work_of_orbit(info))
 
 
@@ -110,6 +129,8 @@ def entry_of(call, result, sim):
             avg, rms = [result.avg(n) for n in names], [result.rms(n) for n in names]
             scale = _scales(sim, result.x0, result.x1, rms)
             values.update(start=(result.x0, scale), end=(result.x1, scale), avg=(avg, scale), rms=(rms, scale))
+            values['jump_energy'] = _energies(sim, result.info, result.x0, result.x1, rms)
+        _pending(entry, getattr(result, 'final_pending', ()), result.span)
         power = result.balance()
         values['power'] = ([power['P_in'], power['P_diss']], max(abs(power['P_in']), abs(power['P_diss'])))
         if 'floquet' in result.info:
@@ -123,12 +144,22 @@ def entry_of(call, result, sim):
         _orbit(entry, info, info.get('period') or sim.timing.period)
         return entry
     raw = result[2] if isinstance(result, tuple) else result                          # a run without a record
-    entry['outcome'] = dict(key=raw['key'], gates=raw.get('gv'), events=int(raw.get('n_ev', 0)),
-                            jac_bad=bool(raw.get('jac_bad')))
-    x = np.asarray(raw['x'], float)
-    values['end'] = (x, _scales(sim, x, raw.get('x_start', x)))
+    entry['outcome'] = outcomes.raw_outcome(raw, [tr.name for tr in sim.triggers], sim.net.gate_names)
+    x, period = np.asarray(raw['x'], float), sim.timing.period
+    before = np.asarray(raw.get('x_start', x), float)
+    scale = _scales(sim, x, before)
+    values.update(start=(before, scale), end=(x, scale))
+    if len(x):
+        values['jump_energy'] = _energies(sim, raw, x, before)
+    _pending(entry, raw.get('pending', ()), period, raw['t'])
+    delayed = np.ravel(raw.get('delayed') or ())
+    if len(delayed):
+        values['delayed'] = (delayed - raw['t'], period)
     jacobian = result[1] if isinstance(result, tuple) else raw.get('Jz')
     if jacobian is not None and np.size(jacobian):
+        jacobian = np.asarray(jacobian, float)[:len(x)]
+        if np.all(scale > 0.0):                                                       # each entry in the scales of its states
+            jacobian = np.hstack([jacobian[:, :len(x)] * scale, jacobian[:, len(x):] * period]) / scale[:, None]
         values['jacobian'] = (np.ravel(jacobian), float(np.max(np.abs(jacobian))))
     return entry
 
@@ -265,7 +296,10 @@ def compare_case(ref, cur):
         bad.append('%d engine calls against %d' % (len(ref), len(cur)))
     for k, (a, b) in enumerate(zip(ref, cur)):
         where = 'call %d %s' % (k, a['call'])
-        differences, deviation, counters = compare_entry(a, b)
+        try:
+            differences, deviation, counters = compare_entry(a, b)
+        except Exception as error:  # noqa: BLE001  (entries that cannot be compared differ)
+            differences, deviation, counters = ['not comparable, %s: %s' % (type(error).__name__, error)], (0.0, '-'), {}
         bad += ['%s: %s' % (where, d) for d in differences]
         if deviation[0] > worst[0]:
             worst = (deviation[0], '%s, %s' % (where, deviation[1]))
@@ -294,17 +328,15 @@ def selected(only, backends):
 
 
 def run(plan, jobs, durations=None):
-    """yield run_case of every (case, backend) of the plan, the longest first over the worker processes, which start when
-    the machine has the memory for them"""
+    """yield (case, backend, what run_case recorded or None, why there is no record) of every (case, backend) of the plan,
+    the longest first"""
     durations = durations or {}
     plan = sorted(plan, key=lambda item: -durations.get(item, 1e9))
-    wait_for_memory()
-    if jobs <= 1 or len(plan) == 1:
-        yield from (run_case(*item) for item in plan)
-        return
-    with futures.ProcessPoolExecutor(min(jobs, len(plan)), multiprocessing.get_context('spawn')) as pool:
-        for done in futures.as_completed([pool.submit(run_case, *item) for item in plan]):
-            yield done.result()
+
+    def limit(item):
+        return max(SHORTEST_LIMIT, 20.0 * durations[item]) if item in durations else LIMIT
+    for item, done, reason in run_each(run_case, plan, jobs or default_jobs(), limit):
+        yield (*item, done and done[2], reason)
 
 
 def identity():
@@ -324,13 +356,20 @@ def load(path):
 
 def cmd_record(a):
     path = Path(a.out) if a.out else default_file()
-    cases, started = {}, time.perf_counter()
-    for name, be, got in run(selected(a.only, BOTH), a.jobs):
+    cases, failed, started = {}, [], time.perf_counter()
+    for name, be, got, reason in run(selected(a.only, BOTH), a.jobs):
+        if reason:
+            print('FAIL %s %s: %s' % (name, be, reason), flush=True)
+            failed.append(name)
+            continue
         cases.setdefault(name, {})[be] = got
         odd = [e for e in got['entries'] if e['call'] == 'case' or e['outcome'].get('backend', [be]) not in ([be], [])]
         print('%-34s %-6s %7.2f s %3d calls%s' % (name, be, got['wall_s'], len(got['entries']), ''.join(
             '\n      ended with %s: %s' % (e['outcome']['error'], e['message']) if e['call'] == 'case' else
             '\n      ran on %s' % e['outcome']['backend'] for e in odd)), flush=True)
+    if failed or not cases:
+        print('nothing written: %s' % (', '.join(failed) or 'no case'))
+        return 1
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, 'wt', encoding='utf-8') as f:
         json.dump(dict(identity(), cases={name: cases[name] for name in CASES if name in cases}), f)
@@ -351,8 +390,12 @@ def cmd_check(a):
     stored = {(name, be) for name, by in ref['cases'].items() for be in by}
     missing = [item for item in plan if item not in stored]
     durations = {item: ref['cases'][item[0]][item[1]]['wall_s'] for item in plan if item in stored}
-    failed = ['%s %s' % (name, be) for name, be, got in run(list(durations), a.jobs, durations)
-              if report(name, be, ref['cases'][name][be], got, '%7.2f s' % got['wall_s'])]
+    failed = []
+    for name, be, got, reason in run(list(durations), a.jobs, durations):
+        if reason:
+            print('FAIL %s %s: %s' % (name, be, reason), flush=True)
+        if reason or report(name, be, ref['cases'][name][be], got, '%7.2f s' % got['wall_s']):
+            failed.append('%s %s' % (name, be))
     for item in missing:
         print('FAIL %s %s: not in the record' % item)
         failed.append('%s %s' % item)
@@ -382,7 +425,7 @@ def main(argv=None):
     for name in ('record', 'check'):
         s = sub.add_parser(name)
         s.add_argument('--only', default='', help='part of a case name, or a pattern with * and ?')
-        s.add_argument('--jobs', type=int, default=8)
+        s.add_argument('--jobs', type=int, default=0, help='worker processes')
         if name == 'record':
             s.add_argument('--out')
         else:

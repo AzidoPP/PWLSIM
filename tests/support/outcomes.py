@@ -10,9 +10,9 @@ discrete outcome exactly:
   number of periods, the attractor and the conserved families
 - a refused problem: the class of the error and the circuit elements its message names
 
-The order in which the changes of one instant are listed is not an outcome, nor is a piece without duration.  Continuous values (event times, states)
-are compared with a bar (`tests.support.bars`), work counters (iterations, runs, configurations built) are reported by
-`work_of_orbit` and never judged here."""
+The order in which the changes of one instant are listed is not an outcome, nor is a piece without duration.
+Continuous values (event times, states) are compared with a bar (`tests.support.bars`), work counters (iterations, runs,
+configurations built) are reported by `work_of_orbit` and never judged here."""
 import re
 
 import numpy as np
@@ -68,6 +68,16 @@ def outcome(result):
     return parts
 
 
+def raw_outcome(raw, trigger_names, gate_names):
+    """the discrete outcome of a run without a record (record=False, period_map, replay)"""
+    return dict(key=_bits(raw['key']), start_key=_bits(raw.get('key_start')), gates=_bits(raw.get('gv')),
+                events=int(raw.get('n_ev', 0)),
+                pending=_pairs((gate_names[p[1]], p[2]) for p in raw.get('pending', ())),
+                suppressed=tuple(sorted((trigger_names[f[1]], f[2]) for f in raw.get('suppress', ()))),
+                start_jumps=tuple(sorted(str(name) for name, _ in raw.get('start_jumps') or ())),
+                jac_bad=bool(raw.get('jac_bad')), jac_nonsmooth=bool(raw.get('jac_nonsmooth')))
+
+
 def refusal(error, names=()):
     """the discrete outcome of a refused problem: the error class and which of `names` (elements, gates, triggers of
     the circuit) its message mentions"""
@@ -86,7 +96,7 @@ def first_difference(a, b):
         x, y = a.get(part), b.get(part)
         if x == y:
             continue
-        if part in ('events', 'pieces') and x is not None and y is not None:
+        if part in ('events', 'pieces') and all(isinstance(v, (list, tuple)) for v in (x, y)):
             for k, (p, q) in enumerate(zip(x, y)):
                 if p != q:
                     return '%s[%d]: %r against %r (after %r)' % (part, k, p, q, x[k - 1] if k else 'the start')
