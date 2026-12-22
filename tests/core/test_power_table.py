@@ -43,10 +43,10 @@ def test_account():
     sim, built = _configurations(chunk=8)
     for a in built:
         internals.power_table(a, 30)
-    held = sum(x.nbytes for a in built for d in (a.dyn, *a.dyn.strides.values()) for x in (d.E, d.Erev, d.P, d.psi1)
-               if x is not None)
+    held = sum(x.nbytes for a in built for d in (a.dyn, *a.dyn.strides.values()) for x in (d.E, d.Erev, d.P))
     stats = sim.cache_stats()
-    assert stats['dyn_mb'] == round(held / 2 ** 20, 1) and internals.python_cache(sim).active_bytes == held, (held, stats)
+    assert stats['dyn_mb'] == round(held / 2 ** 20, 1), (held, stats)
+    assert internals.python_cache(sim).active_bytes == held, (held, internals.python_cache(sim).active_bytes)
     print('PASS %d bytes of %d propagators' % (held, len(built)))
 
 

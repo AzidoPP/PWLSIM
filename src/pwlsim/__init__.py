@@ -75,7 +75,7 @@ from .errors import (  # noqa: E402
 )
 from .kernels import (
     _bits, _equilibrate, _equilibrate_safe, _lu_cached, _lu_solve, _null_left, _null_right,
-    _pivots_tiesafe, _psi1_taylor, _taylor_E, _try_solve, expm_e,
+    _pivots_tiesafe, _taylor_E, _try_solve, expm_e,
 )
 from .netlist import (
     Circuit, _El, _Trigger, _compile_gates, _isnum, _parse_linear, _split_mul, fullbridge,
@@ -176,7 +176,6 @@ _install(sys.modules[__package__], {
     '_null_right': 'right_null_space',
     '_parse_linear': 'parse_linear_terms',
     '_pivots_tiesafe': 'tied_pivots',
-    '_psi1_taylor': 'first_integral_taylor',
     '_reduce_struct': 'reduction_structure',
     '_tolg': 'event_tolerance',
     '_try_solve': 'try_solve',

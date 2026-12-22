@@ -6,11 +6,12 @@ A buck converter whose switch node rings with a parasitic loop (1 nH, 1 nF, 1 Oh
 has a base step of 0.26 ns over a 10 us period.  The orbit's record and the period map from its start give the same
 end state and the same events; every piece of the record opens at an event; its uniform samples, read from the grid
 states of the record (on the coarse grid where a piece continues on it), agree with the composition of the base
-propagator from the piece's start (Result.state_at) at the same points, and their integrals from the piece's start
-(the sample integrals of the record) with the exact cumulative integral (Result.integral_wave); the C++ core takes far
-fewer grid steps than the base grid for the map and for the record."""
+propagator from the piece's start (Result.state_at) at the same points, and the cumulative integral
+(Result.integral_wave) with the matrix exponential of the piece's configuration; the C++ core takes far fewer grid
+steps than the base grid for the map and for the record."""
 import math
 import numpy as np
+import scipy.linalg as la
 import pwlsim as P
 from tests.support.bars import assert_agree
 
@@ -62,9 +63,16 @@ def test_coarse_grid(be):
     return epp
 
 
+def state_integral(M, z, span):
+    """int_0^span e^{M s} z ds, from the exponential of [[M, 1], [0, 0]]"""
+    N = len(z)
+    augmented = np.zeros((2 * N, 2 * N))
+    augmented[:N, :N], augmented[:N, N:] = M, np.eye(N)
+    return la.expm(augmented * span)[:N, N:] @ z
+
+
 def test_coarse_record(be, nsamp=200):
-    """nsamp 200: samples on both grids of a piece continued on the coarse grid (its earlier part's integral from that
-    part's grid states); 50: none before the continuation (that integral by whole-step powers)"""
+    """nsamp 200: samples on both grids of a piece continued on the coarse grid; 50: none before the continuation"""
     sim = converter(be)
     res = sim.steady_state(nsamp=nsamp)
     # one piece per configuration interval: each opens at an event of the record
@@ -76,38 +84,35 @@ def test_coarse_record(be, nsamp=200):
     if steps is not None:
         assert steps < BASE_STEPS / 8, (steps, BASE_STEPS)
     pieces = res.pieces
+    generators = [res.piece_configuration(p).M for p in pieces]
+    times = res.samples(OUTPUTS[0])[0]
+    owner = [max(i for i, p in enumerate(pieces) if p.ta <= tq) for tq in times]
+    whole = [state_integral(M, p.za, p.tb - p.ta) for M, p in zip(generators, pieces)]
+    part = [state_integral(generators[k], pieces[k].za, tq - pieces[k].ta) for k, tq in zip(owner, times)]
     worst_state = worst_integral = 0.0
     for expr in OUTPUTS:
         t, y = res.samples(expr)
         c, c0 = res.output_coefficients(expr)
         reference = np.empty_like(y)
-        for q, tq in enumerate(t):
-            k = max(i for i, p in enumerate(pieces) if p.ta <= tq)
+        for q, (tq, k) in enumerate(zip(t, owner)):
             p = pieces[k]
             z = res.state_at(p, tq - p.ta)
             reference[q] = c @ (res.piece_configuration(p).Y @ z) + c0
         scale = max(float(np.max(np.abs(reference))), 1e-300)
         assert_agree(y, reference, "samples of %s against the base propagator from each piece's start" % expr, scale)
         worst_state = max(worst_state, float(np.max(np.abs(y - reference))) / scale)
-        # the sample integrals of the record (from the piece's start, its earlier part on the base grid included):
-        # the exact cumulative integral less them is the exact integral over the pieces before
-        ti, yi = res.integral_wave(expr)
-        index = {tq: q for q, tq in enumerate(ti)}
-        span = max(float(np.max(np.abs(yi))), 1e-300)
         rows = []
         for p in pieces:
             r = c @ res.piece_configuration(p).Y
             r[res.observations.constant_column] += c0
             rows.append(r)
-        total = np.concatenate(([0.0], np.cumsum([p.lin(r) for p, r in zip(pieces, rows)])))
-        blocks = {}
-        for aid, tt, Zs, Ic, ip in res.samples_raw:
-            before = np.array([yi[index[tq]] for tq in tt]) - Ic @ rows[ip]
-            assert_agree(before, np.full_like(before, total[ip]), "%s integral before piece %d" % (expr, ip), span)
-            worst_integral = max(worst_integral, float(np.max(np.abs(before - total[ip]))) / span)
-            blocks[ip] = blocks.get(ip, 0) + 1
+        before = np.concatenate(([0.0], np.cumsum([r @ q for r, q in zip(rows, whole)])))
+        reference = np.array([before[k] + rows[k] @ q for k, q in zip(owner, part)])
+        worst_integral = max(worst_integral, assert_agree(res.integral_wave(expr)[1], reference,
+                                                          "cumulative integral of %s" % expr))
     if nsamp == 200:
-        assert max(blocks.values()) > 1, "no piece continued on the coarse grid with samples on both grids"
+        blocks = [ip for *_, ip in res.samples_raw]
+        assert len(blocks) > len(set(blocks)), "no piece continued on the coarse grid with samples on both grids"
     return len(pieces), worst_state, worst_integral
 
 
@@ -118,4 +123,4 @@ if __name__ == "__main__":
         for nsamp in (200, 50):
             n, ws, wi = test_coarse_record(backend, nsamp)
             print("PASS", backend, "record on the coarse grid, %d samples: %d pieces, samples against the base "
-                  "propagator %.1e, sample integrals %.1e" % (nsamp, n, ws, wi))
+                  "propagator %.1e, cumulative integrals %.1e" % (nsamp, n, ws, wi))

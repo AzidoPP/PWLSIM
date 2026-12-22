@@ -236,7 +236,7 @@ void Dyn::ensure_fine() const {
     if (L > Lm) {
         // the dyadic chain of the full grid from its Taylor level L, doubled down to level Lm + 1 (the levels finer
         // than the eager ones), in the minimal coordinates
-        auto full = expm_e_top(M_src, n, h, L, TAYLOR_NORM_LIMIT, Lm + 1, &proj);
+        auto full = expm_e_top(M_src, n, h, L, Lm + 1, &proj);
         size_t nb = 0;
         for (int32_t l = Lm + 1; l <= L; ++l) {
             E_top[static_cast<size_t>(l)] = std::move(full[static_cast<size_t>(l)]);
@@ -293,7 +293,7 @@ const Matrix& Dyn::doubled(int32_t i) const {
         Matrix e(n, N);
         for (size_t q = 0; q < e.size(); ++q) e.data[q] = 2.0 * f.data[q];
         if (n > 0 && N > 0) bl.gemm(false, false, n, N, n, 1.0, f.ptr(), N, f.ptr(), N, 1.0, e.ptr(), N);
-        project_top(e, proj, n, 0.0, 1.0);
+        project_top(e, proj, n);
         charge(static_cast<int64_t>(e.nbytes()));
         doubled_levels.push_back(std::move(e));
     }
@@ -348,34 +348,6 @@ int32_t Dyn::get_power_width() const {
     return power_width;
 }
 
-std::shared_ptr<const std::vector<Matrix>> Dyn::get_first_integrals(const Matrix& M) const {
-    std::lock_guard<std::mutex> lk(psi_mtx);
-    if (!psi1_top && parent) {
-        // a coarse grid: its levels shift .. L are the parent's levels 0 .. L - shift, the coarser ones doubled from
-        // them with this grid's own levels (the recurrence of build_first_integrals_top)
-        auto own = std::make_shared<std::vector<Matrix>>(static_cast<size_t>(L + 1));
-        const auto inherited = parent->get_first_integrals(M);
-        for (int32_t l = shift; l <= L; ++l)
-            (*own)[static_cast<size_t>(l)] = (*inherited)[static_cast<size_t>(l - shift)];
-        for (int32_t l = shift - 1; l >= 0; --l)
-            (*own)[static_cast<size_t>(l)] = first_integral_doubled(E(l + 1), (*own)[static_cast<size_t>(l + 1)], n,
-                                                                    std::ldexp(h, -(l + 1)));
-        psi1_top = own;
-        size_t add = 0;
-        for (const auto& m : *psi1_top) add += m.nbytes();
-        charge(static_cast<int64_t>(add));
-    }
-    if (!psi1_top) {
-        ensure_fine();
-        psi1_top = std::make_shared<std::vector<Matrix>>(
-            build_first_integrals_top(M, n, h, E_top, proj.valid ? &proj : nullptr));
-        size_t add = 0;
-        for (const auto& m : *psi1_top) add += m.nbytes();
-        charge(static_cast<int64_t>(add));
-    }
-    return psi1_top;
-}
-
 int32_t Dyn::chunk_limit(double h_base, int32_t chunk, int32_t chunk_max) const noexcept {
     if (h >= 0.25 * h_base) return chunk;
     if (N <= 0) return chunk;
@@ -394,10 +366,6 @@ size_t Dyn::resident_bytes() const {
     {
         std::lock_guard<std::mutex> lk(p_mtx);
         if (p_blk) nb += p_blk->data.size() * sizeof(double);
-    }
-    {
-        std::lock_guard<std::mutex> lk(psi_mtx);
-        if (psi1_top) for (const auto& m : *psi1_top) nb += m.nbytes();
     }
     {
         std::lock_guard<std::mutex> lk(fine_mtx);
@@ -1503,7 +1471,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     {
         // the levels of the minimal coordinates, Pi Phi Pi - I
         timers::Scoped tm_l(timers::DYN_LEVELS);
-        E_top = expm_e_top(alg->M, n, h, Lm, TAYLOR_NORM_LIMIT, 0, &map);
+        E_top = expm_e_top(alg->M, n, h, Lm, 0, &map);
     }
     if (physical && !extended && opts_.precision == PRECISION_REQUIRED) {
         timers::Scoped tm_m(timers::DYN_STRUCTURE);
@@ -1527,7 +1495,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         // (Dyn::precise_table)
         for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) {
             E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
-            project_top(E_top[static_cast<size_t>(l)], map, n, 0.0, 1.0);
+            project_top(E_top[static_cast<size_t>(l)], map, n);
         }
         if (extended) {
             timers::count(timers::DYN_EXTENDED);

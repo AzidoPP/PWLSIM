@@ -1095,23 +1095,16 @@ def _make_cpp_result_cls():
                 s_aid = np.empty(nsamp, dtype=np.int32)
                 s_ip = np.empty(nsamp, dtype=np.int32)
                 s_cnt = np.empty(nsamp, dtype=np.int32)
-                s_hic = np.empty(nsamp, dtype=np.int32)
                 rc = self._lib.pwl_result_sample_meta(
-                    self._handle,
-                    s_aid.ctypes.data_as(c_i32p), s_ip.ctypes.data_as(c_i32p),
-                    s_cnt.ctypes.data_as(c_i32p), s_hic.ctypes.data_as(c_i32p),
+                    self._handle, s_aid.ctypes.data_as(c_i32p), s_ip.ctypes.data_as(c_i32p),
+                    s_cnt.ctypes.data_as(c_i32p),
                 )
                 if rc != 0:
                     self._raise_res(rc)
-                has_any_ic = bool(np.any(s_hic))
                 t_all = np.empty(nrows, dtype=np.float64)
                 Z_all = np.empty((nrows, N), dtype=np.float64)
-                Ic_all = np.empty((nrows, N), dtype=np.float64) if has_any_ic else None
                 rc = self._lib.pwl_result_sample_grid(
-                    self._handle,
-                    t_all.ctypes.data_as(c_dptr),
-                    Z_all.ctypes.data_as(c_dptr),
-                    Ic_all.ctypes.data_as(c_dptr) if Ic_all is not None else c_dptr(),
+                    self._handle, t_all.ctypes.data_as(c_dptr), Z_all.ctypes.data_as(c_dptr),
                 )
                 if rc != 0:
                     self._raise_res(rc)
@@ -1122,8 +1115,7 @@ def _make_cpp_result_cls():
                     laid = cpp_to_local_aid.get(int(s_aid[j]), pieces[ip_].aid if ip_ < npieces else 0)
                     tt = t_all[off:off + c_]
                     Zs = Z_all[off:off + c_]
-                    Ic = Ic_all[off:off + c_] if (Ic_all is not None and s_hic[j]) else None
-                    samples_raw.append((laid, tt, Zs, Ic, ip_))
+                    samples_raw.append((laid, tt, Zs, ip_))
                     off += c_
 
             self._algs = algs

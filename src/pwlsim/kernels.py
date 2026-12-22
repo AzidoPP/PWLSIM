@@ -262,19 +262,6 @@ def refined_increment_mean(generator, duration):
     return decimal(mean[0][:, 0]) + decimal(mean[1][:, 0])
 
 
-def _psi1_taylor(M, tau, tol=1e-19):
-    """int_0^tau e^{Ms} ds by Taylor series."""
-    n = M.shape[0]
-    P = tau * np.eye(n)
-    term = tau * np.eye(n)
-    for k in range(1, 60):
-        term = term @ M * (tau / (k + 1))
-        P = P + term
-        if np.abs(term).max() <= tol * tau:
-            break
-    return P
-
-
 def _bits(frac, L):
     """binary digits of frac in [0,1): list of levels j (1..L) with frac = sum 2^-j (+ < 2^-L)."""
     out = []
@@ -468,25 +455,20 @@ def manifold_projection(cons_x, cons_u, cons_P):
     return Z, K
 
 
-def project_propagator(X, projection, gamma=0.0):
-    """Pi X Pi - gamma Z K for a propagator table X (one matrix or a stack (..., N, N)) of a configuration with
+def project_propagator(X, projection):
+    """Pi X Pi - Z K for a propagator table X = Phi - I (one matrix or a stack (..., N, N)) of a configuration with
     constraints (projection = manifold_projection(...)).
 
     The configuration's flow keeps K z constant (K M = 0), so a propagator of the redundant state z carries the
     constraint residual with multiplier exactly 1: the rounding of every product enters it and accumulates.
     The propagator of the minimal coordinates, written in z, is G = Pi Phi Pi (= T e^{M_r tau} T^+): it maps
-    every state onto the constraint manifold, so the residual after a step is that step's rounding only.  The
-    E-form tables follow with the same doubling / power / integral recurrences:
-      levels       E~ = G - I = Pi E Pi - Z K          (gamma = 1)
-      first integ. psi~ = int G = Pi psi Pi            (gamma = 0)"""
+    every state onto the constraint manifold, so the residual after a step is that step's rounding only.  Its
+    E-form table is G - I = Pi X Pi - Z K, with the same doubling and power recurrences."""
     if projection is None:
         return X
     Z, K = projection
     Y = X - Z @ (K @ X)
-    Y = Y - (Y @ Z) @ K
-    if gamma:
-        Y = Y - gamma * (Z @ K)
-    return Y
+    return Y - (Y @ Z) @ K - Z @ K
 
 
 dyadic_bits = _bits
@@ -499,5 +481,4 @@ left_null_space = _null_left
 left_null_space_rounding = _null_left_rounding
 right_null_space = _null_right
 tied_pivots = _pivots_tiesafe
-first_integral_taylor = _psi1_taylor
 try_solve = _try_solve

@@ -51,13 +51,9 @@ def check(name, sim, key):
     # the level tables are those of the configuration's minimal coordinates: G - I with G = Pi Phi Pi (Pi the
     # W-orthogonal map onto its constraints; Phi itself without constraints)
     manifold = internals.manifold(sim, key)
-    near(cpp['E0'], project_propagator(la.expm(view.M * cpp['h']) - np.eye(N), manifold, 1.0)[:n], exact,
+    near(cpp['E0'], project_propagator(la.expm(view.M * cpp['h']) - np.eye(N), manifold)[:n], exact,
          at('E0 against scipy'))
     near(cpp['E0'], d.E[0, :n], max(bars.TOOL_RESOLUTION, 10.0 * rel_h), at('E0'))
-    augmented = np.zeros((2 * N, 2 * N))
-    augmented[:N, :N], augmented[:N, N:] = view.M, np.eye(N)
-    near(cpp['psi1'], project_propagator(la.expm(augmented * cpp['h'])[:N, N:], manifold)[:n], exact,
-         at('psi1 against scipy'))
 
 
 def ladder(backend='python'):
@@ -78,14 +74,14 @@ def test_greinacher():
     alternating = tuple(int(i % 2 == 0) for i in range(net.nsw + net.nd)) + (0,) * net.ncq
     for key in (off, alternating):
         check('greinacher', sim, key)
-    print('[PASS] multiplier: matrices, level tables and first integrals')
+    print('[PASS] multiplier: matrices and level tables')
 
 
 def test_full_bridge():
     sim, keys = ladder()
     for key in keys:
         check('lcc_fb', sim, key)
-    print('[PASS] full-bridge LCC with an ideal transformer: matrices, level tables and first integrals')
+    print('[PASS] full-bridge LCC with an ideal transformer: matrices and level tables')
 
 
 def test_coupled_charge():

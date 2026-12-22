@@ -58,13 +58,10 @@ const GaussTables& gauss_tables() {
     return tbl;
 }
 
-// Multiply top `n_top` rows: C_top = A_xx * B_top where A_xx is (n_top x n_top), B_top is (n_top x N).
-// Also supports C_top = alpha * A_xx * B_top + beta * C_top.
-void mul_top_xx(const BlasLapack& bl, int32_t n_top, int32_t N,
-                double alpha, const double* A_top, int32_t lda,
-                const double* B_top, int32_t ldb,
-                double beta, double* C_top, int32_t ldc) {
-    bl.gemm(false, false, n_top, N, n_top, alpha, A_top, lda, B_top, ldb, beta, C_top, ldc);
+// C_top = A_xx B_top + beta C_top on the top rows (n_top x N), A_xx the first n_top columns of A_top.
+void mul_top_xx(const BlasLapack& bl, int32_t n_top, int32_t N, const Matrix& A_top, const Matrix& B_top, double beta,
+                Matrix& C_top) {
+    bl.gemm(false, false, n_top, N, n_top, 1.0, A_top.ptr(), N, B_top.ptr(), N, beta, C_top.ptr(), N);
 }
 
 // Taylor expansion E = exp(X) - I on compact (n_top x N), where bottom rows of X are 0.
@@ -79,7 +76,7 @@ Matrix taylor_e_top(const BlasLapack& bl, const Matrix& X_top, int32_t n_top, in
     for (int k = 2; k < 40; ++k) {
         nx_pow *= nx;
         fact *= static_cast<double>(k);
-        mul_top_xx(bl, n_top, N, 1.0, term.ptr(), N, X_top.ptr(), N, 0.0, next.ptr(), N);
+        mul_top_xx(bl, n_top, N, term, X_top, 0.0, next);
         {
             const double dk = static_cast<double>(k);
             double* np = next.ptr();
@@ -106,11 +103,16 @@ Matrix taylor_e_top(const BlasLapack& bl, const Matrix& X_top, int32_t n_top, in
     return E;
 }
 
+// squarings from the Taylor level of a matrix of 1-norm nrm
+int32_t squarings(double nrm) {
+    return nrm <= TAYLOR_NORM_LIMIT ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / TAYLOR_NORM_LIMIT)));
+}
+
 // E_new = 2 * E + E_xx * E_top (compact n_top x N)
 void double_e_top(const BlasLapack& bl, int32_t n_top, int32_t N, const Matrix& E_in, Matrix& E_out) {
     E_out.resize(n_top, N);
     std::memcpy(E_out.ptr(), E_in.ptr(), E_in.nbytes());
-    mul_top_xx(bl, n_top, N, 1.0, E_in.ptr(), N, E_in.ptr(), N, 2.0, E_out.ptr(), N);
+    mul_top_xx(bl, n_top, N, E_in, E_in, 2.0, E_out);
 }
 
 } // namespace
@@ -118,8 +120,8 @@ void double_e_top(const BlasLapack& bl, int32_t n_top, int32_t N, const Matrix& 
 // ============================================================================
 // Exponentials
 // ============================================================================
-std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels, double theta,
-                               int32_t lowest, const ManifoldMap* map) {
+std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels, int32_t lowest,
+                               const ManifoldMap* map) {
     const auto& bl = BlasLapack::instance();
     if (map && !map->valid) map = nullptr;
     const int32_t N = M.rows;
@@ -132,7 +134,7 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
     Matrix X(n_top, N);
     std::memcpy(X.ptr(), M.ptr(), X.nbytes());
     const double nrm = X.norm1() * tau;
-    const int32_t s = (nrm <= theta) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / theta)));
+    const int32_t s = squarings(nrm);
     const int32_t L = std::max(s, levels);
     const double scale = tau * std::ldexp(1.0, -L);
     for (double& x : X.data) x *= scale;
@@ -143,7 +145,7 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
             double_e_top(bl, n_top, N, E, doubled);
             E.data.swap(doubled.data);
         }
-        if (map) project_top(E, *map, n_top, 0.0, 1.0);
+        if (map) project_top(E, *map, n_top);
         return {std::move(E)};
     }
     std::vector<Matrix> out(static_cast<size_t>(L) + 1);
@@ -151,15 +153,15 @@ std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32
     for (int32_t j = L - 1; j >= lowest; --j)
         double_e_top(bl, n_top, N, out[static_cast<size_t>(j) + 1], out[static_cast<size_t>(j)]);
     if (map)
-        for (int32_t j = lowest; j <= L; ++j) project_top(out[static_cast<size_t>(j)], *map, n_top, 0.0, 1.0);
+        for (int32_t j = lowest; j <= L; ++j) project_top(out[static_cast<size_t>(j)], *map, n_top);
     return out;
 }
 
-CMatrix expm_e_complex(const CMatrix& M, double tau, double theta) {
+CMatrix expm_e_complex(const CMatrix& M, double tau) {
     const int32_t n = M.rows;
     if (n == 0) return CMatrix(0, 0);
     double nrm = M.norm1() * tau;
-    int32_t s = (nrm <= theta) ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / theta)));
+    int32_t s = squarings(nrm);
     double scale = tau * std::ldexp(1.0, -s);
 
     CMatrix X(n, n);
@@ -214,92 +216,21 @@ CMatrix expm_e_complex(const CMatrix& M, double tau, double theta) {
     return E;
 }
 
-Matrix psi1_taylor_top(const Matrix& M, int32_t n_top, double tau, double tol) {
-    const auto& bl = BlasLapack::instance();
-    const int32_t N = M.rows;
-    Matrix P(n_top, N, 0.0);
-    Matrix term(n_top, N, 0.0);
-    for (int32_t i = 0; i < n_top; ++i) {
-        P(i, i) = tau;
-        term(i, i) = tau;
-    }
-    if (n_top == 0 || N == 0) return P;
-
-    Matrix M_top(n_top, N);
-    std::memcpy(M_top.ptr(), M.ptr(), static_cast<size_t>(n_top) * N * sizeof(double));
-    Matrix next(n_top, N, 0.0);
-
-    for (int k = 1; k < 60; ++k) {
-        // term_next = term[:, :n_top] @ M_top * (tau / (k + 1))
-        // Because bottom rows of M are 0, only term[:, :n_top] multiplies M_top!
-        const double sc = tau / static_cast<double>(k + 1);
-        mul_top_xx(bl, n_top, N, sc, term.ptr(), N, M_top.ptr(), N, 0.0, next.ptr(), N);
-        term.data.swap(next.data);
-        double tmax = 0.0;
-        for (size_t i = 0; i < P.size(); ++i) {
-            P.data[i] += term.data[i];
-            double at = std::abs(term.data[i]);
-            if (at > tmax) tmax = at;
-        }
-        if (tmax <= tol * tau) break;
-    }
-    return P;
-}
-
-void project_top(Matrix& X, const ManifoldMap& map, int32_t n_top, double beta, double gamma) {
+void project_top(Matrix& E, const ManifoldMap& map, int32_t n_top) {
     if (!map.valid) return;
     const int32_t k = map.K.rows;
     const int32_t N = map.K.cols;
     if (k == 0 || n_top == 0 || N == 0) return;
     const auto& bl = BlasLapack::instance();
-    // KX = K [X; 0 beta I] = K_x X + beta [0 | K_u]     (k x N)
-    Matrix KX(k, N, 0.0);
-    bl.gemm(false, false, k, N, n_top, 1.0, map.K.ptr(), N, X.ptr(), N, 0.0, KX.ptr(), N);
-    if (beta != 0.0) {
-        for (int32_t i = 0; i < k; ++i) {
-            const double* kr = map.K.row(i);
-            double* o = KX.row(i);
-            for (int32_t c = n_top; c < N; ++c) o[c] += beta * kr[c];
-        }
-    }
-    // Y = X - P KX (top rows of Pi X)
-    bl.gemm(false, false, n_top, N, k, -1.0, map.P.ptr(), k, KX.ptr(), N, 1.0, X.ptr(), N);
-    // W = Y_xx P + gamma P   (n x k);   X <- Y - W K
+    // Y = E - P K_x E (top rows of Pi E)
+    Matrix KE(k, N, 0.0);
+    bl.gemm(false, false, k, N, n_top, 1.0, map.K.ptr(), N, E.ptr(), N, 0.0, KE.ptr(), N);
+    bl.gemm(false, false, n_top, N, k, -1.0, map.P.ptr(), k, KE.ptr(), N, 1.0, E.ptr(), N);
+    // W = Y_xx P + P   (n x k);   E <- Y - W K
     Matrix W(n_top, k, 0.0);
-    bl.gemm(false, false, n_top, k, n_top, 1.0, X.ptr(), N, map.P.ptr(), k, 0.0, W.ptr(), k);
-    if (gamma != 0.0) {
-        for (size_t i = 0; i < W.data.size(); ++i) W.data[i] += gamma * map.P.data[i];
-    }
-    bl.gemm(false, false, n_top, N, k, -1.0, W.ptr(), k, map.K.ptr(), N, 1.0, X.ptr(), N);
-}
-
-std::vector<Matrix> build_first_integrals_top(const Matrix& M, int32_t n_top, double h,
-                                              const std::vector<Matrix>& E_top, const ManifoldMap* map) {
-    const auto& bl = BlasLapack::instance();
-    const int32_t L = static_cast<int32_t>(E_top.size()) - 1;
-    const int32_t N = M.rows;
-    std::vector<Matrix> ps(static_cast<size_t>(L + 1), Matrix(n_top, N, 0.0));
-    if (n_top == 0 || N == 0) return ps;
-    ps[L] = psi1_taylor_top(M, n_top, std::ldexp(h, -L));
-    if (map) project_top(ps[L], *map, n_top, std::ldexp(h, -L), 0.0);
-    for (int32_t j = L - 1; j >= 0; --j)
-        ps[j] = first_integral_doubled(E_top[j + 1], ps[j + 1], n_top, std::ldexp(h, -(j + 1)));
-    return ps;
-}
-
-Matrix first_integral_doubled(const Matrix& E_half, const Matrix& psi_half, int32_t n_top, double tau_half) {
-    const auto& bl = BlasLapack::instance();
-    const int32_t N = psi_half.cols;
-    Matrix out = psi_half;
-    if (n_top == 0 || N == 0) return out;
-    // out = 2 psi + E_xx psi, plus E_xu (tau I_m) on the input columns [n_top .. N-1]
-    mul_top_xx(bl, n_top, N, 1.0, E_half.ptr(), N, psi_half.ptr(), N, 2.0, out.ptr(), N);
-    for (int32_t r = 0; r < n_top; ++r) {
-        double* op = out.row(r);
-        const double* ep = E_half.row(r);
-        for (int32_t c = n_top; c < N; ++c) op[c] += tau_half * ep[c];
-    }
-    return out;
+    bl.gemm(false, false, n_top, k, n_top, 1.0, E.ptr(), N, map.P.ptr(), k, 0.0, W.ptr(), k);
+    for (size_t i = 0; i < W.data.size(); ++i) W.data[i] += map.P.data[i];
+    bl.gemm(false, false, n_top, N, k, -1.0, W.ptr(), k, map.K.ptr(), N, 1.0, E.ptr(), N);
 }
 
 std::vector<int32_t> dyadic_bits(double frac, int32_t L) {

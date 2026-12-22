@@ -469,12 +469,7 @@ def branch_products(piece, Y, rv, ri):
     """All squares and voltage-current products for one recorded interval."""
     if isinstance(piece, _FactoredPiece) and getattr(piece, '_precise_flow', None) is None:
         return piece._products(((Y, None), (Y[rv], Y[ri])))
-    return quadratic_rows(piece, Y), quadratic_rows(piece, Y[rv], Y[ri])
-
-
-def quadratic_rows(piece, Ya, Yb=None):
-    """piece.quad_rows(Ya, Yb)"""
-    return piece.quad_rows(Ya, Yb)
+    return piece.quad_rows(Y), piece.quad_rows(Y[rv], Y[ri])
 
 
 def quadratic_form(piece, ra, rb=None):
@@ -508,12 +503,11 @@ class RecordedCircuit:
 
 class RecorderInputs:
     """Operations and policies used only while collecting an interval and its events."""
-    __slots__ = ('circuit', 'lookup', 'first_integrals', 'event_name', 'audit_settings', 'options')
+    __slots__ = ('circuit', 'lookup', 'event_name', 'audit_settings', 'options')
 
-    def __init__(self, circuit, lookup, first_integrals, event_name, audit_settings, options):
+    def __init__(self, circuit, lookup, event_name, audit_settings, options):
         self.circuit = circuit
         self.lookup = lookup
-        self.first_integrals = first_integrals
         self.event_name = event_name
         self.audit_settings = audit_settings
         self.options = options
@@ -568,9 +562,6 @@ class _MixMatrix(object):
 
     def __getitem__(self, i):
         return _MixMatrix([Y_[i] for Y_ in self.Ys])
-
-    def copy(self, order='K'):
-        return _MixMatrix([Y_.copy() for Y_ in self.Ys])
 
     @property
     def shape(self):
@@ -779,7 +770,7 @@ class _RecordedPeriod(list):
 
 
 class _Rec(object):
-    """recorder used by Simulator._run (pieces with exact Gramians, samples, event log)"""
+    """recorder used by Simulator._run (pieces with their exact moments, samples, event log)"""
 
     def __init__(self, ts):
         self.ts = np.asarray(ts, float)
@@ -788,7 +779,6 @@ class _Rec(object):
         self.samples = []
         self.events = []
         self.irr = {}
-        self.last_part = None        # (a, d, Zg, ksteps, path, integral to its start) of the last piece's last part
         self.storage_rows = {}
         self.balanced = {}
 
@@ -886,10 +876,6 @@ class _Rec(object):
             share = p.lin(row)
             self.irr[j][1] += share - (self.irr[j][2] if extend else 0.0)
             self.irr[j][2] = share
-        # the integral of the state from the piece's start to this part's start (the samples' integrals are the
-        # piece's); this part is the start of a continuation
-        offset = self._part_integral(context) if extend else 0.0
-        self.last_part = (a, d, Zg, ksteps, tuple(path), offset)
         # ---- samples in [t_a, t_b)
         ts = self.ts
         i0 = self.ip
@@ -905,38 +891,16 @@ class _Rec(object):
             fr = (dl - k * h) / h
             fr = np.clip(fr, 0.0, 1.0 - 1e-16)
             Zs = Zg[k].copy()
-            ps = context.first_integrals(a, d)
-            cs = np.cumsum(Zg, axis=0)
-            Ic = np.zeros_like(Zs)
-            m = k > 0
-            if m.any():
-                Ic[m] = cs[k[m] - 1] @ ps[0].T
             for l in range(1, level_count + 1):
                 fr = fr * 2.0
                 msk = fr >= 1.0
                 if msk.any():
                     fr[msk] -= 1.0
-                    Ic[msk] += Zs[msk] @ ps[l].T
                     Zs[msk] += Zs[msk] @ levels[l].T
                 if not fr.any():
                     break
-            Ic += offset
-            self.samples.append((aid, tt, Zs, Ic, len(self.pieces) - 1))
+            self.samples.append((aid, tt, Zs, len(self.pieces) - 1))
             self.ip = i1
-
-    def _part_integral(self, context):
-        """the integral of the state from the last piece's start to the end of its last part: the first integral of
-        that part's step applied to the running sum of its whole steps' start states, then its dyadic path (C++
-        Recorder::PartStart::integral)"""
-        a, d, Zg, ksteps, path, offset = self.last_part
-        ps = context.first_integrals(a, d)
-        levels = d.E
-        end = np.cumsum(Zg[:ksteps], axis=0)[-1] @ ps[0].T if ksteps > 0 else np.zeros(Zg.shape[1])
-        z = Zg[ksteps]
-        for l in path:
-            end = end + z @ ps[l].T
-            z = z + z @ levels[l].T
-        return offset + end
 
     def sliding(self, context, mode, configs, t_a, t_b, z_a, z_b, flow, surfaces=()):
         """a Filippov sliding segment on the configurations configs (2^k, bit i of the index: surface i on its second
@@ -947,7 +911,7 @@ class _Rec(object):
         while self.pieces and self.pieces[-1].ta >= t_a:
             self.pieces.pop()
         np_ = len(self.pieces)
-        while self.samples and self.samples[-1][4] >= np_:
+        while self.samples and self.samples[-1][3] >= np_:
             self.samples.pop()
         # (a scheduled instant at the entry itself stays: a segment that continues across it re-enters there)
         self.events = [e for e in self.events if e['t'] < t_a or (e['t'] == t_a and e['kind'] == 'gate')]
@@ -969,7 +933,7 @@ class _Rec(object):
         if i1 > i0:
             tt = ts[i0:i1]
             Zs = np.array([flow(t_ - t_a) for t_ in tt])
-            self.samples.append((aid, tt, Zs, None, len(self.pieces) - 1))
+            self.samples.append((aid, tt, Zs, len(self.pieces) - 1))
             self.ip = i1
 
     def event(self, context, t, kind, a_old, key_old, key_new, z, gv_old, gv_new, evlist):

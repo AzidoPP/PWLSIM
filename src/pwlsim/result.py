@@ -167,7 +167,7 @@ def canonical_basis(inputs, aid, memo):
         M, h, L, width, projection = inputs[aid][:5]
         d = _Dyn()
         d.h, d.L = h, L
-        d.E = inputs[aid][5] if len(inputs[aid]) > 5 else project_propagator(expm_e(M, h, levels=L), projection, 1.0)
+        d.E = inputs[aid][5] if len(inputs[aid]) > 5 else project_propagator(expm_e(M, h, levels=L), projection)
         d.start_powers(width)
         d.powers(width)
         if memo is not None:
@@ -438,7 +438,7 @@ class Result(object):
         c, c0 = self._coef(expr)
         ic = self.observations.constant_column
         ts, ys = [], []
-        for (aid, tt, Zs, Ic, ip) in self.samples_raw:
+        for (aid, tt, Zs, ip) in self.samples_raw:
             ts.append(tt)
             piece = self.pieces[ip]
             if hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']:
@@ -485,7 +485,7 @@ class Result(object):
             tot[k + 1] = tot[k] + (p.precise_expression(c, c0, ic, p._duration())
                                    if hasattr(p, '_precise_outputs') else p.lin(r))
         ts, ys = [], []
-        for (aid, tt, Zs, Ic, ip) in self.samples_raw:
+        for (aid, tt, Zs, ip) in self.samples_raw:
             r = c @ self._algs[aid].Y
             piece = self.pieces[ip]
             durations = tt - piece.ta
@@ -696,7 +696,7 @@ class Result(object):
         c, c0 = self._coef(expr)
         ic = self.observations.constant_column
         tt, yy, pp = [], [], []
-        for (aid, ts, Zs, Ic, ip) in self.samples_raw:
+        for (aid, ts, Zs, ip) in self.samples_raw:
             r = c @ self._algs[aid].Y
             tt.append(np.asarray(ts, dtype=float))
             sp_ = self.pieces[ip]
@@ -928,7 +928,7 @@ class Result(object):
                 fwd = fwd + np.where(on, np.maximum(q, 0.0), 0.0)
                 peak = ends.max(axis=0) if unrounded else np.maximum(a.Ydi @ p.za, a.Ydi @ p.zb)
                 Ij = np.maximum(Ij, np.where(onall, peak, 0.0))
-        for (aid, ts, Zs, Ic, ip) in self.samples_raw:
+        for (aid, ts, Zs, ip) in self.samples_raw:
             if isinstance(aid, tuple) and aid and aid[0] == 'sliding':
                 continue            # (the segment's on-state currents are in the pieces loop)
             a = self._algs[aid]
@@ -978,7 +978,7 @@ class Result(object):
                     out.update(i_negative=float(i[k]), i_diode=names[k[1]], i_t=float(ts[k[0]]))
                 out['worst'] = max(out['worst'], float(np.max(v / tv)), float(np.max(i / ti)))
 
-        for (aid, ts, Zs, Ic, ip) in self.samples_raw:
+        for (aid, ts, Zs, ip) in self.samples_raw:
             chk(aid, ts, Zs, sampled.get(ip))
         # start state of every piece (resolved configuration); the end state of a piece that ends
         # in a state event lies just after the crossing by construction and is not audited

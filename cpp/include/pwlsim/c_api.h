@@ -52,13 +52,6 @@ PWL_API int32_t pwl_test_expm_e(
     const double* M, int32_t N, int32_t n_top, double tau,
     int32_t levels, double* out_E_all);
 
-PWL_API int32_t pwl_test_psi1_taylor_top(
-    const double* M, int32_t N, int32_t n_top, double tau, double* out_psi1);
-
-PWL_API int32_t pwl_test_build_first_integrals_top(
-    const double* M, int32_t N, int32_t n_top, double h, int32_t levels,
-    double* out_psi1_all);
-
 PWL_API int32_t pwl_test_expm_e_complex(
     const double* M_re_im, int32_t N, double tau, double* out_E_re_im);
 
@@ -273,7 +266,7 @@ PWL_API int32_t pwl_test_lookup_config(
     int32_t* out_n_cons, double* out_cons_x, double* out_cons_u, double* out_cons_P,
     int32_t* out_n_ev, double* out_Cev,
     double* out_h, int32_t* out_L, double* out_rho,
-    double* out_E0_top, double* out_psi1_0_top);
+    double* out_E0_top);
 
 // The certified solve of a rejected factorization (precise_flow.hpp certified_solve) on the given matrix of
 // configuration key and right-hand sides (dim x m): out_ok 1 with the solution (dim x m) and rcond, else 0.
@@ -494,12 +487,11 @@ PWL_API int32_t pwl_result_piece_keys(
 
 PWL_API int32_t pwl_result_sample_meta(
     const PwlResultHandle* res,
-    int32_t* out_aid, int32_t* out_piece_idx,
-    int32_t* out_counts, int32_t* out_has_ic);
+    int32_t* out_aid, int32_t* out_piece_idx, int32_t* out_counts);
 
 PWL_API int32_t pwl_result_sample_grid(
     const PwlResultHandle* res,
-    double* out_t, double* out_Z, double* out_Ic_or_null);
+    double* out_t, double* out_Z);
 
 PWL_API int32_t pwl_result_events_data(
     PwlResultHandle* res,

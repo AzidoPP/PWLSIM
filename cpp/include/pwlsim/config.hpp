@@ -108,8 +108,7 @@ struct Dyn {
     mutable std::vector<Matrix> E_top;
     Matrix M_src;       // N x N state matrix, for the on-demand fine levels
     // map onto the configuration's constraint manifold: every table is that of the minimal coordinates
-    // (levels Pi Phi Pi - I, integrals projected at their base level; kernels.hpp project_top); invalid without
-    // constraints
+    // (levels Pi Phi Pi - I; kernels.hpp project_top); invalid without constraints
     ManifoldMap proj;
     mutable std::mutex fine_mtx;
     mutable std::atomic<bool> fine_ready{false};
@@ -131,24 +130,20 @@ struct Dyn {
 
     size_t static_nbytes = 0;
 
-    // chunk powers and first integrals, built on demand
+    // chunk powers, built on demand
     mutable std::mutex p_mtx;
     mutable std::shared_ptr<const PowerBlock> p_blk;
     mutable int32_t power_width = 0;
 
-    mutable std::mutex psi_mtx;
-    mutable std::shared_ptr<const std::vector<Matrix>> psi1_top;
-
     std::shared_ptr<const PowerBlock> get_powers(int32_t kc) const;
     int32_t get_power_width() const;
-    std::shared_ptr<const std::vector<Matrix>> get_first_integrals(const Matrix& M) const;
     int32_t chunk_limit(double h_base, int32_t chunk, int32_t chunk_max) const noexcept;
     int32_t bisection_levels(double tol_t) const noexcept;
     size_t resident_bytes() const;
 
     // Cache accounting: the propagation cache charges a Dyn its resident bytes when it is inserted; tables built later
-    // (chunk powers, fine levels, integral tables) add their bytes to the cache's growth counter `sink`
-    // while the Dyn is in the cache (ConfigurationCache::evict_dyn_locked collects them).
+    // (chunk powers, fine levels) add their bytes to the cache's growth counter `sink` while the Dyn is in the cache
+    // (ConfigurationCache::evict_dyn_locked collects them).
     mutable std::mutex sink_mtx;
     mutable std::shared_ptr<std::atomic<int64_t>> sink;
     void charge(int64_t delta) const {

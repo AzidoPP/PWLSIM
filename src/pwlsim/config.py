@@ -8,7 +8,7 @@ from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSI
 from .errors import SingularConfigError
 from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
 from .kernels import (
-    factorize_cached, first_integral_taylor, expm_e, manifold_projection, project_propagator,
+    factorize_cached, expm_e, manifold_projection, project_propagator,
 )
 
 
@@ -335,7 +335,7 @@ def subspace_residuals(balanced, W, Q1, T11):
     return left, right
 
 
-_DYN_ARRAYS = ('E', 'Erev', 'P', 'psi1')
+_DYN_ARRAYS = ('E', 'Erev', 'P')
 
 
 # =============================================================================================
@@ -348,11 +348,11 @@ class _Dyn(object):
     # relative error per base step of the propagated state in the arithmetic used; built_for: the settings it was built
     # under (ConfigurationCache.dyn_settings); P: the chunk powers built so far, rows 0 .. filled - 1 (powers); width: the
     # longest chunk of standard steps taken at once; charge(self, bytes): told by how much P grows (the cache's account)
-    __slots__ = ('h', 'L', 'E', 'P', 'filled', 'width', 'charge', 'psi1', 'normM', 'Erev', 'rho', 'precise', 'physical',
+    __slots__ = ('h', 'L', 'E', 'P', 'filled', 'width', 'charge', 'normM', 'Erev', 'rho', 'precise', 'physical',
                  'error', 'built_for', 'strides')
 
     def __init__(self):
-        self.precise = self.physical = self.psi1 = None
+        self.precise = self.physical = None
         self.strides = {}                   # {j: the grid of 2^j base steps} (ConfigurationCache.stride)
 
     def start_powers(self, width, charge=None):
@@ -521,7 +521,7 @@ class ConfigurationCache:
     def exponential_levels(self, M, h, levels, manifold=None):
         """expm_e(M, h, levels=levels) in the minimal coordinates of manifold (kernels.manifold_projection; None: of
         z): every level Pi Phi Pi - I."""
-        return project_propagator(expm_e(M, h, levels=levels), manifold, 1.0)
+        return project_propagator(expm_e(M, h, levels=levels), manifold)
 
     def propagate(self, algebraic):
         return self.dynamics(algebraic)
@@ -784,7 +784,7 @@ class ConfigurationCache:
         tables = self.exponential_levels(M, h, d.L, manifold)
         for j, level in enumerate(levels):
             tables[j, :n] = level[0]
-        tables[:len(levels)] = project_propagator(tables[:len(levels)], manifold, 1.0)
+        tables[:len(levels)] = project_propagator(tables[:len(levels)], manifold)
         flow = precise.PreciseFlow(net, a, rows, levels, h)
         flow.charge = functools.partial(self.charge_propagator, a, d)
         d.physical = flow
@@ -870,7 +870,7 @@ class ConfigurationCache:
                             if ok:
                                 table = d0.E[0]
                                 for _ in range(j):
-                                    table = project_propagator(2.0 * table + table @ table, a.manifold(), 1.0)
+                                    table = project_propagator(2.0 * table + table @ table, a.manifold())
                                 err = precise.structural_error(net, a, H, table, d0.L + j)
                                 ok = err <= EVENT_RELATIVE_TOLERANCE
                     tried[j] = (ok, err)
@@ -993,7 +993,7 @@ class ConfigurationCache:
         manifold = a.manifold()
         for level in range(j - 1, -1, -1):
             f = E[level + 1]
-            E[level] = project_propagator(2.0 * f + f @ f, manifold, 1.0)
+            E[level] = project_propagator(2.0 * f + f @ f, manifold)
         s.E = E
         s.Erev = E[:0:-1].copy()
         s.start_powers(self.propagation_parameters()[3], functools.partial(self.charge_propagator, a))
@@ -1009,17 +1009,6 @@ class ConfigurationCache:
             return chunk
         N = d.E.shape[1]
         return max(chunk, min(chunk_max, int(4e6 / (8.0 * N * N))))
-
-    def first_integrals(self, a, d):
-        if d.psi1 is None:
-            L = d.L
-            ps = np.empty_like(d.E)
-            ps[L] = project_propagator(first_integral_taylor(a.M, d.h * 2.0 ** (-L)), a.manifold())
-            for j in range(L - 1, -1, -1):
-                ps[j] = 2.0 * ps[j + 1] + d.E[j + 1] @ ps[j + 1]
-            d.psi1 = ps
-            self.account(a, d)
-        return d.psi1
 
     @staticmethod
     def bisection_levels(d, tol_t):

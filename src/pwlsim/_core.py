@@ -536,9 +536,9 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_piece_states.restype = ctypes.c_int32
     lib.pwl_result_piece_keys.argtypes = [c_voidp, c_i32p]
     lib.pwl_result_piece_keys.restype = ctypes.c_int32
-    lib.pwl_result_sample_meta.argtypes = [c_voidp, c_i32p, c_i32p, c_i32p, c_i32p]
+    lib.pwl_result_sample_meta.argtypes = [c_voidp, c_i32p, c_i32p, c_i32p]
     lib.pwl_result_sample_meta.restype = ctypes.c_int32
-    lib.pwl_result_sample_grid.argtypes = [c_voidp, c_dptr, c_dptr, c_dptr]
+    lib.pwl_result_sample_grid.argtypes = [c_voidp, c_dptr, c_dptr]
     lib.pwl_result_sample_grid.restype = ctypes.c_int32
     lib.pwl_result_events_data.argtypes = [
         c_voidp, c_dptr, c_i32p, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_charpp,

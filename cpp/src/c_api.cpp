@@ -228,32 +228,6 @@ int32_t pwl_test_expm_e(
     });
 }
 
-int32_t pwl_test_psi1_taylor_top(
-    const double* M, int32_t N, int32_t n_top, double tau, double* out_psi1) {
-    return wrap_call([&]() -> int32_t {
-        auto mat = mat_from_raw(M, N, N);
-        auto psi1 = pwlsim::psi1_taylor_top(mat, n_top, tau);
-        copy_mat_to_raw(psi1, out_psi1);
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_test_build_first_integrals_top(
-    const double* M, int32_t N, int32_t n_top, double h, int32_t levels,
-    double* out_psi1_all) {
-    return wrap_call([&]() -> int32_t {
-        auto mat = mat_from_raw(M, N, N);
-        auto E_top = pwlsim::expm_e_top(mat, n_top, h, levels);
-        auto psi_top = pwlsim::build_first_integrals_top(mat, n_top, h, E_top);
-        size_t block_elems = static_cast<size_t>(n_top) * static_cast<size_t>(N);
-        for (size_t j = 0; j < psi_top.size(); ++j) {
-            std::memcpy(out_psi1_all + j * block_elems,
-                        psi_top[j].ptr(), block_elems * sizeof(double));
-        }
-        return PWL_STATUS_OK;
-    });
-}
-
 int32_t pwl_test_expm_e_complex(
     const double* M_re_im, int32_t N, double tau, double* out_E_re_im) {
     return wrap_call([&]() -> int32_t {
@@ -1231,7 +1205,7 @@ int32_t pwl_test_lookup_config(
     int32_t* out_n_cons, double* out_cons_x, double* out_cons_u, double* out_cons_P,
     int32_t* out_n_ev, double* out_Cev,
     double* out_h, int32_t* out_L, double* out_rho,
-    double* out_E0_top, double* out_psi1_0_top) {
+    double* out_E0_top) {
     return wrap_eng(eng, [&]() -> int32_t {
         pwlsim::ConfigKey ck;
         if (key && key_len > 0) ck.vals.assign(key, key + key_len);
@@ -1255,10 +1229,6 @@ int32_t pwl_test_lookup_config(
         if (out_L) *out_L = dyn->L;
         if (out_rho) *out_rho = dyn->rho;
         if (out_E0_top) copy_mat_to_raw(dyn->E_top[0], out_E0_top);
-        if (out_psi1_0_top) {
-            auto psis = dyn->get_first_integrals(alg->M);
-            copy_mat_to_raw((*psis)[0], out_psi1_0_top);
-        }
         return PWL_STATUS_OK;
     });
 }
@@ -2043,8 +2013,7 @@ int32_t pwl_result_piece_keys(
 
 int32_t pwl_result_sample_meta(
     const PwlResultHandle* res,
-    int32_t* out_aid, int32_t* out_piece_idx,
-    int32_t* out_counts, int32_t* out_has_ic) {
+    int32_t* out_aid, int32_t* out_piece_idx, int32_t* out_counts) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
     return wrap_res(res, [&]() -> int32_t {
         const auto& r = *res->res;
@@ -2053,7 +2022,6 @@ int32_t pwl_result_sample_meta(
             if (out_aid) out_aid[i] = blk.aid;
             if (out_piece_idx) out_piece_idx[i] = blk.piece_idx;
             if (out_counts) out_counts[i] = static_cast<int32_t>(blk.t.size());
-            if (out_has_ic) out_has_ic[i] = blk.Ic.rows > 0 ? 1 : 0;
         }
         return PWL_STATUS_OK;
     });
@@ -2061,7 +2029,7 @@ int32_t pwl_result_sample_meta(
 
 int32_t pwl_result_sample_grid(
     const PwlResultHandle* res,
-    double* out_t, double* out_Z, double* out_Ic_or_null) {
+    double* out_t, double* out_Z) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
     return wrap_res(res, [&]() -> int32_t {
         const auto& r = *res->res;
@@ -2073,10 +2041,6 @@ int32_t pwl_result_sample_grid(
             if (out_t) std::memcpy(out_t + off, blk.t.data(), ns * sizeof(double));
             if (out_Z) std::memcpy(out_Z + off * static_cast<size_t>(N), blk.Z.ptr(),
                                    ns * static_cast<size_t>(N) * sizeof(double));
-            if (out_Ic_or_null && blk.Ic.rows == static_cast<int32_t>(ns) && blk.Ic.cols == N) {
-                std::memcpy(out_Ic_or_null + off * static_cast<size_t>(N), blk.Ic.ptr(),
-                            ns * static_cast<size_t>(N) * sizeof(double));
-            }
             off += ns;
         }
         return PWL_STATUS_OK;

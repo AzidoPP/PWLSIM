@@ -10,45 +10,33 @@
 namespace pwlsim {
 
 // ============================================================================
-// Compact Matrix Exponentials (E = exp(M*tau) - I) & Integrals
+// Compact Matrix Exponentials (E = exp(M*tau) - I)
 // ============================================================================
 
 struct ManifoldMap;
-// The top rows (n_top x N) of E[j] = exp(M tau 2^-j) - I, j = 0 .. max(s, levels), of a matrix whose rows n_top .. N-1 are
-// zero (s: the squarings the norm of M tau needs); levels 0: E[0] alone.  With levels > 0 the chain is doubled from its Taylor level down to level `lowest` only; the entries below it are empty (the levels it holds are those of
-// the full chain).  With a manifold map every level returned is that of the configuration's minimal coordinates,
-// Pi Phi Pi - I (project_top, beta 0, gamma 1, applied to each level of the chain).
-std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels = 0,
-                               double theta = TAYLOR_NORM_LIMIT, int32_t lowest = 0, const ManifoldMap* map = nullptr);
+// The top rows (n_top x N) of E[j] = exp(M tau 2^-j) - I, j = 0 .. max(s, levels), of a matrix whose rows n_top .. N-1
+// are zero (s: the squarings the norm of M tau needs); levels 0: E[0] alone.  With levels > 0 the chain is doubled from
+// its Taylor level down to level `lowest` only; the entries below it are empty (the levels it holds are those of the
+// full chain).  With a manifold map every level returned is that of the configuration's minimal coordinates,
+// Pi Phi Pi - I (project_top applied to each level of the chain).
+std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels = 0, int32_t lowest = 0,
+                               const ManifoldMap* map = nullptr);
 
 // Complex matrix exponential E = exp(M * tau) - I (levels == 0 only, used by Fourier E-form)
-CMatrix expm_e_complex(const CMatrix& M, double tau, double theta = TAYLOR_NORM_LIMIT);
-
-// Exact integral Taylor basis on compact top rows (n_top x N):
-// psi1(tau) = int_0^tau exp(M s) ds  (bottom N - n_top rows are [0, tau * I])
-Matrix psi1_taylor_top(const Matrix& M, int32_t n_top, double tau, double tol = 1e-19);
+CMatrix expm_e_complex(const CMatrix& M, double tau);
 
 // Map of a configuration's minimal coordinates written in z = [x; u]: Pi = I - Z K, Z = [P; 0], K = [C' c']
-// (k x N), K Z = I.  project_top replaces the top rows X (n_top x N) of an augmented propagator table whose bottom
-// rows are [0, beta I] by the top rows of Pi X Pi - gamma Z K:
-//   levels E (beta 0, gamma 1) -> Pi E Pi - Z K = G - I with G = Pi Phi Pi; first integrals psi1 (beta tau, gamma 0).
+// (k x N), K Z = I.  project_top replaces the top rows E (n_top x N) of an augmented propagator table Phi - I, whose
+// bottom rows are zero, by the top rows of Pi E Pi - Z K = G - I with G = Pi Phi Pi.
 // The configuration's flow keeps K z constant, so the propagator of the redundant z carries the constraint residual
-// with multiplier 1 (rounding accumulates in it); G maps onto the manifold (multiplier 0), and the doubling / power /
-// integral recurrences of the tables are unchanged (python: kernels.project_propagator).
+// with multiplier 1 (rounding accumulates in it); G maps onto the manifold (multiplier 0), and the doubling and power
+// recurrences of the tables are unchanged (python: kernels.project_propagator).
 struct ManifoldMap {
     bool valid = false;
     Matrix K;   // k x N
     Matrix P;   // n x k
 };
-void project_top(Matrix& X, const ManifoldMap& map, int32_t n_top, double beta, double gamma);
-
-// Build all first_integrals levels psi1_top[0..L] (each n_top x N) from E_top[0..L]; with a manifold map, the base
-// level is projected (project_top, beta = tau_L) so that the table is that of the minimal coordinates
-std::vector<Matrix> build_first_integrals_top(const Matrix& M, int32_t n_top, double h,
-                                              const std::vector<Matrix>& E_top,
-                                              const ManifoldMap* map = nullptr);
-// The first integral over 2 tau from the level of step tau: 2 psi + E_xx psi + tau E_xu (top rows)
-Matrix first_integral_doubled(const Matrix& E_half, const Matrix& psi_half, int32_t n_top, double tau_half);
+void project_top(Matrix& E, const ManifoldMap& map, int32_t n_top);
 
 // Binary digits of frac in [0, 1): levels j in 1..L
 std::vector<int32_t> dyadic_bits(double frac, int32_t L);

@@ -389,9 +389,6 @@ class Simulator:
     def _chunk_limit(self, d):
         return self._cache.chunk_limit(d, self.h_base, self.chunk, self.chunk_max)
 
-    def _psi1(self, a, d):
-        return self._cache.first_integrals(a, d)
-
     def _Lb(self, d):
         return self._cache.bisection_levels(d, self.tol_t)
 
@@ -589,8 +586,7 @@ class Simulator:
     def recording_context(self):
         circuit = RecordedCircuit(self.net, self.timing.period, self.ckt.elements, self._cache.retain(),
                                   self._cache.propagate, self.compiled.observations, self.compiled.event_ports)
-        return RecorderInputs(circuit, self._alg, self._psi1, self._ev_elname,
-                              self.recorded_audit_settings, self.options)
+        return RecorderInputs(circuit, self._alg, self._ev_elname, self.recorded_audit_settings, self.options)
 
     def recorded_audit_settings(self):
         return self.scales.viq, self.options.near_ideal

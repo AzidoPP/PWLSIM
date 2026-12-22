@@ -118,31 +118,7 @@ def main():
             assert rel < 1e-13, f"expm_e mismatch N={N} lvl={j}: rel={rel}"
     print("[PASS] expm_e_top + multi-level dyadic")
 
-    # 2. psi1_taylor_top & build_first_integrals_top
-    M = np.zeros((9, 9), dtype=np.float64)
-    M[:6, :] = rng.standard_normal((6, 9)) * 0.4
-    tau = 0.25
-    psi1 = np.empty((6, 9), dtype=np.float64)
-    _assert_ok(lib, lib.pwl_test_psi1_taylor_top(_dptr(M)[0], 9, 6, tau, _dptr(psi1)[0]))
-    # Compare via block matrix expm integral identity: exp([[M, I],[0,0]]*tau) upper right = psi1
-    aug = np.zeros((18, 18), dtype=np.float64)
-    aug[:9, :9] = M
-    aug[:9, 9:] = np.eye(9)
-    psi1_ref = la.expm(aug * tau)[:6, 9:]
-    rel_psi1 = la.norm(psi1 - psi1_ref) / max(1.0, la.norm(psi1_ref))
-    assert rel_psi1 < 1e-13, f"psi1_taylor_top rel={rel_psi1}"
-
-    levels = 6
-    psi_all = np.empty((levels + 1, 6, 9), dtype=np.float64)
-    _assert_ok(lib, lib.pwl_test_build_first_integrals_top(_dptr(M)[0], 9, 6, tau, levels, _dptr(psi_all)[0]))
-    for j in range(levels + 1):
-        tj = tau * (2.0 ** -j)
-        ref_j = la.expm(aug * tj)[:6, 9:]
-        rel_j = la.norm(psi_all[j] - ref_j) / max(1.0, la.norm(ref_j))
-        assert rel_j < 1e-13, f"first_integrals lvl={j} rel={rel_j}"
-    print("[PASS] psi1_taylor_top + build_first_integrals_top")
-
-    # 3. expm_e_complex
+    # 2. expm_e_complex
     Mc = rng.standard_normal((8, 8)) + 1j * rng.standard_normal((8, 8))
     Mc_inter = np.empty(8 * 8 * 2, dtype=np.float64)
     Mc_inter[0::2] = Mc.real.ravel()
@@ -154,7 +130,7 @@ def main():
     assert la.norm(Ec - Ec_ref) / la.norm(Ec_ref) < 1e-13
     print("[PASS] expm_e_complex")
 
-    # 4. balanced_flow, increment_flow, increment_moments & __float128 refined_increment_mean
+    # 3. balanced_flow, increment_flow, increment_moments & __float128 refined_increment_mean
     # Stiff circuit generator spanning 1e10 eigenvalue ratio + constant forcing
     M_stiff = np.array([
         [-1e10,  1e3, 0.0, 1e10, 0.0],
@@ -205,7 +181,7 @@ def main():
     assert rel_q < 1e-14, f"refined_increment_mean rel={rel_q}"
     print(f"[PASS] refined_increment_mean (__float128 vs Decimal rel={rel_q:.2e}, ~{t_py_200/t_cpp_200:.0f}x faster)")
 
-    # 5. Linear algebra wrappers: LU, null spaces, pivots_tiesafe, qr_pivoted, eigvals, sym_eigh, balance, lstsq, zlu
+    # 4. Linear algebra wrappers: LU, null spaces, pivots_tiesafe, qr_pivoted, eigvals, sym_eigh, balance, lstsq, zlu
     G = rng.standard_normal((12, 12)) + 5.0 * np.diag(np.geomspace(1e-5, 1e5, 12))
     rhs = rng.standard_normal((12, 3))
     X = np.empty((12, 3), dtype=np.float64)

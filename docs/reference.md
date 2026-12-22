@@ -321,10 +321,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   (`Dyn::stride`, `ConfigurationCache.stride`).  Recorded runs (results, transients) step on the same grids: an
   interval whose base part continues on the coarse grid is one piece (`Recorder::on_piece`, `record._Rec.piece`,
   continued), whose moments and state queries are those of the base propagator from the piece's start; its uniform
-  samples are read from the grid states of the part they fall into and that grid's levels (the coarse grid's first
-  integrals doubled from the base ones, `first_integral_doubled`), their integrals from the piece's start (the earlier
-  part's integral from its grid states, or by binary powers of its step tables where it holds no samples).  Only
-  configurations stepped in binary64 take it.
+  samples are read from the grid states of the part they fall into and that grid's levels.  Only configurations
+  stepped in binary64 take it.
 - `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used (per step
   of the coarse grid where an interval takes one), the largest over the configurations propagated, at least eps (the
   rounding of a binary64 state): eps + eps |M|_1 h or

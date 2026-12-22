@@ -18,24 +18,16 @@
 
 namespace pwlsim {
 
-// Whole steps of a step table by binary powers: z <- Phi^dk z and, from the step's first integral, I += int z dt over
-// them (top rows; the input rows of I grow by dk h u).  The tables of each distinct dk are built once per owner.
+// Whole steps of a step table by binary powers, z <- Phi^dk z.  The table of each distinct dk is built once per owner.
 class StepPowers {
 public:
-    StepPowers(int32_t n, int32_t N, double h, const Matrix& E0_top, const Matrix& psi0_top);
-    void advance(int64_t dk, double* z, double* I);
+    explicit StepPowers(const Matrix& E0_top) : E0_(E0_top) {}
+    void advance(int64_t dk, double* z);
 
 private:
-    struct Entry {
-        int64_t dk = 0;
-        Matrix E, P;
-    };
-    const Entry& get(int64_t dk);
-    int32_t n_, N_;
-    double h_;
-    const Matrix* E0_;
-    const Matrix* psi0_;
-    std::vector<Entry> cache_;
+    const Matrix& get(int64_t dk);
+    const Matrix& E0_;
+    std::vector<std::pair<int64_t, Matrix>> powers_;
 };
 
 class FactoredPiece {
@@ -219,7 +211,6 @@ struct SampleBlock {
     int32_t piece_idx = -1;
     std::vector<double> t;   // ns
     Matrix Z;                // ns x N
-    Matrix Ic;               // ns x N (integral from piece start to t[i]); empty for a sliding segment
 };
 
 struct EventChange {
@@ -316,20 +307,6 @@ private:
         double piece = 0.0;     // the share of the current piece
     };
     std::map<int32_t, IrrTrack> irr_;
-    // the part of the current piece recorded last (the start of its continuation on a coarser grid): the integral of
-    // the state from the piece's start to the part's start, the part's start state, whole steps and dyadic path on d,
-    // and from its grid states their sum over the whole steps and the state after them (empty without the grid)
-    struct PartStart {
-        std::shared_ptr<const Dyn> d;
-        std::vector<double> offset, z_a, grid_sum, grid_end;
-        int64_t K = 0;
-        std::vector<int32_t> path;
-        void reset(const std::shared_ptr<const Dyn>& d_, std::vector<double>&& offset_, const double* z, int32_t N,
-                   int64_t K_, const std::vector<int32_t>& path_);
-        // the integral of the state from the piece's start to the part's end
-        std::vector<double> integral(const Matrix& M, int32_t n, int32_t N) const;
-    };
-    PartStart part_;
 };
 
 } // namespace pwlsim
