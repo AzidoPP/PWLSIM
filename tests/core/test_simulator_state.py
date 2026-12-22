@@ -1,6 +1,8 @@
 """What a Simulator keeps between calls, on both backends: nothing derived from an earlier setting is used after the
-setting changes, a simulator that has run is picklable, a start gate mapping is accepted wherever a start gate vector is,
+setting changes, a simulator that has run is picklable, its copies keep the build values of a sweep and the settings of
+the simulator they come from, a start gate mapping is accepted wherever a start gate vector is,
 and every recorded piece names its configuration."""
+import copy
 import math
 import pickle
 import warnings
@@ -79,6 +81,58 @@ def test_pickle_after_a_run():
         print('[PASS] %s: a simulator pickled after a run gives the same run' % backend)
 
 
+COPIES = {'pickle': lambda sim: pickle.loads(pickle.dumps(sim)), 'deepcopy': copy.deepcopy, 'copy': copy.copy}
+
+
+def divider(backend):
+    c = P.Circuit()
+    c.V('v', 'a', 0, 1.0)
+    c.R('R1', 'a', 'b', 100.0)
+    c.R('R2', 'b', 0, 100.0)
+    c.C('c', 'b', 0, 1e-9)
+    return P.Simulator(c, 1e-6, backend=backend, precision='required')
+
+
+def test_copy_after_a_sweep_point():
+    """a sweep point is absolute: after a point with R2 = 300 Ohm, the empty point on a copy of the simulator gives the
+    divider as built, 1/2, not the 3/4 of the point before"""
+    def mean(sim, point):
+        with P.SweepPool(lambda: sim, workers=1, measure=lambda res, _: res.avg('c.v')) as pool:
+            return pool.map([point])[0]
+    for backend in BACKENDS:
+        for name, copied in COPIES.items():
+            sim = divider(backend)
+            assert_agree(mean(sim, {'R2': 300.0}), 0.75, '%s: swept divider' % backend)
+            assert_agree(mean(copied(sim), {}), 0.5, '%s, %s: divider as built' % (backend, name))
+            assert_agree(mean(sim, {}), 0.5, '%s, %s: the simulator itself' % (backend, name))
+    print('[PASS] pickle, deepcopy and copy keep the build values of a sweep, both backends')
+
+
+def test_settings_after_a_copy():
+    """a setting assigned after a copy applies to the simulator it is assigned to and to no other"""
+    for name, copied in COPIES.items():
+        sim = ringing_buck('python', 'fast')
+        other = copied(sim)
+        sim.precision = 'full'
+        for owner, precision in ((sim, 'full'), (other, 'fast')):
+            assert owner.precision == owner.options.arithmetic_setting() == precision, (name, precision)
+    print('[PASS] a setting assigned after a copy takes effect on its own simulator')
+
+
+def test_circuit_edit_after_a_copy():
+    """copy.copy shares the circuit: an edit reaches both simulators; deepcopy and pickle have a circuit of their own"""
+    for backend in BACKENDS:
+        for name, copied in COPIES.items():
+            sim = divider(backend)
+            assert_agree(sim.steady_state().avg('c.v'), 0.5, '%s: divider as built' % backend)
+            other = copied(sim)
+            assert (other.ckt is sim.ckt) == (name == 'copy'), name
+            sim.ckt.set('R2', 300.0)
+            for owner, value in ((other, 0.75 if name == 'copy' else 0.5), (sim, 0.75)):
+                assert_agree(owner.steady_state().avg('c.v'), value, '%s, %s: after the edit' % (backend, name))
+    print('[PASS] an edit of the circuit reaches the simulators that share it, both backends')
+
+
 def test_start_gates():
     for backend in BACKENDS:
         sim = ringing_buck(backend, 'required')
@@ -104,5 +158,8 @@ def test_sliding_piece_key():
 if __name__ == '__main__':
     test_settings_change()
     test_pickle_after_a_run()
+    test_copy_after_a_sweep_point()
+    test_settings_after_a_copy()
+    test_circuit_edit_after_a_copy()
     test_start_gates()
     test_sliding_piece_key()

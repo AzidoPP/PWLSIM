@@ -1,5 +1,7 @@
 import contextlib
+import copy
 from functools import partial
+import inspect
 import os
 
 import numpy as np
@@ -54,7 +56,7 @@ def owned_field(group, name):
                     lambda sim: delattr(getattr(sim, group), name))
 
 
-def _unpickled(cls, layout=None):
+def _unpickled(cls, layout):
     """the Simulator that a pickle fills with its state, refused before any of the state is built when the pickle was
     written with another object layout"""
     if layout != PICKLE_LAYOUT:
@@ -148,8 +150,16 @@ class Simulator:
     refine_samples = True
 
     def __new__(cls, *args, **kw):
-        # without arguments: a pickle that states no layout
-        return _unpickled(cls) if cls is Simulator and not args and not kw else super().__new__(cls)
+        if not args and not kw:
+            # a pickle that states no object layout calls this without arguments, before any of its state is built
+            _, *parameters = inspect.signature(cls.__init__).parameters.values()
+            missing = [p.name for p in parameters
+                       if p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+            if missing:
+                raise InputError('%s: missing %s (a pickle that states no object layout, which this pwlsim does not '
+                                 'read, ends here too: build the simulator, and solve its results, again)'
+                                 % (cls.__name__, ' and '.join(missing)))
+        return super().__new__(cls)
 
     def __init__(self, ckt, T, gates=None, steps=200, h=None, n_osc=12, chunk=64, levels=50,
                  scan=True, tol_event=None, reduce=True, hump=True, cache_mb=None, alg_mb=None,
@@ -308,10 +318,13 @@ class Simulator:
         vars(self).update(fields)
         for name, value in owners.items():
             setattr(self, name, value)
-        self.sweep_state = self._cpp_engine = None
         self.options.overrides = vars(self)
         self._bind_output_layout()
         self._bind_propagation_cache()
+
+    def __copy__(self):
+        """another simulator of the same circuit, with settings and caches of its own"""
+        return copy.deepcopy(self, {id(shared): shared for shared in (self.ckt, *self.ckt.elements)})
 
     def configuration_count(self):
         if self._use_cpp() and self._cpp_engine is not None:

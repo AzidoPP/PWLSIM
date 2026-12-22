@@ -115,8 +115,10 @@ with neither the construction raises `InputError` that names the three settings.
 simulator (`pwlx.netlist.simulator` / `simulate` / `run`, the `pwlx.analysis` functions, the `pwlx.analytic` builders, `simplis_bridge.export`
 / `cross_check` / `step_compare`) take the same `precision=` and forward it; a simulator built from another one (further DC branches), a
 copy and a pickle keep the setting of the one they come from (a pickle of a simulator or result is read by a version
-with the same object layout, else refused with `InputError`). `sim.precision = ...` changes it later (a value outside the settings is
-refused when used).
+with the same object layout, else refused with `InputError`; a pickle of a subclass whose constructor requires no
+argument, written without a stated layout, fails with another error). `copy.copy(sim)` is another simulator of the
+same circuit: an edit of the circuit reaches both, settings and caches are its own.
+`sim.precision = ...` changes it later (a value outside the settings is refused when used).
 
 | Value | Behaviour | Use |
 |---|---|---|

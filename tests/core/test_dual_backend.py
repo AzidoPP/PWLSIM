@@ -172,13 +172,25 @@ def test_pickle_roundtrip():
     assert_same_outcome(res, res_p, 'pickled result')
     # a pickle that states another object layout, or none, is refused by name before its state is built
     build, (cls, layout), _ = sim.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
-    for attempt in (lambda: build(cls, layout + 1), lambda: cls.__new__(cls)):
+
+    class Scaled(P.Simulator):
+        def __init__(self, circuit, period, *, scale):
+            super().__init__(circuit, scale * period)
+
+    class Fixed(P.Simulator):
+        def __init__(self):
+            super().__init__(ckt, T, gates, backend='cpp')
+
+    for attempt, named in ((lambda: build(cls, layout + 1), 'layout'), (lambda: cls.__new__(cls), 'layout'),
+                           (P.Simulator, 'missing ckt and T'),
+                           (lambda: Scaled.__new__(Scaled), 'missing circuit and period and scale')):
         try:
             attempt()
         except P.InputError as err:
-            assert 'layout' in str(err), err
+            assert 'layout' in str(err) and named in str(err), err
         else:
             raise AssertionError('a pickle of another layout was accepted')
+    assert Fixed().T == T, 'a subclass that needs no arguments'
     print('[PASS] Pickle roundtrip for C++ Simulator & CppResult')
 
 
