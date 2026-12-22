@@ -7,7 +7,10 @@
 // lam = L z, the linear flow M_S = M_0 + D L, propagated by the matrix exponential.  Otherwise the field is integrated
 // numerically (embedded Runge-Kutta 5(4) of Dormand and Prince with error control, relative tolerance SLIDING_RTOL,
 // absolute SLIDING_RTOL x the state scale; dense output by its continuous extension) and the segment is marked
-// numerically integrated.
+// numerically integrated.  Its exits lam_i = 0 and lam_i = 1 are read from the pole-free forms N_i / d_0 and
+// (d - N_i) / d_0 of the shares lam_i = N_i / d (Cramer, d = det C D(z), d_0 = d at the entry), at SLIDING_STEP_SAMPLES
+// points of every step; for the part of a step past an exit the field continues with the shares held
+// SLIDING_SHARE_MARGIN outside [0, 1].
 #include "pwlsim/types.hpp"
 #include <functional>
 #include <string>
@@ -17,6 +20,8 @@ namespace pwlsim {
 
 constexpr double SLIDING_RTOL = 1e-12;
 constexpr int32_t SLIDING_SAMPLES = 64;
+constexpr int32_t SLIDING_STEP_SAMPLES = 8;
+constexpr double SLIDING_SHARE_MARGIN = 1.0;
 constexpr double SLIDING_ROOT_RTOL = 1e-15;
 constexpr double SLIDING_ADDITIVE_RTOL = 1e-11;
 constexpr double SLIDING_GAIN_RCOND = 1e-12;
@@ -39,10 +44,11 @@ struct SlidingMode {
               const std::vector<double>& scale_, std::string& reason);
     void lam(const double* z, double* out) const;                 // k shares
     void weights(const double* z, double* out) const;             // 2^k shares
-    void field(const double* z, double* out) const;
+    void cramer(const double* z, double* N_, double& d) const;    // lam_i = N_i / d
+    // the field with the shares held outside [0, 1] (python: SlidingMode.continued) and, when J is given, its derivative
+    void continued(const double* z, double d0, double* f, Matrix* J) const;
     void gains(const double* z, double* out) const;               // c_i D_i z
     bool attractive(const double* z) const;
-    void jacobian(const double* z, Matrix& J) const;
     void project(std::vector<double>& z) const;
     Matrix directions(const double* z) const;
     Matrix saltation(const std::vector<double>& z) const;

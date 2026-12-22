@@ -799,6 +799,17 @@ def sliding_not_affine(P):
     sim.period_map(r.x1)
 
 
+@case('sliding/exit_at_pole')
+def sliding_exit_at_pole(P):
+    """a node held on a triangle by a switch, left shortly before the voltage across the switch vanishes"""
+    from tests.core import test_sliding as SL
+    for vin in (3.0, 5.0):
+        sim = SL.clamp(None, vin, lambda c: c.Limiter('lim', 'v(out)', 0, 1))
+        r = sim.transient(1.4e-3, nsamp=4)
+        sim.period_map(r.x1)
+        sim.steady_state(nsamp=8)
+
+
 @case('sliding/moving_load')
 def sliding_load(P):
     """segments across the corners of a PWL load and under a sine load"""

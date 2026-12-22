@@ -30,7 +30,14 @@ The motion is sliding where every lam_i lies in [0, 1] and every surface is attr
 up, B_i down, with the other surfaces' shares held).
 
 Exits: lam_i = 0 or lam_i = 1 for some surface (it stops being attractive on one side), a guard of a configuration
-other than the sliding ones, or the end of the interval (a scheduled instant)."""
+other than the sliding ones, or the end of the interval (a scheduled instant).
+
+Where the switching difference depends on the state, lam_i = N_i / d with d = det C D(z) and N_i the same determinant
+with column i replaced by -C M_0 z (Cramer): a quotient with a pole where d = 0 (e.g. where the voltage across the
+chattering switch vanishes), which can lie shortly after the exit and beyond which the quotient has the other sign.
+The exits are therefore read from N_i / d_0 and (d - N_i) / d_0, d_0 = d at the entry: polynomials of z, positive
+exactly where 0 < lam_i < 1 and d keeps its sign.  They are read at SLIDING_STEP_SAMPLES points of every integration
+step.  For the part of a step beyond the exit the field continues with lam_i held SLIDING_SHARE_MARGIN outside [0, 1]."""
 import math
 import numpy as np
 from scipy.linalg import expm
@@ -38,7 +45,9 @@ from scipy.linalg import expm
 from .errors import ChatteringError
 
 SLIDING_RTOL = 1e-12        # relative tolerance of the numerically integrated (non-affine) sliding segments
-SLIDING_SAMPLES = 64        # sub-intervals per segment for the root bracketing of the exit guards
+SLIDING_SAMPLES = 64        # sub-intervals per affine segment for the root bracketing of the exit functions
+SLIDING_STEP_SAMPLES = 8    # ... and per integration step of a numerically integrated segment
+SLIDING_SHARE_MARGIN = 1.0  # a share is continued to this distance outside [0, 1] in the trial steps past an exit
 SLIDING_ROOT_RTOL = 1e-15   # exit time located to this fraction of the segment (bisection on the exact flow)
 SLIDING_ADDITIVE_RTOL = 1e-11   # switchings act additively: residual of M_b - M_0 - sum D_i within this of the terms
 SLIDING_GAIN_RCOND = 1e-12      # C D regular: reciprocal condition number above this
@@ -57,7 +66,7 @@ class SlidingMode(object):
         row i up); z: the state at the entry (its constant coordinates -- rows of every matrix zero: the constant
         input and the DC sources -- fix the source terms of the affine case); scale: state scale vector (absolute
         tolerance of the numerical case).  Raises SlidingCoupled when the switchings do not act additively or
-        C D is singular (no unique motion), ValueError when a surface's two sides move it alike."""
+        C D is singular at z (no unique motion), ValueError when a surface's two sides move it alike there."""
         self.C = np.atleast_2d(np.asarray(C, float))
         self.k = k = self.C.shape[0]
         self.Ms = [np.asarray(M, float) for M in Ms]
@@ -86,10 +95,10 @@ class SlidingMode(object):
         self.affine = not any(np.any(d[:, ~const]) for d in self.dM)
         self.CM0 = self.C @ M0
         self.CdM = [self.C @ d for d in self.dM]
+        D = self._Dz(z)
+        G = self.C @ D
+        self._check_gain(G)
         if self.affine:
-            D = np.column_stack([d[:, const] @ z[const] for d in self.dM])
-            G = self.C @ D
-            self._check_gain(G)
             self.D = D
             self.L = -np.linalg.solve(G, self.CM0)
             self.MS = M0 + D @ self.L
@@ -157,15 +166,37 @@ class SlidingMode(object):
         D = self.D if self.affine else self._Dz(z)
         return np.eye(len(z)) - D @ self._solve(self.C @ D, self.C)
 
-    def jacobian(self, z):
-        """d field / d z (the variational matrix of the numerical case)"""
-        if self.affine:
-            return self.MS
-        lm = self.lam(z)
+    def _cramer(self, z):
+        """(N, d) with lam_i = N_i / d (see the module)"""
+        G, h = self.C @ self._Dz(z), -(self.CM0 @ z)
+        if self.k == 1:
+            return h, float(G[0, 0])
+        N = np.empty(self.k)
+        for i in range(self.k):
+            column = G.copy()
+            column[:, i] = h
+            N[i] = np.linalg.det(column)
+        return N, float(np.linalg.det(G))
+
+    def continued(self, z, d0, variation=False):
+        """the field at z with every share held SLIDING_SHARE_MARGIN outside [0, 1] where it lies farther out (d0: the
+        determinant d at the entry), finite for every z, and with `variation` its derivative d field / d z, else None"""
+        N, d = self._cramer(z)
+        N, d, m = N / d0, d / d0, SLIDING_SHARE_MARGIN
+        high = N >= (1.0 + m) * d
+        low = ~high & (N <= -m * d)
+        inside = ~(high | low)                          # d > 0 there
+        lm = np.where(high, 1.0 + m, -m)
+        lm[inside] = N[inside] / d
         Dz = self._Dz(z)
-        G = self.C @ Dz
-        dl = -self._solve(G, self.CM0 + sum(lm[i] * self.CdM[i] for i in range(self.k)))
-        return self.M0 + sum(lm[i] * self.dM[i] for i in range(self.k)) + Dz @ dl
+        f = self.M0 @ z + Dz @ lm
+        if not variation:
+            return f, None
+        J = self.M0 + sum(lm[i] * self.dM[i] for i in range(self.k))
+        if inside.any():
+            dl = -self._solve(self.C @ Dz, self.CM0 + sum(lm[i] * self.CdM[i] for i in range(self.k)))
+            J = J + Dz[:, inside] @ dl[inside]
+        return f, J
 
     # ---------------------------------------------------------------- propagation
     def propagate(self, z0, tau_max, exits=None, Jz=None):
@@ -187,105 +218,79 @@ class SlidingMode(object):
             return ('lam1', j - k)
         return ('guard', int(exits[2][j - 2 * k]))
 
-    def _exit_functions(self, exits):
+    def _exit_functions(self, exits, z0):
+        """values(z): k functions positive while lam_i > 0, k positive while lam_i < 1, then the guards' E z + offset"""
         E, off = (None, None) if exits is None or not len(exits[1]) else (np.asarray(exits[0], float),
                                                                           np.asarray(exits[1], float))
+        d0 = 1.0 if self.affine else self._cramer(z0)[1]
 
         def values(z):
-            lm = self.lam(z)
-            out = [lm, 1.0 - lm]
+            N, d = (self.lam(z), 1.0) if self.affine else self._cramer(z)
+            out = [N / d0, (d - N) / d0]
             if E is not None:
                 out.append(E @ z + off)
             return np.concatenate(out)
         return values
 
-    def _locate(self, flow, values, tau_max):
-        """first tau in (0, tau_max] where a value turns negative (bracketing on SLIDING_SAMPLES sub-intervals, then
-        bisection to SLIDING_ROOT_RTOL of the segment), or None; a value that starts negative and is meant to exit when
-        it turns positive is handled by the caller's sign"""
-        v0 = values(flow(0.0))
-        live = v0 >= 0.0
-        ts = np.linspace(0.0, tau_max, SLIDING_SAMPLES + 1)
-        prev = 0.0
-        for t_ in ts[1:]:
-            v = values(flow(t_))
-            hit = live & (v < 0.0)
-            if hit.any():
-                lo, hi = prev, t_
-                while hi - lo > SLIDING_ROOT_RTOL * max(tau_max, 1e-300):
+    @staticmethod
+    def _first_exit(flow, values, live, points, width):
+        """(tau, index) of the first of the `live` exit functions to turn negative, bracketed between consecutive
+        points and bisected to `width`, or None"""
+        lo = points[0]
+        for hi in points[1:]:
+            if np.any(live & (values(flow(hi)) < 0.0)):
+                while hi - lo > width:
                     mid = 0.5 * (lo + hi)
-                    vm = values(flow(mid))
-                    if np.any(live & (vm < 0.0)):
+                    if not lo < mid < hi:
+                        break
+                    if np.any(live & (values(flow(mid)) < 0.0)):
                         hi = mid
                     else:
                         lo = mid
-                    if mid in (lo, hi) and hi - lo <= 0.0:
-                        break
-                vh = values(flow(hi))
-                k = int(np.argmax(np.where(live & (vh < 0.0), -vh, -np.inf)))
-                return hi, k
-            prev = t_
-        return None, None
-
+                v = values(flow(hi))
+                return float(hi), int(np.argmax(np.where(live & (v < 0.0), -v, -np.inf)))
+            lo = hi
+        return None
 
     def _propagate_affine(self, z0, tau_max, exits, Jz):
         MS = self.MS
         flow = lambda tau: expm(MS * tau) @ z0
-        values = self._exit_functions(exits)
-        tau, k = self._locate(flow, values, tau_max)
-        reason = None
-        if tau is None:
-            tau = tau_max
-        else:
-            reason = self._reason(k, exits)
+        values = self._exit_functions(exits, z0)
+        hit = self._first_exit(flow, values, values(z0) >= 0.0, np.linspace(0.0, tau_max, SLIDING_SAMPLES + 1),
+                               SLIDING_ROOT_RTOL * tau_max)
+        tau, reason = (tau_max, None) if hit is None else (hit[0], self._reason(hit[1], exits))
         E = expm(MS * tau)
-        z = E @ z0
-        if Jz is not None:
-            Jz = E @ Jz
-        return tau, z, Jz, reason, flow
+        return tau, E @ z0, None if Jz is None else E @ Jz, reason, flow
 
     def _propagate_numeric(self, z0, tau_max, exits, Jz):
-        from scipy.integrate import solve_ivp
+        from scipy.integrate import DOP853, OdeSolution
         N = len(z0)
-        sc = self.scale
         withJ = Jz is not None
-        J0 = np.eye(N)
-        values = self._exit_functions(exits)
+        d0 = self._cramer(z0)[1]
+        values = self._exit_functions(exits, z0)
+        live = values(z0) >= 0.0
 
         def rhs(t, y):
-            z = y[:N]
-            f = self.field(z)
-            if not withJ:
-                return f
-            Jm = y[N:].reshape(N, N)
-            return np.concatenate([f, (self.jacobian(z) @ Jm).ravel()])
-        y0 = np.concatenate([z0, J0.ravel()]) if withJ else z0
-        atol = np.concatenate([SLIDING_RTOL * sc, np.full(N * N, SLIDING_RTOL)]) if withJ else SLIDING_RTOL * sc
-        events = []
-        nvals = len(values(z0))
-        for k in range(nvals):
-            def ev(t, y, k=k):
-                return values(y[:N])[k]
-            ev.terminal = True
-            ev.direction = -1
-            events.append(ev)
-        sol = solve_ivp(rhs, (0.0, tau_max), y0, method='DOP853', rtol=SLIDING_RTOL, atol=atol, events=events,
-                        dense_output=True)
-        if sol.status < 0:
-            raise ArithmeticError('sliding: the numerical integration failed: %s' % sol.message)
-        tau = float(sol.t[-1])
-        reason = None
-        if sol.status == 1:
-            for k, te in enumerate(sol.t_events):
-                if len(te) and abs(float(te[0]) - tau) <= 1e-15 * max(tau, 1e-300):
-                    reason = self._reason(k, exits)
-                    break
-        y = sol.y[:, -1]
-        z = self.project(y[:N])
-        if withJ:
-            Jz = y[N:].reshape(N, N) @ Jz
-        dense = sol.sol
-        return tau, z, Jz, reason, (lambda tau_: dense(tau_)[:N])
+            f, J = self.continued(y[:N], d0, withJ)
+            return np.concatenate([f, (J @ y[N:].reshape(N, N)).ravel()]) if withJ else f
+        y0 = np.concatenate([z0, np.eye(N).ravel()]) if withJ else z0
+        atol = SLIDING_RTOL * np.concatenate([self.scale, np.ones(len(y0) - N)])
+        solver = DOP853(rhs, 0.0, y0, tau_max, rtol=SLIDING_RTOL, atol=atol)
+        times, parts, hit = [0.0], [], None
+        while solver.status == 'running' and hit is None:
+            message = solver.step()
+            if solver.status == 'failed':
+                raise ArithmeticError('sliding: the numerical integration failed: %s' % message)
+            times.append(solver.t)
+            parts.append(solver.dense_output())
+            hit = self._first_exit(lambda tau: parts[-1](tau)[:N], values, live,
+                                   np.linspace(solver.t_old, solver.t, SLIDING_STEP_SAMPLES + 1),
+                                   SLIDING_ROOT_RTOL * tau_max)
+        tau, reason = (float(solver.t), None) if hit is None else (hit[0], self._reason(hit[1], exits))
+        y = solver.y if hit is None else parts[-1](tau)
+        dense = OdeSolution(times, parts)
+        return (tau, self.project(y[:N]), y[N:].reshape(N, N) @ Jz if withJ else None, reason,
+                lambda tau_: dense(tau_)[:N])
 
 
 def mix_weights(lam):

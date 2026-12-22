@@ -847,14 +847,126 @@ def test_singular_gain():
     a = np.array([[0., 1.], [1., 0.]])
     b = np.array([[0., -1.], [1., 0.]])
     mode = SlidingMode([a, b], [[1., 0.]], [0., 1.], [1., 1.])
-    for evaluate in (mode.lam, mode.project, mode.jacobian):
+    for evaluate in (mode.lam, mode.project):
         try:
             evaluate(np.array([1., 0.]))
         except ChatteringError as exc:
             assert 'C D singular' in str(exc)
         else:
             raise AssertionError(evaluate.__name__)
+    # the continued field and its derivative are finite there
+    f, J = mode.continued(np.array([1., 0.]), -2.0, True)
+    assert np.all(np.isfinite(f)) and np.all(np.isfinite(J))
     print('[PASS] singular sliding gain')
+
+
+def test_continued_field():
+    """SlidingMode.continued: the sliding field while every share lies in [0, 1], its derivative (central differences)
+    inside and past the exits, on one surface and on two with state-dependent switching differences"""
+    from pwlsim.sliding import SlidingMode, SLIDING_SHARE_MARGIN
+    rng = np.random.default_rng(5)
+    checked = {'inside': 0, 'past': 0}
+    for k in (1, 2):
+        N = k + 3
+        C = np.eye(k, N)
+        M0 = 0.3 * rng.normal(size=(N, N))
+        M0[:k, -1] = 1.0
+        M0[-1] = 0.0
+        D = []
+        for i in range(k):
+            d = np.zeros((N, N))
+            d[i, k], d[i, -1], d[k + 1, k] = -1.0, -2.0, 0.4            # side B_i drives surface i down
+            D.append(d)
+        Ms = [M0 + sum(D[i] for i in range(k) if b >> i & 1) for b in range(1 << k)]
+        z0 = np.concatenate([np.zeros(k), 0.1 * np.ones(2), [1.0]])
+        mode = SlidingMode(Ms, C, z0, np.ones(N))
+        assert not mode.affine and mode.attractive(z0), mode.lam(z0)
+        d0 = mode._cramer(z0)[1]
+        for _ in range(60):
+            z = z0 + np.concatenate([rng.normal(size=N - 1), [0.0]]) * rng.choice([0.1, 1.0, 3.0])
+            f, J = mode.continued(z, d0, True)
+            lam = mode.lam(z)
+            if np.any(np.abs(lam + SLIDING_SHARE_MARGIN) < 1e-3) or np.any(np.abs(lam - 1 - SLIDING_SHARE_MARGIN) < 1e-3):
+                continue                                                    # a corner of the continuation
+            inside = np.all(lam >= 0.0) and np.all(lam <= 1.0)
+            if inside:
+                assert np.allclose(f, mode.field(z), rtol=0, atol=1e-12)
+            h = 1e-6
+            fd = np.column_stack([(mode.continued(z + h * e, d0)[0] - mode.continued(z - h * e, d0)[0]) / (2 * h)
+                                  for e in np.eye(N)])
+            assert np.max(np.abs(fd - J)) <= 1e-6 * max(1.0, np.max(np.abs(J))), (k, z, lam)
+            checked['inside' if inside else 'past'] += 1
+    assert min(checked.values()) >= 10, checked
+    print('[PASS] continued sliding field: %(inside)d states inside, %(past)d past an exit' % checked)
+
+
+def clamp(be, vin, extra=None):
+    """an RC node pulled down by a switch (10 ohm) whose comparator holds it on a falling and rising triangle"""
+    c = P.Circuit()
+    c.V('v', 'in', '0', vin)
+    c.R('r', 'in', 'out', 1e3)
+    c.R('load', 'out', '0', 1e3)
+    c.C('c', 'out', '0', 1e-7)
+    c.Carrier('car', P.Triangle(0.0, 1.0, 1e-3))
+    c.Comparator('cmp', 'v(out) - car', 0.0)
+    c.SW('s', 'out', '0', 10.0, 1e6, 'cmp')
+    if extra is not None:
+        extra(c)
+    return P.Simulator(c, 1e-3, {}, backend=be)
+
+
+def test_exit_before_pole():
+    """a segment whose share leaves [0, 1] shortly before the voltage across the chattering switch vanishes (the pole
+    of the share): the node follows the triangle down until the closed switch cannot pull it any faster, at
+    v_x = (Vin / r + C s) / g with s = 2 V/ms and g the conductance at the node, then relaxes to Vin / (r g), and
+    after the next rising edge slides at the triangle's value again.  An output nothing reads (a limiter) and a source
+    beside the loop change nothing"""
+    r, C_, s, T_ = 1e3, 1e-7, 2e3, 1e-3
+    g = 2 / r + 0.1                                     # r, load and the closed switch
+    worst = 0.0
+    beside = (None, lambda c: c.Limiter('lim', 'v(out)', 0, 1),
+              lambda c: (c.V('v2', 'a', '0', P.Sine(1.0, 3.7e3)), c.R('r2', 'a', '0', 1.0)))
+    for be in ('python', 'cpp'):
+        for vin in (0.5, 1.0, 3.0, 5.0, 12.0, 40.0):
+            for extra in beside:
+                sim = clamp(be, vin, extra)
+                vx, vend = (vin / r + C_ * s) / g, vin / (r * g)
+                tx = T_ - vx / s
+                end = sim.transient(T_, nsamp=4)
+                ref = vend + (vx - vend) * np.exp(-(T_ - tx) * g / C_)
+                left = [e['t_end'] for e in end.events if e['kind'] == 'sliding'][-1]
+                later = sim.transient(1.4 * T_, nsamp=4)
+                # half of Vin (the divider without the switch) above 1 V: the node reaches the triangle and stays on it
+                follows = abs(later.value('v(out)', 'end') - 0.8) if vin >= 3.0 else 0.0
+                worst = max(worst, abs(end.value('v(out)', 'end') - ref), abs(left - tx) * s, follows)
+                sizes = (end.value('v(out)', 'end'), ref, left, tx, later.value('v(out)', 'end'))
+                assert worst <= bars.TOOL_RESOLUTION, (be, vin, sizes)
+    print('[PASS] exit shortly before the pole of the share: closed form %.1e V' % worst)
+
+
+def test_guard_dips_inside_step():
+    """an independent comparator whose input passes its threshold for 4.5 % of a sine period, five times during the
+    segments: every crossing at its closed-form instant, and the node goes on sliding (the comparator that fires once
+    beside the chattering one is no sliding surface)"""
+    f, level = 5e3, 0.99
+    half = np.arccos(level)
+    want = np.array([(2 * np.pi * n + np.pi / 2 + side * half) / (2 * np.pi * f) for n in range(5) for side in (-1, 1)])
+    worst = 0.0
+    for be in ('python', 'cpp'):
+        def extra(c):
+            c.V('v2', 'a', '0', P.Sine(1.0, f))
+            c.R('r2', 'a', '0', 1.0)
+            c.Comparator('dip', 'v(a)', level)
+        sim = clamp(be, 3.0, extra)
+        events = sim.transient(1e-3, nsamp=4).events
+        for t in (2e-4, 4.6e-4, 7e-4):
+            follows = abs(sim.transient(t, nsamp=4).value('v(out)', 'end') - (2e3 * t if t < 5e-4 else 2.0 - 2e3 * t))
+            assert follows <= bars.TOOL_RESOLUTION, (be, t, follows)
+        got = [e['t'] for e in events if any(ch[0] == 'gate:dip' for ch in e['changes'])]
+        assert len(got) == len(want), (be, got)
+        worst = max(worst, float(np.max(np.abs(np.array(got) - want))) * f)
+    assert worst <= bars.TOOL_RESOLUTION, worst
+    print('[PASS] guard dips inside the segments found at their instants (%.1e of the period)' % worst)
 
 
 def main():
@@ -863,7 +975,8 @@ def main():
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,
-                 test_mode_algebra, test_singular_gain, test_staggered_sensitivity, test_two_surfaces,
+                 test_mode_algebra, test_singular_gain, test_continued_field, test_exit_before_pole,
+                 test_guard_dips_inside_step, test_staggered_sensitivity, test_two_surfaces,
                  test_sliding_spectrum_and_competing_peaks,
                  test_outputs_inside_segment):
         try:
