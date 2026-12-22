@@ -16,40 +16,19 @@ C3  continuation with a setter (switching frequency 100 -> 70 kHz through set_ti
 """
 import math
 import time
-import random
 import numpy as np
 from tests.support import util as U
 from tests.support import circuits as CC
 import pwlsim as P
 
-F_CW, RL_CW, DEAD_CW = 51275.69144099609, 20566829.22092645, 1.0640909647028016e-07
-
-
-def r6_case():
-    """a light-load CW point of a seeded random survey of operating points (seed 7): the draws of its 120 LCC points
-    come first, then the CW points"""
-    rng = random.Random(7)
-    for i in range(120):
-        f = rng.uniform(40e3, 140e3)
-        rng.uniform(300.0, 10000.0)
-        rng.uniform(50e-9, 400e-9)
-        rng.uniform(0.0, 0.35) * (0.5 / f) if rng.random() < 0.5 else 0.0
-    for i in range(40):
-        f = rng.uniform(25e3, 60e3)
-        RL = math.exp(rng.uniform(math.log(2e5), math.log(5e7)))
-        dead = rng.uniform(80e-9, 300e-9)
-        if abs(f - 51.3e3) < 0.1e3 and abs(RL / 2.06e7 - 1) < 0.01:
-            return f, RL, dead
-    raise RuntimeError('the survey point is not in the sequence')
+F_CW, RL_CW, DEAD_CW = 51275.69144099609, 20566829.22092645, 1.0640909647028016e-07      # a light-load CW point
 
 
 def test_c1_cw_light_load():
     print('== C1 light-load 3-stage Cockcroft-Walton from rest')
-    f, RL, dead = r6_case()
-    U.check('C1 replayed survey point: f', f, F_CW, rtol=1e-12)
-    U.check('C1 replayed survey point: R_L', RL, RL_CW, rtol=1e-12)
+    f, RL, dead = F_CW, RL_CW, DEAD_CW
     T = 1 / f
-    x0 = {'Q1.coss.v': 24.0, 'Q2.coss.v': 24.0}            # as in the survey
+    x0 = {'Q1.coss.v': 24.0, 'Q2.coss.v': 24.0}
     ckt = CC.src_multiplier(RL=RL)
     sim = P.Simulator(ckt, T, P.halfbridge(T, 0.5, dead))
     t0 = time.perf_counter()
