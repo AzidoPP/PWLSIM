@@ -34,16 +34,16 @@ import warnings
 
 import numpy as np
 
-from tests.support import util as U
 import pwlsim as P
 from tests.support import frozen as FX
 from tests.support import internals
+from tests.support import util as U
 from tests.support.outcomes import events_signature
+
 
 def scale_err(xa, xb):
     sc = np.maximum(np.abs(xb), 1e-3 * np.abs(xb).max())
     return float(np.max(np.abs(xa - xb) / sc))
-
 
 
 # ------------------------------------------------------------------ P1

@@ -17,6 +17,7 @@ from pwlsim import _core  # noqa: E402
 from pwlsim import kernels as pk  # noqa: E402
 from tests.support import bars, core_kernels  # noqa: E402
 
+
 def _dptr(arr: np.ndarray):
     arr = np.ascontiguousarray(arr, dtype=np.float64)
     return arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), arr

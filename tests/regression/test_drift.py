@@ -25,10 +25,10 @@ from tests.support import util as U
 import pwlsim as P
 from tests.support import frozen as FX
 
+
 def scale_err(xa, xb):
     sc = np.maximum(np.abs(xb), 1e-3 * np.abs(xb).max())
     return float(np.max(np.abs(xa - xb) / sc))
-
 
 
 def test_d1_t07():

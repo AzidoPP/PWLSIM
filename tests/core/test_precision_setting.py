@@ -216,7 +216,6 @@ def test_lapack_failure():
     print('[PASS] LAPACK failure in the structural estimate: tables from the exact stamps, the run completes')
 
 
-
 def test_switching_sequences():
     """'required' and 'full' give the same switching sequence (events and their changes, in order) over two periods of
     every frozen fixture on the C++ backend and of the fixtures with mirror-symmetric commutations on both backends:
