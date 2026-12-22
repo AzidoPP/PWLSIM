@@ -3,7 +3,8 @@
 
 E1  hard-switched full bridge, dead time 0 ... 1 ns: gate edges closer than the event time tolerance are one instant,
     so the switch loss lies on the straight line of the small dead times to within that line's slope times the
-    tolerance, and on the line itself above the tolerance.
+    tolerance, and on the line itself above the tolerance.  From 10 ps to 1 ns the loss saved against no dead time
+    is the closed form of the charge the load current moves during the dead time.
 E2  1 uF at 1 kV discharged by a 1 uOhm switch (1 ps) in a 1 ms period: capacitor voltage and switch energy against
     the closed form.
 E3  a series-resonant converter scaled to periods of 1 ns ... 1000 s (L, C and dead time with T): one solution.
@@ -24,14 +25,16 @@ LEGS = (('Q1', 'p', 'a', 'g1'), ('Q2', 'a', '0', 'g2'), ('Q3', 'p', 'b', 'g3'), 
 def test_e1_dead_time():
     print('E1 switch loss of a full bridge against the dead time')
     T = 1e-5
+    vin, ron, coss, inductance, load = 400.0, 50e-3, 200e-12, 50e-6, 20.0
+    closed = (1e-11, 1e-10, 1e-9)
     loss = {}
-    for dead in (0.0, 1e-18, 1e-17, 5e-17, 1e-16, 1e-15, 1e-14, 1e-13, 1e-12, 1e-11, 1e-10, 1e-9):
+    for dead in (0.0, 1e-18, 1e-17, 5e-17, 1e-16, 1e-15, 1e-14, 1e-13, 1e-12) + closed:
         ckt = P.Circuit('FB hard')
-        ckt.V('Vin', 'p', '0', 400.0)
+        ckt.V('Vin', 'p', '0', vin)
         for q, drain, source, gate in LEGS:
-            ckt.mosfet(q, drain, source, gate, 50e-3, coss=200e-12, body=BODY, roff=1e8)
-        ckt.L('L', 'a', 'x', 50e-6)
-        ckt.R('R', 'x', 'b', 20.0)
+            ckt.mosfet(q, drain, source, gate, ron, coss=coss, body=BODY, roff=1e8)
+        ckt.L('L', 'a', 'x', inductance)
+        ckt.R('R', 'x', 'b', load)
         sim = P.Simulator(ckt, T, P.fullbridge(T, dead=dead))
         res = sim.steady_state(x0={q + '.coss.v': 200.0 for q, _, _, _ in LEGS})
         loss[dead] = sum(res.power(q) for q, _, _, _ in LEGS)
@@ -42,6 +45,17 @@ def test_e1_dead_time():
                  % (worst, abs(slope) * sim.tol_t), worst <= abs(slope) * sim.tol_t)
     U.check_true('E1 on the line at a dead time above the tolerance', off[1e-13] <= 1e-8 * loss[0.0],
                  '%.1e W' % off[1e-13])
+    # the current at a switching instant: a square wave +-vin across L in series with the load and two on-resistances
+    series = load + 2 * ron
+    current = vin / series * math.tanh(series * T / (4 * inductance))
+    # before the dead time the incoming switch holds v = vin - current ron; the load current takes current dead /
+    # (2 coss) off it (both capacitances of the leg), and each of the four turn-ons of a period dissipates
+    # coss (v^2 - (v - current dead / (2 coss))^2) less.  Neglected: terms of relative order dead / T (1e-4 at 1 ns)
+    v = vin - current * ron
+    for dead in closed:
+        charge = current * dead
+        saved = 4 / T * (charge * v - charge ** 2 / (4 * coss))
+        U.check('E1 loss saved by %g s of dead time' % dead, loss[0.0] - loss[dead], saved, rtol=2e-4)
 
 
 def test_e2_fast_discharge():
