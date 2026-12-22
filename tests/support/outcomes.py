@@ -18,6 +18,7 @@ import re
 import numpy as np
 
 from .bars import TOOL_RESOLUTION
+from .numeric import finite_max
 
 
 def _pairs(items):
@@ -28,9 +29,14 @@ def _bits(values):
     return None if values is None else tuple(int(v) for v in values)
 
 
+def event_signature(event):
+    """(kind, sorted changes, sorted triggers) of one event"""
+    return event['kind'], _pairs(event.get('changes', ())), _pairs(event.get('triggered', ()))
+
+
 def events_signature(result):
-    """((kind, sorted changes, sorted triggers), ...) in the order of the events"""
-    return tuple((e['kind'], _pairs(e.get('changes', ())), _pairs(e.get('triggered', ()))) for e in result.events)
+    """the signatures of the events, in the order of the events"""
+    return tuple(event_signature(e) for e in result.events)
 
 
 def piece_keys(result):
@@ -130,6 +136,27 @@ def compare_backends(run, what='', rel=TOOL_RESOLUTION):
             raise AssertionError('%s: the %s run fell back: %r' % (what, backend, used['fallback']))
     assert_same_outcome(a, b, what, rel)
     return got
+
+
+def assert_backends_kept(values, runs, rel):
+    """For a suite that runs every case on one backend after the other: values {name: {backend: array}} agree within
+    rel of the largest python magnitude, and runs {backend: [result, ...]}, both listed in one order, have the same
+    outcome pair by pair with event times within rel of the span.  Returns (quantities compared, their largest
+    relative difference)."""
+    worst, count = 0.0, 0
+    for name, by_backend in values.items():
+        if len(by_backend) < 2:
+            continue
+        a, b = by_backend['python'], by_backend['cpp']
+        difference = float(np.max(np.abs(a - b))) / max(float(np.max(np.abs(a))), 1e-300)
+        assert difference <= rel, (name, difference, a, b)
+        worst, count = finite_max(worst, difference), count + 1
+    python, cpp = runs.get('python', []), runs.get('cpp', [])
+    if python and cpp:
+        assert len(python) == len(cpp), ('runs', len(python), len(cpp))
+        for k, (a, b) in enumerate(zip(python, cpp)):
+            assert_same_outcome(a, b, 'run %d' % k, rel)
+    return count, worst
 
 
 def _short(value):

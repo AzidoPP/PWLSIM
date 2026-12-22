@@ -45,17 +45,23 @@ import mpmath as mp
 
 
 import pwlsim as P  # noqa: E402
+from tests.support.outcomes import assert_backends_kept, end_signature, events_signature  # noqa: E402
 
 BACKENDS = ('python', 'cpp')
 mp.mp.dps = 40
 RESULTS = {}        # (test, quantity) -> {backend: value}
+RUNS = {}           # backend -> recorded results, in the order of the tests
+SIXPHASE = {}       # backend -> the record of six_phase_bridge, compared on its own
 INF = P.INF
 
 
-def _only(sim, be):
+def _only(sim, be, result=None):
+    """only backend be ran; a recorded result is kept for dual_backend"""
     st = sim.backend_stats()
     other = 'cpp' if be == 'python' else 'python'
     assert st[other] == 0 and not st['fallback'], (be, st)
+    if result is not None:
+        RUNS.setdefault(be, []).append(result)
 
 
 def _check(be, what, got, ref, scale=None, rtol=1e-12):
@@ -96,7 +102,7 @@ def single_turn_on(be):
     ck.D('D1', 'a', '0', vf, 0.0, INF)
     sim = P.Simulator(ck, 1e-3, backend=be)
     r = sim.transient(2e-3, nsamp=20)
-    _only(sim, be)
+    _only(sim, be, r)
     ev = _events(r, 'D1')
     e1 = _check(be, 'turn-on time', [t for t, _ in ev], [C * vf / I0], scale=1e-3, rtol=1e-10)
     e2 = _check(be, 'clamped current', [r.value('D1.i', 'end'), r.value('C1.v', 'end')], [I0, vf], scale=1.0)
@@ -113,7 +119,7 @@ def single_turn_off(be):
     ck.R('R1', 'm', 'a', R)
     sim = P.Simulator(ck, 1e-3, backend=be)
     r = sim.transient(1e-3, nsamp=20)
-    _only(sim, be)
+    _only(sim, be, r)
     t_off = float(L / R * mp.log(1 + mp.mpf(i0) * R / vf))
     ev = _events(r, 'D1')
     e1 = _check(be, 'turn-off time', [t for t, _ in ev], [t_off], scale=1e-3, rtol=1e-10)
@@ -138,7 +144,7 @@ def bridge(be):
     ck.R('RL', 'o', 'm', R)
     sim = P.Simulator(ck, T, backend=be)
     r = sim.transient(T, nsamp=50)
-    _only(sim, be)
+    _only(sim, be, r)
     w = 2 * mp.pi * f
     tau = mp.mpf(R) * C
 
@@ -186,7 +192,7 @@ def switch_and_diode(be):
     ck.V('Vo', 'o', '0', Vo)
     sim = P.Simulator(ck, T, P.pwm(T, D, hi='g', lo=None), backend=be)
     r = sim.transient(2 * T, nsamp=40)
-    _only(sim, be)
+    _only(sim, be, r)
     ipk = (Vin - Vo) * D * T / L
     tz = D * T + ipk * L / (Vo + vf)
     ev = _events(r, 'D1')
@@ -218,6 +224,7 @@ def six_phase_bridge(be):
     t0 = T / 24.0                      # inside a conduction interval (no crossing at t0)
     r = sim.transient(t0 + T, t0=t0, nsamp=60)
     _only(sim, be)
+    SIXPHASE[be] = r
     w = 2 * mp.pi * f
     # crossings of the maximum: phases k and k+1 equal at w t = 60 k + 30 + 90 (mod 180) degrees, i.e. every 60 deg
     cross = sorted(float(((mp.mpf(60) * k + 120) % 360) / 360 * T) for k in range(6))
@@ -251,7 +258,7 @@ def inductor_diode_loop(be):
     ck.R('Rc', 'c', '0', 1e3)
     sim = P.Simulator(ck, 1e-3, backend=be)
     r = sim.transient(2e-3, nsamp=20)
-    _only(sim, be)
+    _only(sim, be, r)
     t_off = L * i0 / (2 * vf)
     # the loop current stops at t_off: one event (the other diode may rest 'on' at zero current: several keys, one
     # trajectory)
@@ -274,7 +281,7 @@ def capacitive_jump(be):
     ck.R('R1', 'b', '0', R)
     sim = P.Simulator(ck, 1e-3, backend=be)
     r = _quiet(sim.transient, 1e-3, nsamp=20)
-    _only(sim, be)
+    _only(sim, be, r)
     v1 = (C1 * 10.0 + C2 * vf) / (C1 + C2)
     v2 = v1 - vf
     st = r.state('start')
@@ -296,7 +303,7 @@ def capacitive_jump(be):
     ck2.R('R1', 'b', '0', R)
     sim2 = P.Simulator(ck2, 1e-3, backend=be)
     r2 = _quiet(sim2.transient, 1e-4, key0=(1,), nsamp=10)
-    _only(sim2, be)
+    _only(sim2, be, r2)
     assert not r2.info['start_jumps'], (be, r2.info['start_jumps'])
     st2 = r2.state('start')
     e4 = _check(be, 'no backward jump', [st2['C1.v'], st2['C2.v']], [0.0, 10.0], scale=10.0)
@@ -318,7 +325,7 @@ def grazing_tank(be):
     ck.R('Rk', 'k', '0', 1.0)
     sim = P.Simulator(ck, T, backend=be)
     r = sim.transient(3 * T, nsamp=40)
-    _only(sim, be)
+    _only(sim, be, r)
     assert not _events(r, 'D1'), (be, _events(r, 'D1'))
     e1 = _check(be, 'tank after 3 periods', [r.value('C1.v', 'end'), r.value('L1.i', 'end')], [V0, 0.0],
                 scale=V0, rtol=1e-11)
@@ -337,7 +344,7 @@ def derivative_ties(be):
     ck.D('D1', 'a', '0', vf, 0.0, INF)
     sim = P.Simulator(ck, 1e-3, backend=be)
     r = sim.transient(1e-4, nsamp=10)
-    _only(sim, be)
+    _only(sim, be, r)
     assert r.final_key[0] == 1 and not _events(r, 'D1'), (be, r.final_key, _events(r, 'D1'))
     _check(be, 'tie level 1', [r.value('D1.i', 'start'), r.value('C1.v', 'end')], [1e-3, vf], scale=1.0)
     # level 3: C1 - L1 - C2 ladder, diode across C2 at vf, i_L = 0, v_a = vf: value, slope, curvature of v_b are 0,
@@ -353,7 +360,7 @@ def derivative_ties(be):
     sim3 = P.Simulator(ck3, 1e-3, backend=be)
     te = 0.5 * math.pi / w
     r3 = sim3.transient(te, nsamp=10)
-    _only(sim3, be)
+    _only(sim3, be, r3)
     assert r3.final_key[0] == 1 and not _events(r3, 'D1'), (be, r3.final_key, _events(r3, 'D1'))
     e3 = _check(be, 'tie level 3', [r3.value('D1.i', 'end'), r3.value('C2.v', 'end')],
                 [I0 * (1 - math.cos(w * te)), vf], scale=1.0)
@@ -377,7 +384,7 @@ def source_corner(be):
         ck.R('Rx', 'x', '0', 1.0)
         sim = P.Simulator(ck, 2e-3, backend=be)
         r = sim.transient(2e-3, nsamp=20)
-        _only(sim, be)
+        _only(sim, be, r)
         ev = _events(r, 'D1')
         if up:
             e1 = _check(be, 'on at the corner', [t for t, _ in ev], [1e-3], scale=1e-3, rtol=1e-10)
@@ -415,7 +422,7 @@ def window_cycle(be):
     tol = sim.timing.tolerance
     assert tol == 1e-12, (be, tol)
     r = sim.transient(1e-8, nsamp=4, x0={'Lb.i': 1000.0, 'Cs.v': 1.0})
-    _only(sim, be)
+    _only(sim, be, r)
     st = sim.stats['lcp']
     assert st['exact'] >= 1, (be, st)                 # the instant bands cycled at the gate edge
     s_ev = [t for t, _ in _events(r, 'S1')]
@@ -490,17 +497,21 @@ def nonunique(be):
 
 
 def dual_backend():
-    worst = 0.0
-    for key, d in RESULTS.items():
-        if len(d) < 2:
-            continue
-        a, b = d['python'], d['cpp']
-        sc = max(float(np.max(np.abs(a))), 1e-300)
-        e = float(np.max(np.abs(a - b))) / sc
-        assert e <= 1e-11, (key, e, a, b)
-        worst = finite_max(worst, e)
-    print('[PASS] dual backend: %d quantities, largest relative difference %.1e' % (
-        sum(1 for d in RESULTS.values() if len(d) == 2), worst))
+    count, worst = assert_backends_kept(RESULTS, RUNS, rel=1e-11)
+    print('[PASS] dual backend: %d quantities, largest relative difference %.1e; %d recorded runs with the same outcome'
+          % (count, worst, len(RUNS.get('cpp', []))))
+    if len(SIXPHASE) == 2:
+        same_but_for_empty_pieces(SIXPHASE['python'], SIXPHASE['cpp'])
+
+
+def same_but_for_empty_pieces(a, b):
+    """The one record compared without its pieces of zero length.  Its last commutation falls on the end of the sine
+    period, t = T, where the C++ backend records a piece of zero length in the old configuration and the Python backend
+    records none."""
+    assert events_signature(a) == events_signature(b) and end_signature(a) == end_signature(b), 'six-phase bridge'
+    keys = [[tuple(int(v) for v in r.piece_configuration(p).key) for p in r.pieces if p.tb > p.ta] for r in (a, b)]
+    assert keys[0] == keys[1], ('six-phase bridge: pieces', keys)
+    print('[PASS] dual backend: six-phase bridge, same events, end and pieces of non-zero length')
 
 
 def main():

@@ -41,16 +41,21 @@ import mpmath as mp
 
 
 import pwlsim as P  # noqa: E402
+from tests.support.outcomes import assert_backends_kept  # noqa: E402
 
 BACKENDS = ('python', 'cpp')
 mp.mp.dps = 40
 RESULTS = {}        # (test, quantity) -> {backend: value}
+RUNS = {}           # backend -> recorded results, in the order of the tests
 
 
-def _only(sim, be):
+def _only(sim, be, result=None):
+    """only backend be ran; a recorded result is kept for dual_backend"""
     st = sim.backend_stats()
     other = 'cpp' if be == 'python' else 'python'
     assert st[other] == 0 and not st['fallback'], (be, st)
+    if result is not None:
+        RUNS.setdefault(be, []).append(result)
 
 
 def _check(be, what, got, ref, scale=None, rtol=1e-12):
@@ -134,7 +139,7 @@ def sine_rc(be):
     ck, sim = _rc(be, P.Sine(A, f, offset=off, phase=ph), R, C, T)
     assert sim.state_kinds == ('C', 'G', 'G') and sim.state_names == ['C1.v', 'V1.w0', 'V1.w1'], sim.state_names
     r = sim.transient(3 * T, nsamp=40)
-    _only(sim, be)
+    _only(sim, be, r)
     tau = R * C
     u = lambda s: f_sin(s, off, A, f, 0.0, 0.0, ph)
     ts, ys = r.samples('C1.v')
@@ -168,7 +173,7 @@ def sine_rc_steady(be):
     for ratio, nper_ref in ((1.0, 1), (1.5, 2)):
         ck, sim = _rc(be, P.Sine(A, f, offset=off, phase=ph), R, C, ratio / f)
         r = sim.steady_state(tol=1e-12)
-        _only(sim, be)
+        _only(sim, be, r)
         assert r.info['nper_auto'] == nper_ref and abs(r.info['orbit_period'] - nper_ref * ratio / f) < 1e-15, r.info
         _check(be, 'steady v(0)', [r.x0[0]], [v0], scale=A)
         _check(be, 'steady avg', [r.avg('C1.v')], [off], scale=A)
@@ -205,7 +210,7 @@ def square_rc_steady(be):
     T, tau, V = 1e-3, 0.4e-3, 5.0
     ck, sim = _rc(be, P.Square(0.0, V, T), 400.0, 1e-6, T)
     r = sim.steady_state(tol=1e-12)
-    _only(sim, be)
+    _only(sim, be, r)
     a = math.exp(-T / (2 * tau))
     e = _check(be, 'square steady', [r.x0[0]], [V * a / (1 + a)], scale=V)
     assert r.info['iterations'] <= 3, r.info
@@ -222,7 +227,7 @@ def delayed_square_steady(be):
     ck, sim = _rc(be, P.Square(0.0, V, T, delay=0.3 * T), 400.0, 1e-6, T)
     law = ck.elements[0].p['law']
     r = sim.steady_state(tol=1e-12)
-    _only(sim, be)
+    _only(sim, be, r)
     a = math.exp(-T / (2 * tau))
     e = _check(be, 'delayed square steady', [r.x0[0]], [V * a / (1 + a) * math.exp(0.3 * T / tau)], scale=V)
     assert ck.elements[0].p['law'] is law
@@ -238,7 +243,7 @@ def damped_rlc(be):
     ck.C('C1', 'c', '0', C)
     sim = P.Simulator(ck, 1e-3, backend=be)
     r = sim.transient(2e-3, nsamp=20)
-    _only(sim, be)
+    _only(sim, be, r)
     w = 2 * mp.pi * f
     M = mp.matrix([[-R / L, -1 / L, 1 / L, 0], [1 / C, 0, 0, 0], [0, 0, -th, w], [0, 0, -w, -th]])
     z0 = mp.matrix([0, 0, A * mp.sin(mp.radians(ph)), A * mp.cos(mp.radians(ph))])
@@ -253,7 +258,7 @@ def exp_rc(be):
     v1, v2, td1, tau1, td2, tau2 = -1.0, 2.0, 1e-3, 0.5e-3, 3e-3, 1e-3
     ck, sim = _rc(be, P.Exp(v1, v2, td1, tau1, td2, tau2), 1e3, 1e-6, 1e-3)
     r = sim.transient(6e-3, x0={'C1.v': v1}, nsamp=10)
-    _only(sim, be)
+    _only(sim, be, r)
     u = lambda s: f_exp(s, v1, v2, td1, tau1, td2, tau2)
     ts, ys = r.samples('C1.v')
     ref = [first_order(u, 1e-3, 1e3, v1, t, [td1, td2]) for t in ts]
@@ -268,7 +273,7 @@ def pwl_rc(be):
     tp, vp = [0.0, 1e-3, 1e-3, 2.5e-3, 4e-3], [0.0, 1.0, 0.5, 2.0, 2.0]
     ck, sim = _rc(be, P.PWL(tp, vp), 1e3, 1e-6, 1e-3)
     r = sim.transient(5e-3, nsamp=10)
-    _only(sim, be)
+    _only(sim, be, r)
     u = lambda s: f_pwl(s, tp, vp)
     ts, ys = r.samples('C1.v')
     ref = [first_order(u, 1e-3, 1e3, 0.0, t, tp) for t in ts]
@@ -286,7 +291,7 @@ def pulse_current(be):
     ck.C('C1', 'a', '0', C)
     sim = P.Simulator(ck, per, backend=be)
     r = sim.transient(3 * per, nsamp=10)
-    _only(sim, be)
+    _only(sim, be, r)
     u = lambda s: f_pulse(s, v1, v2, td, tr, tf, pw, per)
     brk = [k * per + d for k in range(4) for d in (td, td + tr, td + tr + pw, td + tr + pw + tf)]
     ts, ys = r.samples('C1.v')
@@ -307,7 +312,7 @@ def cap_across_sine(be):
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter('always')
         r = sim.transient(2.0 / f, nsamp=16)
-    _only(sim, be)
+    _only(sim, be, r)
     assert r.info['start_jumps'] and any('start state' in str(x.message) for x in wl), r.info
     _check(be, 'start jump', [r.x0[0]], [A * math.sin(math.radians(ph))])
     w = 2 * math.pi * f
@@ -331,7 +336,7 @@ def cap_step(be):
     ck.R('R1', 'a', '0', R)
     sim = P.Simulator(ck, T, backend=be)
     r = sim.transient(2 * T, x0={'C1.v': 1.0}, nsamp=8)
-    _only(sim, be)
+    _only(sim, be, r)
     sj = r.info['source_jumps']
     assert [round(t / T, 9) for t, _ in sj] == [0.5, 1.0, 1.5], sj
     _check(be, 'jump energy', [e_ for _, e_ in sj], [0.5 * C] * 3)
@@ -367,7 +372,7 @@ def comparator_triangle(be):
     sim.add_trigger('on', 'car - v(c)', 'g', 1, direction=-1)
     sim.add_trigger('off', 'car - v(c)', 'g', 0, direction=1)
     r = sim.transient(3 * T, nsamp=20)
-    _only(sim, be)
+    _only(sim, be, r)
     ev = _events(r, 'g')
     ref = []
     for k in range(3):
@@ -394,7 +399,7 @@ def sawtooth_pwm(be):
     sim.add_trigger('on', 'car - v(c)', 'g', 1, direction=-1)      # the carrier's reset step (a jump crossing)
     sim.add_trigger('off', 'car - v(c)', 'g', 0, direction=1)
     r = sim.transient(3.5 * T, x0=None, nsamp=20)
-    _only(sim, be)
+    _only(sim, be, r)
     ev = _events(r, 'g')
     ref = [(k * T, 1) for k in range(1, 4)]
     ref = sorted(ref + [(k * T + D * T, 0) for k in range(1, 4)])
@@ -414,7 +419,7 @@ def step_sensed(be):
         sim = P.Simulator(ck, 1e-3, gates={'g': 0}, backend=be)
         sim.add_trigger('t', 'v(a)', 'g', 1, direction=1, delay=delay)
         r = sim.transient(2e-3, nsamp=10)
-        _only(sim, be)
+        _only(sim, be, r)
         ev = _events(r, 'g')
         assert len(ev) == 1 and ev[0][1] == 1 and abs(ev[0][0] - (1e-3 + delay)) <= 1e-18, (be, delay, ev)
         _keep('step_sensed', 't%g' % delay, be, ev[0][0])
@@ -458,7 +463,7 @@ def rl_pwl_switch(be):
     tp, vp = [0.0, 0.25e-3, 0.5e-3, 0.5e-3, 1.6e-3], [0.0, 2.0, 1.0, -1.0, 3.0]
     ck, sim = _rl_switch(P.PWL(tp, vp), T, be)
     r = sim.transient(2 * T, nsamp=10)
-    _only(sim, be)
+    _only(sim, be, r)
     u = lambda s: f_pwl(s, tp, vp)
     ts, ys = r.samples('L1.i')
     ref = [_rl_reference(u, T, t, 0.0, tp)[0] for t in ts[1:]]
@@ -478,7 +483,7 @@ def rl_sine_commensurate(be):
     fs = 1.0 / (1.5 * T)
     ck, sim = _rl_switch(P.Sine(2.0, fs, offset=1.0, phase=10.0), T, be)
     r = sim.steady_state(tol=1e-12)
-    _only(sim, be)
+    _only(sim, be, r)
     assert r.info['nper_auto'] == 3, r.info
     u = lambda s: f_sin(s, 1.0, 2.0, fs, 0.0, 0.0, 10.0)
     b, a = _rl_reference(u, T, 3 * T, 0.0, [k * 1.5 * T for k in range(3)])
@@ -497,7 +502,7 @@ def rectifier_rc(be):
     ck.R('R1', 'b', '0', R)
     sim = P.Simulator(ck, T, backend=be)
     r = sim.steady_state(tol=1e-12)
-    _only(sim, be)
+    _only(sim, be, r)
     w = 2 * mp.pi * f
     tau = R * C
     t_off = (mp.pi - mp.atan(w * tau)) / w
@@ -539,7 +544,7 @@ def aperiodic(be):
     _check(be, 'settled', [r.x0[0]], [1.0])
     ck, sim = _rc(be, P.Sine(2.0, 1e3, offset=0.5, phase=30.0, idle_in_steady_state=True), 1e3, 1e-6, 1e-3)
     r = sim.steady_state(tol=1e-12)
-    _only(sim, be)
+    _only(sim, be, r)
     _check(be, 'idle held', [r.x0[0]], [0.5 + 2.0 * math.sin(math.radians(30.0))])
     assert r.info['held_sources'][0][1] == 'idle_in_steady_state', r.info
     # the hold is undone after the solve: a transient sees the running source again
@@ -602,7 +607,7 @@ def tabulated(be):
         assert info['max_sampled_error'] <= 1e-6 and info['order'] == order, info
         ck, sim = _rc(be, law, 1e3, 1e-6, 1e-3)
         r = sim.transient(5e-3, nsamp=10)
-        _only(sim, be)
+        _only(sim, be, r)
         ts, ys = r.samples('C1.v')
         ref = [first_order(gm, 1e-3, 1e3, 0.0, t, [2e-3]) for t in ts]
         err = float(finite_max(abs(a - b) for a, b in zip(ys, ref)))
@@ -626,7 +631,7 @@ def am_source(be):
     ck.R('R1', 'a', '0', 1.0)
     sim = P.Simulator(ck, 1.0 / fm, backend=be)
     r = sim.transient(2.0 / fm, nsamp=97)
-    _only(sim, be)
+    _only(sim, be, r)
     ts, ys = r.samples('V1.v')
     ref = [vo + ((vmo + vma * mp.sin(2 * mp.pi * fm * (t - td) + mp.radians(20))) *
                  mp.sin(2 * mp.pi * fc * (t - td) + mp.radians(5)) if t >= td else 0) for t in ts]
@@ -655,7 +660,7 @@ def law_values(be):
         ck.R('R' + k, k, '0', 1.0)
     sim = P.Simulator(ck, T, backend=be)
     r = sim.transient(3 * T, nsamp=113)
-    _only(sim, be)
+    _only(sim, be, r)
     worst = 0.0
     for k, (law, fn) in laws.items():
         ts, ys = r.samples('V%s.v' % k)
@@ -676,7 +681,7 @@ def user_generators(be):
     w0, cc = np.array([0.2, -0.7, 1.1]), np.array([1.0, -0.5, 0.25])
     ck, sim = _rc(be, P.Generator(S, cc, w0, delay=1e-4) + 0.1, 1e3, 1e-6, 1e-3)
     r = sim.transient(2e-3, nsamp=8)
-    _only(sim, be)
+    _only(sim, be, r)
     Sm = mp.matrix(S.tolist())
     u = lambda s: mp.mpf('0.1') + ((mp.matrix([cc.tolist()]) * (mp.expm(Sm * (s - mp.mpf('1e-4'))) *
                                                                mp.matrix(w0.tolist())))[0] if s >= 1e-4 else 0)
@@ -690,7 +695,7 @@ def user_generators(be):
                                                                          before='phase')
     ck, sim = _rc(be, law, 1e3, 1e-6, 1e-3)
     r = sim.transient(1e-3, nsamp=10)
-    _only(sim, be)
+    _only(sim, be, r)
     ts, ys = r.samples('V1.v')
     ref = [t * math.exp(-2e3 * t) + (0.5 if t < 2e-4 else math.sin(2 * math.pi * 1e3 * (t - 2e-4) + math.pi / 6))
            for t in ts]
@@ -712,7 +717,7 @@ def wave_order(be):
     c.R('r', 'g', '0', 1.0)
     sim = P.Simulator(c, 10e-6, backend=be)
     r = sim.transient(20e-6, nsamp=2)
-    _only(sim, be)
+    _only(sim, be, r)
     t, y = r.wave('vg.v')
     got = [(round(a * 1e6, 9), b) for a, b in zip(t, y)]
     ref = [(0.0, 1.0), (0.0, 1.0), (5.0, 1.0), (5.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 1.0), (10.0, 1.0),
@@ -750,17 +755,9 @@ def refusals(be):
 
 
 def dual_backend():
-    worst = 0.0
-    for key, d in RESULTS.items():
-        if len(d) < 2:
-            continue
-        a, b = d['python'], d['cpp']
-        sc = max(float(np.max(np.abs(a))), 1e-300)
-        e = float(np.max(np.abs(a - b))) / sc
-        assert e <= 1e-11, (key, e, a, b)
-        worst = finite_max(worst, e)
-    print('[PASS] dual backend: %d quantities, largest relative difference %.1e' % (
-        sum(1 for d in RESULTS.values() if len(d) == 2), worst))
+    count, worst = assert_backends_kept(RESULTS, RUNS, rel=1e-11)
+    print('[PASS] dual backend: %d quantities, largest relative difference %.1e; %d recorded runs with the same outcome'
+          % (count, worst, len(RUNS.get('cpp', []))))
 
 
 def change_source_structure(be):
