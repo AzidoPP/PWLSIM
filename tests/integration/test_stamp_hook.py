@@ -1,4 +1,4 @@
-"""Post-allocation stamp hook (Simulator(..., stamp_hook=f)): the edited network is the simulated one, disabled = nothing.
+"""Post-allocation stamp hook (Simulator(..., stamp_hook=f)): the edited network is simulated, disabled = nothing.
 
     python -B -m tests.integration.test_stamp_hook
 

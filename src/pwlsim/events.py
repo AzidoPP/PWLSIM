@@ -55,7 +55,8 @@ class _Event(object):
         self.z, self.crossed, self.zlo, self.armed, self.dz = z, crossed, zlo, armed, dz
         # of the precise flow: the pair state, (trajectory, propagator, left state) and the one guard bracketed
         self.precise_z, self.precise_contact, self.bracketed_guard = precise_z, precise_contact, bracketed_guard
-        self.field_z = None         # the pair state of a crossing found in binary64 steps on tables from the exact stamps
+        # the pair state of a crossing found by binary64 steps on tables from the exact stamps
+        self.field_z = None
 
 
 class _TaylorTile:
@@ -524,7 +525,8 @@ def try_configuration(lookup, k):
 
 
 def bisect_event(n, event_cap, bisect_rtol, scale_vector,
-        rows, steps, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp=None, tolc=0.0, z0=None, dz_lo=None, dz_hi=None, cap=None):
+        rows, steps, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp=None, tolc=0.0, z0=None, dz_lo=None,
+        dz_hi=None, cap=None):
     """bisection on the exact solution (one mat-vec per halving).  The bracket starts at
     z_lo (not crossed) and ends at z_hi (crossed) a time 'cap' later (default h 2^-lev);
     candidates beyond the end of the bracket are skipped, so the bracket need not be one

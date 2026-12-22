@@ -49,9 +49,9 @@ Matrix psi1_taylor_top(const Matrix& M, int32_t n_top, double tau, double tol = 
 // (k x N), K Z = I.  project_top replaces the top rows X (n_top x N) of an augmented propagator table whose bottom
 // rows are [0, beta I] by the top rows of Pi X Pi - gamma Z K:
 //   levels E (beta 0, gamma 1) -> Pi E Pi - Z K = G - I with G = Pi Phi Pi; first integrals psi1 (beta tau, gamma 0).
-// The configuration's flow keeps K z constant, so the propagator of the redundant z
-// carries the constraint residual with multiplier 1 (rounding accumulates in it); G maps onto the manifold (multiplier
-// 0), and the doubling / power / integral recurrences of the tables are unchanged (python: kernels.project_propagator).
+// The configuration's flow keeps K z constant, so the propagator of the redundant z carries the constraint residual
+// with multiplier 1 (rounding accumulates in it); G maps onto the manifold (multiplier 0), and the doubling / power /
+// integral recurrences of the tables are unchanged (python: kernels.project_propagator).
 struct ManifoldMap {
     bool valid = false;
     Matrix K;   // k x N

@@ -44,24 +44,14 @@ from .symmetry import (
 )
 
 
-PICKLE_LAYOUT = 1       # what a pickled Simulator, or a Result with its Simulator, holds; raised with every change of it
-_MISSING = object()
+PICKLE_LAYOUT = 1       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
 
 
-class _OwnedField(property):
-    def __get__(self, instance, owner=None):
-        if instance is None and self.class_default is not _MISSING:
-            return self.class_default
-        return super().__get__(instance, owner)
-
-
-def owned_field(group, name, default=_MISSING):
+def owned_field(group, name):
     """Attribute assignment and deletion on the Simulator act on the owning state object."""
-    field = _OwnedField(lambda sim: getattr(getattr(sim, group), name),
-                        lambda sim, value: setattr(getattr(sim, group), name, value),
-                        lambda sim: delattr(getattr(sim, group), name))
-    field.class_default = default
-    return field
+    return property(lambda sim: getattr(getattr(sim, group), name),
+                    lambda sim, value: setattr(getattr(sim, group), name, value),
+                    lambda sim: delattr(getattr(sim, group), name))
 
 
 def _unpickled(cls, layout=None):
