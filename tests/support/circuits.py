@@ -253,3 +253,41 @@ def greinacher_spice(q, stages, x0, T, nper, name, tstep_div=4000, reltol=1e-6, 
     w('.endc')
     w('.end')
     return '\n'.join(L) + '\n'
+
+
+# ---------------------------------------------------------------------------------------------
+# small circuits for the comparisons of the two backends
+# ---------------------------------------------------------------------------------------------
+def coupled_charge(switched=False):
+    """coupled inductors, an ideal transformer, a diode with stored charge and a PWL capacitor; switched: S1 (gate g1)
+    chops the primary"""
+    ckt = P.Circuit('K-CQ-XF')
+    ckt.V('Vin', 'in', '0', 12.0)
+    ckt.R('Rin', 'in', 'p', 0.5)
+    primary = 'sw' if switched else 'p'
+    if switched:
+        ckt.SW('S1', 'p', 'sw', gate='g1', ron=0.05, roff=1e6)
+    ckt.L('L1', primary, '0', 100e-6)
+    ckt.L('L2', 's', '0', 400e-6)
+    ckt.K('K12', ['L1', 'L2'], np.array([[100e-6, 150e-6], [150e-6, 400e-6]]))
+    ckt.XF('X1', [(primary, '0', 1.0), ('x2', '0', 2.0)])
+    ckt.D('D1', 's', 'out', vf=0.7, ron=0.05, roff=1e7, tau=1e-7)
+    ckt.CQ('Cnl', 'out', '0', np.array([[-10.0, -5e-9], [0.0, 0.0], [5.0, 5e-9], [20.0, 10e-9]]))
+    ckt.R('Rload', 'out', 'x2', 10.0)
+    return ckt
+
+
+def hysteretic_buck(backend, ron=10e-3, i0=0.0, v0=10.0):
+    """simulator of a buck whose switch two output comparators drive: trigger 'ov' turns it off at once above 12.2 V,
+    'uv' turns it on 200 ns after the output falls below 11.8 V"""
+    ckt = P.Circuit('HystBuck')
+    ckt.V('Vin', 'in', '0', 24.0)
+    ckt.SW('S1', 'in', 'sw', gate='g1', ron=ron, roff=1e7)
+    ckt.D('D1', '0', 'sw', vf=0.7, ron=ron, roff=1e7)
+    ckt.L('L1', 'sw', 'out', 50e-6, i0=i0)
+    ckt.C('Co', 'out', '0', 10e-6, v0=v0)
+    ckt.R('Rl', 'out', '0', 5.0)
+    sim = P.Simulator(ckt, 20e-6, {'g1': 1}, steps=100, backend=backend)
+    sim.add_trigger('ov', 'v(out) - 12.2', 'g1', 0, direction=1, delay=0.0)
+    sim.add_trigger('uv', 'v(out) - 11.8', 'g1', 1, direction=-1, delay=200e-9)
+    return sim

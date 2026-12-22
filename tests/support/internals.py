@@ -1,0 +1,88 @@
+"""The engine internals that tests read, in one place: a change inside the engine is followed here and not in the
+tests.  What the public API gives (configuration(), piece_configuration(), replay(), source_vector(),
+consistent_key(), ...) is taken from the public API."""
+import numpy as np
+
+
+# ---------------------------------------------------------------- scales
+def scales(sim):
+    """per-state scales of the shooting solver"""
+    return np.asarray(sim._scales(), float)
+
+
+def state_maximum(sim):
+    """running maximum of each state's magnitude"""
+    return np.asarray(sim._xmax, float)
+
+
+def set_state_scales(sim, z):
+    """the scales of a simulator that has seen the augmented state z = [x; u] and nothing else"""
+    net = sim.net
+    kinds = np.array(net.x_kind)
+    sim._xmax = np.abs(z[:net.n]).copy()
+    sim._kind_masks = (kinds == 'C', kinds == 'L', (kinds == 'CQ') | (kinds == 'Dq'))
+    sim._uV = np.array([net.el_kind.get(name) == 'V' for name in net.u_names])
+    sim._uI = np.array([net.el_kind.get(name) == 'I' for name in net.u_names])
+    sim._update_scales(z)
+
+
+# ---------------------------------------------------------------- one configuration (Python backend)
+def dynamics(sim, key):
+    """propagator of a configuration: base step h, level count L, level tables E"""
+    return sim._dyn(sim._alg(key))
+
+
+def manifold(sim, key):
+    """the constraint manifold of a configuration (kernels.project_propagator)"""
+    return sim._alg(key).manifold()
+
+
+def constraint_bands(sim, key, z):
+    """(current bands, voltage bands) of the diodes of a configuration at the augmented state z"""
+    return sim._cons_bands(sim._alg(key), z)
+
+
+def diode_rows(sim, key):
+    return sim._alg(key).diode_rows()
+
+
+def violations(sim, key, z):
+    """the diodes of configuration `key` whose state is inconsistent at z"""
+    return sim._violations(sim._alg(key), z, key)
+
+
+# ---------------------------------------------------------------- arithmetic chosen per configuration (Python backend)
+def cached_keys(sim):
+    """keys of the configurations in the simulator's Python cache"""
+    return [a.key for a in sim._cache.configurations]
+
+
+def cached_dynamics(sim):
+    """(configuration, propagator) of every configuration in the cache, the propagator built on demand"""
+    return [(a, sim._dyn(a)) for a in list(sim._cache.configurations)]
+
+
+def built_dynamics(sim):
+    """the propagators the runs have built so far"""
+    return [a.dyn for a in sim._cache.configurations if a.dyn is not None]
+
+
+def exact_stamp_tables(sim):
+    """whether some built propagator takes its tables from the exact stamps"""
+    return any(d.physical is not None for d in built_dynamics(sim))
+
+
+def binary64_only(sim):
+    """whether every built propagator is plain binary64 (no exact stamps, no extended flow)"""
+    return all(d.physical is None and d.precise is None for d in built_dynamics(sim))
+
+
+def precise_starts(result):
+    """start states of the pieces the extended (pair) flow propagates"""
+    return [np.asarray(p._precise_start) for p in result.pieces if getattr(p, '_precise_start', None) is not None]
+
+
+# ---------------------------------------------------------------- schedule
+def schedule_gates(sim):
+    """the gate vector of the schedule at t = 0+"""
+    return sim._gv_vec(None)

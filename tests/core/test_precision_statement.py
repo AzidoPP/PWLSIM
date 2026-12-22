@@ -29,6 +29,7 @@ import pwlx.netlist as N  # noqa: E402
 from pwlsim import _cpp_backend as cb  # noqa: E402
 from pwlsim.errors import InputError  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
+from tests.support import core_kernels  # noqa: E402
 
 BACKENDS = ('python', 'cpp') if P.cpp_available() else ('python',)
 VARIABLE = 'PWLSIM_PRECISION'
@@ -217,33 +218,25 @@ def test_core_refuses_unstated():
     if 'cpp' not in BACKENDS:
         print('[SKIP] C++ core not built')
         return
-    from tests.core.test_layer1 import _cpp_lookup, state_precision
-    lib = cb.get_lib()
+    lib = core_kernels.library()
     elements, gates, period = circuits.share2d(1e-9)
     with environment('fast'):
         sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend='cpp')
-    net = sim.net
-    desc, keep = cb.pack_net_desc(net, (), reduce=sim.reduce, h_base=sim.h_base, n_osc=sim.n_osc, levels=sim.levels,
-                                  chunk=sim.chunk, chunk_max=sim.chunk_max, cache_mb=sim.cache_mb, alg_mb=sim.alg_mb,
-                                  use_blocks=True, lazy_powers=False)
-    engine = lib.pwl_engine_create(ctypes.byref(desc), None)
-    assert engine
-    try:
-        key = tuple(0 for _ in range(net.nsw + net.nd))
-        rc, message, _ = _cpp_lookup(lib, engine, key, net.n, net.N, net.n_out)
+    key = tuple(0 for _ in range(sim.net.nsw + sim.net.nd))
+    with core_kernels.bare_engine(sim) as engine:
+        rc, message, _ = core_kernels.lookup_configuration(engine, key, sim.net)
         assert rc != 0 and 'precision is not stated' in message, (rc, message)
-        options = cb.PwlRunOptions(*cb.CppEngine._run_opts_tuple(None, sim))
+        options = core_kernels.run_options(sim)
         for bad in (0, 4, -1):
             options.precision = bad
             assert lib.pwl_engine_set_run_options(engine, ctypes.byref(options)) != 0, bad
         assert 'precision' in lib.pwl_engine_last_error(engine).decode()
         zeroed = cb.PwlRunOptions()
         assert lib.pwl_engine_set_run_options(engine, ctypes.byref(zeroed)) != 0
-        state_precision(lib, engine, sim)
-        rc, message, _ = _cpp_lookup(lib, engine, key, net.n, net.N, net.n_out)
+        stated = core_kernels.run_options(sim)
+        assert lib.pwl_engine_set_run_options(engine, ctypes.byref(stated)) == 0
+        rc, message, _ = core_kernels.lookup_configuration(engine, key, sim.net)
         assert rc == 0, message
-    finally:
-        lib.pwl_engine_destroy(engine)
     print('[PASS] C++ core: no propagator and no zeroed run options before a precision is stated')
 
 

@@ -7,6 +7,6 @@ TMP = REPO / "tmp"
 
 
 def module_of(path):
-    """dotted module name of a file of the source tree (tests/core/test_layer1.py -> tests.core.test_layer1)"""
+    """dotted module name of a file of the source tree (tests/core/test_long_run.py -> tests.core.test_long_run)"""
     rel = Path(path).resolve().relative_to(REPO).with_suffix("")
     return ".".join(rel.parts)
