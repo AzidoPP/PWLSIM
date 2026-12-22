@@ -34,9 +34,10 @@ from tests.support.outcomes import refusal
 
 P = H.P
 CAMPAIGNS = {'transient': (1000, 1000), 'ideal': (3000, 500), 'steady': (5000, 200)}
-# ideal seeds whose refusal names other elements on the two backends: one class and one verified reason, but the
-# configuration quoted by the message differs (3171: diodes D1 and D2 on in Python, D2 alone in C++, at one instant)
-REFUSAL_NAMES_DIFFER = {3171}
+# ideal seeds whose refusal names other elements on the two backends: one class and one verified reason, but the diode
+# verdicts at the rounding level of the projected state differ, and with them the configuration the message quotes
+# (one diode more on in one backend, at the same instant)
+REFUSAL_NAMES_DIFFER = {3171, 23356}
 
 
 def transient_case(seed):
