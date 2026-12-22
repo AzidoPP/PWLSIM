@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Regression tests of pwlsim on the circuit classes of the verification scripts (tests/regression/verify_*.py).
+"""Regression tests of pwlsim on converter and stress circuits.
 One section per circuit class; each checks the engine's behaviour against an independent reference (closed form /
 40-digit mpmath / long transient / ngspice / exact balance laws) where one exists.
 
@@ -32,6 +32,7 @@ from pwlx import toolpaths as TP  # noqa: E402
 
 NGSPICE = TP.ngspice()     # Path or None
 from tests.support.util import SPICE_DIR  # noqa: E402
+from tests.support import circuits as CC  # noqa: E402
 from tests.support import internals  # noqa: E402
 CHECKS = []
 SKIPPED = []
@@ -346,7 +347,7 @@ def c4_globalization():
         if 400e3 in sols:
             check('C4 cold start = continuation (v_Co(0))', r.value('Co.v', 'start'),
                   sols[400e3].value('Co.v', 'start'), rtol=1e-9)
-    # light-load CW points (survey R6), cold start
+    # light-load CW points, cold start
     for f, RL, dead in ((56.0e3, 9.72e6, 131e-9), (44.2e3, 1.06e7, None)):
         Tc = 1 / f
         sim = P.Simulator(src_cw(RL=RL), Tc, P.halfbridge(Tc, 0.5, dead or 150e-9))
@@ -722,9 +723,8 @@ def m1_accuracy():
 
 def m2_floor():
     print('\n== m2 strict state-jump check near a zero state (random extreme circuit seed x2005)')
-    from . import verify_random as VR
-    d, gates, T, nodes = VR.random_circuit(2005, extreme=True)
-    sim = P.Simulator(d.ckt, T, gates)
+    ckt, gates, T = CC.random_circuit(2005, extreme=True)
+    sim = P.Simulator(ckt, T, gates)
     r, e = attempt(sim.transient, 4 * T, nsamp=400)
     true('m2 transient of the random extreme circuit',
          r is not None, e or '%d events, balance %.1e' % (len(r.events), r.balance()['rel']))
