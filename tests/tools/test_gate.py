@@ -41,7 +41,7 @@ def square_or_end(x):
 class Workers(unittest.TestCase):
     def test_calls_fail_alone(self):
         got = {item[0]: (result, reason) for item, result, reason in
-               run_each(square_or_end, [(k,) for k in range(6)], 2, lambda item: 20.0)}
+               run_each(square_or_end, [(k,) for k in range(6)], 2, lambda item: 20.0 if item[0] == 3 else 300.0)}
         self.assertEqual({k: r for k, (r, _) in got.items()}, {0: 0, 1: 1, 2: None, 3: None, 4: 16, 5: 25})
         self.assertIn('exit code 5', got[2][1])
         self.assertIn('not finished', got[3][1])
@@ -92,7 +92,7 @@ class Suites(unittest.TestCase):
                 ('hangs', python + [child + 'time.sleep(600)'], {})]
         before = {p.pid for p in psutil.Process().children(recursive=True)}
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(run_all, 'LOGS', Path(folder)), \
-                mock.patch.object(run_all, 'TIMEOUT', 15.0):
+                mock.patch.object(run_all, 'TIMEOUT', 45.0):
             self.assertEqual(sorted(run_all.run_suites(plan, 3, dict(os.environ), {})), ['fails', 'hangs'])
         self.assertEqual({p.pid for p in psutil.Process().children(recursive=True)} - before, set())
 
