@@ -125,11 +125,35 @@ def test_cancellation():
     print('[PASS] cancelling terms: average, balance and Tellegen sum')
 
 
+def test_losses_beside_a_logic_source():
+    """a LogicSource is a source, not a dissipating element: the losses are those of the resistors and the switch, each
+    under its own name.  Closed form: 5 V behind 1 ohm on 10 ohm and 10 V over 0.1 + 5 ohm, both for half the period"""
+    def run(backend):
+        ckt = P.Circuit('LogicSourceLosses')
+        ckt.LogicSource('Drv', 'o', '0', 'g', 0.0, 5.0, rout=1.0)
+        ckt.R('Ro', 'o', '0', 10.0)
+        ckt.V('V1', 'in', '0', 10.0)
+        ckt.SW('S1', 'in', 'a', 0.1, float('inf'), 'g')
+        ckt.R('Ra', 'a', '0', 5.0)
+        return P.Simulator(ckt, 1e-4, {'g': [(0.0, 5e-5)]}, backend=backend).transient(2e-4, nsamp=2)
+    want = {'Ro': 0.5 * (5.0 / 11.0) ** 2 * 10.0, 'S1': 0.5 * (10.0 / 5.1) ** 2 * 0.1,
+            'Ra': 0.5 * (10.0 / 5.1) ** 2 * 5.0}
+    for backend, result in compare_backends(run, 'losses beside a LogicSource').items():
+        losses = result.losses()
+        assert set(losses) == set(want), (backend, losses)
+        for name, value in want.items():
+            near(losses[name], value, 1e-9, '%s loss of %s' % (backend, name))
+            near(result.power(name), value, 1e-9, '%s power of %s' % (backend, name))
+        near(result.balance()['P_diss'], sum(want.values()), 1e-9, backend + ' P_diss')
+    print('[PASS] losses beside a LogicSource')
+
+
 def main():
     check('multiplier', multiplier, 10, ['Rload.v', 'Da1.i', 'Vin.i'], ('Da1.v', 'Da1.i'), 'Da1', steps=65)
     check('full-bridge LCC', full_bridge, 8, ['Lr.i', 'Cs.v', 'Vo.i'], ('Q1.v', 'Q1.i'), 'Q1', steps=81)
     check('coupled charge', coupled, 3, ['L1.i', 'Cnl.v', 'D1.i'], ('D1.v', 'D1.i'), 'D1')
     test_cancellation()
+    test_losses_beside_a_logic_source()
     print('ALL RESULT-QUERY TESTS PASSED.')
 
 

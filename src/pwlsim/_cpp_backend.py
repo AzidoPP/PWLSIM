@@ -625,7 +625,8 @@ def _make_cpp_result_cls():
             self.gv0 = gv0_arr.astype(np.int8, copy=False)
             self.el_names = [e.name for e in sim.ckt.elements if e.kind != 'K']
             self._el_set = frozenset(self.el_names)
-            self._loss_names = [e.name for e in sim.ckt.elements if e.kind in ('R', 'SW', 'D')]
+            self._loss_names = [name for name, kind in self.observations.element_kinds.items()
+                                if kind in ('R', 'SW', 'D')]
             self._coef_cache = {}
             fl = int(lib.pwl_result_get_extras(handle))
             if fl != 7:
