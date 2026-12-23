@@ -29,6 +29,10 @@ worker; `mode` `'process'`, `'thread'` (shared C++ cache), `'auto'`; `workers ==
 manager. `map(points, groups=None, warm=True, chunk=None, info=False)` returns results in point order (`info=True`: also
 per-point dicts `pid`, `cpu_s`, `configs_built`, `cache`, `t_build`, `worker_points`); `warm` `True`, `'carry'` or `False`;
 `close(cancel=False)`. `build`, `solve`, `measure` are callables, `(path, name)` or `'path.py:name'`.
+`groups`: chains (lists of point indices, every index exactly once, else `PWLError`), default blocks of `chunk` points. A custom
+`solve(ctx, point, warm)` returns `(result, warm for the next point)`; `ctx` is what `build` returned, `warm` is None at a cold
+start, and `measure` is not called. The default solve without `measure` returns a dict: `x0`, `key0`, `losses`, `balance` and
+solver figures such as `iterations`, `residual`, `period`.
 `sweep(build, points, workers=2, solve=None, measure=None, groups=None, warm=True, chunk=None, info=False,
 start_method='spawn', mode='process')` is the one-shot form; `measure(result, point)` returns the stored dict; a point of
 the default solve: `{element: value | {param: value}, 'T': period, 'gates': schedule or callable(T), 'kw': {steady_state
