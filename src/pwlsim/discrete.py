@@ -242,8 +242,6 @@ class DiscreteElements(object):
     unique name; bits are named by strings (gates, clocks, comparators, logic outputs)."""
 
     def _add_discrete(self, el):
-        if not hasattr(self, '_discrete'):
-            self._discrete = []
         self._add(el)
         self._els.remove(el)                  # no terminals: not a network element
         self._discrete.append(el)
@@ -252,7 +250,7 @@ class DiscreteElements(object):
     @property
     def discrete(self):
         """clocks, sampled blocks, logic nodes and comparators in declaration order"""
-        return list(getattr(self, '_discrete', ()))
+        return list(self._discrete)
 
     # ------------------------------------------------------------------ clocks
     def Clock(self, name, period, offset=0.0, duty=0.5):

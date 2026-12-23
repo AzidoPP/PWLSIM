@@ -115,7 +115,7 @@ class _AnalysisNetwork(object):
         self.version = ckt.version
         self._els = elements
         self._blocks = list(ckt.blocks)
-        self._discrete = list(getattr(ckt, '_discrete', ()))
+        self._discrete = list(ckt.discrete)
         self._carriers = list(ckt.carriers)
         self._byname = {e.name: e for e in list(elements) + self._blocks + self._discrete + self._carriers}
 

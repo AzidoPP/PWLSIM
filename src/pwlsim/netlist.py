@@ -102,8 +102,11 @@ class Circuit(DiscreteElements, SegmentElements):
 
     def __init__(self, title=''):
         self.title = title
-        self._els = []
-        self._byname = {}
+        self._els = []            # network elements (with terminals)
+        self._blocks = []         # signal-domain blocks
+        self._carriers = []       # time-varying signals without terminals
+        self._discrete = []       # clocks, sampled blocks, logic nodes, comparators
+        self._byname = {}         # every element of the four lists
         self.version = 0          # structural version (bumped by any non-source change)
         self.src_version = 0
 
@@ -137,7 +140,7 @@ class Circuit(DiscreteElements, SegmentElements):
     @property
     def blocks(self):
         """signal-domain blocks (LTI / TF / Integrator / RateLimiter) in the order they were added"""
-        return list(getattr(self, '_blocks', ()))
+        return list(self._blocks)
 
     def set(self, name, value=None, **params):
         """change an element value (and optional parameters, e.g. ron=..).  Switches and diodes
@@ -260,8 +263,6 @@ class Circuit(DiscreteElements, SegmentElements):
         if not isinstance(waveform, Waveform):
             raise InputError('%s: a carrier needs a waveform (pwlsim.Triangle, Sawtooth, ...)' % name)
         off, law = as_waveform(waveform, name)
-        if not hasattr(self, '_carriers'):
-            self._carriers = []
         el = _El('CAR', name, None, None, off, **({'law': law} if law else {}))
         self._add(el)
         self._els.remove(el)                  # not a network element (no terminals)
@@ -270,7 +271,7 @@ class Circuit(DiscreteElements, SegmentElements):
 
     @property
     def carriers(self):
-        return list(getattr(self, '_carriers', ()))
+        return list(self._carriers)
 
     def _set_law(self, el, value):
         """a new value or law of a V / I source or carrier: no rebuild when the generator structure is unchanged"""
@@ -324,8 +325,6 @@ class Circuit(DiscreteElements, SegmentElements):
 
     # ------------------------------------------------------------------ blocks 
     def _add_block(self, el):
-        if not hasattr(self, '_blocks'):
-            self._blocks = []
         self._add(el)
         self._els.remove(el)                  # blocks are not network elements (no terminals)
         self._blocks.append(el)

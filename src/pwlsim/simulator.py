@@ -46,7 +46,7 @@ from .symmetry import (
 )
 
 
-PICKLE_LAYOUT = 1       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
+PICKLE_LAYOUT = 2       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
 
 
 def owned_field(group, name):

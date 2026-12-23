@@ -19,7 +19,8 @@ independent (unscaled) realisation; tolerance 1e-12 relative to the waveform sca
     switched square wave);
   - Simulator.state_kinds, refusal of symmetry=..., pwlsim.ac of an integrator block (1 / s);
   - type-III voltage-mode buck: TF block against the physical compensator of pwlx.control (unloaded through an E
-    buffer, same H(s)): equal steady state and equal Floquet multipliers.
+    buffer, same H(s)): equal steady state and equal Floquet multipliers;
+  - the block, carrier and discrete lists of an empty, a filled and a copied circuit.
 
 usage: python -B -m tests.core.test_blocks"""
 from __future__ import annotations
@@ -386,7 +387,28 @@ def buck_lti_vs_physical(be):
           % (be, a2, v2, abs(m2[0]), abs(m2[1]), f / 1e3))
 
 
+def circuit_lists():
+    """a circuit has the same attributes empty and filled; its copy has block, carrier and discrete lists of its own"""
+    c = P.Circuit('lists')
+    fields = set(vars(c))
+    assert c.blocks == c.carriers == c.discrete == []
+    empty = c.copy()
+    _source(c)
+    c.Integrator('I', 'v(u)')
+    c.Carrier('car', P.Triangle(0.0, 1.0, 1e4))
+    c.Clock('clk', 1e-4)
+    assert set(vars(c)) == fields, set(vars(c)) ^ fields
+    other = c.copy()
+    other.Integrator('I2', 'v(u)')
+    other.Clock('clk2', 1e-4)
+    names = [[e.name for e in part] for part in (c.blocks, c.carriers, c.discrete)]
+    assert names == [['I'], ['car'], ['clk']], names
+    assert empty.blocks == empty.carriers == empty.discrete == []
+    print('[PASS] block, carrier and discrete lists of an empty, a filled and a copied circuit')
+
+
 def main():
+    circuit_lists()
     for be in BACKENDS:
         lti_step(be)
         tf_sine(be)

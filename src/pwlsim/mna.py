@@ -110,7 +110,7 @@ class _Net(object):
         self.xi = xi
         # block states (kind 'B') appended after all physical states, in block order: every
         # circuit without blocks keeps its state order and matrices bit for bit
-        blocks = list(getattr(ckt, '_blocks', ()))
+        blocks = list(ckt._blocks)
         self.blocks = blocks
         self.n_phys = len(self.x_names)
         self.blk_x = {}
@@ -121,13 +121,13 @@ class _Net(object):
                 self.x_kind.append('B')
                 self.x_el.append(b)
         # held registers (kind 'H') of the sampled blocks after the block states (discrete.allocate_registers)
-        decls = list(getattr(ckt, '_discrete', ()))
+        decls = list(ckt._discrete)
         self.decls = decls
         allocate_registers(self, decls)
         # generator states (kind 'G') after the register states: one group per generator of every
         # time-varying V / I source and carrier, in element order then carrier order.  Every circuit without
         # time-varying sources keeps its state order and matrices bit for bit.
-        carriers = list(getattr(ckt, '_carriers', ()))
+        carriers = list(ckt._carriers)
         self.carriers = carriers
         self.gen_list = []            # [(owner element, generator index in its law, state offset, Generator)]
         self.g_class = {}             # state index -> scale class 0 = V, 1 = I, 2 = signal
