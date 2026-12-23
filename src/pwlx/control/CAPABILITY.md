@@ -53,7 +53,7 @@ derivative with respect to a native pending time.
 
 ## Event arming near a prescribed edge
 
-Run `tests/reproduce_trigger_band.py`. A 0.1 F capacitor charged at 1 A crosses
+Run `tests/control/reproduce_trigger_band.py`. A 0.1 F capacitor charged at 1 A crosses
 0.80000000001 V just after a clock at phase 0.8 of a 0.1 s period. With event
 location tolerance 1e-13 of a period, the located phase is 0.800000000010005
 (error 4.6e-15 of a period). The second case places a transient cut at phase 0.8

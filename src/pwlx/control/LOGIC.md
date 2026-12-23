@@ -61,7 +61,7 @@ print(orbit.x0[0])                                # sampled output 0.42 V
 ```
 
 At a fixed point the sampled error is zero; the cycle mean is the duty times the supply.  The closed-form RC
-response and its two-by-two monodromy are in `tests/test_logic.py`.
+response and its two-by-two monodromy are in `tests/control/test_logic.py`.
 
 ## Laws without a core form
 

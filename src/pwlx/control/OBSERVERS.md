@@ -36,6 +36,6 @@ is refused).
 realisations by their exact step responses and the type-3 block's AC by its closed form
 (`tests/analysis/test_ac_network.py`).
 
-`tests/test_observer.py` checks step responses with repeated poles, the equilibrium of coupled blocks with direct
+`tests/control/test_observer.py` checks step responses with repeated poles, the equilibrium of coupled blocks with direct
 terms in both directions, a narrow pulse missed by every uniform sample, the closed PI orbit with its monodromy and
 the complete analog state of a type-III LC buck against independent equations.

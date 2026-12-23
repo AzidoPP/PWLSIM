@@ -6,8 +6,8 @@ Example: `examples/guide_analysis.py`. Conventions: [start.md](start.md#conventi
 
 One-call analyses on a `Circuit` (wrapped in a `Simulator` from `period=`, `gates=`; no period means one second) or a `Simulator`; results
 are wrappers (`AnalysisResult.raw` is the `pwlsim.Result`; other attributes delegate). Families: operating point and DC sweep, AC at the dc
-operating point, periodic / autonomous / transient / quasi-periodic, `time_fra`, **sampled** waveform measures (`average`, `rms`,
-`peak_to_peak`, `crossings`, `settling_time`, `thd`, `fft`, ...; not the exact `Result` methods), converter studies (`steady_state_report`,
+operating point, periodic / autonomous / transient / quasi-periodic, `time_fra`, waveform measures (`average`, `rms`,
+`peak_to_peak`, `crossings`, `settling_time`, `thd`, `fft`, ...; exact on a result for `integral`, `average`, `rms` and the peaks, else from the **samples**), converter studies (`steady_state_report`,
 `line_step`, `load_step`, `short_circuit`, `startup`, ...), `multi_step`, `monte_carlo`, test plans (`parse_plan`, `run_plan`: rows `name |
 analysis | measure | limit | key=value ...`; a limit is a number, `[low, high]`, a dict with `min` / `max` / `equals`, JSON, or a comparison
 such as `0.9 <= x <= 1.1`, anything else fails the row; text limits are parsed, never executed). A netlist deck passed to
@@ -32,7 +32,7 @@ result, a name among its `scalars`, an expression read with `avg`, or else the n
 measure (listed under itself or the function's name) or `{name: measure}`. Result wrappers delegate the
 attributes they do not define to the wrapped `pwlsim` result. `pwlx.analysis.measure` is the function, not the submodule.
 Waveform measures take `data`: a `pwlsim.Result` or `AnalysisResult` with `expr`, a `RunResult`, a mapping with
-`"time"` and `"value"`, or a `(time, values)` pair [s]; a `Result` with `expr` gives exact values where noted, every other
+`"time"` and `"value"`, or a `(time, values)` pair [s]; a `Result`, `AnalysisResult` or `RunResult` with `expr` gives exact values where noted, every other
 form is evaluated on the samples; `ValueError` for a missing `expr`, non-finite or decreasing time. Converter studies
 change element values between runs and restore them afterwards (a source gets its law back); `start` is a result to continue from, `nsamp` samples
 per period.

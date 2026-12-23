@@ -35,11 +35,11 @@ one orbit. Warm start from a neighbour: `x0=res.x0, key0=res.key_start`, usually
 | `tol=1e-9` | converged when the period residual `max_i abs(F_i) / scale_i` and the Newton correction are both `<= tol` |
 | `max_transient=3000` | periods of plain evolution allowed in total |
 | `record=False` | returns `(x0, key, info)` without a `Result` |
-| `symmetry` | `True`: shoot over `T/2` (needs `set_symmetry`, 8.7); `'fallback'`: full period if it does not hold |
+| `symmetry` | `True`: shoot over `T/2` (needs `set_symmetry`, see [Half-period symmetry](#half-period-symmetry)); `'fallback'`: full period if it does not hold |
 | `origin='auto'` | start of the shooting interval; moved automatically when delayed actions straddle the period boundary |
 | `nper` | base periods in the orbit; default the common period of schedule, clocks and sources; an explicit value must be a multiple of it |
 | `orbit` | `'stable'`: only a stable, neutral or grazing orbit; `'any'`: the orbit reached whatever its stability |
-| `route` | `'evolve'` (default with `orbit='stable'`) or `'newton'` (default with `'any'`), 8.4 |
+| `route` | `'evolve'` (default with `orbit='stable'`) or `'newton'` (default with `'any'`), see [Which orbit](#which-orbit) |
 | `homotopy` | element name or `dict(param, start, steps, target)`: continuation started when the direct solve fails (see Continuation and homotopy) |
 | `attractor=True` | without `nper`, a circuit settling on a period-k pattern returns that orbit (see Subharmonics) |
 | `aperiodic='refuse'` | `'hold'` holds aperiodic sources at their value at the orbit start |
@@ -48,7 +48,7 @@ one orbit. Warm start from a neighbour: `x0=res.x0, key0=res.key_start`, usually
 ### What the orbit means
 
 `res.x0` is the state at the period start, `res.x1` at `T`, `res.key_start` the configuration for `key0`, `res.span` is `nper T`; every
-quantity of 9 refers to this orbit. Non-obvious `res.info` keys: `floquet` (`dict(mu_max, stability, mu_top, bound, held[, sides, probe])`,
+quantity of [results.md](results.md) refers to this orbit. Non-obvious `res.info` keys: `floquet` (`dict(mu_max, stability, mu_top, bound, held[, sides, probe])`,
 `stability` `'stable'`, `'neutral'`, `'unstable'`, `'grazing'`); `nper`, `attractor` (period-k: `dict(kind='period-k', periods, base_nper,
 left)`); `pending`, `gv0`, `suppress`, `origin_state` (discrete state for warm starts); `conserved*` (quantities held at their declared
 value: isolated capacitor charge, inductor loops, ring registers); `stiffness` ([start.md](start.md#the-precision-setting)); `snapped_sources`; `held_sources` (`(name, why, time)`,

@@ -198,7 +198,7 @@ count), changes time or memory only; **diag** = diagnostic limit that turns a ru
 | neutral-direction floor | periodic.py `newton_correction`, periodic.cpp | (T / h_base) x eps x max\|J_s\| (scaled monodromy); a drift beyond max(30 x eps \|lambda\|max T, (T / h_base) eps) | singular values of the scaled Newton system treated as multiplier 1 (no step along them); a residual along them beyond rounding sends the solve to plain periods and, at the end of the budget, into the ConvergenceError | only whether / how a solve without an orbit in its pattern ends | arith |
 | AC floating groups / conserved quantities | ac.py `_floating`, `_conserved`, `_structural_rank` | structure: exactly opposite stamp pairs, a maximum matching of rows to columns | which node groups are pinned; how many quantities P0 conserves at s = 0 | pins; f = 0 limit / refusal | arith |
 | AC zero tests | ac.py `_zero_sum`, excitation of conserved quantities, pin current | N eps x the absolute sum of the terms | a row sum over a group vanishes; an input excites a conserved quantity; a pin carries current | grouping, refusal of a pole at f = 0 / unbalanced injection | arith |
-| AC refinement stop | ac.py `_refined_solve` | every correction within one unit in the last place of its component; corrections that stop halving above eps max abs(y) | iterative refinement with exact residuals (Dekker products, Rump extraction) | rounding of the phasors; refusal of a pencil singular to working precision (eps cond >= 1/2) | arith |
+| AC refinement stop | ac.py `_Solver.solve` | every correction within one unit in the last place of its component; corrections that stop halving above eps max abs(y) | iterative refinement with exact residuals (Dekker products, Rump extraction) | rounding of the phasors; refusal of a pencil singular to working precision (eps cond >= 1/2) | arith |
 | AC batch size `CHUNK_ENTRIES` | ac.py | 2^16 (frequencies x nonzero entries, sparse form; frequencies x N^2, dense form) | frequencies solved per batch | memory only | budget |
 | AC dense / sparse form `DENSE_UNKNOWNS` | ac.py | 64 unknowns of the pencil | dense form (batched inverse of every frequency's matrix in one LAPACK call) up to it, sparse form (SuperLU per frequency, the configuration's column order kept) above: the measured cost per frequency of a 1000-point sweep (RLC ladders, one core) crosses between 63 and 73 unknowns (dense / sparse in us: 43 unknowns 307 / 434, 63: 630 / 663, 73: 1563 / 810, 83: 884 / 655, 123: 2124 / 1141; a second run 43: 488 / 760, 63: 1051 / 1118) | time only; both forms pass the same tests | budget |
 | quantizer level limits | discrete.py `Quantizer` | 1e-12 (of a step) slack when the limits are turned into level indices; +-2^62 without a limit | the lowest / highest quantization level inside [lower, upper] | levels exactly on a limit | tol |
@@ -371,7 +371,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   `PAIR_UNIT` (|M|_1 h + 1) per base step: that error bound read componentwise, (|row| e(z)) times it, is far wider
   than the error of a current read through the rows of a small resistance, and as a band it decided a near-ideal
   diode at a gate edge 1.9e-12 V away from the 50-digit reference (`STATUS.md`, verdict bands).
-  energy can be integrated even when its endpoints round to the same absolute time; the diode audit reads the
+  Each recorded interval carries its local propagation time, so its charge and energy can be integrated even when its endpoints round to the same absolute time; the diode audit reads the
   physical current and blocking voltage of a precise piece on its pair trajectory.  Cost per interval: one product for
   the opening's tile ends (s + 3 of them), one per base step, one per level of a crossing's descent to the Taylor
   level, and one Taylor series (16 products) per resolved tile.
@@ -395,7 +395,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   at 1e-13 x dim x the largest entry.  An element whose ramp sum would amplify the rounding of its input by more than
   `RAMP_FORM_CONDITION` (1e3; `segments.ramp_condition`: a narrow steep segment next to gentle ones) is built in its
   segment form, every term bounded by its segment's rise: its values are exact to the rounding of the rise.
-  Breakpoints crossed within the event-time tolerance tol_t = `TOL_EVENT_ABS` + `TOL_EVENT_REL` T (a segment of
+  Breakpoints crossed within the event-time tolerance tol_t = min(`TOL_EVENT_ABS`, `TOL_EVENT_REL` T) (a segment of
   width w is crossed that fast when w < |du/dt| tol_t) are crossed at one instant located to the event-time
   resolution: a sample within that resolution of a located crossing may fall on either side of it (an error up to the
   segment's rise), every other sample is exact (`tests/core/test_segments.py` narrow_segment: w 1e-6 .. 1e-9, input

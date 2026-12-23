@@ -215,7 +215,7 @@ class _Builder(object):
         """unique SIMPLIS device name for keyword kw ('R', 'L', 'C', 'V', 'I', 'E', 'G', 'H', 'F', 'S', 'Q', '!R',
         '!C', '!T', '!D') and pwlsim name `name`: names that already start with a one-letter keyword keep it, with
         the keyword letter upper-cased -- SIMPLIS prints every device name with its keyword part upper-cased and
-        the rest as written ('vin' -> I(Vin), '!rd1' -> I(!Rd1); spice/fix_simplis/exp/x02_name_case.py), so the
+        the rest as written ('vin' -> I(Vin), '!rd1' -> I(!Rd1)), so the
         deck names then equal the names in the .t2 / .init files"""
         base = _sanitize(name)
         if len(kw) == 1 and base[:1].upper() == kw.upper() and len(base) > 1:
@@ -1345,7 +1345,7 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
         if pop.get("convergence") is not None:
             # the reference manual documents '.OPTIONS POP_CONVERGENCE=', which 8.40 rejects (error 1102); 8.40
             # accepts 'CONVERGENCE=' on the .POP line (the form the SIMetrix GUI writes) for 1e-14 ... 1e-6
-            # (error 1050 outside, 1049 for 0: spice/fix_simplis/exp/x01_pop_rule.py)
+            # (error 1050 outside, 1049 for 0)
             conv = float(pop["convergence"])
             lo_c, hi_c = POP_CONVERGENCE_RANGE
             if not (math.isfinite(conv) and lo_c <= conv <= hi_c):
@@ -1365,8 +1365,8 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
                     prints.append("V(%d)" % n_)
         pv = _print_vars(prints, b, info, dev, sense, aux, probe_info)
         if len(pv) > 2000:
-            # the reference manual states 200; SIMPLIS 8.40 accepts 2000 (syntax error above: '2000 print variables',
-            # spice/simplis_validation/dev/t19_print_limit.py)
+            # the reference manual states 200; SIMPLIS 8.40 accepts 2000 and reports a syntax error above:
+            # '2000 print variables'
             raise ExportError("%d print variables (SIMPLIS 8.40: at most 2000 per run)" % len(pv))
         ctrl_lines = [_wrap([".PRINT"] + pv)]
     ol = [".OPTIONS"] + ["%s=%s" % (k, fnum(v) if isinstance(v, float) else v) for k, v in opts.items()]

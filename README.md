@@ -179,7 +179,7 @@ The opt-in switches (off by default):
 | `PWLSIM_CHECK_D1C=1` | Python backend: asserts C_x D_dir = 0 on every reduced configuration of a circuit without blocks (a check: a run that violates it raises AssertionError, values are unchanged); read when `pwlsim` is imported | - |
 | `PWLSIM_CREEP=observe` / `stop`, `PWLSIM_CREEP_CAP_S`, `PWLSIM_CREEP_K` (20), `PWLSIM_CREEP_NTARGET` (5), `PWLSIM_CREEP_LOG`, `PWLSIM_CREEP_TAG` | creep stop of `continuation()`, read at every call: `stop` ends a march with a 'creep stop' ConvergenceError when the time to the target at the rate of its last two steps exceeds K x the cap time left, or after NTARGET failed attempts at the target; `observe` only logs the decisions (JSON lines) | - |
 
-Switches with a default that change results when set (stated in every execution stamp, `pwlsim.provenance`, as is `PWLSIM_PRECISION`):
+Switches with a default that change results when set (stated in every execution stamp, `pwlsim.provenance`, as is `PWLSIM_PRECISION`; the core library by its hash, `PWLSIM_BLAS_LIB` not):
 
 | Switch | Effect | Test |
 |---|---|---|
