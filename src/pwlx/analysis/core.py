@@ -15,8 +15,7 @@ import numpy as np
 import pwlsim as P
 
 from ._common import (ACResult, AnalysisResult, DCResult, DCSweepResult,
-                      as_simulator, clone_circuit, element_setting,
-                      switch_gates, switch_states)
+                      as_simulator, measure_result, named_measures, restored, switch_gates, switch_states)
 
 
 def _is_deck(system):
@@ -54,14 +53,7 @@ def _continuation(result):
 
 
 def _measure_values(result, measures):
-    if measures is None:
-        return {}
-    if callable(measures):
-        measures = {getattr(measures, "__name__", "value"): measures}
-    values = {}
-    for name, expression in dict(measures).items():
-        values[name] = float(expression(result) if callable(expression) else result.avg(expression))
-    return values
+    return {name: float(measure_result(result, measure)) for name, measure in named_measures(measures).items()}
 
 
 def _static_gates(gates, period):
@@ -105,7 +97,7 @@ def dc_operating_point(system, *, period=None, gates=None, branches=True,
         if isinstance(system, P.Simulator) and len(combinations) == 1 and (gates is None or assignment == sim.gates):
             candidate = sim
         else:
-            candidate = P.Simulator(clone_circuit(circuit), base_period, assignment, precision=sim.precision)
+            candidate = P.Simulator(circuit.copy(), base_period, assignment, precision=sim.precision)
         result = candidate.steady_state(nsamp=max(1, int(nsamp)), **solve_options)
         solutions.append(result)
         used_gates.append(dict(assignment))
@@ -129,10 +121,10 @@ def _set_parameter(circuit, parameter, value):
 
 def _sweep_direction(system, parameter, values, measures, direction, *, period, gates, precision, solve_options):
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
-    parameter_restore = element_setting(circuit[parameter])
     previous = None
-    records, measured = [], {}
-    try:
+    records = [None] * len(values)
+    measured = {name: np.empty(len(values)) for name in named_measures(measures)}
+    with restored(circuit, [parameter]):
         for index in direction:
             point = float(values[index])
             _set_parameter(circuit, parameter, point)
@@ -144,14 +136,10 @@ def _sweep_direction(system, parameter, values, measures, direction, *, period, 
             except (P.PWLError, np.linalg.LinAlgError):
                 # A fresh solve is useful when a hysteretic branch disappears.
                 result = sim.steady_state(**solve_options)
-            records.append(result)
-            previous = result
-            for name, expression in dict(measures or {}).items():
-                value = expression(result) if callable(expression) else result.avg(expression)
-                measured.setdefault(name, []).append(float(value))
-    finally:
-        circuit.set(parameter, parameter_restore)
-    return tuple(records), {name: np.asarray(values_, float) for name, values_ in measured.items()}
+            records[index] = previous = result
+            for name, value in _measure_values(result, measures).items():
+                measured[name][index] = value
+    return tuple(records), measured
 
 
 def dc_sweep(system, parameter, values, *, measures=None, both_directions=True,
@@ -258,7 +246,7 @@ quasi_periodic = quasiperiodic
 
 
 def _fit_poles_zeros(frequencies, gain, order):
-    """Fit a modest continuous-time rational model to complex AC samples."""
+    """poles and zeros, Hz-equivalent (s / (2 pi)), of a modest rational model fitted to complex AC samples"""
     f = np.asarray(frequencies, float)
     h = np.asarray(gain, complex)
     if f.ndim != 1 or h.ndim != 1 or len(f) != len(h) or order < 1:
@@ -280,7 +268,7 @@ def _fit_poles_zeros(frequencies, gain, order):
     num = x[n:][::-1]
     poles = np.roots(den)
     zeros = np.roots(num) if np.any(abs(num) > 1e-14 * max(abs(num).max(), 1.0)) else np.empty(0, complex)
-    return poles, zeros
+    return poles / (2.0 * np.pi), zeros / (2.0 * np.pi)
 
 
 def ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=None,
@@ -290,7 +278,7 @@ def ac_dc(system, frequencies, *, drive=None, output=None, source=None, states=N
     ``drive`` follows :func:`pwlsim.ac_analysis`.  The configuration is the
     one of ``operating_point`` (switch, diode and segment pair states, CQ
     segments and voltages, mode-block modes; a Result of one configuration),
-    ``states`` switch / diode states over it.
+    ``states`` switch / diode states over it.  ``poles`` and ``zeros`` are Hz-equivalent (s / (2 pi)).
     """
     if _is_deck(system):
         from pwlx.netlist.ac import ac as ac_deck
@@ -358,7 +346,7 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
              settle_cycles=0, source_offset=None, rtol=1e-6, max_settle_cycles=2000, precision=None):
     """Measure a frequency response by piecewise-constant time-domain injection.
 
-    The source is held, in each of ``samples_per_cycle`` steps per injection cycle, at the injected sine's value at
+    The source is held, in each of ``samples_per_cycle`` (at least 8) steps per injection cycle, at the injected sine's value at
     the step midpoint.  The gain is the ratio of the exact fundamental Fourier coefficients (at the injection
     frequency) of the output and of the held input over at least ``cycles`` whole injection cycles: the output's from the
     engine's exact Fourier integral of every step, the input's in closed form.  Every window (settling and
@@ -382,11 +370,10 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
         raise ValueError("time_fra amplitude must be finite and nonzero")
     if source_offset is None:
         source_offset = float(circuit[source].val)
-    baseline = element_setting(circuit[source])
     gains = np.empty(len(frequencies), complex)
     details = []
     state, continuation, t = initial, {}, 0.0
-    try:
+    with restored(circuit, [source]):
         for k, frequency in enumerate(frequencies):
             count = max(8, int(samples_per_cycle))
             cycle = 1.0 / frequency
@@ -459,8 +446,6 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
             gains[k] = Ysum / Usum
             details.append(dict(settle_cycles=n_done, measurement_cycles=windows * window,
                                 remaining=float(remaining / abs(history[-1])) if history[-1] else 0.))
-    finally:
-        circuit.set(source, baseline)
     return AnalysisResult(FRAResult(frequencies, gains, details), "time_fra",
                           metadata={"source": source, "output": output, "amplitude": amplitude})
 

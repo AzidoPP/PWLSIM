@@ -27,13 +27,14 @@ One-call analyses and their result types. `system` is a `pwlsim.Circuit` (wrappe
 `simulator_options['precision']`, else `PWLSIM_PRECISION`, else `InputError`), a `pwlsim.Simulator` (used as it is; `period`,
 `gates`, `simulator_options`, `precision` ignored; the simulators of further `dc_operating_point` branches inherit its precision) or an object with a `ckt` attribute that is a `Circuit`; anything else raises
 `TypeError`. A netlist `Deck` is accepted by `dc_operating_point`, `transient`, `periodic`, `ac_dc`, which run
-`pwlx.netlist` on it and ignore most other keywords (`dc_sweep`, `time_fra` take no deck). A *measure* is an expression
-string (read with `Result.avg`) or a callable of the result, given as `{name: measure}`. Result wrappers delegate the
+`pwlx.netlist` on it and ignore most other keywords (`dc_sweep`, `time_fra` take no deck). A *measure* is a callable of the
+result, a name among its `scalars`, an expression read with `avg`, or else the name of a waveform measure; `measures=` takes one
+measure (listed under itself or the function's name) or `{name: measure}`. Result wrappers delegate the
 attributes they do not define to the wrapped `pwlsim` result. `pwlx.analysis.measure` is the function, not the submodule.
 Waveform measures take `data`: a `pwlsim.Result` or `AnalysisResult` with `expr`, a `RunResult`, a mapping with
 `"time"` and `"value"`, or a `(time, values)` pair [s]; a `Result` with `expr` gives exact values where noted, every other
 form is evaluated on the samples; `ValueError` for a missing `expr`, non-finite or decreasing time. Converter studies
-change element values between runs and restore them afterwards; `start` is a result to continue from, `nsamp` samples
+change element values between runs and restore them afterwards (a source gets its law back); `start` is a result to continue from, `nsamp` samples
 per period.
 
 ```python
@@ -41,7 +42,7 @@ per period.
 AnalysisResult(raw: Any, name: str = 'analysis', scalars: dict[str, Any] = <factory>, waveforms: dict[str, tuple[ndarray, ndarray]] = <factory>, metadata: dict[str, Any] = <factory>)
   .wave(expr, events=True)  .measure(operation, *args, **kwargs)  .summary(exprs=())  .result
 RunResult(results: tuple[Any, ...], name: str = 'transient', metadata: dict[str, Any] = <factory>)
-  .wave(expr, events=True)  .samples(expr)  .average(expr)  .rms(expr)  .raw  .final  .t0  .t1  .span  .events
+  .wave(expr, events=True)  .samples(expr)  .integral(expr)  .avg(expr)  .average(expr)  .rms(expr)  .raw  .final  .t0  .t1  .span  .events
 DCResult(solutions: tuple[Any, ...], gates: tuple[Mapping[str, int], ...], values: tuple[dict[str, float], ...], selected: int = 0, metadata: dict[str, Any] = <factory>)
   .branch(index)  .raw  .result
 DCSweepResult(parameter: str, values: ndarray, forward: tuple[Any, ...], reverse: tuple[Any, ...], forward_measurements: dict[str, ndarray], reverse_measurements: dict[str, ndarray], metadata: dict[str, Any] = <factory>)
@@ -58,7 +59,7 @@ Snapshot(time: float, state: ndarray, key: tuple, gates: object, pending: list, 
   .from_result(result)  .save(path)  .load(path)
 PlanResult(rows: list[dict])
   .csv()  .text()  .passed  .failed
-PlanTest(name: str, analysis: str = '', parameters: dict = <factory>, measure: object = None, limit: object = None, condition: object = None, objective: str = '')
+PlanTest(name: str, analysis: str = '', parameters: dict = <factory>, measure: object = None, limit: object = None)
 # Analyses
 as_simulator(system, *, period=None, gates=None, simulator_options=None, precision=None);  dc_operating_point(system, *, period=None, gates=None, branches=True, measures=None, nsamp=2, precision=None, **solve_options);
 dc_sweep(system, parameter, values, *, measures=None, both_directions=True, period=None, gates=None, precision=None, **solve_options);
@@ -69,7 +70,7 @@ quasiperiodic(system, periods, stop, *, beat_signal=None, period=None, gates=Non
 time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8, samples_per_cycle=32, period=None, gates=None, initial=None, settle_cycles=0, source_offset=None, rtol=1e-06, max_settle_cycles=2000, precision=None)
 # Waveform measures
 measure(data, operation, *args, **kwargs);  integral(data, expr=None);  average(data, expr=None);  rms(data, expr=None);  peak(data, expr=None);  minimum(data, expr=None);  maximum(data, expr=None);  peak_to_peak(data, expr=None);
-crossings(data, level=0.0, direction=0, expr=None);  rise_time(data, low=0.1, high=0.9, expr=None, occurrence=1);  fall_time(data, high=0.9, low=0.1, expr=None, occurrence=1);  settling_time(data, band=0.02, reference=None, expr=None, from_end=True);
+crossings(data, level=0.0, direction=0, expr=None);  rise_time(data, low=0.1, high=0.9, expr=None, occurrence=1);  fall_time(data, high=0.9, low=0.1, expr=None, occurrence=1);  settling_time(data, band=0.02, reference=None, expr=None);
 overshoot(data, reference=None, expr=None);  undershoot(data, reference=None, expr=None);  delay(data_a, data_b=None, level=0.0, direction=1, expr=None);  frequency(data, threshold=None, expr=None, direction=1);
 duty(data, threshold=None, expr=None, direction=1);  fft(data, expr=None, window='hann', n=None, detrend=True);  thd(data, expr=None, fundamental=None, window='hann', harmonics=5);  energy(data, expr=None);  power(data, voltage=None, current=None);
 efficiency(data, output, input_port);  evaluate(expression, signals)
@@ -91,23 +92,23 @@ run_plan(plan, *, runner=None, analyse=None, output_csv=None, output_text=None)
 ```
 
 - `AnalysisResult`: `raw`, `scalars` ({measure: float}), `waveforms` ({str(expr): (t, y)}); `wave(expr)` falls back to `waveforms[expr]` (KeyError if absent), `summary()` to a text of `scalars`.
-- `RunResult`: contiguous transient results in time order (ValueError if empty); `raw`/`final` = last; `t0`, `t1`, `span`, `events` over all; `wave` joins the results keeping from the second on only samples after the previous `t1`; `average`, `rms`: trapezoid of the joined waveform.
+- `RunResult`: contiguous transient results in time order (ValueError if empty); `raw`/`final` = last; `t0`, `t1`, `span`, `events` over all; `wave` joins the results keeping from the second on only samples after the previous `t1`; `integral`, `avg` (= `average`), `rms`: exact over all results; other attributes delegate to the last.
 - `DCResult`: one entry per admissible switch assignment; `raw`/`result` = `solutions[selected]`; iteration gives `solutions`; `metadata`: `branches`, `switch_gates`, `states` (per solution `{element: bool}` of switches and diodes in the first piece); `branch(index)` raises IndexError.
-- `DCSweepResult`: `forward*` follow the order of `values`; `reverse*` are in solved order (element k belongs to `values[n-1-k]`; with `both_directions=False` they are the forward objects); `hysteresis` = `{name: (forward, reverse)}`, reverse not reordered.
+- `DCSweepResult`: `forward*` and `reverse*` both follow the order of `values` (the reverse pass is solved from the last value to the first; with `both_directions=False` they are the forward objects); `hysteresis` = `{name: (forward, reverse)}`.
 - `ACResult`: wraps `pwlsim.ACResult`; `phase` unwrapped, degrees by default; `bode` -> (dB, degrees); `impedance(source)` = `raw.zin`; units of `poles` / `zeros`: see `ac_dc`.
 - `SweepResult`: `results` entry None for a failed point; `failures` `[(index, 'Type: message')]`; `require_complete()` returns itself or raises RuntimeError listing the failures.
-- `AveragedModel`: `poles`, `zeros` roots in `s = 2j pi f` [rad/s]; `numerator`, `denominator` highest power first, denominator monic; calling it with `f` [Hz] gives `numerator(s) / denominator(s)`.
-- `Snapshot`: `load` reads a `pickle`: load only files you trust (TypeError for another object).
-- `dc_operating_point`: a constant gate schedule counts as a fixed switch state, a schedule with edges raises ValueError naming the gate; `branches=True` solves every 0/1 assignment of the free switch gates (2^k solves, each on a clone built with the public constructors; an element kind other than R, C, CQ, L, K, XF, V, I, SW, D raises TypeError); `measures`: mapping or one callable; `nsamp`, `**solve_options` go to `steady_state`; a deck ignores `period`, `gates`, `branches`.
+- `AveragedModel`: `numerator`, `denominator` polynomials in `s = 2j pi f` [rad/s], highest power first, denominator monic; `poles`, `zeros` their roots Hz-equivalent (`s / 2 pi`); calling it with `f` [Hz] gives `numerator(s) / denominator(s)`.
+- `Snapshot`: `sources` = `{name: value or law}` of the `V` / `I` sources; `restart_from_snapshot` applies them for its run; `load` reads a `pickle`: load only files you trust (TypeError for another object).
+- `dc_operating_point`: a constant gate schedule counts as a fixed switch state, a schedule with edges raises ValueError naming the gate; `branches=True` solves every 0/1 assignment of the free switch gates, those the discrete layer does not drive (2^k solves, each on a `Circuit.copy()`); `nsamp`, `**solve_options` go to `steady_state`; a deck ignores `period`, `gates`, `branches`.
 - `dc_sweep`: `parameter`: a `V`, `I`, `R`, `C`, `L`, `CQ`, `K` or `XF` element (else ValueError); `values`: finite 1-D in that element's unit; each point warm-started (`n_init=0`) with a cold retry on an engine error; `both_directions=True` adds a pass from the last value to the first; element value restored.
-- `ac_dc`: `operating_point`: a result of one configuration (default `dc_operating_point(sim, branches=False)`); with `output` and `source` a rational model is fitted to `raw.transfer(output, source)`; `poles` = eigenvalues of the first piece's state matrix / 2 pi (Hz-equivalent), else the fitted roots (rad/s); `poles_zeros=False` leaves both None; a deck runs the netlist AC and ignores every other argument.
+- `ac_dc`: `operating_point`: a result of one configuration (default `dc_operating_point(sim, branches=False)`); with `output` and `source` a rational model is fitted to `raw.transfer(output, source)`; `poles`, `zeros` Hz-equivalent (`s / 2 pi`): `poles` the eigenvalues of the first piece's state matrix, else the fitted ones, `zeros` the fitted ones; `poles_zeros=False` leaves both None; a deck runs the netlist AC and ignores every other argument.
 - `periodic`: `scalars` from `measures`, `waveforms` from `outputs`; `autonomous_section=None` calls `steady_state(nsamp=nsamp, x0=initial, **options)`, else `steady_state_autonomous`; a deck ignores everything except `nsamp`.
 - `transient`: `AnalysisResult` named `'transient'` = `sim.transient(stop, t0=start, x0=initial, nsamp, record, **options)`; `outputs` stored as `waveforms` when `record`; a deck runs its own analysis and ignores the rest.
 - `quasiperiodic`: `periods`: at least two positive finite clock periods [s]; beat frequency = smallest difference of the clock frequencies (`beat_period` is `inf` if 0); adds `periods`, `beat_frequency`, `beat_period`, `measured_beat` (from `measure.frequency` of `beat_signal`, else NaN) to `metadata`.
 - `time_fra`: piecewise-constant injection into the time domain; `source`: a `V` or `I` name; `amplitude` finite non-zero; `samples_per_cycle` below 8 is raised to 8; `rtol` relative to the gain; `source_offset` default the source value; ValueError if not settled within `max_settle_cycles`; the source law is restored.
 - `measure`: `operation`: a mapping `{name: operation}` (returns a dict), a callable `operation(data, ...)`, or a function name of this module (case-insensitive; `-` and space as `_`; aliases `mean`/`avg`, `p2p`/`peakpeak`, `min`, `max`, `settling`, `risetime`, `falltime`); unknown name: ValueError.
-- `integral`: exact (`raw.integral(expr)`) for a `Result` / `AnalysisResult` with `expr`, else trapezoid; `average`, `rms`, `peak` (dict `max`, `t_max`, `min`, `t_min`) likewise exact for a `Result` with `expr`.
-- `settling_time`: stays within `band * abs(reference)` of `reference` (default the last value; absolute `band` if the reference is 0); `from_end=False` returns `inf` if it never settles.
+- `integral`: exact (`data.integral(expr)`) for a `Result` / `AnalysisResult` / `RunResult` with `expr`, else trapezoid; `average`, `rms` likewise; `peak` (dict `max`, `t_max`, `min`, `t_min`) exact for a `Result` / `AnalysisResult` with `expr`, else from the samples.
+- `settling_time`: time from the first sample to the one after which the signal stays within `band * abs(reference)` of `reference` (default the last value; absolute `band` if the reference is 0); `inf` if the last sample is outside.
 - `overshoot`: `max(0, (max - ref) / abs(ref))`, `ref` default the last value (`max(y, 0)` if 0); `undershoot` is `max(0, (ref - min) / abs(ref))`.
 - `fft`: samples resampled uniformly (endpoint excluded); `window` `'hann'`, `'hamming'`, `'blackman'`, `None` / `'rect'`; spectrum divided by `sum(window) / 2` (peak amplitude per bin); `n` FFT length >= 2.
 - `thd`: ratio of the rms sum of harmonics 2 .. `harmonics` to the fundamental; `fundamental` [Hz] projects on `exp(-2j pi n f0 t)`, else the largest non-dc FFT bin.
@@ -117,7 +118,7 @@ run_plan(plan, *, runner=None, analyse=None, output_csv=None, output_text=None)
 - `steady_state_report`: efficiency = `power(output_port) / -power(input_port)` (input power: the balance's `P_in` if `input_port` is None; NaN without `output_port`); `stress_elements` default every R, SW, D, L, C, CQ.
 - `load_release`: `load_step` with final value 1e30 for an `R` element, 0.0 for another kind.
 - `middlebrook_check`: `{'pass', 'minimum_margin_db', 'margin_db'}` from `20 log10 abs(zo / zs)` against `margin_db`; ValueError for unequal shapes.
-- `multi_step`: calls `analyse(point)` (or `analyse(**point)` after a TypeError); `cases`: iterable of mappings or dict name -> values (Cartesian product); a failing point is recorded in `failures` and gets NaN unless `continue_on_error=False`; `measures` string: looked up in `result.scalars`, else `result.avg`.
-- `monte_carlo`: `multi_step` on `n` random points (`default_rng(seed)`); parameter spec: callable `f(rng)`; dict with `distribution` or `kind` `'normal'` (`mean`, `sigma`), `'choice'` / `'discrete'` (`values`, `probabilities`), else uniform (`low`, `high`); pair `(low, high)`; other sequence = choice; constant.
-- `parse_plan`: accepts JSON (object with `tests`, list, or one test), text rows `name | analysis | measure | limit | key=value ...` (tab also separates; `#`, `*` comments; `key=value` become float parameters where possible), a file path, or `PlanTest` objects.
-- `run_plan`: per test `runner(test)` (or `analyse(test.parameters)`); value: the result itself, a callable of it, `result.scalars[measure]`, `result.avg(measure)` or `measure(result, name)`; limit: none, a number (equal within 1e-9 relative), `[low, high]`, a dict `min` / `max` / `equals`, JSON of those, or a comparison of `x` (`0.9 <= x <= 1.1`, `< 5`); a failing or unparsable row is recorded with its reason, not raised.
+- `multi_step`: calls `analyse(**point)` if the signature of `analyse` takes the point's parameters by name, else `analyse(point)`; `cases`: iterable of mappings or dict name -> values (Cartesian product); a point whose analysis or measure fails is recorded in `failures`, has `results` None and NaN scalars, unless `continue_on_error=False`.
+- `monte_carlo`: `multi_step` on `n` random points (`default_rng(seed)`); parameter spec: callable `f(rng)`; dict with `distribution` or `kind` `'normal'` (`mean`, `sigma`), `'choice'` / `'discrete'` (`values`, `probabilities`), `'uniform'` or none (`low`, `high`), another name raises ValueError; pair `(low, high)`; other sequence = choice; constant.
+- `parse_plan`: accepts JSON (object with `tests`, list, or one test), text rows `name | analysis | measure | limit | key=value ...` (tab also separates; `#`, `*` comments; `key=value` become float parameters where possible), a file path, or `PlanTest` objects; a JSON test with a key other than `name` / `label`, `analysis`, `parameters` / `params`, `measure`, `limit`, or a key beside `tests`, raises ValueError.
+- `run_plan`: per test `runner(test)` (or `analyse(test.parameters)`); value: the result itself without a `measure`, else that measure of it; limit: none, a number (equal within 1e-9 relative), `[low, high]`, a dict `min` / `max` / `equals`, JSON of those, or a comparison of `x` (`0.9 <= x <= 1.1`, `< 5`); a failing or unparsable row is recorded with its reason, not raised.

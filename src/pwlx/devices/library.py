@@ -33,8 +33,7 @@ Core names: the device's main element is called ``name``; every other element ``
 node ``name.<node>``. Netlist names: ``<instance>:<card>`` where the card name is the local name, prefixed by the
 element letter when the local name does not start with it.
 
-Ideal diodes: the configuration of ideal diodes at an instant is found by enumerating at most 6 diodes
-(``pwlsim.events``); ``Stamp.diodes`` / ``diode_count`` give each device's contribution.
+Ideal diodes: ``Stamp.diodes`` / ``diode_count`` give the number of them in each device.
 """
 
 from dataclasses import dataclass, field
@@ -365,7 +364,7 @@ register(Device(
 register(Device(
     "bridge3", "three-phase diode bridge: dpk phase k -> p, dnk n -> phase k (one law)",
     ("a", "b", "c", "p", "n"), _BRIDGE_PARAMS, lambda p: _bridge_network(p, ("a", "b", "c")), _notes(),
-    "six identical diodes (the enumeration limit of the configuration search is 6 ideal diodes per circuit)",
+    "six identical diodes",
     check=lambda p: (_diode(p["vf"], p["ron"], p["roff"], p["tau"]), _positive(p, "cj"))))
 
 
@@ -1119,7 +1118,7 @@ def card_name(prim):
 
 
 def diode_count(kind, **params):
-    """Number of ideal diodes the device contributes (the configuration search enumerates at most 6 per circuit)."""
+    """Number of ideal diodes the device contributes."""
     dev = device(kind)
     total = 0
     for prim in dev.primitives(dev.resolve(params)):

@@ -1,4 +1,5 @@
 from types import MappingProxyType
+import copy
 import math
 import numpy as np
 import warnings
@@ -430,6 +431,11 @@ class Circuit(DiscreteElements, SegmentElements):
                 out['coss'] = self.CQ(name + '.coss', d, s, coss)
         return out
 
+    def copy(self):
+        """an independent Circuit with the same declarations: the elements with their values, initial values and
+        source laws, the blocks, carriers and the discrete layer.  A Circuit holds no Simulator, so none is copied"""
+        return copy.deepcopy(self)
+
     def summary(self):
         lines = []
         for e in self._els + self.blocks + self.carriers + self.discrete:
@@ -439,6 +445,14 @@ class Circuit(DiscreteElements, SegmentElements):
     def compilation_inputs(self):
         """Version and ordered elements for a compiler, with a read-only name index."""
         return self.version, self.elements, MappingProxyType(self._byname)
+
+
+# the methods of Circuit that add elements: what a builder that collects calls before applying them has to offer
+ELEMENT_METHODS = (
+    'R', 'C', 'CQ', 'L', 'K', 'XF', 'V', 'I', 'E', 'G', 'H', 'F', 'SW', 'D', 'mosfet', 'Carrier',
+    'LTI', 'TF', 'Integrator', 'RateLimiter', 'PWLMap', 'Limiter', 'PWLR', 'LQ',
+    'Clock', 'DiscreteLTI', 'DiscreteTF', 'ZOH', 'UnitDelay', 'FIR', 'MovingAverage', 'Quantizer', 'ADC', 'Reset',
+    'DiscretePID', 'Logic', 'FlipFlop', 'Latch', 'Counter', 'OneShot', 'DeadTime', 'Comparator', 'LogicSource')
 
 
 # =============================================================================================

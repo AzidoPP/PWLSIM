@@ -161,7 +161,53 @@ def simplis_ideal_limits():
     return 0.
 
 
-TESTS = [canonical_random, native_specials, external_native_cards, target_source_laws, simplis_ideal_limits]
+def unwritable_circuit_content():
+    """a writer that takes a Circuit refuses, naming the element, whatever it would have to leave out: the bridge a
+    time-varying source (a constant is all it writes), every writer a block, a carrier and the discrete layer"""
+    from pwlx import simplis_bridge as SB
+    from pwlx.netlist.syntax import ExportError
+
+    def base(source=1.):
+        c = P.Circuit("rc")
+        c.V("Vin", "in", 0, source)
+        c.R("R1", "in", "out", 1e3)
+        c.C("C1", "out", 0, 1e-6)
+        return c
+
+    writers = (write, write_ngspice, write_simplis)
+    for name, add in (("integ", lambda c: c.Integrator("integ", "v(out)")),
+                      ("filter", lambda c: c.TF("filter", "v(out)", [1.], [1e-3, 1.])),
+                      ("slew", lambda c: c.RateLimiter("slew", "v(out)", 1e3, 1e3)),
+                      ("ramp", lambda c: c.Carrier("ramp", P.Sawtooth(0., 1., 1e-4))),
+                      ("over", lambda c: c.Comparator("over", "v(out)", .5)),
+                      ("tick", lambda c: c.Clock("tick", 1e-4)),
+                      ("drive", lambda c: c.LogicSource("drive", "d", 0, "bit", 0., 5., rout=1.))):
+        c = base()
+        add(c)
+        for writer in writers:
+            try:
+                writer(c, tran_stop=1e-3)
+            except ExportError as error:
+                assert name in str(error), (writer.__name__, error)
+            else:
+                raise AssertionError(f"{writer.__name__} wrote a circuit with {name}")
+        try:
+            SB.export(c, 1e-4, {}, "tran", tran=dict(t_stop=1e-3), precision="full")
+        except SB.ExportError as error:
+            assert name in str(error), error
+        else:
+            raise AssertionError(f"simplis_bridge.export wrote a circuit with {name}")
+    driven = base(P.Sine(1., 1e3))
+    assert "sin" in write(driven, tran_stop=1e-3).lower()
+    try:
+        SB.export(driven, 1e-3, {}, "tran", tran=dict(t_stop=1e-3), precision="full")
+    except SB.ExportError as error:
+        assert "Vin" in str(error), error
+    else:
+        raise AssertionError("simplis_bridge.export wrote a driven source as its offset")
+
+TESTS = [canonical_random, native_specials, external_native_cards, target_source_laws, simplis_ideal_limits,
+         unwritable_circuit_content]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))

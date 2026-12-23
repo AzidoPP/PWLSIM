@@ -44,6 +44,7 @@ recompiles at its next call after a structural edit and keeps its caches after a
 | `__getitem__(name)`, `__contains__(name)` | the element (`.kind`, `.name`, `.val`, `.p`); `KeyError` if unknown |
 | `elements`; `blocks`, `carriers`, `discrete` | network elements (those with terminals, `XF`, `K`); lists of signal-domain blocks, carriers, and clocks / sampled blocks / logic nodes / comparators |
 | `summary()`; `compilation_inputs()` | one text line per element; `(version, elements, read-only name index)` |
+| `copy()` | an independent `Circuit` with the same declarations: elements with values and source laws, blocks, carriers, discrete layer |
 
 #### Network elements
 

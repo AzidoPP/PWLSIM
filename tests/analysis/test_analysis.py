@@ -123,7 +123,211 @@ def test_static_analysis_domains():
     print("PASS static points, power reports, coherent FRA and measurement limits")
 
 
-TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore, test_static_analysis_domains]
+def test_circuit_copy():
+    """Circuit.copy declares the same circuit (values, laws, blocks, carriers, discrete layer) and shares nothing:
+    a static analysis of a Circuit with controlled sources, a block and a comparator matches the dc closed form, and
+    an edit of the original does not reach the copy"""
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import dc_operating_point
+
+    c = P.Circuit("copied")
+    c.V("Vin", "in", 0, 2.)
+    c.TF("f", "v(in)", [1.], [1e-3, 1.])                      # dc gain 1: f.y0 = 2
+    c.E("e", "x", 0, {"f.y0": 3.})                            # v(x) = 6
+    c.R("r", "x", "y", 1000.)
+    c.SW("s", "y", 0, 1., 1e9, "over")
+    c.Comparator("over", "v(in)", 1.)                         # v(in) = 2 > 1: s is on
+    c.SW("g", "x", "z", 1., 1e9, "free")
+    c.R("rz", "z", 0, 1000.)
+    c.F("F", 0, "q", "e", 2.)                                 # 2 i(e), i(e) the current into the + terminal of e
+    c.R("rq", "q", 0, 1000.)
+    both = dc_operating_point(c)
+    assert [g["free"] for g in both.gates] == [0, 1] and all("over" not in g for g in both.gates), both.gates
+    for gates, solution in zip(both.gates, both.solutions):
+        series = 1000. + (1. if gates["free"] else 1e9)
+        np.testing.assert_allclose([solution.value(p, "end") for p in ("v(y)", "v(z)", "v(q)")],
+                                   [6. / 1001., 6000. / series, -2000. * (6. / 1001. + 6. / series)], rtol=1e-12)
+
+    law = P.Sine(2., 1., offset=3.)
+    c.V("src", "a", 0, law)
+    c.Carrier("saw", P.Sawtooth(0., 1., 1.))
+    copied, text = c.copy(), c.summary()
+    assert copied.summary() == text and copied.title == "copied"
+    assert [len(copied.blocks), len(copied.carriers), len(copied.discrete)] == [1, 1, 1]
+    c.set("src", 0.)
+    c.set("r", 5.)
+    c.R("more", "a", 0, 1.)
+    assert copied["r"].val == 1000. and "more" not in copied
+    np.testing.assert_allclose(copied["src"].p["law"].value(.25), 5., rtol=1e-15)
+    print("PASS circuit copy: static analysis of controlled sources, block and comparator; independent copy")
+
+
+def test_studies_restore_what_they_change():
+    """a study leaves the caller's circuit as it found it, whatever it changes: a load resistor set by a perturbation,
+    the law of a source replaced by a restart from a snapshot or by a failed step"""
+    import os
+    import tempfile
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import Snapshot, periodic, restart_from_snapshot, transient_from_orbit
+    from pwlx.control.transient import transient_steps
+
+    c = P.Circuit()
+    c.V("v", "in", 0, 1.)
+    c.R("r", "in", "out", 1000.)
+    c.R("load", "out", 0, 1000.)
+    c.C("c", "out", 0, 1e-6)
+    orbit = periodic(c, period=1e-3, precision="required")
+    stepped = transient_from_orbit(orbit, 1e-2, changes={"load": 500.})
+    np.testing.assert_allclose(stepped.value("v(out)", "end"), 1. / 3., rtol=1e-11)
+    assert c["load"].val == 1000.
+
+    drive = P.Sine(2., 1., offset=3.)
+    d = P.Circuit()
+    d.V("src", "x", 0, drive)
+    d.R("series", "x", "out", 1.)
+    d.R("load", "out", 0, 1.)
+    sim = P.Simulator(d, 1., precision="required")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "snapshot")
+        Snapshot.from_result(sim.transient(.125)).save(path)
+        d.set("src", .5)
+        again = restart_from_snapshot(sim, path, .375)
+    np.testing.assert_allclose(again.value("v(out)", "end"), 1.5 + math.sin(.75 * math.pi), rtol=1e-12)
+    assert d["src"].val == .5 and "law" not in d["src"].p
+
+    d.set("src", drive)
+    with np.testing.assert_raises(P.PWLError):
+        transient_steps(sim, [(.1, {"src": 1.}), (.2, {"series": 0., "load": 0.})])
+    assert d["src"].p["law"] is drive and d["series"].val == 1. and d["load"].val == 1.
+    print("PASS studies restore load values and source laws")
+
+
+def test_parameter_studies():
+    """a parameter study has one row per point: a point whose measure fails is one failure, an error raised inside an
+    analysis is not answered by calling it again, and an analysis takes the parameters as one mapping or by name"""
+    import numpy as np
+    from pwlx.analysis import monte_carlo, multi_step
+
+    def reciprocal(result):
+        return 1. / result["x"]
+
+    calls = []
+
+    def analyse(point):
+        calls.append(point)
+        return dict(point)
+
+    sweep = multi_step(analyse, {"x": [1., 0., 4.]}, measures=reciprocal)
+    assert len(calls) == len(sweep.results) == len(sweep.waveforms) == 3
+    assert sweep.results[1] is None and [i for i, _ in sweep.failures] == [1]
+    np.testing.assert_array_equal(sweep.scalars["reciprocal"], [1., np.nan, .25])
+
+    def broken(point):
+        calls.append(point)
+        raise TypeError("inside the analysis")
+
+    calls.clear()
+    failed = multi_step(broken, [{"point": 1.}])
+    assert len(calls) == 1 and failed.failures == ((0, "TypeError: inside the analysis"),)
+    named = multi_step(lambda x, scale=2.: {"x": x * scale}, [{"x": 1.}], measures={"y": lambda r: r["x"]})
+    assert named.scalars["y"][0] == 2. and not named.failures
+    with np.testing.assert_raises_regex(ValueError, "lognormal"):
+        monte_carlo(analyse, {"x": {"distribution": "lognormal", "low": 0., "high": 1.}}, 2)
+    with np.testing.assert_raises_regex(ValueError, "condition"):
+        parse_plan('[{"name": "t", "condition": "x > 0"}]')
+    with np.testing.assert_raises_regex(ValueError, "objective"):
+        parse_plan('{"tests": [{"name": "t", "objective": "minimise"}]}')
+    for key in ("condition", "objective", "limit"):
+        with np.testing.assert_raises_regex(ValueError, key):
+            parse_plan('{"tests": [{"name": "t"}], "%s": "< 1"}' % key)
+    print("PASS parameter studies: one row per point, one call per point, unknown forms refused")
+
+
+def test_measures_of_a_run_over_intervals():
+    """a study of several intervals is measured over all of them: a ramp from 0 to 1 V in four equal steps has the
+    mean (1 + 2 + 3 + 4) / 16 = 0.625 V and the mean square (1 + 4 + 9 + 16) / 64"""
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import average, integral, line_ramp, multi_step, rms
+
+    c = P.Circuit()
+    c.V("Vin", "in", 0, 0.)
+    c.R("r", "in", 0, 1.)
+    run = line_ramp(c, "Vin", 0., 1., 1e-3, points=4, period=1e-3, precision="required")
+    mean, effective = .625, math.sqrt(30. / 64.)
+    np.testing.assert_allclose([run.avg("v(in)"), run.average("v(in)"), average(run, "v(in)"),
+                                run.integral("v(in)"), integral(run, "v(in)"), run.rms("v(in)"), rms(run, "v(in)")],
+                               [mean, mean, mean, 1e-3 * mean, 1e-3 * mean, effective, effective], rtol=1e-12)
+    assert run_plan("ramp | line | v(in) | 0.625", runner=lambda test: run).passed == 1
+    np.testing.assert_allclose(multi_step(lambda point: run, [{"point": 1.}], measures="v(in)").scalars["v(in)"],
+                               [mean], rtol=1e-12)
+    print("PASS measures of a ramp in four intervals: mean and rms over all of them")
+
+
+def test_dc_sweep_order():
+    """the reverse pass of a dc sweep is listed like the forward one, in the order of the values: a comparator with
+    hysteresis (on above 2.25 V, off below 0.75 V) closes a switch into a 1 Ohm load"""
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import dc_sweep
+
+    c = P.Circuit()
+    c.V("v", "in", 0, 0.)
+    c.V("s", "a", 0, 1.)
+    c.Comparator("h", "v(in)", 1.5, hysteresis=1.5)
+    c.SW("k", "a", "y", 1., 1e9, "h")
+    c.R("r", "y", 0, 1.)
+    on, off = .5, 1. / (1e9 + 1.)
+    r = dc_sweep(c, "v", [0., 1., 2., 3.], measures=lambda result: result.avg("v(y)"), precision="required")
+    (forward, reverse), = r.hysteresis.values()
+    np.testing.assert_allclose(forward, [off, off, off, on], rtol=1e-12)
+    np.testing.assert_allclose(reverse, [off, on, on, on], rtol=1e-12)
+    np.testing.assert_allclose([p.value("v(y)", "end") for p in r.reverse], reverse, rtol=1e-12)
+    print("PASS dc sweep with hysteresis: both passes in the order of the values")
+
+
+def test_poles_and_zeros_in_hz():
+    """poles and zeros are Hz-equivalent (s / 2 pi) from every route: H = (1 + s R2 C) / (1 + s (R1 + R2) C)"""
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import ac_dc, averaged_model
+
+    r1, r2, cap = 1000., 250., 1e-6
+    c = P.Circuit()
+    c.V("Vin", "in", 0, 0.)
+    c.R("R1", "in", "out", r1)
+    c.R("R2", "out", "x", r2)
+    c.C("C", "x", 0, cap)
+    f = np.geomspace(10., 1e4, 25)
+    h = (1 + 2j * np.pi * f * r2 * cap) / (1 + 2j * np.pi * f * (r1 + r2) * cap)
+    pole, zero = -1 / (2 * np.pi * (r1 + r2) * cap), -1 / (2 * np.pi * r2 * cap)
+    ac = ac_dc(c, f, drive={"Vin": 1.}, output="v(out)", source="Vin", precision="required")
+    fit = averaged_model(f, h, order=1)
+    for model in (ac, fit):
+        np.testing.assert_allclose(model.poles, [pole], rtol=1e-9)
+        np.testing.assert_allclose(model.zeros, [zero], rtol=1e-9)
+    np.testing.assert_allclose(fit(f), h, rtol=1e-9)
+    print("PASS poles and zeros of the AC analysis and of a fit, in Hz")
+
+
+def test_settling_time():
+    """the time from the first sample after which the signal stays in the band: inf when it ends outside, 0 when it
+    never leaves"""
+    from pwlx.analysis import settling_time
+
+    wave = ([5., 6., 7., 8.], [0., 1., 1.5, 1.])
+    assert settling_time(wave, reference=1.) == 3.
+    assert settling_time(wave, reference=1.5) == math.inf
+    assert settling_time(wave, band=2., reference=1.) == 0.
+    print("PASS settling time of a sampled wave")
+
+
+TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore, test_static_analysis_domains, test_circuit_copy,
+         test_studies_restore_what_they_change, test_parameter_studies, test_measures_of_a_run_over_intervals,
+         test_dc_sweep_order,
+         test_poles_and_zeros_in_hz, test_settling_time]
 
 
 def run_all():

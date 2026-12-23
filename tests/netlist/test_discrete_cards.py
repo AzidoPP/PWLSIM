@@ -158,7 +158,18 @@ def simplis_pop_clock():
     return 0.
 
 
-TESTS = [lowpass_card, logic_cards, hierarchy_and_round_trip, reset_card, simplis_pop_clock]
+def simplis_bit_switch_floor():
+    """a switch gated by a bit is written with the writer's r_min for ron = 0, as every other switch is"""
+    deck = elaborate(parse("Vin in 0 12\nAck CLOCK 10u 0 0.5\nS1 in o ack sw\n.model sw SW (ron=0 roff=inf)\n"
+                           "Ro o 0 1k\n.period 10u\n.tran 50u"))
+    for r_min in (1e-6, 1e-8):
+        line = next(q for q in write_simplis(deck, r_min=r_min).splitlines() if q.startswith(".MODEL M_bit_s1 "))
+        values = dict(q.split("=") for q in line.split()[3:])
+        assert float(values["RON"]) == r_min and float(values["ROFF"]) == 1e12, (r_min, line)
+    return 0.
+
+
+TESTS = [lowpass_card, logic_cards, hierarchy_and_round_trip, reset_card, simplis_pop_clock, simplis_bit_switch_floor]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))

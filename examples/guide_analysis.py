@@ -41,7 +41,7 @@ def static_and_ac():
     assert op.metadata["states"][0] == {"D1": True}              # the diode conducts
     sweep = A.dc_sweep(d, "V1", [0.0, 0.5, 1.0, 5.0], measures={"vb": "v(b)"}, precision='required')
     check("dc_sweep at V1 = 5", sweep.forward_measurements["vb"][-1], 0.7 + (5.0 - 0.7) / 1001.0)
-    assert np.allclose(sweep.reverse_measurements["vb"], sweep.forward_measurements["vb"][::-1])
+    assert np.allclose(sweep.reverse_measurements["vb"], sweep.forward_measurements["vb"])
     rc = P.Circuit("RC")
     rc.V("Vin", "in", "0", 0.0)
     rc.R("R1", "in", "out", 1e3)

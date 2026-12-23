@@ -88,10 +88,12 @@ def reset_capacitance(layer):
 class Context:
     """the bit nodes of one deck and the SIMPLIS cards of its A cards (cards: simplis._Cards)"""
 
-    def __init__(self, layer, cards, num, gate_spans, pop=False):
-        """num(value) formats a number; gate_spans(bit): on-intervals and period of a schedule gate; pop: the deck is
-        a periodic operating point (no start at t = 0)"""
+    def __init__(self, layer, cards, num, gate_spans, r_min, r_max, pop=False):
+        """num(value) formats a number; gate_spans(bit): on-intervals and period of a schedule gate; r_min / r_max:
+        floor of a switch's on-resistance and ceiling of its off-resistance; pop: the deck is a periodic operating
+        point (no start at t = 0)"""
         self.layer, self.cards, self.num, self.gate_spans, self.pop = layer, cards, num, gate_spans, pop
+        self.r_min, self.r_max = r_min, r_max
         self._bit = {}
         self._models = {}
         self._const = {}
@@ -344,10 +346,10 @@ class Context:
             self.cards.add(self.cards.dev("R", "lsrc_" + d.name), mid, neg, self.num(rout))
 
     def switch(self, d, nm):
-        """a switch gated by a bit: VCSW on the bit node (ron, roff floored at the bridge's 1e-6 / 1e12 ohm)"""
+        """a switch gated by a bit: VCSW on the bit node"""
         p = dict(d.params)
-        ron = max(p["ron"], 1e-6)
-        roff = min(p["roff"], 1e12)
+        ron = max(p["ron"], self.r_min)
+        roff = min(p["roff"], self.r_max)
         model = self.cards.models.allocate("M_bit_" + d.name)
         self.cards.add(".MODEL", model, "VCSW", "RON=" + self.num(ron), "ROFF=" + self.num(roff), "TH=0.5",
                        "HYSTWD=1e-3", "LOGIC=POS")

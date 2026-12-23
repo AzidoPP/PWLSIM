@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pwlsim as P
 
-from ._common import AnalysisResult, RunResult, as_simulator, source_settings, source_values
+from ._common import AnalysisResult, RunResult, as_simulator, restored, source_settings, source_values
 from .core import ac_periodic, time_fra
 from .measure import average, efficiency as measure_efficiency, peak, peak_to_peak, power, rms
 
@@ -82,7 +82,6 @@ def startup(system, *, input_source=None, target=None, duration=0.0, points=16,
     ``precision`` (else the environment variable PWLSIM_PRECISION, else InputError); a Simulator brings its own.
     """
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
-    baseline = source_settings(circuit)
     duration = float(duration)
     if duration < 0 or not math.isfinite(duration):
         raise ValueError("duration must be finite and nonnegative")
@@ -115,11 +114,8 @@ def startup(system, *, input_source=None, target=None, duration=0.0, points=16,
     if final_stop > (intervals[-1][0] if intervals else 0.0):
         final = {name: b for name, (_, b) in ramp.items()}
         intervals.append((final_stop, final))
-    try:
+    with restored(circuit, ramp):
         return _run_intervals(sim, circuit, intervals, start=start, initial=initial, nsamp=nsamp)
-    finally:
-        for name, value in baseline.items():
-            circuit.set(name, value)
 
 
 def transient_from_orbit(orbit, duration, *, changes=None, nsamp=200):
@@ -128,16 +124,12 @@ def transient_from_orbit(orbit, duration, *, changes=None, nsamp=200):
     if getattr(raw, "kind", None) not in ("steady_state", "autonomous"):
         raise ValueError("orbit must be a recorded periodic or autonomous result")
     sim, circuit = raw.sim, raw.sim.ckt
-    baseline = source_settings(circuit)
-    try:
+    with restored(circuit, dict(changes or {})):
         for name, value in dict(changes or {}).items():
             circuit.set(name, float(value))
         result = sim.transient(raw.t1 + float(duration), t0=raw.t1, x0=raw.x1,
                                **_continuation(raw), nsamp=int(nsamp))
         return AnalysisResult(result, "orbit_transient", metadata={"orbit": raw})
-    finally:
-        for name, value in baseline.items():
-            circuit.set(name, value)
 
 
 transient_from_periodic = transient_from_orbit
@@ -147,9 +139,7 @@ def load_step(system, load, initial_value, final_value, duration, *, start=None,
               period=None, gates=None, nsamp=200, precision=None):
     """Apply a load step or release.  A release is represented by ``final_value``."""
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
-    baseline = source_settings(circuit)
-    load_original = baseline.get(load, circuit[load].val)
-    try:
+    with restored(circuit, [load]):
         circuit.set(load, float(initial_value))
         if start is None:
             before = sim.steady_state(nsamp=max(2, nsamp))
@@ -164,10 +154,6 @@ def load_step(system, load, initial_value, final_value, duration, *, start=None,
                                                                 "initial": initial_value,
                                                                 "final": final_value,
                                                                 "operating_point": run_start})
-    finally:
-        for name, value in baseline.items():
-            circuit.set(name, value)
-        circuit.set(load, load_original)
 
 
 def line_step(system, source, initial_value, final_value, duration, *, start=None,
@@ -181,43 +167,33 @@ def line_ramp(system, source, initial_value, final_value, duration, *, points=16
               start=None, period=None, gates=None, nsamp=200, precision=None):
     """Apply a finite-slope line ramp with exact piecewise-constant updates."""
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
-    baseline = source_settings(circuit)
-    try:
+    with restored(circuit, [source]):
         circuit.set(source, float(initial_value))
         raw_start = _raw(start) if start is not None else sim.steady_state(nsamp=max(2, nsamp))
         values = [(raw_start.t1 + float(duration)*(i+1)/int(points),
                    {source: float(initial_value) + (float(final_value)-float(initial_value))*(i+1)/int(points)})
                   for i in range(int(points))]
         return _run_intervals(sim, circuit, values, start=raw_start, nsamp=nsamp)
-    finally:
-        for name, value in baseline.items():
-            circuit.set(name, value)
 
 
 def load_release(system, load, initial_value, duration, *, period=None, gates=None,
                  start=None, nsamp=200, precision=None):
     """Release a load by setting its scalar value to an effectively open circuit."""
     element = system.ckt[load] if isinstance(system, P.Simulator) else system[load]
-    final = np.inf if element.kind == "R" else 0.0
-    if element.kind == "R" and not np.isfinite(final):
-        final = 1e30
+    final = 1e30 if element.kind == "R" else 0.0
     return load_step(system, load, initial_value, final, duration, start=start,
                      period=period, gates=gates, nsamp=nsamp, precision=precision)
 
 
 def _source_step(system, source, initial, final, duration, name, *, start, period, gates, nsamp, precision):
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
-    baseline = source_settings(circuit)
-    try:
+    with restored(circuit, [source]):
         circuit.set(source, float(initial))
         raw_start = _raw(start) if start is not None else sim.steady_state(nsamp=max(2, nsamp))
         circuit.set(source, float(final))
         raw = sim.transient(raw_start.t1 + float(duration), t0=raw_start.t1,
                             x0=raw_start.x1, **_continuation(raw_start), nsamp=int(nsamp))
         return AnalysisResult(raw, name, metadata={"source": source, "initial": initial, "final": final})
-    finally:
-        for name_, value in baseline.items():
-            circuit.set(name_, value)
 
 
 def short_circuit(system, load, *, initial_value=None, short_value=1e-6,
@@ -225,10 +201,8 @@ def short_circuit(system, load, *, initial_value=None, short_value=1e-6,
                   period=None, gates=None, nsamp=200, precision=None):
     """Short a load and optionally restore it after a fault interval."""
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
-    baseline = source_settings(circuit)
-    load_original = baseline.get(load, circuit[load].val)
     original = circuit[load].val if initial_value is None else float(initial_value)
-    try:
+    with restored(circuit, [load]):
         circuit.set(load, original)
         orbit = sim.steady_state(nsamp=max(2, nsamp))
         circuit.set(load, float(short_value))
@@ -242,21 +216,16 @@ def short_circuit(system, load, *, initial_value=None, short_value=1e-6,
             parts.append(second)
         return RunResult(tuple(parts), "short_circuit", {"load": load, "short_value": short_value,
                                                            "recovered": recovery_time is not None})
-    finally:
-        for name, value in baseline.items():
-            circuit.set(name, value)
-        circuit.set(load, load_original)
 
 
 def shutdown(system, source, *, initial_value=None, duration=0.0, points=16,
              final_value=0.0, period=None, gates=None, nsamp=200, precision=None):
     """Ramp a source down and record the non-steady-state shutdown response."""
     sim, circuit = as_simulator(system, period=period, gates=gates, precision=precision)
-    baseline = source_settings(circuit)
     value = circuit[source].val if initial_value is None else float(initial_value)
     if int(points) < 1:
         raise ValueError("points must be positive")
-    try:
+    with restored(circuit, [source]):
         circuit.set(source, value)
         orbit = sim.steady_state(nsamp=max(2, nsamp))
         intervals = [(orbit.t1 + float(duration)*(i+1)/points,
@@ -267,9 +236,6 @@ def shutdown(system, source, *, initial_value=None, duration=0.0, points=16,
         else:
             intervals[-1] = (orbit.t1 + float(duration), {source: float(final_value)})
         return _run_intervals(sim, circuit, intervals, start=orbit, nsamp=nsamp)
-    finally:
-        for name, value in baseline.items():
-            circuit.set(name, value)
 
 
 @dataclass
@@ -280,7 +246,7 @@ class Snapshot:
     gates: object
     pending: list
     suppress: object
-    sources: dict[str, float]
+    sources: dict[str, object]
     period: float
     gate_values: object = None
     metadata: dict = field(default_factory=dict)
@@ -288,9 +254,9 @@ class Snapshot:
     @classmethod
     def from_result(cls, result):
         return cls(time=float(result.t1), state=np.asarray(result.x1, float).copy(),
-                   key=tuple(result.final_key), gates=dict(result.sim.gates),
+                   key=tuple(result.final_key), gates=dict(result.sim.gates or {}),
                    pending=list(result.final_pending), suppress=result.final_suppress,
-                   sources=source_values(result.sim.ckt), period=float(result.sim.T),
+                   sources=source_settings(result.sim.ckt), period=float(result.sim.T),
                    gate_values=result.final_gv, metadata={})
 
     def save(self, path):
@@ -350,14 +316,15 @@ def restart_from_snapshot(system, snapshot, stop, *, period=None, gates=None, ns
         snapshot = Snapshot.load(snapshot)
     sim, circuit = as_simulator(system, period=period or snapshot.period, gates=snapshot.gates,
                                 precision=precision)
-    for name, value in snapshot.sources.items():
-        if name in circuit:
+    sources = {name: value for name, value in snapshot.sources.items() if name in circuit}
+    with restored(circuit, sources):
+        for name, value in sources.items():
             circuit.set(name, value)
-    result = sim.transient(float(stop), t0=snapshot.time, x0=snapshot.state,
-                           key0=snapshot.key, gv0=(snapshot.gate_values if snapshot.gate_values is not None
-                                                   else snapshot.gates),
-                           pending0=snapshot.pending, suppress0=snapshot.suppress,
-                           nsamp=int(nsamp))
+        result = sim.transient(float(stop), t0=snapshot.time, x0=snapshot.state,
+                               key0=snapshot.key, gv0=(snapshot.gate_values if snapshot.gate_values is not None
+                                                       else snapshot.gates),
+                               pending0=snapshot.pending, suppress0=snapshot.suppress,
+                               nsamp=int(nsamp))
     return AnalysisResult(result, "restart", metadata={"snapshot": snapshot})
 
 
@@ -495,8 +462,8 @@ def averaged_model(frequencies, response, order=2):
     response = np.asarray(response, complex)
     poles, zeros = _fit_poles_zeros(frequencies, response, int(order))
     # Refit coefficients using the pole/zero roots and a least-squares gain.
-    denominator = np.poly(poles) if len(poles) else np.array([1.0])
-    numerator = np.poly(zeros) if len(zeros) else np.array([1.0])
+    denominator = np.poly(2*np.pi*poles) if len(poles) else np.array([1.0])
+    numerator = np.poly(2*np.pi*zeros) if len(zeros) else np.array([1.0])
     s = 2j*np.pi*frequencies
     basis = np.polyval(numerator, s)/np.polyval(denominator, s)
     gain = np.vdot(basis, response)/max(float(np.vdot(basis, basis).real), 1e-300)

@@ -54,7 +54,8 @@ def current_mode(duty, slope, *, delay=0.0, phase=0.0, peak=7.0, sine=None):
 def example(slope=4e4):
     def evaluate(duty):
         sim, initial = current_mode(duty, slope)
-        return floquet(sim.steady_state(x0=initial, n_init=0, tol=1e-11))
+        # the boundary lies between stable and unstable orbits: take the one Newton reaches, whatever its stability
+        return floquet(sim.steady_state(x0=initial, n_init=0, tol=1e-11, orbit="any"))
 
     return boundaries([.44, .63, .72], evaluate)
 
@@ -62,3 +63,5 @@ def example(slope=4e4):
 if __name__ == "__main__":
     for hit in example():
         print(f"{hit.kind} at duty {hit.parameter:.9f}, multiplier {hit.multiplier:.6g}")
+        # the inductor current slopes m1 = Vg (1 - D) / L, m2 = Vg D / L give period doubling where m2 - m1 = 2 slope
+        assert hit.kind == "period-doubling" and abs(hit.parameter - (.5 + 4e4 * 18e-6 / 12.)) < 1e-8

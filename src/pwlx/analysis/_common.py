@@ -8,13 +8,15 @@ waveforms.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-import copy
 import math
 from typing import Any, Iterable, Mapping
 
 import numpy as np
 import pwlsim as P
+
+from .measure import measure as waveform_measure
 
 
 def as_simulator(system, *, period=None, gates=None, simulator_options=None, precision=None):
@@ -38,9 +40,49 @@ def as_simulator(system, *, period=None, gates=None, simulator_options=None, pre
     raise TypeError("analysis expects a pwlsim.Circuit or pwlsim.Simulator")
 
 
+def named_measures(measures):
+    """{name: measure} of the `measures` of a study: None, one measure (an expression string or a callable of the
+    result, listed under itself or the function's name) or a mapping of names to measures"""
+    if measures is None:
+        return {}
+    if isinstance(measures, Mapping):
+        return {str(name): measure for name, measure in measures.items()}
+    if callable(measures):
+        return {getattr(measures, "__name__", "value"): measures}
+    return {str(measures): measures}
+
+
+def measure_result(result, measure):
+    """one measure of one result: a callable of the result; a name among its scalars; an expression the result
+    averages (`avg`); else the name of a waveform measurement (pwlx.analysis.measure)"""
+    if callable(measure):
+        return measure(result)
+    scalars = getattr(result, "scalars", None)
+    if scalars and measure in scalars:
+        return scalars[measure]
+    if hasattr(result, "avg"):
+        return result.avg(measure)
+    return waveform_measure(result, measure)
+
+
 def element_setting(element):
     """Value accepted by Circuit.set that preserves the complete source law."""
     return element.p.get("law", element.val)
+
+
+@contextmanager
+def restored(circuit, names, *, only_on_error=False):
+    """set the elements `names` back to their present values (a source to its law) when the block ends, or only
+    when it raises"""
+    before = [(name, element_setting(circuit[name])) for name in names]
+    failed = True
+    try:
+        yield
+        failed = False
+    finally:
+        if failed or not only_on_error:
+            for name, value in before:
+                circuit.set(name, value)
 
 
 def source_settings(circuit):
@@ -52,11 +94,14 @@ def source_values(circuit):
 
 
 def switch_gates(circuit):
+    """the gates of the switches that the circuit's discrete layer does not drive"""
+    driven = {e.name for e in circuit.discrete if e.kind in ("CLK", "CMP")}
+    driven.update(bit for e in circuit.discrete if e.kind == "LOG" for bit in e.p["outs"])
     names = []
     for element in circuit.elements:
         if element.kind == "SW":
             gate = element.p.get("gate", element.name)
-            if gate not in names:
+            if gate not in names and gate not in driven:
                 names.append(gate)
     return tuple(names)
 
@@ -107,8 +152,7 @@ class AnalysisResult:
         return self.waveforms[expr]
 
     def measure(self, operation, *args, **kwargs):
-        from .measure import measure
-        return measure(self.raw, operation, *args, **kwargs)
+        return waveform_measure(self.raw, operation, *args, **kwargs)
 
     def summary(self, exprs=()):
         if hasattr(self.raw, "summary"):
@@ -122,8 +166,8 @@ class AnalysisResult:
 class RunResult:
     """A sequence of contiguous transient results.
 
-    Engine results remain available in ``results``.  ``wave`` joins their
-    sampled traces and removes duplicate continuation endpoints.
+    Engine results remain available in ``results``.  The integral quantities (``integral``, ``avg``, ``rms``) are
+    exact over all of them; other attributes delegate to the last one.
     """
 
     results: tuple[Any, ...]
@@ -163,6 +207,8 @@ class RunResult:
         return getattr(self.raw, name)
 
     def wave(self, expr, events=True):
+        """the sampled traces of the runs joined; a later run gives only the samples after the end of the one before
+        it, so a boundary sample is taken once, from the earlier run"""
         times, values = [], []
         for index, result in enumerate(self.results):
             t, y = result.wave(expr, events=events)
@@ -177,13 +223,18 @@ class RunResult:
     def samples(self, expr):
         return self.wave(expr, events=False)
 
-    def average(self, expr):
-        from .measure import average
-        return average(self, expr)
+    def integral(self, expr):
+        """exact int y dt over all runs"""
+        return math.fsum(result.integral(expr) for result in self.results)
+
+    def avg(self, expr):
+        return self.integral(expr) / self.span
+
+    average = avg
 
     def rms(self, expr):
-        from .measure import rms
-        return rms(self, expr)
+        square = math.fsum(result.integral_sq(expr) for result in self.results) / self.span
+        return math.sqrt(max(square, 0.0))
 
 
 @dataclass
@@ -266,35 +317,6 @@ class ACResult:
 
     def impedance(self, source):
         return self.raw.zin(source)
-
-
-def clone_circuit(circuit):
-    """Clone a Circuit through its public element constructors."""
-    out = P.Circuit(circuit.title)
-    for e in circuit.elements:
-        if e.kind == "R":
-            out.R(e.name, e.n1, e.n2, e.val)
-        elif e.kind == "C":
-            out.C(e.name, e.n1, e.n2, e.val, v0=e.p.get("v0", 0.0))
-        elif e.kind == "CQ":
-            out.CQ(e.name, e.n1, e.n2, e.val, v0=e.p.get("v0", 0.0))
-        elif e.kind == "L":
-            out.L(e.name, e.n1, e.n2, e.val, i0=e.p.get("i0", 0.0))
-        elif e.kind == "K":
-            out.K(e.name, e.p["lnames"], e.val)
-        elif e.kind == "XF":
-            out.XF(e.name, e.val)
-        elif e.kind == "V":
-            out.V(e.name, e.n1, e.n2, e.val)
-        elif e.kind == "I":
-            out.I(e.name, e.n1, e.n2, e.val)
-        elif e.kind == "SW":
-            out.SW(e.name, e.n1, e.n2, e.p["ron"], e.p["roff"], e.p.get("gate"))
-        elif e.kind == "D":
-            out.D(e.name, e.n1, e.n2, e.p["vf"], e.p["ron"], e.p["roff"], e.p.get("tau"), e.p.get("q0", 0.0))
-        else:
-            raise TypeError(f"cannot clone unsupported element kind {e.kind}")
-    return out
 
 
 def initial_state_for(sim, initial):

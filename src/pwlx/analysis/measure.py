@@ -45,15 +45,9 @@ def _check(t, y):
     return t, y
 
 
-def _exact(data, name, expr):
-    raw = data.raw if hasattr(data, "raw") else data
-    return getattr(raw, name)(expr)
-
-
 def integral(data, expr=None):
-    raw = data.raw if hasattr(data, "raw") else data
-    if expr is not None and hasattr(raw, "integral") and not hasattr(data, "results"):
-        return float(raw.integral(expr))
+    if expr is not None and hasattr(data, "integral"):
+        return float(data.integral(expr))
     t, y = _unwrap(data, expr)
     if len(t) == 1:
         return 0.0
@@ -61,9 +55,8 @@ def integral(data, expr=None):
 
 
 def average(data, expr=None):
-    raw = data.raw if hasattr(data, "raw") else data
-    if expr is not None and hasattr(raw, "avg") and not hasattr(data, "results"):
-        return float(raw.avg(expr))
+    if expr is not None and hasattr(data, "avg"):
+        return float(data.avg(expr))
     t, y = _unwrap(data, expr)
     span = t[-1] - t[0]
     return float(np.trapz(np.real(y), t) / span) if span > 0 else float(np.real(y[-1]))
@@ -73,9 +66,8 @@ mean = average
 
 
 def rms(data, expr=None):
-    raw = data.raw if hasattr(data, "raw") else data
-    if expr is not None and hasattr(raw, "rms") and not hasattr(data, "results"):
-        return float(raw.rms(expr))
+    if expr is not None and hasattr(data, "rms"):
+        return float(data.rms(expr))
     t, y = _unwrap(data, expr)
     span = t[-1] - t[0]
     if span <= 0:
@@ -158,21 +150,18 @@ def fall_time(data, high=0.9, low=0.1, expr=None, occurrence=1):
     return float(b[occurrence-1] - a[occurrence-1])
 
 
-def settling_time(data, band=0.02, reference=None, expr=None, from_end=True):
+def settling_time(data, band=0.02, reference=None, expr=None):
+    """time [s] from the first sample to the one after which the signal stays within band * |reference| of
+    `reference` (default: the last value): inf when the last sample is outside the band"""
     t, y = _check(*_unwrap(data, expr))
     y = np.real(y)
     ref = float(y[-1] if reference is None else reference)
     width = abs(ref) * abs(float(band))
     if width == 0:
         width = abs(float(band))
-    good = abs(y-ref) <= width
-    if from_end:
-        bad = np.flatnonzero(~good)
-        return float(t[bad[-1]+1] - t[0]) if len(bad) and bad[-1]+1 < len(t) else float(t[0])
-    for i in range(len(t)):
-        if np.all(good[i:]):
-            return float(t[i]-t[0])
-    return math.inf
+    outside = np.flatnonzero(~(abs(y-ref) <= width))
+    first = outside[-1] + 1 if len(outside) else 0
+    return float(t[first] - t[0]) if first < len(t) else math.inf
 
 
 def overshoot(data, reference=None, expr=None):
@@ -284,10 +273,7 @@ def thd(data, expr=None, fundamental=None, window="hann", harmonics=5):
     f, s = fft(data, expr, window)
     if len(s) < 3:
         return 0.0
-    if fundamental is None:
-        k = int(np.argmax(abs(s[1:])) + 1)
-    else:
-        k = int(np.argmin(abs(f-fundamental)))
+    k = int(np.argmax(abs(s[1:])) + 1)
     bins = [j*k for j in range(2, int(harmonics)+1) if j*k < len(s)]
     return float(np.sqrt(np.sum(abs(s[bins])**2)) / max(abs(s[k]), np.finfo(float).tiny))
 
@@ -337,7 +323,7 @@ def evaluate(expression, signals):
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id not in allowed and node.id not in signals:
             raise ValueError(f"unknown signal {node.id!r}")
-        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Attribute)) and isinstance(node, ast.Attribute):
+        if isinstance(node, ast.Attribute):
             if not (isinstance(node.value, ast.Name) and node.value.id == "np"):
                 raise ValueError("only np attributes are allowed in expressions")
     env = {"np": np, "abs": np.abs, "min": np.minimum, "max": np.maximum,

@@ -15,6 +15,8 @@ class Position:
 
 
 class NetlistError(ValueError):
+    """An error of a netlist at a source position: ``pos`` and ``message``."""
+
     def __init__(self, pos: Position, message: str):
         self.pos = pos
         self.message = message

@@ -1,6 +1,8 @@
 """Piecewise-constant source and load steps with full public transient restart state."""
 import math
 
+from pwlx.analysis._common import restored
+
 
 def transient_steps(sim, intervals, *, start=None, nsamp=64):
     """Run (absolute stop time [s], {V/I/R element: new value}) intervals in order.
@@ -21,7 +23,7 @@ def transient_steps(sim, intervals, *, start=None, nsamp=64):
         state = dict(x0=start.x0, key0=start.key0, gv0=start.info["gv0"],
                      pending0=start.info["pending"], suppress0=start.info["suppress"])
     spans = [(float(stop), dict(changes)) for stop, changes in intervals]
-    previous, original = t, {}
+    previous, stepped = t, set()
     for stop, changes in spans:
         if not math.isfinite(stop) or stop <= previous:
             raise ValueError("interval end times must be finite and strictly increasing")
@@ -30,9 +32,9 @@ def transient_steps(sim, intervals, *, start=None, nsamp=64):
             el = sim.ckt[name]
             if el.kind not in ("V", "I", "R") or not math.isfinite(value) or (el.kind == "R" and value < 0):
                 raise ValueError(f"invalid source or load step for {name!r}")
-            original[name] = el.val
+            stepped.add(name)
     out = []
-    try:
+    with restored(sim.ckt, stepped, only_on_error=True):
         for stop, changes in spans:
             for name, value in changes.items():
                 sim.ckt.set(name, value)
@@ -41,8 +43,4 @@ def transient_steps(sim, intervals, *, start=None, nsamp=64):
             t = stop
             state = dict(x0=r.x1, key0=r.final_key, gv0=r.final_gv,
                          pending0=r.final_pending, suppress0=r.final_suppress)
-    except Exception:
-        for name, value in original.items():
-            sim.ckt.set(name, value)
-        raise
     return out
