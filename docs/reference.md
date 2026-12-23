@@ -145,7 +145,8 @@ cases that need them (relative to the case scale):
 Classes: **arith** = arithmetic error bound (k eps x a computed magnitude), derived; **tol** = tolerance on a value or a
 time (a band inside which two cases are treated alike), a result can move with it; **param** = documented model /
 solver parameter the caller can set (Simulator attribute or package tunable); **budget** = resource limit (memory,
-count), changes time or memory only; **diag** = diagnostic limit that turns a run into an error.
+count), changes time or memory only; **diag** = diagnostic limit that turns a run into an error. Named constants that
+exist in both backends have equal values (tests/core/test_constants_twins.py).
 
 | Name | Where (Python / C++) | Value | Decides | Result depends? | Class |
 |---|---|---|---|---|---|
