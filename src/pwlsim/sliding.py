@@ -66,6 +66,33 @@ class SlidingCoupled(ValueError):
     """the switchings of the surfaces interact: no unique field on their intersection"""
 
 
+class ExactFlow(object):
+    """tau -> the state at tau of the linear motion z' = MS z from z0"""
+    __slots__ = ('MS', 'z0')
+
+    def __init__(self, MS, z0):
+        self.MS = MS
+        self.z0 = z0
+
+    def __call__(self, tau):
+        return expm(self.MS * tau) @ self.z0
+
+
+class DenseFlow(object):
+    """tau -> the state (the first `count` components) at tau of a numerically integrated motion: the interpolants
+    `parts` of the steps between the `times`"""
+    __slots__ = ('times', 'count', 'solution')
+
+    def __init__(self, times, parts, count):
+        from scipy.integrate import OdeSolution
+        self.times = np.array(times)
+        self.count = count
+        self.solution = OdeSolution(times, parts)
+
+    def __call__(self, tau):
+        return self.solution(tau)[:self.count]
+
+
 class SlidingMode(object):
     """the sliding flow on the surfaces C z = 0 of the configurations Ms (2^k matrices, bit i of the index set:
     surface i on its side B_i; see the module)"""
@@ -481,7 +508,7 @@ class SlidingMode(object):
 
     def _propagate_affine(self, z0, tau_max, exits, Jz):
         MS = self.MS
-        flow = lambda tau: expm(MS * tau) @ z0
+        flow = ExactFlow(MS, z0)
         rows, offsets = np.vstack([self.L, -self.L]), np.repeat([0.0, 1.0], self.k)
         if exits is not None and len(exits[1]):
             rows, offsets = np.vstack([rows, exits[0]]), np.concatenate([offsets, exits[1]])
@@ -492,7 +519,7 @@ class SlidingMode(object):
         return tau, E @ z0, None if Jz is None else E @ Jz, reason, flow, self._armed(live, arms)
 
     def _propagate_numeric(self, z0, tau_max, exits, Jz):
-        from scipy.integrate import DOP853, OdeSolution
+        from scipy.integrate import DOP853
         N = len(z0)
         withJ = Jz is not None
         d0 = self._cramer(z0)[1]
@@ -516,11 +543,7 @@ class SlidingMode(object):
                                    SLIDING_ROOT_RTOL * tau_max)
         tau, reason = (float(solver.t), None) if hit is None else (hit[0], self._reason(hit[1]))
         y = solver.y if hit is None else parts[-1](tau)
-        dense = OdeSolution(times, parts)
-
-        def flow(tau_):
-            return dense(tau_)[:N]
-        flow.times = np.array(times)
+        flow = DenseFlow(times, parts, N)
         return tau, self.project(y[:N]), y[N:].reshape(N, N) @ Jz if withJ else None, reason, flow, self._armed(live, arms)
 
 

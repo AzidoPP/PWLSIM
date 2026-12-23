@@ -24,7 +24,9 @@ from __future__ import annotations
 
 from tests.support import bars
 from tests.support.numeric import finite_max
+import copy
 import os
+import pickle
 
 import numpy as np
 from scipy.integrate import solve_ivp
@@ -839,6 +841,27 @@ def test_outputs_inside_segment():
           'backends' % worst)
 
 
+def test_copies():
+    """a pickled and a deep-copied result of the Python backend with sliding segments, exact (buck) and numerically
+    integrated (boost), answers like the original: the copy holds the same data, so the bound is rounding (1e-12)"""
+    for make, expr in ((buck, 'v(o)'), (boost, 'D1.i')):
+        r = make('python').transient(5 * T, nsamp=50)
+        index = [i for i, p in enumerate(r.pieces) if getattr(p, 'sliding', False)]
+        assert index, make.__name__
+
+        def answers(res):
+            peak = res.peak(expr)
+            inside = [res.state_at(res.pieces[i], x * (res.pieces[i].tb - res.pieces[i].ta))
+                      for i in index for x in (0.0, 0.3, 1.0)]
+            return [np.array([res.avg(expr), res.rms(expr)]), np.array([peak[k] for k in ('min', 'max')]),
+                    np.array([peak[k] for k in ('t_min', 't_max')]), res.fourier(expr, 5), np.array(inside)]
+        expected = answers(r)
+        for how, twin in (('pickle', pickle.loads(pickle.dumps(r))), ('deepcopy', copy.deepcopy(r))):
+            for a, b in zip(answers(twin), expected):
+                assert np.max(np.abs(a - b)) <= 1e-12 * np.max(np.abs(b)), (make.__name__, how, a, b)
+    print('[PASS] pickled and copied results with sliding segments answer like the original (python backend)')
+
+
 def test_singular_gain():
     from pwlsim.sliding import SlidingMode
     from pwlsim.errors import ChatteringError
@@ -1566,7 +1589,7 @@ def test_loop_and_cut_set_kept_by_the_switching():
 
 def main():
     failed = 0
-    for test in (test_buck_transient, test_boost_numeric, test_steady_state, test_touch_once_per_period,
+    for test in (test_buck_transient, test_copies, test_boost_numeric, test_steady_state, test_touch_once_per_period,
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,
