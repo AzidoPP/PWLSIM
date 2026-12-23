@@ -665,10 +665,12 @@ def test_a1_attributes():
 
 
 # ------------------------------------------------------------------ A2
-def hyst_buck(PM, vth=-2.0, both=False):
+def hyst_buck(PM, vth=-2.0, both=False, L2=4e-6, C2=10e-9):
     """synchronous hysteretic buck (v(o) between 4 and 5.5 V) into C1 || R1; the switching node drives a sense tank
     L2-R2-C2 that rings twice through vth in every off time; section triggers: 'sec' = v(t) falling through vth (twice
-    per period, same discrete structure), 'mid' (both=True) = v(o) crossing 4.75 V in both directions"""
+    per period), 'mid' (both=True) = v(o) crossing 4.75 V in both directions. With 4 uH and 10 nF the trigger 'off' has
+    turned back at one of the two crossings only (two discrete structures at the section), with 2 uH and 5 nF the
+    structure is the same at both"""
     ck = PM.Circuit('sync hysteretic buck + ringing sense tank')
     ck.V('Vin', 'p', '0', 10.0)
     ck.SW('S1', 'p', 'x', ron=0.01, roff=1e9, gate='g')
@@ -676,9 +678,9 @@ def hyst_buck(PM, vth=-2.0, both=False):
     ck.L('L1', 'x', 'o', 10e-6)
     ck.C('C1', 'o', '0', 100e-9)
     ck.R('R1', 'o', '0', 300.0)
-    ck.L('L2', 'x', 't1', 4e-6)
+    ck.L('L2', 'x', 't1', L2)
     ck.R('R2', 't1', 't', 5.0)
-    ck.C('C2', 't', '0', 10e-9)
+    ck.C('C2', 't', '0', C2)
     ck.SW('Sa', 'o', 'oa', ron=1.0, roff=1e9, gate='aux')
     ck.R('Ra', 'oa', '0', 1e12)
     sim = PM.Simulator(ck, 5e-6, {}, steps=200)
@@ -694,30 +696,41 @@ def hyst_buck(PM, vth=-2.0, both=False):
 
 def test_a2_autonomous_period_k():
     print('A2 period-k diagnosis of steady_state_autonomous (self-oscillating converter)')
+    for lab, tank, structure in (('two structures', {}, True), ('one structure', dict(L2=2e-6, C2=5e-9), False)):
+        sim = hyst_buck(P, **tank)
+        r1 = quiet(sim.steady_state_autonomous, 'on', x0={'C1.v': 4.5}, gv0={'g': 1, 'gn': 0, 'aux': 1})
+        T1, P1 = r1.info['period'], r1.power('R1')
+        print('    %s: period-1 orbit at section on: period %.9g us, P(R1) %.9g W' % (lab, T1 * 1e6, P1))
+        tr = quiet(sim.transient, 4 * T1, x0=r1.x0, key0=r1.key_start, gv0=r1.info['gv0'], nsamp=50)
+        nsec = sum(1 for ev in tr.events if any(tg[1] == 'sec' for tg in ev['triggered']))
+        U.check_true('A2 %s: the section trigger sec fires twice per period (%d firings in 4 periods)' % (lab, nsec),
+                     nsec == 8)
+        t0 = time.perf_counter()
+        try:
+            quiet(sim.steady_state_autonomous, 'sec', x0=r1.x0, gv0=r1.info['gv0'], max_transient=200)
+            e = None
+        except P.ConvergenceError as e_:
+            e = e_
+        print('    section sec, nper 1: %s (%.1f s): subharmonic %s' % (type(e).__name__ if e else 'converged',
+                                                                       time.perf_counter() - t0,
+                                                                       getattr(e, 'subharmonic', None)))
+        U.check_true('A2 %s: sec, nper 1: ConvergenceError with subharmonic 2 and the hint nper=2, attributes present'
+                     % lab, e is not None and e.subharmonic == 2 and 'nper=2' in str(e) and e.engine_errors >= 0
+                     and hasattr(e, 'last_engine_error'))
+        if structure:
+            U.check_true('A2 %s: StructureError with cycle 2, the two sets of suppressed triggers named' % lab,
+                         isinstance(e, P.StructureError) and e.cycle == 2
+                         and "suppressed ['off', 'off_lo', 'sec']" in str(e), repr(e)[:160] if e else 'no error')
+        else:
+            tail = str(e).split('converged ') if e is not None else ['']
+            U.check_true('A2 %s: the message ends with the residual history (parsed after \'converged \')' % lab,
+                         len(tail) == 2 and isinstance(eval(tail[1]), list), repr(e)[:160] if e else 'no error')
+        r2 = quiet(sim.steady_state_autonomous, 'sec', x0=r1.x0, gv0=r1.info['gv0'], nper=2)
+        U.check('A2 %s: sec, nper 2: period = the period-1 orbit at section on' % lab, r2.info['period'], T1, rtol=1e-9)
+        U.check('A2 %s: sec, nper 2: load power = that of the period-1 orbit' % lab, r2.power('R1'), P1, rtol=1e-9)
     sim = hyst_buck(P)
     r1 = quiet(sim.steady_state_autonomous, 'on', x0={'C1.v': 4.5}, gv0={'g': 1, 'gn': 0, 'aux': 1})
     T1, P1 = r1.info['period'], r1.power('R1')
-    print('    period-1 orbit at section on: period %.9g us, P(R1) %.9g W' % (T1 * 1e6, P1))
-    tr = quiet(sim.transient, 4 * T1, x0=r1.x0, key0=r1.key_start, gv0=r1.info['gv0'], nsamp=50)
-    nsec = sum(1 for ev in tr.events if any(tg[1] == 'sec' for tg in ev['triggered']))
-    U.check_true('A2 the section trigger sec fires twice per period (%d firings in 4 periods)' % nsec, nsec == 8)
-    t0 = time.perf_counter()
-    try:
-        quiet(sim.steady_state_autonomous, 'sec', x0=r1.x0, gv0=r1.info['gv0'], max_transient=200)
-        e = None
-    except P.ConvergenceError as e_:
-        e = e_
-    print('    section sec, nper 1: %s (%.1f s): subharmonic %s' % (type(e).__name__ if e else 'converged',
-                                                                   time.perf_counter() - t0,
-                                                                   getattr(e, 'subharmonic', None)))
-    U.check_true('A2 sec, nper 1: ConvergenceError with subharmonic 2 and the hint nper=2, attributes present',
-                 e is not None and e.subharmonic == 2 and 'nper=2' in str(e) and e.engine_errors >= 0
-                 and hasattr(e, 'last_engine_error'))
-    U.check_true('A2 the message ends with the residual history (parsed after \'converged \')',
-                 e is not None and isinstance(eval(str(e).split('converged ')[1]), list))
-    r2 = quiet(sim.steady_state_autonomous, 'sec', x0=r1.x0, gv0=r1.info['gv0'], nper=2)
-    U.check('A2 sec, nper 2: period = the period-1 orbit at section on', r2.info['period'], T1, rtol=1e-9)
-    U.check('A2 sec, nper 2: load power = that of the period-1 orbit', r2.power('R1'), P1, rtol=1e-9)
     sim = hyst_buck(P, both=True)
     try:
         quiet(sim.steady_state_autonomous, 'mid', x0=r1.x0, gv0=r1.info['gv0'])
