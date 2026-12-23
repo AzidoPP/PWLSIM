@@ -41,7 +41,7 @@ def _end_state(raw):
             if kind != "G"}
 
 
-def _start_state(sim, start, initial):
+def _start_state(start, initial):
     raw = _raw(start) if start is not None else None
     if raw is not None:
         return (_end_state(raw), _continuation(raw), raw.t1)
@@ -51,7 +51,7 @@ def _start_state(sim, start, initial):
 
 
 def _run_intervals(sim, circuit, intervals, *, start=None, initial=None, nsamp=200):
-    state, continuation, t = _start_state(sim, start, initial)
+    state, continuation, t = _start_state(start, initial)
     results = []
     for stop, changes in intervals:
         stop = float(stop)

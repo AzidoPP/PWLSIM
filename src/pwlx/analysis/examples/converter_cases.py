@@ -1,10 +1,9 @@
 """Startup, step, snapshot, report, and time-domain FRA smoke cases."""
 
-import numpy as np
 import pwlsim as P
 
 from pwlx.analysis import (line_ramp, load_step, long_transient, restart_from_snapshot,
-                           startup, steady_state_report, time_fra)
+                           startup, steady_state_report)
 
 
 def circuit():
