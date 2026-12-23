@@ -23,6 +23,7 @@ constexpr int32_t SLIDING_SAMPLES = 64;
 constexpr int32_t SLIDING_STEP_SAMPLES = 8;
 constexpr double SLIDING_SHARE_MARGIN = 1.0;
 constexpr double SLIDING_ROOT_RTOL = 1e-15;
+constexpr double SLIDING_GRIP = 1e-8;
 constexpr double SLIDING_ADDITIVE_RTOL = 1e-11;
 constexpr double SLIDING_GAIN_RCOND = 1e-12;
 
@@ -50,21 +51,27 @@ struct SlidingMode {
     void continued(const double* z, double d0, double* f, Matrix* J) const;
     // the field at z on a segment entered at z0, finite at its exit too (python: SlidingMode.motion)
     std::vector<double> motion(const double* z, const double* z0) const;
+    // whether a segment entered at z0 ends at z because the switchings no longer move the surfaces (d = 0): the share is
+    // inside [0, 1] there and the motion after it does not continue the field
+    bool grip_lost(const double* z, const double* z0) const;
     void gains(const double* z, double* out) const;               // c_i D_i z
     bool attractive(const double* z) const;
     void project(std::vector<double>& z) const;
     Matrix directions(const double* z) const;
     Matrix saltation(const std::vector<double>& z) const;
-    // exits: functions E z + off (positive or zero at the start; the first to turn negative ends the segment)
+    // exits: functions E z + off, positive or zero at the start.  The first with arms -1 to turn negative ends the
+    // segment; one with arms g >= 0 ends nothing: once it is negative, function g is watched from there on (and not
+    // before), and armed says so (python: SlidingMode.propagate)
     struct Segment {
         double tau = 0.0;
         std::vector<double> z;
         int32_t reason = 0;   // 0 none, 1 lam_i = 0, 2 lam_i = 1, 3 a guard exit function
         int32_t which = -1;   // the surface (reasons 1, 2) or the exit function's index (reason 3)
+        std::vector<uint8_t> armed;       // per function: it has armed the one it stands before
         std::function<void(double, double*)> flow;
     };
     Segment propagate(const std::vector<double>& z0, double tau_max, const Matrix& E, const std::vector<double>& off,
-                      Matrix* Jz) const;
+                      const std::vector<int32_t>& arms, Matrix* Jz) const;
 };
 
 // w_b = prod_i (lam_i if bit i of b else 1 - lam_i)

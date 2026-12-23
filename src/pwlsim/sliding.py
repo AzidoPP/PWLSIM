@@ -48,6 +48,7 @@ SLIDING_RTOL = 1e-12        # relative tolerance of the numerically integrated (
 SLIDING_SAMPLES = 64        # sub-intervals per affine segment for the root bracketing of the exit functions
 SLIDING_STEP_SAMPLES = 8    # ... and per integration step of a numerically integrated segment
 SLIDING_SHARE_MARGIN = 1.0  # a share is continued to this distance outside [0, 1] in the trial steps past an exit
+SLIDING_GRIP = 1e-8         # C D(z) counts as zero at the end of a segment below this fraction of its value at the entry
 SLIDING_ROOT_RTOL = 1e-15   # exit time located to this fraction of the segment (bisection on the exact flow)
 SLIDING_ADDITIVE_RTOL = 1e-11   # switchings act additively: residual of M_b - M_0 - sum D_i within this of the terms
 SLIDING_GAIN_RCOND = 1e-12      # C D regular: reciprocal condition number of |C_i D_i|^-1/2 C D |C_j D_j|^-1/2 above this
@@ -211,28 +212,35 @@ class SlidingMode(object):
         """the field at z on a segment entered at z0, finite at its exit too"""
         return self.MS @ z if self.affine else self.continued(z, self._cramer(z0)[1])[0]
 
+    def grip_lost(self, z, z0):
+        """whether a segment entered at z0 ends at z because the switchings no longer move the surfaces (d = 0): the share
+        is inside [0, 1] there and the motion after it does not continue the field"""
+        return not self.affine and abs(self._cramer(z)[1]) <= SLIDING_GRIP * abs(self._cramer(z0)[1])
+
     # ---------------------------------------------------------------- propagation
     def propagate(self, z0, tau_max, exits=None, Jz=None):
-        """from z0 (on the surfaces) over at most tau_max: returns (tau, z, Jz, reason, flow) with reason None (tau =
-        tau_max), ('lam0', i), ('lam1', i) or ('guard', g); exits: (E, offsets, owners), the exit functions
-        E z + offset of the guards (each positive or zero at the start; the first to turn negative ends the segment
-        with reason ('guard', its owner)); flow(tau) -> z of the segment (exact for the affine case, dense output
-        otherwise)"""
+        """from z0 (on the surfaces) over at most tau_max: returns (tau, z, Jz, reason, flow, armed) with reason None
+        (tau = tau_max), ('lam0', i), ('lam1', i) or ('guard', g).  exits: (E, offsets, arms), the functions
+        E z + offset of the guards, each positive or zero at the start.  The first with arms -1 to turn negative ends the
+        segment, reason ('guard', its index); one with arms g >= 0 ends nothing: once it is negative, function g is
+        watched from there on (and not before), and armed (a boolean per function) says so.  flow(tau) -> z of the
+        segment (exact for the affine case, dense output otherwise)"""
         z0 = np.asarray(z0, float)
         if self.affine:
             return self._propagate_affine(z0, tau_max, exits, Jz)
         return self._propagate_numeric(z0, tau_max, exits, Jz)
 
-    def _reason(self, j, exits):
+    def _reason(self, j):
         k = self.k
         if j < k:
             return ('lam0', j)
         if j < 2 * k:
             return ('lam1', j - k)
-        return ('guard', int(exits[2][j - 2 * k]))
+        return ('guard', j - 2 * k)
 
     def _exit_functions(self, exits, z0):
-        """values(z): k functions positive while lam_i > 0, k positive while lam_i < 1, then the guards' E z + offset"""
+        """(values, live, arms) with values(z): k functions positive while lam_i > 0, k positive while lam_i < 1, then the
+        guards' E z + offset; live: the functions watched from the start; arms: per function, the one it arms or -1"""
         E, off = (None, None) if exits is None or not len(exits[1]) else (np.asarray(exits[0], float),
                                                                           np.asarray(exits[1], float))
         d0 = 1.0 if self.affine else self._cramer(z0)[1]
@@ -243,45 +251,73 @@ class SlidingMode(object):
             if E is not None:
                 out.append(E @ z + off)
             return np.concatenate(out)
-        return values
+
+        # the functions watched from the start: a guard that stands on its exit there is read as zero whatever the sign of
+        # its rounding (a segment that follows one ended by this guard)
+        start = values(z0)
+        rounding = np.zeros(len(start))
+        arms = np.full(len(start), -1)
+        if E is not None:
+            rounding[2 * self.k:] = 4 * len(z0) * np.finfo(float).eps * (np.abs(E) @ np.abs(z0) + np.abs(off))
+            arms[2 * self.k:] = np.where(exits[2] >= 0, exits[2] + 2 * self.k, -1)
+        live = start >= -rounding
+        live[arms[arms >= 0]] = False
+        return values, live, arms
 
     @staticmethod
-    def _first_exit(flow, values, live, points, width):
+    def _first_exit(flow, values, live, arms, points, width):
         """(tau, index) of the first of the `live` exit functions to turn negative, bracketed between consecutive
-        points and bisected to `width`, or None"""
+        points and bisected to `width`, or None.  A live function that arms another one hands over to it (in `live`) at
+        the first point where it is negative"""
+        ends = arms < 0
+
+        def arm(v):
+            done = live & ~ends & (v < 0.0)
+            live[arms[done]] = True
+            live[done] = False
         lo = points[0]
         for hi in points[1:]:
-            if np.any(live & (values(flow(hi)) < 0.0)):
+            v = values(flow(hi))
+            if np.any(live & ends & (v < 0.0)):
                 while hi - lo > width:
                     mid = 0.5 * (lo + hi)
                     if not lo < mid < hi:
                         break
-                    if np.any(live & (values(flow(mid)) < 0.0)):
+                    if np.any(live & ends & (values(flow(mid)) < 0.0)):
                         hi = mid
                     else:
                         lo = mid
                 v = values(flow(hi))
-                return float(hi), int(np.argmax(np.where(live & (v < 0.0), -v, -np.inf)))
+                index = int(np.argmax(np.where(live & ends & (v < 0.0), -v, -np.inf)))
+                arm(v)
+                return float(hi), index
+            arm(v)
             lo = hi
         return None
+
+    def _armed(self, live, arms):
+        """per function of the guards, whether it has armed the one it stands before"""
+        armed = np.zeros(len(arms), dtype=bool)
+        waiting = arms >= 0
+        armed[waiting] = live[arms[waiting]]
+        return armed[2 * self.k:]
 
     def _propagate_affine(self, z0, tau_max, exits, Jz):
         MS = self.MS
         flow = lambda tau: expm(MS * tau) @ z0
-        values = self._exit_functions(exits, z0)
-        hit = self._first_exit(flow, values, values(z0) >= 0.0, np.linspace(0.0, tau_max, SLIDING_SAMPLES + 1),
+        values, live, arms = self._exit_functions(exits, z0)
+        hit = self._first_exit(flow, values, live, arms, np.linspace(0.0, tau_max, SLIDING_SAMPLES + 1),
                                SLIDING_ROOT_RTOL * tau_max)
-        tau, reason = (tau_max, None) if hit is None else (hit[0], self._reason(hit[1], exits))
+        tau, reason = (tau_max, None) if hit is None else (hit[0], self._reason(hit[1]))
         E = expm(MS * tau)
-        return tau, E @ z0, None if Jz is None else E @ Jz, reason, flow
+        return tau, E @ z0, None if Jz is None else E @ Jz, reason, flow, self._armed(live, arms)
 
     def _propagate_numeric(self, z0, tau_max, exits, Jz):
         from scipy.integrate import DOP853, OdeSolution
         N = len(z0)
         withJ = Jz is not None
         d0 = self._cramer(z0)[1]
-        values = self._exit_functions(exits, z0)
-        live = values(z0) >= 0.0
+        values, live, arms = self._exit_functions(exits, z0)
 
         def rhs(t, y):
             f, J = self.continued(y[:N], d0, withJ)
@@ -296,14 +332,14 @@ class SlidingMode(object):
                 raise ArithmeticError('sliding: the numerical integration failed: %s' % message)
             times.append(solver.t)
             parts.append(solver.dense_output())
-            hit = self._first_exit(lambda tau: parts[-1](tau)[:N], values, live,
+            hit = self._first_exit(lambda tau: parts[-1](tau)[:N], values, live, arms,
                                    np.linspace(solver.t_old, solver.t, SLIDING_STEP_SAMPLES + 1),
                                    SLIDING_ROOT_RTOL * tau_max)
-        tau, reason = (float(solver.t), None) if hit is None else (hit[0], self._reason(hit[1], exits))
+        tau, reason = (float(solver.t), None) if hit is None else (hit[0], self._reason(hit[1]))
         y = solver.y if hit is None else parts[-1](tau)
         dense = OdeSolution(times, parts)
         return (tau, self.project(y[:N]), y[N:].reshape(N, N) @ Jz if withJ else None, reason,
-                lambda tau_: dense(tau_)[:N])
+                lambda tau_: dense(tau_)[:N], self._armed(live, arms))
 
 
 def mix_weights(lam):

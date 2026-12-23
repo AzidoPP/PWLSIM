@@ -470,6 +470,15 @@ void SlidingMode::project(std::vector<double>& z) const {
     }
 }
 
+bool SlidingMode::grip_lost(const double* z, const double* z0) const {
+    if (affine) return false;
+    std::vector<double> n_(static_cast<size_t>(k));
+    double d = 0.0, d0 = 0.0;
+    cramer(z, n_.data(), d);
+    cramer(z0, n_.data(), d0);
+    return std::abs(d) <= SLIDING_GRIP * std::abs(d0);
+}
+
 Matrix SlidingMode::saltation(const std::vector<double>& z) const {
     // C J_out = 0 and each entry-time displacement is a combination of switching directions.
     const Matrix Dz = directions(z.data());
@@ -481,17 +490,43 @@ Matrix SlidingMode::saltation(const std::vector<double>& z) const {
 }
 
 SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, double tau_max, const Matrix& E,
-                                            const std::vector<double>& off, Matrix* Jz) const {
+                                            const std::vector<double>& off, const std::vector<int32_t>& arms,
+                                            Matrix* Jz) const {
     Segment seg;
     const ExitValues ex(this, &E, &off, z0.data());
     std::vector<double> v0;
     ex.eval(z0.data(), v0);
+    // the functions watched from the start: a guard that stands on its exit there is read as zero whatever the sign of its
+    // rounding (a segment that follows one ended by this guard; python: SlidingMode._exit_functions)
     std::vector<bool> live(v0.size());
-    for (size_t q = 0; q < v0.size(); ++q) live[q] = v0[q] >= 0.0;
+    for (size_t q = 0; q < v0.size(); ++q) {
+        double rounding = 0.0;
+        if (q >= static_cast<size_t>(2 * k)) {
+            const int32_t r = static_cast<int32_t>(q) - 2 * k;
+            double size = std::abs(off[static_cast<size_t>(r)]);
+            for (int32_t j = 0; j < N; ++j) size += std::abs(E(r, j) * z0[static_cast<size_t>(j)]);
+            rounding = 4.0 * N * std::numeric_limits<double>::epsilon() * size;
+        }
+        live[q] = v0[q] >= -rounding;
+    }
+    const size_t first = static_cast<size_t>(2 * k);
+    seg.armed.assign(arms.size(), 0);
+    for (int32_t g : arms)
+        if (g >= 0) live[first + static_cast<size_t>(g)] = false;
+    // a function that arms another one hands over to it at the first point where it is negative
+    auto arm = [&](const std::vector<double>& v) {
+        for (size_t r = 0; r < arms.size(); ++r) {
+            if (arms[r] < 0 || !live[first + r] || !(v[first + r] < 0.0)) continue;
+            live[first + static_cast<size_t>(arms[r])] = true;
+            live[first + r] = false;
+            seg.armed[r] = 1;
+        }
+    };
     auto first_negative = [&](const std::vector<double>& v) -> int32_t {
         int32_t best = -1;
         double worst = 0.0;
         for (size_t q = 0; q < v.size(); ++q) {
+            if (q >= first && arms[q - first] >= 0) continue;
             if (live[q] && v[q] < 0.0 && (best < 0 || -v[q] > worst)) {
                 best = static_cast<int32_t>(q);
                 worst = -v[q];
@@ -536,8 +571,10 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
                 }
                 tau = hi;
                 which = negative_at(hi);
+                arm(v);
                 return true;
             }
+            arm(v);
             lo = hi;
         }
         return false;

@@ -18,6 +18,7 @@
 #include <map>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -2011,6 +2012,51 @@ struct TransitionStep {
 
 struct UnorderedStep : std::exception {};
 
+// (value, event tolerance) of guard `row` of configuration a at z (python: integrate.trigger_reading)
+static std::pair<double, double> trigger_reading(const Alg& a, int32_t row, const double* z, const double* viq) {
+    const double S = abs_dot_n(a.Cabs.cols, a.Cabs.row(row), z);
+    const double fl = viq ? CIRCUIT_SCALE_FLOOR * viq[a.ev_sk[static_cast<size_t>(row)]] : 0.0;
+    double tol = 0.0;
+    compute_event_tolerance(1, &S, &fl, nullptr, &tol);
+    return {dot_n(a.Cev.cols, a.Cev.row(row), z), tol};
+}
+
+// the trigger whose guard in configuration a is the function of trigger id with the opposite sign, up to a hysteresis the
+// event loop cannot resolve: thresholds (constant coordinates: rows of M zero) closer than the unarmed band are one
+// surface (python: integrate.trigger_partner)
+static std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, const double* z, const double* viq) {
+    const int32_t r = a.ev_row.at(id), N = a.Cev.cols;
+    const double* c = a.Cev.row(r);
+    std::vector<uint8_t> varies;            // per coordinate: it has a rate
+    double band = 0.0;
+    for (int32_t i = 0; i < a.Cev.rows; ++i) {
+        if (a.ev_id[static_cast<size_t>(i)].kind != EV_TRIG || i == r) continue;
+        const double* o = a.Cev.row(i);
+        bool opposite = true;
+        for (int32_t j = 0; j < N && opposite; ++j) opposite = o[j] == -c[j];
+        if (!opposite) {
+            if (varies.empty()) {
+                varies.assign(static_cast<size_t>(N), 0);
+                for (int32_t q = 0; q < a.M_top.rows && q < N; ++q)
+                    for (int32_t j = 0; j < a.M_top.cols && !varies[static_cast<size_t>(q)]; ++j)
+                        if (a.M_top(q, j) != 0.0) varies[static_cast<size_t>(q)] = 1;
+                band = UNARMED_THRESHOLD_FACTOR * trigger_reading(a, r, z, viq).second;
+            }
+            double distance = 0.0;
+            opposite = true;
+            for (int32_t j = 0; j < N && opposite; ++j) {
+                const double d = o[j] + c[j];
+                if (d == 0.0) continue;
+                opposite = !varies[static_cast<size_t>(j)];
+                distance += std::abs(d) * std::abs(z[j]);
+            }
+            opposite = opposite && distance <= band;
+        }
+        if (opposite) return a.ev_id[static_cast<size_t>(i)];
+    }
+    return std::nullopt;
+}
+
 // the settlement of the logic network after the trigger writes of a round (python: the 'logic' callable of
 // integrate.settle_sensed_gates): the blocks clocked at the instant are collected in 'clocked'
 struct LogicHook {
@@ -2084,15 +2130,16 @@ static std::vector<EventId> reread_comparators(const DiscreteNet& d, const std::
     return out;
 }
 
-// whether the rounds j0.. of an instant (key, triggers fired) are the alternation of zero-hysteresis comparator pairs:
-// every round fires one trigger without delay, and the partner of each (the trigger whose guard is the same function
-// with the opposite sign, in configuration a) fires in the cycle too (python: integrate._sliding_cycle)
+// whether the rounds j0.. of an instant (key, triggers that fired and changed their gate) are the alternation of
+// zero-hysteresis comparator pairs: every round has such a trigger, none has a delay, and the partner of each (the
+// trigger whose guard is the same function with the opposite sign, in configuration a) fires in the cycle too (python:
+// integrate._sliding_cycle)
 static bool sliding_cycle(const std::vector<std::pair<ConfigKey, std::vector<EventId>>>& rounds, size_t j0,
                           const std::vector<TriggerDef>& triggers, const Alg& a) {
     std::vector<EventId> ids;
     for (size_t j = j0; j < rounds.size(); ++j) {
-        if (rounds[j].second.size() != 1) return false;
-        ids.push_back(rounds[j].second[0]);
+        if (rounds[j].second.empty()) return false;
+        ids.insert(ids.end(), rounds[j].second.begin(), rounds[j].second.end());
     }
     if (ids.size() < 2) return false;
     const int32_t N_ = a.Cev.cols;
@@ -2219,11 +2266,21 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         if (visited.count(key)) {
             size_t j0 = 0;
             while (j0 < rounds.size() && rounds[j0].first != key) ++j0;
-            if (sliding_cycle(rounds, j0, triggers, *before)) {
-                // the configurations alternate through the triggers of zero-hysteresis comparator pairs only: the
-                // instant continues a sliding motion; it settles in the configuration the cycle closes on, the trigger
-                // that fired from it stays armed (python: settle_sensed_gates)
-                auto ak = cache.lookup(key);
+            auto ak = cache.lookup(key);
+            bool on_zero_all = true, single = true;
+            for (size_t j = j0; j < rounds.size(); ++j) {
+                single = single && rounds[j].second.size() == 1;
+                for (const auto& f : rounds[j].second) {
+                    const auto [value, tolerance] = trigger_reading(*ak, ak->ev_row.at(f), z, viq);
+                    on_zero_all = on_zero_all && std::abs(value) <= tolerance;
+                }
+            }
+            const bool reread = logic && !logic->d->comparators.empty() && single;
+            if (sliding_cycle(rounds, j0, triggers, *before) && (reread || on_zero_all)) {
+                // the configurations alternate through the triggers of zero-hysteresis comparator pairs only, their
+                // functions on zero: the instant continues a sliding motion; it settles in the configuration the cycle
+                // closes on (reread: one comparator whose input jumps with its own switching is judged below; python:
+                // settle_sensed_gates)
                 const int32_t nk = ak->Cev.rows;
                 std::vector<double> vk(nk), Sk(nk), flk, tk(nk);
                 if (nk > 0) bl.gemv(false, nk, N, 1.0, ak->Cev.ptr(), z, 0.0, vk.data());
@@ -2232,10 +2289,6 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
                 if (nk > 0) compute_event_tolerance(nk, Sk.data(), flk.data(), nullptr, tk.data());
                 armed.assign(static_cast<size_t>(nk), 0);
                 for (int32_t i = 0; i < nk; ++i) armed[i] = vk[i] < -tk[i] ? 1 : 0;
-                for (const auto& f : rounds[j0].second) {
-                    auto it = ak->ev_row.find(f);
-                    if (it != ak->ev_row.end()) armed[static_cast<size_t>(it->second)] = 1;
-                }
                 break;
             }
             std::ostringstream os;
@@ -2279,7 +2332,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
             following[j] = 0;
             const auto& trg = triggers[ev.el];
             fired.push_back(ev);
-            rounds.back().second.push_back(ev);
+            if (trg.delay > 0.0 || gv[trg.gate] != trg.value) rounds.back().second.push_back(ev);
             if (trg.delay > 0.0) {
                 double due = t + trg.delay;
                 PendingAction pa{due, trg.gate, trg.value, delay_grad_or_null != nullptr,
@@ -2343,6 +2396,23 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
             armed.assign(static_cast<size_t>(nk), 0);
             for (int32_t i = 0; i < nk; ++i) armed[i] = vk[i] < -tk[i] ? 1 : 0;
         }
+    }
+    // a trigger that fired at this instant and whose partner, the trigger of the opposite direction on the same threshold,
+    // wrote its gate back, its function on zero and rising: the crossing is due again (a comparator held on its threshold
+    // over the instant).  It fires as the next interval starts, where the run enters the sliding segment.  A gate written
+    // back by anything else leaves the trigger as fired: once per crossing (python: settle_sensed_gates)
+    std::shared_ptr<const Alg> at_end;
+    for (const auto& f : fired) {
+        const auto& tr = triggers[static_cast<size_t>(f.el)];
+        if (tr.delay != 0.0 || gv[tr.gate] == tr.value) continue;
+        if (!at_end) at_end = cache.lookup(key);
+        const auto row = at_end->ev_row.find(f);
+        if (row == at_end->ev_row.end() || !(dot_n(N, at_end->CevM.row(row->second), z) > 0.0)) continue;
+        const auto [value, tolerance] = trigger_reading(*at_end, row->second, z, viq);
+        if (!(std::abs(value) <= tolerance)) continue;
+        const auto partner = trigger_partner(*at_end, f, z, viq);
+        if (partner && std::find(fired.begin(), fired.end(), *partner) != fired.end())
+            armed[static_cast<size_t>(row->second)] = 1;
     }
     if (!fired.empty() && !pending.empty()) {
         std::stable_sort(pending.begin(), pending.end(),
@@ -2815,17 +2885,141 @@ void StateScales::state_scale_vector(const CompiledNet& net, std::vector<double>
 
 namespace {
 
-// drop from the suppressed triggers those whose function in configuration a does not rise at z (field: the state's rate
-// where it is not the configuration's own; python: release_turned)
+// drop from the suppressed triggers those whose function in configuration a is back at zero (within its event tolerance)
+// and does not rise at z (field: the state's rate where it is not the configuration's own): its next rise is a new
+// crossing.  One that turned above zero has not come back: it stays suppressed until it does (python: release_turned)
 void release_turned(std::unordered_set<EventId, EventIdHash>& suppress, const Alg& a, const double* z,
-                    const double* field = nullptr) {
+                    const double* viq, const double* field = nullptr) {
     for (auto it = suppress.begin(); it != suppress.end();) {
         const auto row = it->kind == EV_TRIG ? a.ev_row.find(*it) : a.ev_row.end();
-        const bool turned = row != a.ev_row.end() &&
-                            (field ? dot_n(a.Cev.cols, a.Cev.row(row->second), field)
-                                   : dot_n(a.CevM.cols, a.CevM.row(row->second), z)) <= 0.0;
+        bool turned = row != a.ev_row.end() &&
+                      (field ? dot_n(a.Cev.cols, a.Cev.row(row->second), field)
+                             : dot_n(a.CevM.cols, a.CevM.row(row->second), z)) <= 0.0;
+        if (turned) {
+            const auto [value, tol] = trigger_reading(a, row->second, z, viq);
+            turned = value <= tol;
+        }
         it = turned ? suppress.erase(it) : std::next(it);
     }
+}
+
+// the sensitivity where a segment ends at the zero of the guard `row`, as the run goes on from it in configuration a, one
+// side of the switching: the motion changes there from the mean motion (rate) to the field of a, at a time with the
+// gradient (row Jz) / (row rate) = (row J') / (row M_a z).  The crossing of the guard, taken with the field of a, and
+// every time gradient read from it are then those of the mean motion (python: integrate.leave_mean_motion)
+void leave_mean_motion(RunState& run_state, const Alg& a, const std::vector<double>& rate, const double* z, Matrix& Jz,
+                       const std::vector<double>& row) {
+    const int32_t N = static_cast<int32_t>(rate.size());
+    double den = 0.0, size = 0.0;
+    for (int32_t j = 0; j < N; ++j) {
+        den += row[static_cast<size_t>(j)] * rate[static_cast<size_t>(j)];
+        size += std::abs(row[static_cast<size_t>(j)] * rate[static_cast<size_t>(j)]);
+    }
+    if (!(std::abs(den) > 1e-12 * size)) {
+        run_state.jacobian_bad = true;
+        return;
+    }
+    std::vector<double> gradient(static_cast<size_t>(Jz.cols), 0.0);
+    for (int32_t j = 0; j < N; ++j)
+        for (int32_t c = 0; c < Jz.cols; ++c)
+            gradient[static_cast<size_t>(c)] += row[static_cast<size_t>(j)] * Jz(j, c) / den;
+    for (int32_t i = 0; i < a.M_top.rows; ++i) {
+        const double jump = dot_n(N, a.M_top.row(i), z) - rate[static_cast<size_t>(i)];
+        for (int32_t c = 0; c < Jz.cols; ++c) Jz(i, c) += jump * gradient[static_cast<size_t>(c)];
+    }
+}
+
+// the constraint rows of a configuration on the augmented state, each coordinate in its size
+std::vector<std::vector<double>> sized_constraints(const Alg& a, int32_t n, const std::vector<double>& size) {
+    std::vector<std::vector<double>> rows;
+    if (!a.cons.valid) return rows;
+    for (int32_t r = 0; r < a.cons.x.rows; ++r) {
+        std::vector<double> row(size.size());
+        for (size_t j = 0; j < size.size(); ++j) {
+            const int32_t c = static_cast<int32_t>(j);
+            row[j] = (c < n ? a.cons.x(r, c) : a.cons.u(r, c - n)) * size[j];
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+double norm2(const std::vector<double>& v) {
+    double s = 0.0;
+    for (double x : v) s += x * x;
+    return std::sqrt(s);
+}
+
+// v without its part in the span of the orthonormal rows (twice: to rounding)
+void remove_span(std::vector<double>& v, const std::vector<std::vector<double>>& span) {
+    for (int pass = 0; pass < 2; ++pass)
+        for (const auto& q : span) {
+            double c = 0.0;
+            for (size_t j = 0; j < v.size(); ++j) c += v[j] * q[j];
+            for (size_t j = 0; j < v.size(); ++j) v[j] -= c * q[j];
+        }
+}
+
+// the states of the first constraint of a configuration that a switching of the surfaces moves off it at z, or an empty
+// string.  The mean motion keeps the constraints that all configurations have; one that some of them lack is broken where
+// a switching moves the state off it, beyond the rounding of the two matrices whose difference the move is and beyond
+// SLIDING_ADDITIVE_RTOL of the difference's terms (python: integrate.broken_constraints)
+std::string broken_constraints(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
+                               const double* z, int32_t n) {
+    const int32_t N = mode.N, k = mode.k;
+    Matrix D(n, k, 0.0), size(n, k, 0.0), terms(n, k, 0.0);
+    for (int32_t s = 0; s < k; ++s)
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < N; ++j) {
+                D(i, s) += mode.dM[s](i, j) * z[j];
+                size(i, s) += std::abs(mode.dM[s](i, j) * z[j]);
+                terms(i, s) += (std::abs(mode.Ms[size_t(1) << s](i, j)) + std::abs(mode.Ms[0](i, j))) * std::abs(z[j]);
+            }
+    std::vector<double> size_z(static_cast<size_t>(N));
+    for (int32_t j = 0; j < N; ++j) size_z[static_cast<size_t>(j)] = std::max(mode.scale[static_cast<size_t>(j)], std::abs(z[j]));
+    std::vector<std::vector<std::vector<double>>> rows_of, spans;      // of the constraint rows; spans: orthonormal
+    for (const auto& a : configs) {
+        rows_of.push_back(sized_constraints(*a, n, size_z));
+        spans.emplace_back();
+        for (std::vector<double> v : rows_of.back()) {
+            remove_span(v, spans.back());
+            const double length = norm2(v);
+            if (length == 0.0) continue;
+            for (double& x : v) x /= length;
+            spans.back().push_back(std::move(v));
+        }
+    }
+    // whether the constraints of every other configuration contain constraint r of configuration b
+    auto common = [&](size_t b, size_t r) {
+        for (size_t o = 0; o < configs.size(); ++o) {
+            if (o == b) continue;
+            std::vector<double> v = rows_of[b][r];
+            const double length = norm2(v);
+            remove_span(v, spans[o]);
+            if (!(norm2(v) <= (SLIDING_ADDITIVE_RTOL + configs[b]->cons.rounding + configs[o]->cons.rounding) * length))
+                return false;
+        }
+        return true;
+    };
+    for (size_t b = 0; b < configs.size(); ++b) {
+        const auto& a = configs[b];
+        for (int32_t r = 0; r < static_cast<int32_t>(rows_of[b].size()); ++r)
+            for (int32_t s = 0; s < k; ++s) {
+                double v = 0.0, sc = 0.0, tm = 0.0;
+                for (int32_t i = 0; i < n; ++i) {
+                    v += a->cons.x(r, i) * D(i, s);
+                    sc += std::abs(a->cons.x(r, i)) * size(i, s);
+                    tm += std::abs(a->cons.x(r, i)) * terms(i, s);
+                }
+                if (std::abs(v) <= SLIDING_ADDITIVE_RTOL * sc + (4.0 * N * MACHINE_EPSILON + a->cons.rounding) * tm)
+                    continue;
+                if (common(b, static_cast<size_t>(r))) break;
+                std::string names;
+                for (const auto& nm : a->cons.names[static_cast<size_t>(r)]) names += (names.empty() ? "" : ", ") + nm;
+                return names;
+            }
+    }
+    return {};
 }
 
 // python integrate.SlidingWatch: event steps of one trigger firing each, grouped by surface (a trigger and its partner,
@@ -2879,7 +3073,7 @@ struct SlidingWatch {
     std::vector<SlidingGroup> groups;
     std::shared_ptr<SlidingStep> last;
     bool last_pseudo = false;
-    std::string reason = "no sliding segment was formed";
+    std::string reason;                          // why the last refused entry formed no segment
 
     void reset() {
         groups.clear();
@@ -2908,59 +3102,18 @@ struct SlidingWatch {
     }
 
     // the event step just completed (a: the configuration before it); names: trigger names for the refusal text
-    // tol: the event tolerances of the guards of a at the step's state
     void push(std::shared_ptr<SlidingStep> st, const Alg& a, const std::vector<double>& scale, int32_t n,
-              const std::vector<TriggerDef>& triggers, double t, const std::vector<double>& tol) {
+              const std::vector<TriggerDef>& triggers, double t, const double* viq) {
         if (!st->has_id || (last && (st->key_before != last->key_after || st->gv_before != last->gv))) {
             reset();
             if (!st->has_id) return;
         }
-        int32_t r = -1;
-        for (size_t i = 0; i < a.ev_id.size(); ++i)
-            if (a.ev_id[i] == st->id) r = static_cast<int32_t>(i);
-        if (r < 0) {
-            reset();
-            return;
-        }
-        const int32_t N_ = a.Cev.cols;
-        bool found = false;
-        EventId partner{};
-        // the partner's guard is the same function with the opposite sign, up to a hysteresis the event loop cannot
-        // resolve: thresholds (constant coordinates: rows of M zero) closer than the unarmed band are one surface
-        // (python SlidingWatch.push)
-        std::vector<uint8_t> konst;
-        const double band = UNARMED_THRESHOLD_FACTOR * tol[static_cast<size_t>(r)];
-        for (size_t i = 0; i < a.ev_id.size() && !found; ++i) {
-            if (a.ev_id[i].kind != EV_TRIG || a.ev_id[i] == st->id) continue;
-            bool neg = true;
-            for (int32_t j = 0; j < N_ && neg; ++j)
-                if (a.Cev(static_cast<int32_t>(i), j) != -a.Cev(r, j)) neg = false;
-            if (!neg) {
-                if (konst.empty()) {
-                    konst.assign(static_cast<size_t>(N_), 1);
-                    for (int32_t q = 0; q < a.M_top.rows && q < N_; ++q)
-                        for (int32_t j = 0; j < a.M_top.cols; ++j)
-                            if (a.M_top(q, j) != 0.0) { konst[static_cast<size_t>(q)] = 0; break; }
-                }
-                double off = 0.0;
-                bool state_part = false;
-                for (int32_t j = 0; j < N_; ++j) {
-                    const double d = a.Cev(static_cast<int32_t>(i), j) + a.Cev(r, j);
-                    if (d == 0.0) continue;
-                    if (!konst[static_cast<size_t>(j)]) { state_part = true; break; }
-                    off += std::abs(d) * std::abs(st->z[static_cast<size_t>(j)]);
-                }
-                neg = !state_part && off <= band;
-            }
-            if (neg) {
-                found = true;
-                partner = a.ev_id[i];
-            }
-        }
+        const auto found = a.ev_row.count(st->id) ? trigger_partner(a, st->id, st->z.data(), viq) : std::nullopt;
         if (!found) {
             reset();
             return;
         }
+        const EventId partner = *found;
         for (size_t i = 0; i < st->key_after.size(); ++i)
             if (st->key_before[i] != st->key_after[i])
                 st->flip.k.push_back({static_cast<int32_t>(i), st->key_before[i], st->key_after[i]});
@@ -2994,12 +3147,9 @@ struct SlidingWatch {
             st->group = gi;
         }
         if (groups[gi].count >= SLIDING_ALTERNATIONS) {
-            auto nm = [&](const EventId& e) {
-                return (e.el >= 0 && e.el < static_cast<int32_t>(triggers.size())) ? triggers[e.el].name : std::string("?");
-            };
             std::ostringstream os;
-            os << "sliding at t = " << pyfmt::g(t, 12) << " s: the triggers " << nm(groups[gi].a) << " and "
-               << nm(groups[gi].b) << " fire in alternation " << groups[gi].count
+            os << "sliding at t = " << pyfmt::g(t, 12) << " s: the triggers " << pair_names(groups[gi], triggers)
+               << " fire in alternation " << groups[gi].count
                << " times while no state moves by more than " << pyfmt::g(SLIDING_STATE_FRACTION)
                << " of its scale -- a zero-hysteresis comparator whose action reverses its own input at the "
                << "threshold, and no sliding segment can be formed: " << reason;
@@ -3007,13 +3157,34 @@ struct SlidingWatch {
         }
     }
 
-    // a scheduled instant at t left the state z: a surface whose segment ended there holds at the state after it (the
-    // time sources' generators re-anchored); an alternation from before the instant is forgotten (python:
-    // SlidingWatch.instant)
-    void instant(double t, const std::vector<double>& z) {
+    // whether z lies on the surface of a group: its guards in configuration a within the band an alternation moves in
+    // (python: SlidingWatch.on_surface)
+    static bool on_surface(const SlidingGroup& g, const Alg& a, const double* z, const double* viq) {
+        for (const EventId& e : {g.a, g.b}) {
+            const auto row = a.ev_row.find(e);
+            if (row == a.ev_row.end()) return false;
+            const auto [value, tol] = trigger_reading(a, row->second, z, viq);
+            if (!(std::abs(value) <= 1.5 * UNARMED_THRESHOLD_FACTOR * tol)) return false;
+        }
+        return true;
+    }
+
+    static std::string pair_names(const SlidingGroup& g, const std::vector<TriggerDef>& triggers) {
+        auto nm = [&](const EventId& e) {
+            return (e.el >= 0 && e.el < static_cast<int32_t>(triggers.size())) ? triggers[e.el].name : std::string("?");
+        };
+        std::string x = nm(g.a), y = nm(g.b);
+        if (y < x) std::swap(x, y);
+        return x + " and " + y;
+    }
+
+    // a scheduled instant at t left the state z in configuration a: a surface whose segment ended there and on which the
+    // state still lies holds at the state after it (the time sources' generators re-anchored; a reference that stepped
+    // has moved the surface away); an alternation from before the instant is forgotten (python: SlidingWatch.instant)
+    void instant(double t, const std::vector<double>& z, const Alg& a, const double* viq) {
         std::vector<SlidingGroup> held;
         for (auto& g : groups) {
-            if (!g.alt.back()->carried || g.alt.back()->t != t) continue;
+            if (!g.alt.back()->carried || g.alt.back()->t != t || !on_surface(g, a, z.data(), viq)) continue;
             auto st = std::make_shared<SlidingStep>(*g.alt.back());
             st->z = z;
             st->group = static_cast<int32_t>(held.size());
@@ -3164,6 +3335,7 @@ RunOutput run_core(
                                  : make_initial_key(net, z.data(), gv.data());
 
     scales.init_for_run(net, opts, z.data());
+    const double* viq_ = scales.has_viq ? scales.viq.data() : nullptr;
 
     std::vector<PendingAction> pending;
     int32_t np0 = pending0_or_null ? static_cast<int32_t>(pending0_or_null->size()) : 0;
@@ -3263,6 +3435,11 @@ RunOutput run_core(
                 const EventId& e = ac->ev_id[i];
                 if (e.kind == EV_TRIG && e.el >= 0 && static_cast<size_t>(e.el) < margin.size()) margin[e.el] = tolc[i];
             }
+            // a delayed comparator whose write is pending has taken its crossing already and changes at the write's time
+            for (size_t i = 0; i < triggers.size(); ++i)
+                for (const auto& p : pending)
+                    if (triggers[i].delay > 0.0 && p.gate == triggers[i].gate && p.value == triggers[i].value)
+                        margin[i] = INF;
             std::vector<int32_t> prevc = gv;
             if (disc->comparator_levels(triggers, *ac, zc, gv, &margin)) {
                 disc->settle(t0, prevc, gv, pending, dlog, zero_grad_ptr, clocked, withdrawn);
@@ -3435,9 +3612,10 @@ RunOutput run_core(
         return key_;
     };
 
+    InstantArming start_armed;   // the arming a settlement of comparators at t0 leaves
     if (disc && !clocked.empty()) {
         key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, z_left0.empty() ? nullptr : &z_left0,
-                    nullptr);
+                    &start_armed);
         z_left0.clear();
     }
     if (!z_left0.empty()) {
@@ -3445,11 +3623,10 @@ RunOutput run_core(
         for (const auto& g : srcs->gens) {
             for (int32_t i = 0; i < g.dim; ++i) zl[g.offset + i] = z_left0[g.offset + i];
         }
-        InstantArming arm0;
         key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, a0, nullptr, nullptr, nullptr, zero_grad_ptr,
-                         false, nullptr, &arm0);
+                         false, nullptr, &start_armed);
         if (disc && !clocked.empty()) {
-            key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr, &arm0);
+            key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr, &start_armed);
         }
     }
     if (disc && !gv0_or_null) {
@@ -3459,10 +3636,11 @@ RunOutput run_core(
         if (disc->comparator_levels(triggers, *cache.lookup(key), z.data(), gv)) {
             disc->settle(t0, prev, gv, pending, dlog, zero_grad_ptr, clocked, withdrawn);
             const std::vector<double> zl = z;
-            InstantArming arm0;
+            start_armed = InstantArming();
             key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, cache.lookup(key), nullptr, nullptr, nullptr,
-                             zero_grad_ptr, false, nullptr, &arm0);
-            if (!clocked.empty()) key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr, &arm0);
+                             zero_grad_ptr, false, nullptr, &start_armed);
+            if (!clocked.empty())
+                key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, nullptr, &start_armed);
         }
     }
 
@@ -3470,6 +3648,33 @@ RunOutput run_core(
 
     run_state.jacobian_bad = false;
     interval_state.has_armed_in = false;
+    if (start_armed.valid) {
+        // the first interval arms its guards as at any point, and those the settlement left with their crossing due
+        // (python: run_core)
+        const auto as = cache.lookup(key);
+        const int32_t nr = as->Cev.rows;
+        std::vector<double> v(static_cast<size_t>(nr)), S(static_cast<size_t>(nr)), tol(static_cast<size_t>(nr));
+        for (int32_t i = 0; i < nr; ++i) {
+            S[static_cast<size_t>(i)] = abs_dot_n(N, as->Cabs.row(i), z.data());
+            std::tie(v[static_cast<size_t>(i)], tol[static_cast<size_t>(i)]) = trigger_reading(*as, i, z.data(), viq_);
+        }
+        std::vector<uint8_t> point(static_cast<size_t>(nr));
+        eval_point_arming(*as, v.data(), tol.data(), S.data(), z.data(), point.data());
+        for (int32_t i = 0; i < nr; ++i)
+            if (start_armed.v[static_cast<size_t>(i)]) point[static_cast<size_t>(i)] = 1;
+        interval_state.armed_in = std::move(point);
+        interval_state.has_armed_in = true;
+    }
+    if (!triggers.empty()) {
+        // the triggers whose function stands above the unarmed band: a run that starts there has their crossing behind it,
+        // and they wait for their function to come back to zero like one that fired in the run (python: standing_above)
+        const auto as = cache.lookup(key);
+        for (size_t i = 0; i < as->ev_id.size(); ++i) {
+            if (as->ev_id[i].kind != EV_TRIG) continue;
+            const auto [value, tol] = trigger_reading(*as, static_cast<int32_t>(i), z.data(), viq_);
+            if (value > UNARMED_THRESHOLD_FACTOR * tol) suppress.insert(as->ev_id[i]);
+        }
+    }
     interval_state.continued = false;
     // Low words belong to adjacent intervals of this run only.
     interval_state.precise_endpoint.clear();
@@ -3543,6 +3748,25 @@ RunOutput run_core(
         }
         if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tol.data());
         return tol;
+    };
+    // the time gradient of the delayed actions due at t_stop_s, null where they have none (a fixed time); marks the
+    // sensitivity where actions of different gradients are due together (python: integrate.due_gradient)
+    auto due_gradient = [&](double t_stop_s) -> const std::vector<double>* {
+        const std::vector<double>* found = nullptr;
+        bool one = ie >= edges.size() || edges[ie].t > t_stop_s + tol_t;
+        const std::vector<double>* first = nullptr;
+        for (const auto& p : pending) {
+            if (p.t > t_stop_s + tol_t) continue;
+            const bool moves = p.has_dtdx && std::any_of(p.dtdx.begin(), p.dtdx.end(), [](double g) { return g != 0.0; });
+            if (moves) found = &p.dtdx;
+            if (!first && p.has_dtdx) first = &p.dtdx;
+            if (!p.has_dtdx || p.dtdx != *first) one = false;
+        }
+        if (found && !one) {
+            run_state.jacobian_bad = true;
+            return nullptr;
+        }
+        return found;
     };
     struct SurfaceSides {
         int32_t group;
@@ -3664,6 +3888,13 @@ RunOutput run_core(
             }
             std::vector<double> zs = entry.z;
             mode.project(zs);
+            const std::string left_out = broken_constraints(mode, configs, zs.data(), n);
+            if (!left_out.empty()) {
+                sliding.reason = "the mean motion leaves the constraint on " + left_out + " that one of the alternating "
+                                 "configurations sets: a branch (a diode) conducts in part of every switching, which is "
+                                 "not integrated as a segment";
+                continue;
+            }
             if (!mode.attractive(zs.data())) {
                 std::vector<double> l(k), gn(k);
                 mode.lam(zs.data(), l.data());
@@ -3679,18 +3910,21 @@ RunOutput run_core(
             }
             Matrix Jent;
             const bool withJ = jac;
-            if (withJ && !entry.has_J) Jent = Jz;
-            if (withJ && entry.has_J) {
+            if (withJ) {
+                // a retained surface has no crossing of its own: the sensitivity of the run, whose part along the
+                // switchings is the side the run was left on
                 const Matrix S = mode.saltation(zs);
-                Jent = Matrix(N, entry.Jz.cols, 0.0);
+                const Matrix& Jin = entry.has_J ? entry.Jz : Jz;
+                Jent = Matrix(N, Jin.cols, 0.0);
                 for (int32_t i = 0; i < N; ++i)
                     for (int32_t q = 0; q < N; ++q) {
                         const double siq = S(i, q);
                         if (siq == 0.0) continue;
-                        for (int32_t c = 0; c < entry.Jz.cols; ++c) Jent(i, c) += siq * entry.Jz(q, c);
+                        for (int32_t c = 0; c < Jin.cols; ++c) Jent(i, c) += siq * Jin(q, c);
                     }
             }
-            // exits: every guard of the configurations other than the surfaces' pairs, with the event loop's arming
+            // the functions watched along the segment: every guard of the configurations other than the surfaces' pairs,
+            // with the event loop's arming; arms: the function one arms, or -1 (python: _sliding_segment)
             std::vector<EventId> pair_ids;
             for (const auto& s : surf) {
                 pair_ids.push_back(sliding.groups[s.group].a);
@@ -3702,7 +3936,14 @@ RunOutput run_core(
             const auto& supp_ = lastst.suppress;
             std::vector<std::vector<double>> erows;
             std::vector<double> eoff;
-            std::vector<std::pair<EventId, int32_t>> eown;   // (guard id, configuration)
+            std::vector<int32_t> arms;
+            std::vector<EventId> eown;
+            auto watch_function = [&](const std::vector<double>& row, double offset, const EventId& id, int32_t arm = -1) {
+                erows.push_back(row);
+                eoff.push_back(offset);
+                eown.push_back(id);
+                arms.push_back(arm);
+            };
             std::set<std::pair<std::tuple<int32_t, int32_t, int32_t>, std::vector<double>>> seen;
             for (int32_t b = 0; b < static_cast<int32_t>(configs.size()); ++b) {
                 const Alg& al = *configs[b];
@@ -3717,14 +3958,11 @@ RunOutput run_core(
                     for (int32_t j = 0; j < N; ++j) g0 += row[j] * zs[j];
                     std::vector<double> neg(N);
                     for (int32_t j = 0; j < N; ++j) neg[j] = -row[j];
-                    if (g0 < -tol[r]) {
-                        erows.push_back(neg); eoff.push_back(0.0); eown.push_back({e, b});
-                    } else {
-                        if (supp_.find(e) == supp_.end()) {
-                            erows.push_back(neg); eoff.push_back(UNARMED_THRESHOLD_FACTOR * tol[r]); eown.push_back({e, b});
-                        }
-                        erows.push_back(row); eoff.push_back(tol[r]); eown.push_back({e, b});
+                    if (!(g0 < -tol[r])) {
+                        if (supp_.find(e) == supp_.end()) watch_function(neg, UNARMED_THRESHOLD_FACTOR * tol[r], e);
+                        watch_function(row, tol[r], e, static_cast<int32_t>(erows.size()) + 1);
                     }
+                    watch_function(neg, 0.0, e);
                 }
             }
             Matrix E(static_cast<int32_t>(erows.size()), N, 0.0);
@@ -3736,7 +3974,8 @@ RunOutput run_core(
                 z[q] = z_start[q] + run_state.increments[q];
             }
             const double t_a = entry.t;
-            SlidingMode::Segment seg = mode.propagate(zs, std::max(t_stop_s - t_a, 0.0), E, eoff, withJ ? &Jent : nullptr);
+            SlidingMode::Segment seg = mode.propagate(zs, std::max(t_stop_s - t_a, 0.0), E, eoff, arms,
+                                                      withJ ? &Jent : nullptr);
             for (int32_t q = 0; q < N; ++q) {
                 run_state.increments[q] += seg.z[q] - z[q];
                 z[q] = z_start[q] + run_state.increments[q];
@@ -3753,7 +3992,9 @@ RunOutput run_core(
             }
             int32_t b = 0, left = -1;
             for (int32_t i = 0; i < k; ++i) {
-                int32_t side = surf[i].now;
+                // the end of the interval leaves every surface on its side A: both sides stand for the same motion, and a
+                // state that returns after a period has the same bits (python: slide_segment)
+                int32_t side = seg.reason != 0 ? surf[i].now : 0;
                 if ((seg.reason == 1 || seg.reason == 2) && seg.which == i) {
                     side = seg.reason == 1 ? 0 : 1;
                     left = i;
@@ -3764,10 +4005,32 @@ RunOutput run_core(
             gv = gvs[b];
             suppress = supp_;
             for (const auto& e : pair_ids) suppress.erase(e);
-            if (withJ) Jz = std::move(Jent);
             const auto& ax = configs[b];
+            if (withJ) {
+                Jz = std::move(Jent);
+                if (seg.reason == 3) {
+                    std::vector<double> row = erows[static_cast<size_t>(seg.which)];
+                    for (double& x : row) x = -x;
+                    leave_mean_motion(run_state, *ax, mode.motion(seg.z.data(), zs.data()), seg.z.data(), Jz, row);
+                } else if (seg.reason == 0) {
+                    if (const std::vector<double>* due = due_gradient(t_stop_s)) {
+                        const std::vector<double> rate = mode.motion(seg.z.data(), zs.data());
+                        for (int32_t i = 0; i < ax->M_top.rows; ++i) {
+                            const double jump = rate[static_cast<size_t>(i)] - dot_n(N, ax->M_top.row(i), seg.z.data());
+                            for (int32_t c = 0; c < Jz.cols; ++c) Jz(i, c) += jump * (*due)[static_cast<size_t>(c)];
+                        }
+                    }
+                } else if (mode.grip_lost(seg.z.data(), zs.data())) {
+                    run_state.jacobian_bad = true;   // the field jumps where the switchings no longer move the surfaces
+                }
+            }
+            std::vector<EventId> below;              // the guards that have been below their band
+            for (size_t r = 0; r < seg.armed.size(); ++r)
+                if (seg.armed[r]) below.push_back(eown[r]);
+            for (const auto& e : below) suppress.erase(e);
+            if (seg.reason == 3) below.push_back(eown[static_cast<size_t>(seg.which)]);
             if (!suppress.empty())
-                release_turned(suppress, *ax, seg.z.data(), mode.motion(seg.z.data(), zs.data()).data());
+                release_turned(suppress, *ax, seg.z.data(), viq_, mode.motion(seg.z.data(), zs.data()).data());
             interval_state.armed_in.assign(static_cast<size_t>(ax->Cev.rows), 0);
             for (size_t i = 0; i < ax->ev_id.size(); ++i) {
                 const EventId& e = ax->ev_id[i];
@@ -3777,7 +4040,7 @@ RunOutput run_core(
                     for (const auto& s : surf)
                         if (sliding.groups[s.group].has(e)) interval_state.armed_in[i] = 1;
                 if (left >= 0 && sliding.groups[surf[left].group].has(e)) interval_state.armed_in[i] = 1;
-                if (seg.reason == 3 && e == eown[static_cast<size_t>(seg.which)].first) interval_state.armed_in[i] = 1;
+                if (std::find(below.begin(), below.end(), e) != below.end()) interval_state.armed_in[i] = 1;
             }
             interval_state.has_armed_in = true;
             scales.update(net, z.data());
@@ -3857,7 +4120,7 @@ RunOutput run_core(
             if (t_cap < t_stop) t_stop = t_cap;
         }
 
-        release_turned(suppress, *a, z.data());
+        release_turned(suppress, *a, z.data(), viq_);
 
         if (!net.seg.empty()) {
             // the held values of the configuration's modes (segments.hpp anchor_modes): the increment carries the move
@@ -3959,7 +4222,7 @@ RunOutput run_core(
                     }
                 }
                 for (const auto& f_ : to_rm) suppress.erase(f_);
-                release_turned(suppress, *a, z.data());
+                release_turned(suppress, *a, z.data(), viq_);
             }
             if (ev_hit || !d_next || t < t_part) break;
             // the same flow continues on the coarser grid with the arming at the end of the base grid
@@ -4121,6 +4384,8 @@ RunOutput run_core(
                           "again and again: add the loop damping (resistance in parallel with the loop inductance), "
                           "use fewer table segments, or raise Simulator.max_events_period / PWLSIM_MAX_EVENTS_PERIOD "
                           "knowingly";
+                if (!sliding.reason.empty())
+                    os << ".  An alternation of comparators did not become a sliding segment: " << sliding.reason;
                 ErrorInfo err;
                 err.status = PWL_ERR_EVENT_DENSITY;
                 err.message = os.str();
@@ -4466,6 +4731,43 @@ RunOutput run_core(
                         if (!matched) groups.push_back(Group{std::move(tg), {i_}});
                     }
 
+                    // the crossings at a fixed time are one group of gradient zero.  A time is fixed where its shift under a
+                    // change of the start state by its scale (a pending time by its own shift) moves the states, at their
+                    // largest rates, by less than their rounding (python: integrate.join_fixed_times)
+                    bool all_fixed = false;
+                    if (joint || groups.size() > 1) {
+                        std::vector<double> sc_;
+                        scales.state_scale_vector(net, sc_);
+                        const auto an = cache.lookup(key_new);
+                        double speed = 0.0;
+                        for (int32_t i = 0; i < n; ++i)
+                            if (sc_[i] > 0.0)
+                                speed = std::max(speed, std::max(std::abs(f_old[i]), std::abs(dot_n(N, an->M_top.row(i),
+                                                                                                    z.data()))) / sc_[i]);
+                        std::vector<Group> joined;
+                        int32_t fixed = -1;
+                        for (auto& g : groups) {
+                            double states = 0.0, times = 0.0;
+                            for (int32_t c = 0; c < Jz.cols; ++c)
+                                (c < n ? states : times) += std::abs(g.timing[c]) * (c < n ? sc_[c] : 1.0);
+                            if (speed * states + times > 4.0 * N * MACHINE_EPSILON) {
+                                joined.push_back(std::move(g));
+                            } else if (fixed < 0) {
+                                fixed = static_cast<int32_t>(joined.size());
+                                joined.push_back(std::move(g));
+                                std::fill(joined.back().timing.begin(), joined.back().timing.end(), 0.0);
+                            } else {
+                                auto& to = joined[static_cast<size_t>(fixed)].members;
+                                to.insert(to.end(), g.members.begin(), g.members.end());
+                            }
+                        }
+                        groups = std::move(joined);
+                        all_fixed = (groups.empty() || (groups.size() == 1 && fixed == 0)) &&
+                                    std::all_of(writes.begin(), writes.end(), [](const WriteItem& w) {
+                                        return w.has_grad && std::all_of(w.grad.begin(), w.grad.end(),
+                                                                         [](double g) { return g == 0.0; });
+                                    });
+                    }
                     std::vector<TransitionStep> steps;
                     for (auto& g : groups) {
                         TransitionStep ts;
@@ -4477,7 +4779,9 @@ RunOutput run_core(
                     auto wsteps = write_steps_from_items(writes);
                     steps.insert(steps.end(), wsteps.begin(), wsteps.end());
 
-                    if (joint || groups.size() > 1) {
+                    if (all_fixed) {
+                        // everything at one fixed time: the sensitivity does not change
+                    } else if (joint || groups.size() > 1) {
                         bool missing_grad = false;
                         for (const auto& st : steps) {
                             if (!st.is_guard && !st.has_grad) { missing_grad = true; break; }
@@ -4592,7 +4896,7 @@ RunOutput run_core(
                     st->z = z_pre;
                     st->t = t_pre;
                     st->M = std::make_shared<const Matrix>(a->M_top);
-                    sliding.push(st, *a, sc_sl, n, triggers, t_pre, tolerances(*a, st->z.data()));
+                    sliding.push(st, *a, sc_sl, n, triggers, t_pre, viq_);
                 }
                 if (sliding.ready()) {
                     double t_stop_s = t1;
@@ -4808,7 +5112,7 @@ RunOutput run_core(
             interval_state.armed_in = arm_i.v;
             interval_state.has_armed_in = true;
         }
-        sliding.instant(t, z);
+        sliding.instant(t, z, *cache.lookup(key), viq_);
     }
 
     if (has_src) {
@@ -4846,8 +5150,19 @@ RunOutput run_core(
     out.dx.assign(run_state.increments.begin(), run_state.increments.begin() + n);
     out.jac_bad = run_state.jacobian_bad;
     out.jac_nonsmooth = run_state.jacobian_nonsmooth;
-    for (const auto& fid : suppress) {
-        if (fid.kind == EV_TRIG) out.suppress.push_back(fid);
+    // the suppressed triggers a continued run has to be told: not those whose function has risen well above the unarmed
+    // band (a trigger that fired unarmed stands at its edge), which it finds by itself (python: suppressed_at_end)
+    if (!suppress.empty()) {
+        const auto ae = cache.lookup(out.key);
+        for (const auto& fid : suppress) {
+            if (fid.kind != EV_TRIG) continue;
+            const auto row = ae->ev_row.find(fid);
+            if (row != ae->ev_row.end()) {
+                const auto [value, tol] = trigger_reading(*ae, row->second, out.z.data(), viq_);
+                if (value > 2.0 * UNARMED_THRESHOLD_FACTOR * tol) continue;
+            }
+            out.suppress.push_back(fid);
+        }
     }
     out.delayed = std::move(dlog);
     out.start_jumps = std::move(run_state.start_jumps);
