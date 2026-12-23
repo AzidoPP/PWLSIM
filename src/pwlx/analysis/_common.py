@@ -11,7 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import math
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 
 import numpy as np
 import pwlsim as P
@@ -317,18 +317,3 @@ class ACResult:
 
     def impedance(self, source):
         return self.raw.zin(source)
-
-
-def initial_state_for(sim, initial):
-    if initial is None:
-        return None
-    if isinstance(initial, Mapping):
-        return dict(initial)
-    return np.asarray(initial, dtype=float)
-
-
-def finite_scalar(value, name):
-    value = float(value)
-    if not math.isfinite(value):
-        raise ValueError(f"{name} must be finite")
-    return value

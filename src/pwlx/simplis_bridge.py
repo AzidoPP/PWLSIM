@@ -37,7 +37,6 @@ import math
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import time
 import warnings
@@ -2162,20 +2161,6 @@ EXPLAIN = {
     "digits": "SIMPLIS prints 7 significant digits in .t2/.f2 (relative rounding 5e-8 per sample); the exit state "
               ".init has 17 digits (used for the state comparison).",
 }
-
-
-def _event_mask(t, T, rel=1e-9):
-    """samples within rel*T of a SIMPLIS switching instant (the forced sample pairs < 1e-15 T apart)"""
-    dt = np.diff(t)
-    ev = np.nonzero(dt < 1e-15 * T)[0]
-    m = np.zeros(len(t), dtype=bool)
-    if len(ev):
-        te = 0.5 * (t[ev] + t[ev + 1])
-        idx = np.searchsorted(te, t)
-        lo = np.abs(t - te[np.clip(idx - 1, 0, len(te) - 1)])
-        hi = np.abs(t - te[np.clip(idx, 0, len(te) - 1)])
-        m = np.minimum(lo, hi) <= rel * T
-    return m
 
 
 def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", npt=20001, elements=None,

@@ -698,7 +698,7 @@ def hyst_buck(PM, vth=-2.0, both=False, L2=4e-6, C2=10e-9):
 
 def test_a2_autonomous_period_k():
     print('A2 period-k diagnosis of steady_state_autonomous (self-oscillating converter)')
-    for lab, tank, structure in (('two structures', {}, True), ('one structure', dict(L2=2e-6, C2=5e-9), False)):
+    for lab, tank in (('tank 1', {}), ('tank 2', dict(L2=2e-6, C2=5e-9))):
         sim = hyst_buck(P, **tank)
         r1 = quiet(sim.steady_state_autonomous, 'on', x0={'C1.v': 4.5}, gv0={'g': 1, 'gn': 0, 'aux': 1})
         T1, P1 = r1.info['period'], r1.power('R1')
@@ -719,14 +719,9 @@ def test_a2_autonomous_period_k():
         U.check_true('A2 %s: sec, nper 1: ConvergenceError with subharmonic 2 and the hint nper=2, attributes present'
                      % lab, e is not None and e.subharmonic == 2 and 'nper=2' in str(e) and e.engine_errors >= 0
                      and hasattr(e, 'last_engine_error'))
-        if structure:
-            U.check_true('A2 %s: StructureError with cycle 2, the two sets of suppressed triggers named' % lab,
-                         isinstance(e, P.StructureError) and e.cycle == 2
-                         and "suppressed ['off', 'off_lo', 'sec']" in str(e), repr(e)[:160] if e else 'no error')
-        else:
-            tail = str(e).split('converged ') if e is not None else ['']
-            U.check_true('A2 %s: the message ends with the residual history (parsed after \'converged \')' % lab,
-                         len(tail) == 2 and isinstance(eval(tail[1]), list), repr(e)[:160] if e else 'no error')
+        tail = str(e).split('converged ') if e is not None else ['']
+        U.check_true('A2 %s: the message ends with the residual history (parsed after \'converged \')' % lab,
+                     len(tail) == 2 and isinstance(eval(tail[1]), list), repr(e)[:160] if e else 'no error')
         r2 = quiet(sim.steady_state_autonomous, 'sec', x0=r1.x0, gv0=r1.info['gv0'], nper=2)
         U.check('A2 %s: sec, nper 2: period = the period-1 orbit at section on' % lab, r2.info['period'], T1, rtol=1e-9)
         U.check('A2 %s: sec, nper 2: load power = that of the period-1 orbit' % lab, r2.power('R1'), P1, rtol=1e-9)

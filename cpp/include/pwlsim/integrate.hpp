@@ -210,7 +210,8 @@ struct RunOutput {
     std::vector<double> dx;
     bool jac_bad = false;
     bool jac_nonsmooth = false;
-    std::vector<EventId> suppress; // triggers (EV_TRIG)
+    std::vector<EventId> suppress; // triggers (EV_TRIG) a continued run has to be told
+    std::vector<EventId> suppress_start;    // ... and this run, of those given to it (python: stated_suppression)
     std::vector<std::pair<double, double>> delayed; // (fired_t, due_t)
     std::vector<std::pair<std::string, double>> start_jumps;
     std::vector<StartJumpEnergy> start_jump_energy;

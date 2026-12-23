@@ -6,10 +6,8 @@ These functions are intentionally circuit-agnostic.  Converter tests in
 
 from __future__ import annotations
 
-from dataclasses import replace
 import itertools
 import math
-from typing import Callable, Mapping, Sequence
 
 import numpy as np
 import pwlsim as P

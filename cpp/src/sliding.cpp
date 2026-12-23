@@ -1,11 +1,14 @@
 // Filippov sliding flow (python: pwlsim.sliding); see sliding.hpp
 #include "pwlsim/sliding.hpp"
 #include "pwlsim/types.hpp"
+#include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/pyfmt.hpp"
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <limits>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -145,6 +148,170 @@ struct ExitValues {
             for (int32_t j = 0; j < E->cols; ++j) v += g[j] * z[j];
             out[2 * k + r] = v + (*off)[r];
         }
+    }
+};
+
+// the first exit of the functions rows z + offsets along z' = MS z: read SLIDING_PERIOD_SAMPLES times per period of the
+// fastest oscillation that has not decayed and at least SLIDING_SAMPLES times, at dyadic points of the first step, the
+// minimum between two points where the slopes admit one, each zero bisected on the exact flow (python:
+// SlidingMode._first_linear_exit).  live: the functions watched; arms: per function the one it arms, or -1 (a function
+// that ends the segment); armed(j): called when function j has handed over
+struct LinearExit {
+    const Matrix& MS;
+    const Matrix& rows;
+    const std::vector<double>& offsets;
+    std::vector<bool>& live;
+    const std::vector<int32_t>& arms;
+    const std::function<void(int32_t)>& armed;
+    double tau_max;
+    double width = SLIDING_ROOT_RTOL * tau_max;
+    Matrix slopes = matmul(rows, MS);
+    std::vector<std::complex<double>> modes{};
+    std::map<double, Matrix> tables{};
+
+    struct Point {
+        std::vector<double> z, F, G;       // the state, the functions and their rates there
+    };
+    struct Found {
+        double t = 0.0;
+        std::vector<double> z;
+        int32_t index = -1;
+    };
+
+    const Matrix& table(double length) {
+        const auto it = tables.find(length);
+        return it != tables.end() ? it->second : tables.emplace(length, expm_full(MS, length)).first->second;
+    }
+    std::vector<double> after(const std::vector<double>& z, double length) {
+        std::vector<double> out(z.size());
+        matvec(table(length), z.data(), out.data());
+        return out;
+    }
+    Point read(std::vector<double> z) const {
+        Point p;
+        p.F.resize(offsets.size());
+        p.G.resize(offsets.size());
+        matvec(rows, z.data(), p.F.data());
+        matvec(slopes, z.data(), p.G.data());
+        for (size_t j = 0; j < offsets.size(); ++j) p.F[j] += offsets[j];
+        p.z = std::move(z);
+        return p;
+    }
+    double row_at(const Matrix& R, int32_t j, const std::vector<double>& z) const {
+        const double* r = R.row(j);
+        double acc = 0.0;
+        for (int32_t q = 0; q < R.cols; ++q) acc += r[q] * z[static_cast<size_t>(q)];
+        return acc;
+    }
+    // the distance of the points from t on: the oscillations that have not decayed there
+    double longest(double t) const {
+        double fast = 0.0;
+        for (const auto& m : modes)
+            if (-m.real() * t < SLIDING_DECAYED) fast = std::max(fast, std::abs(m.imag()));
+        const double h = tau_max / SLIDING_SAMPLES;
+        return fast > 0.0 ? std::min(h, 2.0 * 3.14159265358979323846 / (SLIDING_PERIOD_SAMPLES * fast)) : h;
+    }
+    // (time, state) from which on inside holds in the interval of this length from z; false: only at its end
+    template <class Inside>
+    bool locate(std::vector<double> z, double length, Inside inside, Found& at) {
+        double low = 0.0;
+        bool found = false;
+        while (length > width) {
+            length *= 0.5;
+            std::vector<double> middle = after(z, length);
+            if (inside(middle)) {
+                at.t = low + length;
+                at.z = std::move(middle);
+                found = true;
+            } else {
+                low += length;
+                z = std::move(middle);
+            }
+        }
+        return found;
+    }
+    // whether live function j is negative at the end of the interval, or may have been inside it
+    bool candidate(size_t j, const Point& a, const Point& b, double length) const {
+        if (!live[j]) return false;
+        if (b.F[j] < 0.0) return true;
+        if (!(a.G[j] < 0.0 && b.G[j] > 0.0)) return false;
+        const double s = std::min(std::max((b.F[j] - a.F[j] - b.G[j] * length) / (a.G[j] - b.G[j]), 0.0), length);
+        return 2.0 * (a.F[j] + a.G[j] * s) < std::min(a.F[j], b.F[j]);
+    }
+    bool any_candidate(const Point& a, const Point& b, double length) const {
+        for (size_t j = 0; j < offsets.size(); ++j)
+            if (candidate(j, a, b, length)) return true;
+        return false;
+    }
+    // the first end inside the interval from (t, a), or false; functions armed on the way
+    bool search(double t, Point a, double length, Found& end) {
+        while (length > 0.0) {
+            const Point b = read(after(a.z, length));
+            Found best;
+            for (size_t q = 0; q < offsets.size(); ++q) {
+                if (!candidate(q, a, b, length)) continue;
+                const int32_t j = static_cast<int32_t>(q);
+                auto value = [&](const std::vector<double>& z) { return row_at(rows, j, z) + offsets[q]; };
+                auto slope = [&](const std::vector<double>& z) { return row_at(slopes, j, z); };
+                Found at;
+                bool inner;
+                if (b.F[q] < 0.0) {
+                    inner = locate(a.z, length, [&](const std::vector<double>& z) { return value(z) < 0.0; }, at);
+                } else {
+                    Found lowest;
+                    if (!locate(a.z, length, [&](const std::vector<double>& z) { return slope(z) >= 0.0; }, lowest) ||
+                        !(value(lowest.z) < 0.0))
+                        continue;
+                    inner = locate(a.z, length,
+                                   [&](const std::vector<double>& z) { return value(z) < 0.0 || slope(z) >= 0.0; }, at);
+                }
+                if (!inner) {
+                    at.t = length;
+                    at.z = b.z;
+                }
+                if (best.index < 0 || at.t < best.t) {
+                    best = std::move(at);
+                    best.index = j;
+                }
+            }
+            if (best.index < 0) return false;
+            if (arms[static_cast<size_t>(best.index)] < 0) {
+                end = std::move(best);
+                end.t += t;
+                return true;
+            }
+            live[static_cast<size_t>(best.index)] = false;
+            live[static_cast<size_t>(arms[static_cast<size_t>(best.index)])] = true;
+            armed(best.index);
+            t += best.t;
+            length -= best.t;
+            a = read(std::move(best.z));
+        }
+        return false;
+    }
+    bool run(const std::vector<double>& z0, Found& end) {
+        if (tau_max <= 0.0) return false;
+        BlasLapack::instance().eigvals(MS, modes);
+        double radius = 0.0;
+        for (const auto& m : modes) radius = std::max(radius, std::abs(m));
+        double h = longest(0.0), t = 0.0;
+        const int32_t depth = std::min(50, static_cast<int32_t>(std::ceil(std::log2(std::max(8.0 * h * radius, 1.0)))));
+        Point a = read(z0);
+        for (int32_t j = depth; j >= 0; --j) {                  // to h, at dyadic points
+            const double length = std::ldexp(h, j == depth ? -depth : -(j + 1));
+            if (search(t, a, length, end)) return true;
+            t += length;
+            a = read(after(a.z, length));
+        }
+        while (t < tau_max - width) {
+            while (2.0 * h <= longest(t)) h *= 2.0;
+            const double length = std::min(h, tau_max - t);
+            Point b = read(after(a.z, length));
+            if (any_candidate(a, b, length) && search(t, a, length, end)) return true;
+            t += length;
+            a = std::move(b);
+        }
+        return false;
     }
 };
 
@@ -588,7 +755,24 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
             matvec(E, z0p->data(), out);
         };
         seg.tau = tau_max;
-        first_exit(seg.flow, 0.0, tau_max, SLIDING_SAMPLES, seg.tau, hit_k);
+        const int32_t nf = static_cast<int32_t>(v0.size());
+        Matrix rows(nf, N, 0.0);
+        std::vector<double> offsets(static_cast<size_t>(nf), 0.0);
+        std::vector<int32_t> arm_of(static_cast<size_t>(nf), -1);
+        for (int32_t j = 0; j < nf; ++j) {
+            const int32_t r = j - 2 * k;
+            for (int32_t q = 0; q < N; ++q) rows(j, q) = j < k ? L(j, q) : r < 0 ? -L(j - k, q) : E(r, q);
+            offsets[static_cast<size_t>(j)] = j < k ? 0.0 : r < 0 ? 1.0 : off[static_cast<size_t>(r)];
+            if (r >= 0 && arms[static_cast<size_t>(r)] >= 0)
+                arm_of[static_cast<size_t>(j)] = 2 * k + arms[static_cast<size_t>(r)];
+        }
+        const std::function<void(int32_t)> handed_over = [&](int32_t j) { seg.armed[static_cast<size_t>(j - 2 * k)] = 1; };
+        LinearExit search{MS, rows, offsets, live, arm_of, handed_over, tau_max};
+        LinearExit::Found end;
+        if (search.run(z0, end)) {
+            seg.tau = end.t;
+            hit_k = end.index;
+        }
         set_reason(hit_k);
         Matrix E = expm_full(MS, seg.tau);
         seg.z.assign(N, 0.0);

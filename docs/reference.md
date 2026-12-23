@@ -91,11 +91,14 @@ Python path taken.
   still between them: its rate times the dwell within 1e-6 of its scale; a threshold touched once per period is not
   sliding): the guard is held at zero with z' = (1 - lam) f_A + lam f_B, lam = c f_A / (c f_A - c f_B);
   exact linear flow where the two configurations differ by source terms only, error-controlled numerical integration
-  (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1 and other guards.  At a
+  (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1 and other guards, read at least
+  16 times per period of the fastest oscillation that has not decayed, with the extremum between two points where the
+  slopes admit one (exact flow), or at 8 points per integration step.  At a
   scheduled instant inside a segment (clock edge, source corner, delayed write) the fields after the instant decide:
   the comparator's triggers are armed into the instant, a side whose field drives the guard through fires there, and
   where both sides still drive it onto the surface (the configurations cycle through the pair at the instant) the
-  segment continues from the instant.  lam is the share of the side the pair's rising trigger switches to, its range
+  segment continues from the instant.  After an event at the end of a segment (another guard) the surfaces that still
+  hold go on at once: the switching of each is read by firing its comparator at the state.  lam is the share of the side the pair's rising trigger switches to, its range
   in the event entry taken over the whole segment, both ends included.  A hysteresis narrower than the unarmed band of
   the guard (100 x its event tolerance) cannot be resolved and is a zero-hysteresis comparator (sliding on the middle
   of the band); a wider band runs as its relay cycle (an EventDensityError naming the relay cycle when that exceeds the
@@ -113,8 +116,9 @@ Python path taken.
 - A trigger fires once per crossing.  It is ready again when its function has gone below zero, or stands at zero (within
   its event tolerance) without rising at the start or the end of an interval between events, or where a sliding segment
   ends.  A function that turns above zero has not come back, and one that stands above 100 x its event tolerance where a
-  run starts has its crossing behind it.  `final_suppress` and `info['suppress']` name the fired triggers whose function
-  ends below 200 x its event tolerance.
+  run starts waits until it has (a gate edge at the start time that lifts a function over its threshold does not fire its
+  trigger, `STATUS.md`).  `final_suppress` and `info['suppress']` name the fired triggers whose function ends below 200 x
+  its event tolerance.
 - The sensitivity follows a sliding segment to its end, also where another guard or a delayed action ends it.  Where the
   switching no longer moves the surface the run sets `jac_bad` and the orbit solvers take differences.
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,

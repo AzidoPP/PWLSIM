@@ -189,6 +189,10 @@ def check_replay_of_orbit():
     index = [tr.name for tr in sim.triggers].index("low")
     run = sim.replay(orbit.x0, 0.0, 1.25 * orbit.span, orbit.key_start, jac=True, gv0=gv, pending0=pend,
                      suppress0=sim.suppressed_guards(info["suppress"]), section=index, nsec=info["nper"])
+    named = sim.replay(orbit.x0, 0.0, 1.25 * orbit.span, orbit.key_start, gv0=gv, pending0=pend,
+                       suppress0=sim.suppressed_guards(info["suppress"]), section="low", nsec=info["nper"])
+    assert named['section_hit'] == run['section_hit'] and named['t'] == run['t']
+    refused(lambda: sim.replay(orbit.x0, 0.0, orbit.span, orbit.key_start, gv0=gv, section="no such trigger"))
     assert run['section_hit'] is not None and run['pending']
     bars.assert_agree(run['t'], orbit.span, 'period')
     bars.assert_agree(run['x'], orbit.x0, 'closure')

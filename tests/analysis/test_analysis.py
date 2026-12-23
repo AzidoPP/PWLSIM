@@ -204,6 +204,30 @@ def test_studies_restore_what_they_change():
     print("PASS studies restore load values and source laws")
 
 
+def test_studies_from_a_driven_start():
+    """a source with a time law, replaced by numbers in the study: the study starts from the driven orbit's capacitor
+    voltage, or from zero, and follows the RC closed form"""
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import line_step, startup, transient_from_orbit
+
+    for backend in ("python", "cpp"):
+        c = P.Circuit()
+        c.V("V", "a", 0, P.Sine(1., 1e3, offset=.5))
+        c.R("R", "a", "b", 1e3)
+        c.C("C", "b", 0, 1e-6)
+        sim = P.Simulator(c, 1e-3, {}, backend=backend, precision="required")
+        orbit = sim.steady_state(nsamp=2)
+        v0, kept = orbit.value("C.v", "end"), np.exp(-1.)
+        ends = [(transient_from_orbit(orbit, 1e-3, changes={"V": 3.}), 3. + (v0-3.)*kept),
+                (line_step(sim, "V", 1., 2., 1e-3, start=orbit), 2. + (v0-2.)*kept),
+                (startup(sim, input_source="V", target=1., duration=1e-3, points=1), 1. - kept)]
+        for result, exact in ends:
+            assert abs(result.value("C.v", "end") - exact) < 1e-12, (backend, result.value("C.v", "end"), exact)
+        assert "law" in c["V"].p
+    print("PASS studies start from the state of a circuit whose source law they replace")
+
+
 def test_parameter_studies():
     """a parameter study has one row per point: a point whose measure fails is one failure, an error raised inside an
     analysis is not answered by calling it again, and an analysis takes the parameters as one mapping or by name"""
@@ -325,7 +349,8 @@ def test_settling_time():
 
 
 TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore, test_static_analysis_domains, test_circuit_copy,
-         test_studies_restore_what_they_change, test_parameter_studies, test_measures_of_a_run_over_intervals,
+         test_studies_restore_what_they_change, test_studies_from_a_driven_start, test_parameter_studies,
+         test_measures_of_a_run_over_intervals,
          test_dc_sweep_order,
          test_poles_and_zeros_in_hz, test_settling_time]
 

@@ -22,7 +22,9 @@ are refused by name: the field on the intersection is not determined by the circ
 Affine case: every D_i has entries only in the constant column (the switchings change source terms only, e.g. ideal
 buck switches with their freewheeling diodes): D = [d_i] is constant, lam = L z with L = -(C D)^-1 C M_0 is linear,
 and the motion is the linear system z' = M_S z, M_S = M_0 + D L, propagated exactly by the matrix exponential like
-every configuration.  Otherwise (a state-dependent switching difference, e.g. a boost switch) the field is rational
+every configuration; its exits are zeros of functions linear in z, read SLIDING_PERIOD_SAMPLES times per period of the
+fastest oscillation that has not decayed, at dyadic points of the first step, with the minimum between two points where
+the slopes admit one.  Otherwise (a state-dependent switching difference, e.g. a boost switch) the field is rational
 in z: the segment is integrated numerically (explicit Runge-Kutta of order 8 with error control, relative tolerance
 SLIDING_RTOL, absolute tolerance SLIDING_RTOL x the state scale) and marked as numerically integrated.
 
@@ -45,7 +47,9 @@ from scipy.linalg import expm
 from .errors import ChatteringError
 
 SLIDING_RTOL = 1e-12        # relative tolerance of the numerically integrated (non-affine) sliding segments
-SLIDING_SAMPLES = 64        # sub-intervals per affine segment for the root bracketing of the exit functions
+SLIDING_SAMPLES = 64        # least number of points of an affine segment at which its exit functions are read
+SLIDING_PERIOD_SAMPLES = 16 # ... and per period of the fastest oscillation of its flow
+SLIDING_DECAYED = 36.0      # time constants after which a mode of the flow has decayed to rounding
 SLIDING_STEP_SAMPLES = 8    # ... and per integration step of a numerically integrated segment
 SLIDING_SHARE_MARGIN = 1.0  # a share is continued to this distance outside [0, 1] in the trial steps past an exit
 SLIDING_GRIP = 1e-8         # C D(z) counts as zero at the end of a segment below this fraction of its value at the entry
@@ -240,21 +244,24 @@ class SlidingMode(object):
 
     def _exit_functions(self, exits, z0):
         """(values, live, arms) with values(z): k functions positive while lam_i > 0, k positive while lam_i < 1, then the
-        guards' E z + offset; live: the functions watched from the start; arms: per function, the one it arms or -1"""
+        guards' E z + offset; live, arms: _watched_from"""
         E, off = (None, None) if exits is None or not len(exits[1]) else (np.asarray(exits[0], float),
                                                                           np.asarray(exits[1], float))
-        d0 = 1.0 if self.affine else self._cramer(z0)[1]
+        d0 = self._cramer(z0)[1]
 
         def values(z):
-            N, d = (self.lam(z), 1.0) if self.affine else self._cramer(z)
+            N, d = self._cramer(z)
             out = [N / d0, (d - N) / d0]
             if E is not None:
                 out.append(E @ z + off)
             return np.concatenate(out)
+        return (values,) + self._watched_from(exits, z0, values(z0))
 
-        # the functions watched from the start: a guard that stands on its exit there is read as zero whatever the sign of
-        # its rounding (a segment that follows one ended by this guard)
-        start = values(z0)
+    def _watched_from(self, exits, z0, start):
+        """(live, arms) of the exit functions with the values start at z0.  live: watched from there; a guard that stands on
+        its exit is read as zero whatever the sign of its rounding (a segment that follows one ended by this guard).
+        arms: per function, the one it arms or -1"""
+        E, off = (None, None) if exits is None or not len(exits[1]) else exits[:2]
         rounding = np.zeros(len(start))
         arms = np.full(len(start), -1)
         if E is not None:
@@ -262,7 +269,7 @@ class SlidingMode(object):
             arms[2 * self.k:] = np.where(exits[2] >= 0, exits[2] + 2 * self.k, -1)
         live = start >= -rounding
         live[arms[arms >= 0]] = False
-        return values, live, arms
+        return live, arms
 
     @staticmethod
     def _first_exit(flow, values, live, arms, points, width):
@@ -302,12 +309,116 @@ class SlidingMode(object):
         armed[waiting] = live[arms[waiting]]
         return armed[2 * self.k:]
 
+    def _first_linear_exit(self, rows, offsets, z0, live, arms, tau_max):
+        """_first_exit of the functions rows z + offsets along z' = MS z: read at points no farther apart than the module
+        states, the minimum between two points where the slopes admit one, each zero bisected on the exact flow"""
+        MS = self.MS
+        slopes = rows @ MS
+        ends = arms < 0
+        width = SLIDING_ROOT_RTOL * tau_max
+        modes = np.linalg.eigvals(MS)
+        tables = {}
+
+        def table(length):
+            if length not in tables:
+                tables[length] = expm(MS * length)
+            return tables[length]
+
+        def longest(t):
+            """the distance of the points from t on: the oscillations that have not decayed there"""
+            fast = np.max(np.abs(modes.imag) * (-modes.real * t < SLIDING_DECAYED), initial=0.0)
+            return min(tau_max / SLIDING_SAMPLES, 2.0 * math.pi / (SLIDING_PERIOD_SAMPLES * fast) if fast else math.inf)
+
+        def locate(z, length, inside):
+            """(time, state) from which on inside holds in the interval of this length from z, None: only at its end"""
+            low, found = 0.0, None
+            while length > width:
+                length *= 0.5
+                middle = table(length) @ z
+                if inside(middle):
+                    found = low + length, middle
+                else:
+                    low, z = low + length, middle
+            return found
+
+        def candidates(F0, G0, F1, G1, length):
+            """the live functions that are negative at the end of the interval, or may have been inside it"""
+            with np.errstate(divide='ignore', invalid='ignore'):
+                s = np.clip((F1 - F0 - G1 * length) / (G0 - G1), 0.0, length)
+                dips = (G0 < 0.0) & (G1 > 0.0) & (2.0 * (F0 + G0 * s) < np.minimum(F0, F1))
+            return live & ((F1 < 0.0) | dips)
+
+        def first_zero(z, length, F1, found):
+            """(time, state, index) of the first zero of the functions `found` in the interval, or None"""
+            best = None
+            for j in np.flatnonzero(found):
+                value, slope = (lambda x: rows[j] @ x + offsets[j]), (lambda x: slopes[j] @ x)
+                if F1[j] < 0.0:
+                    at = locate(z, length, lambda x: value(x) < 0.0)
+                else:
+                    lowest = locate(z, length, lambda x: slope(x) >= 0.0)
+                    if lowest is None or value(lowest[1]) >= 0.0:
+                        continue
+                    at = locate(z, length, lambda x: value(x) < 0.0 or slope(x) >= 0.0)
+                at = at if at is not None else (length, table(length) @ z)
+                if best is None or at[0] < best[0]:
+                    best = at + (int(j),)
+            return best
+
+        def search(t, z, length):
+            """the first end inside the interval from (t, z): (time, index), else None; functions armed on the way"""
+            while length > 0.0:
+                z1 = table(length) @ z
+                F1 = rows @ z1 + offsets
+                found = candidates(rows @ z + offsets, slopes @ z, F1, slopes @ z1, length)
+                zero = first_zero(z, length, F1, found) if found.any() else None
+                if zero is None:
+                    return None
+                if ends[zero[2]]:
+                    return t + zero[0], zero[2]
+                live[zero[2]] = False
+                live[arms[zero[2]]] = True
+                t, z, length = t + zero[0], zero[1], length - zero[0]
+            return None
+
+        if tau_max <= 0.0:
+            return None
+        h = longest(0.0)
+        depth = max(0, min(50, math.ceil(math.log2(max(8.0 * h * float(np.max(np.abs(modes))), 1.0)))))
+        t, z = 0.0, z0
+        for length in [h * 2.0 ** -depth] + [h * 2.0 ** -j for j in range(depth, 0, -1)]:      # to h, at dyadic points
+            hit = search(t, z, length)
+            if hit is not None:
+                return hit
+            t, z = t + length, table(length) @ z
+        while t < tau_max - width:
+            while 2.0 * h <= longest(t):
+                h *= 2.0
+            count = min(SLIDING_SAMPLES, max(1, math.ceil((tau_max - t) / h * (1.0 - 1e-12))))
+            step = min(h, tau_max - t)
+            Z = [z]
+            for _ in range(count if step == h else 1):
+                Z.append(table(step) @ Z[-1])
+            Z = np.array(Z)
+            F, G = Z @ rows.T + offsets, Z @ slopes.T
+            for i in range(len(Z) - 1):
+                length = min(step, tau_max - t)
+                if length > 0.0 and candidates(F[i], G[i], F[i + 1], G[i + 1], step).any():
+                    hit = search(t, Z[i], length)
+                    if hit is not None:
+                        return hit
+                t += length
+            z = Z[-1]
+        return None
+
     def _propagate_affine(self, z0, tau_max, exits, Jz):
         MS = self.MS
         flow = lambda tau: expm(MS * tau) @ z0
-        values, live, arms = self._exit_functions(exits, z0)
-        hit = self._first_exit(flow, values, live, arms, np.linspace(0.0, tau_max, SLIDING_SAMPLES + 1),
-                               SLIDING_ROOT_RTOL * tau_max)
+        rows, offsets = np.vstack([self.L, -self.L]), np.repeat([0.0, 1.0], self.k)
+        if exits is not None and len(exits[1]):
+            rows, offsets = np.vstack([rows, exits[0]]), np.concatenate([offsets, exits[1]])
+        live, arms = self._watched_from(exits, z0, rows @ z0 + offsets)
+        hit = self._first_linear_exit(rows, offsets, z0, live, arms, tau_max)
         tau, reason = (tau_max, None) if hit is None else (hit[0], self._reason(hit[1]))
         E = expm(MS * tau)
         return tau, E @ z0, None if Jz is None else E @ Jz, reason, flow, self._armed(live, arms)

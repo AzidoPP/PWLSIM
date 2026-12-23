@@ -590,7 +590,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         finally:
             tracked.tracking = False
     else:
-        X, o, eN, hist, ehist, modes = iterate_driven_orbit(tracked, policy, shoot, outcomes, cnt, eng, net, n,
+        X, o, eN, hist, ehist, modes = iterate_driven_orbit(tracked, shoot, outcomes, cnt, eng, net, n,
             evaluate, jac, correction, failed, plain, subharmonic, (X, key, gv, pss, sp),
             (tol, max_iter, max_transient, verbose), settled)
         fl = stability(o)
@@ -911,6 +911,7 @@ def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, di
         finally:
             if logging:
                 run_state.border_log = None
+        sp = oo['suppress_start']
         if Ft is not None:
             if blog:
                 oo['border_log'] = blog
@@ -1997,7 +1998,7 @@ def driven_period_residual(n, org, shoot, Tm, advance, resid, XX, kk, gg, pss, j
     kn, gn, pe, psn, spn = advance(oo)
     Fx = resid(oo, XX)
     Xs = np.concatenate([oo['x_start'], XX[n:]])
-    if psn == tuple(pss) and spn == sp and np.array_equal(gn, gg):
+    if psn == tuple(pss) and spn == oo['suppress_start'] and np.array_equal(gn, gg):
         Ft = np.array([p_[0] for p_ in pe], float) - XX[n:]
     else:
         Ft = None
@@ -2100,6 +2101,7 @@ def evaluate_section_return(tracked, n, run_sec, cnt, discrete, nper, shoot, XX,
     for _s in range(40):
         tracked.maximum = np.abs(XX[:n]).copy()
         oo, Xe, kn, gn, psn, pe, spn = run_sec(XX, kk, gg, ps_, True, sp)
+        sp = oo['suppress_start']
         if psn == tuple(ps_) and np.array_equal(gn, gg) and spn == sp:
             break
         cnt['struct'] += 1
@@ -2338,7 +2340,7 @@ class SettledPattern:
             oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = self.run_map(XX, kk, gg, pss, False, sp)
             self.cnt['settle'] += 1
             k += 1
-            sig = pattern_signature(oo, pss, gg, sp)
+            sig = pattern_signature(oo, pss, gg, oo['suppress_start'])
             XX, kk, gg, pss, sp = Xe, kn, gn, psn, spn
             if prev is not None and sig == prev and k >= at_least:
                 self.mark(sig)
@@ -2412,7 +2414,7 @@ def raise_driven_failure(o, n, subharmonic, o_best, cnt, it, stag, max_iter, tr_
     raise err_
 
 
-def iterate_driven_orbit(tracked, policy, shoot, outcomes, cnt, eng, net, n, evaluate, jac, correction,
+def iterate_driven_orbit(tracked, shoot, outcomes, cnt, eng, net, n, evaluate, jac, correction,
         failed, plain, subharmonic, seed, limits, settled=None):
     X, key, gv, pss, sp = seed
     tol, max_iter, max_transient, verbose = limits
@@ -2935,6 +2937,7 @@ def iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_ja
         o = ev(X, key, gv, pss, sp)
         o_best = o
         o_phys = None             # evaluation right after the last block of plain transient periods
+        o_seed = o                # the transient from the start state: its last evaluation
         X = o['X_start']
         it = 0
         refine = 0
@@ -3004,7 +3007,16 @@ def iterate_section_orbit(tracked, n, cnt, run_sec, discrete, nper, shoot, fd_ja
             weak = 0
             if tr_left <= 0:
                 raise not_converged('transient budget')
-            blk, tr_left, o, o_phys, X = section_transient_recovery(blk, tr_left, o, run_sec, ev, cnt)
+            try:
+                blk, tr_left, o, o_phys, X = section_transient_recovery(blk, tr_left, o, run_sec, ev, cnt)
+            except PWLError as err_:
+                if o is o_seed:
+                    raise
+                # a Newton point from which the circuit does not come back to the section: the transient from the start
+                # state goes on instead
+                failed(err_)
+                blk, tr_left, o, o_phys, X = section_transient_recovery(blk, tr_left, o_seed, run_sec, ev, cnt)
+            o_seed = o
     finally:
         tracked.tracking = False
     return X, o, e

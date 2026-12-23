@@ -1399,7 +1399,7 @@ struct DrivenCtx {
             run_map(XX, has_k ? &kk : nullptr, gg, pss, false, sp, oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn);
             ++cnt_settle;
             ++k;
-            PatternSig sg = signature(oo, pss, gg, sp);
+            PatternSig sg = signature(oo, pss, gg, oo.suppress_start);
             XX = std::move(Xe);
             kk = std::move(kn);
             has_k = true;
@@ -1511,7 +1511,7 @@ struct DrivenCtx {
         for (size_t k = 0; k < pe.size(); ++k) Xe[n + k] = pe[k].t;
         register_residual(Fx, oo.register_rounding, n);
 
-        if (psn == pss && spn == sp_sorted && gn == gg) {
+        if (psn == pss && spn == canon_suppressed(oo.suppress_start) && gn == gg) {
             has_Ft = true;
             Ft.resize(pe.size());
             for (size_t k = 0; k < pe.size(); ++k) Ft[k] = pe[k].t - XX[n + k];
@@ -1683,6 +1683,7 @@ struct DrivenCtx {
                 throw;
             }
             run_state.border_log = nullptr;
+            sp = canon_suppressed(oo.suppress_start);
             if (has_Ft) {
                 if (log && !log->empty()) {
                     // one evaluation at a time keeps its log
@@ -4200,7 +4201,8 @@ PeriodicOutput solve_section_core(
             std::vector<PendingAction> pe;
             std::vector<EventId> spn;
             run_sec(XX, hk, kk, gg, ps_, true, sp_, oo, Xe, kn, gn, psn, pe, spn);
-            auto sp_sorted = canon_suppressed(sp_);
+            auto sp_sorted = canon_suppressed(oo.suppress_start);
+            sp_ = sp_sorted;
             if (psn == ps_ && gn == gg && spn == sp_sorted) {
                 for (int32_t i = 0; i < n; ++i) {
                     scales.maximum[i] = std::max(scales.maximum[i], std::abs(oo.x[i]));
@@ -4312,6 +4314,8 @@ PeriodicOutput solve_section_core(
     SecEval o_best = o;
     bool has_o_phys = false;
     SecEval o_phys;
+    const SecEval o_start = o;
+    bool moved = false;           // o is a Newton point, not on the transient from the start state
     X = o.X_start;
     int32_t it = 0, refine = 0, weak = 0;
     bool polish = true;
@@ -4526,6 +4530,7 @@ PeriodicOutput solve_section_core(
             weak = (lam < 0.25) ? (weak + 1) : 0;
             if (r <= popts.tol) ++refine;
             o = std::move(acc);
+            moved = true;
             X = o.X_start;
             if (weak < 3) continue;
             if (o.r <= popts.tol) {
@@ -4547,30 +4552,43 @@ PeriodicOutput solve_section_core(
         weak = 0;
         if (tr_left <= 0) raise_sec_err("transient budget");
         int32_t nb = std::min(blk, tr_left);
-        auto XX = o.X_end;
-        ConfigKey kk = o.key;
-        auto gg = o.gv0;
-        auto ps_ = o.pss;
-        auto sp_ = o.sp0;
-        for (int32_t j = 0; j < nb; ++j) {
-            RunOutput oo_;
-            std::vector<double> Xe;
-            ConfigKey kn;
-            std::vector<int32_t> gn;
-            std::vector<std::pair<int32_t, int32_t>> psn;
-            std::vector<PendingAction> pe;
-            std::vector<EventId> spn;
-            run_sec(XX, true, kk, gg, ps_, false, sp_, oo_, Xe, kn, gn, psn, pe, spn);
-            XX = std::move(Xe);
-            kk = std::move(kn);
-            gg = std::move(gn);
-            ps_ = std::move(psn);
-            sp_ = std::move(spn);
-            ++cnt_picard;
+        // nb plain periods from an evaluation, and the evaluation after them (python: section_transient_recovery)
+        auto plain_periods = [&](const SecEval& from) {
+            auto XX = from.X_end;
+            ConfigKey kk = from.key;
+            auto gg = from.gv0;
+            auto ps_ = from.pss;
+            auto sp_ = from.sp0;
+            for (int32_t j = 0; j < nb; ++j) {
+                RunOutput oo_;
+                std::vector<double> Xe;
+                ConfigKey kn;
+                std::vector<int32_t> gn;
+                std::vector<std::pair<int32_t, int32_t>> psn;
+                std::vector<PendingAction> pe;
+                std::vector<EventId> spn;
+                run_sec(XX, true, kk, gg, ps_, false, sp_, oo_, Xe, kn, gn, psn, pe, spn);
+                XX = std::move(Xe);
+                kk = std::move(kn);
+                gg = std::move(gn);
+                ps_ = std::move(psn);
+                sp_ = std::move(spn);
+                ++cnt_picard;
+            }
+            return ev_sec(XX, true, kk, gg, ps_, sp_);
+        };
+        try {
+            o = plain_periods(o);
+        } catch (const PwlException& err) {
+            if (!moved) throw;
+            // a Newton point from which the circuit does not come back to the section: the transient from the start state
+            // goes on instead
+            rec_err(err);
+            o = plain_periods(has_o_phys ? o_phys : o_start);
         }
+        moved = false;
         tr_left -= nb;
         blk *= 2;
-        o = ev_sec(XX, true, kk, gg, ps_, sp_);
         o_phys = o;
         has_o_phys = true;
         X = o.X_start;

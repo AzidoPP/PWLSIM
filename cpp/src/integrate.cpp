@@ -2498,6 +2498,20 @@ void StateScales::state_scale_vector(const CompiledNet& net, std::vector<double>
 
 namespace {
 
+// the triggers that fired at an instant wait for their function to come back to zero, all but those that the instant left
+// armed again (armed: the arming of the guards of the configuration a it ends in; python: suppress_fired)
+void suppress_fired(std::unordered_set<EventId, EventIdHash>& suppress, const std::vector<EventId>& fired,
+                    const std::vector<uint8_t>& armed, const Alg& a) {
+    for (const EventId& f : fired) {
+        const auto row = a.ev_row.find(f);
+        if (row != a.ev_row.end() && static_cast<size_t>(row->second) < armed.size() &&
+            armed[static_cast<size_t>(row->second)])
+            suppress.erase(f);
+        else
+            suppress.insert(f);
+    }
+}
+
 // drop from the suppressed triggers those whose function in configuration a is back at zero (within its event tolerance)
 // and does not rise at z (field: the state's rate where it is not the configuration's own): its next rise is a new
 // crossing.  One that turned above zero has not come back: it stays suppressed until it does (python: release_turned)
@@ -2673,6 +2687,8 @@ struct SlidingStep {
     SlidingFlip flip;
     int32_t group = -1;
     bool carried = false;                // a surface kept across a segment exit (SlidingWatch::carry)
+    bool has_since = false;
+    double since = 0.0;                  // ... and the time since which it is held
 };
 
 struct SlidingGroup {
@@ -2814,7 +2830,7 @@ struct SlidingWatch {
     }
 
     struct Surface {
-        int32_t group;
+        SlidingGroup pair;
         std::shared_ptr<SlidingStep> step, entry;
     };
     // the ready group first, then every group whose last step is still with respect to the last step; the entry
@@ -2836,16 +2852,35 @@ struct SlidingWatch {
                 if ((alt[r0]->t - s0->t) <= SLIDING_FIRST_DWELLS * std::max(alt[r0 + 1]->t - alt[r0]->t, 0.0))
                     entry = s0;
             }
-            out.push_back({gi, alt.back(), entry});
+            out.push_back({g, alt.back(), entry});
         }
         return out;
     }
 
-    // after a segment: its surfaces that still hold stay known at the exit state (python SlidingWatch.carry)
-    void carry(const std::vector<std::pair<SlidingGroup, std::shared_ptr<SlidingStep>>>& keep, double t,
-               const std::vector<double>& z, std::shared_ptr<const Matrix> M, const ConfigKey& key,
-               const std::vector<int32_t>& gv) {
+    // the surfaces that a segment ended at t (within the time tolerance width) left held, with the time since which each is
+    // held (python SlidingWatch.held)
+    std::vector<std::pair<SlidingGroup, double>> held(double t, double width) const {
+        std::vector<std::pair<SlidingGroup, double>> out;
+        for (const auto& g : groups)
+            if (g.alt.back()->carried && t - g.alt.back()->t <= width) out.push_back({g, g.alt.back()->since});
+        return out;
+    }
+
+    // after a segment on the surfaces `pairs`: those of them that still hold (keep) stay known at the exit state, and so
+    // does the alternation of the other groups (python SlidingWatch.carry)
+    void carry(const std::vector<std::pair<SlidingGroup, std::shared_ptr<SlidingStep>>>& keep,
+               const std::vector<SlidingGroup>& pairs, double t, const std::vector<double>& z,
+               std::shared_ptr<const Matrix> M, const ConfigKey& key, const std::vector<int32_t>& gv) {
+        std::vector<SlidingGroup> others;
+        for (auto& g : groups) {
+            const bool own = std::any_of(pairs.begin(), pairs.end(), [&](const SlidingGroup& p) { return p.has(g.a); });
+            if (!own && !g.alt.back()->carried) others.push_back(std::move(g));
+        }
         reset();
+        for (auto& g : others) {
+            for (auto& st : g.alt) st->group = static_cast<int32_t>(groups.size());
+            groups.push_back(std::move(g));
+        }
         for (const auto& kv : keep) {
             auto st = std::make_shared<SlidingStep>(*kv.second);
             st->z = z;
@@ -2949,6 +2984,22 @@ RunOutput run_core(
 
     scales.init_for_run(net, opts, z.data());
     const double* viq_ = scales.has_viq ? scales.viq.data() : nullptr;
+    // the suppressed triggers a run that starts at z in configuration a has to be told: not those whose function has risen
+    // well above the unarmed band (a trigger that fired unarmed stands at its edge), which it finds by itself.  The
+    // discrete state of an orbit holds this set, at both ends of the period (python: stated_suppression)
+    auto stated_suppression = [&](const auto& given, const Alg& a, const double* z_) {
+        std::vector<EventId> out_;
+        for (const EventId& fid : given) {
+            if (fid.kind != EV_TRIG) continue;
+            const auto row = a.ev_row.find(fid);
+            if (row != a.ev_row.end()) {
+                const auto [value, tol] = trigger_reading(a, row->second, z_, viq_);
+                if (value > 2.0 * UNARMED_THRESHOLD_FACTOR * tol) continue;
+            }
+            out_.push_back(fid);
+        }
+        return out_;
+    };
 
     std::vector<PendingAction> pending;
     int32_t np0 = pending0_or_null ? static_cast<int32_t>(pending0_or_null->size()) : 0;
@@ -3145,8 +3196,8 @@ RunOutput run_core(
             net, cache, interval_state.resolution, timing.tolerance, scales, a_, key_new, gv,
             z.data(), t_, triggers, pending, dlog, arm, delay_grad, z_left, hook_ptr, gv_left);
         key_new = std::move(settled_k);
+        suppress_fired(suppress, sensed, armed_new, *cache.lookup(key_new));
         if (arm_out) arm_out->set(std::move(armed_new), arm != nullptr);
-        for (const auto& s_ev : sensed) suppress.insert(s_ev);
         if (key_new != key_) {
             auto an = cache.lookup(key_new);
             if (an->cons.valid && an->cons.x.rows > 0) {
@@ -3264,6 +3315,8 @@ RunOutput run_core(
         interval_state.armed_in = std::move(point);
         interval_state.has_armed_in = true;
     }
+    std::vector<EventId> suppress_start;
+    if (suppress0_or_null) suppress_start = stated_suppression(*suppress0_or_null, *cache.lookup(key), z.data());
     if (!triggers.empty()) {
         // the triggers whose function stands above the unarmed band: a run that starts there has their crossing behind it,
         // and they wait for their function to come back to zero like one that fired in the run (python: standing_above)
@@ -3368,19 +3421,16 @@ RunOutput run_core(
         return found;
     };
     struct SurfaceSides {
-        int32_t group;
+        SlidingGroup pair;
+        double since = 0.0;              // the time since which the surface is held
         EventId fid;
         std::vector<std::pair<int32_t, int32_t>> kA, kB, gA, gB;
         std::shared_ptr<SlidingStep> entry, last;
-        int32_t now = 1;
     };
-    auto slide_segment = [&](double t_stop_s, const std::vector<double>& sc_sl) -> bool {
-        const auto found = sliding.surfaces(sc_sl, n);
-        std::vector<std::vector<SlidingWatch::Surface>> sets{found};
-        if (found.size() > 1) sets.push_back({found[0]});
+    auto slide_on = [&](const std::vector<std::vector<SlidingWatch::Surface>>& sets, const SlidingStep& lastst,
+                        double t_stop_s) -> bool {
         for (const auto& cand : sets) {
             const int32_t k = static_cast<int32_t>(cand.size());
-            const SlidingStep& lastst = *sliding.last;
             ConfigKey key0 = lastst.key_after;
             std::vector<int32_t> gv0_ = lastst.gv;
             std::set<int32_t> used_k, used_g;
@@ -3390,12 +3440,12 @@ RunOutput run_core(
                 const SlidingStep& st = *sf.step;
                 for (const auto& e : st.flip.k) if (!used_k.insert(e[0]).second) coupled_flip = true;
                 for (const auto& e : st.flip.g) if (!used_g.insert(e[0]).second) coupled_flip = true;
-                const SlidingGroup& g = sliding.groups[sf.group];
+                const SlidingGroup& g = sf.pair;
                 // the surface's row: the pair's trigger of rising direction (sign +1; else the lower trigger index);
                 // side A the one it fires from
                 auto rank = [](const EventId& e) { return std::make_pair(e.sign, -e.el); };
                 SurfaceSides s;
-                s.group = sf.group;
+                s.pair = sf.pair;
                 s.fid = rank(g.a) > rank(g.b) ? g.a : g.b;
                 std::vector<std::pair<int32_t, int32_t>> kb, ka, gb, ga;
                 for (const auto& e : st.flip.k) { kb.push_back({e[0], e[1]}); ka.push_back({e[0], e[2]}); }
@@ -3407,10 +3457,6 @@ RunOutput run_core(
                 }
                 s.entry = sf.entry;
                 s.last = sf.step;
-                bool on_b = true;
-                for (const auto& e : s.kB) if (key0[static_cast<size_t>(e.first)] != e.second) on_b = false;
-                for (const auto& e : s.gB) if (gv0_[static_cast<size_t>(e.first)] != e.second) on_b = false;
-                s.now = on_b ? 1 : 0;
                 surf.push_back(std::move(s));
             }
             if (coupled_flip) {
@@ -3449,7 +3495,7 @@ RunOutput run_core(
             bool same_rows = true;
             for (int32_t i = 0; i < k && same_rows; ++i) {
                 const int32_t r0 = row_of(*configs[0], surf[i].fid);
-                const SlidingGroup& gp = sliding.groups[surf[i].group];
+                const SlidingGroup& gp = surf[i].pair;
                 const int32_t rp = row_of(*configs[0], gp.a == surf[i].fid ? gp.b : gp.a);
                 if (r0 < 0 || rp < 0) { same_rows = false; break; }
                 // the surface: the middle of the pair's thresholds (python _sliding_segment)
@@ -3467,12 +3513,24 @@ RunOutput run_core(
                                  "surface";
                 continue;
             }
+            // the segment starts where the last of its surfaces was reached.  One that a segment left held was reached at
+            // its 'since', and its step only records that it still holds: a new surface reached later has the state and
+            // sensitivity (python: _sliding_segment)
             size_t ie_ = 0;
-            for (size_t i = 1; i < surf.size(); ++i)
-                if (surf[i].entry->t > surf[ie_].entry->t ||
-                    (surf[i].entry->t == surf[ie_].entry->t && surf[ie_].entry->carried && !surf[i].entry->carried))
-                    ie_ = i;
+            int32_t reached = -1;
+            for (size_t i = 0; i < surf.size(); ++i) {
+                const SlidingStep &e = *surf[i].entry, &best = *surf[ie_].entry;
+                if (e.t > best.t || (e.t == best.t && best.carried && !e.carried)) ie_ = i;
+                if (!e.carried && (reached < 0 || e.t > surf[static_cast<size_t>(reached)].entry->t))
+                    reached = static_cast<int32_t>(i);
+            }
+            if (surf[ie_].entry->carried && reached >= 0 &&
+                std::all_of(surf.begin(), surf.end(), [&](const SurfaceSides& s) {
+                    return !s.entry->carried || s.entry->since <= surf[static_cast<size_t>(reached)].entry->t;
+                }))
+                ie_ = static_cast<size_t>(reached);
             const SlidingStep& entry = *surf[ie_].entry;
+            for (auto& s : surf) s.since = s.entry->has_since ? s.entry->since : entry.t;
             std::vector<Matrix> Ms;
             for (const auto& al : configs) Ms.push_back(full_matrix(*al));
             // the state scale vector (absolute tolerance of a numerically integrated segment; python _sliding_segment)
@@ -3526,8 +3584,8 @@ RunOutput run_core(
             // with the event loop's arming; arms: the function one arms, or -1 (python: _sliding_segment)
             std::vector<EventId> pair_ids;
             for (const auto& s : surf) {
-                pair_ids.push_back(sliding.groups[s.group].a);
-                pair_ids.push_back(sliding.groups[s.group].b);
+                pair_ids.push_back(s.pair.a);
+                pair_ids.push_back(s.pair.b);
             }
             auto is_pair = [&](const EventId& e) {
                 return std::find(pair_ids.begin(), pair_ids.end(), e) != pair_ids.end();
@@ -3583,22 +3641,32 @@ RunOutput run_core(
             if (rec) {
                 std::vector<std::pair<std::string, std::string>> names;
                 for (const auto& s : surf) {
-                    EventId x = sliding.groups[s.group].a, y = sliding.groups[s.group].b;
+                    EventId x = s.pair.a, y = s.pair.b;
                     if (std::make_tuple(y.kind, y.el, y.sign) < std::make_tuple(x.kind, x.el, x.sign)) std::swap(x, y);
                     names.push_back({triggers[x.el].name, triggers[y.el].name});
                 }
                 rec->on_sliding(mode, configs, t_a, t, zs.data(), z.data(), seg.flow, names);
             }
-            int32_t b = 0, left = -1;
-            for (int32_t i = 0; i < k; ++i) {
-                // the end of the interval leaves every surface on its side A: both sides stand for the same motion, and a
-                // state that returns after a period has the same bits (python: slide_segment)
-                int32_t side = seg.reason != 0 ? surf[i].now : 0;
-                if ((seg.reason == 1 || seg.reason == 2) && seg.which == i) {
-                    side = seg.reason == 1 ? 0 : 1;
-                    left = i;
+            // all sides of a surface that holds stand for the same motion, so the state alone chooses them, and one that
+            // returns after a period has the same bits: lam_i = 1 leaves surface i into its side B, a guard goes on from the
+            // first sides on which its function rises (it rises along their mean), every other surface is on its side A
+            // (python: slide_segment)
+            const int32_t left = seg.reason == 1 || seg.reason == 2 ? seg.which : -1;
+            int32_t b = seg.reason == 2 ? 1 << left : 0;
+            for (int32_t b_ = 0; seg.reason == 3 && b_ < static_cast<int32_t>(configs.size()); ++b_) {
+                const Alg& c_ = *configs[static_cast<size_t>(b_)];
+                const std::vector<double>& e_ = erows[static_cast<size_t>(seg.which)];
+                const auto found = c_.ev_row.find(eown[static_cast<size_t>(seg.which)]);
+                if (found == c_.ev_row.end()) continue;
+                bool same = true;
+                for (int32_t j = 0; j < N && same; ++j) same = c_.Cev(found->second, j) == -e_[static_cast<size_t>(j)];
+                double rate = 0.0;
+                for (int32_t i = 0; same && i < c_.M_top.rows; ++i)
+                    rate -= e_[static_cast<size_t>(i)] * dot_n(N, c_.M_top.row(i), seg.z.data());
+                if (rate > 0.0) {
+                    b = b_;
+                    break;
                 }
-                b |= side << i;
             }
             key = keys[b];
             gv = gvs[b];
@@ -3637,19 +3705,89 @@ RunOutput run_core(
                 // by the field after it (python: slide_segment)
                 if (seg.reason == 0)
                     for (const auto& s : surf)
-                        if (sliding.groups[s.group].has(e)) interval_state.armed_in[i] = 1;
-                if (left >= 0 && sliding.groups[surf[left].group].has(e)) interval_state.armed_in[i] = 1;
+                        if (s.pair.has(e)) interval_state.armed_in[i] = 1;
+                if (left >= 0 && surf[left].pair.has(e)) interval_state.armed_in[i] = 1;
                 if (std::find(below.begin(), below.end(), e) != below.end()) interval_state.armed_in[i] = 1;
             }
             interval_state.has_armed_in = true;
             scales.update(net, z.data());
             std::vector<std::pair<SlidingGroup, std::shared_ptr<SlidingStep>>> keep;
-            for (int32_t i = 0; i < k; ++i)
-                if (i != left) keep.push_back({sliding.groups[surf[i].group], surf[i].last});
-            sliding.carry(keep, t, z, std::make_shared<const Matrix>(ax->M_top), key, gv);
+            std::vector<SlidingGroup> pairs;
+            for (int32_t i = 0; i < k; ++i) {
+                pairs.push_back(surf[i].pair);
+                if (i == left) continue;
+                auto st = std::make_shared<SlidingStep>(*surf[i].last);
+                st->has_since = true;
+                st->since = surf[i].since;
+                keep.push_back({surf[i].pair, std::move(st)});
+            }
+            sliding.carry(keep, pairs, t, z, std::make_shared<const Matrix>(ax->M_top), key, gv);
             return true;
         }
         return false;
+    };
+    // the ready surface with every other surface that chatters in the same stretch, then alone (python: enter_sliding)
+    auto enter_sliding = [&](double t_stop_s, const std::vector<double>& sc_) -> bool {
+        const auto found = sliding.surfaces(sc_, n);
+        std::vector<std::vector<SlidingWatch::Surface>> sets{found};
+        if (found.size() > 1) sets.push_back({found[0]});
+        const std::shared_ptr<SlidingStep> last_step = sliding.last;
+        return slide_on(sets, *last_step, t_stop_s);
+    };
+    // the segment that goes on after an event at the end of one, on the surfaces it left held.  What the switching of a
+    // surface changes is read by firing the trigger of its pair whose gate does not hold the trigger's value yet: the logic
+    // network settles and the configuration is resolved at the state, which does not move.  False where a surface is not on
+    // zero any more, where its switching changes nothing, starts a delayed action or clocks a register, or where no segment
+    // is formed: the alternation of the comparators then decides (python: resume_sliding)
+    auto resume_sliding = [&](const std::vector<std::pair<SlidingGroup, double>>& held, double t_stop_s) -> bool {
+        const auto a = cache.lookup(key);
+        SlidingStep now;
+        now.key_before = now.key_after = key;
+        now.gv_before = now.gv = gv;
+        now.suppress = suppress;
+        now.z = z;
+        now.t = t;
+        now.M = std::make_shared<const Matrix>(a->M_top);
+        now.has_J = jac;
+        if (jac) now.Jz = Jz;
+        std::vector<SlidingWatch::Surface> cand;
+        for (const auto& [pair, since] : held) {
+            std::array<EventId, 2> ids{pair.a, pair.b};
+            if (std::make_tuple(ids[1].kind, ids[1].el, ids[1].sign) < std::make_tuple(ids[0].kind, ids[0].el, ids[0].sign))
+                std::swap(ids[0], ids[1]);
+            const EventId* fires = nullptr;
+            for (const EventId& e : ids)
+                if (!fires && gv[triggers[e.el].gate] != triggers[e.el].value) fires = &e;
+            if (!fires || triggers[fires->el].delay > 0.0 || !SlidingWatch::on_surface(pair, *a, z.data(), viq_)) return false;
+            auto step = std::make_shared<SlidingStep>(now);
+            step->gv[triggers[fires->el].gate] = triggers[fires->el].value;
+            std::vector<int32_t> clocked_blocks;
+            try {
+                if (disc) {
+                    std::vector<PendingAction> waiting = pending;
+                    std::vector<std::pair<double, double>> log;
+                    std::vector<std::pair<double, PendingAction>> cancelled;
+                    disc->settle(t, gv, step->gv, waiting, log, nullptr, clocked_blocks, cancelled);
+                    if (waiting.size() != pending.size()) return false;
+                }
+                step->key_after = resolve_configuration(net, cache, interval_state.resolution, tol_t, viq_, z.data(),
+                                                        make_scheduled_key(net, key, step->gv.data()));
+            } catch (const PwlException&) {
+                return false;
+            }
+            for (size_t i = 0; i < key.size(); ++i)
+                if (key[i] != step->key_after[i])
+                    step->flip.k.push_back({static_cast<int32_t>(i), key[i], step->key_after[i]});
+            for (size_t i = 0; i < gv.size(); ++i)
+                if (gv[i] != step->gv[i]) step->flip.g.push_back({static_cast<int32_t>(i), gv[i], step->gv[i]});
+            if (!clocked_blocks.empty() || step->flip.empty()) return false;
+            step->has_id = true;
+            step->id = *fires;
+            step->has_since = true;
+            step->since = since;
+            cand.push_back({pair, step, step});
+        }
+        return slide_on({cand}, now, t_stop_s);
     };
     auto cluster_kind = [&](double t_now) -> std::string {
         std::ostringstream os;
@@ -4240,7 +4378,7 @@ RunOutput run_core(
                 interval_state.has_bracket = true;
                 interval_state.bracket_lo = ev.zlo;
                 interval_state.bracket_hi = z;
-                auto [settled_k, sensed, _unused_arm] = [&]() {
+                auto [settled_k, sensed, armed_event] = [&]() {
                     struct ClearBr1 {
                         bool& hb;
                         ~ClearBr1() { hb = false; }
@@ -4321,9 +4459,10 @@ RunOutput run_core(
                         if (!matched) groups.push_back(Group{std::move(tg), {i_}});
                     }
 
-                    // the crossings at a fixed time are one group of gradient zero.  A time is fixed where its shift under a
-                    // change of the start state by its scale (a pending time by its own shift) moves the states, at their
-                    // largest rates, by less than their rounding (python: integrate.join_fixed_times)
+                    // the crossings of one time are one group; a fixed time has the gradient zero.  Two times are one where
+                    // their gradients agree to sqrt(eps), or differ by a shift that, for a change of the start state by its
+                    // scale (of a pending time by its own shift), moves the states at their largest rates by less than
+                    // their rounding (python: integrate.join_equal_times)
                     bool all_fixed = false;
                     if (joint || groups.size() > 1) {
                         std::vector<double> sc_;
@@ -4334,25 +4473,34 @@ RunOutput run_core(
                             if (sc_[i] > 0.0)
                                 speed = std::max(speed, std::max(std::abs(f_old[i]), std::abs(dot_n(N, an->M_top.row(i),
                                                                                                     z.data()))) / sc_[i]);
-                        std::vector<Group> joined;
-                        int32_t fixed = -1;
-                        for (auto& g : groups) {
+                        auto nothing = [&](const std::vector<double>& shift) {
                             double states = 0.0, times = 0.0;
                             for (int32_t c = 0; c < Jz.cols; ++c)
-                                (c < n ? states : times) += std::abs(g.timing[c]) * (c < n ? sc_[c] : 1.0);
-                            if (speed * states + times > 4.0 * N * MACHINE_EPSILON) {
-                                joined.push_back(std::move(g));
-                            } else if (fixed < 0) {
-                                fixed = static_cast<int32_t>(joined.size());
-                                joined.push_back(std::move(g));
-                                std::fill(joined.back().timing.begin(), joined.back().timing.end(), 0.0);
-                            } else {
-                                auto& to = joined[static_cast<size_t>(fixed)].members;
-                                to.insert(to.end(), g.members.begin(), g.members.end());
+                                (c < n ? states : times) += std::abs(shift[c]) * (c < n ? sc_[c] : 1.0);
+                            return speed * states + times <= 4.0 * N * MACHINE_EPSILON;
+                        };
+                        std::vector<Group> joined;
+                        for (auto& g : groups) {
+                            if (nothing(g.timing)) std::fill(g.timing.begin(), g.timing.end(), 0.0);
+                            bool found = false;
+                            for (auto& to : joined) {
+                                std::vector<double> shift(static_cast<size_t>(Jz.cols));
+                                for (int32_t c = 0; c < Jz.cols; ++c) {
+                                    const double d = g.timing[c] - to.timing[c];
+                                    const double size = std::max(std::abs(g.timing[c]), std::abs(to.timing[c]));
+                                    shift[static_cast<size_t>(c)] = std::abs(d) <= sqrt_eps * size ? 0.0 : d;
+                                }
+                                if (!nothing(shift)) continue;
+                                to.members.insert(to.members.end(), g.members.begin(), g.members.end());
+                                found = true;
+                                break;
                             }
+                            if (!found) joined.push_back(std::move(g));
                         }
                         groups = std::move(joined);
-                        all_fixed = (groups.empty() || (groups.size() == 1 && fixed == 0)) &&
+                        all_fixed = std::all_of(groups.begin(), groups.end(), [](const Group& g) {
+                                        return std::all_of(g.timing.begin(), g.timing.end(), [](double x) { return x == 0.0; });
+                                    }) &&
                                     std::all_of(writes.begin(), writes.end(), [](const WriteItem& w) {
                                         return w.has_grad && std::all_of(w.grad.begin(), w.grad.end(),
                                                                          [](double g) { return g == 0.0; });
@@ -4457,7 +4605,7 @@ RunOutput run_core(
                 }
                 ++vcnt;
 
-                for (const auto& s_ev : sensed) suppress.insert(s_ev);
+                suppress_fired(suppress, sensed, armed_event, *cache.lookup(key_new));
                 if (rec) {
                     std::vector<std::pair<int32_t, int32_t>> rec_ev;
                     for (int32_t e_i : idx) rec_ev.emplace_back(a->ev_kind[e_i], a->ev_el[e_i]);
@@ -4467,9 +4615,15 @@ RunOutput run_core(
                 key = std::move(key_new);
                 if (disc && !clocked.empty()) {
                     if (jac && !has_dtau_ev) run_state.jacobian_bad = true;   // sampling without a defined time
+                    InstantArming arm_event;
+                    arm_event.set(std::move(armed_event), true);
                     key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_ev ? &dtau_ev : nullptr,
-                                nullptr);
+                                &arm_event);
+                    armed_event = std::move(arm_event.v);
                 }
+                interval_state.armed_in = std::move(armed_event);
+                interval_state.has_armed_in = true;
+                const auto held = sliding.held(t, tol_t);
                 {
                     auto st = std::make_shared<SlidingStep>();
                     st->key_before = key_pre;
@@ -4488,12 +4642,13 @@ RunOutput run_core(
                     st->M = std::make_shared<const Matrix>(a->M_top);
                     sliding.push(st, *a, sc_sl, n, triggers, t_pre, viq_);
                 }
-                if (sliding.ready()) {
+                if (sliding.ready() || !held.empty()) {
                     double t_stop_s = t1;
                     if (ie < edges.size() && edges[ie].t < t_stop_s) t_stop_s = edges[ie].t;
                     if (!pending.empty() && pending.front().t < t_stop_s) t_stop_s = std::max(pending.front().t, t);
                     if (has_src && srcs && src.next_time() < t_stop_s) t_stop_s = std::max(src.next_time(), t);
-                    slide_segment(t_stop_s, sc_sl);
+                    if (sliding.ready()) enter_sliding(t_stop_s, sc_sl);
+                    else resume_sliding(held, t_stop_s);
                 }
                 continue;
             }
@@ -4644,7 +4799,7 @@ RunOutput run_core(
                 z.data(), t, triggers, pending, dlog, arm_ptr, dg_ptr, nullptr, hook_ptr);
             arm_i.set(std::move(armed_new), arm_ptr != nullptr);
             key_new = std::move(settled_k);
-            for (const auto& s_ev : sensed) suppress.insert(s_ev);
+            suppress_fired(suppress, sensed, arm_i.v, *cache.lookup(key_new));
 
             if (jac && key_new != key) {
                 bool any_none = false;
@@ -4740,20 +4895,8 @@ RunOutput run_core(
     out.dx.assign(run_state.increments.begin(), run_state.increments.begin() + n);
     out.jac_bad = run_state.jacobian_bad;
     out.jac_nonsmooth = run_state.jacobian_nonsmooth;
-    // the suppressed triggers a continued run has to be told: not those whose function has risen well above the unarmed
-    // band (a trigger that fired unarmed stands at its edge), which it finds by itself (python: suppressed_at_end)
-    if (!suppress.empty()) {
-        const auto ae = cache.lookup(out.key);
-        for (const auto& fid : suppress) {
-            if (fid.kind != EV_TRIG) continue;
-            const auto row = ae->ev_row.find(fid);
-            if (row != ae->ev_row.end()) {
-                const auto [value, tol] = trigger_reading(*ae, row->second, out.z.data(), viq_);
-                if (value > 2.0 * UNARMED_THRESHOLD_FACTOR * tol) continue;
-            }
-            out.suppress.push_back(fid);
-        }
-    }
+    if (!suppress.empty()) out.suppress = stated_suppression(suppress, *cache.lookup(out.key), out.z.data());
+    out.suppress_start = std::move(suppress_start);
     out.delayed = std::move(dlog);
     out.start_jumps = std::move(run_state.start_jumps);
     for (const auto& pr : run_state.start_projections) out.start_jumps.push_back(pr);

@@ -1275,6 +1275,145 @@ def test_sensitivity_of_clamps_with_a_second_comparator():
     print('[PASS] sensitivity of clamps with a second comparator equals central differences: %d circuits' % count)
 
 
+def test_register_write_beside_a_held_current():
+    """a boost whose current a comparator holds at 1 A; a second comparator clocks a hold of the output, which loads the
+    output: the write, whose own settlement moves the held comparator, leaves the current held"""
+    T = 1e-4
+    for be, seeds in (('python', range(4)), ('cpp', range(40))):
+        for seed in seeds:
+            rng = np.random.default_rng(seed)
+            level, load = rng.uniform(32, 38), 10 ** rng.uniform(2.3, 3.6)
+            c = P.Circuit()
+            c.V('v', 'in', '0', 30.0)
+            c.V('ir', 'r', '0', P.Sine(.15, 1 / T, offset=1.0, phase=40.0) if seed % 2 else 1.0)
+            c.R('rr', 'r', '0', 1e3)
+            c.L('L1', 'in', 'x', 5e-4, i0=.8)
+            c.SW('lo', 'x', '0', .1, float('inf'), 'on')
+            c.D('dh', 'x', 'y', 0.0, .1, float('inf'))
+            c.C('C1', 'y', '0', 1e-6, v0=34.0)
+            c.R('ry', 'y', '0', 100.0)
+            c.Comparator('q', {'L1.i': 1.0, 'v(r)': -1.0}, 0.0)
+            c.Logic('on', 'not', ['q'])
+            c.L('L2', 'y', 'z', 1e-4)
+            c.C('C2', 'z', '0', 5e-7, v0=31.0)
+            c.R('rz', 'z', '0', 300.0)
+            c.Comparator('w', 'v(z)', level, hysteresis=.05 * level)
+            c.ZOH('hold', 'v(y)', 'w')
+            c.E('e', 'zo', '0', 'hold.y0')
+            c.R('rl', 'zo', 'y', load)
+            r = P.Simulator(c, T, {}, backend=be).transient(T, nsamp=2)
+            held = 1.0 + (.15 * np.sin(np.radians(40.0)) if seed % 2 else 0.0)
+            assert abs(r.value('L1.i', 'end') - held) <= bars.TOOL_RESOLUTION, (be, seed, r.value('L1.i', 'end'), held)
+    print('[PASS] a register write clocked beside a held current leaves it held: 44 circuits')
+
+
+def bit_monitor(c):
+    """a switch on the bit m"""
+    c.V('vm', 'm1', '0', 1.0)
+    c.SW('sm', 'm1', 'm2', 1e3, 1e9, 'm')
+    c.R('rm', 'm2', '0', 1e3)
+
+
+def test_ringing_beside_a_held_current():
+    """an LC tank (Q = 2000, 3 to 300 kHz) rings beside a current held for 1 ms; the trigger on its voltage fires in the
+    periods of the envelope above its threshold, and at the times it has without the held current"""
+    def hits(be, f0, level, held):
+        c = P.Circuit()
+        if held:
+            c.V('v', 'in', '0', 30.0)
+            c.SW('hi', 'in', 'x', .05, float('inf'), 'on')
+            c.SW('lo', 'x', '0', .05, float('inf'), 'q')
+            c.L('L1', 'x', 'y', 1e-4, i0=1.0)
+            c.R('ry', 'y', '0', 5.0)
+            c.Comparator('q', 'L1.i', 1.0)
+            c.Logic('on', 'not', ['q'])
+        L, C = 1e-3, 1 / ((2 * np.pi * f0) ** 2 * 1e-3)
+        c.L('Lr', 'a', 'b', L, i0=0.0)
+        c.C('Cr', 'a', '0', C, v0=1.0)
+        c.R('Rr', 'b', '0', np.sqrt(L / C) / 2000)
+        bit_monitor(c)
+        sim = P.Simulator(c, 1e-3, {'m': 0}, backend=be)
+        sim.add_trigger('hit', 'Cr.v', 'm', 1, direction=1, const=-level)
+        return [e['t'] for e in sim.transient(1e-3, nsamp=2).events for q in e['triggered'] if q[1] == 'hit']
+    for be, frequencies in (('python', (3e3, 2e4)), ('cpp', (3e3, 1.2e4, 2e4, 1e5, 3.03e5))):
+        for f0 in frequencies:
+            for level in (.5, .95, .98):
+                free, beside = (hits(be, f0, level, held) for held in (False, True))
+                periods = np.arange(1, round(f0 * 1e-3) + 1)
+                assert len(free) == np.sum(np.exp(-np.pi * periods / 2000) > level), (be, f0, level, len(free))
+                assert len(beside) == len(free), (be, f0, level, len(free), len(beside))
+                assert np.max(np.abs(np.subtract(free, beside))) <= bars.TOOL_RESOLUTION * 1e-3, (be, f0, level)
+    print('[PASS] every crossing of a ringing guard beside a held current is found')
+
+
+def test_surface_left_once_per_period():
+    """a current of 1 A from 12 V into a node that rings between 7.9 V and 12.1 V: it cannot be held while the node is
+    above 11.95 V, once per period; the mean current against a Runge-Kutta integration of the three equations"""
+    for be in ('python', 'cpp'):
+        for f0, mean in ((1e4, -9.244625e-05), (3.7e4, -1.578933e-05)):
+            c = P.Circuit()
+            c.V('v', 'in', '0', 12.0)
+            c.SW('hi', 'in', 'x', .05, float('inf'), 'on')
+            c.SW('lo', 'x', '0', .05, float('inf'), 'q')
+            c.L('L1', 'x', 'y', 1e-3, i0=1.0)
+            c.C('Cr', 'y', '0', 1 / ((2 * np.pi * f0) ** 2 * 1e-4), v0=12.1)
+            c.L('Lr', 'y', 'm', 1e-4, i0=1.0)
+            c.V('vm', 'm', '0', 10.0)
+            c.Comparator('q', 'L1.i', 1.0)
+            c.Logic('on', 'not', ['q'])
+            r = P.Simulator(c, 1e-3, {}, backend=be).transient(1e-3, nsamp=2)
+            segments = sum(e['kind'] == 'sliding' for e in r.events)
+            assert segments == round(f0 * 1e-3), (be, f0, segments)
+            assert abs(r.avg('L1.i') - 1.0 - mean) <= 1e-9, (be, f0, r.avg('L1.i') - 1.0, mean)
+    print('[PASS] a held current left once per period of a ringing output')
+
+
+def test_section_in_a_segment():
+    """a relaxation oscillator fed by a held current of 1 A, a second held current beside it or not: period and multiplier
+    in closed form for sections inside the held motion, at its end and at the action of a delayed comparator"""
+    def oscillator(be, delay, second):
+        c = P.Circuit()
+        c.V('v', 'in', '0', 30.0)
+        c.SW('hi', 'in', 'x', .05, float('inf'), 'on')
+        c.SW('lo', 'x', '0', .05, float('inf'), 'q')
+        c.L('L1', 'x', 'y', 2e-4, i0=1.0)
+        c.Comparator('q', 'L1.i', 1.0)
+        c.Logic('on', 'not', ['q'])
+        c.C('C1', 'y', '0', 1e-6, v0=6.0)
+        c.R('ry', 'y', '0', 20.0)
+        c.SW('s', 'y', '0', 5.0, float('inf'), 'w')
+        c.Comparator('w', 'v(y)', 10.0, hysteresis=4.0, delay=delay)
+        c.E('e', 'e0', '0', 'v(y)')
+        c.R('r3', 'e0', 'f', 100.0)
+        c.C('C3', 'f', '0', 2e-7, v0=8.0)
+        if second:
+            c.SW('h2', 'in', 'x2', .05, float('inf'), 'on2')
+            c.SW('l2', 'x2', '0', .05, float('inf'), 'p')
+            c.L('L3', 'x2', 'z', 3e-4, i0=.5)
+            c.Comparator('p', 'L3.i', .5)
+            c.Logic('on2', 'not', ['p'])
+            c.R('rz', 'z', '0', 10.0)
+        bit_monitor(c)
+        sim = P.Simulator(c, 1e-4, {'m': 0}, backend=be)
+        sim.add_trigger('up', 'v(y)', 'm', 1, direction=1, const=-9.0)
+        sim.add_trigger('down', 'v(y)', 'm', 0, direction=-1, const=-9.0)
+        return sim
+    for be in ('python', 'cpp'):
+        for second in (False, True):
+            for delay in (0.0, 1e-6):
+                rise, fall = 2e-5, 4e-6
+                high, low = 20 - 8 * np.exp(-delay / rise), 4 + 4 * np.exp(-delay / fall)
+                period = rise * np.log((low - 20) / (high - 20)) + fall * np.log((high - 4) / (low - 4))
+                for section in ('up', 'down', 'w.on', 'w.off'):
+                    if be == 'python' and section in ('down', 'w.off'):
+                        continue
+                    r = oscillator(be, delay, second).steady_state_autonomous(section, nsamp=2, t_max=1e-3)
+                    what = be, second, delay, section
+                    assert abs(r.info['period'] / period - 1) <= bars.TOOL_RESOLUTION, (what, r.info['period'], period)
+                    assert abs(r.info['floquet']['mu_max'] - np.exp(-period / 2e-5)) <= bars.TOOL_RESOLUTION, what
+    print('[PASS] sections inside, at the end of and after a held motion: period and multiplier in closed form')
+
+
 def loop_load(seed):
     """a current of 1 A into a node with a delta of three capacitors and, behind it, a node joining three inductors: the
     element values, and the voltage of the node after 0.1 ms from the state equations"""
@@ -1340,6 +1479,8 @@ def main():
                  test_held_over_an_instant, test_orbit_held_at_its_boundary,
                  test_branch_idle_in_part_of_the_switching, test_sensitivity_where_the_field_jumps,
                  test_sensitivity_of_clamps_with_a_second_comparator, test_loop_and_cut_set_kept_by_the_switching,
+                 test_register_write_beside_a_held_current, test_ringing_beside_a_held_current,
+                 test_surface_left_once_per_period, test_section_in_a_segment,
                  test_staggered_sensitivity, test_two_surfaces,
                  test_sliding_spectrum_and_competing_peaks,
                  test_outputs_inside_segment):

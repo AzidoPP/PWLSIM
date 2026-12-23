@@ -182,7 +182,7 @@ Engine views (read-only; contracts in the docstrings, `tests/integration/test_vi
 | `event_label(kind, element)` | `(event kind name, element name)` of a guard id |
 | `gate_edges(t0, t1)`, `gate_edges_at(t)` | scheduled gate changes strictly inside `(t0, t1)` as `[(t, [(gate index, value), ...]), ...]`; at the instant `t` (mod `T`, within `1e-12 T`) as `[(gate index, value), ...]` |
 | `pending_actions(pending)`, `suppressed_guards(names)` | `[(t, gate index, value)]` sorted by `t` (`InputError` for an unknown gate); trigger names to `frozenset` of guard ids |
-| `replay(x0, t0, t1, key0=None, jac=False, gv0=None, pending0=None, suppress0=None, section=None, nsec=1)` | advance without recording: raw run dict (`x z t key key_start gv Jz x_start dx jac_bad n_ev pending delayed suppress section_hit start_jumps start_jump_energy stiffness source_jumps`) |
+| `replay(x0, t0, t1, key0=None, jac=False, gv0=None, pending0=None, suppress0=None, section=None, nsec=1)` | advance without recording (times of `pending0` on the run's clock; `section`: a trigger's name or index): raw run dict (`x z t key key_start gv Jz x_start dx jac_bad n_ev pending delayed suppress section_hit start_jumps start_jump_energy stiffness source_jumps`) |
 | `source_vector()` | copy of the source vector `u` of the live circuit; `1.0` at the constant column |
 
 ### continuation

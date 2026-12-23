@@ -20,6 +20,8 @@ namespace pwlsim {
 
 constexpr double SLIDING_RTOL = 1e-12;
 constexpr int32_t SLIDING_SAMPLES = 64;
+constexpr int32_t SLIDING_PERIOD_SAMPLES = 16;
+constexpr double SLIDING_DECAYED = 36.0;
 constexpr int32_t SLIDING_STEP_SAMPLES = 8;
 constexpr double SLIDING_SHARE_MARGIN = 1.0;
 constexpr double SLIDING_ROOT_RTOL = 1e-15;

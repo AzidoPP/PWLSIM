@@ -82,8 +82,8 @@ class Simulator:
     Changing V/I values (ckt.set) or the timing (set_timing) keeps all caches.
 
     Memory : the per-configuration caches are bounded.
-      cache_mb  byte budget of the propagation data of the configurations (dyadic exponentials, chunk powers,
-                integral chains: (2 L + 64 + ...) N^2 8 bytes each, 0.5-2 MB at N = 20-35); least recently used
+      cache_mb  byte budget of the propagation data of the configurations (dyadic step tables of 2 L N^2 numbers and
+                the powers filled so far, 0.5-2 MB at N = 20-35); least recently used
                 configurations beyond it are dropped and rebuilt on demand (bit-identical: same inputs, same
                 operations).  Default PWLSIM_CACHE_MB or 384.
       alg_mb    budget of the algebraic structures of the configurations (state matrix, output map, event rows,
@@ -698,12 +698,18 @@ class Simulator:
 
         key0: start configuration key (None: resolved from x0 and the gates); jac: carry the state Jacobian;
         gv0: gate levels at t0+, {gate: 0/1} or a vector (as given, the scheduled edges at exactly t0 are not
-        applied on top); pending0: pending_actions(...) with times relative to t0; suppress0: suppressed_guards(...);
-        section: trigger index whose nsec-th crossing ends the run (a Poincare section) instead of t1.
+        applied on top); pending0: pending_actions(...), their times on the run's own clock (not relative to t0);
+        suppress0: suppressed_guards(...); section: the trigger (its name or index) whose nsec-th crossing ends the run
+        (a Poincare section) instead of t1.
         Returns today's raw run dict (new): x, z, t, key, key_start, gv, Jz, x_start (start after projection),
         dx (exact increment, x_end = x_start + dx), jac_bad, n_ev, pending [(t, gate index, value, d t / d z0 or
         None)], delayed, suppress, section_hit, start_jumps, start_jump_energy, stiffness. Like the engine's
         internal runs it does not trim the configuration cache first (public calls such as transient do)."""
+        if isinstance(section, str):
+            names = [trigger.name for trigger in self.trigger_registry.items]
+            if section not in names:
+                raise InputError('unknown trigger %r' % section)
+            section = names.index(section)
         return self._run(x0, t0, t1, key0, jac=jac, gv0=None if gv0 is None else self._gv_vec(gv0),
                          pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
 

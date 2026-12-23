@@ -9,7 +9,6 @@ circuits when the caller supplies the appropriate element names.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
 import math
 import pickle
 from pathlib import Path
@@ -18,8 +17,8 @@ import numpy as np
 import pwlsim as P
 
 from ._common import AnalysisResult, RunResult, as_simulator, restored, source_settings, source_values
-from .core import ac_periodic, time_fra
-from .measure import average, efficiency as measure_efficiency, peak, peak_to_peak, power, rms
+from .core import ac_periodic
+from .measure import average, peak_to_peak, rms
 
 
 def _raw(value):
@@ -34,10 +33,18 @@ def _continuation(raw):
                 suppress0=getattr(raw, "final_suppress", raw.info.get("suppress", [])))
 
 
+def _end_state(raw):
+    """{state: value} at the end of a result, without the states of time-varying source laws: a study may replace the law"""
+    last = raw.results[-1] if isinstance(raw, RunResult) else raw
+    layout = last.observations
+    return {name: float(value) for name, value, kind in zip(layout.state_names, last.x1, layout.state_kinds)
+            if kind != "G"}
+
+
 def _start_state(sim, start, initial):
     raw = _raw(start) if start is not None else None
     if raw is not None:
-        return (raw.x1, _continuation(raw), raw.t1)
+        return (_end_state(raw), _continuation(raw), raw.t1)
     if initial is None:
         return None, {}, 0.0
     return initial, {}, 0.0
@@ -63,11 +70,6 @@ def _run_intervals(sim, circuit, intervals, *, start=None, initial=None, nsamp=2
         t = stop
     return RunResult(tuple(results), metadata={"continuation": continuation,
                                                 "state": state, "time": t})
-
-
-def _ramp_values(start, final, duration, points):
-    return [(duration * (i+1) / points, start + (final-start) * (i+1) / points)
-            for i in range(points)]
 
 
 def startup(system, *, input_source=None, target=None, duration=0.0, points=16,
@@ -101,7 +103,7 @@ def startup(system, *, input_source=None, target=None, duration=0.0, points=16,
         raise ValueError("points must be positive")
     initial = prebias
     if initial is None:
-        initial = {name: 0.0 for name in sim.state_names}
+        initial = {name: 0.0 for name, kind in zip(sim.state_names, sim.state_kinds) if kind != "G"}
     intervals = []
     if duration > 0:
         for i in range(int(points)):
@@ -127,7 +129,7 @@ def transient_from_orbit(orbit, duration, *, changes=None, nsamp=200):
     with restored(circuit, dict(changes or {})):
         for name, value in dict(changes or {}).items():
             circuit.set(name, float(value))
-        result = sim.transient(raw.t1 + float(duration), t0=raw.t1, x0=raw.x1,
+        result = sim.transient(raw.t1 + float(duration), t0=raw.t1, x0=_end_state(raw),
                                **_continuation(raw), nsamp=int(nsamp))
         return AnalysisResult(result, "orbit_transient", metadata={"orbit": raw})
 
@@ -192,7 +194,7 @@ def _source_step(system, source, initial, final, duration, name, *, start, perio
         raw_start = _raw(start) if start is not None else sim.steady_state(nsamp=max(2, nsamp))
         circuit.set(source, float(final))
         raw = sim.transient(raw_start.t1 + float(duration), t0=raw_start.t1,
-                            x0=raw_start.x1, **_continuation(raw_start), nsamp=int(nsamp))
+                            x0=_end_state(raw_start), **_continuation(raw_start), nsamp=int(nsamp))
         return AnalysisResult(raw, name, metadata={"source": source, "initial": initial, "final": final})
 
 
