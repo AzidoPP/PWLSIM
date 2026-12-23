@@ -76,6 +76,7 @@ for steady states). A refusal is an `ExportError` with the card position. Blocks
 `read_simplis(text, strict=False)` rebuilds a `Deck` from standalone SIMPLIS text (node maps, R / L / C with IC, `DC` / `PUL` / `PWL` /
 `SIN` sources, `E F G H`, `D`, `S` / `W`, pairwise `K`, `.PARAM`, `.TRAN`, `.AC`, `.POP`, native `SW` / `VCSW` / `ICSW` / `D`);
 `strict=True` raises on an unsupported card, else it is skipped and listed in a `UserWarning`.
+Its numbers and those of `convert_sxsch` take one engineering suffix; a unit tail (`1kHz`) is an error in a deck and lists the part as unsupported in a schematic.
 
 ## Interface
 

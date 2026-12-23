@@ -9,25 +9,10 @@ running a solver.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 import re
 
+from .simplis_import import simplis_number
 from .sxsch import SXDocument, SXInstance, read_sxsch
-
-
-_SUFFIX = {"f": -15, "p": -12, "n": -9, "u": -6, "m": -3,
-           "k": 3, "meg": 6, "g": 9, "t": 12}
-
-
-def _num(text: str) -> float:
-    value = text.strip()
-    if value.lower() in {"inf", "+inf"}:
-        return math.inf
-    match = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)([A-Za-z]+)?", value)
-    if not match:
-        raise ValueError(value)
-    mantissa, suffix = match.groups()
-    return float(mantissa) * (10.0 ** _SUFFIX.get((suffix or "").lower(), 0))
 
 
 def _fmt(value: float) -> str:
@@ -56,7 +41,7 @@ def _pwl_value(value: str):
             index = key[1:]
             if "Y" + index in {k.upper() for k in fields}:
                 y = next(v for k, v in fields.items() if k.upper() == "Y" + index)
-                points.append((_num(val), _num(y)))
+                points.append((simplis_number(val), simplis_number(y)))
     return sorted(points)
 
 
@@ -89,14 +74,14 @@ def _source(instance: SXInstance, model: str, ref: str, nodes):
     if model == "X" and source_model.endswith("SOURCE"):
         params = dict(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)", sim_value))
         if source_model.startswith("SIN"):
-            v1, v2 = _num(params.get("_V1", "0")), _num(params.get("_V2", "0"))
+            v1, v2 = simplis_number(params.get("_V1", "0")), simplis_number(params.get("_V2", "0"))
             return (f"{ref} {p} {n} SIN VOFFSET={_fmt((v1 + v2) / 2)} "
                     f"APEAK={_fmt((v2 - v1) / 2)} FREQ={params.get('_FREQ', '0')} "
                     "TDELAY=0 OFF_UNTIL_DELAY=NO DAMP_COEF=0")
         if source_model.startswith(("SQU", "PUL")):
             v1, v2 = params.get("_V1", "0"), params.get("_V2", "1")
-            freq = _num(params.get("_FREQ", "1"))
-            duty = _num(params.get("_DRATIOx100", "50")) / 100.0
+            freq = simplis_number(params.get("_FREQ", "1"))
+            duty = simplis_number(params.get("_DRATIOx100", "50")) / 100.0
             return f"{ref} {p} {n} PUL V1={v1} V2={v2} FREQ={_fmt(freq)} DRATIO={_fmt(duty)} DELAY=0 OFF_UNTIL_DELAY=NO"
     raise ValueError(f"{ref}: unsupported source symbol")
 
@@ -139,7 +124,7 @@ def convert_sxsch(document: SXDocument | str) -> ConvertedSchematic:
         try:
             if model in {"R", "C", "L"}:
                 value = (instance.property("VALUE") or "").split()[0]
-                _num(value)
+                simplis_number(value, infinite=model == "R")
                 ic = instance.property("VALUE") or ""
                 ic_match = re.search(r"\bIC(?:ANAL)?\s*=\s*([^\s]+)", ic, re.I)
                 tail = f" IC={ic_match.group(1)}" if ic_match else ""
@@ -155,7 +140,7 @@ def convert_sxsch(document: SXDocument | str) -> ConvertedSchematic:
                     raise ValueError(f"{ref}: pulse source not converted to the netlist")
                 simplis_cards.append(card)
                 m = re.search(r"VOFFSET=([^\s]+)\s+APEAK=([^\s]+)\s+FREQ=([^\s]+)", card)
-                netlist_cards.append(f"v{ref.lstrip('V')} {nodes[0]} {nodes[1]} SIN({_fmt(_num(m[1])) if m else '0'} {_fmt(_num(m[2])) if m else '0'} {_fmt(_num(m[3])) if m else '0'} 0 0 0)")
+                netlist_cards.append(f"v{ref.lstrip('V')} {nodes[0]} {nodes[1]} SIN({_fmt(simplis_number(m[1])) if m else '0'} {_fmt(simplis_number(m[2])) if m else '0'} {_fmt(simplis_number(m[3])) if m else '0'} 0 0 0)")
                 supported.append(ref)
                 continue
             if model == "!R" or instance.type.casefold() == "simplis_pwlr_box":

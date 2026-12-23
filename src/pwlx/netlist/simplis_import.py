@@ -19,13 +19,18 @@ _SUFFIX = {"f": -15, "p": -12, "n": -9, "u": -6, "m": -3,
            "k": 3, "meg": 6, "g": 9, "t": 12}
 
 
-def _number(text: str) -> float:
-    """Decode a SIMPLIS/SPICE number, including engineering suffixes."""
+def simplis_number(text: str, *, infinite: bool = False) -> float:
+    """Number of a SIMPLIS deck or SIMetrix schematic field, with one optional engineering suffix.
+
+    Any other tail (a unit) is a ValueError; ``infinite=True`` also accepts ``inf`` (a resistance).
+    """
     value = text.strip().rstrip(",")
     if value.startswith("="):
         value = value[1:]
+    if infinite and value.lower() in ("inf", "+inf"):
+        return math.inf
     match = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?)([A-Za-z]+)?", value)
-    if not match:
+    if not match or (match[2] and match[2].lower() not in _SUFFIX):
         raise ValueError(value)
     mantissa, suffix = match.groups()
     scale = 1.0 if not suffix else 10.0 ** _SUFFIX[suffix.lower()]
@@ -49,10 +54,10 @@ def _fmt(value: float) -> str:
 
 def _vpwlr(fields):
     """Decompose a continuous two-segment rectifying law into linear and unilateral terms."""
-    if _number(fields['NSEG']) != 2:
+    if simplis_number(fields['NSEG']) != 2:
         return None
-    v0, knee, v2 = (_number(fields[f'X{k}']) for k in range(3))
-    i0, i1, i2 = (_number(fields[f'Y{k}']) for k in range(3))
+    v0, knee, v2 = (simplis_number(fields[f'X{k}']) for k in range(3))
+    i0, i1, i2 = (simplis_number(fields[f'Y{k}']) for k in range(3))
     if not v0 < knee < v2:
         raise ValueError("VPWLR breakpoints must be strictly ordered")
     off = (i1 - i0) / (knee - v0)
@@ -74,7 +79,7 @@ def _pairs(fields, prefix="X"):
                 continue
             ykey = "Y" + str(i)
             if ykey in fields:
-                pairs.append((i, _number(fields[key]), _number(fields[ykey])))
+                pairs.append((i, simplis_number(fields[key]), simplis_number(fields[ykey])))
     pairs.sort()
     if len(pairs) < 2:
         raise ValueError("PWL requires at least two points")
@@ -179,7 +184,7 @@ def read_simplis(text, filename="<string>", *, strict=False):
                 if "=" in item:
                     key, value = item.split("=", 1)
                     try:
-                        params.append(f"{key.lower()}={_fmt(_number(value))}")
+                        params.append(f"{key.lower()}={_fmt(simplis_number(value))}")
                     except ValueError:
                         if strict:
                             fail(line_no, f"invalid .PARAM value {item!r}")
@@ -187,7 +192,7 @@ def read_simplis(text, filename="<string>", *, strict=False):
         if upper == ".TRAN":
             vals = [x for x in tok[1:] if "=" not in x]
             try:
-                nums = [_number(x) for x in vals]
+                nums = [simplis_number(x) for x in vals]
             except ValueError:
                 fail(line_no, "invalid .TRAN values")
             if not 1 <= len(nums) <= 2 or nums[0] <= 0 or (len(nums) == 2 and not 0 <= nums[1] < nums[0]):
@@ -199,7 +204,7 @@ def read_simplis(text, filename="<string>", *, strict=False):
                 fail(line_no, "invalid .AC card")
             mode = tok[1].lower()
             try:
-                vals = [_number(x) for x in tok[2:]]
+                vals = [simplis_number(x) for x in tok[2:]]
             except ValueError:
                 fail(line_no, "invalid .AC values")
             if mode == "lin" and len(vals) >= 3:
@@ -216,23 +221,24 @@ def read_simplis(text, filename="<string>", *, strict=False):
             vals = _fields(tok[3:])
             try:
                 if family in ("SW", "VCSW"):
-                    ron, roff = _number(vals["RON"]), _number(vals["ROFF"])
-                    vt = _number(vals.get("VT", vals.get("TH", "0")))
-                    vh = _number(vals.get("VH", vals.get("HYSTWD", "0")))
+                    ron, roff = simplis_number(vals["RON"]), simplis_number(vals["ROFF"])
+                    vt = simplis_number(vals.get("VT", vals.get("TH", "0")))
+                    vh = simplis_number(vals.get("VH", vals.get("HYSTWD", "0")))
                     if family == "VCSW":
                         vh *= 0.5
                     init = vals.get("IC", vals.get("INIT", "0"))
                     ini = 1 if str(init).upper() in ("CLOSE", "ON", "1") else 0
                     model_lines.append(f".model {name} SW(ron={_fmt(ron)} roff={_fmt(roff)} vt={_fmt(vt)} vh={_fmt(vh)} init={ini})")
                 elif family == "ICSW":
-                    ron, roff = _number(vals["RON"]), _number(vals["ROFF"])
-                    it = _number(vals.get("IT", vals.get("TH", "0")))
-                    ih = 0.5 * _number(vals.get("HYSTWD", vals.get("IH", "0")))
+                    ron, roff = simplis_number(vals["RON"]), simplis_number(vals["ROFF"])
+                    it = simplis_number(vals.get("IT", vals.get("TH", "0")))
+                    ih = 0.5 * simplis_number(vals.get("HYSTWD", vals.get("IH", "0")))
                     model_lines.append(f".model {name} CSW(ron={_fmt(ron)} roff={_fmt(roff)} it={_fmt(it)} ih={_fmt(ih)})")
                 elif family == "D":
-                    vf = _number(vals.get("VF", vals.get("Vf", "0")))
-                    ron, roff = _number(vals.get("RON", "0")), _number(vals.get("ROFF", "inf"))
-                    extra = f" tau={_fmt(_number(vals['TAU']))}" if "TAU" in vals else ""
+                    vf = simplis_number(vals.get("VF", vals.get("Vf", "0")))
+                    ron = simplis_number(vals.get("RON", "0"))
+                    roff = simplis_number(vals.get("ROFF", "inf"), infinite=True)
+                    extra = f" tau={_fmt(simplis_number(vals['TAU']))}" if "TAU" in vals else ""
                     model_lines.append(f".model {name} D(vf={_fmt(vf)} ron={_fmt(ron)} roff={_fmt(roff)}{extra})")
                 elif family == "VPWLR" and rectifiers[name.lower()] is not None:
                     continue
@@ -271,52 +277,52 @@ def read_simplis(text, filename="<string>", *, strict=False):
         try:
             if kind in "RLC" and len(tok) >= 4:
                 name, n1, n2 = head, node(tok[1]), node(tok[2])
-                value = _number(tok[3])
+                value = simplis_number(tok[3])
                 ic = _fields(tok[4:]).get("IC")
-                tail = f" IC={_fmt(_number(ic))}" if ic is not None else ""
+                tail = f" IC={_fmt(simplis_number(ic))}" if ic is not None else ""
                 cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} {_fmt(value)}{tail}")
             elif kind in "VI" and len(tok) >= 4:
                 name, n1, n2 = head, node(tok[1]), node(tok[2])
                 form = tok[3].upper()
                 if form == "DC":
-                    dc = _number(tok[4])
+                    dc = simplis_number(tok[4])
                     ac_at = next((i for i, value in enumerate(tok[5:], 5) if value.upper() == "AC"), None)
                     if ac_at is None:
                         cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} {_fmt(dc)}")
                     else:
-                        amp = _number(tok[ac_at + 1])
-                        phase = _number(tok[ac_at + 2]) if len(tok) > ac_at + 2 else 0.0
+                        amp = simplis_number(tok[ac_at + 1])
+                        phase = simplis_number(tok[ac_at + 2]) if len(tok) > ac_at + 2 else 0.0
                         cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} {_fmt(dc)} AC {_fmt(amp)} {_fmt(phase)}")
                 elif form == "AC":
-                    amp = _number(tok[4])
-                    phase = _number(tok[5]) if len(tok) > 5 else 0.0
+                    amp = simplis_number(tok[4])
+                    phase = simplis_number(tok[5]) if len(tok) > 5 else 0.0
                     cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} AC {_fmt(amp)} {_fmt(phase)}")
                 elif form == "PWL":
                     fields = _fields(tok[4:])
                     cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} PWL({_pairs(fields)})")
                 elif form == "PUL":
                     fields = _fields(tok[4:])
-                    low, high = _number(fields.get("V1", "0")), _number(fields.get("V2", "0"))
-                    freq = _number(fields.get("FREQ", "1"))
-                    ratio = _number(fields.get("DRATIO", "0.5"))
-                    delay = _number(fields.get("DELAY", "0"))
+                    low, high = simplis_number(fields.get("V1", "0")), simplis_number(fields.get("V2", "0"))
+                    freq = simplis_number(fields.get("FREQ", "1"))
+                    ratio = simplis_number(fields.get("DRATIO", "0.5"))
+                    delay = simplis_number(fields.get("DELAY", "0"))
                     T = 1.0 / freq
                     pul_period = T
                     cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} PULSE({_fmt(low)} {_fmt(high)} {_fmt(delay)} 0 0 {_fmt(ratio*T)} {_fmt(T)})")
                 elif form in ("SIN", "COS"):
                     fields = _fields(tok[4:])
-                    off = _number(fields.get("VOFFSET", "0"))
-                    amp = _number(fields.get("APEAK", "0"))
-                    freq = _number(fields.get("FREQ", "1"))
+                    off = simplis_number(fields.get("VOFFSET", "0"))
+                    amp = simplis_number(fields.get("APEAK", "0"))
+                    freq = simplis_number(fields.get("FREQ", "1"))
                     if freq <= 0.0 or ("TDELAY" in fields and "PDELAY" in fields):
                         fail(line_no, "SIN/COS needs positive FREQ and a single delay")
                     if "PDELAY" in fields:
-                        shift = _number(fields["PDELAY"])
+                        shift = simplis_number(fields["PDELAY"])
                         delay = shift / (360.0 * freq)
                     else:
-                        delay = _number(fields.get("TDELAY", "0"))
+                        delay = simplis_number(fields.get("TDELAY", "0"))
                         shift = 360.0 * freq * delay
-                    damp = _number(fields.get("DAMP_COEF", "0"))
+                    damp = simplis_number(fields.get("DAMP_COEF", "0"))
                     phase = 90.0 if form == "COS" else 0.0
                     if fields.get("OFF_UNTIL_DELAY", "NO").upper() == "NO" or delay <= 0.0:
                         phase -= shift
@@ -327,11 +333,11 @@ def read_simplis(text, filename="<string>", *, strict=False):
                     cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} SIN({_fmt(off)} {_fmt(amp)} {_fmt(freq)} {_fmt(delay)} {_fmt(damp)} {_fmt(phase)})")
                 else:
                     # A bare SIMPLIS source value is accepted as DC.
-                    cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} {_fmt(_number(tok[3]))}")
+                    cards.append(f"{kind.lower()}{name[1:]} {n1} {n2} {_fmt(simplis_number(tok[3]))}")
             elif kind in "EG" and len(tok) >= 6:
-                cards.append(f"{kind.lower()}{head[1:]} {node(tok[1])} {node(tok[2])} {node(tok[3])} {node(tok[4])} {_fmt(_number(tok[5]))}")
+                cards.append(f"{kind.lower()}{head[1:]} {node(tok[1])} {node(tok[2])} {node(tok[3])} {node(tok[4])} {_fmt(simplis_number(tok[5]))}")
             elif kind in "FH" and len(tok) >= 5:
-                cards.append(f"{kind.lower()}{head[1:]} {node(tok[1])} {node(tok[2])} {tok[3]} {_fmt(_number(tok[4]))}")
+                cards.append(f"{kind.lower()}{head[1:]} {node(tok[1])} {node(tok[2])} {tok[3]} {_fmt(simplis_number(tok[4]))}")
             elif kind == "S" and len(tok) >= 6:
                 name, n1, n2 = head, node(tok[1]), node(tok[2])
                 if len(tok) >= 7:
@@ -343,7 +349,7 @@ def read_simplis(text, filename="<string>", *, strict=False):
             elif kind == "D" and len(tok) >= 4:
                 cards.append(f"d{head[1:]} {node(tok[1])} {node(tok[2])} {tok[3]}")
             elif kind == "K" and len(tok) >= 4:
-                cards.append(f"k{head[1:]} {tok[1]} {tok[2]} {_fmt(_number(tok[3]))}")
+                cards.append(f"k{head[1:]} {tok[1]} {tok[2]} {_fmt(simplis_number(tok[3]))}")
             else:
                 unsupported.append((line_no, head))
                 dropped.append((line_no, head))
@@ -389,4 +395,4 @@ def read_simplis(text, filename="<string>", *, strict=False):
 
 parse_simplis = read_simplis
 
-__all__ = ["read_simplis", "parse_simplis"]
+__all__ = ["read_simplis", "parse_simplis", "simplis_number"]
