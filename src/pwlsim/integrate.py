@@ -947,7 +947,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     n_times = 0
     recent = []
     sliding = SlidingWatch(lambda a_, z_: event_tolerance(a_.Cabs @ np.abs(z_), guard_floor(a_), None),
-                           lambda f_: triggers[f_[1]].name)
+                           lambda f_: triggers[f_[1]].name, tol_t)
     still_mask = np.array([k_ != 'G' for k_ in kinds], dtype=bool)
     # the merged event stream of the time-varying sources (an event within tol_t of a gate edge / pending action
     # is applied at that instant)
@@ -1175,7 +1175,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             interval_state.armed_in = arm
             if interval_state.precise_start is not None and not np.array_equal(z, endpoint[0]):
                 interval_state.precise_start = None
-            held, seg = sliding.held(t, tol_t), None
+            held, seg = sliding.held(t), None
             sliding.push(dict(key_before=key_pre, key_after=tuple(key), gv_before=gv_pre, gv=gv.copy(),
                               suppress=set(suppress),
                               ids=[a.ev_id[i_] for i_ in idx if a.ev_kind[i_] == EV_TRIG] if len(idx) == 1 else [],
@@ -1191,6 +1191,10 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                                                               suppress=set(suppress)),
                                      triggers, pending, logic, n, sc_sl, sliding.tolerance)
             if seg is not None:
+                # the segment replaces the alternation after its entry and the interval that opened there
+                while blog and (blog[-1][1 if blog[-1][0] == 'instant' else 2] > seg['t'] or
+                                blog[-1][0] == 'piece' and blog[-1][2] == seg['t']):
+                    blog.pop()
                 interval_state.precise_start = None
                 run_state.increments += seg['z'] - z
                 z, t = z_start + run_state.increments, seg['t']
@@ -1206,7 +1210,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     lambda f_: triggers[f_[1]].name,
                     lambda: due_gradient(pending, edges, ie, t_stop_, tol_t, run_state))
                 gv[:] = gv_slide
-                sliding.carry(seg, seg['left'], t, z, seg['M_exit'], key, gv)
+                sliding.carry(seg, seg['left'], t, z, key, gv)
             continue
         # ---------------------------------------------------- reached t_stop
         if blog is not None:
@@ -1783,11 +1787,12 @@ class SlidingWatch:
     (ChatteringError naming the pair and the reason; cpp: integrate.cpp SlidingWatch).  A relaxation oscillator
     alternates too, but its state moves by its swing between the firings.  Any other event step (several triggers,
     a device event, a step that does not continue from the previous one) starts the watch afresh."""
-    __slots__ = ('groups', 'reason', 'last', 'tolerance', 'name')
+    __slots__ = ('groups', 'reason', 'last', 'tolerance', 'name', 'width')
 
-    def __init__(self, tolerance, name):
-        """tolerance(a, z): the event tolerances of the guards of configuration a at z; name(id): of a trigger"""
-        self.tolerance, self.name = tolerance, name
+    def __init__(self, tolerance, name, width):
+        """tolerance(a, z): the event tolerances of the guards of configuration a at z; name(id): of a trigger; width: the
+        time tolerance"""
+        self.tolerance, self.name, self.width = tolerance, name, width
         self.reset()
         self.reason = None
 
@@ -1817,14 +1822,16 @@ class SlidingWatch:
         # the ends agree; the dwell between the firings must be short as well: the state's rate times the dwell is
         # within the same fraction (a periodic orbit touching the threshold once per period returns to the same state
         # after a whole period)
-        rate = np.abs(np.asarray(s1['M'][:n] @ s1['z'], float).ravel()[:n])
+        rate = np.abs(s1['rate'][:n])
         return float(np.max(rate[pos] * (s1['t'] - s0['t']) / scale[pos])) <= SLIDING_STATE_FRACTION
 
     def push(self, st, a, scale, n):
         """the event step just completed: dict(key_before, key_after, gv_before, gv, suppress, ids, Jz, z, t) with a the
-        configuration before it (its guards and matrix), scale the state scale, n the state count"""
-        st = dict(st, M=a.M)
+        configuration before it (its guards and matrix), scale the state scale, n the state count.  The rate the state
+        came with is that of a, or the mean motion of the segment that ended at the event"""
         prev = self.last
+        arrived = prev is not None and 'arrival' in prev and st['t'] - prev['t'] <= self.width
+        st = dict(st, rate=prev['arrival'] if arrived else a.M @ st['z'])
         if len(st['ids']) != 1 or (prev is not None and (st['key_before'] != prev['key_after'] or
                                                          not np.array_equal(st['gv_before'], prev['gv']))):
             self.reset()
@@ -1853,7 +1860,7 @@ class SlidingWatch:
                 'threshold, and no sliding segment can be formed: %s'
                 % (st['t'], names, g['count'], SLIDING_STATE_FRACTION, self.reason))
 
-    def carry(self, seg, left, t, z, M, key, gv):
+    def carry(self, seg, left, t, z, key, gv):
         """after a segment: its surfaces that still hold (all but the one left at lam = 0 / 1) stay known to the watch
         at the exit state, so that the next entry includes them once any group chatters again (a segment that ends at
         another comparator's threshold re-enters on both surfaces, not on one at a time), and so does the alternation of
@@ -1866,15 +1873,16 @@ class SlidingWatch:
         for i, s in enumerate(seg['surf']):
             if i == left:
                 continue
-            st = dict(s['last'], z=np.asarray(z, float).copy(), t=t, M=M, Jz=None, carried=True, since=s['since'])
+            st = dict(s['last'], z=np.asarray(z, float).copy(), t=t, rate=seg['rate'], Jz=None, carried=True,
+                      since=s['since'])
             self.groups[s['group']] = dict(count=0, alt=[st])
-        self.last = dict(key_after=tuple(key), gv=np.array(gv, copy=True), group=None)
+        self.last = dict(key_after=tuple(key), gv=np.array(gv, copy=True), group=None, t=t, arrival=seg['rate'])
 
-    def held(self, t, width):
-        """the surfaces that a segment ended at t (within the time tolerance width) left held: (group key, the time since
-        which it is held)"""
+    def held(self, t):
+        """the surfaces that a segment ended at t (within the time tolerance) left held: (group key, the time since which
+        it is held)"""
         steps = [(gkey, g['alt'][-1]) for gkey, g in self.groups.items()]
-        return [(gkey, st['since']) for gkey, st in steps if st.get('carried') and t - st['t'] <= width]
+        return [(gkey, st['since']) for gkey, st in steps if st.get('carried') and t - st['t'] <= self.width]
 
     def on_surface(self, gkey, a, z):
         """whether z lies on the surface of a group: its guards in configuration a within the band an alternation moves in
@@ -2159,11 +2167,10 @@ def slide_segment(seg, t, t_stop, z, Jz, z_start, run_state, rec, ops, floor, na
     resolves the instant and enters a new segment if the surfaces still hold), so the state alone chooses them, and one
     that returns after a period has the same bits: lam_i = 1 leaves surface i into its side B_i, a guard goes on from the
     first sides on which its function rises (it rises along their mean), every other surface is on its side A_i.  The
-    surfaces'
-    triggers are not suppressed at the exit; those of a surface left at lam_i = 0 / 1 are armed (a crossing that the
-    next configuration's field starts at once fires at the exit instant), those of the surfaces that still hold chatter
-    on (they fire after the arming band, one at a time, and the run re-enters), and an exit guard is armed (it reached
-    zero inside the segment).  gradient(): that of the time of the delayed actions due at t_stop (due_gradient)."""
+    surfaces' triggers are not suppressed at the exit; those of a surface left at lam_i = 0 / 1 are armed (a crossing
+    that the next configuration's field starts at once fires at the exit instant), and so is an exit guard (it reached
+    zero inside the segment); the surfaces that still hold go on after its event (resume_sliding).  gradient(): that of
+    the time of the delayed actions due at t_stop (due_gradient)."""
     mode, surf = seg['mode'], seg['surf']
     # the sensitivity from the entry (through the saltation of the first crossing), not the chattering's
     Jz = seg['Jz'] if Jz is not None else None
@@ -2181,13 +2188,14 @@ def slide_segment(seg, t, t_stop, z, Jz, z_start, run_state, rec, ops, floor, na
     key, gv = seg['keys'][b], seg['gvs'][b]
     ops.update_scales(z_new)
     a_x = seg['configs'][b]
+    rate = seg['rate'] = mode.motion(z_e, seg['z'])
     if Jz is not None:
         if reason is not None and reason[0] == 'guard':
-            Jz = leave_mean_motion(run_state, a_x, mode.motion(z_e, seg['z']), z_e, Jz, -seg['exits'][0][reason[1]])
+            Jz = leave_mean_motion(run_state, a_x, rate, z_e, Jz, -seg['exits'][0][reason[1]])
         elif reason is None:
             due = gradient()
             if due is not None:
-                Jz = Jz + np.outer(mode.motion(z_e, seg['z']) - a_x.M @ z_e, due)
+                Jz = Jz + np.outer(rate - a_x.M @ z_e, due)
         elif reason is not None and mode.grip_lost(z_e, seg['z']):
             run_state.jacobian_bad = True          # the field jumps where the switchings no longer move the surfaces
     armed = np.zeros(a_x.Cev.shape[0], bool)
@@ -2211,9 +2219,8 @@ def slide_segment(seg, t, t_stop, z, Jz, z_start, run_state, rec, ops, floor, na
         if r_ is not None:
             armed[r_] = True
     seg['left'] = reason[1] if reason is not None and reason[0] in ('lam0', 'lam1') else None
-    seg['M_exit'] = a_x.M
     suppress = seg['suppress'] - seg['pair_ids'] - below
-    release_turned(suppress, a_x, z_e, floor, mode.motion(z_e, seg['z']))
+    release_turned(suppress, a_x, z_e, floor, rate)
     return t + tau, z_new, Jz, key, gv.copy(), suppress, armed
 
 

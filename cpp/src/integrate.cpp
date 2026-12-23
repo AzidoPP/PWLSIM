@@ -2683,7 +2683,7 @@ struct SlidingStep {
     Matrix Jz;
     std::vector<double> z;
     double t = 0.0;
-    std::shared_ptr<const Matrix> M;     // the state rows of the configuration before the step
+    std::vector<double> rate;            // the rate the state came with (SlidingWatch::push)
     SlidingFlip flip;
     int32_t group = -1;
     bool carried = false;                // a surface kept across a segment exit (SlidingWatch::carry)
@@ -2719,20 +2719,23 @@ struct SlidingWatch {
         // within the same fraction (a periodic orbit touching the threshold once per period returns to the same
         // state after a whole period)
         const double dwell = s1.t - s0.t;
-        const Matrix& M = *s1.M;
-        for (int32_t i = 0; i < n && i < M.rows; ++i) {
-            const double sc = scale[i];
-            if (!(sc > 0.0)) continue;
-            double f = 0.0;
-            for (int32_t j = 0; j < M.cols && j < static_cast<int32_t>(s1.z.size()); ++j) f += M(i, j) * s1.z[j];
-            if (std::abs(f) * dwell / sc > SLIDING_STATE_FRACTION) return false;
-        }
+        for (int32_t i = 0; i < n && i < static_cast<int32_t>(s1.rate.size()); ++i)
+            if (scale[i] > 0.0 && std::abs(s1.rate[static_cast<size_t>(i)]) * dwell / scale[i] > SLIDING_STATE_FRACTION)
+                return false;
         return true;
     }
 
-    // the event step just completed (a: the configuration before it); names: trigger names for the refusal text
+    // the event step just completed (a: the configuration before it); names: trigger names for the refusal text.  The rate
+    // the state came with is that of a, or the mean motion of the segment that ended at the event (within width)
     void push(std::shared_ptr<SlidingStep> st, const Alg& a, const std::vector<double>& scale, int32_t n,
-              const std::vector<TriggerDef>& triggers, double t, const double* viq) {
+              const std::vector<TriggerDef>& triggers, double t, const double* viq, double width) {
+        if (last && last_pseudo && st->t - last->t <= width) {
+            st->rate = last->rate;
+        } else {
+            st->rate.resize(static_cast<size_t>(a.M_top.rows));
+            for (int32_t i = 0; i < a.M_top.rows; ++i)
+                st->rate[static_cast<size_t>(i)] = dot_n(a.M_top.cols, a.M_top.row(i), st->z.data());
+        }
         if (!st->has_id || (last && (st->key_before != last->key_after || st->gv_before != last->gv))) {
             reset();
             if (!st->has_id) return;
@@ -2870,7 +2873,7 @@ struct SlidingWatch {
     // does the alternation of the other groups (python SlidingWatch.carry)
     void carry(const std::vector<std::pair<SlidingGroup, std::shared_ptr<SlidingStep>>>& keep,
                const std::vector<SlidingGroup>& pairs, double t, const std::vector<double>& z,
-               std::shared_ptr<const Matrix> M, const ConfigKey& key, const std::vector<int32_t>& gv) {
+               const std::vector<double>& rate, const ConfigKey& key, const std::vector<int32_t>& gv) {
         std::vector<SlidingGroup> others;
         for (auto& g : groups) {
             const bool own = std::any_of(pairs.begin(), pairs.end(), [&](const SlidingGroup& p) { return p.has(g.a); });
@@ -2885,7 +2888,7 @@ struct SlidingWatch {
             auto st = std::make_shared<SlidingStep>(*kv.second);
             st->z = z;
             st->t = t;
-            st->M = M;
+            st->rate = rate;
             st->has_J = false;
             st->Jz = Matrix();
             st->carried = true;
@@ -2898,6 +2901,8 @@ struct SlidingWatch {
         auto ps = std::make_shared<SlidingStep>();
         ps->key_after = key;
         ps->gv = gv;
+        ps->t = t;
+        ps->rate = rate;
         last = ps;
         last_pseudo = true;
     }
@@ -3625,7 +3630,12 @@ RunOutput run_core(
             Matrix E(static_cast<int32_t>(erows.size()), N, 0.0);
             for (size_t r = 0; r < erows.size(); ++r)
                 for (int32_t j = 0; j < N; ++j) E(static_cast<int32_t>(r), j) = erows[r][j];
-            // the segment from the entry
+            // the segment from the entry; it replaces the alternation after it and the interval that opened there
+            if (run_state.border_log)
+                while (!run_state.border_log->empty() &&
+                       (run_state.border_log->back().t > entry.t ||
+                        (run_state.border_log->back().kind == 0 && run_state.border_log->back().t == entry.t)))
+                    run_state.border_log->pop_back();
             for (int32_t q = 0; q < N; ++q) {
                 run_state.increments[q] += zs[q] - z[q];
                 z[q] = z_start[q] + run_state.increments[q];
@@ -3673,17 +3683,17 @@ RunOutput run_core(
             suppress = supp_;
             for (const auto& e : pair_ids) suppress.erase(e);
             const auto& ax = configs[b];
+            const std::vector<double> mean_rate = mode.motion(seg.z.data(), zs.data());
             if (withJ) {
                 Jz = std::move(Jent);
                 if (seg.reason == 3) {
                     std::vector<double> row = erows[static_cast<size_t>(seg.which)];
                     for (double& x : row) x = -x;
-                    leave_mean_motion(run_state, *ax, mode.motion(seg.z.data(), zs.data()), seg.z.data(), Jz, row);
+                    leave_mean_motion(run_state, *ax, mean_rate, seg.z.data(), Jz, row);
                 } else if (seg.reason == 0) {
                     if (const std::vector<double>* due = due_gradient(t_stop_s)) {
-                        const std::vector<double> rate = mode.motion(seg.z.data(), zs.data());
                         for (int32_t i = 0; i < ax->M_top.rows; ++i) {
-                            const double jump = rate[static_cast<size_t>(i)] - dot_n(N, ax->M_top.row(i), seg.z.data());
+                            const double jump = mean_rate[static_cast<size_t>(i)] - dot_n(N, ax->M_top.row(i), seg.z.data());
                             for (int32_t c = 0; c < Jz.cols; ++c) Jz(i, c) += jump * (*due)[static_cast<size_t>(c)];
                         }
                     }
@@ -3697,7 +3707,7 @@ RunOutput run_core(
             for (const auto& e : below) suppress.erase(e);
             if (seg.reason == 3) below.push_back(eown[static_cast<size_t>(seg.which)]);
             if (!suppress.empty())
-                release_turned(suppress, *ax, seg.z.data(), viq_, mode.motion(seg.z.data(), zs.data()).data());
+                release_turned(suppress, *ax, seg.z.data(), viq_, mean_rate.data());
             interval_state.armed_in.assign(static_cast<size_t>(ax->Cev.rows), 0);
             for (size_t i = 0; i < ax->ev_id.size(); ++i) {
                 const EventId& e = ax->ev_id[i];
@@ -3721,7 +3731,7 @@ RunOutput run_core(
                 st->since = surf[i].since;
                 keep.push_back({surf[i].pair, std::move(st)});
             }
-            sliding.carry(keep, pairs, t, z, std::make_shared<const Matrix>(ax->M_top), key, gv);
+            sliding.carry(keep, pairs, t, z, mean_rate, key, gv);
             return true;
         }
         return false;
@@ -3747,7 +3757,6 @@ RunOutput run_core(
         now.suppress = suppress;
         now.z = z;
         now.t = t;
-        now.M = std::make_shared<const Matrix>(a->M_top);
         now.has_J = jac;
         if (jac) now.Jz = Jz;
         std::vector<SlidingWatch::Surface> cand;
@@ -4639,8 +4648,7 @@ RunOutput run_core(
                     if (has_J_pre) st->Jz = Jz_pre;
                     st->z = z_pre;
                     st->t = t_pre;
-                    st->M = std::make_shared<const Matrix>(a->M_top);
-                    sliding.push(st, *a, sc_sl, n, triggers, t_pre, viq_);
+                    sliding.push(st, *a, sc_sl, n, triggers, t_pre, viq_, tol_t);
                 }
                 if (sliding.ready() || !held.empty()) {
                     double t_stop_s = t1;

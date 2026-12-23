@@ -1179,6 +1179,12 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
         if w > 0.0 and margin <= rho * w:
             out.append((margin / w, gs))
 
+    def add_time(margin, g, speed):
+        # g: the gradient of a time or of the difference of two.  One that moves the states, at their largest scaled rate
+        # (speed), by less than their rounding belongs to a fixed time (guards held on zero up to an edge): no border
+        if speed * float(np.sum(np.abs(scaled(g)))) > 4 * (len(S) + 1) * MACHINE_EPSILON:
+            add(margin, g)
+
     def time_gradient(ev):
         # grad t of a state event entry (its first crossed row with a nonzero rate), None for anything else
         if ev is None or ev[0] != 'event':
@@ -1192,7 +1198,7 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                 return -(c_ @ Jz_[:, :ncols]) / den
         return None
 
-    times = []                       # (t, gradient) of every state event
+    times = []                       # (t, gradient, largest scaled rate of the states) of every state event
     instants = [t_ for (k_, *rest) in log if k_ == 'instant' for t_ in rest]
     if log and log[0][0] == 'piece':
         instants.append(log[0][2])
@@ -1207,6 +1213,7 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
         if ent[0] == 'event':
             _, a, t, z, Jz, rows = ent
             f = a.M @ z
+            speed = float(np.max(np.abs(f[:n])[S > 0.0] / S[S > 0.0], initial=0.0))
             grads = []
             for r_ in rows:
                 c = np.asarray(a.Cev[r_], float)
@@ -1215,9 +1222,9 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                     grads.append(-(c @ Jz[:, :ncols]) / den)
             for i_ in range(len(grads)):
                 for j_ in range(i_ + 1, len(grads)):
-                    add(0.0, grads[j_] - grads[i_])
+                    add_time(0.0, grads[j_] - grads[i_], speed)
             if grads:
-                times.append((t, grads[0]))
+                times.append((t, grads[0], speed))
         elif ent[0] == 'piece':
             _, a, ta, za, Jza = ent[:5]
             tb = t_end
@@ -1310,10 +1317,11 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                 add(max(-gm, 0.0), c @ (Et @ Jza[:, :ncols]))
     times.sort(key=lambda p: p[0])
     for i_ in range(1, len(times)):
-        add(times[i_][0] - times[i_ - 1][0], times[i_][1] - times[i_ - 1][1])
-    for t, g in times:
+        (t0, g0, v0), (t1, g1, v1) = times[i_ - 1], times[i_]
+        add_time(t1 - t0, g1 - g0, max(v0, v1))
+    for t, g, speed in times:
         for ts_ in instants:
-            add(abs(t - ts_), g)
+            add_time(abs(t - ts_), g, speed)
     out.sort(key=lambda p: p[0])
     return out
 

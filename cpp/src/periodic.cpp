@@ -161,6 +161,13 @@ std::vector<BorderCandidate> border_candidates(
         }
         if (w > 0.0 && margin <= rho * w) out.push_back({margin / w, std::move(gs), false});
     };
+    // g: the gradient of a time or of the difference of two.  One that moves the states, at their largest scaled rate
+    // (speed), by less than their rounding belongs to a fixed time (guards held on zero up to an edge): no border
+    auto add_time = [&](double margin, const std::vector<double>& g, double speed) {
+        double w = 0.0;
+        for (int32_t i = 0; i < n && i < static_cast<int32_t>(g.size()); ++i) w += std::abs(g[i] * sc[i]);
+        if (speed * w > 4.0 * (n + 1) * MACHINE_EPSILON) add(margin, g);
+    };
     auto full_M = [](const Alg& a, int32_t N) {
         Matrix M(N, N, 0.0);
         for (int32_t i = 0; i < a.M_top.rows; ++i)
@@ -215,7 +222,12 @@ std::vector<BorderCandidate> border_candidates(
     for (const auto& e : log) if (e.kind == 3) instants.push_back(e.t);
     if (!log.empty() && log[0].kind == 0) instants.push_back(log[0].t);
     instants.push_back(t_end);
-    std::vector<std::pair<double, std::vector<double>>> times;
+    struct EventTime {
+        double t;
+        std::vector<double> gradient;
+        double speed;                       // the largest scaled rate of the states there
+    };
+    std::vector<EventTime> times;
     for (size_t k = 0; k < log.size(); ++k) {
         const auto& e = log[k];
         if (e.kind == 2) {
@@ -223,6 +235,9 @@ std::vector<BorderCandidate> border_candidates(
         } else if (e.kind == 1) {
             const int32_t N = e.a->Cev.cols;
             const std::vector<double> f = matvec(full_M(*e.a, N), e.z);
+            double speed = 0.0;
+            for (int32_t i = 0; i < n; ++i)
+                if (sc[i] > 0.0) speed = std::max(speed, std::abs(f[i]) / sc[i]);
             std::vector<std::vector<double>> grads;
             for (int32_t r_ : e.rows) {
                 const double* c = e.a->Cev.row(r_);
@@ -236,9 +251,9 @@ std::vector<BorderCandidate> border_candidates(
                 for (size_t j = i + 1; j < grads.size(); ++j) {
                     std::vector<double> d(grads[i].size());
                     for (size_t q = 0; q < d.size(); ++q) d[q] = grads[j][q] - grads[i][q];
-                    add(0.0, d);
+                    add_time(0.0, d, speed);
                 }
-            if (!grads.empty()) times.emplace_back(e.t, grads[0]);
+            if (!grads.empty()) times.push_back({e.t, grads[0], speed});
         } else if (e.kind == 0) {
             double tb = t_end;
             const RunState::BorderEntry* nxt_ent = nullptr;
@@ -437,14 +452,14 @@ std::vector<BorderCandidate> border_candidates(
             }
         }
     }
-    std::sort(times.begin(), times.end(), [](const auto& p, const auto& q) { return p.first < q.first; });
+    std::sort(times.begin(), times.end(), [](const auto& p, const auto& q) { return p.t < q.t; });
     for (size_t i = 1; i < times.size(); ++i) {
-        std::vector<double> d(times[i].second.size());
-        for (size_t q = 0; q < d.size(); ++q) d[q] = times[i].second[q] - times[i - 1].second[q];
-        add(times[i].first - times[i - 1].first, d);
+        std::vector<double> d(times[i].gradient.size());
+        for (size_t q = 0; q < d.size(); ++q) d[q] = times[i].gradient[q] - times[i - 1].gradient[q];
+        add_time(times[i].t - times[i - 1].t, d, std::max(times[i - 1].speed, times[i].speed));
     }
-    for (const auto& tg : times)
-        for (double ts : instants) add(std::abs(tg.first - ts), tg.second);
+    for (const auto& e : times)
+        for (double ts : instants) add_time(std::abs(e.t - ts), e.gradient, e.speed);
     std::stable_sort(out.begin(), out.end(), [](const auto& p, const auto& q) { return p.dist < q.dist; });
     return out;
 }
