@@ -151,6 +151,24 @@ struct ExitValues {
     }
 };
 
+// `most`, or 1 / parts of the period of the fastest oscillation of the modes that has not decayed at t
+double longest_interval(const std::vector<std::complex<double>>& modes, double t, double most, int32_t parts) {
+    double fast = 0.0;
+    for (const auto& m : modes)
+        if (-m.real() * t < SLIDING_DECAYED) fast = std::max(fast, std::abs(m.imag()));
+    return fast > 0.0 ? std::min(most, 2.0 * 3.14159265358979323846 / (parts * fast)) : most;
+}
+
+// the lengths of the intervals up to h that end at its dyadic points, from below the fastest time constant on
+std::vector<double> opening_intervals(const std::vector<std::complex<double>>& modes, double h) {
+    double radius = 0.0;
+    for (const auto& m : modes) radius = std::max(radius, std::abs(m));
+    const int32_t depth = std::min(50, static_cast<int32_t>(std::ceil(std::log2(std::max(8.0 * h * radius, 1.0)))));
+    std::vector<double> out{std::ldexp(h, -depth)};
+    for (int32_t j = depth; j > 0; --j) out.push_back(std::ldexp(h, -j));
+    return out;
+}
+
 // the first exit of the functions rows z + offsets along z' = MS z: read SLIDING_PERIOD_SAMPLES times per period of the
 // fastest oscillation that has not decayed and at least SLIDING_SAMPLES times, at dyadic points of the first step, the
 // minimum between two points where the slopes admit one, each zero bisected on the exact flow (python:
@@ -203,13 +221,9 @@ struct LinearExit {
         for (int32_t q = 0; q < R.cols; ++q) acc += r[q] * z[static_cast<size_t>(q)];
         return acc;
     }
-    // the distance of the points from t on: the oscillations that have not decayed there
+    // the distance of the points from t on
     double longest(double t) const {
-        double fast = 0.0;
-        for (const auto& m : modes)
-            if (-m.real() * t < SLIDING_DECAYED) fast = std::max(fast, std::abs(m.imag()));
-        const double h = tau_max / SLIDING_SAMPLES;
-        return fast > 0.0 ? std::min(h, 2.0 * 3.14159265358979323846 / (SLIDING_PERIOD_SAMPLES * fast)) : h;
+        return longest_interval(modes, t, tau_max / SLIDING_SAMPLES, SLIDING_PERIOD_SAMPLES);
     }
     // (time, state) from which on inside holds in the interval of this length from z; false: only at its end
     template <class Inside>
@@ -292,13 +306,9 @@ struct LinearExit {
     bool run(const std::vector<double>& z0, Found& end) {
         if (tau_max <= 0.0) return false;
         BlasLapack::instance().eigvals(MS, modes);
-        double radius = 0.0;
-        for (const auto& m : modes) radius = std::max(radius, std::abs(m));
         double h = longest(0.0), t = 0.0;
-        const int32_t depth = std::min(50, static_cast<int32_t>(std::ceil(std::log2(std::max(8.0 * h * radius, 1.0)))));
         Point a = read(z0);
-        for (int32_t j = depth; j >= 0; --j) {                  // to h, at dyadic points
-            const double length = std::ldexp(h, j == depth ? -depth : -(j + 1));
+        for (const double length : opening_intervals(modes, h)) {
             if (search(t, a, length, end)) return true;
             t += length;
             a = read(after(a.z, length));
@@ -316,6 +326,60 @@ struct LinearExit {
 };
 
 }  // namespace
+
+std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const std::vector<double>& times) {
+    std::vector<double> edges{0.0};
+    if (!(tau > 0.0)) return edges;
+    if (!mode.affine) {
+        for (int32_t i = 1; i <= SLIDING_PANELS; ++i) edges.push_back(tau * i / SLIDING_PANELS);
+        for (size_t i = 0; i < times.size(); i += SLIDING_PANEL_STEPS)
+            if (times[i] > 0.0 && times[i] < tau) edges.push_back(times[i]);
+        std::sort(edges.begin(), edges.end());
+        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+        return edges;
+    }
+    std::vector<std::complex<double>> modes;
+    BlasLapack::instance().eigvals(mode.MS, modes);
+    const double least = tau / SLIDING_PANEL_LIMIT, most = tau / SLIDING_PANELS;
+    double h = std::max(longest_interval(modes, 0.0, most, 2), least);
+    for (const double length : opening_intervals(modes, h)) edges.push_back(edges.back() + length);
+    while (edges.back() < tau * (1.0 - 1e-12)) {
+        while (2.0 * h <= std::max(longest_interval(modes, edges.back(), most, 2), least)) h *= 2.0;
+        edges.push_back(std::min(edges.back() + h, tau));
+    }
+    edges.back() = tau;
+    return edges;
+}
+
+Matrix sliding_states(const SlidingMode& mode, const std::vector<double>& edges, const std::vector<double>& points,
+                      const std::vector<double>& z0, const std::function<void(double, double*)>& flow) {
+    const int32_t panels = static_cast<int32_t>(edges.size()) - 1, m = static_cast<int32_t>(points.size());
+    Matrix out(panels * m, mode.N, 0.0);
+    struct Table {
+        std::vector<Matrix> inside;
+        Matrix whole;
+    };
+    std::map<double, Table> tables;
+    std::vector<double> z = z0, next(z0.size());
+    for (int32_t j = 0; j < panels; ++j) {
+        const double a = edges[static_cast<size_t>(j)], width = edges[static_cast<size_t>(j) + 1] - a;
+        if (!mode.affine) {
+            for (int32_t i = 0; i < m; ++i) flow(a + width * points[static_cast<size_t>(i)], out.row(j * m + i));
+            continue;
+        }
+        auto it = tables.find(width);
+        if (it == tables.end()) {
+            Table t;
+            for (double x : points) t.inside.push_back(expm_full(mode.MS, width * x));
+            t.whole = expm_full(mode.MS, width);
+            it = tables.emplace(width, std::move(t)).first;
+        }
+        for (int32_t i = 0; i < m; ++i) matvec(it->second.inside[static_cast<size_t>(i)], z.data(), out.row(j * m + i));
+        matvec(it->second.whole, z.data(), next.data());
+        z.swap(next);
+    }
+    return out;
+}
 
 void sliding_mix_weights(const double* lam, int32_t k, double* out) {
     out[0] = 1.0;
@@ -337,7 +401,7 @@ static Matrix sliding_inverse(const Matrix& G) {
 }
 
 bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const std::vector<double>& z,
-                       const std::vector<double>& scale_, std::string& reason) {
+                       const std::vector<double>& scale_, double period, std::string& reason) {
     Ms = Ms_;
     C = C_;
     k = C.rows;
@@ -350,11 +414,21 @@ bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const s
     scale.assign(N, 1.0);
     for (int32_t i = 0; i < N && i < static_cast<int32_t>(scale_.size()); ++i) scale[i] = std::max(scale_[i], 1e-300);
     const Matrix& M0 = Ms[0];
+    // entries equal in two configurations: within SLIDING_ADDITIVE_RTOL of the terms they are formed from, or different by
+    // what moves their state by less than SLIDING_NEGLIGIBLE of its scale in a period (the rows of a state that a constraint
+    // holds, a capacitor across a source, are rounding only)
+    auto equal = [&](double difference, double terms, int32_t r, int32_t c) {
+        const double relative = std::max(scale[c], std::abs(z[c])) / scale[r];
+        return std::abs(difference) <= SLIDING_ADDITIVE_RTOL * terms ||
+               (period > 0.0 && std::abs(difference) * relative * period <= SLIDING_NEGLIGIBLE);
+    };
     dM.assign(k, Matrix());
     for (int32_t i = 0; i < k; ++i) {
-        dM[i] = Ms[1 << i];
+        const Matrix& M = Ms[1 << i];
+        dM[i] = Matrix(N, N, 0.0);
         for (int32_t r = 0; r < N; ++r)
-            for (int32_t c = 0; c < N; ++c) dM[i](r, c) -= M0(r, c);
+            for (int32_t c = 0; c < N; ++c)
+                if (!equal(M(r, c) - M0(r, c), std::abs(M(r, c)) + std::abs(M0(r, c)), r, c)) dM[i](r, c) = M(r, c) - M0(r, c);
     }
     for (int32_t b = 1; b < (1 << k); ++b) {
         int32_t bits = 0;
@@ -365,10 +439,11 @@ bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const s
                 double res = Ms[b](r, c) - M0(r, c), size = std::abs(Ms[b](r, c)) + std::abs(M0(r, c));
                 for (int32_t i = 0; i < k; ++i) {
                     if (!((b >> i) & 1)) continue;
-                    res -= dM[i](r, c);
-                    size += std::abs(dM[i](r, c));
+                    const double change = Ms[1 << i](r, c) - M0(r, c);
+                    res -= change;
+                    size += std::abs(change);
                 }
-                if (std::abs(res) > SLIDING_ADDITIVE_RTOL * size) {
+                if (!equal(res, size, r, c)) {
                     coupled = true;
                     std::ostringstream os;
                     os << "the switchings of the " << k << " surfaces interact (the configuration with surfaces [";
@@ -901,6 +976,7 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
             break;
         h *= std::min(5.0, 0.9 * std::pow(std::max(err, 1e-10), -0.2));
     }
+    for (const Step& st : *steps) seg.times.push_back(st.t0);
     seg.flow = [steps, dense_step, z0](double tau, double* out) {
         const auto& S = *steps;
         if (S.empty()) {                // a segment of no length

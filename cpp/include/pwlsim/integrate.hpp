@@ -187,9 +187,9 @@ public:
     // [t_a, t_b]; surfaces: the trigger pair of each (python: record.RecordingSession.sliding)
     virtual void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
                             double t_a, double t_b, const double* z_a, const double* z_b,
-                            const std::function<void(double, double*)>& flow,
+                            const std::function<void(double, double*)>& flow, const std::vector<double>& times,
                             const std::vector<std::pair<std::string, std::string>>& surfaces) {
-        (void)mode; (void)configs; (void)t_a; (void)t_b; (void)z_a; (void)z_b; (void)flow; (void)surfaces;
+        (void)mode; (void)configs; (void)t_a; (void)t_b; (void)z_a; (void)z_b; (void)flow; (void)times; (void)surfaces;
     }
 };
 

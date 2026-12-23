@@ -6,6 +6,7 @@ from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON
 from .precise import (PairArray, PreciseFlow, exact_product, pair_gramian, pair_matmul, pair_mean, pair_mul,
                       pair_row_dots, pair_rows_of, pair_state, pair_times)
 from .kernels import balanced_flow, expm_e, increment_flow, increment_moments, refined_increment_mean
+from .sliding import mix_weights
 
 
 def observable_coordinates(flow, output):
@@ -579,8 +580,7 @@ class _SlidingAlg(object):
         self.M = M
 
 
-SLIDING_QUAD_INTERVALS = 32   # Gauss-Legendre sub-intervals of a sliding piece ...
-SLIDING_QUAD_POINTS = 8       # ... and points per sub-interval (the states at the nodes from the segment's flow)
+SLIDING_QUAD_POINTS = 8       # Gauss-Legendre points per panel of a sliding piece (SlidingMode.panels)
 SLIDING_EXTREMUM_RTOL = 1e-13  # stationary points of a sliding piece's outputs located to this fraction of the piece
 
 
@@ -608,8 +608,8 @@ class _SlidingPiece(object):
     matrix exponential in the affine case, dense output of the numerical integration otherwise: numeric = True);
     outputs are the averages over the chattering configurations y = sum_b w_b y_b (w_b the shares of the 2^k
     configurations, (1 - lam, lam) for one surface), mean squares and products the averages of the squares /
-    products, sum_b w_b y_b^2; integrals by composite Gauss-Legendre quadrature (SLIDING_QUAD_INTERVALS x
-    SLIDING_QUAD_POINTS nodes); extrema at the ends and at the stationary points of the averaged output along the
+    products, sum_b w_b y_b^2; integrals by composite Gauss-Legendre quadrature (SLIDING_QUAD_POINTS nodes on each of
+    the segment's panels); extrema at the ends and at the stationary points of the averaged output along the
     flow (bracketed on the nodes, located by golden section to SLIDING_EXTREMUM_RTOL of the piece)"""
     sliding = True
 
@@ -620,16 +620,10 @@ class _SlidingPiece(object):
         self.ta, self.tb = float(ta), float(tb)
         self.za, self.zb = np.asarray(za, float), np.asarray(zb, float)
         self.flow = flow
-        tau = self.tb - self.ta
-        x, w = np.polynomial.legendre.leggauss(SLIDING_QUAD_POINTS)
-        edges = np.linspace(0.0, tau, SLIDING_QUAD_INTERVALS + 1)
-        h = np.diff(edges)
-        self.tq = (edges[:-1, None] + 0.5 * h[:, None] * (x[None, :] + 1.0)).ravel()
-        self.wq = (0.5 * h[:, None] * w[None, :]).ravel()
-        self.Zq = np.array([flow(t_) for t_ in self.tq]) if tau > 0 else np.zeros((0, len(za)))
-        m = 1 << mode.k
-        self.lq = np.array([mode.lam(z_) for z_ in self.Zq]).reshape(-1, mode.k)
-        self.Wq = np.array([mode.weights(z_) for z_ in self.Zq]).reshape(-1, m)
+        self.edges = mode.panels(self.tb - self.ta, flow)
+        self.tq, self.wq, self.Zq = self._on_panels(self.edges)
+        self.lq = mode.shares(self.Zq)
+        self.Wq = mix_weights(self.lq)
 
     def _rows(self, r):
         if isinstance(r, _MixRow):
@@ -664,28 +658,29 @@ class _SlidingPiece(object):
 
     def output_values(self, r, durations, states):
         S = np.atleast_2d(states)
-        W = np.array([self.mode.weights(z_) for z_ in S]).reshape(len(S), -1)
+        W = mix_weights(self.mode.shares(S))
         return self._mix(W, S, self._rows(r))
 
     def state(self, tau):
         return np.asarray(self.flow(tau), float)
 
-    def _nodes(self, t0, t1):
-        """Gauss-Legendre nodes / weights on [t0, t1] (offsets in the segment), states and weights there"""
+    def _on_panels(self, edges):
+        """Gauss-Legendre nodes (offsets in the segment), weights and states on the panels between the edges"""
         x, w = np.polynomial.legendre.leggauss(SLIDING_QUAD_POINTS)
-        m = max(1, int(math.ceil(SLIDING_QUAD_INTERVALS * (t1 - t0) / max(self.tb - self.ta, 1e-300))))
-        edges = np.linspace(t0, t1, m + 1)
         h = np.diff(edges)
-        tq = (edges[:-1, None] + 0.5 * h[:, None] * (x[None, :] + 1.0)).ravel()
-        wq = (0.5 * h[:, None] * w[None, :]).ravel()
-        Z = np.array([self.flow(t_) for t_ in tq]) if len(tq) else np.zeros((0, len(self.za)))
-        return tq, wq, Z, np.array([self.mode.weights(z_) for z_ in Z]).reshape(len(Z), -1)
+        if not len(h):
+            return np.zeros(0), np.zeros(0), np.zeros((0, len(self.za)))
+        points = 0.5 * (x + 1.0)
+        return ((edges[:-1, None] + h[:, None] * points).ravel(), (0.5 * h[:, None] * w).ravel(),
+                self.mode.states(edges, points, self.za, self.flow))
 
     def partial_integral(self, r, duration):
         """int_0^duration of the averaged output of row r"""
         if duration <= 0.0:
             return 0.0
-        _, wq, Z, W = self._nodes(0.0, float(duration))
+        before = self.edges[self.edges < duration]
+        _, wq, Z = self._on_panels(np.append(before, float(duration)))
+        W = mix_weights(self.mode.shares(Z))
         return float(wq @ self._mix(W, Z, self._rows(r)))
 
     def fourier_terms(self, r, kw):
@@ -698,10 +693,13 @@ class _SlidingPiece(object):
         y = self._mix(self.Wq, self.Zq, self._rows(r)).reshape(-1, n)
         order = np.arange(n)
         coeff = ((y * w) @ np.polynomial.legendre.legvander(x, n - 1)) * (order + .5)
-        width = (self.tb - self.ta) / len(y)
-        centres = (np.arange(len(y)) + .5) * width
-        moments = spherical_jn(order, np.asarray(kw)[:, None] * (width / 2)) * (-1j)**order
-        return width * np.sum((np.exp(-1j*np.outer(kw, centres)) @ coeff) * moments, axis=1)
+        width, centres = np.diff(self.edges), .5 * (self.edges[:-1] + self.edges[1:])
+        kw, out = np.asarray(kw), 0.0
+        for h in np.unique(width):
+            same = width == h
+            moments = spherical_jn(order, kw[:, None] * (h / 2)) * (-1j)**order
+            out = out + h * np.sum((np.exp(-1j*np.outer(kw, centres[same])) @ coeff[same]) * moments, axis=1)
+        return out
 
     def share(self, which):
         """int w_which dt over the segment (the time share of configuration 'which')"""

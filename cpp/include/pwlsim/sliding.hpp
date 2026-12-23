@@ -22,11 +22,15 @@ constexpr double SLIDING_RTOL = 1e-12;
 constexpr int32_t SLIDING_SAMPLES = 64;
 constexpr int32_t SLIDING_PERIOD_SAMPLES = 16;
 constexpr double SLIDING_DECAYED = 36.0;
+constexpr int32_t SLIDING_PANELS = 32;
+constexpr int32_t SLIDING_PANEL_LIMIT = 20000;
+constexpr size_t SLIDING_PANEL_STEPS = 8;      // integration steps of a numerically integrated segment per panel
 constexpr int32_t SLIDING_STEP_SAMPLES = 8;
 constexpr double SLIDING_SHARE_MARGIN = 1.0;
 constexpr double SLIDING_ROOT_RTOL = 1e-15;
 constexpr double SLIDING_GRIP = 1e-8;
 constexpr double SLIDING_ADDITIVE_RTOL = 1e-11;
+constexpr double SLIDING_NEGLIGIBLE = 1e-9;
 constexpr double SLIDING_GAIN_RCOND = 1e-12;
 
 struct SlidingMode {
@@ -45,7 +49,7 @@ struct SlidingMode {
 
     // returns false (reason) when no unique sliding flow exists
     bool init(const std::vector<Matrix>& Ms_, const Matrix& C_, const std::vector<double>& z,
-              const std::vector<double>& scale_, std::string& reason);
+              const std::vector<double>& scale_, double period, std::string& reason);
     void lam(const double* z, double* out) const;                 // k shares
     void weights(const double* z, double* out) const;             // 2^k shares
     void cramer(const double* z, double* N_, double& d) const;    // lam_i = N_i / d
@@ -70,11 +74,21 @@ struct SlidingMode {
         int32_t reason = 0;   // 0 none, 1 lam_i = 0, 2 lam_i = 1, 3 a guard exit function
         int32_t which = -1;   // the surface (reasons 1, 2) or the exit function's index (reason 3)
         std::vector<uint8_t> armed;       // per function: it has armed the one it stands before
+        std::vector<double> times;        // the starts of the integration steps (numerically integrated segments)
         std::function<void(double, double*)> flow;
     };
     Segment propagate(const std::vector<double>& z0, double tau_max, const Matrix& E, const std::vector<double>& off,
                       const std::vector<int32_t>& arms, Matrix* Jz) const;
 };
+
+// the edges of panels of [0, tau] on each of which the flow of a segment is one smooth piece: at the dyadic points of the
+// first panel and half a period of the fastest oscillation alive wide (exact flow), or at integration steps (python:
+// SlidingMode.panels)
+std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const std::vector<double>& times);
+// the states at the points (fractions of a panel) of every panel, one row each in the order of time (python:
+// SlidingMode.states)
+Matrix sliding_states(const SlidingMode& mode, const std::vector<double>& edges, const std::vector<double>& points,
+                      const std::vector<double>& z0, const std::function<void(double, double*)>& flow);
 
 // w_b = prod_i (lam_i if bit i of b else 1 - lam_i)
 void sliding_mix_weights(const double* lam, int32_t k, double* out);

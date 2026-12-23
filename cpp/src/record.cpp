@@ -6,6 +6,7 @@
 #include "pwlsim/events.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -305,7 +306,6 @@ std::shared_ptr<const FactoredPiece::RotatedEntry> FactoredPiece::get_rotated_en
 
 // ---- sliding segments (python: record._SlidingPiece)
 namespace {
-constexpr int32_t SLIDING_QUAD_INTERVALS = 32;
 constexpr int32_t SLIDING_QUAD_POINTS = 8;
 constexpr double SLIDING_EXTREMUM_RTOL = 1e-13;
 void gauss_legendre8(double* x, double* w) {
@@ -318,38 +318,41 @@ void gauss_legendre8(double* x, double* w) {
         w[4 + i] = ws[i];
     }
 }
-void sliding_nodes(double t0, double t1, int32_t m, std::vector<double>& tq, std::vector<double>& wq) {
+// nodes (offsets in the segment), weights and states on the panels between the edges (python: _SlidingPiece._on_panels)
+Matrix sliding_nodes(const SlidingMode& mode, const std::vector<double>& edges, const std::vector<double>& z0,
+                     const std::function<void(double, double*)>& flow, std::vector<double>& tq, std::vector<double>& wq) {
     double x[8], w[8];
     gauss_legendre8(x, w);
+    std::vector<double> points;
+    for (double xi : x) points.push_back(0.5 * (xi + 1.0));
     tq.clear();
     wq.clear();
-    const double h = (t1 - t0) / m;
-    for (int32_t s = 0; s < m; ++s) {
-        const double a = t0 + s * h;
+    for (size_t s = 0; s + 1 < edges.size(); ++s) {
+        const double h = edges[s + 1] - edges[s];
         for (int i = 0; i < SLIDING_QUAD_POINTS; ++i) {
-            tq.push_back(a + 0.5 * h * (x[i] + 1.0));
+            tq.push_back(edges[s] + h * points[static_cast<size_t>(i)]);
             wq.push_back(0.5 * h * w[i]);
         }
     }
+    return sliding_states(mode, edges, points, z0, flow);
 }
 }  // namespace
 
 void FactoredPiece::init_sliding(const SlidingMode& m, std::vector<std::shared_ptr<const Alg>> configs,
-                                 const std::function<void(double, double*)>& fl) {
+                                 const std::function<void(double, double*)>& fl,
+                                 const std::vector<double>& times) {
     sliding = true;
     numeric = !m.affine;
     mode = m;
     algs = std::move(configs);
     flow = fl;
-    const int32_t N = static_cast<int32_t>(za.size());
     const int32_t nm = 1 << mode.k;
-    if (tb > ta) sliding_nodes(0.0, tb - ta, SLIDING_QUAD_INTERVALS, tq, wq);
-    Zq = Matrix(static_cast<int32_t>(tq.size()), N, 0.0);
+    edges = sliding_panels(mode, tb - ta, times);
+    Zq = sliding_nodes(mode, edges, za, flow, tq, wq);
     Lq = Matrix(static_cast<int32_t>(tq.size()), mode.k, 0.0);
     Wq = Matrix(static_cast<int32_t>(tq.size()), nm, 0.0);
     for (size_t q = 0; q < tq.size(); ++q) {
         const int32_t r = static_cast<int32_t>(q);
-        flow(tq[q], Zq.row(r));
         mode.lam(Zq.row(r), Lq.row(r));
         sliding_mix_weights(Lq.row(r), mode.k, Wq.row(r));
     }
@@ -360,15 +363,16 @@ std::vector<std::complex<double>> FactoredPiece::sliding_fourier(const std::vect
     // Integrate the Legendre interpolant on each panel using
     // integral_{-1}^1 P_l(x) exp(-iax) dx = 2 (-i)^l j_l(a).
     constexpr int n = SLIDING_QUAD_POINTS;
-    constexpr int panels = SLIDING_QUAD_INTERVALS;
-    const double width = (tb - ta) / panels;
-    double x[n], w[n], coeff[panels][n] = {};
+    const size_t panels = edges.size() - 1;
+    std::vector<std::array<double, n>> coeff(panels);
+    for (auto& c : coeff) c.fill(0.0);
+    double x[n], w[n];
     gauss_legendre8(x, w);
     for (int q = 0; q < n; ++q) {
         double prev = 0., cur = 1.;
         for (int l = 0; l < n; ++l) {
             const double weight = (l + 0.5) * w[q] * cur;
-            for (int j = 0; j < panels; ++j) coeff[j][l] += weight * y[j * n + q];
+            for (size_t j = 0; j < panels; ++j) coeff[j][static_cast<size_t>(l)] += weight * y[j * n + static_cast<size_t>(q)];
             const double next = ((2 * l + 1) * x[q] * cur - l * prev) / (l + 1);
             prev = cur;
             cur = next;
@@ -376,16 +380,23 @@ std::vector<std::complex<double>> FactoredPiece::sliding_fourier(const std::vect
     }
     std::vector<std::complex<double>> result(kw.size());
     for (size_t k = 0; k < kw.size(); ++k) {
-        const double phase = kw[k] * width;
-        std::complex<double> moments[n], factor(1., 0.);
-        for (int l = 0; l < n; ++l) {
-            moments[l] = factor * std::sph_bessel(l, phase / 2);
-            factor *= std::complex<double>(0., -1.);
-        }
-        for (int j = 0; j < panels; ++j) {
+        std::complex<double> moments[n];
+        double at = -1.0;                       // the panel width the moments hold for
+        for (size_t j = 0; j < panels; ++j) {
+            const double width = edges[j + 1] - edges[j];
+            if (width != at) {
+                std::complex<double> factor(1., 0.);
+                for (int l = 0; l < n; ++l) {
+                    // the spherical Bessel functions of the library take non-negative arguments: j_l(-a) = (-1)^l j_l(a)
+                    const double arg = kw[k] * width / 2;
+                    moments[l] = factor * (arg < 0.0 && l % 2 ? -1.0 : 1.0) * std::sph_bessel(l, std::abs(arg));
+                    factor *= std::complex<double>(0., -1.);
+                }
+                at = width;
+            }
             std::complex<double> value(0., 0.);
-            for (int l = 0; l < n; ++l) value += coeff[j][l] * moments[l];
-            result[k] += std::polar(width, -(j + .5) * phase) * value;
+            for (int l = 0; l < n; ++l) value += coeff[j][static_cast<size_t>(l)] * moments[l];
+            result[k] += std::polar(width, -kw[k] * 0.5 * (edges[j] + edges[j + 1])) * value;
         }
     }
     return result;
@@ -451,16 +462,13 @@ double FactoredPiece::sliding_quad(const double* amN, const double* bmN) const {
 
 double FactoredPiece::sliding_partial(const double* rowmN, double dt) const {
     if (dt <= 0.0) return 0.0;
-    const int32_t N = static_cast<int32_t>(za.size());
-    const int32_t m = std::max<int32_t>(1, static_cast<int32_t>(std::ceil(SLIDING_QUAD_INTERVALS * dt /
-                                                                          std::max(tb - ta, 1e-300))));
-    std::vector<double> tn, wn, z(N);
-    sliding_nodes(0.0, dt, m, tn, wn);
+    std::vector<double> part, tn, wn;
+    for (double e : edges)
+        if (e < dt) part.push_back(e);
+    part.push_back(dt);
+    const Matrix Z = sliding_nodes(mode, part, za, flow, tn, wn);
     double acc = 0.0;
-    for (size_t q = 0; q < tn.size(); ++q) {
-        flow(tn[q], z.data());
-        acc += wn[q] * sliding_value(rowmN, z.data());
-    }
+    for (size_t q = 0; q < tn.size(); ++q) acc += wn[q] * sliding_value(rowmN, Z.row(static_cast<int32_t>(q)));
     return acc;
 }
 
@@ -1654,7 +1662,7 @@ void Recorder::on_event(
 
 void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
                           double t_a, double t_b, const double* z_a, const double* z_b,
-                          const std::function<void(double, double*)>& flow,
+                          const std::function<void(double, double*)>& flow, const std::vector<double>& times,
                           const std::vector<std::pair<std::string, std::string>>& surfaces) {
     const int32_t N = net->N;
     // the segment starts at the first crossing of the alternation: the pieces and samples recorded after it and the
@@ -1690,7 +1698,7 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     p->tb = t_b;
     p->za.assign(z_a, z_a + N);
     p->zb.assign(z_b, z_b + N);
-    p->init_sliding(mode, configs, flow);
+    p->init_sliding(mode, configs, flow, times);
     pieces.push_back(p);
     const int32_t pidx = static_cast<int32_t>(pieces.size()) - 1;
     RecordedEvent ev;

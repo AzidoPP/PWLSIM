@@ -126,12 +126,12 @@ public:
     bool sliding = false;
     bool numeric = false;
     std::vector<std::shared_ptr<const Alg>> algs;
-    std::vector<double> tq, wq;
+    std::vector<double> edges, tq, wq;
     Matrix Zq, Lq, Wq;
     SlidingMode mode;
     std::function<void(double, double*)> flow;
     void init_sliding(const SlidingMode& m, std::vector<std::shared_ptr<const Alg>> configs,
-                      const std::function<void(double, double*)>& fl);
+                      const std::function<void(double, double*)>& fl, const std::vector<double>& times);
     int32_t sliding_width() const { return (1 << mode.k) * static_cast<int32_t>(za.size()); }
     // averaged value at z, integral / mean-square integral of mixed rows (2^k N each; b null: square of a)
     double sliding_value(const double* rowmN, const double* z) const;
@@ -275,7 +275,7 @@ public:
     void on_end(double t, const double* z, const ConfigKey& key) override;
 
     void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs, double t_a,
-                    double t_b, const double* z_a, const double* z_b, const std::function<void(double, double*)>& flow,
+                    double t_b, const double* z_a, const double* z_b, const std::function<void(double, double*)>& flow, const std::vector<double>& times,
                     const std::vector<std::pair<std::string, std::string>>& surfaces) override;
 
     std::shared_ptr<const CompiledNet> net;

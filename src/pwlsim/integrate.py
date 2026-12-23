@@ -13,7 +13,7 @@ from .errors import (
     ChatteringError, ConsistencyError, EventDensityError, InputError, PWLError,
     SingularConfigError,
 )
-from .events import first_crossing, event_tolerance, unresolved_contacts, scan_stiff_guards
+from .events import _Event, first_crossing, event_tolerance, unresolved_contacts, scan_stiff_guards
 from .precise import pair_minus, pair_state
 from .events import _constraint_inconsistent as constraint_inconsistent
 from .kernels import dyadic_bits
@@ -460,6 +460,28 @@ def point_arming(kinds, g, tolerance, scale, derivatives, z):
     if close_trigger.any():
         armed |= close_trigger & (derivatives @ z > 0.0)
     return armed
+
+
+def opening_arming(a, z, carried, floor):
+    """the arming of the guards of configuration a where an interval opens at z: that of a point, and the triggers that
+    the arming handed in (carried) holds armed below zero or rising"""
+    g, scale = a.Cev @ z, a.Cabs @ np.abs(z)
+    tolerance = event_tolerance(scale, floor(a), None)
+    armed = point_arming(a.ev_kind, g, tolerance, scale, a.CevM, z)
+    if carried is not None:
+        armed |= carried & (a.ev_kind == EV_TRIG) & ((g < -tolerance) | (a.CevM @ z > 0.0))
+    return armed
+
+
+def located_event(a, z, guard, carried, floor):
+    """the state event at z of a guard whose zero a sliding segment ended on, None where configuration a has no such
+    guard"""
+    row = a.ev_row.get(guard)
+    if row is None:
+        return None
+    crossed = np.zeros(a.Cev.shape[0], dtype=bool)
+    crossed[row] = True
+    return _Event(z.copy(), crossed, z.copy(), opening_arming(a, z, carried, floor) | crossed, np.zeros_like(z))
 
 
 def tier_cost_steps(n, N, nev):
@@ -959,6 +981,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                         # from the exact stamps their error per base step over h
     nhit = 0            # firings of the section trigger (the run stops at the nsec-th)
     pattern = []        # the configurations of the run in the order visited (switching pattern)
+    exit_guard = None   # the guard on whose zero the segment before ended
+    idle = 0            # rounds of the loop since the time moved on that were no event
     stats['n_runs'] += 1
 
     while True:
@@ -1000,7 +1024,9 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 if a.cons_x is not None:
                     z, Jz = ops.project(a, z, Jz, False, t)
         blog = run_state.border_log
-        if blog is not None and Jz is not None:
+        ev = None if exit_guard is None else located_event(a, z, exit_guard, interval_state.armed_in, guard_floor)
+        exit_guard, located = None, ev is not None
+        if blog is not None and Jz is not None and not located:
             # the border test's record of the orbit (periodic.border_candidates): every interval's configuration,
             # start, sensitivity and the absolute floor of its guards' event tolerances
             blog.append(('piece', a, t, z.copy(), Jz.copy(), guard_floor(a)))
@@ -1008,7 +1034,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         # decayed below the guards' event tolerances the grid of 2^j base steps (choose_stride; C++ run_core).  A
         # recorded interval on two grids is one piece (its base part continued on the coarse grid).
         d_next, t_part, d_base = None, t_stop, d
-        if ops.coarse is not None and t_stop - t > 2.0 * d.h:
+        if ops.coarse is not None and t_stop - t > 2.0 * d.h and not located:
             s_split, coarse = ops.coarse(a, d, z, t_stop - t)
             if coarse is not None:
                 stiff = max(stiff, coarse.error)
@@ -1020,7 +1046,10 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                         t_part = math.nextafter(t_part, math.inf)
                 else:
                     d = coarse
-        while True:
+        if located:
+            interval_state.armed_at_end, interval_state.armed_in = ev.armed, None
+            endpoint = interval_state.precise_start = None
+        while not located:
             start = z
             t_in = t
             interval_state.precise_end = None
@@ -1048,7 +1077,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             interval_state.armed_in = interval_state.armed_at_end
             interval_state.continued = True
             d, d_next, t_part = d_next, None, t_stop
-        if ev is not None:
+        if ev is not None and not located:
             for contact in unresolved_contacts(a, ev, start, min(d.h, t_stop - t), ops.state_scales):
                 ev.crossed[contact] = False
                 suppress.add(a.ev_id[contact])
@@ -1056,6 +1085,10 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     # a tangent contact of a guard with zero: a border of the period map at the orbit
                     blog.append(('contact', a, t, z.copy(), Jz.copy(), [int(contact)]))
             if not ev.crossed.any() and t < t_stop:
+                idle = idle + 1 if t == t_in else 0
+                if idle > options.max_cascade:
+                    raise ChatteringError('the run does not leave t = %.12g s: the search of %s finds no crossing guard '
+                                          'again and again' % (t, describe(key)))
                 continue
             if not ev.crossed.any():
                 ev = None
@@ -1183,13 +1216,13 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             if sliding.ready():
                 # the segment starts at the first crossing of the alternations (the located state on the surfaces;
                 # the reversals after it are the chattering of the ideal loops within the event resolution)
-                seg, why = enter_sliding(ops, sliding, Jz, n, sc_sl, sliding.tolerance)
+                seg, why = enter_sliding(ops, sliding, Jz, n, sc_sl, sliding.tolerance, timing.period)
                 if seg is None:
                     sliding.reason = why
             elif held:
                 seg = resume_sliding(ops, sliding, held, dict(key=tuple(key), gv=gv.copy(), z=z.copy(), Jz=Jz, t=t,
                                                               suppress=set(suppress)),
-                                     triggers, pending, logic, n, sc_sl, sliding.tolerance)
+                                     triggers, pending, logic, n, sc_sl, sliding.tolerance, timing.period)
             if seg is not None:
                 # the segment replaces the alternation after its entry and the interval that opened there
                 while blog and (blog[-1][1 if blog[-1][0] == 'instant' else 2] > seg['t'] or
@@ -1210,6 +1243,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     lambda f_: triggers[f_[1]].name,
                     lambda: due_gradient(pending, edges, ie, t_stop_, tol_t, run_state))
                 gv[:] = gv_slide
+                exit_guard = seg['ended_by']
                 sliding.carry(seg, seg['left'], t, z, key, gv)
             continue
         # ---------------------------------------------------- reached t_stop
@@ -1929,7 +1963,7 @@ class SlidingWatch:
         return out
 
 
-def enter_sliding(ops, watch, Jz, n, scale, tolerance):
+def enter_sliding(ops, watch, Jz, n, scale, tolerance, period):
     """the sliding segment of the chattering surfaces of a SlidingWatch: (segment dict, None) or (None, reason).
     The ready surface is tried with every other surface that chatters in the same stretch, then alone.  Each surface:
     its trigger pair, the guard row of the trigger that fired last in its group (the same function in every
@@ -1938,19 +1972,19 @@ def enter_sliding(ops, watch, Jz, n, scale, tolerance):
     share an element or gate couple the surfaces (refused).  Side A_i of surface i is the side its last trigger fired
     from (that configuration drove the guard up).  The segment starts at the latest entry step (all surfaces reached),
     from its located state moved onto the surfaces, its sensitivity through the saltation of the crossing.
-    tolerance(a, z): the event tolerance of the guards of configuration a at z."""
+    tolerance(a, z): the event tolerance of the guards of configuration a at z; period: that of the timing."""
     from .sliding import SlidingMode, SlidingCoupled
     found = watch.surfaces(scale, n)
     sets = [found] if len(found) == 1 else [found, found[:1]]
     why = None
     for cand in sets:
-        seg, why = _sliding_segment(ops, watch.last, cand, Jz, n, scale, tolerance, SlidingMode, SlidingCoupled)
+        seg, why = _sliding_segment(ops, watch.last, cand, Jz, n, scale, tolerance, period, SlidingMode, SlidingCoupled)
         if seg is not None:
             return seg, None
     return None, why
 
 
-def resume_sliding(ops, watch, held, now, triggers, pending, logic, n, scale, tolerance):
+def resume_sliding(ops, watch, held, now, triggers, pending, logic, n, scale, tolerance, period):
     """the segment that goes on after an event at the end of one, on the surfaces it left held, or None.  now: the state
     after the event, dict(key, gv, z, Jz, t, suppress).  What the switching of a surface changes is read by firing the
     trigger of its pair whose gate does not hold the trigger's value yet: the logic network settles and the configuration
@@ -1978,7 +2012,7 @@ def resume_sliding(ops, watch, held, now, triggers, pending, logic, n, scale, to
         if clocked or len(waiting) != len(pending) or not any(step['flip']):
             return None
         cand.append((gkey, step, step))
-    return _sliding_segment(ops, dict(now, key_after=key), cand, now['Jz'], n, scale, tolerance, SlidingMode,
+    return _sliding_segment(ops, dict(now, key_after=key), cand, now['Jz'], n, scale, tolerance, period, SlidingMode,
                             SlidingCoupled)[0]
 
 
@@ -2020,7 +2054,7 @@ def broken_constraints(mode, configs, z, n):
     return None
 
 
-def _sliding_segment(ops, last, cand, Jz, n, scale, tolerance, SlidingMode, SlidingCoupled):
+def _sliding_segment(ops, last, cand, Jz, n, scale, tolerance, period, SlidingMode, SlidingCoupled):
     k = len(cand)
     key = list(last['key_after'])
     gv = np.array(last['gv'], copy=True)
@@ -2079,7 +2113,7 @@ def _sliding_segment(ops, last, cand, Jz, n, scale, tolerance, SlidingMode, Slid
     sc = np.ones(len(z))
     sc[:n] = np.maximum(ops.state_scales(), 1e-300)
     try:
-        mode = SlidingMode([a_.M for a_ in configs], np.array(C), z, sc)
+        mode = SlidingMode([a_.M for a_ in configs], np.array(C), z, sc, period)
     except (SlidingCoupled, ValueError) as e:
         return None, str(e)
     zs = mode.project(z)
@@ -2168,8 +2202,8 @@ def slide_segment(seg, t, t_stop, z, Jz, z_start, run_state, rec, ops, floor, na
     that returns after a period has the same bits: lam_i = 1 leaves surface i into its side B_i, a guard goes on from the
     first sides on which its function rises (it rises along their mean), every other surface is on its side A_i.  The
     surfaces' triggers are not suppressed at the exit; those of a surface left at lam_i = 0 / 1 are armed (a crossing
-    that the next configuration's field starts at once fires at the exit instant), and so is an exit guard (it reached
-    zero inside the segment); the surfaces that still hold go on after its event (resume_sliding).  gradient(): that of
+    that the next configuration's field starts at once fires at the exit instant).  A guard that ended the segment is the
+    event there (located_event), after which the surfaces that still hold go on (resume_sliding).  gradient(): that of
     the time of the delayed actions due at t_stop (due_gradient)."""
     mode, surf = seg['mode'], seg['surf']
     # the sensitivity from the entry (through the saltation of the first crossing), not the chattering's
@@ -2218,6 +2252,7 @@ def slide_segment(seg, t, t_stop, z, Jz, z_start, run_state, rec, ops, floor, na
         r_ = a_x.ev_row.get(fid)
         if r_ is not None:
             armed[r_] = True
+    seg['ended_by'] = seg['watched'][reason[1]] if reason is not None and reason[0] == 'guard' else None
     seg['left'] = reason[1] if reason is not None and reason[0] in ('lam0', 'lam1') else None
     suppress = seg['suppress'] - seg['pair_ids'] - below
     release_turned(suppress, a_x, z_e, floor, rate)

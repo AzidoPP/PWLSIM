@@ -50,11 +50,14 @@ SLIDING_RTOL = 1e-12        # relative tolerance of the numerically integrated (
 SLIDING_SAMPLES = 64        # least number of points of an affine segment at which its exit functions are read
 SLIDING_PERIOD_SAMPLES = 16 # ... and per period of the fastest oscillation of its flow
 SLIDING_DECAYED = 36.0      # time constants after which a mode of the flow has decayed to rounding
+SLIDING_PANELS = 32         # least number of panels of a segment on each of which its outputs are one polynomial (record)
+SLIDING_PANEL_LIMIT = 20000 # ... and the largest number
 SLIDING_STEP_SAMPLES = 8    # ... and per integration step of a numerically integrated segment
 SLIDING_SHARE_MARGIN = 1.0  # a share is continued to this distance outside [0, 1] in the trial steps past an exit
 SLIDING_GRIP = 1e-8         # C D(z) counts as zero at the end of a segment below this fraction of its value at the entry
 SLIDING_ROOT_RTOL = 1e-15   # exit time located to this fraction of the segment (bisection on the exact flow)
 SLIDING_ADDITIVE_RTOL = 1e-11   # switchings act additively: residual of M_b - M_0 - sum D_i within this of the terms
+SLIDING_NEGLIGIBLE = 1e-9       # a difference of two configurations that moves no state by more in a period is none
 SLIDING_GAIN_RCOND = 1e-12      # C D regular: reciprocal condition number of |C_i D_i|^-1/2 C D |C_j D_j|^-1/2 above this
 
 
@@ -66,11 +69,11 @@ class SlidingMode(object):
     """the sliding flow on the surfaces C z = 0 of the configurations Ms (2^k matrices, bit i of the index set:
     surface i on its side B_i; see the module)"""
 
-    def __init__(self, Ms, C, z, scale):
+    def __init__(self, Ms, C, z, scale, period=0.0):
         """Ms: the state matrices of the 2^k configurations on the augmented state; C: the k guard rows (A_i drives
         row i up); z: the state at the entry (its constant coordinates -- rows of every matrix zero: the constant
         input and the DC sources -- fix the source terms of the affine case); scale: state scale vector (absolute
-        tolerance of the numerical case).  Raises SlidingCoupled when the switchings do not act additively or
+        tolerance of the numerical case); period: that of the timing (0: none).  Raises SlidingCoupled when the switchings do not act additively or
         C D is singular at z (no unique motion), ValueError when a surface's two sides move it alike there."""
         self.C = np.atleast_2d(np.asarray(C, float))
         self.k = k = self.C.shape[0]
@@ -80,14 +83,23 @@ class SlidingMode(object):
         z = np.asarray(z, float)
         self.scale = np.maximum(np.asarray(scale, float), 1e-300)
         M0 = self.M0 = self.Ms[0]
-        self.dM = [self.Ms[1 << i] - M0 for i in range(k)]
+        # entries equal in two configurations: within SLIDING_ADDITIVE_RTOL of the terms they are formed from, or different
+        # by what moves their state by less than SLIDING_NEGLIGIBLE of its scale in a period (the rows of a state that a
+        # constraint holds, a capacitor across a source, are rounding only)
+        relative = np.maximum(self.scale, np.abs(z)) / self.scale[:, None]
+
+        def equal(difference, terms):
+            return (np.abs(difference) <= SLIDING_ADDITIVE_RTOL * terms) | (
+                np.abs(difference) * relative * period <= (SLIDING_NEGLIGIBLE if period > 0.0 else -1.0))
+        change = [self.Ms[1 << i] - M0 for i in range(k)]
+        self.dM = [np.where(equal(d, np.abs(self.Ms[1 << i]) + np.abs(M0)), 0.0, d) for i, d in enumerate(change)]
         for b in range(1, 1 << k):
             if bin(b).count('1') < 2:
                 continue
-            terms = [M0] + [self.dM[i] for i in range(k) if b >> i & 1]
+            terms = [M0] + [change[i] for i in range(k) if b >> i & 1]
             res = self.Ms[b] - sum(terms)
             size = np.abs(self.Ms[b]) + sum(np.abs(t_) for t_ in terms)
-            if np.any(np.abs(res) > SLIDING_ADDITIVE_RTOL * size):
+            if not np.all(equal(res, size)):
                 raise SlidingCoupled(
                     'the switchings of the %d surfaces interact (the configuration with surfaces %s on their second '
                     'side is not the sum of the single switchings\' changes): the convex combinations tangent to all '
@@ -148,6 +160,12 @@ class SlidingMode(object):
         if self.affine:
             return self.L @ z
         return -self._solve(self.C @ self._Dz(z), self.CM0 @ z)
+
+    def shares(self, Z):
+        """lam of every row of Z, (rows, k)"""
+        if self.affine:
+            return Z @ self.L.T
+        return np.array([self.lam(z) for z in Z]).reshape(-1, self.k)
 
     def weights(self, z):
         """the shares of the 2^k configurations, w_b = prod_i (lam_i if bit i of b else 1 - lam_i)"""
@@ -309,6 +327,49 @@ class SlidingMode(object):
         armed[waiting] = live[arms[waiting]]
         return armed[2 * self.k:]
 
+    @staticmethod
+    def _longest(modes, t, most, parts):
+        """`most`, or 1 / parts of the period of the fastest oscillation of the modes that has not decayed at t"""
+        fast = np.max(np.abs(modes.imag) * (-modes.real * t < SLIDING_DECAYED), initial=0.0)
+        return min(most, 2.0 * math.pi / (parts * fast)) if fast else most
+
+    @staticmethod
+    def _opening(modes, h):
+        """the lengths of the intervals up to h that end at its dyadic points, from below the fastest time constant on"""
+        depth = max(0, min(50, math.ceil(math.log2(max(8.0 * h * float(np.max(np.abs(modes))), 1.0)))))
+        return [h * 2.0 ** -depth] + [h * 2.0 ** -j for j in range(depth, 0, -1)]
+
+    def panels(self, tau, flow):
+        """the edges of panels of [0, tau] on each of which the flow is one smooth piece: at the dyadic points of the first
+        panel and half a period of the fastest oscillation alive wide (exact flow), or at the integration steps"""
+        if tau <= 0.0:
+            return np.zeros(1)
+        if not self.affine:
+            return np.union1d(np.linspace(0.0, tau, SLIDING_PANELS + 1), np.clip(flow.times, 0.0, tau))
+        modes = np.linalg.eigvals(self.MS)
+        least = tau / SLIDING_PANEL_LIMIT
+        h = max(self._longest(modes, 0.0, tau / SLIDING_PANELS, 2), least)
+        edges = [0.0] + list(np.cumsum(self._opening(modes, h)))
+        while edges[-1] < tau * (1.0 - 1e-12):
+            while 2.0 * h <= max(self._longest(modes, edges[-1], tau / SLIDING_PANELS, 2), least):
+                h *= 2.0
+            edges.append(min(edges[-1] + h, tau))
+        edges[-1] = tau
+        return np.array(edges)
+
+    def states(self, edges, points, z0, flow):
+        """the states at the points (fractions of a panel) of every panel, one row each in the order of time"""
+        if not self.affine:
+            return np.array([flow(a + (b - a) * x) for a, b in zip(edges[:-1], edges[1:]) for x in points])
+        out, z, tables = [], np.asarray(z0, float), {}
+        for width in np.diff(edges):
+            if width not in tables:
+                tables[width] = np.array([expm(self.MS * (width * x)) for x in points]), expm(self.MS * width)
+            inside, whole = tables[width]
+            out.append(inside @ z)
+            z = whole @ z
+        return np.concatenate(out)
+
     def _first_linear_exit(self, rows, offsets, z0, live, arms, tau_max):
         """_first_exit of the functions rows z + offsets along z' = MS z: read at points no farther apart than the module
         states, the minimum between two points where the slopes admit one, each zero bisected on the exact flow"""
@@ -325,9 +386,8 @@ class SlidingMode(object):
             return tables[length]
 
         def longest(t):
-            """the distance of the points from t on: the oscillations that have not decayed there"""
-            fast = np.max(np.abs(modes.imag) * (-modes.real * t < SLIDING_DECAYED), initial=0.0)
-            return min(tau_max / SLIDING_SAMPLES, 2.0 * math.pi / (SLIDING_PERIOD_SAMPLES * fast) if fast else math.inf)
+            """the distance of the points from t on"""
+            return self._longest(modes, t, tau_max / SLIDING_SAMPLES, SLIDING_PERIOD_SAMPLES)
 
         def locate(z, length, inside):
             """(time, state) from which on inside holds in the interval of this length from z, None: only at its end"""
@@ -384,9 +444,8 @@ class SlidingMode(object):
         if tau_max <= 0.0:
             return None
         h = longest(0.0)
-        depth = max(0, min(50, math.ceil(math.log2(max(8.0 * h * float(np.max(np.abs(modes))), 1.0)))))
         t, z = 0.0, z0
-        for length in [h * 2.0 ** -depth] + [h * 2.0 ** -j for j in range(depth, 0, -1)]:      # to h, at dyadic points
+        for length in self._opening(modes, h):
             hit = search(t, z, length)
             if hit is not None:
                 return hit
@@ -449,14 +508,18 @@ class SlidingMode(object):
         tau, reason = (float(solver.t), None) if hit is None else (hit[0], self._reason(hit[1]))
         y = solver.y if hit is None else parts[-1](tau)
         dense = OdeSolution(times, parts)
-        return (tau, self.project(y[:N]), y[N:].reshape(N, N) @ Jz if withJ else None, reason,
-                lambda tau_: dense(tau_)[:N], self._armed(live, arms))
+
+        def flow(tau_):
+            return dense(tau_)[:N]
+        flow.times = np.array(times)
+        return tau, self.project(y[:N]), y[N:].reshape(N, N) @ Jz if withJ else None, reason, flow, self._armed(live, arms)
 
 
 def mix_weights(lam):
-    """w_b = prod_i (lam_i if bit i of b else 1 - lam_i) for b = 0 .. 2^k - 1"""
+    """w_b = prod_i (lam_i if bit i of b else 1 - lam_i) for b = 0 .. 2^k - 1 (last axis; lam: k shares in the last)"""
     lam = np.atleast_1d(np.asarray(lam, float))
-    w = np.ones(1)
-    for i, l in enumerate(lam):
-        w = np.concatenate([w * (1.0 - l), w * l])
+    w = np.ones(lam.shape[:-1] + (1,))
+    for i in range(lam.shape[-1]):
+        share = lam[..., i:i + 1]
+        w = np.concatenate([w * (1.0 - share), w * share], axis=-1)
     return w

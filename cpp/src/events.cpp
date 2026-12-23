@@ -432,8 +432,10 @@ void bisect_event(
         bool any_near = false;
         const double near_fac = -(RESOLUTION_RELATIVE_TOLERANCE / EVENT_RELATIVE_TOLERANCE);
         for (int32_t i = 0; i < nev; ++i) {
-            bool c = armed[i] ? (g[i] >= 0.0)
-                              : ((!supp_or_null || !supp_or_null[i]) && g[i] > UNARMED_THRESHOLD_FACTOR * tg[i]);
+            // the band of either end of the bracket: the scan that opened it read the one at z_hi, the bisection the one at
+            // z_lo (python: bisect_event)
+            bool c = armed[i] ? (g[i] >= 0.0) : ((!supp_or_null || !supp_or_null[i]) &&
+                                                 g[i] > std::min(thr[i], UNARMED_THRESHOLD_FACTOR * tg[i]));
             out_ev.crossed[i] = c ? 1 : 0;
             if (!c && armed[i] && g[i] >= near_fac * tg[i]) any_near = true;
         }

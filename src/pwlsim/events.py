@@ -591,7 +591,8 @@ def bisect_event(n, event_cap, bisect_rtol, scale_vector,
                 th, ta = thresholds(armed, una)
     g = Cev @ z_hi
     tg = _tolg(Cabs @ np.abs(z_hi), tolc, event_cap)
-    crossed = np.where(armed, g >= 0, g > UNARMED_THRESHOLD_FACTOR * tg)
+    # the band of either end of the bracket: the scan that opened it read the one at z_hi, the bisection the one at z_lo
+    crossed = np.where(armed, g >= 0, g > np.minimum(thr, UNARMED_THRESHOLD_FACTOR * tg))
     if supp is not None:
         crossed &= armed | ~supp
     # simultaneous crossings: armed functions within the resolution tolerance of zero that

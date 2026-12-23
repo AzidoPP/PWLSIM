@@ -2498,6 +2498,24 @@ void StateScales::state_scale_vector(const CompiledNet& net, std::vector<double>
 
 namespace {
 
+// the arming of the guards of configuration a where an interval opens at z: that of a point, and the triggers that the
+// arming handed in (carried) holds armed below zero or rising (python: integrate.opening_arming)
+std::vector<uint8_t> opening_arming(const Alg& a, const double* z, const std::vector<uint8_t>* carried, const double* viq) {
+    const int32_t nr = a.Cev.rows, N = a.Cev.cols;
+    std::vector<double> v(static_cast<size_t>(nr)), S(static_cast<size_t>(nr)), tol(static_cast<size_t>(nr));
+    for (int32_t i = 0; i < nr; ++i) {
+        S[static_cast<size_t>(i)] = abs_dot_n(N, a.Cabs.row(i), z);
+        std::tie(v[static_cast<size_t>(i)], tol[static_cast<size_t>(i)]) = trigger_reading(a, i, z, viq);
+    }
+    std::vector<uint8_t> armed(static_cast<size_t>(nr));
+    eval_point_arming(a, v.data(), tol.data(), S.data(), z, armed.data());
+    for (int32_t i = 0; carried && i < nr; ++i)
+        if ((*carried)[static_cast<size_t>(i)] && a.ev_kind[i] == EV_TRIG &&
+            (v[static_cast<size_t>(i)] < -tol[static_cast<size_t>(i)] || dot_n(N, a.CevM.row(i), z) > 0.0))
+            armed[static_cast<size_t>(i)] = 1;
+    return armed;
+}
+
 // the triggers that fired at an instant wait for their function to come back to zero, all but those that the instant left
 // armed again (armed: the arming of the guards of the configuration a it ends in; python: suppress_fired)
 void suppress_fired(std::unordered_set<EventId, EventIdHash>& suppress, const std::vector<EventId>& fired,
@@ -3406,6 +3424,7 @@ RunOutput run_core(
         if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tol.data());
         return tol;
     };
+    std::optional<EventId> exit_guard;       // the guard on whose zero the last segment ended
     // the time gradient of the delayed actions due at t_stop_s, null where they have none (a fixed time); marks the
     // sensitivity where actions of different gradients are due together (python: integrate.due_gradient)
     auto due_gradient = [&](double t_stop_s) -> const std::vector<double>* {
@@ -3544,7 +3563,7 @@ RunOutput run_core(
             for (int32_t i = 0; i < n && i < static_cast<int32_t>(ssv_.size()); ++i) scale[i] = std::max(ssv_[i], 1e-300);
             SlidingMode mode;
             std::string why;
-            if (!mode.init(Ms, C, entry.z, scale, why)) {
+            if (!mode.init(Ms, C, entry.z, scale, timing.period, why)) {
                 sliding.reason = why;
                 continue;
             }
@@ -3655,7 +3674,7 @@ RunOutput run_core(
                     if (std::make_tuple(y.kind, y.el, y.sign) < std::make_tuple(x.kind, x.el, x.sign)) std::swap(x, y);
                     names.push_back({triggers[x.el].name, triggers[y.el].name});
                 }
-                rec->on_sliding(mode, configs, t_a, t, zs.data(), z.data(), seg.flow, names);
+                rec->on_sliding(mode, configs, t_a, t, zs.data(), z.data(), seg.flow, seg.times, names);
             }
             // all sides of a surface that holds stand for the same motion, so the state alone chooses them, and one that
             // returns after a period has the same bits: lam_i = 1 leaves surface i into its side B, a guard goes on from the
@@ -3732,6 +3751,7 @@ RunOutput run_core(
                 keep.push_back({surf[i].pair, std::move(st)});
             }
             sliding.carry(keep, pairs, t, z, mean_rate, key, gv);
+            if (seg.reason == 3) exit_guard = eown[static_cast<size_t>(seg.which)];
             return true;
         }
         return false;
@@ -3843,6 +3863,7 @@ RunOutput run_core(
     };
 
     std::vector<ConfigKey> pattern;
+    int32_t idle = 0;            // rounds of the loop since the time moved on that were no event
     while (true) {
         double t_stop = t1;
         if (ie < edges.size() && edges[ie].t < t_stop) t_stop = edges[ie].t;
@@ -3879,7 +3900,29 @@ RunOutput run_core(
                               false, t);
             }
         }
-        if (run_state.border_log && jac) {
+        // the guard on whose zero the segment before ended is the event there (python: located_event)
+        bool located = false;
+        if (exit_guard) {
+            const auto row = a->ev_row.find(*exit_guard);
+            exit_guard.reset();
+            if (row != a->ev_row.end()) {
+                located = true;
+                const int32_t nr = a->Cev.rows;
+                ev = EventCrossing();
+                ev.z = ev.zlo = z;
+                ev.dz.assign(static_cast<size_t>(N), 0.0);
+                ev.crossed.assign(static_cast<size_t>(nr), 0);
+                ev.crossed[static_cast<size_t>(row->second)] = 1;
+                ev.armed = opening_arming(*a, z.data(), interval_state.has_armed_in ? &interval_state.armed_in : nullptr, viq_);
+                ev.armed[static_cast<size_t>(row->second)] = 1;
+                interval_state.armed_at_end = ev.armed;
+                interval_state.has_armed_end = true;
+                interval_state.has_armed_in = false;
+                interval_state.precise_endpoint.clear();
+                interval_state.rounded_endpoint.clear();
+            }
+        }
+        if (run_state.border_log && jac && !located) {
             // the border test's record (python run_core blog): the interval's configuration, start, sensitivity and
             // the absolute floor of its guards' event tolerances
             RunState::BorderEntry be;
@@ -3899,7 +3942,7 @@ RunOutput run_core(
         std::shared_ptr<const Dyn> d_next;
         const std::shared_ptr<const Dyn> d_base = d;   // the parent of a coarse grid, held while it steps
         double t_part = t_stop;
-        if (!d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h &&
+        if (!located && !d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h &&
             (t_stop - t) / d->h > tier_cost_steps(n, N, a->Cev.rows)) {
             const StepTiers& tt = cache.step_tiers(*a, *d);
             if (tt.K > 0) {
@@ -3924,8 +3967,9 @@ RunOutput run_core(
                 }
             }
         }
-        bool ev_hit = false;
-        while (true) {
+        bool ev_hit = located;
+        const double t_open = t;
+        while (!located) {
             const auto propagate = d->extended ? propagate_interval<true> : propagate_interval<false>;
             const auto [t_next, hit] = propagate(
                 net, triggers, opts, tol_t, scales, interval_state, stats, ws,
@@ -3972,7 +4016,7 @@ RunOutput run_core(
             t_part = t_stop;
         }
 
-        if (ev_hit) {
+        if (ev_hit && !located) {
             double lim = std::min(d->h, t_stop - t);
             std::vector<double> ssv;
             scales.state_scale_vector(net, ssv);
@@ -3998,7 +4042,13 @@ RunOutput run_core(
             }
             bool any_crossed = false;
             for (uint8_t c : ev.crossed) if (c) { any_crossed = true; break; }
-            if (!any_crossed && t < t_stop) continue;
+            if (!any_crossed && t < t_stop) {
+                idle = t == t_open ? idle + 1 : 0;
+                if (idle > opts.max_cascade)
+                    throw PwlException(PWL_ERR_CHATTERING, "the run does not leave t = " + pyfmt::g(t, 12) + " s: the search of " +
+                                                               net.describe_key(key) + " finds no crossing guard again and again");
+                continue;
+            }
             if (!any_crossed) ev_hit = false;
         }
         if (ev_hit && t_stop < t1 && t_stop - t <= tol_t) {

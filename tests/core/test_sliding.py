@@ -1414,6 +1414,103 @@ def test_section_in_a_segment():
     print('[PASS] sections inside, at the end of and after a held motion: period and multiplier in closed form')
 
 
+def test_diode_that_ends_a_held_motion():
+    """one or two held currents into C || R, a diode between the node and a sine source: the diode turns on and off while
+    the currents are held.  End value, average and mean square of the node are those of the same node fed by a current
+    source"""
+    def node(be, seed, held):
+        rng = np.random.default_rng(seed)
+        total, volts, C_ = rng.uniform(.5, 2), rng.uniform(4, 9), 10 ** rng.uniform(-7, -5.4)
+        c = P.Circuit()
+        if held:
+            c.V('v', 'in', '0', 40.0)
+            c.V('n', 'low', '0', -20.0)
+        for i in range(held):
+            c.SW('hi%d' % i, 'in', 'x%d' % i, .05, float('inf'), 'on%d' % i)
+            c.SW('lo%d' % i, 'x%d' % i, 'low', .05, float('inf'), 'q%d' % i)
+            c.L('L%d' % i, 'x%d' % i, 'y', (8e-4, 5.6e-4)[i], i0=total / held * (1 - 1e-3 * i))
+            c.Comparator('q%d' % i, 'L%d.i' % i, total / held)
+            c.Logic('on%d' % i, 'not', ['q%d' % i])
+        if not held:
+            c.I('i', '0', 'y', total)
+        c.C('C', 'y', '0', C_, v0=volts * rng.uniform(.3, 1))
+        c.R('R', 'y', '0', volts / total)
+        c.V('vk', 'k', '0', P.Sine(volts * rng.uniform(.05, .3), rng.choice([5e3, 1e4, 3e4]),
+                                   offset=volts * rng.uniform(.7, 1)))
+        c.D('d', *(('y', 'k') if seed % 2 else ('k', 'y')), 0.0, volts / total * rng.uniform(.01, .3), float('inf'))
+        sim = P.Simulator(c, 1e-4, {}, backend=be)
+        sim.max_events_period = 800
+        r = sim.transient(2e-4, nsamp=2)
+        return np.array([r.value('C.v', 'end'), r.avg('C.v'), r.rms('C.v')])
+    for be, seeds in (('python', range(6)), ('cpp', range(120))):
+        for seed in seeds:
+            for held in (1, 2):
+                # two currents that are not reached at the same time: the second is 1e-3 low for about 1e-8 s
+                bar = bars.TOOL_RESOLUTION * (10 if held == 1 else 1000)
+                assert np.max(np.abs(node(be, seed, held) - node(be, seed, 0))) <= bar, (be, seed, held)
+    print('[PASS] a diode that ends the held motion: 252 circuits as with a current source')
+
+
+def test_start_beside_the_threshold():
+    """a held current that starts 1e-12 to 1e-4 A above or below its reference is held"""
+    count = 0
+    for be in ('python', 'cpp'):
+        rng = np.random.default_rng(1)
+        c = P.Circuit()
+        c.V('v', 'in', '0', 40.0)
+        c.V('ref', 'r', '0', P.Sine(.2, 1e4, offset=1.3, phase=25.0))
+        c.R('rr', 'r', '0', 1e3)
+        c.SW('hi', 'in', 'x', .05, float('inf'), 'on')
+        c.SW('lo', 'x', '0', .05, float('inf'), 'q')
+        c.L('L', 'x', 'y', 5e-4)
+        c.C('C', 'y', '0', 1e-6, v0=6.0)
+        c.R('R', 'y', '0', 8.0)
+        c.Comparator('q', {'L.i': 1.0, 'v(r)': -1.0}, 0.0)
+        c.Logic('on', 'not', ['q'])
+        sim = P.Simulator(c, 1e-4, {}, backend=be)
+        start = np.array(sim.transient(1e-20, nsamp=2).x1)
+        i = list(sim.state_names).index('L.i')
+        for exponent in np.linspace(-12, -4, 9):
+            for _ in range(4 if be == 'python' else 120):
+                x = start.copy()
+                x[i] = 1.3 + .2 * np.sin(np.radians(25.0)) + rng.choice([-1, 1]) * 10 ** (exponent + rng.uniform(-.5, .5))
+                r = sim.transient(3e-7 if exponent < -5 else 3e-5, x0=x, nsamp=2)
+                off = r.value('L.i', 'end') - r.value('v(r)', 'end')
+                assert abs(off) <= bars.TOOL_RESOLUTION, (be, exponent, repr(x[i]), off)
+                count += 1
+    print('[PASS] a current that starts beside its reference is held: %d starts' % count)
+
+
+def test_two_converters_beside_a_strapped_state():
+    """two held inductor currents without a common element slide together also where a capacitor lies across the common
+    source, or an inductor in series with a blocking ideal diode stands beside them (states whose rows are rounding)"""
+    for be in ('python', 'cpp'):
+        for beside in ('nothing', 'capacitor', 'inductor'):
+            c = P.Circuit()
+            c.V('v', 'in', '0', 40.0)
+            for k, level, L_, R_, C_ in (('0', 1.0, 3e-4, 8.0, 1e-6), ('1', .7, 4e-4, 10.0, 2e-6)):
+                c.SW('hi' + k, 'in', 'x' + k, .05, float('inf'), 'on' + k)
+                c.SW('lo' + k, 'x' + k, '0', .05, float('inf'), 'q' + k)
+                c.L('L' + k, 'x' + k, 'y' + k, L_, i0=0.0)
+                c.C('C' + k, 'y' + k, '0', C_, v0=level * R_ / 2)
+                c.R('R' + k, 'y' + k, '0', R_)
+                c.Comparator('q' + k, 'L%s.i' % k, level)
+                c.Logic('on' + k, 'not', ['q' + k])
+            if beside == 'capacitor':
+                c.C('Cin', 'in', '0', 1e-6, v0=40.0)
+            if beside == 'inductor':
+                c.V('vk', 'k', '0', 50.0)
+                c.L('Lb', 'y0', 'b', 2e-5)
+                c.D('db', 'b', 'k', 0.0, .1, float('inf'))
+            sim = P.Simulator(c, 1e-4, {}, backend=be)
+            sim.max_events_period = 100
+            r = sim.transient(3e-4, nsamp=2)
+            assert abs(r.value('L0.i', 'end') - 1.0) <= bars.TOOL_RESOLUTION, (be, beside)
+            assert abs(r.value('L1.i', 'end') - .7) <= bars.TOOL_RESOLUTION, (be, beside)
+            assert any(len(e['lam_min']) == 2 for e in r.events if e['kind'] == 'sliding'), (be, beside)
+    print('[PASS] two converters slide together beside a state that a constraint holds')
+
+
 def loop_load(seed):
     """a current of 1 A into a node with a delta of three capacitors and, behind it, a node joining three inductors: the
     element values, and the voltage of the node after 0.1 ms from the state equations"""
@@ -1480,7 +1577,8 @@ def main():
                  test_branch_idle_in_part_of_the_switching, test_sensitivity_where_the_field_jumps,
                  test_sensitivity_of_clamps_with_a_second_comparator, test_loop_and_cut_set_kept_by_the_switching,
                  test_register_write_beside_a_held_current, test_ringing_beside_a_held_current,
-                 test_surface_left_once_per_period, test_section_in_a_segment,
+                 test_surface_left_once_per_period, test_section_in_a_segment, test_diode_that_ends_a_held_motion,
+                 test_start_beside_the_threshold, test_two_converters_beside_a_strapped_state,
                  test_staggered_sensitivity, test_two_surfaces,
                  test_sliding_spectrum_and_competing_peaks,
                  test_outputs_inside_segment):
