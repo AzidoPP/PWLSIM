@@ -119,7 +119,8 @@ Python path taken.
   run starts waits until it has (a gate edge at the start time that lifts a function over its threshold does not fire its
   trigger, `STATUS.md`).  `final_suppress` and `info['suppress']` name the fired triggers whose function ends below 200 x
   its event tolerance.
-- The sensitivity follows a sliding segment to its end, also where another guard or a delayed action ends it.  Where the
+- The sensitivity follows a sliding segment to its end, also where another guard or a delayed action ends it.  At an
+  end at lam = 0 / 1 the field is continuous and the time of the end has no part in the sensitivity.  Where the
   switching no longer moves the surface the run sets `jac_bad` and the orbit solvers take differences.
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid

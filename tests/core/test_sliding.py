@@ -1251,6 +1251,65 @@ def test_sensitivity_where_the_field_jumps():
     print('[PASS] sensitivity over the end of a segment at another threshold: the closed form, as are its differences')
 
 
+def share_end(be, bridge, falling, inductances=(1e-3,)):
+    """a triangle that one side of the switching soon cannot follow, up or down: a node with a second capacitor behind a
+    resistor (state-dependent switching), or bridge legs whose inductors feed one capacitor (source terms only)"""
+    c = P.Circuit()
+    c.Carrier('car', P.Triangle(0.0, 1.0, 1e-3))
+    error, level = ('%s + car', 1.0) if falling else ('%s - car', 0.0)
+    if bridge:
+        x0 = {'C.v': 3.5 if falling else 5.7 - 0.5 * len(inductances)}
+        c.V('v', 'in', '0', 8.0)
+        c.C('C', 'o', '0', 1e-4)
+        c.I('J', 'o', '0', 1.5 * len(inductances) if falling else 0.0)
+        for i, Lk in enumerate(inductances):
+            s = str(i + 1)
+            c.Comparator('q' + s, error % ('L%s.i' % s), level)
+            c.Logic('n' + s, 'not', ['q' + s])
+            c.SW('S' + s, 'in', 'sw' + s, 0.0, float('inf'), 'n' + s)
+            c.SW('D' + s, 'sw' + s, '0', 0.0, float('inf'), 'q' + s)
+            c.L('L' + s, 'sw' + s, 'o', Lk)
+            x0['L%s.i' % s] = 0.9 if falling else 0.05
+    else:
+        x0 = {'c.v': 1.05 if falling else 0.3, 'c2.v': 1.0}
+        c.V('v', 'in', '0', 1.0)
+        c.R('r', 'in', 'out', 1e3)
+        c.C('c', 'out', '0', 1e-6 if falling else 5e-7)
+        c.R('r2', 'out', 'b', 1e3)
+        c.C('c2', 'b', '0', 1e-6)
+        c.SW('s', 'out', '0', 100.0, 1e6, 'cmp')
+        c.Comparator('cmp', error % 'v(out)', level)
+    return P.Simulator(c, 4.5e-4 if falling and not bridge else 3.5e-4, {}, backend=be), x0
+
+
+def test_sensitivity_where_a_share_ends():
+    """the end of a segment where a share reaches 0 or 1, on one surface and on two of which one goes on: the mean field
+    M_0 z + sum lam_j D_j z is there the field of the side the run goes on with, the other shares solve the same
+    equations with lam_i = 0 or 1, so the time of the end has no part in the sensitivity: it equals central differences"""
+    worst = 0.0
+    for be in ('python', 'cpp'):
+        for bridge, inductances in ((False, (1e-3,)), (True, (1e-3,)), (True, (1e-3, 1.5e-3))):
+            for falling in (False, True):
+                sim, x0 = share_end(be, bridge, falling, inductances)
+                names = list(sim.state_names)
+                ids = [names.index(name) for name in x0]
+                x = np.zeros(len(names))
+                x[ids] = list(x0.values())
+                segments = [e for e in sim.transient(sim.T, x0=x).events if e['kind'] == 'sliding']
+                ends = [min(min(e['lam_min']), 1.0 - max(e['lam_max'])) for e in segments]
+                where = (be, bridge, len(inductances), falling)
+                assert sum(end <= 1e-6 for end in ends) == len(inductances) and segments[-1]['t_end'] < 0.95 * sim.T, (
+                    where, [(e['t'], e['t_end'], e['lam_min'], e['lam_max']) for e in segments])
+                J, run = sim.period_map(x)[1:]
+                h = 1e-4
+                fd = np.column_stack([(np.asarray(sim.period_map(x + d, jac=False)[0])
+                                       - np.asarray(sim.period_map(x - d, jac=False)[0]))[ids] / (2 * h)
+                                      for d in h * np.eye(len(x))[ids]])
+                error = float(np.max(np.abs(np.asarray(J)[np.ix_(ids, ids)] - fd)))
+                assert not run['jac_bad'] and error <= 1e-5, (where, error, np.asarray(J)[np.ix_(ids, ids)], fd)
+                worst = max(worst, error)
+    print('[PASS] sensitivity over the end of a share at 0 and 1 equals central differences: %.1e' % worst)
+
 def test_sensitivity_of_clamps_with_a_second_comparator():
     """clamps whose load is switched by a second comparator with hysteresis, delay or a clocked flip-flop, over 1.6 ms:
     the sensitivity of the end state equals central differences wherever these agree for two step sizes"""
@@ -1598,6 +1657,7 @@ def main():
                  test_threshold_touched_from_above, test_segment_over_a_source_corner,
                  test_held_over_an_instant, test_orbit_held_at_its_boundary,
                  test_branch_idle_in_part_of_the_switching, test_sensitivity_where_the_field_jumps,
+                 test_sensitivity_where_a_share_ends,
                  test_sensitivity_of_clamps_with_a_second_comparator, test_loop_and_cut_set_kept_by_the_switching,
                  test_register_write_beside_a_held_current, test_ringing_beside_a_held_current,
                  test_surface_left_once_per_period, test_section_in_a_segment, test_diode_that_ends_a_held_motion,
