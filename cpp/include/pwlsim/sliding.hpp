@@ -22,6 +22,7 @@ constexpr double SLIDING_RTOL = 1e-12;
 constexpr int32_t SLIDING_SAMPLES = 64;
 constexpr int32_t SLIDING_PERIOD_SAMPLES = 16;
 constexpr double SLIDING_DECAYED = 36.0;
+constexpr double SLIDING_EXCITED = 1e-12;
 constexpr int32_t SLIDING_PANELS = 32;
 constexpr int32_t SLIDING_PANEL_LIMIT = 20000;
 constexpr size_t SLIDING_PANEL_STEPS = 8;      // integration steps of a numerically integrated segment per panel
@@ -81,10 +82,11 @@ struct SlidingMode {
                       const std::vector<int32_t>& arms, Matrix* Jz) const;
 };
 
-// the edges of panels of [0, tau] on each of which the flow of a segment is one smooth piece: at the dyadic points of the
+// the edges of panels of [0, tau] on each of which the flow of a segment from z0 is one smooth piece: at the dyadic points of the
 // first panel and half a period of the fastest oscillation alive wide (exact flow), or at integration steps (python:
 // SlidingMode.panels)
-std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const std::vector<double>& times);
+std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const std::vector<double>& z0,
+                                   const std::vector<double>& times);
 // the states at the points (fractions of a panel) of every panel, one row each in the order of time (python:
 // SlidingMode.states)
 Matrix sliding_states(const SlidingMode& mode, const std::vector<double>& edges, const std::vector<double>& points,

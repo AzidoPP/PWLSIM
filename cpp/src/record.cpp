@@ -347,7 +347,7 @@ void FactoredPiece::init_sliding(const SlidingMode& m, std::vector<std::shared_p
     algs = std::move(configs);
     flow = fl;
     const int32_t nm = 1 << mode.k;
-    edges = sliding_panels(mode, tb - ta, times);
+    edges = sliding_panels(mode, tb - ta, za, times);
     Zq = sliding_nodes(mode, edges, za, flow, tq, wq);
     Lq = Matrix(static_cast<int32_t>(tq.size()), mode.k, 0.0);
     Wq = Matrix(static_cast<int32_t>(tq.size()), nm, 0.0);
@@ -498,8 +498,15 @@ void FactoredPiece::sliding_extremes(const std::function<double(double)>& f, dou
         for (size_t i = 1; i < ts.size(); ++i)
             if (sgn * vs[i] > sgn * vs[ib]) ib = i;
         double tbest = ts[ib], vbest = vs[ib];
+        // a peak rises above its node by less than the node above its neighbours: one that stays below the largest value, or
+        // rises by rounding only, needs no search (python: _SlidingPiece._extremes)
+        const double top = sgn * vs[ib];
+        double size = 0.0;
+        for (double v : vs) size = std::max(size, std::abs(v));
         for (ib = 1; ib + 1 < ts.size(); ++ib) {
             if (sgn * vs[ib] <= sgn * vs[ib - 1] || sgn * vs[ib] < sgn * vs[ib + 1]) continue;
+            const double rise = sgn * vs[ib] - std::min(sgn * vs[ib - 1], sgn * vs[ib + 1]);
+            if (!(sgn * vs[ib] + rise > top && rise > 16.0 * MACHINE_EPSILON * size)) continue;
             const double g = 0.5 * (std::sqrt(5.0) - 1.0);
             double a = ts[ib - 1], b = ts[ib + 1];
             double c = b - g * (b - a), d = a + g * (b - a);

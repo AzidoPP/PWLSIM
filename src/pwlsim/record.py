@@ -620,7 +620,7 @@ class _SlidingPiece(object):
         self.ta, self.tb = float(ta), float(tb)
         self.za, self.zb = np.asarray(za, float), np.asarray(zb, float)
         self.flow = flow
-        self.edges = mode.panels(self.tb - self.ta, flow)
+        self.edges = mode.panels(self.tb - self.ta, self.za, flow)
         self.tq, self.wq, self.Zq = self._on_panels(self.edges)
         self.lq = mode.shares(self.Zq)
         self.Wq = mix_weights(self.lq)
@@ -720,7 +720,11 @@ class _SlidingPiece(object):
             g = sgn * vs
             i = int(np.argmax(g))
             t_best, v_best = float(ts[i]), float(vs[i])
-            brackets = (g[1:-1] > g[:-2]) & (g[1:-1] >= g[2:])
+            # a peak rises above its node by less than the node above its neighbours: one that stays below the largest value,
+            # or rises by rounding only, needs no search
+            rise = g[1:-1] - np.minimum(g[:-2], g[2:])
+            brackets = (g[1:-1] > g[:-2]) & (g[1:-1] >= g[2:]) & (g[1:-1] + rise > np.max(g)) & (
+                rise > 16 * MACHINE_EPSILON * np.max(np.abs(g)))
             for i in np.flatnonzero(brackets) + 1:
                 t_, v_ = _golden(lambda s: sgn * f(s), float(ts[i - 1]), float(ts[i + 1]), rtol * max(tau, 1e-300))
                 if v_ > sgn * v_best:

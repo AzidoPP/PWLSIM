@@ -151,6 +151,49 @@ struct ExitValues {
     }
 };
 
+// the eigenvalues of the exact flow of a mode whose modes the motion from z0 contains (python: SlidingMode._modes)
+std::vector<std::complex<double>> excited_modes(const SlidingMode& mode, const std::vector<double>& z0) {
+    using C = std::complex<double>;
+    const int32_t N = mode.N;
+    Matrix Mt(N, N, 0.0), VR, VL;
+    for (int32_t i = 0; i < N; ++i)
+        for (int32_t j = 0; j < N; ++j) Mt(i, j) = mode.MS(j, i);
+    std::vector<C> values, left_values;
+    if (!BlasLapack::instance().eig(mode.MS, values, VR) || !BlasLapack::instance().eig(Mt, left_values, VL)) {
+        BlasLapack::instance().eigvals(mode.MS, values);
+        return values;
+    }
+    // column j of the eigenvectors in LAPACK's real form
+    auto column = [N](const std::vector<C>& w, const Matrix& V, int32_t j) {
+        std::vector<C> v(static_cast<size_t>(N));
+        const bool second = w[static_cast<size_t>(j)].imag() < 0.0;
+        const bool pair = w[static_cast<size_t>(j)].imag() != 0.0;
+        const int32_t re = second ? j - 1 : j;
+        for (int32_t i = 0; i < N; ++i)
+            v[static_cast<size_t>(i)] = pair ? C(V(i, re), second ? -V(i, re + 1) : V(i, re + 1)) : C(V(i, j), 0.0);
+        return v;
+    };
+    std::vector<C> out;
+    for (int32_t j = 0; j < N; ++j) {
+        // the left eigenvector of the eigenvalue: of the transposed matrix, conjugated
+        int32_t l = 0;
+        for (int32_t q = 1; q < N; ++q)
+            if (std::abs(left_values[static_cast<size_t>(q)] - values[static_cast<size_t>(j)]) <
+                std::abs(left_values[static_cast<size_t>(l)] - values[static_cast<size_t>(j)]))
+                l = q;
+        const std::vector<C> v = column(values, VR, j), w = column(left_values, VL, l);
+        C onto = 0.0, norm = 0.0;
+        double size = 0.0;
+        for (size_t i = 0; i < v.size(); ++i) {
+            onto += w[i] * z0[i];
+            norm += w[i] * v[i];
+            size = std::max(size, std::abs(v[i]) / std::max(mode.scale[i], std::abs(z0[i])));
+        }
+        if (!(size * std::abs(onto) / std::abs(norm) <= SLIDING_EXCITED)) out.push_back(values[static_cast<size_t>(j)]);
+    }
+    return out;
+}
+
 // `most`, or 1 / parts of the period of the fastest oscillation of the modes that has not decayed at t
 double longest_interval(const std::vector<std::complex<double>>& modes, double t, double most, int32_t parts) {
     double fast = 0.0;
@@ -182,9 +225,9 @@ struct LinearExit {
     const std::vector<int32_t>& arms;
     const std::function<void(int32_t)>& armed;
     double tau_max;
+    std::vector<std::complex<double>> modes;       // of the motion searched
     double width = SLIDING_ROOT_RTOL * tau_max;
     Matrix slopes = matmul(rows, MS);
-    std::vector<std::complex<double>> modes{};
     std::map<double, Matrix> tables{};
 
     struct Point {
@@ -305,7 +348,6 @@ struct LinearExit {
     }
     bool run(const std::vector<double>& z0, Found& end) {
         if (tau_max <= 0.0) return false;
-        BlasLapack::instance().eigvals(MS, modes);
         double h = longest(0.0), t = 0.0;
         Point a = read(z0);
         for (const double length : opening_intervals(modes, h)) {
@@ -327,7 +369,8 @@ struct LinearExit {
 
 }  // namespace
 
-std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const std::vector<double>& times) {
+std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const std::vector<double>& z0,
+                                   const std::vector<double>& times) {
     std::vector<double> edges{0.0};
     if (!(tau > 0.0)) return edges;
     if (!mode.affine) {
@@ -338,8 +381,7 @@ std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const st
         edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
         return edges;
     }
-    std::vector<std::complex<double>> modes;
-    BlasLapack::instance().eigvals(mode.MS, modes);
+    const std::vector<std::complex<double>> modes = excited_modes(mode, z0);
     const double least = tau / SLIDING_PANEL_LIMIT, most = tau / SLIDING_PANELS;
     double h = std::max(longest_interval(modes, 0.0, most, 2), least);
     for (const double length : opening_intervals(modes, h)) edges.push_back(edges.back() + length);
@@ -842,7 +884,7 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
                 arm_of[static_cast<size_t>(j)] = 2 * k + arms[static_cast<size_t>(r)];
         }
         const std::function<void(int32_t)> handed_over = [&](int32_t j) { seg.armed[static_cast<size_t>(j - 2 * k)] = 1; };
-        LinearExit search{MS, rows, offsets, live, arm_of, handed_over, tau_max};
+        LinearExit search{MS, rows, offsets, live, arm_of, handed_over, tau_max, excited_modes(*this, z0)};
         LinearExit::Found end;
         if (search.run(z0, end)) {
             seg.tau = end.t;

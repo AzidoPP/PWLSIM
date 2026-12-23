@@ -42,7 +42,7 @@ exactly where 0 < lam_i < 1 and d keeps its sign.  They are read at SLIDING_STEP
 step.  For the part of a step beyond the exit the field continues with lam_i held SLIDING_SHARE_MARGIN outside [0, 1]."""
 import math
 import numpy as np
-from scipy.linalg import expm
+from scipy.linalg import eig, expm
 
 from .errors import ChatteringError
 
@@ -50,6 +50,7 @@ SLIDING_RTOL = 1e-12        # relative tolerance of the numerically integrated (
 SLIDING_SAMPLES = 64        # least number of points of an affine segment at which its exit functions are read
 SLIDING_PERIOD_SAMPLES = 16 # ... and per period of the fastest oscillation of its flow
 SLIDING_DECAYED = 36.0      # time constants after which a mode of the flow has decayed to rounding
+SLIDING_EXCITED = 1e-12     # a mode that moves no state by this fraction of its size is not in the motion
 SLIDING_PANELS = 32         # least number of panels of a segment on each of which its outputs are one polynomial (record)
 SLIDING_PANEL_LIMIT = 20000 # ... and the largest number
 SLIDING_STEP_SAMPLES = 8    # ... and per integration step of a numerically integrated segment
@@ -327,6 +328,14 @@ class SlidingMode(object):
         armed[waiting] = live[arms[waiting]]
         return armed[2 * self.k:]
 
+    def _modes(self, z0):
+        """the eigenvalues of the exact flow whose modes the motion from z0 contains"""
+        values, left, right = eig(self.MS, left=True, right=True)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            share = np.abs(left.conj().T @ z0) / np.abs(np.sum(left.conj() * right, axis=0))
+            amplitude = np.max(np.abs(right) / np.maximum(self.scale, np.abs(z0))[:, None], axis=0) * share
+        return values[~(amplitude <= SLIDING_EXCITED)]
+
     @staticmethod
     def _longest(modes, t, most, parts):
         """`most`, or 1 / parts of the period of the fastest oscillation of the modes that has not decayed at t"""
@@ -336,17 +345,17 @@ class SlidingMode(object):
     @staticmethod
     def _opening(modes, h):
         """the lengths of the intervals up to h that end at its dyadic points, from below the fastest time constant on"""
-        depth = max(0, min(50, math.ceil(math.log2(max(8.0 * h * float(np.max(np.abs(modes))), 1.0)))))
+        depth = max(0, min(50, math.ceil(math.log2(max(8.0 * h * float(np.max(np.abs(modes), initial=0.0)), 1.0)))))
         return [h * 2.0 ** -depth] + [h * 2.0 ** -j for j in range(depth, 0, -1)]
 
-    def panels(self, tau, flow):
-        """the edges of panels of [0, tau] on each of which the flow is one smooth piece: at the dyadic points of the first
+    def panels(self, tau, z0, flow):
+        """the edges of panels of [0, tau] on each of which the flow from z0 is one smooth piece: at the dyadic points of the first
         panel and half a period of the fastest oscillation alive wide (exact flow), or at the integration steps"""
         if tau <= 0.0:
             return np.zeros(1)
         if not self.affine:
             return np.union1d(np.linspace(0.0, tau, SLIDING_PANELS + 1), np.clip(flow.times, 0.0, tau))
-        modes = np.linalg.eigvals(self.MS)
+        modes = self._modes(z0)
         least = tau / SLIDING_PANEL_LIMIT
         h = max(self._longest(modes, 0.0, tau / SLIDING_PANELS, 2), least)
         edges = [0.0] + list(np.cumsum(self._opening(modes, h)))
@@ -377,7 +386,7 @@ class SlidingMode(object):
         slopes = rows @ MS
         ends = arms < 0
         width = SLIDING_ROOT_RTOL * tau_max
-        modes = np.linalg.eigvals(MS)
+        modes = self._modes(z0)
         tables = {}
 
         def table(length):
