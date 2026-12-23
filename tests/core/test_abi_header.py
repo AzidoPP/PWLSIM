@@ -1,9 +1,10 @@
 """The C interface of the core, cpp/include/pwlsim/c_api.h read as text, against its ctypes declarations.
 
 Compared: every exported function (argument count and types, return type), every struct (fields, their order, types
-and array lengths) and every status number (the exception class the backend raises for it).  The declarations are
-collected by running the binding code of pwlsim._core, and of tests/support/core_kernels.py for the kernels only tests
-call, on an object that records what is set; the library is not loaded.  Every difference is printed."""
+and array lengths) and every status number (its name and value in pwlsim._core.Status, and the exception class the
+backend raises for it).  The declarations are collected by running the binding code of pwlsim._core, and of
+tests/support/core_kernels.py for the kernels only tests call, on an object that records what is set; the library is not
+loaded.  Every difference is printed."""
 from __future__ import annotations
 
 import ctypes
@@ -161,12 +162,20 @@ def compare_status(status):
     return out
 
 
+def compare_status_names(status):
+    """the names and values of the header against pwlsim._core.Status, aliases included"""
+    ours = {name: int(member) for name, member in _core.Status.__members__.items()}
+    return ['status %s: %s in the header, %s in _core.Status' % (name, status.get(name), ours.get(name))
+            for name in sorted(set(status) | set(ours)) if status.get(name) != ours.get(name)]
+
+
 def test_header():
     structs = {name: t for name, t in vars(_core).items()
                if isinstance(t, type) and issubclass(t, ctypes.Structure) and t is not ctypes.Structure}
     functions, fields, status = parse_header(HEADER.read_text(encoding='utf-8'), structs)
     declared = bound()
-    differences = compare_functions(functions, declared) + compare_structs(fields, structs) + compare_status(status)
+    differences = (compare_functions(functions, declared) + compare_structs(fields, structs) + compare_status(status)
+                   + compare_status_names(status))
     for line in differences:
         print('DIFFERS ' + line)
     assert not differences, '%d differences between c_api.h and the ctypes declarations' % len(differences)
@@ -197,6 +206,11 @@ def test_differences_are_seen():
         got = differences(text.replace(old, new))
         assert got and any(line.startswith(named) for line in got), (new, got)
     assert any('ERR_INPUT' in line for line in compare_status(dict(OK=0, ERR_INPUT=4)))
+    exact = {name: int(member) for name, member in _core.Status.__members__.items()}
+    assert compare_status_names(exact) == []
+    for changed in (dict(exact, ERR_INPUT=4), dict(exact, ERR_NEW=12),
+                    {k: v for k, v in exact.items() if k != 'ERR_INPUT'}):
+        assert len(compare_status_names(changed)) == 1, changed
     print('PASS changed arguments, return types, fields, array lengths and status numbers are named')
 
 

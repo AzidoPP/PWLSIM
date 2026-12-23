@@ -9,7 +9,8 @@ import os
 import numpy as np
 
 from ._core import (
-    PwlNetDesc, PwlRunOptions, PwlRunStart, PwlRunOutput, PwlPeriodicOptions, c_dptr, c_i32p, c_i64p, c_u8p, c_voidp,
+    PwlNetDesc, PwlRunOptions, PwlRunStart, PwlRunOutput, PwlPeriodicOptions, Status,
+    c_dptr, c_i32p, c_i64p, c_u8p, c_voidp,
     _dll_path, _find_openblas_dll, get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend,
 )
 from .constants import INF
@@ -27,7 +28,7 @@ def _upload_generators(lib, handle, grp):
     """pwl_engine_set_generators from a waveforms.SourceGroup (None: no generators)"""
     if grp is None or not grp.entries:
         rc = lib.pwl_engine_set_generators(handle, 0, *([None] * 18))
-        if rc != 0:
+        if rc != Status.OK:
             _raise_cpp_error(lib, handle, rc)
         return
     off, dim, mode, td, P, f, held, act = [], [], [], [], [], [], [], []
@@ -59,7 +60,7 @@ def _upload_generators(lib, handle, grp):
             I(koff), D(kt if kt else [0.0]), I(kj if kj else [0]), D(vecs if vecs else [0.0]), D(before)]
     ptrs = [a.ctypes.data_as(c_dptr if a.dtype == np.float64 else c_i32p) for a in arrs]
     rc = lib.pwl_engine_set_generators(handle, len(grp.entries), *ptrs)
-    if rc != 0:
+    if rc != Status.OK:
         _raise_cpp_error(lib, handle, rc)
 
 
@@ -69,7 +70,7 @@ def push_core_tunables(lib):
     from . import constants as _k
     vals = np.array([float(getattr(_k, name)) for name in _k.CORE_TUNABLES], dtype=np.float64)
     rc = lib.pwl_set_tunables(vals.ctypes.data_as(c_dptr), int(vals.size))
-    if rc != 0:
+    if rc != Status.OK:
         raise ValueError('pwlsim: module settings not accepted by the C++ core (finite, >= 0 required): %s'
                          % dict(zip(_k.CORE_TUNABLES, vals.tolist())))
 
@@ -80,7 +81,7 @@ def core_tunables():
     lib = get_lib()
     out = np.zeros(len(_k.CORE_TUNABLES))
     rc = lib.pwl_get_tunables(out.ctypes.data_as(c_dptr), int(out.size))
-    if rc != 0:
+    if rc != Status.OK:
         raise RuntimeError('pwl_get_tunables failed')
     return dict(zip(_k.CORE_TUNABLES, out.tolist()))
 
@@ -125,12 +126,12 @@ def _set_conservation_graph(lib, handle, net):
         len(caps), i32(col(caps, 0)), i32(col(caps, 1)), i32(col(caps, 2)), f64(col(caps, 3)),
         len(fe), i32(col(fe, 0)), i32(col(fe, 1)), i32(col(fe, 2)), i32(col(fe, 3)), i32(ofs), i32(lx), f64(lc),
         ctypes.c_char_p(names_b))
-    if rc != 0:
+    if rc != Status.OK:
         raise RuntimeError('pwl_engine_set_conservation_graph failed (%d)' % rc)
     regs = g['registers']
     rc = lib.pwl_engine_set_held_registers(handle, len(regs), i32([x for _, x in regs]),
                                            ctypes.c_char_p(_pack_zstrings([lab for lab, _ in regs])))
-    if rc != 0:
+    if rc != Status.OK:
         raise RuntimeError('pwl_engine_set_held_registers failed (%d)' % rc)
 
 
@@ -147,7 +148,7 @@ def _set_mode_blocks(lib, handle, net):
     rc = lib.pwl_engine_set_mode_blocks(handle, len(net.seg), ints.ctypes.data_as(c_i32p) if ints.size else c_i32p(),
                                         reals.ctypes.data_as(c_dptr) if reals.size else c_dptr(),
                                         ctypes.c_char_p(names))
-    if rc != 0:
+    if rc != Status.OK:
         _raise_cpp_error(lib, handle, rc)
 
 
@@ -447,11 +448,11 @@ def _raise_cpp_error(lib, eng, rc: int) -> None:
     msg = data.get('message') or lib.pwl_engine_last_error(eng).decode('utf-8', errors='replace')
     status = int(data.get('status', rc))
 
-    if status == 2:
+    if status == Status.ERR_SINGULAR:
         raise SingularConfigError(msg)
-    if status == 3:
+    if status == Status.ERR_CHATTERING:
         raise ChatteringError(msg)
-    if status == 4:
+    if status == Status.ERR_EV_DENSITY:
         err = EventDensityError(msg)
         top = [((str(t[0]), str(t[1])), int(t[2])) for t in data.get('top', ())]
         err.record_counts(int(data.get('ev_count', 0)),
@@ -459,9 +460,9 @@ def _raise_cpp_error(lib, eng, rc: int) -> None:
                           int(data.get('ev_limit', 0)),
                           top)
         raise err
-    if status == 5:
+    if status == Status.ERR_INPUT:
         raise InputError(msg)
-    if status == 6:
+    if status == Status.ERR_CONVERGE:
         unstable = data.get('unstable')
         if unstable is not None:
             from .errors import UnstableOrbitError
@@ -480,19 +481,19 @@ def _raise_cpp_error(lib, eng, rc: int) -> None:
         if retry_err:
             err.n_init_retry_error = str(retry_err)
         raise err
-    if status == 7:
+    if status == Status.ERR_STRUCTURE:
         structs = _decode_structures(data.get('structures', ()))
         err = StructureError(msg, structs, data.get('cycle'))
         err.subharmonic = data.get('subharmonic')
         raise err
-    if status == 8:
+    if status == Status.ERR_SYMMETRY:
         raise SymmetryError(msg)
-    if status == 11:
+    if status == Status.ERR_NONUNIQUE:
         from .errors import NonUniqueConfigError
         key = data.get('key')
         raise NonUniqueConfigError(msg, data.get('diodes', ()), tuple(int(v) for v in key) if key else None,
                                    data.get('idx', ()))
-    if status == 9:
+    if status == Status.ERR_CONSIST:
         key = data.get('key')
         raise ConsistencyError(msg,
                                data.get('diodes', ()),
@@ -537,7 +538,7 @@ def _make_cpp_result_cls():
             taus = np.array([float(tau)], dtype=np.float64)
             rc = res._lib.pwl_result_piece_states(res._handle, self._index, 1, taus.ctypes.data_as(c_dptr),
                                                   out.ctypes.data_as(c_dptr))
-            if rc != 0:
+            if rc != Status.OK:
                 res._raise_res(rc)
             return out
 
@@ -576,7 +577,7 @@ def _make_cpp_result_cls():
                 handle, ctypes.byref(t0), ctypes.byref(t1), ctypes.byref(sp), ctypes.byref(T),
                 ctypes.byref(np_c), ctypes.byref(nsm_c), ctypes.byref(nev_c), ctypes.byref(nsr_c),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 raise PWLError(lib.pwl_result_last_error(handle).decode('utf-8', errors='replace'))
 
             self.t0 = float(t0.value)
@@ -608,7 +609,7 @@ def _make_cpp_result_cls():
                 k1_arr.ctypes.data_as(c_i32p) if klen else c_i32p(),
                 gv0_arr.ctypes.data_as(c_i32p) if ngates else c_i32p(),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 raise PWLError(lib.pwl_result_last_error(handle).decode('utf-8', errors='replace'))
 
             self.x0 = x0_arr
@@ -652,7 +653,7 @@ def _make_cpp_result_cls():
             ca, c0 = self._coef_arr(expr)
             val = ctypes.c_double()
             rc = fn(self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0, ctypes.byref(val))
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return float(val.value)
 
@@ -681,7 +682,7 @@ def _make_cpp_result_cls():
                 cb.ctypes.data_as(c_dptr) if cb.size else c_dptr(), b0,
                 ctypes.byref(val),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return float(val.value)
 
@@ -690,7 +691,7 @@ def _make_cpp_result_cls():
                 raise KeyError(name)
             val = ctypes.c_double()
             rc = self._lib.pwl_result_energy_element(self._handle, name.encode('utf-8'), ctypes.byref(val))
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return float(val.value)
 
@@ -699,7 +700,7 @@ def _make_cpp_result_cls():
                 raise KeyError(name)
             val = ctypes.c_double()
             rc = self._lib.pwl_result_power_element(self._handle, name.encode('utf-8'), ctypes.byref(val))
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return float(val.value)
 
@@ -713,7 +714,7 @@ def _make_cpp_result_cls():
             rc = self._lib.pwl_result_stored_energy(
                 self._handle, zptr, 1 if which == 'end' else 0, ctypes.byref(val),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return float(val.value)
 
@@ -723,14 +724,14 @@ def _make_cpp_result_cls():
                 return {}
             arr = np.empty(nl, dtype=np.float64)
             rc = self._lib.pwl_result_losses(self._handle, arr.ctypes.data_as(c_dptr))
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return dict(zip(self._loss_names, arr.tolist()))
 
         def balance(self):
             b9 = np.empty(9, dtype=np.float64)
             rc = self._lib.pwl_result_balance(self._handle, b9.ctypes.data_as(c_dptr))
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return dict(
                 P_in=float(b9[0]),
@@ -748,7 +749,7 @@ def _make_cpp_result_cls():
             ca, c0 = self._coef_arr(expr)
             wlen = ctypes.c_int32()
             rc = self._lib.pwl_result_wave_len(self._handle, 1 if events else 0, ctypes.byref(wlen))
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             npts = int(wlen.value)
             if npts == 0:
@@ -761,7 +762,7 @@ def _make_cpp_result_cls():
                 1 if events else 0,
                 t_out.ctypes.data_as(c_dptr), y_out.ctypes.data_as(c_dptr), ctypes.byref(olen),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             k = int(olen.value)
             return t_out[:k], y_out[:k]
@@ -770,7 +771,7 @@ def _make_cpp_result_cls():
             ca, c0 = self._coef_arr(expr)
             wlen = ctypes.c_int32()
             rc = self._lib.pwl_result_wave_len(self._handle, 0, ctypes.byref(wlen))
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             npts = int(wlen.value)
             if npts == 0:
@@ -782,7 +783,7 @@ def _make_cpp_result_cls():
                 self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0,
                 t_out.ctypes.data_as(c_dptr), y_out.ctypes.data_as(c_dptr), ctypes.byref(olen),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             k = int(olen.value)
             return t_out[:k], y_out[:k]
@@ -798,7 +799,7 @@ def _make_cpp_result_cls():
                 self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0, float(tq),
                 ctypes.byref(val),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return float(val.value)
 
@@ -814,7 +815,7 @@ def _make_cpp_result_cls():
                 ctypes.byref(hmn), ctypes.byref(tmn),
                 ctypes.byref(hmx), ctypes.byref(tmx),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return {
                 'min': float(mn.value),
@@ -826,7 +827,7 @@ def _make_cpp_result_cls():
         def peak_work(self):
             buf = (ctypes.c_int64 * 2)()
             rc = self._lib.pwl_result_peak_work(self._handle, buf)
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return {'roots': int(buf[0]), 'states': int(buf[1])}
 
@@ -845,7 +846,7 @@ def _make_cpp_result_cls():
                 ctypes.byref(heb), ctypes.byref(eb),
                 ctypes.byref(fsc), ctypes.byref(hpars), ctypes.byref(prs),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             out = fbuf[:, 0] + 1j * fbuf[:, 1]
             if not info:
@@ -869,7 +870,7 @@ def _make_cpp_result_cls():
                 ctypes.byref(ain), ctypes.byref(idi), ctypes.byref(hit), ctypes.byref(ait),
                 ctypes.byref(arq), ctypes.byref(rdi),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             dnames = [e.name for e in self.observations.diodes]
             return dict(
@@ -892,7 +893,7 @@ def _make_cpp_result_cls():
                 self._handle, name.encode('utf-8'),
                 on4.ctypes.data_as(c_dptr), off4.ctypes.data_as(c_dptr),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return {
                 'on': dict(t=float(on4[0]), int_i=float(on4[1]), int_i2=float(on4[2]), int_vi=float(on4[3])),
@@ -917,7 +918,7 @@ def _make_cpp_result_cls():
             no, ne = self.observations.output_count, len(self.el_names)
             I1, I2, vi = np.empty(no), np.empty(no), np.empty(ne)
             rc = self._lib.pwl_result_totals(self._handle, *(a.ctypes.data_as(c_dptr) for a in (I1, I2, vi)))
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             return I1, I2, dict(zip(self.el_names, vi.tolist()))
 
@@ -954,7 +955,7 @@ def _make_cpp_result_cls():
                 dvdt.ctypes.data_as(c_dptr) if ns else c_dptr(),
                 ctypes.byref(evj),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 self._raise_res(rc)
             parsed = json.loads(evj.value.decode('utf-8'))
             ev_list = []
@@ -1003,7 +1004,7 @@ def _make_cpp_result_cls():
             durations = np.empty(npieces, dtype=np.float64)
             if npieces > 0:
                 rc = self._lib.pwl_result_precise_durations(self._handle, durations.ctypes.data_as(c_dptr))
-                if rc != 0:
+                if rc != Status.OK:
                     self._raise_res(rc)
                 rc = self._lib.pwl_result_pieces_meta(
                     self._handle,
@@ -1013,11 +1014,11 @@ def _make_cpp_result_cls():
                     zas.ctypes.data_as(c_dptr),
                     zbs.ctypes.data_as(c_dptr),
                 )
-                if rc != 0:
+                if rc != Status.OK:
                     self._raise_res(rc)
                 if klen > 0:
                     rc = self._lib.pwl_result_piece_keys(self._handle, keys_flat.ctypes.data_as(c_i32p))
-                    if rc != 0:
+                    if rc != Status.OK:
                         self._raise_res(rc)
 
             cache = self._py_cache
@@ -1075,7 +1076,7 @@ def _make_cpp_result_cls():
                     # the pair start state (hi, lo) of the piece
                     start = np.empty((2, N), dtype=np.float64)
                     rc = self._lib.pwl_result_precise_start(self._handle, i, start.ctypes.data_as(c_dptr))
-                    if rc != 0:
+                    if rc != Status.OK:
                         self._raise_res(rc)
                     pieces[-1]._precise_start = start
                 if cls is _CppSlidingPiece:
@@ -1099,14 +1100,14 @@ def _make_cpp_result_cls():
                     self._handle, s_aid.ctypes.data_as(c_i32p), s_ip.ctypes.data_as(c_i32p),
                     s_cnt.ctypes.data_as(c_i32p),
                 )
-                if rc != 0:
+                if rc != Status.OK:
                     self._raise_res(rc)
                 t_all = np.empty(nrows, dtype=np.float64)
                 Z_all = np.empty((nrows, N), dtype=np.float64)
                 rc = self._lib.pwl_result_sample_grid(
                     self._handle, t_all.ctypes.data_as(c_dptr), Z_all.ctypes.data_as(c_dptr),
                 )
-                if rc != 0:
+                if rc != Status.OK:
                     self._raise_res(rc)
                 off = 0
                 for j in range(nsamp):
@@ -1270,7 +1271,7 @@ class CppEngine:
                 rc = lib.pwl_engine_set_discrete(new_h, ints.ctypes.data_as(c_i32p), int(ints.size),
                                                  reals.ctypes.data_as(c_dptr) if reals.size else c_dptr(),
                                                  int(reals.size))
-                if rc != 0:
+                if rc != Status.OK:
                     _raise_cpp_error(lib, new_h, rc)
             if hasattr(lib, 'pwl_engine_set_active_elements'):
                 # active elements: the instantaneous solver checks non-uniqueness (same flag as the Python path)
@@ -1297,7 +1298,7 @@ class CppEngine:
             rc = lib.pwl_engine_set_sources(
                 self.handle, u_vec.ctypes.data_as(c_dptr) if u_vec.size else c_dptr(), int(u_vec.size),
             )
-            if rc != 0:
+            if rc != Status.OK:
                 _raise_cpp_error(lib, self.handle, rc)
             self._u_bytes = u_b
 
@@ -1336,7 +1337,7 @@ class CppEngine:
                 rc = lib.pwl_engine_set_triggers(
                     self.handle, 0, c_dptr(), c_dptr(), c_i32p(), c_i32p(), c_i32p(), c_dptr(), b'\x00',
                 )
-            if rc != 0:
+            if rc != Status.OK:
                 _raise_cpp_error(lib, self.handle, rc)
             self._trig_sig = trig_sig
 
@@ -1346,7 +1347,7 @@ class CppEngine:
             rc = lib.pwl_engine_update_cache_options(
                 self.handle, *co,
             )
-            if rc != 0:
+            if rc != Status.OK:
                 _raise_cpp_error(lib, self.handle, rc)
             self._cache_opts_sig = co
 
@@ -1355,7 +1356,7 @@ class CppEngine:
         if ro_t != self._run_opts_sig:
             ro = PwlRunOptions(*ro_t)
             rc = lib.pwl_engine_set_run_options(self.handle, ctypes.byref(ro))
-            if rc != 0:
+            if rc != Status.OK:
                 _raise_cpp_error(lib, self.handle, rc)
             self._run_opts_sig = ro_t
 
@@ -1382,7 +1383,7 @@ class CppEngine:
                 ev.ctypes.data_as(c_i32p) if ne else c_i32p(),
                 ne,
             )
-            if rc != 0:
+            if rc != Status.OK:
                 _raise_cpp_error(lib, self.handle, rc)
             self._timing_sig = t_sig
 
@@ -1420,9 +1421,9 @@ class CppEngine:
                     gi.ctypes.data_as(c_i32p) if gi.size else c_i32p(),
                 )
                 flip = np.ascontiguousarray(sym.get('d_flip', np.zeros(0)), dtype=np.int32)
-                if rc == 0 and flip.any():
+                if rc == Status.OK and flip.any():
                     rc = lib.pwl_engine_set_symmetry_flips(self.handle, flip.ctypes.data_as(c_i32p))
-            if rc != 0:
+            if rc != Status.OK:
                 _raise_cpp_error(lib, self.handle, rc)
             self._sym_sig = s_sig
 
@@ -1433,7 +1434,7 @@ class CppEngine:
         i9 = np.zeros(9, dtype=np.int64)
         f5 = np.zeros(5, dtype=np.float64)
         if not self.handle or self.lib.pwl_engine_get_stats(
-                self.handle, i9.ctypes.data_as(c_i64p), f5.ctypes.data_as(c_dptr)) != 0:
+                self.handle, i9.ctypes.data_as(c_i64p), f5.ctypes.data_as(c_dptr)) != Status.OK:
             return None
         return i9, f5
 
@@ -1496,7 +1497,7 @@ class CppEngine:
             ctypes.byref(hmx),
             ctypes.byref(hviq),
         )
-        if rc == 0:
+        if rc == Status.OK:
             if hmx.value:
                 sim.scales.maximum = mx
                 # the signal scale is the running maximum of the block states (as the core computes it)
@@ -1510,13 +1511,13 @@ class CppEngine:
     def trim_cache(self):
         if self.handle:
             rc = self.lib.pwl_engine_trim_cache(self.handle)
-            if rc != 0:
+            if rc != Status.OK:
                 _raise_cpp_error(self.lib, self.handle, rc)
 
     def clear_cache(self):
         if self.handle:
             rc = self.lib.pwl_engine_clear_cache(self.handle)
-            if rc != 0:
+            if rc != Status.OK:
                 _raise_cpp_error(self.lib, self.handle, rc)
 
     def clear_symmetry(self):
@@ -1533,7 +1534,7 @@ class CppEngine:
         if not self.handle:
             return {}
         jp = ctypes.c_char_p()
-        if self.lib.pwl_engine_cache_stats_json(self.handle, ctypes.byref(jp)) == 0 and jp.value:
+        if self.lib.pwl_engine_cache_stats_json(self.handle, ctypes.byref(jp)) == Status.OK and jp.value:
             return json.loads(jp.value.decode('utf-8'))
         return {}
 
@@ -1565,7 +1566,7 @@ class CppEngine:
         out = PwlRunOutput(*map(_pointer, (*states, *keys, *gates, Jz)))
         rc = call(self.handle, ctypes.byref(start), float(t0), float(t1), *args, ctypes.byref(out))
         self.sync_stats(sim)
-        if rc != 0:
+        if rc != Status.OK:
             _raise_cpp_error(self.lib, self.handle, rc)
         meta = json.loads(out.meta_json)
         gv_end, gv_next = gates.astype(np.int8)
@@ -1628,7 +1629,7 @@ class CppEngine:
             self.handle, xp, int(nper), ctypes.byref(err), ctypes.byref(worst),
         )
         self.sync_stats(sim)
-        if rc != 0:
+        if rc != Status.OK:
             _raise_cpp_error(self.lib, self.handle, rc)
         return float(err.value), (worst.value.decode('utf-8') if worst.value else '')
 
@@ -1769,7 +1770,7 @@ class CppEngine:
             ctypes.byref(info_json),
         )
         self.sync_stats(sim)
-        if rc != 0:
+        if rc != Status.OK:
             _raise_cpp_error(self.lib, self.handle, rc)
 
         info = json.loads(info_json.value.decode('utf-8')) if info_json.value else {}
@@ -1833,7 +1834,7 @@ class CppEngine:
             ctypes.byref(Tp_out), ctypes.byref(info_json),
         )
         self.sync_stats(sim)
-        if rc != 0:
+        if rc != Status.OK:
             _raise_cpp_error(self.lib, self.handle, rc)
 
         info = json.loads(info_json.value.decode('utf-8')) if info_json.value else {}

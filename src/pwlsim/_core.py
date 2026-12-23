@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import enum
 import glob
 import os
 import threading
@@ -16,6 +17,22 @@ c_i32p = ctypes.POINTER(ctypes.c_int32)
 c_i64p = ctypes.POINTER(ctypes.c_int64)
 c_u8p = ctypes.POINTER(ctypes.c_uint8)
 c_voidp = ctypes.c_void_p
+
+
+class Status(enum.IntEnum):
+    """what a call of the core returns: PWL_STATUS_<name> of cpp/include/pwlsim/c_api.h"""
+    OK = 0
+    ERR_PWL = 1
+    ERR_SINGULAR = 2
+    ERR_CHATTERING = 3
+    ERR_EV_DENSITY = 4
+    ERR_INPUT = 5
+    ERR_CONVERGE = 6
+    ERR_STRUCTURE = 7
+    ERR_SYMMETRY = 8
+    ERR_CONSIST = 9
+    ERR_INTERNAL = 10
+    ERR_NONUNIQUE = 11
 
 
 class PwlNetDesc(ctypes.Structure):
@@ -334,7 +351,7 @@ def get_lib():
         _bind_signatures(lib)
         blas_path = _find_openblas_dll()
         rc = lib.pwl_init_blas(blas_path.encode('utf-8'))
-        if rc != 0:
+        if rc != Status.OK:
             msg = lib.pwl_last_error_message().decode('utf-8', errors='replace')
             raise RuntimeError(f'pwl_init_blas failed ({rc}): {msg}')
         _LIB = lib
