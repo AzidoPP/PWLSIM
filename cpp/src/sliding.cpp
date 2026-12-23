@@ -86,6 +86,27 @@ bool small_inverse(const Matrix& G, Matrix& Gi) {
     return true;
 }
 
+// determinant of a small matrix (Gaussian elimination, partial pivoting)
+double small_det(Matrix A) {
+    double det = 1.0;
+    for (int32_t c = 0; c < A.rows; ++c) {
+        int32_t p = c;
+        for (int32_t r = c + 1; r < A.rows; ++r)
+            if (std::abs(A(r, c)) > std::abs(A(p, c))) p = r;
+        if (A(p, c) == 0.0) return 0.0;
+        if (p != c) {
+            for (int32_t j = c; j < A.cols; ++j) std::swap(A(p, j), A(c, j));
+            det = -det;
+        }
+        det *= A(c, c);
+        for (int32_t r = c + 1; r < A.rows; ++r) {
+            const double f = A(r, c) / A(c, c);
+            for (int32_t j = c; j < A.cols; ++j) A(r, j) -= f * A(c, j);
+        }
+    }
+    return det;
+}
+
 double norm1(const Matrix& A) {
     double m = 0.0;
     for (int32_t j = 0; j < A.cols; ++j) {
@@ -96,17 +117,28 @@ double norm1(const Matrix& A) {
     return m;
 }
 
-// exit values: lam_i, then 1 - lam_i, then the exit functions E z + off
+// exit functions: k positive while lam_i > 0, k positive while lam_i < 1, then the guards' E z + off
 struct ExitValues {
     const SlidingMode* m;
     const Matrix* E;
     const std::vector<double>* off;
+    double d0;                       // the determinant of the shares at the entry (1 in the affine case)
+    ExitValues(const SlidingMode* m_, const Matrix* E_, const std::vector<double>* off_, const double* z0)
+        : m(m_), E(E_), off(off_), d0(1.0) {
+        std::vector<double> N_(m->k);
+        if (!m->affine) m->cramer(z0, N_.data(), d0);
+    }
     void eval(const double* z, std::vector<double>& out) const {
         const int32_t k = m->k;
         const int32_t ne = E ? E->rows : 0;
         out.assign(2 * k + ne, 0.0);
-        m->lam(z, out.data());
-        for (int32_t i = 0; i < k; ++i) out[k + i] = 1.0 - out[i];
+        double d = 1.0;
+        if (m->affine) m->lam(z, out.data());
+        else m->cramer(z, out.data(), d);
+        for (int32_t i = 0; i < k; ++i) {
+            out[k + i] = (d - out[i]) / d0;
+            out[i] /= d0;
+        }
         for (int32_t r = 0; r < ne; ++r) {
             const double* g = E->row(r);
             double v = 0.0;
@@ -128,6 +160,13 @@ void sliding_mix_weights(const double* lam, int32_t k, double* out) {
         }
         m *= 2;
     }
+}
+
+static Matrix sliding_inverse(const Matrix& G) {
+    Matrix Gi;
+    if (!small_inverse(G, Gi))
+        throw PwlException(PWL_ERR_CHATTERING, "sliding: C D singular, no unique equivalent control");
+    return Gi;
 }
 
 bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const std::vector<double>& z,
@@ -204,50 +243,66 @@ bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const s
     CM0 = matmul(C, M0);
     CdM.assign(k, Matrix());
     for (int32_t i = 0; i < k; ++i) CdM[i] = matmul(C, dM[i]);
-    if (affine) {
-        D = Matrix(N, k, 0.0);
-        for (int32_t i = 0; i < k; ++i)
-            for (int32_t r = 0; r < N; ++r) {
-                double acc = 0.0;
-                for (int32_t c = 0; c < N; ++c)
-                    if (cnst[c]) acc += dM[i](r, c) * z[c];
-                D(r, i) = acc;
-            }
-        const Matrix G = matmul(C, D);
-        for (int32_t i = 0; i < k; ++i) {
-            if (G(i, i) == 0.0) {
-                reason = "sliding: the two sides of a surface move it alike (c_i D_i = 0)";
-                return false;
-            }
-        }
-        Matrix Gi;
-        const bool ok = small_inverse(G, Gi);
-        if (k > 1 && (!ok || 1.0 / (norm1(G) * norm1(Gi)) <= SLIDING_GAIN_RCOND)) {
-            coupled = true;
-            std::ostringstream os;
-            os << "the switchings do not move the " << k << " surfaces independently (C D singular, reciprocal "
-               << "condition " << pyfmt::e(ok ? 1.0 / (norm1(G) * norm1(Gi)) : 0.0, 1)
-               << "): no unique equivalent control";
-            reason = os.str();
-            return false;
-        }
-        if (!ok) {
+    Matrix Dz(N, k, 0.0);
+    for (int32_t i = 0; i < k; ++i)
+        for (int32_t r = 0; r < N; ++r)
+            for (int32_t c = 0; c < N; ++c) Dz(r, i) += dM[i](r, c) * z[c];
+    const Matrix G = matmul(C, Dz);
+    // C D regular, judged after scaling every surface and every switching direction to a unit diagonal: the ratio of the
+    // surfaces' speeds (two converters of different time scale) is no coupling (python: SlidingMode._check_gain)
+    std::vector<double> own(k);
+    for (int32_t i = 0; i < k; ++i) {
+        own[i] = std::sqrt(std::abs(G(i, i)));
+        if (own[i] == 0.0) {
             reason = "sliding: the two sides of a surface move it alike (c_i D_i = 0)";
             return false;
         }
+    }
+    Matrix Gu = G, Gi;
+    for (int32_t i = 0; i < k; ++i)
+        for (int32_t j = 0; j < k; ++j) Gu(i, j) = G(i, j) / own[i] / own[j];
+    const bool ok = small_inverse(Gu, Gi);
+    const double rc = ok ? 1.0 / (norm1(Gu) * norm1(Gi)) : 0.0;
+    if (k > 1 && rc <= SLIDING_GAIN_RCOND) {
+        coupled = true;
+        std::ostringstream os;
+        os << "the switchings do not move the " << k << " surfaces independently (C D singular, reciprocal "
+           << "condition " << pyfmt::e(rc, 1)
+           << "): no unique equivalent control";
+        reason = os.str();
+        return false;
+    }
+    for (int32_t i = 0; i < k; ++i)
+        for (int32_t j = 0; j < k; ++j) Gi(i, j) = Gi(i, j) / own[i] / own[j];
+    if (affine) {
+        D = Dz;
+        onto = matmul(D, Gi);
         L = matmul(Gi, CM0);
         for (int32_t i = 0; i < k; ++i)
             for (int32_t c = 0; c < N; ++c) L(i, c) = -L(i, c);
         MS = matadd(M0, matmul(D, L));
+    } else {
+        // the shortest way onto the surfaces in the metric of the switching directions D_i z of all states of the
+        // scale: it moves what the switchings move, and stays regular where C D(z) vanishes along the segment
+        // (python: SlidingMode.onto)
+        Matrix Vt(k * N, N, 0.0);
+        for (int32_t i = 0; i < k; ++i)
+            for (int32_t c = 0; c < N; ++c)
+                for (int32_t r = 0; r < N; ++r)
+                    Vt(i * N + c, r) = dM[i](r, c) * std::max(scale[c], std::abs(z[c]));
+        Matrix CV(k, k * N, 0.0), G2(k, k, 0.0);
+        for (int32_t j = 0; j < k; ++j)
+            for (int32_t q = 0; q < k * N; ++q)
+                for (int32_t r = 0; r < N; ++r) CV(j, q) += C(j, r) * Vt(q, r);
+        for (int32_t i = 0; i < k; ++i)
+            for (int32_t j = 0; j < k; ++j)
+                for (int32_t q = 0; q < k * N; ++q) G2(i, j) += CV(i, q) * CV(j, q);
+        const Matrix W = matmul(sliding_inverse(G2), matmul(CV, Vt));
+        onto = Matrix(N, k, 0.0);
+        for (int32_t i = 0; i < k; ++i)
+            for (int32_t r = 0; r < N; ++r) onto(r, i) = W(i, r);
     }
     return true;
-}
-
-static Matrix sliding_inverse(const Matrix& G) {
-    Matrix Gi;
-    if (!small_inverse(G, Gi))
-        throw PwlException(PWL_ERR_CHATTERING, "sliding: C D singular, no unique equivalent control");
-    return Gi;
 }
 
 void SlidingMode::lam(const double* z, double* out) const {
@@ -291,18 +346,25 @@ void SlidingMode::weights(const double* z, double* out) const {
     sliding_mix_weights(l.data(), k, out);
 }
 
-void SlidingMode::field(const double* z, double* out) const {
-    if (affine) {
-        matvec(MS, z, out);
+void SlidingMode::cramer(const double* z, double* N_, double& d) const {
+    const Matrix G = matmul(C, directions(z));
+    for (int32_t i = 0; i < k; ++i) {
+        const double* r = CM0.row(i);
+        double acc = 0.0;
+        for (int32_t q = 0; q < N; ++q) acc += r[q] * z[q];
+        N_[i] = -acc;
+    }
+    if (k == 1) {
+        d = G(0, 0);
         return;
     }
-    std::vector<double> l(k), dz(N);
-    lam(z, l.data());
-    matvec(Ms[0], z, out);
+    const std::vector<double> h(N_, N_ + k);
     for (int32_t i = 0; i < k; ++i) {
-        matvec(dM[i], z, dz.data());
-        for (int32_t q = 0; q < N; ++q) out[q] += l[i] * dz[q];
+        Matrix column = G;
+        for (int32_t r = 0; r < k; ++r) column(r, i) = h[r];
+        N_[i] = small_det(column);
     }
+    d = small_det(G);
 }
 
 void SlidingMode::gains(const double* z, double* out) const {
@@ -330,31 +392,44 @@ bool SlidingMode::attractive(const double* z) const {
     return true;
 }
 
-void SlidingMode::jacobian(const double* z, Matrix& J) const {
-    if (affine) {
-        J = MS;
-        return;
-    }
+void SlidingMode::continued(const double* z, double d0, double* f, Matrix* J) const {
+    constexpr double m = SLIDING_SHARE_MARGIN;
     std::vector<double> l(k);
-    lam(z, l.data());
+    std::vector<bool> inside(k, false);
+    double d = 0.0;
+    cramer(z, l.data(), d);
+    d /= d0;
+    bool any = false;
+    for (int32_t i = 0; i < k; ++i) {
+        const double n = l[i] / d0;
+        if (n >= (1.0 + m) * d) {
+            l[i] = 1.0 + m;
+        } else if (n <= -m * d) {
+            l[i] = -m;
+        } else {                      // d > 0 here
+            l[i] = n / d;
+            inside[i] = any = true;
+        }
+    }
     const Matrix Dz = directions(z);
-    const Matrix G = matmul(C, Dz);
-    const Matrix Gi = sliding_inverse(G);
+    matvec(Ms[0], z, f);
+    for (int32_t q = 0; q < N; ++q)
+        for (int32_t i = 0; i < k; ++i) f[q] += Dz(q, i) * l[i];
+    if (!J) return;
+    *J = Ms[0];
+    for (int32_t i = 0; i < k; ++i)
+        for (int32_t r = 0; r < N; ++r)
+            for (int32_t c = 0; c < N; ++c) (*J)(r, c) += l[i] * dM[i](r, c);
+    if (!any) return;
     Matrix R = CM0;
     for (int32_t i = 0; i < k; ++i)
         for (int32_t r = 0; r < k; ++r)
             for (int32_t c = 0; c < N; ++c) R(r, c) += l[i] * CdM[i](r, c);
-    Matrix dl = matmul(Gi, R);
-    J = Ms[0];
-    for (int32_t i = 0; i < k; ++i)
-        for (int32_t r = 0; r < N; ++r)
-            for (int32_t c = 0; c < N; ++c) J(r, c) += l[i] * dM[i](r, c);
+    const Matrix dl = matmul(sliding_inverse(matmul(C, Dz)), R);
     for (int32_t r = 0; r < N; ++r)
-        for (int32_t c = 0; c < N; ++c) {
-            double acc = 0.0;
-            for (int32_t i = 0; i < k; ++i) acc += Dz(r, i) * dl(i, c);
-            J(r, c) -= acc;
-        }
+        for (int32_t c = 0; c < N; ++c)
+            for (int32_t i = 0; i < k; ++i)
+                if (inside[i]) (*J)(r, c) -= Dz(r, i) * dl(i, c);
 }
 
 Matrix SlidingMode::directions(const double* z) const {
@@ -368,8 +443,19 @@ Matrix SlidingMode::directions(const double* z) const {
     return Dz;
 }
 
+std::vector<double> SlidingMode::motion(const double* z, const double* z0) const {
+    std::vector<double> f(N), n0(k);
+    if (affine) {
+        matvec(MS, z, f.data());
+        return f;
+    }
+    double d0 = 0.0;
+    cramer(z0, n0.data(), d0);
+    continued(z, d0, f.data(), nullptr);
+    return f;
+}
+
 void SlidingMode::project(std::vector<double>& z) const {
-    const Matrix Dz = directions(z.data());
     std::vector<double> cz(k, 0.0);
     for (int32_t j = 0; j < k; ++j) {
         const double* c = C.row(j);
@@ -377,16 +463,20 @@ void SlidingMode::project(std::vector<double>& z) const {
         for (int32_t q = 0; q < N; ++q) acc += c[q] * z[q];
         cz[j] = acc;
     }
-    const Matrix G = matmul(C, Dz);
-    const Matrix Gi = sliding_inverse(G);
-    std::vector<double> s(k, 0.0);
-    for (int32_t i = 0; i < k; ++i)
-        for (int32_t j = 0; j < k; ++j) s[i] += Gi(i, j) * cz[j];
     for (int32_t q = 0; q < N; ++q) {
         double acc = 0.0;
-        for (int32_t i = 0; i < k; ++i) acc += Dz(q, i) * s[i];
+        for (int32_t i = 0; i < k; ++i) acc += onto(q, i) * cz[i];
         z[q] -= acc;
     }
+}
+
+bool SlidingMode::grip_lost(const double* z, const double* z0) const {
+    if (affine) return false;
+    std::vector<double> n_(static_cast<size_t>(k));
+    double d = 0.0, d0 = 0.0;
+    cramer(z, n_.data(), d);
+    cramer(z0, n_.data(), d0);
+    return std::abs(d) <= SLIDING_GRIP * std::abs(d0);
 }
 
 Matrix SlidingMode::saltation(const std::vector<double>& z) const {
@@ -400,17 +490,43 @@ Matrix SlidingMode::saltation(const std::vector<double>& z) const {
 }
 
 SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, double tau_max, const Matrix& E,
-                                            const std::vector<double>& off, Matrix* Jz) const {
+                                            const std::vector<double>& off, const std::vector<int32_t>& arms,
+                                            Matrix* Jz) const {
     Segment seg;
-    ExitValues ex{this, &E, &off};
+    const ExitValues ex(this, &E, &off, z0.data());
     std::vector<double> v0;
     ex.eval(z0.data(), v0);
+    // the functions watched from the start: a guard that stands on its exit there is read as zero whatever the sign of its
+    // rounding (a segment that follows one ended by this guard; python: SlidingMode._exit_functions)
     std::vector<bool> live(v0.size());
-    for (size_t q = 0; q < v0.size(); ++q) live[q] = v0[q] >= 0.0;
+    for (size_t q = 0; q < v0.size(); ++q) {
+        double rounding = 0.0;
+        if (q >= static_cast<size_t>(2 * k)) {
+            const int32_t r = static_cast<int32_t>(q) - 2 * k;
+            double size = std::abs(off[static_cast<size_t>(r)]);
+            for (int32_t j = 0; j < N; ++j) size += std::abs(E(r, j) * z0[static_cast<size_t>(j)]);
+            rounding = 4.0 * N * std::numeric_limits<double>::epsilon() * size;
+        }
+        live[q] = v0[q] >= -rounding;
+    }
+    const size_t first = static_cast<size_t>(2 * k);
+    seg.armed.assign(arms.size(), 0);
+    for (int32_t g : arms)
+        if (g >= 0) live[first + static_cast<size_t>(g)] = false;
+    // a function that arms another one hands over to it at the first point where it is negative
+    auto arm = [&](const std::vector<double>& v) {
+        for (size_t r = 0; r < arms.size(); ++r) {
+            if (arms[r] < 0 || !live[first + r] || !(v[first + r] < 0.0)) continue;
+            live[first + static_cast<size_t>(arms[r])] = true;
+            live[first + r] = false;
+            seg.armed[r] = 1;
+        }
+    };
     auto first_negative = [&](const std::vector<double>& v) -> int32_t {
         int32_t best = -1;
         double worst = 0.0;
         for (size_t q = 0; q < v.size(); ++q) {
+            if (q >= first && arms[q - first] >= 0) continue;
             if (live[q] && v[q] < 0.0 && (best < 0 || -v[q] > worst)) {
                 best = static_cast<int32_t>(q);
                 worst = -v[q];
@@ -433,6 +549,37 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
             seg.which = hit - 2 * k;
         }
     };
+    // first exit of the flow in (t0, t1]: bracketed between m equal sub-intervals, bisected to SLIDING_ROOT_RTOL of the
+    // segment; false when there is none (python: SlidingMode._first_exit)
+    auto first_exit = [&](const std::function<void(double, double*)>& flow, double t0, double t1, int32_t m,
+                          double& tau, int32_t& which) {
+        std::vector<double> zz(N), v;
+        auto negative_at = [&](double s) {
+            flow(s, zz.data());
+            ex.eval(zz.data(), v);
+            return first_negative(v);
+        };
+        double lo = t0;
+        for (int32_t s = 1; s <= m; ++s) {
+            double hi = s == m ? t1 : t0 + (t1 - t0) * static_cast<double>(s) / m;
+            if (negative_at(hi) >= 0) {
+                while (hi - lo > SLIDING_ROOT_RTOL * tau_max) {
+                    const double mid = 0.5 * (lo + hi);
+                    if (mid <= lo || mid >= hi) break;
+                    if (negative_at(mid) >= 0) hi = mid;
+                    else lo = mid;
+                }
+                tau = hi;
+                which = negative_at(hi);
+                arm(v);
+                return true;
+            }
+            arm(v);
+            lo = hi;
+        }
+        return false;
+    };
+    int32_t hit_k = -1;
     if (affine) {
         auto msp = std::make_shared<Matrix>(MS);
         auto z0p = std::make_shared<std::vector<double>>(z0);
@@ -440,32 +587,8 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
             Matrix E = expm_full(*msp, tau);
             matvec(E, z0p->data(), out);
         };
-        std::vector<double> zz(N), v;
-        double prev = 0.0, hit_t = -1.0;
-        int32_t hit_k = -1;
-        for (int32_t s = 1; s <= SLIDING_SAMPLES; ++s) {
-            const double t_ = tau_max * static_cast<double>(s) / SLIDING_SAMPLES;
-            seg.flow(t_, zz.data());
-            ex.eval(zz.data(), v);
-            if (first_negative(v) >= 0) {
-                double lo = prev, hi = t_;
-                while (hi - lo > SLIDING_ROOT_RTOL * std::max(tau_max, 1e-300)) {
-                    const double mid = 0.5 * (lo + hi);
-                    if (mid <= lo || mid >= hi) break;
-                    seg.flow(mid, zz.data());
-                    ex.eval(zz.data(), v);
-                    if (first_negative(v) >= 0) hi = mid;
-                    else lo = mid;
-                }
-                seg.flow(hi, zz.data());
-                ex.eval(zz.data(), v);
-                hit_t = hi;
-                hit_k = first_negative(v);
-                break;
-            }
-            prev = t_;
-        }
-        seg.tau = hit_t >= 0.0 ? hit_t : tau_max;
+        seg.tau = tau_max;
+        first_exit(seg.flow, 0.0, tau_max, SLIDING_SAMPLES, seg.tau, hit_k);
         set_reason(hit_k);
         Matrix E = expm_full(MS, seg.tau);
         seg.z.assign(N, 0.0);
@@ -480,10 +603,9 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
     auto steps = std::make_shared<std::vector<Step>>();
     auto rhs = [&](const std::vector<double>& y, std::vector<double>& f) {
         f.assign(M, 0.0);
-        field(y.data(), f.data());
+        Matrix J;
+        continued(y.data(), ex.d0, f.data(), withJ ? &J : nullptr);
         if (withJ) {
-            Matrix J;
-            jacobian(y.data(), J);
             for (int32_t i = 0; i < N; ++i) {
                 for (int32_t j = 0; j < N; ++j) {
                     double acc = 0.0;
@@ -532,9 +654,12 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
     };
     double t = 0.0;
     double h = tau_max / 64.0;
-    int32_t hit_k = -1;
-    std::vector<double> vprev, vnow;
-    ex.eval(y.data(), vprev);
+    auto dense_step = [](const Step& st, double tau, double* out) {
+        const double th = std::min(std::max((tau - st.t0) / st.h, 0.0), 1.0), th1 = 1.0 - th;
+        for (size_t i = 0; i < st.r1.size(); ++i)
+            out[i] = st.r1[i] + th * (st.r2[i] + th1 * (st.r3[i] + th * (st.r4[i] + th1 * st.r5[i])));
+    };
+    double exit_at = 0.0;
     auto tol_of = [&](int32_t i, double a, double b) {
         const double sc = i < N ? scale[i] : 1.0;
         return SLIDING_RTOL * (sc + std::max(std::abs(a), std::abs(b)));
@@ -581,53 +706,38 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
             st.r5[i] = h * (d1 * k1[i] + d3 * k3[i] + d4 * k4[i] + d5 * k5[i] + d6 * k6[i] + d7 * k7[i]);
         }
         steps->push_back(st);
-        ex.eval(y5.data(), vnow);
         yprev = y;
         k1prev = k1;
         t += h;
         y = y5;
         k1 = k7;
-        if (first_negative(vnow) >= 0) {
-            hit_k = first_negative(vnow);
+        const Step& last = steps->back();
+        if (first_exit([&](double tau, double* out) { dense_step(last, tau, out); }, last.t0, last.t0 + last.h,
+                       SLIDING_STEP_SAMPLES, exit_at, hit_k))
             break;
-        }
         h *= std::min(5.0, 0.9 * std::pow(std::max(err, 1e-10), -0.2));
     }
-    auto dense = [steps](double tau, double* out) {
+    seg.flow = [steps, dense_step, z0](double tau, double* out) {
         const auto& S = *steps;
+        if (S.empty()) {                // a segment of no length
+            std::copy(z0.begin(), z0.end(), out);
+            return;
+        }
         size_t k = 0;
         while (k + 1 < S.size() && S[k + 1].t0 <= tau) ++k;
-        const Step& st = S[k];
-        const double th = std::min(std::max((tau - st.t0) / st.h, 0.0), 1.0), th1 = 1.0 - th;
-        for (size_t i = 0; i < st.r1.size(); ++i)
-            out[i] = st.r1[i] + th * (st.r2[i] + th1 * (st.r3[i] + th * (st.r4[i] + th1 * st.r5[i])));
+        dense_step(S[k], tau, out);
     };
-    seg.flow = dense;
-    if (hit_k >= 0 && !steps->empty()) {
-        // bisection on the dense output of the last step
-        const Step& st = steps->back();
-        double lo = st.t0, hi = st.t0 + st.h;
-        std::vector<double> zz(N), v;
-        while (hi - lo > SLIDING_ROOT_RTOL * std::max(tau_max, 1e-300)) {
-            const double mid = 0.5 * (lo + hi);
-            if (mid <= lo || mid >= hi) break;
-            dense(mid, zz.data());
-            ex.eval(zz.data(), v);
-            if (first_negative(v) >= 0) hi = mid;
-            else lo = mid;
-        }
-        seg.tau = hi;
-        set_reason(hit_k);
+    set_reason(hit_k);
+    if (hit_k >= 0) {
+        seg.tau = exit_at;
         // the state (and the variational matrix) at the exit: one step from the last step's start to the exit
         std::vector<double> yx;
-        one_step(yprev, k1prev, hi - st.t0, yx);
+        one_step(yprev, k1prev, exit_at - steps->back().t0, yx);
         y = yx;
-        seg.z.assign(y.begin(), y.begin() + N);
     } else {
         seg.tau = t;
-        set_reason(-1);
-        seg.z.assign(y.begin(), y.begin() + N);
     }
+    seg.z.assign(y.begin(), y.begin() + N);
     project(seg.z);
     if (withJ) {
         Matrix Phi(N, N, 0.0);

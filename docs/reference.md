@@ -102,7 +102,7 @@ Python path taken.
   event budget).  A comparator resting exactly on its threshold keeps its bit through instants that do not move its
   input.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
   products the averages (1 - lam) y_A^2 + lam y_B^2; `Result.events` has a `'sliding'` entry per segment (span, range
-  of lam).  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
+  of lam) in place of the pair's own firings; every other event stays listed.  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
   that is not attractive.
 - Comparator bits at a run start: a fresh start reads every comparator from its input; a continued run (`gv0` given)
@@ -110,6 +110,13 @@ Python path taken.
   gate vector carried over from another state, as an orbit solver's iterate): that bit takes its input's level and the
   logic settles on it.  A comparator that has just fired is within its tolerance and keeps its bit; a run that starts
   at a section crossing keeps the crossing's bits.
+- A trigger fires once per crossing.  It is ready again when its function has gone below zero, or stands at zero (within
+  its event tolerance) without rising at the start or the end of an interval between events, or where a sliding segment
+  ends.  A function that turns above zero has not come back, and one that stands above 100 x its event tolerance where a
+  run starts has its crossing behind it.  `final_suppress` and `info['suppress']` name the fired triggers whose function
+  ends below 200 x its event tolerance.
+- The sensitivity follows a sliding segment to its end, also where another guard or a delayed action ends it.  Where the
+  switching no longer moves the surface the run sets `jac_bad` and the orbit solvers take differences.
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
   element, card, device parameter or run argument: the rules of `pwlsim/validate.py`, applied where the input enters

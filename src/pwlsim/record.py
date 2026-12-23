@@ -906,15 +906,18 @@ class _Rec(object):
         """a Filippov sliding segment on the configurations configs (2^k, bit i of the index: surface i on its second
         side): a _SlidingPiece, its Result entry (outputs of every configuration), the samples inside it, and an event
         entry 'sliding' with the surfaces (their trigger pairs) and the range of every lam over the whole segment"""
-        # the segment starts at the first crossing of the alternation: the pieces, samples and events recorded after
-        # it (the chattering reversals within the event resolution) are replaced by the segment
+        # the segment starts at the first crossing of the alternation: the pieces and samples recorded after it and the
+        # firings of its surfaces (the chattering reversals within the event resolution) are replaced by the segment;
+        # what else happened meanwhile (another comparator's crossing, a scheduled instant) stays in the event list
         while self.pieces and self.pieces[-1].ta >= t_a:
             self.pieces.pop()
         np_ = len(self.pieces)
         while self.samples and self.samples[-1][3] >= np_:
             self.samples.pop()
-        # (a scheduled instant at the entry itself stays: a segment that continues across it re-enters there)
-        self.events = [e for e in self.events if e['t'] < t_a or (e['t'] == t_a and e['kind'] == 'gate')]
+        names = {name for pair in surfaces for name in pair}
+        kept = [dict(e, piece=min(e['piece'], np_)) for e in self.events if e['t'] >= t_a and not (
+            e['kind'] == 'sliding' or (e['kind'] == 'state' and e['triggered'] and e['triggered'][0][1] in names))]
+        self.events = [e for e in self.events if e['t'] < t_a] + [e for e in kept if e['t'] == t_a]
         self.ip = int(np.searchsorted(self.ts, t_a, side='left'))
         algs = vars(self.pieces).setdefault('sliding_algs', {})
         aids = tuple(a_.recording_rows()[0] for a_ in configs)
@@ -927,6 +930,7 @@ class _Rec(object):
         self.events.append(dict(t=t_a, kind='sliding', piece=len(self.pieces) - 1, changes=[], triggered=[],
                                 t_end=t_b, surfaces=[tuple(s_) for s_ in surfaces], lam_min=lo, lam_max=hi,
                                 numeric=bool(p.numeric)))
+        self.events += [e for e in kept if e['t'] > t_a]
         ts = self.ts
         i0 = self.ip
         i1 = int(np.searchsorted(ts, t_b, side='left'))

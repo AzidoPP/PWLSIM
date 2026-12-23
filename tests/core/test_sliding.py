@@ -847,14 +847,485 @@ def test_singular_gain():
     a = np.array([[0., 1.], [1., 0.]])
     b = np.array([[0., -1.], [1., 0.]])
     mode = SlidingMode([a, b], [[1., 0.]], [0., 1.], [1., 1.])
-    for evaluate in (mode.lam, mode.project, mode.jacobian):
-        try:
-            evaluate(np.array([1., 0.]))
-        except ChatteringError as exc:
-            assert 'C D singular' in str(exc)
-        else:
-            raise AssertionError(evaluate.__name__)
+    try:
+        mode.lam(np.array([1., 0.]))
+    except ChatteringError as exc:
+        assert 'C D singular' in str(exc)
+    else:
+        raise AssertionError('no share is defined there')
+    # the move onto the surface, the continued field and its derivative are finite there
+    assert np.allclose(mode.project(np.array([1., 0.])), 0.0, rtol=0, atol=1e-15)
+    f, J = mode.continued(np.array([1., 0.]), -2.0, True)
+    assert np.all(np.isfinite(f)) and np.all(np.isfinite(J))
     print('[PASS] singular sliding gain')
+
+
+def test_continued_field():
+    """SlidingMode.continued: the sliding field while every share lies in [0, 1], its derivative (central differences)
+    inside and past the exits, on one surface and on two with state-dependent switching differences"""
+    from pwlsim.sliding import SlidingMode, SLIDING_SHARE_MARGIN
+    rng = np.random.default_rng(5)
+    checked = {'inside': 0, 'past': 0}
+    for k in (1, 2):
+        N = k + 3
+        C = np.eye(k, N)
+        M0 = 0.3 * rng.normal(size=(N, N))
+        M0[:k, -1] = 1.0
+        M0[-1] = 0.0
+        D = []
+        for i in range(k):
+            d = np.zeros((N, N))
+            d[i, k], d[i, -1], d[k + 1, k] = -1.0, -2.0, 0.4            # side B_i drives surface i down
+            D.append(d)
+        Ms = [M0 + sum(D[i] for i in range(k) if b >> i & 1) for b in range(1 << k)]
+        z0 = np.concatenate([np.zeros(k), 0.1 * np.ones(2), [1.0]])
+        mode = SlidingMode(Ms, C, z0, np.ones(N))
+        assert not mode.affine and mode.attractive(z0), mode.lam(z0)
+        d0 = mode._cramer(z0)[1]
+        for _ in range(60):
+            z = z0 + np.concatenate([rng.normal(size=N - 1), [0.0]]) * rng.choice([0.1, 1.0, 3.0])
+            f, J = mode.continued(z, d0, True)
+            lam = mode.lam(z)
+            if np.any(np.abs(lam + SLIDING_SHARE_MARGIN) < 1e-3) or np.any(np.abs(lam - 1 - SLIDING_SHARE_MARGIN) < 1e-3):
+                continue                                                    # a corner of the continuation
+            inside = np.all(lam >= 0.0) and np.all(lam <= 1.0)
+            if inside:
+                assert np.allclose(f, mode.field(z), rtol=0, atol=1e-12)
+            h = 1e-6
+            fd = np.column_stack([(mode.continued(z + h * e, d0)[0] - mode.continued(z - h * e, d0)[0]) / (2 * h)
+                                  for e in np.eye(N)])
+            assert np.max(np.abs(fd - J)) <= 1e-6 * max(1.0, np.max(np.abs(J))), (k, z, lam)
+            checked['inside' if inside else 'past'] += 1
+    assert min(checked.values()) >= 10, checked
+    print('[PASS] continued sliding field: %(inside)d states inside, %(past)d past an exit' % checked)
+
+
+def clamp(be, vin, extra=None):
+    """an RC node pulled down by a switch (10 ohm) whose comparator holds it on a falling and rising triangle"""
+    c = P.Circuit()
+    c.V('v', 'in', '0', vin)
+    c.R('r', 'in', 'out', 1e3)
+    c.R('load', 'out', '0', 1e3)
+    c.C('c', 'out', '0', 1e-7)
+    c.Carrier('car', P.Triangle(0.0, 1.0, 1e-3))
+    c.Comparator('cmp', 'v(out) - car', 0.0)
+    c.SW('s', 'out', '0', 10.0, 1e6, 'cmp')
+    if extra is not None:
+        extra(c)
+    return P.Simulator(c, 1e-3, {}, backend=be)
+
+
+def test_exit_before_pole():
+    """a segment whose share leaves [0, 1] shortly before the voltage across the chattering switch vanishes (the pole
+    of the share): the node follows the triangle down until the closed switch cannot pull it any faster, at
+    v_x = (Vin / r + C s) / g with s = 2 V/ms and g the conductance at the node, then relaxes to Vin / (r g), and
+    after the next rising edge slides at the triangle's value again.  An output nothing reads (a limiter) and a source
+    beside the loop change nothing"""
+    r, C_, s, T_ = 1e3, 1e-7, 2e3, 1e-3
+    g = 2 / r + 0.1                                     # r, load and the closed switch
+    worst = 0.0
+    beside = (None, lambda c: c.Limiter('lim', 'v(out)', 0, 1),
+              lambda c: (c.V('v2', 'a', '0', P.Sine(1.0, 3.7e3)), c.R('r2', 'a', '0', 1.0)))
+    for be in ('python', 'cpp'):
+        for vin in (0.5, 1.0, 3.0, 5.0, 12.0, 40.0):
+            for extra in beside:
+                sim = clamp(be, vin, extra)
+                vx, vend = (vin / r + C_ * s) / g, vin / (r * g)
+                tx = T_ - vx / s
+                end = sim.transient(T_, nsamp=4)
+                ref = vend + (vx - vend) * np.exp(-(T_ - tx) * g / C_)
+                left = [e['t_end'] for e in end.events if e['kind'] == 'sliding'][-1]
+                later = sim.transient(1.4 * T_, nsamp=4)
+                # half of Vin (the divider without the switch) above 1 V: the node reaches the triangle and stays on it
+                follows = abs(later.value('v(out)', 'end') - 0.8) if vin >= 3.0 else 0.0
+                worst = max(worst, abs(end.value('v(out)', 'end') - ref), abs(left - tx) * s, follows)
+                sizes = (end.value('v(out)', 'end'), ref, left, tx, later.value('v(out)', 'end'))
+                assert worst <= bars.TOOL_RESOLUTION, (be, vin, sizes)
+    print('[PASS] exit shortly before the pole of the share: closed form %.1e V' % worst)
+
+
+def test_guard_dips_inside_step():
+    """an independent comparator whose input passes its threshold for 4.5 % of a sine period, five times during the
+    segments: every crossing at its closed-form instant, and the node goes on sliding (the comparator that fires once
+    beside the chattering one is no sliding surface)"""
+    f, level = 5e3, 0.99
+    half = np.arccos(level)
+    want = np.array([(2 * np.pi * n + np.pi / 2 + side * half) / (2 * np.pi * f) for n in range(5) for side in (-1, 1)])
+    worst = 0.0
+    for be in ('python', 'cpp'):
+        def extra(c):
+            c.V('v2', 'a', '0', P.Sine(1.0, f))
+            c.R('r2', 'a', '0', 1.0)
+            c.Comparator('dip', 'v(a)', level)
+        sim = clamp(be, 3.0, extra)
+        events = sim.transient(1e-3, nsamp=4).events
+        for t in (2e-4, 4.6e-4, 7e-4):
+            follows = abs(sim.transient(t, nsamp=4).value('v(out)', 'end') - (2e3 * t if t < 5e-4 else 2.0 - 2e3 * t))
+            assert follows <= bars.TOOL_RESOLUTION, (be, t, follows)
+        got = [e['t'] for e in events if any(ch[0] == 'gate:dip' for ch in e['changes'])]
+        assert len(got) == len(want), (be, got)
+        worst = max(worst, float(np.max(np.abs(np.array(got) - want))) * f)
+    assert worst <= bars.TOOL_RESOLUTION, worst
+    print('[PASS] guard dips inside the segments found at their instants (%.1e of the period)' % worst)
+
+
+def test_exit_where_the_grip_ends():
+    """a current-controlled full bridge fed from a capacitor that a load current J discharges: the inductor current
+    slides at I with equal shares, the capacitor voltage falls by J / C, and at v = 0 neither side moves the current any
+    more (numerator and denominator of the share vanish together).  From there the run stays on one of the two sides
+    (both are solutions): v = -/+ (I +/- J) Z sin(w t).  The state is continuous at the exit: one inductor, and two in
+    parallel whose split a wrong move onto the surface would change"""
+    V0, C_, L_ = 1.0, 1e-4, 1e-3
+    worst = 0.0
+    for be in ('python', 'cpp'):
+        for parallel in (False, True):
+            for I, J in ((0.2, 1.0), (0.7, 0.3), (0.53, 0.56)):
+                c = P.Circuit()
+                c.C('C1', 'p', '0', C_, v0=V0)
+                c.I('J', 'p', '0', J)
+                for name, a, b, bit in (('S1', 'p', 'a', 'n'), ('S2', 'a', '0', 'cmp'), ('S3', 'p', 'b', 'cmp'),
+                                        ('S4', 'b', '0', 'n')):
+                    c.SW(name, a, b, 0.0, float('inf'), bit)
+                Le = L_ * (0.37 / 1.37 if parallel else 1.0)
+                c.L('L1', 'a', 'b', L_, i0=0.95 * I * (0.27 if parallel else 1.0))
+                if parallel:
+                    c.L('L2', 'a', 'b', 0.37 * L_, i0=0.95 * I * 0.73)
+                c.Comparator('cmp', {'L1.i': 1.0, 'L2.i': 1.0} if parallel else 'L1.i', I)
+                c.Logic('n', 'not', ['cmp'])
+                w, Z = 1.0 / np.sqrt(Le * C_), np.sqrt(Le / C_)
+                cosine, sine = 0.95 * I + J, V0 / Z
+                size, lead = np.hypot(cosine, sine), np.arctan2(sine, cosine)
+                t_in = (lead - np.arccos((I + J) / size)) / w           # the current reaches I
+                v_in = V0 * np.cos(w * t_in) - cosine * Z * np.sin(w * t_in)
+                t_out = t_in + v_in * C_ / J
+                t_end = 1.4 * t_out
+                r = P.Simulator(c, 1e-3, {}, backend=be).transient(t_end, nsamp=3)
+                left = [e['t_end'] for e in r.events if e['kind'] == 'sliding'][-1]
+                v = r.value('C1.v', 'end')
+                turn = np.sin(w * (t_end - t_out))
+                error = min(abs(v + (I + J) * Z * turn), abs(v - (I - J) * Z * turn))
+                worst = max(worst, error, abs(left - t_out) * J / C_, r.balance()['rel'])
+                assert worst <= bars.TOOL_RESOLUTION, (be, parallel, I, J, v, error, left, t_out, r.balance()['rel'])
+    print('[PASS] exit where neither side moves the surface: closed form and energy balance %.1e' % worst)
+
+
+def test_surfaces_of_different_speed():
+    """two clamps without a common element, one 1e14 times slower than the other: the ratio of their speeds is no
+    coupling, both slide in one segment"""
+    for be in ('python', 'cpp'):
+        c = P.Circuit()
+        c.V('v', 'in', '0', 3.0)
+        for i, C_, v0 in ((1, 1e-12, 0.45), (2, 100.0, 0.5 * (1 - 1e-5))):
+            c.R('r%d' % i, 'in', 'o%d' % i, 1e3)
+            c.R('l%d' % i, 'o%d' % i, '0', 1e3)
+            c.C('c%d' % i, 'o%d' % i, '0', C_, v0=v0)
+            c.Comparator('q%d' % i, 'v(o%d)' % i, 0.5)
+            c.SW('s%d' % i, 'o%d' % i, '0', 10.0, 1e6, 'q%d' % i)
+        r = P.Simulator(c, 0.5, {}, backend=be).transient(0.5, nsamp=3)
+        v = [r.value('v(o%d)' % i, 'end') for i in (1, 2)]
+        assert max(abs(x - 0.5) for x in v) <= bars.TOOL_RESOLUTION and len(r.events) < 50, (be, v, len(r.events))
+        assert any(len(e['lam_min']) == 2 for e in r.events if e['kind'] == 'sliding'), be
+    print('[PASS] two surfaces of different speed slide together')
+
+
+def test_threshold_touched_from_above():
+    """the node leaves the threshold for a short dip of its supply and comes back: the trigger that fired on the way
+    down fires again on the next one, although its function came back to zero without passing below it.  The run ends
+    a sixth of a period after the last dip, long enough for the node to be back at the threshold"""
+    f, count = 5e3, 0
+    for be in ('python', 'cpp'):
+        for eps in np.geomspace(1e-6, 3e-2, 60 if be == 'cpp' else 8):
+            c = P.Circuit()
+            c.V('v', 'in', '0', P.Sine(1.0 + eps, f, offset=2.0))
+            c.R('r', 'in', 'out', 1e3)
+            c.R('load', 'out', '0', 1e3)
+            c.C('c', 'out', '0', 1e-7, v0=0.45)
+            c.Comparator('cmp', 'v(out)', 0.5)
+            c.SW('s', 'out', '0', 10.0, 1e6, 'cmp')
+            v = P.Simulator(c, 1e-3, {}, backend=be).transient(9.9e-4, nsamp=2).value('v(out)', 'end')
+            assert abs(v - 0.5) <= bars.TOOL_RESOLUTION, (be, eps, v)
+            count += 1
+    print('[PASS] threshold touched from above: the node held in %d runs' % count)
+
+
+def test_segment_over_a_source_corner():
+    """a segment that ends at the corner of the triangle it follows goes on with the slope after the corner: the node is
+    on the triangle 0.1 ms after its tops at 0.5 and 1.5 ms"""
+    count = 0
+    for be in ('python', 'cpp'):
+        for va, vb, vbs, fb, C1, C2, rc in ((2.1627, 3.8267, 0.8394, 3701.7, 1.1019e-07, 7.0299e-08, 334.38),
+                                            (4.4866, -0.2671, 0.9031, 2620.0, 1.0584e-07, 6.764e-08, 201.91),
+                                            (4.0441, 1.5195, 2.788, 2144.1, 2.7298e-07, 8.4722e-08, 374.57),
+                                            (6.7127, 3.0211, 0.882, 3823.0, 2.5241e-07, 3.2306e-08, 132.28),
+                                            (4.0733, -0.1532, 3.5027, 2062.8, 1.9338e-07, 9.1537e-08, 253.9)):
+            c = P.Circuit()
+            c.V('va', 'ia', '0', va)
+            c.V('vb', 'ib', '0', P.Sine(vbs, fb, offset=vb))
+            for i, C_, source in ((1, C1, 'ia'), (2, C2, 'ib')):
+                c.R('r%d' % i, source, 'o%d' % i, 1e3)
+                c.R('l%d' % i, 'o%d' % i, '0', 1e3)
+                c.C('c%d' % i, 'o%d' % i, '0', C_, v0=-0.2)
+            c.R('rc', 'o1', 'o2', rc)
+            c.Carrier('car', P.Triangle(0.0, 1.0, 1e-3))
+            c.Comparator('q', 'v(o1) - car', 0.0)
+            c.SW('s', 'o1', '0', 10.0, 1e6, 'q')
+            sim = P.Simulator(c, 1e-3, {}, backend=be)
+            for t in (6e-4, 1.6e-3):
+                v = sim.transient(t, nsamp=2).value('v(o1)', 'end')
+                assert abs(v - 0.8) <= bars.TOOL_RESOLUTION, (be, va, t, v)
+                count += 1
+    print('[PASS] segments over a source corner follow the new slope in %d runs' % count)
+
+
+def two_clamps(be, seed, event):
+    """two independent clamps held on their thresholds and an event at t1 = 0.35 ms: 'up' / 'down' step the reference of
+    clamp 1, 'source' and 'clock' touch neither.  Returns the errors of both nodes at the end of the run (closed form:
+    clamp 2 follows its sine, node 1 the exponential to its new reference)"""
+    rng = np.random.default_rng(seed)
+    r1, r2, dr, t1, R1 = rng.uniform(.35, .55), rng.uniform(.35, .55), rng.uniform(.05, .25), 3.5e-4, 1e3
+    C1, C2 = 10 ** rng.uniform(-8, -7, 2)
+    after = r1 + {'up': dr, 'down': -dr}.get(event, 0.0)
+    d, f = .3 * R1 * C1, rng.uniform(5e2, 1.5e3)
+    c = P.Circuit()
+    c.V('v', 'in', '0', 3.0)
+    c.V('ref', 'rf', '0', P.Steps([t1], [after], initial=r1))
+    c.V('sine', 'rs', '0', P.Sine(0.05, f, offset=r2))
+    c.V('x', 'xx', '0', P.Steps([t1], [1.0], initial=0.0) if event == 'source' else 1.0)
+    for name, node in (('ra', 'rf'), ('rb', 'rs'), ('rx', 'xx')):
+        c.R(name, node, '0', 1e3)
+    if event == 'clock':
+        c.Clock('ck', 1e-2, offset=t1)
+        c.SW('sx', 'xx', '0', 1.0, 1e6, 'ck')
+    for i, C_ in ((1, C1), (2, C2)):
+        c.R('r%d' % i, 'in', 'o%d' % i, R1)
+        c.R('l%d' % i, 'o%d' % i, '0', R1)
+        c.C('c%d' % i, 'o%d' % i, '0', C_, v0=0.0)
+        c.SW('s%d' % i, 'o%d' % i, '0', 10.0, float('inf'), 'q%d' % i)
+    c.Comparator('q1', {'c1.v': 1.0, 'ref.v': -1.0}, 0.0)
+    c.Comparator('q2', {'c2.v': 1.0, 'sine.v': -1.0}, 0.0)
+    r = P.Simulator(c, 1e-2, {}, backend=be).transient(t1 + d, nsamp=2)
+    v1 = after
+    if event == 'up':
+        v1 = min(after, 1.5 - (1.5 - r1) * np.exp(-2 * d / (R1 * C1)))
+    elif event == 'down':
+        v1 = max(after, 3 / 102 + (r1 - 3 / 102) * np.exp(-102 * d / (R1 * C1)))
+    v2 = r2 + 0.05 * np.sin(2 * np.pi * f * (t1 + d))
+    return abs(r.value('c1.v', 'end') - v1), abs(r.value('c2.v', 'end') - v2)
+
+
+def test_held_over_an_instant():
+    """clamps held on their thresholds over a scheduled instant: each goes on as it would alone, whatever the instant
+    changes and whatever the other one does there; also in a run continued at a register write"""
+    count = 0
+    for be in ('python', 'cpp'):
+        for event in ('up', 'down', 'source', 'clock'):
+            for seed in range(12 if be == 'cpp' else 3):
+                e = two_clamps(be, seed, event)
+                assert max(e) <= bars.TOOL_RESOLUTION, (be, event, seed, e)
+                count += 1
+        for seed in range(6 if be == 'cpp' else 2):
+            rng = np.random.default_rng(seed)
+            ref, t1 = rng.uniform(.35, .6), rng.uniform(1e-4, 4e-4)
+            c = P.Circuit()
+            c.V('v', 'in', '0', 3.0)
+            c.R('r', 'in', 'o', 1e3)
+            c.R('l', 'o', '0', 1e3)
+            c.C('c', 'o', '0', 10 ** rng.uniform(-8, -7), v0=0.0)
+            c.SW('s', 'o', '0', 10.0, float('inf'), 'q')
+            c.Comparator('q', 'v(o)', ref)
+            c.Clock('ck', 2 * t1, offset=t1)
+            c.ZOH('z', 'v(o)', 'ck')
+            sim = P.Simulator(c, 2 * t1, {}, backend=be)
+            a = sim.transient(t1, nsamp=2)
+            b = sim.transient(1.6 * t1, t0=t1, x0=a.x1, key0=a.final_key, gv0=a.final_gv, pending0=a.final_pending,
+                              suppress0=a.final_suppress, nsamp=2)
+            assert abs(b.value('v(o)', 'end') - ref) <= bars.TOOL_RESOLUTION, (be, seed)
+            count += 1
+    print('[PASS] clamps held over scheduled instants and over a cut at a register write: %d runs' % count)
+
+
+def test_orbit_held_at_its_boundary():
+    """a clamp held on its threshold at the period boundary, where its drive steps: the orbit is the threshold itself"""
+    for be in ('python', 'cpp'):
+        for delay in (0.0, 1e-4):
+            c = P.Circuit()
+            c.V('v', 'in', '0', P.Square(2.5, 3.5, 1e-3, delay=delay))
+            c.R('r', 'in', 'o', 1e3)
+            c.R('l', 'o', '0', 1e3)
+            c.C('c', 'o', '0', 3e-8, v0=0.0)
+            c.SW('s', 'o', '0', 10.0, float('inf'), 'q')
+            c.Comparator('q', 'v(o)', 0.45)
+            v = P.Simulator(c, 1e-3, {}, backend=be).steady_state(nsamp=2).value('v(o)', 'start')
+            assert abs(v - 0.45) <= bars.TOOL_RESOLUTION, (be, delay, v)
+    print('[PASS] orbit held on a threshold at the period boundary, both backends')
+
+
+def test_branch_idle_in_part_of_the_switching():
+    """a diode and a second inductor from the switched node of a held buck (mean of the node 1 V) to a source e2.  e2 =
+    0.5 V: the diode conducts and the current grows with the mean voltage.  e2 = 1.5 V: it conducts in part of every
+    switching only, no mean of the two configurations is the motion: refused, with the reason"""
+    for be in ('python', 'cpp'):
+        for e2 in (0.5, 1.5):
+            c = P.Circuit()
+            c.V('v', 'in', '0', 3.0)
+            c.SW('hi', 'in', 'x', 0.0, float('inf'), 'on')
+            c.SW('lo', 'x', '0', 0.0, float('inf'), 'q')
+            c.L('L1', 'x', 'y1', 1e-3, i0=1.0)
+            c.V('e1', 'y1', '0', 1.0)
+            c.D('D2', 'x', 'd', 0.0, 0.0, float('inf'))
+            c.L('L2', 'd', 'y2', 1e-3)
+            c.V('e2', 'y2', '0', e2)
+            c.Comparator('q', 'L1.i', 1.0)
+            c.Logic('on', 'not', ['q'])
+            sim = P.Simulator(c, 1e-3, {}, backend=be)
+            sim.max_events_period = 500
+            try:
+                r = sim.transient(1e-3, nsamp=2)
+            except P.ChatteringError as e:
+                assert e2 == 1.5 and 'L2.i' in str(e) and 'conducts in part of every switching' in str(e), (be, e2, e)
+                continue
+            assert e2 == 0.5, (be, e2, r.value('L2.i', 'end'))
+            assert abs(r.value('L2.i', 'end') - 0.5) <= bars.TOOL_RESOLUTION, (be, r.value('L2.i', 'end'))
+    print('[PASS] a diode beside a held buck: conducting throughout, or refused by name')
+
+
+def test_sensitivity_where_the_field_jumps():
+    """the end of a segment at another comparator's threshold, the comparator with and without a delay: the sensitivity of
+    the period map and its differences are the closed form"""
+    for be in ('python', 'cpp'):
+        for C2, G, Tp, delay in ((2e-6, 1.5e-3, 4e-4, 0.0), (4e-6, 1.2e-3, 9e-4, 0.0), (2e-6, 1.5e-3, 4e-4, 2e-5)):
+            c = P.Circuit()
+            c.V('v', 'in', '0', 3.0)
+            c.R('r', 'in', 'a', 1e3)
+            c.R('l', 'a', '0', 1e3)
+            c.C('c1', 'a', '0', 1e-7, v0=0.4)
+            c.C('c2', 'b', '0', C2, v0=0.1)
+            c.R('l2', 'b', '0', 1e3)
+            c.SW('s', 'a', 'b', 10.0, float('inf'), 'q')
+            c.R('l3', 'a', 'd', 1 / G)
+            c.SW('s3', 'd', '0', 0.0, float('inf'), 'w')
+            c.Comparator('q', 'v(a)', 0.5)
+            c.Comparator('w', 'v(b)', 0.25, delay=delay)
+            sim = P.Simulator(c, Tp, {}, backend=be)
+            ia, ib = [list(sim.state_names).index(k) for k in ('c1.v', 'c2.v')]
+            x = np.zeros(2)
+            x[ia], x[ib] = 0.4, 0.1
+            tau, ti, to, tb = 1e3 * C2, 5e-5 * np.log(1.1), 2.0, 2.0 - 500 * G
+
+            def exact(v):
+                vi = v * np.exp(-ti / tau)
+                ts = tau * np.log((vi - to) / (0.25 - to))
+                vd = to + (0.25 - to) * np.exp(-delay / tau)
+                return tb + (vd - tb) * np.exp(-(Tp - ti - ts - delay) / tau)
+            y, J, run = sim.period_map(x)
+            h = 1e-4
+            e = np.eye(2)[ib] * h
+            slope = (exact(0.1 + h) - exact(0.1 - h)) / (2 * h)
+            step = (sim.period_map(x + e, jac=False)[0][ib] - sim.period_map(x - e, jac=False)[0][ib]) / (2 * h)
+            assert abs(y[ib] - exact(0.1)) <= bars.TOOL_RESOLUTION, (be, C2, y[ib], exact(0.1))
+            assert not run['jac_bad'] and abs(J[ib, ib] - slope) <= bars.TOOL_RESOLUTION, (be, C2, J[ib, ib], slope)
+            assert abs(step - slope) <= bars.TOOL_RESOLUTION, (be, C2, step, slope)
+    print('[PASS] sensitivity over the end of a segment at another threshold: the closed form, as are its differences')
+
+
+def test_sensitivity_of_clamps_with_a_second_comparator():
+    """clamps whose load is switched by a second comparator with hysteresis, delay or a clocked flip-flop, over 1.6 ms:
+    the sensitivity of the end state equals central differences wherever these agree for two step sizes"""
+    T, count = 1e-3, 0
+    for be in ('python', 'cpp'):
+        rng = np.random.default_rng(3)
+        for k in range(12 if be == 'python' else 120):
+            c = P.Circuit()
+            low, delay, r1 = rng.uniform(-1, 1.5), float(rng.choice([0, .1, .35])) * T, rng.uniform(.35, .8)
+            c.V('v', 'in', '0', P.Square(low, 3.0, T, delay=delay) if k % 3 else 3.0)
+            c.R('r', 'in', 'a', 1e3)
+            c.R('l', 'a', '0', 1e3)
+            c.C('c1', 'a', '0', 10 ** rng.uniform(-8, -7), v0=0.0)
+            c.C('c2', 'b', '0', 10 ** rng.uniform(-6.7, -5.5))
+            c.R('l2', 'b', '0', rng.uniform(300, 2000))
+            c.SW('s', 'a', 'b', 10.0, float('inf'), 'q')
+            c.Comparator('q', 'v(a)', r1)
+            c.R('l3', 'a', 'd', rng.uniform(300, 1500))
+            level = r1 * rng.uniform(.15, .6)
+            if k % 2:
+                c.Clock('ck', T / 4)
+                c.FlipFlop('f', 'd', 'ck', d='w')
+                c.Comparator('w', 'v(b)', level)
+            else:
+                c.Comparator('w', 'v(b)', level, hysteresis=10 ** rng.uniform(-2.5, -1.3),
+                             delay=float(rng.choice([0, 2e-5, 3e-4])))
+            c.SW('s3', 'd', '0', 0.0, float('inf'), 'f' if k % 2 else 'w')
+            sim = P.Simulator(c, 1.6 * T, {}, backend=be)
+            ids = [list(sim.state_names).index(name) for name in ('c1.v', 'c2.v')]
+            x = np.zeros(len(sim.state_names))                 # the source's own states follow the time
+            x[ids] = rng.uniform(0, .5, 2)
+            J, run = sim.period_map(x)[1:]
+
+            def differences(h):
+                return np.column_stack([(np.asarray(sim.period_map(x + d, jac=False)[0])[ids]
+                                         - np.asarray(sim.period_map(x - d, jac=False)[0])[ids]) / (2 * h)
+                                        for d in h * np.eye(len(x))[ids]])
+            near, far = differences(1e-6), differences(1e-5)
+            if np.max(np.abs(near - far)) > 1e-4:           # an event order changes within the step
+                continue
+            exact = np.asarray(J)[np.ix_(ids, ids)]
+            assert not run['jac_bad'] and np.max(np.abs(exact - near)) <= 1e-3, (be, k, exact, near)
+            count += 1
+    assert count > 100, count
+    print('[PASS] sensitivity of clamps with a second comparator equals central differences: %d circuits' % count)
+
+
+def loop_load(seed):
+    """a current of 1 A into a node with a delta of three capacitors and, behind it, a node joining three inductors: the
+    element values, and the voltage of the node after 0.1 ms from the state equations"""
+    from scipy.linalg import expm
+    rng = np.random.default_rng(seed)
+    v0 = rng.uniform(1, 3)
+    C1, C2, C3 = 10 ** rng.uniform(-9, -5, 3)
+    Ra, Rb = 10 ** rng.uniform(1, 5, 2)
+    va, Lx, Ly, Lz, rz = v0 * C1 / (C1 + C2), 1e-3, 2e-3, 1e-3, 3.0
+    A = np.zeros((5, 5))                                    # v(y), v(a), i(Lx), i(Lz), 1
+    A[:2] = np.linalg.solve(np.array([[C3 + C1, -C1], [-C1, C2 + C1]]),
+                            np.array([[-1 / v0 - 1 / Rb, 1 / Rb, -1, 0, 1], [1 / Rb, -1 / Rb - 1 / Ra, 0, 0, 0]]))
+    s = 1 / Lx + 1 / Ly + 1 / Lz
+    node = np.array([1 / Lx / s, 0, 0, rz / Lz / s, 0])
+    A[2] = (np.array([1, 0, 0, 0, 0]) - node) / Lx
+    A[3] = (node - np.array([0, 0, 0, rz, 0])) / Lz
+    return dict(v0=v0, va=va, C1=C1, C2=C2, C3=C3, Ra=Ra, Rb=Rb, Lx=Lx, Ly=Ly, Lz=Lz, rz=rz), (
+        expm(A * 1e-4) @ np.array([v0, va, 0, 0, 1.0]))[0]
+
+
+def test_loop_and_cut_set_kept_by_the_switching():
+    """a capacitor loop and an inductor cut-set that every configuration has, in the load of a current held at 1 A by its
+    comparator: the held current drives the load as a source of 1 A does"""
+    for be, seeds in (('python', range(10)), ('cpp', range(150))):
+        for seed in seeds:
+            for diode in (False, True):
+                p, exact = loop_load(seed)
+                c = P.Circuit()
+                c.V('v', 'in', '0', 30.0)
+                c.SW('hi', 'in', 'x', 0.05, float('inf'), 'on')
+                if diode:
+                    c.D('lo', '0', 'x', 0.0, 0.05, float('inf'))
+                else:
+                    c.SW('lo', 'x', '0', 0.05, float('inf'), 'q')
+                c.L('L1', 'x', 'm', 1e-4, i0=1.0)
+                c.R('rl', 'm', 'y', 0.05)
+                c.C('c3', 'y', '0', p['C3'], v0=p['v0'])
+                c.C('c1', 'y', 'a', p['C1'], v0=p['v0'] - p['va'])
+                c.C('c2', 'a', '0', p['C2'], v0=p['va'])
+                c.R('ry', 'y', '0', p['v0'])
+                c.R('ra', 'a', '0', p['Ra'])
+                c.R('rb', 'y', 'a', p['Rb'])
+                c.L('Lx', 'y', 'n', p['Lx'])
+                c.L('Ly', 'n', '0', p['Ly'])
+                c.L('Lz', 'n', 'z', p['Lz'])
+                c.R('rz', 'z', '0', p['rz'])
+                c.Comparator('q', 'L1.i', 1.0)
+                c.Logic('on', 'not', ['q'])
+                got = P.Simulator(c, 1e-4, {}, backend=be).transient(1e-4, nsamp=2).value('v(y)', 'end')
+                assert abs(got - exact) <= bars.TOOL_RESOLUTION * max(1.0, abs(exact)), (be, seed, diode, got, exact)
+    print('[PASS] a capacitor loop and an inductor cut-set in the load of a held current: 320 circuits')
 
 
 def main():
@@ -863,7 +1334,13 @@ def main():
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,
-                 test_mode_algebra, test_singular_gain, test_staggered_sensitivity, test_two_surfaces,
+                 test_mode_algebra, test_singular_gain, test_continued_field, test_exit_before_pole,
+                 test_guard_dips_inside_step, test_exit_where_the_grip_ends, test_surfaces_of_different_speed,
+                 test_threshold_touched_from_above, test_segment_over_a_source_corner,
+                 test_held_over_an_instant, test_orbit_held_at_its_boundary,
+                 test_branch_idle_in_part_of_the_switching, test_sensitivity_where_the_field_jumps,
+                 test_sensitivity_of_clamps_with_a_second_comparator, test_loop_and_cut_set_kept_by_the_switching,
+                 test_staggered_sensitivity, test_two_surfaces,
                  test_sliding_spectrum_and_competing_peaks,
                  test_outputs_inside_segment):
         try:

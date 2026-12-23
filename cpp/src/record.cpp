@@ -1657,14 +1657,30 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
                           const std::function<void(double, double*)>& flow,
                           const std::vector<std::pair<std::string, std::string>>& surfaces) {
     const int32_t N = net->N;
-    // the segment starts at the first crossing of the alternation: what was recorded after it (the chattering
-    // reversals within the event resolution) is replaced by the segment (python: record._Rec.sliding)
+    // the segment starts at the first crossing of the alternation: the pieces and samples recorded after it and the
+    // firings of its surfaces (the chattering reversals within the event resolution) are replaced by the segment; what
+    // else happened meanwhile (another comparator's crossing, a scheduled instant) stays (python: _Rec.sliding)
     while (!pieces.empty() && pieces.back()->ta >= t_a) pieces.pop_back();
     while (!samples.empty() && samples.back().piece_idx >= static_cast<int32_t>(pieces.size())) samples.pop_back();
-    // (a scheduled instant at the entry itself stays: a segment that continues across it re-enters there)
-    events.erase(std::remove_if(events.begin(), events.end(), [&](const RecordedEvent& e) {
-                     return e.t > t_a || (e.t == t_a && e.kind != "gate"); }),
-                 events.end());
+    auto of_surface = [&](const RecordedEvent& e) {
+        if (e.kind == "sliding") return true;
+        if (e.kind != "state" || e.triggered.empty()) return false;
+        const std::string& name = e.triggered.front().second;
+        for (const auto& pair : surfaces)
+            if (name == pair.first || name == pair.second) return true;
+        return false;
+    };
+    std::vector<RecordedEvent> before, at_entry, after;
+    for (auto& e : events) {
+        if (e.t < t_a) {
+            before.push_back(std::move(e));
+        } else if (!of_surface(e)) {
+            e.piece_idx = std::min(e.piece_idx, static_cast<int32_t>(pieces.size()));
+            (e.t == t_a ? at_entry : after).push_back(std::move(e));
+        }
+    }
+    events = std::move(before);
+    for (auto& e : at_entry) events.push_back(std::move(e));
     ip = 0;
     while (ip < ts.size() && ts[ip] < t_a) ++ip;
     auto p = std::make_shared<FactoredPiece>();
@@ -1686,6 +1702,7 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     p->sliding_lam_range(ev.lam_min, ev.lam_max);
     ev.numeric = p->numeric;
     events.push_back(std::move(ev));
+    for (auto& e : after) events.push_back(std::move(e));
     // samples inside the segment
     size_t i1 = ip;
     while (i1 < ts.size() && ts[i1] < t_b) ++i1;
