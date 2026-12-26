@@ -91,7 +91,8 @@ Python path taken.
   still between them: its rate times the dwell within 1e-6 of its scale; a threshold touched once per period is not
   sliding): the guard is held at zero with z' = (1 - lam) f_A + lam f_B, lam = c f_A / (c f_A - c f_B);
   exact linear flow where the two configurations differ by source terms only, error-controlled numerical integration
-  (relative tolerance 1e-12, event entry `numeric=True`) otherwise; exits at lam = 0 / 1 and other guards, read at least
+  (relative tolerance 1e-12, event entry `numeric=True`; a motion that no step continues with a finite state is refused
+  with `ChatteringError`) otherwise; exits at lam = 0 / 1 and other guards, read at least
   16 times per period of the fastest oscillation that has not decayed, with the extremum between two points where the
   slopes admit one (exact flow), or at 8 points per integration step.  At a
   scheduled instant inside a segment (clock edge, source corner, delayed write) the fields after the instant decide:
@@ -377,7 +378,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   crossing is located at the first point of the grid of level s + 53 at which a guard has crossed: the guard
   polynomials of the tile's series, their binary64 values with a curvature bound to exclude cells, pair values at the
   grid points (with the event tolerances of the tile's left end).  The configuration at a state event or at a
-  scheduled instant after a precise interval is decided on the pair state (at a scheduled instant a blocking pair keeps
+  scheduled instant (gate edge, source step or corner) after a precise interval is decided on the pair state, which takes
+  the generator states after a source event of that instant (at a scheduled instant a blocking pair keeps
   the banded verdicts of the binary64 state): Lie levels in pair arithmetic, the band 4 N `PAIR_UNIT` (k + 1) |row|
   |M|^k e(z) at level k, where e(z) is the pair state's spread (every energy-weighted state a few units of `PAIR_UNIT`
   of the largest energy-coordinate component sqrt(w_k) |z_k| over its own sqrt(w_i): the step tables mix the
