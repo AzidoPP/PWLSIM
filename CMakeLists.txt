@@ -24,6 +24,8 @@ add_library(pwlsim_core SHARED
     cpp/src/generators.cpp
     cpp/src/schedule.cpp
     cpp/src/discrete.cpp
+    cpp/src/instant.cpp
+    cpp/src/sliding_watch.cpp
     cpp/src/integrate.cpp
     cpp/src/record.cpp
     cpp/src/result.cpp

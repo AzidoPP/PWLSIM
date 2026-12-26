@@ -6,7 +6,7 @@ The chattering guard counts events whose times are within 4 x the event toleranc
   - events at advancing times that accumulate faster than the event tolerance (Zeno-like).
 The message names the kind: "all at the same time t" or "<k> distinct event times over <span> s".
 
-Sliding of a trigger pair is recognised before either guard (integrate.SlidingWatch): two triggers firing in
+Sliding of a trigger pair is recognised before either guard (sliding_watch.SlidingWatch): two triggers firing in
 alternation, adjacent in time, with the state still, enter a Filippov sliding segment (docs/reference.md).
 
 Case: a zero-hysteresis comparator (triggers 'up' / 'dn' at v(a) = 1 V switch a discharge path on / off) reaches

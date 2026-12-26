@@ -1,6 +1,6 @@
 """The Jacobian of the period map at simultaneous switchings.
 
-Simultaneous transitions at one instant are composed over all their orders (integrate.compose_simultaneous): along
+Simultaneous transitions at one instant are composed over all their orders (instant.compose_simultaneous): along
 each order the product of the single saltation matrices, each step's time gradient taken in the configuration it
 leaves.  Where the guards do not interact (switching one does not change the rate of the other's guard, and the flow
 changes add up) every order gives the same product: the derivative of the map.  Where they interact, the period map
@@ -25,7 +25,7 @@ for _v in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
     os.environ[_v] = '1'
 
 import pwlsim as P  # noqa: E402
-import pwlsim.integrate as I  # noqa: E402
+import pwlsim.instant as I  # noqa: E402
 
 INF = float('inf')
 CREST, CREST_TOL = 11.7802217686, 2e-8          # the witness target and tolerance

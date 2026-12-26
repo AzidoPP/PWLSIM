@@ -5,6 +5,7 @@
 #include "pwlsim/config.hpp"
 #include "pwlsim/events.hpp"
 #include "pwlsim/generators.hpp"
+#include "pwlsim/instant.hpp"
 #include "pwlsim/mna.hpp"
 #include "pwlsim/schedule.hpp"
 #include "pwlsim/sliding.hpp"
@@ -104,21 +105,6 @@ struct StateScales {
     void energy_scale_vector(const CompiledNet& net, std::vector<double>& out) const;
     void kind_scale_vector(const CompiledNet& net, std::vector<double>& out) const;
     void state_scale_vector(const CompiledNet& net, std::vector<double>& out) const;
-};
-
-// What an interval is handed where it starts (python: integrate.Carry)
-struct Carry {
-    // what lies between the arming and the start: Instant, changes of an instant (a trigger stays armed while it is below
-    // zero or rising); SameFlow, an instant that only re-anchored the source generators (the diode guards stay armed on the
-    // same terms); Continued, nothing: the flow goes on (every guard stays armed)
-    enum class Since { Instant, SameFlow, Continued };
-    std::vector<uint8_t> armed;    // the arming of the guards of its configuration, left by the interval or the instant before
-                                   // it; empty: no history, the arming of a point
-    Since since = Since::Instant;
-    PairState pair;                // the end of the interval before it, unrounded (empty: binary64 stepping)
-
-    // the pair state whose binary64 value is z: null where the state was moved since, or where there is none
-    const PairState* unrounded(const std::vector<double>& z) const { return !pair.empty() && pair.hi == z ? &pair : nullptr; }
 };
 
 // What an interval returns (python: integrate.IntervalResult); one is filled again and again

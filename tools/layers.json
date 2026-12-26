@@ -7,6 +7,7 @@
   "homotopy": 5, "netlist": 5, "precise": 5,
   "lcp": 6, "mna": 6, "record": 6, "symmetry": 6,
   "ac": 7, "config": 7, "events": 7,
-  "integrate": 8, "periodic": 8, "result": 8,
-  "_cpp_backend": 9, "sweep": 10, "simulator": 11
+  "instant": 8, "periodic": 8, "result": 8,
+  "sliding_watch": 9, "integrate": 10,
+  "_cpp_backend": 11, "sweep": 12, "simulator": 13
 }

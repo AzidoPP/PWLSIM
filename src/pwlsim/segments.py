@@ -51,7 +51,7 @@ Guards (event rows over z; an event when a row crosses 0 upward; the event id's 
     held integrator         -gain u (EV_RELEASE, +1) at the upper limit, gain u (EV_RELEASE, -1) at the lower limit
     tracking rate limiter   u' - rise (EV_SLEW, +1),  -u' - fall (EV_SLEW, -1)
     slewing rate limiter    x - u (EV_TRACK, +1) slewing up,  u - x (EV_TRACK, -1) slewing down
-A crossing sets the mode it names (integrate.apply_state_actions); the instantaneous solver then decides the instant.
+A crossing sets the mode it names (instant.apply_state_actions); the instantaneous solver then decides the instant.
 
 Instant (lcp.solve_instant).  A clamped integrator's mode starts from its position: at a limit (within
 CLAMP_POSITION_RTOL of it, the CQ segment band) the held mode, else free.  In every configuration the solver visits, a

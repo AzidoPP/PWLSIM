@@ -36,7 +36,7 @@ inline std::vector<double> row_times(const double* c, const Matrix& J) {
 }
 
 // J += (before - after) gradient^T: the sensitivity across a change of the state's rate at a time with this gradient
-// (python: integrate.apply_saltation)
+// (python: instant.apply_saltation)
 inline void apply_saltation(Matrix& J, const std::vector<double>& before, const std::vector<double>& after,
                             const std::vector<double>& gradient) {
     for (int32_t i = 0; i < J.rows; ++i) {

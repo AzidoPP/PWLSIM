@@ -1,4 +1,4 @@
-"""Filippov sliding segments (pwlsim.sliding; integrate.enter_sliding / slide_segment; record._SlidingPiece).
+"""Filippov sliding segments (pwlsim.sliding; sliding_watch.enter_sliding / slide_segment; record._SlidingPiece).
 
 A peak-current buck whose clock sets a reset-dominant latch with a 50 % pulse, comparator on i_L without hysteresis:
 while the pulse lasts, a current that reaches I_ref slides on it (the comparator resets, the latch sets again at

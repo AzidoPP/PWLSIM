@@ -16,29 +16,6 @@
 
 namespace pwlsim {
 
-// What a transition out of a configuration adds to the jump allowance of the configurations it may enter: the relative
-// rounding of the constraint rows of the configuration left (cons.rounding), and the change of the state across the bracket
-// of a located event (null: none).  python: integrate.Allowance
-struct Allowance {
-    double rounding = 0.0;
-    const double* bracket_lo = nullptr;
-    const double* bracket_hi = nullptr;
-};
-
-// How the configuration at one instant is decided (integrate.hpp RunContext::resolve)
-struct Decision {
-    bool jump = false;                     // the instantaneous solver decides state jumps (a run start, a source step)
-    bool exact = false;                    // the state is exact (a run start: the pairs are decided with the arithmetic
-                                           // bound, a crossing ahead of the start is a later instant)
-    const PairState* precise_z = nullptr;
-    bool precise_crossing = false;         // precise_z is a located crossing (else a scheduled instant)
-    const std::vector<int32_t>* root_diodes = nullptr;
-    const ConfigKey* contact_key = nullptr;               // incoming configuration of a bracketed single guard
-    const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
-    const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
-    Allowance allowance = {};
-};
-
 struct EventCrossing {
     std::vector<double> z;
     std::vector<double> zlo;
