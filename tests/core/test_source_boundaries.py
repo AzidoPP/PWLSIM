@@ -90,6 +90,61 @@ def test_comparator_cycle(be):
         sim.transient(.2)
 
 
+def test_armed_across_an_event(be):
+    # A trigger that is armed before an instant and lands within rounding below its threshold stays armed: v(m) steps from 0
+    # to 1 V - 2^-53 V and rises towards 1 V + 5e-8 V with .1 s, less than an unarmed trigger has to rise.  It crosses 1 V
+    # .1 s ln(1 + 2^-53 / 5e-8) = 2e-10 s after the instant: a state event (v(x) = 2 - 1.8 e^(-2 t) reaches 1 V) or an edge.
+    for event, gate in ((math.log(1.8) / 2., 0), (.25, [(.25, .9)])):
+        c = P.Circuit()
+        c.V("v1", "a", 0, 2.)
+        c.R("r1", "a", "x", 1.)
+        c.C("c1", "x", 0, .5, v0=.2)
+        c.V("v2", "b", 0, 1. + 5e-8)
+        c.SW("s2", "b", "d", 0., math.inf, "g")
+        c.R("r2", "d", "y", 1.)
+        c.C("c2", "y", 0, .1, v0=1. - 2.**-53)
+        c.SW("s1", "y", "m", 0., math.inf, "g")
+        c.R("rm", "m", 0, 1e20)
+        c.SW("s3", "a", "n", 0., math.inf, "h")
+        c.R("rn", "n", 0, 1.)
+        s = P.Simulator(c, 1., {"g": gate, "h": 0}, backend=be)
+        if not gate:
+            s.add_trigger("start", "v(x)", "g", 1, const=-1.)
+        s.add_trigger("up", "v(m)", "h", 1, const=-1.)
+        times = [e["t"] for e in s.transient(.8).events if ("trigger", "up") in e["triggered"]]
+        assert len(times) == 1
+        np.testing.assert_allclose(times, event, rtol=0, atol=1e-9)
+
+
+def test_armed_across_a_comparator_read_again(be):
+    # The same landing at an instant at which a comparator is read again from its input: it limits the current of the switch
+    # it opens (10 V on 1 H from 0 s: 2.5 A at .25 s), which is 0 after that.  The switches onto m close with the opening.
+    c = P.Circuit()
+    c.V("vin", "in", 0, 10.)
+    c.SW("s1", "in", "sw", 0., math.inf, "q")
+    c.D("d1", 0, "sw", 0., 0., math.inf)
+    c.L("l1", "sw", 0, 1.)
+    c.Clock("ck", 1., duty=.1)
+    c.Comparator("pk", "s1.i", 2.5)
+    c.Latch("q", "ck", "pk", dominant="reset")
+    c.Logic("off", "not", ["q"])
+    c.V("v2", "b", 0, 1. + 5e-8)
+    c.SW("s2", "b", "d", 0., math.inf, "off")
+    c.R("r2", "d", "y", 1.)
+    c.C("c2", "y", 0, .1, v0=1. - 2.**-53)
+    c.SW("s3", "y", "m", 0., math.inf, "off")
+    c.R("rm", "m", 0, 1e20)
+    c.SW("s4", "b", "n", 0., math.inf, "h")
+    c.R("rn", "n", 0, 1.)
+    s = P.Simulator(c, 1., {"h": 0}, backend=be)
+    s.add_trigger("up", "v(m)", "h", 1, const=-1.)
+    r = s.transient(.8)
+    assert not dict(zip(s.net.gate_names, r.final_gv))["pk"]
+    times = [e["t"] for e in r.events if ("trigger", "up") in e["triggered"]]
+    assert len(times) == 1
+    np.testing.assert_allclose(times, .25, rtol=0, atol=1e-9)
+
+
 def test_write_against_the_input(be):
     # a comparator with a delay of .2 s whose input is low throughout; the run is given its bit 0 and a write of 1 at .1 s.
     # The write acts, the input contradicts it, and the bit is back at the level of the input one delay later: C charges from
@@ -140,7 +195,7 @@ def test_hidden_pair_of_a_rotation(be):
 if __name__ == "__main__":
     for backend in ("python", "cpp"):
         for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
-                     test_comparator_at_knot, test_comparator_cycle, test_write_against_the_input, test_two_stationary_points,
-                     test_hidden_pair_of_a_rotation):
+                     test_comparator_at_knot, test_comparator_cycle, test_armed_across_an_event,
+                     test_armed_across_a_comparator_read_again, test_write_against_the_input, test_two_stationary_points, test_hidden_pair_of_a_rotation):
             test(backend)
             print("PASS", backend, test.__name__)
