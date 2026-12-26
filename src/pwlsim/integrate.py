@@ -12,12 +12,12 @@ from .constants import (CIRCUIT_SCALE_FLOOR, EV_CQDN, EV_CQUP, EV_DOFF, EV_DON, 
                         EVENT_RELATIVE_TOLERANCE, INF, MACHINE_EPSILON, MODE_CONTENT_MARGIN, MODE_TIER_COST,
                         STIFFNESS_WARNING_THRESHOLD, UNARMED_THRESHOLD_FACTOR)
 from .errors import ChatteringError, EventDensityError, InputError, PWLError
-from .events import (bisect_event, constraint_bands, constraint_violations, crossing_time_gradient, _Event, event_knees,
-                     event_tolerance, first_crossing, guard_floor, GuardReading, interior_maximum, scan_stiff_guards,
-                     timing_guards, track_diode_currents, unresolved_contacts)
+from .events import (bisect_event, constraint_bands, constraint_violations, _Event, event_knees, event_tolerance,
+                     first_crossing, guard_floor, GuardReading, interior_maximum, scan_stiff_guards, track_diode_currents,
+                     unresolved_contacts)
 from .instant import (anchor_source_corner, apply_instant, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates,
-                      correct_comparators, effective_writes, flush, input_jump, instant_jumps, left_sources, NO_TRANSITION,
-                      project_event_transition, project_state, release_turned, section_instant, set_generators,
+                      correct_comparators, effective_writes, event_time_gradient, flush, input_jump, instant_jumps, left_sources,
+                      NO_TRANSITION, project_event_transition, project_state, release_turned, section_instant, set_generators,
                       settle_sensed_gates, standing_above, start_transition, StartInstant, stated_suppression, suppress_fired,
                       unrounded)
 from .kernels import dyadic_bits
@@ -1387,12 +1387,10 @@ def state_event(run, a, end):
     if run.schedule.gates_due(run.t):
         gv_state = run.gv.copy()
         writes = effective_writes(collect_due_gates(run), gv_state)
-    gradient = None                 # that of the time of the event, for what the logic network does there
+    gradient = event_time_gradient(run, a, ev, rows)
     if run.logic is not None:
-        if run.Jz is not None:
-            gradient = crossing_time_gradient(a.Cev[timing_guards(a, ev, rows, run.z)[0]], run.flow(a), run.Jz)
         run.logic.settle(run.t, gv_old, run.gv, gradient)
-    key_new, sensed, armed = project_event_transition(run, a, ev, rows, pair, newkey, gv_old, writes)
+    key_new, sensed, armed = project_event_transition(run, a, ev, rows, pair, newkey, gv_old, writes, gradient)
     # chattering guard: cycling between configurations at one instant (a zero-
     # hysteresis comparator, inconsistent devices).  Monotone cascades through
     # distinct configurations (fast C_oss relaxations through dense CQ breakpoints)

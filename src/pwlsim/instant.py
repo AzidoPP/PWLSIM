@@ -741,10 +741,20 @@ def apply_state_actions(run, a, rows):
     return newkey, gv_old
 
 
-def project_event_transition(run, a, ev, rows, pair, newkey, gv_old, writes):
+def event_time_gradient(run, a, ev, rows):
+    """the time gradient of the state event ev with the guards `rows` of configuration a, for the delayed actions and the
+    register writes that start there: that of the earliest crossing, None where it defines no time (or without a
+    sensitivity)"""
+    if run.Jz is None:
+        return None
+    return crossing_time_gradient(a.Cev[timing_guards(a, ev, rows, run.z)[0]], run.flow(a), run.Jz)
+
+
+def project_event_transition(run, a, ev, rows, pair, newkey, gv_old, writes, gradient):
     """the configuration change of a state event ev in configuration a: newkey, the key with the modes its guards `rows`
     change; gv_old, the gates before the event; writes, the scheduled gate changes of the same instant (both in run.gv
-    already); pair, the unrounded state.  The configuration is resolved and the sensed gates settle, the sensitivity passes
+    already); pair, the unrounded state; gradient, that of the time of the event for the delayed actions that the sensed
+    gates start.  The configuration is resolved and the sensed gates settle, the sensitivity passes
     the change, the state is projected onto the constraints of the new configuration.  Returns (its key, the triggers that
     fired by a jump of their input, the arming of the guards)"""
     context, z = run.context, run.z
@@ -761,10 +771,8 @@ def project_event_transition(run, a, ev, rows, pair, newkey, gv_old, writes):
                               allowance=allowance)
     # functions that cross at this event are actions of the event, not jumps of a sensed value
     armed = ev.armed & ~ev.crossed
-    key_new, sensed, arm = settle_sensed_gates(run, a, key_new, run.gv, armed, run.schedule, run.logic, gv_start=gv_old,
-                                               allowance=allowance)
-    if any(context.triggers[el].delay > 0.0 for _, el, _ in sensed) and run.Jz is not None:
-        run.jacobian_bad = True
+    key_new, sensed, arm = settle_sensed_gates(run, a, key_new, run.gv, armed, run.schedule, run.logic, gradient,
+                                               gv_start=gv_old, allowance=allowance)
     if key_new == key:
         return key_new, sensed, arm
     an = context.configuration(key_new)

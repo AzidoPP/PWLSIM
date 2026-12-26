@@ -12,6 +12,7 @@ inadmissible order, a tangent guard, an action without a time gradient).
 Case: the pump-orbit witness (three-stage charge pump, tests/witness/core.py pump; KCL fixes 1 mC per diode
 and period, the independent Radau reference gives a top crest of 11.7802217686 V).  Its orbit has simultaneous diode
 transitions whose guards interact (kappa up to 1e6): no finite-difference Jacobian on either backend, the same orbit.
+A second case: a delayed action that starts where a state event moves its trigger's input by a jump, against its closed form.
 
 Another engine: PYTHONPATH=<source tree>/src.
 
@@ -23,6 +24,8 @@ import sys
 
 for _v in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
     os.environ[_v] = '1'
+
+import numpy as np  # noqa: E402
 
 import pwlsim as P  # noqa: E402
 import pwlsim.instant as I  # noqa: E402
@@ -102,9 +105,41 @@ def test_no_difference_jacobian():
                                                     seen['one-sided']))
 
 
+def test_delayed_sensed_action():
+    """A trigger that fires because a state event moves its input by a jump starts its delayed action at the time of the
+    event, whose gradient the action keeps.  C1 (0.5 F, from x1) charges from 2 V through 1 ohm and reaches 1 V at
+    t_A = 0.5 ln(2 - x1): trigger A closes S1, node m steps from 0 to 2 V over the threshold of trigger B, which closes S2 at
+    t_A + 0.1 s; C2 (1 F, from x2) then charges from 1 V through 1 ohm.  The period map and its Jacobian against the closed
+    form, both backends."""
+    span, delay, x1, x2 = 1.0, 0.1, 0.2, 0.3
+    c = P.Circuit()
+    c.V("V1", "a", 0, 2.)
+    c.R("R1", "a", "x", 1.)
+    c.C("C1", "x", 0, 0.5)
+    c.SW("S1", "a", "m", 0., INF, gate="g1")
+    c.R("Rm", "m", 0, 1.)
+    c.V("V2", "b", 0, 1.)
+    c.SW("S2", "b", "d", 0., INF, gate="g2")
+    c.R("R2", "d", "y", 1.)
+    c.C("C2", "y", 0, 1.)
+    decay, start = np.exp(-span / 0.5), 0.5 * np.log(2. - x1)
+    rest = np.exp(-(span - start - delay))
+    x = np.array([2. + (x1 - 2.) * decay, 1. + (x2 - 1.) * rest])
+    J = np.array([[decay, 0.], [(x2 - 1.) * rest * -0.5 / (2. - x1), rest]])
+    for be in ('python', 'cpp'):
+        sim = P.Simulator(c, span, {"g1": 0, "g2": 0}, backend=be)
+        sim.add_trigger("A", "v(x)", "g1", 1, const=-1.)
+        sim.add_trigger("B", "v(m)", "g2", 1, const=-1., delay=delay)
+        end, got, out = sim.period_map([x1, x2])
+        assert not out['jac_bad'], be + ': the sensitivity is given up'
+        np.testing.assert_allclose(end, x, rtol=1e-12, err_msg=be)
+        np.testing.assert_allclose(np.asarray(got)[:2, :2], J, rtol=1e-12, atol=1e-13, err_msg=be)
+    print('[PASS] a delayed action started by a jump of its trigger\'s input at a state event: exact Jacobian, both backends')
+
+
 def main():
     failed = 0
-    for test in (test_no_difference_jacobian,):
+    for test in (test_no_difference_jacobian, test_delayed_sensed_action):
         try:
             test()
         except AssertionError as e:

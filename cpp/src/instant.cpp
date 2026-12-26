@@ -908,9 +908,15 @@ static std::vector<CrossingGroup> join_equal_times(std::vector<CrossingGroup> gr
     return joined;
 }
 
+std::optional<std::vector<double>> event_time_gradient(const Run& run, const Alg& a, const EventCrossing& ev,
+                                                       const std::vector<int32_t>& rows) {
+    if (!run.jac) return std::nullopt;
+    return crossing_time_gradient(a.Cev.row(timing_guards(a, ev, rows, run.z.data()).front()), run.flow(a), run.Jz);
+}
+
 Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, const IntervalResult& end,
                                  const std::vector<int32_t>& rows, const ConfigKey& newkey, const std::vector<int32_t>& gv_old,
-                                 const std::vector<PendingAction>& writes) {
+                                 const std::vector<PendingAction>& writes, const std::vector<double>* gradient) {
     const EventCrossing& ev = end.ev;
     const std::vector<double> z = run.z;                         // of the event: the right end of the bracket
     const Allowance allowance{a->cons.rounding, ev.zlo.data(), z.data()};
@@ -937,11 +943,8 @@ Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, 
     std::vector<uint8_t> armed(ev.armed.size());
     for (size_t i = 0; i < armed.size(); ++i) armed[i] = ev.armed[i] && !ev.crossed[i];
     timers::Scoped tm_se(timers::EV_SETTLE);
-    Settled settled = settle_sensed_gates(run, a, key_new, run.gv, armed, run.schedule, run.logic_hook(), nullptr, allowance,
+    Settled settled = settle_sensed_gates(run, a, key_new, run.gv, armed, run.schedule, run.logic_hook(), gradient, allowance,
                                           nullptr, nullptr, &gv_old);
-    if (run.jac && std::any_of(settled.fired.begin(), settled.fired.end(),
-                               [&](const EventId& e) { return run.context.triggers[e.el].delay > 0.0; }))
-        run.jacobian_bad = true;
     if (settled.key == run.key) return settled;
     const auto an = run.configuration(settled.key);
     if (run.jac && (!writes.empty() ||

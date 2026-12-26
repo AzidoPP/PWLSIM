@@ -1889,14 +1889,10 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
         const std::vector<int32_t> gv_state = run.gv;
         writes = effective_writes(collect_due_gates(run), gv_state);
     }
-    std::optional<std::vector<double>> gradient;      // of the time of the event, for what the logic network does there
-    if (run.logic.d) {
-        if (run.jac)
-            gradient = crossing_time_gradient(a->Cev.row(timing_guards(*a, ev, rows, run.z.data()).front()), run.flow(*a),
-                                              run.Jz);
-        run.logic.settle(run.t, gv_old, run.gv, gradient ? &*gradient : nullptr);
-    }
-    Settled settled = project_event_transition(run, a, end, rows, newkey, gv_old, writes);
+    const std::optional<std::vector<double>> timing = event_time_gradient(run, *a, ev, rows);
+    const std::vector<double>* gradient = timing ? &*timing : nullptr;
+    if (run.logic.d) run.logic.settle(run.t, gv_old, run.gv, gradient);
+    Settled settled = project_event_transition(run, a, end, rows, newkey, gv_old, writes, gradient);
     // cycling between configurations at one instant (a zero-hysteresis comparator, inconsistent devices); monotone cascades
     // through distinct configurations do not count
     if (run.cluster.enter(settled.key, run.gv) && run.cluster.rep > context.opts.max_same) {
@@ -1916,7 +1912,7 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
     run.key = std::move(settled.key);
     if (!run.logic.clocked.empty()) {
         if (run.jac && !gradient) run.jacobian_bad = true;   // sampling without a defined time
-        settled.armed = flush(run, gradient ? &*gradient : nullptr, std::move(settled.armed), run.rec);
+        settled.armed = flush(run, gradient, std::move(settled.armed), run.rec);
     }
     run.carry.armed = std::move(settled.armed);
     run.carry.since = Carry::Since::Instant;

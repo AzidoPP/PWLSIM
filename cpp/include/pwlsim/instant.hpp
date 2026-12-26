@@ -207,13 +207,20 @@ void anchor_source_corner(Run& run, const Alg& a, IntervalResult& end);
 // writes of the triggers (in run.gv) or their delayed actions (python: instant.apply_state_actions)
 ConfigKey apply_state_actions(Run& run, const Alg& a, const std::vector<int32_t>& rows);
 
+// the time gradient of the state event ev with the guards `rows` of configuration a, for the delayed actions and the register
+// writes that start there: that of the earliest crossing, none where it defines no time (or without a sensitivity) (python:
+// instant.event_time_gradient)
+std::optional<std::vector<double>> event_time_gradient(const Run& run, const Alg& a, const EventCrossing& ev,
+                                                       const std::vector<int32_t>& rows);
+
 // the configuration change of the state event end.ev in configuration a: newkey, the key with the modes its guards `rows`
 // change; gv_old, the gates before the event; writes, the scheduled gate changes of the same instant (both in run.gv
-// already).  The configuration is resolved and the sensed gates settle, the sensitivity passes the change, the state is
-// projected onto the constraints of the new configuration (python: instant.project_event_transition)
+// already); gradient, that of the time of the event for the delayed actions that the sensed gates start (null: none).  The
+// configuration is resolved and the sensed gates settle, the sensitivity passes the change, the state is projected onto the
+// constraints of the new configuration (python: instant.project_event_transition)
 Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, const IntervalResult& end,
                                  const std::vector<int32_t>& rows, const ConfigKey& newkey, const std::vector<int32_t>& gv_old,
-                                 const std::vector<PendingAction>& writes);
+                                 const std::vector<PendingAction>& writes, const std::vector<double>* gradient);
 
 // the run ends at its section, in configuration a: the sensitivity is projected onto it.  An action of the section
 // trigger without delay belongs to the section instant: its gate write and, with a discrete layer, the settlement of the
