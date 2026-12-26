@@ -6,7 +6,7 @@
   "discrete": 4, "instrument": 4, "segments": 4,
   "homotopy": 5, "netlist": 5, "precise": 5,
   "lcp": 6, "mna": 6, "record": 6, "symmetry": 6,
-  "ac": 7, "config": 7, "events": 7, "periodic": 7,
-  "integrate": 8, "result": 8,
+  "ac": 7, "config": 7, "events": 7,
+  "integrate": 8, "periodic": 8, "result": 8,
   "_cpp_backend": 9, "sweep": 10, "simulator": 11
 }

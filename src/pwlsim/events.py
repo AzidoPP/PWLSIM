@@ -858,3 +858,31 @@ def start_configuration(policy, start, z, key, Jz, exact=True):
     finally:
         policy.allow_jump = False
         policy.exact = False
+
+
+# a guard whose rate on the flow is within this fraction of the rate's summed terms crosses zero as a tangent
+TANGENT_RTOL = 1e-12
+
+
+def crossing_time_gradient(row, flow, Jz, limit=TANGENT_RTOL):
+    """d t / d (columns of Jz) of the zero crossing of the guard c = row on a motion with the rate flow: -(c Jz) / (c flow).
+    None where the guard defines no time: a tangent crossing, |c flow| <= limit |c| |flow|"""
+    rate = row @ flow
+    if abs(rate) <= limit * (np.abs(row) @ np.abs(flow)):
+        return None
+    return -(row @ Jz) / rate
+
+
+def timing_guards(a, ev, rows, z, at_root=True):
+    """the guards among the crossed rows of the state event ev (at z, in configuration a) that define its time, the
+    earliest crossing first: ordered by the interpolated fraction of the event bracket at which each is zero.  The guards
+    of a charge recovery set no time beside others; at_root: neither do those taken along ahead of their zero"""
+    found = [i for i in rows if a.ev_kind[i] != EV_IRR]
+    if at_root:
+        found = [i for i in found if a.Cev[i] @ ev.z >= -(4 * z.size * MACHINE_EPSILON) * (a.Cabs[i] @ np.abs(ev.z))] or found
+    if len(found) < 2:
+        return found
+    lo, hi = a.Cev[found] @ ev.zlo, a.Cev[found] @ z
+    with np.errstate(divide='ignore', invalid='ignore'):
+        fraction = np.where(hi - lo > 0, -lo / (hi - lo), 1.0)
+    return [found[k] for k in np.argsort(fraction, kind='stable')]

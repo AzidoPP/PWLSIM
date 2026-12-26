@@ -39,6 +39,40 @@ std::pair<double, double> read_guard(const Alg& a, int32_t row, const double* z,
     return {dot_n(a.Cev.cols, a.Cev.row(row), z), tolerance};
 }
 
+std::optional<std::vector<double>> crossing_time_gradient(const double* row, const std::vector<double>& flow,
+                                                          const Matrix& Jz, double limit) {
+    const int32_t N = static_cast<int32_t>(flow.size());
+    const double rate = dot_n(N, row, flow.data());
+    if (!(std::abs(rate) > limit * abs_dot_n(N, row, flow.data()))) return std::nullopt;
+    std::vector<double> gradient(static_cast<size_t>(Jz.cols), 0.0);
+    BlasLapack::instance().gemv(true, N, Jz.cols, -1.0 / rate, Jz.ptr(), row, 0.0, gradient.data());
+    return gradient;
+}
+
+std::vector<int32_t> timing_guards(const Alg& a, const EventCrossing& ev, const std::vector<int32_t>& rows, const double* z,
+                                   bool at_root) {
+    const int32_t N = a.Cev.cols;
+    std::vector<int32_t> found, roots;
+    for (int32_t i : rows)
+        if (a.ev_kind[i] != EV_IRR) found.push_back(i);
+    if (at_root) {
+        // a guard taken along ahead of its zero sets no time beside others
+        for (int32_t i : found)
+            if (dot_n(N, a.Cev.row(i), ev.z.data()) >= -(4.0 * N * MACHINE_EPSILON) * abs_dot_n(N, a.Cabs.row(i), ev.z.data()))
+                roots.push_back(i);
+        if (!roots.empty()) found.swap(roots);
+    }
+    if (found.size() < 2) return found;
+    std::vector<std::pair<double, int32_t>> order;       // by the interpolated fraction of the bracket at the zero
+    for (int32_t i : found) {
+        const double lo = dot_n(N, a.Cev.row(i), ev.zlo.data()), hi = dot_n(N, a.Cev.row(i), z);
+        order.emplace_back(hi - lo > 0.0 ? -lo / (hi - lo) : 1.0, i);
+    }
+    std::stable_sort(order.begin(), order.end(), [](const auto& p, const auto& q) { return p.first < q.first; });
+    for (size_t k = 0; k < found.size(); ++k) found[k] = order[k].second;
+    return found;
+}
+
 void track_diode_currents(std::vector<double>& diode_maxima, const Alg& alg,
                           const double* G_rows, int32_t num_rows) {
     if (diode_maxima.empty() || alg.ev_irows.empty() || num_rows <= 0) return;

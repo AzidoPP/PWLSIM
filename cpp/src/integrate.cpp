@@ -1963,7 +1963,6 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
     const int32_t N = net.N;
     const int32_t jcols = Jz.cols;
     const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
-    const auto& bl = BlasLapack::instance();
 
     struct NodeState {
         ConfigKey key;
@@ -2044,11 +2043,9 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
                     if (step.is_guard) {
                         auto r_it = st_cur.alg->ev_row.find(a->ev_id[step.rows[0]]);
                         if (r_it == st_cur.alg->ev_row.end()) throw UnorderedStep();
-                        const double* rowp = st_cur.alg->Cev.row(r_it->second);
-                        const double den = dot_n(N, rowp, flow.data());
-                        if (std::abs(den) <= 1e-12 * abs_dot_n(N, rowp, flow.data())) throw UnorderedStep();
-                        gradient.resize(static_cast<size_t>(jcols));
-                        bl.gemv(true, N, jcols, -1.0 / den, st_cur.J.ptr(), rowp, 0.0, gradient.data());
+                        auto timing = crossing_time_gradient(st_cur.alg->Cev.row(r_it->second), flow, st_cur.J);
+                        if (!timing) throw UnorderedStep();        // a tangent guard
+                        gradient = std::move(*timing);
                     }
                     next_node = NodeState{new_k, gv_next, next_armed, std::move(following), st_cur.J, st_cur.size};
                     apply_saltation(next_node.J, flow, flow_new, gradient);
@@ -2360,15 +2357,10 @@ void release_turned(std::unordered_set<EventId, EventIdHash>& suppress, const Al
 // every time gradient read from it are then those of the mean motion (python: integrate.leave_mean_motion)
 void leave_mean_motion(RunState& run_state, const Alg& a, const std::vector<double>& rate, const double* z, Matrix& Jz,
                        const std::vector<double>& row) {
-    const int32_t N = static_cast<int32_t>(rate.size());
-    const double den = dot_n(N, row.data(), rate.data());
-    if (!(std::abs(den) > 1e-12 * abs_dot_n(N, row.data(), rate.data()))) {
+    if (const auto gradient = crossing_time_gradient(row.data(), rate, Jz))
+        apply_saltation(Jz, rate, flow_rate(a, z), *gradient);
+    else
         run_state.jacobian_bad = true;
-        return;
-    }
-    std::vector<double> gradient = row_times(row.data(), Jz);
-    for (double& g : gradient) g = -g / den;
-    apply_saltation(Jz, rate, flow_rate(a, z), gradient);
 }
 
 // the constraint rows of a configuration on the augmented state, each coordinate in its size
@@ -2813,7 +2805,6 @@ RunOutput run_core(
     const int32_t m = net.m;
     const int32_t N = net.N;
     const int32_t ngates = static_cast<int32_t>(net.gate_names.size());
-    const auto& bl = BlasLapack::instance();
     const bool continued = key0_or_null && section < 0;
     IntegratorWorkspace ws;
 
@@ -4224,12 +4215,9 @@ RunOutput run_core(
                 if (tr.delay > 0.0) {
                     PendingAction pa{t + tr.delay, tr.gate, tr.value, false, {}};
                     if (jac) {
-                        const double* crow = a->Cev.row(e_i);
-                        const double den = dot_n(N, crow, flow_rate(*a, z.data()).data());
-                        if (den != 0.0) {
+                        if (auto gradient = crossing_time_gradient(a->Cev.row(e_i), flow_rate(*a, z.data()), Jz, 0.0)) {
                             pa.has_dtdx = true;
-                            pa.dtdx.assign(Jz.cols, 0.0);
-                            bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, pa.dtdx.data());
+                            pa.dtdx = std::move(*gradient);
                         } else {
                             run_state.jacobian_bad = true;
                         }
@@ -4249,13 +4237,10 @@ RunOutput run_core(
 
             if (has_sec_hit) {
                 if (jac) {
-                    const double* crow = a->Cev.row(sec_hit.first);
                     const std::vector<double> f = flow_rate(*a, z.data());
-                    const double den = dot_n(N, crow, f.data());
-                    if (den != 0.0) {
-                        std::vector<double> dT(Jz.cols, 0.0);
-                        bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, dT.data());
-                        apply_saltation(Jz, f, std::vector<double>(static_cast<size_t>(N), 0.0), dT);
+                    if (const auto timing = crossing_time_gradient(a->Cev.row(sec_hit.first), f, Jz, 0.0)) {
+                        const std::vector<double>& dT = *timing;
+                        apply_saltation(Jz, f, std::vector<double>(f.size(), 0.0), dT);
                         for (auto& pa : pending) {
                             if (pa.has_dtdx) {
                                 for (int32_t c = 0; c < Jz.cols && c < static_cast<int32_t>(pa.dtdx.size()); ++c) {
@@ -4311,33 +4296,16 @@ RunOutput run_core(
             }
             bool joint = !writes.empty();
             // the logic network at the event instant; its delayed outputs carry the event's time gradient
-            // (python: integrate.run_core, event_time_gradient)
-            std::vector<double> dtau_ev;
-            bool has_dtau_ev = false;
+            // (python: integrate.run_core)
+            std::optional<std::vector<double>> dtau_ev;
             if (disc) {
                 if (jac) {
-                    std::vector<int32_t> cand;
-                    for (int32_t i_ : idx) if (a->ev_kind[i_] != EV_IRR) cand.push_back(i_);
-                    if (cand.empty()) cand = idx;
-                    if (!cand.empty()) {
-                        int32_t best = cand[0];
-                        double best_s = INF;
-                        for (int32_t i_ : cand) {
-                            const double gl = dot_n(N, a->Cev.row(i_), ev.zlo.data());
-                            const double gh = dot_n(N, a->Cev.row(i_), z.data());
-                            const double fr = (gh - gl > 0.0) ? (-gl / (gh - gl)) : 1.0;
-                            if (fr < best_s) { best_s = fr; best = i_; }
-                        }
-                        const double* crow = a->Cev.row(best);
-                        const double den = dot_n(N, crow, flow_rate(*a, z.data()).data());
-                        if (den != 0.0) {
-                            dtau_ev.assign(Jz.cols, 0.0);
-                            bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, dtau_ev.data());
-                            has_dtau_ev = true;
-                        }
-                    }
+                    std::vector<int32_t> first = timing_guards(*a, ev, idx, z.data(), false);
+                    if (first.empty()) first = idx;
+                    if (!first.empty())
+                        dtau_ev = crossing_time_gradient(a->Cev.row(first[0]), flow_rate(*a, z.data()), Jz, 0.0);
                 }
-                disc->settle(t, gv_old, gv, pending, dlog, has_dtau_ev ? &dtau_ev : nullptr, clocked, withdrawn);
+                disc->settle(t, gv_old, gv, pending, dlog, dtau_ev ? &*dtau_ev : nullptr, clocked, withdrawn);
             }
 
             {
@@ -4408,54 +4376,21 @@ RunOutput run_core(
 
                 if (jac && key_new != key &&
                     (joint || !field_continuous(n, N, a->M_top, cache.lookup(key_new)->M_top, z.data()))) {
-                    std::vector<int32_t> cand, at_root;
-                    for (int32_t i_ : idx) {
-                        if (a->ev_kind[i_] != EV_IRR) cand.push_back(i_);
-                    }
-                    double unc_scale = 4.0 * static_cast<double>(N) * MACHINE_EPSILON;
-                    for (int32_t i_ : cand) {
-                        double val = dot_n(N, a->Cev.row(i_), ev.z.data());
-                        double sc = abs_dot_n(N, a->Cabs.row(i_), ev.z.data());
-                        if (val >= -unc_scale * sc) at_root.push_back(i_);
-                    }
-                    if (!at_root.empty()) cand.swap(at_root);
-
                     const std::vector<double> f_old = flow_rate(*a, z.data());
-
-                    if (cand.size() > 1) {
-                        std::vector<double> frac(cand.size());
-                        for (size_t k_ = 0; k_ < cand.size(); ++k_) {
-                            int32_t i_ = cand[k_];
-                            double gl = dot_n(N, a->Cev.row(i_), ev.zlo.data());
-                            double gh = dot_n(N, a->Cev.row(i_), z.data());
-                            frac[k_] = (gh - gl > 0.0) ? (-gl / (gh - gl)) : 1.0;
-                        }
-                        std::vector<size_t> ord(cand.size());
-                        std::iota(ord.begin(), ord.end(), 0);
-                        std::stable_sort(ord.begin(), ord.end(),
-                                         [&](size_t p, size_t q) { return frac[p] < frac[q]; });
-                        std::vector<int32_t> sorted_c(cand.size());
-                        for (size_t k_ = 0; k_ < cand.size(); ++k_) sorted_c[k_] = cand[ord[k_]];
-                        cand.swap(sorted_c);
-                    }
-
+                    const std::vector<double> f_new = flow_rate(*cache.lookup(key_new), z.data());
                     struct Group {
                         std::vector<double> timing;
                         std::vector<int32_t> members;
                     };
                     std::vector<Group> groups;
                     const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
-                    for (int32_t i_ : cand) {
-                        const double* rowp = a->Cev.row(i_);
-                        const double* arowp = a->Cabs.row(i_);
-                        double den = dot_n(n, rowp, f_old.data());
-                        double dscale = abs_dot_n(n, arowp, f_old.data());
-                        if (std::abs(den) <= 1e-12 * dscale) {
+                    for (int32_t i_ : timing_guards(*a, ev, idx, z.data())) {
+                        auto timing = crossing_time_gradient(a->Cev.row(i_), f_old, Jz);
+                        if (!timing) {
                             run_state.jacobian_bad = true;
                             continue;
                         }
-                        std::vector<double> tg(Jz.cols);
-                        bl.gemv(true, N, Jz.cols, 1.0 / den, Jz.ptr(), rowp, 0.0, tg.data());
+                        std::vector<double>& tg = *timing;
                         bool matched = false;
                         for (auto& g : groups) {
                             bool eq = true;
@@ -4476,7 +4411,6 @@ RunOutput run_core(
                     if (joint || groups.size() > 1) {
                         std::vector<double> sc_;
                         scales.state_scale_vector(net, sc_);
-                        const std::vector<double> f_new = flow_rate(*cache.lookup(key_new), z.data());
                         double speed = 0.0;
                         for (int32_t i = 0; i < n; ++i)
                             if (sc_[i] > 0.0)
@@ -4515,10 +4449,10 @@ RunOutput run_core(
                                     });
                     }
                     std::vector<TransitionStep> steps;
-                    for (auto& g : groups) {
+                    for (const auto& g : groups) {
                         TransitionStep ts;
                         ts.is_guard = true;
-                        ts.rows = std::move(g.members);
+                        ts.rows = g.members;
                         ts.has_grad = false;
                         steps.push_back(std::move(ts));
                     }
@@ -4535,7 +4469,7 @@ RunOutput run_core(
                         if (missing_grad) {
                             run_state.jacobian_bad = true;
                         } else if (steps.size() == 1) {
-                            apply_saltation(Jz, f_old, flow_rate(*cache.lookup(key_new), z.data()), steps[0].grad);
+                            apply_saltation(Jz, f_old, f_new, steps[0].grad);
                         } else {
                             auto [J_comp, st_code] = compose_simultaneous(
                                 net, cache, interval_state.resolution, tol_t, scales, ws.instant,
@@ -4544,26 +4478,8 @@ RunOutput run_core(
                             if (st_code == 2) run_state.jacobian_bad = true;
                             else if (st_code == 1) run_state.jacobian_nonsmooth = true;
                         }
-                    } else if (!cand.empty()) {
-                        int32_t best_k = 0;
-                        double best_s = INF;
-                        for (size_t k_ = 0; k_ < cand.size(); ++k_) {
-                            int32_t i_ = cand[k_];
-                            double gl = dot_n(N, a->Cev.row(i_), ev.zlo.data());
-                            double gh = dot_n(N, a->Cev.row(i_), z.data());
-                            double s = (gh - gl > 0.0) ? (-gl / (gh - gl)) : 1.0;
-                            if (s < best_s) { best_s = s; best_k = cand[k_]; }
-                        }
-                        const double* crow = a->Cev.row(best_k);
-                        double den = dot_n(n, crow, f_old.data());
-                        double dscale = abs_dot_n(n, a->Cabs.row(best_k), f_old.data());
-                        if (den != 0.0 && std::abs(den) > 1e-12 * dscale) {
-                            std::vector<double> tg(Jz.cols);
-                            bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, tg.data());
-                            apply_saltation(Jz, f_old, flow_rate(*cache.lookup(key_new), z.data()), tg);
-                        } else {
-                            run_state.jacobian_bad = true;
-                        }
+                    } else if (!groups.empty()) {
+                        apply_saltation(Jz, f_old, f_new, groups[0].timing);
                     }
                 }
 
@@ -4608,10 +4524,10 @@ RunOutput run_core(
                 }
                 key = std::move(key_new);
                 if (disc && !clocked.empty()) {
-                    if (jac && !has_dtau_ev) run_state.jacobian_bad = true;   // sampling without a defined time
+                    if (jac && !dtau_ev) run_state.jacobian_bad = true;   // sampling without a defined time
                     InstantArming arm_event;
                     arm_event.set(std::move(armed_event), true);
-                    key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_ev ? &dtau_ev : nullptr,
+                    key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, dtau_ev ? &*dtau_ev : nullptr,
                                 &arm_event);
                     armed_event = std::move(arm_event.v);
                 }

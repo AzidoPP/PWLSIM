@@ -13,8 +13,8 @@ from .errors import (
     ChatteringError, ConsistencyError, EventDensityError, InputError, PWLError,
     SingularConfigError,
 )
-from .events import (GuardReading, _Event, event_tolerance, first_crossing, guard_floor, scan_stiff_guards,
-                     unresolved_contacts)
+from .events import (GuardReading, _Event, crossing_time_gradient, event_tolerance, first_crossing, guard_floor,
+                     scan_stiff_guards, timing_guards, unresolved_contacts)
 from .precise import pair_minus, pair_state
 from .kernels import dyadic_bits
 from .lcp import constraint_correction, constraint_residual, constraints_violated
@@ -1188,7 +1188,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             dtau_ev = None
             if disc is not None:
                 if Jz is not None:
-                    dtau_ev = event_time_gradient(a, ev, idx, z, Jz)
+                    first = timing_guards(a, ev, idx, z, at_root=False) or list(idx)
+                    dtau_ev = crossing_time_gradient(a.Cev[first[0]], a.M @ z, Jz, limit=0.0)
                 disc.settle(t, gv_old, gv, pending, dlog, dtau_ev, deferred, withdrawn)
             key_new, z, Jz, sensed, arm = project_event_transition(
                 ops, interval_state, run_state, a, ev, idx, z, Jz, t,
@@ -2354,11 +2355,11 @@ def leave_mean_motion(run_state, a, rate, z, Jz, row):
     one side of the switching: the motion changes there from the mean motion (rate) to the field of a, at a time with
     the gradient (row Jz) / (row rate) = (row J') / (row M_a z).  The crossing of the guard, taken with the field of a,
     and every time gradient read from it are then those of the mean motion"""
-    den = row @ rate
-    if abs(den) <= 1e-12 * (np.abs(row) @ np.abs(rate)):
+    gradient = crossing_time_gradient(row, rate, Jz)
+    if gradient is None:
         run_state.jacobian_bad = True
         return Jz
-    return apply_saltation(Jz, rate, a.M @ z, -(row @ Jz) / den)
+    return apply_saltation(Jz, rate, a.M @ z, gradient)
 
 
 def due_gradient(pending, edges, ie, t_stop, width, run_state):
@@ -2509,11 +2510,8 @@ def apply_state_actions(triggers, gv, pending, dlog, run_state, Jz, a, z, nhit, 
         if tr.delay > 0.0:
             dtdx = None
             if Jz is not None:
-                c = a.Cev[e_i]
-                den = c @ (a.M @ z)
-                if den != 0.0:
-                    dtdx = -(c @ Jz) / den
-                else:
+                dtdx = crossing_time_gradient(a.Cev[e_i], a.M @ z, Jz, limit=0.0)
+                if dtdx is None:
                     run_state.jacobian_bad = True
             pending.append((t + tr.delay, tr.gate, tr.value, dtdx))
             pending.sort(key=lambda p: p[0])
@@ -2557,28 +2555,13 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
     if any(triggers[el].delay > 0.0 for _, el, _ in sensed) and Jz is not None:
         run_state.jacobian_bad = True
     if Jz is not None and key_new != key and (writes or not field_continuous(a.M, ops.configuration(key_new).M, z)):
-        cand = [i for i in idx if a.ev_kind[i] != EV_IRR]
-        # Preemptive requests near an event are resolved with that event, but
-        # only guards at their roots can define independent event times.
-        at_root = [i for i in cand
-                   if a.Cev[i] @ ev.z >= -(4 * z.size * MACHINE_EPSILON) * (a.Cabs[i] @ np.abs(ev.z))]
-        cand = at_root or cand
-        f_old = a.M @ z
-        groups = []
-        if len(cand) > 1:
-            # realized order: interpolated crossing fraction within the bracket
-            gl = a.Cev[cand] @ ev.zlo
-            gh = a.Cev[cand] @ z
-            with np.errstate(divide='ignore', invalid='ignore'):
-                fraction = np.where(gh - gl > 0, -gl / (gh - gl), 1.0)
-            cand = [cand[k] for k in np.argsort(fraction, kind='stable')]
-        for i in cand:
-            row = a.Cev[i]
-            den = row @ f_old
-            if abs(den) <= 1e-12 * (a.Cabs[i] @ np.abs(f_old)):
+        f_old, f_new = a.M @ z, ops.configuration(key_new).M @ z
+        groups = []                   # (time gradient, guards) of the crossings, in the order they were realized
+        for i in timing_guards(a, ev, idx, z):
+            timing = crossing_time_gradient(a.Cev[i], f_old, Jz)
+            if timing is None:
                 run_state.jacobian_bad = True
                 continue
-            timing = (row @ Jz) / den
             for other, members in groups:
                 scale = np.maximum(np.abs(timing), np.abs(other))
                 if np.all(np.abs(timing - other) <= math.sqrt(MACHINE_EPSILON) * scale):
@@ -2587,8 +2570,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
             else:
                 groups.append((timing, [i]))
         if writes or len(groups) > 1:
-            groups = join_equal_times(groups, np.maximum(np.abs(f_old), np.abs(ops.configuration(key_new).M @ z)),
-                                      ops.state_scales())
+            groups = join_equal_times(groups, np.maximum(np.abs(f_old), np.abs(f_new)), ops.state_scales())
         steps = [(members, (), None) for _, members in groups] + write_steps(writes)
         if writes or len(groups) > 1:
             if not any(timing.any() for timing, _ in groups) and not any(
@@ -2597,23 +2579,12 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
             elif any(rows is None and gradient is None for rows, _, gradient in steps):
                 run_state.jacobian_bad = True                   # a write without a time gradient
             elif len(steps) == 1:
-                Jz = apply_saltation(Jz, f_old, ops.configuration(key_new).M @ z, steps[0][2])
+                Jz = apply_saltation(Jz, f_old, f_new, steps[0][2])
             else:
                 Jz = record_composition(run_state, *compose_simultaneous(ops, a, z, Jz, steps,
                                         (key, gv_old, armed), key_new, (t, triggers, nsw, nd, read)))
-        elif cand:
-            gl = a.Cev[cand] @ ev.zlo
-            gh = a.Cev[cand] @ z
-            with np.errstate(divide='ignore', invalid='ignore'):
-                s = np.where(gh - gl > 0, -gl / (gh - gl), 1.0)
-            es = cand[int(np.argmin(s))]
-            c = a.Cev[es]
-            f_new = ops.configuration(key_new).M @ z
-            den = c @ f_old
-            if abs(den) > 1e-12 * (np.abs(c) @ np.abs(f_old)) and den != 0.0:
-                Jz = apply_saltation(Jz, f_old, f_new, -(c @ Jz) / den)
-            else:
-                run_state.jacobian_bad = True
+        elif groups:
+            Jz = apply_saltation(Jz, f_old, f_new, groups[0][0])
     if key_new != key:
         an = ops.configuration(key_new)
         if an.cons_x is not None:
@@ -2667,23 +2638,6 @@ def field_continuous(M_old, M_new, z):
     az = np.abs(z)
     bound = (4 * z.size * MACHINE_EPSILON) * (np.abs(M_old) @ az + np.abs(M_new) @ az)
     return bool(np.all(np.abs(M_new @ z - M_old @ z) <= bound))
-
-
-def event_time_gradient(a, ev, idx, z, Jz):
-    """d t / d [x0, pending times] of a state event: the earliest crossing row (smallest interpolated fraction
-    in the bracket), -(c Jz) / (c f); None at a tangent crossing"""
-    cand = [i for i in idx if a.ev_kind[i] != EV_IRR] or list(idx)
-    if not cand:
-        return None
-    gl = a.Cev[cand] @ ev.zlo
-    gh = a.Cev[cand] @ z
-    with np.errstate(divide='ignore', invalid='ignore'):
-        frac = np.where(gh - gl > 0, -gl / (gh - gl), 1.0)
-    c = a.Cev[cand[int(np.argmin(frac))]]
-    den = c @ (a.M @ z)
-    if den == 0.0:
-        return None
-    return -(c @ Jz) / den
 
 
 class _Unordered(Exception):
@@ -2792,11 +2746,9 @@ def advance_step(ops, a, z, step, state, target, context):
         row_index = current.ev_row.get(a.ev_id[rows[0]])
         if row_index is None:
             raise _Unordered('the guard of the step is not defined in this configuration')
-        row = current.Cev[row_index]
-        den = row @ flow
-        if abs(den) <= 1e-12 * (np.abs(row) @ np.abs(flow)):
+        gradient = crossing_time_gradient(current.Cev[row_index], flow, J)
+        if gradient is None:
             raise _Unordered('tangent guard')
-        gradient = -(row @ J) / den
     return (new, gv, armed, following, apply_saltation(J, flow, flow_new, gradient),
             size + np.abs(np.outer(flow - flow_new, gradient)))
 
@@ -3231,11 +3183,9 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
 
 def project_section_crossing(Jz, a, sec_hit, z, pending, run_state):
     if Jz is not None:
-        c = a.Cev[sec_hit[0]]
         f = a.M @ z
-        den = c @ f
-        if den != 0.0:
-            dT = -(c @ Jz) / den
+        dT = crossing_time_gradient(a.Cev[sec_hit[0]], f, Jz, limit=0.0)
+        if dT is not None:
             Jz = apply_saltation(Jz, f, 0.0, dT)
             # times of pending actions relative to the section (Poincare state)
             pending = [(tp_, gi_, v_, (None if dt_ is None else dt_ - dT))

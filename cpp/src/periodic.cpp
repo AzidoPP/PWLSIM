@@ -148,6 +148,16 @@ struct BorderCandidate {
     bool raw = false;
 };
 
+// grad t of a state event entry of the border log (that of its first crossed row that defines a time), none for any other
+// entry (python: periodic.event_time_gradient)
+std::optional<std::vector<double>> event_time_gradient(const RunState::BorderEntry* ev) {
+    if (!ev || ev->kind != 1) return std::nullopt;
+    const std::vector<double> f = flow_rate(*ev->a, ev->z.data());
+    for (int32_t r : ev->rows)
+        if (auto g = crossing_time_gradient(ev->a->Cev.row(r), f, ev->Jz, 0.0)) return g;
+    return std::nullopt;
+}
+
 std::vector<BorderCandidate> border_candidates(
         const std::vector<RunState::BorderEntry>& log, int32_t n, const std::vector<double>& sc, double rho,
         double t_end) {
@@ -190,21 +200,6 @@ std::vector<BorderCandidate> border_candidates(
         }
         return y;
     };
-    // grad t of a state event entry (its first crossed row with a nonzero rate); false for anything else
-    auto time_gradient = [&](const RunState::BorderEntry* ev, std::vector<double>& out_g) {
-        if (!ev || ev->kind != 1) return false;
-        const int32_t N = ev->a->Cev.cols;
-        const std::vector<double> f = flow_rate(*ev->a, ev->z.data());
-        for (int32_t r_ : ev->rows) {
-            const double* c = ev->a->Cev.row(r_);
-            const double den = dot_n(N, c, f.data());
-            if (den == 0.0) continue;
-            out_g = row_times(c, ev->Jz);
-            for (double& x : out_g) x = -x / den;
-            return true;
-        }
-        return false;
-    };
     std::vector<double> instants;
     for (const auto& e : log) if (e.kind == 3) instants.push_back(e.t);
     if (!log.empty() && log[0].kind == 0) instants.push_back(log[0].t);
@@ -220,20 +215,13 @@ std::vector<BorderCandidate> border_candidates(
         if (e.kind == 2) {
             for (int32_t r_ : e.rows) add(0.0, row_times(e.a->Cev.row(r_), e.Jz));
         } else if (e.kind == 1) {
-            const int32_t N = e.a->Cev.cols;
             const std::vector<double> f = flow_rate(*e.a, e.z.data());
             double speed = 0.0;
             for (int32_t i = 0; i < n; ++i)
                 if (sc[i] > 0.0) speed = std::max(speed, std::abs(f[i]) / sc[i]);
             std::vector<std::vector<double>> grads;
-            for (int32_t r_ : e.rows) {
-                const double* c = e.a->Cev.row(r_);
-                const double den = dot_n(N, c, f.data());
-                if (den == 0.0) continue;
-                std::vector<double> g = row_times(c, e.Jz);
-                for (double& x : g) x = -x / den;
-                grads.push_back(std::move(g));
-            }
+            for (int32_t r_ : e.rows)
+                if (auto g = crossing_time_gradient(e.a->Cev.row(r_), f, e.Jz, 0.0)) grads.push_back(std::move(*g));
             for (size_t i = 0; i < grads.size(); ++i)
                 for (size_t j = i + 1; j < grads.size(); ++j) {
                     std::vector<double> d(grads[i].size());
@@ -334,8 +322,8 @@ std::vector<BorderCandidate> border_candidates(
                         row.swap(nxr);
                     }
                     std::vector<double> grad = row_times(row.data(), e.Jz);
-                    std::vector<double> tg;
-                    if (time_gradient(nxt_ent, tg)) {
+                    if (const auto timing = event_time_gradient(nxt_ent)) {
+                        const std::vector<double>& tg = *timing;
                         const std::vector<double> fb = matvec(M, Z.back());
                         const double gd = dot_n(N, c, fb.data());
                         for (size_t q = 0; q < grad.size() && q < tg.size(); ++q) grad[q] += gd * tg[q];
@@ -540,20 +528,11 @@ int32_t screen_border_candidates(const std::vector<RunState::BorderEntry>& log, 
         // opened at a fixed time (the run start, a scheduled instant): no event-time term
         const bool fixed_time = !prev || (prev->kind == 3 && prev->t == e.t);
         if (!fixed_time && (prev->kind != 1 || prev->t != e.t)) continue;
-        // grad t of the event (python event_time_gradient)
         std::vector<double> tg;
         if (!fixed_time) {
-            const int32_t N = prev->a->Cev.cols;
-            const std::vector<double> fp = flow_rate(*prev->a, prev->z.data());
-            for (int32_t r_ : prev->rows) {
-                const double* c = prev->a->Cev.row(r_);
-                const double den = dot_n(N, c, fp.data());
-                if (den == 0.0) continue;
-                tg = row_times(c, prev->Jz);
-                for (double& x : tg) x = -x / den;
-                break;
-            }
-            if (tg.empty()) continue;
+            const auto timing = event_time_gradient(prev);
+            if (!timing) continue;
+            tg = *timing;
         }
         const Alg& a = *e.a;
         const std::vector<double> f = flow_rate(a, e.z.data());

@@ -6,6 +6,7 @@ from .conserved import conservation_graph, held_quantities
 from .errors import (
     ConvergenceError, EventDensityError, InputError, PWLError, StructureError, SymmetryError, UnstableOrbitError,
 )
+from .events import crossing_time_gradient
 from .record import Recorder
 
 
@@ -1198,19 +1199,6 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
         if speed * float(np.sum(np.abs(scaled(g)))) > 4 * (len(S) + 1) * MACHINE_EPSILON:
             add(margin, g)
 
-    def time_gradient(ev):
-        # grad t of a state event entry (its first crossed row with a nonzero rate), None for anything else
-        if ev is None or ev[0] != 'event':
-            return None
-        _, a_, _, z_, Jz_, rows_ = ev
-        f_ = a_.M @ z_
-        for r_ in rows_:
-            c_ = np.asarray(a_.Cev[r_], float)
-            den = float(c_ @ f_)
-            if den != 0.0:
-                return -(c_ @ Jz_[:, :ncols]) / den
-        return None
-
     times = []                       # (t, gradient, largest scaled rate of the states) of every state event
     instants = [t_ for (k_, *rest) in log if k_ == 'instant' for t_ in rest]
     if log and log[0][0] == 'piece':
@@ -1227,12 +1215,8 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
             _, a, t, z, Jz, rows = ent
             f = a.M @ z
             speed = float(np.max(np.abs(f[:n])[S > 0.0] / S[S > 0.0], initial=0.0))
-            grads = []
-            for r_ in rows:
-                c = np.asarray(a.Cev[r_], float)
-                den = float(c @ f)
-                if den != 0.0:
-                    grads.append(-(c @ Jz[:, :ncols]) / den)
+            grads = [crossing_time_gradient(a.Cev[r_], f, Jz[:, :ncols], limit=0.0) for r_ in rows]
+            grads = [g for g in grads if g is not None]
             for i_ in range(len(grads)):
                 for j_ in range(i_ + 1, len(grads)):
                     add_time(0.0, grads[j_] - grads[i_], speed)
@@ -1297,9 +1281,9 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
                     for _ in range(BORDER_SAMPLES):
                         row = row @ E
                     grad = row @ Jza[:, :ncols]
-                    tg = time_gradient(nxt_ent)
+                    tg = event_time_gradient(nxt_ent)
                     if tg is not None:
-                        grad = grad + float(c @ (a.M @ Z[-1])) * tg
+                        grad = grad + float(c @ (a.M @ Z[-1])) * tg[:ncols]
                     add(-float(g[-1]), grad)
                     continue
                 if not inside and kmax == 0 and (g[0] < 0.0 or touch0) and start_after_instant and \
@@ -1340,18 +1324,13 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
 
 
 def event_time_gradient(ev):
-    """grad t of a state event entry of the border log (its first crossed row with a nonzero rate: -(c Jz) / (c f),
-    f = M z), None for any other entry"""
+    """grad t of a state event entry of the border log (that of its first crossed row that defines a time), None for
+    any other entry"""
     if ev is None or ev[0] != 'event':
         return None
     _, a, _, z, Jz, rows = ev
     f = a.M @ z
-    for r_ in rows:
-        c = np.asarray(a.Cev[r_], float)
-        den = float(c @ f)
-        if den != 0.0:
-            return -(c @ Jz) / den
-    return None
+    return next((g for g in (crossing_time_gradient(a.Cev[r_], f, Jz, limit=0.0) for r_ in rows) if g is not None), None)
 
 
 def screen_border_candidates(log, cands, n, sc, rho):
