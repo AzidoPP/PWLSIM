@@ -1,9 +1,10 @@
 #pragma once
 // An instant of a run (python: pwlsim.instant): a time at which gates, registers or source generators change, or guards cross,
-// and the configuration, the comparators, the logic network and the constraints have to agree again.  A state event
-// (project_event_transition), a scheduled instant (apply_instant), a jump of the inputs (input_jump) and the start of a
-// continued run (StartInstant, start_transition), with what they share: the constraints (project_state), the triggers that
-// wait for their function to come back (release_turned, suppress_fired) and the sensed gates (settle_sensed_gates).
+// and the configuration, the comparators, the logic network and the constraints have to agree again.  A state event, a
+// scheduled instant (apply_instant), a jump of the inputs (input_jump) and the start of a continued run (StartInstant,
+// start_transition) state what changes (Instant) and how the configuration is decided (Decision); conclude ends them alike:
+// the sensed gates (settle_sensed_gates), the triggers that wait for their function to come back (release_turned,
+// suppress_fired), the sensitivity and the constraints (project_state).
 #include "pwlsim/config.hpp"
 #include "pwlsim/events.hpp"
 #include "pwlsim/lcp.hpp"
@@ -58,7 +59,7 @@ struct Allowance {
     const double* bracket_hi = nullptr;
 };
 
-// How the configuration at one instant is decided (integrate.hpp RunContext::resolve)
+// How the configuration at one instant is decided (integrate.hpp RunContext::resolve; python: instant.Decision)
 struct Decision {
     bool jump = false;                     // the instantaneous solver decides state jumps (a run start, a source step)
     bool exact = false;                    // the state is exact (a run start: the pairs are decided with the arithmetic
@@ -70,6 +71,36 @@ struct Decision {
     const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
     const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
     Allowance allowance = {};
+};
+
+// a gradient that moves the time (null: not known, or no sensitivity) (python: instant.moves_time)
+bool moves_time(const std::vector<double>* gradient);
+
+// one step of a simultaneous change: the guards `rows` of one common time, or the gate writes of one time gradient
+struct TransitionStep {
+    bool is_guard = false;
+    std::vector<int32_t> rows = {};
+    std::vector<std::pair<int32_t, int32_t>> writes = {};
+    bool has_grad = false;
+    std::vector<double> grad = {};
+};
+
+// What changes at one time and what stood before it (python: instant.Instant)
+struct Instant {
+    // left limit: the configuration, the gates, the arming of its guards (empty: no history, that of a point)
+    std::shared_ptr<const Alg> a;
+    std::vector<int32_t> gv = {};
+    std::vector<uint8_t> armed = {};
+    // of the time of the instant, for the delayed actions it starts (none: not known, or no sensitivity)
+    std::optional<std::vector<double>> gradient = {};
+    std::optional<std::vector<double>> z_left = {};    // the state before a jump of the state (none: it does not jump)
+    // changes: the located event with its guards that crossed, the gate writes, registers written
+    const EventCrossing* crossing = nullptr;
+    std::vector<int32_t> rows = {};
+    std::vector<TransitionStep> steps = {};
+    bool written = false;
+
+    const std::vector<double>* time() const { return gradient ? &*gradient : nullptr; }
 };
 
 // ---- constraints and sensitivity
@@ -139,54 +170,45 @@ struct Settled {
     std::vector<uint8_t> armed;
 };
 
-// directed jumps of sensed outputs at the state of the run, from configuration before_in to key_in on (python:
+// directed jumps of sensed outputs at the state of the run, from the left limit of the instant to key on (python:
 // instant.settle_sensed_gates).  gv, schedule: the gates and the actions ahead that the triggers and the logic network
 // (null: no discrete layer) write, those of the run or of a trial.
-// armed: the arming of the guards of 'before' at the left limit from the propagation (empty: no history, the rule of an
-// interval start applies); the one returned is that of the configuration settled on (empty where it was and nothing
-// changed).  allowance: that of the transition the instant makes.
-// z_left: the state before a scheduled jump of z itself (a source event); the left values are the guards of 'before' at
-// z_left and the jump is judged also when the configuration does not change.  gv_start: the bits before the instant, its edges
-// and actions, on which the logic network has acted (null: those at the call); gv_left: the same bits where the logic network
-// has not acted on the changes yet (already in gv): its first settlement acts on them together with the comparators judged
-// across the jump
-Settled settle_sensed_gates(
-    Run& run, const std::shared_ptr<const Alg>& before_in, const ConfigKey& key_in, std::vector<int32_t>& gv,
-    std::vector<uint8_t> armed, Schedule& schedule, LogicHook* logic, const std::vector<double>* delay_grad_or_null,
-    const Allowance& allowance, const double* z_left_or_null = nullptr, const std::vector<int32_t>* gv_left = nullptr,
-    const std::vector<int32_t>* gv_start = nullptr);
+// The arming returned is that of the configuration settled on (empty where that of the instant was and nothing changed).
+// allowance: that of the transition the instant makes.  Where the state itself jumps the left values are the guards at
+// instant.z_left and the jump is judged also when the configuration does not change.
+// acted: the logic network has acted on the changes of the bits (from instant.gv to gv) already; else its first settlement
+// acts on them together with the comparators judged across the instant
+Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std::vector<int32_t>& gv, Schedule& schedule,
+                            LogicHook* logic, const Allowance& allowance, bool acted = true);
 
 // ---- the changes of an instant
 // the generators of the time-varying sources take their states in z, at the time of the run: in its state and increments and
 // in its unrounded states (an empty one: none) (python: instant.set_generators)
 void set_generators(Run& run, const std::vector<double>& z, std::initializer_list<PairState*> unrounded = {});
 
-// a gradient that moves the time (python: gradient is not None and np.any(gradient))
-bool moves_time(const std::vector<double>* gradient);
-
 // the writes that change a gate (or share their gate with another write of the instant)
 std::vector<PendingAction> effective_writes(const std::vector<PendingAction>& writes, const std::vector<int32_t>& gv_old);
+
+// gate writes grouped by their time gradient: one step per independent time (python: instant.write_steps)
+std::vector<TransitionStep> write_steps(const std::vector<PendingAction>& writes);
 
 // apply the clock edges and delayed actions due at the time of the run to its gates (Schedule::take_gates, whose writes it
 // returns); an action without a time gradient marks the sensitivity (python: instant.collect_due_gates)
 std::vector<PendingAction> collect_due_gates(Run& run);
 
-struct Saltation {                       // of a jump at a time that moves (input_jump)
-    std::vector<double> before;          // R f-
-    std::vector<double> gradient;
-};
+// from the configuration key, in which the network answers the changes of the instant, to the one the run goes on in: the sensed
+// gates settle (settle_sensed_gates), the triggers that fired wait for their function to come back, the sensitivity passes the
+// change, the state is projected onto the constraints of the new configuration (strictly where it does not jump) and rec records
+// the event.  Returns the arming of the guards of the new configuration (python: instant.conclude)
+std::vector<uint8_t> conclude(Run& run, const Instant& instant, const ConfigKey& key, const Allowance& allowance, RecorderSink* rec,
+                              bool acted = true);
 
-// a jump of the input part of the state at a fixed instant (a source step, a register write), in configuration a, z_left the
-// state before it: project the constraints of configuration a, re-resolve as an impulsive input, fire the armed triggers
-// whose guards jumped across zero, enforce a new configuration's constraints.  armed: the arming of the guards of a at the
-// left limit (empty: no history); returns that of the guards of the new configuration.  saltation: the jump happens at a
-// time with this gradient g (a register write at a crossing): Jz += (R f- - f+) g with R f- carried through the projections
-// as an extra column.  gradient: that of the delayed actions the instant starts.  gv_left: the bits before the scheduled bit
-// changes of the instant (already in run.gv).  rec: what records the event.  pair: the unrounded state (python:
-// instant.input_jump)
-std::vector<uint8_t> input_jump(Run& run, const std::shared_ptr<const Alg>& a, const std::vector<double>& z_left,
-                                std::vector<uint8_t> armed, const Saltation* saltation, const std::vector<double>* gradient,
-                                RecorderSink* rec, bool record_jump = false, const std::vector<int32_t>* gv_left = nullptr,
+// a jump of the input part of the state at an instant (a source step, a register write), in its configuration a: project the
+// constraints of a, re-resolve as an impulsive input, conclude the instant.  Returns the arming of the guards of the new
+// configuration.  field: where the time of the instant moves, the rate of the state before the jump carried through the register
+// writes (R f-); as a column of the sensitivity it passes the projections, and the new rate f+ closes the reset-map saltation
+// (R f- - f+) g.  rec: what records the event.  pair: the unrounded state (python: instant.input_jump)
+std::vector<uint8_t> input_jump(Run& run, const Instant& instant, const std::vector<double>* field, RecorderSink* rec,
                                 const PairState* pair = nullptr);
 
 // the register writes of the blocks the settlements of the instant clocked, round by round: a write is a jump of its own
@@ -214,14 +236,11 @@ ConfigKey apply_state_actions(Run& run, const Alg& a, const std::vector<int32_t>
 std::optional<std::vector<double>> event_time_gradient(const Run& run, const Alg& a, const EventCrossing& ev,
                                                        const std::vector<int32_t>& rows);
 
-// the configuration change of the state event end.ev in configuration a: newkey, the key with the modes its guards `rows`
-// change; gv_old, the gates before the event; writes, the scheduled gate changes of the same instant (both in run.gv
-// already); gradient, that of the time of the event for the delayed actions that the sensed gates start (null: none).  The
-// configuration is resolved and the sensed gates settle, the sensitivity passes the change, the state is projected onto the
-// constraints of the new configuration (python: instant.project_event_transition)
-Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, const IntervalResult& end,
-                                 const std::vector<int32_t>& rows, const ConfigKey& newkey, const std::vector<int32_t>& gv_old,
-                                 const std::vector<PendingAction>& writes, const std::vector<double>* gradient);
+// the configuration from newkey at the state event end.ev with the guards `rows` of configuration a, decided on the unrounded state
+// pair, or else with the Lie fields of its stiff candidates on the pair state of the crossing (python:
+// instant.crossing_decision)
+ConfigKey resolve_crossing(const Run& run, const Alg& a, const IntervalResult& end, const std::vector<int32_t>& rows,
+                           const ConfigKey& newkey, const Allowance& allowance);
 
 // the run ends at its section, in configuration a: the sensitivity is projected onto it.  An action of the section
 // trigger without delay belongs to the section instant: its gate write and, with a discrete layer, the settlement of the
@@ -253,15 +272,6 @@ InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, Inte
 // run before left to this one), else empty (python: instant.left_sources)
 std::vector<double> left_sources(const Run& run);
 
-// one step of a simultaneous transition: the guards `rows` of one common time, or the gate writes of one time gradient
-struct TransitionStep {
-    bool is_guard = false;
-    std::vector<int32_t> rows = {};
-    std::vector<std::pair<int32_t, int32_t>> writes = {};
-    bool has_grad = false;
-    std::vector<double> grad = {};
-};
-
 // The instant a continued run starts at (key0 given): the left limit and the changes scheduled there (python:
 // instant.StartInstant).
 // Left limit: key, gv, a (its configuration, looked up when it is needed), z (the given state, generator states at their left
@@ -272,7 +282,7 @@ struct TransitionStep {
 // for them.
 // Changes: the gates after them and the delayed actions due at t0 are left in run.gv; bits (they differ), clocked (the sampled
 // blocks these edges clock), jump (z jumps: a source event or a register write), steps (the effective writes, one per time
-// gradient), gradient() (that of the only step; zeros where everything is at the fixed time t0) and timed (it is not zero).
+// gradient), gradient (that of the only step; zeros where everything is at the fixed time t0) and timed (it is not zero).
 // z_given, Jz_given: the given state with the generators as the run before it left them, and its sensitivity.
 struct StartInstant {
     ConfigKey key;
@@ -283,9 +293,9 @@ struct StartInstant {
     bool bits = false, jump = false, timed = false;
     std::vector<int32_t> clocked;
     std::vector<TransitionStep> steps;
+    std::optional<std::vector<double>> gradient;
 
     StartInstant(Run& run, const ConfigKey& key0);
-    const std::vector<double>* gradient(const Run& run) const;
     const std::shared_ptr<const Alg>& configuration(const Run& run);
     bool changed() const { return bits || jump; }
 };

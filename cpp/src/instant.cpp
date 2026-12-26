@@ -314,11 +314,8 @@ static std::vector<uint8_t> still_armed(const Alg& before, const std::vector<uin
     return out;
 }
 
-Settled settle_sensed_gates(
-    Run& run, const std::shared_ptr<const Alg>& before_in, const ConfigKey& key_in, std::vector<int32_t>& gv,
-    std::vector<uint8_t> armed, Schedule& schedule, LogicHook* logic, const std::vector<double>* delay_grad_or_null,
-    const Allowance& allowance, const double* z_left_or_null, const std::vector<int32_t>* gv_left,
-    const std::vector<int32_t>* gv_start) {
+Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std::vector<int32_t>& gv, Schedule& schedule,
+                            LogicHook* logic, const Allowance& allowance, bool acted) {
     const RunContext& context = run.context;
     const std::vector<TriggerDef>& triggers = context.triggers;
     const double* viq = context.viq();
@@ -327,26 +324,25 @@ Settled settle_sensed_gates(
     GuardReading& reading = run.ws.instant;
 
     std::vector<EventId> fired;
-    std::shared_ptr<const Alg> before = before_in;
-    ConfigKey key = key_in;
-    // the state the instant started from (python: key0, gv0; gv_start: the bits before the instant)
-    const ConfigKey key0 = before_in->key;
-    const std::vector<int32_t> gv0 = gv_start ? *gv_start : (gv_left ? *gv_left : gv);
+    std::shared_ptr<const Alg> before = instant.a;
+    std::vector<uint8_t> armed = instant.armed;
+    const std::vector<double>* gradient = instant.time();
+    const ConfigKey& key0 = instant.a->key;
+    const std::vector<int32_t>& gv0 = instant.gv;
+    const std::vector<int32_t>* gv_left = acted ? nullptr : &gv0;
     const bool history = !armed.empty();
     const Decision decision{.allowance = allowance};
-
-    const bool jumped = (z_left_or_null != nullptr);
-    const bool bits_in = gv_left != nullptr && *gv_left != gv;
+    const bool jumped = instant.z_left.has_value();
     if (triggers.empty() || (key == before->key && !jumped)) {
-        if (bits_in && logic) {
+        if (!acted && logic && gv0 != gv) {
             // no guard to judge: the logic network acts on the scheduled bit changes of the instant
             std::vector<int32_t> gv_before = gv;
-            logic->settle(t, *gv_left, gv, delay_grad_or_null);
+            logic->settle(t, gv0, gv, gradient);
             if (gv != gv_before) key = context.resolve(z, context.scheduled_key(key, gv), decision);
         }
         return {key, fired, armed};
     }
-    const double* zl = jumped ? z_left_or_null : z;
+    const double* zl = jumped ? instant.z_left->data() : z;
 
     const int32_t N = context.net.N;
     const bool comparators = logic && !logic->d->comparators.empty();
@@ -444,12 +440,12 @@ Settled settle_sensed_gates(
                 fired.push_back(ev);
                 if (trg.delay > 0.0 || gv[trg.gate] != trg.value) rounds.back().second.push_back(ev);
                 if (trg.delay > 0.0) {
-                    schedule.add(t, trg.delay, trg.gate, trg.value, own_time[i] ? nullptr : delay_grad_or_null);
+                    schedule.add(t, trg.delay, trg.gate, trg.value, own_time[i] ? nullptr : gradient);
                 } else {
                     gv[trg.gate] = trg.value;
                 }
             }
-            if (logic) logic->settle(t, gv_before, gv, delay_grad_or_null);
+            if (logic) logic->settle(t, gv_before, gv, gradient);
             before = std::move(after);
             armed = std::move(following);
             left = std::move(below_a);
@@ -466,17 +462,16 @@ Settled settle_sensed_gates(
             seen.insert({key0.vals, gv0});
             settled = fired.size();
             held0 = gv0;
-            reading.read(*before_in, zl, viq);
+            reading.read(*instant.a, zl, viq);
             comparator_reading(context, reading, held0);
         }
         auto a_ = run.configuration(key);
         std::vector<int32_t> gv_b = gv;
         reading.read(*a_, z, viq);
-        std::vector<EventId> changed = reread_comparators(context, reading, gv0, held0, gv, t, schedule,
-                                                          delay_grad_or_null);
+        std::vector<EventId> changed = reread_comparators(context, reading, gv0, held0, gv, t, schedule, gradient);
         if (changed.empty()) break;
         fired.insert(fired.end(), changed.begin(), changed.end());
-        logic->settle(t, gv_b, gv, delay_grad_or_null);
+        logic->settle(t, gv_b, gv, gradient);
         key = context.resolve(z, context.scheduled_key(key, gv), decision);
         if (!seen.insert({key.vals, gv}).second) {
             std::set<std::string> names;                  // of the comparators that acted since
@@ -552,7 +547,7 @@ static bool field_continuous(int32_t n, int32_t N, const Matrix& M_old, const Ma
     return true;
 }
 
-static std::vector<TransitionStep> write_steps(const std::vector<PendingAction>& writes) {
+std::vector<TransitionStep> write_steps(const std::vector<PendingAction>& writes) {
     std::vector<TransitionStep> steps;
     for (const auto& w : writes) {
         bool grouped = false;
@@ -585,10 +580,10 @@ bool moves_time(const std::vector<double>* gradient) {
 }
 
 // the time gradient of an instant whose writes have the steps `steps`: that of the only step, that of a fixed time without any,
-// null where there are several or it is not known
-static const std::vector<double>* instant_gradient(const Run& run, const std::vector<TransitionStep>& steps) {
-    if (steps.empty()) return run.fixed_gradient();
-    return steps.size() == 1 && steps[0].has_grad ? &steps[0].grad : nullptr;
+// none where there are several or it is not known
+static std::optional<std::vector<double>> instant_gradient(const Run& run, const std::vector<TransitionStep>& steps) {
+    if (!run.jac || steps.size() > 1 || (!steps.empty() && !steps[0].has_grad)) return std::nullopt;
+    return steps.empty() ? run.fixed : steps[0].grad;
 }
 
 // a jump of the state together with gate writes of different time gradients has no sensitivity (python:
@@ -608,13 +603,6 @@ static EventList event_list(const std::vector<EventId>& fired) {
 // what the orders of a simultaneous transition say of its sensitivity: they agree, they disagree (the realized order), or
 // some order is not represented
 enum class Composition { Smooth, OneSided, Undefined };
-
-// where a simultaneous transition starts
-struct TransitionStart {
-    const ConfigKey& key;
-    const std::vector<int32_t>& gv;
-    const std::vector<uint8_t>& armed;
-};
 
 // a set of steps of a simultaneous transition passed: the configuration reached, the sensitivity composed and its size
 struct PassedSteps {
@@ -647,7 +635,7 @@ static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& st
     for (const auto& [gate, value] : step.writes) gv[gate] = value;
     const ConfigKey key = run.resolve(context.scheduled_key(candidate, gv), {.allowance = allowance});
     Schedule trial;
-    Settled settled = settle_sensed_gates(run, from.alg, key, gv, from.armed, trial, nullptr, nullptr, allowance);
+    Settled settled = settle_sensed_gates(run, {.a = from.alg, .gv = gv, .armed = from.armed}, key, gv, trial, nullptr, allowance);
     if (!trial.pending.empty()) throw UnorderedStep();
     if (settled.key == from.alg->key)
         return {std::move(settled.key), std::move(gv), std::move(settled.armed), from.alg, from.J, from.size};
@@ -670,11 +658,12 @@ static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& st
     return to;
 }
 
-// the sensitivity of simultaneous changes at one instant (state fixed), out of configuration a: every order of the steps,
-// given in the realized order, is composed over the subsets of steps (python: instant.compose_simultaneous)
-static std::pair<Matrix, Composition> compose_simultaneous(
-    Run& run, const std::shared_ptr<const Alg>& a, const std::vector<TransitionStep>& steps, const TransitionStart& start,
-    const ConfigKey& target, const Allowance& allowance) {
+// the sensitivity of simultaneous changes at one instant (state fixed), out of its left limit to the key target: every order of
+// the steps, given in the realized order, is composed over the subsets of steps (python: instant.compose_simultaneous)
+static std::pair<Matrix, Composition> compose_simultaneous(Run& run, const Instant& instant,
+                                                           const std::vector<TransitionStep>& steps, const ConfigKey& target,
+                                                           const Allowance& allowance) {
+    const auto& a = instant.a;
     const Matrix& Jz = run.Jz;
     const int32_t count = static_cast<int32_t>(steps.size());
     if (count > SIMULTANEOUS_STEP_LIMIT) return {Jz, Composition::Undefined};
@@ -684,7 +673,7 @@ static std::pair<Matrix, Composition> compose_simultaneous(
     for (size_t i = 0; i < Jz.size(); ++i) absJz.data[i] = std::abs(Jz.data[i]);
 
     std::unordered_map<uint32_t, PassedSteps> reached;
-    reached.emplace(0u, PassedSteps{start.key, start.gv, start.armed, a, Jz, std::move(absJz)});
+    reached.emplace(0u, PassedSteps{a->key, instant.gv, instant.armed, a, Jz, std::move(absJz)});
 
     Composition status = Composition::Smooth;
     bool blocked = false;
@@ -753,6 +742,89 @@ static void record_composition(Run& run, std::pair<Matrix, Composition> composed
     if (composed.second == Composition::OneSided) run.jacobian_nonsmooth = true;
 }
 
+// the crossings of one time are one group; a fixed time has the gradient zero.  Two times are one where their gradients agree
+// to sqrt(eps), or differ by a shift that, for a change of the start state by its scale (of a pending time by its own shift),
+// moves the states at their largest rates by less than their rounding (python: instant.join_equal_times)
+static std::vector<TransitionStep> join_equal_times(std::vector<TransitionStep> groups, const std::vector<double>& f_old,
+                                            const std::vector<double>& f_new, const std::vector<double>& scale) {
+    const size_t n = scale.size();
+    double speed = 0.0;
+    for (size_t i = 0; i < n; ++i)
+        if (scale[i] > 0.0) speed = std::max(speed, std::max(std::abs(f_old[i]), std::abs(f_new[i])) / scale[i]);
+    auto nothing = [&](const std::vector<double>& shift) {
+        double states = 0.0, times = 0.0;
+        for (size_t c = 0; c < shift.size(); ++c) (c < n ? states : times) += std::abs(shift[c]) * (c < n ? scale[c] : 1.0);
+        return speed * states + times <= 4.0 * static_cast<double>(f_old.size()) * MACHINE_EPSILON;
+    };
+    std::vector<TransitionStep> joined;
+    for (auto& g : groups) {
+        if (nothing(g.grad)) std::fill(g.grad.begin(), g.grad.end(), 0.0);
+        const auto to = std::find_if(joined.begin(), joined.end(), [&](const TransitionStep& other) {
+            std::vector<double> shift(g.grad.size());
+            for (size_t c = 0; c < shift.size(); ++c) {
+                const double d = g.grad[c] - other.grad[c];
+                const double size = std::max(std::abs(g.grad[c]), std::abs(other.grad[c]));
+                shift[c] = std::abs(d) <= std::sqrt(MACHINE_EPSILON) * size ? 0.0 : d;
+            }
+            return nothing(shift);
+        });
+        if (to == joined.end()) joined.push_back(std::move(g));
+        else to->rows.insert(to->rows.end(), g.rows.begin(), g.rows.end());
+    }
+    return joined;
+}
+
+// the crossings of the instant grouped by their time, in the order they were realized; one without a time gradient (tangent)
+// marks the sensitivity.  an: the configuration the instant leads to (python: instant.crossing_groups)
+static std::vector<TransitionStep> crossing_groups(Run& run, const Instant& instant, const Alg& an) {
+    const Alg& a = *instant.a;
+    const std::vector<double> flow = run.flow(a);
+    std::vector<TransitionStep> groups;
+    for (int32_t row : timing_guards(a, *instant.crossing, instant.rows, run.z.data())) {
+        auto timing = crossing_time_gradient(a.Cev.row(row), flow, run.Jz);
+        if (!timing) {
+            run.jacobian_bad = true;
+            continue;
+        }
+        const auto same = std::find_if(groups.begin(), groups.end(), [&](const TransitionStep& g) {
+            for (size_t c = 0; c < timing->size(); ++c) {
+                const double size = std::max(std::abs((*timing)[c]), std::abs(g.grad[c]));
+                if (std::abs((*timing)[c] - g.grad[c]) > std::sqrt(MACHINE_EPSILON) * size) return false;
+            }
+            return true;
+        });
+        if (same == groups.end())
+            groups.push_back({.is_guard = true, .rows = {row}, .has_grad = true, .grad = std::move(*timing)});
+        else same->rows.push_back(row);
+    }
+    if (instant.steps.empty() && groups.size() < 2) return groups;
+    std::vector<double> scale;
+    run.context.scales.state_scale_vector(run.context.net, scale);
+    return join_equal_times(std::move(groups), flow, run.flow(an), scale);
+}
+
+// the sensitivity across the change to configuration an at a fixed state: the saltation at the one time of the crossings and the
+// gate writes, or the composition of their orders where they have several (python: instant.change_sensitivity)
+static void change_sensitivity(Run& run, const Instant& instant, const Alg& an, const Allowance& allowance) {
+    const Alg& a = *instant.a;
+    std::vector<TransitionStep> steps;
+    if (instant.crossing) {
+        if (instant.steps.empty() &&
+            field_continuous(run.context.net.n, run.context.net.N, a.M_top, an.M_top, run.z.data()))
+            return;
+        steps = crossing_groups(run, instant, an);
+    }
+    steps.insert(steps.end(), instant.steps.begin(), instant.steps.end());
+    if (std::any_of(steps.begin(), steps.end(), [](const TransitionStep& s) { return !s.has_grad; }))
+        run.jacobian_bad = true;                                 // a write without a time gradient
+    else if (std::none_of(steps.begin(), steps.end(), [](const TransitionStep& s) { return moves_time(&s.grad); }))
+        return;                                                  // everything at one fixed time
+    else if (steps.size() == 1)
+        apply_saltation(run.Jz, run.flow(a), run.flow(an), steps[0].grad);
+    else
+        record_composition(run, compose_simultaneous(run, instant, steps, an.key, allowance));
+}
+
 std::vector<PendingAction> collect_due_gates(Run& run) {
     std::vector<PendingAction> writes = run.schedule.take_gates(run.t, run.gv, run.fixed_gradient());
     for (const auto& w : writes)
@@ -796,46 +868,56 @@ static ConfigKey resolve_unrounded(const Run& run, const ConfigKey& key, const P
     return run.resolve(key, decision);
 }
 
-std::vector<uint8_t> input_jump(Run& run, const std::shared_ptr<const Alg>& a, const std::vector<double>& z_left,
-                                std::vector<uint8_t> armed, const Saltation* saltation, const std::vector<double>* gradient,
-                                RecorderSink* rec, bool record_jump, const std::vector<int32_t>* gv_left,
+std::vector<uint8_t> conclude(Run& run, const Instant& instant, const ConfigKey& key, const Allowance& allowance, RecorderSink* rec,
+                              bool acted) {
+    const auto& a = instant.a;
+    const bool jump = instant.z_left.has_value();
+    Settled settled = settle_sensed_gates(run, instant, key, run.gv, run.schedule, run.logic_hook(), allowance, acted);
+    const auto an = run.configuration(settled.key);
+    suppress_fired(run.suppress, settled.fired, settled.armed, *an);
+    if (settled.key != run.key) {
+        if (jump) {
+            report_source_jump(run, *an);
+            project_state(run, *an, false);
+        } else {
+            if (run.jac) change_sensitivity(run, instant, *an, allowance);
+            enter_constraints(run, *a, *an, allowance);
+        }
+    }
+    if (jump && moves_time(instant.time())) close_saltation(run, *an, *instant.gradient);
+    if (rec && (!instant.rows.empty() || !instant.steps.empty() || instant.written || !settled.fired.empty() ||
+                settled.key != run.key || run.gv != instant.gv)) {
+        EventList events;
+        for (int32_t i : instant.rows) events.emplace_back(a->ev_kind[i], a->ev_el[i]);
+        for (const auto& e : settled.fired) events.emplace_back(e.kind, e.el);
+        rec->on_event(run.t, instant.rows.empty() || !instant.steps.empty(), a, run.key, settled.key, run.z.data(),
+                      instant.gv.data(), run.gv.data(), events);
+    }
+    run.key = std::move(settled.key);
+    return std::move(settled.armed);
+}
+
+std::vector<uint8_t> input_jump(Run& run, const Instant& instant, const std::vector<double>* field, RecorderSink* rec,
                                 const PairState* pair) {
-    const Allowance allowance{a->cons.rounding};
-    if (run.jac && saltation) append_column(run.Jz, saltation->before);
-    const std::vector<int32_t> gv_old = gv_left ? *gv_left : run.gv;
-    report_source_jump(run, *a);
-    project_state(run, *a, false);
+    const Allowance allowance{instant.a->cons.rounding};
+    if (field) append_column(run.Jz, *field);
+    report_source_jump(run, *instant.a);
+    project_state(run, *instant.a, false);
     // a source step is an impulsive input: the solver decides the configuration including the jumps it
     // needs, and the jump into the new configuration is reported like the projection of the current one
-    ConfigKey key_new = resolve_unrounded(run, run.scheduled_key(run.key), pair, {.jump = true, .allowance = allowance});
-    Settled settled = settle_sensed_gates(run, a, key_new, run.gv, std::move(armed), run.schedule, run.logic_hook(), gradient,
-                                          allowance, z_left.data(), gv_left);
-    key_new = std::move(settled.key);
-    const auto an = run.configuration(key_new);
-    suppress_fired(run.suppress, settled.fired, settled.armed, *an);
-    if (key_new != run.key) {
-        report_source_jump(run, *an);
-        project_state(run, *an, false);
-    }
-    if (run.jac && saltation) close_saltation(run, *an, saltation->gradient);
-    if (rec && (key_new != run.key || !settled.fired.empty() || run.gv != gv_old || record_jump))
-        rec->on_event(run.t, true, a, run.key, key_new, run.z.data(), gv_old.data(), run.gv.data(), event_list(settled.fired));
-    run.key = std::move(key_new);
-    return std::move(settled.armed);
+    const ConfigKey key = resolve_unrounded(run, run.scheduled_key(run.key), pair, {.jump = true, .allowance = allowance});
+    return conclude(run, instant, key, allowance, rec, false);
 }
 
 std::vector<uint8_t> flush(Run& run, const std::vector<double>* gradient, std::vector<uint8_t> armed, RecorderSink* rec) {
     while (!run.logic.clocked.empty()) {
         const std::vector<int32_t> blocks = std::exchange(run.logic.clocked, {});
-        const auto a = run.configuration(run.key);
-        const bool timed = run.jac && moves_time(gradient);
-        const std::vector<double> z_left = run.z;
-        std::vector<std::vector<double>> vectors;
-        if (timed) vectors.push_back(run.flow(*a));
-        run.write_registers(blocks, *a, vectors);
-        std::optional<Saltation> saltation;
-        if (timed) saltation = Saltation{std::move(vectors[0]), *gradient};
-        armed = input_jump(run, a, z_left, std::move(armed), saltation ? &*saltation : nullptr, gradient, rec, true);
+        const Instant instant{.a = run.configuration(run.key), .gv = run.gv, .armed = std::move(armed),
+                              .gradient = gradient ? std::optional(*gradient) : std::nullopt, .z_left = run.z, .written = true};
+        std::vector<std::vector<double>> field;
+        if (moves_time(gradient)) field.push_back(run.flow(*instant.a));
+        run.write_registers(blocks, *instant.a, field);
+        armed = input_jump(run, instant, field.empty() ? nullptr : &field[0], rec);
         run.context.scales.update(run.context.net, run.z.data());
     }
     return armed;
@@ -887,129 +969,28 @@ ConfigKey apply_state_actions(Run& run, const Alg& a, const std::vector<int32_t>
     return newkey;
 }
 
-struct CrossingGroup {
-    std::vector<double> timing;          // the time gradient of the crossings
-    std::vector<int32_t> members;        // the guards
-};
-
-// the crossings of one time are one group; a fixed time has the gradient zero.  Two times are one where their gradients agree
-// to sqrt(eps), or differ by a shift that, for a change of the start state by its scale (of a pending time by its own shift),
-// moves the states at their largest rates by less than their rounding (python: instant.join_equal_times)
-static std::vector<CrossingGroup> join_equal_times(std::vector<CrossingGroup> groups, const std::vector<double>& f_old,
-                                            const std::vector<double>& f_new, const std::vector<double>& scale) {
-    const size_t n = scale.size();
-    double speed = 0.0;
-    for (size_t i = 0; i < n; ++i)
-        if (scale[i] > 0.0) speed = std::max(speed, std::max(std::abs(f_old[i]), std::abs(f_new[i])) / scale[i]);
-    auto nothing = [&](const std::vector<double>& shift) {
-        double states = 0.0, times = 0.0;
-        for (size_t c = 0; c < shift.size(); ++c) (c < n ? states : times) += std::abs(shift[c]) * (c < n ? scale[c] : 1.0);
-        return speed * states + times <= 4.0 * static_cast<double>(f_old.size()) * MACHINE_EPSILON;
-    };
-    std::vector<CrossingGroup> joined;
-    for (auto& g : groups) {
-        if (nothing(g.timing)) std::fill(g.timing.begin(), g.timing.end(), 0.0);
-        const auto to = std::find_if(joined.begin(), joined.end(), [&](const CrossingGroup& other) {
-            std::vector<double> shift(g.timing.size());
-            for (size_t c = 0; c < shift.size(); ++c) {
-                const double d = g.timing[c] - other.timing[c];
-                const double size = std::max(std::abs(g.timing[c]), std::abs(other.timing[c]));
-                shift[c] = std::abs(d) <= std::sqrt(MACHINE_EPSILON) * size ? 0.0 : d;
-            }
-            return nothing(shift);
-        });
-        if (to == joined.end()) joined.push_back(std::move(g));
-        else to->members.insert(to->members.end(), g.members.begin(), g.members.end());
-    }
-    return joined;
-}
-
 std::optional<std::vector<double>> event_time_gradient(const Run& run, const Alg& a, const EventCrossing& ev,
                                                        const std::vector<int32_t>& rows) {
     if (!run.jac) return std::nullopt;
     return crossing_time_gradient(a.Cev.row(timing_guards(a, ev, rows, run.z.data()).front()), run.flow(a), run.Jz);
 }
 
-Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, const IntervalResult& end,
-                                 const std::vector<int32_t>& rows, const ConfigKey& newkey, const std::vector<int32_t>& gv_old,
-                                 const std::vector<PendingAction>& writes, const std::vector<double>* gradient) {
-    const EventCrossing& ev = end.ev;
-    const std::vector<double> z = run.z;                         // of the event: the right end of the bracket
-    const Allowance allowance{a->cons.rounding, ev.zlo.data(), z.data()};
-    ConfigKey key_new;
-    {
-        timers::Scoped tm_rs(timers::EV_RESOLVE);
-        Decision decision{.allowance = allowance};
-        std::vector<int32_t> root_diodes;
-        if (!end.pair.empty()) {
-            for (int32_t row : rows)
-                if (a->ev_kind[row] == EV_DON || a->ev_kind[row] == EV_DOFF) root_diodes.push_back(a->ev_el[row]);
-            decision.precise_z = &end.pair;
-            decision.precise_crossing = true;
-            decision.root_diodes = &root_diodes;
-            if (rows.size() == 1 && rows.front() == ev.bracketed_guard && root_diodes.size() == 1)
-                decision.contact_key = &a->key;
-        } else if (!ev.field_z.empty()) {
-            // the Lie fields of the crossing's stiff candidates on the pair state of the crossing
-            decision.field_z = &ev.field_z;
-        }
-        key_new = run.resolve(run.scheduled_key(newkey), decision);
+ConfigKey resolve_crossing(const Run& run, const Alg& a, const IntervalResult& end, const std::vector<int32_t>& rows,
+                           const ConfigKey& newkey, const Allowance& allowance) {
+    timers::Scoped tm_rs(timers::EV_RESOLVE);
+    Decision decision{.allowance = allowance};
+    std::vector<int32_t> root_diodes;
+    if (!end.pair.empty()) {
+        for (int32_t row : rows)
+            if (a.ev_kind[row] == EV_DON || a.ev_kind[row] == EV_DOFF) root_diodes.push_back(a.ev_el[row]);
+        decision.precise_z = &end.pair;
+        decision.precise_crossing = true;
+        decision.root_diodes = &root_diodes;
+        if (rows.size() == 1 && rows.front() == end.ev.bracketed_guard && root_diodes.size() == 1) decision.contact_key = &a.key;
+    } else if (!end.ev.field_z.empty()) {
+        decision.field_z = &end.ev.field_z;
     }
-    // functions that cross at this event are actions of the event, not jumps of a sensed value
-    std::vector<uint8_t> armed(ev.armed.size());
-    for (size_t i = 0; i < armed.size(); ++i) armed[i] = ev.armed[i] && !ev.crossed[i];
-    timers::Scoped tm_se(timers::EV_SETTLE);
-    Settled settled = settle_sensed_gates(run, a, key_new, run.gv, armed, run.schedule, run.logic_hook(), gradient, allowance,
-                                          nullptr, nullptr, &gv_old);
-    if (settled.key == run.key) return settled;
-    const auto an = run.configuration(settled.key);
-    if (run.jac && (!writes.empty() ||
-                    !field_continuous(run.context.net.n, run.context.net.N, a->M_top, an->M_top, z.data()))) {
-        const std::vector<double> f_old = run.flow(*a), f_new = run.flow(*an);
-        std::vector<CrossingGroup> groups;                       // in the order the crossings were realized
-        for (int32_t row : timing_guards(*a, ev, rows, z.data())) {
-            auto timing = crossing_time_gradient(a->Cev.row(row), f_old, run.Jz);
-            if (!timing) {
-                run.jacobian_bad = true;
-                continue;
-            }
-            const auto same = std::find_if(groups.begin(), groups.end(), [&](const CrossingGroup& g) {
-                for (size_t c = 0; c < timing->size(); ++c) {
-                    const double size = std::max(std::abs((*timing)[c]), std::abs(g.timing[c]));
-                    if (std::abs((*timing)[c] - g.timing[c]) > std::sqrt(MACHINE_EPSILON) * size) return false;
-                }
-                return true;
-            });
-            if (same == groups.end()) groups.push_back({std::move(*timing), {row}});
-            else same->members.push_back(row);
-        }
-        bool all_fixed = false;
-        if (!writes.empty() || groups.size() > 1) {
-            std::vector<double> scale;
-            run.context.scales.state_scale_vector(run.context.net, scale);
-            groups = join_equal_times(std::move(groups), f_old, f_new, scale);
-            all_fixed = std::none_of(groups.begin(), groups.end(), [](const CrossingGroup& g) { return moves_time(&g.timing); }) &&
-                        std::all_of(writes.begin(), writes.end(),
-                                    [](const PendingAction& w) { return w.has_dtdx && !moves_time(&w.dtdx); });
-        }
-        if (all_fixed) {
-            // everything at one fixed time: the sensitivity does not change
-        } else if (!writes.empty() || groups.size() > 1) {
-            std::vector<TransitionStep> steps;
-            for (auto& g : groups) steps.push_back({.is_guard = true, .rows = std::move(g.members)});
-            for (auto& step : write_steps(writes)) steps.push_back(std::move(step));
-            if (std::any_of(steps.begin(), steps.end(), [](const TransitionStep& s) { return !s.is_guard && !s.has_grad; }))
-                run.jacobian_bad = true;                         // a write without a time gradient
-            else if (steps.size() == 1)
-                apply_saltation(run.Jz, f_old, f_new, steps[0].grad);
-            else
-                record_composition(run, compose_simultaneous(run, a, steps, {run.key, gv_old, armed}, settled.key, allowance));
-        } else if (!groups.empty()) {
-            apply_saltation(run.Jz, f_old, f_new, groups[0].timing);
-        }
-    }
-    enter_constraints(run, *a, *an, allowance);
-    return settled;
+    return run.resolve(run.scheduled_key(newkey), decision);
 }
 
 // the sensitivity of the state at the section, the zero of guard `row` of configuration a, at the time it is reached; the
@@ -1071,61 +1052,40 @@ InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, Inte
         if (run.discrete()) run.discrete()->clocked_blocks(gv_old, run.gv, clocked);
     }
     InstantOutcome out;
-    const std::vector<double>* gradient = instant_gradient(run, steps);
-    if (gradient) out.gradient = *gradient;
-    std::optional<Saltation> saltation;             // of a jump at a time that moves
-    if (run.jac && moves_time(gradient)) saltation.emplace(std::vector<double>(), *gradient);
-    if (!clocked.empty()) {
-        if (run.jac && !gradient) run.jacobian_bad = true;   // registers written without one time gradient
-        if (z_left.empty()) z_left = run.z;
-        std::vector<std::vector<double>> vectors;
-        if (saltation) vectors.push_back(run.flow(*a));
-        run.write_registers(clocked, *a, vectors);
-        if (saltation) saltation->before = std::move(vectors[0]);
-        jump = true;
-    }
-    if (jump) {
-        if (saltation && clocked.empty()) saltation->before = run.flow(*a);
-        mark_jump_times(run, steps);
-        out.armed = input_jump(run, a, z_left, std::move(end.armed), saltation ? &*saltation : nullptr, gradient, run.rec,
-                               !clocked.empty(), bits ? &gv_old : nullptr, &end.pair);
+    out.gradient = instant_gradient(run, steps);
+    if (z_left.empty() && !clocked.empty()) z_left = run.z;
+    Instant instant{.a = a, .gv = gv_old, .armed = std::move(end.armed), .gradient = out.gradient, .steps = std::move(steps),
+                    .written = !clocked.empty()};
+    if (jump || !clocked.empty()) {
+        instant.z_left = std::move(z_left);
+        std::vector<std::vector<double>> field;
+        if (moves_time(instant.time())) field.push_back(run.flow(*a));
+        if (!clocked.empty()) {
+            if (run.jac && !instant.gradient) run.jacobian_bad = true;   // registers written without one time gradient
+            run.write_registers(clocked, *a, field);
+        }
+        mark_jump_times(run, instant.steps);
+        out.armed = input_jump(run, instant, field.empty() ? nullptr : &field[0], run.rec, &end.pair);
         run.logic.written(clocked);
         context.scales.update(context.net, run.z.data());
         return out;
     }
     if (!bits) {
-        out.armed = std::move(end.armed);
+        out.armed = std::move(instant.armed);
         out.same_flow = true;
         return out;
     }
-    if (run.logic.d) run.logic.settle(run.t, gv_old, run.gv, gradient);
+    if (run.logic.d) run.logic.settle(run.t, gv_old, run.gv, instant.time());
     const Allowance allowance{a->cons.rounding};
-    ConfigKey key_new;
+    ConfigKey key;
     try {
-        key_new = resolve_unrounded(run, run.scheduled_key(run.key), &end.pair, {.allowance = allowance});
+        key = resolve_unrounded(run, run.scheduled_key(run.key), &end.pair, {.allowance = allowance});
     } catch (const PwlException& e) {
         // the configuration the edges of this instant need is singular: the message names the instant
         if (e.info.status != PWL_ERR_SINGULAR) throw;
         throw PwlException(PWL_ERR_SINGULAR, e.info.message + " (at the gate edges at t = " + pyfmt::g(run.t, 12) + ")");
     }
-    Settled settled = settle_sensed_gates(run, a, key_new, run.gv, end.armed, run.schedule, run.logic_hook(), gradient,
-                                          allowance, nullptr, nullptr, &gv_old);
-    const auto an = run.configuration(settled.key);
-    suppress_fired(run.suppress, settled.fired, settled.armed, *an);
-    if (settled.key != run.key) {
-        if (run.jac && std::all_of(steps.begin(), steps.end(), [](const TransitionStep& s) { return s.has_grad; })) {
-            if (steps.size() > 1)
-                record_composition(run, compose_simultaneous(run, a, steps, {run.key, gv_old, end.armed}, settled.key, allowance));
-            else if (saltation)
-                apply_saltation(run.Jz, run.flow(*a), run.flow(*an), *gradient);
-        }
-        enter_constraints(run, *a, *an, allowance);
-    }
-    if (run.rec)
-        run.rec->on_event(run.t, true, a, run.key, settled.key, run.z.data(), gv_old.data(), run.gv.data(),
-                          event_list(settled.fired));
-    run.key = std::move(settled.key);
-    out.armed = std::move(settled.armed);
+    out.armed = conclude(run, instant, key, allowance, run.rec);
     return out;
 }
 
@@ -1192,13 +1152,10 @@ StartInstant::StartInstant(Run& run, const ConfigKey& key0) {
     run.schedule.take_actions(run.t, run.gv, writes);
     bits = run.gv != gv;
     if (bits) steps = write_steps(effective_writes(writes, gv));
-    timed = run.jac && moves_time(gradient(run));
+    gradient = instant_gradient(run, steps);
+    timed = gradient && moves_time(&*gradient);
     if (disc && bits) disc->clocked_blocks(gv, run.gv, clocked);
     jump = source || !clocked.empty();
-}
-
-const std::vector<double>* StartInstant::gradient(const Run& run) const {
-    return instant_gradient(run, steps);
 }
 
 const std::shared_ptr<const Alg>& StartInstant::configuration(const Run& run) {
@@ -1208,7 +1165,6 @@ const std::shared_ptr<const Alg>& StartInstant::configuration(const Run& run) {
 
 std::vector<uint8_t> start_transition(Run& run, StartInstant& start, RecorderSink* rec) {
     const auto a = start.configuration(run);
-    const std::vector<double>* gradient = start.gradient(run);
     const Allowance allowance{a->cons.rounding};
     ConfigKey key_new = run.key;
     if (!start.clocked.empty()) {
@@ -1220,23 +1176,24 @@ std::vector<uint8_t> start_transition(Run& run, StartInstant& start, RecorderSin
             run.written(q);
             if (run.jac) std::copy_n(start.Jz_given.row(q), run.Jz.cols, run.Jz.row(q));
         }
-        if (run.jac && !gradient) run.jacobian_bad = true;   // registers written without one time gradient
+        if (run.jac && !start.gradient) run.jacobian_bad = true;   // registers written without one time gradient
         key_new = run.resolve(run.scheduled_key(run.key), {.jump = true, .allowance = allowance});
     }
     if (start.jump) mark_jump_times(run, start.steps);
     const bool moved = start.jump || !run.start_jumps.empty() || !run.start_projections.empty();
-    Settled settled = settle_sensed_gates(run, a, key_new, run.gv, {}, run.schedule, run.logic_hook(), gradient, allowance,
-                                          moved ? start.z.data() : nullptr, start.jump && start.bits ? &start.gv : nullptr);
+    Instant instant{.a = a, .gv = start.jump ? start.gv : run.gv, .gradient = start.gradient};
+    if (moved) instant.z_left = start.z;
+    Settled settled = settle_sensed_gates(run, instant, key_new, run.gv, run.schedule, run.logic_hook(), allowance, !start.jump);
     key_new = std::move(settled.key);
     const auto an = run.configuration(key_new);
     suppress_fired(run.suppress, settled.fired, settled.armed, *an);
     if (run.jac && !start.jump && start.steps.size() > 1 && key_new != start.key)
-        record_composition(run, compose_simultaneous(run, a, start.steps, {start.key, start.gv, {}}, key_new, allowance));
+        record_composition(run, compose_simultaneous(run, {.a = a, .gv = start.gv}, start.steps, key_new, allowance));
     if (key_new != run.key || !start.clocked.empty()) {
         if (start.jump) report_source_jump(run, *an);
         project_state(run, *an, !start.jump, allowance);
     }
-    if (start.timed) close_saltation(run, *an, *gradient);
+    if (start.timed) close_saltation(run, *an, *start.gradient);
     run.logic.written(start.clocked);
     if (start.jump) run.context.scales.update(run.context.net, run.z.data());
     run.key = std::move(key_new);

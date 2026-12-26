@@ -16,10 +16,10 @@ from .events import (bisect_event, constraint_bands, constraint_violations, _Eve
                      first_crossing, guard_floor, GuardReading, interior_maximum, scan_stiff_guards, track_diode_currents,
                      unresolved_contacts)
 from .instant import (Allowance, anchor_source_corner, apply_instant, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates,
-                      correct_comparators, effective_writes, event_time_gradient, flush, input_jump, instant_jumps, left_sources,
-                      NO_TRANSITION, project_event_transition, project_state, release_turned, section_instant, set_generators,
-                      settle_sensed_gates, standing_above, start_transition, StartInstant, stated_suppression, suppress_fired,
-                      unrounded)
+                      conclude, correct_comparators, crossing_decision, Decision, effective_writes, event_time_gradient, flush,
+                      input_jump, Instant, instant_jumps, left_sources, NO_TRANSITION, project_state, release_turned,
+                      section_instant, set_generators, settle_sensed_gates, standing_above, start_transition, StartInstant,
+                      stated_suppression, suppress_fired, unrounded, write_steps)
 from .kernels import dyadic_bits
 from .lcp import constraint_residual, InstantProblem, InstantStats, solve_instant
 from .mna import impulse_charges, impulse_fluxes, threshold_jump_loss
@@ -274,19 +274,18 @@ class RunContext:
         return self.scales.state_scale_vector(self.net)
 
     # ------------------------------------------------------------------ the configuration at an instant
-    def resolve(self, z, key, jump=False, exact=False, precise_z=None, precise_crossing=False, roots=(), contact_key=None,
-                banded=(), field_z=None, allowance=NO_TRANSITION):
-        """the configuration at an instant, from key: lcp.solve_instant (one complementarity solver).  jump: the solver
-        decides the state jumps (a run start, a source step); exact: an exact state (a run start); precise_z .. field_z:
-        lcp.InstantProblem; allowance: that of the transition (Allowance)"""
+    def resolve(self, z, key, decision=Decision()):
+        """the configuration at an instant, from key: lcp.solve_instant (one complementarity solver)"""
         stats = self.stats.get('lcp')
         if not isinstance(stats, InstantStats):
             stats = self.stats['lcp'] = InstantStats()
-        problem = InstantProblem(self.configuration, self.net, self.scales.viq, self.timing.tolerance, jump,
-                                 lambda a, z_: self.strict_jump_ok(a, z_, allowance), self.impulses, self.active, stats,
-                                 exact=exact, precise_z=precise_z, roots=roots, contact_key=contact_key, banded=banded,
-                                 field_z=field_z, field_of=self.cache.field_generator,
-                                 flow_of=lambda a: a.precise_flow(self.net, self.cache), precise_crossing=precise_crossing)
+        problem = InstantProblem(self.configuration, self.net, self.scales.viq, self.timing.tolerance, decision.jump,
+                                 lambda a, z_: self.strict_jump_ok(a, z_, decision.allowance), self.impulses, self.active,
+                                 stats, exact=decision.exact, precise_z=decision.precise_z, roots=decision.roots,
+                                 contact_key=decision.contact_key, banded=decision.banded, field_z=decision.field_z,
+                                 field_of=self.cache.field_generator,
+                                 flow_of=lambda a: a.precise_flow(self.net, self.cache),
+                                 precise_crossing=decision.precise_crossing)
         return solve_instant(problem, z, key)
 
     def impulses(self, key, z, zp):
@@ -430,9 +429,9 @@ class Run:
         sources = self.context.timing.sources
         return [] if sources is None else [slice(off, off + g.dim) for off, g in sources.entries]
 
-    def resolve(self, key, **decision):
+    def resolve(self, key, decision=Decision()):
         """the configuration at the state of the run, from key (RunContext.resolve)"""
-        return self.context.resolve(self.z, key, **decision)
+        return self.context.resolve(self.z, key, decision)
 
     def flow(self, a):
         """the rate of the state in configuration a"""
@@ -489,8 +488,8 @@ def consistent_start(run, exact, allowance=NO_TRANSITION):
     allowance: that of the transition out of the configuration a continued run was left in."""
     context, net = run.context, run.context.net
     n, nsw = net.n, net.nsw
-    key_in = run.key
-    run.key = run.resolve(run.key, jump=True, exact=exact, allowance=allowance)
+    key_in, decision = run.key, Decision(jump=True, exact=exact, allowance=allowance)
+    run.key = run.resolve(run.key, decision)
     a = context.configuration(run.key)
     if a.cons_x is None:
         return
@@ -508,7 +507,7 @@ def consistent_start(run, exact, allowance=NO_TRANSITION):
         v = constraint_residual(a, run.z)[0]
         e_res += 0.5 * float(v @ v)
         project_state(run, a, False)
-        key = run.resolve(run.key, jump=True, exact=exact, allowance=allowance)
+        key = run.resolve(run.key, decision)
         if key == run.key:
             break
         run.key = key
@@ -1162,7 +1161,7 @@ def start_run(run, key0, gv0, suppress0):
         left = run.z.copy()
         for rows in run.generator_rows():
             left[rows] = z_left[rows]
-        armed = input_jump(run, context.configuration(run.key), left, None, gradient=run.fixed)
+        armed = input_jump(run, Instant(context.configuration(run.key), run.gv.copy(), None, run.fixed, left))
     if run.logic is not None and gv0 is None and not continued:
         # a fresh start: the comparators read their inputs after the start's register writes (the configuration
         # follows their bits)
@@ -1170,7 +1169,7 @@ def start_run(run, key0, gv0, suppress0):
         a = context.configuration(run.key)
         if context.timing.discrete.comparator_levels(context.triggers, a, run.z, run.gv):
             run.logic.settle(t0, before, run.gv, run.fixed)
-            armed = input_jump(run, a, run.z, None, gradient=run.fixed)
+            armed = input_jump(run, Instant(a, run.gv.copy(), None, run.fixed, run.z))
             armed = flush(run, None, armed)
     a = context.configuration(run.key)
     if armed is not None:
@@ -1205,8 +1204,8 @@ def start_logic(run, fresh, z_left):
             # given gates at a source knot: the comparators and the triggers take the knot's jump and the logic network
             # settles before the edges at t0 act
             a = context.configuration(run.key)
-            run.key, fired, armed = settle_sensed_gates(run, a, run.key, run.gv, None, run.schedule, run.logic, run.fixed,
-                                                        z_left=z_left, allowance=Allowance(a))
+            run.key, fired, armed = settle_sensed_gates(run, Instant(a, run.gv.copy(), None, run.fixed, z_left), run.key, run.gv,
+                                                        run.schedule, run.logic, Allowance(a))
             suppress_fired(run.suppress, fired, armed, context.configuration(run.key))
         before = run.gv.copy()
         for gate, value in context.edges_at(t0):
@@ -1383,7 +1382,8 @@ def state_event(run, a, end):
     scale = sliding.scale(context.state_scale_vector())
     check_event_limits(run)
     pair = anchor_source_corner(run, a, ev, end.pair) if run.schedule.source_due(run.t) else end.pair
-    newkey, gv_old = apply_state_actions(run, a, rows)
+    gv_old = run.gv.copy()
+    newkey = apply_state_actions(run, a, rows)
     if run.section_hit is not None:
         section_instant(run, a)
         return False
@@ -1394,22 +1394,21 @@ def state_event(run, a, end):
     gradient = event_time_gradient(run, a, ev, rows)
     if run.logic is not None:
         run.logic.settle(run.t, gv_old, run.gv, gradient)
-    key_new, sensed, armed = project_event_transition(run, a, ev, rows, pair, newkey, gv_old, writes, gradient)
+    allowance = Allowance(a, (ev.zlo, run.z))
+    key = run.resolve(context.scheduled_key(newkey, run.gv), crossing_decision(a, ev, rows, pair, allowance))
+    # functions that cross at this event are actions of the event, not jumps of a sensed value
+    instant = Instant(a, gv_old, ev.armed & ~ev.crossed, gradient, crossing=(ev, rows), steps=write_steps(writes))
+    armed = conclude(run, instant, key, allowance, run.rec)
     # chattering guard: cycling between configurations at one instant (a zero-
     # hysteresis comparator, inconsistent devices).  Monotone cascades through
     # distinct configurations (fast C_oss relaxations through dense CQ breakpoints)
     # do not count.
-    if cluster.enter(key_new, run.gv) and cluster.rep > options.max_same:
+    if cluster.enter(run.key, run.gv) and cluster.rep > options.max_same:
         raise ChatteringError(
             'chattering at t = %.12g s: %d events at one instant, %d of them '
             're-entering a configuration already visited at that instant, last '
             'ones %s [%s]%s' % (run.t, cluster.same + 1, cluster.rep, cluster.recent[-6:],
-                                context.net.describe_key(run.key), cluster.kind()))
-    suppress_fired(run.suppress, sensed, armed, context.configuration(key_new))
-    if run.rec is not None:
-        run.rec.event(run.t, 'gate' if writes else 'state', a, run.key, key_new, run.z, gv_old, run.gv,
-                      [*((int(a.ev_kind[i]), int(a.ev_el[i])) for i in rows), *((k, e) for k, e, _ in sensed)])
-    run.key = key_new
+                                context.net.describe_key(a.key), cluster.kind()))
     if run.logic is not None and run.logic.clocked:
         if run.Jz is not None and gradient is None:
             run.jacobian_bad = True          # sampling at an instant without a defined time

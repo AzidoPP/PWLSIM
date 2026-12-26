@@ -179,6 +179,7 @@ struct Run {
     LogicHook* logic_hook() { return logic.d ? &logic : nullptr; }
     Matrix* sensitivity() { return jac ? &Jz : nullptr; }
     const std::vector<double>* fixed_gradient() const { return jac ? &fixed : nullptr; }
+    std::optional<std::vector<double>> fixed_time() const { return jac ? std::optional(fixed) : std::nullopt; }
     std::shared_ptr<const Alg> configuration(const ConfigKey& k) const { return context.cache->lookup(k); }
     ConfigKey scheduled_key(const ConfigKey& k) const { return context.scheduled_key(k, gv); }
     ConfigKey resolve(const ConfigKey& k, const Decision& decision) const { return context.resolve(z.data(), k, decision); }

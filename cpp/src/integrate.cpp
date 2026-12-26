@@ -1509,8 +1509,8 @@ void start_logic(Run& run, bool fresh, const std::vector<double>& z_left) {
             // given gates at a source knot: the comparators and the triggers take the knot's jump and the logic network
             // settles before the edges at t0 act
             const auto a = run.configuration(run.key);
-            Settled settled = settle_sensed_gates(run, a, run.key, run.gv, {}, run.schedule, &run.logic, run.fixed_gradient(),
-                                                  {a->cons.rounding}, z_left.data());
+            Settled settled = settle_sensed_gates(run, {.a = a, .gv = run.gv, .gradient = run.fixed_time(), .z_left = z_left},
+                                                  run.key, run.gv, run.schedule, &run.logic, {a->cons.rounding});
             run.key = std::move(settled.key);
             suppress_fired(run.suppress, settled.fired, settled.armed, *run.configuration(run.key));
         }
@@ -1532,7 +1532,7 @@ void start_run(Run& run, const RunRequest& request) {
     if (continued) {
         if (run.logic.d && fresh) left_limit_bits(run);
         start.emplace(run, *request.key0);
-        if (run.logic.d && !start->jump) run.logic.settle(run.t, start->gv, run.gv, start->gradient(run));
+        if (run.logic.d && !start->jump) run.logic.settle(run.t, start->gv, run.gv, (start->gradient ? &*start->gradient : nullptr));
         run.key = run.scheduled_key(start->key);
         // the field before an action due at t0, carried through the projections of the start (the reset-map
         // saltation of input_jump)
@@ -1563,14 +1563,15 @@ void start_run(Run& run, const RunRequest& request) {
         armed = start_transition(run, *start, sink);
     }
     if (!run.logic.clocked.empty()) {
-        const std::vector<double>* gradient = start ? start->gradient(run) : nullptr;
+        const std::vector<double>* gradient = start ? (start->gradient ? &*start->gradient : nullptr) : nullptr;
         if (start && run.jac && !gradient) run.jacobian_bad = true;
         armed = flush(run, gradient, std::move(armed), sink);
     }
     if (!z_left.empty()) {
         std::vector<double> left = run.z;
         for (const auto& g : context.timing.sources->gens) std::copy_n(z_left.begin() + g.offset, g.dim, left.begin() + g.offset);
-        armed = input_jump(run, run.configuration(run.key), left, {}, nullptr, run.fixed_gradient(), nullptr);
+        armed = input_jump(run, {.a = run.configuration(run.key), .gv = run.gv, .gradient = run.fixed_time(), .z_left = left},
+                           nullptr, nullptr);
     }
     if (run.logic.d && fresh && !continued) {
         // a fresh start: the comparators read their inputs after the start's register writes (the configuration
@@ -1579,8 +1580,8 @@ void start_run(Run& run, const RunRequest& request) {
         const auto a = run.configuration(run.key);
         if (run.discrete()->comparator_levels(context.triggers, *a, run.z.data(), run.gv)) {
             run.logic.settle(run.t, before, run.gv, run.fixed_gradient());
-            const std::vector<double> z_here = run.z;
-            armed = flush(run, nullptr, input_jump(run, a, z_here, {}, nullptr, run.fixed_gradient(), nullptr), nullptr);
+            armed = input_jump(run, {.a = a, .gv = run.gv, .gradient = run.fixed_time(), .z_left = run.z}, nullptr, nullptr);
+            armed = flush(run, nullptr, std::move(armed), nullptr);
         }
     }
     const auto a = run.configuration(run.key);
@@ -1898,29 +1899,32 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
     const std::optional<std::vector<double>> timing = event_time_gradient(run, *a, ev, rows);
     const std::vector<double>* gradient = timing ? &*timing : nullptr;
     if (run.logic.d) run.logic.settle(run.t, gv_old, run.gv, gradient);
-    Settled settled = project_event_transition(run, a, end, rows, newkey, gv_old, writes, gradient);
+    const std::vector<double> z = run.z;                         // of the event: the right end of the bracket
+    const Allowance allowance{a->cons.rounding, ev.zlo.data(), z.data()};
+    const ConfigKey key = resolve_crossing(run, *a, end, rows, newkey, allowance);
+    Instant instant{.a = a, .gv = gv_old, .armed = ev.armed, .gradient = timing, .crossing = &ev, .rows = rows,
+                    .steps = write_steps(writes)};
+    // functions that cross at this event are actions of the event, not jumps of a sensed value
+    for (int32_t i : rows) instant.armed[static_cast<size_t>(i)] = 0;
+    std::vector<uint8_t> armed;
+    {
+        timers::Scoped tm_se(timers::EV_SETTLE);
+        armed = conclude(run, instant, key, allowance, run.rec);
+    }
     // cycling between configurations at one instant (a zero-hysteresis comparator, inconsistent devices); monotone cascades
     // through distinct configurations do not count
-    if (run.cluster.enter(settled.key, run.gv) && run.cluster.rep > context.opts.max_same) {
+    if (run.cluster.enter(run.key, run.gv) && run.cluster.rep > context.opts.max_same) {
         std::ostringstream os;
         os << "chattering at t = " << pyfmt::g(run.t, 12) << " s: " << (run.cluster.same + 1) << " events at one instant, "
            << run.cluster.rep << " of them re-entering a configuration already visited at that instant, last ones "
-           << run.cluster.last_ones() << " [" << context.net.describe_key(run.key) << "]" << run.cluster.kind();
+           << run.cluster.last_ones() << " [" << context.net.describe_key(a->key) << "]" << run.cluster.kind();
         throw PwlException(PWL_ERR_CHATTERING, os.str());
     }
-    suppress_fired(run.suppress, settled.fired, settled.armed, *run.configuration(settled.key));
-    if (run.rec) {
-        EventList events;
-        for (int32_t i : rows) events.emplace_back(a->ev_kind[i], a->ev_el[i]);
-        for (const auto& e : settled.fired) events.emplace_back(e.kind, e.el);
-        run.rec->on_event(run.t, !writes.empty(), a, run.key, settled.key, run.z.data(), gv_old.data(), run.gv.data(), events);
-    }
-    run.key = std::move(settled.key);
     if (!run.logic.clocked.empty()) {
         if (run.jac && !gradient) run.jacobian_bad = true;   // sampling without a defined time
-        settled.armed = flush(run, gradient, std::move(settled.armed), run.rec);
+        armed = flush(run, gradient, std::move(armed), run.rec);
     }
-    run.carry.armed = std::move(settled.armed);
+    run.carry.armed = std::move(armed);
     run.carry.since = Carry::Since::Instant;
     std::swap(run.carry.pair, end.pair);
     const auto held = run.sliding.held(run.t, context.timing.tolerance);
