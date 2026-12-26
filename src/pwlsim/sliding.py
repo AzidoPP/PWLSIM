@@ -530,12 +530,17 @@ class SlidingMode(object):
             return np.concatenate([f, (J @ y[N:].reshape(N, N)).ravel()]) if withJ else f
         y0 = np.concatenate([z0, np.eye(N).ravel()]) if withJ else z0
         atol = SLIDING_RTOL * np.concatenate([self.scale, np.ones(len(y0) - N)])
+        def check(t, possible):
+            """a step that is not made whatever its length, or a motion that is not finite, refuses the segment"""
+            if not possible:
+                raise ChatteringError('sliding: the numerical integration of the motion fails %.6g s after its start: no step '
+                                      'gives a finite state within its tolerance' % t)
+        check(0.0, np.all(np.isfinite(rhs(0.0, y0))))
         solver = DOP853(rhs, 0.0, y0, tau_max, rtol=SLIDING_RTOL, atol=atol)
         times, parts, hit = [0.0], [], None
         while solver.status == 'running' and hit is None:
-            message = solver.step()
-            if solver.status == 'failed':
-                raise ArithmeticError('sliding: the numerical integration failed: %s' % message)
+            solver.step()
+            check(solver.t, solver.status != 'failed')
             times.append(solver.t)
             parts.append(solver.dense_output())
             hit = self._first_exit(lambda tau: parts[-1](tau)[:N], values, live, arms,

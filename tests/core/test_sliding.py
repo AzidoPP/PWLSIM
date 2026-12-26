@@ -253,6 +253,39 @@ def test_boost_numeric():
     print('[PASS] boost with sliding (numerically integrated segments): backends agree (%.1e), balance closes' % d)
 
 
+def test_integration_that_fails():
+    """the boost sliding from 3.52 us on, beside a capacitor charged by a source in proportion to its own voltage: v = v0
+    e^(a t) with a = 1.4e8 / s, 1 V at the entry; its rate a v passes the largest binary64 number, e^709.8, 4.9 us later, inside
+    the segment.  No step reaches the end of the segment with a finite state: refused by name, on both backends"""
+    a = 1.4e8
+    for be in ('python', 'cpp'):
+        for grows in (False, True):
+            c = P.Circuit()
+            c.V('Vin', 'in', '0', 5.0)
+            c.L('L1', 'in', 'sw', L, i0=2.0)
+            c.SW('S1', 'sw', '0', 0.0, float('inf'), 'q')
+            c.D('D1', 'sw', 'o', 0.0, 0.0, float('inf'))
+            c.C('C1', 'o', '0', C, v0=5.5)
+            c.R('R1', 'o', '0', 20.0)
+            c.C('Cz', 'z', '0', 1.0, v0=np.exp(-a * 3.52e-6))
+            c.G('Gz', '0', 'z', {'v(z)': a if grows else -a})
+            c.Clock('ck', T, duty=0.9)
+            c.Comparator('pk', 'L1.i', I)
+            c.Latch('q', 'ck', 'pk', dominant='reset')
+            sim = P.Simulator(c, T, {}, backend=be)
+            if not grows:
+                r = sim.transient(0.9 * T, nsamp=2)
+                assert [e['numeric'] for e in r.events if e['kind'] == 'sliding'] == [True] and np.all(np.isfinite(r.x1)), be
+                continue
+            try:
+                sim.transient(0.9 * T, nsamp=2)
+            except P.ChatteringError as e:
+                assert 'the numerical integration of the motion fails 4.9' in str(e), (be, e)
+            else:
+                raise AssertionError('%s: a segment whose state is not finite was accepted' % be)
+    print('[PASS] a sliding segment that no step can continue is refused, both backends')
+
+
 def test_steady_state():
     res = {}
     for be in ('python', 'cpp'):
@@ -1696,7 +1729,8 @@ def test_loop_and_cut_set_kept_by_the_switching():
 def main():
     failed = 0
     for test in (test_buck_transient, test_copies,
-                 test_second_comparator_on_the_input, test_boost_numeric, test_steady_state, test_touch_once_per_period,
+                 test_second_comparator_on_the_input, test_boost_numeric, test_integration_that_fails, test_steady_state,
+                 test_touch_once_per_period,
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,

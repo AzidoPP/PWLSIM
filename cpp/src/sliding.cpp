@@ -5,6 +5,7 @@
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/pyfmt.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <limits>
@@ -119,6 +120,37 @@ double norm1(const Matrix& A) {
     }
     return m;
 }
+
+// one step of the method 5(4) of Dormand and Prince on y' = rhs(y): the stages k, k[0] the rate at its start (given) and k[6]
+// the one at its end, and the solution y of fifth order there
+struct DormandPrince {
+    std::array<std::vector<double>, 7> k;
+    std::vector<double> y;
+
+    template <class Rate>
+    void step(const Rate& rhs, const std::vector<double>& from, double h) {
+        static constexpr double a[7][6] = {
+            {},
+            {1.0 / 5},
+            {3.0 / 40, 9.0 / 40},
+            {44.0 / 45, -56.0 / 15, 32.0 / 9},
+            {19372.0 / 6561, -25360.0 / 2187, 64448.0 / 6561, -212.0 / 729},
+            {9017.0 / 3168, -355.0 / 33, 46732.0 / 5247, 49.0 / 176, -5103.0 / 18656},
+            {35.0 / 384, 0.0, 500.0 / 1113, 125.0 / 192, -2187.0 / 6784, 11.0 / 84}};
+        for (int stage = 1; stage < 7; ++stage) {
+            y.assign(from.size(), 0.0);
+            for (int j = 0; j < stage; ++j)
+                for (size_t i = 0; i < y.size(); ++i) y[i] += a[stage][j] * k[j][i];
+            for (size_t i = 0; i < y.size(); ++i) y[i] = from[i] + h * y[i];
+            rhs(y, k[stage]);
+        }
+    }
+    // the difference of the solutions of fifth and fourth order in component i of the step h
+    double error(size_t i, double h) const {
+        return h * (71.0 / 57600 * k[0][i] - 71.0 / 16695 * k[2][i] + 71.0 / 1920 * k[3][i] - 17253.0 / 339200 * k[4][i] +
+                    22.0 / 525 * k[5][i] - 1.0 / 40 * k[6][i]);
+    }
+};
 
 // exit functions: k positive while lam_i > 0, k positive while lam_i < 1, then the guards' E z + off
 struct ExitValues {
@@ -916,43 +948,15 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
             }
         }
     };
-    static const double c2 = 1.0 / 5, c3 = 3.0 / 10, c4 = 4.0 / 5, c5 = 8.0 / 9;
-    static const double a21 = 1.0 / 5, a31 = 3.0 / 40, a32 = 9.0 / 40, a41 = 44.0 / 45, a42 = -56.0 / 15,
-                        a43 = 32.0 / 9, a51 = 19372.0 / 6561, a52 = -25360.0 / 2187, a53 = 64448.0 / 6561,
-                        a54 = -212.0 / 729, a61 = 9017.0 / 3168, a62 = -355.0 / 33, a63 = 46732.0 / 5247,
-                        a64 = 49.0 / 176, a65 = -5103.0 / 18656, a71 = 35.0 / 384, a73 = 500.0 / 1113,
-                        a74 = 125.0 / 192, a75 = -2187.0 / 6784, a76 = 11.0 / 84;
-    static const double e1 = 71.0 / 57600, e3 = -71.0 / 16695, e4 = 71.0 / 1920, e5 = -17253.0 / 339200,
-                        e6 = 22.0 / 525, e7 = -1.0 / 40;
     static const double d1 = -12715105075.0 / 11282082432.0, d3 = 87487479700.0 / 32700410799.0,
                         d4 = -10690763975.0 / 1880347072.0, d5 = 701980252875.0 / 199316789632.0,
                         d6 = -1453857185.0 / 822651844.0, d7 = 69997945.0 / 29380423.0;
-    (void)c2; (void)c3; (void)c4; (void)c5;
     std::vector<double> y(M, 0.0);
     for (int32_t i = 0; i < N; ++i) y[i] = z0[i];
     if (withJ) for (int32_t i = 0; i < N; ++i) y[N + i * N + i] = 1.0;
-    std::vector<double> k1, k2, k3, k4, k5, k6, k7, yt(M), y5(M), yprev, k1prev;
-    rhs(y, k1);
-    // one step of the 5th-order solution from yin (k1in = f(yin)) over hh
-    auto one_step = [&](const std::vector<double>& yin, const std::vector<double>& k1in, double hh,
-                        std::vector<double>& yout) {
-        std::vector<double> q2, q3, q4, q5, q6, ytmp(M);
-        for (int32_t i = 0; i < M; ++i) ytmp[i] = yin[i] + hh * a21 * k1in[i];
-        rhs(ytmp, q2);
-        for (int32_t i = 0; i < M; ++i) ytmp[i] = yin[i] + hh * (a31 * k1in[i] + a32 * q2[i]);
-        rhs(ytmp, q3);
-        for (int32_t i = 0; i < M; ++i) ytmp[i] = yin[i] + hh * (a41 * k1in[i] + a42 * q2[i] + a43 * q3[i]);
-        rhs(ytmp, q4);
-        for (int32_t i = 0; i < M; ++i)
-            ytmp[i] = yin[i] + hh * (a51 * k1in[i] + a52 * q2[i] + a53 * q3[i] + a54 * q4[i]);
-        rhs(ytmp, q5);
-        for (int32_t i = 0; i < M; ++i)
-            ytmp[i] = yin[i] + hh * (a61 * k1in[i] + a62 * q2[i] + a63 * q3[i] + a64 * q4[i] + a65 * q5[i]);
-        rhs(ytmp, q6);
-        yout.assign(M, 0.0);
-        for (int32_t i = 0; i < M; ++i)
-            yout[i] = yin[i] + hh * (a71 * k1in[i] + a73 * q3[i] + a74 * q4[i] + a75 * q5[i] + a76 * q6[i]);
-    };
+    DormandPrince method;
+    auto& rate = method.k;
+    rhs(y, rate[0]);
     double t = 0.0;
     double h = tau_max / 64.0;
     auto dense_step = [](const Step& st, double tau, double* out) {
@@ -965,31 +969,26 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
         const double sc = i < N ? scale[i] : 1.0;
         return SLIDING_RTOL * (sc + std::max(std::abs(a), std::abs(b)));
     };
-    int32_t guard_iter = 0;
-    while (t < tau_max && guard_iter < 10000000) {
-        ++guard_iter;
+    // a step that is not made whatever its length, or a motion that is not finite, refuses the segment
+    auto fail = [&]() {
+        throw PwlException(PWL_ERR_CHATTERING, "sliding: the numerical integration of the motion fails " + pyfmt::g(t, 6) +
+                                                   " s after its start: no step gives a finite state within its tolerance");
+    };
+    if (!std::all_of(rate[0].begin(), rate[0].end(), [](double f) { return std::isfinite(f); })) fail();
+    std::vector<double> y_before, rate_before;
+    while (t < tau_max) {
         h = std::min(h, tau_max - t);
-        for (int32_t i = 0; i < M; ++i) yt[i] = y[i] + h * a21 * k1[i];
-        rhs(yt, k2);
-        for (int32_t i = 0; i < M; ++i) yt[i] = y[i] + h * (a31 * k1[i] + a32 * k2[i]);
-        rhs(yt, k3);
-        for (int32_t i = 0; i < M; ++i) yt[i] = y[i] + h * (a41 * k1[i] + a42 * k2[i] + a43 * k3[i]);
-        rhs(yt, k4);
-        for (int32_t i = 0; i < M; ++i) yt[i] = y[i] + h * (a51 * k1[i] + a52 * k2[i] + a53 * k3[i] + a54 * k4[i]);
-        rhs(yt, k5);
-        for (int32_t i = 0; i < M; ++i)
-            yt[i] = y[i] + h * (a61 * k1[i] + a62 * k2[i] + a63 * k3[i] + a64 * k4[i] + a65 * k5[i]);
-        rhs(yt, k6);
-        for (int32_t i = 0; i < M; ++i)
-            y5[i] = y[i] + h * (a71 * k1[i] + a73 * k3[i] + a74 * k4[i] + a75 * k5[i] + a76 * k6[i]);
-        rhs(y5, k7);
+        method.step(rhs, y, h);
+        const std::vector<double>& y5 = method.y;
         double err = 0.0;
         for (int32_t i = 0; i < M; ++i) {
-            const double e = h * (e1 * k1[i] + e3 * k3[i] + e4 * k4[i] + e5 * k5[i] + e6 * k6[i] + e7 * k7[i]);
-            err = std::max(err, std::abs(e) / tol_of(i, y[i], y5[i]));
+            const double e = std::abs(method.error(i, h)) / tol_of(i, y[i], y5[i]);
+            if (!(e <= err)) err = std::isfinite(e) ? e : INF;
+            if (!std::isfinite(y5[i])) err = INF;
         }
         if (err > 1.0) {
             h *= std::max(0.2, 0.9 * std::pow(err, -0.2));
+            if (h < 10.0 * (std::nextafter(t, INF) - t)) fail();
             continue;
         }
         Step st;
@@ -1002,16 +1001,17 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
         st.r5.resize(N);
         for (int32_t i = 0; i < N; ++i) {
             st.r2[i] = y5[i] - y[i];
-            st.r3[i] = h * k1[i] - st.r2[i];
-            st.r4[i] = st.r2[i] - h * k7[i] - st.r3[i];
-            st.r5[i] = h * (d1 * k1[i] + d3 * k3[i] + d4 * k4[i] + d5 * k5[i] + d6 * k6[i] + d7 * k7[i]);
+            st.r3[i] = h * rate[0][i] - st.r2[i];
+            st.r4[i] = st.r2[i] - h * rate[6][i] - st.r3[i];
+            st.r5[i] = h * (d1 * rate[0][i] + d3 * rate[2][i] + d4 * rate[3][i] + d5 * rate[4][i] + d6 * rate[5][i] +
+                            d7 * rate[6][i]);
         }
         steps->push_back(st);
-        yprev = y;
-        k1prev = k1;
         t += h;
-        y = y5;
-        k1 = k7;
+        y_before.swap(y);
+        rate_before.swap(rate[0]);
+        y = method.y;
+        rate[0] = rate[6];
         const Step& last = steps->back();
         if (first_exit([&](double tau, double* out) { dense_step(last, tau, out); }, last.t0, last.t0 + last.h,
                        SLIDING_STEP_SAMPLES, exit_at, hit_k))
@@ -1033,9 +1033,9 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
     if (hit_k >= 0) {
         seg.tau = exit_at;
         // the state (and the variational matrix) at the exit: one step from the last step's start to the exit
-        std::vector<double> yx;
-        one_step(yprev, k1prev, exit_at - steps->back().t0, yx);
-        y = yx;
+        rate[0] = std::move(rate_before);
+        method.step(rhs, y_before, exit_at - steps->back().t0);
+        y = method.y;
     } else {
         seg.tau = t;
     }
