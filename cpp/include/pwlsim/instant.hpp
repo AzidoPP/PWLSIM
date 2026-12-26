@@ -190,7 +190,7 @@ struct Settled {
 // where no switch and no comparator is left to be answered do the nodes with a state or a delay act, on all the changes since they
 // acted last: a flip-flop clocked by an edge sees the reset that a comparator gives after that edge, whether a source, a
 // register or a switch moved its input.  Where the network has no configuration before they act nothing stands between: they
-// act with the switches.
+// act with the switches.  A pulse has two edges, however short: they act on a change before a trigger takes it back.
 // decision: how the configurations of the instant are decided, all of them at its one state
 Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_t>& gv, Schedule& schedule, const DiscreteNet* disc,
                             Decision decision);

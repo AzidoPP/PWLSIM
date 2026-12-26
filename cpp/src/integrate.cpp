@@ -1469,8 +1469,9 @@ void fresh_start(Run& run, bool fresh) {
 }
 
 // from the arguments of run_core to the state and configuration the first interval starts from.  A run that continues from the
-// configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved (network_before), starts
-// at an instant like every other (start_instant).  Else nothing stands before t0 (fresh_start) (python: integrate.start_run)
+// configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved (network_before; only
+// where something reads that: a trigger, the discrete layer, the record), starts at an instant like every other (start_instant).
+// Else nothing stands before t0 (fresh_start) (python: integrate.start_run)
 void start_run(Run& run, const RunRequest& request) {
     const RunContext& context = run.context;
     context.scales.init_for_run(context.net, context.opts, run.z.data());
@@ -1478,7 +1479,7 @@ void start_run(Run& run, const RunRequest& request) {
     if (request.key0 && !request.gv0 && run.discrete() && run.section < 0) left_limit_bits(run);
     std::optional<ConfigKey> before;
     if (run.section < 0 && request.key0) before = *request.key0;
-    else if (run.section < 0 && request.gv0) before = network_before(run, context.timing.gates_before(run.t, run.gv));
+    else if (run.section < 0 && request.gv0 && (!context.triggers.empty() || run.discrete() || run.rec)) before = network_before(run, context.timing.gates_before(run.t, run.gv));
     auto states_above = [&](const Alg& a, const double* z) {
         const auto above = standing_above(a, z, context.viq());
         run.suppress.insert(above.begin(), above.end());

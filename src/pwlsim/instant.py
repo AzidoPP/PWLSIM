@@ -258,13 +258,13 @@ def _comparator_reading(context, reading, gv, schedule=None):
     return new, changed
 
 
-def reread_comparators(context, reading, gv, t, schedule, delay_gradient, start):
+def reread_comparators(context, reading, gv, t, schedule, delay_gradient, start, write):
     """the comparator bits from their inputs, where an input contradicts its bit by more than
     the guard's event tolerance (a comparator on its threshold keeps its bit); start = (gv0, held0): the bits at the
     start of the instant and their reading there.  A comparator whose bit is still its starting one and whose input
     already contradicted it at the start is left to the propagation (a crossing of the flow inside its arming band);
-    every other one is re-read.  A comparator without delay takes the level now, a delayed one gets its write
-    scheduled (unless it is pending); returns the event ids of the triggers that act"""
+    every other one is re-read.  A comparator without delay takes the level now (write(bit, value)), a delayed one gets its
+    write scheduled (unless it is pending); returns the event ids of the triggers that act"""
     new, changed = _comparator_reading(context, reading, gv)
     if not changed:
         return []
@@ -281,7 +281,7 @@ def reread_comparators(context, reading, gv, t, schedule, delay_gradient, start)
                 continue
             schedule.add(t, tr.delay, bit, new[bit], delay_gradient)
         else:
-            gv[bit] = new[bit]
+            write(bit, new[bit])
         out.append(fid)
     return out
 
@@ -333,7 +333,8 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
     then the comparators read the network, and only where no switch and no comparator is left to be answered do the nodes with
     a state or a delay act, on all the changes since they acted last: a flip-flop clocked by an edge sees the reset that a
     comparator gives after that edge, whether a source, a register or a switch moved its input.  Where the network has no
-    configuration before they act nothing stands between: they act with the switches.
+    configuration before they act nothing stands between: they act with the switches.  A pulse has two edges, however short:
+    they act on a change before a trigger takes it back.
     decision: how the configurations of the instant are decided, all of them at its one state.
     Returns the key, the event ids of the triggers that fired, the arming of the guards of the configuration of the key (None
     where that of the instant was and nothing changed) and the sampled blocks that the comparators and the logic network clocked,
@@ -362,6 +363,12 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
         acted = gv.copy()
         clock()
         return context.scheduled_key(key, gv)
+
+    def write(gate, value):
+        """the write of a trigger"""
+        if waits() and gv[gate] != value and value == (gv0 if acted is None else acted)[gate]:
+            act(key)
+        gv[gate] = value
 
     def answered(key, stands=True, decided=True):
         """the configuration after the next answer to the bits (stands: the network stands in key already; decided: at the
@@ -453,9 +460,10 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
             below = reading.below()
             waiting = (armed | on_zero) & left           # the triggers that fire where they are not below zero any more
             following = still_armed(before, waiting, reading, below)
-            for event, i in before.ev_row.items():
-                if event[0] != EV_TRIG or not waiting[i] or below[after.ev_row[event]]:
-                    continue
+            firing = [(event, i) for event, i in before.ev_row.items()
+                      if event[0] == EV_TRIG and waiting[i] and not below[after.ev_row[event]]]
+            before, armed, left = after, following, below
+            for event, i in firing:
                 trigger = triggers[event[1]]
                 fired.append(event)
                 if trigger.delay > 0.0 or gv[trigger.gate] != trigger.value:
@@ -463,8 +471,7 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
                 if trigger.delay > 0.0:
                     schedule.add(t, trigger.delay, trigger.gate, trigger.value, None if own_time[i] else delay_gradient)
                 else:
-                    gv[trigger.gate] = trigger.value
-            before, armed, left = after, following, below
+                    write(trigger.gate, trigger.value)
             on_zero = own_time = np.zeros(len(below), dtype=bool)
             key = answered(key)
         if not comparators or not (jumped or seen or key != key0):
@@ -478,7 +485,7 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
             seen, settled = {(key0, gv0.tobytes())}, len(fired)
             held0 = _comparator_reading(context, read(instant.a, zl), gv0)[0]
         changed = reread_comparators(context, read(context.configuration(key), z), gv, t, schedule,
-                                     delay_gradient, (gv0, held0))
+                                     delay_gradient, (gv0, held0), write)
         if not changed:
             break
         fired.extend(changed)
@@ -790,8 +797,9 @@ def resolve_instant(run, instant, rec):
     answer (settle_sensed_gates), the triggers that fired wait for their function to come back, the sensitivity passes the
     change, the state is projected onto the constraints of the new configuration (strictly where it does not jump) and rec
     records the event.  The next round starts with the register writes of the blocks that comparators and logic nodes
-    clocked, and with the jump of an initial value onto its constraints.  What the interval after the instant is handed goes to run.carry: the arming of the guards is carried
-    through all rounds, a guard that a jump left on zero, falling, still crosses at a later one"""
+    clocked, and with the jump of an initial value onto its constraints.  What the interval after the instant is handed goes
+    to run.carry: the arming of the guards is carried through all rounds, a guard that a jump left on zero, falling, still
+    crosses at a later one"""
     context, disc = run.context, run.context.timing.discrete
     if disc is not None:
         disc.combine(run.gv)
@@ -1032,8 +1040,8 @@ def start_instant(run, key0):
 
 
 def consistent_start(run, exact, entered=None, allowance=NO_TRANSITION):
-    """The initial value of a run.  The configuration at the start state is the instantaneous solver's decision, jumps included: the solver enters a
-    configuration whose loop / cut-set constraints the start state violates only where the ideal pairs carry their impulses
+    """The initial value of a run.  The configuration at the start state is the instantaneous solver's decision, jumps
+    included: the solver enters a configuration whose loop / cut-set constraints the start state violates only where the ideal pairs carry their impulses
     forward.  Such a start state is only an initial value (warm start, Newton iterate), never a state reached during a run,
     where a jump beyond the allowance is not admissible.  This projects the state onto the constraints of the chosen
     configuration (impulsive charge / flux redistribution) and re-solves at the projected state until the configuration is

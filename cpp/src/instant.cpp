@@ -241,12 +241,13 @@ static bool comparator_reading(const RunContext& context, const GuardReading& re
 // the comparator bits from their inputs where an input contradicts its bit by more than the
 // guard's event tolerance; gv0 / held0: the bits at the start of the instant and their reading there (a comparator
 // whose bit is still its starting one and whose input already contradicted it at the start is left to the
-// propagation); a comparator without delay takes the level now, a delayed one gets its write scheduled (unless
-// pending); returns the event ids of the triggers that act (python: instant.reread_comparators)
+// propagation); a comparator without delay takes the level now (write(bit, value)), a delayed one gets its write scheduled
+// (unless pending); returns the event ids of the triggers that act (python: instant.reread_comparators)
+template <class Write>
 static std::vector<EventId> reread_comparators(const RunContext& context, const GuardReading& reading,
                                                const std::vector<int32_t>& gv0, const std::vector<int32_t>& held0,
-                                               std::vector<int32_t>& gv, double t, Schedule& schedule,
-                                               const std::vector<double>* delay_grad) {
+                                               const std::vector<int32_t>& gv, double t, Schedule& schedule,
+                                               const std::vector<double>* delay_grad, const Write& write) {
     const DiscreteNet& d = *context.timing.discrete;
     std::vector<int32_t> nv = gv;
     std::vector<EventId> out;
@@ -263,7 +264,7 @@ static std::vector<EventId> reread_comparators(const RunContext& context, const 
             if (schedule.waits(bit, nv[bit])) continue;
             schedule.add(t, tr.delay, bit, nv[bit], delay_grad);
         } else {
-            gv[bit] = nv[bit];
+            write(bit, nv[bit]);
         }
         out.push_back(fid);
     }
@@ -359,6 +360,11 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_
         opening = false;
         clock();
         return context.scheduled_key(from, gv);
+    };
+    // the write of a trigger: a pulse has two edges, however short, the nodes act on a change before it is taken back
+    auto write = [&](int32_t gate, int32_t value) {
+        if (waits() && gv[gate] != value && value == acted[gate]) act(key0);
+        gv[gate] = value;
     };
     // the configuration after the next answer to the bits (stands: the network stands in `from` already; decided: at the state of the
     // instant)
@@ -476,8 +482,9 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_
             for (size_t i = 0; i < waiting.size(); ++i) waiting[i] = (armed[i] || on_zero[i]) && left[i];
             std::vector<uint8_t> following = still_armed(*before, waiting, reading, below_a);
 
-            for (size_t i = 0; i < before->ev_id.size(); ++i) {
-                const EventId& ev = before->ev_id[i];
+            const auto from = std::exchange(before, after);
+            for (size_t i = 0; i < from->ev_id.size(); ++i) {
+                const EventId& ev = from->ev_id[i];
                 if (ev.kind != EV_TRIG || !waiting[i] || below_a[after->ev_row.at(ev)]) continue;
                 const auto& trg = triggers[ev.el];
                 fired.push_back(ev);
@@ -485,10 +492,9 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_
                 if (trg.delay > 0.0) {
                     schedule.add(t, trg.delay, trg.gate, trg.value, own_time[i] ? nullptr : gradient);
                 } else {
-                    gv[trg.gate] = trg.value;
+                    write(trg.gate, trg.value);
                 }
             }
-            before = std::move(after);
             armed = std::move(following);
             left = std::move(below_a);
             on_zero.assign(left.size(), 0);
@@ -508,7 +514,7 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_
         }
         auto a_ = run.configuration(key);
         reading.read(*a_, z, viq);
-        std::vector<EventId> changed = reread_comparators(context, reading, gv0, held0, gv, t, schedule, gradient);
+        std::vector<EventId> changed = reread_comparators(context, reading, gv0, held0, gv, t, schedule, gradient, write);
         if (changed.empty()) break;
         fired.insert(fired.end(), changed.begin(), changed.end());
         key = answered(key, true);

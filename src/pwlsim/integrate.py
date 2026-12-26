@@ -1057,16 +1057,18 @@ def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, sect
 def start_run(run, key0, gv0, suppress0):
     """from the arguments of run_core to the state and configuration the first interval starts from.  A run that continues from
     the configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved
-    (network_before), starts at an instant like every other (start_instant).  Else nothing stands before t0 (fresh_start)"""
+    (network_before; only where something reads that: a trigger, the discrete layer, the record), starts at an instant like
+    every other (start_instant).  Else nothing stands before t0 (fresh_start)"""
     context, given = run.context, run.z
     context.scales.init_for_run(context.net, context.options, run.z)
     run.suppress.update(suppress0 or ())
     if key0 is not None and gv0 is None and context.timing.discrete is not None and run.section is None:
         run.gv = left_limit_bits(run)[1]
     opening = None if run.rec is None else EventBuffer()
-    before = None
-    if run.section is None and (key0 is not None or gv0 is not None):
-        before = network_before(run, context.gates_before(run.t, run.gv)) if key0 is None else key0
+    before = key0 if run.section is None else None
+    if before is None and gv0 is not None and run.section is None and (
+            context.triggers or context.timing.discrete is not None or run.rec is not None):
+        before = network_before(run, context.gates_before(run.t, run.gv))
     if before is None:
         fresh_start(run, gv0 is None)
     else:
