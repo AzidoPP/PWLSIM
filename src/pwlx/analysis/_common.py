@@ -166,8 +166,9 @@ class AnalysisResult:
 class RunResult:
     """A sequence of contiguous transient results.
 
-    Engine results remain available in ``results``.  The integral quantities (``integral``, ``avg``, ``rms``) are
-    exact over all of them; other attributes delegate to the last one.
+    Engine results remain available in ``results``.  The integral quantities (``integral``, ``integral_sq``,
+    ``integral_prod``, ``avg``, ``rms``, ``energy``, ``power``) and ``peak`` are exact over all of them; other
+    attributes delegate to the last one.
     """
 
     results: tuple[Any, ...]
@@ -207,14 +208,22 @@ class RunResult:
         return getattr(self.raw, name)
 
     def wave(self, expr, events=True):
-        """the sampled traces of the runs joined; a later run gives only the samples after the end of the one before
-        it, so a boundary sample is taken once, from the earlier run"""
+        """the sampled traces of the runs joined.  With events a joint has the value at the end of the run before it and,
+        where a changed element makes the signal jump, the first one of the run after it"""
         times, values = [], []
         for index, result in enumerate(self.results):
             t, y = result.wave(expr, events=events)
-            if index and len(t):
-                keep = t > self.results[index - 1].t1
+            if events and index and len(t):
+                previous = self.results[index - 1]
+                end = previous.value(expr, "end")
+                if times[-1][-1] < previous.t1:
+                    times.append(np.array([previous.t1]))
+                    values.append(np.array([end]))
+                start = result.value(expr, "start")
+                keep = t > previous.t1
                 t, y = t[keep], y[keep]
+                if start != end:
+                    t, y = np.append(previous.t1, t), np.append(start, y)
             times.append(t)
             values.append(y)
         return (np.concatenate(times) if times else np.empty(0),
@@ -222,6 +231,25 @@ class RunResult:
 
     def samples(self, expr):
         return self.wave(expr, events=False)
+
+    def peak(self, expr):
+        """exact extrema over all runs: dict(max, t_max, min, t_min)"""
+        found = [result.peak(expr) for result in self.results]
+        high, low = max(found, key=lambda p: p["max"]), min(found, key=lambda p: p["min"])
+        return {"max": high["max"], "t_max": high["t_max"], "min": low["min"], "t_min": low["t_min"]}
+
+    def integral_sq(self, expr):
+        return math.fsum(result.integral_sq(expr) for result in self.results)
+
+    def integral_prod(self, first, second):
+        return math.fsum(result.integral_prod(first, second) for result in self.results)
+
+    def energy(self, name):
+        """energy absorbed by an element over all runs"""
+        return math.fsum(result.energy(name) for result in self.results)
+
+    def power(self, name):
+        return self.energy(name) / self.span
 
     def integral(self, expr):
         """exact int y dt over all runs"""
@@ -233,8 +261,7 @@ class RunResult:
     average = avg
 
     def rms(self, expr):
-        square = math.fsum(result.integral_sq(expr) for result in self.results) / self.span
-        return math.sqrt(max(square, 0.0))
+        return math.sqrt(max(self.integral_sq(expr) / self.span, 0.0))
 
 
 @dataclass

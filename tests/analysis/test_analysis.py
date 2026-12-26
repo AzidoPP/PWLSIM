@@ -348,9 +348,77 @@ def test_settling_time():
     print("PASS settling time of a sampled wave")
 
 
+def test_measures_of_samples():
+    """edges, crossings, duty and harmonics of sampled waves against their closed forms"""
+    import numpy as np
+    from pwlx.analysis import average, crossings, duty, fall_time, fft, integral, rise_time, rms, thd
+
+    # a trapezoid that starts inside its rising edge: the first whole edges are the fall at 2 .. 3 and the rise at 4 .. 5
+    wave = ([0., 1., 2., 3., 4., 5., 6.], [.5, 1., 1., 0., 0., 1., 1.])
+    np.testing.assert_allclose([rise_time(wave), fall_time(wave)], [.8, .8], rtol=1e-12)
+    with np.testing.assert_raises(ValueError):
+        rise_time(wave, occurrence=2)
+    # through a stretch on the level once, back from it not at all
+    steps = [0., 1., 2., 3.]
+    assert crossings((steps, [-1., 0., 0., 1.])).tolist() == [1.]
+    assert not len(crossings((steps, [1., 0., 0., 1.])))
+    assert crossings((steps, [0., 1., -1., 0.])).tolist() == [0., 1.5, 3.]
+    assert crossings((steps, [0., 1., -1., 0.]), direction=-1).tolist() == [1.5]
+    t = np.linspace(0., 1., 11)
+    triangle = (t, 1. - abs(2.*t - 1.))
+    np.testing.assert_allclose([duty(triangle, .75), duty(triangle, .75, direction=-1)], [.25, .75], rtol=1e-12)
+    # harmonics at any sample times, at a repeated end point and of a record of one period
+    for t in (np.linspace(0., 1., 4001), np.linspace(0., 1., 4001)**2):
+        y = np.cos(2*np.pi*t) + .1*np.sin(6*np.pi*t)
+        assert abs(thd((t, y), fundamental=1.) - .1) < 1e-5
+    y = np.sin(2*np.pi*np.linspace(0., 1., 101))
+    assert thd((np.linspace(0., 1., 101), y)) < 1e-12
+    t = np.linspace(0., 10., 1001)
+    for n in (None, 500):
+        f, spectrum = fft((t, np.sin(2*np.pi*t)), n=n)
+        k = int(np.argmax(abs(spectrum)))
+        assert abs(f[k] - 1.) < 1e-12 and abs(abs(spectrum[k]) - 1.) < 1e-12, (n, f[k], abs(spectrum[k]))
+    for measured in (average, integral, rms):
+        with np.testing.assert_raises_regex(ValueError, "nondecreasing"):
+            measured(([0., 2., 1.], [1., 1., 1.]))
+    print("PASS measures of sampled waves: edges, crossings, duty, harmonics")
+
+
+def test_measures_over_a_joint():
+    """an RC driven by 0 V, then 1 V: the current jumps at the joint of the two runs and its peak, power and samples show
+    it; the harmonics of an orbit are its exact Fourier coefficients on the axis of its period"""
+    import numpy as np
+    import pwlsim as P
+    from pwlx.analysis import RunResult, efficiency, fft, maximum, peak, power, thd
+
+    T, tau = 1e-3, 1e-5
+    for backend in ("python", "cpp"):
+        c = P.Circuit()
+        c.V("V", "a", 0, 0.)
+        c.R("R", "a", "b", 1.)
+        c.C("C", "b", 0, tau)
+        sim = P.Simulator(c, T, {}, backend=backend, precision="required")
+        first = sim.transient(T, nsamp=20)
+        c.set("V", 1.)
+        run = RunResult((first, sim.transient(2*T, t0=T, x0=first.x1, nsamp=20)))
+        np.testing.assert_allclose([maximum(run, "R.i"), peak(run, "R.i")["t_max"], power(run, "R.v", "R.i"),
+                                    run.power("R"), efficiency(run, "R", "V")],
+                                   [1., T, .25*tau/T, .25*tau/T, .5], rtol=1e-9)
+        t, i = run.wave("R.i")
+        assert i[t == T].tolist() == [0., 1.] and np.all(np.diff(t) >= 0.)
+        s = P.Circuit()
+        s.V("V", "a", 0, P.Sine(1., 1./T))
+        s.R("R", "a", 0, 1.)
+        orbit = P.Simulator(s, T, {}, backend=backend, precision="required").steady_state(nsamp=50)
+        assert thd(orbit, "v(a)") < 1e-9
+        f, spectrum = fft(orbit, "v(a)", window=None)
+        assert abs(f[1]*T - 1.) < 1e-12 and abs(abs(spectrum[1]) - 1.) < 1e-9
+    print("PASS measures over the joint of two runs and of an orbit")
+
+
 TESTS = [test_testplan_limits, test_time_fra_rc, test_source_restore, test_static_analysis_domains, test_circuit_copy,
          test_studies_restore_what_they_change, test_studies_from_a_driven_start, test_parameter_studies,
-         test_measures_of_a_run_over_intervals,
+         test_measures_of_a_run_over_intervals, test_measures_of_samples, test_measures_over_a_joint,
          test_dc_sweep_order,
          test_poles_and_zeros_in_hz, test_settling_time]
 
