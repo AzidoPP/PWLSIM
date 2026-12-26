@@ -864,22 +864,21 @@ def start_configuration(policy, start, z, key, Jz, exact=True):
 TANGENT_RTOL = 1e-12
 
 
-def crossing_time_gradient(row, flow, Jz, limit=TANGENT_RTOL):
+def crossing_time_gradient(row, flow, Jz):
     """d t / d (columns of Jz) of the zero crossing of the guard c = row on a motion with the rate flow: -(c Jz) / (c flow).
-    None where the guard defines no time: a tangent crossing, |c flow| <= limit |c| |flow|"""
+    None where the guard defines no time: a tangent crossing, |c flow| <= TANGENT_RTOL |c| |flow|"""
     rate = row @ flow
-    if abs(rate) <= limit * (np.abs(row) @ np.abs(flow)):
+    if abs(rate) <= TANGENT_RTOL * (np.abs(row) @ np.abs(flow)):
         return None
     return -(row @ Jz) / rate
 
 
-def timing_guards(a, ev, rows, z, at_root=True):
+def timing_guards(a, ev, rows, z):
     """the guards among the crossed rows of the state event ev (at z, in configuration a) that define its time, the
-    earliest crossing first: ordered by the interpolated fraction of the event bracket at which each is zero.  The guards
-    of a charge recovery set no time beside others; at_root: neither do those taken along ahead of their zero"""
-    found = [i for i in rows if a.ev_kind[i] != EV_IRR]
-    if at_root:
-        found = [i for i in found if a.Cev[i] @ ev.z >= -(4 * z.size * MACHINE_EPSILON) * (a.Cabs[i] @ np.abs(ev.z))] or found
+    earliest crossing first: ordered by the interpolated fraction of the event bracket at which each is zero.  Neither the
+    guards of a charge recovery nor those taken along ahead of their zero set a time beside others"""
+    found = [i for i in rows if a.ev_kind[i] != EV_IRR] or list(rows)
+    found = [i for i in found if a.Cev[i] @ ev.z >= -(4 * z.size * MACHINE_EPSILON) * (a.Cabs[i] @ np.abs(ev.z))] or found
     if len(found) < 2:
         return found
     lo, hi = a.Cev[found] @ ev.zlo, a.Cev[found] @ z

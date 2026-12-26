@@ -4215,7 +4215,7 @@ RunOutput run_core(
                 if (tr.delay > 0.0) {
                     PendingAction pa{t + tr.delay, tr.gate, tr.value, false, {}};
                     if (jac) {
-                        if (auto gradient = crossing_time_gradient(a->Cev.row(e_i), flow_rate(*a, z.data()), Jz, 0.0)) {
+                        if (auto gradient = crossing_time_gradient(a->Cev.row(e_i), flow_rate(*a, z.data()), Jz)) {
                             pa.has_dtdx = true;
                             pa.dtdx = std::move(*gradient);
                         } else {
@@ -4238,7 +4238,7 @@ RunOutput run_core(
             if (has_sec_hit) {
                 if (jac) {
                     const std::vector<double> f = flow_rate(*a, z.data());
-                    if (const auto timing = crossing_time_gradient(a->Cev.row(sec_hit.first), f, Jz, 0.0)) {
+                    if (const auto timing = crossing_time_gradient(a->Cev.row(sec_hit.first), f, Jz)) {
                         const std::vector<double>& dT = *timing;
                         apply_saltation(Jz, f, std::vector<double>(f.size(), 0.0), dT);
                         for (auto& pa : pending) {
@@ -4300,10 +4300,8 @@ RunOutput run_core(
             std::optional<std::vector<double>> dtau_ev;
             if (disc) {
                 if (jac) {
-                    std::vector<int32_t> first = timing_guards(*a, ev, idx, z.data(), false);
-                    if (first.empty()) first = idx;
-                    if (!first.empty())
-                        dtau_ev = crossing_time_gradient(a->Cev.row(first[0]), flow_rate(*a, z.data()), Jz, 0.0);
+                    const int32_t first = timing_guards(*a, ev, idx, z.data()).front();
+                    dtau_ev = crossing_time_gradient(a->Cev.row(first), flow_rate(*a, z.data()), Jz);
                 }
                 disc->settle(t, gv_old, gv, pending, dlog, dtau_ev ? &*dtau_ev : nullptr, clocked, withdrawn);
             }

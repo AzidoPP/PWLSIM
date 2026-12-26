@@ -221,14 +221,13 @@ std::pair<double, double> read_guard(const Alg& a, int32_t row, const double* z,
 // a guard whose rate on the flow is within this fraction of the rate's summed terms crosses zero as a tangent
 constexpr double TANGENT_RTOL = 1e-12;
 // d t / d (columns of Jz) of the zero crossing of the guard c = row on a motion with the rate flow: -(c Jz) / (c flow);
-// none where the guard defines no time: a tangent crossing, |c flow| <= limit |c| |flow| (python:
+// none where the guard defines no time: a tangent crossing, |c flow| <= TANGENT_RTOL |c| |flow| (python:
 // events.crossing_time_gradient)
 std::optional<std::vector<double>> crossing_time_gradient(const double* row, const std::vector<double>& flow,
-                                                          const Matrix& Jz, double limit = TANGENT_RTOL);
+                                                          const Matrix& Jz);
 // the guards among the crossed rows of the state event ev (at z, in configuration a) that define its time, the earliest
 // crossing first (python: events.timing_guards)
-std::vector<int32_t> timing_guards(const Alg& a, const EventCrossing& ev, const std::vector<int32_t>& rows, const double* z,
-                                   bool at_root = true);
+std::vector<int32_t> timing_guards(const Alg& a, const EventCrossing& ev, const std::vector<int32_t>& rows, const double* z);
 
 void track_diode_currents(std::vector<double>& diode_maxima, const Alg& alg,
                           const double* G_rows, int32_t num_rows);

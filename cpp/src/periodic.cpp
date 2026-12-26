@@ -154,7 +154,7 @@ std::optional<std::vector<double>> event_time_gradient(const RunState::BorderEnt
     if (!ev || ev->kind != 1) return std::nullopt;
     const std::vector<double> f = flow_rate(*ev->a, ev->z.data());
     for (int32_t r : ev->rows)
-        if (auto g = crossing_time_gradient(ev->a->Cev.row(r), f, ev->Jz, 0.0)) return g;
+        if (auto g = crossing_time_gradient(ev->a->Cev.row(r), f, ev->Jz)) return g;
     return std::nullopt;
 }
 
@@ -221,7 +221,7 @@ std::vector<BorderCandidate> border_candidates(
                 if (sc[i] > 0.0) speed = std::max(speed, std::abs(f[i]) / sc[i]);
             std::vector<std::vector<double>> grads;
             for (int32_t r_ : e.rows)
-                if (auto g = crossing_time_gradient(e.a->Cev.row(r_), f, e.Jz, 0.0)) grads.push_back(std::move(*g));
+                if (auto g = crossing_time_gradient(e.a->Cev.row(r_), f, e.Jz)) grads.push_back(std::move(*g));
             for (size_t i = 0; i < grads.size(); ++i)
                 for (size_t j = i + 1; j < grads.size(); ++j) {
                     std::vector<double> d(grads[i].size());

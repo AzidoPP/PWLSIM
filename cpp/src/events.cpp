@@ -40,28 +40,25 @@ std::pair<double, double> read_guard(const Alg& a, int32_t row, const double* z,
 }
 
 std::optional<std::vector<double>> crossing_time_gradient(const double* row, const std::vector<double>& flow,
-                                                          const Matrix& Jz, double limit) {
+                                                          const Matrix& Jz) {
     const int32_t N = static_cast<int32_t>(flow.size());
     const double rate = dot_n(N, row, flow.data());
-    if (!(std::abs(rate) > limit * abs_dot_n(N, row, flow.data()))) return std::nullopt;
+    if (!(std::abs(rate) > TANGENT_RTOL * abs_dot_n(N, row, flow.data()))) return std::nullopt;
     std::vector<double> gradient(static_cast<size_t>(Jz.cols), 0.0);
     BlasLapack::instance().gemv(true, N, Jz.cols, -1.0 / rate, Jz.ptr(), row, 0.0, gradient.data());
     return gradient;
 }
 
-std::vector<int32_t> timing_guards(const Alg& a, const EventCrossing& ev, const std::vector<int32_t>& rows, const double* z,
-                                   bool at_root) {
+std::vector<int32_t> timing_guards(const Alg& a, const EventCrossing& ev, const std::vector<int32_t>& rows, const double* z) {
     const int32_t N = a.Cev.cols;
     std::vector<int32_t> found, roots;
     for (int32_t i : rows)
         if (a.ev_kind[i] != EV_IRR) found.push_back(i);
-    if (at_root) {
-        // a guard taken along ahead of its zero sets no time beside others
-        for (int32_t i : found)
-            if (dot_n(N, a.Cev.row(i), ev.z.data()) >= -(4.0 * N * MACHINE_EPSILON) * abs_dot_n(N, a.Cabs.row(i), ev.z.data()))
-                roots.push_back(i);
-        if (!roots.empty()) found.swap(roots);
-    }
+    if (found.empty()) found = rows;
+    for (int32_t i : found)
+        if (dot_n(N, a.Cev.row(i), ev.z.data()) >= -(4.0 * N * MACHINE_EPSILON) * abs_dot_n(N, a.Cabs.row(i), ev.z.data()))
+            roots.push_back(i);
+    if (!roots.empty()) found.swap(roots);
     if (found.size() < 2) return found;
     std::vector<std::pair<double, int32_t>> order;       // by the interpolated fraction of the bracket at the zero
     for (int32_t i : found) {

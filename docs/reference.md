@@ -190,7 +190,7 @@ exist in both backends have equal values (tests/core/test_constants_twins.py).
 | `loop_jump_rtol` | simulator.py | 1e-6 | capacitor-loop violations projected instead of raised | error vs jump | tol |
 | `SIMULTANEOUS_STEP_LIMIT` | integrate.py, types.hpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
 | `sqrt(eps)` time-gradient grouping | integrate.py, integrate.cpp | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
-| tangent guard | integrate.py, integrate.cpp | abs(c f) <= 1e-12 sum abs | Jacobian marked undefined at a tangent crossing | Jacobian validity | tol |
+| `TANGENT_RTOL` (tangent guard) | events.py `crossing_time_gradient`, events.hpp | abs(c f) <= 1e-12 sum abs | a crossing that defines no time: the Jacobian is marked undefined, a delayed action or logic output fired by it and a section on it have no time gradient, a border of the period map takes no time from it | Jacobian validity | tol |
 | field continuity | integrate.py `field_continuous`, integrate.cpp | abs(f_new - f_old) <= 4 N eps (sum abs(M_old z) + sum abs(M_new z)) per state | a transition without gate writes where the vector field does not jump: saltation = identity, no tangent test (a diode turning off at rounding-level current) | Jacobian validity | arith |
 | `_THETA` = TAYLOR_NORM_LIMIT | constants.py | 0.25 | Taylor base of the propagator tables | round-off level only | arith |
 | `_PIV_TIE` | constants.py | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |

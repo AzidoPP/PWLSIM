@@ -1188,8 +1188,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             dtau_ev = None
             if disc is not None:
                 if Jz is not None:
-                    first = timing_guards(a, ev, idx, z, at_root=False) or list(idx)
-                    dtau_ev = crossing_time_gradient(a.Cev[first[0]], a.M @ z, Jz, limit=0.0)
+                    dtau_ev = crossing_time_gradient(a.Cev[timing_guards(a, ev, idx, z)[0]], a.M @ z, Jz)
                 disc.settle(t, gv_old, gv, pending, dlog, dtau_ev, deferred, withdrawn)
             key_new, z, Jz, sensed, arm = project_event_transition(
                 ops, interval_state, run_state, a, ev, idx, z, Jz, t,
@@ -2510,7 +2509,7 @@ def apply_state_actions(triggers, gv, pending, dlog, run_state, Jz, a, z, nhit, 
         if tr.delay > 0.0:
             dtdx = None
             if Jz is not None:
-                dtdx = crossing_time_gradient(a.Cev[e_i], a.M @ z, Jz, limit=0.0)
+                dtdx = crossing_time_gradient(a.Cev[e_i], a.M @ z, Jz)
                 if dtdx is None:
                     run_state.jacobian_bad = True
             pending.append((t + tr.delay, tr.gate, tr.value, dtdx))
@@ -3184,7 +3183,7 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
 def project_section_crossing(Jz, a, sec_hit, z, pending, run_state):
     if Jz is not None:
         f = a.M @ z
-        dT = crossing_time_gradient(a.Cev[sec_hit[0]], f, Jz, limit=0.0)
+        dT = crossing_time_gradient(a.Cev[sec_hit[0]], f, Jz)
         if dT is not None:
             Jz = apply_saltation(Jz, f, 0.0, dT)
             # times of pending actions relative to the section (Poincare state)

@@ -1215,7 +1215,7 @@ def border_candidates(log, n, sc, rho, t_end, ncols):
             _, a, t, z, Jz, rows = ent
             f = a.M @ z
             speed = float(np.max(np.abs(f[:n])[S > 0.0] / S[S > 0.0], initial=0.0))
-            grads = [crossing_time_gradient(a.Cev[r_], f, Jz[:, :ncols], limit=0.0) for r_ in rows]
+            grads = [crossing_time_gradient(a.Cev[r_], f, Jz[:, :ncols]) for r_ in rows]
             grads = [g for g in grads if g is not None]
             for i_ in range(len(grads)):
                 for j_ in range(i_ + 1, len(grads)):
@@ -1330,7 +1330,7 @@ def event_time_gradient(ev):
         return None
     _, a, _, z, Jz, rows = ev
     f = a.M @ z
-    return next((g for g in (crossing_time_gradient(a.Cev[r_], f, Jz, limit=0.0) for r_ in rows) if g is not None), None)
+    return next((g for g in (crossing_time_gradient(a.Cev[r_], f, Jz) for r_ in rows) if g is not None), None)
 
 
 def screen_border_candidates(log, cands, n, sc, rho):
