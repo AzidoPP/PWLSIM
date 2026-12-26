@@ -13,6 +13,32 @@ namespace pwlsim {
 // ============================================================================
 // Public Layer 2 Functions
 // ============================================================================
+void GuardReading::set_tolerance(const double* viq, const double* knees) {
+    const size_t n = static_cast<size_t>(size());
+    floor.resize(n);
+    tolerance.resize(n);
+    for (int32_t i = 0; i < size(); ++i) floor[static_cast<size_t>(i)] = guard_floor(*a, i, viq);
+    compute_event_tolerance(size(), scale.data(), floor.data(), knees, tolerance.data());
+}
+
+void GuardReading::read(const Alg& alg, const double* state, const double* viq, const double* knees) {
+    a = &alg;
+    z = state;
+    const int32_t N = alg.Cev.cols;
+    value.resize(static_cast<size_t>(size()));
+    scale.resize(static_cast<size_t>(size()));
+    if (size() > 0) BlasLapack::instance().gemv(false, size(), N, 1.0, alg.Cev.ptr(), z, 0.0, value.data());
+    for (int32_t i = 0; i < size(); ++i) scale[static_cast<size_t>(i)] = abs_dot_n(N, alg.Cabs.row(i), z);
+    set_tolerance(viq, knees);
+}
+
+std::pair<double, double> read_guard(const Alg& a, int32_t row, const double* z, const double* viq) {
+    const double S = abs_dot_n(a.Cabs.cols, a.Cabs.row(row), z), floor = guard_floor(a, row, viq);
+    double tolerance = 0.0;
+    compute_event_tolerance(1, &S, &floor, nullptr, &tolerance);
+    return {dot_n(a.Cev.cols, a.Cev.row(row), z), tolerance};
+}
+
 void track_diode_currents(std::vector<double>& diode_maxima, const Alg& alg,
                           const double* G_rows, int32_t num_rows) {
     if (diode_maxima.empty() || alg.ev_irows.empty() || num_rows <= 0) return;

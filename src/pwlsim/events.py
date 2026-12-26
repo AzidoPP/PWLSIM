@@ -1,7 +1,7 @@
 from .kernels import dyadic_bits, expm_e, near_ideal_knee
 import math
 import numpy as np
-from .constants import (EV_DOFF, EV_IRR, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
+from .constants import (EV_DOFF, EV_IRR, EV_TRIG, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
     PAIR_UNIT, NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
     RESOLUTION_RELATIVE_TOLERANCE)
 from .errors import SingularConfigError
@@ -653,6 +653,58 @@ def interior_maximum(rows, steps, Rz, Rd, G, D, TOL, lev, armed0, supp, Lb):
 
 first_crossing = _first_cross
 event_tolerance = _tolg
+
+
+def guard_floor(a, viq):
+    """the absolute floors of the event tolerances of the guards of configuration a: CIRCUIT_SCALE_FLOOR of the circuit
+    scale of each guard's quantity (viq: StateScales.viq)"""
+    return CIRCUIT_SCALE_FLOOR * viq[a.ev_sk] if viq is not None else np.zeros(len(a.ev_sk))
+
+
+class GuardReading:
+    """The guards of configuration a at the state z, one entry per row of a.Cev: value; scale, the summed absolute terms
+    of the value; floor (guard_floor) and tolerance, the event tolerance (event_tolerance with the knees of the
+    near-ideal diodes where they are given, event_knees); rate, the exact time derivative.  value and scale may be given
+    (read from a pair state)."""
+    __slots__ = ('a', 'z', 'value', 'scale', 'floor', 'knees', 'tolerance', '_rate')
+
+    def __init__(self, a, z, viq, knees=None, value=None, scale=None):
+        self.a, self.z, self.knees = a, z, knees
+        self.value = a.Cev @ z if value is None else value
+        self.scale = a.Cabs @ np.abs(z) if scale is None else scale
+        self.floor = guard_floor(a, viq)
+        self.tolerance = event_tolerance(self.scale, self.floor, knees)
+        self._rate = None
+
+    @property
+    def rate(self):
+        if self._rate is None:
+            self._rate = self.a.CevM @ self.z
+        return self._rate
+
+    def clear_below(self):
+        """below zero by more than the event tolerance: such a guard is armed"""
+        return self.value < -self.tolerance
+
+    def below(self):
+        """below zero: negative, or within the zero band and falling (the sign of the exact derivative)"""
+        return (self.value < 0.0) | ((self.value <= self.tolerance) & (self.rate < 0.0))
+
+    def above(self):
+        """above the band in which an unarmed guard does not fire"""
+        return self.value > UNARMED_THRESHOLD_FACTOR * self.tolerance
+
+    def approaching(self):
+        """clearly below zero or rising: a guard armed before the instant of the reading stays armed"""
+        return self.clear_below() | (self.rate > 0.0)
+
+    def point_arming(self):
+        """the arming at a point without propagation history: clearly below zero, or, for a trigger, resolved below zero
+        (beyond rounding) and rising (a restart near the root)"""
+        armed = self.clear_below()
+        close = ((self.a.ev_kind == EV_TRIG) & ~armed
+                 & (self.value < -(4 * self.z.size * MACHINE_EPSILON) * self.scale))
+        return armed | (close & (self.rate > 0.0)) if close.any() else armed
 
 
 def _stiff_guard_roundoff(flow, d):

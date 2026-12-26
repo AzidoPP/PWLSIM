@@ -12,7 +12,7 @@ tracks near-ideal diodes).  The coefficient maps column by column against the 60
 on the bench case resonant_hv_peaks (left_map_columns).
 
 For every interval of a period map from the orbit's start (Python backend), with the guards' event tolerances tol at
-the interval start (integrate.guard_tolerances):
+the interval start (events.GuardReading):
   tier estimate   max_i tier_content_i / tol_i of every tier
   tier reference  max_i 2 |c_i^T P_g x~| / tol_i summed over the groups g of equal eigenvalues of the tier's cluster
                   (P_g the spectral projector of g, x~ the state's deviation from its constant-input equilibrium):
@@ -28,7 +28,8 @@ import math
 import numpy as np
 import pwlsim as P
 from pwlsim.constants import MODE_CONTENT_MARGIN
-from pwlsim.integrate import guard_tolerances, tier_content
+from pwlsim.events import GuardReading
+from pwlsim.integrate import tier_content
 from tests.support import internals
 
 ROUNDING = 1e-9      # the 60-digit reference against the binary64 estimate
@@ -175,7 +176,7 @@ def check(name, be="python", out=None):
         tiers = cache.step_tiers(a, d)
         if tiers is None:
             continue
-        tol = guard_tolerances(sim.scales, internals.guard_knees(sim), a, a.Cabs @ np.abs(z))[2]
+        tol = GuardReading(a, z, sim.scales.viq, internals.guard_knees(sim)(a)).tolerance
         ok = tol > 0.0
         assert ok.any()
         groups = modal_content(a, z, n)

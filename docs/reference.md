@@ -337,7 +337,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   (the Schur form with vectors, its reordering and the coarse step's criterion against a base step,
   `integrate.tier_cost_steps`), keeps the base grid and builds no
   tiers.  From the interval start z, once the K tiers' parts are each below `MODE_CONTENT_MARGIN` / K (1e-3 / K) times
-  every guard's event tolerance at z (`integrate.guard_tolerances`, the tolerance of the interval's event search,
+  every guard's event tolerance at z (`events.GuardReading`, the tolerance of the interval's event search,
   near-ideal knees included) for all later times (`integrate.decay_time`: the bound decreases from (m - 1) / sigma on),
   the interval steps on 2^j base steps, j the largest with 2^j h at or below the next cluster's step and `h_base` where
   the configuration's arithmetic criterion above still gives binary64 tables (searched from the step where the base

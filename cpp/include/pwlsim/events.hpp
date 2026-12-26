@@ -5,10 +5,12 @@
 #include "pwlsim/config.hpp"
 #include "pwlsim/lcp.hpp"
 #include "pwlsim/mna.hpp"
+#include "pwlsim/small_linalg.hpp"
 #include "pwlsim/types.hpp"
 
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace pwlsim {
@@ -169,6 +171,51 @@ inline void compute_event_tolerance(int32_t nev, const double* S, const double* 
         }
     }
 }
+
+// the absolute floor of the event tolerance of guard `row` of configuration a: CIRCUIT_SCALE_FLOOR of the circuit scale of
+// the guard's quantity (viq: StateScales::viq, null before the first run; python: events.guard_floor)
+inline double guard_floor(const Alg& a, int32_t row, const double* viq) noexcept {
+    return viq ? CIRCUIT_SCALE_FLOOR * viq[a.ev_sk[static_cast<size_t>(row)]] : 0.0;
+}
+
+// The guards of configuration a at the state z, one entry per row of a.Cev: value; scale, the summed absolute terms of the
+// value; floor (guard_floor) and tolerance, the event tolerance (compute_event_tolerance, with the knees of the near-ideal
+// diodes where they are given); rate, the exact time derivative (python: events.GuardReading).  a and z must outlive the
+// reading.
+struct GuardReading {
+    const Alg* a = nullptr;
+    const double* z = nullptr;
+    std::vector<double> value, scale, floor, tolerance;
+
+    void read(const Alg& alg, const double* state, const double* viq, const double* knees = nullptr);
+    // floor and tolerance for the scales the reading holds
+    void set_tolerance(const double* viq, const double* knees);
+
+    int32_t size() const noexcept { return a->Cev.rows; }
+    double rate(int32_t i) const noexcept { return dot_n(a->CevM.cols, a->CevM.row(i), z); }
+    // below zero by more than the event tolerance: such a guard is armed
+    bool clear_below(int32_t i) const noexcept { return value[i] < -tolerance[i]; }
+    // below zero: negative, or within the zero band and falling (the sign of the exact derivative)
+    bool below(int32_t i) const noexcept { return value[i] < 0.0 || (value[i] <= tolerance[i] && rate(i) < 0.0); }
+    // above the band in which an unarmed guard does not fire
+    bool above(int32_t i) const noexcept { return value[i] > UNARMED_THRESHOLD_FACTOR * tolerance[i]; }
+    // clearly below zero or rising: a guard armed before the instant of the reading stays armed
+    bool approaching(int32_t i) const noexcept { return clear_below(i) || rate(i) > 0.0; }
+    // the arming at a point without propagation history: clearly below zero, or, for a trigger, resolved below zero (beyond
+    // rounding) and rising (a restart near the root)
+    bool point_armed(int32_t i) const noexcept {
+        return clear_below(i) || (a->ev_kind[i] == EV_TRIG && value[i] < -(4.0 * a->Cev.cols * MACHINE_EPSILON) * scale[i] &&
+                                  rate(i) > 0.0);
+    }
+    std::vector<uint8_t> all(bool (GuardReading::*side)(int32_t) const noexcept) const {
+        std::vector<uint8_t> out(static_cast<size_t>(size()));
+        for (int32_t i = 0; i < size(); ++i) out[static_cast<size_t>(i)] = (this->*side)(i) ? 1 : 0;
+        return out;
+    }
+};
+
+// (value, event tolerance) of guard `row` alone
+std::pair<double, double> read_guard(const Alg& a, int32_t row, const double* z, const double* viq);
 
 void track_diode_currents(std::vector<double>& diode_maxima, const Alg& alg,
                           const double* G_rows, int32_t num_rows);

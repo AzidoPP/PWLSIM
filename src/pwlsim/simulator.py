@@ -12,7 +12,7 @@ from .config import ConfigurationCache, ConfigurationView
 from .constants import EVENT_NAMES, MACHINE_EPSILON, current_tunables
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
 from .events import (
-    ResolutionPolicy, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
+    GuardReading, ResolutionPolicy, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
     start_configuration, track_diode_currents, try_configuration,
 )
 from .lcp import InstantProblem, InstantStats, solve_instant
@@ -20,7 +20,7 @@ from .homotopy import _continuation_core, _param_access
 from .instrument import Instrumentation, guarded
 from .integrate import (
     IntervalOperations, IntervalState, RunOperations, RunState, StateScales, TransientOperations,
-    choose_stride, guard_tolerances, tier_cost_steps, consistent_start, energy_scale_vector, event_element_name,
+    choose_stride, tier_cost_steps, consistent_start, energy_scale_vector, event_element_name,
     check_arrival, initial_key,
     initial_state_vector, jump_allowance, kind_scale_vector, project_state, propagate_interval, strict_jump_ok,
     run_core, run_with_increment, sample_times, scheduled_key, start_gates, state_name_list,
@@ -377,7 +377,7 @@ class Simulator:
         tiers = self._cache.step_tiers(a, d)
         if tiers is None:
             return 0.0, None
-        tolerance = guard_tolerances(self.scales, self._ev_cap, a, a.Cabs @ np.abs(z))[2]
+        tolerance = GuardReading(a, z, self.scales.viq, self._ev_cap(a)).tolerance
         s, j, error = choose_stride(tiers, d.h, d.L, z, tolerance, span)
         if j <= 0:
             return 0.0, None

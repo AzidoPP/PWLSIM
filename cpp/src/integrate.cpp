@@ -85,11 +85,13 @@ struct IntegratorWorkspace {
     std::vector<double> state_scale;
     std::vector<double> grid_store; // flat (rows * N) when needed
     // propagate_interval per-call buffers (start values, start-of-interval scan)
-    std::vector<double> pi_g0, pi_S0, pi_t0, pi_dZs, pi_Zs, pi_G, pi_Zabs, pi_S, pi_TOL;
+    std::vector<double> pi_dZs, pi_Zs, pi_G, pi_Zabs, pi_S, pi_TOL;
     // Taylor jet of the fine scan levels
     TaylorJet jet;
     std::vector<double> jet_us, jet_wg, jet_ws;
     std::vector<uint8_t> pi_above;
+    GuardReading opening;            // the guards where the interval opens
+    GuardReading instant;            // the guards read while an instant is settled (settle_sensed_gates)
     std::vector<int32_t> pi_lv;
 };
 
@@ -386,20 +388,6 @@ static std::string event_element_name(const CompiledNet& net, const std::vector<
     return (el >= 0 && el < static_cast<int32_t>(triggers.size())) ? triggers[el].name : "";
 }
 
-static void eval_point_arming(const Alg& alg, const double* g, const double* tol,
-                              const double* scale, const double* z, uint8_t* armed_out) {
-    const int32_t nev = alg.Cev.rows;
-    const int32_t N = alg.Cev.cols;
-    for (int32_t i = 0; i < nev; ++i) {
-        bool arm = (g[i] < -tol[i]);
-        if (!arm && alg.ev_kind[i] == EV_TRIG && g[i] < -(4.0 * static_cast<double>(N) * MACHINE_EPSILON) * scale[i]) {
-            double slope = dot_n(N, alg.CevM.row(i), z);
-            if (slope > 0.0) arm = true;
-        }
-        armed_out[i] = arm ? 1 : 0;
-    }
-}
-
 // The cost of a configuration's decay tiers in base steps of its interval (python: integrate.tier_cost_steps): their
 // Schur form with Schur vectors, reordering and coarse-step criterion, MODE_TIER_COST n^3 / 2 multiply-adds, against
 // a base step's (n + 3 n_ev) N (the state rows, the guard rows, their scales and derivative rows).  An interval no
@@ -409,19 +397,10 @@ static double tier_cost_steps(int32_t n, int32_t N, int32_t nev) {
            (static_cast<double>(n + 3 * nev) * static_cast<double>(N));
 }
 
-// The event tolerances of configuration a's guards from their summed absolute terms S: the absolute floors, the
-// near-ideal knees (while the run tracks near-ideal diodes; the return value says whether there are any) and the
-// tolerance -- the one definition of the event search of an interval (propagate_interval) and of its grid
-// (choose_stride) (python: integrate.guard_tolerances).
-static bool guard_tolerances(const StateScales& scales, const Alg& a, const double* S, std::vector<double>& floor,
-                             std::vector<double>& knees, double* tolerance) {
-    const int32_t nev = a.Cev.rows;
-    floor.resize(static_cast<size_t>(nev));
-    for (int32_t i = 0; i < nev; ++i)
-        floor[static_cast<size_t>(i)] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[a.ev_sk[i]] : 0.0;
-    const bool has_knees = scales.track_diode && build_event_knees(&scales.diode_maximum, a, knees);
-    compute_event_tolerance(nev, S, floor.data(), has_knees ? knees.data() : nullptr, tolerance);
-    return has_knees;
+// the knees of the near-ideal diodes of configuration a, null while the run has seen no current of one (python:
+// events.event_knees)
+static const double* guard_knees(const StateScales& scales, const Alg& a, std::vector<double>& knees) {
+    return scales.track_diode && build_event_knees(&scales.diode_maximum, a, knees) ? knees.data() : nullptr;
 }
 
 // log sum_{q<m} x^q / q! (x >= 0)
@@ -474,7 +453,7 @@ static double decay_time(double q, double sigma, double nu, int32_t m) {
 }
 
 // The grid of an interval of length D from state z (base propagator d0; tolerance: the guards' event tolerances at z,
-// guard_tolerances): (s, j, error), the base grid for s and the grid of 2^j base steps (Dyn::stride) after it; j = 0:
+// GuardReading): (s, j, error), the base grid for s and the grid of 2^j base steps (Dyn::stride) after it; j = 0:
 // the base grid throughout.  The K tiers of ConfigurationCache::step_tiers count as decayed from the time each one's
 // part in every guard is below MODE_CONTENT_MARGIN / K times that guard's event tolerance at z (their sum below
 // MODE_CONTENT_MARGIN times it): |part_i(t)| <= gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 +
@@ -626,12 +605,10 @@ static std::pair<double, bool> propagate_interval(
     }
 
     if (nev > 0) {
-        std::vector<double>& g0 = ws.pi_g0;
-        std::vector<double>& S0 = ws.pi_S0;
-        std::vector<double>& t0_ = ws.pi_t0;
-        g0.resize(nev); S0.resize(nev); t0_.resize(nev);
-        bl.gemv(false, nev, N, 1.0, a.Cev.ptr(), z_a.data(), 0.0, g0.data());
-        for (int32_t i = 0; i < nev; ++i) S0[i] = abs_dot_n(N, a.Cabs.row(i), z_a.data());
+        const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
+        const double* cap_ptr = guard_knees(scales, a, ws.evcap);
+        GuardReading& opening = ws.opening;
+        opening.read(a, z_a.data(), viq, cap_ptr);
 
         bool dtr = scales.track_diode && !a.ev_irows.empty();
 
@@ -644,13 +621,13 @@ static std::pair<double, bool> propagate_interval(
                                                                      : interval_state.precise_endpoint;
             precise_opening = precise_origin;
             precise_flow->project(precise_opening);
-            precise_flow->observe(precise_opening, g0.data(), nullptr, S0.data());
+            precise_flow->observe(precise_opening, opening.value.data(), nullptr, opening.scale.data());
+            opening.set_tolerance(viq, cap_ptr);
         }
-        // the guards' tolerances at the start (one definition with the interval's grid: guard_tolerances)
-        const bool has_evcap = guard_tolerances(scales, a, S0.data(), ws.tolc, ws.evcap, t0_.data());
-        const double* cap_ptr = has_evcap ? ws.evcap.data() : nullptr;
+        const std::vector<double>&g0 = opening.value, &S0 = opening.scale;
+        ws.tolc = opening.floor;
         ws.armed.resize(nev);
-        eval_point_arming(a, g0.data(), t0_.data(), S0.data(), z_a.data(), ws.armed.data());
+        for (int32_t i = 0; i < nev; ++i) ws.armed[i] = opening.point_armed(i) ? 1 : 0;
         if (has_carried && static_cast<int32_t>(carried.size()) == nev) {
             // Across a smooth re-anchor the diode guard is still approaching
             // the same crossing when its derivative points towards it.
@@ -661,14 +638,13 @@ static std::pair<double, bool> propagate_interval(
                     continue;
                 }
                 const bool diode = a.ev_kind[i] == EV_DON || a.ev_kind[i] == EV_DOFF;
-                if ((a.ev_kind[i] == EV_TRIG || (same_flow && diode)) &&
-                    (g0[i] < -t0_[i] || dot_n(N, a.CevM.row(i), z_a.data()) > 0.0)) ws.armed[i] = 1;
+                if ((a.ev_kind[i] == EV_TRIG || (same_flow && diode)) && opening.approaching(i)) ws.armed[i] = 1;
             }
         }
 
-        if (has_evcap) {
+        if (cap_ptr) {
             for (int32_t i = 0; i < nev; ++i) {
-                if (t0_[i] < EVENT_RELATIVE_TOLERANCE * S0[i] + ws.tolc[i]) {
+                if (opening.tolerance[i] < EVENT_RELATIVE_TOLERANCE * S0[i] + ws.tolc[i]) {
                     ++stats.near_ideal;
                     break;
                 }
@@ -691,7 +667,7 @@ static std::pair<double, bool> propagate_interval(
         std::vector<uint8_t>& above = ws.pi_above;
         above.assign(nev, 0);
         for (int32_t i = 0; i < nev; ++i) {
-            if (g0[i] > UNARMED_THRESHOLD_FACTOR * t0_[i]) {
+            if (opening.above(i)) {
                 above[i] = 1;
                 any_above = true;
             }
@@ -708,7 +684,6 @@ static std::pair<double, bool> propagate_interval(
             if (any_dk) {
                 ++stats.start_fire;
                 std::vector<int32_t> vi;
-                const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
                 violated_pairs(net, a, viq, time_tol, z_a.data(), a.key, vi);
                 std::vector<double> bi, bv;
                 constraint_bands(net, a, viq, time_tol, z_a.data(), bi, bv);
@@ -1488,15 +1463,6 @@ struct TransitionStep {
 
 struct UnorderedStep : std::exception {};
 
-// (value, event tolerance) of guard `row` of configuration a at z (python: integrate.trigger_reading)
-static std::pair<double, double> trigger_reading(const Alg& a, int32_t row, const double* z, const double* viq) {
-    const double S = abs_dot_n(a.Cabs.cols, a.Cabs.row(row), z);
-    const double fl = viq ? CIRCUIT_SCALE_FLOOR * viq[a.ev_sk[static_cast<size_t>(row)]] : 0.0;
-    double tol = 0.0;
-    compute_event_tolerance(1, &S, &fl, nullptr, &tol);
-    return {dot_n(a.Cev.cols, a.Cev.row(row), z), tol};
-}
-
 // the trigger whose guard in configuration a is the function of trigger id with the opposite sign, up to a hysteresis the
 // event loop cannot resolve: thresholds (constant coordinates: rows of M zero) closer than the unarmed band are one
 // surface.  Of several (two comparators on one input) the one that writes the gate of id back, which makes the
@@ -1522,7 +1488,7 @@ static std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, c
                 for (int32_t q = 0; q < a.M_top.rows && q < N; ++q)
                     for (int32_t j = 0; j < a.M_top.cols && !varies[static_cast<size_t>(q)]; ++j)
                         if (a.M_top(q, j) != 0.0) varies[static_cast<size_t>(q)] = 1;
-                band = UNARMED_THRESHOLD_FACTOR * trigger_reading(a, r, z, viq).second;
+                band = UNARMED_THRESHOLD_FACTOR * read_guard(a, r, z, viq).second;
             }
             opposite = true;
             for (int32_t j = 0; j < N && opposite; ++j) {
@@ -1559,7 +1525,7 @@ static std::optional<EventId> one_crossing(const Alg& a, const std::vector<int32
     if (first < 0) return std::nullopt;
     if (rows.size() > 1) {
         const int32_t N = a.Cev.cols;
-        const double band = UNARMED_THRESHOLD_FACTOR * trigger_reading(a, first, z, viq).second;
+        const double band = UNARMED_THRESHOLD_FACTOR * read_guard(a, first, z, viq).second;
         const double* c = a.Cev.row(first);
         for (int32_t i : rows) {
             const double* o = a.Cev.row(i);
@@ -1618,37 +1584,35 @@ struct InstantArming {
     }
 };
 
-// the comparator bits read from their inputs in configuration a at z (a bit changes where its input contradicts it by
-// more than the guard's event tolerance); returns whether any changed (python: integrate._comparator_reading)
-static bool comparator_reading(const DiscreteNet& d, const std::vector<TriggerDef>& triggers, const Alg& a,
-                               const double* z, std::vector<int32_t>& nv, const double* viq, int32_t N) {
-    const int32_t nr = a.Cev.rows;
-    std::vector<double> S(nr), fl(nr), tol(nr);
-    for (int32_t i = 0; i < nr; ++i) {
-        S[i] = abs_dot_n(N, a.Cabs.row(i), z);
-        fl[i] = viq ? CIRCUIT_SCALE_FLOOR * viq[a.ev_sk[i]] : 0.0;
-    }
-    if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tol.data());
+// the comparator bits nv read from their inputs (a bit changes where its input contradicts it by more than the guard's event
+// tolerance; one whose delayed write is still to come, in waiting, stands); returns whether any changed (python:
+// integrate._comparator_reading)
+static bool comparator_reading(const DiscreteNet& d, const std::vector<TriggerDef>& triggers, const GuardReading& reading,
+                               std::vector<int32_t>& nv, const std::vector<PendingAction>* waiting = nullptr) {
+    const Alg& a = *reading.a;
     std::vector<double> margin(triggers.size(), 0.0);
     for (size_t i = 0; i < a.ev_id.size(); ++i)
-        if (a.ev_id[i].kind == EV_TRIG) margin[static_cast<size_t>(a.ev_id[i].el)] = tol[i];
-    return d.comparator_levels(triggers, a, z, nv, &margin);
+        if (a.ev_id[i].kind == EV_TRIG) margin[static_cast<size_t>(a.ev_id[i].el)] = reading.tolerance[i];
+    for (size_t i = 0; waiting && i < triggers.size(); ++i)
+        for (const auto& p : *waiting)
+            if (triggers[i].delay > 0.0 && p.gate == triggers[i].gate && p.value == triggers[i].value) margin[i] = INF;
+    return d.comparator_levels(triggers, a, reading.z, nv, &margin);
 }
 
-// the comparator bits from their inputs in configuration a at z where an input contradicts its bit by more than the
+// the comparator bits from their inputs where an input contradicts its bit by more than the
 // guard's event tolerance; gv0 / held0: the bits at the start of the instant and their reading there (a comparator
 // whose bit is still its starting one and whose input already contradicted it at the start is left to the
 // propagation); a comparator without delay takes the level now, a delayed one gets its write scheduled (unless
 // pending); returns the event ids of the triggers that act (python: integrate.reread_comparators)
 static std::vector<EventId> reread_comparators(const DiscreteNet& d, const std::vector<TriggerDef>& triggers,
-                                               const Alg& a, const double* z, const std::vector<int32_t>& gv0,
+                                               const GuardReading& reading, const std::vector<int32_t>& gv0,
                                                const std::vector<int32_t>& held0, std::vector<int32_t>& gv, double t,
                                                std::vector<PendingAction>& pending,
                                                std::vector<std::pair<double, double>>& dlog,
-                                               const std::vector<double>* delay_grad, const double* viq, int32_t N) {
+                                               const std::vector<double>* delay_grad) {
     std::vector<int32_t> nv = gv;
     std::vector<EventId> out;
-    if (!comparator_reading(d, triggers, a, z, nv, viq, N)) return out;
+    if (!comparator_reading(d, triggers, reading, nv)) return out;
     for (size_t k = 0; k < d.comparators.size(); ++k) {
         const int32_t bit = d.comparators[k];
         // a comparator whose bit is still its starting one and whose input already contradicted it at the start of
@@ -1706,7 +1670,7 @@ static bool sliding_cycle(const std::vector<std::pair<ConfigKey, std::vector<Eve
 
 static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_sensed_gates(
     const CompiledNet& net, ConfigurationCache& cache,
-    const ResolutionPolicy& policy, double time_tol, const StateScales& scales,
+    const ResolutionPolicy& policy, double time_tol, const StateScales& scales, GuardReading& reading,
     const std::shared_ptr<const Alg>& before_in, const ConfigKey& key_in,
     std::vector<int32_t>& gv, const double* z, double t,
     const std::vector<TriggerDef>& triggers, std::vector<PendingAction>& pending,
@@ -1721,14 +1685,8 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
     // guards of 'before' at z_left and the jump is judged also when the configuration does not change
     // (python: integrate.settle_sensed_gates z_left).  gv_left: the bits before the scheduled changes of the
     // instant (already in gv): the first settlement of the logic network acts on them together with the
-    // comparators judged across the jump (python: gv_left)
+    // comparators judged across the jump (python: gv_left).  reading: a buffer
     const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
-    auto floor_vec = [&](const Alg& c, std::vector<double>& out) {
-        out.resize(c.ev_sk.size());
-        for (size_t i = 0; i < c.ev_sk.size(); ++i) {
-            out[i] = viq ? (CIRCUIT_SCALE_FLOOR * viq[c.ev_sk[i]]) : 0.0;
-        }
-    };
 
     std::vector<EventId> fired;
     std::shared_ptr<const Alg> before = before_in;
@@ -1750,7 +1708,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
                 key = resolve_configuration(net, cache, policy, time_tol, scales.has_viq ? scales.viq.data() : nullptr,
                                             z, make_scheduled_key(net, key, gv.data()));
                 if (!triggers.empty()) {
-                    return settle_sensed_gates(net, cache, policy, time_tol, scales, before_in, key, gv, z, t, triggers,
+                    return settle_sensed_gates(net, cache, policy, time_tol, scales, reading, before_in, key, gv, z, t, triggers,
                                                pending, dlog, armed_in_or_null, delay_grad_or_null, nullptr, logic);
                 }
             }
@@ -1760,27 +1718,12 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
     const double* zl = jumped ? z_left_or_null : z;
 
     const int32_t N = net.N;
-    const auto& bl = BlasLapack::instance();
-    std::vector<double> lv(before->Cev.rows), S(before->Cev.rows), fl, tol(before->Cev.rows);
-    if (before->Cev.rows > 0) {
-        bl.gemv(false, before->Cev.rows, N, 1.0, before->Cev.ptr(), zl, 0.0, lv.data());
-    }
-    for (int32_t i = 0; i < before->Cev.rows; ++i) S[i] = abs_dot_n(N, before->Cabs.row(i), zl);
-    floor_vec(*before, fl);
-    compute_event_tolerance(before->Cev.rows, S.data(), fl.data(), nullptr, tol.data());
-    if (!armed_in_or_null) {
-        armed.resize(before->Cev.rows);
-        eval_point_arming(*before, lv.data(), tol.data(), S.data(), zl, armed.data());
-    }
+    reading.read(*before, zl, viq);
+    if (!armed_in_or_null) armed = reading.all(&GuardReading::point_armed);
     // a guard within its zero band is on the side of its exact derivative: one that lands on zero and leaves
     // downward is below zero (no crossing), and a later jump of the same instant that lifts it fires
-    // (python: integrate._below)
-    auto below = [&](const Alg& c, const double* v, const double* tl, const double* zz, int32_t i) -> uint8_t {
-        return (v[i] < 0.0 || (v[i] <= tl[i] && dot_n(N, c.CevM.row(i), zz) < 0.0)) ? 1 : 0;
-    };
-    std::vector<uint8_t> left(before->Cev.rows), on_zero(before->Cev.rows, 0);
+    std::vector<uint8_t> left = reading.all(&GuardReading::below), on_zero(left.size(), 0);
     for (int32_t i = 0; i < before->Cev.rows; ++i) {
-        left[i] = below(*before, lv.data(), tol.data(), zl, i);
         // a jump that lifts a guard sitting on zero crosses zero whatever its arming when the guard is not rising
         // (falling, or stationary: a held register on its threshold) or its trigger's gate does not hold the
         // trigger's value yet (python: settle_sensed_gates)
@@ -1788,16 +1731,17 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         // trigger's gate does not hold the trigger's value yet has its crossing due at this instant as well.
         // A guard that rests on zero (not moved by the jump beyond its tolerance, not rising after it) crosses
         // nothing: the comparator keeps its bit
-        if ((jumped || (armed_in_or_null && armed[i])) && !left[i] && std::abs(lv[i]) <= tol[i] &&
+        const double value = reading.value[i], tolerance = reading.tolerance[i];
+        if ((jumped || (armed_in_or_null && armed[i])) && !left[i] && std::abs(value) <= tolerance &&
             before->ev_kind[i] == EV_TRIG) {
             const auto& tr_ = triggers[before->ev_el[i]];
-            const bool moved = jumped && std::abs(dot_n(N, before->Cev.row(i), z) - lv[i]) > tol[i];
-            const double rate_left = dot_n(N, before->CevM.row(i), zl);
+            const bool moved = jumped && std::abs(dot_n(N, before->Cev.row(i), z) - value) > tolerance;
+            const double rate_left = reading.rate(i);
             const double rate_right = jumped ? dot_n(N, before->CevM.row(i), z) : rate_left;
             const bool due = gv[tr_.gate] != tr_.value;
             if ((moved && (rate_left <= 0.0 || due)) || (due && rate_right > 0.0)) left[i] = 1;
         }
-        if (jumped && left[i] && lv[i] >= -tol[i]) on_zero[i] = 1;
+        if (jumped && left[i] && value >= -tolerance) on_zero[i] = 1;
     }
 
     std::unordered_set<ConfigKey, ConfigKeyHash> visited;
@@ -1809,12 +1753,13 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
             size_t j0 = 0;
             while (j0 < rounds.size() && rounds[j0].first != key) ++j0;
             auto ak = cache.lookup(key);
+            reading.read(*ak, z, viq);
             bool on_zero_all = true, single = true;
             for (size_t j = j0; j < rounds.size(); ++j) {
                 single = single && rounds[j].second.size() == 1;
                 for (const auto& f : rounds[j].second) {
-                    const auto [value, tolerance] = trigger_reading(*ak, ak->ev_row.at(f), z, viq);
-                    on_zero_all = on_zero_all && std::abs(value) <= tolerance;
+                    const int32_t row = ak->ev_row.at(f);
+                    on_zero_all = on_zero_all && std::abs(reading.value[row]) <= reading.tolerance[row];
                 }
             }
             const bool reread = logic && !logic->d->comparators.empty() && single;
@@ -1823,14 +1768,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
                 // functions on zero: the instant continues a sliding motion; it settles in the configuration the cycle
                 // closes on (reread: one comparator whose input jumps with its own switching is judged below; python:
                 // settle_sensed_gates)
-                const int32_t nk = ak->Cev.rows;
-                std::vector<double> vk(nk), Sk(nk), flk, tk(nk);
-                if (nk > 0) bl.gemv(false, nk, N, 1.0, ak->Cev.ptr(), z, 0.0, vk.data());
-                for (int32_t i = 0; i < nk; ++i) Sk[i] = abs_dot_n(N, ak->Cabs.row(i), z);
-                floor_vec(*ak, flk);
-                if (nk > 0) compute_event_tolerance(nk, Sk.data(), flk.data(), nullptr, tk.data());
-                armed.assign(static_cast<size_t>(nk), 0);
-                for (int32_t i = 0; i < nk; ++i) armed[i] = vk[i] < -tk[i] ? 1 : 0;
+                armed = reading.all(&GuardReading::clear_below);
                 break;
             }
             std::ostringstream os;
@@ -1847,20 +1785,9 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         const std::vector<int32_t> gv_of_key = gv;   // the gates the configuration stands for
         const std::vector<int32_t> gv_before = gv_left ? *gv_left : gv;
         gv_left = nullptr;
-        const int32_t nev_a = after->Cev.rows;
-        std::vector<double> values(nev_a), Sa(nev_a), fla, tola;
-        if (nev_a > 0) {
-            bl.gemv(false, nev_a, N, 1.0, after->Cev.ptr(), z, 0.0, values.data());
-            for (int32_t i = 0; i < nev_a; ++i) Sa[i] = abs_dot_n(N, after->Cabs.row(i), z);
-            floor_vec(*after, fla);
-            tola.resize(nev_a);
-            compute_event_tolerance(nev_a, Sa.data(), fla.data(), nullptr, tola.data());
-        }
-        std::vector<uint8_t> following(nev_a), below_a(nev_a);
-        for (int32_t j = 0; j < nev_a; ++j) {
-            following[j] = (values[j] < -tola[j]) ? 1 : 0;
-            below_a[j] = below(*after, values.data(), tola.data(), z, j);
-        }
+        reading.read(*after, z, viq);
+        std::vector<uint8_t> following = reading.all(&GuardReading::clear_below);
+        std::vector<uint8_t> below_a = reading.all(&GuardReading::below);
 
         for (size_t i = 0; i < before->ev_id.size(); ++i) {
             const EventId& ev = before->ev_id[i];
@@ -1902,12 +1829,14 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         std::set<std::pair<std::vector<int32_t>, std::vector<int32_t>>> seen;
         seen.insert({key0.vals, gv0});
         std::vector<int32_t> held0 = gv0;
-        comparator_reading(*logic->d, triggers, *before_in, zl, held0, viq, N);
+        reading.read(*before_in, zl, viq);
+        comparator_reading(*logic->d, triggers, reading, held0);
         for (;;) {
             auto a_ = cache.lookup(key);
             std::vector<int32_t> gv_b = gv;
-            std::vector<EventId> changed = reread_comparators(*logic->d, triggers, *a_, z, gv0, held0, gv, t,
-                                                              pending, dlog, delay_grad_or_null, viq, N);
+            reading.read(*a_, z, viq);
+            std::vector<EventId> changed = reread_comparators(*logic->d, triggers, reading, gv0, held0, gv, t, pending,
+                                                              dlog, delay_grad_or_null);
             if (changed.empty()) break;
             fired.insert(fired.end(), changed.begin(), changed.end());
             logic->d->settle(t, gv_b, gv, pending, dlog, delay_grad_or_null, *logic->clocked, *logic->withdrawn);
@@ -1930,14 +1859,8 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
                 throw PwlException(PWL_ERR_CHATTERING, os.str());
             }
             auto ak = cache.lookup(key);
-            const int32_t nk = ak->Cev.rows;
-            std::vector<double> vk(nk), Sk(nk), flk, tk(nk);
-            if (nk > 0) bl.gemv(false, nk, N, 1.0, ak->Cev.ptr(), z, 0.0, vk.data());
-            for (int32_t i = 0; i < nk; ++i) Sk[i] = abs_dot_n(N, ak->Cabs.row(i), z);
-            floor_vec(*ak, flk);
-            if (nk > 0) compute_event_tolerance(nk, Sk.data(), flk.data(), nullptr, tk.data());
-            armed.assign(static_cast<size_t>(nk), 0);
-            for (int32_t i = 0; i < nk; ++i) armed[i] = vk[i] < -tk[i] ? 1 : 0;
+            reading.read(*ak, z, viq);
+            armed = reading.all(&GuardReading::clear_below);
         }
     }
     // a trigger that fired at this instant and whose partner, the trigger of the opposite direction on the same threshold,
@@ -1951,7 +1874,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         if (!at_end) at_end = cache.lookup(key);
         const auto row = at_end->ev_row.find(f);
         if (row == at_end->ev_row.end() || !(dot_n(N, at_end->CevM.row(row->second), z) > 0.0)) continue;
-        const auto [value, tolerance] = trigger_reading(*at_end, row->second, z, viq);
+        const auto [value, tolerance] = read_guard(*at_end, row->second, z, viq);
         if (!(std::abs(value) <= tolerance)) continue;
         const auto partner = trigger_partner(*at_end, f, z, viq, triggers);
         if (partner && std::find(fired.begin(), fired.end(), *partner) != fired.end())
@@ -2025,7 +1948,7 @@ static std::vector<TransitionStep> write_steps_from_items(const std::vector<Writ
 
 static std::pair<Matrix, int32_t> compose_simultaneous(
     const CompiledNet& net, ConfigurationCache& cache,
-    const ResolutionPolicy& policy, double time_tol, const StateScales& scales,
+    const ResolutionPolicy& policy, double time_tol, const StateScales& scales, GuardReading& reading,
     const std::shared_ptr<const Alg>& a, const double* z, const Matrix& Jz,
     const std::vector<TransitionStep>& steps,
     const ConfigKey& key0, const std::vector<int32_t>& gv0, const std::vector<uint8_t>& armed0,
@@ -2103,7 +2026,7 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
                     net, cache, policy, time_tol, viq, z, make_scheduled_key(net, cand, gv_next.data()));
                 dummy_p.clear();
                 auto [settled_k, fired, next_armed] = settle_sensed_gates(
-                    net, cache, policy, time_tol, scales, st_cur.alg, new_k, gv_next, z, t,
+                    net, cache, policy, time_tol, scales, reading, st_cur.alg, new_k, gv_next, z, t,
                     triggers, dummy_p, dummy_d, &st_cur.armed, nullptr);
                 if (!dummy_p.empty()) throw UnorderedStep();
                 new_k = std::move(settled_k);
@@ -2389,20 +2312,12 @@ void StateScales::state_scale_vector(const CompiledNet& net, std::vector<double>
 
 namespace {
 
-// the arming of the guards of configuration a where an interval opens at z: that of a point, and the triggers that the
+// the arming of the guards where an interval opens at the state of the reading: that of a point, and the triggers that the
 // arming handed in (carried) holds armed below zero or rising (python: integrate.opening_arming)
-std::vector<uint8_t> opening_arming(const Alg& a, const double* z, const std::vector<uint8_t>* carried, const double* viq) {
-    const int32_t nr = a.Cev.rows, N = a.Cev.cols;
-    std::vector<double> v(static_cast<size_t>(nr)), S(static_cast<size_t>(nr)), tol(static_cast<size_t>(nr));
-    for (int32_t i = 0; i < nr; ++i) {
-        S[static_cast<size_t>(i)] = abs_dot_n(N, a.Cabs.row(i), z);
-        std::tie(v[static_cast<size_t>(i)], tol[static_cast<size_t>(i)]) = trigger_reading(a, i, z, viq);
-    }
-    std::vector<uint8_t> armed(static_cast<size_t>(nr));
-    eval_point_arming(a, v.data(), tol.data(), S.data(), z, armed.data());
-    for (int32_t i = 0; carried && i < nr; ++i)
-        if ((*carried)[static_cast<size_t>(i)] && a.ev_kind[i] == EV_TRIG &&
-            (v[static_cast<size_t>(i)] < -tol[static_cast<size_t>(i)] || dot_n(N, a.CevM.row(i), z) > 0.0))
+std::vector<uint8_t> opening_arming(const GuardReading& reading, const std::vector<uint8_t>* carried) {
+    std::vector<uint8_t> armed = reading.all(&GuardReading::point_armed);
+    for (int32_t i = 0; carried && i < reading.size(); ++i)
+        if ((*carried)[static_cast<size_t>(i)] && reading.a->ev_kind[i] == EV_TRIG && reading.approaching(i))
             armed[static_cast<size_t>(i)] = 1;
     return armed;
 }
@@ -2432,7 +2347,7 @@ void release_turned(std::unordered_set<EventId, EventIdHash>& suppress, const Al
                       (field ? dot_n(a.Cev.cols, a.Cev.row(row->second), field)
                              : dot_n(a.CevM.cols, a.CevM.row(row->second), z)) <= 0.0;
         if (turned) {
-            const auto [value, tol] = trigger_reading(a, row->second, z, viq);
+            const auto [value, tol] = read_guard(a, row->second, z, viq);
             turned = value <= tol;
         }
         it = turned ? suppress.erase(it) : std::next(it);
@@ -2690,7 +2605,7 @@ struct SlidingWatch {
         for (const EventId& e : {g.a, g.b}) {
             const auto row = a.ev_row.find(e);
             if (row == a.ev_row.end()) return false;
-            const auto [value, tol] = trigger_reading(a, row->second, z, viq);
+            const auto [value, tol] = read_guard(a, row->second, z, viq);
             if (!(std::abs(value) <= 1.5 * UNARMED_THRESHOLD_FACTOR * tol)) return false;
         }
         return true;
@@ -2900,6 +2815,7 @@ RunOutput run_core(
     const int32_t ngates = static_cast<int32_t>(net.gate_names.size());
     const auto& bl = BlasLapack::instance();
     const bool continued = key0_or_null && section < 0;
+    IntegratorWorkspace ws;
 
     std::vector<double> z(N, 0.0);
     if (n > 0) std::memcpy(z.data(), x0, static_cast<size_t>(n) * sizeof(double));
@@ -2956,7 +2872,7 @@ RunOutput run_core(
             if (fid.kind != EV_TRIG) continue;
             const auto row = a.ev_row.find(fid);
             if (row != a.ev_row.end()) {
-                const auto [value, tol] = trigger_reading(a, row->second, z_, viq_);
+                const auto [value, tol] = read_guard(a, row->second, z_, viq_);
                 if (value > 2.0 * UNARMED_THRESHOLD_FACTOR * tol) continue;
             }
             out_.push_back(fid);
@@ -3056,26 +2972,10 @@ RunOutput run_core(
     // solver's iterate) takes the level of its input, and the logic network settles on it, as at a fresh start; key_
     // follows the bits (python: integrate.correct_comparators)
     auto correct_comparators = [&](ConfigKey& key_, const double* zc, std::vector<int32_t>& gv_) {
-        auto ac = cache.lookup(key_);
-        const int32_t nr = ac->Cev.rows;
-        std::vector<double> S(nr), fl(nr), tolc(nr);
-        for (int32_t i = 0; i < nr; ++i) {
-            S[i] = abs_dot_n(N, ac->Cabs.row(i), zc);
-            fl[i] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[ac->ev_sk[i]] : 0.0;
-        }
-        if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tolc.data());
-        std::vector<double> margin(triggers.size(), 0.0);
-        for (size_t i = 0; i < ac->ev_id.size(); ++i) {
-            const EventId& e = ac->ev_id[i];
-            if (e.kind == EV_TRIG && e.el >= 0 && static_cast<size_t>(e.el) < margin.size()) margin[e.el] = tolc[i];
-        }
-        // a delayed comparator whose write is pending has taken its crossing already and changes at the write's time
-        for (size_t i = 0; i < triggers.size(); ++i)
-            for (const auto& p : pending)
-                if (triggers[i].delay > 0.0 && p.gate == triggers[i].gate && p.value == triggers[i].value)
-                    margin[i] = INF;
+        const auto ac = cache.lookup(key_);
+        ws.instant.read(*ac, zc, viq_);
         const std::vector<int32_t> prevc = gv_;
-        if (disc->comparator_levels(triggers, *ac, zc, gv_, &margin)) {
+        if (comparator_reading(*disc, triggers, ws.instant, gv_, &pending)) {
             disc->settle(t0, prevc, gv_, pending, dlog, zero_grad_ptr, clocked, withdrawn);
             key_ = make_scheduled_key(net, key_, gv_.data());
         }
@@ -3180,7 +3080,7 @@ RunOutput run_core(
         if (gv0_or_null && !z_left0.empty()) {
             // given gates at a source knot: the comparators take the knot's jump and the logic network settles
             // before the edges at t0 act
-            key = std::get<0>(settle_sensed_gates(net, cache, interval_state.resolution, timing.tolerance, scales,
+            key = std::get<0>(settle_sensed_gates(net, cache, interval_state.resolution, timing.tolerance, scales, ws.instant,
                                                   cache.lookup(key), key, gv, z.data(), t0, triggers, pending, dlog,
                                                   nullptr, zero_grad_ptr, z_left0.data(), hook_ptr));
             z_left0.clear();
@@ -3251,7 +3151,7 @@ RunOutput run_core(
                 make_scheduled_key(net, key_, gv.data()));
         }
         auto [settled_k, sensed, armed_new] = settle_sensed_gates(
-            net, cache, interval_state.resolution, timing.tolerance, scales, a_, key_new, gv,
+            net, cache, interval_state.resolution, timing.tolerance, scales, ws.instant, a_, key_new, gv,
             z.data(), t_, triggers, pending, dlog, arm, delay_grad, z_left, hook_ptr, gv_left);
         key_new = std::move(settled_k);
         suppress_fired(suppress, sensed, armed_new, *cache.lookup(key_new));
@@ -3304,7 +3204,7 @@ RunOutput run_core(
     auto add_standing = [&](const Alg& as, const double* zz) {
         for (size_t i = 0; i < as.ev_id.size(); ++i) {
             if (as.ev_id[i].kind != EV_TRIG) continue;
-            const auto [value, tol] = trigger_reading(as, static_cast<int32_t>(i), zz, viq_);
+            const auto [value, tol] = read_guard(as, static_cast<int32_t>(i), zz, viq_);
             if (value > UNARMED_THRESHOLD_FACTOR * tol) suppress.insert(as.ev_id[i]);
         }
     };
@@ -3349,22 +3249,16 @@ RunOutput run_core(
                         if (g != 0.0) run_state.jacobian_bad = true;   // delayed actions of different gradients
         const bool moved = st.jump || !run_state.start_jumps.empty() || !run_state.start_projections.empty();
         auto [settled_k, fired, armed_new] = settle_sensed_gates(
-            net, cache, interval_state.resolution, timing.tolerance, scales, al, key_new, gv, z.data(), t0, triggers,
+            net, cache, interval_state.resolution, timing.tolerance, scales, ws.instant, al, key_new, gv, z.data(), t0, triggers,
             pending, dlog, nullptr, start_grad, moved ? st.z.data() : nullptr, hook_ptr,
             st.jump && st.bits ? &st.gv : nullptr);
         key_new = std::move(settled_k);
         suppress_fired(suppress, fired, armed_new, *cache.lookup(key_new));
         start_armed.set(std::move(armed_new), false);
         if (jac && !st.jump && st.steps.size() > 1 && key_new != st.key) {
-            const int32_t nr = al->Cev.rows;
-            std::vector<double> v(nr), S(nr), tol(nr);
-            for (int32_t i = 0; i < nr; ++i) {
-                S[i] = abs_dot_n(N, al->Cabs.row(i), z.data());
-                std::tie(v[i], tol[i]) = trigger_reading(*al, i, z.data(), viq_);
-            }
-            std::vector<uint8_t> arm_left(nr);
-            eval_point_arming(*al, v.data(), tol.data(), S.data(), z.data(), arm_left.data());
-            auto [J_comp, code] = compose_simultaneous(net, cache, interval_state.resolution, timing.tolerance, scales, al,
+            ws.instant.read(*al, z.data(), viq_);
+            const std::vector<uint8_t> arm_left = ws.instant.all(&GuardReading::point_armed);
+            auto [J_comp, code] = compose_simultaneous(net, cache, interval_state.resolution, timing.tolerance, scales, ws.instant, al,
                                                        z.data(), Jz, st.steps, st.key, st.gv, arm_left, key_new, t0,
                                                        triggers);
             Jz = std::move(J_comp);
@@ -3427,17 +3321,10 @@ RunOutput run_core(
         // the first interval arms its guards as at any point, and those the settlement left with their crossing due
         // (python: run_core)
         const auto as = cache.lookup(key);
-        const int32_t nr = as->Cev.rows;
-        std::vector<double> v(static_cast<size_t>(nr)), S(static_cast<size_t>(nr)), tol(static_cast<size_t>(nr));
-        for (int32_t i = 0; i < nr; ++i) {
-            S[static_cast<size_t>(i)] = abs_dot_n(N, as->Cabs.row(i), z.data());
-            std::tie(v[static_cast<size_t>(i)], tol[static_cast<size_t>(i)]) = trigger_reading(*as, i, z.data(), viq_);
-        }
-        std::vector<uint8_t> point(static_cast<size_t>(nr));
-        eval_point_arming(*as, v.data(), tol.data(), S.data(), z.data(), point.data());
-        for (int32_t i = 0; i < nr; ++i)
-            if (start_armed.v[static_cast<size_t>(i)]) point[static_cast<size_t>(i)] = 1;
-        interval_state.armed_in = std::move(point);
+        ws.opening.read(*as, z.data(), viq_);
+        interval_state.armed_in = ws.opening.all(&GuardReading::point_armed);
+        for (size_t i = 0; i < interval_state.armed_in.size(); ++i)
+            if (start_armed.v[i]) interval_state.armed_in[i] = 1;
         interval_state.has_armed_in = true;
     }
     std::vector<EventId> suppress_start;
@@ -3508,16 +3395,6 @@ RunOutput run_core(
         for (size_t i = 0; i < al.ev_id.size(); ++i)
             if (al.ev_id[i] == id) return static_cast<int32_t>(i);
         return -1;
-    };
-    auto tolerances = [&](const Alg& al, const double* zz) {
-        const int32_t nr = al.Cev.rows;
-        std::vector<double> S(nr), fl(nr), tol(nr);
-        for (int32_t i = 0; i < nr; ++i) {
-            S[i] = abs_dot_n(N, al.Cabs.row(i), zz);
-            fl[i] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[al.ev_sk[i]] : 0.0;
-        }
-        if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tol.data());
-        return tol;
     };
     std::optional<EventId> exit_guard;       // the guard on whose zero the last segment ended
     // the time gradient of the delayed actions due at t_stop_s, null where they have none (a fixed time); marks the
@@ -3723,19 +3600,18 @@ RunOutput run_core(
             std::set<std::pair<std::tuple<int32_t, int32_t, int32_t>, std::vector<double>>> seen;
             for (int32_t b = 0; b < static_cast<int32_t>(configs.size()); ++b) {
                 const Alg& al = *configs[b];
-                std::vector<double> tol;
+                ws.instant.read(al, zs.data(), viq_);
                 for (size_t r = 0; r < al.ev_id.size(); ++r) {
                     const EventId& e = al.ev_id[r];
                     if (is_pair(e)) continue;
                     std::vector<double> row(al.Cev.row(static_cast<int32_t>(r)), al.Cev.row(static_cast<int32_t>(r)) + N);
                     if (!seen.insert({std::make_tuple(e.kind, e.el, e.sign), row}).second) continue;
-                    if (tol.empty()) tol = tolerances(al, zs.data());
-                    const double g0 = dot_n(N, row.data(), zs.data());
+                    const double tolerance = ws.instant.tolerance[r];
                     std::vector<double> neg(N);
                     for (int32_t j = 0; j < N; ++j) neg[j] = -row[j];
-                    if (!(g0 < -tol[r])) {
-                        if (supp_.find(e) == supp_.end()) watch_function(neg, UNARMED_THRESHOLD_FACTOR * tol[r], e);
-                        watch_function(row, tol[r], e, static_cast<int32_t>(erows.size()) + 1);
+                    if (!ws.instant.clear_below(static_cast<int32_t>(r))) {
+                        if (supp_.find(e) == supp_.end()) watch_function(neg, UNARMED_THRESHOLD_FACTOR * tolerance, e);
+                        watch_function(row, tolerance, e, static_cast<int32_t>(erows.size()) + 1);
                     }
                     watch_function(neg, 0.0, e);
                 }
@@ -3926,7 +3802,6 @@ RunOutput run_core(
     int32_t nhit = 0;
     ++stats.n_runs;
 
-    IntegratorWorkspace ws;
     std::vector<double> dz, unresolved_f, interval_z;
     EventCrossing ev;
     std::vector<int32_t> path_dummy;
@@ -4003,7 +3878,8 @@ RunOutput run_core(
                 ev.dz.assign(static_cast<size_t>(N), 0.0);
                 ev.crossed.assign(static_cast<size_t>(nr), 0);
                 ev.crossed[static_cast<size_t>(row->second)] = 1;
-                ev.armed = opening_arming(*a, z.data(), interval_state.has_armed_in ? &interval_state.armed_in : nullptr, viq_);
+                ws.opening.read(*a, z.data(), viq_);
+                ev.armed = opening_arming(ws.opening, interval_state.has_armed_in ? &interval_state.armed_in : nullptr);
                 ev.armed[static_cast<size_t>(row->second)] = 1;
                 interval_state.armed_at_end = ev.armed;
                 interval_state.has_armed_end = true;
@@ -4022,8 +3898,7 @@ RunOutput run_core(
             be.z = z;
             be.Jz = Jz;
             be.floor.resize(static_cast<size_t>(a->Cev.rows));
-            for (int32_t i = 0; i < a->Cev.rows; ++i)
-                be.floor[i] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[a->ev_sk[i]] : 0.0;
+            for (int32_t i = 0; i < a->Cev.rows; ++i) be.floor[i] = guard_floor(*a, i, viq_);
             run_state.border_log->push_back(std::move(be));
         }
         // the grid of the interval: the base grid, or from the time the oscillatory modes that set the base step have
@@ -4036,11 +3911,9 @@ RunOutput run_core(
             (t_stop - t) / d->h > tier_cost_steps(n, N, a->Cev.rows)) {
             const StepTiers& tt = cache.step_tiers(*a, *d);
             if (tt.K > 0) {
-                const int32_t nev_a = a->Cev.rows;
-                std::vector<double> Sz(static_cast<size_t>(nev_a)), fl, kn, tol(static_cast<size_t>(nev_a));
-                for (int32_t i = 0; i < nev_a; ++i) Sz[static_cast<size_t>(i)] = abs_dot_n(N, a->Cabs.row(i), z.data());
-                guard_tolerances(scales, *a, Sz.data(), fl, kn, tol.data());
-                const auto [s_split, j, table_error] = choose_stride(tt, *a, *d, z.data(), tol.data(), t_stop - t);
+                ws.opening.read(*a, z.data(), viq_, guard_knees(scales, *a, ws.evcap));
+                const auto [s_split, j, table_error] =
+                    choose_stride(tt, *a, *d, z.data(), ws.opening.tolerance.data(), t_stop - t);
                 if (j > 0) {
                     if (s_split > 0.0) timers::count(timers::PI_SPLIT_STEPS, std::llround(s_split / d->h));
                     auto coarse = d->stride(j, table_error);
@@ -4521,7 +4394,7 @@ RunOutput run_core(
                         ~ClearBr1() { hb = false; }
                     } clr1{interval_state.has_bracket};
                     LeftRounding left1(interval_state.left_rounding, a->cons.rounding);
-                    return settle_sensed_gates(net, cache, interval_state.resolution, tol_t, scales, a, key_new, gv,
+                    return settle_sensed_gates(net, cache, interval_state.resolution, tol_t, scales, ws.instant, a, key_new, gv,
                                                z.data(), t, triggers, pending, dlog, &armed_post, nullptr, nullptr,
                                                hook_ptr, nullptr, &gv_old);
                 }();
@@ -4665,7 +4538,7 @@ RunOutput run_core(
                             apply_saltation(Jz, f_old, flow_rate(*cache.lookup(key_new), z.data()), steps[0].grad);
                         } else {
                             auto [J_comp, st_code] = compose_simultaneous(
-                                net, cache, interval_state.resolution, tol_t, scales,
+                                net, cache, interval_state.resolution, tol_t, scales, ws.instant,
                                 a, z.data(), Jz, steps, key, gv_old, armed_post, key_new, t, triggers);
                             Jz = std::move(J_comp);
                             if (st_code == 2) run_state.jacobian_bad = true;
@@ -4908,7 +4781,7 @@ RunOutput run_core(
             const std::vector<uint8_t> arm_before = arm_i.valid ? arm_i.v : std::vector<uint8_t>(a->Cev.rows, 0);
             const std::vector<double>* dg_ptr = (steps.size() == 1 && steps[0].has_grad) ? &steps[0].grad : nullptr;
             auto [settled_k, sensed, armed_new] = settle_sensed_gates(
-                net, cache, interval_state.resolution, tol_t, scales, a, key_new, gv,
+                net, cache, interval_state.resolution, tol_t, scales, ws.instant, a, key_new, gv,
                 z.data(), t, triggers, pending, dlog, arm_ptr, dg_ptr, nullptr, hook_ptr);
             arm_i.set(std::move(armed_new), arm_ptr != nullptr);
             key_new = std::move(settled_k);
@@ -4924,7 +4797,7 @@ RunOutput run_core(
                                             steps[0].grad);
                     } else {
                         auto [J_comp, st_code] = compose_simultaneous(
-                            net, cache, interval_state.resolution, tol_t, scales,
+                            net, cache, interval_state.resolution, tol_t, scales, ws.instant,
                             a, z.data(), Jz, steps, key, gv_old, arm_before, key_new, t, triggers);
                         Jz = std::move(J_comp);
                         if (st_code == 2) run_state.jacobian_bad = true;
