@@ -256,7 +256,7 @@ public:
     void set_audit_info(const std::vector<double>& viq, bool has_viq, bool near_ideal);
 
     void on_begin(double t0, double t1, const double* z0, const ConfigKey& key0,
-                  const int32_t* gv0, const ConfigKey* key_prev) override;
+                  const int32_t* gv0) override;
 
     bool needs_step_grid(int32_t K, double t_a, double t_b) const override;
 

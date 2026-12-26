@@ -67,12 +67,13 @@ def state_at_phase(result, phase):
     start = {}
     if result.sim.triggers:
         if result.kind == "steady_state":
-            start = {"gv0": result.gv0, "pending0": result.info["pending"],
+            start = {"gv0": result.info["gv0"], "pending0": result.info["pending"],
                      "suppress0": result.info["suppress"]}
         elif "pwlx_start" in result.info:
             start = result.info["pwlx_start"]
         else:
             raise ValueError("this transient lacks its initial pending-action and re-arm history")
     raw = result.sim.transient(result.t0 + result.span*phase, t0=result.t0, x0=result.x0,
-                               key0=result.key0, record=False, **start)
+                               key0=result.key_start if result.kind == "steady_state" else
+                               result.info.get("pwlx_key", result.key0), record=False, **start)
     return raw["x"]

@@ -40,9 +40,10 @@ struct SourceGenerator {
     void propagate(const double* v, double h, double* w) const;
     // right limit of the closed form at t (a knot within tol after t counts as reached)
     void anchor(double t, double tol, double* w) const;
-    // left limit of the closed form at t (the piece before a knot within tol of t; a periodic law continues
-    // periodically before its delay)
-    void left(double t, double tol, double* w) const;
+    // left limit of the closed form at t: the piece before a knot in [t - width, t + tol] (a knot before t - width belongs
+    // to the run that ended at t); before a positive delay a periodic law holds its value, one that starts at t = 0 or
+    // earlier continues periodically
+    void left(double t, double tol, double width, double* w) const;
     // the first knot instant > t + tol (inf if none) and its jump flag
     double next_event(double t, double tol, bool& jump_out) const;
 
@@ -58,7 +59,7 @@ struct SourceSet {
         return false;
     }
     void anchor_into(double* z, double t, double tol) const;
-    void left_into(double* z, double t, double tol) const;
+    void left_into(double* z, double t, double tol, double width) const;
 };
 
 // per-run cursor over the merged event stream

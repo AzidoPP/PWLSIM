@@ -711,6 +711,7 @@ const double* input_vector(const PwlEngineHandle& eng) {
 
 struct RunStart {
     const double* x0 = nullptr;
+    bool has_key0 = false;
     pwlsim::ConfigKey key0;
     const int32_t* gv0 = nullptr;
     std::vector<pwlsim::PendingAction> pending0;
@@ -720,6 +721,7 @@ struct RunStart {
 RunStart read_run_start(const PwlEngineHandle& eng, const PwlRunStart& s) {
     RunStart start;
     if (eng.net->n > 0) start.x0 = s.x0;
+    start.has_key0 = s.key0 != nullptr;
     if (s.key0 && s.key0_len > 0) start.key0.vals.assign(s.key0, s.key0 + s.key0_len);
     if (!eng.net->gate_names.empty()) start.gv0 = s.gv0;
     for (int32_t i = 0; i < s.num_pending0; ++i)
@@ -794,7 +796,7 @@ void run_engine(PwlEngineHandle& eng, const PwlRunStart* given, double t0, doubl
     const auto run = pwlsim::run_core(
         net, *eng.cache, eng.triggers, eng.timing, eng.run_opts, input_vector(eng), eng.scales, eng.run_state,
         eng.interval_state, eng.stats, start.x0 ? start.x0 : net.x0_default.data(), t0, t1,
-        start.key0.vals.empty() ? nullptr : &start.key0, jac, rec, start.gv0, nullptr, section, &start.pending0,
+        start.has_key0 ? &start.key0 : nullptr, jac, rec, start.gv0, section, &start.pending0,
         &start.suppress0, nsec);
     copy_out(run.x, out->x);
     copy_out(run.x_start, out->x_start);
@@ -2157,7 +2159,7 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const PwlEngineHandle& eng, const P
     RunStart start = read_run_start(eng, p->start);
     o.has_x0 = start.x0 != nullptr;
     if (o.has_x0) o.x0.assign(start.x0, start.x0 + eng.net->n);
-    o.has_key0 = !start.key0.vals.empty();
+    o.has_key0 = start.has_key0;
     o.key0 = std::move(start.key0);
     o.has_gv0 = start.gv0 != nullptr;
     if (o.has_gv0) o.gv0.assign(start.gv0, start.gv0 + eng.net->gate_names.size());

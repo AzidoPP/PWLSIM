@@ -245,23 +245,29 @@ class GenSpec(object):
             k = max(k, 0)
         return propagate_blocks(self.blocks, self.vecs[k], r - self.knots[k])
 
-    def left(self, t, tol=0.0):
-        """left limit of the closed form at t: the piece before a knot within tol of t.  A periodic law continues
-        periodically before its delay (its left limit at the delay is the value a periodic orbit closes on)"""
+    def left(self, t, tol=0.0, width=0.0):
+        """left limit of the closed form at t: the piece before a knot in [t - width, t + tol] (a knot before t - width
+        belongs to the run that ended at t: its law holds).  A periodic law holds its value before the delay up to a
+        positive delay; one that starts at t = 0 or earlier has no such part and continues periodically (the value a
+        periodic orbit closes on)"""
         K = len(self.knots)
         if K == 0:
             return self.before.copy()
         if not self.periodic:
-            k = int(np.searchsorted(self.knots, t - tol, side='left')) - 1
+            k = int(np.searchsorted(self.knots, t - width, side='left')) - 1
             if k < 0:
                 return self.before.copy()
             return propagate_blocks(self.blocks, self.vecs[k], t - self.knots[k])
+        if self.td > 0.0 and t - width <= self.td:
+            return self.before.copy()
         if self.mode == 'F' or t + tol < self.td:
             return self.anchor(t, tol)
         j, r = self._local(t)
-        if r <= tol:
-            return propagate_blocks(self.blocks, self.vecs[K - 1], self.P - self.knots[K - 1] + r)
         k = int(np.searchsorted(self.knots, r - tol, side='left')) - 1
+        while k + 1 < K and self.knots[k + 1] <= r and self.td + j * self.P + float(self.knots[k + 1]) < t - width:
+            k += 1
+        if k < 0:
+            return propagate_blocks(self.blocks, self.vecs[K - 1], self.P - self.knots[K - 1] + r)
         return propagate_blocks(self.blocks, self.vecs[k], r - self.knots[k])
 
     def value(self, t, tol=0.0):
@@ -1102,10 +1108,10 @@ class SourceGroup(object):
             else:
                 z[off:off + g.dim] = g.anchor(t, tol)
 
-    def left_into(self, z, t, tol):
-        """the generator states of z at their left limits at t (held: 0)"""
+    def left_into(self, z, t, tol, width):
+        """the generator states of z at their left limits at t (GenSpec.left; held: 0)"""
         for k, (off, g) in enumerate(self.entries):
-            z[off:off + g.dim] = 0.0 if k in self.held else g.left(t, tol)
+            z[off:off + g.dim] = 0.0 if k in self.held else g.left(t, tol, width)
 
     def cursor(self, t, tol):
         return _SourceCursor(self, t, tol)

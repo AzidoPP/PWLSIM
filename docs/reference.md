@@ -108,6 +108,21 @@ Python path taken.
   of lam) in place of the pair's own firings; every other event stays listed.  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
   that is not attractive.
+- Start of a run.  A continued run (`key0` given: `final_key` of the run before it, `key_start` of an orbit) starts at an
+  instant like every other.  `key0` is the configuration before the changes scheduled at the start, `gv0` holds the gates
+  after them.  A gate stood where its switch stands in `key0`: one that `gv0` (or the schedule) holds at the other level
+  changes at the start, with or without a scheduled edge.  One that drives no switch stood at the other level where it has
+  an edge; the bits of the discrete layer stand as given.  The gate edges, a source knot, the delayed actions due there and
+  the sampled blocks the edges clock act together, and every trigger and comparator is judged from the left limit to the
+  configuration after them; the start has an event with its changes and the triggers that fired, so the events of a run
+  that is cut add up to those of the uncut run (exceptions: `STATUS.md`, "Runs cut at an instant").  The registers of the
+  start state are those before the writes at the start: `res.x1` of an orbit or of the run before, not `res.x0`, which
+  holds them after the writes.  An orbit is made of such runs: a current limit that the turn-on at t = 0 exceeds fires in
+  every period, and the switch positions before the edges at the origin are part of its discrete state.  A change within
+  1e-12 T of the end of a run belongs to the next one.  A fresh start (no `key0`: the first run of a transient, `period_map(x)`) has no
+  left limit: no trigger is judged across its start, the comparators read their levels, and no event is recorded; pass
+  `key0=res.key_start` to `period_map` for the map of an orbit.  Where a scheduled change at the start needs a jump of
+  the state, the start makes it (`info['start_jumps']`), an instant inside a run refuses it.
 - Comparator bits at a run start: a fresh start reads every comparator from its input; a continued run (`gv0` given)
   keeps its bits except one that its input contradicts at the left limit by more than the guard's event tolerance (a
   gate vector carried over from another state, as an orbit solver's iterate): that bit takes its input's level and the
@@ -115,9 +130,8 @@ Python path taken.
   at a section crossing keeps the crossing's bits.
 - A trigger fires once per crossing.  It is ready again when its function has gone below zero, or stands at zero (within
   its event tolerance) without rising at the start or the end of an interval between events, or where a sliding segment
-  ends.  A function that turns above zero has not come back, and one that stands above 100 x its event tolerance where a
-  run starts waits until it has (a gate edge at the start time that lifts a function over its threshold does not fire its
-  trigger, `STATUS.md`).  `final_suppress` and `info['suppress']` name the fired triggers whose function ends below 200 x
+  ends.  A function that turns above zero has not come back, and one that stands above 100 x its event tolerance before a
+  run starts (at a fresh start: at its first state) waits until it has.  `final_suppress` and `info['suppress']` name the fired triggers whose function ends below 200 x
   its event tolerance.
 - The sensitivity follows a sliding segment to its end, also where another guard or a delayed action ends it.  At an
   end at lam = 0 / 1 the field is continuous and the time of the end has no part in the sensitivity.  Where the
@@ -189,8 +203,9 @@ exist in both backends have equal values (tests/core/test_constants_twins.py).
 | shooting floor | periodic.py `shooting_scales`, periodic.cpp | 1e-3 x the circuit scale of the state's class (V for capacitor voltages and generator states, A for inductor currents, C for charges, the signal scale for block states and registers); inductors also 1e-6 V T / L | Newton / convergence scale of a state whose own running maximum is below it | convergence measure only | tol |
 | TF frequency scaling w_ref | netlist.py `tf_realisation` | largest \|root\| of den (else of num, else 1) | the realisation of Circuit.TF (states xi_k = w_ref^(n-k) x_k of the canonical form) | rounding only | param (fixed choice) |
 | `JUMP_RTOL` (knot is a jump) | waveforms.py `GenSpec._flags` (flag passed to C++) | 1e-13 x largest knot / before value of the generator | a knot equal to the left limit of the previous piece to this size is a pure re-anchor | only whether the event path of a knot runs | tol |
-| instant width | integrate.py / integrate.cpp run_core (source cursor, due edges and pending actions) | the timing tolerance tol_t | a source event, gate / clock edge or pending delayed write due within tol_t of an instant (a gate edge, a pending action, a state event, the run end) is applied at that instant; a knot within tol_t of a run start is an instant of that start (left limit from `GenSpec.left`) | instants of scheduled changes closer than tol_t to other events | tol |
+| instant width | integrate.py / integrate.cpp run_core (source cursor, due edges and pending actions) | the timing tolerance tol_t | a source event, gate / clock edge or pending delayed write due within tol_t of an instant (a gate edge, a pending action, a state event, the run end) is applied at that instant; a knot at a run start (from 1e-12 T before it to tol_t after it) is part of that start (left limit from `GenSpec.left`) | instants of scheduled changes closer than tol_t to other events | tol |
 | clock / schedule simultaneity | netlist.py `interior_edges` / `edges_at`, integrate.cpp `GateTiming` | 1e-12 T | a clock edge within it of a schedule edge (or another clock edge) is the same instant | instants of nearly coincident clock and schedule edges | tol |
+| `BOUNDARY_RTOL` | integrate.py / integrate.cpp run_core; netlist.py `interior_edges` / `gates_at`, integrate.cpp `GateTiming` | 1e-12 T | a gate edge, source knot or delayed action this near the end of a run belongs to the start of the next one | which of two runs applies a change at their common time | tol |
 | commensurability `COMMENSURATE_RTOL`, `COMMENSURATE_QMAX` | waveforms.py `rational_approx`, `orbit_plan` | 1e-12 relative, q <= 1e4 | a source or clock period ratio P / T counts as p / q (orbit nper = lcm(p)); none: QuasiPeriodicError | whether a steady state is solved or refused; the orbit length | tol / param |
 | snap defaults | waveforms.py `orbit_plan` | rtol 1e-3, q_max 1e4 (snap=True) | how far a source period may move to the nearest commensurate one when the caller asks for snapping (never a clock) | the snapped frequency (info['snapped_sources']) | param |
 | `SOURCE_JUMP_REPORT_RTOL` | integrate.py / integrate.cpp | 1e-12 of the constraint's rounding scale | a constraint residual at an input jump (source step, register write) above it is reported in info['source_jumps'] (the projection always runs) | a report only | diag |

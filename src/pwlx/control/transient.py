@@ -20,7 +20,7 @@ def transient_steps(sim, intervals, *, start=None, nsamp=64):
                      pending0=start.final_pending, suppress0=start.final_suppress)
     else:
         t = start.t0
-        state = dict(x0=start.x0, key0=start.key0, gv0=start.info["gv0"],
+        state = dict(x0=start.x0, key0=start.key_start, gv0=start.info["gv0"],
                      pending0=start.info["pending"], suppress0=start.info["suppress"])
     spans = [(float(stop), dict(changes)) for stop, changes in intervals]
     previous, stepped = t, set()

@@ -753,10 +753,14 @@ class TriggerRegistry:
         return self.items
 
 def gates_at(T, initial, edges, t, clocks=()):
+    """the gate vector at t+: the edges at t (within 1e-12 T, as edges_at) have acted"""
+    eps = 1e-12 * T
     ph = t - math.floor(t / T) * T
+    if ph >= T - eps:
+        ph = 0.0
     gv = initial.copy()
     for (te, gi, v) in edges:
-        if te <= ph:
+        if te <= ph + eps:
             gv[gi] = v
         else:
             break
@@ -784,7 +788,7 @@ def edges_at(T, initial, edges, tm, clocks=()):
 
 def interior_edges(T, initial, edges, t0, t1, clocks=()):
     """grouped gate edges strictly inside (t0, t1): [(t, [(gate, value), ...]), ...]; clock edges join the group
-    of a schedule edge within 1e-12 T"""
+    of a schedule edge within 1e-12 T.  An edge within 1e-12 T of t0 or t1 is at that end (edges_at), not inside"""
     out = _schedule_edges(T, initial, edges, t0, t1)
     if not clocks:
         return out
@@ -822,14 +826,15 @@ def _schedule_edges(T, initial, edges, t0, t1):
         else:
             groups.append((te, [(gi, v)]))
     out = []
+    eps = 1e-12 * T
     k = math.floor(t0 / T)
     while k * T < t1:
         base = k * T
-        if zero and t0 < base < t1:
+        if zero and t0 + eps < base < t1 - eps:
             out.append((base, zero))
         for te, lst in groups:
             ta = base + te
-            if t0 < ta < t1:
+            if t0 + eps < ta < t1 - eps:
                 out.append((ta, lst))
         k += 1
     return out

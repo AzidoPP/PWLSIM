@@ -1547,7 +1547,7 @@ class CppEngine:
         pending = sim._pend_list(pending0) if pending0 else []
         suppressed = sorted({int(guard[1]) for guard in sim._supp_ids(suppress0) or ()})
         arrays = [None if x0 is None else np.ascontiguousarray(x0, dtype=np.float64),
-                  None if key0 is None else ints(key0),
+                  None if key0 is None else ints(key0 if len(key0) else [0]),        # an empty key is given, not absent
                   None if gv0 is None else np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32),
                   np.array([offset + float(p[0]) for p in pending]), ints([p[1] for p in pending]),
                   ints([p[2] for p in pending]), ints(suppressed)]

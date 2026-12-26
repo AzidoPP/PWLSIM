@@ -168,7 +168,7 @@ class RecorderSink {
 public:
     virtual ~RecorderSink() = default;
     virtual void on_begin(double t0, double t1, const double* z0, const ConfigKey& key0,
-                          const int32_t* gv0, const ConfigKey* key_prev) = 0;
+                          const int32_t* gv0) = 0;
     virtual bool needs_step_grid(int32_t K, double t_a, double t_b) const = 0;
     // an interval [t_a, t_b] stepped on d (base: the configuration's base propagator, d itself or the parent of a
     // coarse grid); continued: the same flow continues the previous interval on a coarser grid (one piece)
@@ -198,6 +198,8 @@ struct RunOutput {
     std::vector<double> x;
     ConfigKey key;
     ConfigKey key_start;
+    ConfigKey key0;              // the configuration before the changes at t0 this run was given (has_key0)
+    bool has_key0 = false;
     std::vector<int32_t> gv;
     Matrix Jz; // N x jcols (empty if jac == false)
     bool has_jac = false;
@@ -222,6 +224,9 @@ struct RunOutput {
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
 };
 
+// key0: the configuration before the changes scheduled at t0 (the left limit; gv0 holds the gates after them): the start
+// of such a run is an instant like every other.  Without it the run starts afresh, and a section run starts at a located
+// crossing (python: integrate.run_core)
 RunOutput run_core(
     const CompiledNet& net,
     ConfigurationCache& cache,
@@ -240,7 +245,6 @@ RunOutput run_core(
     bool jac = false,
     RecorderSink* rec = nullptr,
     const int32_t* gv0_or_null = nullptr,
-    const ConfigKey* key_prev_or_null = nullptr,
     int32_t section = -1,
     const std::vector<PendingAction>* pending0_or_null = nullptr,
     const std::vector<EventId>* suppress0_or_null = nullptr,

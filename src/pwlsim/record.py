@@ -784,7 +784,7 @@ class _Rec(object):
         self.storage_rows = {}
         self.balanced = {}
 
-    def begin(self, context, t0, t1, z, key, gv, key_prev):
+    def begin(self, context, t0, t1, z, key, gv):
         self.pieces.circuit = context.circuit
         self.t0, self.t1 = t0, t1
         self.z0 = z.copy()
@@ -803,9 +803,6 @@ class _Rec(object):
                 current = float(context.lookup(key).Ydi[di] @ z)
                 if current < 0.0:
                     self.irr.setdefault(di, [t0, 0.0, 0.0])
-        if key_prev is not None and tuple(key_prev) != tuple(key):
-            a_old = context.lookup(tuple(key_prev))
-            self.event(context, t0, 'gate', a_old, tuple(key_prev), key, z, None, gv, [])
 
     def end(self, context, t, z, key):
         self.pieces.seal(*context.audit_settings())

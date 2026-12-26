@@ -7,7 +7,8 @@ Examples: `examples/guide_runs.py`, `examples/guide_performance.py`. Conventions
 `sim.transient(t_end, x0=None, t0=0.0, ...)`: `x0` a vector in `sim.state_names` order or `{state name: value}` (others take element initial
 conditions). `nsamp` is samples **per period `T`** (`nsamp (t_end - t0) / T` samples at `t0 + k T / nsamp`; the end is not a sample).
 `record=False` returns the raw run dict (`'lazy'` is accepted for `True`). `gv0`: gate vector at `t0+`, used as given (scheduled edges at
-exactly `t0` not applied on top); `pending0`: `[(t_rel, gate, value), ...]` relative to `t0`; `suppress0`: triggers that fired just before
+exactly `t0` not applied on top); `key0`: the configuration before those edges (with it the triggers are judged across the start, without it the
+run starts afresh: `reference.md`, "Start of a run"); `pending0`: `[(t_rel, gate, value), ...]` relative to `t0`; `suppress0`: triggers that fired just before
 `t0`. Ideal constraints can force a jump of a capacitor voltage or inductor current at the start or at a source step:
 `res.info['start_jumps']`, `['start_jump_energy']`, `['source_jumps']` [J]. Assignable `Simulator` settings are listed under Interface; ranges:
 `reference.md`.
@@ -47,7 +48,8 @@ one orbit. Warm start from a neighbour: `x0=res.x0, key0=res.key_start`, usually
 
 ### What the orbit means
 
-`res.x0` is the state at the period start, `res.x1` at `T`, `res.key_start` the configuration for `key0`, `res.span` is `nper T`; every
+`res.x0` is the state at the period start (registers after the writes there), `res.x1` at `T` (registers before them: the start state for
+continuing the orbit or for `period_map`), `res.key_start` the configuration for `key0`, `res.span` is `nper T`; every
 quantity of [results.md](results.md) refers to this orbit. Non-obvious `res.info` keys: `floquet` (`dict(mu_max, stability, mu_top, bound, held[, sides, probe])`,
 `stability` `'stable'`, `'neutral'`, `'unstable'`, `'grazing'`); `nper`, `attractor` (period-k: `dict(kind='period-k', periods, base_nper,
 left)`); `pending`, `gv0`, `suppress`, `origin_state` (discrete state for warm starts); `conserved*` (quantities held at their declared
@@ -168,7 +170,7 @@ Methods:
 | `add_trigger(name, expr, gate, value, direction=1, delay=0.0, const=0.0)` | `direction` `+1`, `-1`, `0`; returns the trigger; clears caches; `InputError` for an unknown gate or one written by the discrete layer |
 | `set_timing(T, gates=None)` | another period and schedule, keeping configuration data |
 | `set_symmetry(pairs=(), nodes=(), negate=(), keep=(), check=True)`, `clear_symmetry()` | declare `x(T/2) = S x(0)`; returns the symmetry data dict; `PWLError` for an undetermined image |
-| `period_map(x0, key0=None, jac=True)` | `(x(T), exact monodromy dx(T)/dx(0) (None with jac=False), raw run dict of replay())` |
+| `period_map(x0, key0=None, jac=True)` | `key0=res.key_start` for the map of an orbit (without it a fresh start). `(x(T), exact monodromy dx(T)/dx(0) (None with jac=False), raw run dict of replay())` |
 | `set_extras(profile=None, **switches)`, `extras()` | profile `'full'` or `'search'`; switches `exact_peaks`, `refine_moments`, `refine_samples`; `extras()` returns `{switch: bool}` |
 | `backend_stats()` | `{'cpp': n, 'python': n, 'fallback': {reason: n}}` |
 | `cache_stats()`, `configuration_count()`, `clear_cache()` | residency and counters of the configuration cache (fields count differently on the two backends); number of configurations; release all configuration data (results stay valid) |

@@ -142,19 +142,24 @@ void SourceGenerator::anchor(double t, double tol, double* w) const {
     propagate(vecs.data() + static_cast<size_t>(k) * dim, r - knots[k], w);
 }
 
-void SourceGenerator::left(double t, double tol, double* w) const {
+void SourceGenerator::left(double t, double tol, double width, double* w) const {
     const int32_t K = static_cast<int32_t>(knots.size());
     if (K == 0 || held) {
         for (int32_t i = 0; i < dim; ++i) w[i] = held ? 0.0 : before[i];
         return;
     }
     if (!periodic()) {
-        const int32_t k = static_cast<int32_t>(std::lower_bound(knots.begin(), knots.end(), t - tol) - knots.begin()) - 1;
+        const int32_t k = static_cast<int32_t>(std::lower_bound(knots.begin(), knots.end(), t - width) - knots.begin()) - 1;
         if (k < 0) {
             for (int32_t i = 0; i < dim; ++i) w[i] = before[i];
             return;
         }
         propagate(vecs.data() + static_cast<size_t>(k) * dim, t - knots[k], w);
+        return;
+    }
+    if (td > 0.0 && t - width <= td) {
+        // before a positive delay the law holds its value (python: GenSpec.left)
+        for (int32_t i = 0; i < dim; ++i) w[i] = before[i];
         return;
     }
     if (mode == 2 || t + tol < td) {
@@ -164,11 +169,12 @@ void SourceGenerator::left(double t, double tol, double* w) const {
     int64_t j = 0;
     double r = 0.0;
     local(t, j, r);
-    if (r <= tol) {
+    int32_t k = static_cast<int32_t>(std::lower_bound(knots.begin(), knots.end(), r - tol) - knots.begin()) - 1;
+    while (k + 1 < K && knots[k + 1] <= r && td + static_cast<double>(j) * P + knots[k + 1] < t - width) ++k;
+    if (k < 0) {
         propagate(vecs.data() + static_cast<size_t>(K - 1) * dim, P - knots[K - 1] + r, w);
         return;
     }
-    const int32_t k = static_cast<int32_t>(std::lower_bound(knots.begin(), knots.end(), r - tol) - knots.begin()) - 1;
     propagate(vecs.data() + static_cast<size_t>(k) * dim, r - knots[k], w);
 }
 
@@ -211,8 +217,8 @@ void SourceSet::anchor_into(double* z, double t, double tol) const {
     for (const auto& g : gens) g.anchor(t, tol, z + g.offset);
 }
 
-void SourceSet::left_into(double* z, double t, double tol) const {
-    for (const auto& g : gens) g.left(t, tol, z + g.offset);
+void SourceSet::left_into(double* z, double t, double tol, double width) const {
+    for (const auto& g : gens) g.left(t, tol, width, z + g.offset);
 }
 
 void SourceCursor::start(const SourceSet& s, double t0, double tol_t) {

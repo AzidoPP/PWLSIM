@@ -72,12 +72,9 @@ def _first_round_bits(sim, disc):
 
 
 def start_bits(orbit):
-    """bits at the right limit of t0, after the instant at t0 (the comparators judged and the logic settled there);
-    info['gv0'] holds the bits a run starts from, before that instant"""
-    sim = orbit.sim
-    if discrete_layer(sim) is not None:
-        return np.array(orbit.gv0, int).ravel()
-    return np.array([orbit.info["gv0"][g] for g in sim.net.gate_names], int)
+    """bits at the right limit of t0, after the instant at t0 (the triggers and comparators judged and the logic settled
+    there); info['gv0'] holds the bits a run starts from, before that instant"""
+    return np.array(orbit.gv0, int).ravel()
 
 
 def bit_trace(orbit):
@@ -100,8 +97,7 @@ def bit_trace(orbit):
         for i, _, new in changes[j]:
             gv[i] = new
         trace[j] = (before, gv.copy())
-    # The period boundary leads from the bits at the end of the period to the start bits (the instant at t0 is
-    # applied before the record begins).
+    # The period boundary leads from the bits at the end of the period to the start bits (those after the instant at t0).
     trace[0] = (gv.copy(), start.copy())
     return trace
 

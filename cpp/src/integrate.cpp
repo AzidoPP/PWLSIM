@@ -27,6 +27,8 @@ namespace pwlsim {
 // (diag) a constraint residual above this relative size at a source step is reported as a source jump
 // (python: integrate.SOURCE_JUMP_REPORT_RTOL)
 static constexpr double SOURCE_JUMP_REPORT_RTOL = 1e-12;
+// of the period: a scheduled change this near the end of a run belongs to the next run (python: BOUNDARY_RTOL)
+static constexpr double BOUNDARY_RTOL = 1e-12;
 
 namespace {
 
@@ -1670,6 +1672,16 @@ static std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, c
     return std::nullopt;
 }
 
+// a matrix with one more column
+static void append_column(Matrix& J, const std::vector<double>& column) {
+    Matrix Je(J.rows, J.cols + 1, 0.0);
+    for (int32_t i = 0; i < J.rows; ++i) {
+        std::memcpy(Je.row(i), J.row(i), static_cast<size_t>(J.cols) * sizeof(double));
+        Je(i, J.cols) = column[i];
+    }
+    J = std::move(Je);
+}
+
 // the settlement of the logic network after the trigger writes of a round (python: the 'logic' callable of
 // integrate.settle_sensed_gates): the blocks clocked at the instant are collected in 'clocked'
 struct LogicHook {
@@ -1915,7 +1927,8 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         visited.insert(key);
         rounds.push_back({key, {}});
         auto after = cache.lookup(key);
-        std::vector<int32_t> gv_before = gv_left ? *gv_left : gv;
+        const std::vector<int32_t> gv_of_key = gv;   // the gates the configuration stands for
+        const std::vector<int32_t> gv_before = gv_left ? *gv_left : gv;
         gv_left = nullptr;
         const int32_t nev_a = after->Cev.rows;
         std::vector<double> values(nev_a), Sa(nev_a), fla, tola;
@@ -1961,7 +1974,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         armed = std::move(following);
         left = std::move(below_a);
         on_zero.assign(left.size(), 0);
-        if (gv == gv_before) break;
+        if (gv == gv_of_key) break;
         key = resolve_configuration(net, cache, policy, time_tol, viq, z,
                                     make_scheduled_key(net, key, gv.data()));
     }
@@ -2301,10 +2314,13 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
 std::vector<int32_t> GateTiming::gates_at(double t) const {
     if (initial.empty()) return {};
     if (period <= 0.0) return initial;
+    // the edges at t (within 1e-12 period, as edges_at) have acted (python: netlist.gates_at)
+    const double eps = 1e-12 * period;
     double ph = t - std::floor(t / period) * period;
+    if (ph >= period - eps) ph = 0.0;
     std::vector<int32_t> gv = initial;
     for (const auto& e : edges) {
-        if (e.t <= ph) gv[e.gate] = e.value;
+        if (e.t <= ph + eps) gv[e.gate] = e.value;
         else break;
     }
     for (const auto& c : clocks) gv[c.bit] = clock_level(c, t, 1e-12 * period);
@@ -2359,15 +2375,17 @@ std::vector<GateEdge> GateTiming::edges_inside(double t0, double t1) const {
         }
     }
     std::vector<GateEdge> out;
+    // an edge within 1e-12 period of t0 or t1 is at that end (edges_at), not inside (python: netlist.interior_edges)
+    const double eps = 1e-12 * period;
     double k = std::floor(t0 / period);
     while (k * period < t1) {
         double base = k * period;
-        if (!zero.empty() && t0 < base && base < t1) {
+        if (!zero.empty() && t0 + eps < base && base < t1 - eps) {
             out.push_back(GateEdge{base, zero});
         }
         for (const auto& g : groups) {
             double ta = base + g.t;
-            if (t0 < ta && ta < t1) {
+            if (t0 + eps < ta && ta < t1 - eps) {
                 out.push_back(GateEdge{ta, g.updates});
             }
         }
@@ -2375,7 +2393,6 @@ std::vector<GateEdge> GateTiming::edges_inside(double t0, double t1) const {
     }
     if (clocks.empty()) return out;
     // clock edges join the group of a schedule edge within 1e-12 period (python: netlist.interior_edges)
-    const double eps = 1e-12 * period;
     std::vector<RawEdge> ce;
     for (const auto& c : clocks) clock_edges(c, t0, t1, eps, false, ce);
     std::stable_sort(ce.begin(), ce.end(), [](const RawEdge& a, const RawEdge& b) { return a.t < b.t; });
@@ -2926,6 +2943,69 @@ struct SlidingWatch {
     }
 };
 
+// the instant a continued run starts at (key0 given): the left limit -- key, gv, a (its configuration, looked up when it is
+// needed), z (the given state, generator states at their left limits where t0 is a source knot) -- and the changes
+// scheduled there: bits (the gates differ after the edges and the delayed actions due at t0), clocked (the sampled blocks
+// these edges clock), jump (z jumps: a source event or a register write), steps (the effective writes, one per time
+// gradient), gradient (that of the only step; zeros where everything is at the fixed time t0) and timed (it is not
+// zero).  z_given, Jz_given: the given state with the generators as the run before it left them, and its sensitivity.
+// python: integrate.StartInstant
+struct StartInstant {
+    ConfigKey key;
+    std::vector<int32_t> gv;
+    std::shared_ptr<const Alg> a;
+    std::vector<double> z, z_given;
+    Matrix Jz_given;
+    bool bits = false, jump = false, timed = false, has_gradient = false;
+    std::vector<int32_t> clocked;
+    std::vector<TransitionStep> steps;
+    std::vector<double> gradient;
+
+    const std::shared_ptr<const Alg>& configuration(ConfigurationCache& cache) {
+        if (!a) a = cache.lookup(key);
+        return a;
+    }
+    bool changed() const { return bits || jump; }
+};
+
+// the events of the start of a run, held until its recorder has the state the run starts from (python:
+// integrate.EventBuffer)
+class OpeningEvents : public RecorderSink {
+public:
+    void on_begin(double, double, const double*, const ConfigKey&, const int32_t*) override {}
+    bool needs_step_grid(int32_t, double, double) const override { return false; }
+    void on_piece(const std::shared_ptr<const Alg>&, const std::shared_ptr<const Dyn>&, const std::shared_ptr<const Dyn>&,
+                  bool, double, double, const double*, const double*, const double*, int32_t, const std::vector<int32_t>&,
+                  PairState&&, const PairState&) override {}
+    void on_event(double t, bool is_gate, const std::shared_ptr<const Alg>& a_old, const ConfigKey& key_old,
+                  const ConfigKey& key_new, const double* z, const int32_t* gv_old, const int32_t* gv_new,
+                  const std::vector<std::pair<int32_t, int32_t>>& triggered) override {
+        items_.push_back({t, is_gate, a_old, key_old, key_new, std::vector<double>(z, z + N_),
+                          std::vector<int32_t>(gv_old, gv_old + ngates_), std::vector<int32_t>(gv_new, gv_new + ngates_),
+                          triggered});
+    }
+    void on_end(double, const double*, const ConfigKey&) override {}
+    void replay(RecorderSink& rec) const {
+        for (const auto& e : items_)
+            rec.on_event(e.t, e.is_gate, e.a_old, e.key_old, e.key_new, e.z.data(), e.gv_old.data(), e.gv_new.data(),
+                         e.triggered);
+    }
+    OpeningEvents(int32_t ngates, int32_t N) : ngates_(ngates), N_(N) {}
+
+private:
+    struct Item {
+        double t;
+        bool is_gate;
+        std::shared_ptr<const Alg> a_old;
+        ConfigKey key_old, key_new;
+        std::vector<double> z;
+        std::vector<int32_t> gv_old, gv_new;
+        std::vector<std::pair<int32_t, int32_t>> triggered;
+    };
+    int32_t ngates_, N_;
+    std::vector<Item> items_;
+};
+
 } // namespace
 
 // ============================================================================
@@ -2949,7 +3029,6 @@ RunOutput run_core(
     bool jac,
     RecorderSink* rec,
     const int32_t* gv0_or_null,
-    const ConfigKey* key_prev_or_null,
     int32_t section,
     const std::vector<PendingAction>* pending0_or_null,
     const std::vector<EventId>* suppress0_or_null,
@@ -2960,6 +3039,7 @@ RunOutput run_core(
     const int32_t N = net.N;
     const int32_t ngates = static_cast<int32_t>(net.gate_names.size());
     const auto& bl = BlasLapack::instance();
+    const bool continued = key0_or_null && section < 0;
 
     std::vector<double> z(N, 0.0);
     if (n > 0) std::memcpy(z.data(), x0, static_cast<size_t>(n) * sizeof(double));
@@ -3084,14 +3164,22 @@ RunOutput run_core(
             suppress.insert(fid);
         }
     }
-    // a continued run (gv0 given) that starts at a source knot: the knot's jump is an instant of this run (the
+    // the state with the generators at their left limits at t0 where they differ (t0 is a source knot that the run before
+    // left to this one), else empty
+    // (python: integrate.left_sources)
+    auto left_sources = [&]() {
+        std::vector<double> zl;
+        if (srcs && srcs->any_active()) {
+            zl = z;
+            srcs->left_into(zl.data(), t0, timing.tolerance, BOUNDARY_RTOL * timing.period);
+            if (zl == z) zl.clear();
+        }
+        return zl;
+    };
+    // a start from given gates (gv0) at a source knot: the knot's jump is an instant of this run (the
     // previous run ended at its left limit), its trigger crossings are judged from the generators' left limits
     std::vector<double> z_left0;
-    if (gv0_or_null && srcs && srcs->any_active()) {
-        std::vector<double> zl = z;
-        srcs->left_into(zl.data(), t0, timing.tolerance);
-        if (zl != z) z_left0 = std::move(zl);
-    }
+    if (gv0_or_null && !continued) z_left0 = left_sources();
     // the discrete layer at t0: the scheduled edges at t0 act at the start of the run (start-inclusive: x0 holds
     // the registers at t0-).  A fresh start builds the left limit at t0 first: the combinational outputs of the bits
     // before the edges, the comparator levels at x0 in the configuration of those bits, the outputs again; the edges
@@ -3103,39 +3191,137 @@ RunOutput run_core(
     const LogicHook* hook_ptr = disc ? &hook : nullptr;
     std::vector<double> zero_grad(jac ? static_cast<size_t>(n + np0) : 0, 0.0);
     const std::vector<double>* zero_grad_ptr = jac ? &zero_grad : nullptr;
-    if (disc) {
-        if (gv0_or_null && !disc->comparators.empty() && section < 0) {
-            // a continued run: a comparator bit its input contradicts at the left limit by more than the guard's event
-            // tolerance (a gate vector carried over from another state, as an orbit solver's iterate) takes the level
-            // of its input, and the logic network settles on it, as at a fresh start (python: integrate.run_core)
-            const double* zc = z_left0.empty() ? z.data() : z_left0.data();
-            auto ac = cache.lookup(key);
-            const int32_t nr = ac->Cev.rows;
-            std::vector<double> S(nr), fl(nr), tolc(nr);
-            for (int32_t i = 0; i < nr; ++i) {
-                S[i] = abs_dot_n(N, ac->Cabs.row(i), zc);
-                fl[i] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[ac->ev_sk[i]] : 0.0;
-            }
-            if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tolc.data());
-            std::vector<double> margin(triggers.size(), 0.0);
-            for (size_t i = 0; i < ac->ev_id.size(); ++i) {
-                const EventId& e = ac->ev_id[i];
-                if (e.kind == EV_TRIG && e.el >= 0 && static_cast<size_t>(e.el) < margin.size()) margin[e.el] = tolc[i];
-            }
-            // a delayed comparator whose write is pending has taken its crossing already and changes at the write's time
-            for (size_t i = 0; i < triggers.size(); ++i)
-                for (const auto& p : pending)
-                    if (triggers[i].delay > 0.0 && p.gate == triggers[i].gate && p.value == triggers[i].value)
-                        margin[i] = INF;
-            std::vector<int32_t> prevc = gv;
-            if (disc->comparator_levels(triggers, *ac, zc, gv, &margin)) {
-                disc->settle(t0, prevc, gv, pending, dlog, zero_grad_ptr, clocked, withdrawn);
-                key = make_scheduled_key(net, key, gv.data());
-            }
+    // the comparator bits of a gate vector given with a start state, at the left limit zc of the start: a bit its input
+    // contradicts by more than the guard's event tolerance (a gate vector carried over from another state, as an orbit
+    // solver's iterate) takes the level of its input, and the logic network settles on it, as at a fresh start; key_
+    // follows the bits (python: integrate.correct_comparators)
+    auto correct_comparators = [&](ConfigKey& key_, const double* zc, std::vector<int32_t>& gv_) {
+        auto ac = cache.lookup(key_);
+        const int32_t nr = ac->Cev.rows;
+        std::vector<double> S(nr), fl(nr), tolc(nr);
+        for (int32_t i = 0; i < nr; ++i) {
+            S[i] = abs_dot_n(N, ac->Cabs.row(i), zc);
+            fl[i] = scales.has_viq ? CIRCUIT_SCALE_FLOOR * scales.viq[ac->ev_sk[i]] : 0.0;
         }
+        if (nr > 0) compute_event_tolerance(nr, S.data(), fl.data(), nullptr, tolc.data());
+        std::vector<double> margin(triggers.size(), 0.0);
+        for (size_t i = 0; i < ac->ev_id.size(); ++i) {
+            const EventId& e = ac->ev_id[i];
+            if (e.kind == EV_TRIG && e.el >= 0 && static_cast<size_t>(e.el) < margin.size()) margin[e.el] = tolc[i];
+        }
+        // a delayed comparator whose write is pending has taken its crossing already and changes at the write's time
+        for (size_t i = 0; i < triggers.size(); ++i)
+            for (const auto& p : pending)
+                if (triggers[i].delay > 0.0 && p.gate == triggers[i].gate && p.value == triggers[i].value)
+                    margin[i] = INF;
+        const std::vector<int32_t> prevc = gv_;
+        if (disc->comparator_levels(triggers, *ac, zc, gv_, &margin)) {
+            disc->settle(t0, prevc, gv_, pending, dlog, zero_grad_ptr, clocked, withdrawn);
+            key_ = make_scheduled_key(net, key_, gv_.data());
+        }
+    };
+    // the bits before the edges at t0 of a start without given gates (prev: gv with those edges undone): the combinational
+    // outputs, the comparator levels at z in the configuration of those bits, the outputs again; gv takes the levels and
+    // the outputs of that left limit (python: integrate.left_limit_bits)
+    auto left_limit_bits = [&](std::vector<int32_t>& prev) {
+        disc->fresh_start(prev);
+        if (disc->comparator_levels(triggers, *cache.lookup(make_scheduled_key(net, key, prev.data())), z.data(), prev))
+            disc->fresh_start(prev);
+        for (int32_t b : disc->comparators) gv[b] = prev[b];
+        for (const auto& nd : disc->nodes) for (int32_t o : nd.outs) gv[o] = prev[o];
+    };
+    std::optional<StartInstant> start;
+    const std::vector<double>* start_grad = zero_grad_ptr;
+    if (continued) {
+        if (disc && !gv0_or_null) {
+            std::vector<int32_t> prev = gv;
+            for (const auto& [gi_, v_] : timing.edges_at(t0)) prev[gi_] = 1 - v_;
+            left_limit_bits(prev);
+        }
+        // the left limit: a gate stood where its switch stands in key0, whatever the schedule says (a trigger may have
+        // switched it before): one that the given gates hold at the other level changes at t0, with or without a scheduled
+        // edge.  A gate that drives no switch stood at the other level where it has an edge.  The bits of the discrete layer
+        // stand as given, the comparators where their inputs are at this limit; where these bits move a switch away from
+        // key0 its diodes are resolved for them
+        start.emplace();
+        auto& st = *start;
+        st.z_given = z;
+        st.z = left_sources();
+        const bool source = !st.z.empty();
+        if (!source) st.z = z;
+        if (disc) st.Jz_given = Jz;
+        const auto edges0 = timing.edges_at(t0);
+        st.gv = gv;
+        std::vector<uint8_t> at_start(static_cast<size_t>(ngates), 0), given(static_cast<size_t>(ngates), 0);
+        if (disc) {
+            for (const auto& c : disc->clocks) given[c.bit] = 1;
+            for (const auto& nd : disc->nodes) for (int32_t o : nd.outs) given[o] = 1;
+            for (int32_t b : disc->comparators) given[b] = 1;
+        }
+        for (const auto& [gi_, v_] : edges0) {
+            st.gv[gi_] = 1 - v_;
+            at_start[gi_] = 1;
+            given[gi_] = 0;
+        }
+        for (int32_t j = net.nsw - 1; j >= 0; --j)               // of several switches of a gate the first one counts
+            if (!given[net.sw_gate[j]]) st.gv[net.sw_gate[j]] = (*key0_or_null)[j];
+        for (int32_t i = 0; i < ngates; ++i)
+            if (st.gv[i] != gv[i]) at_start[i] = 1;
+        // the configuration with the switches at the gates of the left limit: key_ where they stand there, otherwise its
+        // diodes and modes are resolved for them
+        auto standing = [&](const ConfigKey& key_) {
+            ConfigKey forced = make_scheduled_key(net, key_, st.gv.data());
+            if (forced == key_) return forced;
+            interval_state.resolution.allow_jump = true;
+            struct RestoreJ {
+                bool& f;
+                ~RestoreJ() { f = false; }
+            } rj{interval_state.resolution.allow_jump};
+            return resolve_configuration(net, cache, interval_state.resolution, timing.tolerance, viq_, st.z.data(), forced);
+        };
+        st.key = standing(*key0_or_null);
+        if (disc && !disc->comparators.empty()) {
+            ConfigKey corrected = st.key;
+            correct_comparators(corrected, st.z.data(), st.gv);
+            st.key = standing(st.key);
+        }
+        std::vector<int32_t> after = st.gv;
+        std::vector<WriteItem> writes;
+        for (int32_t i = 0; i < ngates; ++i)
+            if (at_start[i]) {
+                after[i] = gv[i];
+                writes.push_back(WriteItem{i, gv[i], jac, zero_grad});
+            }
+        while (!pending.empty() && pending.front().t <= t0 + timing.tolerance) {
+            PendingAction pa = std::move(pending.front());
+            pending.erase(pending.begin());
+            after[pa.gate] = pa.value;
+            writes.push_back(WriteItem{pa.gate, pa.value, pa.has_dtdx, pa.dtdx});
+        }
+        gv = std::move(after);
+        st.bits = gv != st.gv;
+        if (st.bits) st.steps = write_steps_from_items(effective_writes(writes, st.gv));
+        if (!st.steps.empty()) start_grad = st.steps.size() == 1 && st.steps[0].has_grad ? &st.steps[0].grad : nullptr;
+        if (jac && start_grad)
+            for (double g : *start_grad) if (g != 0.0) st.timed = true;
+        if (disc && st.bits) disc->clocked_blocks(st.gv, gv, st.clocked);
+        st.jump = source || !st.clocked.empty();
+        if (disc && !st.jump) disc->settle(t0, st.gv, gv, pending, dlog, start_grad, clocked, withdrawn);
+        key = make_scheduled_key(net, st.key, gv.data());
+        if (st.timed) {
+            // the field before an action due at t0, carried through the projections of the start (the reset-map
+            // saltation of input_jump)
+            std::vector<double> f(N, 0.0);
+            if (n > 0) bl.gemv(false, n, N, 1.0, st.configuration(cache)->M_top.ptr(), z.data(), 0.0, f.data());
+            append_column(Jz, f);
+            if (disc) st.Jz_given = Jz;
+        }
+    } else if (disc) {
+        if (gv0_or_null && !disc->comparators.empty() && section < 0)
+            correct_comparators(key, z_left0.empty() ? z.data() : z_left0.data(), gv);
         if (gv0_or_null && !z_left0.empty()) {
-            // a continued run at a source knot: the comparators take the knot's jump and the logic network settles
-            // before the edges at t0 act (inside a run an instant applies its source events before its gate edges)
+            // given gates at a source knot: the comparators take the knot's jump and the logic network settles
+            // before the edges at t0 act
             key = std::get<0>(settle_sensed_gates(net, cache, interval_state.resolution, timing.tolerance, scales,
                                                   cache.lookup(key), key, gv, z.data(), t0, triggers, pending, dlog,
                                                   nullptr, zero_grad_ptr, z_left0.data(), hook_ptr));
@@ -3143,15 +3329,7 @@ RunOutput run_core(
         }
         std::vector<int32_t> prev = gv;
         for (const auto& [gi_, v_] : timing.edges_at(t0)) prev[gi_] = 1 - v_;
-        if (!gv0_or_null) {
-            disc->fresh_start(prev);
-            if (disc->comparator_levels(triggers, *cache.lookup(make_scheduled_key(net, key, prev.data())), z.data(),
-                                        prev)) {
-                disc->fresh_start(prev);
-            }
-            for (int32_t b : disc->comparators) gv[b] = prev[b];
-            for (const auto& nd : disc->nodes) for (int32_t o : nd.outs) gv[o] = prev[o];
-        }
+        if (!gv0_or_null) left_limit_bits(prev);
         disc->settle(t0, prev, gv, pending, dlog, zero_grad_ptr, clocked, withdrawn);
         key = make_scheduled_key(net, key, gv.data());
     }
@@ -3164,6 +3342,41 @@ RunOutput run_core(
     std::vector<double> z_start = z;
     run_state.increments.assign(N, 0.0);
     run_state.track_increments = true;
+    run_state.jacobian_bad = false;
+    run_state.jacobian_nonsmooth = false;
+
+    // (diag) the energy of the constraints of a_ that a jump of the inputs violates (python: report_source_jump)
+    auto report_source_jump = [&](double t_, const Alg& a_) {
+        bool big = false;
+        double e_j = 0.0;
+        for (int32_t i = 0; i < a_.cons.x.rows; ++i) {
+            const double* cx = a_.cons.x.row(i);
+            const double* cu = a_.cons.u.row(i);
+            const double v = dot_n(n, cx, z.data()) + dot_n(m, cu, z.data() + n);
+            double sc = 0.0;
+            for (int32_t j = 0; j < n; ++j) sc += std::abs(cx[j]) * std::abs(z[j]);
+            for (int32_t j = 0; j < m; ++j) sc += std::abs(cu[j]) * std::abs(z[n + j]);
+            if (std::abs(v) > SOURCE_JUMP_REPORT_RTOL * (sc + 1e-300)) big = true;
+            e_j += 0.5 * v * v;
+        }
+        if (big) run_state.source_jumps.emplace_back(t_, e_j);
+    };
+
+    // the last column of Jz_, the field before a timed jump carried through its projections, minus the field after it in
+    // configuration a_, times the time gradient g
+    auto close_saltation = [&](Matrix& Jz_, const Alg& a_, const std::vector<double>& g) {
+        std::vector<double> f_new(N, 0.0);
+        if (n > 0) bl.gemv(false, n, N, 1.0, a_.M_top.ptr(), z.data(), 0.0, f_new.data());
+        const int32_t cols = Jz_.cols - 1;
+        Matrix Jn(Jz_.rows, cols, 0.0);
+        for (int32_t i = 0; i < Jz_.rows; ++i) {
+            const double w = Jz_(i, cols) - f_new[i];
+            const double* jr = Jz_.row(i);
+            double* nr = Jn.row(i);
+            for (int32_t c = 0; c < cols; ++c) nr[c] = jr[c] + w * g[c];
+        }
+        Jz_ = std::move(Jn);
+    };
 
     // a jump of the input part of z at a fixed instant (a source step, a register write), z_left the state before
     // it: project the constraints of configuration a_, re-resolve as an impulsive input, fire the armed triggers
@@ -3176,29 +3389,10 @@ RunOutput run_core(
                           const std::vector<double>* sal_vec, const std::vector<double>* sal_g,
                           const std::vector<double>* delay_grad, bool record_jump, RecorderSink* rec_,
                           InstantArming* arm_out, const std::vector<int32_t>* gv_left = nullptr) -> ConfigKey {
-        if (Jz_ && sal_vec) {
-            Matrix Je(Jz_->rows, Jz_->cols + 1, 0.0);
-            for (int32_t i = 0; i < Jz_->rows; ++i) {
-                std::memcpy(Je.row(i), Jz_->row(i), static_cast<size_t>(Jz_->cols) * sizeof(double));
-                Je(i, Jz_->cols) = (*sal_vec)[i];
-            }
-            *Jz_ = std::move(Je);
-        }
+        if (Jz_ && sal_vec) append_column(*Jz_, *sal_vec);
         std::vector<int32_t> gv_old_s = gv_left ? *gv_left : gv;
         if (a_->cons.valid && a_->cons.x.rows > 0) {
-            bool big = false;
-            double e_j = 0.0;
-            for (int32_t i = 0; i < a_->cons.x.rows; ++i) {
-                const double* cx = a_->cons.x.row(i);
-                const double* cu = a_->cons.u.row(i);
-                const double v = dot_n(n, cx, z.data()) + dot_n(m, cu, z.data() + n);
-                double sc = 0.0;
-                for (int32_t j = 0; j < n; ++j) sc += std::abs(cx[j]) * std::abs(z[j]);
-                for (int32_t j = 0; j < m; ++j) sc += std::abs(cu[j]) * std::abs(z[n + j]);
-                if (std::abs(v) > SOURCE_JUMP_REPORT_RTOL * (sc + 1e-300)) big = true;
-                e_j += 0.5 * v * v;
-            }
-            if (big) run_state.source_jumps.emplace_back(t_, e_j);
+            report_source_jump(t_, *a_);
             project_state(net, opts, scales, interval_state, run_state, stats, *a_, z.data(), Jz_, false, t_);
         }
         // a source step is an impulsive input: the solver decides the configuration including the jumps it
@@ -3224,37 +3418,12 @@ RunOutput run_core(
         if (key_new != key_) {
             auto an = cache.lookup(key_new);
             if (an->cons.valid && an->cons.x.rows > 0) {
-                bool big = false;
-                double e_j = 0.0;
-                for (int32_t i = 0; i < an->cons.x.rows; ++i) {
-                    const double* cx = an->cons.x.row(i);
-                    const double* cu = an->cons.u.row(i);
-                    const double v = dot_n(n, cx, z.data()) + dot_n(m, cu, z.data() + n);
-                    double sc = 0.0;
-                    for (int32_t j = 0; j < n; ++j) sc += std::abs(cx[j]) * std::abs(z[j]);
-                    for (int32_t j = 0; j < m; ++j) sc += std::abs(cu[j]) * std::abs(z[n + j]);
-                    if (std::abs(v) > SOURCE_JUMP_REPORT_RTOL * (sc + 1e-300)) big = true;
-                    e_j += 0.5 * v * v;
-                }
-                if (big) run_state.source_jumps.emplace_back(t_, e_j);
+                report_source_jump(t_, *an);
                 project_state(net, opts, scales, interval_state, run_state, stats,
                               *an, z.data(), Jz_, false, t_);
             }
         }
-        if (Jz_ && sal_vec) {
-            auto an = cache.lookup(key_new);
-            std::vector<double> f_new(N, 0.0);
-            if (n > 0) bl.gemv(false, n, N, 1.0, an->M_top.ptr(), z.data(), 0.0, f_new.data());
-            const int32_t cols = Jz_->cols - 1;
-            Matrix Jn(Jz_->rows, cols, 0.0);
-            for (int32_t i = 0; i < Jz_->rows; ++i) {
-                const double w = (*Jz_)(i, cols) - f_new[i];
-                const double* jr = Jz_->row(i);
-                double* nr = Jn.row(i);
-                for (int32_t c = 0; c < cols; ++c) nr[c] = jr[c] + w * (*sal_g)[c];
-            }
-            *Jz_ = std::move(Jn);
-        }
+        if (Jz_ && sal_vec) close_saltation(*Jz_, *cache.lookup(key_new), *sal_g);
         if (rec_ && (key_new != key_ || !sensed.empty() || gv != gv_old_s || record_jump)) {
             std::vector<std::pair<int32_t, int32_t>> rec_ev;
             for (const auto& s_ev : sensed) rec_ev.emplace_back(s_ev.kind, s_ev.el);
@@ -3293,8 +3462,104 @@ RunOutput run_core(
         return key_;
     };
 
-    InstantArming start_armed;   // the arming a settlement of comparators at t0 leaves
-    if (!clocked.empty()) key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, &start_armed);
+    // the triggers whose function stands above the unarmed band at a run's start: they have their crossing behind them and
+    // wait for their function to come back to zero like one that fired in the run (python: standing_above)
+    auto add_standing = [&](const Alg& as, const double* zz) {
+        for (size_t i = 0; i < as.ev_id.size(); ++i) {
+            if (as.ev_id[i].kind != EV_TRIG) continue;
+            const auto [value, tol] = trigger_reading(as, static_cast<int32_t>(i), zz, viq_);
+            if (value > UNARMED_THRESHOLD_FACTOR * tol) suppress.insert(as.ev_id[i]);
+        }
+    };
+
+    InstantArming start_armed;   // the arming a settlement of guards at t0 leaves
+    std::optional<OpeningEvents> opening;
+    if (rec && continued) opening.emplace(ngates, N);
+    if (start && start->changed()) {
+        // from the left limit to the configuration and the state the start resolved after the scheduled changes: the
+        // register writes of the blocks they clock, which read the left limit after the source events, then the guards
+        // judged across the instant, the logic network and the comparators (the rule of an instant inside a run; the left
+        // limit has the arming of a point), and the constraints of the configuration they lead to.  Where the start itself
+        // moved the state (a constraint the given state violates) the left value of a guard is the one before that move.
+        // python: integrate.start_transition
+        auto& st = *start;
+        const auto al = st.configuration(cache);
+        if (!triggers.empty()) add_standing(*al, st.z.data());
+        LeftRounding left_s(interval_state.left_rounding, al->cons.rounding);
+        ConfigKey key_new = key;
+        if (!st.clocked.empty()) {
+            std::vector<double> written = st.z_given;
+            std::vector<std::vector<double>> vecs;
+            disc->write(st.clocked, *al, written, jac ? &st.Jz_given : nullptr, vecs, &run_state.register_rounding);
+            for (int32_t i : disc->reg_index) {
+                z[i] = written[i];
+                run_state.increments[i] = z[i] - z_start[i];
+                if (jac) std::memcpy(Jz.row(i), st.Jz_given.row(i), static_cast<size_t>(Jz.cols) * sizeof(double));
+            }
+            if (jac && !start_grad) run_state.jacobian_bad = true;   // registers written without one time gradient
+            interval_state.resolution.allow_jump = true;
+            struct RestoreJ {
+                bool& f;
+                ~RestoreJ() { f = false; }
+            } rj{interval_state.resolution.allow_jump};
+            key_new = resolve_configuration(net, cache, interval_state.resolution, timing.tolerance, viq_, z.data(),
+                                            make_scheduled_key(net, key, gv.data()));
+        }
+        if (st.jump && jac && st.steps.size() > 1)
+            for (const auto& step : st.steps)
+                if (step.has_grad)
+                    for (double g : step.grad)
+                        if (g != 0.0) run_state.jacobian_bad = true;   // delayed actions of different gradients
+        const bool moved = st.jump || !run_state.start_jumps.empty() || !run_state.start_projections.empty();
+        auto [settled_k, fired, armed_new] = settle_sensed_gates(
+            net, cache, interval_state.resolution, timing.tolerance, scales, al, key_new, gv, z.data(), t0, triggers,
+            pending, dlog, nullptr, start_grad, moved ? st.z.data() : nullptr, hook_ptr,
+            st.jump && st.bits ? &st.gv : nullptr);
+        key_new = std::move(settled_k);
+        suppress_fired(suppress, fired, armed_new, *cache.lookup(key_new));
+        start_armed.set(std::move(armed_new), false);
+        if (jac && !st.jump && st.steps.size() > 1 && key_new != st.key) {
+            const int32_t nr = al->Cev.rows;
+            std::vector<double> v(nr), S(nr), tol(nr);
+            for (int32_t i = 0; i < nr; ++i) {
+                S[i] = abs_dot_n(N, al->Cabs.row(i), z.data());
+                std::tie(v[i], tol[i]) = trigger_reading(*al, i, z.data(), viq_);
+            }
+            std::vector<uint8_t> arm_left(nr);
+            eval_point_arming(*al, v.data(), tol.data(), S.data(), z.data(), arm_left.data());
+            auto [J_comp, code] = compose_simultaneous(net, cache, interval_state.resolution, timing.tolerance, scales, al,
+                                                       z.data(), Jz, st.steps, st.key, st.gv, arm_left, key_new, t0,
+                                                       triggers);
+            Jz = std::move(J_comp);
+            if (code == 2) run_state.jacobian_bad = true;
+            else if (code == 1) run_state.jacobian_nonsmooth = true;
+        }
+        if (key_new != key || !st.clocked.empty()) {
+            auto an = cache.lookup(key_new);
+            if (an->cons.valid && an->cons.x.rows > 0) {
+                if (st.jump) report_source_jump(t0, *an);
+                project_state(net, opts, scales, interval_state, run_state, stats, *an, z.data(), jac ? &Jz : nullptr,
+                              !st.jump, t0);
+            }
+        }
+        if (st.timed) close_saltation(Jz, *cache.lookup(key_new), *start_grad);
+        for (int32_t bi : st.clocked) {
+            auto it = std::find(clocked.begin(), clocked.end(), bi);
+            if (it != clocked.end()) clocked.erase(it);
+        }
+        if (st.jump) scales.update(net, z.data());
+        if (opening && (st.bits || key_new != st.key || !fired.empty() || gv != st.gv)) {
+            std::vector<std::pair<int32_t, int32_t>> rec_ev;
+            for (const auto& e : fired) rec_ev.emplace_back(e.kind, e.el);
+            opening->on_event(t0, true, al, st.key, key_new, z.data(), st.gv.data(), gv.data(), rec_ev);
+        }
+        key = std::move(key_new);
+    }
+    if (!clocked.empty()) {
+        if (start && jac && !start_grad) run_state.jacobian_bad = true;
+        key = flush(t0, std::move(key), jac ? &Jz : nullptr, opening ? &*opening : nullptr, start ? start_grad : nullptr,
+                    &start_armed);
+    }
     if (!z_left0.empty()) {
         std::vector<double> zl = z;
         for (const auto& g : srcs->gens) {
@@ -3303,7 +3568,7 @@ RunOutput run_core(
         key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, a0, nullptr, nullptr, nullptr, zero_grad_ptr,
                          false, nullptr, &start_armed);
     }
-    if (disc && !gv0_or_null) {
+    if (disc && !gv0_or_null && !continued) {
         // a fresh start: the comparators read their inputs after the start's register writes (the configuration
         // follows their bits)
         std::vector<int32_t> prev = gv;
@@ -3317,9 +3582,9 @@ RunOutput run_core(
         }
     }
 
-    if (rec) rec->on_begin(t0, t1, z.data(), key, gv.data(), key_prev_or_null);
+    if (rec) rec->on_begin(t0, t1, z.data(), key, gv.data());
+    if (opening) opening->replay(*rec);
 
-    run_state.jacobian_bad = false;
     interval_state.has_armed_in = false;
     if (start_armed.valid) {
         // the first interval arms its guards as at any point, and those the settlement left with their crossing due
@@ -3339,22 +3604,15 @@ RunOutput run_core(
         interval_state.has_armed_in = true;
     }
     std::vector<EventId> suppress_start;
-    if (suppress0_or_null) suppress_start = stated_suppression(*suppress0_or_null, *cache.lookup(key), z.data());
-    if (!triggers.empty()) {
-        // the triggers whose function stands above the unarmed band: a run that starts there has their crossing behind it,
-        // and they wait for their function to come back to zero like one that fired in the run (python: standing_above)
-        const auto as = cache.lookup(key);
-        for (size_t i = 0; i < as->ev_id.size(); ++i) {
-            if (as->ev_id[i].kind != EV_TRIG) continue;
-            const auto [value, tol] = trigger_reading(*as, static_cast<int32_t>(i), z.data(), viq_);
-            if (value > UNARMED_THRESHOLD_FACTOR * tol) suppress.insert(as->ev_id[i]);
-        }
-    }
+    if (suppress0_or_null && !suppress0_or_null->empty())
+        // read at the left limit of a continued run, as the run before it reads its own set at its end
+        suppress_start = start ? stated_suppression(*suppress0_or_null, *start->configuration(cache), start->z_given.data())
+                               : stated_suppression(*suppress0_or_null, *cache.lookup(key), z.data());
+    if (!triggers.empty()) add_standing(*cache.lookup(key), z.data());
     interval_state.continued = false;
     // Low words belong to adjacent intervals of this run only.
     interval_state.precise_endpoint.clear();
     interval_state.rounded_endpoint.clear();
-    run_state.jacobian_nonsmooth = false;
     double t = t0;
     size_t ie = 0;
 
@@ -3864,13 +4122,16 @@ RunOutput run_core(
 
     std::vector<ConfigKey> pattern;
     int32_t idle = 0;            // rounds of the loop since the time moved on that were no event
+    // the changes scheduled at the end of the run (gate edges, source knots, delayed actions) are the start of the next
+    // one, whatever the rounding of the two times (python: run_core)
+    const double t_own = section >= 0 ? t1 : t1 - BOUNDARY_RTOL * timing.period;
     while (true) {
         double t_stop = t1;
         if (ie < edges.size() && edges[ie].t < t_stop) t_stop = edges[ie].t;
-        if (!pending.empty() && pending.front().t < t_stop) t_stop = std::max(pending.front().t, t);
+        if (!pending.empty() && pending.front().t < std::min(t_stop, t_own)) t_stop = std::max(pending.front().t, t);
         if (has_src) {
             const double ts_ = src.next_time();
-            if (ts_ < t_stop && (t_stop == t1 || ts_ < t_stop - tol_t)) t_stop = std::max(ts_, t);
+            if (ts_ < std::min(t_stop, t_own) && (t_stop == t1 || ts_ < t_stop - tol_t)) t_stop = std::max(ts_, t);
         }
 
         std::shared_ptr<const Alg> a;
@@ -4703,8 +4964,8 @@ RunOutput run_core(
                 if (sliding.ready() || !held.empty()) {
                     double t_stop_s = t1;
                     if (ie < edges.size() && edges[ie].t < t_stop_s) t_stop_s = edges[ie].t;
-                    if (!pending.empty() && pending.front().t < t_stop_s) t_stop_s = std::max(pending.front().t, t);
-                    if (has_src && srcs && src.next_time() < t_stop_s) t_stop_s = std::max(src.next_time(), t);
+                    if (!pending.empty() && pending.front().t < std::min(t_stop_s, t_own)) t_stop_s = std::max(pending.front().t, t);
+                    if (has_src && srcs && src.next_time() < std::min(t_stop_s, t_own)) t_stop_s = std::max(src.next_time(), t);
                     if (sliding.ready()) enter_sliding(t_stop_s, sc_sl);
                     else resume_sliding(held, t_stop_s);
                 }
@@ -4929,6 +5190,7 @@ RunOutput run_core(
             }
         }
     }
+    for (auto& p : pending) p.t = std::max(p.t, t);      // none is due before the end
     stats.n_events += n_ev;
     stats.t_simulated += (t - t0);
     // no projection of the final state onto its own configuration: the propagators keep it on the
@@ -4941,6 +5203,8 @@ RunOutput run_core(
     out.x.assign(out.z.begin(), out.z.begin() + n);
     out.key = std::move(key);
     out.key_start = std::move(a0->key);
+    out.has_key0 = key0_or_null != nullptr;
+    if (key0_or_null) out.key0 = *key0_or_null;
     out.gv = std::move(gv);
     out.has_jac = jac;
     if (jac) out.Jz = std::move(Jz);

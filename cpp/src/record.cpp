@@ -1378,7 +1378,7 @@ void Recorder::set_audit_info(const std::vector<double>& viq, bool has_viq, bool
 }
 
 void Recorder::on_begin(double t0_, double t1_, const double* z0_, const ConfigKey& key0_,
-                        const int32_t* gv0_, const ConfigKey* key_prev) {
+                        const int32_t* gv0_) {
     t0 = t0_;
     t1 = t1_;
     const int32_t N = net->N;
@@ -1409,10 +1409,6 @@ void Recorder::on_begin(double t0_, double t1_, const double* z0_, const ConfigK
                 }
             }
         }
-    }
-    if (key_prev && *key_prev != key0_ && cache) {
-        auto a_old = cache->lookup(*key_prev);
-        on_event(t0_, true, a_old, *key_prev, key0_, z0_, nullptr, gv0.empty() ? nullptr : gv0.data(), {});
     }
 }
 

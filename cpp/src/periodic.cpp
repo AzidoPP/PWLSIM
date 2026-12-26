@@ -1479,6 +1479,14 @@ struct DrivenCtx {
                 canon_suppressed(oo.suppress)};
     }
 
+    // the switch positions of the configuration kk before the changes at the shooting origin: the part of the discrete state
+    // there that the gate vector after them does not hold and that the triggers judged across them depend on (empty without
+    // triggers; python: periodic.solve_driven_orbit left_levels)
+    std::vector<int32_t> left_levels(const ConfigKey& kk) const {
+        if (triggers.empty()) return {};
+        return {kk.vals.begin(), kk.vals.begin() + net.nsw};
+    }
+
     void run_map(const std::vector<double>& XX, const ConfigKey* kk_or_null,
                  const std::vector<int32_t>& gg, const std::vector<std::pair<int32_t, int32_t>>& pss,
                  bool jac_, const std::vector<EventId>& sp,
@@ -1499,7 +1507,7 @@ struct DrivenCtx {
         oo = run_core(net, cache, triggers, timing, run_opts, u_vec,
                       scales, run_state, interval_state, stats,
                       XX.data(), s, s + Tm, kk_or_null, jac_, nullptr,
-                      gg.empty() ? nullptr : gg.data(), nullptr, -1,
+                      gg.empty() ? nullptr : gg.data(), -1,
                       p0.empty() ? nullptr : &p0,
                       sp_sorted.empty() ? nullptr : &sp_sorted);
         std::tie(kn, gn, pe, psn, spn) = advance(oo);
@@ -1526,7 +1534,8 @@ struct DrivenCtx {
         for (size_t k = 0; k < pe.size(); ++k) Xe[n + k] = pe[k].t;
         register_residual(Fx, oo.register_rounding, n);
 
-        if (psn == pss && spn == canon_suppressed(oo.suppress_start) && gn == gg) {
+        if (psn == pss && spn == canon_suppressed(oo.suppress_start) && gn == gg &&
+            (!kk_or_null || left_levels(kn) == left_levels(*kk_or_null))) {
             has_Ft = true;
             Ft.resize(pe.size());
             for (size_t k = 0; k < pe.size(); ++k) Ft[k] = pe[k].t - XX[n + k];
@@ -1570,7 +1579,7 @@ struct DrivenCtx {
         auto oo = run_core(net, cache, triggers, timing, run_opts, u_vec,
                            scales, run_state, interval_state, stats,
                            XX.data(), s0, s0 + 2.0 * span, has_k ? &kk : nullptr, false, nullptr,
-                           gg.empty() ? nullptr : gg.data(), nullptr, -1,
+                           gg.empty() ? nullptr : gg.data(), -1,
                            p0.empty() ? nullptr : &p0,
                            sp_sorted.empty() ? nullptr : &sp_sorted);
         std::vector<std::pair<double, double>> busy;
@@ -1641,7 +1650,7 @@ struct DrivenCtx {
         auto o2 = run_core(net, cache, triggers, timing, run_opts, u_vec,
                            scales, run_state, interval_state, stats,
                            XX.data(), s0, s_new, has_k ? &kk : nullptr, false, nullptr,
-                           gg.empty() ? nullptr : gg.data(), nullptr, -1,
+                           gg.empty() ? nullptr : gg.data(), -1,
                            p0.empty() ? nullptr : &p0,
                            sp_sorted.empty() ? nullptr : &sp_sorted);
         std::vector<int32_t> gvn = o2.gv;
@@ -1699,6 +1708,13 @@ struct DrivenCtx {
             }
             run_state.border_log = nullptr;
             sp = canon_suppressed(oo.suppress_start);
+            if (!has_k && !triggers.empty() && !timing.edges_at(s).empty()) {
+                // a start without the configuration before the edges at the origin: the end of the run gives it, the state
+                // being kept (python: evaluate_driven_return)
+                kk = std::move(kn);
+                has_k = true;
+                continue;
+            }
             if (has_Ft) {
                 if (log && !log->empty()) {
                     // one evaluation at a time keeps its log
@@ -1750,6 +1766,10 @@ struct DrivenCtx {
         throw PwlException(std::move(err));
     }
 
+    // the configuration before the edges at the origin the run oo was given: every further run of its evaluation starts
+    // from it
+    static const ConfigKey* given_key(const RunOutput& oo) { return oo.has_key0 ? &oo.key0 : nullptr; }
+
     Matrix fd_jac(const DrivenEval& oo) {
         const auto& XX = oo.X_start;
         const int32_t N_ = static_cast<int32_t>(XX.size());
@@ -1767,7 +1787,7 @@ struct DrivenCtx {
             std::vector<PendingAction> pe;
             std::vector<std::pair<int32_t, int32_t>> psn;
             std::vector<EventId> spn;
-            run_map(Xp, &oo.oo.key_start, oo.gv0, oo.pss, false, oo.sp0,
+            run_map(Xp, given_key(oo.oo), oo.gv0, oo.pss, false, oo.sp0,
                     op, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn);
             if (!has_Ft) Ft.assign(N_ - n, 0.0);
             for (int32_t i = 0; i < n; ++i) {
@@ -2006,7 +2026,7 @@ struct DrivenCtx {
         std::vector<std::pair<int32_t, int32_t>> psn;
         std::vector<EventId> spn;
         try {
-            run_map(XX, &oo.oo.key_start, oo.gv0, oo.pss, jac_, oo.sp0, op, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn,
+            run_map(XX, given_key(oo.oo), oo.gv0, oo.pss, jac_, oo.sp0, op, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn,
                     spn);
         } catch (const PwlException& err) {
             scales.maximum = saved;
@@ -2098,7 +2118,7 @@ struct DrivenCtx {
                 std::vector<PendingAction> pe;
                 std::vector<std::pair<int32_t, int32_t>> psn;
                 std::vector<EventId> spn;
-                run_map(oo.X_start, &oo.oo.key_start, oo.gv0, oo.pss, true, oo.sp0, op, Xs, Fx, has_Ft, Ft, Xe, kn, gn,
+                run_map(oo.X_start, given_key(oo.oo), oo.gv0, oo.pss, true, oo.sp0, op, Xs, Fx, has_Ft, Ft, Xe, kn, gn,
                         pe, psn, spn);
                 have_log = true;
             } catch (const PwlException& err) {
@@ -4016,7 +4036,7 @@ PeriodicOutput solve_driven_orbit(
         auto o2 = run_core(net, *cache, triggers, timing, run_opts, u_vec,
                            scales, run_state, interval_state, stats,
                            x.data(), s0, Tp, &kr, false, nullptr,
-                           gr.empty() ? nullptr : gr.data(), nullptr, -1,
+                           gr.empty() ? nullptr : gr.data(), -1,
                            p0_abs.empty() ? nullptr : &p0_abs,
                            spr_s.empty() ? nullptr : &spr_s);
         x = std::move(o2.x);
@@ -4049,7 +4069,7 @@ PeriodicOutput solve_driven_orbit(
     auto ofin = run_core(net, *cache, triggers, timing, run_opts, u_vec,
                          scales, run_state, interval_state, stats,
                          x.data(), 0.0, Tp, &kr, false, &rec,
-                         gr.empty() ? nullptr : gr.data(), &kr, -1,
+                         gr.empty() ? nullptr : gr.data(), -1,
                          p0.empty() ? nullptr : &p0,
                          spr_s.empty() ? nullptr : &spr_s);
     rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
@@ -4129,7 +4149,7 @@ PeriodicOutput solve_section_core(
         oo = run_core(net, *cache, triggers, timing, run_opts, u_vec,
                       scales, run_state, interval_state, stats,
                       XX.data(), 0.0, t_max, hk ? &kk : nullptr, jac_, nullptr,
-                      gg.empty() ? nullptr : gg.data(), nullptr, section_idx,
+                      gg.empty() ? nullptr : gg.data(), section_idx,
                       p0.empty() ? nullptr : &p0,
                       sp_s.empty() ? nullptr : &sp_s,
                       popts.nper);
@@ -4294,7 +4314,7 @@ PeriodicOutput solve_section_core(
             std::vector<std::pair<int32_t, int32_t>> psn;
             std::vector<PendingAction> pe;
             std::vector<EventId> spn;
-            run_sec(Xp, true, oo.oo.key_start, oo.gv0, oo.pss, false, oo.sp0,
+            run_sec(Xp, oo.oo.has_key0, oo.oo.key0, oo.gv0, oo.pss, false, oo.sp0,
                     op, Xe, kn, gn, psn, pe, spn);
             if (psn != oo.pss) {
                 throw PwlException(PWL_ERR_PWL, "structure change in the finite-difference Jacobian");
@@ -4672,7 +4692,7 @@ PeriodicOutput solve_section_core(
             std::vector<PendingAction> pe;
             std::vector<EventId> spn;
             try {
-                run_sec(XX, true, o.oo.key_start, o.gv0, o.pss, jac_, o.sp0, op, Xe, kn, gn, psn, pe, spn);
+                run_sec(XX, o.oo.has_key0, o.oo.key0, o.gv0, o.pss, jac_, o.sp0, op, Xe, kn, gn, psn, pe, spn);
             } catch (const PwlException& err) {
                 scales.maximum = saved;
                 if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
@@ -4769,7 +4789,7 @@ PeriodicOutput solve_section_core(
     auto ofin = run_core(net, *cache, triggers, timing, run_opts, u_vec,
                          scales, run_state, interval_state, stats,
                          X.data(), 0.0, t_max, &o.key, false, &rec,
-                         o.gv0.empty() ? nullptr : o.gv0.data(), nullptr, section_idx,
+                         o.gv0.empty() ? nullptr : o.gv0.data(), section_idx,
                          p0.empty() ? nullptr : &p0,
                          sp0_s.empty() ? nullptr : &sp0_s,
                          popts.nper);

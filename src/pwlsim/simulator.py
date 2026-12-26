@@ -696,12 +696,13 @@ class Simulator:
                section=None, nsec=1):
         """Advance the state x0 from t0 to t1 without recording (= _run): the engine's own continuation of a run.
 
-        key0: start configuration key (None: resolved from x0 and the gates); jac: carry the state Jacobian;
+        key0: configuration key before the edges at t0 (None: a fresh start, resolved from x0 and the gates); jac: carry the state Jacobian;
         gv0: gate levels at t0+, {gate: 0/1} or a vector (as given, the scheduled edges at exactly t0 are not
         applied on top); pending0: pending_actions(...), their times on the run's own clock (not relative to t0);
         suppress0: suppressed_guards(...); section: the trigger (its name or index) whose nsec-th crossing ends the run
         (a Poincare section) instead of t1.
-        Returns today's raw run dict (new): x, z, t, key, key_start, gv, Jz, x_start (start after projection),
+        Returns the raw run dict: x, z, t, key, key_start (the configuration of x_start after the changes scheduled at t0,
+        before the triggers judged across them), gv, Jz, x_start (start after projection),
         dx (exact increment, x_end = x_start + dx), jac_bad, n_ev, pending [(t, gate index, value, d t / d z0 or
         None)], delayed, suppress, section_hit, start_jumps, start_jump_energy, stiffness. Like the engine's
         internal runs it does not trim the configuration cache first (public calls such as transient do)."""
@@ -733,11 +734,11 @@ class Simulator:
         return propagate_interval(self.net.n, self.options, self.scales, self.interval_state,
             self.instrument.stats, ops, a, d, t_a, z_a, t_b, Jz, rec, suppress, base)
 
-    def _run_core(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, key_prev=None,
-                  section=None, pending0=None, suppress0=None, nsec=1):
+    def _run_core(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None,
+                  pending0=None, suppress0=None, nsec=1):
         self._check()
         self._check_gates()
-        if rec is None and key_prev is None and self._use_cpp():
+        if rec is None and self._use_cpp():
             out = self._get_cpp().run_raw(
                 self, x0, t0, t1, key0=key0, jac=jac, gv0=gv0,
                 pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
@@ -749,10 +750,11 @@ class Simulator:
         ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
                     self._key_from, self._u, self._start_config, self._update_scales,
                     self._interval, self._project, self._arrival_check, self._resolve,
-                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec, self._coarse_grid)
+                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec, self._coarse_grid,
+                    self.net.sw_gate)
         return run_core(self.compiled.network.propagation_inputs(), self.timing, self.trigger_registry.items, self.options,
             self.scales, self.run_state, self.interval_state, self.instrument.stats, ops, x0, t0, t1,
-            key0, jac, rec, gv0, key_prev, section, pending0, suppress0, nsec)
+            key0, jac, rec, gv0, section, pending0, suppress0, nsec)
 
     def _start_gates(self, x0, gv0, t0):
         """the gv0 of a periodic solve at t0 from x0 for a network with a discrete layer (integrate.start_gates):
@@ -787,7 +789,8 @@ class Simulator:
         not applied on top of it); pending0: delayed trigger actions pending at t0,
         [(t_rel, gate, value), ...] with t_rel relative to t0 (e.g. res.info['pending'] of a
         steady state); suppress0: names of triggers that fired just before t0 (their crossing is
-        not counted again).
+        not counted again); key0: the configuration before the edges at t0 (final_key of the run before, key_start
+        of a steady state): the triggers are then judged across those edges as inside a run; None: a fresh start.
         The Result has final_key, final_gv (gate vector at t_end+: the vector at the end of the
         run with the scheduled edges at exactly t_end applied, i.e. the gv0 of a continuation),
         final_pending ([(t_rel to t_end, gate, value)]) and final_suppress for continuing the run:
@@ -869,7 +872,8 @@ class Simulator:
     @guarded
     def period_map(self, x0, key0=None, jac=True):
         """(x(T), the monodromy matrix dx(T)/dx(0) (exact, with saltation matrices; None with jac=False), the raw run
-        dict of replay())."""
+        dict of replay()).  key0: the configuration before the edges at t = 0, key_start of an orbit (None: a fresh
+        start, whose edges at t = 0 no trigger is judged across)."""
         self._check()
         return period_map(self._x_from, self._run, self.timing.period, self.compiled, x0, key0, jac)
 

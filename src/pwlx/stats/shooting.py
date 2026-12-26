@@ -18,7 +18,7 @@ class ClockSection:
         self.triggered = bool(result.sim.triggers)
         pending = result.info.get("pending", ())
         self.queue = tuple((gate, value) for time, gate, value in pending)
-        self.gates = result.gv0.copy()
+        self.gates = np.array([result.info["gv0"][name] for name in result.sim.net.gate_names], result.gv0.dtype)
         self.suppress = tuple(result.info.get("suppress", ()))
         self.states = self.physical_names + tuple(f"pending[{i}] {g}={v} (s)"
                                                   for i, (g, v) in enumerate(self.queue))
@@ -26,7 +26,7 @@ class ClockSection:
         self.default_start = not self.queue and not self.suppress
         if self.triggered and self.default_start:
             natural = result.sim.transient(result.T, x0=result.x0, key0=self.key, nsamp=nsamp)
-            self.default_start = np.array_equal(natural.gv0, self.gates)
+            self.default_start = np.array_equal(natural.gv0, result.gv0)
         self.reference = self.record(result.sim, self.x)
         scale = np.array([np.max(abs(self.reference.wave(name)[1]), initial=0.)
                           for name in self.physical_names])
@@ -57,8 +57,9 @@ class ClockSection:
             if (labels != self.queue or tuple(rec.final_suppress) != self.suppress
                     or not np.array_equal(rec.final_gv, self.gates)):
                 raise ModeBoundary("clock-boundary gate, pending-action order or re-arm state changes")
-            rec.info["pwlx_start"] = dict(gv0=rec.gv0.copy(), pending0=start.get("pending0", ()),
+            rec.info["pwlx_start"] = dict(gv0=self.gates.copy(), pending0=start.get("pending0", ()),
                                          suppress0=start.get("suppress0", ()))
+        rec.info["pwlx_key"] = self.key
         audit = rec.audit()
         if not audit["ok"]:
             raise P.ConsistencyError(f"period-map probe fails diode complementarity: {audit}")

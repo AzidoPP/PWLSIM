@@ -38,3 +38,9 @@ python -B -c "from tests.regression import test_solver as t; t.test_p1_precision
 diode never conducts) for 6 inductances, 5 capacitances and 1 to 5 periods on both backends and prints the runs in which
 the diode turns on at a touch, and the plain tank's end-state deviation from V0 per period (the side of the clamp the
 rounding puts each peak on).  Open item in `STATUS.md` (grazing touch of a clamp).
+
+# Runs cut at an instant
+
+`python -B -m tests.repro.run_cuts` compares an uncut run with the same span cut at a scheduled edge, for a current limit
+reached at that edge and for a gate that a trigger moved before it, on both backends.  Open item in `STATUS.md` (runs cut at
+an instant).

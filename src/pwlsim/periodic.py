@@ -372,8 +372,14 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             Fx = St @ oo['dx'] + (St @ oo['x_start'] - oo['x_start'])
         return Fx
 
+    def left_levels(kk):
+        """the switch positions of the configuration kk before the changes at the shooting origin: the part of the discrete
+        state there that the gate vector after them does not hold and that the triggers judged across them depend on (()
+        without triggers)"""
+        return tuple(int(k_) for k_ in kk[:net.nsw]) if triggers else ()
+
     def run_map(XX, kk, gg, pss, jac_, sp):
-        return driven_period_residual(n, org, shoot, Tm, advance, resid, XX, kk, gg, pss, jac_, sp)
+        return driven_period_residual(n, org, shoot, Tm, advance, resid, left_levels, XX, kk, gg, pss, jac_, sp)
 
     def plain(XX, kk, gg, pss, sp):
         oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, False, sp)
@@ -399,7 +405,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
 
     def evaluate(XX, kk, gg, pss, sp):
         oo = evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym,
-            nper, scales, classes, T, XX, kk, gg, pss, sp, shoot.run_state)
+            nper, scales, classes, T, XX, kk, gg, pss, sp, shoot.run_state,
+            lambda: bool(triggers) and bool(half_wave.edges_at(org['s'])))
         if 'border_log' in oo:
             if logged[0] is not None:
                 logged[0].pop('border_log', None)
@@ -485,7 +492,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         move the running state maxima of the solve"""
         saved = None if tracked.maximum is None else tracked.maximum.copy()
         try:
-            op, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, oo['key_start'], oo['gv0'], oo['pss'], jac_,
+            op, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, oo['key0'], oo['gv0'], oo['pss'], jac_,
                                                               oo['sp0'])
         except PWLError:
             return None
@@ -533,7 +540,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                     saved = None if tracked.maximum is None else tracked.maximum.copy()
                     rs.border_log = blog
                     try:
-                        run_map(Xs_, oo['key_start'], oo['gv0'], oo['pss'], True, oo['sp0'])
+                        run_map(Xs_, oo['key0'], oo['gv0'], oo['pss'], True, oo['sp0'])
                     except PWLError:
                         blog = None
                     finally:
@@ -780,7 +787,7 @@ def solve_section_orbit(layout, timing, triggers, policy, tracked, instrument, s
     def probe(XX, jac_):
         saved = None if tracked.maximum is None else tracked.maximum.copy()
         try:
-            op, Xe, kn, gn, psn, pe, spn = run_sec(XX, o['key_start'], o['gv0'], o['pss'], jac_, o['sp0'])
+            op, Xe, kn, gn, psn, pe, spn = run_sec(XX, o['key0'], o['gv0'], o['pss'], jac_, o['sp0'])
         except PWLError:
             return None
         finally:
@@ -890,10 +897,12 @@ def choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, 
 
 
 def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym, nper,
-        scales, classes, T, XX, kk, gg, pss, sp, run_state=None):
+        scales, classes, T, XX, kk, gg, pss, sp, run_state=None, edges_at_origin=lambda: False):
     """one evaluation of the period map from XX (continued physically while the discrete structure changes); with
     run_state and exact sensitivities the evaluated run records its border log (oo['border_log']: the record the
-    border test of this orbit reads, classify_orbit)"""
+    border test of this orbit reads, classify_orbit).  oo['key0'] is the configuration before the edges at the origin the
+    accepted run was given: every further run of this evaluation starts from it.  Without one (edges_at_origin: the
+    triggers have edges to be judged across) the end of the run gives it, the state being kept"""
     seq, descs = [], []
     logging = run_state is not None and use_exact
     for _s in range(40):
@@ -912,6 +921,10 @@ def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, di
             if logging:
                 run_state.border_log = None
         sp = oo['suppress_start']
+        if kk is None and edges_at_origin():
+            kk = kn
+            continue
+        oo['key0'] = kk
         if Ft is not None:
             if blog:
                 oo['border_log'] = blog
@@ -1998,7 +2011,7 @@ def driven_ptc_trial(cnt, shoot, jac, evaluate, failed, X, o, delta, ptc_best, p
     return X, o, delta, ptc_best, ptc_stall, mode, to_picard
 
 
-def driven_period_residual(n, org, shoot, Tm, advance, resid, XX, kk, gg, pss, jac_, sp):
+def driven_period_residual(n, org, shoot, Tm, advance, resid, left_levels, XX, kk, gg, pss, jac_, sp):
     xx = XX[:n]
     s0 = org['s']
     p0 = [(s0 + XX[n + k_], gi, v) for k_, (gi, v) in enumerate(pss)]
@@ -2006,7 +2019,8 @@ def driven_period_residual(n, org, shoot, Tm, advance, resid, XX, kk, gg, pss, j
     kn, gn, pe, psn, spn = advance(oo)
     Fx = resid(oo, XX)
     Xs = np.concatenate([oo['x_start'], XX[n:]])
-    if psn == tuple(pss) and spn == oo['suppress_start'] and np.array_equal(gn, gg):
+    if (psn == tuple(pss) and spn == oo['suppress_start'] and np.array_equal(gn, gg)
+            and (kk is None or left_levels(kn) == left_levels(kk))):
         Ft = np.array([p_[0] for p_ in pe], float) - XX[n:]
     else:
         Ft = None
@@ -2025,7 +2039,7 @@ def driven_difference_jacobian(tracked, run_map, n, oo):
         dxj = 1e-7 * oo['sc'][j]
         Xp = XX.copy()
         Xp[j] += dxj
-        op, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(Xp, oo['key_start'], oo['gv0'],
+        op, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(Xp, oo['key0'], oo['gv0'],
                                                           oo['pss'], False, oo['sp0'])
         if Ft is None:
             Ft = np.zeros(N_ - n)
@@ -2110,6 +2124,7 @@ def evaluate_section_return(tracked, n, run_sec, cnt, discrete, nper, shoot, XX,
         tracked.maximum = np.abs(XX[:n]).copy()
         oo, Xe, kn, gn, psn, pe, spn = run_sec(XX, kk, gg, ps_, True, sp)
         sp = oo['suppress_start']
+        oo['key0'] = kk
         if psn == tuple(ps_) and np.array_equal(gn, gg) and spn == sp:
             break
         cnt['struct'] += 1
@@ -2245,7 +2260,7 @@ def section_difference_jacobian(run_sec, oo):
         dxj = 1e-7 * oo['sc'][j]
         Xp = XX.copy()
         Xp[j] += dxj
-        op, Xe, kn, gn, psn, pe, spn = run_sec(Xp, oo['key_start'], oo['gv0'], oo['pss'],
+        op, Xe, kn, gn, psn, pe, spn = run_sec(Xp, oo['key0'], oo['gv0'], oo['pss'],
                                                False, oo['sp0'])
         if psn != oo['pss']:
             raise PWLError('structure change in the finite-difference Jacobian')
@@ -2866,7 +2881,7 @@ def record_driven_solution(record, info, outcomes, shoot, o, n, make_result, sta
         outcomes.warn('steady state', info['stiffness'])
         return x, kr, info
     rec = Recorder(outcomes.sample_times(0.0, Tp_, nsamp))
-    ofin = shoot.propagate(x, 0.0, Tp_, kr, rec=rec, key_prev=kr, gv0=gr, pending0=p0, suppress0=spr)
+    ofin = shoot.propagate(x, 0.0, Tp_, kr, rec=rec, gv0=gr, pending0=p0, suppress0=spr)
     info['cpu_record_s'] = now() - t1
     info['cpu_total_s'] = now() - t_start
     info['period_residual'] = float(np.max(np.abs(ofin['dx']) / o['sc'][:n])) if n else 0.0
