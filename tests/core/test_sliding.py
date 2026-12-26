@@ -27,6 +27,7 @@ from tests.support.numeric import finite_max
 import copy
 import os
 import pickle
+import types
 
 import numpy as np
 from scipy.integrate import solve_ivp
@@ -788,6 +789,28 @@ def test_sliding_spectrum_and_competing_peaks():
         assert abs(got['max'] - peak) < 1e-10 and abs(got['t_max']-tmax) < 1e-7*span, got
         np.testing.assert_allclose(r.fourier('v(m)', 128), ref, atol=1e-10, rtol=0.)
     print('[PASS] sliding spectrum through harmonic 128 and competing maxima against a damped sinusoid')
+
+
+def test_peak_between_uneven_nodes():
+    """the peak search of a segment on panels with a narrow last one, for oscillations of half a period per panel: a peak
+    beside an end of the segment or far from its node is found (against a dense evaluation)"""
+    from pwlsim.record import SLIDING_QUAD_POINTS, _SlidingPiece
+    x = np.polynomial.legendre.leggauss(SLIDING_QUAD_POINTS)[0]
+    rng, worst = np.random.default_rng(1), 0.0
+    for _ in range(400):
+        n = int(rng.integers(1, 5))
+        edges = np.append(np.arange(n + 1.0), n + 10.0 ** rng.uniform(-4, 0))
+        nodes = (edges[:-1, None] + np.diff(edges)[:, None] * 0.5 * (x + 1.0)).ravel()
+        phase, decay, slope = rng.uniform(0, 2 * np.pi), rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3)
+
+        def f(s):
+            return np.exp(decay * s) * np.cos(np.pi * s + phase) + slope * s
+        piece = types.SimpleNamespace(ta=0.0, tb=float(edges[-1]), tq=nodes)
+        _, low, _, high = _SlidingPiece._extremes(piece, f, rtol=1e-9)
+        y = f(np.linspace(0.0, edges[-1], 4001))
+        worst = max(worst, float(y.max()) - high, low - float(y.min()))
+    assert worst <= bars.TOOL_RESOLUTION, worst
+    print('[PASS] peaks between uneven nodes: missed by at most %.1e' % worst)
 
 
 def test_outputs_inside_segment():
@@ -1689,7 +1712,7 @@ def main():
                  test_start_beside_the_threshold, test_two_converters_beside_a_strapped_state,
                  test_staggered_sensitivity, test_two_surfaces,
                  test_sliding_spectrum_and_competing_peaks,
-                 test_outputs_inside_segment):
+                 test_peak_between_uneven_nodes, test_outputs_inside_segment):
         try:
             test()
         except Exception as e:  # noqa: BLE001

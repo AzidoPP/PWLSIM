@@ -308,6 +308,8 @@ std::shared_ptr<const FactoredPiece::RotatedEntry> FactoredPiece::get_rotated_en
 namespace {
 constexpr int32_t SLIDING_QUAD_POINTS = 8;
 constexpr double SLIDING_EXTREMUM_RTOL = 1e-13;
+constexpr double PEAK_HEIGHT_MARGIN = 4.0;   // height of a peak over its node, times that of the parabola through the nodes
+constexpr double PEAK_END_STEP = 1e-4;       // of the gap to the next node: offset at which the slope at an end is read
 void gauss_legendre8(double* x, double* w) {
     static const double xs[4] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
     static const double ws[4] = {0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
@@ -478,6 +480,35 @@ double FactoredPiece::sliding_share(int32_t which) const {
     return acc;
 }
 
+// the intervals between the nodes ts (values vs of f there) in which a stationary point of sgn f can exceed the largest of
+// the values (python: record._peak_brackets)
+static std::vector<std::pair<double, double>> peak_brackets(const std::vector<double>& ts, const std::vector<double>& vs,
+                                                            double sgn, const std::function<double(double)>& f) {
+    double top = -INF, size = 0.0;
+    for (double v : vs) {
+        top = std::max(top, sgn * v);
+        size = std::max(size, std::abs(v));
+    }
+    const double rounding = 16.0 * MACHINE_EPSILON * size;
+    std::vector<std::pair<double, double>> out;
+    for (size_t i = 1; i + 1 < ts.size(); ++i) {
+        const double up = sgn * (vs[i] - vs[i - 1]), down = sgn * (vs[i] - vs[i + 1]);
+        if (!(up > 0.0 && down >= 0.0)) continue;
+        const double hl = ts[i] - ts[i - 1], hr = ts[i + 1] - ts[i];
+        const double curvature = (up / hl + down / hr) / (hl + hr), slope = up / hl - curvature * hl;
+        if (sgn * vs[i] + PEAK_HEIGHT_MARGIN * slope * slope / (4.0 * curvature) > top && std::max(up, down) > rounding)
+            out.push_back({ts[i - 1], ts[i + 1]});
+    }
+    const size_t last = ts.size() - 1;
+    for (const auto& [end, inner] : {std::pair<size_t, size_t>{0, 1}, {last, last - 1}}) {
+        if (ts[end] == ts[inner] || !(sgn * vs[end] >= sgn * vs[inner])) continue;
+        const double rise = sgn * (f(ts[end] + PEAK_END_STEP * (ts[inner] - ts[end])) - vs[end]);
+        if (rise > rounding && sgn * vs[end] + rise / PEAK_END_STEP > top)
+            out.push_back({std::min(ts[end], ts[inner]), std::max(ts[end], ts[inner])});
+    }
+    return out;
+}
+
 // (t_min, f_min, t_max, f_max) of f over [0, tau]: the ends, the quadrature nodes and the stationary points they
 // bracket (golden section to SLIDING_EXTREMUM_RTOL of the piece; python _SlidingPiece._extremes); at_nodes: f at the
 // quadrature nodes when the caller has them (column "col" of a matrix over the nodes)
@@ -498,17 +529,9 @@ void FactoredPiece::sliding_extremes(const std::function<double(double)>& f, dou
         for (size_t i = 1; i < ts.size(); ++i)
             if (sgn * vs[i] > sgn * vs[ib]) ib = i;
         double tbest = ts[ib], vbest = vs[ib];
-        // a peak rises above its node by less than the node above its neighbours: one that stays below the largest value, or
-        // rises by rounding only, needs no search (python: _SlidingPiece._extremes)
-        const double top = sgn * vs[ib];
-        double size = 0.0;
-        for (double v : vs) size = std::max(size, std::abs(v));
-        for (ib = 1; ib + 1 < ts.size(); ++ib) {
-            if (sgn * vs[ib] <= sgn * vs[ib - 1] || sgn * vs[ib] < sgn * vs[ib + 1]) continue;
-            const double rise = sgn * vs[ib] - std::min(sgn * vs[ib - 1], sgn * vs[ib + 1]);
-            if (!(sgn * vs[ib] + rise > top && rise > 16.0 * MACHINE_EPSILON * size)) continue;
+        for (const auto& [low, high] : peak_brackets(ts, vs, sgn, f)) {
             const double g = 0.5 * (std::sqrt(5.0) - 1.0);
-            double a = ts[ib - 1], b = ts[ib + 1];
+            double a = low, b = high;
             double c = b - g * (b - a), d = a + g * (b - a);
             double fc = sgn * f(c), fd = sgn * f(d);
             const double tol = SLIDING_EXTREMUM_RTOL * std::max(tau, 1e-300);

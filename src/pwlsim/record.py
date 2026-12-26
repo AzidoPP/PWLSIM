@@ -582,6 +582,8 @@ class _SlidingAlg(object):
 
 SLIDING_QUAD_POINTS = 8       # Gauss-Legendre points per panel of a sliding piece (SlidingMode.panels)
 SLIDING_EXTREMUM_RTOL = 1e-13  # stationary points of a sliding piece's outputs located to this fraction of the piece
+PEAK_HEIGHT_MARGIN = 4.0         # height of a peak over its node, times that of the parabola through the three nodes
+PEAK_END_STEP = 1e-4             # of the gap to the next node: offset at which the slope at an end is read
 
 
 def _golden(f, lo, hi, tol):
@@ -601,6 +603,29 @@ def _golden(f, lo, hi, tol):
             fd = f(d)
     t = 0.5 * (a + b)
     return t, f(t)
+
+
+def _peak_brackets(ts, g, f):
+    """the intervals between the nodes ts (values g of f there) in which a stationary point can exceed the largest of the
+    values.  About an inner node that stands above its neighbours: the vertex of the parabola through the three, whose
+    height over the node is taken PEAK_HEIGHT_MARGIN times.  Beside an end from which f rises although the next node is
+    lower: at most the slope there times the distance to that node.  A rise by rounding only needs no search"""
+    top, rounding = np.max(g), 16 * MACHINE_EPSILON * np.max(np.abs(g))
+    h, d = np.diff(ts), np.diff(g)
+    out = []
+    for i in np.flatnonzero((d[:-1] > 0.0) & (d[1:] <= 0.0)) + 1:
+        left, right = d[i - 1] / h[i - 1], -d[i] / h[i]
+        curvature = (left + right) / (h[i - 1] + h[i])
+        height = (left - curvature * h[i - 1]) ** 2 / (4.0 * curvature)
+        if g[i] + PEAK_HEIGHT_MARGIN * height > top and max(d[i - 1], -d[i]) > rounding:
+            out.append((float(ts[i - 1]), float(ts[i + 1])))
+    for end, inner, gap in ((0, 1, h[0]), (-1, -2, h[-1])):
+        if gap > 0.0 and g[end] >= g[inner]:
+            step = PEAK_END_STEP * (ts[inner] - ts[end])
+            rise = f(float(ts[end] + step)) - g[end]
+            if rise > rounding and g[end] + rise / PEAK_END_STEP > top:
+                out.append(tuple(sorted((float(ts[end]), float(ts[inner])))))
+    return out
 
 
 class _SlidingPiece(object):
@@ -720,13 +745,8 @@ class _SlidingPiece(object):
             g = sgn * vs
             i = int(np.argmax(g))
             t_best, v_best = float(ts[i]), float(vs[i])
-            # a peak rises above its node by less than the node above its neighbours: one that stays below the largest value,
-            # or rises by rounding only, needs no search
-            rise = g[1:-1] - np.minimum(g[:-2], g[2:])
-            brackets = (g[1:-1] > g[:-2]) & (g[1:-1] >= g[2:]) & (g[1:-1] + rise > np.max(g)) & (
-                rise > 16 * MACHINE_EPSILON * np.max(np.abs(g)))
-            for i in np.flatnonzero(brackets) + 1:
-                t_, v_ = _golden(lambda s: sgn * f(s), float(ts[i - 1]), float(ts[i + 1]), rtol * max(tau, 1e-300))
+            for low, high in _peak_brackets(ts, g, lambda s: sgn * f(s)):
+                t_, v_ = _golden(lambda s: sgn * f(s), low, high, rtol * max(tau, 1e-300))
                 if v_ > sgn * v_best:
                     t_best, v_best = t_, sgn * v_
             out.append((t_best, v_best))
