@@ -63,7 +63,7 @@ LCP_ARITH_FACTOR = 4.0          # (arith) resolution 'exact': bound k N eps sum 
 LCP_WINDOW_FACTOR = 1e3         # (tol) resolution 'window': a violation needing >= this many event-time tolerances to
                                 # leave its band is below the time resolution of the instant
 LCP_CONSTRAINT_RTOL = 1e-10     # (tol) a configuration's constraints hold at z (no projection needed) within this
-                                # relative residual (events.constraint_inconsistent)
+                                # relative residual (constraints_violated)
 LCP_SEARCH_PAIRS = 12           # (budget) the last-stage search covers at most this many cycling pairs (2^12 keys)
 RES_INSTANT, RES_EXACT, RES_WINDOW = 0, 1, 2
 
@@ -285,26 +285,29 @@ def charge_departures(a, z):
 
 
 def constraint_residual(a, z):
-    """(residual, scale) of the constraints of configuration a at z (None without constraints)"""
-    if a.cons_x is None:
-        return None
+    """(residual v, scale) of the constraints C'x + c'u = 0 of configuration a (a.cons_x not None) at z = [x; u], the scale
+    |C'||x| + |c'||u|"""
     n = a.cons_x.shape[1]
     v = a.cons_x @ z[:n] + a.cons_u @ z[n:]
     s = np.abs(a.cons_x) @ np.abs(z[:n]) + np.abs(a.cons_u) @ np.abs(z[n:])
     return v, s
 
 
-def project_preview(a, z):
-    """z+ = the W-orthogonal projection of z onto the constraints of a (two passes, as the engine's projection; no
-    side effects)"""
+def constraints_violated(a, z):
+    """whether a constraint residual of configuration a exceeds LCP_CONSTRAINT_RTOL of its scale: a does not hold at z
+    without a projection"""
+    if a.cons_x is None:
+        return False
+    v, scale = constraint_residual(a, z)
+    return bool(np.any(np.abs(v) > LCP_CONSTRAINT_RTOL * np.maximum(scale, 1e-300)))
+
+
+def constraint_correction(a, z, v):
+    """the move of x onto the constraints of a by the energy-orthogonal projection (two passes), v the residual at z"""
     n = a.cons_x.shape[1]
-    x, u = z[:n], z[n:]
-    v = a.cons_x @ x + a.cons_u @ u
     d1 = a.cons_P @ v
-    d2 = a.cons_P @ (a.cons_x @ (x - d1) + a.cons_u @ u)
-    zp = z.copy()
-    zp[:n] = x - (d1 + d2)
-    return zp
+    d2 = a.cons_P @ (a.cons_x @ (z[:n] - d1) + a.cons_u @ z[n:])          # second pass: rounding level
+    return -(d1 + d2)
 
 
 def trajectories_differ(a1, z1, a2, z2, n):
@@ -389,9 +392,9 @@ class InstantProblem(object):
         status = ST_OK
         zc = z
         impulse = None
-        res = constraint_residual(a, z)
-        if res is not None and np.any(np.abs(res[0]) > LCP_CONSTRAINT_RTOL * np.maximum(res[1], 1e-300)):
-            zc = project_preview(a, z)
+        if constraints_violated(a, z):
+            zc = z.copy()
+            zc[:a.cons_x.shape[1]] += constraint_correction(a, z, constraint_residual(a, z)[0])
             if not self.jump_ok(a, z):
                 # a jump beyond the allowance (not the rounding of an event state): decided here at a run start or a
                 # source step (the impulses must flow in the conducting direction), not admissible during a run
@@ -742,8 +745,6 @@ def solve_instant(problem, z, key):
     k, a, zc, sign, level = found
     if problem.active and nd:
         _check_unique(problem, z, k, a, zc, sign)
-    if problem.allow_jump and a is not None and a.cons_x is not None and k != key:
-        res = constraint_residual(a, z)
-        if np.any(np.abs(res[0]) > LCP_CONSTRAINT_RTOL * np.maximum(res[1], 1e-300)):
-            stats.jumps += 1
+    if problem.allow_jump and a is not None and k != key and constraints_violated(a, z):
+        stats.jumps += 1
     return k

@@ -5,6 +5,7 @@
 #include "pwlsim/events.hpp"
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/precise_flow.hpp"
+#include "pwlsim/small_linalg.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,28 +17,6 @@
 namespace pwlsim {
 
 namespace {
-
-inline double dot_n(int32_t len, const double* a, const double* b) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += a[i] * b[i];
-    return s;
-}
-
-inline double abs_dot_n(int32_t len, const double* aabs, const double* x) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += aabs[i] * std::abs(x[i]);
-    return s;
-}
-
-inline double matrix_norm1_double(const Matrix& M) noexcept {
-    if (M.rows == 0 || M.cols == 0) return 0.0;
-    std::vector<double> col(M.cols, 0.0);
-    for (int32_t r = 0; r < M.rows; ++r) {
-        const double* rp = M.row(r);
-        for (int32_t c = 0; c < M.cols; ++c) col[c] += std::abs(rp[c]);
-    }
-    return *std::max_element(col.begin(), col.end());
-}
 
 // Brent's root finder matching scipy.optimize.brentq on f(lo)*f(hi) < 0
 template <typename Fn>
@@ -1332,7 +1311,7 @@ std::vector<std::complex<double>> SimResult::fourier(
         auto nit = normM_cache.find(aid);
         double normM = (nit != normM_cache.end())
                            ? nit->second
-                           : (normM_cache[aid] = matrix_norm1_double(a.M));
+                           : (normM_cache[aid] = a.M.norm1());
         const double e_E = 0.1 * MACHINE_EPSILON * normM * tau * Sp[pi];
         const auto& r = rows[pi];
         for (int32_t c = 0; c < N; ++c) rc_buf[c] = std::complex<double>(r[c], 0.0);

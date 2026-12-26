@@ -180,8 +180,6 @@ void constraint_bands(const CompiledNet& net, const Alg& alg, const double* viq,
                       double time_tol, const double* z,
                       std::vector<double>& bi_out, std::vector<double>& bv_out);
 
-bool constraint_inconsistent(const Alg& alg, const double* z);
-
 ConfigKey resolve_configuration(
     const CompiledNet& net, ConfigurationCache& cache,
     const ResolutionPolicy& policy, double time_tol, const double* viq,

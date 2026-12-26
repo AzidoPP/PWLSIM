@@ -244,6 +244,7 @@ struct NormCons {
     std::vector<int32_t> kinds;
     std::vector<std::vector<std::string>> names;
     double rounding = 0.0;  // relative rounding of the rows (RawCons::rounding; python config cons_rounding)
+    bool any() const noexcept { return valid && x.rows > 0; }
     size_t nbytes() const;
 };
 

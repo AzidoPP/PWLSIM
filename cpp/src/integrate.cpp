@@ -6,6 +6,7 @@
 #include "pwlsim/precise_flow.hpp"
 #include "pwlsim/pyfmt.hpp"
 #include "pwlsim/segments.hpp"
+#include "pwlsim/small_linalg.hpp"
 #include "pwlsim/timers.hpp"
 
 #include <algorithm>
@@ -31,18 +32,6 @@ static constexpr double SOURCE_JUMP_REPORT_RTOL = 1e-12;
 static constexpr double BOUNDARY_RTOL = 1e-12;
 
 namespace {
-
-inline double dot_n(int32_t len, const double* a, const double* b) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += a[i] * b[i];
-    return s;
-}
-
-inline double abs_dot_n(int32_t len, const double* aabs, const double* x) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += aabs[i] * std::abs(x[i]);
-    return s;
-}
 
 inline void apply_E_top_vec(const BlasLapack& bl, int32_t n, int32_t N,
                             const double* E_top, const double* z_in, double* inc_buf, double* z_out) {
@@ -180,49 +169,37 @@ static void jump_allowance(const CompiledNet& net, const StateScales& scales,
     }
 }
 
+// whether the strict projection of a configuration change refuses the residual v of the constraints of alg: beyond the
+// jump allowance and not the violation of a capacitor loop by rounding only (within loop_jump_rtol of its scale), which
+// is projected (python: integrate.refused_constraints)
+static bool jump_refused(const RunOptions& opts, const Alg& alg, const std::vector<double>& v,
+                         const std::vector<double>& allow, const std::vector<double>& sc) {
+    for (size_t i = 0; i < v.size(); ++i) {
+        const double av = std::abs(v[i]);
+        if (av > allow[i] && !(opts.loop_jump_rtol > 0.0 && alg.cons.kinds[i] == 0 &&
+                               av / (sc[i] + 1e-300) <= opts.loop_jump_rtol))
+            return true;
+    }
+    return false;
+}
+
 static void project_state(const CompiledNet& net, const RunOptions& opts,
                           const StateScales& scales, const IntervalState& interval_state,
                           RunState& run_state, IntegrateStats& stats,
                           const Alg& alg, double* z, Matrix* Jz,
                           bool strict, double t = 0.0) {
-    if (!alg.cons.valid || alg.cons.x.rows == 0) return;
+    if (!alg.cons.any()) return;
     const int32_t n = net.n;
-    const int32_t m = net.m;
     const int32_t r = alg.cons.x.rows;
     const auto& bl = BlasLapack::instance();
 
-    std::vector<double> v(r, 0.0);
-    for (int32_t i = 0; i < r; ++i) {
-        const double* cx = alg.cons.x.row(i);
-        const double* cu = alg.cons.u.row(i);
-        v[i] = dot_n(n, cx, z) + dot_n(m, cu, z + n);
-    }
+    std::vector<double> v;
+    constraint_residual(alg, z, v);
 
     if (strict) {
         std::vector<double> allow, sc;
         jump_allowance(net, scales, interval_state, alg, z, z + n, allow, sc);
-        bool any_exceed = false;
-        for (int32_t i = 0; i < r; ++i) {
-            if (std::abs(v[i]) > allow[i]) { any_exceed = true; break; }
-        }
-        if (any_exceed && opts.loop_jump_rtol > 0.0) {
-            bool all_ok = true;
-            for (int32_t i = 0; i < r; ++i) {
-                double av = std::abs(v[i]);
-                if (av > allow[i]) {
-                    double rel = av / (sc[i] + 1e-300);
-                    if (alg.cons.kinds[i] != 0 || !(rel <= opts.loop_jump_rtol)) {
-                        all_ok = false;
-                        break;
-                    }
-                }
-            }
-            if (all_ok) {
-                for (int32_t i = 0; i < r; ++i) allow[i] = std::max(allow[i], std::abs(v[i]));
-                any_exceed = false;
-            }
-        }
-        if (any_exceed) {
+        if (jump_refused(opts, alg, v, allow, sc)) {
             int32_t worst = 0;
             double worst_ratio = -1.0;
             for (int32_t i = 0; i < r; ++i) {
@@ -246,20 +223,11 @@ static void project_state(const CompiledNet& net, const RunOptions& opts,
         }
     }
 
-    bool any_nz = false;
-    for (double val : v) if (val != 0.0) { any_nz = true; break; }
-    if (any_nz && n > 0) {
-        std::vector<double> d1(n, 0.0), xtmp(n), v2(r, 0.0), d2(n, 0.0);
-        bl.gemv(false, n, r, 1.0, alg.cons.P.ptr(), v.data(), 0.0, d1.data());
-        for (int32_t i = 0; i < n; ++i) xtmp[i] = z[i] - d1[i];
-        for (int32_t i = 0; i < r; ++i) {
-            v2[i] = dot_n(n, alg.cons.x.row(i), xtmp.data()) + dot_n(m, alg.cons.u.row(i), z + n);
-        }
-        bl.gemv(false, n, r, 1.0, alg.cons.P.ptr(), v2.data(), 0.0, d2.data());
+    if (std::any_of(v.begin(), v.end(), [](double x) { return x != 0.0; })) {
+        const std::vector<double> move = constraint_correction(alg, z, std::move(v));
         for (int32_t i = 0; i < n; ++i) {
-            double dp = -(d1[i] + d2[i]);
-            z[i] += dp;
-            if (run_state.track_increments) run_state.increments[i] += dp;
+            z[i] += move[i];
+            if (run_state.track_increments) run_state.increments[i] += move[i];
         }
     }
 
@@ -276,20 +244,12 @@ static void project_state(const CompiledNet& net, const RunOptions& opts,
 // (config.cpp, project_top), so the residual is the rounding of the last step; it is recorded relative to its
 // rounding scale |C'||x| + |c'||u| (stats.drift_max, a report) and the state is left as it is.  python:
 // integrate.py check_arrival.
-static void check_arrival(const CompiledNet& net, IntegrateStats& stats, const Alg& alg, const double* z) {
-    if (!alg.cons.valid || alg.cons.x.rows == 0) return;
-    const int32_t n = net.n;
-    const int32_t m = net.m;
-    const int32_t r = alg.cons.x.rows;
-    for (int32_t i = 0; i < r; ++i) {
-        const double* cx = alg.cons.x.row(i);
-        const double* cu = alg.cons.u.row(i);
-        double v = dot_n(n, cx, z) + dot_n(m, cu, z + n);
-        double sabs = 0.0;
-        for (int32_t j = 0; j < n; ++j) sabs += std::abs(cx[j]) * std::abs(z[j]);
-        for (int32_t j = 0; j < m; ++j) sabs += std::abs(cu[j]) * std::abs(z[n + j]);
-        stats.drift_max = std::max(stats.drift_max, std::abs(v) / (sabs + 1e-300));
-    }
+static void check_arrival(IntegrateStats& stats, const Alg& alg, const double* z) {
+    if (!alg.cons.any()) return;
+    std::vector<double> v, scale;
+    constraint_residual(alg, z, v, &scale);
+    for (size_t i = 0; i < v.size(); ++i)
+        stats.drift_max = std::max(stats.drift_max, std::abs(v[i]) / (scale[i] + 1e-300));
 }
 
 // whether the constraints of `alg` can be enforced at z by the strict projection of a configuration change
@@ -298,27 +258,11 @@ static void check_arrival(const CompiledNet& net, IntegrateStats& stats, const A
 // whose constraints hold to rounding.  python: integrate.strict_jump_ok
 static bool strict_jump_ok(const CompiledNet& net, const RunOptions& opts, const StateScales& scales,
                            const IntervalState& interval_state, const Alg& alg, const double* z) {
-    if (!alg.cons.valid || alg.cons.x.rows == 0) return true;
-    const int32_t n = net.n;
-    const int32_t m = net.m;
-    const int32_t r = alg.cons.x.rows;
-    std::vector<double> allow, sc;
-    jump_allowance(net, scales, interval_state, alg, z, z + n, allow, sc);
-    bool exceed = false;
-    std::vector<double> v(r);
-    for (int32_t i = 0; i < r; ++i) {
-        v[i] = std::abs(dot_n(n, alg.cons.x.row(i), z) + dot_n(m, alg.cons.u.row(i), z + n));
-        if (v[i] > allow[i]) exceed = true;
-    }
-    if (!exceed) return true;
-    if (opts.loop_jump_rtol > 0.0) {
-        for (int32_t i = 0; i < r; ++i) {
-            if (v[i] <= allow[i]) continue;
-            if (!(alg.cons.kinds[i] == 0 && v[i] / (sc[i] + 1e-300) <= opts.loop_jump_rtol)) return false;
-        }
-        return true;
-    }
-    return false;
+    if (!alg.cons.any()) return true;
+    std::vector<double> allow, sc, v;
+    jump_allowance(net, scales, interval_state, alg, z, z + net.n, allow, sc);
+    constraint_residual(alg, z, v);
+    return !jump_refused(opts, alg, v, allow, sc);
 }
 
 // the configuration at the start state is the instantaneous solver's decision, jumps included (the resolution
@@ -354,13 +298,11 @@ static ConfigKey consistent_start(
     const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
     key = resolve_configuration(net, cache, interval_state.resolution, time_tol, viq, z, key);
     auto a0 = cache.lookup(key);
-    if (a0->cons.valid && a0->cons.x.rows > 0) {
+    if (a0->cons.any()) {
         std::vector<double> x_b(z, z + n);
         const int32_t r = a0->cons.x.rows;
-        std::vector<double> v0(r);
-        for (int32_t i = 0; i < r; ++i) {
-            v0[i] = dot_n(n, a0->cons.x.row(i), z) + dot_n(net.m, a0->cons.u.row(i), z + n);
-        }
+        std::vector<double> v0;
+        constraint_residual(*a0, z, v0);
         std::vector<double> allow0, sc0;
         jump_allowance(net, scales, interval_state, *a0, z, z + n, allow0, sc0);
         int32_t worst = -1;
@@ -392,19 +334,15 @@ static ConfigKey consistent_start(
 
         double e_res = 0.0;
         for (int it = 0; it < 40; ++it) {
-            double ss = 0.0;
-            for (int32_t i = 0; i < a0->cons.x.rows; ++i) {
-                double vv = dot_n(n, a0->cons.x.row(i), z) + dot_n(net.m, a0->cons.u.row(i), z + n);
-                ss += vv * vv;
-            }
-            e_res += 0.5 * ss;
+            constraint_residual(*a0, z, v0);
+            e_res += 0.5 * dot_n(static_cast<int32_t>(v0.size()), v0.data(), v0.data());
             project_state(net, opts, scales, interval_state, run_state, stats, *a0, z, Jz, false);
             viq = scales.has_viq ? scales.viq.data() : nullptr;
             ConfigKey k2 = resolve_configuration(net, cache, interval_state.resolution, time_tol, viq, z, key);
             if (k2 == key) break;
             key = std::move(k2);
             a0 = cache.lookup(key);
-            if (!a0->cons.valid || a0->cons.x.rows == 0) break;
+            if (!a0->cons.any()) break;
         }
         if (has_lbl) {
             double e_vf = 0.0;
@@ -1649,6 +1587,18 @@ static void append_column(Matrix& J, const std::vector<double>& column) {
     J = std::move(Je);
 }
 
+// the last column of a matrix, taken off it
+static std::vector<double> take_column(Matrix& J) {
+    Matrix Jn(J.rows, J.cols - 1, 0.0);
+    std::vector<double> column(static_cast<size_t>(J.rows));
+    for (int32_t i = 0; i < J.rows; ++i) {
+        std::memcpy(Jn.row(i), J.row(i), static_cast<size_t>(Jn.cols) * sizeof(double));
+        column[static_cast<size_t>(i)] = J(i, Jn.cols);
+    }
+    J = std::move(Jn);
+    return column;
+}
+
 // the settlement of the logic network after the trigger writes of a round (python: the 'logic' callable of
 // integrate.settle_sensed_gates): the blocks clocked at the instant are collected in 'clocked'
 struct LogicHook {
@@ -2119,7 +2069,6 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
     });
 
     const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
-    std::vector<double> flow_cur(n), flow_new(n);
 
     for (uint32_t mask : masks) {
         auto it = reached.find(mask);
@@ -2164,57 +2113,25 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
                     next_node = NodeState{new_k, gv_next, next_armed, st_cur.alg, st_cur.J, st_cur.size};
                 } else {
                     auto following = cache.lookup(new_k);
-                    if (new_k != target && constraint_inconsistent(*following, z)) {
+                    if (new_k != target && constraints_violated(*following, z)) {
                         throw PwlException(PWL_ERR_CONSISTENCY, "intermediate configuration violates constraints");
                     }
-                    if (n > 0) {
-                        bl.gemv(false, n, N, 1.0, st_cur.alg->M_top.ptr(), z, 0.0, flow_cur.data());
-                        bl.gemv(false, n, N, 1.0, following->M_top.ptr(), z, 0.0, flow_new.data());
-                    }
-                    std::vector<double> time_grad(jcols, 0.0);
+                    const std::vector<double> flow = flow_rate(*st_cur.alg, z), flow_new = flow_rate(*following, z);
+                    std::vector<double> gradient = step.grad;
                     if (step.is_guard) {
                         auto r_it = st_cur.alg->ev_row.find(a->ev_id[step.rows[0]]);
                         if (r_it == st_cur.alg->ev_row.end()) throw UnorderedStep();
-                        int32_t ridx = r_it->second;
-                        const double* rowp = st_cur.alg->Cev.row(ridx);
-                        const double* arowp = st_cur.alg->Cabs.row(ridx);
-                        double den = dot_n(n, rowp, flow_cur.data());
-                        double dscale = abs_dot_n(n, arowp, flow_cur.data());
-                        if (std::abs(den) <= 1e-12 * dscale) throw UnorderedStep();
-                        // time_grad = (rowp @ st_cur.J) / den
-                        bl.gemv(true, N, jcols, 1.0 / den, st_cur.J.ptr(), rowp, 0.0, time_grad.data());
-                        // jump = (flow_new - flow_cur) * time_grad^T
-                        Matrix J_new = st_cur.J;
-                        Matrix size_new = st_cur.size;
-                        for (int32_t i = 0; i < n; ++i) {
-                            double df = flow_new[i] - flow_cur[i];
-                            double* jp = J_new.row(i);
-                            double* sp = size_new.row(i);
-                            for (int32_t c = 0; c < jcols; ++c) {
-                                double dv = df * time_grad[c];
-                                jp[c] += dv;
-                                sp[c] += std::abs(dv);
-                            }
-                        }
-                        next_node = NodeState{new_k, gv_next, next_armed, std::move(following),
-                                              std::move(J_new), std::move(size_new)};
-                    } else {
-                        // flow - flow_new times gradient
-                        Matrix J_new = st_cur.J;
-                        Matrix size_new = st_cur.size;
-                        for (int32_t i = 0; i < n; ++i) {
-                            double df = flow_cur[i] - flow_new[i];
-                            double* jp = J_new.row(i);
-                            double* sp = size_new.row(i);
-                            for (int32_t c = 0; c < jcols; ++c) {
-                                double dv = df * step.grad[c];
-                                jp[c] += dv;
-                                sp[c] += std::abs(dv);
-                            }
-                        }
-                        next_node = NodeState{new_k, gv_next, next_armed, std::move(following),
-                                              std::move(J_new), std::move(size_new)};
+                        const double* rowp = st_cur.alg->Cev.row(r_it->second);
+                        const double den = dot_n(N, rowp, flow.data());
+                        if (std::abs(den) <= 1e-12 * abs_dot_n(N, rowp, flow.data())) throw UnorderedStep();
+                        gradient.resize(static_cast<size_t>(jcols));
+                        bl.gemv(true, N, jcols, -1.0 / den, st_cur.J.ptr(), rowp, 0.0, gradient.data());
                     }
+                    next_node = NodeState{new_k, gv_next, next_armed, std::move(following), st_cur.J, st_cur.size};
+                    apply_saltation(next_node.J, flow, flow_new, gradient);
+                    for (int32_t i = 0; i < n; ++i)
+                        for (int32_t c = 0; c < jcols; ++c)
+                            next_node.size(i, c) += std::abs((flow[i] - flow_new[i]) * gradient[c]);
                 }
 
                 uint32_t fol_mask = mask | bit;
@@ -2253,17 +2170,8 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
             }
             const double inv_cnt = 1.0 / static_cast<double>(steps.size());
             for (int32_t c = 0; c < jcols; ++c) mean_g[c] *= inv_cnt;
-            auto target_alg = cache.lookup(target);
-            if (n > 0) {
-                bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z, 0.0, flow_cur.data());
-                bl.gemv(false, n, N, 1.0, target_alg->M_top.ptr(), z, 0.0, flow_new.data());
-            }
             Matrix J_out = Jz;
-            for (int32_t i = 0; i < n; ++i) {
-                double df = flow_cur[i] - flow_new[i];
-                double* jp = J_out.row(i);
-                for (int32_t c = 0; c < jcols; ++c) jp[c] += df * mean_g[c];
-            }
+            apply_saltation(J_out, flow_rate(*a, z), flow_rate(*cache.lookup(target), z), mean_g);
             return {std::move(J_out), 0};
         }
         return {Jz, 2};
@@ -2538,23 +2446,14 @@ void release_turned(std::unordered_set<EventId, EventIdHash>& suppress, const Al
 void leave_mean_motion(RunState& run_state, const Alg& a, const std::vector<double>& rate, const double* z, Matrix& Jz,
                        const std::vector<double>& row) {
     const int32_t N = static_cast<int32_t>(rate.size());
-    double den = 0.0, size = 0.0;
-    for (int32_t j = 0; j < N; ++j) {
-        den += row[static_cast<size_t>(j)] * rate[static_cast<size_t>(j)];
-        size += std::abs(row[static_cast<size_t>(j)] * rate[static_cast<size_t>(j)]);
-    }
-    if (!(std::abs(den) > 1e-12 * size)) {
+    const double den = dot_n(N, row.data(), rate.data());
+    if (!(std::abs(den) > 1e-12 * abs_dot_n(N, row.data(), rate.data()))) {
         run_state.jacobian_bad = true;
         return;
     }
-    std::vector<double> gradient(static_cast<size_t>(Jz.cols), 0.0);
-    for (int32_t j = 0; j < N; ++j)
-        for (int32_t c = 0; c < Jz.cols; ++c)
-            gradient[static_cast<size_t>(c)] += row[static_cast<size_t>(j)] * Jz(j, c) / den;
-    for (int32_t i = 0; i < a.M_top.rows; ++i) {
-        const double jump = dot_n(N, a.M_top.row(i), z) - rate[static_cast<size_t>(i)];
-        for (int32_t c = 0; c < Jz.cols; ++c) Jz(i, c) += jump * gradient[static_cast<size_t>(c)];
-    }
+    std::vector<double> gradient = row_times(row.data(), Jz);
+    for (double& g : gradient) g = -g / den;
+    apply_saltation(Jz, rate, flow_rate(a, z), gradient);
 }
 
 // the constraint rows of a configuration on the augmented state, each coordinate in its size
@@ -2573,17 +2472,14 @@ std::vector<std::vector<double>> sized_constraints(const Alg& a, int32_t n, cons
 }
 
 double norm2(const std::vector<double>& v) {
-    double s = 0.0;
-    for (double x : v) s += x * x;
-    return std::sqrt(s);
+    return std::sqrt(dot_n(static_cast<int32_t>(v.size()), v.data(), v.data()));
 }
 
 // v without its part in the span of the orthonormal rows (twice: to rounding)
 void remove_span(std::vector<double>& v, const std::vector<std::vector<double>>& span) {
     for (int pass = 0; pass < 2; ++pass)
         for (const auto& q : span) {
-            double c = 0.0;
-            for (size_t j = 0; j < v.size(); ++j) c += v[j] * q[j];
+            const double c = dot_n(static_cast<int32_t>(v.size()), v.data(), q.data());
             for (size_t j = 0; j < v.size(); ++j) v[j] -= c * q[j];
         }
 }
@@ -2733,9 +2629,7 @@ struct SlidingWatch {
         if (last && last_pseudo && st->t - last->t <= width) {
             st->rate = last->rate;
         } else {
-            st->rate.resize(static_cast<size_t>(a.M_top.rows));
-            for (int32_t i = 0; i < a.M_top.rows; ++i)
-                st->rate[static_cast<size_t>(i)] = dot_n(a.M_top.cols, a.M_top.row(i), st->z.data());
+            st->rate = flow_rate(a, st->z.data());
         }
         if (!st->has_id || (last && (st->key_before != last->key_after || st->gv_before != last->gv))) {
             reset();
@@ -3277,9 +3171,7 @@ RunOutput run_core(
         if (st.timed) {
             // the field before an action due at t0, carried through the projections of the start (the reset-map
             // saltation of input_jump)
-            std::vector<double> f(N, 0.0);
-            if (n > 0) bl.gemv(false, n, N, 1.0, st.configuration(cache)->M_top.ptr(), z.data(), 0.0, f.data());
-            append_column(Jz, f);
+            append_column(Jz, flow_rate(*st.configuration(cache), z.data()));
             if (disc) st.Jz_given = Jz;
         }
     } else if (disc) {
@@ -3313,35 +3205,18 @@ RunOutput run_core(
 
     // (diag) the energy of the constraints of a_ that a jump of the inputs violates (python: report_source_jump)
     auto report_source_jump = [&](double t_, const Alg& a_) {
+        std::vector<double> v, scale;
+        constraint_residual(a_, z.data(), v, &scale);
         bool big = false;
-        double e_j = 0.0;
-        for (int32_t i = 0; i < a_.cons.x.rows; ++i) {
-            const double* cx = a_.cons.x.row(i);
-            const double* cu = a_.cons.u.row(i);
-            const double v = dot_n(n, cx, z.data()) + dot_n(m, cu, z.data() + n);
-            double sc = 0.0;
-            for (int32_t j = 0; j < n; ++j) sc += std::abs(cx[j]) * std::abs(z[j]);
-            for (int32_t j = 0; j < m; ++j) sc += std::abs(cu[j]) * std::abs(z[n + j]);
-            if (std::abs(v) > SOURCE_JUMP_REPORT_RTOL * (sc + 1e-300)) big = true;
-            e_j += 0.5 * v * v;
-        }
-        if (big) run_state.source_jumps.emplace_back(t_, e_j);
+        for (size_t i = 0; i < v.size(); ++i) big = big || std::abs(v[i]) > SOURCE_JUMP_REPORT_RTOL * (scale[i] + 1e-300);
+        if (big) run_state.source_jumps.emplace_back(t_, 0.5 * dot_n(static_cast<int32_t>(v.size()), v.data(), v.data()));
     };
 
     // the last column of Jz_, the field before a timed jump carried through its projections, minus the field after it in
     // configuration a_, times the time gradient g
     auto close_saltation = [&](Matrix& Jz_, const Alg& a_, const std::vector<double>& g) {
-        std::vector<double> f_new(N, 0.0);
-        if (n > 0) bl.gemv(false, n, N, 1.0, a_.M_top.ptr(), z.data(), 0.0, f_new.data());
-        const int32_t cols = Jz_.cols - 1;
-        Matrix Jn(Jz_.rows, cols, 0.0);
-        for (int32_t i = 0; i < Jz_.rows; ++i) {
-            const double w = Jz_(i, cols) - f_new[i];
-            const double* jr = Jz_.row(i);
-            double* nr = Jn.row(i);
-            for (int32_t c = 0; c < cols; ++c) nr[c] = jr[c] + w * g[c];
-        }
-        Jz_ = std::move(Jn);
+        const std::vector<double> before = take_column(Jz_);
+        apply_saltation(Jz_, before, flow_rate(a_, z.data()), g);
     };
 
     // a jump of the input part of z at a fixed instant (a source step, a register write), z_left the state before
@@ -3357,7 +3232,7 @@ RunOutput run_core(
                           InstantArming* arm_out, const std::vector<int32_t>* gv_left = nullptr) -> ConfigKey {
         if (Jz_ && sal_vec) append_column(*Jz_, *sal_vec);
         std::vector<int32_t> gv_old_s = gv_left ? *gv_left : gv;
-        if (a_->cons.valid && a_->cons.x.rows > 0) {
+        if (a_->cons.any()) {
             report_source_jump(t_, *a_);
             project_state(net, opts, scales, interval_state, run_state, stats, *a_, z.data(), Jz_, false, t_);
         }
@@ -3383,7 +3258,7 @@ RunOutput run_core(
         if (arm_out) arm_out->set(std::move(armed_new), arm != nullptr);
         if (key_new != key_) {
             auto an = cache.lookup(key_new);
-            if (an->cons.valid && an->cons.x.rows > 0) {
+            if (an->cons.any()) {
                 report_source_jump(t_, *an);
                 project_state(net, opts, scales, interval_state, run_state, stats,
                               *an, z.data(), Jz_, false, t_);
@@ -3414,11 +3289,7 @@ RunOutput run_core(
             }
             const std::vector<double> z_left = z;
             std::vector<std::vector<double>> vecs;
-            if (corr) {
-                std::vector<double> f(N, 0.0);
-                if (n > 0) bl.gemv(false, n, N, 1.0, a_->M_top.ptr(), z.data(), 0.0, f.data());
-                vecs.push_back(std::move(f));
-            }
+            if (corr) vecs.push_back(flow_rate(*a_, z.data()));
             disc->write(blocks_, *a_, z, Jz_, vecs, &run_state.register_rounding);
             for (int32_t i : disc->reg_index) run_state.increments[i] = z[i] - z_start[i];
             key_ = input_jump(t_, key_, z_left.data(), Jz_, a_, arm && arm->valid ? &arm->v : nullptr,
@@ -3502,7 +3373,7 @@ RunOutput run_core(
         }
         if (key_new != key || !st.clocked.empty()) {
             auto an = cache.lookup(key_new);
-            if (an->cons.valid && an->cons.x.rows > 0) {
+            if (an->cons.any()) {
                 if (st.jump) report_source_jump(t0, *an);
                 project_state(net, opts, scales, interval_state, run_state, stats, *an, z.data(), jac ? &Jz : nullptr,
                               !st.jump, t0);
@@ -3859,8 +3730,7 @@ RunOutput run_core(
                     std::vector<double> row(al.Cev.row(static_cast<int32_t>(r)), al.Cev.row(static_cast<int32_t>(r)) + N);
                     if (!seen.insert({std::make_tuple(e.kind, e.el, e.sign), row}).second) continue;
                     if (tol.empty()) tol = tolerances(al, zs.data());
-                    double g0 = 0.0;
-                    for (int32_t j = 0; j < N; ++j) g0 += row[j] * zs[j];
+                    const double g0 = dot_n(N, row.data(), zs.data());
                     std::vector<double> neg(N);
                     for (int32_t j = 0; j < N; ++j) neg[j] = -row[j];
                     if (!(g0 < -tol[r])) {
@@ -3913,10 +3783,7 @@ RunOutput run_core(
                 if (found == c_.ev_row.end()) continue;
                 bool same = true;
                 for (int32_t j = 0; j < N && same; ++j) same = c_.Cev(found->second, j) == -e_[static_cast<size_t>(j)];
-                double rate = 0.0;
-                for (int32_t i = 0; same && i < c_.M_top.rows; ++i)
-                    rate -= e_[static_cast<size_t>(i)] * dot_n(N, c_.M_top.row(i), seg.z.data());
-                if (rate > 0.0) {
+                if (same && -dot_n(N, e_.data(), flow_rate(c_, seg.z.data()).data()) > 0.0) {
                     b = b_;
                     break;
                 }
@@ -3934,12 +3801,8 @@ RunOutput run_core(
                     for (double& x : row) x = -x;
                     leave_mean_motion(run_state, *ax, mean_rate, seg.z.data(), Jz, row);
                 } else if (seg.reason == 0) {
-                    if (const std::vector<double>* due = due_gradient(t_stop_s)) {
-                        for (int32_t i = 0; i < ax->M_top.rows; ++i) {
-                            const double jump = mean_rate[static_cast<size_t>(i)] - dot_n(N, ax->M_top.row(i), seg.z.data());
-                            for (int32_t c = 0; c < Jz.cols; ++c) Jz(i, c) += jump * (*due)[static_cast<size_t>(c)];
-                        }
-                    }
+                    if (const std::vector<double>* due = due_gradient(t_stop_s))
+                        apply_saltation(Jz, mean_rate, flow_rate(*ax, seg.z.data()), *due);
                 } else if (mode.grip_lost(seg.z.data(), zs.data())) {
                     run_state.jacobian_bad = true;   // the field jumps where the switchings no longer move the surfaces
                 }
@@ -4438,13 +4301,10 @@ RunOutput run_core(
                 if (zr != z) {
                     bool corner = true;
                     for (int32_t i = 0; i < a->Cev.rows && corner; ++i) {
-                        double dg = 0.0, sc = 0.0;
+                        double dg = 0.0;
                         const double* c = a->Cev.row(i);
-                        for (int32_t q = 0; q < N; ++q) {
-                            dg += c[q] * (zr[q] - z[q]);
-                            sc += std::abs(c[q]) * std::abs(z[q]);
-                        }
-                        if (std::abs(dg) > 1e-12 * sc) corner = false;
+                        for (int32_t q = 0; q < N; ++q) dg += c[q] * (zr[q] - z[q]);
+                        if (std::abs(dg) > 1e-12 * abs_dot_n(N, c, z.data())) corner = false;
                     }
                     if (corner) {
                         // the pair endpoint of a precise interval takes the re-anchored generator states too (exact
@@ -4491,10 +4351,8 @@ RunOutput run_core(
                 if (tr.delay > 0.0) {
                     PendingAction pa{t + tr.delay, tr.gate, tr.value, false, {}};
                     if (jac) {
-                        std::vector<double> f_tmp(n, 0.0);
-                        if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_tmp.data());
                         const double* crow = a->Cev.row(e_i);
-                        double den = dot_n(n, crow, f_tmp.data());
+                        const double den = dot_n(N, crow, flow_rate(*a, z.data()).data());
                         if (den != 0.0) {
                             pa.has_dtdx = true;
                             pa.dtdx.assign(Jz.cols, 0.0);
@@ -4519,17 +4377,12 @@ RunOutput run_core(
             if (has_sec_hit) {
                 if (jac) {
                     const double* crow = a->Cev.row(sec_hit.first);
-                    std::vector<double> f_tmp(n, 0.0);
-                    if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_tmp.data());
-                    double den = dot_n(n, crow, f_tmp.data());
+                    const std::vector<double> f = flow_rate(*a, z.data());
+                    const double den = dot_n(N, crow, f.data());
                     if (den != 0.0) {
                         std::vector<double> dT(Jz.cols, 0.0);
                         bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, dT.data());
-                        for (int32_t i = 0; i < n; ++i) {
-                            double fi = f_tmp[i];
-                            double* jp = Jz.row(i);
-                            for (int32_t c = 0; c < Jz.cols; ++c) jp[c] += fi * dT[c];
-                        }
+                        apply_saltation(Jz, f, std::vector<double>(static_cast<size_t>(N), 0.0), dT);
                         for (auto& pa : pending) {
                             if (pa.has_dtdx) {
                                 for (int32_t c = 0; c < Jz.cols && c < static_cast<int32_t>(pa.dtdx.size()); ++c) {
@@ -4602,10 +4455,8 @@ RunOutput run_core(
                             const double fr = (gh - gl > 0.0) ? (-gl / (gh - gl)) : 1.0;
                             if (fr < best_s) { best_s = fr; best = i_; }
                         }
-                        std::vector<double> f_tmp(n, 0.0);
-                        if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_tmp.data());
                         const double* crow = a->Cev.row(best);
-                        const double den = dot_n(n, crow, f_tmp.data());
+                        const double den = dot_n(N, crow, flow_rate(*a, z.data()).data());
                         if (den != 0.0) {
                             dtau_ev.assign(Jz.cols, 0.0);
                             bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, dtau_ev.data());
@@ -4696,8 +4547,7 @@ RunOutput run_core(
                     }
                     if (!at_root.empty()) cand.swap(at_root);
 
-                    std::vector<double> f_old(n, 0.0);
-                    if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_old.data());
+                    const std::vector<double> f_old = flow_rate(*a, z.data());
 
                     if (cand.size() > 1) {
                         std::vector<double> frac(cand.size());
@@ -4753,12 +4603,11 @@ RunOutput run_core(
                     if (joint || groups.size() > 1) {
                         std::vector<double> sc_;
                         scales.state_scale_vector(net, sc_);
-                        const auto an = cache.lookup(key_new);
+                        const std::vector<double> f_new = flow_rate(*cache.lookup(key_new), z.data());
                         double speed = 0.0;
                         for (int32_t i = 0; i < n; ++i)
                             if (sc_[i] > 0.0)
-                                speed = std::max(speed, std::max(std::abs(f_old[i]), std::abs(dot_n(N, an->M_top.row(i),
-                                                                                                    z.data()))) / sc_[i]);
+                                speed = std::max(speed, std::max(std::abs(f_old[i]), std::abs(f_new[i])) / sc_[i]);
                         auto nothing = [&](const std::vector<double>& shift) {
                             double states = 0.0, times = 0.0;
                             for (int32_t c = 0; c < Jz.cols; ++c)
@@ -4813,14 +4662,7 @@ RunOutput run_core(
                         if (missing_grad) {
                             run_state.jacobian_bad = true;
                         } else if (steps.size() == 1) {
-                            auto an = cache.lookup(key_new);
-                            std::vector<double> f_new(n, 0.0);
-                            if (n > 0) bl.gemv(false, n, N, 1.0, an->M_top.ptr(), z.data(), 0.0, f_new.data());
-                            for (int32_t i = 0; i < n; ++i) {
-                                double df = f_old[i] - f_new[i];
-                                double* jp = Jz.row(i);
-                                for (int32_t c = 0; c < Jz.cols; ++c) jp[c] += df * steps[0].grad[c];
-                            }
+                            apply_saltation(Jz, f_old, flow_rate(*cache.lookup(key_new), z.data()), steps[0].grad);
                         } else {
                             auto [J_comp, st_code] = compose_simultaneous(
                                 net, cache, interval_state.resolution, tol_t, scales,
@@ -4840,19 +4682,12 @@ RunOutput run_core(
                             if (s < best_s) { best_s = s; best_k = cand[k_]; }
                         }
                         const double* crow = a->Cev.row(best_k);
-                        auto an = cache.lookup(key_new);
-                        std::vector<double> f_new(n, 0.0);
-                        if (n > 0) bl.gemv(false, n, N, 1.0, an->M_top.ptr(), z.data(), 0.0, f_new.data());
                         double den = dot_n(n, crow, f_old.data());
                         double dscale = abs_dot_n(n, a->Cabs.row(best_k), f_old.data());
                         if (den != 0.0 && std::abs(den) > 1e-12 * dscale) {
                             std::vector<double> tg(Jz.cols);
-                            bl.gemv(true, N, Jz.cols, 1.0 / den, Jz.ptr(), crow, 0.0, tg.data());
-                            for (int32_t i = 0; i < n; ++i) {
-                                double df = f_new[i] - f_old[i];
-                                double* jp = Jz.row(i);
-                                for (int32_t c = 0; c < Jz.cols; ++c) jp[c] += df * tg[c];
-                            }
+                            bl.gemv(true, N, Jz.cols, -1.0 / den, Jz.ptr(), crow, 0.0, tg.data());
+                            apply_saltation(Jz, f_old, flow_rate(*cache.lookup(key_new), z.data()), tg);
                         } else {
                             run_state.jacobian_bad = true;
                         }
@@ -4861,8 +4696,8 @@ RunOutput run_core(
 
                 if (key_new != key) {
                     auto an = cache.lookup(key_new);
-                    if (an->cons.valid && an->cons.x.rows > 0) {
-                        check_arrival(net, stats, *a, z.data());   // checked, not repaired
+                    if (an->cons.any()) {
+                        check_arrival(stats, *a, z.data());   // checked, not repaired
                         interval_state.has_bracket = true;
                         interval_state.bracket_lo = ev.zlo;
                         interval_state.bracket_hi = z;
@@ -5009,21 +4844,14 @@ RunOutput run_core(
             if (jac && !has_dtau_w) run_state.jacobian_bad = true;   // registers written without one time gradient
             if (z_left_i.empty()) z_left_i = z;
             std::vector<std::vector<double>> vecs;
-            if (timed) {
-                std::vector<double> f(N, 0.0);
-                if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f.data());
-                vecs.push_back(std::move(f));
-            }
+            if (timed) vecs.push_back(flow_rate(*a, z.data()));
             disc->write(clocked_i, *a, z, jac ? &Jz : nullptr, vecs, &run_state.register_rounding);
             for (int32_t i : disc->reg_index) run_state.increments[i] = z[i] - z_start[i];
             if (timed) f_minus = std::move(vecs[0]);
             jump_i = true;
         }
         if (jump_i) {
-            if (timed && f_minus.empty()) {
-                f_minus.assign(N, 0.0);
-                if (n > 0) bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_minus.data());
-            }
+            if (timed && f_minus.empty()) f_minus = flow_rate(*a, z.data());
             if (jac && steps.size() > 1) {
                 for (const auto& st : steps) {
                     bool nz = false;
@@ -5091,21 +4919,9 @@ RunOutput run_core(
                 for (const auto& st : steps) if (!st.has_grad) { any_none = true; break; }
                 if (!any_none) {
                     if (steps.size() == 1) {
-                        bool any_nz = false;
-                        for (double gval : steps[0].grad) if (gval != 0.0) { any_nz = true; break; }
-                        if (any_nz) {
-                            auto an = cache.lookup(key_new);
-                            std::vector<double> f_old(n, 0.0), f_new(n, 0.0);
-                            if (n > 0) {
-                                bl.gemv(false, n, N, 1.0, a->M_top.ptr(), z.data(), 0.0, f_old.data());
-                                bl.gemv(false, n, N, 1.0, an->M_top.ptr(), z.data(), 0.0, f_new.data());
-                            }
-                            for (int32_t i = 0; i < n; ++i) {
-                                double df = f_old[i] - f_new[i];
-                                double* jp = Jz.row(i);
-                                for (int32_t c = 0; c < Jz.cols; ++c) jp[c] += df * steps[0].grad[c];
-                            }
-                        }
+                        if (std::any_of(steps[0].grad.begin(), steps[0].grad.end(), [](double g) { return g != 0.0; }))
+                            apply_saltation(Jz, flow_rate(*a, z.data()), flow_rate(*cache.lookup(key_new), z.data()),
+                                            steps[0].grad);
                     } else {
                         auto [J_comp, st_code] = compose_simultaneous(
                             net, cache, interval_state.resolution, tol_t, scales,
@@ -5119,8 +4935,8 @@ RunOutput run_core(
 
             if (key_new != key) {
                 auto an = cache.lookup(key_new);
-                if (an->cons.valid && an->cons.x.rows > 0) {
-                    check_arrival(net, stats, *a, z.data());       // checked, not repaired
+                if (an->cons.any()) {
+                    check_arrival(stats, *a, z.data());       // checked, not repaired
                     project_state(net, opts, scales, interval_state, run_state, stats,
                                   *an, z.data(), jac ? &Jz : nullptr, true, t);
                 }

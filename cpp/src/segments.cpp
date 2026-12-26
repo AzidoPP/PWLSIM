@@ -2,6 +2,7 @@
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/pyfmt.hpp"
+#include "pwlsim/small_linalg.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -11,18 +12,6 @@
 namespace pwlsim {
 
 namespace {
-
-inline double dot_row(int32_t len, const double* a, const double* b) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += a[i] * b[i];
-    return s;
-}
-
-inline double abs_dot_row(int32_t len, const double* a, const double* b) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += std::abs(a[i]) * std::abs(b[i]);
-    return s;
-}
 
 [[noreturn]] void tracking_loop(const CompiledNet& net, const ConfigKey& key, const std::vector<int32_t>& T) {
     std::vector<std::string> names;
@@ -85,8 +74,8 @@ bool resolved_rise(const Alg& a, const double* row, const double* z) {
     for (int32_t step = 0; step < N; ++step) {
         BlasLapack::instance().gemv(true, n, N, inv_norm, a.M_top.ptr(), deriv.data(), 0.0, next.data());
         deriv.swap(next);
-        const double slope = dot_row(N, deriv.data(), z);
-        const double err = (4.0 * static_cast<double>(N) * MACHINE_EPSILON) * abs_dot_row(N, deriv.data(), z);
+        const double slope = dot_n(N, deriv.data(), z);
+        const double err = (4.0 * static_cast<double>(N) * MACHINE_EPSILON) * abs_dot_n(N, deriv.data(), z);
         if (std::abs(slope) > err) return slope > 0.0;
     }
     return false;
@@ -240,9 +229,9 @@ void mode_departures(const CompiledNet& net, const Alg& a, const double* z, doub
         const ModeBlock& sb = net.seg[j];
         if (sb.kind != MODE_RATE || a.key[moff + j] != 0) continue;
         const double* u = a.seg_u.row(j);
-        const double d = z[sb.x] - dot_row(N, u, z);
-        const double rate = dot_row(N, a.M_top.row(sb.x), z);
-        const double band = RESOLUTION_RELATIVE_TOLERANCE * (std::abs(z[sb.x]) + abs_dot_row(N, u, z)) +
+        const double d = z[sb.x] - dot_n(N, u, z);
+        const double rate = dot_n(N, a.M_top.row(sb.x), z);
+        const double band = RESOLUTION_RELATIVE_TOLERANCE * (std::abs(z[sb.x]) + abs_dot_n(N, u, z)) +
                             (std::max(sb.p[0], sb.p[1]) + std::abs(rate)) * time_tol;
         if (std::abs(d) > band) {
             out.emplace_back(j, d > 0.0 ? 2 : 1);
@@ -253,8 +242,8 @@ void mode_departures(const CompiledNet& net, const Alg& a, const double* z, doub
         const EventId& e = a.ev_id[i];
         if (!is_mode_event(e.kind) || done.count(e.el)) continue;
         const double* row = a.Cev.row(i);
-        const double g = dot_row(N, row, z);
-        const double unc = arith * abs_dot_row(N, row, z);
+        const double g = dot_n(N, row, z);
+        const double unc = arith * abs_dot_n(N, row, z);
         if (g > unc || (std::abs(g) <= unc && resolved_rise(a, row, z))) {
             out.emplace_back(e.el, mode_target(e));
             done.insert(e.el);
@@ -290,7 +279,7 @@ bool anchor_modes(const CompiledNet& net, const Alg& a, std::vector<double>& z, 
     if (T.empty()) return moved;
     const int32_t t = static_cast<int32_t>(T.size());
     Matrix B(t, 1, 0.0), X;
-    for (int32_t r = 0; r < t; ++r) B(r, 0) = dot_row(N, R.row(r), z.data());
+    for (int32_t r = 0; r < t; ++r) B(r, 0) = dot_n(N, R.row(r), z.data());
     tracking_solve(net, a.key, T, A, B, X);
     for (int32_t r = 0; r < t; ++r) {
         if (z[xs[r]] != X(r, 0)) {

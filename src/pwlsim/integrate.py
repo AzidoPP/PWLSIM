@@ -15,8 +15,8 @@ from .errors import (
 )
 from .events import _Event, first_crossing, event_tolerance, unresolved_contacts, scan_stiff_guards
 from .precise import pair_minus, pair_state
-from .events import _constraint_inconsistent as constraint_inconsistent
 from .kernels import dyadic_bits
+from .lcp import constraint_correction, constraint_residual, constraints_violated
 from . import validate as _V
 from .record import Recorder
 
@@ -179,29 +179,28 @@ def initial_key(nsw, nd, ncq, charge_indices, charge_segment, scheduled, z, gv, 
     return scheduled(key, gv)
 
 
-def project_state(n, run_state, jump_allowance, loop_tolerance, describe_key,
-        projection, a, z, Jz, strict, t=None):
+def refused_constraints(a, v, allowed, scale, loop_tolerance):
+    """the constraints of configuration a whose residual v the strict projection of a configuration change refuses, as a
+    mask: beyond the jump allowance and not the violation of a capacitor loop by rounding only (within loop_tolerance of
+    its scale, e.g. 1.5e-8 at a CQ segment change in a loop of junction capacitances), which is projected (a charge
+    redistribution of relative energy <= loop_tolerance^2); cut-sets stay strict"""
+    refused = np.abs(v) > allowed
+    if loop_tolerance > 0 and refused.any():
+        loop = np.array([kind == 'loop' for kind in a.cons_kind], dtype=bool)
+        refused &= ~(loop & (np.abs(v) / (scale + 1e-300) <= loop_tolerance))
+    return refused
+
+
+def project_state(n, run_state, jump_allowance, loop_tolerance, describe_key, a, z, Jz, strict, t=None):
     """enforce the algebraic constraints of configuration a (cut-sets / loops reduced by
     _reduce) on z (and on the sensitivity Jz).  strict: a violation beyond rounding means
     that the configuration change would need a state jump -> SingularConfigError."""
-    if projection is None:
+    if a.cons_x is None:
         return z, Jz
-    Cx, Cu, projector, names, kinds = projection
-    x = z[:n]
-    u = z[n:]
-    v = Cx @ x + Cu @ u
+    v, _ = constraint_residual(a, z)
     if strict:
-        allow, sc = jump_allowance(a, x, u)
-        if np.any(np.abs(v) > allow) and loop_tolerance > 0:
-            # a capacitor-loop constraint violated by rounding only (relative <= loop_jump_rtol,
-            # e.g. 1.5e-8 at a CQ segment change in a loop of junction capacitances): projected (charge
-            # redistribution of relative energy <= loop_jump_rtol^2) instead of raising; cut-sets stay strict
-            rel = np.abs(v) / (sc + 1e-300)
-            lp = np.array([k_ == 'loop' for k_ in kinds], dtype=bool)
-            ok_ = (np.abs(v) <= allow) | (lp & (rel <= loop_tolerance))
-            if np.all(ok_):
-                allow = np.maximum(allow, np.abs(v))
-        if np.any(np.abs(v) > allow):
+        allow, sc = jump_allowance(a, z[:n], z[n:])
+        if refused_constraints(a, v, allow, sc, loop_tolerance).any():
             i = int(np.argmax(np.abs(v) / allow))
             raise SingularConfigError(
                 'configuration [%s] at t = %s requires a state jump: %s constraint on %s is '
@@ -210,56 +209,45 @@ def project_state(n, run_state, jump_allowance, loop_tolerance, describe_key,
                 'resistance; add resistance (finite roff / nonzero ron / ESR)'
                 % (describe_key(a.key), t,
                    {'loop': 'capacitor-loop', 'cut': 'inductor cut-set'}.get(
-                       kinds[i], 'loop / cut-set'),
-                   names[i], 0.5 * v[i] ** 2, abs(v[i]) / (sc[i] + 1e-300)))
+                       a.cons_kind[i], 'loop / cut-set'),
+                   a.cons_names[i], 0.5 * v[i] ** 2, abs(v[i]) / (sc[i] + 1e-300)))
     if np.any(v != 0.0):
+        move = constraint_correction(a, z, v)
         z = z.copy()
-        d1 = projector @ v
-        d2 = projector @ (Cx @ (x - d1) + Cu @ u)   # second pass: rounding level
-        dproj = -(d1 + d2)
-        z[:n] = x + dproj
+        z[:n] += move
         if run_state.increments is not None:
-            run_state.increments[:n] += dproj
+            run_state.increments[:n] += move
     if Jz is not None:
         Jz = Jz.copy()
-        Jz[:n] = Jz[:n] - projector @ (Cx @ Jz[:n])
+        Jz[:n] = Jz[:n] - a.cons_P @ (a.cons_x @ Jz[:n])
     return z, Jz
 
 
-def strict_jump_ok(n, jump_allowance, loop_tolerance, projection, a, z):
+def strict_jump_ok(n, jump_allowance, loop_tolerance, a, z):
     """whether the constraints of configuration a can be enforced at z by the strict projection of a configuration
-    change (project_state with strict=True) without raising: the violation within the jump allowance, or a
-    capacitor-loop violation within loop_tolerance (relative).  The instantaneous solver uses it to tell a
+    change (project_state with strict=True) without raising.  The instantaneous solver uses it to tell a
     configuration that needs a state jump (not admissible during a run) from one whose constraints hold to rounding."""
-    if projection is None:
+    if a.cons_x is None:
         return True
-    Cx, Cu, projector, names, kinds = projection
-    x = z[:n]
-    u = z[n:]
-    v = np.abs(Cx @ x + Cu @ u)
-    allow, sc = jump_allowance(a, x, u)
-    if not np.any(v > allow):
-        return True
-    if loop_tolerance > 0:
-        lp = np.array([k_ == 'loop' for k_ in kinds], dtype=bool)
-        return bool(np.all((v <= allow) | (lp & (v / (sc + 1e-300) <= loop_tolerance))))
-    return False
+    allow, sc = jump_allowance(a, z[:n], z[n:])
+    return not refused_constraints(a, constraint_residual(a, z)[0], allow, sc, loop_tolerance).any()
 
 
-def check_arrival(n, stats, constraint_rows, a, z, Jz):
+def check_arrival(stats, a, z):
     """check, do not repair: the residual of the constraints of configuration a (the one just
     propagated) on the state that arrives at a configuration change.  The propagators of a configuration are
     those of its minimal coordinates (config.py, kernels.project_propagator), so this residual is the rounding of
     the last step only; it is recorded relative to its rounding scale |C'||x| + |c'||u| (stats['drift_max'], a
     report) and the state is left as it is."""
-    Cx, Cu = constraint_rows
-    v = Cx @ z[:n] + Cu @ z[n:]
-    if v.size:
-        sc = np.abs(Cx) @ np.abs(z[:n]) + np.abs(Cu) @ np.abs(z[n:]) + 1e-300
-        r = float(np.max(np.abs(v) / sc))
-        if r > stats.get('drift_max', 0.0):
-            stats['drift_max'] = r
-    return z, Jz
+    if a.cons_x is not None:
+        v, scale = constraint_residual(a, z)
+        stats['drift_max'] = max(stats.get('drift_max', 0.0), float(np.max(np.abs(v) / (scale + 1e-300))))
+
+
+def apply_saltation(Jz, before, after, gradient):
+    """the sensitivity Jz across a change of the state's rate from before to after at a time with this gradient (a row over
+    the columns of Jz)"""
+    return Jz + np.outer(before - after, gradient)
 
 
 def jump_allowance(n, maximum, viq, bracket, energy_scales, kind_scales, constraint_rows, x, u, rounding=0.0):
@@ -368,7 +356,7 @@ def consistent_start(n, nsw, nd, diodes, run_state, stats, lookup, try_lookup, r
     a0 = lookup(key)
     if a0.cons_x is not None:
         x_b = z[:n].copy()
-        v0 = a0.cons_x @ z[:n] + a0.cons_u @ z[n:]
+        v0 = constraint_residual(a0, z)[0]
         allow0, _ = allow_jump(a0, z[:n], z[n:])
         big = np.abs(v0) > allow0
         lbl = None
@@ -379,7 +367,7 @@ def consistent_start(n, nsw, nd, diodes, run_state, stats, lookup, try_lookup, r
             key_j = a0.key
         e_res = 0.0
         for _it in range(40):
-            vv = a0.cons_x @ z[:n] + a0.cons_u @ z[n:]
+            vv = constraint_residual(a0, z)[0]
             e_res += 0.5 * float(vv @ vv)
             z, Jz = project(a0, z, Jz, False)
             k2 = resolve(z, key)
@@ -1849,10 +1837,10 @@ def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers
         an = ops.configuration(key_new)
         if an.cons_x is not None:
             if jump:
-                report_source_jump(run_state, an, z, n, t)
+                report_source_jump(run_state, an, z, t)
             z, Jz = ops.project(an, z, Jz, not jump, t)
     if start.timed:
-        Jz = Jz[:, :-1] + np.outer(Jz[:, -1] - ops.configuration(key_new).M @ z, gradient)
+        Jz = apply_saltation(Jz[:, :-1], Jz[:, -1], ops.configuration(key_new).M @ z, gradient)
     if start.clocked:
         for bi in start.clocked:
             if bi in deferred:
@@ -2408,7 +2396,7 @@ def leave_mean_motion(run_state, a, rate, z, Jz, row):
     if abs(den) <= 1e-12 * (np.abs(row) @ np.abs(rate)):
         run_state.jacobian_bad = True
         return Jz
-    return Jz + np.outer(a.M @ z - rate, (row @ Jz) / den)
+    return apply_saltation(Jz, rate, a.M @ z, -(row @ Jz) / den)
 
 
 def due_gradient(pending, edges, ie, t_stop, width, run_state):
@@ -2458,7 +2446,7 @@ def slide_segment(seg, t, t_stop, z, Jz, z_start, run_state, rec, ops, floor, na
         elif reason is None:
             due = gradient()
             if due is not None:
-                Jz = Jz + np.outer(rate - a_x.M @ z_e, due)
+                Jz = apply_saltation(Jz, rate, a_x.M @ z_e, due)
         elif reason is not None and mode.grip_lost(z_e, seg['z']):
             run_state.jacobian_bad = True          # the field jumps where the switchings no longer move the surfaces
     armed = np.zeros(a_x.Cev.shape[0], bool)
@@ -2647,7 +2635,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
             elif any(rows is None and gradient is None for rows, _, gradient in steps):
                 run_state.jacobian_bad = True                   # a write without a time gradient
             elif len(steps) == 1:
-                Jz = Jz + np.outer(f_old - ops.configuration(key_new).M @ z, steps[0][2])
+                Jz = apply_saltation(Jz, f_old, ops.configuration(key_new).M @ z, steps[0][2])
             else:
                 Jz = record_composition(run_state, *compose_simultaneous(ops, a, z, Jz, steps,
                                         (key, gv_old, armed), key_new, (t, triggers, nsw, nd, floor)))
@@ -2661,16 +2649,15 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
             f_new = ops.configuration(key_new).M @ z
             den = c @ f_old
             if abs(den) > 1e-12 * (np.abs(c) @ np.abs(f_old)) and den != 0.0:
-                Jz = Jz + np.outer(f_new - f_old, (c @ Jz) / den)
+                Jz = apply_saltation(Jz, f_old, f_new, -(c @ Jz) / den)
             else:
                 run_state.jacobian_bad = True
     if key_new != key:
         an = ops.configuration(key_new)
         if an.cons_x is not None:
-            if a.cons_x is not None:
-                # the state arrives on the manifold of the configuration just propagated (to the
-                # rounding of one step): checked, not repaired
-                z, Jz = ops.check_arrival(a, z, Jz)
+            # the state arrives on the manifold of the configuration just propagated (to the rounding of one step):
+            # checked, not repaired
+            ops.check_arrival(a, z)
             interval_state.bracket = (ev.zlo, z)
             interval_state.left_rounding = a.cons_rounding
             try:
@@ -2799,8 +2786,7 @@ def compose_simultaneous(ops, a, z, Jz, steps, start, target, context):
     if full not in reached:
         if all(rows is None for rows, _, _ in steps):
             gradient = np.mean([gradient for _, _, gradient in steps], axis=0)
-            flow, flow_target = a.M @ z, ops.configuration(target).M @ z
-            return Jz + np.outer(flow - flow_target, gradient), 'smooth'
+            return apply_saltation(Jz, a.M @ z, ops.configuration(target).M @ z, gradient), 'smooth'
         return Jz, 'undefined'
     key, _, _, _, J, _ = reached[full]
     if key != target:
@@ -2837,7 +2823,7 @@ def advance_step(ops, a, z, step, state, target, context):
     if new == current.key:
         return new, gv, armed, current, J, size
     following = ops.configuration(new)
-    if new != target and constraint_inconsistent(following, z):
+    if new != target and constraints_violated(following, z):
         raise ConsistencyError('intermediate configuration violates its constraints')
     flow, flow_new = current.M @ z, following.M @ z
     if rows is not None:
@@ -2848,10 +2834,9 @@ def advance_step(ops, a, z, step, state, target, context):
         den = row @ flow
         if abs(den) <= 1e-12 * (np.abs(row) @ np.abs(flow)):
             raise _Unordered('tangent guard')
-        jump = np.outer(flow_new - flow, (row @ J) / den)
-    else:
-        jump = np.outer(flow - flow_new, gradient)
-    return new, gv, armed, following, J + jump, size + np.abs(jump)
+        gradient = -(row @ J) / den
+    return (new, gv, armed, following, apply_saltation(J, flow, flow_new, gradient),
+            size + np.abs(np.outer(flow - flow_new, gradient)))
 
 
 def write_steps(writes):
@@ -3138,11 +3123,10 @@ def reread_comparators(disc, triggers, a, z, gv, t, pending, dlog, delay_gradien
 SOURCE_JUMP_REPORT_RTOL = 1e-12   # (diag) a constraint residual above this relative size at a source step is reported
 
 
-def report_source_jump(run_state, a, z, n, t):
+def report_source_jump(run_state, a, z, t):
     """(diag) the energy of the constraints of configuration a that a jump of the inputs violates at z"""
-    v = a.cons_x @ z[:n] + a.cons_u @ z[n:]
-    sc = np.abs(a.cons_x) @ np.abs(z[:n]) + np.abs(a.cons_u) @ np.abs(z[n:]) + 1e-300
-    if np.any(np.abs(v) > SOURCE_JUMP_REPORT_RTOL * sc):
+    v, scale = constraint_residual(a, z)
+    if np.any(np.abs(v) > SOURCE_JUMP_REPORT_RTOL * (scale + 1e-300)):
         run_state.source_jumps.append((t, 0.5 * float(v @ v)))
 
 
@@ -3159,7 +3143,7 @@ def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, pending, 
         Jz = np.hstack([Jz, saltation[0][:, None]])
     gv_old = gv.copy() if gv_left is None else gv_left.copy()
     if a.cons_x is not None:
-        report_source_jump(run_state, a, z, n, t)
+        report_source_jump(run_state, a, z, t)
         z, Jz = ops.project(a, z, Jz, False, t)
     # a source step is an impulsive input: the instantaneous solver decides the configuration including the jumps
     # it needs (an ideal pair carries its impulse forward), and the jump into the new configuration is reported like
@@ -3171,10 +3155,10 @@ def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, pending, 
     if key_new != key:
         an = ops.configuration(key_new)
         if an.cons_x is not None:
-            report_source_jump(run_state, an, z, n, t)
+            report_source_jump(run_state, an, z, t)
             z, Jz = ops.project(an, z, Jz, False, t)
     if saltation is not None:
-        Jz = Jz[:, :-1] + np.outer(Jz[:, -1] - ops.configuration(key_new).M @ z, saltation[1])
+        Jz = apply_saltation(Jz[:, :-1], Jz[:, -1], ops.configuration(key_new).M @ z, saltation[1])
     if rec is not None and (key_new != key or sensed or not np.array_equal(gv, gv_old) or record_jump):
         rec.event(t, 'gate', a, key, key_new, z, gv_old, gv, [(k, e) for k, e, _ in sensed])
     return key_new, z, Jz, armed
@@ -3282,15 +3266,14 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
         if Jz is not None and key_new != key and not any(g is None for _, _, g in steps):
             if len(steps) == 1:
                 if np.any(gradient):
-                    Jz = Jz + np.outer(a.M @ z - ops.configuration(key_new).M @ z, gradient)
+                    Jz = apply_saltation(Jz, a.M @ z, ops.configuration(key_new).M @ z, gradient)
             else:
                 Jz = record_composition(run_state, *compose_simultaneous(ops, a, z, Jz, steps,
                                         (key, gv_old, arming[0]), key_new, (t, triggers, None, None, arming[1])))
         if key_new != key:
             an = ops.configuration(key_new)
             if an.cons_x is not None:
-                if a.cons_x is not None:
-                    z, Jz = ops.check_arrival(a, z, Jz)        # check (see above)
+                ops.check_arrival(a, z)                        # checked, not repaired
                 z, Jz = ops.project(an, z, Jz, True, t)
         if rec is not None:
             rec.event(t, 'gate', a, key, key_new, z, gv_old, gv, [(k, e) for k, e, _ in sensed])
@@ -3305,7 +3288,7 @@ def project_section_crossing(Jz, a, sec_hit, z, pending, run_state):
         den = c @ f
         if den != 0.0:
             dT = -(c @ Jz) / den
-            Jz = Jz + np.outer(f, dT)
+            Jz = apply_saltation(Jz, f, 0.0, dT)
             # times of pending actions relative to the section (Poincare state)
             pending = [(tp_, gi_, v_, (None if dt_ is None else dt_ - dT))
                        for (tp_, gi_, v_, dt_) in pending]

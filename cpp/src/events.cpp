@@ -2,37 +2,13 @@
 #include "pwlsim/timers.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/kernels.hpp"
+#include "pwlsim/small_linalg.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
 namespace pwlsim {
-
-namespace {
-
-inline double dot_n(int32_t len, const double* a, const double* b) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += a[i] * b[i];
-    return s;
-}
-
-inline double abs_dot_n(int32_t len, const double* aabs, const double* x) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += aabs[i] * std::abs(x[i]);
-    return s;
-}
-
-void compute_f_top(const Alg& alg, const double* z, std::vector<double>& f_top) {
-    const int32_t n = alg.A.rows;
-    const int32_t N = alg.M_top.cols;
-    f_top.resize(static_cast<size_t>(n));
-    if (n > 0) {
-        BlasLapack::instance().gemv(false, n, N, 1.0, alg.M_top.ptr(), z, 0.0, f_top.data());
-    }
-}
-
-} // namespace
 
 // ============================================================================
 // Public Layer 2 Functions
@@ -78,8 +54,7 @@ void constraint_bands(const CompiledNet& net, const Alg& alg, const double* viq,
     if (nd == 0) return;
     const int32_t n = net.n;
     const int32_t N = net.N;
-    std::vector<double> f_top;
-    compute_f_top(alg, z, f_top);
+    const std::vector<double> f_top = flow_rate(alg, z);
     const double sv0 = viq ? viq[0] : 0.0;
     const double sv1 = viq ? viq[1] : 0.0;
     const double capi = viq ? 1e-6 * sv1 : 0.0;
@@ -96,28 +71,6 @@ void constraint_bands(const CompiledNet& net, const Alg& alg, const double* viq,
         bi_out[j] = std::max(bi, bv * alg.d_sens[j]);
         bv_out[j] = bv;
     }
-}
-
-bool constraint_inconsistent(const Alg& alg, const double* z) {
-    if (!alg.cons.valid || alg.cons.x.rows == 0) return false;
-    const int32_t r = alg.cons.x.rows;
-    const int32_t n = alg.cons.x.cols;
-    const int32_t m = alg.cons.u.cols;
-    for (int32_t i = 0; i < r; ++i) {
-        const double* cx = alg.cons.x.row(i);
-        const double* cu = alg.cons.u.row(i);
-        double res = 0.0, sc = 0.0;
-        for (int32_t j = 0; j < n; ++j) {
-            res += cx[j] * z[j];
-            sc += std::abs(cx[j]) * std::abs(z[j]);
-        }
-        for (int32_t j = 0; j < m; ++j) {
-            res += cu[j] * z[n + j];
-            sc += std::abs(cu[j]) * std::abs(z[n + j]);
-        }
-        if (std::abs(res) > LCP_CONSTRAINT_RTOL * std::max(sc, 1e-300)) return true;
-    }
-    return false;
 }
 
 ConfigKey resolve_configuration(
@@ -440,8 +393,7 @@ void bisect_event(
             if (!c && armed[i] && g[i] >= near_fac * tg[i]) any_near = true;
         }
         if (any_near) {
-            std::vector<double> f_top;
-            compute_f_top(alg, out_ev.z.data(), f_top);
+            const std::vector<double> f_top = flow_rate(alg, out_ev.z.data());
             for (int32_t i = 0; i < nev; ++i) {
                 if (!out_ev.crossed[i] && armed[i] && g[i] >= near_fac * tg[i]) {
                     double gd = dot_n(n, alg.Cev.row(i), f_top.data());
@@ -563,7 +515,7 @@ void unresolved_contacts(
         f_top.assign(f.hi.begin(), f.hi.begin() + n);
         f2_top.assign(f2.hi.begin(), f2.hi.begin() + n);
     } else {
-        compute_f_top(alg, crossing.z.data(), f_top);
+        f_top = flow_rate(alg, crossing.z.data());
         if (n > 0) {
             BlasLapack::instance().gemv(false, n, n, 1.0, alg.A.ptr(), f_top.data(), 0.0, f2_top.data());
         }

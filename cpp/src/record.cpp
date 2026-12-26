@@ -4,6 +4,7 @@
 #include "pwlsim/timers.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/events.hpp"
+#include "pwlsim/small_linalg.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,28 +17,12 @@ namespace pwlsim {
 
 namespace {
 
-inline double dot_n(int32_t len, const double* a, const double* b) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += a[i] * b[i];
-    return s;
-}
-
 inline qreal qdot_n(int32_t len, const double* a, const double* b) noexcept {
     qreal s = qreal(0);
     for (int32_t i = 0; i < len; ++i) {
         s += static_cast<qreal>(a[i]) * static_cast<qreal>(b[i]);
     }
     return s;
-}
-
-inline double matrix_norm1(const Matrix& A) noexcept {
-    if (A.rows == 0 || A.cols == 0) return 0.0;
-    std::vector<double> col_sum(A.cols, 0.0);
-    for (int32_t r = 0; r < A.rows; ++r) {
-        const double* rp = A.row(r);
-        for (int32_t c = 0; c < A.cols; ++c) col_sum[c] += std::abs(rp[c]);
-    }
-    return *std::max_element(col_sum.begin(), col_sum.end());
 }
 
 inline uint64_t hash_doubles(const double* p, int32_t n) noexcept {
@@ -156,7 +141,7 @@ void FactoredPiece::observe_row(const double* row_N, double* out_k) const {
 const Matrix& FactoredPiece::ensure_inc_flow_locked() const {
     if (!has_inc_) {
         inc_flow_ = increment_flow(alg->M, za.data(), alg->get_balanced_flow());
-        inc_norm1_ = matrix_norm1(inc_flow_);
+        inc_norm1_ = inc_flow_.norm1();
         has_inc_ = true;
     }
     return inc_flow_;
@@ -197,7 +182,7 @@ const QMatrix& FactoredPiece::ensure_qflow_locked() const {
                 qflow_(r, c) = static_cast<qreal>(flow(r, c));
             }
         }
-        const bool has_storage = !(alg->cons.valid && alg->cons.x.rows > 0);
+        const bool has_storage = !alg->cons.any();
         if (has_storage && net) {
 
             for (int32_t idx = 0; idx < na; ++idx) {
@@ -254,7 +239,7 @@ bool FactoredPiece::output_basis_direct(
         return false;
     }
 
-    const bool has_storage = !(alg->cons.valid && alg->cons.x.rows > 0) && net &&
+    const bool has_storage = !alg->cons.any() && net &&
                              !net->storage_out_row.empty();
     if (refined && has_storage) {
         QMatrix qf = ensure_qflow_locked();
@@ -1584,12 +1569,10 @@ void Recorder::on_event(
     const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) {
     timers::Scoped tm_ev_(timers::REC_EVENT);
     auto a_new = cache->lookup(key_new);
-    const int32_t n = net->n;
     const int32_t N = net->N;
     const int32_t nsw = net->nsw;
     const int32_t nd = net->nd;
     const int32_t ns = nsw + nd;
-    const auto& bl = BlasLapack::instance();
 
     RecordedEvent ev;
     ev.t = t;
@@ -1644,8 +1627,7 @@ void Recorder::on_event(
         ev.didt_before.resize(ns);
         ev.dvdt_before.resize(ns);
 
-        std::vector<double> fo(N, 0.0);
-        if (n > 0) bl.gemv(false, n, N, 1.0, a_old->M_top.ptr(), z, 0.0, fo.data());
+        const std::vector<double> fo = flow_rate(*a_old, z);
         for (int32_t j = 0; j < ns; ++j) {
             int32_t vr = net->swl_vrow[j];
             int32_t ir = net->swl_irow[j];

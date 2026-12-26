@@ -181,7 +181,7 @@ exist in both backends have equal values (tests/core/test_constants_twins.py).
 | band caps | events.py / events.cpp `constraint_bands` | 1e-6 x circuit V / I scale | the time-tolerance part of the level-0 band of the instant | configuration in stiff relaxations | tol |
 | `LCP_ARITH_FACTOR` | lcp.py / lcp.cpp | 4 (bound 4 N eps sum abs(c) abs(.)) | resolution 'exact' of a pair that cycles under the bands | configuration at a cycling instant | arith |
 | `LCP_WINDOW_FACTOR` | lcp.py / lcp.cpp | 1e3 event-time tolerances | resolution 'window': a violation needing more to leave its band counts as resting | configuration at a cycling instant | tol |
-| `LCP_CONSTRAINT_RTOL` | lcp.py / lcp.cpp, events.constraint_inconsistent | 1e-10 relative | a configuration's constraints hold at z without a projection | admissible configurations; intermediate steps of simultaneous transitions | tol |
+| `LCP_CONSTRAINT_RTOL` | lcp.py / lcp.cpp `constraints_violated` | 1e-10 relative | a configuration's constraints hold at z without a projection | admissible configurations; intermediate steps of simultaneous transitions | tol |
 | `LCP_SEARCH_PAIRS` | lcp.py / lcp.cpp | 12 pairs (2^12 keys) | last-stage search of the cycling pairs | ConsistencyError beyond it | budget |
 | `pivot_budget` | lcp.py / lcp.cpp | 8 m + 64 pivots per criss-cross pass | diagnostic limit of one pass (the method is finite) | only whether an instant errors | diag |
 | `cq.segment` band | lcp.py / lcp.cpp start key | 1e-12 x max(abs q, max abs q_bp) | a CQ keeps its segment within this charge band of its boundaries | segment at an instant within the band | tol |

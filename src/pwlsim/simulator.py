@@ -557,7 +557,7 @@ class Simulator:
         return flag
 
     def _jump_ok(self, a, z):
-        return strict_jump_ok(self.net.n, self._jump_allow, self.options.loop_jump_rtol, a.projection_rows(), a, z)
+        return strict_jump_ok(self.net.n, self._jump_allow, self.options.loop_jump_rtol, a, z)
 
     def _impulses(self, key, z, zp):
         n = self.net.n
@@ -605,10 +605,10 @@ class Simulator:
 
     def _project(self, a, z, Jz, strict, t=None):
         return project_state(self.net.n, self.run_state, self._jump_allow,
-            self.options.loop_jump_rtol, self.net.describe_key, a.projection_rows(), a, z, Jz, strict, t)
+            self.options.loop_jump_rtol, self.net.describe_key, a, z, Jz, strict, t)
 
-    def _arrival_check(self, a, z, Jz):
-        return check_arrival(self.net.n, self.instrument.stats, (a.cons_x, a.cons_u), a, z, Jz)
+    def _arrival_check(self, a, z):
+        check_arrival(self.instrument.stats, a, z)
 
     def _jump_allow(self, a, x, u):
         return jump_allowance(self.net.n, self.scales.maximum, self.scales.viq,

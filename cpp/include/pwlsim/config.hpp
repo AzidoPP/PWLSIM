@@ -284,6 +284,9 @@ struct Alg {
     const BalancedFlow& get_balanced_flow() const;
 };
 
+// the rate M z of the state z = [x; u] in configuration a, zero for the inputs
+std::vector<double> flow_rate(const Alg& a, const double* z);
+
 struct CacheCounters {
     std::atomic<int64_t> dyn_evicted{0};
     std::atomic<int64_t> dyn_rebuilt{0};

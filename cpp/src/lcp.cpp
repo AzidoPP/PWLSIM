@@ -6,6 +6,7 @@
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/pyfmt.hpp"
 #include "pwlsim/segments.hpp"
+#include "pwlsim/small_linalg.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,19 +19,40 @@
 
 namespace pwlsim {
 
+void constraint_residual(const Alg& a, const double* z, std::vector<double>& v, std::vector<double>* scale) {
+    const int32_t n = a.cons.x.cols, m = a.cons.u.cols;
+    v.resize(static_cast<size_t>(a.cons.x.rows));
+    if (scale) scale->resize(v.size());
+    for (int32_t i = 0; i < a.cons.x.rows; ++i) {
+        const double* cx = a.cons.x.row(i);
+        const double* cu = a.cons.u.row(i);
+        v[static_cast<size_t>(i)] = dot_n(n, cx, z) + dot_n(m, cu, z + n);
+        if (scale) (*scale)[static_cast<size_t>(i)] = abs_dot_n(n, cx, z) + abs_dot_n(m, cu, z + n);
+    }
+}
+
+bool constraints_violated(const Alg& a, const double* z) {
+    if (!a.cons.any()) return false;
+    std::vector<double> v, scale;
+    constraint_residual(a, z, v, &scale);
+    for (size_t i = 0; i < v.size(); ++i)
+        if (std::abs(v[i]) > LCP_CONSTRAINT_RTOL * std::max(scale[i], 1e-300)) return true;
+    return false;
+}
+
+std::vector<double> constraint_correction(const Alg& a, const double* z, std::vector<double> v) {
+    const int32_t n = a.cons.x.cols, r = a.cons.x.rows;
+    const auto& bl = BlasLapack::instance();
+    std::vector<double> once(z, z + n + a.cons.u.cols), d1(static_cast<size_t>(n), 0.0), d2(static_cast<size_t>(n), 0.0);
+    if (n > 0) bl.gemv(false, n, r, 1.0, a.cons.P.ptr(), v.data(), 0.0, d1.data());
+    for (int32_t i = 0; i < n; ++i) once[static_cast<size_t>(i)] -= d1[static_cast<size_t>(i)];
+    constraint_residual(a, once.data(), v);
+    if (n > 0) bl.gemv(false, n, r, 1.0, a.cons.P.ptr(), v.data(), 0.0, d2.data());
+    for (int32_t i = 0; i < n; ++i) d1[static_cast<size_t>(i)] = -(d1[static_cast<size_t>(i)] + d2[static_cast<size_t>(i)]);
+    return d1;
+}
+
 namespace {
-
-inline double dot_n(int32_t len, const double* a, const double* b) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += a[i] * b[i];
-    return s;
-}
-
-inline double abs_dot_n(int32_t len, const double* aabs, const double* x) noexcept {
-    double s = 0.0;
-    for (int32_t i = 0; i < len; ++i) s += aabs[i] * std::abs(x[i]);
-    return s;
-}
 
 std::string name_list(const CompiledNet& net, const std::vector<int32_t>& idx) {
     std::ostringstream os;
@@ -78,42 +100,6 @@ struct MemoKeyHash {
         return h;
     }
 };
-
-// constraint residual test (LCP_CONSTRAINT_RTOL)
-bool constraints_violated(const CompiledNet& net, const Alg& a, const double* z) {
-    if (!a.cons.valid || a.cons.x.rows == 0) return false;
-    const int32_t n = net.n, m = net.m;
-    for (int32_t i = 0; i < a.cons.x.rows; ++i) {
-        const double* cx = a.cons.x.row(i);
-        const double* cu = a.cons.u.row(i);
-        double res = 0.0, sc = 0.0;
-        for (int32_t j = 0; j < n; ++j) {
-            res += cx[j] * z[j];
-            sc += std::abs(cx[j]) * std::abs(z[j]);
-        }
-        for (int32_t j = 0; j < m; ++j) {
-            res += cu[j] * z[n + j];
-            sc += std::abs(cu[j]) * std::abs(z[n + j]);
-        }
-        if (std::abs(res) > LCP_CONSTRAINT_RTOL * std::max(sc, 1e-300)) return true;
-    }
-    return false;
-}
-
-// z+ = W-orthogonal projection onto the constraints of a (two passes, no side effects)
-void project_preview(const CompiledNet& net, const Alg& a, const double* z, std::vector<double>& zp) {
-    const int32_t n = net.n, m = net.m, N = net.N;
-    const int32_t r = a.cons.x.rows;
-    const auto& bl = BlasLapack::instance();
-    zp.assign(z, z + N);
-    std::vector<double> v(r), d1(n, 0.0), d2(n, 0.0), xt(n);
-    for (int32_t i = 0; i < r; ++i) v[i] = dot_n(n, a.cons.x.row(i), z) + dot_n(m, a.cons.u.row(i), z + n);
-    if (n > 0) bl.gemv(false, n, r, 1.0, a.cons.P.ptr(), v.data(), 0.0, d1.data());
-    for (int32_t i = 0; i < n; ++i) xt[i] = z[i] - d1[i];
-    for (int32_t i = 0; i < r; ++i) v[i] = dot_n(n, a.cons.x.row(i), xt.data()) + dot_n(m, a.cons.u.row(i), z + n);
-    if (n > 0) bl.gemv(false, n, r, 1.0, a.cons.P.ptr(), v.data(), 0.0, d2.data());
-    for (int32_t i = 0; i < n; ++i) zp[i] = z[i] - (d1[i] + d2[i]);
-}
 
 bool trajectories_differ(const CompiledNet& net, const Alg& a1, const std::vector<double>& z1, const Alg& a2,
                          const std::vector<double>& z2) {
@@ -290,9 +276,12 @@ public:
         ev.zc.assign(z_, z_ + net_.N);
         std::vector<std::pair<int32_t, double>> charges, fluxes;
         bool has_impulse = false;
-        const bool projected = constraints_violated(net_, *ev.a, z_);
+        const bool projected = constraints_violated(*ev.a, z_);
         if (projected) {
-            project_preview(net_, *ev.a, z_, ev.zc);
+            std::vector<double> v;
+            constraint_residual(*ev.a, z_, v);
+            const std::vector<double> move = constraint_correction(*ev.a, z_, std::move(v));
+            for (size_t i = 0; i < move.size(); ++i) ev.zc[i] += move[i];
             if (p_.jump_ok && !(*p_.jump_ok)(*ev.a, z_)) {
                 // a jump beyond the allowance: decided here at a run start / source step (impulses in the conducting
                 // direction), not admissible during a run (ST_JUMP, its verdicts with the impulses: the jump an instant
@@ -698,7 +687,7 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
     exit_out.assign(nd, INF);
     if (nd == 0) return;
     const auto& bl = BlasLapack::instance();
-    std::vector<double> f(n, 0.0);
+    std::vector<double> f;
     // the pair Lie field (field_M, field_z): f_k = M^k z with every product in pair arithmetic, the state part only
     // after the first (the inputs are constant)
     PairState field;
@@ -706,8 +695,8 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
         field = PairState(n);
         pair_apply(*field_M, n, N, field_z->hi.data(), field_z->lo.data(), field.hi.data(), field.lo.data());
         f = field.hi;
-    } else if (n > 0) {
-        bl.gemv(false, n, N, 1.0, alg.M_top.ptr(), z, 0.0, f.data());
+    } else {
+        f = flow_rate(alg, z);
     }
     const double sv0 = viq ? viq[0] : 0.0;
     const double sv1 = viq ? viq[1] : 0.0;
@@ -846,9 +835,7 @@ void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<in
             BlasLapack::instance().gemv(true, n, N, inv_norm, alg.M_top.ptr(), deriv.data(), 0.0, next.data());
             deriv.swap(next);
             double slope = dot_n(N, deriv.data(), z);
-            double abs_d = 0.0;
-            for (int32_t j = 0; j < N; ++j) abs_d += std::abs(deriv[j]) * std::abs(z[j]);
-            double err = (4.0 * static_cast<double>(N) * MACHINE_EPSILON) * abs_d;
+            double err = (4.0 * static_cast<double>(N) * MACHINE_EPSILON) * abs_dot_n(N, deriv.data(), z);
             if (std::abs(slope) > err) {
                 if (slope > 0.0) {
                     int32_t dir = (alg.ev_kind[row_idx] == EV_CQUP) ? 1 : -1;
@@ -923,7 +910,7 @@ ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKe
             }
         }
         if (p.active && nd > 0) solver.check_unique(k, *ev);
-        if (p.allow_jump && ev->a && k != key && constraints_violated(net, *ev->a, z)) ++st.jumps;
+        if (p.allow_jump && ev->a && k != key && constraints_violated(*ev->a, z)) ++st.jumps;
         return k;
     }
     throw PwlException(PWL_ERR_INTERNAL, "solve_instant: unreachable");

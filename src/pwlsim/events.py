@@ -5,7 +5,7 @@ from .constants import (EV_DOFF, EV_IRR, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLO
     PAIR_UNIT, NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
     RESOLUTION_RELATIVE_TOLERANCE)
 from .errors import SingularConfigError
-from .lcp import LCP_CONSTRAINT_RTOL, violated_pairs
+from .lcp import violated_pairs
 from .precise import PairRows, pair_minus, pair_powers
 
 
@@ -504,16 +504,6 @@ def constraint_violations(rows, nsw, nd, charge_states, viq, time_tolerance, z, 
     """indices of the pairs (diodes) whose mode in configuration `key` is inconsistent with z: the lexicographic verdict
     of the instantaneous solver (lcp.pair_verdicts, resolution 'instant')."""
     return violated_pairs(rows, nsw, nd, charge_states, viq, time_tolerance, z, key)
-
-
-def _constraint_inconsistent(a, z):
-    """Whether a configuration's ideal loop or cut-set constraint is violated."""
-    if a.cons_x is None:
-        return False
-    n = a.cons_x.shape[1]
-    residual = a.cons_x @ z[:n] + a.cons_u @ z[n:]
-    scale = np.abs(a.cons_x) @ np.abs(z[:n]) + np.abs(a.cons_u) @ np.abs(z[n:])
-    return bool(np.any(np.abs(residual) > LCP_CONSTRAINT_RTOL * np.maximum(scale, 1e-300)))
 
 
 def try_configuration(lookup, k):

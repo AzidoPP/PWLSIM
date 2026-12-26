@@ -212,9 +212,16 @@ int32_t dyn_matrix_levels(double norm1_h, int32_t L, int32_t n, int32_t N) noexc
     return std::min(L, s + 2);
 }
 
+std::vector<double> flow_rate(const Alg& a, const double* z) {
+    std::vector<double> f(static_cast<size_t>(a.M_top.cols), 0.0);
+    if (a.M_top.rows > 0)
+        BlasLapack::instance().gemv(false, a.M_top.rows, a.M_top.cols, 1.0, a.M_top.ptr(), z, 0.0, f.data());
+    return f;
+}
+
 ManifoldMap manifold_map(const NormCons& cons, int32_t n, int32_t m) {
     ManifoldMap mp;
-    if (!cons.valid || cons.x.rows == 0) return mp;
+    if (!cons.any()) return mp;
     const int32_t k = cons.x.rows;
     const int32_t N = n + m;
     mp.K.resize(k, N);

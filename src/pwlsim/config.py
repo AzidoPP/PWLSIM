@@ -46,11 +46,6 @@ class _Alg(object):
         return (self.Cev, self.Cabs, self.CevM, self.ev_kind, self.ev_el, self.ev_row,
                 self.ev_sk, self.ev_irows)
 
-    def projection_rows(self):
-        if self.cons_x is None:
-            return None
-        return self.cons_x, self.cons_u, self.cons_P, self.cons_names, self.cons_kind
-
     def recording_rows(self):
         return self.id, self.M, self.Y, self.Ydi
 
