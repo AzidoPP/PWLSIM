@@ -12,6 +12,8 @@ Checks, on both backends:
 - a source step, a sampled block, a delayed action and a limit at one start;
 - a source step onto the threshold of a trigger, rising on, at a start from given gates without a start key: one crossing,
   one delayed action, with and without a discrete layer;
+- a sampled duty and a carrier reset at one start: the pulses counted, continued with the configuration and from the gates
+  alone; a held sample of a node that its own clock edge switches, at every kind of start;
 - circuits drawn at random, their edges, clocks, source steps, delays and cuts on one grid.
 
 usage: python -B -m tests.core.test_start_instant"""
@@ -267,6 +269,65 @@ def test_step_onto_a_threshold():
     print('[PASS] a source steps onto a threshold at the start: the trigger fires once, both backends')
 
 
+def test_sampled_duty_at_a_carrier_reset():
+    """a regular-sampled PWM: at every reset of the carrier a clock samples the duty, 0.4 and 0.6 or -0.1 in turn, and a
+    counter counts the pulses of the comparator.  The new carrier meets the new duty: no pulse where that is -0.1, cut at the resets
+    or not"""
+    for be in BACKENDS:
+        c = P.Circuit()
+        c.V('ca', 'ca', '0', P.Sawtooth(0.0, 1.0, T))
+        c.R('rc', 'ca', '0', 1e3)
+        c.V('ref', 'ref', '0', P.Steps([.5 * T, 1.5 * T, 2.5 * T, 3.5 * T, 4.5 * T], [-.1, .6, -.1, .3, -.1], initial=.4))
+        c.R('rf', 'ref', '0', 1e3)
+        c.Clock('ck', T)
+        c.ZOH('d', 'v(ref)', 'ck')
+        c.Comparator('pw', 'd.y0', 'v(ca)')
+        c.Logic('npw', 'not', ['pw'])
+        c.Counter('n', 'npw', 3)
+        sim = P.Simulator(c, T, {}, backend=be)
+        whole = sim.transient(5.5 * T, nsamp=2)
+        assert firings('pw.on', whole) == [2.0, 4.0], (be, events(whole))
+        for keyed in (True, False):
+            runs = [sim.transient(T, nsamp=2)]
+            for t in (2 * T, 3 * T, 4 * T, 5 * T, 5.5 * T):
+                r = runs[-1]
+                runs.append(sim.transient(t, t0=r.t1, x0=r.x1, gv0=r.final_gv, pending0=r.final_pending,
+                                          suppress0=r.final_suppress, nsamp=2, **(dict(key0=r.final_key) if keyed else {})))
+            assert events(whole) == events(*runs), (be, keyed, events(whole), events(*runs))
+            count = dict(zip(sim.net.gate_names, runs[-1].final_gv))
+            assert (count['n.b0'], count['n.b1'], count['n.b2']) == (1, 1, 0), (be, keyed, count)
+    print('[PASS] a sampled duty at the reset of its carrier: the pulses of a run cut there')
+
+
+def test_sample_of_a_switched_node():
+    """a clock edge raises a node from 0 V to 1 V and clocks a hold of it: 0 V, the left limit, at an edge inside a run and
+    at the start of a fresh run, of a run continued with and without its configuration, and of an orbit.  With an inductor
+    current that only the edge gives a path a fresh run has no network before it and holds the node after it"""
+    for be in BACKENDS:
+        def circuit(i0):
+            c = P.Circuit()
+            c.Clock('ck', T, duty=.4)
+            c.LogicSource('l', 'y', '0', 'ck', 0.0, 1.0)
+            c.R('ry', 'y', '0', 1.0)
+            c.ZOH('h', 'v(y)', 'ck')
+            if i0:
+                c.L('L', 'x', '0', 1e-3, i0=i0)
+                c.SW('s', 'x', '0', 1.0, float('inf'), 'ck')
+            return P.Simulator(c, T, {}, backend=be)
+
+        def held(r):
+            return float(r.x1[r.sim.state_names.index('h.y0')])
+        sim = circuit(0.0)
+        a = sim.transient(T, nsamp=2)
+        state = dict(t0=T, x0=a.x1, gv0=a.final_gv, nsamp=2)
+        runs = dict(fresh=sim.transient(.2 * T, nsamp=2), uncut=sim.transient(1.2 * T, nsamp=2),
+                    key=sim.transient(1.2 * T, key0=a.final_key, **state), gates=sim.transient(1.2 * T, **state),
+                    orbit=sim.steady_state(nsamp=2))
+        assert all(abs(held(r)) <= 1e-12 for r in runs.values()), (be, {k: held(r) for k, r in runs.items()})
+        assert abs(held(circuit(1.0).transient(.2 * T, nsamp=2)) - 1.0) <= 1e-12, be
+    print('[PASS] a hold of a node that its own clock edge switches reads the node before the edge at every start')
+
+
 def test_sensitivity_across_the_start():
     """an action pending at the start, and one due there with the edge and the limit: the exact sensitivity of the run
     against differences"""
@@ -359,6 +420,7 @@ def main():
     for test in (test_edge_undone_beside_a_source_step, test_cut_where_a_source_begins, test_cut_beside_an_edge,
                  test_cut_beside_a_knot_or_an_action, test_limit_at_the_turn_on, test_fresh_start_fires_nothing,
                  test_load_step_from_an_orbit, test_everything_at_one_start, test_step_onto_a_threshold,
+                 test_sampled_duty_at_a_carrier_reset, test_sample_of_a_switched_node,
                  test_sensitivity_across_the_start, test_drawn_circuits):
         try:
             test()

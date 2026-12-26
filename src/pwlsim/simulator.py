@@ -574,13 +574,13 @@ class Simulator:
                section=None, nsec=1):
         """Advance the state x0 from t0 to t1 without recording (= _run): the engine's own continuation of a run.
 
-        key0: configuration key before the edges at t0 (None: a fresh start, resolved from x0 and the gates); jac: carry the state Jacobian;
+        key0: configuration key before the edges at t0 (None: resolved from x0 and gv0, without gv0 a fresh start); jac: carry the state Jacobian;
         gv0: gate levels at t0+, {gate: 0/1} or a vector (as given, the scheduled edges at exactly t0 are not
         applied on top); pending0: pending_actions(...), their times on the run's own clock (not relative to t0);
         suppress0: suppressed_guards(...); section: the trigger (its name or index) whose nsec-th crossing ends the run
         (a Poincare section) instead of t1.
-        Returns the raw run dict: x, z, t, key, key_start (the configuration of x_start after the changes scheduled at t0,
-        before the triggers judged across them), gv, Jz, x_start (start after projection),
+        Returns the raw run dict: x, z, t, key, key_start (the configuration of x_start, after the changes at t0 and
+        the triggers that fire across them), gv, Jz, x_start (start after projection, registers before their writes at t0),
         dx (exact increment, x_end = x_start + dx), jac_bad, n_ev, pending [(t, gate index, value, d t / d z0 or
         None)], delayed, suppress, section_hit, start_jumps, start_jump_energy, stiffness. Like the engine's
         internal runs it does not trim the configuration cache first (public calls such as transient do)."""
@@ -633,7 +633,8 @@ class Simulator:
         [(t_rel, gate, value), ...] with t_rel relative to t0 (e.g. res.info['pending'] of a
         steady state); suppress0: names of triggers that fired just before t0 (their crossing is
         not counted again); key0: the configuration before the edges at t0 (final_key of the run before, key_start
-        of a steady state): the triggers are then judged across those edges as inside a run; None: a fresh start.
+        of a steady state): the triggers are then judged across those edges as inside a run; None: resolved from x0
+        and gv0, without gv0 a fresh start.
         The Result has final_key, final_gv (gate vector at t_end+: the vector at the end of the
         run with the scheduled edges at exactly t_end applied, i.e. the gv0 of a continuation),
         final_pending ([(t_rel to t_end, gate, value)]) and final_suppress for continuing the run:

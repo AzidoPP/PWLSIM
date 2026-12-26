@@ -15,14 +15,13 @@ from .errors import ChatteringError, EventDensityError, InputError, PWLError, Si
 from .events import (bisect_event, constraint_bands, constraint_violations, _Event, event_knees, event_tolerance,
                      first_crossing, guard_floor, GuardReading, interior_maximum, scan_stiff_guards, track_diode_currents,
                      unresolved_contacts)
-from .instant import (Allowance, anchor_source_corner, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates,
+from .instant import (anchor_source_corner, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates, consistent_start,
                       correct_comparators, Decision, effective_writes, event_time_gradient, Instant, instant_gradient,
-                      instant_jumps, left_sources, NO_TRANSITION, project_state, release_turned, resolve_instant,
-                      section_instant, set_generators, settle_sensed_gates, standing_above, start_transition, StartInstant,
-                      stated_suppression, suppress_fired, unrounded, write_steps)
+                      instant_jumps, network_before, project_state, release_turned, resolve_instant, section_instant,
+                      set_generators, standing_above, start_instant, stated_suppression, unrounded, write_steps)
 from .kernels import dyadic_bits
 from .lcp import constraint_residual, InstantProblem, InstantStats, solve_instant
-from .mna import impulse_charges, impulse_fluxes, threshold_jump_loss
+from .mna import impulse_charges, impulse_fluxes
 from .netlist import edges_at, gates_at, interior_edges
 from .precise import pair_minus, pair_state
 from .record import Recorder
@@ -197,6 +196,13 @@ class RunContext:
     def edges_at(self, t):
         timing = self.timing
         return edges_at(timing.period, timing.initial, timing.edges, t, timing.clocks)
+
+    def gates_before(self, t, gv):
+        """the gates gv with the scheduled edges at t undone"""
+        before = np.array(gv, dtype=np.int8)
+        for gate, value in self.edges_at(t):
+            before[gate] = 1 - value
+        return before
 
     def edges_inside(self, t0, t1):
         timing = self.timing
@@ -394,7 +400,7 @@ class Run:
         for (tp, gate, value), gradient in zip(p0, own):
             self.schedule.insert(PendingAction(float(tp), int(gate), int(value), gradient))
         self.schedule.log = [(t0, p.t) for p in self.schedule.pending]
-        self.z_start = self.increments = self.key_start = None
+        self.z_start, self.increments, self.key_start = z.copy(), np.zeros_like(z), None
         self.carry = Carry()
         self.suppress, self.suppress_start = set(), frozenset()
         self.sliding, self.exit_guard = SlidingWatch(context), None
@@ -458,63 +464,6 @@ class Run:
         """an entry of the border test's record: (kind, configuration, time, state, sensitivity, ...)"""
         if self.border_log is not None and self.Jz is not None:
             self.border_log.append((kind, a, self.t, self.z.copy(), self.Jz.copy(), *entry))
-
-
-def consistent_start(run, exact, allowance=NO_TRANSITION):
-    """the configuration at the start state is the instantaneous solver's decision, jumps included: the solver enters a
-    configuration whose loop / cut-set constraints the start state violates only where the ideal pairs carry their impulses
-    forward.  Such a start state is only an initial value (warm start, Newton iterate), never a state reached during a run,
-    where a jump beyond the allowance is not admissible.  This projects the state onto the constraints of the chosen
-    configuration (impulsive charge / flux redistribution) and re-solves at the projected state until the configuration is
-    stable.  A jump into a configuration the solver entered by changing pair modes is reported in start_jumps (the pairs,
-    resistive energy |C'x + c'u|^2 / 2), a jump of the ordinary start projection (no pair changed) in start_projections (the
-    constraint); both in start_energy with the diode threshold loss V_F dQ: (element(s), resistive J, diode threshold J,
-    total J) (transient: info['start_jumps'] and a warning).
-    exact: the start state carries no event-location error (a time instant, not a section crossing located by the event
-    search): the pairs are decided with the arithmetic bound (resolution 'exact', lcp module docstring) -- a crossing
-    ahead of the start, however close, is a later instant located by its event function, not part of the start.
-    allowance: that of the transition out of the configuration a continued run was left in."""
-    context, net = run.context, run.context.net
-    n, nsw = net.n, net.nsw
-    key_in, decision = run.key, Decision(jump=True, exact=exact, allowance=allowance)
-    run.key = run.resolve(run.key, decision)
-    a = context.configuration(run.key)
-    if a.cons_x is None:
-        return
-    x_b = run.z[:n].copy()
-    v0 = constraint_residual(a, run.z)[0]
-    allowed = context.jump_allowance(a, run.z, allowance)[0]
-    label = None
-    if (np.abs(v0) > allowed).any():
-        i = int(np.argmax(np.abs(v0) / allowed))
-        label = '%s %s' % ({'loop': 'capacitor-loop', 'cut': 'inductor cut-set'}.get(a.cons_kind[i], 'constraint'),
-                           a.cons_names[i])
-        key_j = a.key
-    e_res = 0.0
-    for _ in range(40):
-        v = constraint_residual(a, run.z)[0]
-        e_res += 0.5 * float(v @ v)
-        project_state(run, a, False)
-        key = run.resolve(run.key, decision)
-        if key == run.key:
-            break
-        run.key = key
-        a = context.configuration(key)
-        if a.cons_x is None:
-            break
-    if label is not None:
-        try:
-            e_vf = threshold_jump_loss(net, context.elements, key_j, x_b, run.z[:n])[0]
-        except Exception:            # noqa: BLE001 -- a report, never a failure
-            e_vf = float('nan')
-        changed = [net.d_el[j].name for j in range(net.nd) if key_j[nsw + j] != key_in[nsw + j]]
-        if changed:
-            label = ', '.join(changed)
-        (run.start_jumps if changed else run.start_projections).append((label, e_res))
-        run.start_energy.append((label, e_res, e_vf, e_res + e_vf))
-    context.update_scales(run.z)
-    if run.start_jumps:
-        context.stats['start_jumps'] = context.stats.get('start_jumps', 0) + 1
 
 
 def event_element_name(net, triggers, kind, el):
@@ -1082,9 +1031,9 @@ def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, sect
     suppress0: trigger functions that fired just before t0 and have not re-armed (edge-
     triggered: a trigger fires once per crossing); out['suppress'] is the set at the end.
     key0: the configuration before the changes scheduled at t0 (the left limit; gv0 holds the gates after them).  The
-    start of such a run is an instant like every other (StartInstant).  Without key0 the run starts afresh: nothing
-    stands before t0, no guard is judged across its start.  A section run starts at a located crossing, whose actions gv0
-    holds already.  section, nsec, border_log: Run."""
+    start of such a run is an instant like every other (start_run).  With gv0 alone that configuration is resolved.
+    Without both the run starts afresh: nothing stands before t0, no guard is judged across its start.  A section run starts at
+    a located crossing, whose actions gv0 holds already.  section, nsec, border_log: Run."""
     if section is None:
         check_edge_density(context, t0, t1)
     run = Run(context, x0, t0, t1, key0, jac, rec, gv0, section, pending0, nsec, border_log)
@@ -1106,106 +1055,74 @@ def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, sect
 
 
 def start_run(run, key0, gv0, suppress0):
-    """from the arguments of run_core to the state and configuration the first interval starts from"""
-    context, t0, disc, clocked = run.context, run.t0, run.context.timing.discrete, []
-    continued = key0 is not None and run.section is None
+    """from the arguments of run_core to the state and configuration the first interval starts from.  A run that continues from
+    the configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved
+    (network_before), starts at an instant like every other (start_instant).  Else nothing stands before t0 (fresh_start)"""
+    context, given = run.context, run.z
     context.scales.init_for_run(context.net, context.options, run.z)
-    start = z_left = None
-    if continued:
-        if disc is not None and gv0 is None:
-            run.gv = left_limit_bits(run)[1]
-        start = StartInstant(run, key0)
-        clocked = start.corrected
-        run.gv = start.gates_after
-        if disc is not None and not start.jump:
-            disc.settle(t0, start.gv, run.gv, run.schedule, start.gradient)
-            clocked = [*clocked, *((block, start.configuration) for block in disc.clocked(start.gv, run.gv))]
-        run.key = context.scheduled_key(start.key, run.gv)
-        if start.timed:
-            # the field before an action due at t0, carried through the projections of the start (the reset-map
-            # saltation of take_inputs)
-            run.Jz = np.hstack([run.Jz, run.flow(start.configuration)[:, None]])
-    else:
-        if gv0 is not None:
-            # a start from given gates at a source knot: the knot's jump is an instant of this run (the previous run ended at
-            # its left limit), its trigger crossings are judged from the generators' left limits
-            z_left = left_sources(run)
-        if disc is not None:
-            clocked = start_logic(run, gv0 is None, z_left)
-            z_left = None                       # the logic network has judged the knot
-    consistent_start(run, run.section is None,          # a section start is a located crossing: not exact
-                     NO_TRANSITION if start is None or not start.changed else Allowance(start.configuration))
-    run.key_start = run.key
-    run.z_start, run.increments = run.z.copy(), np.zeros_like(run.z)
     run.suppress.update(suppress0 or ())
-    opening = None if run.rec is None or not continued else EventBuffer()
-    armed = None                # the arming a settlement of guards at t0 leaves
-    if start is not None and start.changed:
-        run.suppress.update(standing_above(start.configuration, start.z, run.read))
-        armed, more = start_transition(run, start, opening)
-        clocked.extend(more)
-    if clocked:
-        resolve_instant(run, Instant(context.configuration(run.key), run.gv.copy(), armed,
-                                     None if start is None else start.gradient, clocked=clocked), opening)
-        armed = run.carry.armed
-    if z_left is not None:
-        left = run.z.copy()
-        for rows in run.generator_rows():
-            left[rows] = z_left[rows]
-        resolve_instant(run, Instant(context.configuration(run.key), run.gv.copy(), None, run.fixed, left), None)
-        armed = run.carry.armed
-    if disc is not None and gv0 is None and not continued:
-        # a fresh start: the comparators read their inputs after the start's register writes (the configuration
-        # follows their bits)
-        before, a = run.gv.copy(), context.configuration(run.key)
-        if disc.comparator_levels(context.triggers, a, run.z, run.gv):
-            disc.settle(t0, before, run.gv, run.schedule, run.fixed)
-            clocked = [(block, a) for block in disc.clocked(before, run.gv)]
-            resolve_instant(run, Instant(a, run.gv.copy(), None, run.fixed, run.z, clocked=clocked), None)
-            armed = run.carry.armed
-    a = context.configuration(run.key)
-    if armed is not None:
-        # the first interval arms its guards as at any point, and those the settlement left with their crossing due
-        run.carry.armed = armed | run.read(a, run.z).point_arming()
+    if key0 is not None and gv0 is None and context.timing.discrete is not None and run.section is None:
+        run.gv = left_limit_bits(run)[1]
+    opening = None if run.rec is None else EventBuffer()
+    before = None
+    if run.section is None and (key0 is not None or gv0 is not None):
+        before = network_before(run, context.gates_before(run.t, run.gv)) if key0 is None else key0
+    if before is None:
+        fresh_start(run, gv0 is None)
+    else:
+        instant = start_instant(run, before)
+        a = instant.a
+        run.suppress.update(standing_above(a, run.z if instant.z_left is None else instant.z_left, run.read))
+        changes = instant.z_left is not None or bool(instant.clocked) or not np.array_equal(run.gv, instant.gv)
+        resolve_instant(run, instant, opening if changes else None)
+    if before is None or key0 is None:
+        a, given = context.configuration(run.key), run.z
     if suppress0:
         # read at the left limit of a continued run, as the run before it reads its own set at its end
-        run.suppress_start = (stated_suppression(suppress0, a, run.z, run.read) if start is None else
-                              stated_suppression(suppress0, start.configuration, start.z_given, run.read))
+        run.suppress_start = stated_suppression(suppress0, a, given, run.read)
+    a = context.configuration(run.key)
+    if run.carry.armed is not None:
+        # the first interval arms its guards as at any point, and those the instant left with their crossing due
+        run.carry.armed = run.carry.armed | run.read(a, run.z).point_arming()
     run.suppress.update(standing_above(a, run.z, run.read))
     if run.rec is not None:
-        run.rec.begin(t0, run.t1, run.z, run.key, run.gv)
-        if opening is not None:
-            opening.replay(run.rec)
+        run.rec.begin(run.t0, run.t1, run.z, run.key, run.gv)
+        opening.replay(run.rec)
     if context.instrument.density_abort is not None:
         raise context.instrument.density_abort
     context.stats['n_runs'] += 1
 
 
-def start_logic(run, fresh, z_left):
-    """the discrete layer at the start of a run that is not continued: the scheduled edges at t0 act at the start of the run
-    (start-inclusive: x0 holds the registers at t0-); a fresh start builds its left limit first (left_limit_bits); the edges
-    at t0 then propagate through the logic network as at any instant.  z_left: the state with the generators at their left
-    limits where t0 is a source knot, else None.  Returns the sampled blocks clocked, with the configuration that they read"""
-    context, t0, disc, clocked = run.context, run.t0, run.context.timing.discrete, []
+def fresh_start(run, fresh):
+    """a start before which nothing stands: no guard is judged across it and no event is recorded.  The bits of its left limit
+    are computed (fresh: all of them, left_limit_bits; else those given stand, but for a comparator that its input
+    contradicts, and at a section, a located crossing, as they are), the logic network acts on the edges at t0, the
+    initial value takes its configuration (consistent_start).  Then the blocks the edges clock write: x0 holds the registers
+    at t0-, and they read the network before the edges, as inside a run, where x0 has one (network_before).  At a fresh start
+    the comparators take the levels of their inputs after that"""
+    context, disc, clocked = run.context, run.context.timing.discrete, []
+    if disc is not None:
+        if fresh:
+            before, run.gv = left_limit_bits(run)
+        else:
+            if disc.comparators and run.section is None:
+                run.key, clocked = correct_comparators(run, run.key, run.z, run.gv)
+            before = context.gates_before(run.t, run.gv)
+        disc.settle(run.t, before, run.gv, run.schedule, run.fixed)
+        clocked = [block for block, _ in clocked] + disc.clocked(before, run.gv)
+        left = network_before(run, before) if clocked else None
+        run.key = context.scheduled_key(run.key, run.gv)
+    consistent_start(run, run.section is None)          # a section start is a located crossing: not exact
+    if disc is None:
+        return
+    if clocked:
+        a = context.configuration(run.key)
+        clocked = [(block, a if left is None else context.configuration(left)) for block in clocked]
+        resolve_instant(run, Instant(a, run.gv.copy(), None, run.fixed, clocked=clocked), None)
     if fresh:
-        before, run.gv = left_limit_bits(run)
-    else:
-        if disc.comparators and run.section is None:
-            run.key, clocked = correct_comparators(run, run.key, run.z if z_left is None else z_left, run.gv)
-        if z_left is not None:
-            # given gates at a source knot: the comparators and the triggers take the knot's jump and the logic network
-            # settles before the edges at t0 act
-            a = context.configuration(run.key)
-            run.key, fired, armed, more = settle_sensed_gates(run, Instant(a, run.gv.copy(), None, run.fixed, z_left), run.gv,
-                                                                 run.schedule, disc, Decision(True, allowance=Allowance(a)))
-            clocked.extend(more)
-            suppress_fired(run.suppress, fired, armed, context.configuration(run.key))
-        before = run.gv.copy()
-        for gate, value in context.edges_at(t0):
-            before[gate] = 1 - value
-    disc.settle(t0, before, run.gv, run.schedule, run.fixed)
-    run.key = context.scheduled_key(run.key, run.gv)
-    return clocked + [(block, context.configuration(run.key)) for block in disc.clocked(before, run.gv)]
+        before, a = run.gv.copy(), context.configuration(run.key)
+        if disc.comparator_levels(context.triggers, a, run.z, run.gv):
+            resolve_instant(run, Instant(a, before, None, run.fixed, run.z), None)
 
 
 def run_interval(run):
@@ -1554,9 +1471,7 @@ def left_limit_bits(run):
     configuration of those bits, the outputs again), and gv0, gv with the comparator levels and logic outputs of
     that left limit (the gate vector a run settles from: its edges at t0 propagate from prev)"""
     context, disc = run.context, run.context.timing.discrete
-    prev = np.array(run.gv, dtype=np.int8)
-    for gate, value in context.edges_at(run.t):
-        prev[gate] = 1 - value
+    prev = context.gates_before(run.t, run.gv)
     disc.combine(prev, delayed=True)
     if disc.comparator_levels(context.triggers, context.configuration(context.scheduled_key(run.key, prev)), run.z, prev):
         disc.combine(prev, delayed=True)

@@ -414,6 +414,8 @@ Run::Run(const RunContext& context_, const RunRequest& request)
     }
     for (const auto& p : schedule.pending) schedule.log.emplace_back(t0, p.t);
     register_rounding.assign(static_cast<size_t>(n), 0.0);
+    z_start = z;
+    increments.assign(z.size(), 0.0);
     std::tie(cluster.limit, cluster.periods) = event_limit(context, t0, t1);
     cluster.width = 4.0 * timing.tolerance;
 }
@@ -1376,76 +1378,12 @@ static void propagate_interval(Run& run, const std::shared_ptr<const Alg>& a, co
 // ============================================================================
 // The start of a run
 // ============================================================================
-// the configuration at the start state is the instantaneous solver's decision, jumps included: it enters a
-// configuration whose loop / cut-set constraints the start state violates only where the ideal pairs carry their impulses
-// forward.  This projects onto the constraints of the chosen configuration
-// and re-solves at the projected state until the configuration is stable.  A jump into a configuration the solver
-// entered by changing pair modes is reported in start_jumps (the pairs, resistive energy), a jump of the ordinary
-// start projection in start_projections; both in start_energy with the threshold loss V_F dQ.  exact: the start state
-// carries no event-location error (a section start is a located crossing: not exact).  allowance: that of the transition out
-// of the configuration a continued run was left in (python: integrate.consistent_start)
-void consistent_start(Run& run, bool exact, const Allowance& allowance) {
-    const RunContext& context = run.context;
-    const CompiledNet& net = context.net;
-    const Decision decision{.jump = true, .exact = exact, .allowance = allowance};
-    const ConfigKey key_in = run.key;
-    run.key = run.resolve(run.key, decision);
-    auto a = run.configuration(run.key);
-    if (!a->cons.any()) return;
-    const std::vector<double> x_b(run.z.begin(), run.z.begin() + net.n);
-    std::vector<double> v, allowed, scale;
-    constraint_residual(*a, run.z.data(), v);
-    context.jump_allowance(*a, run.z.data(), allowance, allowed, scale);
-    int32_t worst = -1;
-    double worst_ratio = 1.0;
-    for (int32_t i = 0; i < static_cast<int32_t>(v.size()); ++i) {
-        const double ratio = std::abs(v[i]) / allowed[i];
-        if (std::abs(v[i]) > allowed[i] && ratio > worst_ratio) {
-            worst_ratio = ratio;
-            worst = i;
-        }
-    }
-    std::string label;
-    ConfigKey key_j;
-    if (worst >= 0) {
-        label = constraint_label(*a, worst, "capacitor-loop", "inductor cut-set", "constraint");
-        key_j = a->key;
-    }
-    double e_res = 0.0;
-    for (int it = 0; it < 40; ++it) {
-        constraint_residual(*a, run.z.data(), v);
-        e_res += 0.5 * dot_n(static_cast<int32_t>(v.size()), v.data(), v.data());
-        project_state(run, *a, false);
-        ConfigKey key = run.resolve(run.key, decision);
-        if (key == run.key) break;
-        run.key = std::move(key);
-        a = run.configuration(run.key);
-        if (!a->cons.any()) break;
-    }
-    if (worst >= 0) {
-        double e_vf = 0.0;
-        try {
-            e_vf = threshold_jump_loss(net, key_j, x_b.data(), run.z.data());
-        } catch (...) {
-            e_vf = std::numeric_limits<double>::quiet_NaN();
-        }
-        std::string changed;
-        for (int32_t j = 0; j < net.nd; ++j)
-            if (key_j[net.nsw + j] != key_in[net.nsw + j]) changed += (changed.empty() ? "" : ", ") + net.d_names[j];
-        (changed.empty() ? run.start_projections : run.start_jumps).emplace_back(changed.empty() ? label : changed, e_res);
-        run.start_energy.push_back({changed.empty() ? label : changed, e_res, e_vf, e_res + e_vf});
-    }
-    context.scales.update(net, run.z.data());
-    if (!run.start_jumps.empty()) ++context.stats.start_jumps;
-}
-
 // the left limit of a fresh start (returned): the gates of the run with the edges at t0 undone, their combinational outputs,
 // the comparator levels at the state in the configuration of those bits, the outputs again; the gates of the run take the
 // levels and the outputs of that left limit (python: integrate.left_limit_bits)
 std::vector<int32_t> left_limit_bits(Run& run) {
     const DiscreteNet& disc = *run.discrete();
-    std::vector<int32_t> prev = run.gv;
-    for (const auto& [gate, value] : run.context.timing.edges_at(run.t)) prev[gate] = 1 - value;
+    std::vector<int32_t> prev = run.context.timing.gates_before(run.t, run.gv);
     disc.combine(prev, true);
     const auto a = run.configuration(run.context.scheduled_key(run.key, prev));
     if (disc.comparator_levels(run.context.triggers, *a, run.z.data(), prev)) disc.combine(prev, true);
@@ -1493,125 +1431,84 @@ private:
     std::vector<Item> items_;
 };
 
-// the discrete layer at the start of a run that is not continued: the scheduled edges at t0 act at the start of the run
-// (start-inclusive: x0 holds the registers at t0-); a fresh start builds its left limit first (left_limit_bits); the edges
-// at t0 then propagate through the logic network as at any instant.  z_left: the state with the generators at their left
-// limits where t0 is a source knot, else empty.  The sampled blocks clocked are appended to clocked (python:
-// integrate.start_logic)
-void start_logic(Run& run, bool fresh, const std::vector<double>& z_left, ClockedBlocks& clocked) {
+// a start before which nothing stands: no guard is judged across it and no event is recorded.  The bits of its left limit are
+// computed (fresh: all of them, left_limit_bits; else those given stand, but for a comparator that its input contradicts, and at a
+// section, a located crossing, as they are), the logic network acts on the edges at t0, the initial value takes its configuration
+// (consistent_start).  Then the blocks the edges clock write: x0 holds the registers at t0-, and they read the network before the
+// edges, as inside a run, where x0 has one (network_before).  At a fresh start the comparators take the levels of their inputs after
+// that (python: integrate.fresh_start)
+void fresh_start(Run& run, bool fresh) {
+    const DiscreteNet* disc = run.discrete();
+    ClockedBlocks clocked;
     std::vector<int32_t> before;
-    if (fresh) {
-        before = left_limit_bits(run);
-    } else {
-        if (!run.discrete()->comparators.empty() && run.section < 0)
-            correct_comparators(run, run.key, z_left.empty() ? run.z.data() : z_left.data(), run.gv, clocked);
-        if (!z_left.empty()) {
-            // given gates at a source knot: the comparators and the triggers take the knot's jump and the logic network
-            // settles before the edges at t0 act
-            const auto a = run.configuration(run.key);
-            Settled settled = settle_sensed_gates(run, {.a = a, .gv = run.gv, .gradient = run.fixed_time(), .z_left = z_left},
-                                                  run.gv, run.schedule, run.discrete(),
-                                                  {.jump = true, .allowance = {a->cons.rounding}});
-            clocked.insert(clocked.end(), settled.clocked.begin(), settled.clocked.end());
-            run.key = std::move(settled.key);
-            suppress_fired(run.suppress, settled.fired, settled.armed, *run.configuration(run.key));
+    std::shared_ptr<const Alg> left;
+    if (disc) {
+        if (fresh) {
+            before = left_limit_bits(run);
+        } else {
+            if (!disc->comparators.empty() && run.section < 0) correct_comparators(run, run.key, run.z.data(), run.gv, clocked);
+            before = run.context.timing.gates_before(run.t, run.gv);
         }
-        before = run.gv;
-        for (const auto& [gate, value] : run.context.timing.edges_at(run.t)) before[gate] = 1 - value;
+        disc->settle(run.t, before, run.gv, run.schedule, run.fixed_gradient());
+        disc->clocked(before, run.gv, nullptr, clocked);
+        if (!clocked.empty())
+            if (const auto key = network_before(run, before)) left = run.configuration(*key);
+        run.key = run.scheduled_key(run.key);
     }
-    run.discrete()->settle(run.t, before, run.gv, run.schedule, run.fixed_gradient());
-    run.key = run.scheduled_key(run.key);
-    run.discrete()->clocked(before, run.gv, run.configuration(run.key), clocked);
+    consistent_start(run, run.section < 0);              // a section start is a located crossing: not exact
+    if (!disc) return;
+    auto a = run.configuration(run.key);
+    for (auto& block : clocked) block.second = left ? left : a;
+    if (!clocked.empty())
+        resolve_instant(run, {.a = a, .gv = run.gv, .gradient = run.fixed_time(), .clocked = std::move(clocked)}, nullptr);
+    if (!fresh) return;
+    before = run.gv;
+    a = run.configuration(run.key);
+    if (disc->comparator_levels(run.context.triggers, *a, run.z.data(), run.gv))
+        resolve_instant(run, {.a = a, .gv = before, .gradient = run.fixed_time(), .z_left = run.z}, nullptr);
 }
 
-// from the arguments of run_core to the state and configuration the first interval starts from (python: integrate.start_run)
+// from the arguments of run_core to the state and configuration the first interval starts from.  A run that continues from the
+// configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved (network_before), starts
+// at an instant like every other (start_instant).  Else nothing stands before t0 (fresh_start) (python: integrate.start_run)
 void start_run(Run& run, const RunRequest& request) {
     const RunContext& context = run.context;
-    const CompiledNet& net = context.net;
-    const bool continued = request.key0 && run.section < 0, fresh = !request.gv0;
-    context.scales.init_for_run(net, context.opts, run.z.data());
-    std::optional<StartInstant> start;
-    std::vector<double> z_left;
-    ClockedBlocks clocked;
-    const DiscreteNet* disc = run.discrete();
-    if (continued) {
-        if (disc && fresh) left_limit_bits(run);
-        start.emplace(run, *request.key0);
-        clocked = start->corrected;
-        if (disc && !start->jump) {
-            disc->settle(run.t, start->gv, run.gv, run.schedule, start->gradient ? &*start->gradient : nullptr);
-            disc->clocked(start->gv, run.gv, start->configuration(run), clocked);
-        }
-        run.key = run.scheduled_key(start->key);
-        // the field before an action due at t0, carried through the projections of the start (the reset-map
-        // saltation of take_inputs)
-        if (start->timed) append_column(run.Jz, run.flow(*start->configuration(run)));
-        if (!start->clocked.empty()) start->Jz_given = run.Jz;
-    } else {
-        // a start from given gates at a source knot: the knot's jump is an instant of this run (the previous run ended at its
-        // left limit), its trigger crossings are judged from the generators' left limits
-        if (!fresh) z_left = left_sources(run);
-        if (disc) {
-            start_logic(run, fresh, z_left, clocked);
-            z_left.clear();                     // the logic network has judged the knot
-        }
-    }
-    consistent_start(run, run.section < 0,
-                     start && start->changed() ? Allowance{start->configuration(run)->cons.rounding} : Allowance{});
-    run.key_start = run.key;
-    run.z_start = run.z;
-    run.increments.assign(run.z.size(), 0.0);
+    context.scales.init_for_run(context.net, context.opts, run.z.data());
     if (request.suppress0) run.suppress.insert(request.suppress0->begin(), request.suppress0->end());
-    std::optional<OpeningEvents> opening;
-    if (run.rec && continued) opening.emplace(static_cast<int32_t>(run.gv.size()), net.N);
-    RecorderSink* sink = opening ? &*opening : nullptr;
-    std::vector<uint8_t> armed;              // the arming a settlement of guards at t0 leaves (empty: none)
-    if (start && start->changed()) {
-        const auto above = standing_above(*start->configuration(run), start->z.data(), context.viq());
+    if (request.key0 && !request.gv0 && run.discrete() && run.section < 0) left_limit_bits(run);
+    std::optional<ConfigKey> before;
+    if (run.section < 0 && request.key0) before = *request.key0;
+    else if (run.section < 0 && request.gv0) before = network_before(run, context.timing.gates_before(run.t, run.gv));
+    auto states_above = [&](const Alg& a, const double* z) {
+        const auto above = standing_above(a, z, context.viq());
         run.suppress.insert(above.begin(), above.end());
-        armed = start_transition(run, *start, clocked, sink);
-    }
-    if (!clocked.empty()) {
-        resolve_instant(run, {.a = run.configuration(run.key), .gv = run.gv, .armed = std::move(armed),
-                              .gradient = start ? start->gradient : std::nullopt, .clocked = std::move(clocked)}, sink);
-        armed = std::move(run.carry.armed);
-    }
-    if (!z_left.empty()) {
-        std::vector<double> left = run.z;
-        for (const auto& g : context.timing.sources->gens) std::copy_n(z_left.begin() + g.offset, g.dim, left.begin() + g.offset);
-        resolve_instant(run, {.a = run.configuration(run.key), .gv = run.gv, .gradient = run.fixed_time(), .z_left = left}, nullptr);
-        armed = std::move(run.carry.armed);
-    }
-    if (disc && fresh && !continued) {
-        // a fresh start: the comparators read their inputs after the start's register writes (the configuration
-        // follows their bits)
-        const std::vector<int32_t> before = run.gv;
-        const auto a = run.configuration(run.key);
-        if (disc->comparator_levels(context.triggers, *a, run.z.data(), run.gv)) {
-            disc->settle(run.t, before, run.gv, run.schedule, run.fixed_gradient());
-            Instant instant{.a = a, .gv = run.gv, .gradient = run.fixed_time(), .z_left = run.z};
-            disc->clocked(before, run.gv, a, instant.clocked);
-            resolve_instant(run, std::move(instant), nullptr);
-            armed = std::move(run.carry.armed);
-        }
+    };
+    OpeningEvents opening(static_cast<int32_t>(run.gv.size()), context.net.N);
+    if (before) {
+        Instant start = start_instant(run, *before);
+        if (request.suppress0 && request.key0)
+            // read at the left limit of a continued run, as the run before it reads its own set at its end
+            run.suppress_start = stated_suppression(*request.suppress0, *start.a, run.z.data(), context.viq());
+        states_above(*start.a, start.z_left ? start.z_left->data() : run.z.data());
+        const bool changes = start.z_left || !start.clocked.empty() || run.gv != start.gv;
+        resolve_instant(run, std::move(start), run.rec && changes ? &opening : nullptr);
+    } else {
+        fresh_start(run, !request.gv0);
     }
     const auto a = run.configuration(run.key);
-    if (!armed.empty()) {
-        // the first interval arms its guards as at any point, and those the settlement left with their crossing due
+    if (!run.carry.armed.empty()) {
+        // the first interval arms its guards as at any point, and those the instant left with their crossing due
         run.ws.opening.read(*a, run.z.data(), context.viq());
-        run.carry.armed = run.ws.opening.all(&GuardReading::point_armed);
-        for (size_t i = 0; i < armed.size(); ++i)
-            if (armed[i]) run.carry.armed[i] = 1;
+        const std::vector<uint8_t> point = run.ws.opening.all(&GuardReading::point_armed);
+        for (size_t i = 0; i < point.size(); ++i) run.carry.armed[i] = run.carry.armed[i] || point[i];
     }
-    if (request.suppress0)
-        // read at the left limit of a continued run, as the run before it reads its own set at its end
-        run.suppress_start = start ? stated_suppression(*request.suppress0, *start->configuration(run), start->z_given.data(),
-                                                        context.viq())
-                                   : stated_suppression(*request.suppress0, *a, run.z.data(), context.viq());
-    const auto above = standing_above(*a, run.z.data(), context.viq());
-    run.suppress.insert(above.begin(), above.end());
-    if (run.rec) run.rec->on_begin(run.t0, run.t1, run.z.data(), run.key, run.gv.data());
-    if (opening) opening->replay(*run.rec);
+    if (request.suppress0 && !(before && request.key0))
+        run.suppress_start = stated_suppression(*request.suppress0, *a, run.z.data(), context.viq());
+    states_above(*a, run.z.data());
+    if (run.rec) {
+        run.rec->on_begin(run.t0, run.t1, run.z.data(), run.key, run.gv.data());
+        opening.replay(*run.rec);
+    }
     if (context.call.has_density_abort) throw PwlException(context.call.density_abort);
     ++context.stats.n_runs;
 }

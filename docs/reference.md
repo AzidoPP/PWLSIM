@@ -121,9 +121,13 @@ Python path taken.
   start state are those before the writes at the start: `res.x1` of an orbit or of the run before, not `res.x0`, which
   holds them after the writes.  An orbit is made of such runs: a current limit that the turn-on at t = 0 exceeds fires in
   every period, and the switch positions before the edges at the origin are part of its discrete state.  A change within
-  1e-12 T of the end of a run belongs to the next one.  A fresh start (no `key0`: the first run of a transient, `period_map(x)`) has no
-  left limit: no trigger is judged across its start, the comparators read their levels, and no event is recorded; pass
-  `key0=res.key_start` to `period_map` for the map of an orbit.  Where a scheduled change at the start needs a jump of
+  1e-12 T of the end of a run belongs to the next one.  With `gv0` alone the configuration before the start is resolved at the
+  start state with the gates before the edges; only a gate that a trigger had moved before its scheduled edge needs `key0`.  A
+  fresh start (neither: the first run of a transient, `period_map(x)`), and one whose state has no network before the edges
+  (an inductor current that only they give a path), has no left limit: no trigger is judged across its start, the comparators
+  read their levels, and no event is recorded; pass `key0=res.key_start` to `period_map` for the map of an orbit.  A sampled
+  block clocked at the start reads the network before the edges, as inside a run, wherever that exists.  Where a scheduled
+  change at the start needs a jump of
   the state, the start makes it (`info['start_jumps']`), an instant inside a run refuses it.
 - Comparator bits at a run start: a fresh start reads every comparator from its input; a continued run (`gv0` given)
   keeps its bits except one that its input contradicts at the left limit by more than the guard's event tolerance (a

@@ -364,7 +364,7 @@ typedef struct PwlRunOutput {
     double*     x_start;
     double*     dx;
     int32_t*    key;
-    int32_t*    key_start;          // of x_start: after the changes scheduled at t0, before the triggers judged there
+    int32_t*    key_start;          // of x_start: after the changes at t0 and the triggers that fire across them
     int32_t*    gv_end;             // the gates before the scheduled edges at the end time
     int32_t*    gv_next;            // ... and after them (a run that ends on a section: gv_end)
     double*     Jz;                 // N x jcols, with jac

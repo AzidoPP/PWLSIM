@@ -55,6 +55,11 @@ struct GateTiming {
     std::vector<int32_t> gates_at(double t) const;
     std::vector<GateEdge> edges_inside(double t0, double t1) const;
     std::vector<std::pair<int32_t, int32_t>> edges_at(double t) const;
+    // the gates gv with the scheduled edges at t undone
+    std::vector<int32_t> gates_before(double t, std::vector<int32_t> gv) const {
+        for (const auto& [gate, value] : edges_at(t)) gv[gate] = 1 - value;
+        return gv;
+    }
     void append_clock_edges_at(double tm, double eps, std::vector<std::pair<int32_t, int32_t>>& out) const;
 };
 

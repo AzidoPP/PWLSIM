@@ -126,7 +126,7 @@ struct Run {
     std::vector<double> fixed;               // the time gradient of a fixed instant
 
     // z - z_start as the sum of the exact increments of all sub-steps and projections: x(t1) - x(t0) is then accurate to the
-    // rounding of the increments, not of the states; empty until the start is resolved
+    // rounding of the increments, not of the states
     std::vector<double> z_start, increments;
     Carry carry;                             // what the next interval is handed
     EventSet suppress;                       // the triggers that fired and wait for their function to come back to zero
