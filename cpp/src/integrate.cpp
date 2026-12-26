@@ -744,7 +744,7 @@ static std::pair<double, bool> propagate_interval(
                               const uint8_t* arm_use, const double* dz_lo, const double* dz_hi,
                               double cap_val) {
             timers::Scoped tm_bi(timers::PI_BISECT);
-            scales.state_scale_vector(net, ws.state_scale);      // with the steps passed since the interval began
+            if (ksteps > 0) scales.state_scale_vector(net, ws.state_scale);      // with the steps passed since
             bisect_event(net, a, d, z_lo, p_lo, lev_lo, z_hi, p_hi, arm_use, Lb, supp_ptr,
                          ws.tolc.data(), cap_ptr, z_a.data(), dz_lo, dz_hi, cap_val,
                          opts.bisect_rtol, ws.state_scale, ev_out);
