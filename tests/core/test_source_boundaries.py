@@ -192,6 +192,76 @@ def test_write_against_the_input(be):
     np.testing.assert_allclose(r.value("c.v", "end"), y, rtol=1e-12)
 
 
+def test_reset_released_by_the_clock_edge(be):
+    # g closes s1, which pulls the input of the comparator cp from 5 V to 0, and clocks a flip-flop that cp holds in reset.  The
+    # network has no delay: cp is low at the instant of the edge and the flip-flop, whose smallest delay is long against
+    # that, takes its data.  With a capacitor at the input cp falls after the edge, and the edge is lost.  Neither depends on the
+    # way g rises (an edge, a trigger) or on an unrelated source that steps at the same time.
+    for kind in ("edge", "trigger"):
+        for step in (False, True):
+            for delay, cap, q in ((0., 0., 1), (1e-6, 0., 1), (0., 1e-12, 0)):
+                c = P.Circuit()
+                c.V("v", "in", 0, 5.)
+                c.R("r1", "in", "x", 1e3)
+                c.R("r2", "x", 0, 1e6)
+                c.SW("s1", "x", 0, 1., math.inf, "g")
+                if cap:
+                    c.C("cx", "x", 0, cap)
+                c.Comparator("cp", "v(x)", 2.5)
+                c.FlipFlop("q", "d", "g", d="one", reset="cp", delay=delay)
+                c.V("w", "b", 0, P.Steps([.5], [2.], initial=1.) if step else 1.)
+                c.SW("s2", "b", "y", 0., math.inf, "q")
+                c.R("ry", "y", 0, 1.)
+                c.V("ramp", "ra", 0, P.PWL([0., 1.], [0., 1.]))
+                c.R("rr", "ra", 0, 1.)
+                s = P.Simulator(c, 1., {"one": 1, "g": [(.5, .9)] if kind == "edge" else 0}, backend=be)
+                if kind == "trigger":
+                    s.add_trigger("up", "v(ra)", "g", 1, const=-.5)
+                bits = dict(zip(s.net.gate_names, s.transient(.7).final_gv))
+                assert (bits["q"], bits["cp"]) == (q, 0), (kind, step, delay, cap, bits)
+
+
+def test_change_over(be):
+    # The load goes from 4 V to 10 V, or back, by two switches at one instant, the second driven by the inverse of the first
+    # gate or by a node with a state.  Between them there is no network: both closed is a loop of the sources, both open
+    # interrupts the inductor.  A register clocked there, or an unrelated source that steps, changes nothing.
+    for inverse in (True, False):
+        for rise in (True, False):
+            ends = []
+            for extra in (None, "register", "source"):
+                c = P.Circuit()
+                c.V("v1", "p", 0, 10.)
+                c.V("v2", "q", 0, 4.)
+                c.SW("s1", "p", "m", 0., math.inf, "g")
+                c.SW("s2", "q", "m", 0., math.inf, "n")
+                gates = {"g": [(.5, .75)] if rise else [(0., .5)]}
+                if inverse:
+                    c.Logic("n", "not", ["g"])
+                elif rise:
+                    c.Latch("n", "set", "g", init=1)
+                    gates["set"] = 0
+                else:
+                    c.FlipFlop("n", "d", "g", d="one", edge="fall")
+                    gates["one"] = 1
+                c.L("l", "m", "o", .1)
+                c.C("c", "o", 0, .1)
+                c.R("r", "o", 0, 10.)
+                c.Comparator("cc", "v(m)", 5.)
+                c.Counter("count", "cc", 2, edge="both")
+                if extra == "register":
+                    c.ZOH("h", "v(o)", "g", edge="both")
+                if extra == "source":
+                    c.V("w", "w", 0, P.Steps([.5], [2.], initial=1.))
+                    c.R("rw", "w", 0, 1.)
+                s = P.Simulator(c, 1., gates, backend=be)
+                r = s.transient(.7)
+                bits = dict(zip(s.net.gate_names, r.final_gv))
+                # cc changes once, at the change-over (and at the start where the first edge raises it)
+                assert bits["count.b0"] + 2*bits["count.b1"] == (1 if rise else 2), (inverse, rise, extra, bits)
+                ends.append([r.value("v(o)", "end"), r.value("l.i", "end")])
+            np.testing.assert_allclose(ends[1:], [ends[0]]*2, rtol=1e-12)
+
+
 def test_two_stationary_points(be):
     # y'(t) = (t - .1)(t - .9), positive at both ends.
     c = P.Circuit()
@@ -225,6 +295,7 @@ if __name__ == "__main__":
         for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
                      test_comparator_at_knot, test_comparator_cycle, test_armed_across_an_event,
                      test_armed_across_a_comparator_read_again, test_crossing_by_a_comparator_read_again,
-                     test_write_against_the_input, test_two_stationary_points, test_hidden_pair_of_a_rotation):
+                     test_write_against_the_input, test_reset_released_by_the_clock_edge, test_change_over,
+                     test_two_stationary_points, test_hidden_pair_of_a_rotation):
             test(backend)
             print("PASS", backend, test.__name__)

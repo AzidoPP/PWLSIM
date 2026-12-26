@@ -262,9 +262,9 @@ ConfigKey RunContext::resolve(const double* z, const ConfigKey& key, const Decis
     p.exact = decision.exact;
     p.precise_z = decision.precise_z;
     p.precise_crossing = decision.precise_crossing;
-    p.root_diodes = decision.root_diodes;
+    p.root_diodes = &decision.roots;
     p.contact_key = decision.contact_key;
-    p.banded_pairs = decision.banded_pairs;
+    p.banded_pairs = &decision.banded;
     p.field_z = decision.field_z;
     const std::function<bool(const Alg&, const double*)> jump_ok = [&](const Alg& a, const double* at) {
         return strict_jump_ok(a, at, decision.allowance);
@@ -1447,9 +1447,9 @@ std::vector<int32_t> left_limit_bits(Run& run) {
     const DiscreteNet& disc = *run.discrete();
     std::vector<int32_t> prev = run.gv;
     for (const auto& [gate, value] : run.context.timing.edges_at(run.t)) prev[gate] = 1 - value;
-    disc.fresh_start(prev);
+    disc.combine(prev, true);
     const auto a = run.configuration(run.context.scheduled_key(run.key, prev));
-    if (disc.comparator_levels(run.context.triggers, *a, run.z.data(), prev)) disc.fresh_start(prev);
+    if (disc.comparator_levels(run.context.triggers, *a, run.z.data(), prev)) disc.combine(prev, true);
     for (int32_t bit : disc.comparators) run.gv[bit] = prev[bit];
     for (const auto& node : disc.nodes)
         for (int32_t bit : node.outs) run.gv[bit] = prev[bit];
@@ -1510,7 +1510,8 @@ void start_logic(Run& run, bool fresh, const std::vector<double>& z_left) {
             // settles before the edges at t0 act
             const auto a = run.configuration(run.key);
             Settled settled = settle_sensed_gates(run, {.a = a, .gv = run.gv, .gradient = run.fixed_time(), .z_left = z_left},
-                                                  run.key, run.gv, run.schedule, &run.logic, {a->cons.rounding});
+                                                  run.key, run.gv, run.schedule, &run.logic,
+                                                  {.jump = true, .allowance = {a->cons.rounding}}, run.gv);
             run.key = std::move(settled.key);
             suppress_fired(run.suppress, settled.fired, settled.armed, *run.configuration(run.key));
         }
@@ -1898,10 +1899,7 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
     }
     const std::optional<std::vector<double>> timing = event_time_gradient(run, *a, ev, rows);
     const std::vector<double>* gradient = timing ? &*timing : nullptr;
-    if (run.logic.d) run.logic.settle(run.t, gv_old, run.gv, gradient);
     const std::vector<double> z = run.z;                         // of the event: the right end of the bracket
-    const Allowance allowance{a->cons.rounding, ev.zlo.data(), z.data()};
-    const ConfigKey key = resolve_crossing(run, *a, end, rows, newkey, allowance);
     Instant instant{.a = a, .gv = gv_old, .armed = ev.armed, .gradient = timing, .crossing = &ev, .rows = rows,
                     .steps = write_steps(writes)};
     // functions that cross at this event are actions of the event, not jumps of a sensed value
@@ -1909,7 +1907,7 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
     std::vector<uint8_t> armed;
     {
         timers::Scoped tm_se(timers::EV_SETTLE);
-        armed = conclude(run, instant, key, allowance, run.rec);
+        armed = resolve_instant(run, instant, newkey, crossing_decision(*a, end, rows, z), run.rec);
     }
     // cycling between configurations at one instant (a zero-hysteresis comparator, inconsistent devices); monotone cascades
     // through distinct configurations do not count

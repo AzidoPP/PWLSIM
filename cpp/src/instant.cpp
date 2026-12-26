@@ -94,6 +94,16 @@ static void report_source_jump(Run& run, const Alg& a) {
     if (big) run.source_jumps.emplace_back(run.t, 0.5 * dot_n(static_cast<int32_t>(v.size()), v.data(), v.data()));
 }
 
+ConfigKey Run::resolve(const ConfigKey& k, const Decision& decision) const {
+    timers::Scoped tm_rs(timers::EV_RESOLVE);
+    try {
+        return context.resolve(z.data(), k, decision);
+    } catch (const PwlException& e) {
+        if (e.info.status != PWL_ERR_SINGULAR) throw;
+        throw PwlException(PWL_ERR_SINGULAR, e.info.message + " (at t = " + pyfmt::g(t, 12) + ")");
+    }
+}
+
 void append_column(Matrix& J, const std::vector<double>& column) {
     Matrix Je(J.rows, J.cols + 1, 0.0);
     for (int32_t i = 0; i < J.rows; ++i) {
@@ -315,7 +325,7 @@ static std::vector<uint8_t> still_armed(const Alg& before, const std::vector<uin
 }
 
 Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std::vector<int32_t>& gv, Schedule& schedule,
-                            LogicHook* logic, const Allowance& allowance, bool acted) {
+                            LogicHook* logic, Decision decision, std::vector<int32_t> since) {
     const RunContext& context = run.context;
     const std::vector<TriggerDef>& triggers = context.triggers;
     const double* viq = context.viq();
@@ -329,19 +339,40 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std
     const std::vector<double>* gradient = instant.time();
     const ConfigKey& key0 = instant.a->key;
     const std::vector<int32_t>& gv0 = instant.gv;
-    const std::vector<int32_t>* gv_left = acted ? nullptr : &gv0;
     const bool history = !armed.empty();
-    const Decision decision{.allowance = allowance};
     const bool jumped = instant.z_left.has_value();
-    if (triggers.empty() || (key == before->key && !jumped)) {
-        if (!acted && logic && gv0 != gv) {
-            // no guard to judge: the logic network acts on the scheduled bit changes of the instant
-            std::vector<int32_t> gv_before = gv;
-            logic->settle(t, gv0, gv, gradient);
-            if (gv != gv_before) key = context.resolve(z, context.scheduled_key(key, gv), decision);
+
+    // whether the logic network has changes to act on
+    auto waits = [&] { return logic && gv != since; };
+    auto act = [&](const ConfigKey& from) {
+        logic->settle(t, since, gv, gradient);
+        since = gv;
+        return context.scheduled_key(from, gv);
+    };
+    // the configuration after the next answer to the bits (stands: the network stands in `from` already)
+    auto answered = [&](const ConfigKey& from, bool stands) {
+        if (logic) logic->d->combine(gv);
+        ConfigKey moved = context.scheduled_key(from, gv);
+        if (stands && moved == from && waits()) moved = act(from);
+        if (stands && moved == from) return moved;
+        if (waits()) {
+            try {
+                ConfigKey between = run.resolve(moved, decision);
+                if (context.strict_jump_ok(*run.configuration(between), z, decision.allowance)) return between;
+            } catch (const PwlException& e) {
+                if (e.info.status != PWL_ERR_SINGULAR) throw;
+            }
+            moved = act(from);
         }
-        return {key, fired, armed};
-    }
+        return run.resolve(moved, decision);
+    };
+
+    key = answered(key, !jumped && key == key0);
+    decision.jump = false;                          // the state jumps with the inputs, not with what the instant switches then
+    bool first = jumped || key != key0 || waits();
+    if (triggers.empty())
+        while (waits()) key = answered(key, true);
+    if (triggers.empty() || !first) return {key, fired, armed};
     const double* zl = jumped ? instant.z_left->data() : z;
 
     const int32_t N = context.net.N;
@@ -378,7 +409,6 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std
         }
     }
 
-    bool first = jumped;
     // the states (key, gates) the comparators were read in, and their reading before the instant
     std::set<std::pair<std::vector<int32_t>, std::vector<int32_t>>> seen;
     std::vector<int32_t> held0;
@@ -423,9 +453,6 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std
             visited.insert(key);
             rounds.push_back({key, {}});
             auto after = run.configuration(key);
-            const std::vector<int32_t> gv_of_key = gv;   // the gates the configuration stands for
-            const std::vector<int32_t> gv_before = gv_left ? *gv_left : gv;
-            gv_left = nullptr;
             reading.read(*after, z, viq);
             std::vector<uint8_t> below_a = reading.all(&GuardReading::below);
             // the triggers that fire where they are not below zero any more
@@ -445,14 +472,12 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std
                     gv[trg.gate] = trg.value;
                 }
             }
-            if (logic) logic->settle(t, gv_before, gv, gradient);
             before = std::move(after);
             armed = std::move(following);
             left = std::move(below_a);
             on_zero.assign(left.size(), 0);
             own_time.assign(left.size(), 0);
-            if (gv == gv_of_key) break;
-            key = context.resolve(z, context.scheduled_key(key, gv), decision);
+            key = answered(key, true);
         }
         if (!comparators || !(jumped || !seen.empty() || key != key0)) break;
         // the comparators read their inputs in the configuration the instant settled on (event iteration on the
@@ -466,13 +491,11 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std
             comparator_reading(context, reading, held0);
         }
         auto a_ = run.configuration(key);
-        std::vector<int32_t> gv_b = gv;
         reading.read(*a_, z, viq);
         std::vector<EventId> changed = reread_comparators(context, reading, gv0, held0, gv, t, schedule, gradient);
         if (changed.empty()) break;
         fired.insert(fired.end(), changed.begin(), changed.end());
-        logic->settle(t, gv_b, gv, gradient);
-        key = context.resolve(z, context.scheduled_key(key, gv), decision);
+        key = answered(key, true);
         if (!seen.insert({key.vals, gv}).second) {
             std::set<std::string> names;                  // of the comparators that acted since
             for (size_t i = settled; i < fired.size(); ++i) {
@@ -633,9 +656,9 @@ static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& st
         }
     }
     for (const auto& [gate, value] : step.writes) gv[gate] = value;
-    const ConfigKey key = run.resolve(context.scheduled_key(candidate, gv), {.allowance = allowance});
     Schedule trial;
-    Settled settled = settle_sensed_gates(run, {.a = from.alg, .gv = gv, .armed = from.armed}, key, gv, trial, nullptr, allowance);
+    Settled settled = settle_sensed_gates(run, {.a = from.alg, .gv = gv, .armed = from.armed}, candidate, gv, trial, nullptr,
+                                          {.allowance = allowance}, {});
     if (!trial.pending.empty()) throw UnorderedStep();
     if (settled.key == from.alg->key)
         return {std::move(settled.key), std::move(gv), std::move(settled.armed), from.alg, from.J, from.size};
@@ -852,27 +875,27 @@ void set_generators(Run& run, const std::vector<double>& z, std::initializer_lis
 // A jump of the inputs
 // ============================================================================
 
-// the configuration from key at a scheduled instant, on the unrounded state pair where the state was not moved since (null: none):
-// the current of a conducting pair of finite resistance, read from the state through its conductance, is decided on it.  A
-// blocking pair's voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a
-// constraint projected in binary64: both keep the banded verdicts of the binary64 state (python: instant.unrounded_decision)
-static ConfigKey resolve_unrounded(const Run& run, const ConfigKey& key, const PairState* pair, Decision decision) {
+// the decision at a scheduled instant after an interval in configuration a that ended in the unrounded state pair (null or empty:
+// binary64 stepping): where the state was not moved since, the current of a conducting pair of finite resistance, read from the
+// state through its conductance, is decided on it.  A blocking pair's voltage left its threshold at a crossing located in binary64
+// time, an ideal pair's is held there by a constraint projected in binary64: both keep the banded verdicts of the binary64 state
+// (python: instant.scheduled_decision)
+static Decision scheduled_decision(const Run& run, const Alg& a, const PairState* pair, bool jump = false) {
     const CompiledNet& net = run.context.net;
-    std::vector<int32_t> banded;
+    Decision decision{.jump = jump, .allowance = {a.cons.rounding}};
     if (pair && !pair->empty() && pair->hi == run.z) {
-        for (int32_t j = 0; j < net.nd; ++j)
-            if (!run.key[net.nsw + j] || !net.d_ni[j]) banded.push_back(j);
         decision.precise_z = pair;
-        decision.banded_pairs = &banded;
+        for (int32_t j = 0; j < net.nd; ++j)
+            if (!run.key[net.nsw + j] || !net.d_ni[j]) decision.banded.push_back(j);
     }
-    return run.resolve(key, decision);
+    return decision;
 }
 
-std::vector<uint8_t> conclude(Run& run, const Instant& instant, const ConfigKey& key, const Allowance& allowance, RecorderSink* rec,
-                              bool acted) {
+std::vector<uint8_t> resolve_instant(Run& run, const Instant& instant, const ConfigKey& key, const Decision& decision,
+                                     RecorderSink* rec) {
     const auto& a = instant.a;
     const bool jump = instant.z_left.has_value();
-    Settled settled = settle_sensed_gates(run, instant, key, run.gv, run.schedule, run.logic_hook(), allowance, acted);
+    Settled settled = settle_sensed_gates(run, instant, key, run.gv, run.schedule, run.logic_hook(), decision, instant.gv);
     const auto an = run.configuration(settled.key);
     suppress_fired(run.suppress, settled.fired, settled.armed, *an);
     if (settled.key != run.key) {
@@ -880,8 +903,8 @@ std::vector<uint8_t> conclude(Run& run, const Instant& instant, const ConfigKey&
             report_source_jump(run, *an);
             project_state(run, *an, false);
         } else {
-            if (run.jac) change_sensitivity(run, instant, *an, allowance);
-            enter_constraints(run, *a, *an, allowance);
+            if (run.jac) change_sensitivity(run, instant, *an, decision.allowance);
+            enter_constraints(run, *a, *an, decision.allowance);
         }
     }
     if (jump && moves_time(instant.time())) close_saltation(run, *an, *instant.gradient);
@@ -899,14 +922,12 @@ std::vector<uint8_t> conclude(Run& run, const Instant& instant, const ConfigKey&
 
 std::vector<uint8_t> input_jump(Run& run, const Instant& instant, const std::vector<double>* field, RecorderSink* rec,
                                 const PairState* pair) {
-    const Allowance allowance{instant.a->cons.rounding};
     if (field) append_column(run.Jz, *field);
     report_source_jump(run, *instant.a);
     project_state(run, *instant.a, false);
     // a source step is an impulsive input: the solver decides the configuration including the jumps it
     // needs, and the jump into the new configuration is reported like the projection of the current one
-    const ConfigKey key = resolve_unrounded(run, run.scheduled_key(run.key), pair, {.jump = true, .allowance = allowance});
-    return conclude(run, instant, key, allowance, rec, false);
+    return resolve_instant(run, instant, run.key, scheduled_decision(run, *instant.a, pair, true), rec);
 }
 
 std::vector<uint8_t> flush(Run& run, const std::vector<double>* gradient, std::vector<uint8_t> armed, RecorderSink* rec) {
@@ -975,22 +996,20 @@ std::optional<std::vector<double>> event_time_gradient(const Run& run, const Alg
     return crossing_time_gradient(a.Cev.row(timing_guards(a, ev, rows, run.z.data()).front()), run.flow(a), run.Jz);
 }
 
-ConfigKey resolve_crossing(const Run& run, const Alg& a, const IntervalResult& end, const std::vector<int32_t>& rows,
-                           const ConfigKey& newkey, const Allowance& allowance) {
-    timers::Scoped tm_rs(timers::EV_RESOLVE);
-    Decision decision{.allowance = allowance};
-    std::vector<int32_t> root_diodes;
+Decision crossing_decision(const Alg& a, const IntervalResult& end, const std::vector<int32_t>& rows,
+                           const std::vector<double>& z) {
+    const EventCrossing& ev = end.ev;
+    Decision decision{.allowance = {a.cons.rounding, ev.zlo.data(), z.data()}};
     if (!end.pair.empty()) {
         for (int32_t row : rows)
-            if (a.ev_kind[row] == EV_DON || a.ev_kind[row] == EV_DOFF) root_diodes.push_back(a.ev_el[row]);
+            if (a.ev_kind[row] == EV_DON || a.ev_kind[row] == EV_DOFF) decision.roots.push_back(a.ev_el[row]);
         decision.precise_z = &end.pair;
         decision.precise_crossing = true;
-        decision.root_diodes = &root_diodes;
-        if (rows.size() == 1 && rows.front() == end.ev.bracketed_guard && root_diodes.size() == 1) decision.contact_key = &a.key;
-    } else if (!end.ev.field_z.empty()) {
-        decision.field_z = &end.ev.field_z;
+        if (rows.size() == 1 && rows.front() == ev.bracketed_guard) decision.contact_key = &a.key;
+    } else if (!ev.field_z.empty()) {
+        decision.field_z = &ev.field_z;
     }
-    return run.resolve(run.scheduled_key(newkey), decision);
+    return decision;
 }
 
 // the sensitivity of the state at the section, the zero of guard `row` of configuration a, at the time it is reached; the
@@ -1075,17 +1094,7 @@ InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, Inte
         out.same_flow = true;
         return out;
     }
-    if (run.logic.d) run.logic.settle(run.t, gv_old, run.gv, instant.time());
-    const Allowance allowance{a->cons.rounding};
-    ConfigKey key;
-    try {
-        key = resolve_unrounded(run, run.scheduled_key(run.key), &end.pair, {.allowance = allowance});
-    } catch (const PwlException& e) {
-        // the configuration the edges of this instant need is singular: the message names the instant
-        if (e.info.status != PWL_ERR_SINGULAR) throw;
-        throw PwlException(PWL_ERR_SINGULAR, e.info.message + " (at the gate edges at t = " + pyfmt::g(run.t, 12) + ")");
-    }
-    out.armed = conclude(run, instant, key, allowance, run.rec);
+    out.armed = resolve_instant(run, instant, run.key, scheduled_decision(run, *a, &end.pair), run.rec);
     return out;
 }
 
@@ -1183,7 +1192,8 @@ std::vector<uint8_t> start_transition(Run& run, StartInstant& start, RecorderSin
     const bool moved = start.jump || !run.start_jumps.empty() || !run.start_projections.empty();
     Instant instant{.a = a, .gv = start.jump ? start.gv : run.gv, .gradient = start.gradient};
     if (moved) instant.z_left = start.z;
-    Settled settled = settle_sensed_gates(run, instant, key_new, run.gv, run.schedule, run.logic_hook(), allowance, !start.jump);
+    Settled settled = settle_sensed_gates(run, instant, key_new, run.gv, run.schedule, run.logic_hook(),
+                                          {.jump = true, .exact = true, .allowance = allowance}, start.jump ? start.gv : run.gv);
     key_new = std::move(settled.key);
     const auto an = run.configuration(key_new);
     suppress_fired(run.suppress, settled.fired, settled.armed, *an);

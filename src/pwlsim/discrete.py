@@ -26,12 +26,15 @@ instant with a time gradient g (a crossing, a delayed bit) adds (R f- - f+) g, t
 register holds its value at t0- in x0; a run applies the clock edges at its start t0 (start-inclusive), so that a
 periodic orbit closes on the left limits.
 
-One instant.  The scheduled changes of an instant are applied together: source events (generator states at their
-right limits), clock and schedule edges, delayed actions due, and the register writes of the blocks those edges clock
-(read from z after the source events, before any write).  Then once: the configuration is resolved, every armed
-guard is judged from the left limit of the instant to its right limit (a comparator flips only when its input
-crossed its threshold across the instant's net change; a guard that reaches zero exactly at such an instant is judged
-with it, not as a crossing before it), and the logic network acts on all bit changes of the instant at once.  What
+One instant.  The changes of an instant act together: source events (generator states at their right limits), clock and
+schedule edges, delayed actions due, triggers that cross there, and the register writes of the blocks those edges clock (read
+from z after the source events, before any write).  They are answered in one order, whatever they are.  The network answers
+at once, with the combinational nodes without delay, which are part of the bits they read; every armed guard is judged from
+the left limit of the instant to its right limit (a comparator flips only when its input crossed its threshold across the
+instant's net change; a guard that reaches zero exactly at such an instant is judged with it, not as a crossing before
+it).  Then the nodes with a state or a delay act on all bit changes at once: the limit of a small delay of these nodes, in which
+a clocked flip-flop sees the reset that a comparator gives after the edge, as it sees one that a combinational node gives.
+Where no network exists before they act (a switch of a pair that changes over), they act with the edges.  What
 the logic network then causes is a later round of the same instant: writes of blocks clocked by logic outputs, the
 comparators judged across each such write, the logic again (a trip comparator that clears its own pulse within one
 instant is such a causal round).  PLECS applies sample hits and source steps of one major step before its
@@ -716,11 +719,11 @@ class DiscreteNet(object):
                 changed = True
         return changed
 
-    def fresh_start(self, gv):
-        """bits at a fresh start: every combinational output consistent with its inputs, delays ignored
-        (evaluation order)"""
+    def combine(self, gv, delayed=False):
+        """every combinational output without delay from its inputs (evaluation order); delayed: those with a delay too, as at
+        a fresh start"""
         for nd in self.nodes:
-            if nd.op < 20:
+            if nd.op < 20 and (delayed or nd.delay == 0.0):
                 gv[nd.outs[0]] = comb_value(nd.op, [gv[i] for i in nd.ins], nd.table)
 
     # ------------------------------------------------------------------ registers

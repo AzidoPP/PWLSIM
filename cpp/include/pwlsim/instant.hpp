@@ -2,8 +2,9 @@
 // An instant of a run (python: pwlsim.instant): a time at which gates, registers or source generators change, or guards cross,
 // and the configuration, the comparators, the logic network and the constraints have to agree again.  A state event, a
 // scheduled instant (apply_instant), a jump of the inputs (input_jump) and the start of a continued run (StartInstant,
-// start_transition) state what changes (Instant) and how the configuration is decided (Decision); conclude ends them alike:
-// the sensed gates (settle_sensed_gates), the triggers that wait for their function to come back (release_turned,
+// start_transition) state what changes (Instant) and how the configuration is decided (Decision); resolve_instant treats them
+// alike: the network, the comparators and the logic network answer in this order, with the sensed gates
+// (settle_sensed_gates), the triggers that wait for their function to come back (release_turned,
 // suppress_fired), the sensitivity and the constraints (project_state).
 #include "pwlsim/config.hpp"
 #include "pwlsim/events.hpp"
@@ -66,9 +67,9 @@ struct Decision {
                                            // bound, a crossing ahead of the start is a later instant)
     const PairState* precise_z = nullptr;
     bool precise_crossing = false;         // precise_z is a located crossing (else a scheduled instant)
-    const std::vector<int32_t>* root_diodes = nullptr;
+    std::vector<int32_t> roots = {};       // the diodes whose guards located it
     const ConfigKey* contact_key = nullptr;               // incoming configuration of a bracketed single guard
-    const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
+    std::vector<int32_t> banded = {};      // pairs that keep the banded binary64 verdicts
     const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
     Allowance allowance = {};
 };
@@ -170,16 +171,21 @@ struct Settled {
     std::vector<uint8_t> armed;
 };
 
-// directed jumps of sensed outputs at the state of the run, from the left limit of the instant to key on (python:
-// instant.settle_sensed_gates).  gv, schedule: the gates and the actions ahead that the triggers and the logic network
-// (null: no discrete layer) write, those of the run or of a trial.
-// The arming returned is that of the configuration settled on (empty where that of the instant was and nothing changed).
-// allowance: that of the transition the instant makes.  Where the state itself jumps the left values are the guards at
-// instant.z_left and the jump is judged also when the configuration does not change.
-// acted: the logic network has acted on the changes of the bits (from instant.gv to gv) already; else its first settlement
-// acts on them together with the comparators judged across the instant
+// the configuration after the changes of an instant at a fixed storage state, that of the run, with the directed jumps of sensed
+// outputs (python: instant.settle_sensed_gates).  key: the one the crossed guards lead to; gv, schedule: the gates after the
+// edges, the actions and the crossed triggers, and the actions ahead, which the triggers and the logic network (null: no discrete
+// layer) write, those of the run or of a trial.  Where the state itself jumps the left values are the guards at instant.z_left
+// and the jump is judged also when the configuration does not change.
+// since: the bits the logic network acted on last.  Its combinational nodes without delay are part of the bits they read.  A
+// switch is answered by the network, at once: it has no delay of its own; then the comparators read the network, and only where
+// no switch and no comparator is left to be answered do the nodes with a state or a delay act, on all the changes since they
+// acted last: a flip-flop clocked by an edge sees the reset that a comparator gives after that edge, whether a source, a
+// register or a switch moved its input.  Where the network has no configuration before they act nothing stands between: they
+// act with the switches.
+// decision: how the configurations of the instant are decided, all of them at its one state.
+// The arming returned is that of the configuration settled on (empty where that of the instant was and nothing changed)
 Settled settle_sensed_gates(Run& run, const Instant& instant, ConfigKey key, std::vector<int32_t>& gv, Schedule& schedule,
-                            LogicHook* logic, const Allowance& allowance, bool acted = true);
+                            LogicHook* logic, Decision decision, std::vector<int32_t> since);
 
 // ---- the changes of an instant
 // the generators of the time-varying sources take their states in z, at the time of the run: in its state and increments and
@@ -196,15 +202,17 @@ std::vector<TransitionStep> write_steps(const std::vector<PendingAction>& writes
 // returns); an action without a time gradient marks the sensitivity (python: instant.collect_due_gates)
 std::vector<PendingAction> collect_due_gates(Run& run);
 
-// from the configuration key, in which the network answers the changes of the instant, to the one the run goes on in: the sensed
-// gates settle (settle_sensed_gates), the triggers that fired wait for their function to come back, the sensitivity passes the
-// change, the state is projected onto the constraints of the new configuration (strictly where it does not jump) and rec records
-// the event.  Returns the arming of the guards of the new configuration (python: instant.conclude)
-std::vector<uint8_t> conclude(Run& run, const Instant& instant, const ConfigKey& key, const Allowance& allowance, RecorderSink* rec,
-                              bool acted = true);
+// the configuration in which the run goes on after the changes of the instant.  key: the one the crossed guards lead to (that of
+// the run without them); run.gv: the gates after the edges, the actions and the triggers that crossed.  The network, the
+// comparators and the logic network answer the changes (settle_sensed_gates), the triggers that fired wait for their function to
+// come back, the sensitivity passes the change, the state is projected onto the constraints of the new configuration (strictly
+// where it does not jump) and rec records the event.  Returns the arming of the guards of the new configuration (python:
+// instant.resolve_instant)
+std::vector<uint8_t> resolve_instant(Run& run, const Instant& instant, const ConfigKey& key, const Decision& decision,
+                                     RecorderSink* rec);
 
 // a jump of the input part of the state at an instant (a source step, a register write), in its configuration a: project the
-// constraints of a, re-resolve as an impulsive input, conclude the instant.  Returns the arming of the guards of the new
+// constraints of a, resolve the instant with an impulsive input.  Returns the arming of the guards of the new
 // configuration.  field: where the time of the instant moves, the rate of the state before the jump carried through the register
 // writes (R f-); as a column of the sensitivity it passes the projections, and the new rate f+ closes the reset-map saltation
 // (R f- - f+) g.  rec: what records the event.  pair: the unrounded state (python: instant.input_jump)
@@ -236,11 +244,11 @@ ConfigKey apply_state_actions(Run& run, const Alg& a, const std::vector<int32_t>
 std::optional<std::vector<double>> event_time_gradient(const Run& run, const Alg& a, const EventCrossing& ev,
                                                        const std::vector<int32_t>& rows);
 
-// the configuration from newkey at the state event end.ev with the guards `rows` of configuration a, decided on the unrounded state
-// pair, or else with the Lie fields of its stiff candidates on the pair state of the crossing (python:
+// the decision at the state event end.ev with the guards `rows` of configuration a, on its unrounded state pair, or else with the
+// Lie fields of its stiff candidates on the pair state of the crossing; z: the state at the event (python:
 // instant.crossing_decision)
-ConfigKey resolve_crossing(const Run& run, const Alg& a, const IntervalResult& end, const std::vector<int32_t>& rows,
-                           const ConfigKey& newkey, const Allowance& allowance);
+Decision crossing_decision(const Alg& a, const IntervalResult& end, const std::vector<int32_t>& rows,
+                           const std::vector<double>& z);
 
 // the run ends at its section, in configuration a: the sensitivity is projected onto it.  An action of the section
 // trigger without delay belongs to the section instant: its gate write and, with a discrete layer, the settlement of the

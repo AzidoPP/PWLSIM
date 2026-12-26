@@ -182,7 +182,8 @@ struct Run {
     std::optional<std::vector<double>> fixed_time() const { return jac ? std::optional(fixed) : std::nullopt; }
     std::shared_ptr<const Alg> configuration(const ConfigKey& k) const { return context.cache->lookup(k); }
     ConfigKey scheduled_key(const ConfigKey& k) const { return context.scheduled_key(k, gv); }
-    ConfigKey resolve(const ConfigKey& k, const Decision& decision) const { return context.resolve(z.data(), k, decision); }
+    // the configuration at the state of the run, from key k; a refusal names the time
+    ConfigKey resolve(const ConfigKey& k, const Decision& decision) const;
     // the rate of the state in configuration a
     std::vector<double> flow(const Alg& a) const { return flow_rate(a, z.data()); }
 

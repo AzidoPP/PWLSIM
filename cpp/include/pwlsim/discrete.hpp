@@ -69,8 +69,8 @@ struct DiscreteNet {
     // the sampled blocks with an active edge of their clock bit from prev to gv (appended to out)
     void clocked_blocks(const std::vector<int32_t>& prev, const std::vector<int32_t>& gv,
                         std::vector<int32_t>& out) const;
-    // a fresh start: every combinational output consistent with its inputs, delays ignored
-    void fresh_start(std::vector<int32_t>& gv) const;
+    // every combinational output without delay from its inputs; delayed: those with a delay too, as at a fresh start
+    void combine(std::vector<int32_t>& gv, bool delayed = false) const;
     // a fresh start: comparator bits from the sign of their inputs at z in configuration a; true if a bit changed.
     // margin (per trigger): a continued run changes only a bit its input contradicts by more than the margin
     bool comparator_levels(const std::vector<TriggerDef>& triggers, const Alg& a, const double* z,

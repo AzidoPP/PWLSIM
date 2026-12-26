@@ -11,14 +11,14 @@ from . import validate as _V
 from .constants import (CIRCUIT_SCALE_FLOOR, EV_CQDN, EV_CQUP, EV_DOFF, EV_DON, EV_IRR, EV_QOFF, EV_TRIG, EVENT_NAMES,
                         EVENT_RELATIVE_TOLERANCE, INF, MACHINE_EPSILON, MODE_CONTENT_MARGIN, MODE_TIER_COST,
                         STIFFNESS_WARNING_THRESHOLD, UNARMED_THRESHOLD_FACTOR)
-from .errors import ChatteringError, EventDensityError, InputError, PWLError
+from .errors import ChatteringError, EventDensityError, InputError, PWLError, SingularConfigError
 from .events import (bisect_event, constraint_bands, constraint_violations, _Event, event_knees, event_tolerance,
                      first_crossing, guard_floor, GuardReading, interior_maximum, scan_stiff_guards, track_diode_currents,
                      unresolved_contacts)
 from .instant import (Allowance, anchor_source_corner, apply_instant, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates,
-                      conclude, correct_comparators, crossing_decision, Decision, effective_writes, event_time_gradient, flush,
+                      correct_comparators, crossing_decision, Decision, effective_writes, event_time_gradient, flush,
                       input_jump, Instant, instant_jumps, left_sources, NO_TRANSITION, project_state, release_turned,
-                      section_instant, set_generators, settle_sensed_gates, standing_above, start_transition, StartInstant,
+                      resolve_instant, section_instant, set_generators, settle_sensed_gates, standing_above, start_transition, StartInstant,
                       stated_suppression, suppress_fired, unrounded, write_steps)
 from .kernels import dyadic_bits
 from .lcp import constraint_residual, InstantProblem, InstantStats, solve_instant
@@ -153,6 +153,9 @@ class LogicHook:
 
     def __init__(self, disc, schedule):
         self.disc, self.schedule, self.clocked = disc, schedule, []
+
+    def combine(self, gv):
+        self.disc.combine(gv)
 
     def settle(self, t, prev, gv, gradient):
         self.disc.settle(t, prev, gv, self.schedule, gradient, self.clocked)
@@ -430,8 +433,11 @@ class Run:
         return [] if sources is None else [slice(off, off + g.dim) for off, g in sources.entries]
 
     def resolve(self, key, decision=Decision()):
-        """the configuration at the state of the run, from key (RunContext.resolve)"""
-        return self.context.resolve(self.z, key, decision)
+        """the configuration at the state of the run, from key (RunContext.resolve); a refusal names the time"""
+        try:
+            return self.context.resolve(self.z, key, decision)
+        except SingularConfigError as err:
+            raise SingularConfigError('%s (at t = %.12g)' % (err, self.t)) from None
 
     def flow(self, a):
         """the rate of the state in configuration a"""
@@ -1205,7 +1211,7 @@ def start_logic(run, fresh, z_left):
             # settles before the edges at t0 act
             a = context.configuration(run.key)
             run.key, fired, armed = settle_sensed_gates(run, Instant(a, run.gv.copy(), None, run.fixed, z_left), run.key, run.gv,
-                                                        run.schedule, run.logic, Allowance(a))
+                                                        run.schedule, run.logic, Decision(True, allowance=Allowance(a)), run.gv.copy())
             suppress_fired(run.suppress, fired, armed, context.configuration(run.key))
         before = run.gv.copy()
         for gate, value in context.edges_at(t0):
@@ -1392,13 +1398,9 @@ def state_event(run, a, end):
         gv_state = run.gv.copy()
         writes = effective_writes(collect_due_gates(run), gv_state)
     gradient = event_time_gradient(run, a, ev, rows)
-    if run.logic is not None:
-        run.logic.settle(run.t, gv_old, run.gv, gradient)
-    allowance = Allowance(a, (ev.zlo, run.z))
-    key = run.resolve(context.scheduled_key(newkey, run.gv), crossing_decision(a, ev, rows, pair, allowance))
     # functions that cross at this event are actions of the event, not jumps of a sensed value
     instant = Instant(a, gv_old, ev.armed & ~ev.crossed, gradient, crossing=(ev, rows), steps=write_steps(writes))
-    armed = conclude(run, instant, key, allowance, run.rec)
+    armed = resolve_instant(run, instant, newkey, crossing_decision(run, a, ev, rows, pair), run.rec)
     # chattering guard: cycling between configurations at one instant (a zero-
     # hysteresis comparator, inconsistent devices).  Monotone cascades through
     # distinct configurations (fast C_oss relaxations through dense CQ breakpoints)
@@ -1565,9 +1567,9 @@ def left_limit_bits(run):
     prev = np.array(run.gv, dtype=np.int8)
     for gate, value in context.edges_at(run.t):
         prev[gate] = 1 - value
-    disc.fresh_start(prev)
+    disc.combine(prev, delayed=True)
     if disc.comparator_levels(context.triggers, context.configuration(context.scheduled_key(run.key, prev)), run.z, prev):
-        disc.fresh_start(prev)
+        disc.combine(prev, delayed=True)
     out = np.array(run.gv, dtype=np.int8)
     for bit in disc.comparators:
         out[bit] = prev[bit]

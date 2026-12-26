@@ -315,9 +315,9 @@ void DiscreteNet::clocked_blocks(const std::vector<int32_t>& prev, const std::ve
     }
 }
 
-void DiscreteNet::fresh_start(std::vector<int32_t>& gv) const {
+void DiscreteNet::combine(std::vector<int32_t>& gv, bool delayed) const {
     for (const auto& nd : nodes) {
-        if (nd.op < 20) gv[nd.outs[0]] = comb_value(nd.op, nd.ins, gv, nd.table);
+        if (nd.op < 20 && (delayed || nd.delay == 0.0)) gv[nd.outs[0]] = comb_value(nd.op, nd.ins, gv, nd.table);
     }
 }
 
