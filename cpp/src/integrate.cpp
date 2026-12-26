@@ -380,6 +380,14 @@ static double tier_cost_steps(int32_t n, int32_t N, int32_t nev) {
            (static_cast<double>(n + 3 * nev) * static_cast<double>(N));
 }
 
+// the end of an interval of a whole number of steps, span long, from t: rounded up so that no remainder of nearly a step is
+// left to the dyadic levels (python: integrate.grid_end)
+static double grid_end(double t, double span) {
+    double end = t + span;
+    while (end - t < span) end = std::nextafter(end, INF);
+    return end;
+}
+
 // the knees of the near-ideal diodes of configuration a, null while the run has seen no current of one (python:
 // events.event_knees)
 static const double* guard_knees(const StateScales& scales, const Alg& a, std::vector<double>& knees) {
@@ -504,7 +512,7 @@ static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, co
 // ============================================================================
 // Interval Propagation (Scan + Binary Exponentiation Fast Path)
 // ============================================================================
-// carry: what the interval is handed; end: filled with what it returns
+// carry: what the interval is handed; same_piece: the recorder's piece before goes on; end: filled with what it returns
 template<bool precise>
 static void propagate_interval(
     const CompiledNet& net, const std::vector<TriggerDef>& triggers,
@@ -523,6 +531,7 @@ static void propagate_interval(
     RecorderSink* rec,
     const std::unordered_set<EventId, EventIdHash>* suppress_set,
     const Carry& carry,
+    bool same_piece,
     IntervalResult& end) {
     const int32_t n = net.n;
     const int32_t N = net.N;
@@ -1409,7 +1418,7 @@ static void propagate_interval(
         if (need_grid && has_ev && ksteps == 0) {
             std::memcpy(ws.grid_store.data(), z_a.data(), static_cast<size_t>(N) * sizeof(double));
         }
-        rec->on_piece(alg_ptr, dyn_ptr, base_ptr, continued, t_a, t_end, z_a.data(), z_end.data(), gptr,
+        rec->on_piece(alg_ptr, dyn_ptr, base_ptr, same_piece, t_a, t_end, z_a.data(), z_end.data(), gptr,
                       static_cast<int32_t>(ksteps), path_out, std::move(record_start), end.pair);
     }
     end.t = t_end;
@@ -3744,11 +3753,6 @@ RunOutput run_core(
         stiff = std::max(stiff, d->error);
         error_rate = std::max(error_rate, d->precise_M ? d->error / d->h : MACHINE_EPSILON * d->rho);
 
-        if (rec && opts.rec_steps_max > 0 && a->Cev.rows > 0) {
-            double t_cap = t + static_cast<double>(opts.rec_steps_max) * d->h;
-            if (t_cap < t_stop) t_stop = t_cap;
-        }
-
         release_turned(suppress, *a, z.data(), viq_);
 
         if (!net.seg.empty()) {
@@ -3799,7 +3803,8 @@ RunOutput run_core(
         // recorded interval on two grids is one piece (its base part continued on the coarse grid).
         std::shared_ptr<const Dyn> d_next;
         const std::shared_ptr<const Dyn> d_base = d;   // the parent of a coarse grid, held while it steps
-        double t_part = t_stop;
+        double t_grid = t_stop;
+        bool same_piece = false;
         if (!located && !d->extended && !d->precise_M && a->Cev.rows > 0 && t_stop - t > 2.0 * d->h &&
             (t_stop - t) / d->h > tier_cost_steps(n, N, a->Cev.rows)) {
             const StepTiers& tt = cache.step_tiers(*a, *d);
@@ -3812,10 +3817,7 @@ RunOutput run_core(
                     auto coarse = d->stride(j, table_error);
                     stiff = std::max(stiff, coarse->error);
                     if (s_split > 0.0) {
-                        // the base part a whole number of base steps: its end rounded up so that no remainder of
-                        // nearly a step is left to the dyadic levels
-                        t_part = t + s_split;
-                        while (t_part - t < s_split) t_part = std::nextafter(t_part, INF);
+                        t_grid = grid_end(t, s_split);        // the base part: a whole number of base steps
                         d_next = std::move(coarse);
                     } else {
                         d = std::move(coarse);
@@ -3826,9 +3828,14 @@ RunOutput run_core(
         bool ev_hit = located;
         const double t_open = t;
         while (!located) {
+            double t_part = t_grid;
+            // the step states of a recorded interval are held until it ends: it is cut after rec_steps_max steps (without
+            // guards none are held beyond the recorder's grid)
+            if (rec && opts.rec_steps_max > 0 && a->Cev.rows > 0)
+                t_part = std::min(t_grid, grid_end(t, static_cast<double>(opts.rec_steps_max) * d->h));
             const auto propagate = d->extended ? propagate_interval<true> : propagate_interval<false>;
             propagate(net, triggers, opts, tol_t, scales, stats, ws, a, d, d_base, t, z, t_part, jac ? &Jz : nullptr, rec,
-                      suppress.empty() ? nullptr : &suppress, carry, end);
+                      suppress.empty() ? nullptr : &suppress, carry, same_piece, end);
             ev_hit = end.hit;
             z.swap(end.z);       // retain the interval start for unresolved contacts
             // switching pattern: configurations with a dwell (not the passage of a cascade at one instant)
@@ -3859,14 +3866,16 @@ RunOutput run_core(
                 for (const auto& f_ : to_rm) suppress.erase(f_);
                 release_turned(suppress, *a, z.data(), viq_);
             }
-            if (ev_hit || !d_next || t < t_part) break;
-            // the same flow continues on the coarser grid
+            if (ev_hit || t >= t_stop) break;
+            // the same flow goes on: after a cut, or on the coarser grid
             carry.armed.swap(end.armed);
             carry.since = Carry::Since::Continued;
             std::swap(carry.pair, end.pair);
-            d = std::move(d_next);
-            d_next.reset();
-            t_part = t_stop;
+            same_piece = t >= t_grid;
+            if (same_piece) {
+                d = std::exchange(d_next, nullptr);
+                t_grid = t_stop;
+            }
         }
 
         if (ev_hit && !located) {

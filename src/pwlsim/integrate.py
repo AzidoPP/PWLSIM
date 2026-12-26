@@ -538,6 +538,15 @@ def located_event(a, z, guard, carried, read):
     return _Event(z.copy(), crossed, z.copy(), opening_arming(read(a, z), carried) | crossed, np.zeros_like(z))
 
 
+def grid_end(t, span):
+    """the end of an interval of a whole number of steps, span long, from t: rounded up so that no remainder of nearly a step
+    is left to the dyadic levels (C++ grid_end)"""
+    end = t + span
+    while end - t < span:
+        end = math.nextafter(end, math.inf)
+    return end
+
+
 def tier_cost_steps(n, N, nev):
     """The cost of a configuration's decay tiers in base steps of its interval (C++ tier_cost_steps): their Schur form
     with Schur vectors, reordering and coarse-step criterion, MODE_TIER_COST n^3 / 2 multiply-adds, against a base
@@ -636,12 +645,13 @@ def choose_stride(tiers, h0, levels, z, tolerance, span):
     return out
 
 
-def propagate_interval(n, options, scales, stats, ops, a, d, t_a, z_a, t_b, Jz, rec, carry, suppress=None, base=None):
+def propagate_interval(n, options, scales, stats, ops, a, d, t_a, z_a, t_b, Jz, rec, carry, suppress=None, base=None,
+                       same_piece=False):
     """propagate configuration 'a' from (t_a, z_a) to t_b or to the first state event; carry: what the interval is handed
     (Carry).  Returns an IntervalResult.  base: the configuration's base propagator when d is a coarser grid of it (the
-    recorder's piece belongs to the base propagator)."""
+    recorder's piece belongs to the base propagator); same_piece: the recorder's piece before goes on."""
     T_int = t_b - t_a
-    carried, continued = carry.armed, carry.since == Carry.CONTINUED
+    carried = carry.armed
     if T_int <= 0.0:
         # no time passes: what is handed in is the end (a segment that ends at a scheduled instant hands its surfaces'
         # guards armed to the instant)
@@ -702,7 +712,7 @@ def propagate_interval(n, options, scales, stats, ops, a, d, t_a, z_a, t_b, Jz, 
             keep = kinds == EV_TRIG
             if carry.since == Carry.SAME_FLOW:
                 keep |= (kinds == EV_DON) | (kinds == EV_DOFF)
-            if continued:
+            if carry.since == Carry.CONTINUED:
                 armed |= carried
             else:
                 armed |= carried & keep & reading.approaching()
@@ -808,7 +818,7 @@ def propagate_interval(n, options, scales, stats, ops, a, d, t_a, z_a, t_b, Jz, 
         Zg = np.vstack(grid)[:ksteps + 1]
         if trajectory is None:
             rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path, base=d if base is None else base,
-                      continued=continued)
+                      continued=same_piece)
         else:
             rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path,
                       precise_start=trajectory.start, precise_end=pair_end)
@@ -1015,12 +1025,6 @@ def run_core(layout, timing, triggers, options, scales, run_state, stats, ops,
         d = ops.dynamics(a)
         stiff = max(stiff, d.error)
         error_rate = max(error_rate, d.error / d.h if d.physical is not None else MACHINE_EPSILON * d.rho)
-        if rec is not None and options.rec_steps_max:
-            # bound the step states held by a recorded interval (a long event-free stretch with an
-            # oscillation-limited step); the split is an ordinary interval end without a configuration change
-            t_cap = t + options.rec_steps_max * d.h
-            if t_cap < t_stop:
-                t_stop = t_cap
         # a trigger that fired stays suppressed while its function keeps rising (the
         # same crossing continues, e.g. a tank voltage still falling after the turn-on it
         # triggered); it is released when the function re-arms below zero, or stands back at zero without rising
@@ -1046,17 +1050,13 @@ def run_core(layout, timing, triggers, options, scales, run_state, stats, ops,
         # the grid of the interval: the base grid, or from the time the oscillatory modes that set the base step have
         # decayed below the guards' event tolerances the grid of 2^j base steps (choose_stride; C++ run_core).  A
         # recorded interval on two grids is one piece (its base part continued on the coarse grid).
-        d_next, t_part, d_base = None, t_stop, d
+        d_next, t_grid, d_base, same_piece = None, t_stop, d, False
         if ops.coarse is not None and t_stop - t > 2.0 * d.h and not located:
             s_split, coarse = ops.coarse(a, d, z, t_stop - t)
             if coarse is not None:
                 stiff = max(stiff, coarse.error)
                 if s_split > 0.0:
-                    # the base part a whole number of base steps: its end rounded up so that no remainder of nearly
-                    # a step is left to the dyadic levels
-                    t_part, d_next = t + s_split, coarse
-                    while t_part - t < s_split:
-                        t_part = math.nextafter(t_part, math.inf)
+                    t_grid, d_next = grid_end(t, s_split), coarse       # the base part: a whole number of base steps
                 else:
                     d = coarse
         end = ev if located else None              # what the interval ended with: its arming
@@ -1064,7 +1064,11 @@ def run_core(layout, timing, triggers, options, scales, run_state, stats, ops,
         while not located:
             start = z
             t_in = t
-            end = ops.interval(a, d, t, z, t_part, Jz, rec, carry, suppress, d_base)
+            t_part = t_grid
+            if rec is not None and options.rec_steps_max:
+                # the step states of a recorded interval are held until it ends: it is cut after rec_steps_max steps
+                t_part = min(t_grid, grid_end(t, options.rec_steps_max * d.h))
+            end = ops.interval(a, d, t, z, t_part, Jz, rec, carry, suppress, d_base, same_piece)
             t, z, Jz, ev, dz, _, pair = end
             if t > t_in and (not pattern or pattern[-1] != tuple(key)):
                 pattern.append(tuple(key))     # configurations with a dwell (not the passage of a cascade)
@@ -1080,11 +1084,13 @@ def run_core(layout, timing, triggers, options, scales, run_state, stats, ops,
                 # functions that re-armed are not suppressed
                 suppress = set(f for f in suppress if not (f in a.ev_row and end.armed[a.ev_row[f]]))
                 release_turned(suppress, a, z, read)
-            if ev is not None or d_next is None or t < t_part:
+            if ev is not None or t >= t_stop:
                 break
-            # the same flow continues on the coarser grid
+            # the same flow goes on: after a cut, or on the coarser grid
             carry = Carry(end.armed, Carry.CONTINUED, pair)
-            d, d_next, t_part = d_next, None, t_stop
+            same_piece = t >= t_grid
+            if same_piece:
+                d, d_next, t_grid = d_next, None, t_stop
         if ev is not None and not located:
             for contact in unresolved_contacts(a, ev, start, min(d.h, t_stop - t), ops.state_scales):
                 ev.crossed[contact] = False
