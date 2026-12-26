@@ -340,5 +340,33 @@ def test_comparator_clocked_write():
     return worst, 1e-6, *detail
 
 
+def test_writes_through_an_inverter():
+    """two registers in a chain at one clock edge, the second clocked by the inverse of the clock: both read the state before
+    any write (a loop with one sample of delay), against differences of the engine's period map and its monodromy"""
+    worst, detail = 0., []
+    for be in BACKENDS:
+        c = P.Circuit("chain")
+        c.V("Vr", "ref", "0", 0.5)
+        c.R("Rr", "ref", "0", 1.0)
+        c.Clock("clk", T)
+        c.Logic("nclk", "not", ["clk"])
+        c.ZOH("a", "v(ref) - v(out)", "clk")
+        c.ZOH("b", "0.6*a.y0", "nclk", edge="fall")
+        c.E("Eu", "u", "0", "b.y0")
+        c.R("R", "u", "out", 1.0)
+        c.C("C", "out", "0", TAU)
+        sim = P.Simulator(c, T, {}, backend=be)
+        orbit = sim.steady_state(tol=1e-12)
+        model = linearize(orbit, {"digital": Register("b.y0")}, {"out": "v(out)"})
+        errors = _period_map_check(sim, orbit, model)
+        # x+ = e x + (1 - e) b+, a+ = -x, b+ = 0.6 a with e = exp(-T / TAU): x writes b one sample late
+        e = math.exp(-T/TAU)
+        poles = np.linalg.eigvals([[e, (1 - e)*0.6], [-1., 0.]])
+        worst = finite_max(worst, *errors, relative(_nonzero(model.sampled().poles), np.sort_complex(poles)),
+                           relative(_nonzero(floquet(orbit).multipliers), np.sort_complex(poles)))
+        detail.append(f"{be}: fd {errors[0]:.1e} / {errors[1]:.1e}")
+    return worst, 1e-6, *detail
+
+
 if __name__ == "__main__":
     raise SystemExit(run(globals()))

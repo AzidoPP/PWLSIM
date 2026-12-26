@@ -12,8 +12,9 @@ functions of time: their variation is zero.  Logic bits are integers and carry n
 moves is the time of a comparator crossing that reads a state or a register.
 
 The writes of one instant follow the engine: every block reads the network that stands before the change that clocks it is
-answered; blocks clocked by clock, schedule or delayed bits write first, blocks clocked by bits the logic network or a
-comparator changes at that instant write after them and read the registers they wrote.
+answered; blocks clocked by clock, schedule or delayed bits, themselves or through combinational nodes without delay, write
+first; blocks clocked by bits that a comparator or a node with a state changes at that instant write after them and read the
+registers they wrote.
 """
 
 from dataclasses import dataclass
@@ -69,7 +70,7 @@ def _first_round_bits(sim, disc):
     for tr in sim.triggers:
         if tr.delay > 0:
             bits.add(tr.gate)
-    return bits
+    return sorted(bits)
 
 
 def start_bits(orbit):
@@ -117,7 +118,10 @@ def write_rounds(orbit, configs):
         clocked = disc.clocked(before, after)
         if not clocked:
             continue
-        early = [bi for bi in clocked if disc.blocks[bi].clock in first_bits]
+        first = before.copy()
+        first[first_bits] = after[first_bits]
+        disc.combine(first)
+        early = [bi for bi in disc.clocked(before, first) if bi in clocked]
         late = [bi for bi in clocked if bi not in early]
         piece, following = pieces[j-1], pieces[j]
         left = piece.zb.copy()

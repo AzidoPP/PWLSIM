@@ -134,9 +134,10 @@ have one event displacement and one pending coordinate.
 
 A held register \(r\) of a sampled block (state kind 'H') has zero derivative and changes only at the
 active edges of its clock bit, where the block computes \(r^+=f(r^-,u)\) from the left limit, with
-\(u=cYz^-+c_0\) its sampled inputs. Blocks clocked by clock, schedule or delayed bits write first; blocks
-clocked by bits that the logic network or a comparator changes at the same instant write after them and
-read those writes. The first variation of an instant with writes is the reset map \(R\): identity rows
+\(u=cYz^-+c_0\) its sampled inputs, read in the network that stands before the change that clocks it is
+answered. Blocks clocked by clock, schedule or delayed bits, themselves or through combinational nodes
+without delay, write first; blocks clocked by bits that a comparator or a node with a state changes at the
+same instant write after them and read those writes. The first variation of an instant with writes is the reset map \(R\): identity rows
 except for the written registers, \(\delta r^+=F_r\delta r^-+F_u c\,\delta z^-\). \(F_r,F_u\) are those of
 the block law at the nominal sample: the matrices of a linear block, the rows of the active saturation and
 anti-windup branch of a PID, zero for a quantizer. At an instant whose time varies,
