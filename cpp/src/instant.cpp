@@ -376,115 +376,117 @@ Settled settle_sensed_gates(
         if (jumped && left[i] && value >= -tolerance) on_zero[i] = 1;
     }
 
-    std::unordered_set<ConfigKey, ConfigKeyHash> visited;
-    std::vector<std::pair<ConfigKey, std::vector<EventId>>> rounds;   // (key, the triggers fired from it) per round
     bool first = jumped;
-    while (first || key != before->key) {
-        first = false;
-        if (visited.count(key)) {
-            size_t j0 = 0;
-            while (j0 < rounds.size() && rounds[j0].first != key) ++j0;
-            auto ak = run.configuration(key);
-            reading.read(*ak, z, viq);
-            bool on_zero_all = true, single = true;
-            for (size_t j = j0; j < rounds.size(); ++j) {
-                single = single && rounds[j].second.size() == 1;
-                for (const auto& f : rounds[j].second) {
-                    const int32_t row = ak->ev_row.at(f);
-                    on_zero_all = on_zero_all && std::abs(reading.value[row]) <= reading.tolerance[row];
+    // the states (key, gates) the comparators were read in, and their reading before the instant
+    std::set<std::pair<std::vector<int32_t>, std::vector<int32_t>>> seen;
+    std::vector<int32_t> held0;
+    size_t settled = 0;                               // the triggers that had fired before the first reading
+    for (;;) {
+        std::unordered_set<ConfigKey, ConfigKeyHash> visited;
+        std::vector<std::pair<ConfigKey, std::vector<EventId>>> rounds;   // (key, the triggers fired from it) per round
+        while (first || key != before->key) {
+            first = false;
+            if (visited.count(key)) {
+                size_t j0 = 0;
+                while (j0 < rounds.size() && rounds[j0].first != key) ++j0;
+                auto ak = run.configuration(key);
+                reading.read(*ak, z, viq);
+                bool on_zero_all = true, single = true;
+                for (size_t j = j0; j < rounds.size(); ++j) {
+                    single = single && rounds[j].second.size() == 1;
+                    for (const auto& f : rounds[j].second) {
+                        const int32_t row = ak->ev_row.at(f);
+                        on_zero_all = on_zero_all && std::abs(reading.value[row]) <= reading.tolerance[row];
+                    }
                 }
-            }
-            const bool reread = comparators && single;
-            if (sliding_cycle(rounds, j0, triggers, *before) && (reread || on_zero_all)) {
-                // the configurations alternate through the triggers of zero-hysteresis comparator pairs only, their
-                // functions on zero: the instant continues a sliding motion; it settles in the configuration the cycle
-                // closes on (reread: one comparator whose input jumps with its own switching is judged below; python:
-                // settle_sensed_gates)
-                armed = reading.all(&GuardReading::clear_below);
-                before = std::move(ak);
-                break;
-            }
-            std::ostringstream os;
-            os << "sensed gate changes cycle at t = " << pyfmt::g(t, 12) << " s: ";
-            std::set<std::string> names;
-            for (size_t j = j0; j < rounds.size(); ++j)
-                for (const auto& event : rounds[j].second) names.insert(triggers[event.el].name);
-            for (const auto& name : names) os << (name == *names.begin() ? "" : ", ") << name;
-            throw PwlException(PWL_ERR_CHATTERING, os.str());
-        }
-        visited.insert(key);
-        rounds.push_back({key, {}});
-        auto after = run.configuration(key);
-        const std::vector<int32_t> gv_of_key = gv;   // the gates the configuration stands for
-        const std::vector<int32_t> gv_before = gv_left ? *gv_left : gv;
-        gv_left = nullptr;
-        reading.read(*after, z, viq);
-        std::vector<uint8_t> below_a = reading.all(&GuardReading::below);
-        // the triggers that fire where they are not below zero any more
-        std::vector<uint8_t> waiting(left.size());
-        for (size_t i = 0; i < waiting.size(); ++i) waiting[i] = (armed[i] || on_zero[i]) && left[i];
-        std::vector<uint8_t> following = still_armed(*before, waiting, reading, below_a);
-
-        for (size_t i = 0; i < before->ev_id.size(); ++i) {
-            const EventId& ev = before->ev_id[i];
-            if (ev.kind != EV_TRIG || !waiting[i] || below_a[after->ev_row.at(ev)]) continue;
-            const auto& trg = triggers[ev.el];
-            fired.push_back(ev);
-            if (trg.delay > 0.0 || gv[trg.gate] != trg.value) rounds.back().second.push_back(ev);
-            if (trg.delay > 0.0) {
-                schedule.add(t, trg.delay, trg.gate, trg.value, delay_grad_or_null);
-            } else {
-                gv[trg.gate] = trg.value;
-            }
-        }
-        if (logic) logic->settle(t, gv_before, gv, delay_grad_or_null);
-        before = std::move(after);
-        armed = std::move(following);
-        left = std::move(below_a);
-        on_zero.assign(left.size(), 0);
-        if (gv == gv_of_key) break;
-        key = context.resolve(z, context.scheduled_key(key, gv), decision);
-    }
-
-    if (comparators && (jumped || key != key0)) {
-        // the comparators read their inputs in the configuration the instant settled on (event iteration on the
-        // relations); back at the state the instant started from: refused (python: settle_sensed_gates)
-        std::set<std::pair<std::vector<int32_t>, std::vector<int32_t>>> seen;
-        seen.insert({key0.vals, gv0});
-        std::vector<int32_t> held0 = gv0;
-        reading.read(*before_in, zl, viq);
-        comparator_reading(context, reading, held0);
-        for (;;) {
-            auto a_ = run.configuration(key);
-            std::vector<int32_t> gv_b = gv;
-            reading.read(*a_, z, viq);
-            std::vector<EventId> changed = reread_comparators(context, reading, gv0, held0, gv, t, schedule,
-                                                              delay_grad_or_null);
-            if (changed.empty()) break;
-            fired.insert(fired.end(), changed.begin(), changed.end());
-            logic->settle(t, gv_b, gv, delay_grad_or_null);
-            key = context.resolve(z, context.scheduled_key(key, gv), decision);
-            if (!seen.insert({key.vals, gv}).second) {
-                std::set<std::string> names;
-                for (const auto& e : changed) {
-                    const std::string& nm = triggers[e.el].name;
-                    const size_t dot = nm.rfind('.');
-                    names.insert(dot == std::string::npos ? nm : nm.substr(0, dot));
+                const bool reread = comparators && single;
+                if (sliding_cycle(rounds, j0, triggers, *before) && (reread || on_zero_all)) {
+                    // the configurations alternate through the triggers of zero-hysteresis comparator pairs only, their
+                    // functions on zero: the instant continues a sliding motion; it settles in the configuration the cycle
+                    // closes on (reread: one comparator whose input jumps with its own switching is judged below; python:
+                    // settle_sensed_gates)
+                    armed = reading.all(&GuardReading::clear_below);
+                    left = reading.all(&GuardReading::below);
+                    before = std::move(ak);
+                    break;
                 }
                 std::ostringstream os;
-                os << "inconsistent instant at t = " << pyfmt::g(t, 12) << " s: the comparator ";
-                bool first_n = true;
-                for (const auto& nm : names) { os << (first_n ? "" : ", ") << nm; first_n = false; }
-                os << " reads an input that the switching it commands moves across its threshold by a jump, and no "
-                      "configuration of the instant agrees with its bit (an algebraic loop through the switching; with "
-                      "a delay the loop oscillates and its limit depends on the delay): use a delay, hysteresis wider "
-                      "than the jump, or an input that does not jump with the switching";
+                os << "sensed gate changes cycle at t = " << pyfmt::g(t, 12) << " s: ";
+                std::set<std::string> names;
+                for (size_t j = j0; j < rounds.size(); ++j)
+                    for (const auto& event : rounds[j].second) names.insert(triggers[event.el].name);
+                for (const auto& name : names) os << (name == *names.begin() ? "" : ", ") << name;
                 throw PwlException(PWL_ERR_CHATTERING, os.str());
             }
-            auto ak = run.configuration(key);
-            reading.read(*ak, z, viq);
-            armed = still_armed(*before, armed, reading, reading.all(&GuardReading::below));
-            before = std::move(ak);
+            visited.insert(key);
+            rounds.push_back({key, {}});
+            auto after = run.configuration(key);
+            const std::vector<int32_t> gv_of_key = gv;   // the gates the configuration stands for
+            const std::vector<int32_t> gv_before = gv_left ? *gv_left : gv;
+            gv_left = nullptr;
+            reading.read(*after, z, viq);
+            std::vector<uint8_t> below_a = reading.all(&GuardReading::below);
+            // the triggers that fire where they are not below zero any more
+            std::vector<uint8_t> waiting(left.size());
+            for (size_t i = 0; i < waiting.size(); ++i) waiting[i] = (armed[i] || on_zero[i]) && left[i];
+            std::vector<uint8_t> following = still_armed(*before, waiting, reading, below_a);
+
+            for (size_t i = 0; i < before->ev_id.size(); ++i) {
+                const EventId& ev = before->ev_id[i];
+                if (ev.kind != EV_TRIG || !waiting[i] || below_a[after->ev_row.at(ev)]) continue;
+                const auto& trg = triggers[ev.el];
+                fired.push_back(ev);
+                if (trg.delay > 0.0 || gv[trg.gate] != trg.value) rounds.back().second.push_back(ev);
+                if (trg.delay > 0.0) {
+                    schedule.add(t, trg.delay, trg.gate, trg.value, delay_grad_or_null);
+                } else {
+                    gv[trg.gate] = trg.value;
+                }
+            }
+            if (logic) logic->settle(t, gv_before, gv, delay_grad_or_null);
+            before = std::move(after);
+            armed = std::move(following);
+            left = std::move(below_a);
+            on_zero.assign(left.size(), 0);
+            if (gv == gv_of_key) break;
+            key = context.resolve(z, context.scheduled_key(key, gv), decision);
+        }
+        if (!comparators || !(jumped || !seen.empty() || key != key0)) break;
+        // the comparators read their inputs in the configuration the instant settled on (event iteration on the
+        // relations), and the triggers are judged across the switching it leads to; back at the state the instant started
+        // from: refused (python: settle_sensed_gates)
+        if (seen.empty()) {
+            seen.insert({key0.vals, gv0});
+            settled = fired.size();
+            held0 = gv0;
+            reading.read(*before_in, zl, viq);
+            comparator_reading(context, reading, held0);
+        }
+        auto a_ = run.configuration(key);
+        std::vector<int32_t> gv_b = gv;
+        reading.read(*a_, z, viq);
+        std::vector<EventId> changed = reread_comparators(context, reading, gv0, held0, gv, t, schedule,
+                                                          delay_grad_or_null);
+        if (changed.empty()) break;
+        fired.insert(fired.end(), changed.begin(), changed.end());
+        logic->settle(t, gv_b, gv, delay_grad_or_null);
+        key = context.resolve(z, context.scheduled_key(key, gv), decision);
+        if (!seen.insert({key.vals, gv}).second) {
+            std::set<std::string> names;                  // of the comparators that acted since
+            for (size_t i = settled; i < fired.size(); ++i) {
+                if (fired[i].el >= 2 * static_cast<int32_t>(logic->d->comparators.size())) continue;
+                const std::string& nm = triggers[fired[i].el].name;
+                names.insert(nm.substr(0, nm.rfind('.')));
+            }
+            std::ostringstream os;
+            os << "inconsistent instant at t = " << pyfmt::g(t, 12) << " s: the comparator ";
+            bool first_n = true;
+            for (const auto& nm : names) { os << (first_n ? "" : ", ") << nm; first_n = false; }
+            os << " reads an input that the switching it commands moves across its threshold by a jump, and no "
+                  "configuration of the instant agrees with its bit (an algebraic loop through the switching; with "
+                  "a delay the loop oscillates and its limit depends on the delay): use a delay, hysteresis wider "
+                  "than the jump, or an input that does not jump with the switching";
+            throw PwlException(PWL_ERR_CHATTERING, os.str());
         }
     }
     // a trigger that fired at this instant and whose partner, the trigger of the opposite direction on the same threshold,

@@ -145,6 +145,34 @@ def test_armed_across_a_comparator_read_again(be):
     np.testing.assert_allclose(times, .25, rtol=0, atol=1e-9)
 
 
+def test_crossing_by_a_comparator_read_again(be):
+    # The limit pk of the current of the switch it opens is high for no time: s2 closes with "neither the switch nor the
+    # limit", after pk is read again, and steps v(m) from 0 to 2 V over the threshold of the trigger.  It fires at that
+    # instant, as it does 1 ns later where pk has a delay of 1 ns.
+    for delay in (0., 1e-9):
+        c = P.Circuit()
+        c.V("vin", "in", 0, 10.)
+        c.SW("s1", "in", "sw", 0., math.inf, "q")
+        c.D("d1", 0, "sw", 0., 0., math.inf)
+        c.L("l1", "sw", 0, 1.)
+        c.Clock("ck", 1., duty=.1)
+        c.Comparator("pk", "s1.i", 2.5, delay=delay)
+        c.Latch("q", "ck", "pk", dominant="reset")
+        c.Logic("off", "nor", ["q", "pk"])
+        c.V("v2", "b", 0, 2.)
+        c.SW("s2", "b", "m", 0., math.inf, "off")
+        c.R("rm", "m", 0, 1.)
+        c.SW("s3", "b", "n", 0., math.inf, "h")
+        c.R("rn", "n", 0, 1.)
+        s = P.Simulator(c, 1., {"h": 0}, backend=be)
+        s.add_trigger("up", "v(m)", "h", 1, const=-1.)
+        r = s.transient(.8, gv0={"ck": 1, "q": 1, "pk": 0, "off": 0, "h": 0})
+        times = [e["t"] for e in r.events if ("trigger", "up") in e["triggered"]]
+        assert len(times) == 1
+        np.testing.assert_allclose(times, .25 + 2*delay, rtol=1e-12)
+        assert dict(zip(s.net.gate_names, r.final_gv)) == {"ck": 0, "q": 0, "pk": 0, "off": 1, "h": 1}
+
+
 def test_write_against_the_input(be):
     # a comparator with a delay of .2 s whose input is low throughout; the run is given its bit 0 and a write of 1 at .1 s.
     # The write acts, the input contradicts it, and the bit is back at the level of the input one delay later: C charges from
@@ -196,6 +224,7 @@ if __name__ == "__main__":
     for backend in ("python", "cpp"):
         for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
                      test_comparator_at_knot, test_comparator_cycle, test_armed_across_an_event,
-                     test_armed_across_a_comparator_read_again, test_write_against_the_input, test_two_stationary_points, test_hidden_pair_of_a_rotation):
+                     test_armed_across_a_comparator_read_again, test_crossing_by_a_comparator_read_again,
+                     test_write_against_the_input, test_two_stationary_points, test_hidden_pair_of_a_rotation):
             test(backend)
             print("PASS", backend, test.__name__)

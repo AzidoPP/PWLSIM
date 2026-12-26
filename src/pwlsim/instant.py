@@ -296,7 +296,6 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
     configuration of the key (None where 'armed' was None and nothing changed)."""
     context, triggers, read, z, t = run.context, run.context.triggers, run.read, run.z, run.t
     fired = []
-    visited = set()
     history = armed is not None
     key0 = before.key
     before0 = before
@@ -343,81 +342,83 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
     on_zero = (left >= -tol_left) & below_left if jumped else np.zeros(left.shape, dtype=bool)
     left = below_left
     first = jumped
-    rounds = []        # (key, the triggers fired from it) of each round
-    while first or key != before.key:
-        first = False
-        if key in visited:
-            cycle = rounds[[k_ for k_, _ in rounds].index(key):]
-            reading = read(context.configuration(key), z)
-            rows = [reading.a.ev_row[f_] for _, fs in cycle for f_ in fs]
-            reread = comparators and all(len(fs) == 1 for _, fs in cycle)
-            on_zero_all = bool(np.all(np.abs(reading.value[rows]) <= reading.tolerance[rows]))
-            if _sliding_cycle(cycle, triggers, before) and (reread or on_zero_all):
-                # the configurations alternate through the triggers of zero-hysteresis comparator pairs only, their
-                # functions on zero: each side's field drives the guard to the other side (attractive surfaces), the
-                # instant continues a sliding motion.  It settles in the configuration the cycle closes on (reread: one
-                # comparator whose input jumps with its own switching is judged below)
-                before, armed = reading.a, reading.clear_below()
+    seen = None         # the states (key, gates) the comparators were read in
+    while True:
+        visited, rounds = set(), []        # rounds: (key, the triggers fired from it) of each
+        while first or key != before.key:
+            first = False
+            if key in visited:
+                cycle = rounds[[k_ for k_, _ in rounds].index(key):]
+                reading = read(context.configuration(key), z)
+                rows = [reading.a.ev_row[f_] for _, fs in cycle for f_ in fs]
+                reread = comparators and all(len(fs) == 1 for _, fs in cycle)
+                on_zero_all = bool(np.all(np.abs(reading.value[rows]) <= reading.tolerance[rows]))
+                if _sliding_cycle(cycle, triggers, before) and (reread or on_zero_all):
+                    # the configurations alternate through the triggers of zero-hysteresis comparator pairs only, their
+                    # functions on zero: each side's field drives the guard to the other side (attractive surfaces), the
+                    # instant continues a sliding motion.  It settles in the configuration the cycle closes on (reread: one
+                    # comparator whose input jumps with its own switching is judged below)
+                    before, armed, left = reading.a, reading.clear_below(), reading.below()
+                    break
+                names = ', '.join(sorted({triggers[el].name for _, actions in cycle for _, el, _ in actions}))
+                raise ChatteringError('sensed gate changes cycle at t = %.12g s: %s' % (t, names))
+            visited.add(key)
+            rounds.append((key, []))
+            after = context.configuration(key)
+            gv_of_key = gv.copy()
+            gv_before = gv_of_key if gv_left is None else gv_left
+            gv_left = None
+            reading = read(after, z)
+            below = reading.below()
+            waiting = (armed | on_zero) & left           # the triggers that fire where they are not below zero any more
+            following = still_armed(before, waiting, reading, below)
+            for event, i in before.ev_row.items():
+                if event[0] != EV_TRIG or not waiting[i] or below[after.ev_row[event]]:
+                    continue
+                trigger = triggers[event[1]]
+                fired.append(event)
+                if trigger.delay > 0.0 or gv[trigger.gate] != trigger.value:
+                    rounds[-1][1].append(event)
+                if trigger.delay > 0.0:
+                    schedule.add(t, trigger.delay, trigger.gate, trigger.value, delay_gradient)
+                else:
+                    gv[trigger.gate] = trigger.value
+            if logic is not None:
+                logic.settle(t, gv_before, gv, delay_gradient)
+            before, armed, left = after, following, below
+            on_zero = np.zeros(len(below), dtype=bool)
+            if np.array_equal(gv, gv_of_key):       # the gates the configuration stands for: settled
                 break
-            names = ', '.join(sorted({triggers[el].name for _, actions in cycle for _, el, _ in actions}))
-            raise ChatteringError('sensed gate changes cycle at t = %.12g s: %s' % (t, names))
-        visited.add(key)
-        rounds.append((key, []))
-        after = context.configuration(key)
-        gv_of_key = gv.copy()
-        gv_before = gv_of_key if gv_left is None else gv_left
-        gv_left = None
-        reading = read(after, z)
-        below = reading.below()
-        waiting = (armed | on_zero) & left           # the triggers that fire where they are not below zero any more
-        following = still_armed(before, waiting, reading, below)
-        for event, i in before.ev_row.items():
-            if event[0] != EV_TRIG or not waiting[i] or below[after.ev_row[event]]:
-                continue
-            trigger = triggers[event[1]]
-            fired.append(event)
-            if trigger.delay > 0.0 or gv[trigger.gate] != trigger.value:
-                rounds[-1][1].append(event)
-            if trigger.delay > 0.0:
-                schedule.add(t, trigger.delay, trigger.gate, trigger.value, delay_gradient)
-            else:
-                gv[trigger.gate] = trigger.value
-        if logic is not None:
-            logic.settle(t, gv_before, gv, delay_gradient)
-        before, armed, left = after, following, below
-        on_zero = np.zeros(len(below), dtype=bool)
-        if np.array_equal(gv, gv_of_key):       # the gates the configuration stands for: settled
+            key = run.resolve(context.scheduled_key(key, gv), allowance=allowance)
+        if not comparators or not (jumped or seen or key != key0):
             break
-        key = run.resolve(context.scheduled_key(key, gv), allowance=allowance)
-    if comparators and (jumped or key != key0):
         # the comparators read their inputs in the configuration the instant settled on (event iteration on the
         # relations, as Modelica does): a switching that moves a comparator's own input across its threshold by a
-        # jump (a comparator on the current of the switch it commands) changes its bit at this instant, and the
-        # logic settles again, until the bits agree with their inputs.  Back at the state the instant started from,
-        # no configuration of the instant is consistent: refused
-        seen = {(key0, gv0.tobytes())}
-        held0 = _comparator_reading(context, read(before0, zl), gv0)[0]
-        while True:
-            gv_b = gv.copy()
-            changed = reread_comparators(context, read(context.configuration(key), z), gv, t, schedule,
-                                         delay_gradient, (gv0, held0))
-            if not changed:
-                break
-            fired.extend(changed)
-            logic.settle(t, gv_b, gv, delay_gradient)
-            key = run.resolve(context.scheduled_key(key, gv), allowance=allowance)
-            state = (key, gv.tobytes())
-            if state in seen:
-                names = ', '.join(sorted(set(triggers[f_[1]].name.rsplit('.', 1)[0] for f_ in changed)))
-                raise ChatteringError(
-                    'inconsistent instant at t = %.12g s: the comparator %s reads an input that the switching it '
-                    'commands moves across its threshold by a jump, and no configuration of the instant agrees with '
-                    'its bit (an algebraic loop through the switching; with a delay the loop oscillates and its limit '
-                    'depends on the delay): use a delay, hysteresis wider than the jump, or an input that does '
-                    'not jump with the switching' % (t, names))
-            seen.add(state)
-            reading = read(context.configuration(key), z)
-            before, armed = reading.a, still_armed(before, armed, reading, reading.below())
+        # jump (a comparator on the current of the switch it commands) changes its bit at this instant, the logic
+        # settles again and the triggers are judged across the switching it leads to, until the bits agree with their
+        # inputs.  Back at the state the instant started from, no configuration of the instant is consistent: refused
+        if seen is None:
+            seen, settled = {(key0, gv0.tobytes())}, len(fired)
+            held0 = _comparator_reading(context, read(before0, zl), gv0)[0]
+        gv_b = gv.copy()
+        changed = reread_comparators(context, read(context.configuration(key), z), gv, t, schedule,
+                                     delay_gradient, (gv0, held0))
+        if not changed:
+            break
+        fired.extend(changed)
+        logic.settle(t, gv_b, gv, delay_gradient)
+        key = run.resolve(context.scheduled_key(key, gv), allowance=allowance)
+        state = (key, gv.tobytes())
+        if state in seen:
+            acting = {el // 2 for _, el, _ in fired[settled:] if el < 2 * len(context.timing.discrete.comparators)}
+            names = ', '.join(sorted(triggers[2 * k_].name.rsplit('.', 1)[0] for k_ in acting))
+            raise ChatteringError(
+                'inconsistent instant at t = %.12g s: the comparator %s reads an input that the switching it '
+                'commands moves across its threshold by a jump, and no configuration of the instant agrees with '
+                'its bit (an algebraic loop through the switching; with a delay the loop oscillates and its limit '
+                'depends on the delay): use a delay, hysteresis wider than the jump, or an input that does '
+                'not jump with the switching' % (t, names))
+        seen.add(state)
     again = [f_ for f_ in fired if triggers[f_[1]].delay == 0.0 and gv[triggers[f_[1]].gate] != triggers[f_[1]].value]
     if len(fired) > 1 and again and armed is not None:
         # a trigger that fired at this instant and whose partner, the trigger of the opposite direction on the same
