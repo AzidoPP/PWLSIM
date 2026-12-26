@@ -20,7 +20,12 @@ decides, under which the source falls: D2 does not switch.
 - D1 with r_on 1e-12 ohm: its current (82 mA by the closed form) is far below the evaluation bound of the binary64 state
   (4 N eps times 20 V / 1e-12 ohm), the configuration is decided on the pair state with the new generator states;
 - C1 as two capacitors joined by 1e-8 ohm, without D1: binary64 steps on tables from the exact stamps, the derivatives
-  read on the pair state of the crossing, whose generator states follow the new law as well."""
+  read on the pair state of the crossing, whose generator states follow the new law as well.
+
+A diode whose threshold the source reaches 1.25e-13 s after another event of the precise flow, an eighth of the timing
+tolerance: at the event the diode has 1e-9 V left, which its blocking law holds for a crossing within the time resolution and
+its conducting law for 1 mA in the wrong direction.  The two are separate instants; the diode turns on within the band of an
+unarmed guard (1e-7 of the 2 V it is read from, twice: 1e-10 s)."""
 import os
 import warnings
 
@@ -136,9 +141,33 @@ def test_touch_at_the_corner():
           'state and on tables from the exact stamps, both backends')
 
 
+def test_two_crossings_within_the_time_resolution():
+    span, slope, left = 1e-3, 8000.0, 1e-9
+    c = P.Circuit('beside')
+    c.V('Vs', 's', '0', P.PWL([0.0, span], [0.0, slope * span]))
+    c.D('D1', 's', 'c', 0.0, 1e-6, INF)
+    c.C('C1', 'c', '0', 1e-6, v0=0.0)
+    c.R('Rl', 'c', '0', 1e3)
+    c.V('V2', 'k', '0', 2.0 + left)
+    c.D('D2', 's', 'k', 0.0, 1e-6, INF)
+    c.SW('S', 's', 'n', 0.0, INF, 'g')
+    c.R('Rn', 'n', '0', 1.0)
+    for backend in ('python', 'cpp'):
+        sim = P.Simulator(c, span, {'g': 0}, backend=backend)
+        sim.add_trigger('level', 'v(s)', 'g', 1, const=-2.0)
+        r = sim.transient(0.5 * span, nsamp=2)
+        assert len(internals.precise_starts(r)) >= 3, backend
+        events = [(e['t'], change) for e in r.events for change in e['changes'] if change[0] in ('S', 'D2')]
+        assert [change for _, change in events] == [('S', 0, 1), ('D2', 0, 1)], (backend, events)
+        for (t, _), target, late in zip(events, (2.0 / slope, (2.0 + left) / slope), (0.0, 1.1e-10)):
+            assert -1e-15 <= t - target <= late + 1e-15, (backend, t, target)
+    print('[PASS] a diode reaches its threshold within the time resolution after another event: two instants, both backends')
+
+
 def main():
     test_corner_in_precise_flow()
     test_touch_at_the_corner()
+    test_two_crossings_within_the_time_resolution()
     print('ALL PRECISE-SOURCE TESTS PASSED.')
 
 

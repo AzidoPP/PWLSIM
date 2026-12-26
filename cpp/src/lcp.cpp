@@ -144,7 +144,7 @@ struct Cycle {
 // The pair incoming state and the candidate's rows from the exact stamps (pairs) determine its right-hand signs
 // (python: lcp._physical_verdicts).
 void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const PairOperator& generator,
-                       const PairMatrix& Y, Evaluation& ev) {
+                       const PairMatrix& Y, const std::vector<int32_t>* resolution, Evaluation& ev) {
     const PairMatrix& M = generator.rows;
     const auto& net = *problem.net;
     const int32_t N = net.N, nd = net.nd, n = net.n;
@@ -195,7 +195,8 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
     // crossing also the time resolution of the instant,
     // min(|slope| time_tol, 1e-6 of the circuit's current / voltage scale), as for binary64 states: a pair that reaches
     // its threshold within the timing tolerance of the crossing is decided at it by its derivatives (none at a scheduled
-    // instant, whose time is exact; python: lcp._physical_verdicts)
+    // instant, whose time is exact, and for a pair at the resolution 'exact' or 'window', whose crossing is a separate
+    // instant; python: lcp._physical_verdicts)
     auto read = [&](const PairState& f, const std::vector<double>& env, std::vector<double>& values,
                     std::vector<double>& scales) {
         values.assign(nd, 0.0);
@@ -233,7 +234,7 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
             }
             const bool root = k == 0 && roots && std::find(roots->begin(), roots->end(), j) != roots->end();
             double band = (root ? root_error : 4.0 * N * PAIR_UNIT * (k + 1)) * scales[j];
-            if (k == 0 && more && problem.precise_crossing) {
+            if (k == 0 && more && problem.precise_crossing && !(resolution && !resolution->empty() && (*resolution)[j])) {
                 const double cap = problem.viq ? 1e-6 * (key[net.nsw + j] ? problem.viq[1] : problem.viq[0]) : 0.0;
                 band += std::min(std::abs(next_values[j]) * problem.time_tol, cap);
             }
@@ -295,7 +296,7 @@ public:
         if (net_.nd > 0) {
             if (p_.precise_z && !projected) {
                 const auto rows = p_.cache->precise_rows(*ev.a);
-                physical_verdicts(p_, key, *rows.first, *rows.second, ev);
+                physical_verdicts(p_, key, *rows.first, *rows.second, res, ev);
                 if (p_.banded_pairs && !p_.banded_pairs->empty()) {
                     // these pairs keep the banded verdicts of the binary64 state
                     std::vector<int32_t> sign, level;

@@ -187,7 +187,7 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
     return sign, level, exit_
 
 
-def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_tolerance):
+def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_tolerance, resolution=None):
     """Complementarity at a located physical crossing or a scheduled instant on its pair state (2, N): the pair rows
     and the pair Lie fields of the configuration's generator from the exact stamps.  Bands:
     - level k: 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z): the pair state carries a few units of PAIR_UNIT of its
@@ -197,7 +197,8 @@ def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_toleranc
       circuit's current / voltage scale) as for binary64 states: a pair that reaches its threshold within the timing
       tolerance of the crossing is decided at it by its derivatives, so that crossings closer than the event resolution
       are one event in every precision setting (time_tolerance 0 at a scheduled instant: its time is exact, and a later
-      crossing is located by the next interval);
+      crossing is located by the next interval); not for a pair at the resolution 'exact' or 'window', whose crossing
+      is a separate instant;
     - a root (a pair whose guard located the crossing), read through a candidate's own rows: at its threshold to
       LCP_ARITH_FACTOR N eps of its scale (the binary64 evaluation bound of the guard rows the location used).
     A value inside its band at every level up to N rests on its threshold (sign 0)."""
@@ -241,7 +242,7 @@ def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_toleranc
             if k == 0 and j == contact:
                 continue
             band = max(root_error if k == 0 and j in roots else 0.0, unit) * scales[j]
-            if k == 0 and next_field is not None:
+            if k == 0 and next_field is not None and (resolution is None or resolution[j] == RES_INSTANT):
                 band += min(abs(next_values[j]) * time_tolerance, caps[j])
             if abs(values[j]) > band:
                 sign[j] = 1 if values[j] > 0 else -1
@@ -406,7 +407,7 @@ class InstantProblem(object):
             if self.precise_z is not None and zc is z:
                 sign, level, exit_ = _physical_verdicts(self.flow_of(a), self.precise_z, key, net, self.roots,
                                                          self.viq, self.contact_key,
-                                                         self.time_tolerance if self.precise_crossing else 0.0)
+                                                         self.time_tolerance if self.precise_crossing else 0.0, resolution)
                 if self.banded:
                     # these pairs keep the banded verdicts of the binary64 state
                     banded = list(self.banded)
