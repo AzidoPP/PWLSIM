@@ -271,7 +271,10 @@ class DiscreteElements(object):
             # the computed outputs are written 'delay' after the sampling instant: the block runs under an
             # internal name, and the sample of edge k reaches the visible outputs at edge k + delay.  On a Clock of
             # period P, delay = m P + r (0 < r <= P): m pipeline stages on the block's own clock carry the samples
-            # in flight ('<name>~p<j>'), the output stage on the clock offset by r holds the visible outputs.  On
+            # in flight ('<name>~p<j>'), the output stage on the clock offset by r holds the visible outputs.  With
+            # both edges of the Clock the samples in flight follow the two spacings of its edges: the stages stand on
+            # clocks offset by equal parts of the delay, none longer than the smaller spacing, and each hands on the
+            # sample of the one before while it is still held.  On
             # another bit the output stage is clocked by the bit delayed by 'delay' (transport): a sample reaches
             # the outputs only if the bit has no further active edge within the delay.
             core = name + '~c'
@@ -286,13 +289,19 @@ class DiscreteElements(object):
                 period = ck.p['period']
                 # m = ceil(delay / P) - 1, a delay within the clock-edge simultaneity (1e-12 P) of a multiple of P
                 # taken as that multiple (its output edges are the clock's own edges)
-                stages = max(int(math.ceil(delay / period - 1e-12)) - 1, 0)
+                both = _edge_code(name, edge) == _edge_code(name, 'both')
+                spacing = min(ck.p['high'], period - ck.p['high']) if both else period
+                stages = max(int(math.ceil(delay / spacing - 1e-12)) - 1, 0)
+                duty, last = ck.p['high'] / period, delay if both else delay - stages * period
                 for j in range(stages):
                     stage = '%s~p%d' % (name, j)
+                    if both:
+                        clock = '%s~d%d' % (name, j)
+                        self.Clock(clock, period, ck.p['offset'] + delay * (j + 1) / (stages + 1), duty)
                     self._sampled(stage, BLK_LINEAR, ins, clock, edge, Fh, np.zeros(ny), y0,
                                   ['y%d' % k for k in range(ny)], list(range(ny)), origin=('pipeline', core))
                     ins = ['%s.y%d' % (stage, k) for k in range(ny)]
-                self.Clock(dclk, period, ck.p['offset'] + delay - stages * period, ck.p['high'] / period)
+                self.Clock(dclk, period, ck.p['offset'] + last, duty)
             else:
                 self.Logic(dclk, 'buf', [clock], delay=delay)
             return self._sampled(name, BLK_LINEAR, ins, dclk, edge, Fh,

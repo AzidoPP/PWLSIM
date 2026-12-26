@@ -253,6 +253,27 @@ def delay_and_rates(be):
           'max rel err %.1e' % (be, e))
 
 
+def both_edges_delay(be):
+    """a hold on both edges of a clock of any duty shows each sample of a ramp its delay later, also with several
+    samples in flight"""
+    Ts, worst = 4e-6, 0.0
+    for duty in (0.5, 0.3, 0.85):
+        for d in (0.1, 0.25, 0.5, 0.75, 1.0, 1.35, 2.6):
+            c = P.Circuit()
+            c.V('V', 's', '0', P.PWL([0, 100 * Ts], [0.0, 100.0]))
+            c.Clock('ck', Ts, duty=duty)
+            c.ZOH('z', 'v(s)', 'ck', edge='both', y0=-1.0, delay=d * Ts)
+            t, y = P.Simulator(c, Ts, {}, backend=be).transient(5 * Ts, nsamp=37).samples('z.y0')
+            edges = np.array(sorted([k for k in range(5)] + [k + duty for k in range(5)]))
+            for tk, yk in zip(t / Ts, y):
+                if np.min(np.abs(tk - d - edges)) < 1e-6:
+                    continue                                      # on an output edge
+                k = int(np.searchsorted(edges, tk - d)) - 1
+                worst = max(worst, abs(yk - (edges[k] if k >= 0 else -1.0)))
+    e = _check(be, 'hold on both edges with a delay', worst, 0.0, scale=5.0)
+    print('[PASS] %s: hold on both edges of a clock, 3 duties and 7 delays of 0.1 to 2.6 periods: max rel err %.1e' % (be, e))
+
+
 def event_driven_sampling(be):
     """a ZOH clocked by a comparator bit: C1 charges from v1(0) through R1 to 1 V, the comparator rises at
     v(c1) = 0.5 (tau = tau1 ln((1 - v1(0)) / 0.5)) and samples C2 decaying from v2(0): h = v2(0) e^(-tau / tau2).
@@ -880,6 +901,7 @@ def main():
         zoh_delay_quantizer(be)
         pid_antiwindup(be)
         delay_and_rates(be)
+        both_edges_delay(be)
         event_driven_sampling(be)
         clock_orbit(be)
         results[be] = sampled_pi_buck(be)
