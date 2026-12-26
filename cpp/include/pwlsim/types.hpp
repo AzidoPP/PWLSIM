@@ -33,6 +33,7 @@ inline double FOURIER_RELATIVE_TOLERANCE = 1e-10;      // _FOURIER_RTOL
 inline double SHOOTING_SCALE_FLOOR = 1e-3;             // _SHOOT_FLOOR
 inline constexpr double PIVOT_TIE_TOLERANCE = 1e-9;
 inline constexpr int SIMULTANEOUS_STEP_LIMIT = 10;
+inline constexpr int64_t OBSERVED_STEPS = 64;   // base steps of an interval without guards observed one by one
 
 enum EventKind : int32_t {
     EV_DON  = 0,

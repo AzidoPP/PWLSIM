@@ -14,6 +14,7 @@ from ._core import (
     _dll_path, _find_openblas_dll, get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend,
 )
 from .constants import INF
+from .integrate import state_classes
 from .options import precision_code
 
 _KIND_TO_CODE = {
@@ -1501,10 +1502,7 @@ class CppEngine:
         if rc == Status.OK:
             if hmx.value:
                 sim.scales.maximum = mx
-                # the signal scale is the running maximum of the block states (as the core computes it)
-                bm = np.array([k in ('B', 'H') for k in sim.net.x_kind], dtype=bool)
-                if bm.any():
-                    sim.scales.signal = float(mx[bm].max())
+                sim.scales.signal = float(mx[state_classes(sim.net.x_kind, sim.scales.generator_class)[3]].max(initial=0.0))
             if hviq.value:
                 sim.scales.viq = tuple(float(v) for v in viq)
             sim.scales.energy = float(en.value)

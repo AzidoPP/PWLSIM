@@ -3,6 +3,8 @@ tests.  What the public API gives (configuration(), piece_configuration(), repla
 consistent_key(), ...) is taken from the public API."""
 import numpy as np
 
+from pwlsim.integrate import state_classes
+
 
 # ---------------------------------------------------------------- scales
 def scales(sim):
@@ -18,10 +20,9 @@ def state_maximum(sim):
 def set_state_scales(sim, z):
     """the scales of a simulator that has seen the augmented state z = [x; u] and nothing else"""
     net = sim.net
-    kinds = np.array(net.x_kind)
     scales = sim.scales
     scales.maximum = np.abs(z[:net.n]).copy()
-    scales.kind_masks = (kinds == 'C', kinds == 'L', (kinds == 'CQ') | (kinds == 'Dq'))
+    scales.kind_masks = state_classes(net.x_kind, scales.generator_class)
     scales.voltage_sources = np.array([net.el_kind.get(name) == 'V' for name in net.u_names])
     scales.current_sources = np.array([net.el_kind.get(name) == 'I' for name in net.u_names])
     sim._update_scales(z)

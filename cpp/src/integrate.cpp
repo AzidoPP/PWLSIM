@@ -676,7 +676,6 @@ static std::pair<double, bool> propagate_interval(
     const int32_t nev = a.Cev.rows;
     // A stiff transient can traverse a whole guard excursion inside the nominal time tolerance.
     const int32_t Lb = d.bisection_levels(time_tol);
-    const bool track = !scales.maximum.empty();
     const bool need_grid = (rec != nullptr) && rec->needs_step_grid(static_cast<int32_t>(std::min<int64_t>(K, 1000000000LL)), t_a, t_b);
 
     PairState record_start;
@@ -812,9 +811,7 @@ static std::pair<double, bool> propagate_interval(
                 const auto& point = scan.current();
                 if (Jz) apply_E_top_jac(bl, n, N, d.E(0).ptr(), *Jz);
                 if (need_grid) ws.grid_store.insert(ws.grid_store.end(), point.z.hi.begin(), point.z.hi.end());
-                if (track)
-                    for (int32_t c = 0; c < n; ++c)
-                        scales.maximum[c] = std::max(scales.maximum[c], std::abs(point.z.hi[c]));
+                scales.track(point.z.hi.data());
                 if (dtr) track_diode_currents(scales.diode_maximum, a, point.value.data(), 1);
             }
             const PairState& end = scan.current().z;
@@ -834,6 +831,7 @@ static std::pair<double, bool> propagate_interval(
                               const uint8_t* arm_use, const double* dz_lo, const double* dz_hi,
                               double cap_val) {
             timers::Scoped tm_bi(timers::PI_BISECT);
+            scales.state_scale_vector(net, ws.state_scale);      // with the steps passed since the interval began
             bisect_event(net, a, d, z_lo, p_lo, lev_lo, z_hi, p_hi, arm_use, Lb, supp_ptr,
                          ws.tolc.data(), cap_ptr, z_a.data(), dz_lo, dz_hi, cap_val,
                          opts.bisect_rtol, ws.state_scale, ev_out);
@@ -1204,12 +1202,7 @@ static std::pair<double, bool> propagate_interval(
                     z_lo = zk;
                     dz_lo = dk;
                 }
-                if (track) {
-                    for (int32_t s = 0; s <= kev; ++s) {
-                        const double* zr = ws.Z.data() + static_cast<size_t>(s) * N;
-                        for (int32_t c = 0; c < n; ++c) scales.maximum[c] = std::max(scales.maximum[c], std::abs(zr[c]));
-                    }
-                }
+                scales.track(ws.Z.data(), kev, N);
                 ksteps = kdone + kev;
                 if (hk.found) {
                     run_bisect(z_lo.data(), {}, 0, hk.z_star.data(), hk.path, ab2.data(),
@@ -1232,12 +1225,7 @@ static std::pair<double, bool> propagate_interval(
                 ws.grid_store.resize(old_g + static_cast<size_t>(kc) * N);
                 std::memcpy(ws.grid_store.data() + old_g, ws.Z.data(), static_cast<size_t>(kc) * N * sizeof(double));
             }
-            if (track) {
-                for (int32_t s = 0; s < kc; ++s) {
-                    const double* zr = ws.Z.data() + static_cast<size_t>(s) * N;
-                    for (int32_t c = 0; c < n; ++c) scales.maximum[c] = std::max(scales.maximum[c], std::abs(zr[c]));
-                }
-            }
+            scales.track(ws.Z.data(), kc, N);
             const double* last_inc = ws.inc.data() + static_cast<size_t>(kc - 1) * n;
             for (int32_t c = 0; c < n; ++c) {
                 dk[c] += last_inc[c];
@@ -1393,28 +1381,29 @@ static std::pair<double, bool> propagate_interval(
         interval_state.armed_at_end = has_ev ? ev_out.armed : ws.armed;
         interval_state.has_armed_end = true;
     } else if constexpr (precise) {
-        // the precise flow without guards: pair steps, whole steps beyond the sampled ones by doublings of the base
-        // step; the sensitivity in binary64 on the high words of the same tables
+        // the precise flow without guards: pair steps, beyond OBSERVED_STEPS (without a step grid) by doublings of the
+        // base step; the sensitivity in binary64 on the high words of the same tables
         const PreciseFlow& flow = precise_flow_of(net, a, d, triggers);
         PairState initial = interval_state.precise_endpoint.empty() ? PairState(z_a.data(), N)
                                                                     : interval_state.precise_endpoint;
         PairState z = initial;
         flow.project(z);
-        const int32_t chunk = std::max<int32_t>(1, d.get_power_width());
-        const int64_t sampled = need_grid || K <= std::max<int64_t>(chunk, 32) ? K : (track ? chunk : 0);
-        for (int64_t k = 0; k < sampled; ++k) {
+        const int64_t stepped = need_grid ? K : std::min(K, OBSERVED_STEPS);
+        for (int64_t k = 0; k < stepped; ++k) {
             z = flow.step(std::move(z), 0);
             if (Jz) apply_E_top_jac(bl, n, N, d.E(0).ptr(), *Jz);
-            for (int32_t i = 0; i < N; ++i) {
-                if (need_grid) ws.grid_store.push_back(z.hi[i]);
-                if (track && i < n) scales.maximum[i] = std::max(scales.maximum[i], std::abs(z.hi[i]));
-            }
+            if (need_grid) ws.grid_store.insert(ws.grid_store.end(), z.hi.begin(), z.hi.end());
+            if (StateScales::observed_step(k + 1)) scales.track(z.hi.data());
         }
-        if (K > sampled) {
+        if (K > stepped) {
             int32_t b = 0;
-            for (int64_t count = K - sampled; count; count >>= 1, ++b) {
-                if (!(count & 1)) continue;
+            const std::vector<double> from = z.hi;
+            std::vector<double> inc(static_cast<size_t>(n)), sample(static_cast<size_t>(N));
+            for (int64_t count = K - stepped; count; count >>= 1, ++b) {
                 const auto power = d.pair_power(b);
+                apply_E_top_vec(bl, n, N, power->rows.hi.ptr(), from.data(), inc.data(), sample.data());
+                scales.track(sample.data());                     // 2^b steps from there (observed_step)
+                if (!(count & 1)) continue;
                 pair_step(*power, z);
                 if (Jz) apply_E_top_jac(bl, n, N, power->rows.hi.ptr(), *Jz);
             }
@@ -1433,124 +1422,61 @@ static std::pair<double, bool> propagate_interval(
         interval_state.rounded_endpoint = z_end;
         if (rec) record_start = std::move(initial);
     } else {
-        // ---- Event-free propagation (nev == 0): standard chunks + O(log K) binary exponentiation!
+        // ---- no event functions: base steps in chunks, beyond OBSERVED_STEPS (without a step grid) by doublings
         auto& zk = z_end;
         auto& dk = dz_end_out;
         zk = z_a;
-        int64_t kdone = 0;
-        const int32_t base_chunk = std::max<int32_t>(1, d.get_power_width());
-
-        if (!need_grid && K > std::max<int64_t>(base_chunk, 32)) {
-            // Sample first base_chunk steps to observe initial envelope cleanly
-            int32_t k_first = static_cast<int32_t>(std::min<int64_t>(K, base_chunk));
-            auto pblk = d.get_powers(k_first);
-            ws.inc.resize(static_cast<size_t>(k_first) * n);
-            if (track) {
-                for (int32_t s = 0; s < k_first; ++s) {
-                    double* inc_s = ws.inc.data() + static_cast<size_t>(s) * n;
-                    if (n > 0) bl.gemv(false, n, N, 1.0, pblk->row_block(s), zk.data(), 0.0, inc_s);
-                    for (int32_t c = 0; c < n; ++c) {
-                        scales.maximum[c] = std::max(scales.maximum[c], std::abs(zk[c] + inc_s[c]));
-                    }
-                }
-            } else {
-                if (n > 0) {
-                    bl.gemv(false, n, N, 1.0, pblk->row_block(k_first - 1), zk.data(), 0.0,
-                            ws.inc.data() + static_cast<size_t>(k_first - 1) * n);
-                }
-            }
-            const double* last_inc = ws.inc.data() + static_cast<size_t>(k_first - 1) * n;
+        const int64_t stepped = need_grid ? K : std::min(K, OBSERVED_STEPS);
+        const int32_t width = std::max<int32_t>(1, d.get_power_width());
+        auto advance = [&](const double* inc) {
             for (int32_t c = 0; c < n; ++c) {
-                dk[c] += last_inc[c];
+                dk[c] += inc[c];
                 zk[c] = z_a[c] + dk[c];
             }
-            if (Jz) apply_E_top_jac(bl, n, N, pblk->row_block(k_first - 1), *Jz);
-            kdone = k_first;
-
-            // Binary exponentiation on compact (n x N) E_top[0] for remaining K_rem steps
-            int64_t K_rem = K - kdone;
-            if (K_rem > 0 && n > 0) {
-                Matrix pow_E = d.E_top[0];
-                Matrix acc = Matrix::zeros(n, N);
-                Matrix tmp(n, N);
-                std::vector<double> z_sample(N), inc_s(n);
-                while (K_rem > 0) {
-                    if (K_rem & 1LL) {
-                        // acc = acc + pow_E + acc[:, :n] @ pow_E
-                        std::memcpy(tmp.ptr(), pow_E.ptr(), pow_E.nbytes());
-                        for (size_t i = 0; i < acc.size(); ++i) tmp.data[i] += acc.data[i];
-                        bl.gemm(false, false, n, N, n, 1.0, acc.ptr(), N, pow_E.ptr(), N, 1.0, tmp.ptr(), N);
-                        acc.data.swap(tmp.data);
-                        if (track) {
-                            apply_E_top_vec(bl, n, N, acc.ptr(), zk.data(), inc_s.data(), z_sample.data());
-                            for (int32_t c = 0; c < n; ++c) {
-                                scales.maximum[c] = std::max(scales.maximum[c], std::abs(z_sample[c]));
-                            }
-                        }
-                    }
-                    K_rem >>= 1;
-                    if (K_rem > 0) {
-                        // pow_E = 2 * pow_E + pow_E[:, :n] @ pow_E
-                        std::memcpy(tmp.ptr(), pow_E.ptr(), pow_E.nbytes());
-                        bl.gemm(false, false, n, N, n, 1.0, pow_E.ptr(), N, pow_E.ptr(), N, 2.0, tmp.ptr(), N);
-                        pow_E.data.swap(tmp.data);
-                        if (track) {
-                            apply_E_top_vec(bl, n, N, pow_E.ptr(), zk.data(), inc_s.data(), z_sample.data());
-                            for (int32_t c = 0; c < n; ++c) {
-                                scales.maximum[c] = std::max(scales.maximum[c], std::abs(z_sample[c]));
-                            }
-                        }
-                    }
-                }
-                bl.gemv(false, n, N, 1.0, acc.ptr(), zk.data(), 0.0, inc_s.data());
-                for (int32_t c = 0; c < n; ++c) {
-                    dk[c] += inc_s[c];
-                    zk[c] = z_a[c] + dk[c];
-                }
-                if (Jz) apply_E_top_jac(bl, n, N, acc.ptr(), *Jz);
+        };
+        for (int64_t kdone = 0; kdone < stepped;) {
+            const int32_t kc = static_cast<int32_t>(std::min<int64_t>(width, stepped - kdone));
+            auto pblk = d.get_powers(kc);
+            ws.inc.resize(static_cast<size_t>(kc) * n);
+            ws.Z.resize(static_cast<size_t>(kc) * N);
+            if (n > 0) bl.gemv(false, kc * n, N, 1.0, pblk->row_block(0), zk.data(), 0.0, ws.inc.data());
+            for (int32_t s = 0; s < kc; ++s) {
+                const double* inc_s = ws.inc.data() + static_cast<size_t>(s) * n;
+                double* Z_s = ws.Z.data() + static_cast<size_t>(s) * N;
+                for (int32_t c = 0; c < n; ++c) Z_s[c] = zk[c] + inc_s[c];
+                for (int32_t c = n; c < N; ++c) Z_s[c] = zk[c];
+                if (StateScales::observed_step(kdone + s + 1)) scales.track(Z_s);
             }
-            kdone = K;
-        } else {
-            while (kdone < K) {
-                int32_t kc = static_cast<int32_t>(std::min<int64_t>(base_chunk, K - kdone));
-                auto pblk = d.get_powers(kc);
-                if (need_grid || track) {
-                    ws.inc.resize(static_cast<size_t>(kc) * n);
-                    ws.Z.resize(static_cast<size_t>(kc) * N);
-                    for (int32_t s = 0; s < kc; ++s) {
-                        double* inc_s = ws.inc.data() + static_cast<size_t>(s) * n;
-                        double* Z_s = ws.Z.data() + static_cast<size_t>(s) * N;
-                        if (n > 0) bl.gemv(false, n, N, 1.0, pblk->row_block(s), zk.data(), 0.0, inc_s);
-                        for (int32_t c = 0; c < n; ++c) Z_s[c] = zk[c] + inc_s[c];
-                        for (int32_t c = n; c < N; ++c) Z_s[c] = zk[c];
-                    }
-                    if (need_grid) {
-                        size_t old_g = ws.grid_store.size();
-                        ws.grid_store.resize(old_g + static_cast<size_t>(kc) * N);
-                        std::memcpy(ws.grid_store.data() + old_g, ws.Z.data(), static_cast<size_t>(kc) * N * sizeof(double));
-                    }
-                    if (track) {
-                        for (int32_t s = 0; s < kc; ++s) {
-                            const double* Z_s = ws.Z.data() + static_cast<size_t>(s) * N;
-                            for (int32_t c = 0; c < n; ++c) scales.maximum[c] = std::max(scales.maximum[c], std::abs(Z_s[c]));
-                        }
-                    }
-                    const double* last_inc = ws.inc.data() + static_cast<size_t>(kc - 1) * n;
-                    for (int32_t c = 0; c < n; ++c) {
-                        dk[c] += last_inc[c];
-                        zk[c] = z_a[c] + dk[c];
-                    }
-                } else {
-                    std::vector<double> inc_1(n);
-                    if (n > 0) bl.gemv(false, n, N, 1.0, pblk->row_block(kc - 1), zk.data(), 0.0, inc_1.data());
-                    for (int32_t c = 0; c < n; ++c) {
-                        dk[c] += inc_1[c];
-                        zk[c] = z_a[c] + dk[c];
-                    }
+            if (need_grid) ws.grid_store.insert(ws.grid_store.end(), ws.Z.begin(), ws.Z.end());
+            advance(ws.inc.data() + static_cast<size_t>(kc - 1) * n);
+            if (Jz) apply_E_top_jac(bl, n, N, pblk->row_block(kc - 1), *Jz);
+            kdone += kc;
+        }
+        if (K > stepped && n > 0) {
+            Matrix power = d.E_top[0];                 // of 2^b steps, (n x N)
+            Matrix acc = Matrix::zeros(n, N);          // of the steps of the bits of the count passed
+            Matrix tmp(n, N);
+            std::vector<double> sample(N), inc(n);
+            for (int64_t count = K - stepped; count;) {
+                apply_E_top_vec(bl, n, N, power.ptr(), zk.data(), inc.data(), sample.data());
+                scales.track(sample.data());           // 2^b steps from there (observed_step)
+                if (count & 1) {
+                    // acc = acc + power + acc[:, :n] @ power
+                    for (size_t i = 0; i < acc.size(); ++i) tmp.data[i] = power.data[i] + acc.data[i];
+                    bl.gemm(false, false, n, N, n, 1.0, acc.ptr(), N, power.ptr(), N, 1.0, tmp.ptr(), N);
+                    acc.data.swap(tmp.data);
                 }
-                if (Jz) apply_E_top_jac(bl, n, N, pblk->row_block(kc - 1), *Jz);
-                kdone += kc;
+                count >>= 1;
+                if (count) {
+                    // power = 2 * power + power[:, :n] @ power
+                    std::memcpy(tmp.ptr(), power.ptr(), power.nbytes());
+                    bl.gemm(false, false, n, N, n, 1.0, power.ptr(), N, power.ptr(), N, 2.0, tmp.ptr(), N);
+                    power.data.swap(tmp.data);
+                }
             }
+            bl.gemv(false, n, N, 1.0, acc.ptr(), zk.data(), 0.0, inc.data());
+            advance(inc.data());
+            if (Jz) apply_E_top_jac(bl, n, N, acc.ptr(), *Jz);
         }
 
         ksteps = K;
@@ -1590,9 +1516,6 @@ static std::pair<double, bool> propagate_interval(
         for (int32_t l : path_out) psum += h * std::ldexp(1.0, -l);
         t_end = t_a + static_cast<double>(ksteps) * h + psum;
         if (t_end > t_b) t_end = t_b;
-        if (track) {
-            for (int32_t c = 0; c < n; ++c) scales.maximum[c] = std::max(scales.maximum[c], std::abs(z_end[c]));
-        }
     }
 
     if (rec != nullptr) {
@@ -2463,8 +2386,7 @@ std::vector<GateEdge> GateTiming::edges_inside(double t0, double t1) const {
 
 void StateScales::init_for_run(const CompiledNet& net, const RunOptions& opts, const double* z) {
     if (!tracking || static_cast<int32_t>(maximum.size()) != net.n) {
-        maximum.resize(net.n);
-        for (int32_t i = 0; i < net.n; ++i) maximum[i] = std::abs(z[i]);
+        maximum.assign(net.n, 0.0);
     }
     v_src_mask = net.u_is_V;
     i_src_mask = net.u_is_I;
@@ -2486,9 +2408,9 @@ void StateScales::update(const CompiledNet& net, const double* z) {
     const int32_t m = net.m;
     double V = 0.0, I = 0.0, Q = 0.0, E = 0.0, S = 0.0;
 
+    track(z);
     for (int32_t i = 0; i < n; ++i) {
-        double xm = std::max(maximum[i], std::abs(z[i]));
-        maximum[i] = xm;
+        const double xm = maximum[i];
         int32_t kc = net.x_kind_code[i];
         if (kc == 0) V = std::max(V, xm);
         else if (kc == 2) I = std::max(I, xm);

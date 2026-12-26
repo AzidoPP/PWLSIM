@@ -9,7 +9,10 @@
 #include "pwlsim/sliding.hpp"
 #include "pwlsim/types.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -81,6 +84,10 @@ struct RunOptions {
     double bisect_rtol = 1e-10;
 };
 
+// maximum: per state, the largest |x_i| over the start of the run, the ends of its intervals, the states after its jumps
+// and the base steps passed inside the intervals: all of them where the configuration has guards, else those of
+// observed_step.  The same states count on both backends, with and without a record.  update forms the class and energy
+// scales from it (python: integrate.StateScales)
 struct StateScales {
     double energy = 0.0;
     bool tracking = false;
@@ -93,6 +100,17 @@ struct StateScales {
     std::vector<uint8_t> v_src_mask;
     std::vector<uint8_t> i_src_mask;
 
+    // take `rows` states [x; ...], `stride` entries apart, into the running maximum
+    void track(const double* z, int64_t rows = 1, int32_t stride = 0) noexcept {
+        const size_t n = maximum.size();
+        for (; rows > 0; --rows, z += stride)
+            for (size_t i = 0; i < n; ++i) maximum[i] = std::max(maximum[i], std::abs(z[i]));
+    }
+    // whether the k-th step (1, 2, ...) of an interval without guards counts: the first OBSERVED_STEPS and the 2^j-th
+    // after them, which a long interval passes on its way by doublings (python: integrate.observed_steps)
+    static bool observed_step(int64_t k) noexcept {
+        return k <= OBSERVED_STEPS || std::has_single_bit(static_cast<uint64_t>(k - OBSERVED_STEPS));
+    }
     void init_for_run(const CompiledNet& net, const RunOptions& opts, const double* z);
     void update(const CompiledNet& net, const double* z);
     void energy_scale_vector(const CompiledNet& net, std::vector<double>& out) const;

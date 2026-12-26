@@ -423,8 +423,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
             completed += 1
             if dtr:
                 ops.observe_current(a, start_sample[0])
-            if scales.maximum is not None:
-                np.maximum(scales.maximum, np.abs(z[:n]), out=scales.maximum)
+            scales.track(z)
             if grid is not None:
                 grid.append(z[None, :])
             if Jz is not None:

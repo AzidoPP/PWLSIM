@@ -22,6 +22,7 @@ from .record import Recorder
 
 BOUNDARY_RTOL = 1e-12            # of the period: a scheduled change this near the end of a run belongs to the next run
 SIMULTANEOUS_STEP_LIMIT = 10     # steps of one simultaneous transition composed over all orders (2^steps subsets)
+OBSERVED_STEPS = 64              # base steps of an interval without guards that StateScales observes one by one
 
 
 class IntervalState:
@@ -61,9 +62,14 @@ class RunState:
 
 
 class StateScales:
-    """Trajectory scale observations and masks for the current compiled network."""
+    """Trajectory scale observations and masks for the current compiled network.
+
+    maximum: per state, the largest |x_i| over the start of the run, the ends of its intervals, the states after its
+    jumps and the base steps passed inside the intervals: all of them where the configuration has guards, else those of
+    observed_steps.  The same states count on both backends, with and without a record.  update_scales forms the class
+    and energy scales from it."""
     energy = 0.0
-    kind_masks: tuple
+    kind_masks: tuple           # the states of the scale classes V, I, Q and signal (state_classes)
     current_sources: object
     voltage_sources: object
     tracking = False
@@ -72,6 +78,29 @@ class StateScales:
     signal = 0.0                # running maximum of the block states (scale class 'signal')
     diode_maximum = None
     generator_class = None      # {state index: 0 V / 1 I / 2 signal} of the generator states
+
+    def track(self, Z):
+        """take one state or the rows of states Z ([x; ...]) into the running maximum"""
+        x = np.abs(Z[..., :len(self.maximum)])
+        np.maximum(self.maximum, x if x.ndim == 1 else x.max(axis=0, initial=0.0), out=self.maximum)
+
+
+def observed_steps(done, count):
+    """of the steps done + 1 .. done + count of an interval without guards those that StateScales observes, as offsets
+    0 .. count - 1: the first OBSERVED_STEPS and the 2^j-th after them, which the C++ core passes on its way through a
+    long interval by doublings"""
+    after = np.arange(done + 1, done + count + 1) - OBSERVED_STEPS
+    return np.flatnonzero((after <= 0) | (after & (after - 1) == 0))
+
+
+def state_classes(kinds, generator_class):
+    """the masks of the states in the scale classes V (capacitor voltages), I (inductor currents), Q (charges) and signal
+    (block states, registers); a generator state is in the class of its consumer (generator_class)"""
+    kinds = np.asarray(kinds, dtype=str)
+    masks = kinds == 'C', kinds == 'L', (kinds == 'CQ') | (kinds == 'Dq'), (kinds == 'B') | (kinds == 'H')
+    for i, c in (generator_class or {}).items():
+        masks[(0, 1, 3)[c]][i] = True
+    return masks
 
 
 class IntervalOperations:
@@ -285,17 +314,11 @@ def energy_scale_vector(n, weights, energy):
 def kind_scale_vector(n, viq, masks, signal=0.0):
     """per-state circuit scale (V for capacitor voltages, A for inductor currents, C for
     charges) from the running scales of the run"""
-    sv = viq
-    k = masks
     out = np.zeros(n)
-    if sv is None:
+    if viq is None:
         return out                       # no run yet: no class scales (StateScales::kind_scale_vector)
-    out[k[0]] = sv[0]
-    out[k[1]] = sv[1]
-    out[k[2]] = sv[2]
-    if len(k) > 3:
-        # block states: the running maximum of the block states (class 'signal')
-        out[k[3]] = signal
+    for mask, scale in zip(masks, (viq[0], viq[1], viq[2], signal)):
+        out[mask] = scale
     return out
 
 
@@ -305,7 +328,8 @@ def update_scales(n, scales, weights, min_inductance, max_capacitance, z):
     energy scale E = sum 1/2 w_i xmax_i^2.  The current (charge) scale is at least the
     current of the smallest inductor (charge of the largest capacitance) holding E, so that
     states which are still near zero (start-up from rest) get a physical scale."""
-    xm = np.maximum(scales.maximum, np.abs(z[:n]))
+    scales.track(z)
+    xm = scales.maximum
     k = scales.kind_masks
     u = np.abs(z[n:])
     V = max(xm[k[0]].max() if k[0].any() else 0.0, u[scales.voltage_sources].max() if scales.voltage_sources.any() else 0.0)
@@ -323,7 +347,7 @@ def update_scales(n, scales, weights, min_inductance, max_capacitance, z):
         V = I * 1e3
     scales.viq = np.array([V, I, Q, 0.0])
     scales.energy = E
-    scales.signal = float(xm[k[3]].max()) if len(k) > 3 and k[3].any() else 0.0
+    scales.signal = float(xm[k[3]].max()) if k[3].any() else 0.0
 
 
 def consistent_start(n, nsw, nd, diodes, run_state, stats, lookup, try_lookup, resolve, violations,
@@ -626,7 +650,6 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
     # Within a stiff transient, a complete guard excursion can fit inside the
     # nominal time tolerance. Resolve the excursion on the local dyadic grid.
     Lb = ops.bisection_levels(d)
-    track = scales.maximum is not None
     grid = [z_a[None, :]] if rec is not None else None
     ev = None
     ksteps = 0
@@ -706,7 +729,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
             if ev is None and K:
                 ev, path, armed, Jz, ksteps, zk, dk = scan_standard_steps(ops, a, d, options, scales, grid, Jz,
                     ksteps, ev, path, armed, (z_a, zero), (K, h, Lb, n), (Cev, Cabs, derivatives, CevT, CabsT, CevMT),
-                    (tolc, evcap, supp), (track, dtr, hump, nev))
+                    (tolc, evcap, supp), (dtr, hump, nev))
             elif ev is None:
                 zk, dk = z_a, zero
             # ---- remainder (binary sub-steps)
@@ -736,14 +759,13 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         interval_state.armed_at_end = ev.armed if ev is not None else armed
     elif trajectory is not None:
         state = trajectory.opening
-        for _ in range(K):
+        observed = set(observed_steps(0, K).tolist())
+        for k in range(K):
             state = trajectory.step(state, 0)
-            if grid is not None or track:
-                point = state[0]
-                if grid is not None:
-                    grid.append(point[None, :])
-                if track:
-                    np.maximum(scales.maximum, np.abs(point[:n]), out=scales.maximum)
+            if grid is not None:
+                grid.append(state[0][None, :])
+            if k in observed:
+                scales.track(state[0])
             if Jz is not None:
                 Jz = Jz + E[0] @ Jz
         ksteps = K
@@ -753,7 +775,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         z_end = state[0].copy()
         dz_end = pair_minus(state, trajectory.start)[0]
     else:
-        stepped = advance_event_free(d, options, scales, n, grid, track, Jz, z_a, zero, (h, E, L), (K, rem))
+        stepped = advance_event_free(d, options, scales, grid, Jz, z_a, zero, (h, E, L), (K, rem))
         z_end, dz_end, Jz, ksteps, path = stepped
     # ---- finish
     if ev is not None and trajectory is None and d.physical is not None:
@@ -766,7 +788,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         for l in path:
             Jz = Jz + E[l] @ Jz
     if ev is not None:
-        z_end, dz_end, t_end = commit_state_crossing(ev, z_a, t_a, t_b, ksteps, h, path, n, track, scales)
+        z_end, dz_end, t_end = commit_state_crossing(ev, z_a, t_a, t_b, ksteps, h, path)
     else:
         t_end = t_b
     if grid is not None:
@@ -1408,7 +1430,7 @@ def transient_run(ops, gate_names, triggers, result_factory,
     return res
 
 
-def advance_event_free(d, options, scales, n, grid, track, Jz, z_a, zero, step_grid, duration):
+def advance_event_free(d, options, scales, grid, Jz, z_a, zero, step_grid, duration):
     h, E, L = step_grid
     K, rem = duration
     # ---- no event functions: plain propagation
@@ -1418,16 +1440,12 @@ def advance_event_free(d, options, scales, n, grid, track, Jz, z_a, zero, step_g
     while kdone < K:
         kc = min(options.chunk, K - kdone)
         Pk = d.powers(kc)
-        if grid is not None or track:
-            inc = Pk @ zk
-            Z = zk + inc
-            if grid is not None:
-                grid.append(Z)
-            if track:
-                np.maximum(scales.maximum, np.abs(Z[:, :n]).max(axis=0), out=scales.maximum)
-            dk = dk + inc[-1]
-        else:
-            dk = dk + Pk[kc - 1] @ zk
+        inc = Pk @ zk
+        Z = zk + inc
+        if grid is not None:
+            grid.append(Z)
+        scales.track(Z[observed_steps(kdone, kc)])
+        dk = dk + inc[-1]
         zk = z_a + dk
         if Jz is not None:
             Jz = Jz + Pk[kc - 1] @ Jz
@@ -1504,7 +1522,7 @@ def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, 
     K, h, Lb, n = window
     Cev, Cabs, derivatives, CevT, CabsT, CevMT = guards
     tolc, evcap, supp = bands
-    track, dtr, hump, nev = monitoring
+    dtr, hump, nev = monitoring
     # ---- standard steps, vectorized in chunks (the chunk grows up to _chunk_limit in
     # configurations whose step is limited by a fast oscillatory mode)
     zk = z_a
@@ -1565,8 +1583,7 @@ def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, 
             else:
                 z_lo = zk
                 dz_lo = dk
-            if track:
-                np.maximum(scales.maximum, np.abs(Z[:kev + 1, :n]).max(axis=0), out=scales.maximum)
+            scales.track(Z[:kev])
             ksteps = kdone + kev
             if hk is not None:
                 ev, path = ops.bisect(a, d, z_lo, [], 0, zs_, hp, ab2, Lb, supp, tolc,
@@ -1579,8 +1596,7 @@ def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, 
             Jz = Jz + Pk[kc - 1] @ Jz
         if grid is not None:
             grid.append(Z)
-        if track:
-            np.maximum(scales.maximum, np.abs(Z[:, :n]).max(axis=0), out=scales.maximum)
+        scales.track(Z)
         dk = dk + inc[-1]
         zk = z_a + dk
         kdone += kc
@@ -1636,14 +1652,12 @@ def scan_dyadic_remainder(zk, dk, Cev, derivatives, Cabs, tolc, evcap, bits, E, 
     return None, (pth, zp, dp, armed)
 
 
-def commit_state_crossing(ev, z_a, t_a, t_b, ksteps, h, path, n, track, scales):
+def commit_state_crossing(ev, z_a, t_a, t_b, ksteps, h, path):
     z_end = ev.z
     dz_end = ev.dz if ev.dz is not None else z_end - z_a
     t_end = t_a + ksteps * h + sum(h * 2.0 ** (-l) for l in path)
     if t_end > t_b:
         t_end = t_b
-    if track:
-        np.maximum(scales.maximum, np.abs(z_end[:n]), out=scales.maximum)
     return z_end, dz_end, t_end
 
 
@@ -1875,22 +1889,8 @@ def prepare_run_start(ops, x0, t0, t1, key0, gv0, section, n, N, state_names):
 def initialize_run_scales(scales, options, z, ops, n, nd, kinds, element_kinds, source_names,
         detector_mask):
     if not scales.tracking:
-        scales.maximum = np.abs(z[:n]).copy()
-    kinds_ = np.array(kinds) if n else np.zeros(0, dtype=str)
-    scales.kind_masks = (kinds_ == 'C', kinds_ == 'L', (kinds_ == 'CQ') | (kinds_ == 'Dq'))
-    gcls = scales.generator_class
-    if (kinds_ == 'G').any() and gcls is not None:
-        # generator states join the scale class of their consumer: V source -> V, I source -> A, carrier ->
-        # signal (no stored energy: their energy weight is 0)
-        gv_, gi_, gs_ = (np.zeros(n, dtype=bool) for _ in range(3))
-        for i_, c_ in gcls.items():
-            (gv_, gi_, gs_)[c_][i_] = True
-        scales.kind_masks = (scales.kind_masks[0] | gv_, scales.kind_masks[1] | gi_, scales.kind_masks[2])
-        sig_ = (kinds_ == 'B') | (kinds_ == 'H')
-        if sig_.any() or gs_.any():
-            scales.kind_masks = scales.kind_masks + (sig_ | gs_,)
-    elif ((kinds_ == 'B') | (kinds_ == 'H')).any():
-        scales.kind_masks = scales.kind_masks + ((kinds_ == 'B') | (kinds_ == 'H'),)          # class 'signal'
+        scales.maximum = np.zeros(n)
+    scales.kind_masks = state_classes(kinds, scales.generator_class)
     scales.voltage_sources = np.array([element_kinds.get(nm) == 'V' for nm in source_names])
     scales.current_sources = np.array([element_kinds.get(nm) == 'I' for nm in source_names])
     ops.update_scales(z)

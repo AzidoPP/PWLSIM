@@ -947,7 +947,7 @@ def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, di
             err_.args = (err_.args[0] + '; the attracting period-%d pattern itself: steady_state(nper=%d)'
                          % (err_.subharmonic, err_.subharmonic),)
         raise err_
-    np.maximum(tracked.maximum, np.abs(oo['x']), out=tracked.maximum)
+    tracked.track(oo['x'])
     npd = len(pss)
     oo['X_start'] = Xs
     oo['F'] = register_residual(np.concatenate([Fx, Ft]), oo, n)
@@ -2142,7 +2142,7 @@ def evaluate_section_return(tracked, n, run_sec, cnt, discrete, nper, shoot, XX,
             err_.args = (err_.args[0] + '; its period-%d orbit: steady_state_autonomous(section, '
                          'nper=%d)' % (err_.subharmonic, err_.subharmonic),)
         raise err_
-    np.maximum(tracked.maximum, np.abs(oo['x']), out=tracked.maximum)
+    tracked.track(oo['x'])
     oo['X_start'] = np.concatenate([oo['x_start'], XX[n:]])
     oo['X_end'] = Xe
     oo['F'] = register_residual(Xe - oo['X_start'], oo, len(oo['x']))

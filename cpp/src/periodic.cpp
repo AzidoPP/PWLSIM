@@ -1722,9 +1722,7 @@ struct DrivenCtx {
                     logged_ = log;
                     ev.blog = std::move(log);
                 }
-                for (int32_t i = 0; i < n; ++i) {
-                    scales.maximum[i] = std::max(scales.maximum[i], std::abs(oo.x[i]));
-                }
+                scales.track(oo.x.data());
                 ev.oo = std::move(oo);
                 ev.X_start = std::move(Xs);
                 ev.F.reserve(n + Ft.size());
@@ -4239,9 +4237,7 @@ PeriodicOutput solve_section_core(
             auto sp_sorted = canon_suppressed(oo.suppress_start);
             sp_ = sp_sorted;
             if (psn == ps_ && gn == gg && spn == sp_sorted) {
-                for (int32_t i = 0; i < n; ++i) {
-                    scales.maximum[i] = std::max(scales.maximum[i], std::abs(oo.x[i]));
-                }
+                scales.track(oo.x.data());
                 SecEval se;
                 se.X_start.reserve(n + XX.size() - n);
                 se.X_start.insert(se.X_start.end(), oo.x_start.begin(), oo.x_start.end());
