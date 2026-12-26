@@ -209,7 +209,7 @@ def test_studies_from_a_driven_start():
     voltage, or from zero, and follows the RC closed form"""
     import numpy as np
     import pwlsim as P
-    from pwlx.analysis import line_step, startup, transient_from_orbit
+    from pwlx.analysis import line_step, load_step, startup, transient_from_orbit
 
     for backend in ("python", "cpp"):
         c = P.Circuit()
@@ -225,6 +225,14 @@ def test_studies_from_a_driven_start():
         for result, exact in ends:
             assert abs(result.value("C.v", "end") - exact) < 1e-12, (backend, result.value("C.v", "end"), exact)
         assert "law" in c["V"].p
+        c = P.Circuit()
+        c.V("V", "a", 0, 2.)
+        c.R("R", "a", "b", 1e3)
+        c.C("C", "b", 0, 1e-6)
+        c.I("I", "b", 0, P.Sine(1e-3, 1e3))
+        orbit = P.Simulator(c, 1e-3, {}, backend=backend, precision="required").steady_state(nsamp=2)
+        result, v0 = load_step(orbit.sim, "I", 0., 1e-3, 1e-3, start=orbit), orbit.value("C.v", "end")
+        assert abs(result.value("C.v", "end") - (1. + (v0-1.)*kept)) < 1e-12, (backend, result.value("C.v", "end"))
     print("PASS studies start from the state of a circuit whose source law they replace")
 
 

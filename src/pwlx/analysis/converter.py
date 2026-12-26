@@ -150,7 +150,7 @@ def load_step(system, load, initial_value, final_value, duration, *, start=None,
             run_start = start
         circuit.set(load, float(final_value))
         raw = _raw(run_start)
-        result = sim.transient(raw.t1 + float(duration), t0=raw.t1, x0=raw.x1,
+        result = sim.transient(raw.t1 + float(duration), t0=raw.t1, x0=_end_state(raw),
                                **_continuation(raw), nsamp=int(nsamp))
         return AnalysisResult(result, "load_step", metadata={"load": load,
                                                                 "initial": initial_value,
