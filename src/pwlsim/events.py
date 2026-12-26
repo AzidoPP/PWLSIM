@@ -1,4 +1,5 @@
 from .kernels import dyadic_bits, expm_e, near_ideal_knee
+import collections
 import math
 import numpy as np
 from .constants import (EV_DOFF, EV_IRR, EV_TRIG, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
@@ -167,24 +168,21 @@ class _TaylorTile:
         return int(math.ceil(math.ldexp(best, self._bits())))
 
 
-def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, options,
-                      scales, ops, grid, Jz, n, dtr):
-    """Guard scan of one interval of the precise flow on its pair states.  Tiles of the table levels (0 .. the
-    Taylor level F) are stepped on the pair tables and searched as the binary64 scan does: a crossing at a tile's
-    end or an interior maximum the bound of maximum_can_cross cannot exclude sends the search into both halves in
-    time order.  The opening block of the interval is read at the ends of its doubling tiles (0 .. h 2^-F, then
-    tiles doubling to the block end, all from the opening state in one product); a tile of the Taylor level is
-    resolved by its Taylor series (_TaylorTile): the crossing is located at the first point of the grid of level
-    L = d.L at which a guard has crossed."""
-    L = d.L
+def scan_stiff_guards(s):
+    """The guards along an interval s (integrate.Interval) of the precise flow on its pair states.  Tiles of the
+    table levels (0 .. the Taylor level F) are stepped on the pair tables and searched as the binary64 scan does: a
+    crossing at a tile's end or an interior maximum the bound of maximum_can_cross cannot exclude sends the search
+    into both halves in time order.  The opening block of the interval is read at the ends of its doubling tiles
+    (0 .. h 2^-F, then tiles doubling to the block end, all from the opening state in one product); a tile of the
+    Taylor level is resolved by its Taylor series (_TaylorTile): the crossing is located at the first point of the
+    grid of level L = d.L at which a guard has crossed."""
+    trajectory, a, d, L, context = s.trajectory, s.a, s.d, s.L, s.context
+    armed, supp, tolc, cap = s.armed, s.suppressed, s.floor, s.knees
+    options = context.options
     flow = trajectory.flow
     F = flow.top
     full = 1 << L
-    origin = trajectory.start
-    path = []
     event = None
-    z = z_a
-    completed = 0
 
     current_guard = options.near_ideal & ((a.ev_kind == EV_DOFF) | (a.ev_kind == EV_IRR))
     noise = _stiff_guard_roundoff(flow, d)
@@ -228,7 +226,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
             flow_bound = envelope, norm_m, flow.guard_abs.max(axis=1)
         envelope, norm_m, row_norm = flow_bound
         field = np.zeros_like(state)
-        field[:, :n] = flow.generator @ state
+        field[:, :flow.state_count] = flow.generator @ state
         curvature = float(np.abs((flow.generator @ field)[0]).sum())
         g, slope, _, uncertainty = observation[:4]
         dt = math.ldexp(d.h, -level)
@@ -253,7 +251,7 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
         hits = np.flatnonzero(crossed)
         gl = sample(left)[0]
         bracketed = int(hits[0]) if len(hits) == 1 and gl[hits[0]] <= 0 <= right_sample[0][hits[0]] else None
-        ev = _Event(right[0].copy(), crossed, left[0].copy(), armed.copy(), pair_minus(right, origin)[0],
+        ev = _Event(right[0].copy(), crossed, left[0].copy(), armed.copy(), pair_minus(right, trajectory.start)[0],
                     precise_z=right, precise_contact=(trajectory, d, left), bracketed_guard=bracketed)
         return ev, tick + (full >> level)
 
@@ -352,15 +350,15 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
             left, left_sample = right, right_sample
         return None, tick, left, left_sample
 
-    previous = trajectory.opening
+    previous = s.pair
     start_sample = sample(previous)
     # Resolved forward conduction arms the current zero crossing even when its
     # two terminal voltages nearly cancel in the conducting branch equation.
     armed = armed | (current_guard & (start_sample[0] < -start_sample[3]))
-    tail = dyadic_bits(rem / d.h, L) if rem else []
+    tail = dyadic_bits(s.rem / d.h, L) if s.rem else []
     tick = 0
-    for block in range(K + bool(tail)):
-        is_full = block < K
+    for block in range(s.K + bool(tail)):
+        is_full = block < s.K
         levels = [0] if is_full else list(tail)
         tick = 0
         if block == 0 and options.scan and levels and levels[0] <= F:
@@ -417,20 +415,22 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
             tick += j * (full >> L)
         if event is not None:
             break
-        z = previous[0].copy()
         if is_full:
-            completed += 1
-            if dtr:
-                ops.observe_current(a, start_sample[0])
-            scales.track(z)
-            if grid is not None:
-                grid.append(z[None, :])
-            if Jz is not None:
-                Jz = Jz + d.E[0] @ Jz
+            s.steps += 1
+            context.observe_current(a, start_sample[0])
+            context.scales.track(previous[0])
+            if s.grid is not None:
+                s.grid.append(previous[0][None, :])
+            if s.Jz is not None:
+                s.Jz = s.Jz + d.E[0] @ s.Jz
     if event is not None or tail:
-        path = [level for level in range(L + 1) if tick & (full >> level)]
-    dz = pair_minus(previous, origin)[0]
-    return event, path, armed, Jz, completed, z, dz, previous if event is None else event.precise_z
+        s.path = [level for level in range(L + 1) if tick & (full >> level)]
+    s.event = event
+    if event is None:
+        s.armed, s.pair = armed, previous
+        s.z, s.dz = previous[0].copy(), pair_minus(previous, trajectory.start)[0]
+    else:
+        s.armed, s.pair = event.armed, event.precise_z
 
 
 def track_diode_currents(maxima, monitored, G):
@@ -497,16 +497,15 @@ def constraint_violations(rows, nsw, nd, charge_states, viq, time_tolerance, z, 
 
 
 def bisect_event(n, event_cap, bisect_rtol, scale_vector,
-        rows, steps, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp=None, tolc=0.0, z0=None, dz_lo=None,
-        dz_hi=None, cap=None):
+        rows, steps, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp, tolc, z0, dz_lo, dz_hi, cap=None):
     """bisection on the exact solution (one mat-vec per halving).  The bracket starts at
     z_lo (not crossed) and ends at z_hi (crossed) a time 'cap' later (default h 2^-lev);
     candidates beyond the end of the bracket are skipped, so the bracket need not be one
     dyadic step (interior-maximum brackets).  Continues beyond the time tolerance (level Lb)
     until the change of every state across the bracket is below 1e-10 of that state's
     scale (fast transients sweeping CQ breakpoints / diode thresholds), at most to level L.
-    With z0 (and dz_lo, dz_hi = z_lo - z0, z_hi - z0 computed as sums of increments) the
-    states are formed as z0 + accumulated increment (precise slow-state changes)."""
+    The states are formed as z0 + accumulated increment (precise slow-state changes; dz_lo, dz_hi:
+    z_lo - z0 and z_hi - z0 as sums of increments).  Returns the event and its path of levels."""
     h, E, levels = steps
     Cev, Cabs, matrix = rows
     path_lo = list(path_lo)
@@ -525,7 +524,6 @@ def bisect_event(n, event_cap, bisect_rtol, scale_vector,
     if cap is None:
         cap = h * 2.0 ** (-lev)
     off = 0.0                  # time of z_lo after the bracket start
-    track = z0 is not None
     for l in range(lev + 1, levels + 1):
         if l > Lb:
             if n == 0:
@@ -538,25 +536,17 @@ def bisect_event(n, event_cap, bisect_rtol, scale_vector,
         tl = h * 2.0 ** (-l)
         if off + tl >= cap * (1.0 - 1e-15):
             continue                                  # beyond (or at) the bracket end
-        inc = E[l] @ z_lo
-        if track:
-            dm = dz_lo + inc
-            zm = z0 + dm
-        else:
-            zm = z_lo + inc
+        dm = dz_lo + E[l] @ z_lo
+        zm = z0 + dm
         gm = Cev @ zm
         if (gm >= th).any():
-            z_hi = zm
+            z_hi, dz_hi = zm, dm
             path_hi = path_lo + [l]
             cap = off + tl
-            if track:
-                dz_hi = dm
         else:
-            z_lo = zm
+            z_lo, dz_lo = zm, dm
             path_lo.append(l)
             off += tl
-            if track:
-                dz_lo = dm
             if (gm < ta).any():
                 armed = armed | (gm < -tm)
                 una = ~armed if supp is None else (~armed & ~supp)
@@ -577,6 +567,11 @@ def bisect_event(n, event_cap, bisect_rtol, scale_vector,
     return _Event(z_hi, crossed, z_lo, armed, dz_hi), path_hi
 
 
+# an interior maximum that crosses: the interval of the grid that holds it (1 ..), the dyadic levels from the interval's start
+# to it, its state, the increment of the state, its time after the interval's start
+InteriorMaximum = collections.namedtuple('InteriorMaximum', 'interval path z dz cap')
+
+
 def interior_maximum(rows, steps, Rz, Rd, G, D, TOL, lev, armed0, supp, Lb):
     """interior maxima of event functions between consecutive exact states (state events
     whose threshold excursion is shorter than one grid interval).  Rz[i] (i = 0..m) are
@@ -586,8 +581,8 @@ def interior_maximum(rows, steps, Rz, Rd, G, D, TOL, lev, armed0, supp, Lb):
     at the left end and falling at the right end has a maximum inside; when the tangent-line
     bound of that maximum (with a factor 2 margin) reaches the threshold, the maximum is
     located by bisection on the exact derivative and its value is checked.  Returns
-    (i, path, z_star, dz_star, cap) for the first interval i with a crossing maximum (the
-    event lies between Rz[i-1] and the maximum, a time 'cap' after Rz[i-1]) or None."""
+    the InteriorMaximum of the first interval i with a crossing one (the event lies between
+    Rz[i-1] and the maximum) or None."""
     Cev, derivatives = rows
     h, exponentials, _ = steps
     m = G.shape[0] - 1
@@ -630,7 +625,7 @@ def interior_maximum(rows, steps, Rz, Rd, G, D, TOL, lev, armed0, supp, Lb):
         gmax = Cev[j] @ z
         thr_j = thr[i, j]
         if gmax >= thr_j and (gmax > 0.0 or thr_j > 0.0):
-            return i + 1, path, z, dz, off
+            return InteriorMaximum(i + 1, path, z, dz, off)
     return None
 
 

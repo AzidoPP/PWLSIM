@@ -286,14 +286,6 @@ class RunContext:
         options = self.options
         return self.cache.chunk_limit(d, options.h_base, options.chunk, options.chunk_max)
 
-    def interior_maximum(self, a, d, Rz, Rd, G, D, TOL, lev, armed0, supp, Lb):
-        return interior_maximum(a.derivative_rows(), d.dyadic_steps(), Rz, Rd, G, D, TOL, lev, armed0, supp, Lb)
-
-    def bisect(self, a, d, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp, tolc, knees,
-               z0=None, dz_lo=None, dz_hi=None, cap=None):
-        return bisect_event(self.net.n, knees, self.options.bisect_rtol, self.state_scale_vector, a.bracket_rows(),
-                            d.dyadic_steps(), z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp, tolc, z0, dz_lo, dz_hi, cap)
-
     def coarse_grid(self, a, d, z, span):
         """(s, propagator of the coarser grid or None) of an interval of configuration a (base propagator d) from z
         over span (choose_stride)"""
@@ -669,13 +661,19 @@ def suppressed_triggers(triggers, names):
     return frozenset(out)
 
 
-def opening_arming(reading, carried):
-    """the arming of the guards where an interval opens at the state of the reading: that of a point, and the triggers that
-    the arming handed in (carried) holds armed below zero or rising"""
-    armed = reading.point_arming()
-    if carried is not None:
-        armed |= carried & (reading.a.ev_kind == EV_TRIG) & reading.approaching()
-    return armed
+def opening_arming(reading, carry):
+    """the arming of the guards where an interval opens at the state of the reading: that of a point, and of those that the
+    carry holds armed the ones that its way to the start leaves so (Carry.since): every one where the flow goes on, else a
+    trigger, and after a re-anchored smooth source a diode guard as well, that is clearly below zero or rising"""
+    armed, carried, kinds = reading.point_arming(), carry.armed, reading.a.ev_kind
+    if carried is None or len(carried) != len(kinds):
+        return armed
+    if carry.since == Carry.CONTINUED:
+        return armed | carried
+    keep = kinds == EV_TRIG
+    if carry.since == Carry.SAME_FLOW:
+        keep |= (kinds == EV_DON) | (kinds == EV_DOFF)
+    return armed | (carried & keep & reading.approaching())
 
 
 def located_event(run, a):
@@ -687,7 +685,7 @@ def located_event(run, a):
     z = run.z
     crossed = np.zeros(a.Cev.shape[0], dtype=bool)
     crossed[row] = True
-    armed = opening_arming(run.read(a, z), run.carry.armed) | crossed
+    armed = opening_arming(run.read(a, z), run.carry) | crossed
     zero = np.zeros_like(z)
     return IntervalResult(run.t, z, run.Jz, _Event(z.copy(), crossed, z.copy(), armed, zero), zero, armed, None)
 
@@ -799,184 +797,347 @@ def choose_stride(tiers, h0, levels, z, tolerance, span):
     return out
 
 
+class Interval:
+    """One interval as its stages share it (C++ Interval): configuration a on the grid of d from the state of the run, which
+    stays as it is, to t_b or the first state event.
+
+    Window: t_a, t_b; z_a the state at t_a; span = t_b - t_a = K h + rem with the base step h; L the finest dyadic level, Lb
+    that of the time tolerance (a stiff transient can hold a complete excursion of a guard inside the tolerance: it is
+    resolved on the levels beyond it).  Guards (open_guards): floor and knees of their event tolerances, suppressed (None:
+    none).  Current point: z; dz = z - z_a from the exact increments; armed, the guards; steps, the base steps passed; path,
+    the dyadic levels passed after them; Jz, the sensitivity after the base steps; grid, the states at the base steps as
+    blocks of rows (None: no record).  event: the state event found, steps and path then lead to it.  trajectory: the pair
+    trajectory of the precise flow and pair its current point (None: binary64 stepping)."""
+    __slots__ = ('run', 'context', 'a', 'd', 't_a', 't_b', 'z_a', 'span', 'h', 'K', 'rem', 'L', 'Lb', 'floor', 'knees',
+                 'suppressed', 'z', 'dz', 'armed', 'steps', 'path', 'Jz', 'grid', 'event', 'trajectory', 'pair')
+
+    def __init__(self, run, a, d, t_b):
+        self.run, self.context, self.a, self.d = run, run.context, a, d
+        self.t_a, self.t_b, self.z_a = run.t, t_b, run.z
+        self.span, self.h = t_b - run.t, d.h
+        self.K = int(self.span / d.h)
+        self.rem = self.span - self.K * d.h
+        if self.rem < 0.0:
+            self.K -= 1
+            self.rem += d.h
+        elif self.rem >= d.h:
+            self.K += 1
+            self.rem -= d.h
+        self.L, self.Lb = d.L, run.context.bisection_levels(d)
+        self.floor = self.knees = self.suppressed = None
+        self.z, self.dz, self.armed = run.z, np.zeros_like(run.z), None
+        self.steps, self.path = 0, []
+        self.Jz = run.Jz
+        self.grid = None if run.rec is None else [run.z[None, :]]
+        self.event = self.trajectory = self.pair = None
+        if d.precise is not None:
+            start = unrounded(run.carry.pair, run.z)
+            self.trajectory = d.precise.trajectory(run.z if start is None else start)
+            self.pair = self.trajectory.opening
+
+
+def open_guards(s):
+    """read the guards where the interval opens: the floors and knees of their tolerances, which are armed, and which are
+    suppressed: the triggers of the run that wait for their function to come back, and those already beyond the band in which
+    an unarmed guard does not fire (a trigger whose condition holds fires only after re-arming)"""
+    a, z, context, trajectory = s.a, s.z_a, s.context, s.trajectory
+    value = scale = None
+    if trajectory is not None:
+        value = trajectory.observe(s.pair)[0]
+        scale = trajectory.flow.guard_abs @ np.abs(s.pair[0])
+    reading = GuardReading(a, z, context.scales.viq, context.knees(a), value, scale)
+    s.floor, s.knees = reading.floor, reading.knees
+    s.armed = opening_arming(reading, s.run.carry)
+    if s.knees is not None and np.any(reading.tolerance < EVENT_RELATIVE_TOLERANCE * reading.scale + s.floor):
+        context.stats['near_ideal'] = context.stats.get('near_ideal', 0) + 1
+    suppressed = reading.above()
+    if suppressed.any() and context.options.start_fire:
+        # a diode function already beyond its threshold (state moved after the resolution, e.g. by the projection of a
+        # configuration change) is not suppressed: (a) if the resolution judges that diode inconsistent it fires at
+        # once; (b) else it fires when it leaves twice the resolution band
+        diode = suppressed & ((a.ev_kind == EV_DOFF) | (a.ev_kind == EV_DON))
+        if diode.any():
+            context.stats['start_fire'] = context.stats.get('start_fire', 0) + 1
+            suppressed &= ~diode
+            later = diode & ~np.isin(a.ev_el, context.violations(a, z, a.key))
+            if later.any():
+                current, voltage = context.bands(a, z)
+                elements = a.ev_el[later]
+                band = np.where(a.ev_kind[later] == EV_DOFF, current[elements], voltage[elements])
+                s.floor[later] = np.maximum(s.floor[later], 2.0 * band / UNARMED_THRESHOLD_FACTOR)
+    for fid in s.run.suppress:
+        row = a.ev_row.get(fid)
+        if row is not None:
+            suppressed[row] = True
+    s.suppressed = suppressed if suppressed.any() else None
+
+
+def locate_crossing(s, z_lo, dz_lo, path_lo, level, z_hi, dz_hi, path_hi, armed, cap=None):
+    """the event of the interval: the crossing between z_lo (not crossed, the guards armed there) and z_hi (crossed), one step
+    of `level` apart or the time cap, found by bisection (events.bisect_event)"""
+    context, a = s.context, s.a
+    s.event, s.path = bisect_event(context.net.n, s.knees, context.options.bisect_rtol, context.state_scale_vector,
+                                   a.bracket_rows(), s.d.dyadic_steps(), z_lo, path_lo, level, z_hi, path_hi, armed, s.Lb,
+                                   s.suppressed, s.floor, s.z_a, dz_lo, dz_hi, cap)
+    s.armed = s.event.armed
+
+
+def scan_initial_dyadics(s):
+    """the points h 2^-L, .., h/2 of the first step, read from its start: stiff transients right after a change"""
+    a, h, L = s.a, s.h, s.L
+    # levels L, L-1, ..., lmin with h 2^-l < span (time order), as a view
+    lmin = 1 if s.span > 0.5 * h else max(1, int(math.floor(math.log2(h / s.span))) + 1)
+    while lmin <= L and h * 2.0 ** (-lmin) >= s.span:
+        lmin += 1
+    cnt = L - lmin + 1
+    if cnt <= 0:
+        return
+    lv = list(range(L, lmin - 1, -1))
+    dZ = s.d.Erev[:cnt] @ s.z_a
+    Z = s.z_a + dZ
+    G = Z @ a.Cev.T
+    TOL = event_tolerance(np.abs(Z) @ a.Cabs.T, s.floor, s.knees)
+    k, armed = first_crossing(G, TOL, s.armed, s.suppressed)
+    peak = None
+    if s.context.options.hump:
+        # scan intervals (Z[i-1], Z[i]) of level lv[i-1] = L - i + 1; only those
+        # coarser than the time-resolution level Lb can hide a maximum that matters
+        last = k if k >= 0 else cnt - 1
+        j0 = max(L - s.Lb + 1, 0)
+        if last - j0 >= 1:
+            D = Z[j0:last + 1] @ a.CevM.T
+            if ((D[:-1] > 0.0) & (D[1:] < 0.0)).any():
+                before = first_crossing(G[:j0 + 1], TOL[:j0 + 1], s.armed, s.suppressed)[1] if j0 > 0 else s.armed
+                peak = interior_maximum(a.derivative_rows(), s.d.dyadic_steps(), Z[j0:last + 1], dZ[j0:last + 1],
+                                        G[j0:last + 1], D, TOL[j0:last + 1], lv[j0:last], before, s.suppressed, s.Lb)
+    if peak is not None:
+        # maximum crossing between Z[i-1] and Z[i] (interval level lv[i-1])
+        i = peak.interval + j0
+        armed = first_crossing(G[:i], TOL[:i], s.armed, s.suppressed)[1]
+        locate_crossing(s, Z[i - 1], dZ[i - 1], [lv[i - 1]], lv[i - 1], peak.z, peak.dz, [lv[i - 1]] + peak.path, armed,
+                        peak.cap)
+    elif k == 0:
+        locate_crossing(s, s.z_a, np.zeros_like(s.z_a), [], lv[0], Z[0], dZ[0], [lv[0]], armed)
+    elif k > 0:
+        locate_crossing(s, Z[k - 1], dZ[k - 1], [lv[k - 1]], lv[k - 1], Z[k], dZ[k], [lv[k]], armed)
+    else:
+        s.armed = armed
+
+
+def scan_standard_steps(s):
+    """the base steps, vectorized in chunks (the chunk grows up to chunk_limit in configurations whose step is limited by a
+    fast oscillatory mode)"""
+    context, a, d, h = s.context, s.a, s.d, s.h
+    options, scales = context.options, context.scales
+    CevT, CabsT, CevMT = a.Cev.T, a.Cabs.T, a.CevM.T
+    kc_lim = options.chunk
+    kc_max = context.chunk_limit(d)
+    g_prev = None
+    d_prev = None
+    while s.steps < s.K:
+        kc = min(kc_lim, s.K - s.steps)
+        P = d.powers(kc)
+        inc = P @ s.z
+        Z = s.z + inc
+        G = Z @ CevT
+        TOL = event_tolerance(np.abs(Z) @ CabsT, s.floor, s.knees)
+        k, armed = first_crossing(G, TOL, s.armed, s.suppressed)
+        context.observe_current(a, G[:(k + 1 if k >= 0 else kc)])
+        peak = None
+        if options.hump:
+            last = k if k >= 0 else kc - 1
+            D = np.empty((last + 2, len(s.armed)))
+            D[0] = a.CevM @ s.z if d_prev is None else d_prev
+            D[1:] = Z[:last + 1] @ CevMT
+            turning = (D[:-1] > 0.0) & (D[1:] < 0.0)                # a maximum inside
+            if turning.any():
+                g0 = a.Cev @ s.z if g_prev is None else g_prev
+                Gr = np.concatenate([g0[None, :], G[:last + 1]])
+                # necessary condition for a maximum that can reach a threshold >= 0:
+                # tangent-line bound with the factor-2 margin of interior_maximum
+                ga, gb, da, db = Gr[:-1], Gr[1:], D[:-1], D[1:]
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    s_ = np.clip((gb - ga - db * h) / (da - db), 0.0, h)
+                if (turning & (2.0 * (ga + da * s_) - np.maximum(ga, gb) >= 0.0)).any():
+                    Rz = np.vstack([s.z[None, :], Z[:last + 1]])
+                    Rd = np.vstack([s.dz[None, :], s.dz[None, :] + inc[:last + 1]])
+                    Tr = np.vstack([event_tolerance(a.Cabs @ np.abs(s.z), s.floor, s.knees)[None, :], TOL[:last + 1]])
+                    peak = interior_maximum(a.derivative_rows(), d.dyadic_steps(), Rz, Rd, Gr, D, Tr, [0] * (last + 1),
+                                            s.armed, s.suppressed, s.Lb)
+        if peak is not None:
+            k = peak.interval - 1                    # event between Z[k - 1] (the current point) and Z[k]
+            armed = first_crossing(G[:k], TOL[:k], s.armed, s.suppressed)[1] if k > 0 else s.armed
+        if k >= 0:
+            z_lo, dz_lo = s.z, s.dz
+            if k > 0:
+                if s.Jz is not None:
+                    s.Jz = s.Jz + P[k - 1] @ s.Jz
+                if s.grid is not None:
+                    s.grid.append(Z[:k])
+                z_lo, dz_lo = Z[k - 1], s.dz + inc[k - 1]
+            scales.track(Z[:k])
+            s.steps += k
+            if peak is not None:
+                locate_crossing(s, z_lo, dz_lo, [], 0, peak.z, peak.dz, peak.path, armed, peak.cap)
+            else:
+                locate_crossing(s, z_lo, dz_lo, [], 0, Z[k], s.dz + inc[k], [0], armed)
+            return
+        if s.Jz is not None:
+            s.Jz = s.Jz + P[kc - 1] @ s.Jz
+        if s.grid is not None:
+            s.grid.append(Z)
+        scales.track(Z)
+        s.dz = s.dz + inc[-1]
+        s.z = s.z_a + s.dz
+        s.steps += kc
+        s.armed = armed
+        if kc_max > options.chunk:
+            g_prev = G[-1]
+            d_prev = D[-1] if options.hump else None
+            if kc_lim < kc_max:
+                kc_lim = min(2 * kc_lim, kc_max)
+
+
+def scan_dyadic_remainder(s):
+    """the binary sub-steps of the remainder; where a guard rises at its start and falls at its end they are passed again with
+    the search for interior maxima in each"""
+    a = s.a
+    bits = dyadic_bits(s.rem / s.h, s.L) if s.rem > 0.0 else []
+    start = s.z, s.dz, s.armed
+    pass_remainder(s, bits, False)
+    if s.event is None and bits and s.context.options.hump:
+        tolerance = event_tolerance(a.Cabs @ np.abs(s.z), s.floor, s.knees)
+        if ((a.CevM @ start[0] > 0.0) & (a.CevM @ s.z < 0.0) & (a.Cev @ s.z < UNARMED_THRESHOLD_FACTOR * tolerance)).any():
+            s.z, s.dz, s.armed = start
+            s.path = []
+            pass_remainder(s, bits, True)
+
+
+def pass_remainder(s, bits, maxima):
+    """the binary sub-steps `bits` from the current point; maxima: with the search for interior maxima in each"""
+    a, E = s.a, s.d.E
+    if maxima:
+        g = a.Cev @ s.z
+        rate = a.CevM @ s.z
+        tolerance = event_tolerance(a.Cabs @ np.abs(s.z), s.floor, s.knees)
+    for l in bits:
+        dz = s.dz + E[l] @ s.z
+        z = s.z_a + dz
+        gn = a.Cev @ z
+        tn = event_tolerance(a.Cabs @ np.abs(z), s.floor, s.knees)
+        crossed = np.where(s.armed, gn >= 0, gn > UNARMED_THRESHOLD_FACTOR * tn)
+        if s.suppressed is not None:
+            crossed &= s.armed | ~s.suppressed
+        crossed = crossed.any()
+        if maxima:
+            rn = a.CevM @ z
+            if l < s.Lb and not crossed and \
+                    ((rate > 0.0) & (rn < 0.0) & (g < UNARMED_THRESHOLD_FACTOR * tolerance) &
+                     (gn < UNARMED_THRESHOLD_FACTOR * tn)).any():
+                peak = interior_maximum(a.derivative_rows(), s.d.dyadic_steps(), np.vstack([s.z, z]), np.vstack([s.dz, dz]),
+                                        np.vstack([g, gn]), np.vstack([rate, rn]), np.vstack([tolerance, tn]), [l], s.armed,
+                                        s.suppressed, s.Lb)
+                if peak is not None:
+                    locate_crossing(s, s.z, s.dz, s.path, l, peak.z, peak.dz, s.path + peak.path, s.armed, peak.cap)
+                    return
+            g, rate, tolerance = gn, rn, tn
+        if crossed:
+            locate_crossing(s, s.z, s.dz, s.path, l, z, dz, s.path + [l], s.armed)
+            return
+        s.armed = s.armed | (gn < -tn)
+        s.z, s.dz = z, dz
+        s.path.append(l)
+
+
+def advance_stiff_free(s):
+    """the precise flow without guards: steps on the pair tables, the sensitivity on their high words"""
+    trajectory, E = s.trajectory, s.d.E
+    observed = set(observed_steps(0, s.K).tolist())
+    for k in range(s.K):
+        s.pair = trajectory.step(s.pair, 0)
+        if s.grid is not None:
+            s.grid.append(s.pair[0][None, :])
+        if k in observed:
+            s.context.scales.track(s.pair[0])
+        if s.Jz is not None:
+            s.Jz = s.Jz + E[0] @ s.Jz
+    s.steps = s.K
+    s.path = dyadic_bits(s.rem / s.h, s.L) if s.rem > 0.0 else []
+    s.pair = trajectory.advance(s.pair, s.path)
+    s.z, s.dz = s.pair[0].copy(), pair_minus(s.pair, trajectory.start)[0]
+
+
+def advance_event_free(s):
+    """binary64 stepping without guards"""
+    d, chunk = s.d, s.context.options.chunk
+    while s.steps < s.K:
+        kc = min(chunk, s.K - s.steps)
+        P = d.powers(kc)
+        inc = P @ s.z
+        Z = s.z + inc
+        if s.grid is not None:
+            s.grid.append(Z)
+        s.context.scales.track(Z[observed_steps(s.steps, kc)])
+        s.dz = s.dz + inc[-1]
+        s.z = s.z_a + s.dz
+        if s.Jz is not None:
+            s.Jz = s.Jz + P[kc - 1] @ s.Jz
+        s.steps += kc
+    s.path = dyadic_bits(s.rem / s.h, s.L) if s.rem > 0.0 else []
+    for l in s.path:
+        s.dz = s.dz + d.E[l] @ s.z
+        s.z = s.z_a + s.dz
+
+
+def finish_interval(s, base, same_piece):
+    """the end of the interval, at t_b or at its event: the sensitivity over the dyadic levels, the time, the recorder's
+    piece"""
+    d, event, trajectory = s.d, s.event, s.trajectory
+    if s.Jz is not None:
+        for l in s.path:
+            s.Jz = s.Jz + d.E[l] @ s.Jz
+    t_end = s.t_b
+    if event is not None:
+        if trajectory is None and d.physical is not None:
+            # binary64 stepping on tables from the exact stamps: the verdicts at the crossing read the vector field of a
+            # stiff configuration on the pair trajectory to it (the binary64 state's rounding along the fast modes,
+            # carried through the stiff generator, would exceed the field of the surviving modes)
+            event.field_z = d.physical.replay(s.z_a, s.a, s.steps, s.path)
+        s.z, s.dz = event.z, event.dz
+        t_end = min(s.t_b, s.t_a + s.steps * s.h + sum(s.h * 2.0 ** (-l) for l in s.path))
+    if s.grid is not None:
+        s.run.rec.piece(s.a, d, s.t_a, t_end, s.z_a, s.z, np.vstack(s.grid), s.steps, s.path,
+                        precise_start=None if trajectory is None else trajectory.start, precise_end=s.pair,
+                        base=base, continued=same_piece)
+    return IntervalResult(t_end, s.z, s.Jz, event, s.dz, s.armed, s.pair)
+
+
 def propagate_interval(run, a, d, t_b, base, same_piece):
     """propagate configuration 'a' on the grid of d from the state of the run (which stays as it is) to t_b or to the first
     state event.  Returns an IntervalResult.  base: the configuration's base propagator, d or the one d is a coarser grid of
     (the recorder's piece belongs to it); same_piece: the recorder's piece before goes on."""
-    ops, options, scales, stats = run.context, run.context.options, run.context.scales, run.context.stats
-    n, t_a, z_a, Jz, rec, carry, suppress = run.context.net.n, run.t, run.z, run.Jz, run.rec, run.carry, run.suppress
-    T_int = t_b - t_a
-    carried = carry.armed
-    if T_int <= 0.0:
+    if t_b <= run.t:
         # no time passes: what is handed in is the end (a segment that ends at a scheduled instant hands its surfaces'
         # guards armed to the instant)
-        return IntervalResult(t_a, z_a, Jz, None, np.zeros_like(z_a), carried, unrounded(carry.pair, z_a))
-    h, E, L, reverse_levels = d.interval_steps()
-    K = int(T_int / h)
-    rem = T_int - K * h
-    if rem < 0.0:
-        K -= 1
-        rem += h
-    elif rem >= h:
-        K += 1
-        rem -= h
-    Cev, Cabs, derivatives, kinds, elements, rows_by_id, scale_kinds, current_rows = a.interval_guards()
-    nev = Cev.shape[0]
-    # Within a stiff transient, a complete guard excursion can fit inside the
-    # nominal time tolerance. Resolve the excursion on the local dyadic grid.
-    Lb = ops.bisection_levels(d)
-    grid = [z_a[None, :]] if rec is not None else None
-    ev = None
-    ksteps = 0
-    path = None
-    supp = None
-    zero = np.zeros_like(z_a)
-    dz_end = zero
-    if nev and suppress:
-        supp = np.zeros(nev, dtype=bool)
-        for fid in suppress:
-            r = rows_by_id.get(fid)
-            if r is not None:
-                supp[r] = True
-        if not supp.any():
-            supp = None
-    hump = options.hump
-    trajectory = armed = pair_end = None
-    if d.precise is not None:
-        start = unrounded(carry.pair, z_a)
-        trajectory = d.precise.trajectory(z_a if start is None else start)
-    if nev:
-        CevT = Cev.T
-        CabsT = Cabs.T
-        CevMT = derivatives.T
-        if trajectory is None:
-            reading = GuardReading(a, z_a, scales.viq, ops.knees(a))
+        return IntervalResult(run.t, run.z, run.Jz, None, np.zeros_like(run.z), run.carry.armed,
+                              unrounded(run.carry.pair, run.z))
+    s = Interval(run, a, d, t_b)
+    if len(a.ev_kind):
+        open_guards(s)
+        if s.trajectory is not None:
+            scan_stiff_guards(s)
         else:
-            reading = GuardReading(a, z_a, scales.viq, ops.knees(a), trajectory.observe(trajectory.opening)[0],
-                                   trajectory.flow.guard_abs @ np.abs(trajectory.opening[0]))
-        tolc, evcap = reading.floor, reading.knees
-        # current scale of the near-ideal diodes: on-state currents at the standard grid
-        # points (a conduction of at least one step h; turn-on cascades within a step keep the
-        # classic tolerances)
-        dtr = scales.diode_maximum is not None and len(current_rows) > 0
-        armed = reading.point_arming()
-        if carried is not None and len(carried) == nev:
-            # A re-anchor of a smooth source does not re-decide the diode
-            # modes. As for triggers, an armed guard in the zero band must
-            # still be approaching its crossing to remain armed.
-            keep = kinds == EV_TRIG
-            if carry.since == Carry.SAME_FLOW:
-                keep |= (kinds == EV_DON) | (kinds == EV_DOFF)
-            if carry.since == Carry.CONTINUED:
-                armed |= carried
-            else:
-                armed |= carried & keep & reading.approaching()
-        if evcap is not None and np.any(reading.tolerance < EVENT_RELATIVE_TOLERANCE * reading.scale + tolc):
-            stats['near_ideal'] = stats.get('near_ideal', 0) + 1
-        above = reading.above()
-        if above.any() and options.start_fire:
-            # a diode function already beyond its threshold (state moved after the resolution, e.g. by
-            # the projection of a configuration change) is not suppressed: (a) if the resolution judges that
-            # diode inconsistent it fires at once; (b) else it fires when it leaves twice the resolution band
-            dk_ = above & ((kinds == EV_DOFF) | (kinds == EV_DON))
-            if dk_.any():
-                stats['start_fire'] = stats.get('start_fire', 0) + 1
-                vi_ = ops.violations(a, z_a, a.key)
-                keep_ = dk_ & ~np.isin(elements, vi_) if len(vi_) else dk_
-                if keep_.any():
-                    bi_, bv_ = ops.bands(a, z_a)
-                    el_ = elements[keep_]
-                    bnd_ = np.where(kinds[keep_] == EV_DOFF, bi_[el_], bv_[el_])
-                    tolc = np.array(tolc, dtype=float)
-                    tolc[keep_] = np.maximum(tolc[keep_], 2.0 * bnd_ / UNARMED_THRESHOLD_FACTOR)
-                above = above & ~dk_
-        if above.any():
-            # e.g. a trigger whose condition already holds: it fires only after re-arming
-            supp = above if supp is None else (supp | above)
-        if trajectory is not None:
-            ev, path, armed, Jz, ksteps, z_end, dz_end, pair_end = scan_stiff_guards(
-                trajectory, a, d, z_a, K, rem, armed, supp, tolc, evcap, options, scales, ops, grid, Jz, n, dtr)
-        else:
-            # ---- dyadic scan of the first step (stiff transients right after a change)
-            if options.scan:
-                ev, path, armed = scan_initial_dyadics(ops, a, d, z_a, zero, reverse_levels, armed, ev, path,
-                    hump, (T_int, h, L, Lb), (CevT, CabsT, CevMT), (tolc, evcap, supp))
-            if ev is None and K:
-                ev, path, armed, Jz, ksteps, zk, dk = scan_standard_steps(ops, a, d, options, scales, grid, Jz,
-                    ksteps, ev, path, armed, (z_a, zero), (K, h, Lb), (Cev, Cabs, derivatives, CevT, CabsT, CevMT),
-                    (tolc, evcap, supp), (dtr, hump, nev))
-            elif ev is None:
-                zk, dk = z_a, zero
-            # ---- remainder (binary sub-steps)
-            if ev is None:
-                ksteps = K
-                bits = dyadic_bits(rem / h, L) if rem > 0.0 else []
-
-                def rem_scan(with_hump, armed):
-                    return scan_dyadic_remainder(zk, dk, Cev, derivatives, Cabs, tolc, evcap, bits, E, z_a, supp, Lb,
-                        ops, a, d, with_hump, armed)
-
-                armed0 = armed
-                evp, rest = rem_scan(False, armed0)
-                if evp is None and hump and bits:
-                    # an interior maximum somewhere in the remainder: rescan per sub-step
-                    pth_, zp_, dp_, armed_ = rest
-                    d0 = derivatives @ zk
-                    d1 = derivatives @ zp_
-                    g1 = Cev @ zp_
-                    t1 = event_tolerance(Cabs @ np.abs(zp_), tolc, evcap)
-                    if ((d0 > 0.0) & (d1 < 0.0) & (g1 < UNARMED_THRESHOLD_FACTOR * t1)).any():
-                        evp, rest = rem_scan(True, armed0)
-                if evp is not None:
-                    ev, path = evp
-                else:
-                    path, z_end, dz_end, armed = rest
-        if ev is not None:
-            armed = ev.armed
-    elif trajectory is not None:
-        state = trajectory.opening
-        observed = set(observed_steps(0, K).tolist())
-        for k in range(K):
-            state = trajectory.step(state, 0)
-            if grid is not None:
-                grid.append(state[0][None, :])
-            if k in observed:
-                scales.track(state[0])
-            if Jz is not None:
-                Jz = Jz + E[0] @ Jz
-        ksteps = K
-        path = dyadic_bits(rem / h, L) if rem else []
-        state = trajectory.advance(state, path)
-        pair_end = state
-        z_end = state[0].copy()
-        dz_end = pair_minus(state, trajectory.start)[0]
+            if run.context.options.scan:
+                scan_initial_dyadics(s)
+            if s.event is None:
+                scan_standard_steps(s)
+            if s.event is None:
+                scan_dyadic_remainder(s)
+    elif s.trajectory is not None:
+        advance_stiff_free(s)
     else:
-        stepped = advance_event_free(d, options, scales, grid, Jz, z_a, zero, (h, E, L), (K, rem))
-        z_end, dz_end, Jz, ksteps, path = stepped
-    # ---- finish
-    if ev is not None and trajectory is None and d.physical is not None:
-        # binary64 stepping on tables from the exact stamps: the verdicts at the crossing read the vector field of a
-        # stiff configuration on the pair trajectory to it (the binary64 state's rounding along the fast modes,
-        # carried through the stiff generator, would exceed the field of the surviving modes)
-        ev.field_z = d.physical.replay(z_a, a, ksteps, path)
-    # ---- finish
-    if Jz is not None:
-        for l in path:
-            Jz = Jz + E[l] @ Jz
-    if ev is not None:
-        z_end, dz_end, t_end = commit_state_crossing(ev, z_a, t_a, t_b, ksteps, h, path)
-    else:
-        t_end = t_b
-    if grid is not None:
-        if ev is not None and ksteps == 0:
-            grid = [z_a[None, :]]
-        Zg = np.vstack(grid)[:ksteps + 1]
-        if trajectory is None:
-            rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path, base=base, continued=same_piece)
-        else:
-            rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path,
-                      precise_start=trajectory.start, precise_end=pair_end)
-    return IntervalResult(t_end, z_end, Jz, ev, dz_end, armed, pair_end)
+        advance_event_free(s)
+    return finish_interval(s, base, same_piece)
 
 
 def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None, pending0=None, suppress0=None,
@@ -1502,237 +1663,6 @@ def transient_run(ops, gate_names, triggers, result_factory,
                          for (tp, gi, v, dt) in out['pending']]
     res.final_suppress = sorted(set(triggers[f[1]].name for f in out['suppress']))
     return res
-
-
-def advance_event_free(d, options, scales, grid, Jz, z_a, zero, step_grid, duration):
-    h, E, L = step_grid
-    K, rem = duration
-    # ---- no event functions: plain propagation
-    zk = z_a
-    dk = zero
-    kdone = 0
-    while kdone < K:
-        kc = min(options.chunk, K - kdone)
-        Pk = d.powers(kc)
-        inc = Pk @ zk
-        Z = zk + inc
-        if grid is not None:
-            grid.append(Z)
-        scales.track(Z[observed_steps(kdone, kc)])
-        dk = dk + inc[-1]
-        zk = z_a + dk
-        if Jz is not None:
-            Jz = Jz + Pk[kc - 1] @ Jz
-        kdone += kc
-    ksteps = K
-    path = dyadic_bits(rem / h, L) if rem > 0.0 else []
-    zp = zk
-    dp = dk
-    for l in path:
-        dp = dp + E[l] @ zp
-        zp = z_a + dp
-    z_end = zp
-    dz_end = dp
-    return z_end, dz_end, Jz, ksteps, path
-
-
-def scan_initial_dyadics(ops, a, d, z_a, zero, reverse_levels, armed, ev, path, hump, window,
-        projections, bands):
-    T_int, h, L, Lb = window
-    CevT, CabsT, CevMT = projections
-    tolc, evcap, supp = bands
-    # levels L, L-1, ..., lmin with h 2^-l < T_int (time order), as a view
-    lmin = 1 if T_int > 0.5 * h else max(1, int(math.floor(math.log2(h / T_int))) + 1)
-    while lmin <= L and h * 2.0 ** (-lmin) >= T_int:
-        lmin += 1
-    cnt = L - lmin + 1
-    lv = list(range(L, lmin - 1, -1)) if cnt > 0 else []
-    if lv:
-        dZs = reverse_levels[:cnt] @ z_a
-        Zs = z_a + dZs
-        G = Zs @ CevT
-        TOL = event_tolerance(np.abs(Zs) @ CabsT, tolc, evcap)
-        k, ab = first_crossing(G, TOL, armed, supp)
-        hk = None
-        if hump:
-            # scan intervals (Zs[i-1], Zs[i]) of level lv[i-1] = L - i + 1; only those
-            # coarser than the time-resolution level Lb can hide a maximum that matters
-            kk = (k if k >= 0 else cnt - 1)
-            j0 = max(L - Lb + 1, 0)
-            if kk - j0 >= 1:
-                Rz = Zs[j0:kk + 1]
-                Dr = Rz @ CevMT
-                if ((Dr[:-1] > 0.0) & (Dr[1:] < 0.0)).any():
-                    _, arm0 = first_crossing(G[:j0 + 1], TOL[:j0 + 1], armed, supp) \
-                        if j0 > 0 else (-1, armed)
-                    hk = ops.interior_maximum(a, d, Rz, dZs[j0:kk + 1], G[j0:kk + 1], Dr,
-                                    TOL[j0:kk + 1], lv[j0:kk], arm0, supp, Lb)
-                    if hk is not None:
-                        hk = (hk[0] + j0,) + tuple(hk[1:])
-        if hk is not None:
-            # maximum crossing between Zs[i-1] and Zs[i] (interval level lv[i-1])
-            i, hp, zs_, dzs_, cap = hk
-            _, ab2 = first_crossing(G[:i], TOL[:i], armed, supp)
-            ev, path = ops.bisect(a, d, Zs[i - 1], [lv[i - 1]], lv[i - 1], zs_,
-                                    [lv[i - 1]] + hp, ab2, Lb, supp, tolc, evcap,
-                                    z0=z_a, dz_lo=dZs[i - 1], dz_hi=dzs_, cap=cap)
-        elif k >= 0:
-            if k == 0:
-                ev, path = ops.bisect(a, d, z_a, [], lv[0], Zs[0], [lv[0]], ab, Lb,
-                                        supp, tolc, evcap, z0=z_a, dz_lo=zero,
-                                        dz_hi=dZs[0])
-            else:
-                ev, path = ops.bisect(a, d, Zs[k - 1], [lv[k - 1]], lv[k - 1], Zs[k],
-                                        [lv[k]], ab, Lb, supp, tolc, evcap, z0=z_a,
-                                        dz_lo=dZs[k - 1], dz_hi=dZs[k])
-        else:
-            armed = ab
-    return ev, path, armed
-
-
-def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, armed, origin, window,
-        guards, bands, monitoring):
-    z_a, zero = origin
-    K, h, Lb = window
-    Cev, Cabs, derivatives, CevT, CabsT, CevMT = guards
-    tolc, evcap, supp = bands
-    dtr, hump, nev = monitoring
-    # ---- standard steps, vectorized in chunks (the chunk grows up to chunk_limit in
-    # configurations whose step is limited by a fast oscillatory mode)
-    zk = z_a
-    dk = zero
-    kdone = 0
-    kc_lim = options.chunk
-    kc_max = ops.chunk_limit(d)
-    g_prev = None
-    d_prev = None
-    while ev is None and kdone < K:
-        kc = min(kc_lim, K - kdone)
-        Pk = d.powers(kc)
-        inc = Pk @ zk
-        Z = zk + inc
-        G = Z @ CevT
-        TOL = event_tolerance(np.abs(Z) @ CabsT, tolc, evcap)
-        k, ab = first_crossing(G, TOL, armed, supp)
-        if dtr:
-            ops.observe_current(a, G[:(k + 1 if k >= 0 else kc)])
-        hk = None
-        if hump:
-            kk = k if k >= 0 else kc - 1
-            Dz = np.empty((kk + 2, nev))
-            Dz[0] = derivatives @ zk if d_prev is None else d_prev
-            Dz[1:] = Z[:kk + 1] @ CevMT
-            sg = (Dz[:-1] > 0.0) & (Dz[1:] < 0.0)                # a maximum inside
-            if sg.any():
-                g0_ = Cev @ zk if g_prev is None else g_prev
-                Gr = np.concatenate([g0_[None, :], G[:kk + 1]])
-                # necessary condition for a maximum that can reach a threshold >= 0:
-                # tangent-line bound with the factor-2 margin of interior_maximum
-                ga, gb, da, db = Gr[:-1], Gr[1:], Dz[:-1], Dz[1:]
-                with np.errstate(divide='ignore', invalid='ignore'):
-                    s_ = np.clip((gb - ga - db * h) / (da - db), 0.0, h)
-                if (sg & (2.0 * (ga + da * s_) - np.maximum(ga, gb) >= 0.0)).any():
-                    Rz = np.vstack([zk[None, :], Z[:kk + 1]])
-                    Rd = np.vstack([dk[None, :], dk[None, :] + inc[:kk + 1]])
-                    Tr = np.vstack([event_tolerance(Cabs @ np.abs(zk), tolc, evcap)[None, :],
-                                    TOL[:kk + 1]])
-                    hk = ops.interior_maximum(a, d, Rz, Rd, Gr, Dz, Tr, [0] * (kk + 1), armed,
-                                    supp, Lb)
-        if hk is not None:
-            i, hp, zs_, dzs_, cap = hk
-            kev = i - 1                          # event between Z[kev - 1] (zk) and Z[kev]
-            _, ab2 = first_crossing(G[:kev], TOL[:kev], armed, supp) if kev > 0 \
-                else (-1, armed)
-        elif k >= 0:
-            kev = k
-            ab2 = ab
-        if hk is not None or k >= 0:
-            if kev > 0:
-                if Jz is not None:
-                    Jz = Jz + Pk[kev - 1] @ Jz
-                if grid is not None:
-                    grid.append(Z[:kev])
-                z_lo = Z[kev - 1]
-                dz_lo = dk + inc[kev - 1]
-            else:
-                z_lo = zk
-                dz_lo = dk
-            scales.track(Z[:kev])
-            ksteps = kdone + kev
-            if hk is not None:
-                ev, path = ops.bisect(a, d, z_lo, [], 0, zs_, hp, ab2, Lb, supp, tolc, evcap,
-                                        z0=z_a, dz_lo=dz_lo, dz_hi=dzs_, cap=cap)
-            else:
-                ev, path = ops.bisect(a, d, z_lo, [], 0, Z[kev], [0], ab2, Lb, supp,
-                                        tolc, evcap, z0=z_a, dz_lo=dz_lo, dz_hi=dk + inc[kev])
-            break
-        if Jz is not None:
-            Jz = Jz + Pk[kc - 1] @ Jz
-        if grid is not None:
-            grid.append(Z)
-        scales.track(Z)
-        dk = dk + inc[-1]
-        zk = z_a + dk
-        kdone += kc
-        armed = ab
-        if kc_max > options.chunk:
-            g_prev = G[-1]
-            d_prev = Dz[-1] if hump else None
-            if kc_lim < kc_max:
-                kc_lim = min(2 * kc_lim, kc_max)
-    return ev, path, armed, Jz, ksteps, zk, dk
-
-
-def scan_dyadic_remainder(zk, dk, Cev, derivatives, Cabs, tolc, evcap, bits, E, z_a, supp, Lb, ops, a, d,
-        with_hump, armed):
-    """binary sub-steps from zk; with_hump: also interior maxima per sub-step"""
-    zp = zk
-    dp = dk
-    pth = []
-    if with_hump:
-        gp = Cev @ zp
-        gpd = derivatives @ zp
-        tp = event_tolerance(Cabs @ np.abs(zp), tolc, evcap)
-    for l in bits:
-        incl = E[l] @ zp
-        dn = dp + incl
-        zn = z_a + dn
-        gn = Cev @ zn
-        tn = event_tolerance(Cabs @ np.abs(zn), tolc, evcap)
-        cr = np.where(armed, gn >= 0, gn > UNARMED_THRESHOLD_FACTOR * tn)
-        if supp is not None:
-            cr &= armed | ~supp
-        if with_hump:
-            gnd = derivatives @ zn
-            if l < Lb and not cr.any() and \
-                    ((gpd > 0.0) & (gnd < 0.0) & (gp < UNARMED_THRESHOLD_FACTOR * tp) &
-                     (gn < UNARMED_THRESHOLD_FACTOR * tn)).any():
-                hk = ops.interior_maximum(a, d, np.vstack([zp, zn]), np.vstack([dp, dn]),
-                                np.vstack([gp, gn]), np.vstack([gpd, gnd]),
-                                np.vstack([tp, tn]), [l], armed, supp, Lb)
-                if hk is not None:
-                    i, hp, zs_, dzs_, cap = hk
-                    return ops.bisect(a, d, zp, pth, l, zs_, pth + hp, armed,
-                                        Lb, supp, tolc, evcap, z0=z_a, dz_lo=dp,
-                                        dz_hi=dzs_, cap=cap), None
-        if cr.any():
-            return ops.bisect(a, d, zp, pth, l, zn, pth + [l], armed, Lb, supp,
-                                tolc, evcap, z0=z_a, dz_lo=dp, dz_hi=dn), None
-        armed = armed | (gn < -tn)
-        zp, dp = zn, dn
-        if with_hump:
-            gp, tp, gpd = gn, tn, gnd
-        pth.append(l)
-    return None, (pth, zp, dp, armed)
-
-
-def commit_state_crossing(ev, z_a, t_a, t_b, ksteps, h, path):
-    z_end = ev.z
-    dz_end = ev.dz if ev.dz is not None else z_end - z_a
-    t_end = t_a + ksteps * h + sum(h * 2.0 ** (-l) for l in path)
-    if t_end > t_b:
-        t_end = t_b
-    return z_end, dz_end, t_end
 
 
 def left_limit_bits(run):

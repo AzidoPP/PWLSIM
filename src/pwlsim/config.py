@@ -42,10 +42,6 @@ class _Alg(object):
     def derivative_rows(self):
         return self.Cev, self.CevM
 
-    def interval_guards(self):
-        return (self.Cev, self.Cabs, self.CevM, self.ev_kind, self.ev_el, self.ev_row,
-                self.ev_sk, self.ev_irows)
-
     def recording_rows(self):
         return self.id, self.M, self.Y, self.Ydi
 
@@ -372,9 +368,6 @@ class _Dyn(object):
 
     def dyadic_steps(self):
         return self.h, self.E, self.L
-
-    def interval_steps(self):
-        return self.h, self.E, self.L, self.Erev
 
 
 class ConfigurationView(object):
