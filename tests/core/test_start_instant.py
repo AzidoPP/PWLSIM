@@ -10,6 +10,8 @@ Checks, on both backends:
 - the orbit of such a circuit against closed forms: mean values, the Floquet multiplier, the exact sensitivity; with a
   shooting origin at another edge, without a start key, and as the start of a load step;
 - a source step, a sampled block, a delayed action and a limit at one start;
+- a source step onto the threshold of a trigger, rising on, at a start from given gates without a start key: one crossing,
+  one delayed action, with and without a discrete layer;
 - circuits drawn at random, their edges, clocks, source steps, delays and cuts on one grid.
 
 usage: python -B -m tests.core.test_start_instant"""
@@ -244,6 +246,27 @@ def test_everything_at_one_start():
     print('[PASS] a source step, a sampled block, a delayed action and a limit at the start of a run')
 
 
+def test_step_onto_a_threshold():
+    # v(p) = 1 V, from T / 2 on 2.8 V + (t - T / 2) 1e5 V/s: it crosses 2.8 V once, by the step, and does not come back
+    for be in BACKENDS:
+        for discrete in (True, False):
+            c = P.Circuit('step')
+            c.V('v', 'p', '0', P.PiecewisePoly([0.0, T / 2], [[1.0], [2.8, 1e5]]))
+            c.R('r', 'p', '0', 1.0)
+            c.SW('S', 'p', 'd', 0.0, P.INF, 'g')
+            c.R('rd', 'd', '0', 1.0)
+            if discrete:
+                c.Logic('q', 'not', ['g'])
+            sim = P.Simulator(c, T, {'g': 0}, backend=be)
+            sim.add_trigger('up', 'v(p)', 'g', 1, const=-2.8, delay=T / 4)
+            whole, half = sim.transient(0.6 * T, nsamp=2), sim.transient(T / 2, nsamp=2)
+            r = sim.transient(0.6 * T, t0=T / 2, x0=half.x1, gv0=half.final_gv, nsamp=2)
+            for name, run in (('uncut', whole), ('from T / 2', r)):
+                assert [p[1:] for p in run.final_pending] == [('g', 1)], (be, discrete, name, run.final_pending)
+                bars.assert_agree(run.final_pending[0][0], 0.15 * T, name, scale=T)
+    print('[PASS] a source steps onto a threshold at the start: the trigger fires once, both backends')
+
+
 def test_sensitivity_across_the_start():
     """an action pending at the start, and one due there with the edge and the limit: the exact sensitivity of the run
     against differences"""
@@ -335,7 +358,7 @@ def main():
     failed = 0
     for test in (test_edge_undone_beside_a_source_step, test_cut_where_a_source_begins, test_cut_beside_an_edge,
                  test_cut_beside_a_knot_or_an_action, test_limit_at_the_turn_on, test_fresh_start_fires_nothing,
-                 test_load_step_from_an_orbit, test_everything_at_one_start,
+                 test_load_step_from_an_orbit, test_everything_at_one_start, test_step_onto_a_threshold,
                  test_sensitivity_across_the_start, test_drawn_circuits):
         try:
             test()

@@ -1504,11 +1504,14 @@ void start_logic(Run& run, bool fresh, const std::vector<double>& z_left) {
     } else {
         if (!run.discrete()->comparators.empty() && run.section < 0)
             correct_comparators(run, run.key, z_left.empty() ? run.z.data() : z_left.data(), run.gv);
-        if (!z_left.empty())
-            // given gates at a source knot: the comparators take the knot's jump and the logic network settles
-            // before the edges at t0 act
-            run.key = settle_sensed_gates(run, run.configuration(run.key), run.key, run.gv, {}, run.schedule, &run.logic,
-                                          run.fixed_gradient(), {}, z_left.data()).key;
+        if (!z_left.empty()) {
+            // given gates at a source knot: the comparators and the triggers take the knot's jump and the logic network
+            // settles before the edges at t0 act
+            Settled settled = settle_sensed_gates(run, run.configuration(run.key), run.key, run.gv, {}, run.schedule, &run.logic,
+                                                  run.fixed_gradient(), {}, z_left.data());
+            run.key = std::move(settled.key);
+            suppress_fired(run.suppress, settled.fired, settled.armed, *run.configuration(run.key));
+        }
         before = run.gv;
         for (const auto& [gate, value] : run.context.timing.edges_at(run.t)) before[gate] = 1 - value;
     }

@@ -1146,7 +1146,7 @@ def start_run(run, key0, gv0, suppress0):
     consistent_start(run, run.section is None)          # a section start is a located crossing: not exact
     run.key_start = run.key
     run.z_start, run.increments = run.z.copy(), np.zeros_like(run.z)
-    run.suppress = set(suppress0) if suppress0 else set()
+    run.suppress.update(suppress0 or ())
     opening = None if run.rec is None or not continued else EventBuffer()
     armed = None                # the arming a settlement of guards at t0 leaves
     if start is not None and start.changed:
@@ -1200,10 +1200,11 @@ def start_logic(run, fresh, z_left):
         if context.timing.discrete.comparators and run.section is None:
             run.key = correct_comparators(run, run.key, run.z if z_left is None else z_left, run.gv)
         if z_left is not None:
-            # given gates at a source knot: the comparators take the knot's jump and the logic network
+            # given gates at a source knot: the comparators and the triggers take the knot's jump and the logic network
             # settles before the edges at t0 act
-            run.key = settle_sensed_gates(run, context.configuration(run.key), run.key, run.gv, None, run.schedule, run.logic,
-                                          run.fixed, z_left=z_left)[0]
+            run.key, fired, armed = settle_sensed_gates(run, context.configuration(run.key), run.key, run.gv, None,
+                                                        run.schedule, run.logic, run.fixed, z_left=z_left)
+            suppress_fired(run.suppress, fired, armed, context.configuration(run.key))
         before = run.gv.copy()
         for gate, value in context.edges_at(t0):
             before[gate] = 1 - value
