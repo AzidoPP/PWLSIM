@@ -1,7 +1,9 @@
 """An instant of a run (C++ instant.cpp, the same functions): a time at which gates, registers or source generators change, or
 guards cross, and the configuration, the comparators, the logic network and the constraints have to agree again.  A state
-event, a scheduled instant and the start of a run (start_instant) state what changes (Instant); resolve_instant treats them alike: the network, the comparators and the logic network answer in this order, with the sensed gates (settle_sensed_gates), the triggers that wait for their function to come back (release_turned, suppress_fired),
-the sensitivity (change_sensitivity) and the constraints (project_state)."""
+event, a scheduled instant and the start of a run (start_instant) state what changes (Instant); resolve_instant treats
+them alike: the network, the comparators and the logic network answer in this order, with the sensed gates
+(settle_sensed_gates), the triggers that wait for their function to come back (release_turned, suppress_fired), the
+sensitivity (change_sensitivity) and the constraints (project_state)."""
 import collections
 import math
 
@@ -82,8 +84,8 @@ class Instant:
     Changes: key, the configuration the crossed guards lead to; crossing, (the located event, its guards that crossed) or
     None; steps, the gate writes, one step per time gradient (write_steps); clocked, the sampled blocks that write their
     registers here, each with the configuration it reads the state in [(block, configuration)], beside those that the changed
-    gates clock.  gradient: the time gradient of the instant, for the writes and the delayed actions it starts (None: not known,
-    or no sensitivity).  pair: the unrounded state (None: binary64 stepping)."""
+    gates clock.  gradient: the time gradient of the instant, for the writes and the delayed actions it starts (None: not
+    known, or no sensitivity).  pair: the unrounded state (None: binary64 stepping)."""
     __slots__ = ('a', 'gv', 'armed', 'gradient', 'z_left', 'key', 'crossing', 'steps', 'clocked', 'pair',
                  'start')
 
@@ -317,8 +319,8 @@ def still_armed(before, armed, reading, below):
 
 def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
     """The configuration after the changes of an instant at a fixed storage state, that of the run, with the directed jumps of
-    sensed outputs.  gv, schedule: the gates after the edges, the actions and the crossed triggers, and the actions ahead, which
-    the triggers and the logic network write (those of the run, or of a trial).
+    sensed outputs.  gv, schedule: the gates after the edges, the actions and the crossed triggers, and the actions ahead,
+    which the triggers and the logic network write (those of the run, or of a trial).
 
     Where the state itself jumps (instant.z_left) the left values are the guards of the configuration left at z_left, and the
     jump is judged even when the configuration does not change (a guard on a stepping source crosses zero without any switch).
@@ -337,8 +339,8 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
     they act on a change before a trigger takes it back.
     decision: how the configurations of the instant are decided, all of them at its one state.
     Returns the key, the event ids of the triggers that fired, the arming of the guards of the configuration of the key (None
-    where that of the instant was and nothing changed) and the sampled blocks that the comparators and the logic network clocked,
-    each with the configuration that stood when they did: a block reads the left limit of its clock edge."""
+    where that of the instant was and nothing changed) and the sampled blocks that the comparators and the logic network
+    clocked, each with the configuration that stood when they did: a block reads the left limit of its clock edge."""
     context, triggers, read, z, t = run.context, run.context.triggers, run.read, run.z, run.t
     before, armed, z_left, delay_gradient = instant.a, instant.armed, instant.z_left, instant.gradient
     fired, clocked = [], []
@@ -576,8 +578,8 @@ def crossing_groups(run, instant, an):
 
 
 def change_sensitivity(run, instant, an, allowance):
-    """the sensitivity across the change to configuration an at a fixed state: the saltation at the one time of the crossings and
-    the gate writes, or the composition of their orders where they have several"""
+    """the sensitivity across the change to configuration an at a fixed state: the saltation at the one time of the crossings
+    and the gate writes, or the composition of their orders where they have several"""
     a, steps = instant.a, instant.steps
     if instant.crossing is not None:
         if not steps and field_continuous(a.M, an.M, run.z):
@@ -746,10 +748,10 @@ def decision_at(run, instant, allowance, jump):
     A state event: on the unrounded state, or else with the Lie fields of its stiff candidates on the pair state of the
     crossing (its binary64 value is this state to its rounding).
 
-    A scheduled instant: where the state was not moved since the end of the interval, the current of a conducting pair of finite
-    resistance, read from the state through its conductance, is decided on the unrounded state.  A blocking pair's voltage left
-    its threshold at a crossing located in binary64 time, an ideal pair's is held there by a constraint projected in binary64:
-    both keep the banded verdicts of the binary64 state"""
+    A scheduled instant: where the state was not moved since the end of the interval, the current of a conducting pair of
+    finite resistance, read from the state through its conductance, is decided on the unrounded state.  A blocking pair's
+    voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a constraint projected
+    in binary64: both keep the banded verdicts of the binary64 state"""
     if instant.start:
         return Decision(True, True, allowance=allowance)
     a, net, pair = instant.a, run.context.net, unrounded(instant.pair, run.z)
@@ -990,9 +992,9 @@ def left_sources(run):
 
 
 def network_before(run, gates):
-    """the key at the left limit of the start of a run whose switches stood at these gates, resolved at the given state with the
-    sources at their left limits; None where the state has no network there (a current that only the edges at the start give a
-    path)"""
+    """the key at the left limit of the start of a run whose switches stood at these gates, resolved at the given state with
+    the sources at their left limits; None where the state has no network there (a current that only the edges at the start
+    give a path)"""
     context, left = run.context, left_sources(run)
     z = run.z if left is None else left
     try:
@@ -1007,11 +1009,11 @@ def start_instant(run, key0):
     which the gates of the run take.
 
     Left limit: the given state, with the generator states at their left limits where t0 is a source knot.  A gate stood where
-    its switch stands in key0, whatever the schedule says (a trigger may have switched it before): one that the given gates hold
-    at the other level changes at t0, with or without a scheduled edge.  A gate that drives no switch (a clock, a logic input)
-    stood at the other level where it has an edge.  The bits of the discrete layer stand as given, the comparators where their
-    inputs are at this limit (correct_comparators); where these bits move a switch away from key0 its diodes and modes are
-    resolved for them.  The arming is that of a point."""
+    its switch stands in key0, whatever the schedule says (a trigger may have switched it before): one that the given gates
+    hold at the other level changes at t0, with or without a scheduled edge.  A gate that drives no switch (a clock, a logic
+    input) stood at the other level where it has an edge.  The bits of the discrete layer stand as given, the comparators where
+    their inputs are at this limit (correct_comparators); where these bits move a switch away from key0 its diodes and modes
+    are resolved for them.  The arming is that of a point."""
     context, disc, gv = run.context, run.context.timing.discrete, run.gv
     z_left, before, clocked = left_sources(run), context.gates_before(run.t, gv), []
     z = run.z if z_left is None else z_left
@@ -1041,20 +1043,20 @@ def start_instant(run, key0):
 
 def consistent_start(run, exact, entered=None, allowance=NO_TRANSITION):
     """The initial value of a run.  The configuration at the start state is the instantaneous solver's decision, jumps
-    included: the solver enters a configuration whose loop / cut-set constraints the start state violates only where the ideal pairs carry their impulses
-    forward.  Such a start state is only an initial value (warm start, Newton iterate), never a state reached during a run,
-    where a jump beyond the allowance is not admissible.  This projects the state onto the constraints of the chosen
-    configuration (impulsive charge / flux redistribution) and re-solves at the projected state until the configuration is
-    stable.  A jump into a configuration the solver entered by changing pair modes is reported in start_jumps (the pairs,
-    resistive energy |C'x + c'u|^2 / 2), a jump of the ordinary start projection (no pair changed) in start_projections (the
-    constraint); both in start_energy with the diode threshold loss V_F dQ: (element(s), resistive J, diode threshold J,
-    total J) (transient: info['start_jumps'] and a warning).
+    included: the solver enters a configuration whose loop / cut-set constraints the start state violates only where the ideal
+    pairs carry their impulses forward.  Such a start state is only an initial value (warm start, Newton iterate), never a
+    state reached during a run, where a jump beyond the allowance is not admissible.  This projects the state onto the
+    constraints of the chosen configuration (impulsive charge / flux redistribution) and re-solves at the projected state until
+    the configuration is stable.  A jump into a configuration the solver entered by changing pair modes is reported in
+    start_jumps (the pairs, resistive energy |C'x + c'u|^2 / 2), a jump of the ordinary start projection (no pair changed) in
+    start_projections (the constraint); both in start_energy with the diode threshold loss V_F dQ: (element(s), resistive J,
+    diode threshold J, total J) (transient: info['start_jumps'] and a warning).
     exact: the start state carries no event-location error (a time instant, not a section crossing located by the event
     search): the pairs are decided with the arithmetic bound (resolution 'exact', lcp module docstring) -- a crossing
     ahead of the start, however close, is a later instant located by its event function, not part of the start.
-    entered: the key a run that continues entered the start with (default that of the run), allowance: that of the transition out
-    of it.  The run counts its increments from the state projected (x_start, in the configuration key_start), those of the registers
-    from the values given: their writes at the start are increments."""
+    entered: the key a run that continues entered the start with (default that of the run), allowance: that of the transition
+    out of it.  The run counts its increments from the state projected (x_start, in the configuration key_start), those of the
+    registers from the values given: their writes at the start are increments."""
     context, disc, given = run.context, run.context.timing.discrete, run.z_start
     entered, decision = entered or run.key, Decision(jump=True, exact=exact, allowance=allowance)
     run.key = run.resolve(run.key, decision)

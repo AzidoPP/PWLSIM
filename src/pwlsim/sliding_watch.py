@@ -239,7 +239,8 @@ def resume_sliding(run, held):
             return None
         step = dict(now, key_before=key, key_after=key_new, gv_before=gv, gv=gv_new, ids=[fid], since=since)
         step['flip'] = SlidingWatch._flip(step)
-        if disc is not None and disc.clocked(gv, gv_new) or len(trial.pending) != len(run.schedule.pending) or not any(step['flip']):
+        if (disc is not None and disc.clocked(gv, gv_new) or len(trial.pending) != len(run.schedule.pending)
+                or not any(step['flip'])):
             return None
         cand.append((gkey, step, step))
     return _sliding_segment(run, now, cand)[0]

@@ -433,7 +433,8 @@ class Run:
 
     def write_registers(self, clocked, vectors, pair):
         """the register writes of the sampled blocks clocked, each with the configuration it reads the state in, all of them
-        before any write; returns the vectors mapped as the state is and the unrounded state pair (None: none) with the writes"""
+        before any write; returns the vectors mapped as the state is and the unrounded state pair (None: none) with the
+        writes"""
         disc = self.context.timing.discrete
         self.z, self.Jz, vectors = disc.write(clocked, self.z, self.Jz, vectors, self.register_rounding)
         self.written(disc.reg_index)

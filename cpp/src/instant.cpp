@@ -105,7 +105,8 @@ ConfigKey Run::resolve(const ConfigKey& k, const Decision& decision) const {
     }
 }
 
-void append_column(Matrix& J, const std::vector<double>& column) {
+// a matrix with one more column
+static void append_column(Matrix& J, const std::vector<double>& column) {
     Matrix Je(J.rows, J.cols + 1, 0.0);
     for (int32_t i = 0; i < J.rows; ++i) {
         std::memcpy(Je.row(i), J.row(i), static_cast<size_t>(J.cols) * sizeof(double));
@@ -137,7 +138,9 @@ static void close_saltation(Run& run, const Alg& a, const std::vector<double>& g
 // The triggers that fired
 // ============================================================================
 
-void suppress_fired(std::unordered_set<EventId, EventIdHash>& suppress, const std::vector<EventId>& fired,
+// the triggers that fired at an instant wait for their function to come back to zero, all but those that the instant left
+// armed again (armed: the arming of the guards of the configuration a it ends in; python: suppress_fired)
+static void suppress_fired(std::unordered_set<EventId, EventIdHash>& suppress, const std::vector<EventId>& fired,
                     const std::vector<uint8_t>& armed, const Alg& a) {
     for (const EventId& f : fired) {
         const auto row = a.ev_row.find(f);
@@ -327,7 +330,28 @@ static std::vector<uint8_t> still_armed(const Alg& before, const std::vector<uin
     return out;
 }
 
-Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_t>& gv, Schedule& schedule, const DiscreteNet* disc,
+// what the sensed gates settled on: the configuration, the triggers that fired, the arming of its guards (empty where that of
+// the instant was and nothing changed), and the sampled blocks that the comparators and the logic network clocked, each with
+// the configuration that stood when they did: a block reads the left limit of its clock edge
+struct Settled {
+    ConfigKey key;
+    std::vector<EventId> fired;
+    std::vector<uint8_t> armed;
+    ClockedBlocks clocked;
+};
+
+// the configuration after the changes of an instant at a fixed storage state, that of the run, with the directed jumps of
+// sensed outputs (python: instant.settle_sensed_gates).  gv, schedule: the gates after the edges, the actions and the crossed
+// triggers, and the actions ahead, which the triggers and the logic network write, those of the run or of a trial.  Where the
+// state itself jumps the left values are the guards at instant.z_left and the jump is judged also when the configuration does
+// not change. disc: the discrete layer (null: none, or a trial without it).  The combinational nodes without delay are part of
+// the bits they read.  A switch is answered by the network, at once: it has no delay of its own; then the comparators read the
+// network, and only where no switch and no comparator is left to be answered do the nodes with a state or a delay act, on all
+// the changes since they acted last: a flip-flop clocked by an edge sees the reset that a comparator gives after that edge,
+// whether a source, a register or a switch moved its input.  Where the network has no configuration before they act nothing
+// stands between: they act with the switches.  A pulse has two edges, however short: they act on a change before a trigger
+// takes it back. decision: how the configurations of the instant are decided, all of them at its one state
+static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_t>& gv, Schedule& schedule, const DiscreteNet* disc,
                             Decision decision) {
     const RunContext& context = run.context;
     const std::vector<TriggerDef>& triggers = context.triggers;
@@ -366,8 +390,8 @@ Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_
         if (waits() && gv[gate] != value && value == acted[gate]) act(key0);
         gv[gate] = value;
     };
-    // the configuration after the next answer to the bits (stands: the network stands in `from` already; decided: at the state of the
-    // instant)
+    // the configuration after the next answer to the bits (stands: the network stands in `from` already; decided: at the state
+    // of the instant)
     auto answered = [&](const ConfigKey& from, bool stands, bool decided = true) {
         if (disc) {
             disc->combine(gv);
@@ -624,8 +648,8 @@ bool moves_time(const std::vector<double>* gradient) {
     return gradient && std::any_of(gradient->begin(), gradient->end(), [](double g) { return g != 0.0; });
 }
 
-// the time gradient of an instant whose writes have the steps `steps`: that of the only step, that of a fixed time without any,
-// none where there are several or it is not known
+// the time gradient of an instant whose writes have the steps `steps`: that of the only step, that of a fixed time without
+// any, none where there are several or it is not known
 std::optional<std::vector<double>> instant_gradient(const Run& run, const std::vector<TransitionStep>& steps) {
     if (!run.jac || steps.size() > 1 || (!steps.empty() && !steps[0].has_grad)) return std::nullopt;
     return steps.empty() ? run.fixed : steps[0].grad;
@@ -697,8 +721,8 @@ static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& st
     return to;
 }
 
-// the sensitivity of simultaneous changes at one instant (state fixed), out of its left limit to the key target: every order of
-// the steps, given in the realized order, is composed over the subsets of steps (python: instant.compose_simultaneous)
+// the sensitivity of simultaneous changes at one instant (state fixed), out of its left limit to the key target: every order
+// of the steps, given in the realized order, is composed over the subsets of steps (python: instant.compose_simultaneous)
 static std::pair<Matrix, Composition> compose_simultaneous(Run& run, const Instant& instant,
                                                            const std::vector<TransitionStep>& steps, const ConfigKey& target,
                                                            const Allowance& allowance) {
@@ -842,8 +866,8 @@ static std::vector<TransitionStep> crossing_groups(Run& run, const Instant& inst
     return join_equal_times(std::move(groups), flow, run.flow(an), scale);
 }
 
-// the sensitivity across the change to configuration an at a fixed state: the saltation at the one time of the crossings and the
-// gate writes, or the composition of their orders where they have several (python: instant.change_sensitivity)
+// the sensitivity across the change to configuration an at a fixed state: the saltation at the one time of the crossings and
+// the gate writes, or the composition of their orders where they have several (python: instant.change_sensitivity)
 static void change_sensitivity(Run& run, const Instant& instant, const Alg& an, const Allowance& allowance) {
     const Alg& a = *instant.a;
     std::vector<TransitionStep> steps;
@@ -892,11 +916,11 @@ void set_generators(Run& run, const std::vector<double>& z, std::initializer_lis
 // ============================================================================
 
 // how the configurations of the instant are decided (jump: the state jumps with its inputs) (python: instant.decision_at).
-// A state event: on the unrounded state, or else with the Lie fields of its stiff candidates on the pair state of the crossing.
-// A scheduled instant: where the state was not moved since the end of the interval, the current of a conducting pair of finite
-// resistance, read from the state through its conductance, is decided on the unrounded state.  A blocking pair's voltage left its
-// threshold at a crossing located in binary64 time, an ideal pair's is held there by a constraint projected in binary64: both keep
-// the banded verdicts of the binary64 state
+// A state event: on the unrounded state, or else with the Lie fields of its stiff candidates on the pair state of the
+// crossing. A scheduled instant: where the state was not moved since the end of the interval, the current of a conducting pair
+// of finite resistance, read from the state through its conductance, is decided on the unrounded state.  A blocking pair's
+// voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a constraint projected
+// in binary64: both keep the banded verdicts of the binary64 state
 static Decision decision_at(const Run& run, const Instant& instant, const Allowance& allowance, bool jump) {
     const CompiledNet& net = run.context.net;
     const Alg& a = *instant.a;
@@ -921,9 +945,9 @@ static Decision decision_at(const Run& run, const Instant& instant, const Allowa
 }
 
 // the inputs of the network jump: the generators have done so, the sampled blocks write their registers, all of them after the
-// generators and reading the state before any write; then the constraints of the configuration left, whose inputs they are, are
-// projected.  Where the time of the instant moves, the rate of the state before the jump, carried through the writes (R f-),
-// becomes a column of the sensitivity: it passes the projections, and the new rate f+ closes the reset-map saltation
+// generators and reading the state before any write; then the constraints of the configuration left, whose inputs they are,
+// are projected.  Where the time of the instant moves, the rate of the state before the jump, carried through the writes (R
+// f-), becomes a column of the sensitivity: it passes the projections, and the new rate f+ closes the reset-map saltation
 // (R f- - f+) g (python: instant.take_inputs)
 static void take_inputs(Run& run, Instant& instant) {
     const Alg& a = *instant.a;
@@ -1103,8 +1127,8 @@ bool instant_jumps(const Run& run, double t) {
 // The start of a run
 // ============================================================================
 
-// the state with the generators at their left limits at the start of the run where they differ (t0 is a source knot that the run
-// before left to this one), else none (python: instant.left_sources)
+// the state with the generators at their left limits at the start of the run where they differ (t0 is a source knot that the
+// run before left to this one), else none (python: instant.left_sources)
 static std::optional<std::vector<double>> left_sources(const Run& run) {
     const GateTiming& timing = run.context.timing;
     if (!timing.sources || !timing.sources->any_active()) return std::nullopt;

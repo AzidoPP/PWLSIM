@@ -171,8 +171,8 @@ struct Run {
     void written(const SourceGenerator& g) {
         for (int32_t i = 0; i < g.dim; ++i) written(g.offset + i);
     }
-    // the register writes of the sampled blocks clocked, all of them before any write; the vectors are mapped as the state is, the
-    // unrounded state pair (null or empty: none) takes the writes
+    // the register writes of the sampled blocks clocked, all of them before any write; the vectors are mapped as the state is,
+    // the unrounded state pair (null or empty: none) takes the writes
     void write_registers(const ClockedBlocks& clocked, std::vector<std::vector<double>>& vectors, PairState* pair) {
         discrete()->write(clocked, z, sensitivity(), vectors, &register_rounding);
         for (int32_t q : discrete()->reg_index) {

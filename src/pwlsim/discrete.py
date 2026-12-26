@@ -29,15 +29,15 @@ periodic orbit closes on the left limits.
 
 One instant.  The changes of an instant act together: source events (generator states at their right limits), clock and
 schedule edges, delayed actions due, triggers that cross there, and the register writes of the blocks these clock, themselves
-or through combinational nodes without delay (read from z after the source events, before any write).  They are answered in one order, whatever they are.  The network answers
-at once, with the combinational nodes without delay, which are part of the bits they read; every armed guard is judged from
-the left limit of the instant to its right limit (a comparator flips only when its input crossed its threshold across the
-instant's net change; a guard that reaches zero exactly at such an instant is judged with it, not as a crossing before
-it).  Then the nodes with a state or a delay act on all bit changes at once: the limit of a small delay of these nodes, in which
-a clocked flip-flop sees the reset that a comparator gives after the edge, as it sees one that a combinational node gives.
-Where no network exists before they act (a switch of a pair that changes over), they act with the edges.  What
-the logic network then causes is a later round of the same instant: writes of blocks clocked by logic outputs, the
-comparators judged across each such write, the logic again (a trip comparator that clears its own pulse within one
+or through combinational nodes without delay (read from z after the source events, before any write).  They are answered in one
+order, whatever they are.  The network answers at once, with the combinational nodes without delay, which are part of the bits
+they read; every armed guard is judged from the left limit of the instant to its right limit (a comparator flips only when its
+input crossed its threshold across the instant's net change; a guard that reaches zero exactly at such an instant is judged
+with it, not as a crossing before it).  Then the nodes with a state or a delay act on all bit changes at once: the limit of a
+small delay of these nodes, in which a clocked flip-flop sees the reset that a comparator gives after the edge, as it sees one
+that a combinational node gives.  Where no network exists before they act (a switch of a pair that changes over), they act with
+the edges.  What the logic network then causes is a later round of the same instant: writes of blocks clocked by logic outputs,
+the comparators judged across each such write, the logic again (a trip comparator that clears its own pulse within one
 instant is such a causal round).  PLECS applies sample hits and source steps of one major step before its
 comparators in the same way.
 
@@ -618,8 +618,9 @@ class DiscreteNet(object):
     def settle(self, t, prev, gv, schedule, grad):
         """evaluate the logic network at an instant where bits changed from prev (left limit) to gv (written
         in place): zero-delay outputs are written, delayed ones are added to the schedule (schedule.Schedule; grad: their
-        time gradient), inertial ones cancel a reverted change.  An input that reverts within the same instant (a change and its reversal at one time, from the rounds of
-        an instant: source step, gate edges, register writes) restores the action an inertial node cancelled."""
+        time gradient), inertial ones cancel a reverted change.  An input that reverts within the same instant (a change and
+        its reversal at one time, from the rounds of an instant: source step, gate edges, register writes) restores the action
+        an inertial node cancelled."""
         for nd in self.nodes:
             op = nd.op
             if op < 20:

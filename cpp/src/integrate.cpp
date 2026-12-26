@@ -1432,11 +1432,11 @@ private:
 };
 
 // a start before which nothing stands: no guard is judged across it and no event is recorded.  The bits of its left limit are
-// computed (fresh: all of them, left_limit_bits; else those given stand, but for a comparator that its input contradicts, and at a
-// section, a located crossing, as they are), the logic network acts on the edges at t0, the initial value takes its configuration
-// (consistent_start).  Then the blocks the edges clock write: x0 holds the registers at t0-, and they read the network before the
-// edges, as inside a run, where x0 has one (network_before).  At a fresh start the comparators take the levels of their inputs after
-// that (python: integrate.fresh_start)
+// computed (fresh: all of them, left_limit_bits; else those given stand, but for a comparator that its input contradicts, and
+// at a section, a located crossing, as they are), the logic network acts on the edges at t0, the initial value takes its
+// configuration (consistent_start).  Then the blocks the edges clock write: x0 holds the registers at t0-, and they read the
+// network before the edges, as inside a run, where x0 has one (network_before).  At a fresh start the comparators take the
+// levels of their inputs after that (python: integrate.fresh_start)
 void fresh_start(Run& run, bool fresh) {
     const DiscreteNet* disc = run.discrete();
     ClockedBlocks clocked;
@@ -1469,17 +1469,19 @@ void fresh_start(Run& run, bool fresh) {
 }
 
 // from the arguments of run_core to the state and configuration the first interval starts from.  A run that continues from the
-// configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved (network_before; only
-// where something reads that: a trigger, the discrete layer, the record), starts at an instant like every other (start_instant).
-// Else nothing stands before t0 (fresh_start) (python: integrate.start_run)
+// configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved (network_before;
+// only where something reads that: a trigger, the discrete layer, the record), starts at an instant like every other
+// (start_instant). Else nothing stands before t0 (fresh_start) (python: integrate.start_run)
 void start_run(Run& run, const RunRequest& request) {
     const RunContext& context = run.context;
     context.scales.init_for_run(context.net, context.opts, run.z.data());
     if (request.suppress0) run.suppress.insert(request.suppress0->begin(), request.suppress0->end());
     if (request.key0 && !request.gv0 && run.discrete() && run.section < 0) left_limit_bits(run);
     std::optional<ConfigKey> before;
-    if (run.section < 0 && request.key0) before = *request.key0;
-    else if (run.section < 0 && request.gv0 && (!context.triggers.empty() || run.discrete() || run.rec)) before = network_before(run, context.timing.gates_before(run.t, run.gv));
+    if (run.section < 0 && request.key0)
+        before = *request.key0;
+    else if (run.section < 0 && request.gv0 && (!context.triggers.empty() || run.discrete() || run.rec))
+        before = network_before(run, context.timing.gates_before(run.t, run.gv));
     auto states_above = [&](const Alg& a, const double* z) {
         const auto above = standing_above(a, z, context.viq());
         run.suppress.insert(above.begin(), above.end());
@@ -1652,8 +1654,8 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
 }
 
 // one interval: from the present state in its configuration a to the next stop of the schedule or the first state event, end
-// (hit: an event that is judged here, not at the instant or the start after it); false where the search found a contact that is
-// no crossing: the run goes on from it (python: integrate.run_interval)
+// (hit: an event that is judged here, not at the instant or the start after it); false where the search found a contact that
+// is no crossing: the run goes on from it (python: integrate.run_interval)
 bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) {
     const RunContext& context = run.context;
     const double t_stop = run.schedule.next_stop(run.t);
@@ -1838,10 +1840,10 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
     return true;
 }
 
-// the interval in configuration a ended at a scheduled instant: its source events (generator states re-anchored from the closed
-// form), clock and schedule edges and delayed actions act together (resolve_instant).  A pure re-anchor of a periodic law changes
-// nothing else: the flow goes on.  Source events and edges have a fixed time, a delayed action carries its time gradient
-// (python: integrate.scheduled_instant)
+// the interval in configuration a ended at a scheduled instant: its source events (generator states re-anchored from the
+// closed form), clock and schedule edges and delayed actions act together (resolve_instant).  A pure re-anchor of a periodic
+// law changes nothing else: the flow goes on.  Source events and edges have a fixed time, a delayed action carries its time
+// gradient (python: integrate.scheduled_instant)
 void scheduled_instant(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& end) {
     Instant instant{.a = a, .armed = std::move(end.armed), .pair = &end.pair};
     if (run.schedule.source_due(run.t)) {
