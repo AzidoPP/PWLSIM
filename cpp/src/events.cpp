@@ -133,23 +133,26 @@ void constraint_bands(const CompiledNet& net, const Alg& alg, const double* viq,
 ConfigKey resolve_configuration(
     const CompiledNet& net, ConfigurationCache& cache,
     const ResolutionPolicy& policy, double time_tol, const double* viq,
-    const double* z, const ConfigKey& start_key) {
+    const double* z, const ConfigKey& start_key, const Decision& decision) {
     // one complementarity solver for the configuration at an instant (lcp.cpp; python: lcp.solve_instant)
     InstantProblem p;
-    p.precise_z = policy.precise_z;
-    p.root_diodes = policy.root_diodes;
-    p.contact_key = policy.contact_key;
-    p.banded_pairs = policy.banded_pairs;
-    p.field_z = policy.field_z;
-    p.precise_crossing = policy.precise_crossing;
+    p.precise_z = decision.precise_z;
+    p.root_diodes = decision.root_diodes;
+    p.contact_key = decision.contact_key;
+    p.banded_pairs = decision.banded_pairs;
+    p.field_z = decision.field_z;
+    p.precise_crossing = decision.precise_crossing;
     p.net = &net;
     p.cache = &cache;
     p.viq = viq;
     p.time_tol = time_tol;
-    p.allow_jump = policy.allow_jump;
-    p.exact = policy.exact;
+    p.allow_jump = decision.jump;
+    p.exact = decision.exact;
     p.active = policy.active;
-    if (policy.jump_ok) p.jump_ok = &policy.jump_ok;
+    const std::function<bool(const Alg&, const double*)> jump_ok = [&](const Alg& a, const double* at) {
+        return policy.jump_ok(a, at, decision.allowance);
+    };
+    p.jump_ok = &jump_ok;
     InstantStats local;
     p.stats = policy.lcp_stats ? policy.lcp_stats : &local;
     return solve_instant(p, z, start_key);

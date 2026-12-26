@@ -27,22 +27,43 @@ SIMULTANEOUS_STEP_LIMIT = 10     # steps of one simultaneous transition composed
 OBSERVED_STEPS = 64              # base steps of an interval without guards that StateScales observes one by one
 
 
-class IntervalState:
-    """Crossing bracket, arming result and tolerance cap of the current interval.  armed_in: the arming of the
-    guards carried into the next interval from the instant it starts at (the previous interval's end arming through
-    the instant's jumps; None: no history, the arming of a point)."""
-    armed_at_end: object
-    armed_in = None
-    same_flow = False
-    continued = False      # the interval continues the previous one in the same configuration without an instant
-    bracket = None
-    left_rounding = 0.0         # cons_rounding of the configuration a transition leaves (jump_allowance)
-    event_cap = None
-    precise_start = None
-    precise_end = None
+class Carry:
+    """What an interval is handed where it starts (C++ Carry).
 
-    def __init__(self, resolution):
-        self.resolution = resolution
+    armed: the arming of the guards of its configuration, left by the interval or the instant before it; None: no history,
+    the arming of a point.  since: what lies between that arming and the start: INSTANT, changes of an instant (a trigger
+    stays armed while it is below zero or rising); SAME_FLOW, an instant that only re-anchored the source generators (the
+    diode guards stay armed on the same terms); CONTINUED, nothing: the flow goes on (every guard stays armed).
+    pair: the end of the interval before it as an unrounded pair state (None: binary64 stepping)."""
+    INSTANT, SAME_FLOW, CONTINUED = range(3)
+    __slots__ = ('armed', 'since', 'pair')
+
+    def __init__(self, armed=None, since=INSTANT, pair=None):
+        self.armed, self.since, self.pair = armed, since, pair
+
+
+def unrounded(pair, z):
+    """the pair state whose binary64 value is z: pair, or None where the state was moved since (or there is none)"""
+    return pair if pair is not None and np.array_equal(pair[0], z) else None
+
+
+# the end of an interval: its time and state, the sensitivity, the state event found there or None, the increment of the state
+# from the exact increments of the sub-steps (precise also for slow states), the arming of the guards (None: there are none)
+# and the unrounded pair state (None: binary64 stepping)
+IntervalResult = collections.namedtuple('IntervalResult', 't z Jz event dz armed pair')
+
+
+class Allowance:
+    """What a transition out of configuration a adds to the jump allowance of the configurations it may enter
+    (jump_allowance): the relative rounding of the constraint rows of a, and the change of the state across the bracket
+    (left, right) of a located event."""
+    __slots__ = ('rounding', 'bracket')
+
+    def __init__(self, a=None, bracket=None):
+        self.rounding, self.bracket = 0.0 if a is None else a.cons_rounding, bracket
+
+
+NO_TRANSITION = Allowance()
 
 
 class RunState:
@@ -215,15 +236,16 @@ def refused_constraints(a, v, allowed, scale, loop_tolerance):
     return refused
 
 
-def project_state(n, run_state, jump_allowance, loop_tolerance, describe_key, a, z, Jz, strict, t=None):
+def project_state(n, run_state, jump_allowance, loop_tolerance, describe_key, a, z, Jz, strict, t=None,
+                  allowance=NO_TRANSITION):
     """enforce the algebraic constraints of configuration a (cut-sets / loops reduced by
-    _reduce) on z (and on the sensitivity Jz).  strict: a violation beyond rounding means
-    that the configuration change would need a state jump -> SingularConfigError."""
+    _reduce) on z (and on the sensitivity Jz).  strict: a violation beyond rounding (and the allowance of the transition)
+    means that the configuration change would need a state jump -> SingularConfigError."""
     if a.cons_x is None:
         return z, Jz
     v, _ = constraint_residual(a, z)
     if strict:
-        allow, sc = jump_allowance(a, z[:n], z[n:])
+        allow, sc = jump_allowance(a, z[:n], z[n:], allowance)
         if refused_constraints(a, v, allow, sc, loop_tolerance).any():
             i = int(np.argmax(np.abs(v) / allow))
             raise SingularConfigError(
@@ -247,13 +269,13 @@ def project_state(n, run_state, jump_allowance, loop_tolerance, describe_key, a,
     return z, Jz
 
 
-def strict_jump_ok(n, jump_allowance, loop_tolerance, a, z):
+def strict_jump_ok(n, jump_allowance, loop_tolerance, a, z, allowance):
     """whether the constraints of configuration a can be enforced at z by the strict projection of a configuration
     change (project_state with strict=True) without raising.  The instantaneous solver uses it to tell a
     configuration that needs a state jump (not admissible during a run) from one whose constraints hold to rounding."""
     if a.cons_x is None:
         return True
-    allow, sc = jump_allowance(a, z[:n], z[n:])
+    allow, sc = jump_allowance(a, z[:n], z[n:], allowance)
     return not refused_constraints(a, constraint_residual(a, z)[0], allow, sc, loop_tolerance).any()
 
 
@@ -274,28 +296,29 @@ def apply_saltation(Jz, before, after, gradient):
     return Jz + np.outer(before - after, gradient)
 
 
-def jump_allowance(n, maximum, viq, bracket, energy_scales, kind_scales, constraint_rows, x, u, rounding=0.0):
+def jump_allowance(n, maximum, viq, energy_scales, kind_scales, a, x, u, allowance):
     """allowed violation of the constraints of configuration a without a state jump, and their
     scale.  The constraint rows are energy-normalized (|v|^2 / 2 = energy of the jump); scale:
     running maxima of the involved states over the run plus the sources, with an absolute floor
     at _FLOOR of the circuit voltage / current / charge scale (states near zero), the change
     of the constraint function across the bracket of the event that caused the configuration
     change (event-location tolerance, e.g. a CQ breakpoint swept within ps by a hard turn-on), and
-    the rounding of the constraint rows (rounding: the relative rounding of this configuration's rows plus that of the
+    the rounding of the constraint rows (the relative rounding of this configuration's rows plus that of the
     rows of the configuration a transition leaves, config cons_rounding): the state arrives on the manifold of the
     rows it was propagated with, so a loop or cut-set both configurations hold shows the difference of their two
     roundings, up to the sum times the scale (a stiff configuration's null basis is computed to its dimension times eps
     times its condition: 2e-6 of the scale on a rectifier with 1e7 ohm off-diodes on coupled windings)"""
-    Cx, Cu = constraint_rows
+    Cx, Cu = a.cons_x, a.cons_u
     xm = np.maximum(np.abs(x), maximum) if maximum is not None else np.abs(x)
     xm = np.maximum(xm, energy_scales())
     sc = np.abs(Cx) @ xm + np.abs(Cu) @ np.abs(u)
     allow = 1e-8 * sc + 1e-300
     if viq is not None:
         allow = allow + CIRCUIT_SCALE_FLOOR * (np.abs(Cx) @ kind_scales())
-    br = bracket
-    if br is not None:
-        allow = allow + 2.0 * np.abs(Cx @ (br[1][:n] - br[0][:n]))
+    if allowance.bracket is not None:
+        lo, hi = allowance.bracket
+        allow = allow + 2.0 * np.abs(Cx @ (hi[:n] - lo[:n]))
+    rounding = a.cons_rounding + allowance.rounding
     if rounding:
         allow = allow + rounding * sc
     return allow, sc
@@ -363,25 +386,30 @@ def update_scales(n, scales, weights, min_inductance, max_capacitance, z):
 
 
 def consistent_start(n, nsw, nd, diodes, run_state, stats, lookup, try_lookup, resolve, violations,
-        project, allow_jump, jump_loss, update, z, key, Jz):
-    """the configuration at the start state is the instantaneous solver's decision, jumps included (the caller
-    sets the resolution policy to allow them): the solver enters a configuration whose loop / cut-set constraints the
-    start state violates only where the ideal pairs carry their impulses forward.  This projects the state onto the
+        project, allow_jump, jump_loss, update, z, key, Jz, exact):
+    """the configuration at the start state is the instantaneous solver's decision, jumps included: the solver enters a
+    configuration whose loop / cut-set constraints the
+    start state violates only where the ideal pairs carry their impulses forward.  Such a start state is only an initial
+    value (warm start, Newton iterate), never a state reached during a run, where a jump beyond the allowance is not
+    admissible.  This projects the state onto the
     constraints of the chosen configuration (impulsive charge / flux redistribution) and re-solves at the projected
     state until the configuration is stable.  A jump into a configuration the solver entered by changing pair modes is
     reported in start_jumps (the pairs, resistive energy |C'x + c'u|^2 / 2), a jump of the ordinary start projection
     (no pair changed) in start_projections (the constraint); both in start_energy with the diode threshold loss
-    V_F dQ (transient: info['start_jumps'] and a warning)."""
+    V_F dQ (transient: info['start_jumps'] and a warning).
+    exact: the start state carries no event-location error (a time instant, not a section crossing located by the event
+    search): the pairs are decided with the arithmetic bound (resolution 'exact', lcp module docstring) -- a crossing
+    ahead of the start, however close, is a later instant located by its event function, not part of the start."""
     run_state.start_jumps = []
     run_state.start_projections = []           # jumps of the ordinary start projection
     run_state.start_energy = []         # (element(s), resistive J, diode threshold J, total J)
     key_in = tuple(key)
-    key = resolve(z, key)
+    key = resolve(z, key, jump=True, exact=exact)
     a0 = lookup(key)
     if a0.cons_x is not None:
         x_b = z[:n].copy()
         v0 = constraint_residual(a0, z)[0]
-        allow0, _ = allow_jump(a0, z[:n], z[n:])
+        allow0, _ = allow_jump(a0, z[:n], z[n:], NO_TRANSITION)
         big = np.abs(v0) > allow0
         lbl = None
         if big.any():
@@ -394,7 +422,7 @@ def consistent_start(n, nsw, nd, diodes, run_state, stats, lookup, try_lookup, r
             vv = constraint_residual(a0, z)[0]
             e_res += 0.5 * float(vv @ vv)
             z, Jz = project(a0, z, Jz, False)
-            k2 = resolve(z, key)
+            k2 = resolve(z, key, jump=True, exact=exact)
             if k2 == key:
                 break
             key = k2
@@ -608,24 +636,16 @@ def choose_stride(tiers, h0, levels, z, tolerance, span):
     return out
 
 
-def propagate_interval(n, options, scales, interval_state, stats, ops,
-        a, d, t_a, z_a, t_b, Jz, rec, suppress=None, base=None):
-    """propagate configuration 'a' from (t_a, z_a) to t_b or to the first state event.
-    Returns (t_end, z_end, Jz, event or None, dz) with dz = z_end - z_a accumulated from the
-    exact increments of the sub-steps (precise also for slow states); interval_state.armed_at_end =
-    arming status at the end.  base: the configuration's base propagator when d is a coarser grid of it (the
+def propagate_interval(n, options, scales, stats, ops, a, d, t_a, z_a, t_b, Jz, rec, carry, suppress=None, base=None):
+    """propagate configuration 'a' from (t_a, z_a) to t_b or to the first state event; carry: what the interval is handed
+    (Carry).  Returns an IntervalResult.  base: the configuration's base propagator when d is a coarser grid of it (the
     recorder's piece belongs to the base propagator)."""
     T_int = t_b - t_a
-    interval_state.armed_at_end = None
-    precise_start, interval_state.precise_start = interval_state.precise_start, None
-    carried, interval_state.armed_in = interval_state.armed_in, None
-    same_flow, interval_state.same_flow = interval_state.same_flow, False
-    continued, interval_state.continued = interval_state.continued, False
+    carried, continued = carry.armed, carry.since == Carry.CONTINUED
     if T_int <= 0.0:
-        # no time passes: the arming handed in is the arming at the end (a segment that ends at a scheduled instant
-        # hands its surfaces' guards armed to the instant)
-        interval_state.armed_at_end = carried
-        return t_a, z_a, Jz, None, np.zeros_like(z_a)
+        # no time passes: what is handed in is the end (a segment that ends at a scheduled instant hands its surfaces'
+        # guards armed to the instant)
+        return IntervalResult(t_a, z_a, Jz, None, np.zeros_like(z_a), carried, unrounded(carry.pair, z_a))
     h, E, L, reverse_levels = d.interval_steps()
     K = int(T_int / h)
     rem = T_int - K * h
@@ -656,10 +676,10 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         if not supp.any():
             supp = None
     hump = options.hump
-    trajectory = None
+    trajectory = armed = pair_end = None
     if d.precise is not None:
-        start = precise_start if precise_start is not None and np.array_equal(precise_start[0], z_a) else z_a
-        trajectory = d.precise.trajectory(start)
+        start = unrounded(carry.pair, z_a)
+        trajectory = d.precise.trajectory(z_a if start is None else start)
     if nev:
         CevT = Cev.T
         CabsT = Cabs.T
@@ -674,20 +694,18 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         # points (a conduction of at least one step h; turn-on cascades within a step keep the
         # classic tolerances)
         dtr = scales.diode_maximum is not None and len(current_rows) > 0
-        interval_state.event_cap = evcap
         armed = reading.point_arming()
         if carried is not None and len(carried) == nev:
             # A re-anchor of a smooth source does not re-decide the diode
             # modes. As for triggers, an armed guard in the zero band must
             # still be approaching its crossing to remain armed.
-            carry = kinds == EV_TRIG
-            if same_flow:
-                carry |= (kinds == EV_DON) | (kinds == EV_DOFF)
+            keep = kinds == EV_TRIG
+            if carry.since == Carry.SAME_FLOW:
+                keep |= (kinds == EV_DON) | (kinds == EV_DOFF)
             if continued:
-                # the same flow continued on a coarser grid: the arming at the end of the previous grid holds
                 armed |= carried
             else:
-                armed |= carried & carry & reading.approaching()
+                armed |= carried & keep & reading.approaching()
         if evcap is not None and np.any(reading.tolerance < EVENT_RELATIVE_TOLERANCE * reading.scale + tolc):
             stats['near_ideal'] = stats.get('near_ideal', 0) + 1
         above = reading.above()
@@ -711,7 +729,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
             # e.g. a trigger whose condition already holds: it fires only after re-arming
             supp = above if supp is None else (supp | above)
         if trajectory is not None:
-            ev, path, armed, Jz, ksteps, z_end, dz_end, interval_state.precise_end = scan_stiff_guards(
+            ev, path, armed, Jz, ksteps, z_end, dz_end, pair_end = scan_stiff_guards(
                 trajectory, a, d, z_a, K, rem, armed, supp, tolc, evcap, options, scales, ops, grid, Jz, n, dtr)
         else:
             # ---- dyadic scan of the first step (stiff transients right after a change)
@@ -748,7 +766,8 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
                     ev, path = evp
                 else:
                     path, z_end, dz_end, armed = rest
-        interval_state.armed_at_end = ev.armed if ev is not None else armed
+        if ev is not None:
+            armed = ev.armed
     elif trajectory is not None:
         state = trajectory.opening
         observed = set(observed_steps(0, K).tolist())
@@ -763,7 +782,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
         ksteps = K
         path = dyadic_bits(rem / h, L) if rem else []
         state = trajectory.advance(state, path)
-        interval_state.precise_end = state
+        pair_end = state
         z_end = state[0].copy()
         dz_end = pair_minus(state, trajectory.start)[0]
     else:
@@ -792,11 +811,11 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
                       continued=continued)
         else:
             rec.piece(a, d, t_a, t_end, z_a, z_end, Zg, ksteps, path,
-                      precise_start=trajectory.start, precise_end=interval_state.precise_end)
-    return t_end, z_end, Jz, ev, dz_end
+                      precise_start=trajectory.start, precise_end=pair_end)
+    return IntervalResult(t_end, z_end, Jz, ev, dz_end, armed, pair_end)
 
 
-def run_core(layout, timing, triggers, options, scales, run_state, interval_state, stats, ops,
+def run_core(layout, timing, triggers, options, scales, run_state, stats, ops,
         x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None, pending0=None, suppress0=None, nsec=1):
     """simulate from t0 to t1.  Returns dict(z, x, key, gv, Jz, t, n_ev, pending, ...).
 
@@ -896,10 +915,6 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     run_state.increments = np.zeros_like(z)
     run_state.jacobian_bad = False
     run_state.jacobian_nonsmooth = False
-    interval_state.armed_in = None
-    interval_state.same_flow = False
-    interval_state.continued = False
-    interval_state.precise_start = None
     t = t0
     suppress = set(suppress0) if suppress0 else set()
     start_armed = None          # the arming a settlement of guards at t0 leaves (start_transition, input_jump, flush)
@@ -907,12 +922,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     if start is not None and start.changed:
         if triggers:
             suppress.update(standing_above(start.configuration, start.z, read))
-        interval_state.left_rounding = start.rounding
-        try:
-            key, z, Jz, start_armed = start_transition(ops, t0, start, key, z, z_start, Jz, gv, run_state, triggers,
-                                                       schedule, read, suppress, opening, logic)
-        finally:
-            interval_state.left_rounding = 0.0
+        key, z, Jz, start_armed = start_transition(ops, t0, start, key, z, z_start, Jz, gv, run_state, triggers,
+                                                   schedule, read, suppress, opening, logic)
 
     if disc is not None:
         def flush(t_, key_, z_, Jz_, rec_, dtau, armed_=None):
@@ -957,9 +968,10 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                                                  logic=logic, delay_gradient=fixed)
             if logic.clocked:
                 key, z, Jz, start_armed = flush(t0, key, z, Jz, None, None, start_armed)
+    carry = Carry()
     if start_armed is not None:
         # the first interval arms its guards as at any point, and those the settlement left with their crossing due
-        interval_state.armed_in = start_armed | read(ops.configuration(key), z).point_arming()
+        carry.armed = start_armed | read(ops.configuration(key), z).point_arming()
     suppress_start = frozenset()
     if suppress0:
         # read at the left limit of a continued run, as the run before it reads its own set at its end
@@ -1022,11 +1034,10 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             if za is not z:
                 run_state.increments += za - z
                 z = za
-                interval_state.precise_start = None
                 if a.cons_x is not None:
                     z, Jz = ops.project(a, z, Jz, False, t)
         blog = run_state.border_log
-        ev = None if exit_guard is None else located_event(a, z, exit_guard, interval_state.armed_in, read)
+        ev = None if exit_guard is None else located_event(a, z, exit_guard, carry.armed, read)
         exit_guard, located = None, ev is not None
         if blog is not None and Jz is not None and not located:
             # the border test's record of the orbit (periodic.border_candidates): every interval's configuration,
@@ -1048,36 +1059,31 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                         t_part = math.nextafter(t_part, math.inf)
                 else:
                     d = coarse
-        if located:
-            interval_state.armed_at_end, interval_state.armed_in = ev.armed, None
-            endpoint = interval_state.precise_start = None
+        end = ev if located else None              # what the interval ended with: its arming
+        pair = None                                # and its unrounded state
         while not located:
             start = z
             t_in = t
-            interval_state.precise_end = None
-            t, z, Jz, ev, dz = ops.interval(a, d, t, z, t_part, Jz, rec, suppress, d_base)
+            end = ops.interval(a, d, t, z, t_part, Jz, rec, carry, suppress, d_base)
+            t, z, Jz, ev, dz, _, pair = end
             if t > t_in and (not pattern or pattern[-1] != tuple(key)):
                 pattern.append(tuple(key))     # configurations with a dwell (not the passage of a cascade)
-            endpoint = ev.precise_z if ev is not None else interval_state.precise_end
-            interval_state.precise_start = endpoint
-            if endpoint is None:
+            if pair is None:
                 run_state.increments += dz
                 z = z_start + run_state.increments
             else:
-                z = endpoint[0].copy()
-                # the increment from the run's start state, read from the pair endpoint before rounding
-                run_state.increments[:] = pair_minus(endpoint, pair_state(z_start))[0]
+                z = pair[0].copy()
+                # the increment from the run's start state, read from the pair state before rounding
+                run_state.increments[:] = pair_minus(pair, pair_state(z_start))[0]
             ops.update_scales(z)
-            if suppress and interval_state.armed_at_end is not None:
+            if suppress and end.armed is not None:
                 # functions that re-armed are not suppressed
-                suppress = set(f for f in suppress
-                               if not (f in a.ev_row and interval_state.armed_at_end[a.ev_row[f]]))
+                suppress = set(f for f in suppress if not (f in a.ev_row and end.armed[a.ev_row[f]]))
                 release_turned(suppress, a, z, read)
             if ev is not None or d_next is None or t < t_part:
                 break
-            # the same flow continues on the coarser grid with the arming at the end of the base grid
-            interval_state.armed_in = interval_state.armed_at_end
-            interval_state.continued = True
+            # the same flow continues on the coarser grid
+            carry = Carry(end.armed, Carry.CONTINUED, pair)
             d, d_next, t_part = d_next, None, t_stop
         if ev is not None and not located:
             for contact in unresolved_contacts(a, ev, start, min(d.h, t_stop - t), ops.state_scales):
@@ -1091,6 +1097,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 if idle > options.max_cascade:
                     raise ChatteringError('the run does not leave t = %.12g s: the search of %s finds no crossing guard '
                                           'again and again' % (t, describe(key)))
+                carry = Carry(pair=pair)
                 continue
             if not ev.crossed.any():
                 ev = None
@@ -1140,13 +1147,12 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 sources.anchor_into(z_r, t, tol_t)
                 if not np.array_equal(z_r, z) and np.all(np.abs(a.Cev @ (z_r - z)) <= 1e-12 * (a.Cabs @ np.abs(z))):
                     z = z_r
-                    if endpoint is not None:
-                        endpoint = endpoint.copy()
+                    if pair is not None:
+                        pair = pair.copy()
                         for off_, g_ in sources.entries:
                             ids = slice(off_, off_ + g_.dim)
-                            endpoint[0, ids] = z[ids]
-                            endpoint[1, ids] = 0.0
-                        interval_state.precise_start = endpoint
+                            pair[0, ids] = z[ids]
+                            pair[1, ids] = 0.0
                     for off_, g_ in sources.entries:
                         run_state.increments[off_:off_ + g_.dim] = z[off_:off_ + g_.dim] - z_start[off_:off_ + g_.dim]
             newkey, gv_old, nhit, sec_hit = apply_state_actions(triggers, gv, schedule, run_state, Jz, a,
@@ -1179,7 +1185,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     dtau_ev = crossing_time_gradient(a.Cev[timing_guards(a, ev, idx, z)[0]], a.M @ z, Jz)
                 logic.settle(t, gv_old, gv, dtau_ev)
             key_new, z, Jz, sensed, arm = project_event_transition(
-                ops, interval_state, run_state, a, ev, idx, z, Jz, t,
+                ops, pair, run_state, a, ev, idx, z, Jz, t,
                 (key, newkey, gv, gv_old, triggers, schedule, nsw, nd, read, writes), logic)
             # chattering guard: cycling between configurations at one instant (a zero-
             # hysteresis comparator, inconsistent devices).  Monotone cascades through
@@ -1205,9 +1211,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 if Jz is not None and dtau_ev is None:
                     run_state.jacobian_bad = True          # sampling at an instant without a defined time
                 key, z, Jz, arm = flush(t, key, z, Jz, rec, dtau_ev, arm)
-            interval_state.armed_in = arm
-            if interval_state.precise_start is not None and not np.array_equal(z, endpoint[0]):
-                interval_state.precise_start = None
+            carry = Carry(arm, pair=pair)
             held, seg = sliding.held(t), None
             sliding.push(dict(key_before=key_pre, key_after=tuple(key), gv_before=gv_pre, gv=gv.copy(),
                               suppress=set(suppress),
@@ -1228,15 +1232,15 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 while blog and (blog[-1][1 if blog[-1][0] == 'instant' else 2] > seg['t'] or
                                 blog[-1][0] == 'piece' and blog[-1][2] == seg['t']):
                     blog.pop()
-                interval_state.precise_start = None
                 run_state.increments += seg['z'] - z
                 z, t = z_start + run_state.increments, seg['t']
                 t_stop_ = schedule.next_stop(t)
-                t, z, Jz, key, gv_slide, suppress, interval_state.armed_in = slide_segment(
+                t, z, Jz, key, gv_slide, suppress, armed = slide_segment(
                     seg, t, t_stop_, z, Jz, z_start, run_state, rec, ops, read,
                     lambda f_: triggers[f_[1]].name,
                     lambda: due_gradient(schedule, t_stop_, run_state))
                 gv[:] = gv_slide
+                carry = Carry(armed)
                 exit_guard = seg['ended_by']
                 sliding.carry(seg, seg['left'], t, z, key, gv)
             continue
@@ -1248,23 +1252,14 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         # the scheduled changes of the instant (source events, edges, delayed actions, the register writes they
         # clock) together; the arming of the guards is carried through the later jumps of the instant (writes of
         # blocks clocked by logic outputs): a guard that a jump left on zero, falling, still crosses at a later one
-        interval_state.left_rounding = a.cons_rounding     # the jump allowance of the configurations of the instant
-        try:
-            key, z, Jz, dtau_w, arm_end, same_flow = apply_instant(
-                ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers,
-                (interval_state.armed_at_end, read), suppress, logic,
-                None if interval_state.precise_start is None else
-                (interval_state.precise_start, nsw, nd, detector_mask))
-        finally:
-            interval_state.left_rounding = 0.0
+        key, z, Jz, dtau_w, armed, same_flow = apply_instant(
+            ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers, (end.armed, read), suppress, logic,
+            (pair, nsw, nd, detector_mask))
         if disc is not None and logic.clocked:
             if Jz is not None and dtau_w is None:
                 run_state.jacobian_bad = True
-            key, z, Jz, arm_end = flush(t, key, z, Jz, rec, dtau_w, arm_end)
-        if endpoint is not None and not np.array_equal(z, endpoint[0]):
-            interval_state.precise_start = None
-        interval_state.armed_in = arm_end
-        interval_state.same_flow = same_flow
+            key, z, Jz, armed = flush(t, key, z, Jz, rec, dtau_w, armed)
+        carry = Carry(armed, Carry.SAME_FLOW if same_flow else Carry.INSTANT, pair)
         sliding.instant(t, z, ops.configuration(key))
     if sources is not None and sources.active:
         # the generators end the run at their closed-form right limit at t: a step of a source at the
@@ -1448,16 +1443,16 @@ def scan_initial_dyadics(ops, a, d, z_a, zero, reverse_levels, armed, ev, path, 
             i, hp, zs_, dzs_, cap = hk
             _, ab2 = first_crossing(G[:i], TOL[:i], armed, supp)
             ev, path = ops.bisect(a, d, Zs[i - 1], [lv[i - 1]], lv[i - 1], zs_,
-                                    [lv[i - 1]] + hp, ab2, Lb, supp, tolc,
+                                    [lv[i - 1]] + hp, ab2, Lb, supp, tolc, evcap,
                                     z0=z_a, dz_lo=dZs[i - 1], dz_hi=dzs_, cap=cap)
         elif k >= 0:
             if k == 0:
                 ev, path = ops.bisect(a, d, z_a, [], lv[0], Zs[0], [lv[0]], ab, Lb,
-                                        supp, tolc, z0=z_a, dz_lo=zero,
+                                        supp, tolc, evcap, z0=z_a, dz_lo=zero,
                                         dz_hi=dZs[0])
             else:
                 ev, path = ops.bisect(a, d, Zs[k - 1], [lv[k - 1]], lv[k - 1], Zs[k],
-                                        [lv[k]], ab, Lb, supp, tolc, z0=z_a,
+                                        [lv[k]], ab, Lb, supp, tolc, evcap, z0=z_a,
                                         dz_lo=dZs[k - 1], dz_hi=dZs[k])
         else:
             armed = ab
@@ -1534,11 +1529,11 @@ def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, 
             scales.track(Z[:kev])
             ksteps = kdone + kev
             if hk is not None:
-                ev, path = ops.bisect(a, d, z_lo, [], 0, zs_, hp, ab2, Lb, supp, tolc,
+                ev, path = ops.bisect(a, d, z_lo, [], 0, zs_, hp, ab2, Lb, supp, tolc, evcap,
                                         z0=z_a, dz_lo=dz_lo, dz_hi=dzs_, cap=cap)
             else:
                 ev, path = ops.bisect(a, d, z_lo, [], 0, Z[kev], [0], ab2, Lb, supp,
-                                        tolc, z0=z_a, dz_lo=dz_lo, dz_hi=dk + inc[kev])
+                                        tolc, evcap, z0=z_a, dz_lo=dz_lo, dz_hi=dk + inc[kev])
             break
         if Jz is not None:
             Jz = Jz + Pk[kc - 1] @ Jz
@@ -1587,11 +1582,11 @@ def scan_dyadic_remainder(zk, dk, Cev, derivatives, Cabs, tolc, evcap, bits, E, 
                 if hk is not None:
                     i, hp, zs_, dzs_, cap = hk
                     return ops.bisect(a, d, zp, pth, l, zs_, pth + hp, armed,
-                                        Lb, supp, tolc, z0=z_a, dz_lo=dp,
+                                        Lb, supp, tolc, evcap, z0=z_a, dz_lo=dp,
                                         dz_hi=dzs_, cap=cap), None
         if cr.any():
             return ops.bisect(a, d, zp, pth, l, zn, pth + [l], armed, Lb, supp,
-                                tolc, z0=z_a, dz_lo=dp, dz_hi=dn), None
+                                tolc, evcap, z0=z_a, dz_lo=dp, dz_hi=dn), None
         armed = armed | (gn < -tn)
         zp, dp = zn, dn
         if with_hump:
@@ -1748,10 +1743,6 @@ class StartInstant:
     def changed(self):
         return self.bits or self.jump
 
-    @property
-    def rounding(self):
-        return self.configuration.cons_rounding
-
 
 def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers, schedule, read, suppress, rec, logic):
     """The instant a continued run starts at, from its left limit (start) to the configuration key and the state z that
@@ -1761,6 +1752,7 @@ def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers
     configuration they lead to.  Where the start itself moved the state (a constraint the given state violates) the left
     value of a guard is the one before that move.  Returns (key, z, Jz, the arming of the guards)"""
     a = start.configuration
+    allowance = Allowance(a)
     gradient = start.gradient
     jump = start.jump
     if start.clocked:
@@ -1778,21 +1770,21 @@ def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers
                 run_state.jacobian_bad = True        # registers written at an instant without one time gradient
     if jump and Jz is not None and len(start.steps) > 1 and any(np.any(g_) for _, _, g_ in start.steps if g_ is not None):
         run_state.jacobian_bad = True                # a jump with delayed actions of different time gradients
-    key_new = ops.resolve(z, ops.scheduled_key(key, gv), jump=True) if start.clocked else key
+    key_new = ops.resolve(z, ops.scheduled_key(key, gv), jump=True, allowance=allowance) if start.clocked else key
     moved = jump or bool(run_state.start_jumps) or bool(run_state.start_projections)
     key_new, fired, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, (None, read), gradient,
                                                 z_left=start.z if moved else None, logic=logic,
-                                                gv_left=start.gv if jump and start.bits else None)
+                                                gv_left=start.gv if jump and start.bits else None, allowance=allowance)
     suppress_fired(suppress, fired, armed, ops.configuration(key_new))
     if Jz is not None and not jump and len(start.steps) > 1 and key_new != start.key:
         Jz = record_composition(run_state, *compose_simultaneous(ops, a, z, Jz, start.steps, (start.key, start.gv, None),
-                                                                 key_new, (t, triggers, None, None, read)))
+                                                                 key_new, (t, triggers, None, None, read, allowance)))
     if key_new != key or start.clocked:
         an = ops.configuration(key_new)
         if an.cons_x is not None:
             if jump:
                 report_source_jump(run_state, an, z, t)
-            z, Jz = ops.project(an, z, Jz, not jump, t)
+            z, Jz = ops.project(an, z, Jz, not jump, t, allowance)
     if start.timed:
         Jz = apply_saltation(Jz[:, :-1], Jz[:, -1], ops.configuration(key_new).M @ z, gradient)
     if start.clocked:
@@ -2502,32 +2494,23 @@ def apply_state_actions(triggers, gv, schedule, run_state, Jz, a, z, nhit, sec_h
     return newkey, gv_old, nhit, sec_hit
 
 
-def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, t, transition, logic=None):
+def project_event_transition(ops, pair, run_state, a, ev, idx, z, Jz, t, transition, logic=None):
     key, newkey, gv, gv_old, triggers, schedule, nsw, nd, read, writes = transition
-    # the event bracket widens the jump allowance of the configurations the solver may enter (the allowance of the
-    # strict projection below)
-    interval_state.bracket = (ev.zlo, z)
-    interval_state.left_rounding = a.cons_rounding
-    try:
-        candidate = ops.scheduled_key(newkey, gv)
-        precise_z = interval_state.precise_start
-        if precise_z is None:
-            # the Lie fields of the crossing's stiff candidates on the pair state of the crossing (its binary64 value
-            # is this state to its rounding)
-            key_new = ops.resolve(z, candidate, field_z=ev.field_z)
-        else:
-            roots = {a.ev_el[i] for i in idx if a.ev_kind[i] in (EV_DON, EV_DOFF)}
-            contact_key = (a.key if len(idx) == 1 and idx[0] == ev.bracketed_guard and
-                           precise_z is ev.precise_z else None)
-            key_new = ops.resolve(z, candidate, precise_z=precise_z, roots=roots, contact_key=contact_key,
-                                  precise_crossing=precise_z is ev.precise_z)
-        # functions that cross at this event are actions of the event, not jumps of a sensed value
-        armed = ev.armed & ~ev.crossed
-        key_new, sensed, arm = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, (armed, read),
-                                                   logic=logic, gv_start=gv_old)
-    finally:
-        interval_state.bracket = None
-        interval_state.left_rounding = 0.0
+    allowance = Allowance(a, (ev.zlo, z))
+    candidate = ops.scheduled_key(newkey, gv)
+    if pair is None:
+        # the Lie fields of the crossing's stiff candidates on the pair state of the crossing (its binary64 value
+        # is this state to its rounding)
+        key_new = ops.resolve(z, candidate, field_z=ev.field_z, allowance=allowance)
+    else:
+        roots = {a.ev_el[i] for i in idx if a.ev_kind[i] in (EV_DON, EV_DOFF)}
+        contact_key = a.key if len(idx) == 1 and idx[0] == ev.bracketed_guard and pair is ev.precise_z else None
+        key_new = ops.resolve(z, candidate, precise_z=pair, roots=roots, contact_key=contact_key,
+                              precise_crossing=pair is ev.precise_z, allowance=allowance)
+    # functions that cross at this event are actions of the event, not jumps of a sensed value
+    armed = ev.armed & ~ev.crossed
+    key_new, sensed, arm = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, (armed, read),
+                                               logic=logic, gv_start=gv_old, allowance=allowance)
     if any(triggers[el].delay > 0.0 for _, el, _ in sensed) and Jz is not None:
         run_state.jacobian_bad = True
     if Jz is not None and key_new != key and (writes or not field_continuous(a.M, ops.configuration(key_new).M, z)):
@@ -2558,7 +2541,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
                 Jz = apply_saltation(Jz, f_old, f_new, steps[0][2])
             else:
                 Jz = record_composition(run_state, *compose_simultaneous(ops, a, z, Jz, steps,
-                                        (key, gv_old, armed), key_new, (t, triggers, nsw, nd, read)))
+                                        (key, gv_old, armed), key_new, (t, triggers, nsw, nd, read, allowance)))
         elif groups:
             Jz = apply_saltation(Jz, f_old, f_new, groups[0][0])
     if key_new != key:
@@ -2567,13 +2550,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
             # the state arrives on the manifold of the configuration just propagated (to the rounding of one step):
             # checked, not repaired
             ops.check_arrival(a, z)
-            interval_state.bracket = (ev.zlo, z)
-            interval_state.left_rounding = a.cons_rounding
-            try:
-                z, Jz = ops.project(an, z, Jz, True, t)
-            finally:
-                interval_state.bracket = None
-                interval_state.left_rounding = 0.0
+            z, Jz = ops.project(an, z, Jz, True, t, allowance)
     return key_new, z, Jz, sensed, arm
 
 
@@ -2644,7 +2621,6 @@ def compose_simultaneous(ops, a, z, Jz, steps, start, target, context):
       'undefined'  some order is inadmissible (its other side is not represented; the realized order is
                    returned), a step cannot be timed (tangent or absent guard, delayed sensed action, too many
                    steps), or an order misses the joint configuration."""
-    t, triggers, nsw, nd, read = context
     count = len(steps)
     if count > SIMULTANEOUS_STEP_LIMIT:
         return Jz, 'undefined'
@@ -2662,7 +2638,7 @@ def compose_simultaneous(ops, a, z, Jz, steps, start, target, context):
             if mask & bit:
                 continue
             try:
-                result = advance_step(ops, a, z, step, state, target, (t, triggers, nsw, nd, read))
+                result = advance_step(ops, a, z, step, state, target, context)
             except PWLError:
                 blocked = True
                 continue
@@ -2688,7 +2664,7 @@ def compose_simultaneous(ops, a, z, Jz, steps, start, target, context):
 
 def advance_step(ops, a, z, step, state, target, context):
     """One step of a simultaneous transition: the configuration it reaches and the composed sensitivity."""
-    t, triggers, nsw, nd, read = context
+    t, triggers, nsw, nd, read, allowance = context
     key, gv, armed, current, J, size = state
     rows, writes, gradient = step
     gv = gv.copy()
@@ -2707,9 +2683,10 @@ def advance_step(ops, a, z, step, state, target, context):
                 candidate[nsw + el] = target[nsw + el]
     for gi, val in writes:
         gv[gi] = val
-    new = ops.resolve(z, ops.scheduled_key(candidate, gv))
+    new = ops.resolve(z, ops.scheduled_key(candidate, gv), allowance=allowance)
     trial = Schedule()
-    new, fired, armed = settle_sensed_gates(ops, current, new, gv, z, t, triggers, trial, (armed, read))
+    new, fired, armed = settle_sensed_gates(ops, current, new, gv, z, t, triggers, trial, (armed, read),
+                                            allowance=allowance)
     if trial.pending:
         raise _Unordered('a delayed sensed action inside a simultaneous transition')
     if new == current.key:
@@ -2774,7 +2751,7 @@ def _sliding_cycle(cycle, triggers, a):
 
 
 def settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming, delay_gradient=None,
-                        z_left=None, logic=None, gv_left=None, gv_start=None):
+                        z_left=None, logic=None, gv_left=None, gv_start=None, allowance=NO_TRANSITION):
     """Resolve directed jumps of sensed outputs at a fixed storage state.
 
     z_left: the state before a scheduled jump of z itself (a source event: generator states re-anchored,
@@ -2792,6 +2769,7 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming, 
     gv_start: the bits before the instant (the state it started from, for the comparators' re-read; default the bits at the
     call).  gv_left: the bits before the scheduled changes of the instant (its clock edges and delayed writes, already in
     gv): the first settlement of the logic network acts on them together with the comparators judged across the jump.
+    allowance: that of the transition the instant makes (Allowance).
     Returns the key, the event ids of the triggers that fired and the arming of the guards of the
     configuration of the key (None where 'armed' was None and nothing changed)."""
     fired = []
@@ -2809,10 +2787,10 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming, 
             gv_before = gv.copy()
             logic.settle(t, gv_left, gv, delay_gradient)
             if not np.array_equal(gv, gv_before):
-                key = ops.resolve(z, ops.scheduled_key(key, gv))
+                key = ops.resolve(z, ops.scheduled_key(key, gv), allowance=allowance)
                 if triggers:
                     return settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming,
-                                               delay_gradient, logic=logic)
+                                               delay_gradient, logic=logic, allowance=allowance)
         return key, fired, armed
     zl = z if z_left is None else z_left
     reading = read(before, zl)
@@ -2894,7 +2872,7 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming, 
         on_zero = np.zeros(len(below), dtype=bool)
         if np.array_equal(gv, gv_of_key):       # the gates the configuration stands for: settled
             break
-        key = ops.resolve(z, ops.scheduled_key(key, gv))
+        key = ops.resolve(z, ops.scheduled_key(key, gv), allowance=allowance)
     disc_ = None if logic is None else logic.disc
     if disc_ is not None and disc_.comparators and (jumped or key != key0):
         # the comparators read their inputs in the configuration the instant settled on (event iteration on the
@@ -2912,7 +2890,7 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming, 
                 break
             fired.extend(changed)
             logic.settle(t, gv_b, gv, delay_gradient)
-            key = ops.resolve(z, ops.scheduled_key(key, gv))
+            key = ops.resolve(z, ops.scheduled_key(key, gv), allowance=allowance)
             state = (tuple(key), gv.tobytes())
             if state in seen:
                 names = ', '.join(sorted(set(triggers[f_[1]].name.rsplit('.', 1)[0] for f_ in changed)))
@@ -2998,6 +2976,7 @@ def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, schedule,
     the jump happens at a time with gradient g (a register write at a crossing): Jz += (R f- - f+) g with R f-
     carried through the projections (the reset-map saltation).  gv_left: the bits before the scheduled bit changes
     of the instant (already in gv), settled by the logic network together with the comparators."""
+    allowance = Allowance(a)
     if saltation is not None:
         Jz = np.hstack([Jz, saltation[0][:, None]])
     gv_old = gv.copy() if gv_left is None else gv_left.copy()
@@ -3007,9 +2986,10 @@ def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, schedule,
     # a source step is an impulsive input: the instantaneous solver decides the configuration including the jumps
     # it needs (an ideal pair carries its impulse forward), and the jump into the new configuration is reported like
     # the projection of the current one
-    key_new = ops.resolve(z, ops.scheduled_key(key, gv), jump=True)
+    key_new = ops.resolve(z, ops.scheduled_key(key, gv), jump=True, allowance=allowance)
     key_new, sensed, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, arming,
-                                                 delay_gradient, z_left=z_left, logic=logic, gv_left=gv_left)
+                                                 delay_gradient, z_left=z_left, logic=logic, gv_left=gv_left,
+                                                 allowance=allowance)
     suppress_fired(suppress, sensed, armed, ops.configuration(key_new))
     if key_new != key:
         an = ops.configuration(key_new)
@@ -3031,8 +3011,8 @@ def instant_jumps(t, schedule, gv, disc):
     return disc is not None and bool(disc.blocks) and bool(disc.clocked(gv, schedule.preview_gates(t, gv)))
 
 
-def apply_instant(ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers, arming, suppress, logic=None,
-                  precise=None):
+def apply_instant(ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers, arming, suppress, logic,
+                  precise):
     """the scheduled changes of the instant t, applied together before any comparator or logic node acts on them:
     the source events (generator states re-anchored from the closed form; a pure re-anchor of a periodic law changes
     nothing else), the clock / schedule edges and delayed actions due at t, and the register writes of the
@@ -3088,24 +3068,27 @@ def apply_instant(ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, 
         return key, z, Jz, gradient, armed, False
     armed = arming[0]
     if bits:
+        allowance = Allowance(a)
+        state, nsw, nd, finite = precise
+        state = unrounded(state, z)
         if logic is not None:
             logic.settle(t, gv_old, gv, gradient)
         try:
-            if precise is not None and np.array_equal(z, precise[0][0]):
+            if state is not None:
                 # the current of a conducting pair of finite resistance is read from the state through its conductance:
                 # at a gate edge after an extended interval it is decided on the unrounded state.  A blocking pair's
                 # voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a
                 # constraint projected in binary64: both keep the banded verdicts of the binary64 state.
-                state, nsw, nd, finite = precise
                 blocking = {j for j in range(nd) if not key[nsw + j] or not finite[j]}
-                key_new = ops.resolve(z, ops.scheduled_key(key, gv), precise_z=state, banded=sorted(blocking))
+                key_new = ops.resolve(z, ops.scheduled_key(key, gv), precise_z=state, banded=sorted(blocking),
+                                      allowance=allowance)
             else:
-                key_new = ops.resolve(z, ops.scheduled_key(key, gv))
+                key_new = ops.resolve(z, ops.scheduled_key(key, gv), allowance=allowance)
         except SingularConfigError as err:
             # the configuration the edges of this instant need is singular: the message names the instant
             raise SingularConfigError('%s (at the gate edges at t = %.12g)' % (err, t)) from None
         key_new, sensed, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, arming,
-                                                     gradient, logic=logic)
+                                                     gradient, logic=logic, allowance=allowance)
         suppress_fired(suppress, sensed, armed, ops.configuration(key_new))
         if Jz is not None and key_new != key and not any(g is None for _, _, g in steps):
             if len(steps) == 1:
@@ -3113,12 +3096,13 @@ def apply_instant(ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, 
                     Jz = apply_saltation(Jz, a.M @ z, ops.configuration(key_new).M @ z, gradient)
             else:
                 Jz = record_composition(run_state, *compose_simultaneous(ops, a, z, Jz, steps,
-                                        (key, gv_old, arming[0]), key_new, (t, triggers, None, None, arming[1])))
+                                        (key, gv_old, arming[0]), key_new,
+                                        (t, triggers, None, None, arming[1], allowance)))
         if key_new != key:
             an = ops.configuration(key_new)
             if an.cons_x is not None:
                 ops.check_arrival(a, z)                        # checked, not repaired
-                z, Jz = ops.project(an, z, Jz, True, t)
+                z, Jz = ops.project(an, z, Jz, True, t, allowance)
         if rec is not None:
             rec.event(t, 'gate', a, key, key_new, z, gv_old, gv, [(k, e) for k, e, _ in sensed])
         key = key_new

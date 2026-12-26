@@ -12,14 +12,14 @@ from .config import ConfigurationCache, ConfigurationView
 from .constants import EVENT_NAMES, MACHINE_EPSILON, current_tunables
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
 from .events import (
-    GuardReading, ResolutionPolicy, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
-    start_configuration, track_diode_currents, try_configuration,
+    GuardReading, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
+    track_diode_currents, try_configuration,
 )
 from .lcp import InstantProblem, InstantStats, solve_instant
 from .homotopy import _continuation_core, _param_access
 from .instrument import Instrumentation, guarded
 from .integrate import (
-    IntervalOperations, IntervalState, RunOperations, RunState, StateScales, TransientOperations,
+    NO_TRANSITION, IntervalOperations, RunOperations, RunState, StateScales, TransientOperations,
     choose_stride, tier_cost_steps, consistent_start, energy_scale_vector, event_element_name,
     check_arrival, initial_key,
     initial_state_vector, jump_allowance, kind_scale_vector, project_state, propagate_interval, strict_jump_ok,
@@ -46,7 +46,7 @@ from .symmetry import (
 )
 
 
-PICKLE_LAYOUT = 2       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
+PICKLE_LAYOUT = 3       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
 
 
 def owned_field(group, name):
@@ -109,8 +109,7 @@ class Simulator:
       simulator pickles f (a module-level function or a bound method of a picklable object)."""
 
     __slots__ = ('__dict__', '__weakref__', 'options', 'timing', 'compiled', 'trigger_registry', 'scales',
-                 'interval_state', 'run_state', 'symmetry_state', 'instrument', 'sweep_state', '_cache',
-                 '_backend_pref', '_cpp_engine')
+                 'run_state', 'symmetry_state', 'instrument', 'sweep_state', '_cache', '_backend_pref', '_cpp_engine')
 
     reduce = owned_field('options', 'reduce')
     hump = owned_field('options', 'hump')
@@ -234,7 +233,6 @@ class Simulator:
         self.compiled = CompiledCircuit()
         self.trigger_registry = TriggerRegistry()
         self.scales = StateScales()
-        self.interval_state = IntervalState(ResolutionPolicy())
         self.run_state = RunState()
         self.symmetry_state = SymmetryState()
         self.instrument = Instrumentation()
@@ -333,10 +331,6 @@ class Simulator:
         if self._use_cpp() and self._cpp_engine is not None:
             return self._cpp_engine.cache_stats()
         return self.instrument.cache_statistics(self._cache)
-
-    @property
-    def resolution_policy(self):
-        return self.interval_state.resolution
 
     def prepare_public_call(self):
         # (compatibility) module-level settings assigned on the package take effect at the next solve
@@ -524,17 +518,17 @@ class Simulator:
         return constraint_violations(a.diode_rows() if self.net.nd else None, self.net.nsw, self.net.nd,
             self.net.d_xq, self.scales.viq, self.timing.tolerance, z, key)
 
-    def _resolve(self, z, key, forced=(), jump=False, precise_z=None, roots=(), contact_key=None, banded=(),
-                 field_z=None, precise_crossing=False):
+    def _resolve(self, z, key, forced=(), jump=False, exact=False, precise_z=None, roots=(), contact_key=None, banded=(),
+                 field_z=None, precise_crossing=False, allowance=NO_TRANSITION):
         """the configuration at an instant: lcp.solve_instant (one complementarity solver); jump: the solver
-        decides the state jumps (run start through the resolution policy, source steps through this argument)"""
+        decides the state jumps (a run start, a source step); exact: an exact state (a run start); allowance: that of the
+        transition (integrate.Allowance)"""
         stats = self.instrument.stats.get('lcp')
         if not isinstance(stats, InstantStats):
             stats = self.instrument.stats['lcp'] = InstantStats()
         problem = InstantProblem(self._try_lookup_strict, self.net, self.scales.viq, self.timing.tolerance,
-                                 bool(jump or self.resolution_policy.allow_jump), self._jump_ok, self._impulses,
-                                 self._network_active(), stats,
-                                 exact=self.resolution_policy.exact, precise_z=precise_z, roots=roots,
+                                 jump, partial(self._jump_ok, allowance=allowance), self._impulses,
+                                 self._network_active(), stats, exact=exact, precise_z=precise_z, roots=roots,
                                  contact_key=contact_key, banded=banded, field_z=field_z,
                                  field_of=self._cache.field_generator, flow_of=self._decision_flow,
                                  precise_crossing=precise_crossing)
@@ -556,8 +550,8 @@ class Simulator:
                 e.kind in ('E', 'G') for e in self.compiled.circuit.elements)
         return flag
 
-    def _jump_ok(self, a, z):
-        return strict_jump_ok(self.net.n, self._jump_allow, self.options.loop_jump_rtol, a, z)
+    def _jump_ok(self, a, z, allowance):
+        return strict_jump_ok(self.net.n, self._jump_allow, self.options.loop_jump_rtol, a, z, allowance)
 
     def _impulses(self, key, z, zp):
         n = self.net.n
@@ -567,9 +561,9 @@ class Simulator:
     def _try_alg(self, k):
         return try_configuration(self._alg, k)
 
-    def _bisect(self, a, d, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp=None, tolc=0.0,
+    def _bisect(self, a, d, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp, tolc, knees,
                 z0=None, dz_lo=None, dz_hi=None, cap=None):
-        return bisect_event(self.net.n, self.interval_state.event_cap, self.options.bisect_rtol,
+        return bisect_event(self.net.n, knees, self.options.bisect_rtol,
             self._state_scale_vec, a.bracket_rows(), d.dyadic_steps(), z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp, tolc, z0,
             dz_lo, dz_hi, cap)
 
@@ -603,17 +597,16 @@ class Simulator:
         return initial_key(self.net.nsw, self.net.nd, self.net.ncq, self.net.cq_x, self.net.cq_segment,
             self._key_from, z, gv, self.net.nmode)
 
-    def _project(self, a, z, Jz, strict, t=None):
+    def _project(self, a, z, Jz, strict, t=None, allowance=NO_TRANSITION):
         return project_state(self.net.n, self.run_state, self._jump_allow,
-            self.options.loop_jump_rtol, self.net.describe_key, a, z, Jz, strict, t)
+            self.options.loop_jump_rtol, self.net.describe_key, a, z, Jz, strict, t, allowance)
 
     def _arrival_check(self, a, z):
         check_arrival(self.instrument.stats, a, z)
 
-    def _jump_allow(self, a, x, u):
+    def _jump_allow(self, a, x, u, allowance):
         return jump_allowance(self.net.n, self.scales.maximum, self.scales.viq,
-            self.interval_state.bracket, self._energy_scale_vec, self._kind_scale_vec, (a.cons_x, a.cons_u), x, u,
-            a.cons_rounding + self.interval_state.left_rounding)
+            self._energy_scale_vec, self._kind_scale_vec, a, x, u, allowance)
 
     def _state_scale_vec(self):
         return state_scale_vector(self.net.n, self.scales.maximum, self.scales.viq,
@@ -628,13 +621,10 @@ class Simulator:
     def _update_scales(self, z):
         return update_scales(self.net.n, self.scales, self.net.w_diag, self.net.L_min, self.net.C_max, z)
 
-    def _start_config(self, z, key, Jz, exact=True):
-        return start_configuration(self.resolution_policy, self._start_config_core, z, key, Jz, exact)
-
-    def _start_config_core(self, z, key, Jz):
+    def _start_config(self, z, key, Jz, exact):
         return consistent_start(self.net.n, self.net.nsw, self.net.nd, self.net.d_el, self.run_state,
             self.instrument.stats, self._alg, self._try_alg, self._resolve, self._violations,
-            self._project, self._jump_allow, self._jump_threshold_loss, self._update_scales, z, key, Jz)
+            self._project, self._jump_allow, self._jump_threshold_loss, self._update_scales, z, key, Jz, exact)
 
     def _jump_threshold_loss(self, key, x_before, x_after):
         return threshold_jump_loss(self.compiled.network, self.compiled.circuit.elements, key, x_before, x_after)
@@ -727,12 +717,12 @@ class Simulator:
         label Result.events[...]['triggered'] records (= (_EV_NAMES[kind], _ev_elname(kind, element)))."""
         return EVENT_NAMES[kind], self._ev_elname(kind, element)
 
-    def _interval(self, a, d, t_a, z_a, t_b, Jz, rec, suppress=None, base=None):
+    def _interval(self, a, d, t_a, z_a, t_b, Jz, rec, carry, suppress=None, base=None):
         rec = self._bind_recorder(rec)
         ops = IntervalOperations(self._Lb, self._chunk_limit, self._cons_bands,
                     self._violations, self._dtrack, self._ev_cap, self._hump, self._bisect)
-        return propagate_interval(self.net.n, self.options, self.scales, self.interval_state,
-            self.instrument.stats, ops, a, d, t_a, z_a, t_b, Jz, rec, suppress, base)
+        return propagate_interval(self.net.n, self.options, self.scales,
+            self.instrument.stats, ops, a, d, t_a, z_a, t_b, Jz, rec, carry, suppress, base)
 
     def _run_core(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None,
                   pending0=None, suppress0=None, nsec=1):
@@ -753,7 +743,7 @@ class Simulator:
                     self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec, self._coarse_grid,
                     self.net.sw_gate)
         return run_core(self.compiled.network.propagation_inputs(), self.timing, self.trigger_registry.items, self.options,
-            self.scales, self.run_state, self.interval_state, self.instrument.stats, ops, x0, t0, t1,
+            self.scales, self.run_state, self.instrument.stats, ops, x0, t0, t1,
             key0, jac, rec, gv0, section, pending0, suppress0, nsec)
 
     def _start_gates(self, x0, gv0, t0):

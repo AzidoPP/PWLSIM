@@ -76,16 +76,14 @@ def test_rows_rounding_decides():
     seen = []
     original = S.Simulator._project
 
-    def project(self, a, z, Jz, strict, t=None):
+    def project(self, a, z, Jz, strict, t=None, allowance=I.NO_TRANSITION):
         if strict and a.cons_x is not None and not seen:
             n = self.net.n
             v = np.abs(a.cons_x @ z[:n] + a.cons_u @ z[n:])
-            with_rows, sc = self._jump_allow(a, z[:n], z[n:])
-            without, _ = I.jump_allowance(n, self.scales.maximum, self.scales.viq, self.interval_state.bracket,
-                                          self._energy_scale_vec, self._kind_scale_vec, (a.cons_x, a.cons_u),
-                                          z[:n], z[n:])
+            with_rows, sc = self._jump_allow(a, z[:n], z[n:], allowance)
+            without = with_rows - (a.cons_rounding + allowance.rounding) * sc
             seen.append((t, float(np.max(v / sc)), bool(np.any(v > without)), bool(np.all(v <= with_rows))))
-        return original(self, a, z, Jz, strict, t)
+        return original(self, a, z, Jz, strict, t, allowance)
 
     S.Simulator._project = project
     try:

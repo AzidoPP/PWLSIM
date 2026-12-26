@@ -622,7 +622,6 @@ struct PwlEngineHandle {
     pwlsim::SymmetrySpec symmetry;
     pwlsim::StateScales scales;
     pwlsim::RunState run_state;
-    pwlsim::IntervalState interval_state;
     pwlsim::IntegrateStats stats;
     pwlsim::ErrorInfo last_error;
     std::string last_error_json;
@@ -795,7 +794,7 @@ void run_engine(PwlEngineHandle& eng, const PwlRunStart* given, double t0, doubl
     const RunStart start = read_run_start(eng, *given);
     const auto run = pwlsim::run_core(
         net, *eng.cache, eng.triggers, eng.timing, eng.run_opts, input_vector(eng), eng.scales, eng.run_state,
-        eng.interval_state, eng.stats, start.x0 ? start.x0 : net.x0_default.data(), t0, t1,
+        eng.stats, start.x0 ? start.x0 : net.x0_default.data(), t0, t1,
         start.has_key0 ? &start.key0 : nullptr, jac, rec, start.gv0, section, &start.pending0,
         &start.suppress0, nsec);
     copy_out(run.x, out->x);
@@ -1067,7 +1066,6 @@ int32_t pwl_engine_clear_cache(PwlEngineHandle* eng) {
         if (eng->cache) eng->cache->clear();
         release_heap();
         eng->scales = pwlsim::StateScales{};
-        eng->interval_state = pwlsim::IntervalState{};
         return PWL_STATUS_OK;
     });
 }
@@ -2547,7 +2545,7 @@ int32_t pwl_engine_steady_state(
         PublicRunGuard guard(eng->run_state);
         auto orbit = pwlsim::solve_driven_orbit(
             *eng->net, eng->cache, eng->triggers, eng->timing, eng->run_opts, input_vector(*eng), eng->scales,
-            eng->run_state, eng->interval_state, eng->stats, eng->symmetry.active ? &eng->symmetry : nullptr,
+            eng->run_state, eng->stats, eng->symmetry.active ? &eng->symmetry : nullptr,
             unpack_periodic_opts(*eng, popts_in));
         write_orbit(*eng, orbit, false, out_res, out_x0, out_key, out_info_json);
         return PWL_STATUS_OK;
@@ -2564,7 +2562,7 @@ int32_t pwl_engine_steady_state_autonomous(
         PublicRunGuard guard(eng->run_state);
         auto orbit = pwlsim::solve_section_orbit(
             *eng->net, eng->cache, eng->triggers, eng->timing, eng->run_opts, input_vector(*eng), eng->scales,
-            eng->run_state, eng->interval_state, eng->stats, section_idx, section_name ? section_name : "",
+            eng->run_state, eng->stats, section_idx, section_name ? section_name : "",
             unpack_periodic_opts(*eng, popts_in));
         write_orbit(*eng, orbit, true, out_res, out_x0, out_key, out_info_json);
         if (out_period) *out_period = orbit.period;

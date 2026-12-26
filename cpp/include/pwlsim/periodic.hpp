@@ -231,7 +231,7 @@ PeriodicOutput solve_driven_orbit(
     const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,
     const std::vector<TriggerDef>& triggers, const GateTiming& timing,
     const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state, IntervalState& interval_state,
+    StateScales& scales, RunState& run_state,
     IntegrateStats& stats, const SymmetrySpec* sym_or_null,
     const PeriodicOptions& popts);
 
@@ -239,7 +239,7 @@ PeriodicOutput solve_section_orbit(
     const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,
     const std::vector<TriggerDef>& triggers, const GateTiming& timing,
     const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state, IntervalState& interval_state,
+    StateScales& scales, RunState& run_state,
     IntegrateStats& stats, int32_t section_idx, const std::string& section_name,
     const PeriodicOptions& popts);
 

@@ -141,7 +141,7 @@ Constructor signature: [start.md](start.md#core-calls).
 Read-only properties: `T`, `ckt`, `net`, `gates`, `g0`, `edges`, `h_base`, `steps`, `n_osc`, `chunk`, `levels`, `scan`,
 `hump`, `reduce`, `tol_event`, `tol_t`, `state_names`, `state_kinds` (`'C'`, `'L'`, `'CQ'`, `'B'` block, `'G'` generator,
 `'H'` register), `stats` (counters `n_alg`, `n_dyn`, `n_events`, `n_runs`, `t_alg`, `t_dyn`, `t_simulated`,
-`start_jumps`, `drift_max`, `near_ideal`, `lcp`), `triggers`, `resolution_policy`.
+`start_jumps`, `drift_max`, `near_ideal`, `lcp`), `triggers`.
 
 Settings assignable between calls (`sim.name = value`):
 

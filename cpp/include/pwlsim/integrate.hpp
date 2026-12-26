@@ -106,23 +106,32 @@ struct StateScales {
     void state_scale_vector(const CompiledNet& net, std::vector<double>& out) const;
 };
 
-struct IntervalState {
-    ResolutionPolicy resolution;
-    std::vector<uint8_t> armed_at_end;
-    bool has_armed_end = false;
-    // the arming carried into the next interval from the instant it starts at (python: IntervalState.armed_in)
-    std::vector<uint8_t> armed_in;
-    bool has_armed_in = false;
-    bool same_flow = false;
-    // the interval continues the previous one in the same configuration without an instant between them (the
-    // coarser grid once its fast modes decayed): every guard armed at the end of the previous one stays armed
-    bool continued = false;
-    bool has_bracket = false;
-    std::vector<double> bracket_lo;
-    std::vector<double> bracket_hi;
-    double left_rounding = 0.0;   // cons.rounding of the configuration a transition leaves (jump_allowance)
-    PairState precise_endpoint;
-    std::vector<double> rounded_endpoint;
+// What an interval is handed where it starts (python: integrate.Carry)
+struct Carry {
+    // what lies between the arming and the start: Instant, changes of an instant (a trigger stays armed while it is below
+    // zero or rising); SameFlow, an instant that only re-anchored the source generators (the diode guards stay armed on the
+    // same terms); Continued, nothing: the flow goes on (every guard stays armed)
+    enum class Since { Instant, SameFlow, Continued };
+    std::vector<uint8_t> armed;    // the arming of the guards of its configuration, left by the interval or the instant before
+                                   // it; empty: no history, the arming of a point
+    Since since = Since::Instant;
+    PairState pair;                // the end of the interval before it, unrounded (empty: binary64 stepping)
+
+    // the pair state whose binary64 value is z: null where the state was moved since, or where there is none
+    const PairState* unrounded(const std::vector<double>& z) const { return !pair.empty() && pair.hi == z ? &pair : nullptr; }
+};
+
+// What an interval returns (python: integrate.IntervalResult); one is filled again and again
+struct IntervalResult {
+    double t = 0.0;
+    std::vector<double> z;
+    bool hit = false;              // a state event ended it: ev
+    EventCrossing ev;
+    std::vector<double> dz;        // the increment of the state from the exact increments of the sub-steps (precise also for
+                                   // slow states)
+    std::vector<uint8_t> armed;    // the arming of the guards at its end (empty: none)
+    PairState pair;                // the unrounded end (empty: binary64 stepping)
+    std::vector<int32_t> path;     // the dyadic levels after the last base step
 };
 
 struct StartJumpEnergy {
@@ -242,7 +251,6 @@ RunOutput run_core(
     const double* u_vec,
     StateScales& scales,
     RunState& run_state,
-    IntervalState& interval_state,
     IntegrateStats& stats,
     const double* x0,
     double t0,

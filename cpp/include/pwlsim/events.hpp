@@ -16,21 +16,34 @@
 
 namespace pwlsim {
 
-// mode of the configuration resolution: allow_jump = the instantaneous solver decides state jumps (run start,
-// source step); exact = the state is exact (a run start: the pairs are decided with the arithmetic bound, a crossing
-// ahead of the start is a later instant); active = active elements (non-uniqueness checks); jump_ok = the strict
-// projection test of the current run (set by run_core); lcp_stats = the run's solver counters
-struct ResolutionPolicy {
+// What a transition out of a configuration adds to the jump allowance of the configurations it may enter: the relative
+// rounding of the constraint rows of the configuration left (cons.rounding), and the change of the state across the bracket
+// of a located event (null: none).  python: integrate.Allowance
+struct Allowance {
+    double rounding = 0.0;
+    const double* bracket_lo = nullptr;
+    const double* bracket_hi = nullptr;
+};
+
+// How the configuration at one instant is decided
+struct Decision {
+    bool jump = false;                     // the instantaneous solver decides state jumps (a run start, a source step)
+    bool exact = false;                    // the state is exact (a run start: the pairs are decided with the arithmetic
+                                           // bound, a crossing ahead of the start is a later instant)
     const PairState* precise_z = nullptr;
+    bool precise_crossing = false;         // precise_z is a located crossing (else a scheduled instant)
     const std::vector<int32_t>* root_diodes = nullptr;
-    const ConfigKey* contact_key = nullptr;    // incoming configuration of a bracketed single guard
+    const ConfigKey* contact_key = nullptr;               // incoming configuration of a bracketed single guard
     const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
     const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
-    bool precise_crossing = false;         // precise_z is a located crossing (else a scheduled instant)
-    bool allow_jump = false;
-    bool exact = false;
+    Allowance allowance = {};
+};
+
+// What the resolution of a run's configurations keeps from instant to instant: active = active elements (non-uniqueness
+// checks); jump_ok = the strict projection test of the run; lcp_stats = its solver counters
+struct ResolutionPolicy {
     bool active = false;
-    std::function<bool(const Alg&, const double*)> jump_ok;
+    std::function<bool(const Alg&, const double*, const Allowance&)> jump_ok;
     InstantStats* lcp_stats = nullptr;
 };
 
@@ -242,7 +255,7 @@ void constraint_bands(const CompiledNet& net, const Alg& alg, const double* viq,
 ConfigKey resolve_configuration(
     const CompiledNet& net, ConfigurationCache& cache,
     const ResolutionPolicy& policy, double time_tol, const double* viq,
-    const double* z, const ConfigKey& start_key);
+    const double* z, const ConfigKey& start_key, const Decision& decision = {});
 
 // ============================================================================
 // First Crossing, Dyadic Bisection & Hump Detection

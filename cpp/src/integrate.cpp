@@ -112,16 +112,8 @@ static ConfigKey make_initial_key(const CompiledNet& net, const double* z, const
     return make_scheduled_key(net, k, gv);
 }
 
-// the configuration a transition leaves: its constraint rows' rounding enters the jump allowance of the configurations
-// the transition may enter (python: IntervalState.left_rounding set around the transition)
-struct LeftRounding {
-    double& r;
-    LeftRounding(double& target, double value) : r(target) { r = value; }
-    ~LeftRounding() { r = 0.0; }
-};
-
 static void jump_allowance(const CompiledNet& net, const StateScales& scales,
-                           const IntervalState& interval_state, const Alg& alg,
+                           const Allowance& allowance, const Alg& alg,
                            const double* x, const double* u,
                            std::vector<double>& allow_out, std::vector<double>& sc_out) {
     const int32_t r = alg.cons.x.rows;
@@ -156,16 +148,16 @@ static void jump_allowance(const CompiledNet& net, const StateScales& scales,
         for (int32_t j = 0; j < m; ++j) s += std::abs(cu[j]) * std::abs(u[j]);
         sc_out[i] = s;
         double al = 1e-8 * s + 1e-300 + CIRCUIT_SCALE_FLOOR * fl;
-        if (interval_state.has_bracket) {
+        if (allowance.bracket_lo) {
             double br_diff = 0.0;
             for (int32_t j = 0; j < n; ++j) {
-                br_diff += cx[j] * (interval_state.bracket_hi[j] - interval_state.bracket_lo[j]);
+                br_diff += cx[j] * (allowance.bracket_hi[j] - allowance.bracket_lo[j]);
             }
             al += 2.0 * std::abs(br_diff);
         }
         // the rounding of the constraint rows of this configuration and of the one a transition leaves
         // (python integrate.jump_allowance)
-        const double rounding = alg.cons.rounding + interval_state.left_rounding;
+        const double rounding = alg.cons.rounding + allowance.rounding;
         if (rounding != 0.0) al += rounding * s;
         allow_out[i] = al;
     }
@@ -186,10 +178,10 @@ static bool jump_refused(const RunOptions& opts, const Alg& alg, const std::vect
 }
 
 static void project_state(const CompiledNet& net, const RunOptions& opts,
-                          const StateScales& scales, const IntervalState& interval_state,
+                          const StateScales& scales,
                           RunState& run_state, IntegrateStats& stats,
                           const Alg& alg, double* z, Matrix* Jz,
-                          bool strict, double t = 0.0) {
+                          bool strict, double t = 0.0, const Allowance& allowance = {}) {
     if (!alg.cons.any()) return;
     const int32_t n = net.n;
     const int32_t r = alg.cons.x.rows;
@@ -200,7 +192,7 @@ static void project_state(const CompiledNet& net, const RunOptions& opts,
 
     if (strict) {
         std::vector<double> allow, sc;
-        jump_allowance(net, scales, interval_state, alg, z, z + n, allow, sc);
+        jump_allowance(net, scales, allowance, alg, z, z + n, allow, sc);
         if (jump_refused(opts, alg, v, allow, sc)) {
             int32_t worst = 0;
             double worst_ratio = -1.0;
@@ -259,25 +251,25 @@ static void check_arrival(IntegrateStats& stats, const Alg& alg, const double* z
 // instantaneous solver uses it to tell a configuration that needs a state jump (not admissible during a run) from one
 // whose constraints hold to rounding.  python: integrate.strict_jump_ok
 static bool strict_jump_ok(const CompiledNet& net, const RunOptions& opts, const StateScales& scales,
-                           const IntervalState& interval_state, const Alg& alg, const double* z) {
+                           const Allowance& allowance, const Alg& alg, const double* z) {
     if (!alg.cons.any()) return true;
     std::vector<double> allow, sc, v;
-    jump_allowance(net, scales, interval_state, alg, z, z + net.n, allow, sc);
+    jump_allowance(net, scales, allowance, alg, z, z + net.n, allow, sc);
     constraint_residual(alg, z, v);
     return !jump_refused(opts, alg, v, allow, sc);
 }
 
-// the configuration at the start state is the instantaneous solver's decision, jumps included (the resolution
-// policy allows them here): it enters a configuration whose loop / cut-set constraints the start state violates only
+// the configuration at the start state is the instantaneous solver's decision, jumps included: it enters a
+// configuration whose loop / cut-set constraints the start state violates only
 // where the ideal pairs carry their impulses forward.  This projects onto the constraints of the chosen configuration
 // and re-solves at the projected state until the configuration is stable.  A jump into a configuration the solver
 // entered by changing pair modes is reported in start_jumps (the pairs, resistive energy), a jump of the ordinary
-// start projection in start_projections; both in start_energy with the threshold loss V_F dQ.
-// python: integrate.consistent_start
+// start projection in start_projections; both in start_energy with the threshold loss V_F dQ.  exact: the start state
+// carries no event-location error (a section start is a located crossing: not exact).  python: integrate.consistent_start
 static ConfigKey consistent_start(
     const CompiledNet& net, ConfigurationCache& cache, const RunOptions& opts,
     double time_tol, StateScales& scales, RunState& run_state,
-    IntervalState& interval_state, IntegrateStats& stats,
+    const ResolutionPolicy& policy, IntegrateStats& stats,
     double* z, ConfigKey key, Matrix* Jz, bool exact) {
     const int32_t n = net.n;
     const int32_t nsw = net.nsw;
@@ -286,19 +278,10 @@ static ConfigKey consistent_start(
     run_state.start_projections.clear();
     run_state.start_energy.clear();
 
-    interval_state.resolution.allow_jump = true;
-    // exact: the start state carries no event-location error (a section start is a located crossing: not exact;
-    // python: events.start_configuration)
-    interval_state.resolution.exact = exact;
-    struct RestoreJump {
-        bool& f;
-        bool& e;
-        ~RestoreJump() { f = false; e = false; }
-    } guard_jump{interval_state.resolution.allow_jump, interval_state.resolution.exact};
-
+    const Decision decision{.jump = true, .exact = exact};
     const ConfigKey key_in = key;
     const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
-    key = resolve_configuration(net, cache, interval_state.resolution, time_tol, viq, z, key);
+    key = resolve_configuration(net, cache, policy, time_tol, viq, z, key, decision);
     auto a0 = cache.lookup(key);
     if (a0->cons.any()) {
         std::vector<double> x_b(z, z + n);
@@ -306,7 +289,7 @@ static ConfigKey consistent_start(
         std::vector<double> v0;
         constraint_residual(*a0, z, v0);
         std::vector<double> allow0, sc0;
-        jump_allowance(net, scales, interval_state, *a0, z, z + n, allow0, sc0);
+        jump_allowance(net, scales, {}, *a0, z, z + n, allow0, sc0);
         int32_t worst = -1;
         double worst_ratio = 1.0;
         for (int32_t i = 0; i < r; ++i) {
@@ -338,9 +321,9 @@ static ConfigKey consistent_start(
         for (int it = 0; it < 40; ++it) {
             constraint_residual(*a0, z, v0);
             e_res += 0.5 * dot_n(static_cast<int32_t>(v0.size()), v0.data(), v0.data());
-            project_state(net, opts, scales, interval_state, run_state, stats, *a0, z, Jz, false);
+            project_state(net, opts, scales, run_state, stats, *a0, z, Jz, false);
             viq = scales.has_viq ? scales.viq.data() : nullptr;
-            ConfigKey k2 = resolve_configuration(net, cache, interval_state.resolution, time_tol, viq, z, key);
+            ConfigKey k2 = resolve_configuration(net, cache, policy, time_tol, viq, z, key, decision);
             if (k2 == key) break;
             key = std::move(k2);
             a0 = cache.lookup(key);
@@ -521,27 +504,26 @@ static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, co
 // ============================================================================
 // Interval Propagation (Scan + Binary Exponentiation Fast Path)
 // ============================================================================
+// carry: what the interval is handed; end: filled with what it returns
 template<bool precise>
-static std::pair<double, bool> propagate_interval(
+static void propagate_interval(
     const CompiledNet& net, const std::vector<TriggerDef>& triggers,
     const RunOptions& opts,
     double time_tol,
     StateScales& scales,
-    IntervalState& interval_state,
     IntegrateStats& stats,
     IntegratorWorkspace& ws,
     const std::shared_ptr<const Alg>& alg_ptr,
     const std::shared_ptr<const Dyn>& dyn_ptr,
     const std::shared_ptr<const Dyn>& base_ptr,
     double t_a,
-    const std::vector<double>& z_a, std::vector<double>& z_end,
+    const std::vector<double>& z_a,
     double t_b,
     Matrix* Jz,
     RecorderSink* rec,
     const std::unordered_set<EventId, EventIdHash>* suppress_set,
-    std::vector<double>& dz_end_out,
-    EventCrossing& ev_out,
-    std::vector<int32_t>& path_out) {
+    const Carry& carry,
+    IntervalResult& end) {
     const int32_t n = net.n;
     const int32_t N = net.N;
     const Alg& a = *alg_ptr;
@@ -549,33 +531,28 @@ static std::pair<double, bool> propagate_interval(
     const auto& bl = BlasLapack::instance();
 
     timers::Scoped tm_pi(timers::PI_START);
-    interval_state.has_armed_end = false;
+    std::vector<double>&z_end = end.z, &dz_end_out = end.dz;
+    EventCrossing& ev_out = end.ev;
+    std::vector<int32_t>& path_out = end.path;
     ev_out.precise_z.clear();
     ev_out.field_z.clear();
-    if (!interval_state.precise_endpoint.empty() && (!precise || interval_state.rounded_endpoint != z_a)) {
-        interval_state.precise_endpoint.clear();
-        interval_state.rounded_endpoint.clear();
-    }
-    std::vector<uint8_t> carried;
-    const bool has_carried = interval_state.has_armed_in;
-    const bool same_flow = interval_state.same_flow;
-    const bool continued = interval_state.continued;
-    interval_state.same_flow = false;
-    interval_state.continued = false;
-    if (has_carried) carried.swap(interval_state.armed_in);
-    interval_state.has_armed_in = false;
+    const PairState* handed = carry.unrounded(z_a);
+    const std::vector<uint8_t>& carried = carry.armed;
+    const bool continued = carry.since == Carry::Since::Continued;
+    end.hit = false;
+    end.armed.clear();
+    end.pair.clear();
     dz_end_out.assign(N, 0.0);
     path_out.clear();
 
     double T_int = t_b - t_a;
     if (T_int <= 0.0) {
-        // no time passes: the arming handed in is the arming at the end (python: propagate_interval)
-        if (has_carried) {
-            interval_state.armed_at_end = carried;
-            interval_state.has_armed_end = true;
-        }
+        // no time passes: what is handed in is the end (python: propagate_interval)
+        end.t = t_a;
+        end.armed = carried;
+        if (handed) end.pair = *handed;
         z_end = z_a;
-        return {t_a, false};
+        return;
     }
 
     const double h = d.h;
@@ -617,8 +594,7 @@ static std::pair<double, bool> propagate_interval(
         if constexpr (precise) {
             // the precise flow: the pair state handed over by the previous interval, or the binary64 start
             precise_flow = &precise_flow_of(net, a, d, triggers);
-            precise_origin = interval_state.precise_endpoint.empty() ? PairState(z_a.data(), N)
-                                                                     : interval_state.precise_endpoint;
+            precise_origin = handed ? *handed : PairState(z_a.data(), N);
             precise_opening = precise_origin;
             precise_flow->project(precise_opening);
             precise_flow->observe(precise_opening, opening.value.data(), nullptr, opening.scale.data());
@@ -628,7 +604,7 @@ static std::pair<double, bool> propagate_interval(
         ws.tolc = opening.floor;
         ws.armed.resize(nev);
         for (int32_t i = 0; i < nev; ++i) ws.armed[i] = opening.point_armed(i) ? 1 : 0;
-        if (has_carried && static_cast<int32_t>(carried.size()) == nev) {
+        if (static_cast<int32_t>(carried.size()) == nev) {
             // Across a smooth re-anchor the diode guard is still approaching
             // the same crossing when its derivative points towards it.
             for (int32_t i = 0; i < nev; ++i) {
@@ -638,7 +614,8 @@ static std::pair<double, bool> propagate_interval(
                     continue;
                 }
                 const bool diode = a.ev_kind[i] == EV_DON || a.ev_kind[i] == EV_DOFF;
-                if ((a.ev_kind[i] == EV_TRIG || (same_flow && diode)) && opening.approaching(i)) ws.armed[i] = 1;
+                if ((a.ev_kind[i] == EV_TRIG || (carry.since == Carry::Since::SameFlow && diode)) && opening.approaching(i))
+                    ws.armed[i] = 1;
             }
         }
 
@@ -727,15 +704,14 @@ static std::pair<double, bool> propagate_interval(
                 scales.track(point.z.hi.data());
                 if (dtr) track_diode_currents(scales.diode_maximum, a, point.value.data(), 1);
             }
-            const PairState& end = scan.current().z;
-            z_end = end.hi;
+            const PairState& last = scan.current().z;
+            z_end = last.hi;
             for (int32_t c = 0; c < N; ++c) {
-                const DD diff = two_sum(end.hi[c], -precise_origin.hi[c]);
-                dz_end_out[c] = diff.hi + (diff.lo + (end.lo[c] - precise_origin.lo[c]));
+                const DD diff = two_sum(last.hi[c], -precise_origin.hi[c]);
+                dz_end_out[c] = diff.hi + (diff.lo + (last.lo[c] - precise_origin.lo[c]));
             }
             if (rec) record_start = precise_origin;
-            interval_state.precise_endpoint = end;
-            interval_state.rounded_endpoint = z_end;
+            end.pair = last;
         } else {
         scales.state_scale_vector(net, ws.state_scale);
 
@@ -1291,14 +1267,12 @@ static std::pair<double, bool> propagate_interval(
             }
         }
         }
-        interval_state.armed_at_end = has_ev ? ev_out.armed : ws.armed;
-        interval_state.has_armed_end = true;
+        end.armed = has_ev ? ev_out.armed : ws.armed;
     } else if constexpr (precise) {
         // the precise flow without guards: pair steps, beyond OBSERVED_STEPS (without a step grid) by doublings of the
         // base step; the sensitivity in binary64 on the high words of the same tables
         const PreciseFlow& flow = precise_flow_of(net, a, d, triggers);
-        PairState initial = interval_state.precise_endpoint.empty() ? PairState(z_a.data(), N)
-                                                                    : interval_state.precise_endpoint;
+        PairState initial = handed ? *handed : PairState(z_a.data(), N);
         PairState z = initial;
         flow.project(z);
         const int64_t stepped = need_grid ? K : std::min(K, OBSERVED_STEPS);
@@ -1331,8 +1305,7 @@ static std::pair<double, bool> propagate_interval(
             const DD diff = two_sum(z.hi[i], -initial.hi[i]);
             dz_end_out[i] = diff.hi + (diff.lo + (z.lo[i] - initial.lo[i]));
         }
-        interval_state.precise_endpoint = std::move(z);
-        interval_state.rounded_endpoint = z_end;
+        end.pair = std::move(z);
         if (rec) record_start = std::move(initial);
     } else {
         // ---- no event functions: base steps in chunks, beyond OBSERVED_STEPS (without a step grid) by doublings
@@ -1437,10 +1410,10 @@ static std::pair<double, bool> propagate_interval(
             std::memcpy(ws.grid_store.data(), z_a.data(), static_cast<size_t>(N) * sizeof(double));
         }
         rec->on_piece(alg_ptr, dyn_ptr, base_ptr, continued, t_a, t_end, z_a.data(), z_end.data(), gptr,
-                      static_cast<int32_t>(ksteps), path_out, std::move(record_start), interval_state.precise_endpoint);
+                      static_cast<int32_t>(ksteps), path_out, std::move(record_start), end.pair);
     }
-
-    return {t_end, has_ev};
+    end.t = t_end;
+    end.hit = has_ev;
 }
 
 // ============================================================================
@@ -1577,17 +1550,6 @@ struct LogicHook {
     }
 };
 
-// the arming of the guards of the current configuration at one instant, carried from jump to jump (valid: it comes
-// from a propagation or a settlement with history; python: the arming returned by settle_sensed_gates)
-struct InstantArming {
-    std::vector<uint8_t> v;
-    bool valid = false;
-    void set(std::vector<uint8_t> a, bool had_history) {
-        valid = had_history || !a.empty();
-        v = std::move(a);
-    }
-};
-
 // the comparator bits nv read from their inputs (a bit changes where its input contradicts it by more than the guard's event
 // tolerance; one whose delayed write is still to come in the schedule stands); returns whether any changed (python:
 // integrate._comparator_reading)
@@ -1671,12 +1633,16 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
     const std::shared_ptr<const Alg>& before_in, const ConfigKey& key_in,
     std::vector<int32_t>& gv, const double* z, double t,
     const std::vector<TriggerDef>& triggers, Schedule& schedule,
-    const std::vector<uint8_t>* armed_in_or_null,
+    std::vector<uint8_t> armed,
     const std::vector<double>* delay_grad_or_null,
+    const Allowance& allowance,
     const double* z_left_or_null = nullptr,
     LogicHook* logic = nullptr,
     const std::vector<int32_t>* gv_left = nullptr,
     const std::vector<int32_t>* gv_start = nullptr) {
+    // armed: the arming of the guards of 'before' at the left limit from the propagation (empty: no history, the rule of an
+    // interval start applies); the one returned is that of the configuration settled on (empty where it was and nothing
+    // changed).  allowance: that of the transition the instant makes.
     // z_left: the state before a scheduled jump of z itself (a source event); the left values are the
     // guards of 'before' at z_left and the jump is judged also when the configuration does not change
     // (python: integrate.settle_sensed_gates z_left).  gv_left: the bits before the scheduled changes of the
@@ -1690,8 +1656,8 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
     // the state the instant started from (python: key0, gv0; gv_start: the bits before the instant)
     const ConfigKey key0 = before_in->key;
     const std::vector<int32_t> gv0 = gv_start ? *gv_start : (gv_left ? *gv_left : gv);
-    std::vector<uint8_t> armed;
-    if (armed_in_or_null) armed = *armed_in_or_null;
+    const bool history = !armed.empty();
+    const Decision decision{.allowance = allowance};
 
     const bool jumped = (z_left_or_null != nullptr);
     const bool bits_in = gv_left != nullptr && *gv_left != gv;
@@ -1702,10 +1668,10 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
             logic->settle(t, *gv_left, gv, delay_grad_or_null);
             if (gv != gv_before) {
                 key = resolve_configuration(net, cache, policy, time_tol, scales.has_viq ? scales.viq.data() : nullptr,
-                                            z, make_scheduled_key(net, key, gv.data()));
+                                            z, make_scheduled_key(net, key, gv.data()), decision);
                 if (!triggers.empty()) {
                     return settle_sensed_gates(net, cache, policy, time_tol, scales, reading, before_in, key, gv, z, t, triggers,
-                                               schedule, armed_in_or_null, delay_grad_or_null, nullptr, logic);
+                                               schedule, std::move(armed), delay_grad_or_null, allowance, nullptr, logic);
                 }
             }
         }
@@ -1715,7 +1681,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
 
     const int32_t N = net.N;
     reading.read(*before, zl, viq);
-    if (!armed_in_or_null) armed = reading.all(&GuardReading::point_armed);
+    if (!history) armed = reading.all(&GuardReading::point_armed);
     // a guard within its zero band is on the side of its exact derivative: one that lands on zero and leaves
     // downward is below zero (no crossing), and a later jump of the same instant that lifts it fires
     std::vector<uint8_t> left = reading.all(&GuardReading::below), on_zero(left.size(), 0);
@@ -1728,7 +1694,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         // A guard that rests on zero (not moved by the jump beyond its tolerance, not rising after it) crosses
         // nothing: the comparator keeps its bit
         const double value = reading.value[i], tolerance = reading.tolerance[i];
-        if ((jumped || (armed_in_or_null && armed[i])) && !left[i] && std::abs(value) <= tolerance &&
+        if ((jumped || (history && armed[i])) && !left[i] && std::abs(value) <= tolerance &&
             before->ev_kind[i] == EV_TRIG) {
             const auto& tr_ = triggers[before->ev_el[i]];
             const bool moved = jumped && std::abs(dot_n(N, before->Cev.row(i), z) - value) > tolerance;
@@ -1812,7 +1778,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         on_zero.assign(left.size(), 0);
         if (gv == gv_of_key) break;
         key = resolve_configuration(net, cache, policy, time_tol, viq, z,
-                                    make_scheduled_key(net, key, gv.data()));
+                                    make_scheduled_key(net, key, gv.data()), decision);
     }
 
     if (logic && !logic->d->comparators.empty() && (jumped || key != key0)) {
@@ -1832,7 +1798,8 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
             if (changed.empty()) break;
             fired.insert(fired.end(), changed.begin(), changed.end());
             logic->settle(t, gv_b, gv, delay_grad_or_null);
-            key = resolve_configuration(net, cache, policy, time_tol, viq, z, make_scheduled_key(net, key, gv.data()));
+            key = resolve_configuration(net, cache, policy, time_tol, viq, z, make_scheduled_key(net, key, gv.data()),
+                                        decision);
             if (!seen.insert({key.vals, gv}).second) {
                 std::set<std::string> names;
                 for (const auto& e : changed) {
@@ -1940,7 +1907,7 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
     const std::shared_ptr<const Alg>& a, const double* z, const Matrix& Jz,
     const std::vector<TransitionStep>& steps,
     const ConfigKey& key0, const std::vector<int32_t>& gv0, const std::vector<uint8_t>& armed0,
-    const ConfigKey& target, double t, const std::vector<TriggerDef>& triggers) {
+    const ConfigKey& target, double t, const std::vector<TriggerDef>& triggers, const Allowance& allowance) {
     // status: 0=smooth, 1=one-sided, 2=undefined
     const int32_t count = static_cast<int32_t>(steps.size());
     if (count > SIMULTANEOUS_STEP_LIMIT) return {Jz, 2};
@@ -2008,11 +1975,12 @@ static std::pair<Matrix, int32_t> compose_simultaneous(
                 for (const auto& [gi, val] : step.writes) gv_next[gi] = val;
 
                 ConfigKey new_k = resolve_configuration(
-                    net, cache, policy, time_tol, viq, z, make_scheduled_key(net, cand, gv_next.data()));
+                    net, cache, policy, time_tol, viq, z, make_scheduled_key(net, cand, gv_next.data()),
+                    {.allowance = allowance});
                 Schedule trial;
                 auto [settled_k, fired, next_armed] = settle_sensed_gates(
                     net, cache, policy, time_tol, scales, reading, st_cur.alg, new_k, gv_next, z, t,
-                    triggers, trial, &st_cur.armed, nullptr);
+                    triggers, trial, st_cur.armed, nullptr, allowance);
                 if (!trial.pending.empty()) throw UnorderedStep();
                 new_k = std::move(settled_k);
 
@@ -2297,10 +2265,10 @@ namespace {
 
 // the arming of the guards where an interval opens at the state of the reading: that of a point, and the triggers that the
 // arming handed in (carried) holds armed below zero or rising (python: integrate.opening_arming)
-std::vector<uint8_t> opening_arming(const GuardReading& reading, const std::vector<uint8_t>* carried) {
+std::vector<uint8_t> opening_arming(const GuardReading& reading, const std::vector<uint8_t>& carried) {
     std::vector<uint8_t> armed = reading.all(&GuardReading::point_armed);
-    for (int32_t i = 0; carried && i < reading.size(); ++i)
-        if ((*carried)[static_cast<size_t>(i)] && reading.a->ev_kind[i] == EV_TRIG && reading.approaching(i))
+    for (int32_t i = 0; !carried.empty() && i < reading.size(); ++i)
+        if (carried[static_cast<size_t>(i)] && reading.a->ev_kind[i] == EV_TRIG && reading.approaching(i))
             armed[static_cast<size_t>(i)] = 1;
     return armed;
 }
@@ -2773,7 +2741,6 @@ RunOutput run_core(
     const double* u_vec,
     StateScales& scales,
     RunState& run_state,
-    IntervalState& interval_state,
     IntegrateStats& stats,
     const double* x0,
     double t0,
@@ -2893,21 +2860,14 @@ RunOutput run_core(
     run_state.source_jumps.clear();
     run_state.register_rounding.assign(static_cast<size_t>(n), 0.0);
 
-    // the instantaneous solver of this run: the strict projection test (jump allowance of this run's scales and
-    // event bracket), active elements, the run's counters; cleared when the run ends
-    interval_state.resolution.jump_ok = [&net, &opts, &scales, &interval_state](const Alg& alg, const double* zz) {
-        return strict_jump_ok(net, opts, scales, interval_state, alg, zz);
-    };
-    interval_state.resolution.active = net.active_elements;
-    interval_state.resolution.lcp_stats = &stats.lcp;
-    struct ClearPolicy {
-        ResolutionPolicy& p;
-        ~ClearPolicy() {
-            p.jump_ok = nullptr;
-            p.lcp_stats = nullptr;
-            p.allow_jump = false;
-        }
-    } clear_policy{interval_state.resolution};
+    // the instantaneous solver of this run: the strict projection test (the jump allowance of this run's scales), active
+    // elements, the run's counters
+    const ResolutionPolicy policy{
+        net.active_elements,
+        [&net, &opts, &scales](const Alg& alg, const double* zz, const Allowance& allowance) {
+            return strict_jump_ok(net, opts, scales, allowance, alg, zz);
+        },
+        &stats.lcp};
 
     std::unordered_set<EventId, EventIdHash> suppress;
     if (suppress0_or_null) {
@@ -3012,12 +2972,7 @@ RunOutput run_core(
         auto standing = [&](const ConfigKey& key_) {
             ConfigKey forced = make_scheduled_key(net, key_, st.gv.data());
             if (forced == key_) return forced;
-            interval_state.resolution.allow_jump = true;
-            struct RestoreJ {
-                bool& f;
-                ~RestoreJ() { f = false; }
-            } rj{interval_state.resolution.allow_jump};
-            return resolve_configuration(net, cache, interval_state.resolution, timing.tolerance, viq_, st.z.data(), forced);
+            return resolve_configuration(net, cache, policy, timing.tolerance, viq_, st.z.data(), forced, {.jump = true});
         };
         st.key = standing(*key0_or_null);
         if (disc && !disc->comparators.empty()) {
@@ -3055,9 +3010,9 @@ RunOutput run_core(
         if (gv0_or_null && !z_left0.empty()) {
             // given gates at a source knot: the comparators take the knot's jump and the logic network settles
             // before the edges at t0 act
-            key = std::get<0>(settle_sensed_gates(net, cache, interval_state.resolution, timing.tolerance, scales, ws.instant,
+            key = std::get<0>(settle_sensed_gates(net, cache, policy, timing.tolerance, scales, ws.instant,
                                                   cache.lookup(key), key, gv, z.data(), t0, triggers, schedule,
-                                                  nullptr, zero_grad_ptr, z_left0.data(), logic_ptr));
+                                                  {}, zero_grad_ptr, {}, z_left0.data(), logic_ptr));
             z_left0.clear();
         }
         std::vector<int32_t> prev = gv;
@@ -3068,7 +3023,7 @@ RunOutput run_core(
     }
 
     run_state.track_increments = false;
-    key = consistent_start(net, cache, opts, timing.tolerance, scales, run_state, interval_state, stats,
+    key = consistent_start(net, cache, opts, timing.tolerance, scales, run_state, policy, stats,
                            z.data(), std::move(key), jac ? &Jz : nullptr, section < 0);
     auto a0 = cache.lookup(key);
     std::vector<double> x_start(z.data(), z.data() + n);
@@ -3099,44 +3054,36 @@ RunOutput run_core(
     // whose guards jumped across zero, enforce a new configuration's constraints.  sal_vec / sal_g: the jump happens
     // at a time with gradient g (a register write at a crossing): Jz += (R f- - f+) g with R f- carried through the
     // projections as an extra column.  python: integrate.input_jump
-    // arm_out: the arming of the guards of the new configuration (python: the fourth return value)
+    // armed: the arming of the guards of a_ at the left limit (empty: no history), then that of the guards of the new
+    // configuration (python: the fourth return value)
     auto input_jump = [&](double t_, const ConfigKey& key_, const double* z_left, Matrix* Jz_,
-                          const std::shared_ptr<const Alg>& a_, const std::vector<uint8_t>* arm,
+                          const std::shared_ptr<const Alg>& a_, std::vector<uint8_t>& armed,
                           const std::vector<double>* sal_vec, const std::vector<double>* sal_g,
                           const std::vector<double>* delay_grad, bool record_jump, RecorderSink* rec_,
-                          InstantArming* arm_out, const std::vector<int32_t>* gv_left = nullptr) -> ConfigKey {
+                          const std::vector<int32_t>* gv_left = nullptr) -> ConfigKey {
+        const Allowance allowance{a_->cons.rounding};
         if (Jz_ && sal_vec) append_column(*Jz_, *sal_vec);
         std::vector<int32_t> gv_old_s = gv_left ? *gv_left : gv;
         if (a_->cons.any()) {
             report_source_jump(t_, *a_);
-            project_state(net, opts, scales, interval_state, run_state, stats, *a_, z.data(), Jz_, false, t_);
+            project_state(net, opts, scales, run_state, stats, *a_, z.data(), Jz_, false, t_);
         }
         // a source step is an impulsive input: the solver decides the configuration including the jumps it
         // needs, and the jump into the new configuration is reported like the projection of the current one
-        ConfigKey key_new;
-        {
-            interval_state.resolution.allow_jump = true;
-            struct RestoreJ {
-                bool& f;
-                ~RestoreJ() { f = false; }
-            } rj{interval_state.resolution.allow_jump};
-            key_new = resolve_configuration(
-                net, cache, interval_state.resolution, timing.tolerance,
-                scales.has_viq ? scales.viq.data() : nullptr, z.data(),
-                make_scheduled_key(net, key_, gv.data()));
-        }
+        ConfigKey key_new = resolve_configuration(net, cache, policy, timing.tolerance, viq_, z.data(),
+                                                  make_scheduled_key(net, key_, gv.data()),
+                                                  {.jump = true, .allowance = allowance});
         auto [settled_k, sensed, armed_new] = settle_sensed_gates(
-            net, cache, interval_state.resolution, timing.tolerance, scales, ws.instant, a_, key_new, gv,
-            z.data(), t_, triggers, schedule, arm, delay_grad, z_left, logic_ptr, gv_left);
+            net, cache, policy, timing.tolerance, scales, ws.instant, a_, key_new, gv,
+            z.data(), t_, triggers, schedule, std::move(armed), delay_grad, allowance, z_left, logic_ptr, gv_left);
         key_new = std::move(settled_k);
         suppress_fired(suppress, sensed, armed_new, *cache.lookup(key_new));
-        if (arm_out) arm_out->set(std::move(armed_new), arm != nullptr);
+        armed = std::move(armed_new);
         if (key_new != key_) {
             auto an = cache.lookup(key_new);
             if (an->cons.any()) {
                 report_source_jump(t_, *an);
-                project_state(net, opts, scales, interval_state, run_state, stats,
-                              *an, z.data(), Jz_, false, t_);
+                project_state(net, opts, scales, run_state, stats, *an, z.data(), Jz_, false, t_);
             }
         }
         if (Jz_ && sal_vec) close_saltation(*Jz_, *cache.lookup(key_new), *sal_g);
@@ -3150,10 +3097,10 @@ RunOutput run_core(
 
     // the register writes of the blocks clocked at t_ (collected by the settlements of the instant); python:
     // integrate.run_core flush
-    // arm: the arming of the guards of configuration key_ at this instant, carried through the writes (nullptr: no
+    // armed: the arming of the guards of configuration key_ at this instant, carried through the writes (empty: no
     // history)
     auto flush = [&](double t_, ConfigKey key_, Matrix* Jz_, RecorderSink* rec_, const std::vector<double>* dtau,
-                     InstantArming* arm) -> ConfigKey {
+                     std::vector<uint8_t>& armed) -> ConfigKey {
         while (!logic.clocked.empty()) {
             const std::vector<int32_t> blocks_ = std::exchange(logic.clocked, {});
             auto a_ = cache.lookup(key_);
@@ -3166,8 +3113,8 @@ RunOutput run_core(
             if (corr) vecs.push_back(flow_rate(*a_, z.data()));
             disc->write(blocks_, *a_, z, Jz_, vecs, &run_state.register_rounding);
             for (int32_t i : disc->reg_index) run_state.increments[i] = z[i] - z_start[i];
-            key_ = input_jump(t_, key_, z_left.data(), Jz_, a_, arm && arm->valid ? &arm->v : nullptr,
-                              corr ? &vecs[0] : nullptr, corr ? dtau : nullptr, dtau, true, rec_, arm);
+            key_ = input_jump(t_, key_, z_left.data(), Jz_, a_, armed,
+                              corr ? &vecs[0] : nullptr, corr ? dtau : nullptr, dtau, true, rec_);
             scales.update(net, z.data());
         }
         return key_;
@@ -3183,7 +3130,7 @@ RunOutput run_core(
         }
     };
 
-    InstantArming start_armed;   // the arming a settlement of guards at t0 leaves
+    std::vector<uint8_t> start_armed;   // the arming a settlement of guards at t0 leaves
     std::optional<OpeningEvents> opening;
     if (rec && continued) opening.emplace(ngates, N);
     if (start && start->changed()) {
@@ -3196,7 +3143,7 @@ RunOutput run_core(
         auto& st = *start;
         const auto al = st.configuration(cache);
         if (!triggers.empty()) add_standing(*al, st.z.data());
-        LeftRounding left_s(interval_state.left_rounding, al->cons.rounding);
+        const Allowance allowance{al->cons.rounding};
         ConfigKey key_new = key;
         if (!st.clocked.empty()) {
             std::vector<double> written = st.z_given;
@@ -3208,13 +3155,8 @@ RunOutput run_core(
                 if (jac) std::memcpy(Jz.row(i), st.Jz_given.row(i), static_cast<size_t>(Jz.cols) * sizeof(double));
             }
             if (jac && !start_grad) run_state.jacobian_bad = true;   // registers written without one time gradient
-            interval_state.resolution.allow_jump = true;
-            struct RestoreJ {
-                bool& f;
-                ~RestoreJ() { f = false; }
-            } rj{interval_state.resolution.allow_jump};
-            key_new = resolve_configuration(net, cache, interval_state.resolution, timing.tolerance, viq_, z.data(),
-                                            make_scheduled_key(net, key, gv.data()));
+            key_new = resolve_configuration(net, cache, policy, timing.tolerance, viq_, z.data(),
+                                            make_scheduled_key(net, key, gv.data()), {.jump = true, .allowance = allowance});
         }
         if (st.jump && jac && st.steps.size() > 1)
             for (const auto& step : st.steps)
@@ -3223,18 +3165,16 @@ RunOutput run_core(
                         if (g != 0.0) run_state.jacobian_bad = true;   // delayed actions of different gradients
         const bool moved = st.jump || !run_state.start_jumps.empty() || !run_state.start_projections.empty();
         auto [settled_k, fired, armed_new] = settle_sensed_gates(
-            net, cache, interval_state.resolution, timing.tolerance, scales, ws.instant, al, key_new, gv, z.data(), t0, triggers,
-            schedule, nullptr, start_grad, moved ? st.z.data() : nullptr, logic_ptr,
+            net, cache, policy, timing.tolerance, scales, ws.instant, al, key_new, gv, z.data(), t0, triggers,
+            schedule, {}, start_grad, allowance, moved ? st.z.data() : nullptr, logic_ptr,
             st.jump && st.bits ? &st.gv : nullptr);
         key_new = std::move(settled_k);
         suppress_fired(suppress, fired, armed_new, *cache.lookup(key_new));
-        start_armed.set(std::move(armed_new), false);
+        start_armed = std::move(armed_new);
         if (jac && !st.jump && st.steps.size() > 1 && key_new != st.key) {
-            ws.instant.read(*al, z.data(), viq_);
-            const std::vector<uint8_t> arm_left = ws.instant.all(&GuardReading::point_armed);
-            auto [J_comp, code] = compose_simultaneous(net, cache, interval_state.resolution, timing.tolerance, scales,
-                                                       ws.instant, al, z.data(), Jz, st.steps, st.key, st.gv, arm_left,
-                                                       key_new, t0, triggers);
+            auto [J_comp, code] = compose_simultaneous(net, cache, policy, timing.tolerance, scales,
+                                                       ws.instant, al, z.data(), Jz, st.steps, st.key, st.gv, {},
+                                                       key_new, t0, triggers, allowance);
             Jz = std::move(J_comp);
             if (code == 2) run_state.jacobian_bad = true;
             else if (code == 1) run_state.jacobian_nonsmooth = true;
@@ -3243,8 +3183,8 @@ RunOutput run_core(
             auto an = cache.lookup(key_new);
             if (an->cons.any()) {
                 if (st.jump) report_source_jump(t0, *an);
-                project_state(net, opts, scales, interval_state, run_state, stats, *an, z.data(), jac ? &Jz : nullptr,
-                              !st.jump, t0);
+                project_state(net, opts, scales, run_state, stats, *an, z.data(), jac ? &Jz : nullptr,
+                              !st.jump, t0, allowance);
             }
         }
         if (st.timed) close_saltation(Jz, *cache.lookup(key_new), *start_grad);
@@ -3260,15 +3200,16 @@ RunOutput run_core(
     if (!logic.clocked.empty()) {
         if (start && jac && !start_grad) run_state.jacobian_bad = true;
         key = flush(t0, std::move(key), jac ? &Jz : nullptr, opening ? &*opening : nullptr, start ? start_grad : nullptr,
-                    &start_armed);
+                    start_armed);
     }
     if (!z_left0.empty()) {
         std::vector<double> zl = z;
         for (const auto& g : srcs->gens) {
             for (int32_t i = 0; i < g.dim; ++i) zl[g.offset + i] = z_left0[g.offset + i];
         }
-        key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, a0, nullptr, nullptr, nullptr, zero_grad_ptr,
-                         false, nullptr, &start_armed);
+        start_armed.clear();
+        key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, a0, start_armed, nullptr, nullptr, zero_grad_ptr,
+                         false, nullptr);
     }
     if (disc && !gv0_or_null && !continued) {
         // a fresh start: the comparators read their inputs after the start's register writes (the configuration
@@ -3277,26 +3218,25 @@ RunOutput run_core(
         if (disc->comparator_levels(triggers, *cache.lookup(key), z.data(), gv)) {
             logic.settle(t0, prev, gv, zero_grad_ptr);
             const std::vector<double> zl = z;
-            start_armed = InstantArming();
-            key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, cache.lookup(key), nullptr, nullptr, nullptr,
-                             zero_grad_ptr, false, nullptr, &start_armed);
-            if (!logic.clocked.empty()) key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, &start_armed);
+            start_armed.clear();
+            key = input_jump(t0, key, zl.data(), jac ? &Jz : nullptr, cache.lookup(key), start_armed, nullptr, nullptr,
+                             zero_grad_ptr, false, nullptr);
+            if (!logic.clocked.empty()) key = flush(t0, std::move(key), jac ? &Jz : nullptr, nullptr, nullptr, start_armed);
         }
     }
 
     if (rec) rec->on_begin(t0, t1, z.data(), key, gv.data());
     if (opening) opening->replay(*rec);
 
-    interval_state.has_armed_in = false;
-    if (start_armed.valid) {
+    Carry carry;
+    if (!start_armed.empty()) {
         // the first interval arms its guards as at any point, and those the settlement left with their crossing due
         // (python: run_core)
         const auto as = cache.lookup(key);
         ws.opening.read(*as, z.data(), viq_);
-        interval_state.armed_in = ws.opening.all(&GuardReading::point_armed);
-        for (size_t i = 0; i < interval_state.armed_in.size(); ++i)
-            if (start_armed.v[i]) interval_state.armed_in[i] = 1;
-        interval_state.has_armed_in = true;
+        carry.armed = ws.opening.all(&GuardReading::point_armed);
+        for (size_t i = 0; i < carry.armed.size(); ++i)
+            if (start_armed[i]) carry.armed[i] = 1;
     }
     std::vector<EventId> suppress_start;
     if (suppress0_or_null && !suppress0_or_null->empty())
@@ -3304,10 +3244,6 @@ RunOutput run_core(
         suppress_start = start ? stated_suppression(*suppress0_or_null, *start->configuration(cache), start->z_given.data())
                                : stated_suppression(*suppress0_or_null, *cache.lookup(key), z.data());
     if (!triggers.empty()) add_standing(*cache.lookup(key), z.data());
-    interval_state.continued = false;
-    // Low words belong to adjacent intervals of this run only.
-    interval_state.precise_endpoint.clear();
-    interval_state.rounded_endpoint.clear();
     double t = t0;
 
     if (run_state.has_density_abort) {
@@ -3663,18 +3599,18 @@ RunOutput run_core(
             if (seg.reason == 3) below.push_back(eown[static_cast<size_t>(seg.which)]);
             if (!suppress.empty())
                 release_turned(suppress, *ax, seg.z.data(), viq_, mean_rate.data());
-            interval_state.armed_in.assign(static_cast<size_t>(ax->Cev.rows), 0);
+            carry = Carry();
+            carry.armed.assign(static_cast<size_t>(ax->Cev.rows), 0);
             for (size_t i = 0; i < ax->ev_id.size(); ++i) {
                 const EventId& e = ax->ev_id[i];
                 // the end of the interval (a scheduled instant): every surface's guards armed, judged at the instant
                 // by the field after it (python: slide_segment)
                 if (seg.reason == 0)
                     for (const auto& s : surf)
-                        if (s.pair.has(e)) interval_state.armed_in[i] = 1;
-                if (left >= 0 && surf[left].pair.has(e)) interval_state.armed_in[i] = 1;
-                if (std::find(below.begin(), below.end(), e) != below.end()) interval_state.armed_in[i] = 1;
+                        if (s.pair.has(e)) carry.armed[i] = 1;
+                if (left >= 0 && surf[left].pair.has(e)) carry.armed[i] = 1;
+                if (std::find(below.begin(), below.end(), e) != below.end()) carry.armed[i] = 1;
             }
-            interval_state.has_armed_in = true;
             scales.update(net, z.data());
             std::vector<std::pair<SlidingGroup, std::shared_ptr<SlidingStep>>> keep;
             std::vector<SlidingGroup> pairs;
@@ -3733,7 +3669,7 @@ RunOutput run_core(
                     disc->settle(t, gv, step->gv, trial, nullptr, clocked_blocks);
                     if (trial.pending.size() != schedule.pending.size()) return false;
                 }
-                step->key_after = resolve_configuration(net, cache, interval_state.resolution, tol_t, viq_, z.data(),
+                step->key_after = resolve_configuration(net, cache, policy, tol_t, viq_, z.data(),
                                                         make_scheduled_key(net, key, step->gv.data()));
             } catch (const PwlException&) {
                 return false;
@@ -3773,9 +3709,8 @@ RunOutput run_core(
     int32_t nhit = 0;
     ++stats.n_runs;
 
-    std::vector<double> dz, unresolved_f, interval_z;
-    EventCrossing ev;
-    std::vector<int32_t> path_dummy;
+    IntervalResult end;
+    EventCrossing& ev = end.ev;
     std::vector<int32_t> unresolved_idx;
 
     auto recent_summary = [&]() -> std::string {
@@ -3823,8 +3758,7 @@ RunOutput run_core(
             if (anchor_modes(net, *a, za, jac ? &Jz : nullptr)) {
                 for (int32_t c = 0; c < N; ++c) run_state.increments[c] += za[c] - z[c];
                 z = std::move(za);
-                project_state(net, opts, scales, interval_state, run_state, stats, *a, z.data(), jac ? &Jz : nullptr,
-                              false, t);
+                project_state(net, opts, scales, run_state, stats, *a, z.data(), jac ? &Jz : nullptr, false, t);
             }
         }
         // the guard on whose zero the segment before ended is the event there (python: located_event)
@@ -3841,13 +3775,10 @@ RunOutput run_core(
                 ev.crossed.assign(static_cast<size_t>(nr), 0);
                 ev.crossed[static_cast<size_t>(row->second)] = 1;
                 ws.opening.read(*a, z.data(), viq_);
-                ev.armed = opening_arming(ws.opening, interval_state.has_armed_in ? &interval_state.armed_in : nullptr);
+                ev.armed = opening_arming(ws.opening, carry.armed);
                 ev.armed[static_cast<size_t>(row->second)] = 1;
-                interval_state.armed_at_end = ev.armed;
-                interval_state.has_armed_end = true;
-                interval_state.has_armed_in = false;
-                interval_state.precise_endpoint.clear();
-                interval_state.rounded_endpoint.clear();
+                end.armed = ev.armed;
+                end.pair.clear();
             }
         }
         if (run_state.border_log && jac && !located) {
@@ -3896,35 +3827,32 @@ RunOutput run_core(
         const double t_open = t;
         while (!located) {
             const auto propagate = d->extended ? propagate_interval<true> : propagate_interval<false>;
-            const auto [t_next, hit] = propagate(
-                net, triggers, opts, tol_t, scales, interval_state, stats, ws,
-                a, d, d_base, t, z, interval_z, t_part, jac ? &Jz : nullptr, rec,
-                suppress.empty() ? nullptr : &suppress, dz, ev, path_dummy);
-            ev_hit = hit;
-            z.swap(interval_z);  // retain the interval start for unresolved contacts
+            propagate(net, triggers, opts, tol_t, scales, stats, ws, a, d, d_base, t, z, t_part, jac ? &Jz : nullptr, rec,
+                      suppress.empty() ? nullptr : &suppress, carry, end);
+            ev_hit = end.hit;
+            z.swap(end.z);       // retain the interval start for unresolved contacts
             // switching pattern: configurations with a dwell (not the passage of a cascade at one instant)
-            if (t_next > t && (pattern.empty() || !(pattern.back() == key))) pattern.push_back(key);
-            t = t_next;
-            if (interval_state.precise_endpoint.empty()) {
+            if (end.t > t && (pattern.empty() || !(pattern.back() == key))) pattern.push_back(key);
+            t = end.t;
+            if (end.pair.empty()) {
                 for (int32_t c = 0; c < N; ++c) {
-                    run_state.increments[c] += dz[c];
+                    run_state.increments[c] += end.dz[c];
                     z[c] = z_start[c] + run_state.increments[c];
                 }
             } else {
-                // the increment from the run's start state, read from the pair endpoint before rounding
-                const auto& endpoint = interval_state.precise_endpoint;
+                // the increment from the run's start state, read from the pair state before rounding
                 for (int32_t c = 0; c < N; ++c) {
-                    const DD diff = two_sum(endpoint.hi[c], -z_start[c]);
-                    run_state.increments[c] = diff.hi + (diff.lo + endpoint.lo[c]);
+                    const DD diff = two_sum(end.pair.hi[c], -z_start[c]);
+                    run_state.increments[c] = diff.hi + (diff.lo + end.pair.lo[c]);
                 }
             }
             scales.update(net, z.data());
 
-            if (!suppress.empty() && interval_state.has_armed_end) {
+            if (!suppress.empty() && !end.armed.empty()) {
                 std::vector<EventId> to_rm;
                 for (const auto& f_ : suppress) {
                     auto it = a->ev_row.find(f_);
-                    if (it != a->ev_row.end() && interval_state.armed_at_end[it->second]) {
+                    if (it != a->ev_row.end() && end.armed[it->second]) {
                         to_rm.push_back(f_);
                     }
                 }
@@ -3932,10 +3860,10 @@ RunOutput run_core(
                 release_turned(suppress, *a, z.data(), viq_);
             }
             if (ev_hit || !d_next || t < t_part) break;
-            // the same flow continues on the coarser grid with the arming at the end of the base grid
-            interval_state.armed_in = interval_state.armed_at_end;
-            interval_state.has_armed_in = interval_state.has_armed_end;
-            interval_state.continued = true;
+            // the same flow continues on the coarser grid
+            carry.armed.swap(end.armed);
+            carry.since = Carry::Since::Continued;
+            std::swap(carry.pair, end.pair);
             d = std::move(d_next);
             d_next.reset();
             t_part = t_stop;
@@ -3948,7 +3876,7 @@ RunOutput run_core(
             if (!ev.precise_z.empty()) {
                 precise_contacts(precise_flow_of(net, *a, *d, triggers), ev, lim, unresolved_idx);
             } else {
-                unresolved_contacts(*a, ev, interval_z.data(), lim, unresolved_idx, &ssv, d->precise_M.get());
+                unresolved_contacts(*a, ev, end.z.data(), lim, unresolved_idx, &ssv, d->precise_M.get());
             }
             for (int32_t contact : unresolved_idx) {
                 ev.crossed[contact] = 0;
@@ -3972,6 +3900,7 @@ RunOutput run_core(
                 if (idle > opts.max_cascade)
                     throw PwlException(PWL_ERR_CHATTERING, "the run does not leave t = " + pyfmt::g(t, 12) + " s: the search of " +
                                                                net.describe_key(key) + " finds no crossing guard again and again");
+                carry = Carry{{}, Carry::Since::Instant, end.pair};
                 continue;
             }
             if (!any_crossed) ev_hit = false;
@@ -4136,16 +4065,15 @@ RunOutput run_core(
                     if (corner) {
                         // the pair endpoint of a precise interval takes the re-anchored generator states too (exact
                         // binary64 values), so that the decision and the next interval start from it
-                        const bool pair = !interval_state.precise_endpoint.empty() && interval_state.rounded_endpoint == z;
+                        const bool pair = !end.pair.empty() && end.pair.hi == z;
                         for (const auto& g : srcs->gens) {
                             for (int32_t i = 0; i < g.dim; ++i) {
                                 const int32_t q = g.offset + i;
                                 z[q] = zr[q];
                                 run_state.increments[q] = z[q] - z_start[q];
                                 if (pair) {
-                                    interval_state.precise_endpoint.hi[q] = z[q];
-                                    interval_state.precise_endpoint.lo[q] = 0.0;
-                                    interval_state.rounded_endpoint[q] = z[q];
+                                    end.pair.hi[q] = z[q];
+                                    end.pair.lo[q] = 0.0;
                                 }
                             }
                         }
@@ -4221,7 +4149,8 @@ RunOutput run_core(
                         std::vector<double> zg(jac ? static_cast<size_t>(Jz.cols) : 0, 0.0);
                         logic.settle(t, gv_sec, gv, jac ? &zg : nullptr);
                         if (!logic.clocked.empty()) {
-                            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, nullptr, nullptr);
+                            std::vector<uint8_t> no_history;
+                            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, nullptr, no_history);
                         }
                     }
                 }
@@ -4248,42 +4177,31 @@ RunOutput run_core(
 
             {
                 const double* viq = scales.has_viq ? scales.viq.data() : nullptr;
+                // the event bracket widens the jump allowance of the configurations the solver may enter, as that of the
+                // strict projection below
+                const std::vector<double> z_event = z;
+                const Allowance allowance{a->cons.rounding, ev.zlo.data(), z_event.data()};
                 ConfigKey key_new;
                 {
-                    // the event bracket widens the jump allowance of the configurations the solver may enter (the
-                    // allowance of the strict projection below)
-                    interval_state.has_bracket = true;
-                    interval_state.bracket_lo = ev.zlo;
-                    interval_state.bracket_hi = z;
-                    struct ClearBr0 {
-                        bool& hb;
-                        ~ClearBr0() { hb = false; }
-                    } clr0{interval_state.has_bracket};
-                    LeftRounding left0(interval_state.left_rounding, a->cons.rounding);
                     timers::Scoped tm_rs(timers::EV_RESOLVE);
-                    auto scheduled = make_scheduled_key(net, newkey, gv.data());
+                    Decision decision{.allowance = allowance};
+                    std::vector<int32_t> root_diodes;
                     if (!ev.precise_z.empty() && ev.z == z) {
-                        auto resolution = interval_state.resolution;
-                        std::vector<int32_t> root_diodes;
                         for (int32_t row : idx) {
                             if (a->ev_kind[row] == EV_DON || a->ev_kind[row] == EV_DOFF)
                                 root_diodes.push_back(a->ev_el[row]);
                         }
-                        resolution.precise_z = &ev.precise_z;
-                        resolution.precise_crossing = true;
-                        resolution.root_diodes = &root_diodes;
+                        decision.precise_z = &ev.precise_z;
+                        decision.precise_crossing = true;
+                        decision.root_diodes = &root_diodes;
                         if (idx.size() == 1 && idx.front() == ev.bracketed_guard && root_diodes.size() == 1)
-                            resolution.contact_key = &a->key;
-                        key_new = resolve_configuration(net, cache, resolution, tol_t, viq, z.data(), scheduled);
+                            decision.contact_key = &a->key;
                     } else if (!ev.field_z.empty()) {
                         // the Lie fields of the crossing's stiff candidates on the pair state of the crossing
-                        auto resolution = interval_state.resolution;
-                        resolution.field_z = &ev.field_z;
-                        key_new = resolve_configuration(net, cache, resolution, tol_t, viq, z.data(), scheduled);
-                    } else {
-                        key_new = resolve_configuration(net, cache, interval_state.resolution, tol_t, viq, z.data(),
-                                                        scheduled);
+                        decision.field_z = &ev.field_z;
                     }
+                    key_new = resolve_configuration(net, cache, policy, tol_t, viq, z.data(),
+                                                    make_scheduled_key(net, newkey, gv.data()), decision);
                 }
 
                 std::vector<uint8_t> armed_post(ev.armed.size());
@@ -4291,19 +4209,9 @@ RunOutput run_core(
                     armed_post[i] = (ev.armed[i] && !ev.crossed[i]) ? 1 : 0;
                 }
                 timers::Scoped tm_se(timers::EV_SETTLE);
-                interval_state.has_bracket = true;
-                interval_state.bracket_lo = ev.zlo;
-                interval_state.bracket_hi = z;
-                auto [settled_k, sensed, armed_event] = [&]() {
-                    struct ClearBr1 {
-                        bool& hb;
-                        ~ClearBr1() { hb = false; }
-                    } clr1{interval_state.has_bracket};
-                    LeftRounding left1(interval_state.left_rounding, a->cons.rounding);
-                    return settle_sensed_gates(net, cache, interval_state.resolution, tol_t, scales, ws.instant, a, key_new, gv,
-                                               z.data(), t, triggers, schedule, &armed_post, nullptr, nullptr,
-                                               logic_ptr, nullptr, &gv_old);
-                }();
+                auto [settled_k, sensed, armed_event] = settle_sensed_gates(
+                    net, cache, policy, tol_t, scales, ws.instant, a, key_new, gv, z.data(), t, triggers, schedule, armed_post,
+                    nullptr, allowance, nullptr, logic_ptr, nullptr, &gv_old);
                 key_new = std::move(settled_k);
 
                 if (jac) {
@@ -4410,8 +4318,8 @@ RunOutput run_core(
                             apply_saltation(Jz, f_old, f_new, steps[0].grad);
                         } else {
                             auto [J_comp, st_code] = compose_simultaneous(
-                                net, cache, interval_state.resolution, tol_t, scales, ws.instant,
-                                a, z.data(), Jz, steps, key, gv_old, armed_post, key_new, t, triggers);
+                                net, cache, policy, tol_t, scales, ws.instant,
+                                a, z.data(), Jz, steps, key, gv_old, armed_post, key_new, t, triggers, allowance);
                             Jz = std::move(J_comp);
                             if (st_code == 2) run_state.jacobian_bad = true;
                             else if (st_code == 1) run_state.jacobian_nonsmooth = true;
@@ -4425,16 +4333,8 @@ RunOutput run_core(
                     auto an = cache.lookup(key_new);
                     if (an->cons.any()) {
                         check_arrival(stats, *a, z.data());   // checked, not repaired
-                        interval_state.has_bracket = true;
-                        interval_state.bracket_lo = ev.zlo;
-                        interval_state.bracket_hi = z;
-                        struct ClearBr {
-                            bool& hb;
-                            ~ClearBr() { hb = false; }
-                        } clr{interval_state.has_bracket};
-                        LeftRounding left2(interval_state.left_rounding, a->cons.rounding);
-                        project_state(net, opts, scales, interval_state, run_state, stats,
-                                      *an, z.data(), jac ? &Jz : nullptr, true, t);
+                        project_state(net, opts, scales, run_state, stats,
+                                      *an, z.data(), jac ? &Jz : nullptr, true, t, allowance);
                     }
                 }
 
@@ -4463,14 +4363,11 @@ RunOutput run_core(
                 key = std::move(key_new);
                 if (disc && !logic.clocked.empty()) {
                     if (jac && !dtau_ev) run_state.jacobian_bad = true;   // sampling without a defined time
-                    InstantArming arm_event;
-                    arm_event.set(std::move(armed_event), true);
-                    key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, dtau_ev ? &*dtau_ev : nullptr,
-                                &arm_event);
-                    armed_event = std::move(arm_event.v);
+                    key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, dtau_ev ? &*dtau_ev : nullptr, armed_event);
                 }
-                interval_state.armed_in = std::move(armed_event);
-                interval_state.has_armed_in = true;
+                carry.armed = std::move(armed_event);
+                carry.since = Carry::Since::Instant;
+                std::swap(carry.pair, end.pair);
                 const auto held = sliding.held(t, tol_t);
                 {
                     auto st = std::make_shared<SlidingStep>();
@@ -4512,9 +4409,9 @@ RunOutput run_core(
         // the instant and the logic network on all bit changes; writes of blocks clocked by logic outputs follow in
         // flush.  The arming of the guards is carried through the later jumps of the instant.
         // python: integrate.apply_instant
-        LeftRounding left_i(interval_state.left_rounding, a->cons.rounding);   // until the flush below
-        InstantArming arm_i;
-        if (interval_state.has_armed_end) arm_i.set(interval_state.armed_at_end, true);
+        const Allowance allowance{a->cons.rounding};
+        std::vector<uint8_t> arm_i = std::move(end.armed);
+        std::swap(carry.pair, end.pair);
         std::vector<double> z_left_i;
         bool jump_i = false;
         if (schedule.source_due(t)) {
@@ -4569,9 +4466,9 @@ RunOutput run_core(
                 }
             }
             ConfigKey key_new = input_jump(t, key, z_left_i.data(), jac ? &Jz : nullptr, a,
-                                           arm_i.valid ? &arm_i.v : nullptr, timed ? &f_minus : nullptr,
+                                           arm_i, timed ? &f_minus : nullptr,
                                            timed ? &dtau_w : nullptr, (bits_i && has_dtau_w) ? &dtau_w : nullptr,
-                                           !clocked_i.empty(), rec, &arm_i, bits_i ? &gv_old : nullptr);
+                                           !clocked_i.empty(), rec, bits_i ? &gv_old : nullptr);
             if (!clocked_i.empty()) {
                 logic.written(clocked_i);
             }
@@ -4590,19 +4487,16 @@ RunOutput run_core(
                 // constraint projected in binary64: both keep the banded verdicts of the binary64 state (python:
                 // apply_instant).
                 const double* viq_ptr = scales.has_viq ? scales.viq.data() : nullptr;
-                if (!interval_state.precise_endpoint.empty() && interval_state.rounded_endpoint == z) {
-                    auto resolution = interval_state.resolution;
-                    std::vector<int32_t> blocking;
+                Decision decision{.allowance = allowance};
+                std::vector<int32_t> blocking;
+                if (const PairState* state = carry.unrounded(z)) {
                     for (int32_t j = 0; j < net.nd; ++j)
                         if (!key[net.nsw + j] || !net.d_ni[j]) blocking.push_back(j);
-                    resolution.precise_z = &interval_state.precise_endpoint;
-                    resolution.banded_pairs = &blocking;
-                    key_new = resolve_configuration(net, cache, resolution, tol_t, viq_ptr, z.data(),
-                                                    make_scheduled_key(net, key, gv.data()));
-                } else {
-                    key_new = resolve_configuration(net, cache, interval_state.resolution, tol_t, viq_ptr, z.data(),
-                                                    make_scheduled_key(net, key, gv.data()));
+                    decision.precise_z = state;
+                    decision.banded_pairs = &blocking;
                 }
+                key_new = resolve_configuration(net, cache, policy, tol_t, viq_ptr, z.data(),
+                                                make_scheduled_key(net, key, gv.data()), decision);
             } catch (const PwlException& e) {
                 // the configuration the edges of this instant need is singular: the message names the instant
                 if (e.info.status != PWL_ERR_SINGULAR) throw;
@@ -4610,15 +4504,14 @@ RunOutput run_core(
                                                          ")");
             }
 
-            const std::vector<uint8_t>* arm_ptr = arm_i.valid ? &arm_i.v : nullptr;
-            const std::vector<uint8_t> arm_before = arm_i.valid ? arm_i.v : std::vector<uint8_t>(a->Cev.rows, 0);
+            const std::vector<uint8_t> arm_before = arm_i;
             const std::vector<double>* dg_ptr = (steps.size() == 1 && steps[0].has_grad) ? &steps[0].grad : nullptr;
             auto [settled_k, sensed, armed_new] = settle_sensed_gates(
-                net, cache, interval_state.resolution, tol_t, scales, ws.instant, a, key_new, gv,
-                z.data(), t, triggers, schedule, arm_ptr, dg_ptr, nullptr, logic_ptr);
-            arm_i.set(std::move(armed_new), arm_ptr != nullptr);
+                net, cache, policy, tol_t, scales, ws.instant, a, key_new, gv,
+                z.data(), t, triggers, schedule, std::move(arm_i), dg_ptr, allowance, nullptr, logic_ptr);
+            arm_i = std::move(armed_new);
             key_new = std::move(settled_k);
-            suppress_fired(suppress, sensed, arm_i.v, *cache.lookup(key_new));
+            suppress_fired(suppress, sensed, arm_i, *cache.lookup(key_new));
 
             if (jac && key_new != key) {
                 bool any_none = false;
@@ -4630,8 +4523,8 @@ RunOutput run_core(
                                             steps[0].grad);
                     } else {
                         auto [J_comp, st_code] = compose_simultaneous(
-                            net, cache, interval_state.resolution, tol_t, scales, ws.instant,
-                            a, z.data(), Jz, steps, key, gv_old, arm_before, key_new, t, triggers);
+                            net, cache, policy, tol_t, scales, ws.instant,
+                            a, z.data(), Jz, steps, key, gv_old, arm_before, key_new, t, triggers, allowance);
                         Jz = std::move(J_comp);
                         if (st_code == 2) run_state.jacobian_bad = true;
                         else if (st_code == 1) run_state.jacobian_nonsmooth = true;
@@ -4643,8 +4536,8 @@ RunOutput run_core(
                 auto an = cache.lookup(key_new);
                 if (an->cons.any()) {
                     check_arrival(stats, *a, z.data());       // checked, not repaired
-                    project_state(net, opts, scales, interval_state, run_state, stats,
-                                  *an, z.data(), jac ? &Jz : nullptr, true, t);
+                    project_state(net, opts, scales, run_state, stats,
+                                  *an, z.data(), jac ? &Jz : nullptr, true, t, allowance);
                 }
             }
             if (rec) {
@@ -4654,16 +4547,12 @@ RunOutput run_core(
             }
             key = std::move(key_new);
         }
-        interval_state.left_rounding = 0.0;
         if (disc && !logic.clocked.empty()) {
             if (jac && !has_dtau_w) run_state.jacobian_bad = true;
-            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_w ? &dtau_w : nullptr, &arm_i);
+            key = flush(t, std::move(key), jac ? &Jz : nullptr, rec, has_dtau_w ? &dtau_w : nullptr, arm_i);
         }
-        if (arm_i.valid) {
-            interval_state.same_flow = !jump_i && !bits_i;
-            interval_state.armed_in = arm_i.v;
-            interval_state.has_armed_in = true;
-        }
+        carry.armed = std::move(arm_i);
+        carry.since = !jump_i && !bits_i ? Carry::Since::SameFlow : Carry::Since::Instant;
         sliding.instant(t, z, *cache.lookup(key), viq_);
     }
 

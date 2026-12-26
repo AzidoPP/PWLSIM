@@ -346,7 +346,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   configuration met before reuses that selection's |P| |M| |P|, `precise.structural_error`, `SlowBounds`).  The decay
   time is rounded up to a whole number of coarse steps, so the coarse grid and its dyadic levels are points of the base
   grid; of the possible grids the one with the fewest steps (a later start costs L steps) is taken; the arming at the
-  end of the base part carries into the coarse part (`IntervalState.continued`).  The coarse grid's own levels are j
+  end of the base part carries into the coarse part (`integrate.Carry`).  The coarse grid's own levels are j
   doublings of level 0 (`Dyn::doubled`, kept with the base propagator), its finer levels are the base propagator's
   (`Dyn::stride`, `ConfigurationCache.stride`).  Recorded runs (results, transients) step on the same grids: an
   interval whose base part continues on the coarse grid is one piece (`Recorder::on_piece`, `record._Rec.piece`,

@@ -434,15 +434,6 @@ def scan_stiff_guards(trajectory, a, d, z_a, K, rem, armed, supp, tolc, cap, opt
     return event, path, armed, Jz, completed, z, dz, previous if event is None else event.precise_z
 
 
-class ResolutionPolicy:
-    """Mode of the configuration resolution: allow_jump = the instantaneous solver decides state jumps (run start,
-    source step); exact = the state is exact (a run start: no event-location error), the pairs are decided with the
-    arithmetic bound (resolution 'exact', lcp module docstring) -- a crossing ahead of the start, however close, is a
-    later instant located by its event function, not part of the start."""
-    allow_jump = False
-    exact = False
-
-
 def track_diode_currents(maxima, monitored, G):
     """running maximum (per run) of the on-state current of every diode with a finite r_on > 0:
     G = event-function values of configuration a at time points (rows) or one point; the on-diode
@@ -841,23 +832,6 @@ def unresolved_contacts(configuration, crossing, start, limit, state_scale=None)
         maximum = g + row @ (expm_e(a.M, 0.5 * (lo + hi)) @ z)
         if maximum <= uncertainty:
             yield i
-
-
-def start_configuration(policy, start, z, key, Jz, exact=True):
-    """consistent configuration and state at the start of a run: the instantaneous solver decides the configuration
-    including the state jumps the start state needs (policy.allow_jump: an impulse through an ideal pair is admissible
-    only in its conducting direction, lcp module docstring), and `start` projects onto the constraints of the
-    configurations it enters, iterated to a fixed point.  Such a start state is only an initial value (warm start,
-    Newton iterate), never a state reached during a run, where a jump beyond the allowance is not admissible."""
-    policy.allow_jump = True
-    # exact: the start state carries no event-location error (a time instant, not a section crossing located by the
-    # event search: there the start is the state of a located event and keeps the band of the instant)
-    policy.exact = bool(exact)
-    try:
-        return start(z, key, Jz)
-    finally:
-        policy.allow_jump = False
-        policy.exact = False
 
 
 # a guard whose rate on the flow is within this fraction of the rate's summed terms crosses zero as a tangent

@@ -1229,7 +1229,6 @@ struct DrivenCtx {
     const double* u_vec;
     StateScales& scales;
     RunState& run_state;
-    IntervalState& interval_state;
     IntegrateStats& stats;
     const SymmetrySpec* sym = nullptr;
     const PeriodicOptions& popts;
@@ -1449,7 +1448,7 @@ struct DrivenCtx {
         }
         auto sp_sorted = canon_suppressed(sp);
         oo = run_core(net, cache, triggers, timing, run_opts, u_vec,
-                      scales, run_state, interval_state, stats,
+                      scales, run_state, stats,
                       XX.data(), s, s + Tm, kk_or_null, jac_, nullptr,
                       gg.empty() ? nullptr : gg.data(), -1,
                       p0.empty() ? nullptr : &p0,
@@ -1521,7 +1520,7 @@ struct DrivenCtx {
         double span = Tm;
         auto sp_sorted = canon_suppressed(sp);
         auto oo = run_core(net, cache, triggers, timing, run_opts, u_vec,
-                           scales, run_state, interval_state, stats,
+                           scales, run_state, stats,
                            XX.data(), s0, s0 + 2.0 * span, has_k ? &kk : nullptr, false, nullptr,
                            gg.empty() ? nullptr : gg.data(), -1,
                            p0.empty() ? nullptr : &p0,
@@ -1592,7 +1591,7 @@ struct DrivenCtx {
 
         double s_new = s0 + rel;
         auto o2 = run_core(net, cache, triggers, timing, run_opts, u_vec,
-                           scales, run_state, interval_state, stats,
+                           scales, run_state, stats,
                            XX.data(), s0, s_new, has_k ? &kk : nullptr, false, nullptr,
                            gg.empty() ? nullptr : gg.data(), -1,
                            p0.empty() ? nullptr : &p0,
@@ -3249,23 +3248,22 @@ double check_half_trajectory(
     const auto& bl = BlasLapack::instance();
     StateScales scales;
     RunState rstate;
-    IntervalState istate;
 
     std::vector<double> x = x_or_null
                                 ? std::vector<double>(x_or_null, x_or_null + n)
                                 : net.x0_default;
     if (!x_or_null) {
         for (int32_t i = 0; i < nper; ++i) {
-            auto oo = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, istate, stats,
+            auto oo = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, stats,
                                x.data(), 0.0, T);
             x = std::move(oo.x);
         }
     }
-    auto o1 = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, istate, stats,
+    auto o1 = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, stats,
                        x.data(), 0.0, 0.5 * T);
     std::vector<double> Sx(n);
     bl.gemv(false, n, n, 1.0, sym.S.ptr(), x.data(), 0.0, Sx.data());
-    auto o2 = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, istate, stats,
+    auto o2 = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, stats,
                        Sx.data(), 0.5 * T, T);
     std::vector<double> Sx1(n);
     bl.gemv(false, n, n, 1.0, sym.S.ptr(), o1.x.data(), 0.0, Sx1.data());
@@ -3302,7 +3300,7 @@ PeriodicOutput solve_driven_orbit(
     const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,
     const std::vector<TriggerDef>& triggers, const GateTiming& timing,
     const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state, IntervalState& interval_state,
+    StateScales& scales, RunState& run_state,
     IntegrateStats& stats, const SymmetrySpec* sym_or_null,
     const PeriodicOptions& popts) {
     if (popts.nper < 1) {
@@ -3329,7 +3327,7 @@ PeriodicOutput solve_driven_orbit(
     const double t_start = now_s();
     const int64_t sj0 = stats.start_jumps;
 
-    DrivenCtx ctx{net, *cache, triggers, timing, run_opts, u_vec, scales, run_state, interval_state, stats, sym, popts};
+    DrivenCtx ctx{net, *cache, triggers, timing, run_opts, u_vec, scales, run_state, stats, sym, popts};
     ctx.n = n;
     ctx.T = T;
     ctx.Tp = Tp;
@@ -3936,7 +3934,7 @@ PeriodicOutput solve_driven_orbit(
         fb_opts.origin_mode = (ctx.s == 0.0) ? 0 : (ctx.auto_origin ? 2 : 1);
         fb_opts.origin_s = ctx.s;
         fb_out = solve_driven_orbit(net, cache, triggers, timing, run_opts, u_vec,
-                                    scales, run_state, interval_state, stats, nullptr, fb_opts);
+                                    scales, run_state, stats, nullptr, fb_opts);
         fb_out.info.warnings.push_back({"UserWarning", "steady state: " + msg + " -- solved over the full period"});
         fb_out.info.has_sym_fallback = true;
         fb_out.info.sym_fb_error = es;
@@ -3949,7 +3947,7 @@ PeriodicOutput solve_driven_orbit(
 
     if (sym && sym->active && (!popts.record || ctx.s != 0.0)) {
         auto of_ = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                            scales, run_state, interval_state, stats,
+                            scales, run_state, stats,
                             x_org.data(), ctx.s, ctx.s + T, &o.key_next, false, nullptr,
                             o.gv0.empty() ? nullptr : o.gv0.data());
         bool fb = false;
@@ -3976,7 +3974,7 @@ PeriodicOutput solve_driven_orbit(
         for (auto& pa : p0_abs) pa.t += s0;
         auto spr_s = canon_suppressed(spr);
         auto o2 = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                           scales, run_state, interval_state, stats,
+                           scales, run_state, stats,
                            x.data(), s0, Tp, &kr, false, nullptr,
                            gr.empty() ? nullptr : gr.data(), -1,
                            p0_abs.empty() ? nullptr : &p0_abs,
@@ -4009,7 +4007,7 @@ PeriodicOutput solve_driven_orbit(
     auto spr_s = canon_suppressed(spr);
     timers::Scoped tm_rec(timers::SS_RECORD_RUN);
     auto ofin = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                         scales, run_state, interval_state, stats,
+                         scales, run_state, stats,
                          x.data(), 0.0, Tp, &kr, false, &rec,
                          gr.empty() ? nullptr : gr.data(), -1,
                          p0.empty() ? nullptr : &p0,
@@ -4052,7 +4050,7 @@ PeriodicOutput solve_section_core(
     const CompiledNet& net, const std::shared_ptr<ConfigurationCache>& cache,
     const std::vector<TriggerDef>& triggers, const GateTiming& timing,
     const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state, IntervalState& interval_state,
+    StateScales& scales, RunState& run_state,
     IntegrateStats& stats, int32_t section_idx, const std::string& section_name,
     const PeriodicOptions& popts) {
     if (popts.nper < 1) {
@@ -4089,7 +4087,7 @@ PeriodicOutput solve_section_core(
         }
         auto sp_s = canon_suppressed(sp_in);
         oo = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                      scales, run_state, interval_state, stats,
+                      scales, run_state, stats,
                       XX.data(), 0.0, t_max, hk ? &kk : nullptr, jac_, nullptr,
                       gg.empty() ? nullptr : gg.data(), section_idx,
                       p0.empty() ? nullptr : &p0,
@@ -4727,7 +4725,7 @@ PeriodicOutput solve_section_core(
     std::vector<PendingAction> p0 = info.pending;
     auto sp0_s = canon_suppressed(o.sp0);
     auto ofin = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                         scales, run_state, interval_state, stats,
+                         scales, run_state, stats,
                          X.data(), 0.0, t_max, &o.key, false, &rec,
                          o.gv0.empty() ? nullptr : o.gv0.data(), section_idx,
                          p0.empty() ? nullptr : &p0,
@@ -4751,7 +4749,7 @@ PeriodicOutput solve_section_orbit(
     const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,
     const std::vector<TriggerDef>& triggers, const GateTiming& timing,
     const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state, IntervalState& interval_state,
+    StateScales& scales, RunState& run_state,
     IntegrateStats& stats, int32_t section_idx, const std::string& section_name,
     const PeriodicOptions& popts) {
     if (section_idx < 0 || section_idx >= static_cast<int32_t>(triggers.size())) {
@@ -4759,7 +4757,7 @@ PeriodicOutput solve_section_orbit(
     }
     try {
         return solve_section_core(net, cache, triggers, timing, run_opts, u_vec,
-                                  scales, run_state, interval_state, stats, section_idx, section_name, popts);
+                                  scales, run_state, stats, section_idx, section_name, popts);
     } catch (const PwlException& err) {
         if (err.info.status == PWL_ERR_INPUT || err.info.status == PWL_ERR_EVENT_DENSITY ||
             err.info.status == PWL_ERR_SYMMETRY || !popts.has_x0 || popts.n_init == 0) {
@@ -4769,7 +4767,7 @@ PeriodicOutput solve_section_orbit(
         retry_opts.n_init = 0;
         try {
             PeriodicOutput out = solve_section_core(net, cache, triggers, timing, run_opts, u_vec,
-                                                    scales, run_state, interval_state, stats,
+                                                    scales, run_state, stats,
                                                     section_idx, section_name, retry_opts);
             out.info.n_init_retry = std::string(status_type_name(err.info.status)) + ": " +
                                     err.info.message.substr(0, 240);
