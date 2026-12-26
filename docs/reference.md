@@ -385,7 +385,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   of the largest energy-coordinate component sqrt(w_k) |z_k| over its own sqrt(w_i): the step tables mix the
   components); at level 0 of a located crossing also min(|slope| tol_t, 1e-6 of the circuit's current / voltage
   scale), the time resolution of the binary64 verdicts (crossings closer than the timing tolerance are one event in
-  every precision setting; none at a scheduled instant, whose time is exact), and for the pairs whose guards located
+  every precision setting; none at a scheduled instant, whose time is exact, and for a pair whose decision cycles under
+  it: a separate instant), and for the pairs whose guards located
   the crossing `LCP_ARITH_FACTOR` N eps of its scale (the binary64 evaluation bound of the guard rows the location
   used).  A guard read from a pair state carries N `PAIR_UNIT` max(1, |M|_1 h, L) |row| e(z) (current-guard arming,
   interior maxima, contacts).  These bands are not derived from the error the engine reports for the pair state,
