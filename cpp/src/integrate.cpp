@@ -3232,9 +3232,9 @@ RunOutput run_core(
         if (jac && !st.jump && st.steps.size() > 1 && key_new != st.key) {
             ws.instant.read(*al, z.data(), viq_);
             const std::vector<uint8_t> arm_left = ws.instant.all(&GuardReading::point_armed);
-            auto [J_comp, code] = compose_simultaneous(net, cache, interval_state.resolution, timing.tolerance, scales, ws.instant, al,
-                                                       z.data(), Jz, st.steps, st.key, st.gv, arm_left, key_new, t0,
-                                                       triggers);
+            auto [J_comp, code] = compose_simultaneous(net, cache, interval_state.resolution, timing.tolerance, scales,
+                                                       ws.instant, al, z.data(), Jz, st.steps, st.key, st.gv, arm_left,
+                                                       key_new, t0, triggers);
             Jz = std::move(J_comp);
             if (code == 2) run_state.jacobian_bad = true;
             else if (code == 1) run_state.jacobian_nonsmooth = true;

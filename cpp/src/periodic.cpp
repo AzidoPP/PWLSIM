@@ -354,7 +354,8 @@ std::vector<BorderCandidate> border_candidates(
                     // python border_candidates screen: margin bound -g(kmax) - h max |g'| (three samples) beyond
                     // BORDER_SCREEN times the reach (gradient c E^kmax Jz at the sample): no candidate, no search
                     double slope = 0.0;
-                    for (size_t s_ = first; s_ <= last; ++s_) slope = std::max(slope, std::abs(dot_n(N, cM.data(), Z[s_].data())));
+                    for (size_t s_ = first; s_ <= last; ++s_)
+                        slope = std::max(slope, std::abs(dot_n(N, cM.data(), Z[s_].data())));
                     std::vector<double> row(c, c + N), nxt(static_cast<size_t>(N));
                     for (size_t s_ = 0; s_ < kmax; ++s_) {
                         std::fill(nxt.begin(), nxt.end(), 0.0);

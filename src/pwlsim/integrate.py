@@ -720,7 +720,7 @@ def propagate_interval(n, options, scales, interval_state, stats, ops,
                     hump, (T_int, h, L, Lb), (CevT, CabsT, CevMT), (tolc, evcap, supp))
             if ev is None and K:
                 ev, path, armed, Jz, ksteps, zk, dk = scan_standard_steps(ops, a, d, options, scales, grid, Jz,
-                    ksteps, ev, path, armed, (z_a, zero), (K, h, Lb, n), (Cev, Cabs, derivatives, CevT, CabsT, CevMT),
+                    ksteps, ev, path, armed, (z_a, zero), (K, h, Lb), (Cev, Cabs, derivatives, CevT, CabsT, CevMT),
                     (tolc, evcap, supp), (dtr, hump, nev))
             elif ev is None:
                 zk, dk = z_a, zero
@@ -910,7 +910,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         interval_state.left_rounding = start.rounding
         try:
             key, z, Jz, start_armed = start_transition(ops, t0, start, key, z, z_start, Jz, gv, run_state, triggers,
-                                                       schedule, read, suppress, opening, n, logic)
+                                                       schedule, read, suppress, opening, logic)
         finally:
             interval_state.left_rounding = 0.0
 
@@ -928,7 +928,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 ri_ = disc.reg_index
                 run_state.increments[ri_] = z_[ri_] - z_start[ri_]
                 key_, z_, Jz_, armed_ = input_jump(ops, t_, key_, z_, z_left, Jz_, gv, a_, run_state, triggers,
-                                                   schedule, (armed_, read), suppress, rec_, n,
+                                                   schedule, (armed_, read), suppress, rec_,
                                                    logic=logic, saltation=(mapped[0], dtau) if corr else None,
                                                    delay_gradient=dtau, record_jump=True)
                 ops.update_scales(z_)
@@ -945,7 +945,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         for off_, g_ in sources.entries:
             zl_[off_:off_ + g_.dim] = z_left0[off_:off_ + g_.dim]
         key, z, Jz, start_armed = input_jump(ops, t0, key, z, zl_, Jz, gv, a0, run_state, triggers, schedule,
-                                             (None, read), suppress, None, n, delay_gradient=fixed)
+                                             (None, read), suppress, None, delay_gradient=fixed)
     if disc is not None and gv0 is None and not continued:
         # a fresh start: the comparators read their inputs after the start's register writes (the configuration
         # follows their bits)
@@ -953,7 +953,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         if disc.comparator_levels(triggers, ops.configuration(key), z, gv):
             logic.settle(t0, prev, gv, fixed)
             key, z, Jz, start_armed = input_jump(ops, t0, key, z, z, Jz, gv, ops.configuration(key), run_state,
-                                                 triggers, schedule, (None, read), suppress, None, n,
+                                                 triggers, schedule, (None, read), suppress, None,
                                                  logic=logic, delay_gradient=fixed)
             if logic.clocked:
                 key, z, Jz, start_armed = flush(t0, key, z, Jz, None, None, start_armed)
@@ -1252,7 +1252,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         try:
             key, z, Jz, dtau_w, arm_end, same_flow = apply_instant(
                 ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers,
-                (interval_state.armed_at_end, read), suppress, n, logic, None if interval_state.precise_start is None else
+                (interval_state.armed_at_end, read), suppress, logic,
+                None if interval_state.precise_start is None else
                 (interval_state.precise_start, nsw, nd, detector_mask))
         finally:
             interval_state.left_rounding = 0.0
@@ -1466,7 +1467,7 @@ def scan_initial_dyadics(ops, a, d, z_a, zero, reverse_levels, armed, ev, path, 
 def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, armed, origin, window,
         guards, bands, monitoring):
     z_a, zero = origin
-    K, h, Lb, n = window
+    K, h, Lb = window
     Cev, Cabs, derivatives, CevT, CabsT, CevMT = guards
     tolc, evcap, supp = bands
     dtr, hump, nev = monitoring
@@ -1752,8 +1753,7 @@ class StartInstant:
         return self.configuration.cons_rounding
 
 
-def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers, schedule, read, suppress, rec, n,
-                     logic):
+def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers, schedule, read, suppress, rec, logic):
     """The instant a continued run starts at, from its left limit (start) to the configuration key and the state z that
     ops.start resolved after the scheduled changes: the register writes of the blocks they clock, which read the left limit
     after the source events, then the guards judged across the instant, the logic network and the comparators
@@ -1764,8 +1764,9 @@ def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers
     gradient = start.gradient
     jump = start.jump
     if start.clocked:
-        written, J_written, _ = logic.disc.write(start.clocked, a, start.z_given, None if Jz is None else start_columns(start),
-                                           (), run_state.register_rounding)
+        written, J_written, _ = logic.disc.write(start.clocked, a, start.z_given,
+                                                 None if Jz is None else start_columns(start), (),
+                                                 run_state.register_rounding)
         ri = logic.disc.reg_index
         z = z.copy()
         z[ri] = written[ri]
@@ -2852,7 +2853,8 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming, 
             reading = read(ops.configuration(key), z)
             rows = [reading.a.ev_row[f_] for _, fs in cycle for f_ in fs]
             reread = logic is not None and logic.disc.comparators and all(len(fs) == 1 for _, fs in cycle)
-            if _sliding_cycle(cycle, triggers, before) and (reread or np.all(np.abs(reading.value[rows]) <= reading.tolerance[rows])):
+            on_zero_all = bool(np.all(np.abs(reading.value[rows]) <= reading.tolerance[rows]))
+            if _sliding_cycle(cycle, triggers, before) and (reread or on_zero_all):
                 # the configurations alternate through the triggers of zero-hysteresis comparator pairs only, their
                 # functions on zero: each side's field drives the guard to the other side (attractive surfaces), the
                 # instant continues a sliding motion.  It settles in the configuration the cycle closes on (reread: one
@@ -2987,8 +2989,8 @@ def report_source_jump(run_state, a, z, t):
         run_state.source_jumps.append((t, 0.5 * float(v @ v)))
 
 
-def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, schedule, arming, suppress, rec, n,
-               logic=None, saltation=None, delay_gradient=None, record_jump=False, gv_left=None):
+def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, schedule, arming, suppress, rec, logic=None,
+               saltation=None, delay_gradient=None, record_jump=False, gv_left=None):
     """a jump of the input part of z at a fixed instant (a source step, a register write), z_left the state
     before it: project the constraints of configuration a, re-resolve as an impulsive input, fire the armed
     triggers whose guards jumped across zero, enforce a new configuration's constraints.  Returns (key, z, Jz, the
@@ -3029,8 +3031,8 @@ def instant_jumps(t, schedule, gv, disc):
     return disc is not None and bool(disc.blocks) and bool(disc.clocked(gv, schedule.preview_gates(t, gv)))
 
 
-def apply_instant(ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers, arming, suppress, n,
-                  logic=None, precise=None):
+def apply_instant(ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers, arming, suppress, logic=None,
+                  precise=None):
     """the scheduled changes of the instant t, applied together before any comparator or logic node acts on them:
     the source events (generator states re-anchored from the closed form; a pure re-anchor of a periodic law changes
     nothing else), the clock / schedule edges and delayed actions due at t, and the register writes of the
@@ -3076,7 +3078,7 @@ def apply_instant(ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, 
         if Jz is not None and len(steps) > 1 and any(np.any(g_) for _, _, g_ in steps if g_ is not None):
             run_state.jacobian_bad = True        # a jump with delayed actions of different time gradients
         key, z, Jz, armed = input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, schedule,
-                                       arming, suppress, rec, n, logic=logic,
+                                       arming, suppress, rec, logic=logic,
                                        saltation=(f_minus, gradient) if timed else None,
                                        delay_gradient=gradient if bits else None, record_jump=bool(clocked),
                                        gv_left=gv_old if bits else None)
