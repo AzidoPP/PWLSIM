@@ -3,7 +3,7 @@
 A source rises from 0 to 10 V over t1 = 2^-13 s and then falls at 5000 V/s; it feeds C1 (1 uF, 1 kOhm load) through
 D1 (r_on 1e-9 ohm: eps |M|_1 h ~ 0.2, the diode current read from the capacitor voltage needs the pair state of the
 precise flow), which conducts throughout (the source falls slower than the load discharges C1).  The source passes the
-clamp V2 = 10 V - 2^-24 (through D2, r_on 1e-9 ohm) 7.3e-13 s before its corner, inside the timing tolerance of the
+clamp V2 = 10 V - 2^-24 (through D2, r_on 1e-9 ohm) 7.3e-13 s before its corner, three timing tolerances before the
 knot: D2's voltage guard crosses inside the precise flow, D2 conducts until the corner and turns off there; the run
 continues from the pair state of the precise flow through both instants (the generator states re-anchored at the knot)
 on both backends.
@@ -11,7 +11,14 @@ on both backends.
 Reference: the closed forms of C1's voltage (D1 on under each ramp; D2 joins two ideal sources and does not reach C1)
 and of the crossing time at 50 digits.  Checked: the switching sequence and times, C1's voltage at the end, the two
 backends' event sequences (exact) and their event times, values and pair start states (within bars.TOOL_RESOLUTION
-of their scale, tests/support/bars.py)."""
+of their scale, tests/support/bars.py).
+
+A run that ends at the corner, where the source touches the clamp (it passes it by 2^-48 V, 4e-20 s before the corner): D2's
+guard is an event there, decided with the law after the corner, under which the source falls: D2 does not switch.
+- D1 with r_on 1e-12 ohm: its current (82 mA by the closed form) is far below the evaluation bound of the binary64 state
+  (4 N eps times 20 V / 1e-12 ohm), the configuration is decided on the pair state with the new generator states;
+- C1 as two capacitors joined by 1e-8 ohm, without D1: binary64 steps on tables from the exact stamps, the derivatives
+  read on the pair state of the crossing, whose generator states follow the new law as well."""
 import os
 import warnings
 
@@ -34,14 +41,26 @@ CLAMP_BELOW = 2.0 ** -24          # the source meets the clamp 7.3e-13 s before 
 PERIOD = 2 * T1
 
 
-def circuit():
+def circuit(r_on=R_ON, below=CLAMP_BELOW):
     c = P.Circuit('corner')
     c.V('Vs', 's', '0', P.PWL([0.0, T1, PERIOD], [0.0, V, V + FALL * T1]))
-    c.D('D1', 's', 'c', 0.0, R_ON, INF)
+    c.D('D1', 's', 'c', 0.0, r_on, INF)
     c.C('C1', 'c', '0', C, v0=0.0)
     c.R('Rl', 'c', '0', R_LOAD)
-    c.V('V2', 'k', '0', V - CLAMP_BELOW)
-    c.D('D2', 's', 'k', 0.0, R_ON, INF)
+    c.V('V2', 'k', '0', V - below)
+    c.D('D2', 's', 'k', 0.0, r_on, INF)
+    return c
+
+
+def joined_capacitors(below):
+    c = P.Circuit('joined')
+    c.V('Vs', 's', '0', P.PWL([0.0, T1, PERIOD], [0.0, V, V + FALL * T1]))
+    c.V('V2', 'k', '0', V - below)
+    c.D('D2', 's', 'k', 0.0, 1.0, INF)
+    c.C('C1', 'a', '0', C, v0=1.0)
+    c.R('R1', 'a', 'b', 1e-8)
+    c.C('C2', 'b', '0', 3 * C, v0=1.0)
+    c.R('Rl', 'b', '0', R_LOAD)
     return c
 
 
@@ -96,8 +115,24 @@ def test_corner_in_precise_flow():
           'both backends alike' % (vp, float(v_end)))
 
 
+def test_touch_at_the_corner():
+    touch = 2.0 ** -48
+    cases = (('pair state', circuit(1e-12, touch), (1, 0)), ('exact stamps', joined_capacitors(touch), (0,)))
+    for name, ckt, conducting in cases:
+        for backend in ('python', 'cpp'):
+            sim = P.Simulator(ckt, PERIOD, {}, backend=backend)
+            r = sim.transient(T1, nsamp=2)
+            assert r.events and not any(e['changes'] for e in r.events), (name, backend, r.events)
+            assert tuple(r.final_key) == conducting, (name, backend, r.final_key)
+            if name == 'exact stamps' and backend == 'python':
+                assert all(d.physical is not None and d.precise is None for _, d in internals.cached_dynamics(sim))
+    print('[PASS] a source that touches a clamp at its corner, the end of the run: no switching, on the pair state and on '
+          'tables from the exact stamps, both backends')
+
+
 def main():
     test_corner_in_precise_flow()
+    test_touch_at_the_corner()
     print('ALL PRECISE-SOURCE TESTS PASSED.')
 
 

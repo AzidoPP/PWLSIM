@@ -659,22 +659,31 @@ def flush(run, gradient, armed, rec=None):
     return armed
 
 
-def anchor_source_corner(run, a, pair):
+def set_generators(run, z, *unrounded):
+    """the generators of the time-varying sources take their states in z, at the time of the run: in its state and increments
+    and in its unrounded states (pair states, None: none), of which copies with them are returned"""
+    changed = [rows for rows in run.generator_rows() if not np.array_equal(z[rows], run.z[rows])]
+    unrounded = [None if pair is None else pair.copy() for pair in unrounded]
+    run.z = run.z.copy()
+    for rows in changed:
+        run.z[rows] = z[rows]
+        run.written(rows)
+        for pair in unrounded:
+            if pair is not None:
+                pair[0, rows], pair[1, rows] = z[rows], 0.0
+    return unrounded
+
+
+def anchor_source_corner(run, a, ev, pair):
     """a state event at a source corner (a knot due within the time tolerance whose re-anchoring leaves every guard
     value of the configuration unchanged to rounding: the law's derivative changes, its value does not):
-    the generators take their right-limit law first, so that the instantaneous solver's derivative
+    the generators take their right-limit law first (set_generators), so that the instantaneous solver's derivative
     ladder decides with the law that follows the corner.  A value step keeps its order (the source event
     follows with its projection and trigger jump crossing).  pair: the unrounded state, returned for the state after it"""
     z = run.z.copy()
     run.context.timing.sources.anchor_into(z, run.t, run.schedule.width)
-    if np.array_equal(z, run.z) or not np.all(np.abs(a.Cev @ (z - run.z)) <= 1e-12 * (a.Cabs @ np.abs(run.z))):
-        return pair
-    run.z = z
-    pair = None if pair is None else pair.copy()
-    for rows in run.generator_rows():
-        run.written(rows)
-        if pair is not None:
-            pair[0, rows], pair[1, rows] = z[rows], 0.0
+    if np.all(np.abs(a.Cev @ (z - run.z)) <= 1e-12 * (a.Cabs @ np.abs(run.z))):
+        pair, ev.field_z = set_generators(run, z, pair, ev.field_z)
     return pair
 
 
@@ -734,10 +743,9 @@ def project_event_transition(run, a, ev, rows, pair, newkey, gv_old, writes):
         # is this state to its rounding)
         key_new = run.resolve(candidate, field_z=ev.field_z, allowance=allowance)
     else:
-        located = pair is ev.precise_z
         roots = {a.ev_el[i] for i in rows if a.ev_kind[i] in (EV_DON, EV_DOFF)}
-        contact_key = a.key if located and len(rows) == 1 and rows[0] == ev.bracketed_guard else None
-        key_new = run.resolve(candidate, precise_z=pair, roots=roots, contact_key=contact_key, precise_crossing=located,
+        contact_key = a.key if len(rows) == 1 and rows[0] == ev.bracketed_guard else None
+        key_new = run.resolve(candidate, precise_z=pair, roots=roots, contact_key=contact_key, precise_crossing=True,
                               allowance=allowance)
     # functions that cross at this event are actions of the event, not jumps of a sensed value
     armed = ev.armed & ~ev.crossed

@@ -744,6 +744,22 @@ std::vector<PendingAction> collect_due_gates(Run& run) {
     return writes;
 }
 
+void set_generators(Run& run, const std::vector<double>& z, std::initializer_list<PairState*> unrounded) {
+    const SourceSet* sources = run.context.timing.sources.get();
+    for (size_t k = 0; sources && k < sources->gens.size(); ++k) {
+        const SourceGenerator& g = sources->gens[k];
+        const auto first = z.begin() + g.offset;
+        if (std::equal(first, first + g.dim, run.z.begin() + g.offset)) continue;
+        std::copy_n(first, g.dim, run.z.begin() + g.offset);
+        run.written(g);
+        for (PairState* pair : unrounded) {
+            if (pair->empty()) continue;
+            std::copy_n(first, g.dim, pair->hi.begin() + g.offset);
+            std::fill_n(pair->lo.begin() + g.offset, g.dim, 0.0);
+        }
+    }
+}
+
 // ============================================================================
 // A jump of the inputs
 // ============================================================================
@@ -796,27 +812,17 @@ std::vector<uint8_t> flush(Run& run, const std::vector<double>* gradient, std::v
 // A state event
 // ============================================================================
 
-void anchor_source_corner(Run& run, const Alg& a, PairState& pair) {
-    const SourceSet& sources = *run.context.timing.sources;
+void anchor_source_corner(Run& run, const Alg& a, IntervalResult& end) {
     const int32_t N = run.context.net.N;
     std::vector<double> z = run.z;
-    sources.anchor_into(z.data(), run.t, run.schedule.width);
-    if (z == run.z) return;
+    run.context.timing.sources->anchor_into(z.data(), run.t, run.schedule.width);
     for (int32_t i = 0; i < a.Cev.rows; ++i) {
         const double* c = a.Cev.row(i);
         double change = 0.0;
         for (int32_t q = 0; q < N; ++q) change += c[q] * (z[q] - run.z[q]);
         if (std::abs(change) > 1e-12 * abs_dot_n(N, c, run.z.data())) return;
     }
-    const bool unrounded = !pair.empty() && pair.hi == run.z;
-    run.z = std::move(z);
-    for (const auto& g : sources.gens) {
-        run.written(g);
-        for (int32_t q = g.offset; unrounded && q < g.offset + g.dim; ++q) {
-            pair.hi[q] = run.z[q];
-            pair.lo[q] = 0.0;
-        }
-    }
+    set_generators(run, z, {&end.pair, &end.ev.field_z});
 }
 
 ConfigKey apply_state_actions(Run& run, const Alg& a, const std::vector<int32_t>& rows) {
@@ -885,9 +891,10 @@ static std::vector<CrossingGroup> join_equal_times(std::vector<CrossingGroup> gr
     return joined;
 }
 
-Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, const EventCrossing& ev,
+Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, const IntervalResult& end,
                                  const std::vector<int32_t>& rows, const ConfigKey& newkey, const std::vector<int32_t>& gv_old,
                                  const std::vector<PendingAction>& writes) {
+    const EventCrossing& ev = end.ev;
     const std::vector<double> z = run.z;                         // of the event: the right end of the bracket
     const Allowance allowance{a->cons.rounding, ev.zlo.data(), z.data()};
     ConfigKey key_new;
@@ -895,10 +902,10 @@ Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, 
         timers::Scoped tm_rs(timers::EV_RESOLVE);
         Decision decision{.allowance = allowance};
         std::vector<int32_t> root_diodes;
-        if (!ev.precise_z.empty() && ev.z == z) {
+        if (!end.pair.empty()) {
             for (int32_t row : rows)
                 if (a->ev_kind[row] == EV_DON || a->ev_kind[row] == EV_DOFF) root_diodes.push_back(a->ev_el[row]);
-            decision.precise_z = &ev.precise_z;
+            decision.precise_z = &end.pair;
             decision.precise_crossing = true;
             decision.root_diodes = &root_diodes;
             if (rows.size() == 1 && rows.front() == ev.bracketed_guard && root_diodes.size() == 1)

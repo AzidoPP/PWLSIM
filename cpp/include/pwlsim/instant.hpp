@@ -12,6 +12,7 @@
 #include "pwlsim/types.hpp"
 
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -155,6 +156,10 @@ Settled settle_sensed_gates(
     const std::vector<int32_t>* gv_start = nullptr);
 
 // ---- the changes of an instant
+// the generators of the time-varying sources take their states in z, at the time of the run: in its state and increments and
+// in its unrounded states (an empty one: none) (python: instant.set_generators)
+void set_generators(Run& run, const std::vector<double>& z, std::initializer_list<PairState*> unrounded = {});
+
 // a gradient that moves the time (python: gradient is not None and np.any(gradient))
 bool moves_time(const std::vector<double>* gradient);
 
@@ -190,11 +195,11 @@ std::vector<uint8_t> flush(Run& run, const std::vector<double>* gradient, std::v
 // ---- a state event
 // a state event at a source corner (a knot due within the time tolerance whose re-anchoring leaves every guard value of the
 // configuration unchanged to rounding: the source law's derivative changes, its value does not): the generators take their
-// right-limit law first, so that the derivative ladder of the instantaneous solver decides the configuration with the law
-// that follows the corner.  A value step keeps its order (the source event follows with its projection and trigger jump
-// crossing).  pair: the unrounded state, which takes the re-anchored generator states too (python:
+// right-limit law first (set_generators), so that the derivative ladder of the instantaneous solver decides the configuration
+// with the law that follows the corner.  A value step keeps its order (the source event follows with its projection and
+// trigger jump crossing).  end: the interval with the event, whose unrounded states take them too (python:
 // instant.anchor_source_corner)
-void anchor_source_corner(Run& run, const Alg& a, PairState& pair);
+void anchor_source_corner(Run& run, const Alg& a, IntervalResult& end);
 
 // the actions of the guards `rows` of configuration a that crossed: the modes they change in the key returned, the gate
 // writes of the triggers (in run.gv) or their delayed actions (python: instant.apply_state_actions)
@@ -204,7 +209,7 @@ ConfigKey apply_state_actions(Run& run, const Alg& a, const std::vector<int32_t>
 // change; gv_old, the gates before the event; writes, the scheduled gate changes of the same instant (both in run.gv
 // already).  The configuration is resolved and the sensed gates settle, the sensitivity passes the change, the state is
 // projected onto the constraints of the new configuration (python: instant.project_event_transition)
-Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, const EventCrossing& ev,
+Settled project_event_transition(Run& run, const std::shared_ptr<const Alg>& a, const IntervalResult& end,
                                  const std::vector<int32_t>& rows, const ConfigKey& newkey, const std::vector<int32_t>& gv_old,
                                  const std::vector<PendingAction>& writes);
 

@@ -17,8 +17,9 @@ from .events import (bisect_event, constraint_bands, constraint_violations, cros
                      timing_guards, track_diode_currents, unresolved_contacts)
 from .instant import (anchor_source_corner, apply_instant, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates,
                       correct_comparators, effective_writes, flush, input_jump, instant_jumps, left_sources, NO_TRANSITION,
-                      project_event_transition, project_state, release_turned, section_instant, settle_sensed_gates,
-                      standing_above, start_transition, StartInstant, stated_suppression, suppress_fired, unrounded)
+                      project_event_transition, project_state, release_turned, section_instant, set_generators,
+                      settle_sensed_gates, standing_above, start_transition, StartInstant, stated_suppression, suppress_fired,
+                      unrounded)
 from .kernels import dyadic_bits
 from .lcp import constraint_residual, InstantProblem, InstantStats, solve_instant
 from .mna import impulse_charges, impulse_fluxes, threshold_jump_loss
@@ -1377,7 +1378,7 @@ def state_event(run, a, end):
     rows = count_crossing_labels(run, a, ev)
     scale = sliding.scale(context.state_scale_vector())
     check_event_limits(run)
-    pair = anchor_source_corner(run, a, end.pair) if run.schedule.source_due(run.t) else end.pair
+    pair = anchor_source_corner(run, a, ev, end.pair) if run.schedule.source_due(run.t) else end.pair
     newkey, gv_old = apply_state_actions(run, a, rows)
     if run.section_hit is not None:
         section_instant(run, a)
@@ -1451,10 +1452,9 @@ def end_run(run):
         # run end (e.g. a pulse edge at the orbit boundary) then gives w(t0 + T_orb) = W(t0) exactly, the period residual
         # of the anchored states is rounding.  Only the generator states: the step's projection, resolution and trigger
         # crossing belong to the next run (it starts with the same anchor), as the gate edges at t1 do.
-        run.z = run.z.copy()
-        sources.anchor_into(run.z, t, context.timing.tolerance)
-        for rows in run.generator_rows():
-            run.written(rows)
+        z = run.z.copy()
+        sources.anchor_into(z, t, context.timing.tolerance)
+        set_generators(run, z)
     context.stats['n_events'] += run.cluster.n_ev
     context.stats['t_simulated'] = context.stats.get('t_simulated', 0.0) + (t - run.t0)
     out = dict(z=run.z, x=run.z[:n].copy(), key=run.key, gv=run.gv, Jz=run.Jz, t=t, n_ev=run.cluster.n_ev,

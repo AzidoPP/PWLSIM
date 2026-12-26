@@ -1877,7 +1877,7 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
     const std::vector<int32_t> rows = count_crossing_labels(run, *a, ev);
     const std::vector<double> scale = SlidingWatch::scale(context);
     check_event_limits(run);
-    if (run.schedule.source_due(run.t)) anchor_source_corner(run, *a, end.pair);
+    if (run.schedule.source_due(run.t)) anchor_source_corner(run, *a, end);
     const std::vector<int32_t>& gv_old = before->gv_before;
     const ConfigKey newkey = apply_state_actions(run, *a, rows);
     if (run.section_hit) {
@@ -1896,7 +1896,7 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
                                               run.Jz);
         run.logic.settle(run.t, gv_old, run.gv, gradient ? &*gradient : nullptr);
     }
-    Settled settled = project_event_transition(run, a, ev, rows, newkey, gv_old, writes);
+    Settled settled = project_event_transition(run, a, end, rows, newkey, gv_old, writes);
     // cycling between configurations at one instant (a zero-hysteresis comparator, inconsistent devices); monotone cascades
     // through distinct configurations do not count
     if (run.cluster.enter(settled.key, run.gv) && run.cluster.rep > context.opts.max_same) {
@@ -1961,9 +1961,9 @@ RunOutput end_run(Run& run, const RunRequest& request) {
         // the generators end the run at their closed-form right limit at t: a source step at the run
         // end (a pulse edge at the orbit boundary) then gives w(t0 + T_orb) = W(t0) exactly.  Only the generator
         // states; the step's other actions belong to the next run, as gate edges at t1 do
-        const SourceSet& sources = *context.timing.sources;
-        sources.anchor_into(run.z.data(), run.t, context.timing.tolerance);
-        for (const auto& g : sources.gens) run.written(g);
+        std::vector<double> z = run.z;
+        context.timing.sources->anchor_into(z.data(), run.t, context.timing.tolerance);
+        set_generators(run, z);
     }
     for (auto& p : run.schedule.pending) p.t = std::max(p.t, run.t);      // none is due before the end
     context.stats.n_events += run.cluster.n_ev;
