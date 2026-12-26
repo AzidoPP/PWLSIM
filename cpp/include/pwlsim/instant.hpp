@@ -146,9 +146,10 @@ struct Settled {
 // interval start applies); the one returned is that of the configuration settled on (empty where it was and nothing
 // changed).  allowance: that of the transition the instant makes.
 // z_left: the state before a scheduled jump of z itself (a source event); the left values are the guards of 'before' at
-// z_left and the jump is judged also when the configuration does not change.  gv_left: the bits before the scheduled changes
-// of the instant (already in gv): the first settlement of the logic network acts on them together with the comparators
-// judged across the jump.  gv_start: the bits before the instant (null: those at the call)
+// z_left and the jump is judged also when the configuration does not change.  gv_start: the bits before the instant, its edges
+// and actions, on which the logic network has acted (null: those at the call); gv_left: the same bits where the logic network
+// has not acted on the changes yet (already in gv): its first settlement acts on them together with the comparators judged
+// across the jump
 Settled settle_sensed_gates(
     Run& run, const std::shared_ptr<const Alg>& before_in, const ConfigKey& key_in, std::vector<int32_t>& gv,
     std::vector<uint8_t> armed, Schedule& schedule, LogicHook* logic, const std::vector<double>* delay_grad_or_null,

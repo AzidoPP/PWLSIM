@@ -275,9 +275,10 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
     counts with the sign of its exact derivative. A guard of an intermediate
     configuration of a cascade at one instant arms when its value there is below its event tolerance.
     logic: the logic network, settled after the trigger writes of each round (LogicHook; None: no discrete layer).
-    gv_start: the bits before the instant (the state it started from, for the comparators' re-read; default the bits at the
-    call).  gv_left: the bits before the scheduled changes of the instant (its clock edges and delayed writes, already in
-    gv): the first settlement of the logic network acts on them together with the comparators judged across the jump.
+    gv_start: the bits before the instant, its edges and actions, on which the logic network has acted (the state it started
+    from, for the comparators' re-read; default the bits at the call).  gv_left: the same bits where the logic network has not
+    acted on the changes yet (already in gv): its first settlement acts on them together with the comparators judged across
+    the jump.
     allowance: that of the transition the instant makes (Allowance).
     Returns the key, the event ids of the triggers that fired and the arming of the guards of the
     configuration of the key (None where 'armed' was None and nothing changed)."""
@@ -297,9 +298,6 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
             logic.settle(t, gv_left, gv, delay_gradient)
             if not np.array_equal(gv, gv_before):
                 key = run.resolve(context.scheduled_key(key, gv), allowance=allowance)
-                if triggers:
-                    return settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_gradient,
-                                               allowance=allowance)
         return key, fired, armed
     comparators = logic is not None and bool(context.timing.discrete.comparators)
     zl = z if z_left is None else z_left
@@ -910,7 +908,7 @@ def apply_instant(run, a, end):
         # the configuration the edges of this instant need is singular: the message names the instant
         raise SingularConfigError('%s (at the gate edges at t = %.12g)' % (err, run.t)) from None
     key_new, sensed, armed = settle_sensed_gates(run, a, key_new, run.gv, end.armed, schedule, run.logic, gradient,
-                                                 allowance=allowance)
+                                                 gv_start=gv_old, allowance=allowance)
     an = context.configuration(key_new)
     suppress_fired(run.suppress, sensed, armed, an)
     if key_new != key:

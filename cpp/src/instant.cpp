@@ -328,12 +328,7 @@ Settled settle_sensed_gates(
             // no guard to judge: the logic network acts on the scheduled bit changes of the instant
             std::vector<int32_t> gv_before = gv;
             logic->settle(t, *gv_left, gv, delay_grad_or_null);
-            if (gv != gv_before) {
-                key = context.resolve(z, context.scheduled_key(key, gv), decision);
-                if (!triggers.empty())
-                    return settle_sensed_gates(run, before_in, key, gv, std::move(armed), schedule, logic, delay_grad_or_null,
-                                               allowance);
-            }
+            if (gv != gv_before) key = context.resolve(z, context.scheduled_key(key, gv), decision);
         }
         return {key, fired, armed};
     }
@@ -1093,7 +1088,7 @@ InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, Inte
         throw PwlException(PWL_ERR_SINGULAR, e.info.message + " (at the gate edges at t = " + pyfmt::g(run.t, 12) + ")");
     }
     Settled settled = settle_sensed_gates(run, a, key_new, run.gv, end.armed, run.schedule, run.logic_hook(), gradient,
-                                          allowance);
+                                          allowance, nullptr, nullptr, &gv_old);
     const auto an = run.configuration(settled.key);
     suppress_fired(run.suppress, settled.fired, settled.armed, *an);
     if (settled.key != run.key) {

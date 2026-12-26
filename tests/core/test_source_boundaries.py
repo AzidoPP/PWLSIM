@@ -90,6 +90,25 @@ def test_comparator_cycle(be):
         sim.transient(.2)
 
 
+def test_write_against_the_input(be):
+    # a comparator with a delay of .2 s whose input is low throughout; the run is given its bit 0 and a write of 1 at .1 s.
+    # The write acts, the input contradicts it, and the bit is back at the level of the input one delay later: C charges from
+    # .1 s to .3 s through R2 and discharges through R + R2 before and after.
+    c = P.Circuit()
+    c.V("vi", "i", 0, 0.)
+    c.Comparator("cp", "v(i)", .5, delay=.2)
+    c.V("v", "a", 0, 1.)
+    c.SW("s", "a", "y", 0., math.inf, "cp")
+    c.R("r", "y", 0, 1.)
+    c.R("r2", "y", "z", 1.)
+    c.C("c", "z", 0, 1.)
+    r = P.Simulator(c, 1., backend=be).transient(1., x0=[.5], gv0={"cp": 0}, pending0=[(.1, "cp", 1)])
+    assert [round(e["t"], 12) for e in r.events if e["changes"]] == [.1, .3]
+    y = .5*math.exp(-.05)
+    y = (1. + (y - 1.)*math.exp(-.2)) * math.exp(-.35)
+    np.testing.assert_allclose(r.value("c.v", "end"), y, rtol=1e-12)
+
+
 def test_two_stationary_points(be):
     # y'(t) = (t - .1)(t - .9), positive at both ends.
     c = P.Circuit()
@@ -121,7 +140,7 @@ def test_hidden_pair_of_a_rotation(be):
 if __name__ == "__main__":
     for backend in ("python", "cpp"):
         for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
-                     test_comparator_at_knot, test_comparator_cycle, test_two_stationary_points,
+                     test_comparator_at_knot, test_comparator_cycle, test_write_against_the_input, test_two_stationary_points,
                      test_hidden_pair_of_a_rotation):
             test(backend)
             print("PASS", backend, test.__name__)
