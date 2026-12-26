@@ -102,8 +102,9 @@ Python path taken.
   in the event entry taken over the whole segment, both ends included.  A hysteresis narrower than the unarmed band of
   the guard (100 x its event tolerance) cannot be resolved and is a zero-hysteresis comparator (sliding on the middle
   of the band); a wider band runs as its relay cycle (an EventDensityError naming the relay cycle when that exceeds the
-  event budget).  A comparator resting exactly on its threshold keeps its bit through instants that do not move its
-  input.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
+  event budget).  Comparators on one input whose thresholds are not resolved from each other cross as one; each is paired
+  with the trigger that writes its own bit back, so their order of declaration has no part in the motion.  A comparator
+  resting exactly on its threshold keeps its bit through instants that do not move its input.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
   products the averages (1 - lam) y_A^2 + lam y_B^2; `Result.events` has a `'sliding'` entry per segment (span, range
   of lam) in place of the pair's own firings; every other event stays listed.  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface

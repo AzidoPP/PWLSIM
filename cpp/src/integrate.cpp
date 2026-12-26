@@ -1638,8 +1638,13 @@ static std::pair<double, double> trigger_reading(const Alg& a, int32_t row, cons
 
 // the trigger whose guard in configuration a is the function of trigger id with the opposite sign, up to a hysteresis the
 // event loop cannot resolve: thresholds (constant coordinates: rows of M zero) closer than the unarmed band are one
-// surface (python: integrate.trigger_partner)
-static std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, const double* z, const double* viq) {
+// surface.  Of several (two comparators on one input) the one that writes the gate of id back, which makes the
+// alternation, then the one with the nearest threshold, then the first (python: integrate.trigger_partner)
+static std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, const double* z, const double* viq,
+                                              const std::vector<TriggerDef>& triggers) {
+    const TriggerDef& own = triggers[static_cast<size_t>(id.el)];
+    std::optional<EventId> best;
+    std::pair<bool, double> best_rank{true, INF};
     const int32_t r = a.ev_row.at(id), N = a.Cev.cols;
     const double* c = a.Cev.row(r);
     std::vector<uint8_t> varies;            // per coordinate: it has a rate
@@ -1648,6 +1653,7 @@ static std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, c
         if (a.ev_id[static_cast<size_t>(i)].kind != EV_TRIG || i == r) continue;
         const double* o = a.Cev.row(i);
         bool opposite = true;
+        double distance = 0.0;
         for (int32_t j = 0; j < N && opposite; ++j) opposite = o[j] == -c[j];
         if (!opposite) {
             if (varies.empty()) {
@@ -1657,7 +1663,6 @@ static std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, c
                         if (a.M_top(q, j) != 0.0) varies[static_cast<size_t>(q)] = 1;
                 band = UNARMED_THRESHOLD_FACTOR * trigger_reading(a, r, z, viq).second;
             }
-            double distance = 0.0;
             opposite = true;
             for (int32_t j = 0; j < N && opposite; ++j) {
                 const double d = o[j] + c[j];
@@ -1667,9 +1672,48 @@ static std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, c
             }
             opposite = opposite && distance <= band;
         }
-        if (opposite) return a.ev_id[static_cast<size_t>(i)];
+        if (!opposite) continue;
+        const EventId& other = a.ev_id[static_cast<size_t>(i)];
+        const TriggerDef& tr = triggers[static_cast<size_t>(other.el)];
+        const std::pair<bool, double> rank{tr.gate != own.gate || tr.value == own.value, distance};
+        if (!best || rank < best_rank) {
+            best = other;
+            best_rank = rank;
+        }
+        if (!rank.first && distance == 0.0) break;
     }
-    return std::nullopt;
+    return best;
+}
+
+// the trigger that stands for the guards `rows` of configuration a that fired in one step: the first of them where they are
+// triggers on one function of the state, their thresholds closer than the event loop resolves (two comparators on one
+// input); none otherwise (python: integrate.one_crossing)
+static std::optional<EventId> one_crossing(const Alg& a, const std::vector<int32_t>& rows, const double* z,
+                                           const double* viq) {
+    int32_t first = -1;
+    for (int32_t i : rows) {
+        if (a.ev_kind[i] != EV_TRIG) return std::nullopt;
+        if (first < 0 || a.ev_id[static_cast<size_t>(i)].el < a.ev_id[static_cast<size_t>(first)].el) first = i;
+    }
+    if (first < 0) return std::nullopt;
+    if (rows.size() > 1) {
+        const int32_t N = a.Cev.cols;
+        const double band = UNARMED_THRESHOLD_FACTOR * trigger_reading(a, first, z, viq).second;
+        const double* c = a.Cev.row(first);
+        for (int32_t i : rows) {
+            const double* o = a.Cev.row(i);
+            double distance = 0.0;
+            for (int32_t j = 0; j < N; ++j) {
+                if (o[j] == c[j]) continue;
+                if (j < a.M_top.rows)
+                    for (int32_t q = 0; q < a.M_top.cols; ++q)
+                        if (a.M_top(j, q) != 0.0) return std::nullopt;       // the functions differ in a state
+                distance += std::abs(o[j] - c[j]) * std::abs(z[j]);
+            }
+            if (!(distance <= band)) return std::nullopt;
+        }
+    }
+    return a.ev_id[static_cast<size_t>(first)];
 }
 
 // a matrix with one more column
@@ -2036,7 +2080,7 @@ static std::tuple<ConfigKey, std::vector<EventId>, std::vector<uint8_t>> settle_
         if (row == at_end->ev_row.end() || !(dot_n(N, at_end->CevM.row(row->second), z) > 0.0)) continue;
         const auto [value, tolerance] = trigger_reading(*at_end, row->second, z, viq);
         if (!(std::abs(value) <= tolerance)) continue;
-        const auto partner = trigger_partner(*at_end, f, z, viq);
+        const auto partner = trigger_partner(*at_end, f, z, viq, triggers);
         if (partner && std::find(fired.begin(), fired.end(), *partner) != fired.end())
             armed[static_cast<size_t>(row->second)] = 1;
     }
@@ -2775,7 +2819,7 @@ struct SlidingWatch {
             reset();
             if (!st->has_id) return;
         }
-        const auto found = a.ev_row.count(st->id) ? trigger_partner(a, st->id, st->z.data(), viq) : std::nullopt;
+        const auto found = a.ev_row.count(st->id) ? trigger_partner(a, st->id, st->z.data(), viq, triggers) : std::nullopt;
         if (!found) {
             reset();
             return;
@@ -4951,9 +4995,9 @@ RunOutput run_core(
                     st->gv_before = gv_old;
                     st->gv = gv;
                     st->suppress = suppress;
-                    if (idx.size() == 1 && a->ev_kind[idx[0]] == EV_TRIG) {
+                    if (const auto crossing = one_crossing(*a, idx, z_pre.data(), viq_)) {
                         st->has_id = true;
-                        st->id = a->ev_id[idx[0]];
+                        st->id = *crossing;
                     }
                     st->has_J = has_J_pre;
                     if (has_J_pre) st->Jz = Jz_pre;

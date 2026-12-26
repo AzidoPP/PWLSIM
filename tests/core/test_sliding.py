@@ -36,8 +36,9 @@ import pwlsim as P
 VIN, L, C, R, I, T = 12.0, 22e-6, 100e-6, 4.0, 2.8, 1e-5
 
 
-def buck(be, load=None):
-    """the peak-current buck; load: a time source drawn from the output node (current source o -> 0)"""
+def buck(be, load=None, monitor=None):
+    """the peak-current buck; load: a time source drawn from the output node (current source o -> 0); monitor: (it stands
+    before the current comparator, its threshold above that one's) of a comparator on the same current, unused"""
     c = P.Circuit()
     c.V('Vin', 'in', '0', VIN)
     c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
@@ -48,7 +49,11 @@ def buck(be, load=None):
     if load is not None:
         c.I('Il', 'o', '0', load)
     c.Clock('ck', T, duty=0.5)
+    if monitor is not None and monitor[0]:
+        c.Comparator('mon', 'L1.i', I + monitor[1])
     c.Comparator('pk', 'L1.i', I)
+    if monitor is not None and not monitor[0]:
+        c.Comparator('mon', 'L1.i', I + monitor[1])
     c.Latch('q', 'ck', 'pk', dominant='reset')
     return P.Simulator(c, T, {}, backend=be)
 
@@ -212,6 +217,25 @@ def test_buck_transient():
     assert d <= bars.TOOL_RESOLUTION * 12.0, (xp, xc)
     print('[PASS] buck with sliding: end state within %.1e of the reference, backends agree (%.1e), 9 segments'
           % (float(np.max(np.abs(out['cpp'][0] - ref) / np.array([I, VIN]))), d))
+
+
+def test_second_comparator_on_the_input():
+    """a comparator on the input of the chattering one, its threshold closer than the event loop resolves: whichever is
+    declared first, the motion slides as without it"""
+    tend = 2.3 * T
+    for be in ('python', 'cpp'):
+        sim = buck(be)
+        alone = sim.transient(tend, nsamp=2)
+        x0, slides = end_state(sim, alone), sum(e['kind'] == 'sliding' for e in alone.events)
+        for first in (True, False):
+            for above in (1e-11, -1e-11, 1e-12, 0.0):
+                sim = buck(be, monitor=(first, above))
+                sim.max_events_period = 300
+                r = sim.transient(tend, nsamp=2)
+                n = sum(e['kind'] == 'sliding' for e in r.events)
+                dev = float(np.max(np.abs(end_state(sim, r) - x0) / np.array([I, VIN])))
+                assert n == slides and dev <= bars.TOOL_RESOLUTION, (be, first, above, n, slides, dev)
+    print('[PASS] second comparator on the input of a chattering one: same motion in either order')
 
 
 def test_boost_numeric():
@@ -1648,7 +1672,8 @@ def test_loop_and_cut_set_kept_by_the_switching():
 
 def main():
     failed = 0
-    for test in (test_buck_transient, test_copies, test_boost_numeric, test_steady_state, test_touch_once_per_period,
+    for test in (test_buck_transient, test_copies,
+                 test_second_comparator_on_the_input, test_boost_numeric, test_steady_state, test_touch_once_per_period,
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,

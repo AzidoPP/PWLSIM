@@ -990,7 +990,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     n_times = 0
     recent = []
     sliding = SlidingWatch(lambda a_, z_: event_tolerance(a_.Cabs @ np.abs(z_), guard_floor(a_), None),
-                           lambda f_: triggers[f_[1]].name, tol_t)
+                           lambda f_: triggers[f_[1]].name, tol_t, triggers)
     still_mask = np.array([k_ != 'G' for k_ in kinds], dtype=bool)
     # the merged event stream of the time-varying sources (an event within tol_t of a gate edge / pending action
     # is applied at that instant)
@@ -1235,7 +1235,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             held, seg = sliding.held(t), None
             sliding.push(dict(key_before=key_pre, key_after=tuple(key), gv_before=gv_pre, gv=gv.copy(),
                               suppress=set(suppress),
-                              ids=[a.ev_id[i_] for i_ in idx if a.ev_kind[i_] == EV_TRIG] if len(idx) == 1 else [],
+                              ids=one_crossing(a, idx, z_pre, sliding.tolerance),
                               Jz=Jz_pre, z=z_pre, t=t_pre), a, sc_sl, n)
             if sliding.ready():
                 # the segment starts at the first crossing of the alternations (the located state on the surfaces;
@@ -1980,26 +1980,50 @@ def check_edge_density(timing, options, t0, t1):
             raise err_
 
 
-def trigger_partner(a, fid, z, tolerance):
+def one_crossing(a, rows, z, tolerance):
+    """the trigger that stands for the guards `rows` of configuration a that fired in one step, as a list of one id: the
+    first of them where they are triggers on one function of the state, their thresholds closer than the event loop
+    resolves (trigger_partner: two comparators on one input); else an empty list"""
+    if any(a.ev_kind[i_] != EV_TRIG for i_ in rows) or not len(rows):
+        return []
+    first = min(rows, key=lambda i_: a.ev_id[i_][1])
+    d = np.array([a.Cev[i_] - a.Cev[first] for i_ in rows])
+    if d.any():
+        band = UNARMED_THRESHOLD_FACTOR * float(tolerance(a, z)[first])
+        if d[:, np.any(a.M != 0.0, axis=1)].any() or float(np.max(np.abs(d) @ np.abs(z))) > band:
+            return []
+    return [a.ev_id[first]]
+
+
+def trigger_partner(a, fid, z, tolerance, triggers):
     """the trigger whose guard in configuration a is the function of trigger fid with the opposite sign, up to a hysteresis
     the event loop cannot resolve: thresholds (constant coordinates: rows of M zero) closer than the unarmed band
     (UNARMED_THRESHOLD_FACTOR x the event tolerance, where a crossing is not told from rounding) are one surface, the
-    comparator a zero-hysteresis one.  None where there is none.  tolerance(a, z): the guards' event tolerances"""
+    comparator a zero-hysteresis one.  Of several (two comparators on one input) the one that writes the gate of fid back,
+    which makes the alternation, then the one with the nearest threshold, then the first.  None where there is none.
+    tolerance(a, z): the guards' event tolerances"""
     row = a.ev_row[fid]
     c = a.Cev[row]
-    band = None
+    gate, value = triggers[fid[1]].gate, triggers[fid[1]].value
+    band = best = None
     for other, r_ in a.ev_row.items():
         if other[0] != EV_TRIG or other == fid:
             continue
         d = a.Cev[r_] + c
-        if not d.any():
-            return other
-        if band is None:
-            band = UNARMED_THRESHOLD_FACTOR * float(tolerance(a, z)[row])
-            const = ~np.any(a.M != 0.0, axis=1)
-        if not d[~const].any() and float(np.abs(d) @ np.abs(z)) <= band:
-            return other
-    return None
+        distance = 0.0
+        if d.any():
+            if band is None:
+                band = UNARMED_THRESHOLD_FACTOR * float(tolerance(a, z)[row])
+                const = ~np.any(a.M != 0.0, axis=1)
+            distance = math.inf if d[~const].any() else float(np.abs(d) @ np.abs(z))
+            if not distance <= band:
+                continue
+        rank = (triggers[other[1]].gate != gate or triggers[other[1]].value == value, distance)
+        if best is None or rank < best[0]:
+            best = rank, other
+        if rank == (False, 0.0):
+            break
+    return None if best is None else best[1]
 
 
 SLIDING_ENTRY = 2                  # alternating firings of one trigger pair (state still) that enter a sliding segment
@@ -2013,8 +2037,8 @@ class SlidingWatch:
     threshold (a reset-dominant latch whose set input is still asserted, a bang-bang loop without delay) fires its
     on / off triggers in alternation, each time as soon as its guard has left the arming band, while the state does
     not move.  Several such comparators chatter at once when the run reaches the intersection of their surfaces (two
-    converters on one clock): their firings interleave.  The watch follows the event steps that consist of one trigger
-    firing each, grouped by surface: a trigger and its partner, whose guard is the same function of the state with the
+    converters on one clock): their firings interleave.  The watch follows the event steps that consist of one crossing
+    each (one_crossing), grouped by surface: a trigger and its partner, whose guard is the same function of the state with the
     opposite sign.  A group's steps alternate when each reverses the switching of the one before (the same elements and
     gates back to their former values); an alternation is still when every state is within SLIDING_STATE_FRACTION of
     its scale (state_scale_vector) of the group's previous step and its rate times the dwell since then within the same
@@ -2024,14 +2048,14 @@ class SlidingWatch:
     where none can be formed (a guard that is not the same function in all configurations, a surface that is not
     attractive, switchings that interact) the alternation goes on and after SLIDING_ALTERNATIONS it is refused
     (ChatteringError naming the pair and the reason; cpp: integrate.cpp SlidingWatch).  A relaxation oscillator
-    alternates too, but its state moves by its swing between the firings.  Any other event step (several triggers,
+    alternates too, but its state moves by its swing between the firings.  Any other event step (several crossings,
     a device event, a step that does not continue from the previous one) starts the watch afresh."""
-    __slots__ = ('groups', 'reason', 'last', 'tolerance', 'name', 'width')
+    __slots__ = ('groups', 'reason', 'last', 'tolerance', 'name', 'width', 'triggers')
 
-    def __init__(self, tolerance, name, width):
+    def __init__(self, tolerance, name, width, triggers):
         """tolerance(a, z): the event tolerances of the guards of configuration a at z; name(id): of a trigger; width: the
         time tolerance"""
-        self.tolerance, self.name, self.width = tolerance, name, width
+        self.tolerance, self.name, self.width, self.triggers = tolerance, name, width, triggers
         self.reset()
         self.reason = None
 
@@ -2077,7 +2101,7 @@ class SlidingWatch:
             if len(st['ids']) != 1:
                 return
         fid = st['ids'][0]
-        partner = trigger_partner(a, fid, st['z'], self.tolerance) if fid in a.ev_row else None
+        partner = trigger_partner(a, fid, st['z'], self.tolerance, self.triggers) if fid in a.ev_row else None
         if partner is None:
             self.reset()
             return
@@ -3065,7 +3089,7 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
                 continue
             value, tol = trigger_reading(a_, r_, z, floor)
             if abs(value) <= tol and trigger_partner(a_, f_, z, lambda b_, z_: event_tolerance(
-                    b_.Cabs @ np.abs(z_), floor(b_), None)) in fired:
+                    b_.Cabs @ np.abs(z_), floor(b_), None), triggers) in fired:
                 armed[r_] = True
     if fired and pending:
         pending.sort(key=lambda item: item[0])
