@@ -181,10 +181,12 @@ struct Saltation {                       // of a jump at a time that moves (inpu
 // left limit (empty: no history); returns that of the guards of the new configuration.  saltation: the jump happens at a
 // time with this gradient g (a register write at a crossing): Jz += (R f- - f+) g with R f- carried through the projections
 // as an extra column.  gradient: that of the delayed actions the instant starts.  gv_left: the bits before the scheduled bit
-// changes of the instant (already in run.gv).  rec: what records the event (python: instant.input_jump)
+// changes of the instant (already in run.gv).  rec: what records the event.  pair: the unrounded state (python:
+// instant.input_jump)
 std::vector<uint8_t> input_jump(Run& run, const std::shared_ptr<const Alg>& a, const std::vector<double>& z_left,
                                 std::vector<uint8_t> armed, const Saltation* saltation, const std::vector<double>* gradient,
-                                RecorderSink* rec, bool record_jump = false, const std::vector<int32_t>* gv_left = nullptr);
+                                RecorderSink* rec, bool record_jump = false, const std::vector<int32_t>* gv_left = nullptr,
+                                const PairState* pair = nullptr);
 
 // the register writes of the blocks the settlements of the instant clocked, round by round: a write is a jump of its own
 // (input_jump), after which the logic network may clock others.  gradient: that of the time of the instant (null: not known,
@@ -234,7 +236,8 @@ bool instant_jumps(const Run& run, double t);
 // the scheduled changes of an instant at the end of an interval in configuration a, applied together before any comparator or
 // logic node acts on them (source events, edges, delayed actions, the register writes they clock), then once the projection,
 // resolution, jump-crossing of the guards from the left limit of the instant and the logic network on all bit changes; writes
-// of blocks clocked by logic outputs follow in flush (python: instant.apply_instant)
+// of blocks clocked by logic outputs follow in flush.  end: the interval, whose unrounded state takes the source events too
+// (python: instant.apply_instant)
 InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& end);
 
 // ---- the start of a continued run

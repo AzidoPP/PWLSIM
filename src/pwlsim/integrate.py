@@ -1433,12 +1433,12 @@ def scheduled_instant(run, a, end):
     """the interval in configuration a ended at a scheduled instant (end): its changes together (apply_instant), then the
     writes of the blocks clocked by logic outputs; the arming of the guards is carried through these later jumps: a guard
     that a jump left on zero, falling, still crosses at a later one"""
-    gradient, armed, same_flow = apply_instant(run, a, end)
+    gradient, armed, same_flow, pair = apply_instant(run, a, end)
     if run.logic is not None and run.logic.clocked:
         if run.Jz is not None and gradient is None:
             run.jacobian_bad = True
         armed = flush(run, gradient, armed, run.rec)
-    run.carry = Carry(armed, Carry.SAME_FLOW if same_flow else Carry.INSTANT, end.pair)
+    run.carry = Carry(armed, Carry.SAME_FLOW if same_flow else Carry.INSTANT, pair)
     run.sliding.instant(run.t, run.z, run.context.configuration(run.key))
 
 

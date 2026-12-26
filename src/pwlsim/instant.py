@@ -609,7 +609,19 @@ def advance_step(run, a, step, state, target, allowance):
             size + np.abs(np.outer(flow - flow_new, gradient)))
 
 
-def input_jump(run, a, z_left, armed, saltation=None, gradient=None, rec=None, record_jump=False, gv_left=None):
+def unrounded_decision(run, pair):
+    """what the instantaneous solver reads of the unrounded state pair at a scheduled instant after an extended interval,
+    nothing where the state was moved since: the current of a conducting pair of finite resistance, read from the state
+    through its conductance, is decided on it.  A blocking pair's voltage left its threshold at a crossing located in
+    binary64 time, an ideal pair's is held there by a constraint projected in binary64: both keep the banded verdicts of the
+    binary64 state"""
+    state, net = unrounded(pair, run.z), run.context.net
+    if state is None:
+        return {}
+    return dict(precise_z=state, banded=[j for j in range(net.nd) if not run.key[net.nsw + j] or not net.d_ni[j]])
+
+
+def input_jump(run, a, z_left, armed, saltation=None, gradient=None, rec=None, record_jump=False, gv_left=None, pair=None):
     """a jump of the input part of the state at a fixed instant (a source step, a register write), in configuration a, z_left
     the state before it: project the constraints of configuration a, re-resolve as an impulsive input, fire the armed
     triggers whose guards jumped across zero, enforce a new configuration's constraints.  armed: the arming of the guards of
@@ -617,7 +629,7 @@ def input_jump(run, a, z_left, armed, saltation=None, gradient=None, rec=None, r
     the jump happens at a time with gradient g (a register write at a crossing): Jz += (R f- - f+) g with R f-
     carried through the projections (the reset-map saltation).  gradient: that of the delayed actions the instant starts.
     gv_left: the bits before the scheduled bit changes of the instant (already in run.gv), settled by the logic network
-    together with the comparators.  rec: what records the event."""
+    together with the comparators.  rec: what records the event.  pair: the unrounded state (unrounded_decision)."""
     context, key, allowance = run.context, run.key, Allowance(a)
     if saltation is not None:
         run.Jz = np.hstack([run.Jz, saltation[0][:, None]])
@@ -627,7 +639,7 @@ def input_jump(run, a, z_left, armed, saltation=None, gradient=None, rec=None, r
     # a source step is an impulsive input: the instantaneous solver decides the configuration including the jumps
     # it needs (an ideal pair carries its impulse forward), and the jump into the new configuration is reported like
     # the projection of the current one
-    key_new = run.resolve(context.scheduled_key(key, run.gv), jump=True, allowance=allowance)
+    key_new = run.resolve(context.scheduled_key(key, run.gv), jump=True, allowance=allowance, **unrounded_decision(run, pair))
     key_new, sensed, armed = settle_sensed_gates(run, a, key_new, run.gv, armed, run.schedule, run.logic, gradient,
                                                  z_left=z_left, gv_left=gv_left, allowance=allowance)
     an = context.configuration(key_new)
@@ -847,16 +859,14 @@ def apply_instant(run, a, end):
     Jacobian: source events and clock edges have a fixed time; a delayed action carries its time gradient g: a
     configuration change adds (f- - f+) g, a register write at that time the reset-map saltation (R f- - f+) g.
     Returns (the time gradient of the instant, the arming of the guards of the resulting
-    configuration, whether the flow continues unchanged)."""
-    context, schedule, net = run.context, run.schedule, run.context.net
-    z_left = run.z
+    configuration, whether the flow continues unchanged, the unrounded state with the source events)."""
+    context, schedule = run.context, run.schedule
+    z_left, pair = run.z, end.pair
     jump = False
     if schedule.source_due(run.t):
-        run.z = run.z.copy()
-        applied, jump = schedule.source.apply(run.t, run.z)
-        generators = run.generator_rows()
-        for k in applied:
-            run.written(generators[k])
+        z = run.z.copy()
+        jump = schedule.source.apply(run.t, z)
+        pair, = set_generators(run, z, pair)
     gv_old = run.gv.copy()
     writes = collect_due_gates(run)
     bits = bool(np.any(run.gv != gv_old))
@@ -876,25 +886,18 @@ def apply_instant(run, a, end):
             f_minus = run.flow(a)
         mark_jump_times(run, steps)
         armed = input_jump(run, a, z_left, end.armed, (f_minus, gradient) if timed else None, gradient if bits else None,
-                           run.rec, record_jump=bool(clocked), gv_left=gv_old if bits else None)
+                           run.rec, record_jump=bool(clocked), gv_left=gv_old if bits else None, pair=pair)
         if clocked:
             run.logic.written(clocked)
         context.update_scales(run.z)
-        return gradient, armed, False
+        return gradient, armed, False, pair
     if not bits:
-        return gradient, end.armed, True
+        return gradient, end.armed, True, pair
     if run.logic is not None:
         run.logic.settle(run.t, gv_old, run.gv, gradient)
-    key, allowance, decision = run.key, Allowance(a), {}
-    state = unrounded(end.pair, run.z)
-    if state is not None:
-        # the current of a conducting pair of finite resistance is read from the state through its conductance:
-        # at a gate edge after an extended interval it is decided on the unrounded state.  A blocking pair's
-        # voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a
-        # constraint projected in binary64: both keep the banded verdicts of the binary64 state.
-        decision = dict(precise_z=state, banded=[j for j in range(net.nd) if not key[net.nsw + j] or not net.d_ni[j]])
+    key, allowance = run.key, Allowance(a)
     try:
-        key_new = run.resolve(context.scheduled_key(key, run.gv), allowance=allowance, **decision)
+        key_new = run.resolve(context.scheduled_key(key, run.gv), allowance=allowance, **unrounded_decision(run, pair))
     except SingularConfigError as err:
         # the configuration the edges of this instant need is singular: the message names the instant
         raise SingularConfigError('%s (at the gate edges at t = %.12g)' % (err, run.t)) from None
@@ -913,7 +916,7 @@ def apply_instant(run, a, end):
     if run.rec is not None:
         run.rec.event(run.t, 'gate', a, key, key_new, run.z, gv_old, run.gv, [(k, e) for k, e, _ in sensed])
     run.key = key_new
-    return gradient, armed, False
+    return gradient, armed, False, pair
 
 
 def left_sources(run):

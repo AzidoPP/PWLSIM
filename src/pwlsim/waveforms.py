@@ -1136,13 +1136,12 @@ class _SourceCursor(object):
         return any(jp for te, jp in self.next.values() if te <= t + self.tol)
 
     def apply(self, t, z):
-        """anchor every generator whose event is due at t (within tol) into z; returns (applied, jump)"""
-        applied, jump = [], False
+        """anchor every generator whose event is due at t (within tol) into z; returns whether any is a jump"""
+        jump = False
         for k, (te, jp) in list(self.next.items()):
             if te <= t + self.tol:
                 off, g = self.group.entries[k]
                 z[off:off + g.dim] = g.anchor(t, self.tol)
                 jump |= jp
-                applied.append(k)
                 self.next[k] = g.next_event(t, self.tol)
-        return applied, jump
+        return jump

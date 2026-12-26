@@ -764,9 +764,26 @@ void set_generators(Run& run, const std::vector<double>& z, std::initializer_lis
 // A jump of the inputs
 // ============================================================================
 
+// the configuration from key at a scheduled instant, on the unrounded state pair where the state was not moved since (null: none):
+// the current of a conducting pair of finite resistance, read from the state through its conductance, is decided on it.  A
+// blocking pair's voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a
+// constraint projected in binary64: both keep the banded verdicts of the binary64 state (python: instant.unrounded_decision)
+static ConfigKey resolve_unrounded(const Run& run, const ConfigKey& key, const PairState* pair, Decision decision) {
+    const CompiledNet& net = run.context.net;
+    std::vector<int32_t> banded;
+    if (pair && !pair->empty() && pair->hi == run.z) {
+        for (int32_t j = 0; j < net.nd; ++j)
+            if (!run.key[net.nsw + j] || !net.d_ni[j]) banded.push_back(j);
+        decision.precise_z = pair;
+        decision.banded_pairs = &banded;
+    }
+    return run.resolve(key, decision);
+}
+
 std::vector<uint8_t> input_jump(Run& run, const std::shared_ptr<const Alg>& a, const std::vector<double>& z_left,
                                 std::vector<uint8_t> armed, const Saltation* saltation, const std::vector<double>* gradient,
-                                RecorderSink* rec, bool record_jump, const std::vector<int32_t>* gv_left) {
+                                RecorderSink* rec, bool record_jump, const std::vector<int32_t>* gv_left,
+                                const PairState* pair) {
     const Allowance allowance{a->cons.rounding};
     if (run.jac && saltation) append_column(run.Jz, saltation->before);
     const std::vector<int32_t> gv_old = gv_left ? *gv_left : run.gv;
@@ -774,7 +791,7 @@ std::vector<uint8_t> input_jump(Run& run, const std::shared_ptr<const Alg>& a, c
     project_state(run, *a, false);
     // a source step is an impulsive input: the solver decides the configuration including the jumps it
     // needs, and the jump into the new configuration is reported like the projection of the current one
-    ConfigKey key_new = run.resolve(run.scheduled_key(run.key), {.jump = true, .allowance = allowance});
+    ConfigKey key_new = resolve_unrounded(run, run.scheduled_key(run.key), pair, {.jump = true, .allowance = allowance});
     Settled settled = settle_sensed_gates(run, a, key_new, run.gv, std::move(armed), run.schedule, run.logic_hook(), gradient,
                                           allowance, z_left.data(), gv_left);
     key_new = std::move(settled.key);
@@ -1021,9 +1038,9 @@ InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, Inte
     bool jump = false;
     if (run.schedule.source_due(run.t)) {
         z_left = run.z;
-        std::vector<int32_t> applied;
-        jump = run.schedule.source.apply(run.t, run.z.data(), applied);
-        for (int32_t k : applied) run.written(context.timing.sources->gens[k]);
+        std::vector<double> z = run.z;
+        jump = run.schedule.source.apply(run.t, z.data());
+        set_generators(run, z, {&end.pair});
     }
     const std::vector<int32_t> gv_old = run.gv;
     const std::vector<PendingAction> writes = collect_due_gates(run);
@@ -1052,7 +1069,7 @@ InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, Inte
         if (saltation && clocked.empty()) saltation->before = run.flow(*a);
         mark_jump_times(run, steps);
         out.armed = input_jump(run, a, z_left, std::move(end.armed), saltation ? &*saltation : nullptr, gradient, run.rec,
-                               !clocked.empty(), bits ? &gv_old : nullptr);
+                               !clocked.empty(), bits ? &gv_old : nullptr, &end.pair);
         run.logic.written(clocked);
         context.scales.update(context.net, run.z.data());
         return out;
@@ -1064,21 +1081,9 @@ InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, Inte
     }
     if (run.logic.d) run.logic.settle(run.t, gv_old, run.gv, gradient);
     const Allowance allowance{a->cons.rounding};
-    Decision decision{.allowance = allowance};
-    std::vector<int32_t> blocking;
-    if (!end.pair.empty() && end.pair.hi == run.z) {
-        // the current of a conducting pair of finite resistance is read from the state through its conductance:
-        // at a gate edge after an extended interval it is decided on the unrounded state.  A blocking pair's
-        // voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a
-        // constraint projected in binary64: both keep the banded verdicts of the binary64 state.
-        for (int32_t j = 0; j < context.net.nd; ++j)
-            if (!run.key[context.net.nsw + j] || !context.net.d_ni[j]) blocking.push_back(j);
-        decision.precise_z = &end.pair;
-        decision.banded_pairs = &blocking;
-    }
     ConfigKey key_new;
     try {
-        key_new = run.resolve(run.scheduled_key(run.key), decision);
+        key_new = resolve_unrounded(run, run.scheduled_key(run.key), &end.pair, {.allowance = allowance});
     } catch (const PwlException& e) {
         // the configuration the edges of this instant need is singular: the message names the instant
         if (e.info.status != PWL_ERR_SINGULAR) throw;

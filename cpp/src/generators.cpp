@@ -247,14 +247,13 @@ bool SourceCursor::jump_due(double t) const noexcept {
     return false;
 }
 
-bool SourceCursor::apply(double t, double* z, std::vector<int32_t>& applied) {
+bool SourceCursor::apply(double t, double* z) {
     bool jump = false;
     for (size_t k = 0; k < next_t.size(); ++k) {
         if (next_t[k] <= t + tol) {
             const auto& g = set->gens[k];
             g.anchor(t, tol, z + g.offset);
             jump = jump || (next_jump[k] != 0);
-            applied.push_back(static_cast<int32_t>(k));
             bool jp = false;
             next_t[k] = g.next_event(t, tol, jp);
             next_jump[k] = jp ? 1 : 0;

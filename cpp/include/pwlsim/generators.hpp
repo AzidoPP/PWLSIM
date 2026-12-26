@@ -71,9 +71,8 @@ struct SourceCursor {
 
     void start(const SourceSet& s, double t0, double tol_t);
     double next_time() const noexcept;
-    // anchor every generator whose event is due at t (within tol) into z; returns whether any is a jump; the
-    // generator indices applied are appended to applied
-    bool apply(double t, double* z, std::vector<int32_t>& applied);
+    // anchor every generator whose event is due at t (within tol) into z; returns whether any is a jump
+    bool apply(double t, double* z);
     // whether an event due at t (within tol) is a jump (a value step or a corner), not a pure re-anchor
     bool jump_due(double t) const noexcept;
 };
