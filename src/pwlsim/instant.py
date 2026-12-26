@@ -259,6 +259,18 @@ def correct_comparators(run, key, z, gv):
     return key
 
 
+def still_armed(before, armed, reading, below):
+    """the arming of the guards where the configuration changes at an instant from before to that of the reading: the guards
+    clearly below zero, and of the triggers in armed (guards of before) those still below it (below: reading.below(), within
+    the zero band the side of the exact derivative)"""
+    out = reading.clear_below()
+    for event, i in before.ev_row.items():
+        if event[0] == EV_TRIG and armed[i]:
+            row = reading.a.ev_row[event]
+            out[row] |= below[row]
+    return out
+
+
 def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_gradient=None, z_left=None, gv_left=None,
                         gv_start=None, allowance=NO_TRANSITION):
     """Resolve directed jumps of sensed outputs at a fixed storage state, that of the run.  gv, schedule: the gates and the
@@ -345,7 +357,7 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
                 # functions on zero: each side's field drives the guard to the other side (attractive surfaces), the
                 # instant continues a sliding motion.  It settles in the configuration the cycle closes on (reread: one
                 # comparator whose input jumps with its own switching is judged below)
-                armed = reading.clear_below()
+                before, armed = reading.a, reading.clear_below()
                 break
             names = ', '.join(sorted({triggers[el].name for _, actions in cycle for _, el, _ in actions}))
             raise ChatteringError('sensed gate changes cycle at t = %.12g s: %s' % (t, names))
@@ -356,17 +368,13 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
         gv_before = gv_of_key if gv_left is None else gv_left
         gv_left = None
         reading = read(after, z)
-        following, below = reading.clear_below(), reading.below()
+        below = reading.below()
+        waiting = (armed | on_zero) & left           # the triggers that fire where they are not below zero any more
+        following = still_armed(before, waiting, reading, below)
         for event, i in before.ev_row.items():
-            kind, el, _ = event
-            if kind != EV_TRIG or not (armed[i] or on_zero[i]) or not left[i]:
+            if event[0] != EV_TRIG or not waiting[i] or below[after.ev_row[event]]:
                 continue
-            j = after.ev_row[event]
-            if below[j]:
-                following[j] = True
-                continue
-            following[j] = False
-            trigger = triggers[el]
+            trigger = triggers[event[1]]
             fired.append(event)
             if trigger.delay > 0.0 or gv[trigger.gate] != trigger.value:
                 rounds[-1][1].append(event)
@@ -408,7 +416,8 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
                     'depends on the delay): use a delay, hysteresis wider than the jump, or an input that does '
                     'not jump with the switching' % (t, names))
             seen.add(state)
-            armed = read(context.configuration(key), z).clear_below()
+            reading = read(context.configuration(key), z)
+            before, armed = reading.a, still_armed(before, armed, reading, reading.below())
     again = [f_ for f_ in fired if triggers[f_[1]].delay == 0.0 and gv[triggers[f_[1]].gate] != triggers[f_[1]].value]
     if len(fired) > 1 and again and armed is not None:
         # a trigger that fired at this instant and whose partner, the trigger of the opposite direction on the same

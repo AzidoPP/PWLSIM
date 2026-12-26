@@ -300,6 +300,20 @@ static bool sliding_cycle(const std::vector<std::pair<ConfigKey, std::vector<Eve
     return true;
 }
 
+// the arming of the guards where the configuration changes at an instant from before to that of the reading: the guards
+// clearly below zero, and of the triggers in armed (guards of before) those still below it (below: GuardReading::below of
+// every guard) (python: instant.still_armed)
+static std::vector<uint8_t> still_armed(const Alg& before, const std::vector<uint8_t>& armed, const GuardReading& reading,
+                                        const std::vector<uint8_t>& below) {
+    std::vector<uint8_t> out = reading.all(&GuardReading::clear_below);
+    for (size_t i = 0; i < before.ev_id.size(); ++i) {
+        if (before.ev_id[i].kind != EV_TRIG || !armed[i]) continue;
+        const int32_t row = reading.a->ev_row.at(before.ev_id[i]);
+        out[row] = out[row] || below[row];
+    }
+    return out;
+}
+
 Settled settle_sensed_gates(
     Run& run, const std::shared_ptr<const Alg>& before_in, const ConfigKey& key_in, std::vector<int32_t>& gv,
     std::vector<uint8_t> armed, Schedule& schedule, LogicHook* logic, const std::vector<double>* delay_grad_or_null,
@@ -387,6 +401,7 @@ Settled settle_sensed_gates(
                 // closes on (reread: one comparator whose input jumps with its own switching is judged below; python:
                 // settle_sensed_gates)
                 armed = reading.all(&GuardReading::clear_below);
+                before = std::move(ak);
                 break;
             }
             std::ostringstream os;
@@ -404,20 +419,15 @@ Settled settle_sensed_gates(
         const std::vector<int32_t> gv_before = gv_left ? *gv_left : gv;
         gv_left = nullptr;
         reading.read(*after, z, viq);
-        std::vector<uint8_t> following = reading.all(&GuardReading::clear_below);
         std::vector<uint8_t> below_a = reading.all(&GuardReading::below);
+        // the triggers that fire where they are not below zero any more
+        std::vector<uint8_t> waiting(left.size());
+        for (size_t i = 0; i < waiting.size(); ++i) waiting[i] = (armed[i] || on_zero[i]) && left[i];
+        std::vector<uint8_t> following = still_armed(*before, waiting, reading, below_a);
 
         for (size_t i = 0; i < before->ev_id.size(); ++i) {
             const EventId& ev = before->ev_id[i];
-            if (ev.kind != EV_TRIG || !(armed[i] || on_zero[i]) || !left[i]) continue;
-            auto it = after->ev_row.find(ev);
-            if (it == after->ev_row.end()) continue;
-            int32_t j = it->second;
-            if (below_a[j]) {
-                following[j] = 1;
-                continue;
-            }
-            following[j] = 0;
+            if (ev.kind != EV_TRIG || !waiting[i] || below_a[after->ev_row.at(ev)]) continue;
             const auto& trg = triggers[ev.el];
             fired.push_back(ev);
             if (trg.delay > 0.0 || gv[trg.gate] != trg.value) rounds.back().second.push_back(ev);
@@ -473,7 +483,8 @@ Settled settle_sensed_gates(
             }
             auto ak = run.configuration(key);
             reading.read(*ak, z, viq);
-            armed = reading.all(&GuardReading::clear_below);
+            armed = still_armed(*before, armed, reading, reading.all(&GuardReading::below));
+            before = std::move(ak);
         }
     }
     // a trigger that fired at this instant and whose partner, the trigger of the opposite direction on the same threshold,
