@@ -355,13 +355,6 @@ int32_t Dyn::get_power_width() const {
     return power_width;
 }
 
-int32_t Dyn::chunk_limit(double h_base, int32_t chunk, int32_t chunk_max) const noexcept {
-    if (h >= 0.25 * h_base) return chunk;
-    if (N <= 0) return chunk;
-    int32_t lim = static_cast<int32_t>(4.0e6 / (8.0 * static_cast<double>(N) * static_cast<double>(N)));
-    return std::max(chunk, std::min(chunk_max, lim));
-}
-
 int32_t Dyn::bisection_levels(double tol_t) const noexcept {
     double ratio = (tol_t > 0.0) ? std::max(h / tol_t, 1.0) : 1.0;
     int32_t req = static_cast<int32_t>(std::ceil(std::log2(ratio)));

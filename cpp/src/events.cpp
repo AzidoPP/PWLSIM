@@ -254,7 +254,7 @@ void bisect_event(
     const double* z_hi_in, const std::vector<int32_t>& path_hi_in,
     const uint8_t* armed_in, int32_t Lb, const uint8_t* supp_or_null,
     const double* tolc, const double* event_cap_or_null,
-    const double* z0_or_null, const double* dz_lo_in, const double* dz_hi_in,
+    const double* z0, const double* dz_lo_in, const double* dz_hi_in,
     double cap_in, double bisect_rtol, const std::vector<double>& state_scale_vec,
     EventCrossing& out_ev) {
     const int32_t n = net.n;
@@ -269,12 +269,7 @@ void bisect_event(
     std::vector<int32_t> path_lo = path_lo_in;
     std::vector<int32_t> path_hi = path_hi_in;
     std::vector<uint8_t> armed(armed_in, armed_in + nev);
-    const bool track = (z0_or_null != nullptr);
-    std::vector<double> dz_lo, dz_hi;
-    if (track) {
-        dz_lo.assign(dz_lo_in, dz_lo_in + N);
-        dz_hi.assign(dz_hi_in, dz_hi_in + N);
-    }
+    std::vector<double> dz_lo(dz_lo_in, dz_lo_in + N), dz_hi(dz_hi_in, dz_hi_in + N);
 
     // Tolerance fixed over the bracket from z_lo
     std::vector<double> S(nev), tm(nev), thr(nev), th(nev), ta(nev);
@@ -304,7 +299,7 @@ void bisect_event(
     double off = 0.0;
 
     bool have_xsc = false;
-    std::vector<double> xsc(n), inc(n), dm(track ? N : 0), gm(nev);
+    std::vector<double> xsc(n), inc(n), dm(N), gm(nev);
     // The lower path only grows. Each upper endpoint is its prefix plus one dyadic step.
     size_t upper_prefix = 0;
     int32_t upper_level = 0;
@@ -350,18 +345,9 @@ void bisect_event(
                 bl.gemv(false, n, N, 1.0, dyn.E(l).ptr(), z_lo.data(), 0.0, inc.data());
             }
         }
-        if (track) {
-            for (int32_t i = 0; i < n; ++i) {
-                dm[i] = dz_lo[i] + inc[i];
-                zm[i] = z0_or_null[i] + dm[i];
-            }
-            for (int32_t i = n; i < N; ++i) {
-                dm[i] = dz_lo[i];
-                zm[i] = z0_or_null[i] + dm[i];
-            }
-        } else {
-            for (int32_t i = 0; i < n; ++i) zm[i] = z_lo[i] + inc[i];
-            for (int32_t i = n; i < N; ++i) zm[i] = z_lo[i];
+        for (int32_t i = 0; i < N; ++i) {
+            dm[i] = i < n ? dz_lo[i] + inc[i] : dz_lo[i];
+            zm[i] = z0[i] + dm[i];
         }
 
         bool any_cross = false;
@@ -378,12 +364,12 @@ void bisect_event(
             upper_prefix = path_lo.size();
             upper_level = l;
             cap = off + tl;
-            if (track) dz_hi.swap(dm);
+            dz_hi.swap(dm);
         } else {
             z_lo.swap(zm);
             path_lo.push_back(l);
             off += tl;
-            if (track) dz_lo.swap(dm);
+            dz_lo.swap(dm);
             if (any_arm) {
                 for (int32_t i = 0; i < nev; ++i) {
                     if (gm[i] < -tm[i]) armed[i] = 1;

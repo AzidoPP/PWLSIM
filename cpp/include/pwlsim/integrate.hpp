@@ -131,7 +131,6 @@ struct IntervalResult {
                                    // slow states)
     std::vector<uint8_t> armed;    // the arming of the guards at its end (empty: none)
     PairState pair;                // the unrounded end (empty: binary64 stepping)
-    std::vector<int32_t> path;     // the dyadic levels after the last base step
 };
 
 struct StartJumpEnergy {

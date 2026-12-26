@@ -137,7 +137,6 @@ struct Dyn {
 
     std::shared_ptr<const PowerBlock> get_powers(int32_t kc) const;
     int32_t get_power_width() const;
-    int32_t chunk_limit(double h_base, int32_t chunk, int32_t chunk_max) const noexcept;
     int32_t bisection_levels(double tol_t) const noexcept;
     size_t resident_bytes() const;
 

@@ -280,7 +280,7 @@ void bisect_event(
     const double* z_hi_in, const std::vector<int32_t>& path_hi_in,
     const uint8_t* armed_in, int32_t Lb, const uint8_t* supp_or_null,
     const double* tolc, const double* event_cap_or_null,
-    const double* z0_or_null, const double* dz_lo_in, const double* dz_hi_in,
+    const double* z0, const double* dz_lo_in, const double* dz_hi_in,
     double cap_in, double bisect_rtol, const std::vector<double>& state_scale_vec,
     EventCrossing& out_ev);
 
