@@ -244,9 +244,9 @@ Instant start_instant(Run& run, const ConfigKey& key0);
 // re-solves at the projected state until the configuration is stable.  A jump into a configuration the solver entered by
 // changing pair modes is reported in start_jumps (the pairs, resistive energy), a jump of the ordinary start projection in
 // start_projections; both in start_energy with the threshold loss V_F dQ.  exact: the start state carries no event-location
-// error (a section start is a located crossing: not exact).  entered: the key a run that continues entered the start with
-// (null: that of the run), allowance: that of the transition out of it.
-// The run counts its increments from the state projected (x_start, in the configuration key_start), those of the registers
+// error (a section start is a located crossing: not exact).  entered: the key from which the instant of the start led to that
+// of the run, decided at its state (null: that of the run is still to be decided), allowance: that of the transition out of
+// it.  The run counts its increments from the state projected (x_start, in the configuration key_start), those of the registers
 // from the values given: their writes at the start are increments
 void consistent_start(Run& run, bool exact, const ConfigKey* entered = nullptr, const Allowance& allowance = {});
 

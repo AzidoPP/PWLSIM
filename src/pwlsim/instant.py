@@ -1054,12 +1054,14 @@ def consistent_start(run, exact, entered=None, allowance=NO_TRANSITION):
     exact: the start state carries no event-location error (a time instant, not a section crossing located by the event
     search): the pairs are decided with the arithmetic bound (resolution 'exact', lcp module docstring) -- a crossing
     ahead of the start, however close, is a later instant located by its event function, not part of the start.
-    entered: the key a run that continues entered the start with (default that of the run), allowance: that of the transition
-    out of it.  The run counts its increments from the state projected (x_start, in the configuration key_start), those of the
-    registers from the values given: their writes at the start are increments."""
+    entered: the key from which the instant of the start led to that of the run, decided at its state (None: that of the run is
+    still to be decided), allowance: that of the transition out of it.  The run counts its increments from the state projected
+    (x_start, in the configuration key_start), those of the registers from the values given: their writes at the start are
+    increments."""
     context, disc, given = run.context, run.context.timing.discrete, run.z_start
-    entered, decision = entered or run.key, Decision(jump=True, exact=exact, allowance=allowance)
-    run.key = run.resolve(run.key, decision)
+    decision = Decision(jump=True, exact=exact, allowance=allowance)
+    if entered is None:
+        entered, run.key = run.key, run.resolve(run.key, decision)
     a = context.configuration(run.key)
     if a.cons_x is not None:
         project_start(run, a, entered, decision)

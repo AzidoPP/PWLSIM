@@ -1251,10 +1251,10 @@ static void project_start(Run& run, std::shared_ptr<const Alg> a, const ConfigKe
 void consistent_start(Run& run, bool exact, const ConfigKey* entered, const Allowance& allowance) {
     const RunContext& context = run.context;
     const Decision decision{.jump = true, .exact = exact, .allowance = allowance};
-    const ConfigKey key_in = run.key;
-    run.key = run.resolve(run.key, decision);
+    const ConfigKey from = entered ? *entered : run.key;
+    if (!entered) run.key = run.resolve(run.key, decision);
     const auto a = run.configuration(run.key);
-    if (a->cons.any()) project_start(run, a, entered ? *entered : key_in, decision);
+    if (a->cons.any()) project_start(run, a, from, decision);
     context.scales.update(context.net, run.z.data());
     if (!run.start_jumps.empty()) ++context.stats.start_jumps;
     run.key_start = run.key;
