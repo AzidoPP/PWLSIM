@@ -835,6 +835,29 @@ class Interval:
             self.trajectory = d.precise.trajectory(run.z if start is None else start)
             self.pair = self.trajectory.opening
 
+    def tail(self):
+        """the dyadic levels of the remainder, the coarsest first"""
+        return dyadic_bits(self.rem / self.h, self.L) if self.rem > 0.0 else []
+
+    def tolerance(self, Z):
+        """the event tolerances of the guards at a state or at rows of states"""
+        return event_tolerance(np.abs(Z) @ self.a.Cabs.T, self.floor, self.knees)
+
+    def move(self, inc):
+        """the current point moves by the increment inc"""
+        self.dz = self.dz + inc
+        self.z = self.z_a + self.dz
+
+    def transport(self, table):
+        """the sensitivity over the table exp(M t) - I"""
+        if self.Jz is not None:
+            self.Jz = self.Jz + table @ self.Jz
+
+    def keep(self, Z):
+        """the states at the next base steps, as rows"""
+        if self.grid is not None:
+            self.grid.append(Z)
+
 
 def open_guards(s):
     """read the guards where the interval opens: the floors and knees of their tolerances, which are armed, and which are
@@ -872,14 +895,26 @@ def open_guards(s):
     s.suppressed = suppressed if suppressed.any() else None
 
 
-def locate_crossing(s, z_lo, dz_lo, path_lo, level, z_hi, dz_hi, path_hi, armed, cap=None):
-    """the event of the interval: the crossing between z_lo (not crossed, the guards armed there) and z_hi (crossed), one step
-    of `level` apart or the time cap, found by bisection (events.bisect_event)"""
+def locate_crossing(s, level, z_hi, dz_hi, path_hi, cap=None):
+    """the event of the interval: the crossing between the current point (not crossed) and z_hi (crossed), one step of `level`
+    apart or the time cap, found by bisection (events.bisect_event)"""
     context, a = s.context, s.a
     s.event, s.path = bisect_event(context.net.n, s.knees, context.options.bisect_rtol, context.state_scale_vector,
-                                   a.bracket_rows(), s.d.dyadic_steps(), z_lo, path_lo, level, z_hi, path_hi, armed, s.Lb,
-                                   s.suppressed, s.floor, s.z_a, dz_lo, dz_hi, cap)
+                                   a.bracket_rows(), s.d.dyadic_steps(), s.z, s.path, level, z_hi, path_hi, s.armed, s.Lb,
+                                   s.suppressed, s.floor, s.z_a, s.dz, dz_hi, cap)
     s.armed = s.event.armed
+
+
+def armed_before(s, G, TOL, k):
+    """the arming of the guards before row k of the points that follow the current one, none of which has crossed up to it"""
+    return first_crossing(G[:k], TOL[:k], s.armed, s.suppressed)[1] if k else s.armed
+
+
+def maximum_after(s, Z, inc, G, D, TOL, level):
+    """the first interior maximum that crosses between the current point and the points Z that the increments inc lead to from
+    it, steps of `level` apart (events.interior_maximum); G, D: the guards and their rates, those of the current point first"""
+    return interior_maximum(s.a.derivative_rows(), s.d.dyadic_steps(), np.vstack([s.z, Z]), np.vstack([s.dz, s.dz + inc]), G,
+                            D, np.vstack([s.tolerance(s.z), TOL]), [level] * (len(D) - 1), s.armed, s.suppressed, s.Lb)
 
 
 def scan_initial_dyadics(s):
@@ -896,7 +931,7 @@ def scan_initial_dyadics(s):
     dZ = s.d.Erev[:cnt] @ s.z_a
     Z = s.z_a + dZ
     G = Z @ a.Cev.T
-    TOL = event_tolerance(np.abs(Z) @ a.Cabs.T, s.floor, s.knees)
+    TOL = s.tolerance(Z)
     k, armed = first_crossing(G, TOL, s.armed, s.suppressed)
     peak = None
     if s.context.options.hump:
@@ -907,21 +942,20 @@ def scan_initial_dyadics(s):
         if last - j0 >= 1:
             D = Z[j0:last + 1] @ a.CevM.T
             if ((D[:-1] > 0.0) & (D[1:] < 0.0)).any():
-                before = first_crossing(G[:j0 + 1], TOL[:j0 + 1], s.armed, s.suppressed)[1] if j0 > 0 else s.armed
                 peak = interior_maximum(a.derivative_rows(), s.d.dyadic_steps(), Z[j0:last + 1], dZ[j0:last + 1],
-                                        G[j0:last + 1], D, TOL[j0:last + 1], lv[j0:last], before, s.suppressed, s.Lb)
+                                        G[j0:last + 1], D, TOL[j0:last + 1], lv[j0:last], armed_before(s, G, TOL, j0),
+                                        s.suppressed, s.Lb)
     if peak is not None:
-        # maximum crossing between Z[i-1] and Z[i] (interval level lv[i-1])
-        i = peak.interval + j0
-        armed = first_crossing(G[:i], TOL[:i], s.armed, s.suppressed)[1]
-        locate_crossing(s, Z[i - 1], dZ[i - 1], [lv[i - 1]], lv[i - 1], peak.z, peak.dz, [lv[i - 1]] + peak.path, armed,
-                        peak.cap)
-    elif k == 0:
-        locate_crossing(s, s.z_a, np.zeros_like(s.z_a), [], lv[0], Z[0], dZ[0], [lv[0]], armed)
-    elif k > 0:
-        locate_crossing(s, Z[k - 1], dZ[k - 1], [lv[k - 1]], lv[k - 1], Z[k], dZ[k], [lv[k]], armed)
-    else:
-        s.armed = armed
+        # a maximum between Z[k-1] and Z[k]
+        k = peak.interval + j0
+        armed = armed_before(s, G, TOL, k)
+    s.armed = armed
+    if k > 0:
+        s.z, s.dz, s.path = Z[k - 1], dZ[k - 1], [lv[k - 1]]
+    if peak is not None:
+        locate_crossing(s, lv[k - 1], peak.z, peak.dz, s.path + peak.path, peak.cap)
+    elif k >= 0:
+        locate_crossing(s, lv[max(k - 1, 0)], Z[k], dZ[k], [lv[k]])
 
 
 def scan_standard_steps(s):
@@ -929,7 +963,7 @@ def scan_standard_steps(s):
     fast oscillatory mode)"""
     context, a, d, h = s.context, s.a, s.d, s.h
     options, scales = context.options, context.scales
-    CevT, CabsT, CevMT = a.Cev.T, a.Cabs.T, a.CevM.T
+    CevT, CevMT = a.Cev.T, a.CevM.T
     kc_lim = options.chunk
     kc_max = context.chunk_limit(d)
     g_prev = None
@@ -940,7 +974,7 @@ def scan_standard_steps(s):
         inc = P @ s.z
         Z = s.z + inc
         G = Z @ CevT
-        TOL = event_tolerance(np.abs(Z) @ CabsT, s.floor, s.knees)
+        TOL = s.tolerance(Z)
         k, armed = first_crossing(G, TOL, s.armed, s.suppressed)
         context.observe_current(a, G[:(k + 1 if k >= 0 else kc)])
         peak = None
@@ -959,38 +993,27 @@ def scan_standard_steps(s):
                 with np.errstate(divide='ignore', invalid='ignore'):
                     s_ = np.clip((gb - ga - db * h) / (da - db), 0.0, h)
                 if (turning & (2.0 * (ga + da * s_) - np.maximum(ga, gb) >= 0.0)).any():
-                    Rz = np.vstack([s.z[None, :], Z[:last + 1]])
-                    Rd = np.vstack([s.dz[None, :], s.dz[None, :] + inc[:last + 1]])
-                    Tr = np.vstack([event_tolerance(a.Cabs @ np.abs(s.z), s.floor, s.knees)[None, :], TOL[:last + 1]])
-                    peak = interior_maximum(a.derivative_rows(), d.dyadic_steps(), Rz, Rd, Gr, D, Tr, [0] * (last + 1),
-                                            s.armed, s.suppressed, s.Lb)
+                    peak = maximum_after(s, Z[:last + 1], inc[:last + 1], Gr, D, TOL[:last + 1], 0)
         if peak is not None:
-            k = peak.interval - 1                    # event between Z[k - 1] (the current point) and Z[k]
-            armed = first_crossing(G[:k], TOL[:k], s.armed, s.suppressed)[1] if k > 0 else s.armed
-        if k >= 0:
-            z_lo, dz_lo = s.z, s.dz
-            if k > 0:
-                if s.Jz is not None:
-                    s.Jz = s.Jz + P[k - 1] @ s.Jz
-                if s.grid is not None:
-                    s.grid.append(Z[:k])
-                z_lo, dz_lo = Z[k - 1], s.dz + inc[k - 1]
-            scales.track(Z[:k])
-            s.steps += k
-            if peak is not None:
-                locate_crossing(s, z_lo, dz_lo, [], 0, peak.z, peak.dz, peak.path, armed, peak.cap)
-            else:
-                locate_crossing(s, z_lo, dz_lo, [], 0, Z[k], s.dz + inc[k], [0], armed)
-            return
-        if s.Jz is not None:
-            s.Jz = s.Jz + P[kc - 1] @ s.Jz
-        if s.grid is not None:
-            s.grid.append(Z)
-        scales.track(Z)
-        s.dz = s.dz + inc[-1]
-        s.z = s.z_a + s.dz
-        s.steps += kc
+            k = peak.interval - 1                    # a maximum before Z[k], after Z[k - 1] or the current point (k = 0)
+            armed = armed_before(s, G, TOL, k)
         s.armed = armed
+        passed = k if k >= 0 else kc                 # steps before the event
+        if passed:
+            s.transport(P[passed - 1])
+            s.keep(Z[:passed])
+            scales.track(Z[:passed])
+            s.steps += passed
+        if k >= 0:
+            dz_hi = s.dz + inc[k]
+            if k > 0:
+                s.z, s.dz = Z[k - 1], s.dz + inc[k - 1]
+            if peak is not None:
+                locate_crossing(s, 0, peak.z, peak.dz, peak.path, peak.cap)
+            else:
+                locate_crossing(s, 0, Z[k], dz_hi, [0])
+            return
+        s.move(inc[-1])
         if kc_max > options.chunk:
             g_prev = G[-1]
             d_prev = D[-1] if options.hump else None
@@ -1002,12 +1025,12 @@ def scan_dyadic_remainder(s):
     """the binary sub-steps of the remainder; where a guard rises at its start and falls at its end they are passed again with
     the search for interior maxima in each"""
     a = s.a
-    bits = dyadic_bits(s.rem / s.h, s.L) if s.rem > 0.0 else []
+    bits = s.tail()
     start = s.z, s.dz, s.armed
     pass_remainder(s, bits, False)
     if s.event is None and bits and s.context.options.hump:
-        tolerance = event_tolerance(a.Cabs @ np.abs(s.z), s.floor, s.knees)
-        if ((a.CevM @ start[0] > 0.0) & (a.CevM @ s.z < 0.0) & (a.Cev @ s.z < UNARMED_THRESHOLD_FACTOR * tolerance)).any():
+        if ((a.CevM @ start[0] > 0.0) & (a.CevM @ s.z < 0.0)
+                & (a.Cev @ s.z < UNARMED_THRESHOLD_FACTOR * s.tolerance(s.z))).any():
             s.z, s.dz, s.armed = start
             s.path = []
             pass_remainder(s, bits, True)
@@ -1019,12 +1042,13 @@ def pass_remainder(s, bits, maxima):
     if maxima:
         g = a.Cev @ s.z
         rate = a.CevM @ s.z
-        tolerance = event_tolerance(a.Cabs @ np.abs(s.z), s.floor, s.knees)
+        tolerance = s.tolerance(s.z)
     for l in bits:
-        dz = s.dz + E[l] @ s.z
+        inc = E[l] @ s.z
+        dz = s.dz + inc
         z = s.z_a + dz
         gn = a.Cev @ z
-        tn = event_tolerance(a.Cabs @ np.abs(z), s.floor, s.knees)
+        tn = s.tolerance(z)
         crossed = np.where(s.armed, gn >= 0, gn > UNARMED_THRESHOLD_FACTOR * tn)
         if s.suppressed is not None:
             crossed &= s.armed | ~s.suppressed
@@ -1034,15 +1058,13 @@ def pass_remainder(s, bits, maxima):
             if l < s.Lb and not crossed and \
                     ((rate > 0.0) & (rn < 0.0) & (g < UNARMED_THRESHOLD_FACTOR * tolerance) &
                      (gn < UNARMED_THRESHOLD_FACTOR * tn)).any():
-                peak = interior_maximum(a.derivative_rows(), s.d.dyadic_steps(), np.vstack([s.z, z]), np.vstack([s.dz, dz]),
-                                        np.vstack([g, gn]), np.vstack([rate, rn]), np.vstack([tolerance, tn]), [l], s.armed,
-                                        s.suppressed, s.Lb)
+                peak = maximum_after(s, z, inc, np.vstack([g, gn]), np.vstack([rate, rn]), tn, l)
                 if peak is not None:
-                    locate_crossing(s, s.z, s.dz, s.path, l, peak.z, peak.dz, s.path + peak.path, s.armed, peak.cap)
+                    locate_crossing(s, l, peak.z, peak.dz, s.path + peak.path, peak.cap)
                     return
             g, rate, tolerance = gn, rn, tn
         if crossed:
-            locate_crossing(s, s.z, s.dz, s.path, l, z, dz, s.path + [l], s.armed)
+            locate_crossing(s, l, z, dz, s.path + [l])
             return
         s.armed = s.armed | (gn < -tn)
         s.z, s.dz = z, dz
@@ -1051,18 +1073,16 @@ def pass_remainder(s, bits, maxima):
 
 def advance_stiff_free(s):
     """the precise flow without guards: steps on the pair tables, the sensitivity on their high words"""
-    trajectory, E = s.trajectory, s.d.E
+    trajectory = s.trajectory
     observed = set(observed_steps(0, s.K).tolist())
     for k in range(s.K):
         s.pair = trajectory.step(s.pair, 0)
-        if s.grid is not None:
-            s.grid.append(s.pair[0][None, :])
+        s.keep(s.pair[0][None, :])
         if k in observed:
             s.context.scales.track(s.pair[0])
-        if s.Jz is not None:
-            s.Jz = s.Jz + E[0] @ s.Jz
+        s.transport(s.d.E[0])
     s.steps = s.K
-    s.path = dyadic_bits(s.rem / s.h, s.L) if s.rem > 0.0 else []
+    s.path = s.tail()
     s.pair = trajectory.advance(s.pair, s.path)
     s.z, s.dz = s.pair[0].copy(), pair_minus(s.pair, trajectory.start)[0]
 
@@ -1075,27 +1095,22 @@ def advance_event_free(s):
         P = d.powers(kc)
         inc = P @ s.z
         Z = s.z + inc
-        if s.grid is not None:
-            s.grid.append(Z)
+        s.keep(Z)
         s.context.scales.track(Z[observed_steps(s.steps, kc)])
-        s.dz = s.dz + inc[-1]
-        s.z = s.z_a + s.dz
-        if s.Jz is not None:
-            s.Jz = s.Jz + P[kc - 1] @ s.Jz
+        s.move(inc[-1])
+        s.transport(P[-1])
         s.steps += kc
-    s.path = dyadic_bits(s.rem / s.h, s.L) if s.rem > 0.0 else []
+    s.path = s.tail()
     for l in s.path:
-        s.dz = s.dz + d.E[l] @ s.z
-        s.z = s.z_a + s.dz
+        s.move(d.E[l] @ s.z)
 
 
 def finish_interval(s, base, same_piece):
     """the end of the interval, at t_b or at its event: the sensitivity over the dyadic levels, the time, the recorder's
     piece"""
     d, event, trajectory = s.d, s.event, s.trajectory
-    if s.Jz is not None:
-        for l in s.path:
-            s.Jz = s.Jz + d.E[l] @ s.Jz
+    for l in s.path:
+        s.transport(d.E[l])
     t_end = s.t_b
     if event is not None:
         if trajectory is None and d.physical is not None:

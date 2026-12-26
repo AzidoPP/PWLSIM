@@ -7,6 +7,10 @@ delayed trigger action on both backends.  A guard whose rate on the flow is the 
 The precise flow reads the last bits of an interval, below its Taylor level, as one point of a Taylor tile: a crossing
 before that point is found there, one behind it, inside the same tile, belongs to the run that goes on.
 
+A tank voltage A sin(w t + phase) that exceeds a level only for 1/25 of the base step around its peak crosses it at the
+peak time less acos(level / A) / w, wherever the peak lies: between two points of the start scan, inside the first or a
+later base step, inside a binary sub-step of the remainder.
+
     python -B -m tests.core.test_crossing_time"""
 from types import SimpleNamespace
 
@@ -63,6 +67,26 @@ def test_last_tile():
             assert value == 1 and abs(due - 5e-6 - crossing) < 1e-4 * tail, (backend, part, due - 5e-6 - crossing)
 
 
+def test_interior_maximum():
+    h, A, C = 1e-7, 10.0, 1e-9
+    w = 2 * np.pi / (100 * h)
+    c = P.Circuit('tank')
+    c.C('C', 'a', '0', C, v0=0.0)
+    c.L('L', 'a', '0', 1 / (w * w * C))
+    c.SW('S', 'a', 'b', 1.0, P.INF, gate='g')
+    c.R('Rb', 'b', '0', 1e3)
+    half = 0.02 * h
+    for backend in ('python', 'cpp'):
+        for peak in (0.3, 0.8, 7.4, 10.3, 10.56):                        # in base steps; the run is 10.7 long
+            phase = np.pi / 2 - w * peak * h
+            sim = P.Simulator(c, 100 * h, {}, steps=100, backend=backend)
+            sim.add_trigger('top', 'v(a)', 'g', 1, const=-A * np.cos(w * half), delay=5e-6)
+            start = {'C.v': A * np.sin(phase), 'L.i': -C * w * A * np.cos(phase)}
+            run = sim.replay(np.array([start[name] for name in sim.state_names]), 0.0, 10.7 * h)
+            assert len(run['pending']) == 1, (backend, peak, run['pending'])
+            assert abs(run['pending'][0][0] - 5e-6 - (peak * h - half)) < 1e-6 * h, (backend, peak, run['pending'])
+
+
 def test_tangent():
     flow, J = np.array([1.0, 1.0, 0.0]), np.eye(3)
     assert np.allclose(crossing_time_gradient(np.array([2.0, -1.0, 1.0]), flow, J), [-2.0, 1.0, -1.0])
@@ -84,6 +108,7 @@ def test_order():
 if __name__ == '__main__':
     test_delayed_action()
     test_last_tile()
+    test_interior_maximum()
     test_tangent()
     test_order()
     print('ok')

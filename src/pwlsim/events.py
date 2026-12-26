@@ -1,4 +1,4 @@
-from .kernels import dyadic_bits, expm_e, near_ideal_knee
+from .kernels import expm_e, near_ideal_knee
 import collections
 import math
 import numpy as np
@@ -356,7 +356,7 @@ def scan_stiff_guards(s):
     # Resolved forward conduction arms the current zero crossing even when its
     # two terminal voltages nearly cancel in the conducting branch equation.
     armed = armed | (current_guard & (start_sample[0] < -start_sample[3]))
-    tail = dyadic_bits(s.rem / d.h, L) if s.rem else []
+    tail = s.tail()
     tick = 0
     for block in range(s.K + bool(tail)):
         is_full = block < s.K
@@ -402,10 +402,8 @@ def scan_stiff_guards(s):
             s.steps += 1
             context.observe_current(a, start_sample[0])
             context.scales.track(previous[0])
-            if s.grid is not None:
-                s.grid.append(previous[0][None, :])
-            if s.Jz is not None:
-                s.Jz = s.Jz + d.E[0] @ s.Jz
+            s.keep(previous[0][None, :])
+            s.transport(d.E[0])
     if event is not None or tail:
         s.path = [level for level in range(L + 1) if tick & (full >> level)]
     s.event = event
