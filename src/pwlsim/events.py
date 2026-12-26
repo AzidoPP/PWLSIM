@@ -474,7 +474,7 @@ def event_knees(maxima, monitored):
 
 
 def constraint_bands(rows, viq, time_tolerance, z):
-    """consistency bands of the configuration resolution (_violations, relax 1) in state z: b_i of the
+    """consistency bands of the configuration resolution (constraint_violations) in state z: b_i of the
     on-state current of every diode (incl. the current the voltage band drives through it), b_v of its v_ak - vf"""
     M, current, voltage, abs_current, abs_voltage, sensitivity = rows
     az = np.abs(z)

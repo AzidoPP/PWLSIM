@@ -57,6 +57,8 @@ def unrounded(pair, z):
 # from the exact increments of the sub-steps (precise also for slow states), the arming of the guards (None: there are none)
 # and the unrounded pair state (None: binary64 stepping)
 IntervalResult = collections.namedtuple('IntervalResult', 't z Jz event dz armed pair')
+
+
 class Allowance:
     """What a transition out of configuration a adds to the jump allowance of the configurations it may enter
     (jump_allowance): the relative rounding of the constraint rows of a, and the change of the state across the bracket
@@ -1595,7 +1597,7 @@ def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, 
     Cev, Cabs, derivatives, CevT, CabsT, CevMT = guards
     tolc, evcap, supp = bands
     dtr, hump, nev = monitoring
-    # ---- standard steps, vectorized in chunks (the chunk grows up to _chunk_limit in
+    # ---- standard steps, vectorized in chunks (the chunk grows up to chunk_limit in
     # configurations whose step is limited by a fast oscillatory mode)
     zk = z_a
     dk = zero
@@ -1625,7 +1627,7 @@ def scan_standard_steps(ops, a, d, options, scales, grid, Jz, ksteps, ev, path, 
                 g0_ = Cev @ zk if g_prev is None else g_prev
                 Gr = np.concatenate([g0_[None, :], G[:kk + 1]])
                 # necessary condition for a maximum that can reach a threshold >= 0:
-                # tangent-line bound with the factor-2 margin of _hump
+                # tangent-line bound with the factor-2 margin of interior_maximum
                 ga, gb, da, db = Gr[:-1], Gr[1:], Dz[:-1], Dz[1:]
                 with np.errstate(divide='ignore', invalid='ignore'):
                     s_ = np.clip((gb - ga - db * h) / (da - db), 0.0, h)
