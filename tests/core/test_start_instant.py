@@ -14,6 +14,7 @@ Checks, on both backends:
   one delayed action, with and without a discrete layer;
 - a sampled duty and a carrier reset at one start: the pulses counted, continued with the configuration and from the gates
   alone; a held sample of a node that its own clock edge switches, at every kind of start;
+- the actions pending at a start in any order: each acts at its own time;
 - circuits drawn at random, their edges, clocks, source steps, delays and cuts on one grid.
 
 usage: python -B -m tests.core.test_start_instant"""
@@ -328,6 +329,22 @@ def test_sample_of_a_switched_node():
     print('[PASS] a hold of a node that its own clock edge switches reads the node before the edge at every start')
 
 
+def test_pending_actions_in_any_order():
+    """a switch closed by an action at T and opened by one at 2 T charges a capacitor for T"""
+    for be in BACKENDS:
+        c = P.Circuit()
+        c.V('v', 'in', '0', 1.0)
+        c.SW('s', 'in', 'a', 0.0, float('inf'), 'g')
+        c.R('r', 'a', 'o', 1.0)
+        c.C('co', 'o', '0', T)
+        sim = P.Simulator(c, 5 * T, {'g': 0}, backend=be)
+        sim.add_trigger('never', 'co.v', 'g', 0, const=-10.0)
+        for actions in ([(T, 0, 1), (2 * T, 0, 0)], [(2 * T, 0, 0), (T, 0, 1)]):
+            out = sim.replay([0.0], 0.0, 5 * T, pending0=actions)
+            assert abs(out['x'][0] - (1.0 - np.exp(-1.0))) <= 1e-12 and not len(out['pending']), (be, actions, out['x'])
+    print('[PASS] pending actions act at their own times, in whatever order they are given')
+
+
 def test_sensitivity_across_the_start():
     """an action pending at the start, and one due there with the edge and the limit: the exact sensitivity of the run
     against differences"""
@@ -420,7 +437,7 @@ def main():
     for test in (test_edge_undone_beside_a_source_step, test_cut_where_a_source_begins, test_cut_beside_an_edge,
                  test_cut_beside_a_knot_or_an_action, test_limit_at_the_turn_on, test_fresh_start_fires_nothing,
                  test_load_step_from_an_orbit, test_everything_at_one_start, test_step_onto_a_threshold,
-                 test_sampled_duty_at_a_carrier_reset, test_sample_of_a_switched_node,
+                 test_sampled_duty_at_a_carrier_reset, test_sample_of_a_switched_node, test_pending_actions_in_any_order,
                  test_sensitivity_across_the_start, test_drawn_circuits):
         try:
             test()

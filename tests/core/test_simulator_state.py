@@ -133,6 +133,26 @@ def test_circuit_edit_after_a_copy():
     print('[PASS] an edit of the circuit reaches the simulators that share it, both backends')
 
 
+def test_refusal_belongs_to_its_reduction_policy():
+    """two inductors in series from a source: without reduction their common node has no equation of its own (refused), with
+    reduction they are one inductor, i(t) = V t / (L1 + L2); the refusal does not outlive the change of the policy"""
+    for backend in BACKENDS:
+        c = P.Circuit()
+        c.V('v', 'a', 0, 1.0)
+        c.L('l1', 'a', 'b', 1.0)
+        c.L('l2', 'b', 0, 3.0)
+        sim = P.Simulator(c, 1.0, reduce=False, backend=backend)
+        try:
+            sim.transient(1.0)
+        except P.SingularConfigError:
+            pass
+        else:
+            raise AssertionError('%s: not refused without reduction' % backend)
+        sim.reduce = True
+        assert_agree(sim.transient(1.0).value('l1.i', 'end'), 0.25, '%s: current with reduction' % backend)
+    print('[PASS] a singular configuration is refused only under the reduction policy it was found with, both backends')
+
+
 def test_start_gates():
     for backend in BACKENDS:
         sim = ringing_buck(backend, 'required')
@@ -161,5 +181,6 @@ if __name__ == '__main__':
     test_copy_after_a_sweep_point()
     test_settings_after_a_copy()
     test_circuit_edit_after_a_copy()
+    test_refusal_belongs_to_its_reduction_policy()
     test_start_gates()
     test_sliding_piece_key()
