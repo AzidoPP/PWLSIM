@@ -15,7 +15,7 @@ from .errors import ChatteringError, EventDensityError, InputError, PWLError
 from .events import (bisect_event, constraint_bands, constraint_violations, _Event, event_knees, event_tolerance,
                      first_crossing, guard_floor, GuardReading, interior_maximum, scan_stiff_guards, track_diode_currents,
                      unresolved_contacts)
-from .instant import (anchor_source_corner, apply_instant, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates,
+from .instant import (Allowance, anchor_source_corner, apply_instant, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates,
                       correct_comparators, effective_writes, event_time_gradient, flush, input_jump, instant_jumps, left_sources,
                       NO_TRANSITION, project_event_transition, project_state, release_turned, section_instant, set_generators,
                       settle_sensed_gates, standing_above, start_transition, StartInstant, stated_suppression, suppress_fired,
@@ -473,7 +473,7 @@ class Run:
             self.border_log.append((kind, a, self.t, self.z.copy(), self.Jz.copy(), *entry))
 
 
-def consistent_start(run, exact):
+def consistent_start(run, exact, allowance=NO_TRANSITION):
     """the configuration at the start state is the instantaneous solver's decision, jumps included: the solver enters a
     configuration whose loop / cut-set constraints the start state violates only where the ideal pairs carry their impulses
     forward.  Such a start state is only an initial value (warm start, Newton iterate), never a state reached during a run,
@@ -485,17 +485,18 @@ def consistent_start(run, exact):
     total J) (transient: info['start_jumps'] and a warning).
     exact: the start state carries no event-location error (a time instant, not a section crossing located by the event
     search): the pairs are decided with the arithmetic bound (resolution 'exact', lcp module docstring) -- a crossing
-    ahead of the start, however close, is a later instant located by its event function, not part of the start."""
+    ahead of the start, however close, is a later instant located by its event function, not part of the start.
+    allowance: that of the transition out of the configuration a continued run was left in."""
     context, net = run.context, run.context.net
     n, nsw = net.n, net.nsw
     key_in = run.key
-    run.key = run.resolve(run.key, jump=True, exact=exact)
+    run.key = run.resolve(run.key, jump=True, exact=exact, allowance=allowance)
     a = context.configuration(run.key)
     if a.cons_x is None:
         return
     x_b = run.z[:n].copy()
     v0 = constraint_residual(a, run.z)[0]
-    allowed = context.jump_allowance(a, run.z, NO_TRANSITION)[0]
+    allowed = context.jump_allowance(a, run.z, allowance)[0]
     label = None
     if (np.abs(v0) > allowed).any():
         i = int(np.argmax(np.abs(v0) / allowed))
@@ -507,7 +508,7 @@ def consistent_start(run, exact):
         v = constraint_residual(a, run.z)[0]
         e_res += 0.5 * float(v @ v)
         project_state(run, a, False)
-        key = run.resolve(run.key, jump=True, exact=exact)
+        key = run.resolve(run.key, jump=True, exact=exact, allowance=allowance)
         if key == run.key:
             break
         run.key = key
@@ -1143,7 +1144,8 @@ def start_run(run, key0, gv0, suppress0):
         if run.logic is not None:
             start_logic(run, gv0 is None, z_left)
             z_left = None                       # the logic network has judged the knot
-    consistent_start(run, run.section is None)          # a section start is a located crossing: not exact
+    consistent_start(run, run.section is None,          # a section start is a located crossing: not exact
+                     NO_TRANSITION if start is None or not start.changed else Allowance(start.configuration))
     run.key_start = run.key
     run.z_start, run.increments = run.z.copy(), np.zeros_like(run.z)
     run.suppress.update(suppress0 or ())
@@ -1202,8 +1204,9 @@ def start_logic(run, fresh, z_left):
         if z_left is not None:
             # given gates at a source knot: the comparators and the triggers take the knot's jump and the logic network
             # settles before the edges at t0 act
-            run.key, fired, armed = settle_sensed_gates(run, context.configuration(run.key), run.key, run.gv, None,
-                                                        run.schedule, run.logic, run.fixed, z_left=z_left)
+            a = context.configuration(run.key)
+            run.key, fired, armed = settle_sensed_gates(run, a, run.key, run.gv, None, run.schedule, run.logic, run.fixed,
+                                                        z_left=z_left, allowance=Allowance(a))
             suppress_fired(run.suppress, fired, armed, context.configuration(run.key))
         before = run.gv.copy()
         for gate, value in context.edges_at(t0):

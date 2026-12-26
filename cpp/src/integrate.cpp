@@ -1383,11 +1383,12 @@ static void propagate_interval(Run& run, const std::shared_ptr<const Alg>& a, co
 // and re-solves at the projected state until the configuration is stable.  A jump into a configuration the solver
 // entered by changing pair modes is reported in start_jumps (the pairs, resistive energy), a jump of the ordinary
 // start projection in start_projections; both in start_energy with the threshold loss V_F dQ.  exact: the start state
-// carries no event-location error (a section start is a located crossing: not exact) (python: integrate.consistent_start)
-void consistent_start(Run& run, bool exact) {
+// carries no event-location error (a section start is a located crossing: not exact).  allowance: that of the transition out
+// of the configuration a continued run was left in (python: integrate.consistent_start)
+void consistent_start(Run& run, bool exact, const Allowance& allowance) {
     const RunContext& context = run.context;
     const CompiledNet& net = context.net;
-    const Decision decision{.jump = true, .exact = exact};
+    const Decision decision{.jump = true, .exact = exact, .allowance = allowance};
     const ConfigKey key_in = run.key;
     run.key = run.resolve(run.key, decision);
     auto a = run.configuration(run.key);
@@ -1395,7 +1396,7 @@ void consistent_start(Run& run, bool exact) {
     const std::vector<double> x_b(run.z.begin(), run.z.begin() + net.n);
     std::vector<double> v, allowed, scale;
     constraint_residual(*a, run.z.data(), v);
-    context.jump_allowance(*a, run.z.data(), {}, allowed, scale);
+    context.jump_allowance(*a, run.z.data(), allowance, allowed, scale);
     int32_t worst = -1;
     double worst_ratio = 1.0;
     for (int32_t i = 0; i < static_cast<int32_t>(v.size()); ++i) {
@@ -1507,8 +1508,9 @@ void start_logic(Run& run, bool fresh, const std::vector<double>& z_left) {
         if (!z_left.empty()) {
             // given gates at a source knot: the comparators and the triggers take the knot's jump and the logic network
             // settles before the edges at t0 act
-            Settled settled = settle_sensed_gates(run, run.configuration(run.key), run.key, run.gv, {}, run.schedule, &run.logic,
-                                                  run.fixed_gradient(), {}, z_left.data());
+            const auto a = run.configuration(run.key);
+            Settled settled = settle_sensed_gates(run, a, run.key, run.gv, {}, run.schedule, &run.logic, run.fixed_gradient(),
+                                                  {a->cons.rounding}, z_left.data());
             run.key = std::move(settled.key);
             suppress_fired(run.suppress, settled.fired, settled.armed, *run.configuration(run.key));
         }
@@ -1545,7 +1547,8 @@ void start_run(Run& run, const RunRequest& request) {
             z_left.clear();                     // the logic network has judged the knot
         }
     }
-    consistent_start(run, run.section < 0);
+    consistent_start(run, run.section < 0,
+                     start && start->changed() ? Allowance{start->configuration(run)->cons.rounding} : Allowance{});
     run.key_start = run.key;
     run.z_start = run.z;
     run.increments.assign(run.z.size(), 0.0);
