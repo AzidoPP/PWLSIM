@@ -621,7 +621,7 @@ struct PwlEngineHandle {
     std::vector<double> u_vec;
     pwlsim::SymmetrySpec symmetry;
     pwlsim::StateScales scales;
-    pwlsim::RunState run_state;
+    pwlsim::PublicCall call;
     pwlsim::IntegrateStats stats;
     pwlsim::ErrorInfo last_error;
     std::string last_error_json;
@@ -647,54 +647,43 @@ int32_t wrap_eng(PwlEngineHandle* eng, Fn&& fn) {
     try {
         return fn();
     } catch (const pwlsim::PwlException& e) {
-        if (eng->run_state.has_density_abort && e.info.status != pwlsim::PWL_ERR_EVENT_DENSITY) {
-            eng->last_error = eng->run_state.density_abort;
+        if (eng->call.has_density_abort && e.info.status != pwlsim::PWL_ERR_EVENT_DENSITY) {
+            eng->last_error = eng->call.density_abort;
         } else {
             eng->last_error = e.info;
         }
         eng->last_error_json = serialize_error_info_json(eng->last_error);
         set_tls_error(eng->last_error.message);
-        eng->run_state.busy = false;
-        eng->run_state.has_density_abort = false;
-        eng->run_state.density_abort.clear();
+        eng->call.leave();
         return static_cast<int32_t>(eng->last_error.status);
     } catch (const std::exception& e) {
-        if (eng->run_state.has_density_abort) {
-            eng->last_error = eng->run_state.density_abort;
+        if (eng->call.has_density_abort) {
+            eng->last_error = eng->call.density_abort;
         } else {
             eng->last_error.status = pwlsim::PWL_ERR_INTERNAL;
             eng->last_error.message = e.what();
         }
         eng->last_error_json = serialize_error_info_json(eng->last_error);
         set_tls_error(eng->last_error.message);
-        eng->run_state.busy = false;
-        eng->run_state.has_density_abort = false;
-        eng->run_state.density_abort.clear();
+        eng->call.leave();
         return static_cast<int32_t>(eng->last_error.status);
     } catch (...) {
         eng->last_error.status = pwlsim::PWL_ERR_INTERNAL;
         eng->last_error.message = "Unknown C++ exception";
         eng->last_error_json = serialize_error_info_json(eng->last_error);
         set_tls_error("Unknown C++ exception");
-        eng->run_state.busy = false;
-        eng->run_state.has_density_abort = false;
-        eng->run_state.density_abort.clear();
+        eng->call.leave();
         return PWL_STATUS_ERR_INTERNAL;
     }
 }
 
 struct PublicRunGuard {
-    pwlsim::RunState& rs;
-    explicit PublicRunGuard(pwlsim::RunState& r) : rs(r) {
-        rs.busy = true;
-        rs.has_density_abort = false;
-        rs.density_abort.clear();
+    pwlsim::PublicCall& call;
+    explicit PublicRunGuard(pwlsim::PublicCall& c) : call(c) {
+        call.leave();
+        call.busy = true;
     }
-    ~PublicRunGuard() {
-        rs.busy = false;
-        rs.has_density_abort = false;
-        rs.density_abort.clear();
-    }
+    ~PublicRunGuard() { call.leave(); }
 };
 // the guard ids of a trigger named in continuation data: the rows its direction creates (python:
 // integrate.suppressed_triggers)
@@ -704,8 +693,10 @@ void push_trigger_ids(const std::vector<pwlsim::TriggerDef>& triggers, int32_t t
     if (dir <= 0) out.push_back({pwlsim::EV_TRIG, ti, -1});
 }
 
-const double* input_vector(const PwlEngineHandle& eng) {
-    return eng.u_vec.empty() ? eng.net->u0.data() : eng.u_vec.data();
+// what the runs of an engine are given
+pwlsim::RunContext run_context(PwlEngineHandle& eng) {
+    return {*eng.net, eng.cache, eng.triggers, eng.timing, eng.run_opts, eng.u_vec.empty() ? nullptr : eng.u_vec.data(),
+            eng.scales, eng.stats, eng.call};
 }
 
 struct RunStart {
@@ -789,14 +780,13 @@ void copy_out(const std::vector<T>& values, T* out) {
 void run_engine(PwlEngineHandle& eng, const PwlRunStart* given, double t0, double t1, bool jac, int32_t section,
                 int32_t nsec, pwlsim::Recorder* rec, PwlRunOutput* out) {
     if (!given || !out) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "a run needs a PwlRunStart and a PwlRunOutput");
-    PublicRunGuard guard(eng.run_state);
+    PublicRunGuard guard(eng.call);
     const auto& net = *eng.net;
     const RunStart start = read_run_start(eng, *given);
-    const auto run = pwlsim::run_core(
-        net, *eng.cache, eng.triggers, eng.timing, eng.run_opts, input_vector(eng), eng.scales, eng.run_state,
-        eng.stats, start.x0 ? start.x0 : net.x0_default.data(), t0, t1,
-        start.has_key0 ? &start.key0 : nullptr, jac, rec, start.gv0, section, &start.pending0,
-        &start.suppress0, nsec);
+    const auto run = pwlsim::run_core(run_context(eng), {
+        .x0 = start.x0 ? start.x0 : net.x0_default.data(), .t0 = t0, .t1 = t1, .key0 = start.has_key0 ? &start.key0 : nullptr,
+        .jac = jac, .rec = rec, .gv0 = start.gv0, .section = section, .pending0 = &start.pending0,
+        .suppress0 = &start.suppress0, .nsec = nsec});
     copy_out(run.x, out->x);
     copy_out(run.x_start, out->x_start);
     copy_out(run.dx, out->dx);
@@ -2525,10 +2515,7 @@ int32_t pwl_engine_check_symmetry_trajectory(
             throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Symmetry not set");
         }
         std::string worst;
-        double err = pwlsim::check_half_trajectory(
-            *eng->net, *eng->cache, eng->triggers, eng->timing, eng->run_opts,
-            input_vector(*eng),
-            eng->symmetry, eng->stats, worst, x_or_null, nper);
+        double err = pwlsim::check_half_trajectory(run_context(*eng), eng->symmetry, worst, x_or_null, nper);
         eng->symmetry_worst = std::move(worst);
         if (out_err) *out_err = err;
         if (out_worst_desc) *out_worst_desc = eng->symmetry_worst.c_str();
@@ -2542,11 +2529,9 @@ int32_t pwl_engine_steady_state(
     const char** out_info_json) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_STEADY);
     return wrap_eng(eng, [&]() -> int32_t {
-        PublicRunGuard guard(eng->run_state);
+        PublicRunGuard guard(eng->call);
         auto orbit = pwlsim::solve_driven_orbit(
-            *eng->net, eng->cache, eng->triggers, eng->timing, eng->run_opts, input_vector(*eng), eng->scales,
-            eng->run_state, eng->stats, eng->symmetry.active ? &eng->symmetry : nullptr,
-            unpack_periodic_opts(*eng, popts_in));
+            run_context(*eng), eng->symmetry.active ? &eng->symmetry : nullptr, unpack_periodic_opts(*eng, popts_in));
         write_orbit(*eng, orbit, false, out_res, out_x0, out_key, out_info_json);
         return PWL_STATUS_OK;
     });
@@ -2559,11 +2544,9 @@ int32_t pwl_engine_steady_state_autonomous(
     double* out_period, const char** out_info_json) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_STEADY_AUTO);
     return wrap_eng(eng, [&]() -> int32_t {
-        PublicRunGuard guard(eng->run_state);
+        PublicRunGuard guard(eng->call);
         auto orbit = pwlsim::solve_section_orbit(
-            *eng->net, eng->cache, eng->triggers, eng->timing, eng->run_opts, input_vector(*eng), eng->scales,
-            eng->run_state, eng->stats, section_idx, section_name ? section_name : "",
-            unpack_periodic_opts(*eng, popts_in));
+            run_context(*eng), section_idx, section_name ? section_name : "", unpack_periodic_opts(*eng, popts_in));
         write_orbit(*eng, orbit, true, out_res, out_x0, out_key, out_info_json);
         if (out_period) *out_period = orbit.period;
         return PWL_STATUS_OK;

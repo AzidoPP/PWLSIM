@@ -203,7 +203,7 @@ does not show. The docstrings in the code hold the detail beyond these listings.
 Public: names in a package's `__all__` or in the `__init__` of a `pwlx` sub-package, or used as public API by an example or test, or named in
 the docstring of a public name; class members without a leading underscore that belong to the documented interface (including the read-only
 views named in the root `README.md`, "Public engine views for add-on modules"). Left out: underscore names, submodules (`pwlsim.integrate`,
-`.lcp`, `.mna`, ...), the settings machinery (`Simulator.options`, `.timing`, `.compiled`, `.scales`, `.run_state`,
+`.lcp`, `.mna`, ...), the settings machinery (`Simulator.options`, `.timing`, `.compiled`, `.scales`,
 `.symmetry_state`, `.sweep_state`, `.instrument`, `.trigger_registry`), and helpers imported from numpy and the standard library.
 
 Unless stated, both backends give the same discrete outcomes (switching sequences, event counts, error classes) and values equal to

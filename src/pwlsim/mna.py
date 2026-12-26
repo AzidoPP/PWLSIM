@@ -765,10 +765,6 @@ class _Net(object):
     def phasor_state_inputs(self):
         return self.x0_default, self.x_el, self.x_kind, self.cq_el, self.cq_q_of_v, self.x_names
 
-    def propagation_inputs(self):
-        return (self.n, self.nsw, self.nd, self.N, self.x_kind, self.el_kind, self.u_names,
-                self.d_ni, self.x_names, self.describe_key, self.moff)
-
 
 def output_coefficients(net, expr):
     return net.coefficients(expr)

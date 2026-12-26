@@ -141,31 +141,35 @@ struct StartJumpEnergy {
     double total_J = 0.0;
 };
 
-struct RunState {
-    bool jacobian_bad = false;
-    bool jacobian_nonsmooth = false;
+// The state of a public call: an event density refusal of one of its runs ends it, whatever catches it on the way (python:
+// instrument.Instrumentation.refuse)
+struct PublicCall {
     bool busy = false;
     bool has_density_abort = false;
     ErrorInfo density_abort;
-    std::vector<std::pair<std::string, double>> start_jumps;
-    std::vector<std::pair<std::string, double>> start_projections;
-    std::vector<StartJumpEnergy> start_energy;
-    std::vector<double> increments;
-    bool track_increments = false;
-    std::vector<std::pair<double, double>> source_jumps;   // (t, J) projections at source steps of the run
-    std::vector<double> register_rounding;                // per state: rounding bound of its register writes
-    // the border test's record of a run (python RunState.border_log): kind 0 interval start, 1 state event (rows
-    // crossed), 2 tangent contact (row), 3 scheduled instant; null: no record
-    struct BorderEntry {
-        int32_t kind = 0;
-        std::shared_ptr<const Alg> a;
-        double t = 0.0;
-        std::vector<double> z;
-        Matrix Jz;
-        std::vector<int32_t> rows;
-        std::vector<double> floor;      // an interval: the absolute floor of each guard's event tolerance
-    };
-    std::vector<BorderEntry>* border_log = nullptr;
+
+    void refuse(const ErrorInfo& err) {
+        if (!busy) return;
+        density_abort = err;
+        has_density_abort = true;
+    }
+    void leave() {
+        busy = has_density_abort = false;
+        density_abort.clear();
+    }
+};
+
+// An entry of the border test's record of a run (python: integrate.Run.log_border): the start of an interval, a state event
+// (rows: the guards crossed), a tangent contact (its guard), a scheduled instant (its time alone)
+struct BorderEntry {
+    enum Kind : int32_t { Interval, Event, Contact, Instant };
+    Kind kind = Interval;
+    std::shared_ptr<const Alg> a;
+    double t = 0.0;
+    std::vector<double> z;
+    Matrix Jz;
+    std::vector<int32_t> rows;
+    std::vector<double> floor;      // an interval: the absolute floor of each guard's event tolerance
 };
 
 struct IntegrateStats {
@@ -239,29 +243,69 @@ struct RunOutput {
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
 };
 
-// key0: the configuration before the changes scheduled at t0 (the left limit; gv0 holds the gates after them): the start
-// of such a run is an instant like every other.  Without it the run starts afresh, and a section run starts at a located
-// crossing (python: integrate.run_core)
-RunOutput run_core(
-    const CompiledNet& net,
-    ConfigurationCache& cache,
-    const std::vector<TriggerDef>& triggers,
-    const GateTiming& timing,
-    const RunOptions& opts,
-    const double* u_vec,
-    StateScales& scales,
-    RunState& run_state,
-    IntegrateStats& stats,
-    const double* x0,
-    double t0,
-    double t1,
-    const ConfigKey* key0_or_null = nullptr,
-    bool jac = false,
-    RecorderSink* rec = nullptr,
-    const int32_t* gv0_or_null = nullptr,
-    int32_t section = -1,
-    const std::vector<PendingAction>* pending0_or_null = nullptr,
-    const std::vector<EventId>* suppress0_or_null = nullptr,
-    int32_t nsec = 1);
+// What is constant during a run, with the operations on configurations that need nothing else (python: integrate.RunContext).
+// The scales, the counters and the public call are the engine's: they outlive the run.
+struct RunContext {
+    const CompiledNet& net;
+    const std::shared_ptr<ConfigurationCache> cache;
+    const std::vector<TriggerDef>& triggers;
+    const GateTiming& timing;
+    const RunOptions& opts;
+    const double* u;                 // the source vector (null: that of the network)
+    StateScales& scales;
+    IntegrateStats& stats;
+    PublicCall& call;
+
+    // the circuit scales V, I, Q, 0 (null before the first run)
+    const double* viq() const noexcept { return scales.has_viq ? scales.viq.data() : nullptr; }
+    // the key with the switches at the gates gv
+    ConfigKey scheduled_key(const ConfigKey& key, const std::vector<int32_t>& gv) const;
+    ConfigKey initial_key(const double* z, const std::vector<int32_t>& gv) const;
+    // the name of the element of a guard
+    std::string event_name(int32_t kind, int32_t el) const;
+
+    // the configuration at an instant, from key: one complementarity solver (lcp.cpp solve_instant)
+    ConfigKey resolve(const double* z, const ConfigKey& key, const Decision& decision) const;
+    // allowed violation of the constraints of configuration a at z without a state jump, and their scale: running maxima of
+    // the involved states and the sources, with an absolute floor in the circuit scales; the change of the constraint across
+    // the bracket of a located event; the rounding of the rows of this configuration and of the one a transition leaves
+    void jump_allowance(const Alg& a, const double* z, const Allowance& allowance, std::vector<double>& allowed,
+                        std::vector<double>& scale) const;
+    // whether the strict projection of a configuration change refuses the constraints of configuration a at z: beyond the
+    // jump allowance and not the violation of a capacitor loop by rounding only (within loop_jump_rtol of its scale), which
+    // is projected.  v: the residual
+    bool refused_constraints(const Alg& a, const double* z, const Allowance& allowance, std::vector<double>& v,
+                             std::vector<double>& allowed, std::vector<double>& scale) const;
+    // whether the constraints of configuration a can be enforced at z by the strict projection of a configuration change: the
+    // instantaneous solver tells by it a configuration that needs a state jump (not admissible during a run) from one whose
+    // constraints hold to rounding
+    bool strict_jump_ok(const Alg& a, const double* z, const Allowance& allowance) const;
+    // check, do not repair: the residual of the constraints of configuration a, just propagated, on the state that arrives
+    // at a configuration change.  The tables of a configuration are those of its minimal coordinates (config.cpp,
+    // project_top), so it is the rounding of the last step; it is recorded relative to its rounding scale |C'||x| + |c'||u|
+    // (stats.drift_max, a report)
+    void check_arrival(const Alg& a, const double* z) const;
+};
+
+// One run from t0 to t1 (python: integrate.run_core)
+struct RunRequest {
+    const double* x0 = nullptr;
+    double t0 = 0.0;
+    double t1 = 0.0;
+    // the configuration before the changes scheduled at t0 (the left limit; gv0 holds the gates after them): the start of
+    // such a run is an instant like every other.  Without it the run starts afresh, and a section run starts at a located
+    // crossing
+    const ConfigKey* key0 = nullptr;
+    bool jac = false;                                        // with the sensitivity
+    RecorderSink* rec = nullptr;
+    const int32_t* gv0 = nullptr;
+    int32_t section = -1;                                    // the trigger whose nsec-th firing ends the run
+    const std::vector<PendingAction>* pending0 = nullptr;
+    const std::vector<EventId>* suppress0 = nullptr;         // triggers that fired just before t0
+    int32_t nsec = 1;
+    std::vector<BorderEntry>* border_log = nullptr;          // the run adds its record for the border test
+};
+
+RunOutput run_core(const RunContext& context, const RunRequest& request);
 
 } // namespace pwlsim

@@ -792,7 +792,7 @@ class _RecordedPeriod(list):
 
 
 class _Rec(object):
-    """recorder used by Simulator._run (pieces with their exact moments, samples, event log)"""
+    """recorder of a run, integrate.run_core (pieces with their exact moments, samples, event log)"""
 
     def __init__(self, ts):
         self.ts = np.asarray(ts, float)

@@ -25,7 +25,7 @@ struct Allowance {
     const double* bracket_hi = nullptr;
 };
 
-// How the configuration at one instant is decided
+// How the configuration at one instant is decided (integrate.hpp RunContext::resolve)
 struct Decision {
     bool jump = false;                     // the instantaneous solver decides state jumps (a run start, a source step)
     bool exact = false;                    // the state is exact (a run start: the pairs are decided with the arithmetic
@@ -37,14 +37,6 @@ struct Decision {
     const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
     const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
     Allowance allowance = {};
-};
-
-// What the resolution of a run's configurations keeps from instant to instant: active = active elements (non-uniqueness
-// checks); jump_ok = the strict projection test of the run; lcp_stats = its solver counters
-struct ResolutionPolicy {
-    bool active = false;
-    std::function<bool(const Alg&, const double*, const Allowance&)> jump_ok;
-    InstantStats* lcp_stats = nullptr;
 };
 
 struct EventCrossing {
@@ -251,11 +243,6 @@ bool build_event_knees(const std::vector<double>* diode_maxima, const Alg& alg,
 void constraint_bands(const CompiledNet& net, const Alg& alg, const double* viq,
                       double time_tol, const double* z,
                       std::vector<double>& bi_out, std::vector<double>& bv_out);
-
-ConfigKey resolve_configuration(
-    const CompiledNet& net, ConfigurationCache& cache,
-    const ResolutionPolicy& policy, double time_tol, const double* viq,
-    const double* z, const ConfigKey& start_key, const Decision& decision = {});
 
 // ============================================================================
 // First Crossing, Dyadic Bisection & Hump Detection

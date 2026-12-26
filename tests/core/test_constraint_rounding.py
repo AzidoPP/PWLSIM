@@ -22,7 +22,6 @@ import numpy as np
 
 import pwlsim as P
 from pwlsim import integrate as I
-from pwlsim import simulator as S
 from tests.support import bars, internals
 from tests.support.outcomes import assert_same_outcome
 
@@ -74,28 +73,22 @@ def test_shared_cut_set_projects():
 
 def test_rows_rounding_decides():
     seen = []
-    original = S.Simulator._project
 
-    def project(self, a, z, Jz, strict, t=None, allowance=I.NO_TRANSITION):
-        if strict and a.cons_x is not None and not seen:
-            n = self.net.n
-            v = np.abs(a.cons_x @ z[:n] + a.cons_u @ z[n:])
-            with_rows, sc = self._jump_allow(a, z[:n], z[n:], allowance)
-            without = with_rows - (a.cons_rounding + allowance.rounding) * sc
-            seen.append((t, float(np.max(v / sc)), bool(np.any(v > without)), bool(np.all(v <= with_rows))))
-        return original(self, a, z, Jz, strict, t, allowance)
+    def check(context, a, z, allowance, result):
+        with_rows, sc = result
+        v = np.abs(I.constraint_residual(a, z)[0])
+        without = with_rows - (a.cons_rounding + allowance.rounding) * sc
+        if allowance.bracket is not None and np.any(v > without):
+            seen.append((float(np.max(v / sc)), bool(np.all(v <= with_rows))))
 
-    S.Simulator._project = project
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            simulator(1e10, 'python').transient(T, nsamp=4)
-    finally:
-        S.Simulator._project = original
-    t, rel, beyond_fixed, inside = seen[0]
-    print('  first strict check at t = %.3g s: violation %.2e of the scale; beyond the allowance without the rows\' '
-          'rounding %s, inside the allowance with it %s' % (t, rel, beyond_fixed, inside))
-    assert beyond_fixed and inside, seen[0]
+    with warnings.catch_warnings(), internals.watched(I.RunContext, 'jump_allowance', check):
+        warnings.simplefilter('ignore')
+        simulator(1e10, 'python').transient(T, nsamp=4)
+    assert seen, 'no event leaves a violation above the allowance without the rounding of the rows'
+    rel, inside = seen[0]
+    print('  first strict check beyond the allowance without the rows\' rounding: violation %.2e of the scale, inside the '
+          'allowance with it %s' % (rel, inside))
+    assert inside, seen[0]
     print('[PASS] the rounding of the constraint rows decides the jump')
 
 

@@ -104,17 +104,8 @@ def intervals(sim):
     """steady state, then the period map from the orbit's start without record: (orbit, [(a, d, z, span, s, coarse)])"""
     res = sim.steady_state(nsamp=50)
     seen = []
-    inner = sim._coarse_grid
-
-    def wrapped(a, d, z, span):
-        out = inner(a, d, z, span)
-        seen.append((a, d, z.copy(), span) + tuple(out))
-        return out
-    sim._coarse_grid = wrapped
-    try:
+    with internals.watched_grids(lambda a, d, z, span, out: seen.append((a, d, z.copy(), span) + tuple(out))):
         sim.period_map(res.x0, key0=res.key0, jac=False)
-    finally:
-        sim._coarse_grid = inner
     return res, seen
 
 
@@ -240,16 +231,8 @@ def left_map_columns(sim, x0, key0, limit, kw=None):
     from pwlsim.config import decay_clusters
     mp.mp.dps = 60
     seen = {}
-    inner = sim._coarse_grid
-
-    def wrapped(a, d, z, span):
-        seen.setdefault(tuple(int(k) for k in a.key), (a, d))
-        return inner(a, d, z, span)
-    sim._coarse_grid = wrapped
-    try:
+    with internals.watched_grids(lambda a, d, *_: seen.setdefault(tuple(int(k) for k in a.key), (a, d))):
         sim.period_map(x0, key0=key0, jac=False)
-    finally:
-        sim._coarse_grid = inner
     cache = internals.python_cache(sim)
     h_base, n_osc, _, _ = cache.propagation_parameters()
 

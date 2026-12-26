@@ -221,26 +221,12 @@ void check_half_schedule(const GateTiming& timing, const std::vector<std::string
                          const SymmetrySpec& sym);
 
 double check_half_trajectory(
-    const CompiledNet& net, ConfigurationCache& cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    const SymmetrySpec& sym, IntegrateStats& stats,
+    const RunContext& run, const SymmetrySpec& sym,
     std::string& worst_desc_out, const double* x_or_null = nullptr, int32_t nper = 2);
 
-PeriodicOutput solve_driven_orbit(
-    const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state,
-    IntegrateStats& stats, const SymmetrySpec* sym_or_null,
-    const PeriodicOptions& popts);
+PeriodicOutput solve_driven_orbit(const RunContext& run, const SymmetrySpec* sym_or_null, const PeriodicOptions& popts);
 
-PeriodicOutput solve_section_orbit(
-    const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state,
-    IntegrateStats& stats, int32_t section_idx, const std::string& section_name,
-    const PeriodicOptions& popts);
+PeriodicOutput solve_section_orbit(const RunContext& run, int32_t section_idx, const std::string& section_name,
+                                   const PeriodicOptions& popts);
 
 } // namespace pwlsim

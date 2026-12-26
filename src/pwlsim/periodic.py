@@ -19,10 +19,9 @@ def _cycle_period(seq, pmax=8):
 
 
 class ShootingSteps:
-    __slots__ = ('state', 'propagate', 'scales', 'correction', 'lookup', 'products', 'classes', 'run_state')
+    __slots__ = ('state', 'propagate', 'scales', 'correction', 'lookup', 'products', 'classes')
 
-    def __init__(self, state, propagate, scales, correction, lookup=None, products=1, classes=None, run_state=None):
-        self.run_state = run_state      # the run's state (its border_log records an orbit run for the border test)
+    def __init__(self, state, propagate, scales, correction, lookup=None, products=1, classes=None):
         self.state = state
         self.propagate = propagate
         self.scales = scales
@@ -379,8 +378,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         without triggers)"""
         return tuple(int(k_) for k_ in kk[:net.nsw]) if triggers else ()
 
-    def run_map(XX, kk, gg, pss, jac_, sp):
-        return driven_period_residual(n, org, shoot, Tm, advance, resid, left_levels, XX, kk, gg, pss, jac_, sp)
+    def run_map(XX, kk, gg, pss, jac_, sp, border_log=None):
+        return driven_period_residual(n, org, shoot, Tm, advance, resid, left_levels, XX, kk, gg, pss, jac_, sp, border_log)
 
     def plain(XX, kk, gg, pss, sp):
         oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, False, sp)
@@ -406,7 +405,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
 
     def evaluate(XX, kk, gg, pss, sp):
         oo = evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym,
-            nper, scales, classes, T, XX, kk, gg, pss, sp, shoot.run_state,
+            nper, scales, classes, T, XX, kk, gg, pss, sp,
             lambda: bool(triggers) and bool(half_wave.edges_at(org['s'])))
         if 'border_log' in oo:
             if logged[0] is not None:
@@ -533,31 +532,27 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             rest_guards = rest_guards + tracking_margins(net, a_start, z0, n, timing.tolerance)
             # the borders near the orbit from its own record: the evaluated run's border log, else one run with it
             cands = None
-            rs = shoot.run_state
-            if rs is not None:
-                blog = oo.pop('border_log', None)
-                if blog is None:
-                    blog = []
-                    saved = None if tracked.maximum is None else tracked.maximum.copy()
-                    rs.border_log = blog
-                    try:
-                        run_map(Xs_, oo['key0'], oo['gv0'], oo['pss'], True, oo['sp0'])
-                    except PWLError:
-                        blog = None
-                    finally:
-                        rs.border_log = None
-                        tracked.maximum = saved
-                if blog:
-                    t_end = max([e_[1] for e_ in blog if e_[0] == 'instant'], default=None)
-                    if t_end is not None:
-                        with np.errstate(over='ignore', invalid='ignore'):
-                            # a flow that overflows over a sub-step gives non-finite samples: no candidate there
-                            cands = border_candidates(blog, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol, t_end, None)
-                        cands = sorted(border_candidates_at_start(rest_guards, n, oo['sc'], generator_states) + cands,
-                                       key=lambda c_: c_[0])
-                        cnt['border_candidates'] += len(cands)
-                        cands, dropped = screen_border_candidates(blog, cands, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol)
-                        cnt['border_screened'] += dropped
+            blog = oo.pop('border_log', None)
+            if blog is None:
+                blog = []
+                saved = None if tracked.maximum is None else tracked.maximum.copy()
+                try:
+                    run_map(Xs_, oo['key0'], oo['gv0'], oo['pss'], True, oo['sp0'], blog)
+                except PWLError:
+                    blog = None
+                finally:
+                    tracked.maximum = saved
+            if blog:
+                t_end = max([e_[1] for e_ in blog if e_[0] == 'instant'], default=None)
+                if t_end is not None:
+                    with np.errstate(over='ignore', invalid='ignore'):
+                        # a flow that overflows over a sub-step gives non-finite samples: no candidate there
+                        cands = border_candidates(blog, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol, t_end, None)
+                    cands = sorted(border_candidates_at_start(rest_guards, n, oo['sc'], generator_states) + cands,
+                                   key=lambda c_: c_[0])
+                    cnt['border_candidates'] += len(cands)
+                    cands, dropped = screen_border_candidates(blog, cands, n, oo['sc'], BORDER_PROBE_TOLERANCES * tol)
+                    cnt['border_screened'] += dropped
             fl = classify_orbit(J0, exact, bool(oo.get('jac_nonsmooth', False)), sig0, Xs_, n, oo['sc'], tol, report,
                                 lambda XX, j_: probe(XX, j_, oo), rows, held_, generator_states | resting, cands)
             oo['floquet_J'] = fl.pop('_J_worst', None)
@@ -898,14 +893,13 @@ def choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, 
 
 
 def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym, nper,
-        scales, classes, T, XX, kk, gg, pss, sp, run_state=None, edges_at_origin=lambda: False):
+        scales, classes, T, XX, kk, gg, pss, sp, edges_at_origin):
     """one evaluation of the period map from XX (continued physically while the discrete structure changes); with
-    run_state and exact sensitivities the evaluated run records its border log (oo['border_log']: the record the
+    exact sensitivities the evaluated run records its border log (oo['border_log']: the record the
     border test of this orbit reads, classify_orbit).  oo['key0'] is the configuration before the edges at the origin the
     accepted run was given: every further run of this evaluation starts from it.  Without one (edges_at_origin: the
     triggers have edges to be judged across) the end of the run gives it, the state being kept"""
     seq, descs = [], []
-    logging = run_state is not None and use_exact
     for _s in range(40):
         if _s == 8 and org['auto'] and org['shifts'] < 4:
             # the structure does not settle at this origin (e.g. an action landing at the
@@ -915,12 +909,8 @@ def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, di
                 XX, kk, gg, pss, sp = rp
                 seq, descs = [], []
         tracked.maximum = np.abs(XX[:n]).copy()
-        blog = run_state.border_log = [] if logging else None
-        try:
-            oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, use_exact, sp)
-        finally:
-            if logging:
-                run_state.border_log = None
+        blog = [] if use_exact else None
+        oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, use_exact, sp, blog)
         sp = oo['suppress_start']
         if kk is None and edges_at_origin():
             kk = kn
@@ -1168,7 +1158,7 @@ def interior_maximum(M, c, Z, k, h, expm):
 
 
 def border_candidates(log, n, sc, rho, t_end, ncols):
-    """the borders of the period map near an orbit, from the record of one run along it (run_state.border_log:
+    """the borders of the period map near an orbit, from the record of one run along it (integrate.Run.border_log:
     ('piece', a, t, z, Jz, floor) per interval (floor: the absolute floor of each guard's event tolerance), ('event',
     a, t, z, Jz, crossed rows) per state event, ('instant', t) per scheduled instant): [(distance, direction)] with direction the gradient of the border quantity with respect to
     the scaled start state (x / sc) and distance the quantity's margin over the 1-norm of that gradient (the scaled
@@ -1990,11 +1980,11 @@ def driven_ptc_trial(cnt, shoot, jac, evaluate, failed, X, o, delta, ptc_best, p
     return X, o, delta, ptc_best, ptc_stall, mode, to_picard
 
 
-def driven_period_residual(n, org, shoot, Tm, advance, resid, left_levels, XX, kk, gg, pss, jac_, sp):
+def driven_period_residual(n, org, shoot, Tm, advance, resid, left_levels, XX, kk, gg, pss, jac_, sp, border_log=None):
     xx = XX[:n]
     s0 = org['s']
     p0 = [(s0 + XX[n + k_], gi, v) for k_, (gi, v) in enumerate(pss)]
-    oo = shoot.propagate(xx, s0, s0 + Tm, kk, jac=jac_, gv0=gg, pending0=p0, suppress0=sp)
+    oo = shoot.propagate(xx, s0, s0 + Tm, kk, jac=jac_, gv0=gg, pending0=p0, suppress0=sp, border_log=border_log)
     kn, gn, pe, psn, spn = advance(oo)
     Fx = resid(oo, XX)
     Xs = np.concatenate([oo['x_start'], XX[n:]])

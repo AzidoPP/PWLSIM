@@ -11,22 +11,13 @@ from . import validate as _V
 from .config import ConfigurationCache, ConfigurationView
 from .constants import EVENT_NAMES, MACHINE_EPSILON, current_tunables
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
-from .events import (
-    GuardReading, bisect_event, constraint_bands, constraint_violations, event_knees, interior_maximum,
-    track_diode_currents, try_configuration,
-)
-from .lcp import InstantProblem, InstantStats, solve_instant
 from .homotopy import _continuation_core, _param_access
 from .instrument import Instrumentation, guarded
 from .integrate import (
-    NO_TRANSITION, IntervalOperations, RunOperations, RunState, StateScales, TransientOperations,
-    choose_stride, tier_cost_steps, consistent_start, energy_scale_vector, event_element_name,
-    check_arrival, initial_key,
-    initial_state_vector, jump_allowance, kind_scale_vector, project_state, propagate_interval, strict_jump_ok,
-    run_core, run_with_increment, sample_times, scheduled_key, start_gates, state_name_list,
-    state_scale_vector, suppressed_triggers, transient_run, update_scales, warn_stiff,
+    RunContext, StateScales, TransientOperations, event_element_name, initial_state_vector, run_core, sample_times,
+    start_gates, state_name_list, suppressed_triggers, transient_run, warn_stiff,
 )
-from .mna import CompiledCircuit, CompiledNetwork, impulse_charges, impulse_fluxes, threshold_jump_loss
+from .mna import CompiledCircuit, CompiledNetwork
 from .netlist import (
     GateTiming, TriggerRegistry, edges_at, gate_snapshot, gate_vector, gates_at, interior_edges,
     pending_gates, pending_names,
@@ -38,7 +29,6 @@ from .periodic import (
     shooting_scales, solve_driven_orbit, solve_section_orbit, structure_error,
 )
 from .record import RecordedCircuit, RecorderInputs, RecordingSession
-from .segments import anchor as anchor_modes
 from .result import ObservationLayout, Result
 from .symmetry import (
     SymmetryState, check_half_schedule, check_half_trajectory, clear_permutation,
@@ -46,7 +36,7 @@ from .symmetry import (
 )
 
 
-PICKLE_LAYOUT = 3       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
+PICKLE_LAYOUT = 4       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
 
 
 def owned_field(group, name):
@@ -109,7 +99,7 @@ class Simulator:
       simulator pickles f (a module-level function or a bound method of a picklable object)."""
 
     __slots__ = ('__dict__', '__weakref__', 'options', 'timing', 'compiled', 'trigger_registry', 'scales',
-                 'run_state', 'symmetry_state', 'instrument', 'sweep_state', '_cache', '_backend_pref', '_cpp_engine')
+                 'symmetry_state', 'instrument', 'sweep_state', '_cache', '_backend_pref', '_cpp_engine')
 
     reduce = owned_field('options', 'reduce')
     hump = owned_field('options', 'hump')
@@ -233,7 +223,6 @@ class Simulator:
         self.compiled = CompiledCircuit()
         self.trigger_registry = TriggerRegistry()
         self.scales = StateScales()
-        self.run_state = RunState()
         self.symmetry_state = SymmetryState()
         self.instrument = Instrumentation()
         self.sweep_state = None
@@ -362,29 +351,13 @@ class Simulator:
         first use, exactly as the engine does when it enters that configuration."""
         return ConfigurationView(self._alg(key))
 
-    def _coarse_grid(self, a, d, z, span):
-        """(s, propagator of the coarser grid or None) of an interval of configuration a (base propagator d) from z
-        over span (integrate.choose_stride)"""
-        nev = a.Cev.shape[0]
-        if not nev or not span / d.h > tier_cost_steps(self.net.n, a.Cev.shape[1], nev):
-            return 0.0, None
-        tiers = self._cache.step_tiers(a, d)
-        if tiers is None:
-            return 0.0, None
-        tolerance = GuardReading(a, z, self.scales.viq, self._ev_cap(a)).tolerance
-        s, j, error = choose_stride(tiers, d.h, d.L, z, tolerance, span)
-        if j <= 0:
-            return 0.0, None
-        return s, self._cache.stride(a, d, j, error)
-
     def _dyn(self, a):
         return self._cache.propagate(a)
 
-    def _chunk_limit(self, d):
-        return self._cache.chunk_limit(d, self.h_base, self.chunk, self.chunk_max)
-
-    def _Lb(self, d):
-        return self._cache.bisection_levels(d, self.tol_t)
+    def _context(self):
+        """what a run of this simulator is given (integrate.RunContext)"""
+        return RunContext(self.net, self.ckt.elements, self._cache, self.timing, self.trigger_registry.items, self.options,
+                          self._u(), self._network_active(), self.scales, self.instrument)
 
     def _check(self):
         if self.canonical_peaks:
@@ -488,9 +461,6 @@ class Simulator:
     def _gates_at(self, t):
         return gates_at(self.timing.period, self.timing.initial, self.timing.edges, t, self.timing.clocks)
 
-    def _edge_list(self, t0, t1):
-        return interior_edges(self.timing.period, self.timing.initial, self.timing.edges, t0, t1, self.timing.clocks)
-
     def _edges_at(self, tm):
         return edges_at(self.timing.period, self.timing.initial, self.timing.edges, tm, self.timing.clocks)
 
@@ -503,43 +473,6 @@ class Simulator:
     def _pend_public(self, taus, pss):
         return pending_names(self.net.gate_names, taus, pss)
 
-    def _dtrack(self, a, G):
-        return track_diode_currents(self.scales.diode_maximum,
-                                   a.monitored_current_rows() if self.scales.diode_maximum is not None else None, G)
-
-    def _ev_cap(self, a):
-        return event_knees(self.scales.diode_maximum,
-                           a.monitored_current_rows() if self.scales.diode_maximum is not None else None)
-
-    def _cons_bands(self, a, z):
-        return constraint_bands(a.diode_rows(), self.scales.viq, self.timing.tolerance, z)
-
-    def _violations(self, a, z, key):
-        return constraint_violations(a.diode_rows() if self.net.nd else None, self.net.nsw, self.net.nd,
-            self.net.d_xq, self.scales.viq, self.timing.tolerance, z, key)
-
-    def _resolve(self, z, key, forced=(), jump=False, exact=False, precise_z=None, roots=(), contact_key=None, banded=(),
-                 field_z=None, precise_crossing=False, allowance=NO_TRANSITION):
-        """the configuration at an instant: lcp.solve_instant (one complementarity solver); jump: the solver
-        decides the state jumps (a run start, a source step); exact: an exact state (a run start); allowance: that of the
-        transition (integrate.Allowance)"""
-        stats = self.instrument.stats.get('lcp')
-        if not isinstance(stats, InstantStats):
-            stats = self.instrument.stats['lcp'] = InstantStats()
-        problem = InstantProblem(self._try_lookup_strict, self.net, self.scales.viq, self.timing.tolerance,
-                                 jump, partial(self._jump_ok, allowance=allowance), self._impulses,
-                                 self._network_active(), stats, exact=exact, precise_z=precise_z, roots=roots,
-                                 contact_key=contact_key, banded=banded, field_z=field_z,
-                                 field_of=self._cache.field_generator, flow_of=self._decision_flow,
-                                 precise_crossing=precise_crossing)
-        return solve_instant(problem, z, key)
-
-    def _decision_flow(self, a):
-        return a.precise_flow(self.net, self._cache)
-
-    def _try_lookup_strict(self, k):
-        return self._alg(k)
-
     def _network_active(self):
         """active elements in the compiled network (core controlled sources, blocks): the instantaneous solver
         checks the alternative modes of ports that are not certified passive"""
@@ -549,26 +482,6 @@ class Simulator:
             flag = net._g3_active = bool(getattr(net, 'blocks', ())) or any(
                 e.kind in ('E', 'G') for e in self.compiled.circuit.elements)
         return flag
-
-    def _jump_ok(self, a, z, allowance):
-        return strict_jump_ok(self.net.n, self._jump_allow, self.options.loop_jump_rtol, a, z, allowance)
-
-    def _impulses(self, key, z, zp):
-        n = self.net.n
-        els = self.compiled.circuit.elements
-        return (impulse_charges(self.net, els, key, z[:n], zp[:n]), impulse_fluxes(self.net, els, key, z[:n], zp[:n]))
-
-    def _try_alg(self, k):
-        return try_configuration(self._alg, k)
-
-    def _bisect(self, a, d, z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp, tolc, knees,
-                z0=None, dz_lo=None, dz_hi=None, cap=None):
-        return bisect_event(self.net.n, knees, self.options.bisect_rtol,
-            self._state_scale_vec, a.bracket_rows(), d.dyadic_steps(), z_lo, path_lo, lev, z_hi, path_hi, armed, Lb, supp, tolc, z0,
-            dz_lo, dz_hi, cap)
-
-    def _hump(self, a, d, Rz, Rd, G, D, TOL, lev, armed0, supp, Lb):
-        return interior_maximum(a.derivative_rows(), d.dyadic_steps(), Rz, Rd, G, D, TOL, lev, armed0, supp, Lb)
 
     def _bind_propagation_cache(self):
         self._cache.bind_generation(self.compiled.network, self.trigger_registry, self.options, self.instrument)
@@ -590,53 +503,26 @@ class Simulator:
             return recorder
         return RecordingSession(recorder, self.recording_context())
 
-    def _key_from(self, key, gv):
-        return scheduled_key(self.net.nsw, self.net.sw_gate, key, gv)
-
-    def _initial_key(self, z, gv):
-        return initial_key(self.net.nsw, self.net.nd, self.net.ncq, self.net.cq_x, self.net.cq_segment,
-            self._key_from, z, gv, self.net.nmode)
-
-    def _project(self, a, z, Jz, strict, t=None, allowance=NO_TRANSITION):
-        return project_state(self.net.n, self.run_state, self._jump_allow,
-            self.options.loop_jump_rtol, self.net.describe_key, a, z, Jz, strict, t, allowance)
-
-    def _arrival_check(self, a, z):
-        check_arrival(self.instrument.stats, a, z)
-
-    def _jump_allow(self, a, x, u, allowance):
-        return jump_allowance(self.net.n, self.scales.maximum, self.scales.viq,
-            self._energy_scale_vec, self._kind_scale_vec, a, x, u, allowance)
-
     def _state_scale_vec(self):
-        return state_scale_vector(self.net.n, self.scales.maximum, self.scales.viq,
-            self._energy_scale_vec, self._kind_scale_vec)
-
-    def _energy_scale_vec(self):
-        return energy_scale_vector(self.net.n, self.net.w_diag, self.scales.energy)
+        return self.scales.state_scale_vector(self.net)
 
     def _kind_scale_vec(self):
-        return kind_scale_vector(self.net.n, self.scales.viq, self.scales.kind_masks, self.scales.signal)
+        return self.scales.kind_scale_vector(self.net)
 
-    def _update_scales(self, z):
-        return update_scales(self.net.n, self.scales, self.net.w_diag, self.net.L_min, self.net.C_max, z)
-
-    def _start_config(self, z, key, Jz, exact):
-        return consistent_start(self.net.n, self.net.nsw, self.net.nd, self.net.d_el, self.run_state,
-            self.instrument.stats, self._alg, self._try_alg, self._resolve, self._violations,
-            self._project, self._jump_allow, self._jump_threshold_loss, self._update_scales, z, key, Jz, exact)
-
-    def _jump_threshold_loss(self, key, x_before, x_after):
-        return threshold_jump_loss(self.compiled.network, self.compiled.circuit.elements, key, x_before, x_after)
-
-    def _run(self, *args, **kw):
-        return run_with_increment(self.run_state, self._run_core, *args, **kw)
+    def _run(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None,
+             pending0=None, suppress0=None, nsec=1, border_log=None):
+        """one run (integrate.run_core); an unrecorded one on the chosen backend"""
+        self._check()
+        self._check_gates()
+        if rec is None and self._use_cpp():
+            return self._get_cpp().run_raw(
+                self, x0, t0, t1, key0=key0, jac=jac, gv0=gv0,
+                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
+        return run_core(self._context(), x0, t0, t1, key0, jac, self._bind_recorder(rec), gv0, section, pending0,
+                        suppress0, nsec, border_log)
 
     def _ev_elname(self, kind, el):
-        return event_element_name(self.net.d_el, self.net.cq_el, self.trigger_registry.items, kind, el, self.net.seg)
-
-    def _anchor(self, a, z, Jz):
-        return anchor_modes(self.net, a, z, Jz)
+        return event_element_name(self.net, self.trigger_registry.items, kind, el)
 
     def _x_from(self, x0):
         if isinstance(x0, dict) and self.net.gen_list:
@@ -663,8 +549,10 @@ class Simulator:
     def gate_edges(self, t0, t1):
         """Scheduled gate changes strictly inside (t0, t1), grouped by time and in time order:
         [(t, [(gate index, value), ...]), ...], including the group that restores the period-start gates at each
-        k T (= _edge_list; every group is a new list)."""
-        return [(t, list(changes)) for t, changes in self._edge_list(t0, t1)]
+        k T (every group is a new list)."""
+        timing = self.timing
+        edges = interior_edges(timing.period, timing.initial, timing.edges, t0, t1, timing.clocks)
+        return [(t, list(changes)) for t, changes in edges]
 
     def gate_edges_at(self, t):
         """Scheduled gate changes at time t (mod T, within 1e-12 T): [(gate index, value), ...]; at a period
@@ -705,46 +593,17 @@ class Simulator:
                          pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
 
     def consistent_key(self, z, key, forced=()):
-        """Consistent configuration key at the augmented state z = [x; u], starting from `key` (= _resolve): the
+        """Consistent configuration key at the augmented state z = [x; u], starting from `key`: the
         engine's right-limit resolution after an event (the instantaneous complementarity solver of lcp.py,
         lexicographic in the derivatives, least-index criss-cross; CQ segments; `forced` is not used). Builds and
         caches the configurations it visits; raises PWLError when no consistent configuration exists
         (NonUniqueConfigError where an active network leaves it undecided)."""
-        return self._resolve(z, key, forced)
+        return self._context().resolve(z, key)
 
     def event_label(self, kind, element):
         """(event kind name, element name) of a guard id (kind, element, sign) of a configuration's ev_id - the
         label Result.events[...]['triggered'] records (= (_EV_NAMES[kind], _ev_elname(kind, element)))."""
         return EVENT_NAMES[kind], self._ev_elname(kind, element)
-
-    def _interval(self, a, d, t_a, z_a, t_b, Jz, rec, carry, suppress=None, base=None, same_piece=False):
-        rec = self._bind_recorder(rec)
-        ops = IntervalOperations(self._Lb, self._chunk_limit, self._cons_bands,
-                    self._violations, self._dtrack, self._ev_cap, self._hump, self._bisect)
-        return propagate_interval(self.net.n, self.options, self.scales,
-            self.instrument.stats, ops, a, d, t_a, z_a, t_b, Jz, rec, carry, suppress, base, same_piece)
-
-    def _run_core(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None,
-                  pending0=None, suppress0=None, nsec=1):
-        self._check()
-        self._check_gates()
-        if rec is None and self._use_cpp():
-            out = self._get_cpp().run_raw(
-                self, x0, t0, t1, key0=key0, jac=jac, gv0=gv0,
-                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
-            self.run_state.increments = out['dx']
-            self.run_state.jacobian_bad = out['jac_bad']
-            self.run_state.jacobian_nonsmooth = out['jac_nonsmooth']
-            return out
-        rec = self._bind_recorder(rec)
-        ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
-                    self._key_from, self._u, self._start_config, self._update_scales,
-                    self._interval, self._project, self._arrival_check, self._resolve,
-                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec, self._coarse_grid,
-                    self.net.sw_gate)
-        return run_core(self.compiled.network.propagation_inputs(), self.timing, self.trigger_registry.items, self.options,
-            self.scales, self.run_state, self.instrument.stats, ops, x0, t0, t1,
-            key0, jac, rec, gv0, section, pending0, suppress0, nsec)
 
     def _start_gates(self, x0, gv0, t0):
         """the gv0 of a periodic solve at t0 from x0 for a network with a discrete layer (integrate.start_gates):
@@ -753,13 +612,7 @@ class Simulator:
         x0.  Without a discrete layer gv0 is returned as it is (None: the schedule at t0+)"""
         if self.timing.discrete is None:
             return gv0
-        ops = RunOperations(self._alg, self._dyn, self._gates_at, self._edge_list, self._initial_key,
-                    self._key_from, self._u, self._start_config, self._update_scales,
-                    self._interval, self._project, self._arrival_check, self._resolve,
-                    self._ev_elname, self._edges_at, self._anchor, self._state_scale_vec)
-        layout = self.compiled.network.propagation_inputs()
-        return start_gates(ops, self.timing, self.trigger_registry.items, self._x_from(x0), float(t0),
-                           None if gv0 is None else self._gv_vec(gv0), layout[0], layout[3], layout[8])
+        return start_gates(self._context(), self._x_from(x0), float(t0), None if gv0 is None else self._gv_vec(gv0))
 
     @property
     def state_names(self):
@@ -1202,8 +1055,7 @@ class Simulator:
                 )
             else:
                 shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
-                                      max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec,
-                                      self.run_state)
+                                      max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec)
                 discrete = DiscreteOrbit(self._gv_vec, self._pend_list, self._pend_public,
                         self._supp_ids, self._struct_desc, self._structure_error)
                 outcomes = OrbitOutput(self._sample_times, self._warn_stiff, self.configuration_count)

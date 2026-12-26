@@ -1,8 +1,11 @@
 """The engine internals that tests read, in one place: a change inside the engine is followed here and not in the
 tests.  What the public API gives (configuration(), piece_configuration(), replay(), source_vector(),
 consistent_key(), ...) is taken from the public API."""
+import contextlib
+
 import numpy as np
 
+from pwlsim import integrate
 from pwlsim.integrate import state_classes
 
 
@@ -25,7 +28,7 @@ def set_state_scales(sim, z):
     scales.kind_masks = state_classes(net.x_kind, scales.generator_class)
     scales.voltage_sources = np.array([net.el_kind.get(name) == 'V' for name in net.u_names])
     scales.current_sources = np.array([net.el_kind.get(name) == 'I' for name in net.u_names])
-    sim._update_scales(z)
+    scales.update(net, z)
 
 
 # ---------------------------------------------------------------- one configuration (Python backend)
@@ -41,7 +44,7 @@ def manifold(sim, key):
 
 def constraint_bands(sim, key, z):
     """(current bands, voltage bands) of the diodes of a configuration at the augmented state z"""
-    return sim._cons_bands(sim._alg(key), z)
+    return sim._context().bands(sim._alg(key), z)
 
 
 def diode_rows(sim, key):
@@ -50,7 +53,7 @@ def diode_rows(sim, key):
 
 def violations(sim, key, z):
     """the diodes of configuration `key` whose state is inconsistent at z"""
-    return sim._violations(sim._alg(key), z, key)
+    return sim._context().violations(sim._alg(key), z, key)
 
 
 # ---------------------------------------------------------------- arithmetic chosen per configuration (Python backend)
@@ -96,7 +99,7 @@ def python_cache(sim):
 
 def guard_knees(sim):
     """per-guard knee values the event tolerances are taken from"""
-    return sim._ev_cap
+    return sim._context().knees
 
 
 def power_table(configuration, steps):
@@ -112,6 +115,29 @@ def record_configurations(result):
 def fourier_solve(result, matrices, rhs, row):
     """the solves of one piece's Fourier integrals: (x, w) with matrices x = rhs and matrices^T w = row"""
     return result._fourier_solve(matrices, rhs, row)
+
+
+# ---------------------------------------------------------------- the run (Python backend)
+@contextlib.contextmanager
+def watched(owner, name, watch):
+    """within the block watch(*arguments, result) is called after every call of owner.name, a function of the module integrate
+    or a method of one of its classes"""
+    inner = getattr(owner, name)
+
+    def call(*arguments, **options):
+        result = inner(*arguments, **options)
+        watch(*arguments, *options.values(), result)
+        return result
+    setattr(owner, name, call)
+    try:
+        yield
+    finally:
+        setattr(owner, name, inner)
+
+
+def watched_grids(watch):
+    """within the block watch(a, d, z, span, (s, coarse)) is called for the grid of every interval"""
+    return watched(integrate.RunContext, 'coarse_grid', lambda context, *rest: watch(*rest))
 
 
 # ---------------------------------------------------------------- switches without a public name

@@ -176,6 +176,8 @@ class Instrumentation:
             self.clock = clock
         self.stats = dict(n_alg=0, n_dyn=0, t_alg=0.0, t_dyn=0.0, n_events=0, n_runs=0,
                           t_simulated=0.0, start_jumps=0, drift_max=0.0, near_ideal=0)
+        self.busy = False               # inside a public call
+        self.density_abort = None       # the event density refusal that ends this call, whatever catches it on the way
         self.backend_counts = {}   # backend decisions: 'cpp' / 'python:<reason>' -> count (Simulator.backend_stats)
 
     def now(self):
@@ -187,29 +189,34 @@ class Instrumentation:
     def cache_statistics(self, cache):
         return cache.statistics()
 
-    def run_public(self, state, trim, method, instance, args, kw):
-        if state.busy:
+    def refuse(self, err):
+        """an event density refusal of a run ends the public call it is part of"""
+        if self.busy:
+            self.density_abort = err
+
+    def run_public(self, trim, method, instance, args, kw):
+        if self.busy:
             return method(instance, *args, **kw)
         trim()
-        state.busy = True
-        state.density_abort = None
+        self.busy = True
+        self.density_abort = None
         try:
             return method(instance, *args, **kw)
         except Exception as err:
-            abort = state.density_abort
+            abort = self.density_abort
             if abort is not None and abort is not err:
                 raise abort from err
             raise
         finally:
-            state.busy = False
-            state.density_abort = None
+            self.busy = False
+            self.density_abort = None
 
 
 def guarded(method):
     """Hold cache generations and sticky density diagnostics across nested public calls."""
     @functools.wraps(method)
     def run(instance, *args, **kw):
-        return instance.instrument.run_public(instance.run_state, instance.prepare_public_call, method, instance, args, kw)
+        return instance.instrument.run_public(instance.prepare_public_call, method, instance, args, kw)
     return run
 
 

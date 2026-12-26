@@ -4,7 +4,6 @@ import numpy as np
 from .constants import (EV_DOFF, EV_IRR, EV_TRIG, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
     PAIR_UNIT, NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
     RESOLUTION_RELATIVE_TOLERANCE)
-from .errors import SingularConfigError
 from .lcp import violated_pairs
 from .precise import PairRows, pair_minus, pair_powers
 
@@ -495,13 +494,6 @@ def constraint_violations(rows, nsw, nd, charge_states, viq, time_tolerance, z, 
     """indices of the pairs (diodes) whose mode in configuration `key` is inconsistent with z: the lexicographic verdict
     of the instantaneous solver (lcp.pair_verdicts, resolution 'instant')."""
     return violated_pairs(rows, nsw, nd, charge_states, viq, time_tolerance, z, key)
-
-
-def try_configuration(lookup, k):
-    try:
-        return lookup(k)
-    except SingularConfigError:
-        return None
 
 
 def bisect_event(n, event_cap, bisect_rtol, scale_vector,

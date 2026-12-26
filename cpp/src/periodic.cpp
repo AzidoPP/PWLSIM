@@ -150,8 +150,8 @@ struct BorderCandidate {
 
 // grad t of a state event entry of the border log (that of its first crossed row that defines a time), none for any other
 // entry (python: periodic.event_time_gradient)
-std::optional<std::vector<double>> event_time_gradient(const RunState::BorderEntry* ev) {
-    if (!ev || ev->kind != 1) return std::nullopt;
+std::optional<std::vector<double>> event_time_gradient(const BorderEntry* ev) {
+    if (!ev || ev->kind != BorderEntry::Event) return std::nullopt;
     const std::vector<double> f = flow_rate(*ev->a, ev->z.data());
     for (int32_t r : ev->rows)
         if (auto g = crossing_time_gradient(ev->a->Cev.row(r), f, ev->Jz)) return g;
@@ -159,7 +159,7 @@ std::optional<std::vector<double>> event_time_gradient(const RunState::BorderEnt
 }
 
 std::vector<BorderCandidate> border_candidates(
-        const std::vector<RunState::BorderEntry>& log, int32_t n, const std::vector<double>& sc, double rho,
+        const std::vector<BorderEntry>& log, int32_t n, const std::vector<double>& sc, double rho,
         double t_end) {
     timers::Scoped tm_(timers::SS_BORDER_CANDS);
     std::vector<BorderCandidate> out;
@@ -201,8 +201,8 @@ std::vector<BorderCandidate> border_candidates(
         return y;
     };
     std::vector<double> instants;
-    for (const auto& e : log) if (e.kind == 3) instants.push_back(e.t);
-    if (!log.empty() && log[0].kind == 0) instants.push_back(log[0].t);
+    for (const auto& e : log) if (e.kind == BorderEntry::Instant) instants.push_back(e.t);
+    if (!log.empty() && log[0].kind == BorderEntry::Interval) instants.push_back(log[0].t);
     instants.push_back(t_end);
     struct EventTime {
         double t;
@@ -212,9 +212,9 @@ std::vector<BorderCandidate> border_candidates(
     std::vector<EventTime> times;
     for (size_t k = 0; k < log.size(); ++k) {
         const auto& e = log[k];
-        if (e.kind == 2) {
+        if (e.kind == BorderEntry::Contact) {
             for (int32_t r_ : e.rows) add(0.0, row_times(e.a->Cev.row(r_), e.Jz));
-        } else if (e.kind == 1) {
+        } else if (e.kind == BorderEntry::Event) {
             const std::vector<double> f = flow_rate(*e.a, e.z.data());
             double speed = 0.0;
             for (int32_t i = 0; i < n; ++i)
@@ -229,11 +229,11 @@ std::vector<BorderCandidate> border_candidates(
                     add_time(0.0, d, speed);
                 }
             if (!grads.empty()) times.push_back({e.t, grads[0], speed});
-        } else if (e.kind == 0) {
+        } else if (e.kind == BorderEntry::Interval) {
             double tb = t_end;
-            const RunState::BorderEntry* nxt_ent = nullptr;
+            const BorderEntry* nxt_ent = nullptr;
             for (size_t q = k + 1; q < log.size(); ++q) {
-                if (log[q].kind == 2) continue;
+                if (log[q].kind == BorderEntry::Contact) continue;
                 tb = log[q].t;
                 nxt_ent = &log[q];
                 break;
@@ -243,15 +243,15 @@ std::vector<BorderCandidate> border_candidates(
             if (!(tau > 0.0) || a.Cev.rows == 0) continue;
             // the interval opens at the run start, a scheduled instant or a state event; at a state event the crossed
             // guards and their partners sit on zero by construction (python border_candidates)
-            const RunState::BorderEntry* prev_ent = nullptr;
+            const BorderEntry* prev_ent = nullptr;
             for (size_t q = k; q-- > 0;) {
-                if (log[q].kind == 2) continue;
+                if (log[q].kind == BorderEntry::Contact) continue;
                 prev_ent = &log[q];
                 break;
             }
-            const bool start_after_instant = !prev_ent || ((prev_ent->kind == 3 || prev_ent->kind == 1) && prev_ent->t == e.t);
+            const bool start_after_instant = !prev_ent || ((prev_ent->kind == BorderEntry::Instant || prev_ent->kind == BorderEntry::Event) && prev_ent->t == e.t);
             std::vector<const double*> crossed_rows;
-            if (prev_ent && prev_ent->kind == 1) {
+            if (prev_ent && prev_ent->kind == BorderEntry::Event) {
                 for (int32_t r_ : prev_ent->rows) {
                     const EventId& fid_ = prev_ent->a->ev_id[static_cast<size_t>(r_)];
                     for (size_t q = 0; q < a.ev_id.size(); ++q)
@@ -511,7 +511,7 @@ std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::p
 // (c f_a) grad t_e at a state event) moves the guard over the probe radius by less than its margin or its zero band (the
 // run's resolution at the opening: the relative band of its terms plus the floor of its event tolerance); returns the
 // number left out
-int32_t screen_border_candidates(const std::vector<RunState::BorderEntry>& log, std::vector<BorderCandidate>& cands,
+int32_t screen_border_candidates(const std::vector<BorderEntry>& log, std::vector<BorderCandidate>& cands,
                                  int32_t n, const std::vector<double>& sc, double rho) {
     auto bytes = [](const std::vector<double>& v) {                   // exact key of a scaled gradient
         return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(double));
@@ -519,16 +519,16 @@ int32_t screen_border_candidates(const std::vector<RunState::BorderEntry>& log, 
     std::map<std::string, std::pair<double, double>> total;           // scaled c Jz_a -> (reach, zero band)
     for (size_t k = 0; k < log.size(); ++k) {
         const auto& e = log[k];
-        if (e.kind != 0) continue;
-        const RunState::BorderEntry* prev = nullptr;
+        if (e.kind != BorderEntry::Interval) continue;
+        const BorderEntry* prev = nullptr;
         for (size_t q = k; q-- > 0;) {
-            if (log[q].kind == 2) continue;
+            if (log[q].kind == BorderEntry::Contact) continue;
             prev = &log[q];
             break;
         }
         // opened at a fixed time (the run start, a scheduled instant): no event-time term
-        const bool fixed_time = !prev || (prev->kind == 3 && prev->t == e.t);
-        if (!fixed_time && (prev->kind != 1 || prev->t != e.t)) continue;
+        const bool fixed_time = !prev || (prev->kind == BorderEntry::Instant && prev->t == e.t);
+        if (!fixed_time && (prev->kind != BorderEntry::Event || prev->t != e.t)) continue;
         std::vector<double> tg;
         if (!fixed_time) {
             const auto timing = event_time_gradient(prev);
@@ -1206,7 +1206,7 @@ struct DrivenEval {
     bool has_floquet = false;               // classify_orbit of this evaluation (once)
     FloquetSummary floquet;
     // the border log of the evaluated run (python oo['border_log']; the last evaluation keeps it)
-    std::shared_ptr<std::vector<RunState::BorderEntry>> blog;
+    std::shared_ptr<std::vector<BorderEntry>> blog;
 };
 
 // the signature of one map for the border test (python: pattern, key, gates and pending actions at its end)
@@ -1221,14 +1221,12 @@ struct BorderSig {
 };
 
 struct DrivenCtx {
+    const RunContext& run;
     const CompiledNet& net;
     ConfigurationCache& cache;
     const std::vector<TriggerDef>& triggers;
     const GateTiming& timing;
-    const RunOptions& run_opts;
-    const double* u_vec;
     StateScales& scales;
-    RunState& run_state;
     IntegrateStats& stats;
     const SymmetrySpec* sym = nullptr;
     const PeriodicOptions& popts;
@@ -1436,7 +1434,8 @@ struct DrivenCtx {
                  RunOutput& oo, std::vector<double>& Xs, std::vector<double>& Fx,
                  bool& has_Ft, std::vector<double>& Ft, std::vector<double>& Xe,
                  ConfigKey& kn, std::vector<int32_t>& gn, std::vector<PendingAction>& pe,
-                 std::vector<std::pair<int32_t, int32_t>>& psn, std::vector<EventId>& spn) {
+                 std::vector<std::pair<int32_t, int32_t>>& psn, std::vector<EventId>& spn,
+                 std::vector<BorderEntry>* border_log = nullptr) {
         std::vector<PendingAction> p0;
         p0.reserve(pss.size());
         for (size_t k = 0; k < pss.size(); ++k) {
@@ -1447,12 +1446,9 @@ struct DrivenCtx {
             p0.push_back(std::move(pa));
         }
         auto sp_sorted = canon_suppressed(sp);
-        oo = run_core(net, cache, triggers, timing, run_opts, u_vec,
-                      scales, run_state, stats,
-                      XX.data(), s, s + Tm, kk_or_null, jac_, nullptr,
-                      gg.empty() ? nullptr : gg.data(), -1,
-                      p0.empty() ? nullptr : &p0,
-                      sp_sorted.empty() ? nullptr : &sp_sorted);
+        oo = run_core(run, {.x0 = XX.data(), .t0 = s, .t1 = s + Tm, .key0 = kk_or_null, .jac = jac_,
+                            .gv0 = gg.empty() ? nullptr : gg.data(), .pending0 = &p0, .suppress0 = &sp_sorted,
+                            .border_log = border_log});
         std::tie(kn, gn, pe, psn, spn) = advance(oo);
 
         Fx.resize(n);
@@ -1519,12 +1515,8 @@ struct DrivenCtx {
         }
         double span = Tm;
         auto sp_sorted = canon_suppressed(sp);
-        auto oo = run_core(net, cache, triggers, timing, run_opts, u_vec,
-                           scales, run_state, stats,
-                           XX.data(), s0, s0 + 2.0 * span, has_k ? &kk : nullptr, false, nullptr,
-                           gg.empty() ? nullptr : gg.data(), -1,
-                           p0.empty() ? nullptr : &p0,
-                           sp_sorted.empty() ? nullptr : &sp_sorted);
+        auto oo = run_core(run, {.x0 = XX.data(), .t0 = s0, .t1 = s0 + 2.0 * span, .key0 = has_k ? &kk : nullptr,
+                                 .gv0 = gg.empty() ? nullptr : gg.data(), .pending0 = &p0, .suppress0 = &sp_sorted});
         std::vector<std::pair<double, double>> busy;
         for (const auto& [tf, tdue] : oo.delayed) {
             if (tdue - tf >= span) return false;
@@ -1590,12 +1582,8 @@ struct DrivenCtx {
         if (rel == 0.0) return false;
 
         double s_new = s0 + rel;
-        auto o2 = run_core(net, cache, triggers, timing, run_opts, u_vec,
-                           scales, run_state, stats,
-                           XX.data(), s0, s_new, has_k ? &kk : nullptr, false, nullptr,
-                           gg.empty() ? nullptr : gg.data(), -1,
-                           p0.empty() ? nullptr : &p0,
-                           sp_sorted.empty() ? nullptr : &sp_sorted);
+        auto o2 = run_core(run, {.x0 = XX.data(), .t0 = s0, .t1 = s_new, .key0 = has_k ? &kk : nullptr,
+                                 .gv0 = gg.empty() ? nullptr : gg.data(), .pending0 = &p0, .suppress0 = &sp_sorted});
         std::vector<int32_t> gvn = o2.gv;
         for (const auto& [gi, val] : timing.edges_at(s_new)) {
             if (gi >= 0 && gi < static_cast<int32_t>(gvn.size())) gvn[gi] = val;
@@ -1637,19 +1625,10 @@ struct DrivenCtx {
             std::vector<std::pair<int32_t, int32_t>> psn;
             std::vector<EventId> spn;
             // python evaluate_driven_return: with exact sensitivities the evaluated run records its border log
-            std::shared_ptr<std::vector<RunState::BorderEntry>> log;
-            if (use_exact) {
-                log = std::make_shared<std::vector<RunState::BorderEntry>>();
-                run_state.border_log = log.get();
-            }
-            try {
-                run_map(XX, has_k ? &kk : nullptr, gg, pss, use_exact, sp,
-                        oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn);
-            } catch (...) {
-                run_state.border_log = nullptr;
-                throw;
-            }
-            run_state.border_log = nullptr;
+            std::shared_ptr<std::vector<BorderEntry>> log;
+            if (use_exact) log = std::make_shared<std::vector<BorderEntry>>();
+            run_map(XX, has_k ? &kk : nullptr, gg, pss, use_exact, sp,
+                    oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn, log.get());
             sp = canon_suppressed(oo.suppress_start);
             if (!has_k && !triggers.empty() && !timing.edges_at(s).empty()) {
                 // a start without the configuration before the edges at the origin: the end of the run gives it, the state
@@ -1661,7 +1640,7 @@ struct DrivenCtx {
             if (has_Ft) {
                 if (log && !log->empty()) {
                     // one evaluation at a time keeps its log
-                    if (auto last = logged_.lock()) std::vector<RunState::BorderEntry>().swap(*last);
+                    if (auto last = logged_.lock()) std::vector<BorderEntry>().swap(*last);
                     logged_ = log;
                     ev.blog = std::move(log);
                 }
@@ -2040,7 +2019,7 @@ struct DrivenCtx {
         const Matrix* held = (oo.hold && oo.hold->C.rows > 0) ? &oo.hold->C : nullptr;
         // python stability: the borders near the orbit from its own record: the evaluated run's border log, else one
         // run with it
-        std::vector<RunState::BorderEntry> blog;
+        std::vector<BorderEntry> blog;
         bool have_log = false;
         if (oo.blog && !oo.blog->empty()) {
             blog.swap(*oo.blog);
@@ -2049,7 +2028,6 @@ struct DrivenCtx {
         } else {
             timers::Scoped tm_b(timers::SS_BORDER_LOG);
             const std::vector<double> saved = scales.maximum;
-            run_state.border_log = &blog;
             try {
                 RunOutput op;
                 std::vector<double> Xs, Fx, Ft, Xe;
@@ -2060,21 +2038,19 @@ struct DrivenCtx {
                 std::vector<std::pair<int32_t, int32_t>> psn;
                 std::vector<EventId> spn;
                 run_map(oo.X_start, given_key(oo.oo), oo.gv0, oo.pss, true, oo.sp0, op, Xs, Fx, has_Ft, Ft, Xe, kn, gn,
-                        pe, psn, spn);
+                        pe, psn, spn, &blog);
                 have_log = true;
             } catch (const PwlException& err) {
-                run_state.border_log = nullptr;
                 scales.maximum = saved;
                 if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
             }
-            run_state.border_log = nullptr;
             scales.maximum = saved;
         }
         std::vector<BorderCandidate> cands;
         bool use_cands = false;
         if (have_log && !blog.empty()) {
             double t_end = -INF;
-            for (const auto& e : blog) if (e.kind == 3) t_end = std::max(t_end, e.t);
+            for (const auto& e : blog) if (e.kind == BorderEntry::Instant) t_end = std::max(t_end, e.t);
             if (t_end > -INF) {
                 cands = border_candidates_at_start(rest_guards, n, oo.sc, generators);
                 std::vector<BorderCandidate> rec = border_candidates(blog, n, oo.sc, BORDER_PROBE_TOLERANCES * popts.tol,
@@ -2097,7 +2073,7 @@ struct DrivenCtx {
 
     // ---- the orbit search (python periodic: driven_newton_trial, polish_step, local_newton, escape_start,
     // evolve_orbit)
-    std::weak_ptr<std::vector<RunState::BorderEntry>> logged_;   // the evaluation log kept (evaluate)
+    std::weak_ptr<std::vector<BorderEntry>> logged_;   // the evaluation log kept (evaluate)
     int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
     int64_t cnt_classify_runs = 0, cnt_border_candidates = 0, cnt_border_screened = 0;
     std::vector<std::vector<double>> search_grazing_orbits{};
@@ -3237,34 +3213,30 @@ void check_half_schedule(const GateTiming& timing, const std::vector<std::string
 }
 
 double check_half_trajectory(
-    const CompiledNet& net, ConfigurationCache& cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    const SymmetrySpec& sym, IntegrateStats& stats,
+    const RunContext& of, const SymmetrySpec& sym,
     std::string& worst_desc_out, const double* x_or_null, int32_t nper) {
+    const CompiledNet& net = of.net;
     const int32_t n = net.n;
     if (n == 0) return 0.0;
-    const double T = timing.period;
+    const double T = of.timing.period;
     const auto& bl = BlasLapack::instance();
-    StateScales scales;
-    RunState rstate;
+    StateScales scales;                       // of these runs alone
+    PublicCall call;
+    const RunContext run{net, of.cache, of.triggers, of.timing, of.opts, of.u, scales, of.stats, call};
 
     std::vector<double> x = x_or_null
                                 ? std::vector<double>(x_or_null, x_or_null + n)
                                 : net.x0_default;
     if (!x_or_null) {
         for (int32_t i = 0; i < nper; ++i) {
-            auto oo = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, stats,
-                               x.data(), 0.0, T);
+            auto oo = run_core(run, {.x0 = x.data(), .t0 = 0.0, .t1 = T});
             x = std::move(oo.x);
         }
     }
-    auto o1 = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, stats,
-                       x.data(), 0.0, 0.5 * T);
+    auto o1 = run_core(run, {.x0 = x.data(), .t0 = 0.0, .t1 = 0.5 * T});
     std::vector<double> Sx(n);
     bl.gemv(false, n, n, 1.0, sym.S.ptr(), x.data(), 0.0, Sx.data());
-    auto o2 = run_core(net, cache, triggers, timing, run_opts, u_vec, scales, rstate, stats,
-                       Sx.data(), 0.5 * T, T);
+    auto o2 = run_core(run, {.x0 = Sx.data(), .t0 = 0.5 * T, .t1 = T});
     std::vector<double> Sx1(n);
     bl.gemv(false, n, n, 1.0, sym.S.ptr(), o1.x.data(), 0.0, Sx1.data());
 
@@ -3297,12 +3269,14 @@ double check_half_trajectory(
 // solve_driven_orbit
 // ============================================================================
 PeriodicOutput solve_driven_orbit(
-    const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state,
-    IntegrateStats& stats, const SymmetrySpec* sym_or_null,
-    const PeriodicOptions& popts) {
+    const RunContext& run, const SymmetrySpec* sym_or_null, const PeriodicOptions& popts) {
+    const CompiledNet& net = run.net;
+    const std::shared_ptr<ConfigurationCache>& cache = run.cache;
+    const std::vector<TriggerDef>& triggers = run.triggers;
+    const GateTiming& timing = run.timing;
+    const RunOptions& run_opts = run.opts;
+    StateScales& scales = run.scales;
+    IntegrateStats& stats = run.stats;
     if (popts.nper < 1) {
         throw PwlException(PWL_ERR_INPUT, "steady_state: nper must be a positive integer");
     }
@@ -3327,7 +3301,7 @@ PeriodicOutput solve_driven_orbit(
     const double t_start = now_s();
     const int64_t sj0 = stats.start_jumps;
 
-    DrivenCtx ctx{net, *cache, triggers, timing, run_opts, u_vec, scales, run_state, stats, sym, popts};
+    DrivenCtx ctx{run, net, *cache, triggers, timing, scales, stats, sym, popts};
     ctx.n = n;
     ctx.T = T;
     ctx.Tp = Tp;
@@ -3933,8 +3907,7 @@ PeriodicOutput solve_driven_orbit(
         fb_opts.gv0 = o.gv0;
         fb_opts.origin_mode = (ctx.s == 0.0) ? 0 : (ctx.auto_origin ? 2 : 1);
         fb_opts.origin_s = ctx.s;
-        fb_out = solve_driven_orbit(net, cache, triggers, timing, run_opts, u_vec,
-                                    scales, run_state, stats, nullptr, fb_opts);
+        fb_out = solve_driven_orbit(run, nullptr, fb_opts);
         fb_out.info.warnings.push_back({"UserWarning", "steady state: " + msg + " -- solved over the full period"});
         fb_out.info.has_sym_fallback = true;
         fb_out.info.sym_fb_error = es;
@@ -3946,10 +3919,8 @@ PeriodicOutput solve_driven_orbit(
     };
 
     if (sym && sym->active && (!popts.record || ctx.s != 0.0)) {
-        auto of_ = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                            scales, run_state, stats,
-                            x_org.data(), ctx.s, ctx.s + T, &o.key_next, false, nullptr,
-                            o.gv0.empty() ? nullptr : o.gv0.data());
+        auto of_ = run_core(run, {.x0 = x_org.data(), .t0 = ctx.s, .t1 = ctx.s + T, .key0 = &o.key_next,
+                                  .gv0 = o.gv0.empty() ? nullptr : o.gv0.data()});
         bool fb = false;
         PeriodicOutput fb_out;
         if (sym_reject(sym_verdict(of_.dx), fb, fb_out)) return fb_out;
@@ -3973,12 +3944,8 @@ PeriodicOutput solve_driven_orbit(
         std::vector<PendingAction> p0_abs = p0;
         for (auto& pa : p0_abs) pa.t += s0;
         auto spr_s = canon_suppressed(spr);
-        auto o2 = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                           scales, run_state, stats,
-                           x.data(), s0, Tp, &kr, false, nullptr,
-                           gr.empty() ? nullptr : gr.data(), -1,
-                           p0_abs.empty() ? nullptr : &p0_abs,
-                           spr_s.empty() ? nullptr : &spr_s);
+        auto o2 = run_core(run, {.x0 = x.data(), .t0 = s0, .t1 = Tp, .key0 = &kr,
+                                 .gv0 = gr.empty() ? nullptr : gr.data(), .pending0 = &p0_abs, .suppress0 = &spr_s});
         x = std::move(o2.x);
         kr = std::move(o2.key);
         gr = std::move(o2.gv);
@@ -4006,12 +3973,8 @@ PeriodicOutput solve_driven_orbit(
     Recorder rec(cache->net(), cache, triggers, std::move(ts));
     auto spr_s = canon_suppressed(spr);
     timers::Scoped tm_rec(timers::SS_RECORD_RUN);
-    auto ofin = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                         scales, run_state, stats,
-                         x.data(), 0.0, Tp, &kr, false, &rec,
-                         gr.empty() ? nullptr : gr.data(), -1,
-                         p0.empty() ? nullptr : &p0,
-                         spr_s.empty() ? nullptr : &spr_s);
+    auto ofin = run_core(run, {.x0 = x.data(), .t0 = 0.0, .t1 = Tp, .key0 = &kr, .rec = &rec,
+                               .gv0 = gr.empty() ? nullptr : gr.data(), .pending0 = &p0, .suppress0 = &spr_s});
     rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
 
     info.cpu_record_s = now_s() - t1;
@@ -4047,12 +4010,14 @@ PeriodicOutput solve_driven_orbit(
 namespace {
 
 PeriodicOutput solve_section_core(
-    const CompiledNet& net, const std::shared_ptr<ConfigurationCache>& cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state,
-    IntegrateStats& stats, int32_t section_idx, const std::string& section_name,
-    const PeriodicOptions& popts) {
+    const RunContext& run, int32_t section_idx, const std::string& section_name, const PeriodicOptions& popts) {
+    const CompiledNet& net = run.net;
+    const std::shared_ptr<ConfigurationCache>& cache = run.cache;
+    const std::vector<TriggerDef>& triggers = run.triggers;
+    const GateTiming& timing = run.timing;
+    const RunOptions& run_opts = run.opts;
+    StateScales& scales = run.scales;
+    IntegrateStats& stats = run.stats;
     if (popts.nper < 1) {
         throw PwlException(PWL_ERR_INPUT, "steady_state_autonomous: nper must be a positive integer");
     }
@@ -4086,13 +4051,9 @@ PeriodicOutput solve_section_core(
             p0.push_back({XX[n + k], ps_[k].first, ps_[k].second, false, {}});
         }
         auto sp_s = canon_suppressed(sp_in);
-        oo = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                      scales, run_state, stats,
-                      XX.data(), 0.0, t_max, hk ? &kk : nullptr, jac_, nullptr,
-                      gg.empty() ? nullptr : gg.data(), section_idx,
-                      p0.empty() ? nullptr : &p0,
-                      sp_s.empty() ? nullptr : &sp_s,
-                      popts.nper);
+        oo = run_core(run, {.x0 = XX.data(), .t0 = 0.0, .t1 = t_max, .key0 = hk ? &kk : nullptr, .jac = jac_,
+                            .gv0 = gg.empty() ? nullptr : gg.data(), .section = section_idx, .pending0 = &p0,
+                            .suppress0 = &sp_s, .nsec = popts.nper});
         if (!oo.has_sec_hit) {
             throw PwlException(PWL_ERR_PWL, "section trigger '" + section_name +
                                             "' did not fire within t_max = " + fmt_g(t_max, 6) + " s");
@@ -4724,13 +4685,9 @@ PeriodicOutput solve_section_core(
     Recorder rec(cache->net(), cache, triggers, std::move(ts));
     std::vector<PendingAction> p0 = info.pending;
     auto sp0_s = canon_suppressed(o.sp0);
-    auto ofin = run_core(net, *cache, triggers, timing, run_opts, u_vec,
-                         scales, run_state, stats,
-                         X.data(), 0.0, t_max, &o.key, false, &rec,
-                         o.gv0.empty() ? nullptr : o.gv0.data(), section_idx,
-                         p0.empty() ? nullptr : &p0,
-                         sp0_s.empty() ? nullptr : &sp0_s,
-                         popts.nper);
+    auto ofin = run_core(run, {.x0 = X.data(), .t0 = 0.0, .t1 = t_max, .key0 = &o.key, .rec = &rec,
+                               .gv0 = o.gv0.empty() ? nullptr : o.gv0.data(), .section = section_idx, .pending0 = &p0,
+                               .suppress0 = &sp0_s, .nsec = popts.nper});
     rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
     info.stiffness = ofin.stiffness;
     build_stiff_warning("autonomous steady state", info.stiffness, cache->options().precision, info.warnings);
@@ -4746,18 +4703,13 @@ PeriodicOutput solve_section_core(
 } // namespace
 
 PeriodicOutput solve_section_orbit(
-    const CompiledNet& net, std::shared_ptr<ConfigurationCache> cache,
-    const std::vector<TriggerDef>& triggers, const GateTiming& timing,
-    const RunOptions& run_opts, const double* u_vec,
-    StateScales& scales, RunState& run_state,
-    IntegrateStats& stats, int32_t section_idx, const std::string& section_name,
-    const PeriodicOptions& popts) {
+    const RunContext& run, int32_t section_idx, const std::string& section_name, const PeriodicOptions& popts) {
+    const std::vector<TriggerDef>& triggers = run.triggers;
     if (section_idx < 0 || section_idx >= static_cast<int32_t>(triggers.size())) {
         throw PwlException(PWL_ERR_INPUT, "unknown trigger '" + section_name + "'");
     }
     try {
-        return solve_section_core(net, cache, triggers, timing, run_opts, u_vec,
-                                  scales, run_state, stats, section_idx, section_name, popts);
+        return solve_section_core(run, section_idx, section_name, popts);
     } catch (const PwlException& err) {
         if (err.info.status == PWL_ERR_INPUT || err.info.status == PWL_ERR_EVENT_DENSITY ||
             err.info.status == PWL_ERR_SYMMETRY || !popts.has_x0 || popts.n_init == 0) {
@@ -4766,9 +4718,7 @@ PeriodicOutput solve_section_orbit(
         PeriodicOptions retry_opts = popts;
         retry_opts.n_init = 0;
         try {
-            PeriodicOutput out = solve_section_core(net, cache, triggers, timing, run_opts, u_vec,
-                                                    scales, run_state, stats,
-                                                    section_idx, section_name, retry_opts);
+            PeriodicOutput out = solve_section_core(run, section_idx, section_name, retry_opts);
             out.info.n_init_retry = std::string(status_type_name(err.info.status)) + ": " +
                                     err.info.message.substr(0, 240);
             return out;
