@@ -129,6 +129,9 @@ same circuit: an edit of the circuit reaches both, settings and caches are its o
 `res.info['stiffness']` is the relative error per base step (at least machine epsilon); a warning above `1e-6` (`'fast'`: above the event
 tolerance). Criteria: `reference.md`. `'required'` and `'full'` agree on both backends.
 
+A rectifier on a floating source or winding needs a ground path of at most about 1e7 Ohm: with a larger one its waveforms can be wrong
+without a message, or the run is refused (`STATUS.md`).
+
 The current of a small resistance is the difference of two voltages over it. Voltages in binary64 resolve it to about `2e-16 V / R` with
 `'required'` and `'fast'` (ngspice shows the same): 2e-6 A for 1e-9 Ohm at 10 V, nothing for 1 mOhm. Where a current of that size matters,
 read it from an element in series with a larger resistance, or use `'full'`.
