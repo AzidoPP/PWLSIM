@@ -255,9 +255,10 @@ def scan_stiff_guards(s):
                     precise_z=right, precise_contact=(trajectory, d, left), bracketed_guard=bracketed)
         return ev, tick + (full >> level)
 
-    def resolve(left, left_sample, tick):
-        """A tile of the Taylor level whose right end has crossed or whose interior maximum is not excluded: its
-        grid points are read with the event tolerances of the tile's left end (the band of the tile)."""
+    def resolve(left, left_sample, tick, limit):
+        """The first crossing up to the grid point `limit` of the tile of the Taylor level from `left`, its grid points
+        read with the event tolerances of the tile's left end (the band of the tile): (event, tick), None without one;
+        and the tile."""
         tile = _TaylorTile(trajectory, left, F, L)
         relevant = np.ones(len(armed), dtype=bool) if supp is None else (armed | ~supp)
         target = np.where(armed, 0.0, UNARMED_THRESHOLD_FACTOR * left_sample[2])
@@ -271,12 +272,12 @@ def scan_stiff_guards(s):
             return bool(crossing(observation[0], left_sample[2]).any())
 
         j = tile.first_crossing(np.flatnonzero(relevant), target, crossed_at)
-        if j is None:
-            return None
+        if j is None or j > limit:
+            return None, tile
         right, right_sample = samples[j]
         before = tile.state(j - 1) if j > 1 else left
         arm(sample(before))
-        return make_event(before, right, right_sample, tick + (j - 1) * (full >> L), L, left_sample[2])
+        return make_event(before, right, right_sample, tick + (j - 1) * (full >> L), L, left_sample[2]), tile
 
     def search(left, left_sample, right, right_sample, level, tick):
         crossed = crossing(right_sample[0], right_sample[2])
@@ -291,7 +292,7 @@ def scan_stiff_guards(s):
                 if found is not None:
                     return found
                 return search(mid, mid_sample, right, right_sample, child, tick + (full >> child))
-            found = resolve(left, left_sample, tick)
+            found, _ = resolve(left, left_sample, tick, full >> F)
             if found is not None:
                 return found
             if crossed.any():
@@ -384,35 +385,17 @@ def scan_stiff_guards(s):
         else:
             level = None
         if event is None and level is not None and level > F:
-            # the bits below the Taylor level: their sum is one point of the grid of a Taylor tile
+            # the bits below the Taylor level: their sum is one point of the grid of a Taylor tile, every point up to it
+            # searched like a crossing inside a tile
             fine = sum(1 << (L - l) for l in levels if l > F)
-            tile = _TaylorTile(trajectory, previous, F, L)
-            j = fine
-            # every point up to the remainder is searched like a crossing inside the tile
-            relevant = np.ones(len(armed), dtype=bool) if supp is None else (armed | ~supp)
-            target = np.where(armed, 0.0, UNARMED_THRESHOLD_FACTOR * start_sample[2])
-            samples = {}
-
-            def crossed_at(i):
-                if i not in samples:
-                    state = tile.state(i)
-                    samples[i] = state, sample(state)
-                return bool(crossing(samples[i][1][0], start_sample[2]).any())
-
-            hit = tile.first_crossing(np.flatnonzero(relevant), target, crossed_at)
-            if hit is not None and hit <= j:
-                right, right_sample = samples[hit]
-                before = tile.state(hit - 1) if hit > 1 else previous
-                arm(sample(before))
-                event, _ = make_event(before, right, right_sample, tick, L, start_sample[2])
-                tick += (hit - 1) * (full >> L)
-                tick += full >> L
+            found, tile = resolve(previous, start_sample, tick, fine)
+            if found is not None:
+                event, tick = found
                 break
-            right = tile.state(j) if j not in samples else samples[j][0]
-            right_sample = sample(right)
-            arm(right_sample)
-            previous, start_sample = right, right_sample
-            tick += j * (full >> L)
+            previous = tile.state(fine)
+            start_sample = sample(previous)
+            arm(start_sample)
+            tick += fine
         if event is not None:
             break
         if is_full:

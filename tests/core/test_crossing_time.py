@@ -4,6 +4,9 @@ event (events.timing_guards).
 An RC discharge x(t) = x0 exp(-t / tau) passes the level v at t = tau ln(x0 / v): d t / d x0 = tau / x0, the gradient of a
 delayed trigger action on both backends.  A guard whose rate on the flow is the rounding of its terms defines no time.
 
+The precise flow reads the last bits of an interval, below its Taylor level, as one point of a Taylor tile: a crossing
+before that point is found there, one behind it, inside the same tile, belongs to the run that goes on.
+
     python -B -m tests.core.test_crossing_time"""
 from types import SimpleNamespace
 
@@ -12,15 +15,22 @@ import numpy as np
 import pwlsim as P
 from pwlsim.constants import EV_DOFF, EV_IRR, EV_TRIG
 from pwlsim.events import crossing_time_gradient, timing_guards
+from tests.support import internals
 
 
-def test_delayed_action():
-    tau, x0, level = 1e-6, 5.0, 2.0
+def discharge(x0):
+    """x0 exp(-t / 1 us) at node a while the switch is open"""
     c = P.Circuit('discharge')
     c.C('C', 'a', '0', 1e-9, v0=x0)
     c.R('R', 'a', '0', 1e3)
     c.SW('S', 'a', 'b', 1.0, P.INF, gate='g')
     c.R('Rb', 'b', '0', 1e3)
+    return c
+
+
+def test_delayed_action():
+    tau, x0, level = 1e-6, 5.0, 2.0
+    c = discharge(x0)
     for backend in ('python', 'cpp'):
         sim = P.Simulator(c, 1e-5, {}, backend=backend)
         sim.add_trigger('low', 'v(a)', 'g', 1, direction=-1, const=-level, delay=5e-6)
@@ -29,6 +39,28 @@ def test_delayed_action():
         assert value == 1 and abs(due - 5e-6 - tau * np.log(x0 / level)) < 1e-9 * tau, (backend, due)
         assert abs(gradient[0] - tau / x0) < 1e-9 * tau / x0, (backend, gradient)
         assert not run['jac_bad'], backend
+
+
+def test_last_tile():
+    tau, x0, h = 1e-6, 5.0, 1e-7
+    tail = h * 2.0 ** -26
+    end = 3 * h + tail
+    c = discharge(x0)
+    c.C('Cf', 'f', '0', 1e-9)                   # at rest, beside the discharge: |M| h = 1e6 asks for the precise flow
+    c.R('Rf', 'f', '0', 1e-4)
+    for backend in ('python', 'cpp'):
+        for part in (0.25, 0.75, 1.5):          # of the tail: inside it, and behind it in the same tile
+            crossing = 3 * h + part * tail
+            sim = P.Simulator(c, 100 * h, {}, steps=100, precision='full', backend=backend)
+            sim.add_trigger('low', 'v(a)', 'g', 1, direction=-1, const=-x0 * np.exp(-crossing / tau), delay=5e-6)
+            run = sim.replay(np.array([x0, 0.0]), 0.0, end)
+            if backend == 'python':             # the tail is below the Taylor level
+                assert all(d.precise.top < 26 for _, d in internals.cached_dynamics(sim))
+            assert bool(run['pending']) == (part < 1), (backend, part, run['pending'])
+            if part > 1:
+                run = sim.replay(run['x'], end, end + h)
+            (due, _, value, _), = run['pending']
+            assert value == 1 and abs(due - 5e-6 - crossing) < 1e-4 * tail, (backend, part, due - 5e-6 - crossing)
 
 
 def test_tangent():
@@ -51,6 +83,7 @@ def test_order():
 
 if __name__ == '__main__':
     test_delayed_action()
+    test_last_tile()
     test_tangent()
     test_order()
     print('ok')
