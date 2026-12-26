@@ -306,6 +306,40 @@ def event_driven_sampling(be):
           '(err %.1e)' % (be, e))
 
 
+def sampled_before_the_switch(be):
+    """a block reads the left limit of its clock edge.  The current of a switch rises with 1 A/s; at 0.5 A a comparator opens the
+    switch through a latch and clocks a ZOH of its current, itself or by the output of the latch: 0.5 A, not the 0 A after the
+    opening.  A trigger opens a switch 0.2 time tolerances before a run ends (or goes on), and an action due half a tolerance
+    later, the same instant, clocks a ZOH of the node behind it: the 1 V before"""
+    for clock, edge in (('pk', 'rise'), ('on', 'fall')):
+        c = P.Circuit('hold')
+        c.V('v', 'in', '0', 1.0)
+        c.SW('s', 'in', 'x', 0.0, math.inf, 'on')
+        c.L('l', 'x', '0', 1.0)
+        c.D('d', '0', 'x', 0.0, 0.0, math.inf)
+        c.Comparator('pk', 's.i', 0.5)
+        c.Latch('on', 'never', 'pk', init=1)
+        c.ZOH('h', 's.i', clock, edge=edge)
+        sim = P.Simulator(c, 1.0, {'never': 0}, backend=be)
+        r = sim.transient(0.9)
+        _only(sim, be)
+        _check(be, 'current held at the opening', [r.x1[sim.net.x_names.index('h.y0')]], [0.5], rtol=1e-9)
+    c = P.Circuit('hold at an end')
+    c.V('ramp', 'r', '0', P.PWL([0.0, 1.0], [0.0, 1.0]))
+    c.R('rr', 'r', '0', 1.0)
+    c.V('v', 'a', '0', 1.0)
+    c.SW('s', 'a', 'b', 0.0, math.inf, 'g')
+    c.R('rb', 'b', '0', 1.0)
+    c.ZOH('h', 'v(b)', 'ck')
+    sim = P.Simulator(c, 1.0, {'g': 1, 'ck': 0}, backend=be)
+    sim.add_trigger('off', 'v(r)', 'g', 0, const=-0.5)
+    tol = sim.timing.tolerance
+    for end in (0.5 + 0.2 * tol, 0.6):
+        r = sim.transient(end, pending0=[(0.5 + 0.7 * tol, 'ck', 1)])
+        _check(be, 'node held at the opening', [r.x1[sim.net.x_names.index('h.y0')]], [1.0], rtol=1e-12)
+    print('[PASS] %s: a sampled block reads the network before the change that clocks it is answered' % be)
+
+
 def clock_orbit(be):
     """a clock of period 5 T / 2 makes the orbit 5 T (nper = 5); ZOH of a sine into an RC: periodic orbit"""
     T = 1e-4
@@ -903,6 +937,7 @@ def main():
         delay_and_rates(be)
         both_edges_delay(be)
         event_driven_sampling(be)
+        sampled_before_the_switch(be)
         clock_orbit(be)
         results[be] = sampled_pi_buck(be)
         sampled_pi_tight(be)

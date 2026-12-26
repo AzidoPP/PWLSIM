@@ -15,7 +15,8 @@ without a register of its own).
 Held registers.  A sampled block owns registers: states of kind 'H' (derivative 0, appended after the block states,
 Newton unknowns of a periodic orbit, never moved by a constraint projection).  At an active edge of its clock bit the
 block computes all new register values from the left limit z- (synchronous: every block clocked at the instant reads
-the state before any write) and its inputs u = c^T (Y z-) + c0 in the configuration of that instant:
+the state before any write) and its inputs u = c^T (Y z-) + c0 in the configuration that stands before the change that clocks
+it is answered (a peak hold clocked by the comparator that opens a switch reads the current before the opening):
     linear     r+ = F [r-; u] + f0                       (DiscreteLTI / DiscreteTF / ZOH / UnitDelay / FIR)
     quantizer  y+ = offset + step k, k = clip(round((u - offset) / step), kmin, kmax)   (or the code k)
     PID        integrator I, previous error, output; output limits with clamping or tracking anti-windup
@@ -27,8 +28,8 @@ register holds its value at t0- in x0; a run applies the clock edges at its star
 periodic orbit closes on the left limits.
 
 One instant.  The changes of an instant act together: source events (generator states at their right limits), clock and
-schedule edges, delayed actions due, triggers that cross there, and the register writes of the blocks those edges clock (read
-from z after the source events, before any write).  They are answered in one order, whatever they are.  The network answers
+schedule edges, delayed actions due, triggers that cross there, and the register writes of the blocks these clock, themselves
+or through combinational nodes without delay (read from z after the source events, before any write).  They are answered in one order, whatever they are.  The network answers
 at once, with the combinational nodes without delay, which are part of the bits they read; every armed guard is judged from
 the left limit of the instant to its right limit (a comparator flips only when its input crossed its threshold across the
 instant's net change; a guard that reaches zero exactly at such an instant is judged with it, not as a crossing before
@@ -614,11 +615,10 @@ class DiscreteNet(object):
         self.comparators = []       # comparator bits; comparator k owns the triggers 2k (on) and 2k + 1 (off)
 
     # ------------------------------------------------------------------ bits
-    def settle(self, t, prev, gv, schedule, grad, clocked):
+    def settle(self, t, prev, gv, schedule, grad):
         """evaluate the logic network at an instant where bits changed from prev (left limit) to gv (written
         in place): zero-delay outputs are written, delayed ones are added to the schedule (schedule.Schedule; grad: their
-        time gradient), inertial ones cancel a reverted change.  Appends the sampled blocks clocked at this instant to
-        clocked.  An input that reverts within the same instant (a change and its reversal at one time, from the rounds of
+        time gradient), inertial ones cancel a reverted change.  An input that reverts within the same instant (a change and its reversal at one time, from the rounds of
         an instant: source step, gate edges, register writes) restores the action an inertial node cancelled."""
         for nd in self.nodes:
             op = nd.op
@@ -695,7 +695,6 @@ class DiscreteNet(object):
                 schedule.drop(out)
                 gv[out] = 1
                 schedule.add(t, nd.width, out, 0, grad)
-        clocked.extend(self.clocked(prev, gv))
 
     def clocked(self, prev, gv):
         """the sampled blocks with an active edge of their clock bit from prev to gv"""
@@ -766,18 +765,16 @@ class DiscreteNet(object):
                     out.append(('%s.%s' % (b.name, b.regs[i]), b.off + i))
         return out
 
-    def write(self, blocks, a, z, Jz, vecs=(), rounding=None):
-        """the register writes of the blocks clocked at an instant (configuration a, left limit z): all blocks
+    def write(self, clocked, z, Jz, vecs=(), rounding=None):
+        """the register writes of the blocks clocked at an instant [(block, configuration it reads z in)]: all blocks
         read z before any write.  Returns (z+, Jz+, mapped vecs) with Jz+ rows of the registers
         Fr Jz[r] + Fu c Jz and the vectors mapped the same way (R v).  rounding (a vector over the states, or None):
         raised to the arithmetic rounding bound of each register written, (terms + 2) eps (|Fr| |r| + |Fu| |c| |z| +
         |f0|): a register is exact to that bound after its map (periodic.register_residual)"""
-        seen = []
-        for bi in blocks:
-            if bi not in seen:
-                seen.append(bi)
-        ups = []
-        for bi in seen:
+        ups, once = [], {}
+        for bi, a in clocked:
+            once.setdefault(bi, a)
+        for bi, a in once.items():
             b = self.blocks[bi]
             C = self.input_rows(b, a)
             u = C @ z

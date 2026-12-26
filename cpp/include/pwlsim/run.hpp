@@ -1,5 +1,5 @@
 #pragma once
-// The state of one run (python: integrate.Run, LogicHook, EventCluster), which its loop (integrate.cpp), its instants
+// The state of one run (python: integrate.Run, EventCluster), which its loop (integrate.cpp), its instants
 // (instant.cpp) and its sliding segments (sliding_watch.cpp) share.
 #include "pwlsim/discrete.hpp"
 #include "pwlsim/instant.hpp"
@@ -47,25 +47,6 @@ struct IntegratorWorkspace {
     GuardPoint left, right;
     GuardReading opening;            // the guards where the interval opens
     GuardReading instant;            // the guards read while an instant is settled (settle_sensed_gates)
-};
-
-// the logic network of a run: a settlement adds its delayed outputs to the schedule and the sampled blocks it clocks to
-// clocked, whose registers are written after it (python: integrate.LogicHook)
-struct LogicHook {
-    const DiscreteNet* d = nullptr;
-    Schedule* schedule = nullptr;
-    std::vector<int32_t> clocked;
-
-    void settle(double t, const std::vector<int32_t>& prev, std::vector<int32_t>& gv, const std::vector<double>* gradient) {
-        d->settle(t, prev, gv, *schedule, gradient, clocked);
-    }
-    // the registers of these blocks, clocked by the scheduled changes of the instant, are written
-    void written(const std::vector<int32_t>& blocks) {
-        for (int32_t b : blocks) {
-            const auto it = std::find(clocked.begin(), clocked.end(), b);
-            if (it != clocked.end()) clocked.erase(it);
-        }
-    }
 };
 
 using EventLabel = std::pair<std::string, std::string>;           // (kind, element)
@@ -139,7 +120,6 @@ struct Run {
     ConfigKey key;
     std::vector<int32_t> gv;
     Schedule schedule;
-    LogicHook logic;                         // d null: no discrete layer
     const int32_t section, nsec;             // the run stops at the nsec-th firing of this trigger (-1: none)
     int32_t hits = 0;
     std::optional<std::pair<int32_t, int32_t>> section_hit;     // (guard row, trigger)
@@ -176,7 +156,6 @@ struct Run {
     Run& operator=(const Run&) = delete;
 
     const DiscreteNet* discrete() const { return context.timing.discrete.get(); }
-    LogicHook* logic_hook() { return logic.d ? &logic : nullptr; }
     Matrix* sensitivity() { return jac ? &Jz : nullptr; }
     const std::vector<double>* fixed_gradient() const { return jac ? &fixed : nullptr; }
     std::optional<std::vector<double>> fixed_time() const { return jac ? std::optional(fixed) : std::nullopt; }
@@ -192,11 +171,16 @@ struct Run {
     void written(const SourceGenerator& g) {
         for (int32_t i = 0; i < g.dim; ++i) written(g.offset + i);
     }
-    // the register writes of the sampled blocks `blocks`, which read the state in configuration a before any write; the
-    // vectors are mapped as the state is
-    void write_registers(const std::vector<int32_t>& blocks, const Alg& a, std::vector<std::vector<double>>& vectors) {
-        discrete()->write(blocks, a, z, sensitivity(), vectors, &register_rounding);
-        for (int32_t q : discrete()->reg_index) written(q);
+    // the register writes of the sampled blocks clocked, all of them before any write; the vectors are mapped as the state is, the
+    // unrounded state pair (null or empty: none) takes the writes
+    void write_registers(const ClockedBlocks& clocked, std::vector<std::vector<double>>& vectors, PairState* pair) {
+        discrete()->write(clocked, z, sensitivity(), vectors, &register_rounding);
+        for (int32_t q : discrete()->reg_index) {
+            written(q);
+            if (!pair || pair->empty() || pair->hi[q] == z[q]) continue;
+            pair->hi[q] = z[q];
+            pair->lo[q] = 0.0;
+        }
     }
     // to the end of an interval; end.z keeps the state where it started
     void advance(IntervalResult& end) {

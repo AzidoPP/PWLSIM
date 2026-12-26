@@ -11,8 +11,9 @@ which replaces the register rows of the identity at that instant.  Generator sta
 functions of time: their variation is zero.  Logic bits are integers and carry no variation; what a perturbation
 moves is the time of a comparator crossing that reads a state or a register.
 
-The writes of one instant follow the engine: blocks clocked by clock, schedule or delayed bits write first, reading
-the left limit; blocks clocked by bits the logic network or a comparator changes at that instant write after them.
+The writes of one instant follow the engine: every block reads the network that stands before the change that clocks it is
+answered; blocks clocked by clock, schedule or delayed bits write first, blocks clocked by bits the logic network or a
+comparator changes at that instant write after them and read the registers they wrote.
 """
 
 from dataclasses import dataclass
@@ -120,7 +121,7 @@ def write_rounds(orbit, configs):
         late = [bi for bi in clocked if bi not in early]
         piece, following = pieces[j-1], pieces[j]
         left = piece.zb.copy()
-        old, new = configs[piece.aid], configs[following.aid]
+        old = configs[piece.aid]
         if early:
             rounds[j].append(Round(early, old, left))
         if late:
@@ -128,7 +129,7 @@ def write_rounds(orbit, configs):
             for bi in late:
                 b = disc.blocks[bi]
                 mid[b.off:b.off+b.nreg] = left[b.off:b.off+b.nreg]
-            rounds[j].append(Round(late, new, mid))
+            rounds[j].append(Round(late, old, mid))
     return rounds
 
 

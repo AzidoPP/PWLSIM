@@ -526,19 +526,19 @@ std::optional<SlidingSegment> resume_sliding(Run& run, const std::vector<std::pa
             return std::nullopt;
         auto step = std::make_shared<SlidingStep>(now);
         step->gv[triggers[fires->el].gate] = triggers[fires->el].value;
-        std::vector<int32_t> clocked;
         try {
             if (run.discrete()) {
                 Schedule trial = run.schedule;
-                run.discrete()->settle(run.t, run.gv, step->gv, trial, nullptr, clocked);
-                if (trial.pending.size() != run.schedule.pending.size()) return std::nullopt;
+                run.discrete()->settle(run.t, run.gv, step->gv, trial, nullptr);
+                if (trial.pending.size() != run.schedule.pending.size() || !run.discrete()->clocked(run.gv, step->gv).empty())
+                    return std::nullopt;
             }
             step->key_after = run.resolve(run.context.scheduled_key(run.key, step->gv), {});
         } catch (const PwlException&) {
             return std::nullopt;
         }
         step->set_flip();
-        if (!clocked.empty() || step->flip.empty()) return std::nullopt;
+        if (step->flip.empty()) return std::nullopt;
         step->has_id = true;
         step->id = *fires;
         step->has_since = true;

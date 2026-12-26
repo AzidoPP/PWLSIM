@@ -229,17 +229,17 @@ def resume_sliding(run, held):
         fid = next((f_ for f_ in sorted(gkey) if gv[triggers[f_[1]].gate] != triggers[f_[1]].value), None)
         if fid is None or triggers[fid[1]].delay > 0.0 or not run.sliding.on_surface(gkey, a, run.z):
             return None
-        gv_new, trial, clocked = gv.copy(), run.schedule.copy(), []
+        gv_new, trial, disc = gv.copy(), run.schedule.copy(), context.timing.discrete
         gv_new[triggers[fid[1]].gate] = triggers[fid[1]].value
         try:
-            if run.logic is not None:
-                context.timing.discrete.settle(run.t, gv, gv_new, trial, None, clocked)
+            if disc is not None:
+                disc.settle(run.t, gv, gv_new, trial, None)
             key_new = run.resolve(context.scheduled_key(key, gv_new))
         except PWLError:
             return None
         step = dict(now, key_before=key, key_after=key_new, gv_before=gv, gv=gv_new, ids=[fid], since=since)
         step['flip'] = SlidingWatch._flip(step)
-        if clocked or len(trial.pending) != len(run.schedule.pending) or not any(step['flip']):
+        if disc is not None and disc.clocked(gv, gv_new) or len(trial.pending) != len(run.schedule.pending) or not any(step['flip']):
             return None
         cand.append((gkey, step, step))
     return _sliding_segment(run, now, cand)[0]

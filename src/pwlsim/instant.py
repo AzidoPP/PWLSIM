@@ -1,8 +1,7 @@
 """An instant of a run (C++ instant.cpp, the same functions): a time at which gates, registers or source generators change, or
 guards cross, and the configuration, the comparators, the logic network and the constraints have to agree again.  A state
-event, a scheduled instant (apply_instant), a jump of the inputs (input_jump) and the start of a continued run (StartInstant,
-start_transition) state what changes (Instant) and how the configuration is decided (Decision); resolve_instant treats them
-alike: the network, the comparators and the logic network answer in this order, with the sensed gates (settle_sensed_gates), the triggers that wait for their function to come back (release_turned, suppress_fired),
+event, a scheduled instant and the start of a continued run (StartInstant, start_transition) state what changes (Instant);
+resolve_instant treats them alike: the network, the comparators and the logic network answer in this order, with the sensed gates (settle_sensed_gates), the triggers that wait for their function to come back (release_turned, suppress_fired),
 the sensitivity (change_sensitivity) and the constraints (project_state)."""
 import collections
 import math
@@ -77,15 +76,18 @@ class Instant:
     """What changes at one time and what stood before it (C++ Instant).
 
     Left limit: a, the configuration; gv, the gates; armed, the arming of the guards of a (None: no history, that of a
-    point); z_left, the state before a jump of the state (None: it does not jump).
-    Changes: crossing, (the located event, its guards that crossed) or None; steps, the gate writes, one step per time
-    gradient (write_steps); written: registers are written.  gradient: the time gradient of the instant, for the delayed
-    actions it starts (None: not known, or no sensitivity)."""
-    __slots__ = ('a', 'gv', 'armed', 'gradient', 'z_left', 'crossing', 'steps', 'written')
+    point); z_left, the state before a jump of the source generators (None: they do not jump).
+    Changes: key, the configuration the crossed guards lead to; crossing, (the located event, its guards that crossed) or
+    None; steps, the gate writes, one step per time gradient (write_steps); clocked, the sampled blocks that write their
+    registers here, each with the configuration it reads the state in [(block, configuration)], beside those that the changed
+    gates clock.  gradient: the time gradient of the instant, for the writes and the delayed actions it starts (None: not known,
+    or no sensitivity).  pair: the unrounded state (None: binary64 stepping)."""
+    __slots__ = ('a', 'gv', 'armed', 'gradient', 'z_left', 'key', 'crossing', 'steps', 'clocked', 'pair')
 
-    def __init__(self, a, gv, armed, gradient=None, z_left=None, crossing=None, steps=(), written=False):
+    def __init__(self, a, gv, armed, gradient=None, z_left=None, key=None, crossing=None, steps=(), clocked=(), pair=None):
         self.a, self.gv, self.armed, self.gradient, self.z_left = a, gv, armed, gradient, z_left
-        self.crossing, self.steps, self.written = crossing, steps, written
+        self.key = a.key if key is None else key
+        self.crossing, self.steps, self.clocked, self.pair = crossing, steps, clocked, pair
 
 
 def moves_time(gradient):
@@ -286,15 +288,16 @@ def correct_comparators(run, key, z, gv):
     contradicts by more than the guard's event tolerance (a gate vector carried over from another state, as an orbit
     solver's iterate) takes the level of its input, and the logic network settles on it, as at a fresh start (a section
     start is a located crossing: its bits are the crossing's).  A delayed comparator whose write is pending has taken its
-    crossing already and changes at the write's time.  gv is changed in place; returns the key of the bits"""
-    context = run.context
-    before = gv.copy()
-    new, changed = _comparator_reading(context, run.read(context.configuration(key), z), gv, run.schedule)
+    crossing already and changes at the write's time.  gv is changed in place; returns the key of the bits and the sampled
+    blocks they clock, with the configuration these read"""
+    context, disc, before = run.context, run.context.timing.discrete, gv.copy()
+    a = context.configuration(key)
+    new, changed = _comparator_reading(context, run.read(a, z), gv, run.schedule)
     if changed:
         gv[:] = new
-        run.logic.settle(run.t, before, gv, run.fixed)
+        disc.settle(run.t, before, gv, run.schedule, run.fixed)
         key = context.scheduled_key(key, gv)
-    return key
+    return key, [(block, a) for block in disc.clocked(before, gv)]
 
 
 def still_armed(before, armed, reading, below):
@@ -309,10 +312,10 @@ def still_armed(before, armed, reading, below):
     return out
 
 
-def settle_sensed_gates(run, instant, key, gv, schedule, logic, decision, since):
+def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
     """The configuration after the changes of an instant at a fixed storage state, that of the run, with the directed jumps of
-    sensed outputs.  key: the one the crossed guards lead to; gv, schedule: the gates after the edges, the actions and the
-    crossed triggers, and the actions ahead, which the triggers and the logic network write (those of the run, or of a trial).
+    sensed outputs.  gv, schedule: the gates after the edges, the actions and the crossed triggers, and the actions ahead, which
+    the triggers and the logic network write (those of the run, or of a trial).
 
     Where the state itself jumps (instant.z_left) the left values are the guards of the configuration left at z_left, and the
     jump is judged even when the configuration does not change (a guard on a stepping source crosses zero without any switch).
@@ -322,37 +325,45 @@ def settle_sensed_gates(run, instant, key, gv, schedule, logic, decision, since)
     a state event, not a jump), the crossing rule of a propagated trajectory; a value within the guard's zero band
     counts with the sign of its exact derivative. A guard of an intermediate
     configuration of a cascade at one instant arms when its value there is below its event tolerance.
-    logic: the logic network (LogicHook; None: no discrete layer), since: the bits it acted on last.  Its combinational nodes
-    without delay are part of the bits they read.  A switch is answered by the network, at once: it has no delay of its own;
+    disc: the discrete layer (None: none, or a trial without it).  The combinational nodes without delay are part of the bits
+    they read.  A switch is answered by the network, at once: it has no delay of its own;
     then the comparators read the network, and only where no switch and no comparator is left to be answered do the nodes with
     a state or a delay act, on all the changes since they acted last: a flip-flop clocked by an edge sees the reset that a
     comparator gives after that edge, whether a source, a register or a switch moved its input.  Where the network has no
     configuration before they act nothing stands between: they act with the switches.
     decision: how the configurations of the instant are decided, all of them at its one state.
-    Returns the key, the event ids of the triggers that fired and the arming of the guards of the
-    configuration of the key (None where 'armed' was None and nothing changed)."""
+    Returns the key, the event ids of the triggers that fired, the arming of the guards of the configuration of the key (None
+    where that of the instant was and nothing changed) and the sampled blocks that the comparators and the logic network clocked,
+    each with the configuration that stood when they did: a block reads the left limit of its clock edge."""
     context, triggers, read, z, t = run.context, run.context.triggers, run.read, run.z, run.t
     before, armed, z_left, delay_gradient = instant.a, instant.armed, instant.z_left, instant.gradient
-    fired = []
+    fired, clocked = [], []
     history = armed is not None
-    key0 = before.key
-    gv0 = instant.gv
+    key0, gv0 = before.key, instant.gv
+    acted, sampled = gv0, gv.copy()         # the bits that the logic network and the sampled blocks saw last
     jumped = z_left is not None
 
     def waits():
         """whether the logic network has changes to act on"""
-        return logic is not None and not np.array_equal(gv, since)
+        return disc is not None and not np.array_equal(gv, acted)
+
+    def clock():
+        nonlocal sampled
+        clocked.extend((block, before) for block in disc.clocked(sampled, gv))
+        sampled = gv.copy()
 
     def act(key):
-        nonlocal since
-        logic.settle(t, since, gv, delay_gradient)
-        since = gv.copy()
+        nonlocal acted
+        disc.settle(t, acted, gv, schedule, delay_gradient)
+        acted = gv.copy()
+        clock()
         return context.scheduled_key(key, gv)
 
     def answered(key, stands=True):
         """the configuration after the next answer to the bits (stands: the network stands in key already)"""
-        if logic is not None:
-            logic.combine(gv)
+        if disc is not None:
+            disc.combine(gv)
+            clock()
         moved = context.scheduled_key(key, gv)
         if stands and moved == key and waits():
             moved = act(key)
@@ -368,15 +379,15 @@ def settle_sensed_gates(run, instant, key, gv, schedule, logic, decision, since)
             moved = act(key)
         return run.resolve(moved, decision)
 
-    key = answered(tuple(key), not jumped and tuple(key) == key0)
+    key = answered(instant.key, not jumped and instant.key == key0)
     decision.jump = False                       # the state jumps with the inputs, not with what the instant switches then
     first = jumped or key != key0 or waits()
     if not triggers:
         while waits():
             key = answered(key)
     if not triggers or not first:
-        return key, fired, armed
-    comparators = logic is not None and bool(context.timing.discrete.comparators)
+        return key, fired, armed, clocked
+    comparators = disc is not None and bool(disc.comparators)
     zl = z if z_left is None else z_left
     reading = read(before, zl)
     left, tol_left, rates_left = reading.value, reading.tolerance, reading.rate
@@ -469,7 +480,7 @@ def settle_sensed_gates(run, instant, key, gv, schedule, logic, decision, since)
         key = answered(key)
         state = (key, gv.tobytes())
         if state in seen:
-            acting = {el // 2 for _, el, _ in fired[settled:] if el < 2 * len(context.timing.discrete.comparators)}
+            acting = {el // 2 for _, el, _ in fired[settled:] if el < 2 * len(disc.comparators)}
             names = ', '.join(sorted(triggers[2 * k_].name.rsplit('.', 1)[0] for k_ in acting))
             raise ChatteringError(
                 'inconsistent instant at t = %.12g s: the comparator %s reads an input that the switching it '
@@ -491,7 +502,7 @@ def settle_sensed_gates(run, instant, key, gv, schedule, logic, decision, since)
             if r_ is not None and reading.rate[r_] > 0.0 and abs(reading.value[r_]) <= reading.tolerance[r_] and (
                     trigger_partner(reading.a, f_, z, read, triggers) in fired):
                 armed[r_] = True
-    return key, fired, armed
+    return key, fired, armed, clocked
 
 
 def effective_writes(writes, gv):
@@ -696,8 +707,8 @@ def advance_step(run, a, step, state, target, allowance):
     for gate, value in writes:
         gv[gate] = value
     trial = Schedule()
-    new, _, armed = settle_sensed_gates(run, Instant(current, gv.copy(), armed), candidate, gv, trial, None,
-                                        Decision(allowance=allowance), gv)
+    new, _, armed, _ = settle_sensed_gates(run, Instant(current, gv.copy(), armed, key=tuple(candidate)), gv, trial, None,
+                                           Decision(allowance=allowance))
     if trial.pending:
         raise _Unordered('a delayed sensed action inside a simultaneous transition')
     if new == current.key:
@@ -717,80 +728,100 @@ def advance_step(run, a, step, state, target, allowance):
             size + np.abs(np.outer(flow - flow_new, gradient)))
 
 
-def scheduled_decision(run, a, pair, jump=False):
-    """the decision at a scheduled instant after an interval in configuration a that ended in the unrounded state pair (None: binary64 stepping):
-    where the state was not moved since, the current of a conducting pair of finite resistance, read from the state
-    through its conductance, is decided on it.  A blocking pair's voltage left its threshold at a crossing located in
-    binary64 time, an ideal pair's is held there by a constraint projected in binary64: both keep the banded verdicts of the
-    binary64 state"""
-    state, net, allowance = unrounded(pair, run.z), run.context.net, Allowance(a)
-    if state is None:
+def decision_at(run, instant, allowance, jump):
+    """how the configurations of the instant are decided (jump: the state jumps with its inputs).
+
+    A state event: on the unrounded state, or else with the Lie fields of its stiff candidates on the pair state of the
+    crossing (its binary64 value is this state to its rounding).
+
+    A scheduled instant: where the state was not moved since the end of the interval, the current of a conducting pair of finite
+    resistance, read from the state through its conductance, is decided on the unrounded state.  A blocking pair's voltage left
+    its threshold at a crossing located in binary64 time, an ideal pair's is held there by a constraint projected in binary64:
+    both keep the banded verdicts of the binary64 state"""
+    a, net, pair = instant.a, run.context.net, unrounded(instant.pair, run.z)
+    if instant.crossing is not None:
+        ev, rows = instant.crossing
+        if pair is None:
+            return Decision(jump, field_z=None if jump else ev.field_z, allowance=allowance)
+        return Decision(jump, precise_z=pair, precise_crossing=True, allowance=allowance,
+                        roots={a.ev_el[i] for i in rows if a.ev_kind[i] in (EV_DON, EV_DOFF)},
+                        contact_key=a.key if len(rows) == 1 and rows[0] == ev.bracketed_guard else None)
+    if pair is None:
         return Decision(jump, allowance=allowance)
-    return Decision(jump, precise_z=state, allowance=allowance,
-                    banded=[j for j in range(net.nd) if not run.key[net.nsw + j] or not net.d_ni[j]])
+    return Decision(jump, precise_z=pair, allowance=allowance,
+                    banded=[j for j in range(net.nd) if not a.key[net.nsw + j] or not net.d_ni[j]])
 
 
-def resolve_instant(run, instant, key, decision, rec):
-    """The configuration in which the run goes on after the changes of the instant.  key: the one the crossed guards lead to
-    (that of the run without them); run.gv: the gates after the edges, the actions and the triggers that crossed.
-
-    The network, the comparators and the logic network answer the changes (settle_sensed_gates), the triggers that fired wait
-    for their function to come back, the sensitivity passes the change, the state is projected onto the constraints of the
-    new configuration (strictly where it does not jump) and rec records the event.  Returns the arming of the guards of the
-    new configuration"""
-    context, a, jump, allowance = run.context, instant.a, instant.z_left is not None, decision.allowance
-    key, fired, armed = settle_sensed_gates(run, instant, key, run.gv, run.schedule, run.logic, decision, instant.gv)
-    an = context.configuration(key)
-    suppress_fired(run.suppress, fired, armed, an)
-    if key != run.key:
-        if jump:
-            report_source_jump(run, an)
-            project_state(run, an, False)
-        else:
-            if run.Jz is not None:
-                change_sensitivity(run, instant, an, allowance)
-            enter_constraints(run, a, an, allowance)
-    if jump and moves_time(instant.gradient):
-        run.Jz = apply_saltation(run.Jz[:, :-1], run.Jz[:, -1], run.flow(an), instant.gradient)
-    rows = () if instant.crossing is None else instant.crossing[1]
-    if rec is not None and (len(rows) or instant.steps or instant.written or fired or key != run.key
-                            or not np.array_equal(run.gv, instant.gv)):
-        rec.event(run.t, 'state' if len(rows) and not instant.steps else 'gate', a, run.key, key, run.z, instant.gv, run.gv,
-                  [*((int(a.ev_kind[i]), int(a.ev_el[i])) for i in rows), *((k, e) for k, e, _ in fired)])
-    run.key = key
-    return armed
-
-
-def input_jump(run, instant, field=None, rec=None, pair=None):
-    """a jump of the input part of the state at an instant (a source step, a register write), in its configuration a: project
-    the constraints of a, resolve the instant with an impulsive input.  Returns the arming of the guards of the
-    new configuration.  field: where the time of the instant moves (moves_time), the rate of the state before the jump
-    carried through the register writes (R f-); as a column of the sensitivity it passes the projections, and the new rate
-    f+ closes the reset-map saltation (R f- - f+) g.  rec: what records the event.  pair: the unrounded state"""
-    a = instant.a
-    if field is not None:
-        run.Jz = np.hstack([run.Jz, field[:, None]])
+def take_inputs(run, instant):
+    """the inputs of the network jump: the generators have done so, the sampled blocks write their registers, all of them after
+    the generators and reading the state before any write; then the constraints of the configuration left, whose inputs they
+    are, are projected.  Where the time of the instant moves, the rate of the state before the jump, carried through the
+    writes (R f-), becomes a column of the sensitivity: it passes the projections, and the new rate f+ closes the reset-map
+    saltation (R f- - f+) g"""
+    a, gradient, field = instant.a, instant.gradient, ()
+    if instant.z_left is None:
+        instant.z_left = run.z
+    if run.Jz is not None:
+        crossings = [] if instant.crossing is None else crossing_groups(run, instant, a)
+        mark_jump_times(run, [*crossings, *instant.steps])
+        if moves_time(gradient):
+            field = (run.flow(a),)
+    if instant.clocked:
+        if run.Jz is not None and gradient is None:
+            run.jacobian_bad = True        # registers written at an instant without one time gradient
+        field, instant.pair = run.write_registers(instant.clocked, field, instant.pair)
+    if field:
+        run.Jz = np.hstack([run.Jz, field[0][:, None]])
     report_source_jump(run, a)
     project_state(run, a, False)
-    # a source step is an impulsive input: the instantaneous solver decides the configuration including the jumps
-    # it needs (an ideal pair carries its impulse forward), and the jump into the new configuration is reported like
-    # the projection of the current one
-    return resolve_instant(run, instant, run.key, scheduled_decision(run, a, pair, jump=True), rec)
 
 
-def flush(run, gradient, armed, rec=None):
-    """the register writes of the blocks the settlements of the instant clocked, round by round: a write is a jump of its own
-    (input_jump), after which the logic network may clock others.  gradient: that of the time of the instant (None: not
-    known, or a fixed time); armed: the arming of the guards of the configuration at the instant (None: no history), carried
-    through the writes and returned; rec: what records the events"""
-    while run.logic.clocked:
-        blocks, run.logic.clocked = run.logic.clocked, []
-        a = run.context.configuration(run.key)
-        instant = Instant(a, run.gv.copy(), armed, gradient, run.z, written=True)
-        mapped = run.write_registers(blocks, a, (run.flow(a),) if moves_time(gradient) else ())
-        armed = input_jump(run, instant, *mapped, rec=rec)
-        run.context.update_scales(run.z)
-    return armed
+def resolve_instant(run, instant, rec):
+    """The run passes an instant.  run.gv: the gates after the edges, the actions and the triggers that crossed.
+
+    Round by round: the inputs of the network jump (take_inputs), the network, the comparators and the logic network
+    answer (settle_sensed_gates), the triggers that fired wait for their function to come back, the sensitivity passes the
+    change, the state is projected onto the constraints of the new configuration (strictly where it does not jump) and rec
+    records the event.  The next round starts with the register writes of the blocks that comparators and logic nodes
+    clocked.  What the interval after the instant is handed goes to run.carry: the arming of the guards is carried
+    through all rounds, a guard that a jump left on zero, falling, still crosses at a later one"""
+    context, disc = run.context, run.context.timing.discrete
+    if disc is not None:
+        disc.combine(run.gv)
+        instant.clocked = [*instant.clocked, *((block, instant.a) for block in disc.clocked(instant.gv, run.gv))]
+    while True:
+        a = instant.a
+        jump = instant.z_left is not None or bool(instant.clocked)
+        allowance = Allowance(a, None if instant.crossing is None else (instant.crossing[0].zlo, run.z))
+        if jump:
+            take_inputs(run, instant)
+        key, fired, armed, clocked = settle_sensed_gates(run, instant, run.gv, run.schedule, disc,
+                                                         decision_at(run, instant, allowance, jump))
+        an = context.configuration(key)
+        suppress_fired(run.suppress, fired, armed, an)
+        if key != a.key:
+            if jump:
+                # the jump into the new configuration is reported like the projection of the one left
+                report_source_jump(run, an)
+                project_state(run, an, False)
+            else:
+                if run.Jz is not None:
+                    change_sensitivity(run, instant, an, allowance)
+                enter_constraints(run, a, an, allowance)
+        if jump:
+            if moves_time(instant.gradient):
+                run.Jz = apply_saltation(run.Jz[:, :-1], run.Jz[:, -1], run.flow(an), instant.gradient)
+            context.update_scales(run.z)
+        rows = () if instant.crossing is None else instant.crossing[1]
+        if rec is not None and (len(rows) or instant.steps or instant.clocked or fired or key != a.key
+                                or not np.array_equal(run.gv, instant.gv)):
+            rec.event(run.t, 'state' if len(rows) and not instant.steps else 'gate', a, a.key, key, run.z, instant.gv, run.gv,
+                      [*((int(a.ev_kind[i]), int(a.ev_el[i])) for i in rows), *((k, e) for k, e, _ in fired)])
+        run.key = key
+        run.carry = Carry(armed, pair=instant.pair)
+        if not clocked:
+            return
+        instant = Instant(an, run.gv.copy(), armed, instant.gradient, clocked=clocked, pair=instant.pair)
 
 
 def set_generators(run, z, *unrounded):
@@ -871,18 +902,6 @@ def event_time_gradient(run, a, ev, rows):
     return crossing_time_gradient(a.Cev[timing_guards(a, ev, rows, run.z)[0]], run.flow(a), run.Jz)
 
 
-def crossing_decision(run, a, ev, rows, pair):
-    """the decision at the state event ev with the guards `rows` of configuration a, on its unrounded state pair, or else with
-    the Lie fields of its stiff candidates on the pair state of the crossing (its binary64 value is this state to its
-    rounding)"""
-    allowance = Allowance(a, (ev.zlo, run.z))
-    if pair is None:
-        return Decision(field_z=ev.field_z, allowance=allowance)
-    return Decision(precise_z=pair, precise_crossing=True, allowance=allowance,
-                    roots={a.ev_el[i] for i in rows if a.ev_kind[i] in (EV_DON, EV_DOFF)},
-                    contact_key=a.key if len(rows) == 1 and rows[0] == ev.bracketed_guard else None)
-
-
 def project_section_crossing(run, a, row):
     """the sensitivity of the state at the section, the zero of guard `row` of configuration a, at the time it is reached; the
     times of the pending actions relative to the section (Poincare state)"""
@@ -900,9 +919,9 @@ def project_section_crossing(run, a, row):
 
 def section_instant(run, a):
     """the run ends at its section, in configuration a: the sensitivity is projected onto it.  An action of the section
-    trigger without delay belongs to the section instant: its gate write and, with a discrete layer, the settlement of the
-    logic network and the register writes it clocks (an integrator reset by the section comparator); the projected state
-    carries the section's time dependence, so the writes and the actions they schedule have no further time gradient"""
+    trigger without delay belongs to the section instant: its gate write and, with a discrete layer, the answers to it (an
+    integrator reset by the section comparator); the projected state carries the section's time dependence, so the writes and
+    the actions they schedule have no further time gradient"""
     row, index = run.section_hit
     project_section_crossing(run, a, row)
     trigger = run.context.triggers[index]
@@ -910,9 +929,8 @@ def section_instant(run, a):
         return
     before = run.gv.copy()
     run.gv[trigger.gate] = trigger.value
-    if run.logic is not None:
-        run.logic.settle(run.t, before, run.gv, run.fixed)
-        flush(run, None, None, run.rec)
+    if run.context.timing.discrete is not None:
+        resolve_instant(run, Instant(a, before, None, run.fixed), run.rec)
 
 
 def instant_jumps(run, t):
@@ -921,55 +939,17 @@ def instant_jumps(run, t):
     schedule, disc = run.schedule, run.context.timing.discrete
     if schedule.source is not None and schedule.source.jump_due(t):
         return True
-    return disc is not None and bool(disc.blocks) and bool(disc.clocked(run.gv, schedule.preview_gates(t, run.gv)))
+    if disc is None or not disc.blocks:
+        return False
+    after = schedule.preview_gates(t, run.gv)
+    disc.combine(after)
+    return bool(disc.clocked(run.gv, after))
 
 
-def apply_instant(run, a, end):
-    """the scheduled changes of an instant at the end of an interval in configuration a (end), applied together before any
-    comparator or logic node acts on them:
-    the source events (generator states re-anchored from the closed form; a pure re-anchor of a periodic law changes
-    nothing else), the clock / schedule edges and delayed actions due, and the register writes of the
-    sampled blocks those edges clock (every block reads z after the source events and before any write).  Then, once:
-    the constraints of configuration a are projected (a capacitor across a stepping source: impulsive redistribution,
-    energy in out['source_jumps']), the configuration is re-resolved, every armed trigger whose guard went across
-    zero from the left limit of the instant to its right limit fires, and the logic network acts on the scheduled
-    bit changes and the comparator changes together (a clock-set flip-flop with a comparator reset sees the
-    comparator of the new carrier; a regular-sampled PWM sees the new carrier with the new duty, no pulse of zero
-    width).  The writes of blocks clocked by logic outputs follow in later rounds (flush), each judged
-    as its own jump.
-    Jacobian: source events and clock edges have a fixed time; a delayed action carries its time gradient g: a
-    configuration change adds (f- - f+) g, a register write at that time the reset-map saltation (R f- - f+) g.
-    Returns (the time gradient of the instant, the arming of the guards of the resulting
-    configuration, whether the flow continues unchanged, the unrounded state with the source events)."""
-    context, schedule = run.context, run.schedule
-    z_left, pair = run.z, end.pair
-    jump = False
-    if schedule.source_due(run.t):
-        z = run.z.copy()
-        jump = schedule.source.apply(run.t, z)
-        pair, = set_generators(run, z, pair)
-    gv_old = run.gv.copy()
-    writes = collect_due_gates(run)
-    bits = bool(np.any(run.gv != gv_old))
-    steps = write_steps(effective_writes(writes, gv_old)) if bits else []
-    gradient = run.fixed if not steps else steps[0][2] if len(steps) == 1 else None
-    clocked = context.timing.discrete.clocked(gv_old, run.gv) if run.logic is not None and bits else []
-    instant = Instant(a, gv_old, end.armed, gradient, z_left if jump or clocked else None, steps=steps, written=bool(clocked))
-    if jump or clocked:
-        field = (run.flow(a),) if moves_time(gradient) else ()
-        if clocked:
-            if run.Jz is not None and gradient is None:
-                run.jacobian_bad = True        # registers written at an instant without one time gradient
-            field = run.write_registers(clocked, a, field)
-        mark_jump_times(run, steps)
-        armed = input_jump(run, instant, *field, rec=run.rec, pair=pair)
-        if clocked:
-            run.logic.written(clocked)
-        context.update_scales(run.z)
-        return gradient, armed, False, pair
-    if not bits:
-        return gradient, end.armed, True, pair
-    return gradient, resolve_instant(run, instant, run.key, scheduled_decision(run, a, pair), run.rec), False, pair
+def instant_gradient(run, steps):
+    """the time gradient of an instant with these write steps: that of the only one, that of a fixed time without any, None
+    where there are several"""
+    return run.fixed if not steps else steps[0][2] if len(steps) == 1 else None
 
 
 def left_sources(run):
@@ -985,7 +965,7 @@ def left_sources(run):
 
 class StartInstant:
     """The instant a continued run starts at (key0 given): the left limit and the changes scheduled there, to be judged as
-    apply_instant judges those of an instant inside a run.
+    those of an instant inside a run.
 
     Left limit: key, gv, configuration, z (the given state, generator states at their left limits where t0 is a source
     knot).  A gate stood where its switch stands in key0, whatever the schedule says (a trigger may have switched it
@@ -998,11 +978,12 @@ class StartInstant:
     one per time gradient), gradient (that of the only step, None for several; zeros where everything is at the fixed time
     t0) and timed (it is not zero).  z_given: the given state with the generators as the run before it left them."""
     __slots__ = ('context', 'key', 'gv', 'z', 'z_given', 'Jz', 'gates_after', 'bits', 'clocked', 'source', 'jump', 'steps',
-                 'gradient', 'timed', '_configuration')
+                 'gradient', 'timed', 'corrected', '_configuration')
 
     def __init__(self, run, key0):
         self.context = context = run.context
         self._configuration = None
+        self.corrected = []
         self.z_given, self.Jz = run.z, run.Jz
         left, gv = left_sources(run), run.gv
         self.source = left is not None
@@ -1020,7 +1001,7 @@ class StartInstant:
         edges = [(gate, int(gv[gate])) for gate in range(len(gv)) if gate in scheduled or before[gate] != gv[gate]]
         self.key = self._standing(tuple(key0), before)
         if disc is not None and disc.comparators:
-            correct_comparators(run, self.key, self.z, before)
+            _, self.corrected = correct_comparators(run, self.key, self.z, before)
             self.key = self._standing(self.key, before)
         self.gv = before
         after = before.copy()
@@ -1056,15 +1037,16 @@ def start_transition(run, start, rec):
     """The instant a continued run starts at, from its left limit (start) to the configuration and the state that
     consistent_start resolved after the scheduled changes: the register writes of the blocks they clock, which read the left
     limit after the source events, then the guards judged across the instant, the logic network and the comparators
-    (settle_sensed_gates, the rule of apply_instant; the left limit has the arming of a point), and the constraints of the
+    (settle_sensed_gates; the left limit has the arming of a point), and the constraints of the
     configuration they lead to.  Where the start itself moved the state (a constraint the given state violates) the left
-    value of a guard is the one before that move.  rec: what holds its event.  Returns the arming of the guards"""
+    value of a guard is the one before that move.  rec: what holds its event.  Returns the arming of the guards and the
+    sampled blocks clocked (settle_sensed_gates)"""
     context, disc = run.context, run.context.timing.discrete
     a, gradient, jump = start.configuration, start.gradient, start.jump
     allowance = Allowance(a)
     if start.clocked:
-        written, J_written, _ = disc.write(start.clocked, a, start.z_given, None if run.Jz is None else start_columns(start),
-                                           (), run.register_rounding)
+        written, J_written, _ = disc.write([(block, a) for block in start.clocked], start.z_given,
+                                           None if run.Jz is None else start_columns(start), (), run.register_rounding)
         run.z = run.z.copy()
         run.z[disc.reg_index] = written[disc.reg_index]
         run.written(disc.reg_index)
@@ -1078,9 +1060,9 @@ def start_transition(run, start, rec):
     key_new = (run.resolve(context.scheduled_key(run.key, run.gv), Decision(jump=True, allowance=allowance)) if start.clocked
                else run.key)
     moved = jump or bool(run.start_jumps) or bool(run.start_projections)
-    instant = Instant(a, start.gv if jump else run.gv.copy(), None, gradient, start.z if moved else None)
-    key_new, fired, armed = settle_sensed_gates(run, instant, key_new, run.gv, run.schedule, run.logic,
-                                                Decision(True, True, allowance=allowance), start.gv if jump else run.gv.copy())
+    instant = Instant(a, start.gv if jump else run.gv.copy(), None, gradient, start.z if moved else None, key=key_new)
+    key_new, fired, armed, clocked = settle_sensed_gates(run, instant, run.gv, run.schedule, disc,
+                                                         Decision(True, True, allowance=allowance))
     suppress_fired(run.suppress, fired, armed, context.configuration(key_new))
     if run.Jz is not None and not jump and len(start.steps) > 1 and key_new != start.key:
         run.Jz = record_composition(run, *compose_simultaneous(run, Instant(a, start.gv, None), start.steps, key_new,
@@ -1092,14 +1074,12 @@ def start_transition(run, start, rec):
         project_state(run, an, not jump, allowance)
     if start.timed:
         run.Jz = apply_saltation(run.Jz[:, :-1], run.Jz[:, -1], run.flow(context.configuration(key_new)), gradient)
-    if start.clocked:
-        run.logic.written(start.clocked)
     if jump:
         context.update_scales(run.z)
     run.key = key_new
     if rec is not None and (start.bits or key_new != start.key or fired or not np.array_equal(run.gv, start.gv)):
         rec.event(run.t, 'gate', a, start.key, key_new, run.z, start.gv, run.gv, [(k, e) for k, e, _ in fired])
-    return armed
+    return armed, clocked
 
 
 def start_columns(start):

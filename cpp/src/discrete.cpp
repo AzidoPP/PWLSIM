@@ -224,7 +224,7 @@ std::shared_ptr<DiscreteNet> DiscreteNet::unpack(const int32_t* I, int32_t nI, c
 }
 
 void DiscreteNet::settle(double t, const std::vector<int32_t>& prev, std::vector<int32_t>& gv, Schedule& schedule,
-                         const std::vector<double>* grad, std::vector<int32_t>& clocked) const {
+                         const std::vector<double>* grad) const {
     for (const auto& nd : nodes) {
         const int32_t op = nd.op;
         if (op < 20) {
@@ -304,15 +304,13 @@ void DiscreteNet::settle(double t, const std::vector<int32_t>& prev, std::vector
             schedule.add(t, nd.width, out, 0, grad);
         }
     }
-    clocked_blocks(prev, gv, clocked);
 }
 
-void DiscreteNet::clocked_blocks(const std::vector<int32_t>& prev, const std::vector<int32_t>& gv,
-                                 std::vector<int32_t>& out) const {
-    for (int32_t bi = 0; bi < static_cast<int32_t>(blocks.size()); ++bi) {
-        const auto& b = blocks[bi];
-        if (edge_active(b.edge, prev[b.clock], gv[b.clock])) out.push_back(bi);
-    }
+std::vector<int32_t> DiscreteNet::clocked(const std::vector<int32_t>& prev, const std::vector<int32_t>& gv) const {
+    std::vector<int32_t> out;
+    for (int32_t bi = 0; bi < static_cast<int32_t>(blocks.size()); ++bi)
+        if (edge_active(blocks[bi].edge, prev[blocks[bi].clock], gv[blocks[bi].clock])) out.push_back(bi);
+    return out;
 }
 
 void DiscreteNet::combine(std::vector<int32_t>& gv, bool delayed) const {
@@ -352,20 +350,20 @@ bool DiscreteNet::comparator_levels(const std::vector<TriggerDef>& triggers, con
     return changed;
 }
 
-void DiscreteNet::write(const std::vector<int32_t>& clocked, const Alg& a, std::vector<double>& z, Matrix* Jz,
+void DiscreteNet::write(const ClockedBlocks& clocked, std::vector<double>& z, Matrix* Jz,
                         std::vector<std::vector<double>>& vecs, std::vector<double>* rounding) const {
-    std::vector<int32_t> seen;
-    for (int32_t bi : clocked) {
-        if (std::find(seen.begin(), seen.end(), bi) == seen.end()) seen.push_back(bi);
-    }
-    const int32_t N = a.Y.cols;
+    std::vector<const ClockedBlocks::value_type*> once;          // a block clocked twice writes once, as at first
+    for (const auto& c : clocked)
+        if (std::none_of(once.begin(), once.end(), [&](const auto* o) { return o->first == c.first; })) once.push_back(&c);
+    const int32_t N = static_cast<int32_t>(z.size());
     struct Update {
         const SampledBlock* b;
         std::vector<double> rn, Fr, Fu, C;   // Fr nreg x nreg, Fu nreg x nin, C nin x N (row-major)
     };
     std::vector<Update> ups;
-    for (int32_t bi : seen) {
-        const auto& b = blocks[bi];
+    for (const auto* c : once) {
+        const auto& b = blocks[c->first];
+        const Alg& a = *c->second;
         Update u;
         u.b = &b;
         // input rows c = coef Y (+ const on the constant input)

@@ -63,12 +63,16 @@ struct DiscreteNet {
 
     // the logic network at an instant: bits prev (left limit) -> gv (written in place); delayed outputs are added to the
     // schedule with the time gradient grad (null: unknown), an input that reverts within the same instant restores the
-    // action an inertial node cancelled; the blocks clocked at the instant are appended to clocked
+    // action an inertial node cancelled
     void settle(double t, const std::vector<int32_t>& prev, std::vector<int32_t>& gv, Schedule& schedule,
-                const std::vector<double>* grad, std::vector<int32_t>& clocked) const;
-    // the sampled blocks with an active edge of their clock bit from prev to gv (appended to out)
-    void clocked_blocks(const std::vector<int32_t>& prev, const std::vector<int32_t>& gv,
-                        std::vector<int32_t>& out) const;
+                const std::vector<double>* grad) const;
+    // the sampled blocks with an active edge of their clock bit from prev to gv
+    std::vector<int32_t> clocked(const std::vector<int32_t>& prev, const std::vector<int32_t>& gv) const;
+    // the same appended to out, with the configuration a that they read the state in
+    void clocked(const std::vector<int32_t>& prev, const std::vector<int32_t>& gv, const std::shared_ptr<const Alg>& a,
+                 ClockedBlocks& out) const {
+        for (int32_t block : clocked(prev, gv)) out.emplace_back(block, a);
+    }
     // every combinational output without delay from its inputs; delayed: those with a delay too, as at a fresh start
     void combine(std::vector<int32_t>& gv, bool delayed = false) const;
     // a fresh start: comparator bits from the sign of their inputs at z in configuration a; true if a bit changed.
@@ -79,7 +83,7 @@ struct DiscreteNet {
     // registers Fr J[r] + Fu c J; each vector of vecs mapped the same way
     // rounding (a vector over the states, or null): raised to the arithmetic rounding bound of each register written,
     // (terms + 2) eps (|Fr| |r| + |Fu| |c| |z| + |f0|) (python: DiscreteNet.write)
-    void write(const std::vector<int32_t>& clocked, const Alg& a, std::vector<double>& z, Matrix* Jz,
+    void write(const ClockedBlocks& clocked, std::vector<double>& z, Matrix* Jz,
                std::vector<std::vector<double>>& vecs, std::vector<double>* rounding = nullptr) const;
 };
 
