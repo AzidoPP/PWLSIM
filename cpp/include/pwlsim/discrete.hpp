@@ -61,14 +61,11 @@ struct DiscreteNet {
     static std::shared_ptr<DiscreteNet> unpack(const int32_t* I, int32_t nI, const double* R, int32_t nR,
                                                const std::vector<int32_t>& x_kind_code);
 
-    // the logic network at an instant: bits prev (left limit) -> gv (written in place); delayed outputs become
-    // pending actions with the time gradient grad (null: unknown); the blocks clocked at the instant are appended
-    // to clocked.  withdrawn (owned by the run): the pending actions an inertial node cancelled, with the instant;
-    // an input that reverts within the same instant reinstates the cancelled action unchanged
-    void settle(double t, const std::vector<int32_t>& prev, std::vector<int32_t>& gv,
-                std::vector<PendingAction>& pending, std::vector<std::pair<double, double>>& dlog,
-                const std::vector<double>* grad, std::vector<int32_t>& clocked,
-                std::vector<std::pair<double, PendingAction>>& withdrawn) const;
+    // the logic network at an instant: bits prev (left limit) -> gv (written in place); delayed outputs are added to the
+    // schedule with the time gradient grad (null: unknown), an input that reverts within the same instant restores the
+    // action an inertial node cancelled; the blocks clocked at the instant are appended to clocked
+    void settle(double t, const std::vector<int32_t>& prev, std::vector<int32_t>& gv, Schedule& schedule,
+                const std::vector<double>* grad, std::vector<int32_t>& clocked) const;
     // the sampled blocks with an active edge of their clock bit from prev to gv (appended to out)
     void clocked_blocks(const std::vector<int32_t>& prev, const std::vector<int32_t>& gv,
                         std::vector<int32_t>& out) const;

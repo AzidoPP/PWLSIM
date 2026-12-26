@@ -1,6 +1,6 @@
 {
   "_compat": 0, "_core": 0, "constants": 0, "conserved": 0, "errors": 0,
-  "kernels": 1, "sliding": 1, "validate": 1, "waveforms": 1,
+  "kernels": 1, "schedule": 1, "sliding": 1, "validate": 1, "waveforms": 1,
   "options": 2,
   "elements": 3, "provenance": 3,
   "discrete": 4, "instrument": 4, "segments": 4,

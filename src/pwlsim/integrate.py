@@ -19,6 +19,7 @@ from .precise import pair_minus, pair_state
 from .kernels import dyadic_bits
 from .lcp import constraint_correction, constraint_residual, constraints_violated
 from . import validate as _V
+from .schedule import PendingAction, Schedule
 from .record import Recorder
 
 BOUNDARY_RTOL = 1e-12            # of the period: a scheduled change this near the end of a run belongs to the next run
@@ -106,6 +107,24 @@ def state_classes(kinds, generator_class):
     for i, c in (generator_class or {}).items():
         masks[(0, 1, 3)[c]][i] = True
     return masks
+
+
+class LogicHook:
+    """the logic network of a run: a settlement adds its delayed outputs to the schedule and the sampled blocks it clocks to
+    clocked, whose registers are written after it (C++ LogicHook)"""
+    __slots__ = ('disc', 'schedule', 'clocked')
+
+    def __init__(self, disc, schedule):
+        self.disc, self.schedule, self.clocked = disc, schedule, []
+
+    def settle(self, t, prev, gv, gradient):
+        self.disc.settle(t, prev, gv, self.schedule, gradient, self.clocked)
+
+    def written(self, blocks):
+        """the registers of these blocks, clocked by the scheduled changes of the instant, are written"""
+        for block in blocks:
+            if block in self.clocked:
+                self.clocked.remove(block)
 
 
 class IntervalOperations:
@@ -813,15 +832,15 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     run_state.source_jumps = []
     run_state.register_rounding = np.zeros(n)
     run_state.increments = None
-    pending = []
-    for k_, (tp_, gi_, val_) in enumerate(p0):
-        dtd_ = None
-        if jac:
-            dtd_ = np.zeros(n + np0)
-            dtd_[n + k_] = 1.0
-        pending.append((float(tp_), int(gi_), int(val_), dtd_))
-    pending.sort(key=lambda p: p[0])
-    dlog = [(t0, float(p_[0])) for p_ in pending]   # (fired, due) of every delayed action
+    tol_t = timing.tolerance
+    # the changes scheduled at the end of the run (gate edges, source knots, delayed actions) are the start of the next
+    # one, whatever the rounding of the two times
+    schedule = Schedule(edges, tol_t, t1, t1 if section is not None else t1 - BOUNDARY_RTOL * timing.period,
+                        sources.cursor(t0, tol_t) if sources is not None and sources.active else None)
+    own = np.eye(np0, n + np0, n) if jac else [None] * np0          # the time gradient of each action given
+    for (tp_, gi_, val_), gradient in zip(p0, own):
+        schedule.insert(PendingAction(float(tp_), int(gi_), int(val_), gradient))
+    schedule.log = [(t0, p_.t) for p_ in schedule.pending]
     continued = key0 is not None and section is None
     # a start from given gates (gv0) at a source knot: the knot's jump is an instant of this run (the
     # previous run ended at its left limit), its trigger crossings are judged from the generators' left limits
@@ -830,23 +849,16 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         z_left0 = left_sources(timing, z, t0)
     read = scales.read                # the guards of a configuration at a state
     disc = timing.discrete
-    logic = None
-    if disc is not None:
-        def logic(t_, prev_, gv_, pending_, dlog_, grad_):
-            disc.settle(t_, prev_, gv_, pending_, dlog_, grad_, deferred, withdrawn)
-        logic.disc = disc
-        deferred = []
-        withdrawn = []            # pending actions cancelled by inertial nodes at the current instant
+    logic = None if disc is None else LogicHook(disc, schedule)
     fixed = np.zeros(n + np0) if jac else None      # the time gradient of a fixed instant
     start = None
     if continued:
         if disc is not None and gv0 is None:
             gv = left_limit_bits(disc, ops, triggers, key, z, gv, t0)[1]
-        start = StartInstant(ops, timing, triggers, key0, z, gv, t0, Jz, pending, dlog, read, logic, run_state,
-                             fixed)
+        start = StartInstant(ops, timing, triggers, key0, z, gv, t0, Jz, schedule, read, logic, fixed)
         gv = start.gates_after
         if disc is not None and not start.jump:
-            logic(t0, start.gv, gv, pending, dlog, start.gradient)
+            logic.settle(t0, start.gv, gv, start.gradient)
         key = tuple(ops.scheduled_key(start.key, gv))
         if start.timed:
             # the field before an action due at t0, carried through the projections of the start (the reset-map
@@ -860,20 +872,19 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             prev, gv = left_limit_bits(disc, ops, triggers, key, z, gv, t0)
         else:
             if disc.comparators and section is None:
-                key = correct_comparators(ops, triggers, key, z if z_left0 is None else z_left0, gv, t0, pending, dlog,
+                key = correct_comparators(ops, triggers, key, z if z_left0 is None else z_left0, gv, t0, schedule,
                                           read, logic, fixed)
             if z_left0 is not None:
                 # given gates at a source knot: the comparators take the knot's jump and the logic network
                 # settles before the edges at t0 act
                 key = settle_sensed_gates(
-                    ops, ops.configuration(key), key, gv, z, t0, triggers, pending, dlog, (None, read),
-                    delay_gradient=np.zeros(n + np0) if jac else None, z_left=z_left0,
-                    logic=logic)[0]
+                    ops, ops.configuration(key), key, gv, z, t0, triggers, schedule, (None, read),
+                    delay_gradient=fixed, z_left=z_left0, logic=logic)[0]
                 z_left0 = None
             prev = gv.copy()
             for gi_, v_ in ops.edges_at(t0):
                 prev[gi_] = 1 - v_
-        disc.settle(t0, prev, gv, pending, dlog, np.zeros(n + np0) if jac else None, deferred, withdrawn)
+        logic.settle(t0, prev, gv, fixed)
         key = tuple(ops.scheduled_key(key, gv))
     z, key, Jz = ops.start(z, key, Jz, section is None)     # a section start is a located crossing: not exact
     a0 = ops.configuration(key)
@@ -890,10 +901,8 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     interval_state.continued = False
     interval_state.precise_start = None
     t = t0
-    ie = 0
     suppress = set(suppress0) if suppress0 else set()
     start_armed = None          # the arming a settlement of guards at t0 leaves (start_transition, input_jump, flush)
-    tol_t = timing.tolerance
     opening = None if rec is None or not continued else EventBuffer()
     if start is not None and start.changed:
         if triggers:
@@ -901,18 +910,16 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         interval_state.left_rounding = start.rounding
         try:
             key, z, Jz, start_armed = start_transition(ops, t0, start, key, z, z_start, Jz, gv, run_state, triggers,
-                                                       pending, dlog, read, suppress, opening, n, logic, disc,
-                                                       deferred if disc is not None else None)
+                                                       schedule, read, suppress, opening, n, logic)
         finally:
             interval_state.left_rounding = 0.0
 
     if disc is not None:
         def flush(t_, key_, z_, Jz_, rec_, dtau, armed_=None):
-            # the register writes of the blocks clocked at t_ (deferred by the settlements of the instant);
+            # the register writes of the blocks clocked at t_ (collected by the settlements of the instant);
             # armed_: the arming of the guards of configuration key_ at this instant (None: no history)
-            while deferred:
-                blocks_ = list(deferred)
-                deferred.clear()
+            while logic.clocked:
+                blocks_, logic.clocked = logic.clocked, []
                 a_ = ops.configuration(key_)
                 corr = Jz_ is not None and dtau is not None and bool(np.any(dtau))
                 z_left = z_
@@ -921,35 +928,34 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 ri_ = disc.reg_index
                 run_state.increments[ri_] = z_[ri_] - z_start[ri_]
                 key_, z_, Jz_, armed_ = input_jump(ops, t_, key_, z_, z_left, Jz_, gv, a_, run_state, triggers,
-                                                   pending, dlog, (armed_, read), suppress, rec_, n,
+                                                   schedule, (armed_, read), suppress, rec_, n,
                                                    logic=logic, saltation=(mapped[0], dtau) if corr else None,
                                                    delay_gradient=dtau, record_jump=True)
                 ops.update_scales(z_)
             return key_, z_, Jz_, armed_
 
-        if deferred and start is not None:
+        if logic.clocked and start is not None:
             if Jz is not None and start.gradient is None:
                 run_state.jacobian_bad = True
             key, z, Jz, start_armed = flush(t0, key, z, Jz, opening, start.gradient, start_armed)
-        elif deferred:
+        elif logic.clocked:
             key, z, Jz, start_armed = flush(t0, key, z, Jz, None, None)
     if z_left0 is not None:
         zl_ = z.copy()
         for off_, g_ in sources.entries:
             zl_[off_:off_ + g_.dim] = z_left0[off_:off_ + g_.dim]
-        key, z, Jz, start_armed = input_jump(ops, t0, key, z, zl_, Jz, gv, a0, run_state, triggers, pending, dlog,
-                                             (None, read), suppress, None, n,
-                                             delay_gradient=np.zeros(n + np0) if jac else None)
+        key, z, Jz, start_armed = input_jump(ops, t0, key, z, zl_, Jz, gv, a0, run_state, triggers, schedule,
+                                             (None, read), suppress, None, n, delay_gradient=fixed)
     if disc is not None and gv0 is None and not continued:
         # a fresh start: the comparators read their inputs after the start's register writes (the configuration
         # follows their bits)
         prev = gv.copy()
         if disc.comparator_levels(triggers, ops.configuration(key), z, gv):
-            disc.settle(t0, prev, gv, pending, dlog, np.zeros(n + np0) if jac else None, deferred, withdrawn)
+            logic.settle(t0, prev, gv, fixed)
             key, z, Jz, start_armed = input_jump(ops, t0, key, z, z, Jz, gv, ops.configuration(key), run_state,
-                                                 triggers, pending, dlog, (None, read), suppress, None, n,
-                                                 logic=logic, delay_gradient=np.zeros(n + np0) if jac else None)
-            if deferred:
+                                                 triggers, schedule, (None, read), suppress, None, n,
+                                                 logic=logic, delay_gradient=fixed)
+            if logic.clocked:
                 key, z, Jz, start_armed = flush(t0, key, z, Jz, None, None, start_armed)
     if start_armed is not None:
         # the first interval arms its guards as at any point, and those the settlement left with their crossing due
@@ -980,9 +986,6 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     recent = []
     sliding = SlidingWatch(read, lambda f_: triggers[f_[1]].name, tol_t, triggers)
     still_mask = np.array([k_ != 'G' for k_ in kinds], dtype=bool)
-    # the merged event stream of the time-varying sources (an event within tol_t of a gate edge / pending action
-    # is applied at that instant)
-    src = sources.cursor(t0, tol_t) if (sources is not None and sources.active) else None
     sec_hit = None
     stiff = 0.0         # largest propagation error estimate per base step of the configurations propagated
     error_rate = 0.0    # largest rounding rate of the configurations propagated (stiffness_span): binary64 tables lose
@@ -992,23 +995,10 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
     pattern = []        # the configurations of the run in the order visited (switching pattern)
     exit_guard = None   # the guard on whose zero the segment before ended
     idle = 0            # rounds of the loop since the time moved on that were no event
-    # the changes scheduled at the end of the run (gate edges, source knots, delayed actions) are the start of the next
-    # one, whatever the rounding of the two times
-    t_own = t1 if section is not None else t1 - BOUNDARY_RTOL * timing.period
     stats['n_runs'] += 1
 
     while True:
-        t_stop = t1
-        if ie < len(edges) and edges[ie][0] < t_stop:
-            t_stop = edges[ie][0]
-        if pending and pending[0][0] < min(t_stop, t_own):
-            t_stop = max(pending[0][0], t)
-        if src is not None:
-            ts_ = src.next_time
-            # A run end is not a scheduled action. A knot strictly inside
-            # the requested span must start its interval before that end.
-            if ts_ < min(t_stop, t_own) and (t_stop == t1 or ts_ < t_stop - tol_t):
-                t_stop = max(ts_, t)
+        t_stop = schedule.next_stop(t)
         a = ops.configuration(key)
         d = ops.dynamics(a)
         stiff = max(stiff, d.error)
@@ -1105,7 +1095,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             if not ev.crossed.any():
                 ev = None
         if ev is not None and t_stop < t1 and t_stop - t <= tol_t and instant_jumps(
-                t_stop, tol_t, src, edges, ie, gv, pending, disc):
+                t_stop, schedule, gv, disc):
             # a guard that reaches zero at a scheduled instant whose changes jump z (a source step, a register
             # write) is judged across that instant, from its left limit to its right limit (apply_instant), not as a
             # state event before it: a sawtooth carrier that reaches a held duty of 1 at its reset ends no pulse
@@ -1140,7 +1130,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             gv_pre = gv.copy()
             check_event_limits(n_ev, ev_lim, n_per_run, options, run_state, ev_count, t0, t1, same, t, recent,
                 describe, key, cluster_kind(n_times, t - t_first, tol_t), sliding.reason)
-            if src is not None and src.next_time <= t + tol_t:
+            if schedule.source_due(t):
                 # a state event at a source corner (a knot due within tol_t whose re-anchoring leaves every guard
                 # value of the configuration unchanged to rounding: the law's derivative changes, its value does not):
                 # the generators take their right-limit law first, so that the instantaneous solver's derivative
@@ -1159,10 +1149,10 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                         interval_state.precise_start = endpoint
                     for off_, g_ in sources.entries:
                         run_state.increments[off_:off_ + g_.dim] = z[off_:off_ + g_.dim] - z_start[off_:off_ + g_.dim]
-            newkey, gv_old, nhit, sec_hit = apply_state_actions(triggers, gv, pending, dlog, run_state, Jz, a,
+            newkey, gv_old, nhit, sec_hit = apply_state_actions(triggers, gv, schedule, run_state, Jz, a,
                 z, nhit, sec_hit, (key, nsw, nd), (idx, kinds, els), (section, nsec, t, t0))
             if sec_hit is not None:
-                Jz, pending = project_section_crossing(Jz, a, sec_hit, z, pending, run_state)
+                Jz = project_section_crossing(Jz, a, sec_hit, z, schedule, run_state)
                 tr_sec = triggers[sec_hit[1]]
                 if tr_sec.delay <= 0.0:
                     # the section's own action belongs to the section instant: its gate write and, with a discrete
@@ -1172,27 +1162,25 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                     gv_sec = gv.copy()
                     gv[tr_sec.gate] = tr_sec.value
                     if disc is not None:
-                        disc.settle(t, gv_sec, gv, pending, dlog,
-                                    np.zeros(Jz.shape[1]) if Jz is not None else None, deferred, withdrawn)
-                        if deferred:
+                        logic.settle(t, gv_sec, gv, np.zeros(Jz.shape[1]) if Jz is not None else None)
+                        if logic.clocked:
                             key, z, Jz, _ = flush(t, key, z, Jz, rec, None)
                 break
             # Solve all actions at this timestamp in one configuration. An
             # intermediate configuration has no time to carry storage current.
             writes = []
-            if (ie < len(edges) and edges[ie][0] <= t + tol_t) or (pending and pending[0][0] <= t + tol_t):
+            if schedule.gates_due(t):
                 gv_state = gv.copy()
-                ie = collect_due_gates(t, tol_t, edges, ie, gv, pending, Jz, run_state, writes)
-                writes = effective_writes(writes, gv_state)
+                writes = effective_writes(collect_due_gates(schedule, t, gv, Jz, run_state), gv_state)
             joint = bool(writes)
             dtau_ev = None
             if disc is not None:
                 if Jz is not None:
                     dtau_ev = crossing_time_gradient(a.Cev[timing_guards(a, ev, idx, z)[0]], a.M @ z, Jz)
-                disc.settle(t, gv_old, gv, pending, dlog, dtau_ev, deferred, withdrawn)
+                logic.settle(t, gv_old, gv, dtau_ev)
             key_new, z, Jz, sensed, arm = project_event_transition(
                 ops, interval_state, run_state, a, ev, idx, z, Jz, t,
-                (key, newkey, gv, gv_old, triggers, pending, dlog, nsw, nd, read, writes), logic)
+                (key, newkey, gv, gv_old, triggers, schedule, nsw, nd, read, writes), logic)
             # chattering guard: cycling between configurations at one instant (a zero-
             # hysteresis comparator, inconsistent devices).  Monotone cascades through
             # distinct configurations (fast C_oss relaxations through dense CQ breakpoints)
@@ -1213,7 +1201,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 rec.event(t, 'gate' if joint else 'state', a, key, key_new, z, gv_old, gv,
                           [*zip(kinds.tolist(), els.tolist()), *((k, e) for k, e, _ in sensed)])
             key = key_new
-            if disc is not None and deferred:
+            if disc is not None and logic.clocked:
                 if Jz is not None and dtau_ev is None:
                     run_state.jacobian_bad = True          # sampling at an instant without a defined time
                 key, z, Jz, arm = flush(t, key, z, Jz, rec, dtau_ev, arm)
@@ -1234,7 +1222,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
             elif held:
                 seg = resume_sliding(ops, sliding, held, dict(key=tuple(key), gv=gv.copy(), z=z.copy(), Jz=Jz, t=t,
                                                               suppress=set(suppress)),
-                                     triggers, pending, logic, n, sc_sl, timing.period)
+                                     triggers, schedule, logic, n, sc_sl, timing.period)
             if seg is not None:
                 # the segment replaces the alternation after its entry and the interval that opened there
                 while blog and (blog[-1][1 if blog[-1][0] == 'instant' else 2] > seg['t'] or
@@ -1243,17 +1231,11 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                 interval_state.precise_start = None
                 run_state.increments += seg['z'] - z
                 z, t = z_start + run_state.increments, seg['t']
-                t_stop_ = t1
-                if ie < len(edges) and edges[ie][0] < t_stop_:
-                    t_stop_ = edges[ie][0]
-                if pending and pending[0][0] < min(t_stop_, t_own):
-                    t_stop_ = max(pending[0][0], t)
-                if src is not None and src.next_time < min(t_stop_, t_own):
-                    t_stop_ = max(src.next_time, t)
+                t_stop_ = schedule.next_stop(t)
                 t, z, Jz, key, gv_slide, suppress, interval_state.armed_in = slide_segment(
                     seg, t, t_stop_, z, Jz, z_start, run_state, rec, ops, read,
                     lambda f_: triggers[f_[1]].name,
-                    lambda: due_gradient(pending, edges, ie, t_stop_, tol_t, run_state))
+                    lambda: due_gradient(schedule, t_stop_, run_state))
                 gv[:] = gv_slide
                 exit_guard = seg['ended_by']
                 sliding.carry(seg, seg['left'], t, z, key, gv)
@@ -1268,14 +1250,13 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         # blocks clocked by logic outputs): a guard that a jump left on zero, falling, still crosses at a later one
         interval_state.left_rounding = a.cons_rounding     # the jump allowance of the configurations of the instant
         try:
-            ie, key, z, Jz, dtau_w, arm_end, same_flow = apply_instant(
-                ops, t, tol_t, src, z_start, edges, ie, gv, pending, a, key, z, Jz, run_state, rec, triggers, dlog,
-                (interval_state.armed_at_end, read), suppress, n, disc, deferred if disc is not None else None,
-                logic, None if interval_state.precise_start is None else
+            key, z, Jz, dtau_w, arm_end, same_flow = apply_instant(
+                ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers,
+                (interval_state.armed_at_end, read), suppress, n, logic, None if interval_state.precise_start is None else
                 (interval_state.precise_start, nsw, nd, detector_mask))
         finally:
             interval_state.left_rounding = 0.0
-        if disc is not None and deferred:
+        if disc is not None and logic.clocked:
             if Jz is not None and dtau_w is None:
                 run_state.jacobian_bad = True
             key, z, Jz, arm_end = flush(t, key, z, Jz, rec, dtau_w, arm_end)
@@ -1293,7 +1274,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
         sources.anchor_into(z, t, tol_t)
         for off_, g_ in sources.entries:
             run_state.increments[off_:off_ + g_.dim] = z[off_:off_ + g_.dim] - z_start[off_:off_ + g_.dim]
-    pending = [(max(tp_, t), gi_, val_, dtd_) for tp_, gi_, val_, dtd_ in pending]      # none is due before the end
+    pending = [(max(p_.t, t), *p_[1:]) for p_ in schedule.pending]                    # none is due before the end
     stats['n_events'] += n_ev
     stats['t_simulated'] = stats.get('t_simulated', 0.0) + (t - t0)
     # no projection of the final state onto its own configuration: the propagators keep it on the
@@ -1302,7 +1283,7 @@ def run_core(layout, timing, triggers, options, scales, run_state, interval_stat
                section_hit=sec_hit, x_start=x_start, key_start=a0.key,
                dx=run_state.increments[:n].copy(), jac_bad=run_state.jacobian_bad,
                jac_nonsmooth=run_state.jacobian_nonsmooth,
-               suppress=stated_suppression(suppress, ops.configuration(key), z, read), delayed=dlog,
+               suppress=stated_suppression(suppress, ops.configuration(key), z, read), delayed=schedule.log,
                suppress_start=suppress_start,
                start_jumps=list(run_state.start_jumps) + list(run_state.start_projections),
                start_jump_energy=list(run_state.start_energy), stiffness=stiff,
@@ -1669,18 +1650,17 @@ def left_sources(timing, z, t):
     return None if np.array_equal(left, z) else left
 
 
-def correct_comparators(ops, triggers, key, z, gv, t, pending, dlog, read, logic, gradient):
+def correct_comparators(ops, triggers, key, z, gv, t, schedule, read, logic, gradient):
     """the comparator bits of a gate vector given with a start state, at the left limit z of the start: a bit its input
     contradicts by more than the guard's event tolerance (a gate vector carried over from another state, as an orbit
     solver's iterate) takes the level of its input, and the logic network settles on it, as at a fresh start (a section
     start is a located crossing: its bits are the crossing's).  A delayed comparator whose write is pending has taken its
     crossing already and changes at the write's time.  gv is changed in place; returns the key of the bits"""
     prev = gv.copy()
-    new, changed = _comparator_reading(logic.disc, triggers, read(ops.configuration(key), z), gv,
-                                       {(p_[1], p_[2]) for p_ in pending})
+    new, changed = _comparator_reading(logic.disc, triggers, read(ops.configuration(key), z), gv, schedule)
     if changed:
         gv[:] = new
-        logic(t, prev, gv, pending, dlog, gradient)
+        logic.settle(t, prev, gv, gradient)
         key = tuple(ops.scheduled_key(key, gv))
     return key
 
@@ -1716,7 +1696,7 @@ class StartInstant:
     __slots__ = ('ops', 'key', 'gv', 'z', 'z_given', 'Jz', 'gates_after', 'bits', 'clocked', 'source', 'jump', 'steps',
                  'gradient', 'timed', '_configuration')
 
-    def __init__(self, ops, timing, triggers, key0, z, gv, t, Jz, pending, dlog, read, logic, run_state, fixed):
+    def __init__(self, ops, timing, triggers, key0, z, gv, t, Jz, schedule, read, logic, fixed):
         self.ops = ops
         self._configuration = None
         self.z_given = z
@@ -1735,12 +1715,13 @@ class StartInstant:
         edges = [(gi, int(gv[gi])) for gi in range(len(gv)) if gi in scheduled or before[gi] != gv[gi]]
         self.key = self._standing(tuple(key0), before)
         if logic is not None and logic.disc.comparators:
-            correct_comparators(ops, triggers, self.key, self.z, before, t, pending, dlog, read, logic, fixed)
+            correct_comparators(ops, triggers, self.key, self.z, before, t, schedule, read, logic, fixed)
             self.key = self._standing(self.key, before)
         self.gv = before
         after = before.copy()
-        writes = []
-        collect_due_gates(t, timing.tolerance, [(t, edges)], 0, after, pending, Jz, run_state, writes)
+        for gi, v in edges:
+            after[gi] = v
+        writes = [(gi, v, fixed) for gi, v in edges] + schedule.take_actions(t, after)
         self.gates_after = after
         self.bits = bool(np.any(after != before))
         self.steps = write_steps(effective_writes(writes, before)) if self.bits else []
@@ -1771,8 +1752,8 @@ class StartInstant:
         return self.configuration.cons_rounding
 
 
-def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers, pending, dlog, read, suppress, rec, n,
-                     logic, disc, deferred):
+def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers, schedule, read, suppress, rec, n,
+                     logic):
     """The instant a continued run starts at, from its left limit (start) to the configuration key and the state z that
     ops.start resolved after the scheduled changes: the register writes of the blocks they clock, which read the left limit
     after the source events, then the guards judged across the instant, the logic network and the comparators
@@ -1783,9 +1764,9 @@ def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers
     gradient = start.gradient
     jump = start.jump
     if start.clocked:
-        written, J_written, _ = disc.write(start.clocked, a, start.z_given, None if Jz is None else start_columns(start),
+        written, J_written, _ = logic.disc.write(start.clocked, a, start.z_given, None if Jz is None else start_columns(start),
                                            (), run_state.register_rounding)
-        ri = disc.reg_index
+        ri = logic.disc.reg_index
         z = z.copy()
         z[ri] = written[ri]
         run_state.increments[ri] = z[ri] - z_start[ri]
@@ -1798,7 +1779,7 @@ def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers
         run_state.jacobian_bad = True                # a jump with delayed actions of different time gradients
     key_new = ops.resolve(z, ops.scheduled_key(key, gv), jump=True) if start.clocked else key
     moved = jump or bool(run_state.start_jumps) or bool(run_state.start_projections)
-    key_new, fired, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, (None, read), gradient,
+    key_new, fired, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, (None, read), gradient,
                                                 z_left=start.z if moved else None, logic=logic,
                                                 gv_left=start.gv if jump and start.bits else None)
     suppress_fired(suppress, fired, armed, ops.configuration(key_new))
@@ -1814,9 +1795,7 @@ def start_transition(ops, t, start, key, z, z_start, Jz, gv, run_state, triggers
     if start.timed:
         Jz = apply_saltation(Jz[:, :-1], Jz[:, -1], ops.configuration(key_new).M @ z, gradient)
     if start.clocked:
-        for bi in start.clocked:
-            if bi in deferred:
-                deferred.remove(bi)
+        logic.written(start.clocked)
     if jump:
         ops.update_scales(z)
     if rec is not None and (start.bits or key_new != start.key or fired or not np.array_equal(gv, start.gv)):
@@ -2166,7 +2145,7 @@ def enter_sliding(ops, watch, Jz, n, scale, period):
     return None, why
 
 
-def resume_sliding(ops, watch, held, now, triggers, pending, logic, n, scale, period):
+def resume_sliding(ops, watch, held, now, triggers, schedule, logic, n, scale, period):
     """the segment that goes on after an event at the end of one, on the surfaces it left held, or None.  now: the state
     after the event, dict(key, gv, z, Jz, t, suppress).  What the switching of a surface changes is read by firing the
     trigger of its pair whose gate does not hold the trigger's value yet: the logic network settles and the configuration
@@ -2181,17 +2160,17 @@ def resume_sliding(ops, watch, held, now, triggers, pending, logic, n, scale, pe
         fid = next((f_ for f_ in sorted(gkey) if gv[triggers[f_[1]].gate] != triggers[f_[1]].value), None)
         if fid is None or triggers[fid[1]].delay > 0.0 or not watch.on_surface(gkey, a, z):
             return None
-        gv_new, waiting, clocked = gv.copy(), list(pending), []
+        gv_new, trial, clocked = gv.copy(), schedule.copy(), []
         gv_new[triggers[fid[1]].gate] = triggers[fid[1]].value
         try:
             if logic is not None:
-                logic.disc.settle(now['t'], gv, gv_new, waiting, [], None, clocked, [])
+                logic.disc.settle(now['t'], gv, gv_new, trial, None, clocked)
             key_new = tuple(ops.resolve(z, ops.scheduled_key(key, gv_new)))
         except PWLError:
             return None
         step = dict(now, key_before=key, key_after=key_new, gv_before=gv, gv=gv_new, ids=[fid], since=since)
         step['flip'] = watch._flip(step)
-        if clocked or len(waiting) != len(pending) or not any(step['flip']):
+        if clocked or len(trial.pending) != len(schedule.pending) or not any(step['flip']):
             return None
         cand.append((gkey, step, step))
     return _sliding_segment(ops, dict(now, key_after=key), cand, now['Jz'], n, scale, watch.read, period, SlidingMode,
@@ -2361,14 +2340,13 @@ def leave_mean_motion(run_state, a, rate, z, Jz, row):
     return apply_saltation(Jz, rate, a.M @ z, gradient)
 
 
-def due_gradient(pending, edges, ie, t_stop, width, run_state):
-    """the time gradient of the delayed actions due at t_stop (within width), None where they have none (a fixed time);
-    marks the sensitivity where actions of different gradients are due together"""
-    due = [p_[3] for p_ in pending if p_[0] <= t_stop + width]
+def due_gradient(schedule, t_stop, run_state):
+    """the time gradient of the delayed actions due at t_stop, None where they have none (a fixed time); marks the
+    sensitivity where actions of different gradients are due together"""
+    due = [p_.gradient for p_ in schedule.pending if p_.t <= t_stop + schedule.width]
     if not any(g is not None and np.any(g) for g in due):
         return None
-    if any(g is None or not np.array_equal(g, due[0]) for g in due) or (
-            ie < len(edges) and edges[ie][0] <= t_stop + width):
+    if any(g is None or not np.array_equal(g, due[0]) for g in due) or schedule.edge_due(t_stop):
         run_state.jacobian_bad = True
         return None
     return due[0]
@@ -2478,7 +2456,7 @@ def check_event_limits(n_ev, ev_lim, n_per_run, options, run_state, ev_count, t0
                                                                   t0, t1))
 
 
-def apply_state_actions(triggers, gv, pending, dlog, run_state, Jz, a, z, nhit, sec_hit, configuration,
+def apply_state_actions(triggers, gv, schedule, run_state, Jz, a, z, nhit, sec_hit, configuration,
         crossings, section_request):
     key, nsw, nd = configuration
     idx, kinds, els = crossings
@@ -2512,9 +2490,7 @@ def apply_state_actions(triggers, gv, pending, dlog, run_state, Jz, a, z, nhit, 
                 dtdx = crossing_time_gradient(a.Cev[e_i], a.M @ z, Jz)
                 if dtdx is None:
                     run_state.jacobian_bad = True
-            pending.append((t + tr.delay, tr.gate, tr.value, dtdx))
-            pending.sort(key=lambda p: p[0])
-            dlog.append((t, t + tr.delay))
+            schedule.add(t, tr.delay, tr.gate, tr.value, dtdx)
         elif not is_sec:
             gv[tr.gate] = tr.value
         if is_sec:
@@ -2526,7 +2502,7 @@ def apply_state_actions(triggers, gv, pending, dlog, run_state, Jz, a, z, nhit, 
 
 
 def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, t, transition, logic=None):
-    key, newkey, gv, gv_old, triggers, pending, dlog, nsw, nd, read, writes = transition
+    key, newkey, gv, gv_old, triggers, schedule, nsw, nd, read, writes = transition
     # the event bracket widens the jump allowance of the configurations the solver may enter (the allowance of the
     # strict projection below)
     interval_state.bracket = (ev.zlo, z)
@@ -2546,7 +2522,7 @@ def project_event_transition(ops, interval_state, run_state, a, ev, idx, z, Jz, 
                                   precise_crossing=precise_z is ev.precise_z)
         # functions that cross at this event are actions of the event, not jumps of a sensed value
         armed = ev.armed & ~ev.crossed
-        key_new, sensed, arm = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, (armed, read),
+        key_new, sensed, arm = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, (armed, read),
                                                    logic=logic, gv_start=gv_old)
     finally:
         interval_state.bracket = None
@@ -2731,9 +2707,9 @@ def advance_step(ops, a, z, step, state, target, context):
     for gi, val in writes:
         gv[gi] = val
     new = ops.resolve(z, ops.scheduled_key(candidate, gv))
-    scheduled = []
-    new, fired, armed = settle_sensed_gates(ops, current, new, gv, z, t, triggers, scheduled, [], (armed, read))
-    if scheduled:
+    trial = Schedule()
+    new, fired, armed = settle_sensed_gates(ops, current, new, gv, z, t, triggers, trial, (armed, read))
+    if trial.pending:
         raise _Unordered('a delayed sensed action inside a simultaneous transition')
     if new == current.key:
         return new, gv, armed, current, J, size
@@ -2772,24 +2748,13 @@ def effective_writes(writes, gv):
     return [w for w in writes if w[1] != gv[w[0]] or targets[w[0]] > 1]
 
 
-def collect_due_gates(t, width, edges, ie, gv, pending, Jz, run_state, writes):
-    """Apply the clock edges and delayed actions of the instant t: due up to t + width (the timing tolerance), so
-    that a delayed write whose due time is a rounding step after a clock edge acts at the edge's instant (its data
-    and clock read at one left limit); writes receives (gate, value, time gradient): zeros for a clock edge, the
-    action's gradient for a delayed action (None: unknown)."""
-    fixed = None if Jz is None else np.zeros(Jz.shape[1])
-    while ie < len(edges) and edges[ie][0] <= t + width:
-        for (gi, val) in edges[ie][1]:
-            gv[gi] = val
-            writes.append((gi, val, fixed))
-        ie += 1
-    while pending and pending[0][0] <= t + width:
-        tp, gi, val, dtdx = pending.pop(0)
-        gv[gi] = val
-        writes.append((gi, val, dtdx))
-        if dtdx is None and Jz is not None:
-            run_state.jacobian_bad = True
-    return ie
+def collect_due_gates(schedule, t, gv, Jz, run_state):
+    """apply the clock edges and delayed actions due at the instant t to gv (Schedule.take_gates, whose writes it returns);
+    an action without a time gradient marks the sensitivity"""
+    writes = schedule.take_gates(t, gv, None if Jz is None else np.zeros(Jz.shape[1]))
+    if Jz is not None and any(gradient is None for _, _, gradient in writes):
+        run_state.jacobian_bad = True
+    return writes
 
 
 def _sliding_cycle(cycle, triggers, a):
@@ -2807,7 +2772,7 @@ def _sliding_cycle(cycle, triggers, a):
     return True
 
 
-def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arming, delay_gradient=None,
+def settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming, delay_gradient=None,
                         z_left=None, logic=None, gv_left=None, gv_start=None):
     """Resolve directed jumps of sensed outputs at a fixed storage state.
 
@@ -2822,11 +2787,10 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
     a state event, not a jump), the crossing rule of a propagated trajectory; a value within the guard's zero band
     counts with the sign of its exact derivative. A guard of an intermediate
     configuration of a cascade at one instant arms when its value there is below its event tolerance.
-    logic(t, gv_before, gv, pending, dlog, gradient): the settlement of the logic network after the trigger writes
-    of each round (None: no discrete layer).  gv_start: the bits before the instant (the state it started from, for
-    the comparators' re-read; default the bits at the call).  gv_left: the bits before the scheduled changes of the
-    instant (its clock edges and delayed writes, already in gv): the first settlement of the logic network acts on them
-    together with the comparators judged across the jump.
+    logic: the logic network, settled after the trigger writes of each round (LogicHook; None: no discrete layer).
+    gv_start: the bits before the instant (the state it started from, for the comparators' re-read; default the bits at the
+    call).  gv_left: the bits before the scheduled changes of the instant (its clock edges and delayed writes, already in
+    gv): the first settlement of the logic network acts on them together with the comparators judged across the jump.
     Returns the key, the event ids of the triggers that fired and the arming of the guards of the
     configuration of the key (None where 'armed' was None and nothing changed)."""
     fired = []
@@ -2842,11 +2806,11 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
         if bits_in and logic is not None:
             # no guard to judge: the logic network acts on the scheduled bit changes of the instant
             gv_before = gv.copy()
-            logic(t, gv_left, gv, pending, dlog, delay_gradient)
+            logic.settle(t, gv_left, gv, delay_gradient)
             if not np.array_equal(gv, gv_before):
                 key = ops.resolve(z, ops.scheduled_key(key, gv))
                 if triggers:
-                    return settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arming,
+                    return settle_sensed_gates(ops, before, key, gv, z, t, triggers, schedule, arming,
                                                delay_gradient, logic=logic)
         return key, fired, armed
     zl = z if z_left is None else z_left
@@ -2919,19 +2883,17 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
             if trigger.delay > 0.0 or gv[trigger.gate] != trigger.value:
                 rounds[-1][1].append(event)
             if trigger.delay > 0.0:
-                due = t + trigger.delay
-                pending.append((due, trigger.gate, trigger.value, delay_gradient))
-                dlog.append((t, due))
+                schedule.add(t, trigger.delay, trigger.gate, trigger.value, delay_gradient)
             else:
                 gv[trigger.gate] = trigger.value
         if logic is not None:
-            logic(t, gv_before, gv, pending, dlog, delay_gradient)
+            logic.settle(t, gv_before, gv, delay_gradient)
         before, armed, left = after, following, below
         on_zero = np.zeros(len(below), dtype=bool)
         if np.array_equal(gv, gv_of_key):       # the gates the configuration stands for: settled
             break
         key = ops.resolve(z, ops.scheduled_key(key, gv))
-    disc_ = getattr(logic, 'disc', None)
+    disc_ = None if logic is None else logic.disc
     if disc_ is not None and disc_.comparators and (jumped or key != key0):
         # the comparators read their inputs in the configuration the instant settled on (event iteration on the
         # relations, as Modelica does): a switching that moves a comparator's own input across its threshold by a
@@ -2942,13 +2904,12 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
         held0 = _comparator_reading(disc_, triggers, read(before0, zl), gv0)[0]
         while True:
             gv_b = gv.copy()
-            changed = reread_comparators(disc_, triggers, read(ops.configuration(key), z), gv, t, pending, dlog,
+            changed = reread_comparators(disc_, triggers, read(ops.configuration(key), z), gv, t, schedule,
                                          delay_gradient, (gv0, held0))
             if not changed:
                 break
             fired.extend(changed)
-            if logic is not None:
-                logic(t, gv_b, gv, pending, dlog, delay_gradient)
+            logic.settle(t, gv_b, gv, delay_gradient)
             key = ops.resolve(z, ops.scheduled_key(key, gv))
             state = (tuple(key), gv.tobytes())
             if state in seen:
@@ -2974,23 +2935,21 @@ def settle_sensed_gates(ops, before, key, gv, z, t, triggers, pending, dlog, arm
             if r_ is not None and reading.rate[r_] > 0.0 and abs(reading.value[r_]) <= reading.tolerance[r_] and (
                     trigger_partner(reading.a, f_, z, read, triggers) in fired):
                 armed[r_] = True
-    if fired and pending:
-        pending.sort(key=lambda item: item[0])
     return key, fired, armed
 
 
-def _comparator_reading(disc, triggers, reading, gv, waiting=()):
+def _comparator_reading(disc, triggers, reading, gv, schedule=None):
     """the comparator bits read from their inputs (a bit changes where its input contradicts it by more than the guard's
-    event tolerance; one whose delayed write, (gate, value) in waiting, is still to come stands): (bits, whether any
-    changed)"""
+    event tolerance; one whose delayed write is still to come in the schedule stands): (bits, whether any changed)"""
     margin = {e_[1]: float(reading.tolerance[i_]) for e_, i_ in reading.a.ev_row.items() if e_[0] == EV_TRIG}
-    margin.update((i_, INF) for i_, tr in enumerate(triggers) if tr.delay > 0.0 and (tr.gate, tr.value) in waiting)
+    if schedule is not None:
+        margin.update((i_, INF) for i_, tr in enumerate(triggers) if tr.delay > 0.0 and schedule.waits(tr.gate, tr.value))
     new = gv.copy()
     changed = disc.comparator_levels(triggers, reading.a, reading.z, new, tol=lambda i_: margin.get(i_, 0.0))
     return new, changed
 
 
-def reread_comparators(disc, triggers, reading, gv, t, pending, dlog, delay_gradient, start):
+def reread_comparators(disc, triggers, reading, gv, t, schedule, delay_gradient, start):
     """the comparator bits from their inputs, where an input contradicts its bit by more than
     the guard's event tolerance (a comparator on its threshold keeps its bit); start = (gv0, held0): the bits at the
     start of the instant and their reading there.  A comparator whose bit is still its starting one and whose input
@@ -3009,10 +2968,9 @@ def reread_comparators(disc, triggers, reading, gv, t, pending, dlog, delay_grad
         tr = triggers[idx]
         fid = (EV_TRIG, idx, 1 if tr.direction > 0 else -1)
         if tr.delay > 0.0:
-            if any(p_[1] == bit and p_[2] == new[bit] for p_ in pending):
+            if schedule.waits(bit, new[bit]):
                 continue
-            pending.append((t + tr.delay, bit, int(new[bit]), delay_gradient))
-            dlog.append((t, t + tr.delay))
+            schedule.add(t, tr.delay, bit, new[bit], delay_gradient)
         else:
             gv[bit] = new[bit]
         out.append(fid)
@@ -3029,7 +2987,7 @@ def report_source_jump(run_state, a, z, t):
         run_state.source_jumps.append((t, 0.5 * float(v @ v)))
 
 
-def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, pending, dlog, arming, suppress, rec, n,
+def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, schedule, arming, suppress, rec, n,
                logic=None, saltation=None, delay_gradient=None, record_jump=False, gv_left=None):
     """a jump of the input part of z at a fixed instant (a source step, a register write), z_left the state
     before it: project the constraints of configuration a, re-resolve as an impulsive input, fire the armed
@@ -3048,7 +3006,7 @@ def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, pending, 
     # it needs (an ideal pair carries its impulse forward), and the jump into the new configuration is reported like
     # the projection of the current one
     key_new = ops.resolve(z, ops.scheduled_key(key, gv), jump=True)
-    key_new, sensed, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, arming,
+    key_new, sensed, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, arming,
                                                  delay_gradient, z_left=z_left, logic=logic, gv_left=gv_left)
     suppress_fired(suppress, sensed, armed, ops.configuration(key_new))
     if key_new != key:
@@ -3063,31 +3021,19 @@ def input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, pending, 
     return key_new, z, Jz, armed
 
 
-def instant_jumps(t, width, cursor, edges, ie, gv, pending, disc):
-    """whether the scheduled changes due at t (within width) jump z: a source event that is a value step or a
-    corner, or a clock edge / delayed write that clocks a sampled block"""
-    if cursor is not None and cursor.jump_due(t):
+def instant_jumps(t, schedule, gv, disc):
+    """whether the scheduled changes due at t jump z: a source event that is a value step or a corner, or a clock edge /
+    delayed write that clocks a sampled block"""
+    if schedule.source is not None and schedule.source.jump_due(t):
         return True
-    if disc is None or not disc.blocks:
-        return False
-    gv_after = gv.copy()
-    k = ie
-    while k < len(edges) and edges[k][0] <= t + width:
-        for gi, val in edges[k][1]:
-            gv_after[gi] = val
-        k += 1
-    for tp, gi, val, _ in pending:
-        if tp > t + width:
-            break
-        gv_after[gi] = val
-    return bool(disc.clocked(gv, gv_after))
+    return disc is not None and bool(disc.blocks) and bool(disc.clocked(gv, schedule.preview_gates(t, gv)))
 
 
-def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key, z, Jz, run_state, rec, triggers,
-                  dlog, arming, suppress, n, disc=None, deferred=None, logic=None, precise=None):
+def apply_instant(ops, t, schedule, z_start, gv, a, key, z, Jz, run_state, rec, triggers, arming, suppress, n,
+                  logic=None, precise=None):
     """the scheduled changes of the instant t, applied together before any comparator or logic node acts on them:
     the source events (generator states re-anchored from the closed form; a pure re-anchor of a periodic law changes
-    nothing else), the clock / schedule edges and delayed actions due up to t + width, and the register writes of the
+    nothing else), the clock / schedule edges and delayed actions due at t, and the register writes of the
     sampled blocks those edges clock (every block reads z after the source events and before any write).  Then, once:
     the constraints of configuration a are projected (a capacitor across a stepping source: impulsive redistribution,
     energy in out['source_jumps']), the configuration is re-resolved, every armed trigger whose guard went across
@@ -3098,30 +3044,29 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
     as its own jump.
     Jacobian: source events and clock edges have a fixed time; a delayed action carries its time gradient g: a
     configuration change adds (f- - f+) g, a register write at that time the reset-map saltation (R f- - f+) g.
-    Returns (ie, key, z, Jz, the time gradient of the instant, the arming of the guards of the resulting
+    Returns (key, z, Jz, the time gradient of the instant, the arming of the guards of the resulting
     configuration, whether the flow continues unchanged)."""
     z_left = z
     jump = False
-    if cursor is not None and cursor.next_time <= t + width:
+    if schedule.source_due(t):
         z = z.copy()
-        applied, jump = cursor.apply(t, z)
+        applied, jump = schedule.source.apply(t, z)
         for k in applied:
-            off, g = cursor.group.entries[k]
+            off, g = schedule.source.group.entries[k]
             run_state.increments[off:off + g.dim] = z[off:off + g.dim] - z_start[off:off + g.dim]
     gv_old = gv.copy()
-    writes = []
-    ie = collect_due_gates(t, width, edges, ie, gv, pending, Jz, run_state, writes)
+    writes = collect_due_gates(schedule, t, gv, Jz, run_state)
     bits = bool(np.any(gv != gv_old))
     steps = write_steps(effective_writes(writes, gv_old)) if bits else []
     gradient = steps[0][2] if len(steps) == 1 else None
     timed = Jz is not None and gradient is not None and bool(np.any(gradient))
-    clocked = disc.clocked(gv_old, gv) if (disc is not None and bits) else []
+    clocked = logic.disc.clocked(gv_old, gv) if (logic is not None and bits) else []
     f_minus = None
     if clocked:
         if Jz is not None and gradient is None:
             run_state.jacobian_bad = True        # registers written at an instant without one time gradient
-        z, Jz, mapped = disc.write(clocked, a, z, Jz, (a.M @ z,) if timed else (), run_state.register_rounding)
-        ri = disc.reg_index
+        z, Jz, mapped = logic.disc.write(clocked, a, z, Jz, (a.M @ z,) if timed else (), run_state.register_rounding)
+        ri = logic.disc.reg_index
         run_state.increments[ri] = z[ri] - z_start[ri]
         f_minus = mapped[0] if timed else None
         jump = True
@@ -3130,21 +3075,19 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
             f_minus = a.M @ z
         if Jz is not None and len(steps) > 1 and any(np.any(g_) for _, _, g_ in steps if g_ is not None):
             run_state.jacobian_bad = True        # a jump with delayed actions of different time gradients
-        key, z, Jz, armed = input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, pending, dlog,
+        key, z, Jz, armed = input_jump(ops, t, key, z, z_left, Jz, gv, a, run_state, triggers, schedule,
                                        arming, suppress, rec, n, logic=logic,
                                        saltation=(f_minus, gradient) if timed else None,
                                        delay_gradient=gradient if bits else None, record_jump=bool(clocked),
                                        gv_left=gv_old if bits else None)
         if clocked:
-            for bi in clocked:
-                if bi in deferred:
-                    deferred.remove(bi)
+            logic.written(clocked)
         ops.update_scales(z)
-        return ie, key, z, Jz, gradient, armed, False
+        return key, z, Jz, gradient, armed, False
     armed = arming[0]
     if bits:
         if logic is not None:
-            logic(t, gv_old, gv, pending, dlog, gradient)
+            logic.settle(t, gv_old, gv, gradient)
         try:
             if precise is not None and np.array_equal(z, precise[0][0]):
                 # the current of a conducting pair of finite resistance is read from the state through its conductance:
@@ -3159,7 +3102,7 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
         except SingularConfigError as err:
             # the configuration the edges of this instant need is singular: the message names the instant
             raise SingularConfigError('%s (at the gate edges at t = %.12g)' % (err, t)) from None
-        key_new, sensed, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, pending, dlog, arming,
+        key_new, sensed, armed = settle_sensed_gates(ops, a, key_new, gv, z, t, triggers, schedule, arming,
                                                      gradient, logic=logic)
         suppress_fired(suppress, sensed, armed, ops.configuration(key_new))
         if Jz is not None and key_new != key and not any(g is None for _, _, g in steps):
@@ -3177,21 +3120,21 @@ def apply_instant(ops, t, width, cursor, z_start, edges, ie, gv, pending, a, key
         if rec is not None:
             rec.event(t, 'gate', a, key, key_new, z, gv_old, gv, [(k, e) for k, e, _ in sensed])
         key = key_new
-    return ie, key, z, Jz, gradient, armed, not bits
+    return key, z, Jz, gradient, armed, not bits
 
 
-def project_section_crossing(Jz, a, sec_hit, z, pending, run_state):
+def project_section_crossing(Jz, a, sec_hit, z, schedule, run_state):
     if Jz is not None:
         f = a.M @ z
         dT = crossing_time_gradient(a.Cev[sec_hit[0]], f, Jz)
         if dT is not None:
             Jz = apply_saltation(Jz, f, 0.0, dT)
             # times of pending actions relative to the section (Poincare state)
-            pending = [(tp_, gi_, v_, (None if dt_ is None else dt_ - dT))
-                       for (tp_, gi_, v_, dt_) in pending]
+            schedule.pending = [p_ if p_.gradient is None else p_._replace(gradient=p_.gradient - dT)
+                                for p_ in schedule.pending]
         else:
             run_state.jacobian_bad = True
-    return Jz, pending
+    return Jz
 
 
 def count_crossing_labels(ev, a, suppress, recent, ev_count, ops):

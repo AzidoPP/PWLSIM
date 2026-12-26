@@ -611,14 +611,12 @@ class DiscreteNet(object):
         self.comparators = []       # comparator bits; comparator k owns the triggers 2k (on) and 2k + 1 (off)
 
     # ------------------------------------------------------------------ bits
-    def settle(self, t, prev, gv, pending, dlog, grad, deferred, withdrawn):
+    def settle(self, t, prev, gv, schedule, grad, clocked):
         """evaluate the logic network at an instant where bits changed from prev (left limit) to gv (written
-        in place): zero-delay outputs are written, delayed ones become pending actions (grad: their time
-        gradient), inertial ones cancel a reverted change.  Appends the sampled blocks clocked at this instant to
-        deferred.  withdrawn (owned by the run): the pending actions an inertial node cancelled, with the instant;
-        an input that reverts within the same instant (a change and its reversal at one time, from the rounds of
-        an instant: source step, gate edges, register writes) reinstates the cancelled action unchanged."""
-        changed = False
+        in place): zero-delay outputs are written, delayed ones are added to the schedule (schedule.Schedule; grad: their
+        time gradient), inertial ones cancel a reverted change.  Appends the sampled blocks clocked at this instant to
+        clocked.  An input that reverts within the same instant (a change and its reversal at one time, from the rounds of
+        an instant: source step, gate edges, register writes) restores the action an inertial node cancelled."""
         for nd in self.nodes:
             op = nd.op
             if op < 20:
@@ -630,23 +628,20 @@ class DiscreteNet(object):
                 if nd.inertial:
                     if vn == comb_value(op, [prev[i] for i in nd.ins], nd.table):
                         continue
-                    if _reinstate(pending, withdrawn, t, out, vn):
-                        changed = True
+                    if schedule.restore(t, out, vn):
                         continue
-                    _withdraw(pending, withdrawn, t, out)
+                    schedule.cancel(t, out)
                     if vn != gv[out]:
-                        _schedule(pending, dlog, t, nd.delay, out, vn, grad)
-                        changed = True
-                elif vn != _future(pending, gv, out):
+                        schedule.add(t, nd.delay, out, vn, grad)
+                elif vn != schedule.final_value(out, gv):
                     # transport: the line reproduces the function after the delay; a change is scheduled when the
                     # function differs from the value the line's pending writes leave (also at a start whose left
                     # limit is not a fixed point of the node, e.g. a delayed inverter on its own output)
-                    _schedule(pending, dlog, t, nd.delay, out, vn, grad)
-                    changed = True
+                    schedule.add(t, nd.delay, out, vn, grad)
                 continue
             if op in (OP_DFF, OP_JK, OP_T, OP_SRFF):
                 out = nd.outs[0]
-                q = _future(pending, gv, out)
+                q = schedule.final_value(out, gv)
                 clk = nd.ins[0]
                 if nd.reset >= 0 and gv[nd.reset]:
                     qn = 0
@@ -666,14 +661,14 @@ class DiscreteNet(object):
                         qn = 1 if (a and not b) else (0 if (b and not a) else q)
                 else:
                     continue
-                changed |= _write(nd, pending, dlog, gv, t, out, qn, q, grad)
+                _write(nd, schedule, gv, t, out, qn, q, grad)
                 continue
             if op == OP_LATCH:
                 out = nd.outs[0]
-                q = _future(pending, gv, out)
+                q = schedule.final_value(out, gv)
                 s, r = gv[nd.ins[0]], gv[nd.ins[1]]
                 qn = nd.dominant if (s and r) else (1 if s else (0 if r else q))
-                changed |= _write(nd, pending, dlog, gv, t, out, qn, q, grad)
+                _write(nd, schedule, gv, t, out, qn, q, grad)
                 continue
             if op == OP_COUNTER:
                 c = 0
@@ -691,16 +686,13 @@ class DiscreteNet(object):
                 out = nd.outs[0]
                 if not edge_active(nd.edge, prev[nd.ins[0]], gv[nd.ins[0]]):
                     continue
-                active = gv[out] == 1 or any(p_[1] == out for p_ in pending)
+                active = gv[out] == 1 or schedule.waits(out)
                 if active and not nd.retrigger:
                     continue
-                _cancel(pending, out)
+                schedule.drop(out)
                 gv[out] = 1
-                _schedule(pending, dlog, t, nd.width, out, 0, grad)
-                changed = True
-        if changed:
-            pending.sort(key=lambda p_: p_[0])
-        deferred.extend(self.clocked(prev, gv))
+                schedule.add(t, nd.width, out, 0, grad)
+        clocked.extend(self.clocked(prev, gv))
 
     def clocked(self, prev, gv):
         """the sampled blocks with an active edge of their clock bit from prev to gv"""
@@ -843,49 +835,12 @@ def block_step(b, r, u):
     return pid_step(b.params, r, float(u[0]))
 
 
-def _future(pending, gv, bit):
-    for p_ in reversed(pending):
-        if p_[1] == bit:
-            return p_[2]
-    return int(gv[bit])
-
-
-def _cancel(pending, bit):
-    pending[:] = [p_ for p_ in pending if p_[1] != bit]
-
-
-def _withdraw(pending, withdrawn, t, bit):
-    """cancel the pending actions of bit, kept in withdrawn with the instant t (entries of earlier instants are
-    dropped)"""
-    withdrawn[:] = [w_ for w_ in withdrawn if w_[0] == t]
-    withdrawn.extend((t, p_) for p_ in pending if p_[1] == bit)
-    _cancel(pending, bit)
-
-
-def _reinstate(pending, withdrawn, t, bit, value):
-    """put back an action of bit writing value that was withdrawn at this instant t; whether one was found"""
-    for k, (tw, p_) in enumerate(withdrawn):
-        if tw == t and p_[1] == bit and p_[2] == value:
-            del withdrawn[k]
-            pending.append(p_)
-            return True
-    return False
-
-
-def _schedule(pending, dlog, t, delay, bit, value, grad):
-    pending.append((t + delay, bit, int(value), None if grad is None else grad.copy()))
-    dlog.append((t, t + delay))
-
-
-def _write(nd, pending, dlog, gv, t, out, qn, q, grad):
+def _write(nd, schedule, gv, t, out, qn, q, grad):
     """output write of a sequential node: at once, or after its delay when the value changes"""
     if nd.delay == 0.0:
         gv[out] = qn
-        return False
-    if qn == q:
-        return False
-    _schedule(pending, dlog, t, nd.delay, out, qn, grad)
-    return True
+    elif qn != q:
+        schedule.add(t, nd.delay, out, qn, grad)
 
 
 def discrete_bits(decls):

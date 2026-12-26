@@ -47,63 +47,11 @@ int32_t comb_value(int32_t op, const std::vector<int32_t>& ins, const std::vecto
     }
 }
 
-int32_t future_value(const std::vector<PendingAction>& pending, const std::vector<int32_t>& gv, int32_t bit) {
-    for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
-        if (it->gate == bit) return it->value;
-    }
-    return gv[bit] ? 1 : 0;
-}
-
-void cancel_bit(std::vector<PendingAction>& pending, int32_t bit) {
-    pending.erase(std::remove_if(pending.begin(), pending.end(), [bit](const PendingAction& p) { return p.gate == bit; }),
-                  pending.end());
-}
-
-// cancel the pending actions of bit, kept in withdrawn with the instant t (entries of earlier instants are dropped)
-void withdraw(std::vector<PendingAction>& pending, std::vector<std::pair<double, PendingAction>>& withdrawn, double t,
-              int32_t bit) {
-    withdrawn.erase(std::remove_if(withdrawn.begin(), withdrawn.end(),
-                                   [t](const std::pair<double, PendingAction>& w) { return w.first != t; }),
-                    withdrawn.end());
-    for (const auto& p : pending) if (p.gate == bit) withdrawn.emplace_back(t, p);
-    cancel_bit(pending, bit);
-}
-
-// put back an action of bit writing value that was withdrawn at this instant t; whether one was found
-bool reinstate(std::vector<PendingAction>& pending, std::vector<std::pair<double, PendingAction>>& withdrawn, double t,
-               int32_t bit, int32_t value) {
-    for (auto it = withdrawn.begin(); it != withdrawn.end(); ++it) {
-        if (it->first == t && it->second.gate == bit && it->second.value == value) {
-            pending.push_back(std::move(it->second));
-            withdrawn.erase(it);
-            return true;
-        }
-    }
-    return false;
-}
-
-void schedule(std::vector<PendingAction>& pending, std::vector<std::pair<double, double>>& dlog, double t,
-              double delay, int32_t bit, int32_t value, const std::vector<double>* grad) {
-    PendingAction pa;
-    pa.t = t + delay;
-    pa.gate = bit;
-    pa.value = value;
-    pa.has_dtdx = grad != nullptr;
-    if (grad) pa.dtdx = *grad;
-    pending.push_back(std::move(pa));
-    dlog.emplace_back(t, t + delay);
-}
-
-// output write of a sequential node: at once, or after its delay when the value changes; true if scheduled
-bool write_out(const LogicNode& nd, std::vector<PendingAction>& pending, std::vector<std::pair<double, double>>& dlog,
-               std::vector<int32_t>& gv, double t, int32_t out, int32_t qn, int32_t q, const std::vector<double>* grad) {
-    if (nd.delay == 0.0) {
-        gv[out] = qn;
-        return false;
-    }
-    if (qn == q) return false;
-    schedule(pending, dlog, t, nd.delay, out, qn, grad);
-    return true;
+// output write of a sequential node: at once, or after its delay when the value changes
+void write_out(const LogicNode& nd, Schedule& schedule, std::vector<int32_t>& gv, double t, int32_t out, int32_t qn, int32_t q,
+               const std::vector<double>* grad) {
+    if (nd.delay == 0.0) gv[out] = qn;
+    else if (qn != q) schedule.add(t, nd.delay, out, qn, grad);
 }
 
 // (y) of a quantizer, p = (step, offset, kmin, kmax, floor, code)
@@ -275,11 +223,8 @@ std::shared_ptr<DiscreteNet> DiscreteNet::unpack(const int32_t* I, int32_t nI, c
     return d;
 }
 
-void DiscreteNet::settle(double t, const std::vector<int32_t>& prev, std::vector<int32_t>& gv,
-                         std::vector<PendingAction>& pending, std::vector<std::pair<double, double>>& dlog,
-                         const std::vector<double>* grad, std::vector<int32_t>& clocked,
-                         std::vector<std::pair<double, PendingAction>>& withdrawn) const {
-    bool changed = false;
+void DiscreteNet::settle(double t, const std::vector<int32_t>& prev, std::vector<int32_t>& gv, Schedule& schedule,
+                         const std::vector<double>* grad, std::vector<int32_t>& clocked) const {
     for (const auto& nd : nodes) {
         const int32_t op = nd.op;
         if (op < 20) {
@@ -291,26 +236,19 @@ void DiscreteNet::settle(double t, const std::vector<int32_t>& prev, std::vector
             }
             if (nd.inertial) {
                 if (vn == comb_value(op, nd.ins, prev, nd.table)) continue;
-                if (reinstate(pending, withdrawn, t, out, vn)) {
-                    changed = true;
-                    continue;
-                }
-                withdraw(pending, withdrawn, t, out);
-                if (vn != gv[out]) {
-                    schedule(pending, dlog, t, nd.delay, out, vn, grad);
-                    changed = true;
-                }
-            } else if (vn != future_value(pending, gv, out)) {
+                if (schedule.restore(t, out, vn)) continue;
+                schedule.cancel(t, out);
+                if (vn != gv[out]) schedule.add(t, nd.delay, out, vn, grad);
+            } else if (vn != schedule.final_value(out, gv)) {
                 // transport: a change is scheduled when the function differs from the value the line's pending
                 // writes leave (also at a start whose left limit is not a fixed point of the node)
-                schedule(pending, dlog, t, nd.delay, out, vn, grad);
-                changed = true;
+                schedule.add(t, nd.delay, out, vn, grad);
             }
             continue;
         }
         if (op == OP_DFF || op == OP_JK || op == OP_T || op == OP_SRFF) {
             const int32_t out = nd.outs[0];
-            const int32_t q = future_value(pending, gv, out);
+            const int32_t q = schedule.final_value(out, gv);
             const int32_t clk = nd.ins[0];
             int32_t qn;
             if (nd.reset >= 0 && gv[nd.reset]) {
@@ -333,15 +271,15 @@ void DiscreteNet::settle(double t, const std::vector<int32_t>& prev, std::vector
             } else {
                 continue;
             }
-            changed = write_out(nd, pending, dlog, gv, t, out, qn, q, grad) || changed;
+            write_out(nd, schedule, gv, t, out, qn, q, grad);
             continue;
         }
         if (op == OP_LATCH) {
             const int32_t out = nd.outs[0];
-            const int32_t q = future_value(pending, gv, out);
+            const int32_t q = schedule.final_value(out, gv);
             const bool s = gv[nd.ins[0]] != 0, r = gv[nd.ins[1]] != 0;
             const int32_t qn = (s && r) ? nd.dominant : (s ? 1 : (r ? 0 : q));
-            changed = write_out(nd, pending, dlog, gv, t, out, qn, q, grad) || changed;
+            write_out(nd, schedule, gv, t, out, qn, q, grad);
             continue;
         }
         if (op == OP_COUNTER) {
@@ -360,18 +298,11 @@ void DiscreteNet::settle(double t, const std::vector<int32_t>& prev, std::vector
         if (op == OP_ONESHOT) {
             const int32_t out = nd.outs[0];
             if (!edge_active(nd.edge, prev[nd.ins[0]], gv[nd.ins[0]])) continue;
-            bool active = gv[out] == 1;
-            for (const auto& p : pending) if (p.gate == out) { active = true; break; }
-            if (active && !nd.retrigger) continue;
-            cancel_bit(pending, out);
+            if ((gv[out] == 1 || schedule.waits(out)) && !nd.retrigger) continue;
+            schedule.drop(out);
             gv[out] = 1;
-            schedule(pending, dlog, t, nd.width, out, 0, grad);
-            changed = true;
+            schedule.add(t, nd.width, out, 0, grad);
         }
-    }
-    if (changed) {
-        std::stable_sort(pending.begin(), pending.end(),
-                         [](const PendingAction& a, const PendingAction& b) { return a.t < b.t; });
     }
     clocked_blocks(prev, gv, clocked);
 }

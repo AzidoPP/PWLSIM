@@ -6,6 +6,7 @@
 #include "pwlsim/events.hpp"
 #include "pwlsim/generators.hpp"
 #include "pwlsim/mna.hpp"
+#include "pwlsim/schedule.hpp"
 #include "pwlsim/sliding.hpp"
 #include "pwlsim/types.hpp"
 
@@ -21,11 +22,6 @@
 #include <vector>
 
 namespace pwlsim {
-
-struct GateEdge {
-    double t = 0.0;
-    std::vector<std::pair<int32_t, int32_t>> updates;
-};
 
 // a clock bit: high on [offset + k period, offset + k period + high)
 struct ClockStream {
@@ -59,14 +55,6 @@ struct GateTiming {
     std::vector<GateEdge> edges_inside(double t0, double t1) const;
     std::vector<std::pair<int32_t, int32_t>> edges_at(double t) const;
     void append_clock_edges_at(double tm, double eps, std::vector<std::pair<int32_t, int32_t>>& out) const;
-};
-
-struct PendingAction {
-    double t = 0.0;
-    int32_t gate = 0;
-    int32_t value = 0;
-    bool has_dtdx = false;
-    std::vector<double> dtdx;
 };
 
 struct RunOptions {
