@@ -340,6 +340,9 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
             if (moved[i] and (rates_left[i] <= 0.0 or due)) or (due and rates_right[i] > 0.0):
                 below_left[i] = True
     on_zero = (left >= -tol_left) & below_left if jumped else np.zeros(left.shape, dtype=bool)
+    # a guard that the flow brought to zero at the instant crosses at a time of its own, whose gradient is not that of the
+    # instant, where it depends on the state
+    own_time = zero if run.Jz is None else zero & (before.Cev @ run.Jz).any(axis=1)
     left = below_left
     first = jumped
     seen = None         # the states (key, gates) the comparators were read in
@@ -380,13 +383,13 @@ def settle_sensed_gates(run, before, key, gv, armed, schedule, logic, delay_grad
                 if trigger.delay > 0.0 or gv[trigger.gate] != trigger.value:
                     rounds[-1][1].append(event)
                 if trigger.delay > 0.0:
-                    schedule.add(t, trigger.delay, trigger.gate, trigger.value, delay_gradient)
+                    schedule.add(t, trigger.delay, trigger.gate, trigger.value, None if own_time[i] else delay_gradient)
                 else:
                     gv[trigger.gate] = trigger.value
             if logic is not None:
                 logic.settle(t, gv_before, gv, delay_gradient)
             before, armed, left = after, following, below
-            on_zero = np.zeros(len(below), dtype=bool)
+            on_zero = own_time = np.zeros(len(below), dtype=bool)
             if np.array_equal(gv, gv_of_key):       # the gates the configuration stands for: settled
                 break
             key = run.resolve(context.scheduled_key(key, gv), allowance=allowance)
@@ -887,7 +890,7 @@ def apply_instant(run, a, end):
     writes = collect_due_gates(run)
     bits = bool(np.any(run.gv != gv_old))
     steps = write_steps(effective_writes(writes, gv_old)) if bits else []
-    gradient = steps[0][2] if len(steps) == 1 else None
+    gradient = run.fixed if not steps else steps[0][2] if len(steps) == 1 else None
     timed = run.Jz is not None and gradient is not None and bool(np.any(gradient))
     clocked = context.timing.discrete.clocked(gv_old, run.gv) if run.logic is not None and bits else []
     f_minus = None
@@ -901,8 +904,8 @@ def apply_instant(run, a, end):
         if timed and f_minus is None:
             f_minus = run.flow(a)
         mark_jump_times(run, steps)
-        armed = input_jump(run, a, z_left, end.armed, (f_minus, gradient) if timed else None, gradient if bits else None,
-                           run.rec, record_jump=bool(clocked), gv_left=gv_old if bits else None, pair=pair)
+        armed = input_jump(run, a, z_left, end.armed, (f_minus, gradient) if timed else None, gradient, run.rec,
+                           record_jump=bool(clocked), gv_left=gv_old if bits else None, pair=pair)
         if clocked:
             run.logic.written(clocked)
         context.update_scales(run.z)

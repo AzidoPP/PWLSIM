@@ -233,7 +233,7 @@ void section_instant(Run& run, const Alg& a);
 // ---- a scheduled instant
 struct InstantOutcome {
     std::vector<uint8_t> armed;                     // the arming of the guards of the resulting configuration
-    std::optional<std::vector<double>> gradient;    // of the time of the instant
+    std::optional<std::vector<double>> gradient;    // of the time of the instant (none: not known)
     bool same_flow = false;                         // nothing changed but the anchors of the generators
 };
 

@@ -137,9 +137,36 @@ def test_delayed_sensed_action():
     print('[PASS] a delayed action started by a jump of its trigger\'s input at a state event: exact Jacobian, both backends')
 
 
+def test_delayed_action_after_a_source_event():
+    """A delayed action that a source event starts.  A step of the source from 0 to 2 V at 0.25 s lifts the trigger's input
+    over 1 V, a fixed time: S closes at 0.35 s and C (1 F, from x) charges from 1 V through 1 ohm, d x(1) / d x = e^-0.65.
+    At a corner of the source (2 V/s before, 1 V/s after 0.25 s) that crosses the voltage of a second capacitor there, the
+    crossing time depends on that voltage, with another gradient on either side: the sensitivity is marked."""
+    for be in ('python', 'cpp'):
+        for name, law, held in (("step", P.Steps([0.25], [2.], initial=0.), 1.),
+                                ("corner", P.PWL([0., 0.25, 1.], [0., 0.5, 1.25]), 0.5)):
+            c = P.Circuit()
+            c.V("V1", "p", 0, law)
+            c.R("R1", "p", 0, 1.)
+            c.C("C0", "h", 0, 1.)
+            c.V("V2", "b", 0, 1.)
+            c.SW("S", "b", "d", 0., INF, gate="g")
+            c.R("R2", "d", "y", 1.)
+            c.C("C", "y", 0, 1.)
+            sim = P.Simulator(c, 1., {"g": 0}, backend=be)
+            sim.add_trigger("up", {"v(p)": 1., "v(h)": -1.}, "g", 1, delay=0.1)
+            x, J, out = sim.period_map({"C0.v": held, "C.v": 0.3})
+            i, rest = sim.state_names.index("C.v"), np.exp(-0.65)
+            np.testing.assert_allclose(x[i], 1. - 0.7 * rest, rtol=1e-9, err_msg=be)
+            assert out['jac_bad'] == (name == "corner"), (be, name, out['jac_bad'])
+            np.testing.assert_allclose(J[i, i], rest, rtol=1e-9, err_msg=be)
+    print('[PASS] a delayed action started by a source event: exact Jacobian at a step, marked where the flow crosses at a '
+          'corner, both backends')
+
+
 def main():
     failed = 0
-    for test in (test_no_difference_jacobian, test_delayed_sensed_action):
+    for test in (test_no_difference_jacobian, test_delayed_sensed_action, test_delayed_action_after_a_source_event):
         try:
             test()
         except AssertionError as e:

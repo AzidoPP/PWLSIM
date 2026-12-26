@@ -354,7 +354,7 @@ Settled settle_sensed_gates(
     if (!history) armed = reading.all(&GuardReading::point_armed);
     // a guard within its zero band is on the side of its exact derivative: one that lands on zero and leaves
     // downward is below zero (no crossing), and a later jump of the same instant that lifts it fires
-    std::vector<uint8_t> left = reading.all(&GuardReading::below), on_zero(left.size(), 0);
+    std::vector<uint8_t> left = reading.all(&GuardReading::below), on_zero(left.size(), 0), own_time(left.size(), 0);
     for (int32_t i = 0; i < before->Cev.rows; ++i) {
         // a jump that lifts a guard sitting on zero crosses zero whatever its arming when the guard is not rising
         // (falling, or stationary: a held register on its threshold) or its trigger's gate does not hold the
@@ -374,6 +374,12 @@ Settled settle_sensed_gates(
             if ((moved && (rate_left <= 0.0 || due)) || (due && rate_right > 0.0)) left[i] = 1;
         }
         if (jumped && left[i] && value >= -tolerance) on_zero[i] = 1;
+        // a guard that the flow brought to zero at the instant crosses at a time of its own, whose gradient is not that of the
+        // instant, where it depends on the state
+        if (left[i] && before->ev_kind[i] == EV_TRIG && std::abs(value) <= tolerance) {
+            const std::vector<double> by_state = run.jac ? row_times(before->Cev.row(i), run.Jz) : std::vector<double>();
+            own_time[i] = moves_time(&by_state);
+        }
     }
 
     bool first = jumped;
@@ -438,7 +444,7 @@ Settled settle_sensed_gates(
                 fired.push_back(ev);
                 if (trg.delay > 0.0 || gv[trg.gate] != trg.value) rounds.back().second.push_back(ev);
                 if (trg.delay > 0.0) {
-                    schedule.add(t, trg.delay, trg.gate, trg.value, delay_grad_or_null);
+                    schedule.add(t, trg.delay, trg.gate, trg.value, own_time[i] ? nullptr : delay_grad_or_null);
                 } else {
                     gv[trg.gate] = trg.value;
                 }
@@ -448,6 +454,7 @@ Settled settle_sensed_gates(
             armed = std::move(following);
             left = std::move(below_a);
             on_zero.assign(left.size(), 0);
+            own_time.assign(left.size(), 0);
             if (gv == gv_of_key) break;
             key = context.resolve(z, context.scheduled_key(key, gv), decision);
         }
@@ -577,9 +584,10 @@ bool moves_time(const std::vector<double>* gradient) {
     return gradient && std::any_of(gradient->begin(), gradient->end(), [](double g) { return g != 0.0; });
 }
 
-// the time gradient of an instant whose writes have the steps `steps`: that of the only step, null where there are several or
-// it is not known
-static const std::vector<double>* single_gradient(const std::vector<TransitionStep>& steps) {
+// the time gradient of an instant whose writes have the steps `steps`: that of the only step, that of a fixed time without any,
+// null where there are several or it is not known
+static const std::vector<double>* instant_gradient(const Run& run, const std::vector<TransitionStep>& steps) {
+    if (steps.empty()) return run.fixed_gradient();
     return steps.size() == 1 && steps[0].has_grad ? &steps[0].grad : nullptr;
 }
 
@@ -1063,7 +1071,7 @@ InstantOutcome apply_instant(Run& run, const std::shared_ptr<const Alg>& a, Inte
         if (run.discrete()) run.discrete()->clocked_blocks(gv_old, run.gv, clocked);
     }
     InstantOutcome out;
-    const std::vector<double>* gradient = single_gradient(steps);
+    const std::vector<double>* gradient = instant_gradient(run, steps);
     if (gradient) out.gradient = *gradient;
     std::optional<Saltation> saltation;             // of a jump at a time that moves
     if (run.jac && moves_time(gradient)) saltation.emplace(std::vector<double>(), *gradient);
@@ -1184,13 +1192,13 @@ StartInstant::StartInstant(Run& run, const ConfigKey& key0) {
     run.schedule.take_actions(run.t, run.gv, writes);
     bits = run.gv != gv;
     if (bits) steps = write_steps(effective_writes(writes, gv));
-    timed = run.jac && !steps.empty() && moves_time(single_gradient(steps));
+    timed = run.jac && moves_time(gradient(run));
     if (disc && bits) disc->clocked_blocks(gv, run.gv, clocked);
     jump = source || !clocked.empty();
 }
 
 const std::vector<double>* StartInstant::gradient(const Run& run) const {
-    return steps.empty() ? run.fixed_gradient() : single_gradient(steps);
+    return instant_gradient(run, steps);
 }
 
 const std::shared_ptr<const Alg>& StartInstant::configuration(const Run& run) {
