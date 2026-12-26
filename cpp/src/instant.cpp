@@ -375,6 +375,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
     // whether the logic network has changes to act on
     auto waits = [&] { return disc && (opening || gv != acted); };
     auto clock = [&] {
+        if (disc->blocks.empty()) return;
         disc->clocked(sampled, gv, before, clocked);
         sampled = gv;
     };

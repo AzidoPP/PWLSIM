@@ -352,12 +352,13 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
 
     def waits():
         """whether the logic network has changes to act on"""
-        return disc is not None and (acted is None or not np.array_equal(gv, acted))
+        return disc is not None and (acted is None or bool((gv != acted).any()))
 
     def clock():
         nonlocal sampled
-        clocked.extend((block, before) for block in disc.clocked(sampled, gv))
-        sampled = gv.copy()
+        if disc.blocks:
+            clocked.extend((block, before) for block in disc.clocked(sampled, gv))
+            sampled = gv.copy()
 
     def act(key):
         nonlocal acted
