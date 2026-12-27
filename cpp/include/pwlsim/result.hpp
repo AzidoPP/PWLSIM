@@ -15,18 +15,6 @@
 
 namespace pwlsim {
 
-struct BalanceResult {
-    double P_in = 0.0;
-    double P_sink = 0.0;
-    double P_diss = 0.0;
-    double P_store = 0.0;
-    double P_store_elements = 0.0;
-    double residual = 0.0;
-    double rel = 0.0;
-    double tellegen = 0.0;
-    double storage_check = 0.0;
-};
-
 struct PeakResult {
     double min = INF;
     double max = -INF;
@@ -50,15 +38,13 @@ struct AuditResult {
     bool ok = true;
     double worst = 0.0;
     double v_excess = 0.0;
-    std::string v_diode;
-    bool has_v_t = false;
+    int32_t v_diode = -1;        // indices of diodes, -1: none
     double v_t = 0.0;
     double i_negative = 0.0;
-    std::string i_diode;
-    bool has_i_t = false;
+    int32_t i_diode = -1;
     double i_t = 0.0;
     double reverse_charge = 0.0;
-    std::string reverse_diode;
+    int32_t reverse_diode = -1;
 };
 
 struct SplitStateStats {
@@ -75,36 +61,18 @@ struct SplitResult {
 
 class SimResult {
 public:
-    SimResult() = default;
-    SimResult(Recorder&& rec, double period, std::string kind = "transient");
+    SimResult(Recorder&& rec, double period);
 
     double span() const noexcept { return t1 - t0; }
 
-    // Lazy single-expression & single-element queries
     double integral_expr(const double* coef, double c0) const;
-    double avg_expr(const double* coef, double c0) const;
     double integral_sq_expr(const double* coef, double c0) const;
-    double mean_square_expr(const double* coef, double c0) const;
-    double rms_expr(const double* coef, double c0) const;
     double integral_prod_expr(const double* coef_a, double c0_a,
                               const double* coef_b, double c0_b) const;
 
     double energy_element(const std::string& el_name) const;
-    double power_element(const std::string& el_name) const;
-
-    // Totals, each kind computed at its first use in one pass over the pieces: ensure_I1 (int y dt of every output),
-    // ensure_I2 (int y^2 dt of every output), ensure_vi (int v i dt of every element: balance, losses, energies; alone,
-    // because the moments of the outputs that cancel are refined per row, the expensive part); ensure_totals: all three.
-    void ensure_totals() const;
-    void ensure_vi() const;
-    void ensure_I1() const;
-    void ensure_I2() const;
-    const std::vector<double>& I1_all() const { ensure_I1(); return I1_; }
-    const std::vector<double>& I2_all() const { ensure_I2(); return I2_; }
-    const std::vector<std::pair<std::string, double>>& losses_list() const;
-    BalanceResult balance() const;
-
-    double stored_energy(const double* x) const;
+    // int v i dt of every element that is no coupling, in the order of the elements
+    void energies(double* out) const;
 
     void wave(const double* coef, double c0, bool include_events,
               std::vector<double>& t_out, std::vector<double>& y_out) const;
@@ -130,11 +98,10 @@ public:
         FourierInfo* info_out = nullptr) const;
 
     AuditResult audit(double rtol = 1e-6) const;
-    SplitResult split(const std::string& sw_or_diode_name) const;
+    SplitResult split(int32_t device) const;     // a switch or diode, in event-row order
 
     std::shared_ptr<const CompiledNet> net;
     std::shared_ptr<ConfigurationCache> cache;
-    std::vector<TriggerDef> triggers;
     std::vector<std::shared_ptr<RecordedPiece>> pieces;
     std::vector<SampleBlock> samples;
     std::vector<RecordedEvent> events;
@@ -142,7 +109,6 @@ public:
     double t0 = 0.0;
     double t1 = 0.0;
     double T = 0.0;
-    std::string kind = "transient";
     std::vector<double> z0;
     std::vector<double> z1;
     ConfigKey key_start;
@@ -160,16 +126,6 @@ public:
 private:
     mutable std::atomic<int64_t> peak_roots_{0};
     mutable std::atomic<int64_t> peak_states_{0};
-    mutable std::mutex mtx_;
-    mutable bool has_I1_ = false;
-    mutable bool has_I2_ = false;
-    mutable bool has_vi_ = false;
-    mutable std::vector<double> I1_;
-    mutable std::vector<double> I2_;
-    mutable std::unordered_map<std::string, double> vi_map_;
-    mutable std::vector<std::pair<std::string, double>> losses_cache_;
-    mutable bool has_losses_ = false;
-
     // peak(): one-step propagators E(s) = e^{M s} - I (top n rows) of the extrema mesh, per configuration and
     // nominal mesh step (the same few steps recur on every piece of a configuration and in every query)
     struct StepKey {
@@ -192,7 +148,6 @@ private:
     mutable size_t grid_bytes_ = 0;
     void peak_sampled(const Expression& y, int32_t ncand, PeakSearch& search,
                       const std::function<void(double, double)>& record) const;
-    int32_t single_pure_output(const double* coef, double c0) const noexcept;
 };
 
 } // namespace pwlsim

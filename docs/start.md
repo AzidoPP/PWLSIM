@@ -207,4 +207,4 @@ views named in the root `README.md`, "Public engine views for add-on modules"). 
 `.symmetry_state`, `.sweep_state`, `.instrument`, `.trigger_registry`), and helpers imported from numpy and the standard library.
 
 Unless stated, both backends give the same discrete outcomes (switching sequences, event counts, error classes) and values equal to
-round-off; their result classes differ in name (`pwlsim._cpp_backend.CppResult`, `pwlsim.Result`) but not in public members.
+round-off; their result classes differ in name (`pwlsim._cpp_result.CppResult`, `pwlsim.Result`) but not in public members.

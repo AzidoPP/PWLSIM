@@ -1127,16 +1127,17 @@ const char* status_type_name(PwlStatus st) noexcept {
     }
 }
 
-void build_audit_warning(const AuditResult& au, std::vector<WarningItem>& out) {
+void build_audit_warning(const CompiledNet& net, const AuditResult& au, std::vector<WarningItem>& out) {
     if (au.ok) return;
+    auto diode = [&](int32_t j) { return j >= 0 ? net.d_names[static_cast<size_t>(j)] : std::string("None"); };
     std::ostringstream os;
     os << "steady state: diode complementarity violated on the recorded period ("
-       << au.v_diode << " v_ak - vf = " << fmt_g(au.v_excess, 3) << " V at t = ";
-    if (au.has_v_t) os << au.v_t; else os << "None";
-    os << "; " << au.i_diode << " i = " << fmt_g(-au.i_negative, 3) << " A at t = ";
-    if (au.has_i_t) os << au.i_t; else os << "None";
+       << diode(au.v_diode) << " v_ak - vf = " << fmt_g(au.v_excess, 3) << " V at t = ";
+    if (au.v_diode >= 0) os << au.v_t; else os << "None";
+    os << "; " << diode(au.i_diode) << " i = " << fmt_g(-au.i_negative, 3) << " A at t = ";
+    if (au.i_diode >= 0) os << au.i_t; else os << "None";
     if (au.reverse_charge > 1e-6) {
-        os << "; " << au.reverse_diode << " conducts " << fmt_e(au.reverse_charge, 2)
+        os << "; " << diode(au.reverse_diode) << " conducts " << fmt_e(au.reverse_charge, 2)
            << " of its forward charge in the reverse direction";
     }
     os << ") -- a state event was missed";
@@ -4000,11 +4001,11 @@ PeriodicOutput solve_driven_orbit(
     }
 
     timers::Scoped tm_build(timers::SS_RESULT_BUILD);
-    auto sim_res = std::make_shared<SimResult>(std::move(rec), T, "steady_state");
+    auto sim_res = std::make_shared<SimResult>(std::move(rec), T);
     AuditResult au = sim_res->audit(1e-6);
     info.has_complementarity = true;
     info.complementarity = au;
-    build_audit_warning(au, info.warnings);
+    build_audit_warning(net, au, info.warnings);
 
     res_out.result = std::move(sim_res);
     info.end_state = ofin.end_state;
@@ -4703,7 +4704,7 @@ PeriodicOutput solve_section_core(
     info.stiffness = ofin.stiffness;
     build_stiff_warning("autonomous steady state", info.stiffness, cache->options().precision, info.warnings);
 
-    auto sim_res = std::make_shared<SimResult>(std::move(rec), Tp, "autonomous");
+    auto sim_res = std::make_shared<SimResult>(std::move(rec), Tp);
     res_out.result = std::move(sim_res);
     res_out.x0.assign(X.begin(), X.begin() + n);
     res_out.period = Tp;

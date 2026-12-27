@@ -60,7 +60,7 @@ ac.transfer("v(out)", "Vin"); ac.zin("Vin"); x0 = P.fha_initial_state(sim, 1.0 /
 Returned by `transient`, `steady_state`, `steady_state_autonomous`, `pwlx.netlist.simulate`, `pwlsim.continuation`.
 Attributes: `kind` (`'transient'`, `'steady_state'`, `'autonomous'`), `t0`, `t1`, `span`, `T`, `x0`, `x1` (state vectors in
 `sim.state_names` order), `u` (source vector at `t0`), `key0`, `key1`, `gv0`, `pieces` (exact intervals with `ta`, `tb`,
-`aid`), `samples_raw`, `events`, `info` (keys: [runs.md](runs.md#what-the-orbit-means)), `el_names`, `sw_names`, `sim`, `net`; steady states also
+`aid`), `samples_raw`, `events`, `info` (keys: [runs.md](runs.md#what-the-orbit-means)), `el_names`, `sw_names`, `sim`, `net`, `backend` (`'python'` or `'cpp'`: whose queries answer); steady states also
 `key_start` and `start_state`; every one `end_state` (`RunState`, [runs.md](runs.md#transient-runs)); transients `final_key`, `final_gv`, `final_pending`, `final_suppress`. Every `expr` argument: an unknown
 output name raises `InputError` that lists examples.
 

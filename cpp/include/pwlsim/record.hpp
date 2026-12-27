@@ -76,10 +76,10 @@ public:
         std::vector<double> states; // mesh.size() x N
     };
     explicit PeakSearch(const SimResult& result) : result_(result) {}
-    std::shared_ptr<const Dyn> tables(const OrdinaryPiece& piece) const;
+    const Dyn& tables(const OrdinaryPiece& piece) { return *start(piece).tables; }
     void state(const OrdinaryPiece& piece, double offset, std::vector<double>& z);
     std::shared_ptr<const Grid> grid(const OrdinaryPiece& piece);
-    void next_piece() { steps_.clear(); }
+    void next_piece() { starts_.clear(); }
 
     int64_t roots = 0, states = 0;
 
@@ -89,8 +89,15 @@ private:
         std::vector<double> z;
         std::unordered_map<int64_t, std::unique_ptr<Step>> after;
     };
+    // the tables of a piece, held while the query reads it, and the steps from its start
+    struct Start {
+        std::shared_ptr<const Dyn> tables;
+        Step steps;
+    };
+    Start& start(const OrdinaryPiece& piece);
     const SimResult& result_;
-    std::map<std::pair<const OrdinaryPiece*, std::shared_ptr<const Dyn>>, Step> steps_;
+    std::unordered_map<const OrdinaryPiece*, Start> starts_;
+    std::vector<double> increment_;
 };
 
 // of a Fourier query: the angular frequencies, the method (0 auto, 1 resolvent, 2 E-form), the error bound a coefficient

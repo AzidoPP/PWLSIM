@@ -558,9 +558,13 @@ static std::vector<int32_t> cancelling(const std::vector<double>& row, const dou
 
 void OrdinaryPiece::values(const Expression& y, const double* offsets, const double* states, int32_t count, double* out) const {
     const std::vector<double>& row = y.row(*alg);
+    if (!y.refine_samples()) {
+        for (int32_t i = 0; i < count; ++i) out[i] = dot_n(net->N, row.data(), states + static_cast<size_t>(i) * net->N);
+        return;
+    }
     bool refined = false;
     const std::vector<int32_t> sens = cancelling(row, states, count, out, &refined);
-    if (sens.empty() || !y.refine_samples()) return;
+    if (sens.empty()) return;
     const int32_t k = static_cast<int32_t>(alg->get_balanced_flow().active.size()) + 2;
 
     timers::Scoped tm_refine(timers::OUTVAL_REFINE);
@@ -779,16 +783,16 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
         // the cell: the last grid point of level L before its sign change, one table product per step.  mid: its
         // time, slope: the derivative there.
         auto turning_point = [&](size_t i, double& mid, double& slope) {
-            auto d = search.tables(*this);
+            const Dyn& d = search.tables(*this);
             const double cap = mesh[i + 1] - mesh[i];
             const bool negative = second[i] < 0.0;
             std::vector<double> z(grid.begin() + static_cast<std::ptrdiff_t>(i * N),
                                    grid.begin() + static_cast<std::ptrdiff_t>((i + 1) * N));
             std::vector<double> zm(z.size()), inc(static_cast<size_t>(n));
             double off = 0.0;
-            for (int32_t l = 0; l <= d->L; ++l) {
-                const double step = std::ldexp(d->h, -l);
-                const Matrix& E = d->E(l);
+            for (int32_t l = 0; l <= d.L; ++l) {
+                const double step = std::ldexp(d.h, -l);
+                const Matrix& E = d.E(l);
                 while (off + step < cap) {
                     bl.gemv(false, n, N, 1.0, E.ptr(), z.data(), 0.0, inc.data());
                     zm = z;

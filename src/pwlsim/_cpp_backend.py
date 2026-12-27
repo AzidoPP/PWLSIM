@@ -2,18 +2,16 @@
 from __future__ import annotations
 
 import ctypes
-import functools
 import json
-import math
-import os
 import numpy as np
 
 from ._core import (
     PwlNetDesc, PwlRunOptions, PwlRunStart, PwlRunOutput, PwlPeriodicOptions, Status,
     c_dptr, c_i32p, c_i64p, c_u8p, c_voidp,
-    _dll_path, _find_openblas_dll, get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend,
+    _dll_path, _find_openblas_dll, get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend, raise_status,
+    number, pointer,
 )
-from . import validate as _V
+from ._cpp_result import CppResult
 from .constants import INF
 from .integrate import state_classes
 from .options import precision_code
@@ -397,30 +395,8 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
 # ============================================================================
 # Error Translator
 # ============================================================================
-def _pointer(a):
-    """the C pointer to a float64 / int32 array, null for None and an empty one"""
-    if a is None or not a.size:
-        return None
-    return a.ctypes.data_as(c_dptr if a.dtype == np.float64 else c_i32p)
-
-
-def _number(value):
-    """a number of the core's JSON text, where null stands for nan"""
-    return math.nan if value is None else float(value)
-
-
 def _unpickle_none():
     return None
-
-
-def _decode_structures(raw_list):
-    out = []
-    for item in raw_list:
-        pend = tuple((str(g), int(v)) for g, v in item.get('pending', ()))
-        supp = tuple(str(s) for s in item.get('suppress', ()))
-        gates = {str(k): int(v) for k, v in item.get('gates', {}).items()}
-        out.append(dict(gates=gates, pending=pend, suppress=supp))
-    return out
 
 
 def _floquet_sides(info):
@@ -444,632 +420,7 @@ def _raise_cpp_error(lib, eng, rc: int) -> None:
         except Exception:
             data = {}
     msg = data.get('message') or lib.pwl_engine_last_error(eng).decode('utf-8', errors='replace')
-    _raise_status(int(data.get('status', rc)), msg, data)
-
-
-def _raise_status(status, msg, data):
-    """the engine error of a status number of the core, with the details of its record (a dict)"""
-    from .errors import (
-        ChatteringError, ConsistencyError, ConvergenceError, EventDensityError,
-        InputError, PWLError, SingularConfigError, StructureError, SymmetryError,
-    )
-
-    if status == Status.ERR_SINGULAR:
-        raise SingularConfigError(msg)
-    if status == Status.ERR_CHATTERING:
-        raise ChatteringError(msg)
-    if status == Status.ERR_EV_DENSITY:
-        err = EventDensityError(msg)
-        top = [((str(t[0]), str(t[1])), int(t[2])) for t in data.get('top', ())]
-        err.record_counts(int(data.get('ev_count', 0)),
-                          float(data.get('periods', 0.0)),
-                          int(data.get('ev_limit', 0)),
-                          top)
-        raise err
-    if status == Status.ERR_INPUT:
-        raise InputError(msg)
-    if status == Status.ERR_CONVERGE:
-        unstable = data.get('unstable')
-        if unstable is not None:
-            from .errors import UnstableOrbitError
-            err = UnstableOrbitError(msg)
-            for u in unstable:
-                u['x0'] = np.asarray(u['x0'], dtype=np.float64)
-            err.unstable = list(unstable)
-            err.periods = int(data.get('periods', 0))
-            err.attractor = data.get('attractor')
-        else:
-            err = ConvergenceError(msg)
-        err.engine_errors = int(data.get('engine_errors', 0))
-        err.last_engine_error = data.get('last_engine_error')
-        err.subharmonic = data.get('subharmonic')
-        retry_err = data.get('n_init_retry_error')
-        if retry_err:
-            err.n_init_retry_error = str(retry_err)
-        raise err
-    if status == Status.ERR_STRUCTURE:
-        structs = _decode_structures(data.get('structures', ()))
-        err = StructureError(msg, structs, data.get('cycle'))
-        err.subharmonic = data.get('subharmonic')
-        raise err
-    if status == Status.ERR_SYMMETRY:
-        raise SymmetryError(msg)
-    if status == Status.ERR_NONUNIQUE:
-        from .errors import NonUniqueConfigError
-        key = data.get('key')
-        raise NonUniqueConfigError(msg, data.get('diodes', ()), tuple(int(v) for v in key) if key else None,
-                                   data.get('idx', ()))
-    if status == Status.ERR_CONSIST:
-        key = data.get('key')
-        raise ConsistencyError(msg,
-                               data.get('diodes', ()),
-                               tuple(int(v) for v in key) if key else None,
-                               data.get('idx', ()))
-    raise PWLError(msg)
-
-
-def _restore_pickled_result(fields, slots):
-    """a pickled C++ result is loaded as a Python Result"""
-    from .result import Result
-    result = Result.__new__(Result)
-    vars(result).update(fields)
-    for name, value in slots.items():
-        setattr(result, name, value)
-    return result
-
-
-# ============================================================================
-# Result over a record of the C++ core
-# ============================================================================
-def _make_cpp_result_cls():
-    import weakref
-    from .record import OrdinaryPiece, PieceConfiguration, PrecisePiece, RecordedCircuit, SlidingPiece, _RecordedPeriod
-    from .sliding import SlidingMode
-    from .result import MeshGrids, Result
-
-    class CppResult(Result):
-        """Result over a record held by the C++ core: its queries are the core's, the events, pieces and samples are
-        read from it at their first use.  The bridge state lives in slots: vars(result) holds the public record only."""
-
-        __slots__ = ('_lib', '_handle', '_finalizer', '_n_pieces', '_n_samples', '_n_events',
-                     '_total_sample_rows', '_el_set', '_loss_names', '_coef_cache', '_py_cache')
-        _stamp_backend = 'cpp'
-
-        def __init__(self, sim, lib, handle, kind='transient', info=None):
-            self.sim = sim
-            # the Python configuration-cache generation of the recorded circuit: pieces / configurations
-            # materialized later (r.pieces) must describe the circuit as recorded, not the simulator
-            # after later parameter edits (the Python Result captures them at record time)
-            self._py_cache = sim._cache
-            self._lib = lib
-            self._handle = handle
-            self._finalizer = weakref.finalize(self, lib.pwl_result_destroy, handle)
-            self.net = sim.net
-            self.observations = sim.compiled.observations
-            self.kind = kind
-            self.info = info or {}
-            self.diode_audit = sim.recorded_audit_settings()
-
-            t0 = ctypes.c_double()
-            t1 = ctypes.c_double()
-            sp = ctypes.c_double()
-            T = ctypes.c_double()
-            np_c = ctypes.c_int32()
-            nsm_c = ctypes.c_int32()
-            nev_c = ctypes.c_int32()
-            nsr_c = ctypes.c_int32()
-            rc = lib.pwl_result_meta(
-                handle, ctypes.byref(t0), ctypes.byref(t1), ctypes.byref(sp), ctypes.byref(T),
-                ctypes.byref(np_c), ctypes.byref(nsm_c), ctypes.byref(nev_c), ctypes.byref(nsr_c),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-
-            self.t0 = float(t0.value)
-            self.t1 = float(t1.value)
-            self.span = float(sp.value)
-            self.T = float(T.value)
-            self._n_pieces = int(np_c.value)
-            self._n_samples = int(nsm_c.value)
-            self._n_events = int(nev_c.value)
-            self._total_sample_rows = int(nsr_c.value)
-
-            n = sim.net.n
-            m = sim.net.m
-            klen = sim.net.nkey
-            ngates = len(sim.net.gate_names)
-
-            x0_arr = np.empty(n, dtype=np.float64)
-            x1_arr = np.empty(n, dtype=np.float64)
-            u_arr = np.empty(m, dtype=np.float64)
-            k0_arr = np.empty(klen, dtype=np.int32)
-            k1_arr = np.empty(klen, dtype=np.int32)
-            gv0_arr = np.empty(ngates, dtype=np.int32)
-            rc = lib.pwl_result_states(
-                handle,
-                x0_arr.ctypes.data_as(c_dptr) if n else c_dptr(),
-                x1_arr.ctypes.data_as(c_dptr) if n else c_dptr(),
-                u_arr.ctypes.data_as(c_dptr) if m else c_dptr(),
-                k0_arr.ctypes.data_as(c_i32p) if klen else c_i32p(),
-                k1_arr.ctypes.data_as(c_i32p) if klen else c_i32p(),
-                gv0_arr.ctypes.data_as(c_i32p) if ngates else c_i32p(),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-
-            self.x0 = x0_arr
-            self.x1 = x1_arr
-            self.u = u_arr
-            self.key0 = tuple(int(v) for v in k0_arr)
-            self.key1 = tuple(int(v) for v in k1_arr)
-            if kind != 'transient':
-                # periodic results carry key_start / final_key (periodic.py); a transient gets final_key
-                # from CppEngine.transient, as the Python transient does
-                self.key_start = self.key0
-                self.final_key = self.key1
-            self.gv0 = gv0_arr.astype(np.int8, copy=False)
-            self.el_names = [e.name for e in sim.ckt.elements if e.kind != 'K']
-            self._el_set = frozenset(self.el_names)
-            self._loss_names = [name for name, kind in self.observations.element_kinds.items()
-                                if kind in ('R', 'SW', 'D')]
-            self._coef_cache = {}
-            fl = int(lib.pwl_result_get_extras(handle))
-            if fl != 7:
-                self.extras = {'exact_peaks': bool(fl & 1), 'refine_moments': bool(fl & 2),
-                               'refine_samples': bool(fl & 4)}
-
-        def _raise_res(self, rc: int) -> None:
-            _raise_status(rc, self._lib.pwl_result_last_error(self._handle).decode('utf-8', errors='replace'), {})
-
-        def _coef_arr(self, expr):
-            if isinstance(expr, str):
-                hit = self._coef_cache.get(expr)
-                if hit is not None:
-                    return hit
-                c, c0 = self._coef(expr)
-                ca = np.ascontiguousarray(c, dtype=np.float64)
-                pair = (ca, float(c0))
-                self._coef_cache[expr] = pair
-                return pair
-            c, c0 = self._coef(expr)
-            return np.ascontiguousarray(c, dtype=np.float64), float(c0)
-
-        def _scalar_query(self, fn, expr) -> float:
-            ca, c0 = self._coef_arr(expr)
-            val = ctypes.c_double()
-            rc = fn(self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0, ctypes.byref(val))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return float(val.value)
-
-        def integral(self, expr):
-            return self._scalar_query(self._lib.pwl_result_integral, expr)
-
-        def avg(self, expr):
-            return self._scalar_query(self._lib.pwl_result_avg, expr)
-
-        def integral_sq(self, expr):
-            return self._scalar_query(self._lib.pwl_result_integral_sq, expr)
-
-        def mean_square(self, expr):
-            return self._scalar_query(self._lib.pwl_result_mean_square, expr)
-
-        def rms(self, expr):
-            return self._scalar_query(self._lib.pwl_result_rms, expr)
-
-        def integral_prod(self, ea, eb):
-            ca, a0 = self._coef_arr(ea)
-            cb, b0 = self._coef_arr(eb)
-            val = ctypes.c_double()
-            rc = self._lib.pwl_result_integral_prod(
-                self._handle,
-                ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), a0,
-                cb.ctypes.data_as(c_dptr) if cb.size else c_dptr(), b0,
-                ctypes.byref(val),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return float(val.value)
-
-        def energy(self, name):
-            if name not in self._el_set:
-                raise KeyError(name)
-            val = ctypes.c_double()
-            rc = self._lib.pwl_result_energy_element(self._handle, name.encode('utf-8'), ctypes.byref(val))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return float(val.value)
-
-        def power(self, name):
-            if name not in self._el_set:
-                raise KeyError(name)
-            val = ctypes.c_double()
-            rc = self._lib.pwl_result_power_element(self._handle, name.encode('utf-8'), ctypes.byref(val))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return float(val.value)
-
-        def stored_energy(self, z=None, which='end'):
-            val = ctypes.c_double()
-            x = np.ascontiguousarray(self._stored_state(z, which), dtype=np.float64)
-            rc = self._lib.pwl_result_stored_energy(self._handle, _pointer(x), ctypes.byref(val))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return float(val.value)
-
-        def losses(self):
-            nl = len(self._loss_names)
-            if nl == 0:
-                return {}
-            arr = np.empty(nl, dtype=np.float64)
-            rc = self._lib.pwl_result_losses(self._handle, arr.ctypes.data_as(c_dptr))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return dict(zip(self._loss_names, arr.tolist()))
-
-        def balance(self):
-            b9 = np.empty(9, dtype=np.float64)
-            rc = self._lib.pwl_result_balance(self._handle, b9.ctypes.data_as(c_dptr))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return dict(
-                P_in=float(b9[0]),
-                P_sink=float(b9[1]),
-                P_diss=float(b9[2]),
-                P_store=float(b9[3]),
-                P_store_elements=float(b9[4]),
-                residual=float(b9[5]),
-                rel=float(b9[6]),
-                tellegen=float(b9[7]),
-                storage_check=float(b9[8]),
-            )
-
-        def wave(self, expr, events=True):
-            ca, c0 = self._coef_arr(expr)
-            wlen = ctypes.c_int32()
-            rc = self._lib.pwl_result_wave_len(self._handle, 1 if events else 0, ctypes.byref(wlen))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            npts = int(wlen.value)
-            if npts == 0:
-                return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
-            t_out = np.empty(npts, dtype=np.float64)
-            y_out = np.empty(npts, dtype=np.float64)
-            olen = ctypes.c_int32()
-            rc = self._lib.pwl_result_wave(
-                self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0,
-                1 if events else 0,
-                t_out.ctypes.data_as(c_dptr), y_out.ctypes.data_as(c_dptr), ctypes.byref(olen),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            k = int(olen.value)
-            return t_out[:k], y_out[:k]
-
-        def integral_wave(self, expr):
-            ca, c0 = self._coef_arr(expr)
-            wlen = ctypes.c_int32()
-            rc = self._lib.pwl_result_wave_len(self._handle, 0, ctypes.byref(wlen))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            npts = int(wlen.value)
-            if npts == 0:
-                return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
-            t_out = np.empty(npts, dtype=np.float64)
-            y_out = np.empty(npts, dtype=np.float64)
-            olen = ctypes.c_int32()
-            rc = self._lib.pwl_result_integral_wave(
-                self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0,
-                t_out.ctypes.data_as(c_dptr), y_out.ctypes.data_as(c_dptr), ctypes.byref(olen),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            k = int(olen.value)
-            return t_out[:k], y_out[:k]
-
-        def value(self, expr, which='start'):
-            at_end = self._at_end('value', which)
-            ca, c0 = self._coef_arr(expr)
-            val = ctypes.c_double()
-            rc = self._lib.pwl_result_value(
-                self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0, int(at_end),
-                ctypes.byref(val),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return float(val.value)
-
-        def peak(self, expr, ncand=3, exact=None):
-            ncand = _V.integer('Result.peak', 'ncand', ncand, lo=1, hi=_V.SAMPLE_COUNT_MAX)
-            ca, c0 = self._coef_arr(expr)
-            mn, mx = ctypes.c_double(), ctypes.c_double()
-            hmn, hmx = ctypes.c_int32(), ctypes.c_int32()
-            tmn, tmx = ctypes.c_double(), ctypes.c_double()
-            rc = self._lib.pwl_result_peak(
-                self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0,
-                -1 if exact is None else (1 if exact else 0), ncand,
-                ctypes.byref(mn), ctypes.byref(mx),
-                ctypes.byref(hmn), ctypes.byref(tmn),
-                ctypes.byref(hmx), ctypes.byref(tmx),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return {
-                'min': float(mn.value),
-                'max': float(mx.value),
-                't_min': float(tmn.value) if hmn.value else None,
-                't_max': float(tmx.value) if hmx.value else None,
-            }
-
-        def peak_work(self):
-            buf = (ctypes.c_int64 * 2)()
-            rc = self._lib.pwl_result_peak_work(self._handle, buf)
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return {'roots': int(buf[0]), 'states': int(buf[1])}
-
-        def fourier(self, expr, nmax, T=None, method='auto', info=False):
-            nmax_i, T_ov = self._fourier_arguments(nmax, T, method)
-            mcode = 0 if method == 'auto' else (1 if method == 'resolvent' else 2)
-            ca, c0 = self._coef_arr(expr)
-            fbuf = np.empty((nmax_i + 1, 2), dtype=np.float64)
-            ef, evc, heb, hpars = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32()
-            eb, fsc, prs = ctypes.c_double(), ctypes.c_double(), ctypes.c_double()
-            rc = self._lib.pwl_result_fourier(
-                self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0,
-                nmax_i, T_ov, mcode,
-                fbuf.ctypes.data_as(c_dptr),
-                ctypes.byref(ef), ctypes.byref(evc),
-                ctypes.byref(heb), ctypes.byref(eb),
-                ctypes.byref(fsc), ctypes.byref(hpars), ctypes.byref(prs),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            out = fbuf[:, 0] + 1j * fbuf[:, 1]
-            if not info:
-                return out
-            inf = dict(
-                eform=int(ef.value),
-                evaluations=int(evc.value),
-                error_bound=float(eb.value) if heb.value else None,
-                scale=float(fsc.value),
-                parseval=float(prs.value) if hpars.value else None,
-            )
-            return out, inf
-
-        def audit(self, rtol=1e-6):
-            rtol = _V.real('Result.audit', 'rtol', rtol, lo=0.0)
-            aok, vdi, hvt, idi, hit, rdi = (ctypes.c_int32() for _ in range(6))
-            aw, avex, avt, ain, ait, arq = (ctypes.c_double() for _ in range(6))
-            rc = self._lib.pwl_result_audit(
-                self._handle, rtol,
-                ctypes.byref(aok), ctypes.byref(aw),
-                ctypes.byref(avex), ctypes.byref(vdi), ctypes.byref(hvt), ctypes.byref(avt),
-                ctypes.byref(ain), ctypes.byref(idi), ctypes.byref(hit), ctypes.byref(ait),
-                ctypes.byref(arq), ctypes.byref(rdi),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            dnames = [e.name for e in self.observations.diodes]
-            return dict(
-                ok=bool(aok.value),
-                worst=float(aw.value),
-                v_excess=float(avex.value),
-                v_diode=dnames[vdi.value] if 0 <= vdi.value < len(dnames) else None,
-                v_t=float(avt.value) if hvt.value else None,
-                i_negative=float(ain.value),
-                i_diode=dnames[idi.value] if 0 <= idi.value < len(dnames) else None,
-                i_t=float(ait.value) if hit.value else None,
-                reverse_charge=float(arq.value),
-                reverse_diode=dnames[rdi.value] if 0 <= rdi.value < len(dnames) else None,
-            )
-
-        def split(self, name):
-            on4 = np.empty(4, dtype=np.float64)
-            off4 = np.empty(4, dtype=np.float64)
-            rc = self._lib.pwl_result_split(
-                self._handle, name.encode('utf-8'),
-                on4.ctypes.data_as(c_dptr), off4.ctypes.data_as(c_dptr),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return {
-                'on': dict(t=float(on4[0]), int_i=float(on4[1]), int_i2=float(on4[2]), int_vi=float(on4[3])),
-                'off': dict(t=float(off4[0]), int_i=float(off4[1]), int_i2=float(off4[2]), int_vi=float(off4[3])),
-            }
-
-        def summary(self, exprs=()):
-            lines = ['%s result: span %.6g s, %d pieces, %d events' % (
-                self.kind, self.span, self._n_pieces, self._n_events)]
-            for k, v in self.info.items():
-                lines.append('  %s: %s' % (k, v))
-            b = self.balance()
-            lines.append('  P_in %.6g W, P_sink %.6g W, P_diss %.6g W, dE/T %.3g W, rel. residual %.2e'
-                         % (b['P_in'], b['P_sink'], b['P_diss'], b['P_store'], b['rel']))
-            for ex in exprs:
-                lines.append('  %-16s avg %.6g  rms %.6g' % (ex, self.avg(ex), self.rms(ex)))
-            return '\n'.join(lines)
-
-        @functools.cached_property
-        def _totals(self):
-            """int y dt and int y^2 dt of every output, {element: int v i dt}"""
-            no, ne = self.observations.output_count, len(self.el_names)
-            I1, I2, vi = np.empty(no), np.empty(no), np.empty(ne)
-            rc = self._lib.pwl_result_totals(self._handle, *(a.ctypes.data_as(c_dptr) for a in (I1, I2, vi)))
-            if rc != Status.OK:
-                self._raise_res(rc)
-            return I1, I2, dict(zip(self.el_names, vi.tolist()))
-
-        _I1 = property(lambda self: self._totals[0])
-        _I2 = property(lambda self: self._totals[1])
-        _vi = property(lambda self: self._totals[2])
-
-        def _ensure_events(self):
-            if 'events' in vars(self):
-                return
-            nev = self._n_events
-            ns = self.observations.switch_count + self.observations.diode_count
-            if nev == 0:
-                self.events = []
-                return
-            et = np.empty(nev, dtype=np.float64)
-            eg = np.empty(nev, dtype=np.int32)
-            ep = np.empty(nev, dtype=np.int32)
-            vb = np.empty((nev, ns), dtype=np.float64) if ns else np.empty((nev, 0), dtype=np.float64)
-            ib = np.empty((nev, ns), dtype=np.float64) if ns else np.empty((nev, 0), dtype=np.float64)
-            va = np.empty((nev, ns), dtype=np.float64) if ns else np.empty((nev, 0), dtype=np.float64)
-            ia = np.empty((nev, ns), dtype=np.float64) if ns else np.empty((nev, 0), dtype=np.float64)
-            didt = np.empty((nev, ns), dtype=np.float64) if ns else np.empty((nev, 0), dtype=np.float64)
-            dvdt = np.empty((nev, ns), dtype=np.float64) if ns else np.empty((nev, 0), dtype=np.float64)
-            evj = ctypes.c_char_p()
-            rc = self._lib.pwl_result_events_data(
-                self._handle,
-                et.ctypes.data_as(c_dptr), eg.ctypes.data_as(c_i32p), ep.ctypes.data_as(c_i32p),
-                vb.ctypes.data_as(c_dptr) if ns else c_dptr(),
-                ib.ctypes.data_as(c_dptr) if ns else c_dptr(),
-                va.ctypes.data_as(c_dptr) if ns else c_dptr(),
-                ia.ctypes.data_as(c_dptr) if ns else c_dptr(),
-                didt.ctypes.data_as(c_dptr) if ns else c_dptr(),
-                dvdt.ctypes.data_as(c_dptr) if ns else c_dptr(),
-                ctypes.byref(evj),
-            )
-            if rc != Status.OK:
-                self._raise_res(rc)
-            parsed = json.loads(evj.value.decode('utf-8'))
-            ev_list = []
-            for i in range(nev):
-                p = parsed[i]
-                ent = dict(
-                    t=float(et[i]),
-                    kind='gate' if eg[i] else 'state',
-                    piece=int(ep[i]),
-                    changes=[(str(nm), int(old), int(new)) for nm, old, new in p['c']],
-                    triggered=[(str(kd), str(el)) for kd, el in p['tr']],
-                    v_before=vb[i],
-                    i_before=ib[i],
-                    v_after=va[i],
-                    i_after=ia[i],
-                    didt_before=didt[i],
-                    dvdt_before=dvdt[i],
-                )
-                if p.get('qrr'):
-                    ent['qrr'] = {str(diode): dict(Qrr=_number(charge), t_rr=_number(duration))
-                                  for diode, charge, duration in p['qrr']}
-                if p.get('k') == 'sliding':
-                    # a sliding segment (python record.RecordingSession.sliding): its span, surfaces and range of
-                    # every lam, no port values
-                    ent = dict(t=float(et[i]), kind='sliding', piece=int(ep[i]), changes=[], triggered=[],
-                               t_end=_number(p['te']), surfaces=[tuple(str(x) for x in s_) for s_ in p['sf']],
-                               lam_min=[_number(x) for x in p['lmin']], lam_max=[_number(x) for x in p['lmax']],
-                               numeric=bool(p['num']))
-                ev_list.append(ent)
-            self.events = ev_list
-
-        def _ensure_pieces_and_samples(self):
-            if 'pieces' in vars(self):
-                return
-            N, klen, cache = self.observations.dimension, self.net.nkey, self._py_cache
-            lib, handle = self._lib, self._handle
-
-            def read(query, *arguments):
-                rc = query(handle, *(_pointer(a) if isinstance(a, np.ndarray) else a for a in arguments))
-                if rc != Status.OK:
-                    self._raise_res(rc)
-            count = self._n_pieces
-            kinds, keys = np.empty(count, dtype=np.int32), np.empty((count, klen), dtype=np.int32)
-            tas, tbs, durations = np.empty(count), np.empty(count), np.empty(count)
-            zas, zbs = np.empty((count, N)), np.empty((count, N))
-            read(lib.pwl_result_pieces_meta, kinds, tas, tbs, durations, zas, zbs)
-            read(lib.pwl_result_piece_keys, keys)
-            configurations = {}
-
-            def configuration(key):
-                """the entry of this simulator's Python cache for a configuration of the record"""
-                key = tuple(key.tolist())
-                if key not in configurations:
-                    configurations[key] = PieceConfiguration(len(configurations), cache.lookup(key), self.observations)
-                return configurations[key]
-
-            def base_step(a):
-                # the piece only carries the standard step h; the level / power tables of the
-                # configuration are built on demand (RecordedCircuit.rebuild) by the few Python paths that
-                # compose states.  Building them here for every configuration of the record put a second
-                # copy of the C++ propagators (322-379 MB on a hard-switched converter ladder) into the Python
-                # cache at the first res.pieces access (a turn-on energy evaluated from the pieces).
-                return float(cache.base_step(a.alg))
-            pieces = _RecordedPeriod()
-            for i, kind in enumerate(kinds.tolist()):
-                interval = float(tas[i]), float(tbs[i]), zas[i], zbs[i]
-                if kind == 3:
-                    k, period = ctypes.c_int32(), ctypes.c_double()
-                    read(lib.pwl_result_sliding_mode, i, ctypes.byref(k), None, None, None, None)
-                    sides, guards = np.empty((1 << k.value, klen), dtype=np.int32), np.empty((k.value, N))
-                    scale = np.empty(N)
-                    read(lib.pwl_result_sliding_mode, i, None, sides, guards, scale, ctypes.byref(period))
-                    sides = [configuration(key) for key in sides]
-                    mode = SlidingMode([c.alg.M for c in sides], guards, zas[i], scale, period.value)
-                    pieces.append(SlidingPiece(sides, mode, *interval))
-                    continue
-                a = configuration(keys[i])
-                if kind == 0:
-                    pieces.append(OrdinaryPiece(a, *interval, base_step(a)))
-                    continue
-                start, end, has_end = np.empty((2, N)), np.empty((2, N)), ctypes.c_int32()
-                read(lib.pwl_result_precise_ends, i, start, end, ctypes.byref(has_end))
-                # the rows from the exact stamps are solved when a piece of the configuration is first
-                # queried in pair arithmetic (kept with the configuration, _Alg.precise_flow)
-                flow = functools.partial(a.alg.precise_flow, self.net, cache)
-                pieces.append(PrecisePiece(a, *interval, base_step(a), flow, float(durations[i]), start,
-                                           end if has_end.value else None, kind == 2))
-
-            pieces.seal(*self.diode_audit)
-            circuit = RecordedCircuit(
-                self.net, self.T, self.net.ckt.elements, cache.propagate,
-                self.observations, self.net.event_log_inputs(),
-            )
-            pieces.circuit = circuit
-
-            owner, counts = np.empty(self._n_samples, dtype=np.int32), np.empty(self._n_samples, dtype=np.int32)
-            times, states = np.empty(self._total_sample_rows), np.empty((self._total_sample_rows, N))
-            read(lib.pwl_result_sample_meta, owner, counts)
-            read(lib.pwl_result_sample_grid, times, states)
-            stops = np.cumsum(counts)
-            samples_raw = [(pieces[ip].aid, times[stop - n:stop], states[stop - n:stop], ip)
-                           for ip, n, stop in zip(owner.tolist(), counts.tolist(), stops.tolist())]
-
-            self.pieces = pieces
-            self.samples_raw = samples_raw
-            self.replay = circuit
-
-        def __getattr__(self, name):
-            if name == 'events':
-                self._ensure_events()
-            elif name in ('pieces', 'samples_raw', 'replay'):
-                self._ensure_pieces_and_samples()
-            else:
-                raise AttributeError(name)
-            return getattr(self, name)
-
-        def __reduce_ex__(self, protocol):
-            self._ensure_events()
-            self._ensure_pieces_and_samples()
-            fields = {k: v for k, v in vars(self).items() if k != '_totals'}
-            fields.update(_I1=self._I1, _products=(self._I2, self._vi))
-            slots = dict(observations=self.observations, replay=self.replay, diode_audit=self.diode_audit,
-                         _peak_grids=MeshGrids(), _peak_work=(0, 0))
-            return _restore_pickled_result, (fields, slots)
-
-    return CppResult
-
-
-_CPP_RESULT_CLS = None
-
-
-def _get_cpp_result_cls():
-    global _CPP_RESULT_CLS
-    if _CPP_RESULT_CLS is None:
-        _CPP_RESULT_CLS = _make_cpp_result_cls()
-    return _CPP_RESULT_CLS
+    raise_status(int(data.get('status', rc)), msg, data)
 
 
 # ============================================================================
@@ -1467,7 +818,7 @@ class CppEngine:
                   np.array([float(p[0]) for p in pending]), ints([p[1] for p in pending]),
                   ints([p[2] for p in pending]), *(ints(ids).ravel() for ids in guards),
                   None if x_low is None else np.ascontiguousarray(x_low, dtype=np.float64)]
-        x, key, gates, times, gate, value, fired, held, crossed, low = map(_pointer, arrays)
+        x, key, gates, times, gate, value, fired, held, crossed, low = map(pointer, arrays)
         return PwlRunStart(x, key, 0 if key0 is None else len(key0), gates, len(pending), times, gate, value,
                            1 if left else 0, len(guards[0]), fired, -1 if armed is None else len(armed), held, len(crossing),
                            crossed, low), arrays
@@ -1476,12 +827,12 @@ class CppEngine:
     def _run_state(sim, state):
         """the RunState of its metadata text"""
         gates, names = sim.net.gate_names, sim.net.run_names(sim.triggers)
-        x = [_number(v) for v in state['x']]
-        return RunState(names, _number(state['t']), x[:len(names[0])], x[len(names[0]):], state['key'],
-                        state['gates'], [(_number(t), gates[gate], value) for t, gate, value in state['pending']],
+        x = [number(v) for v in state['x']]
+        return RunState(names, number(state['t']), x[:len(names[0])], x[len(names[0]):], state['key'],
+                        state['gates'], [(number(t), gates[gate], value) for t, gate, value in state['pending']],
                         *(None if ids is None else map(tuple, ids)
                           for ids in (state['fired'], state['armed'], state['crossing'])),
-                        None if state['x_low'] is None else [_number(v) for v in state['x_low']])
+                        None if state['x_low'] is None else [number(v) for v in state['x_low']])
 
     def _run(self, sim, call, start, t0, t1, *args, jac=False):
         """One run of the core from `start` (_pack_start): call(handle, start, t0, t1, *args, output) and its outcome as
@@ -1492,7 +843,7 @@ class CppEngine:
         keys = np.empty((2, net.nkey), dtype=np.int32)
         gates = np.empty((2, len(net.gate_names)), dtype=np.int32)
         Jz = np.empty((net.N, net.n + start.num_pending0)) if jac else None
-        out = PwlRunOutput(*map(_pointer, (*states, *keys, *gates, Jz)))
+        out = PwlRunOutput(*map(pointer, (*states, *keys, *gates, Jz)))
         rc = call(self.handle, ctypes.byref(start), float(t0), float(t1), *args, ctypes.byref(out))
         self.sync_stats(sim)
         if rc != Status.OK:
@@ -1510,7 +861,7 @@ class CppEngine:
             Jz=Jz[:, :out.jcols] if jac else None,
             t=float(out.t_end),
             n_ev=int(out.n_ev),
-            pending=[(_number(t), gate, value, None if gradient is None else np.asarray(gradient, dtype=np.float64))
+            pending=[(number(t), gate, value, None if gradient is None else np.asarray(gradient, dtype=np.float64))
                      for t, gate, value, gradient in meta['pending']],
             end_state=self._run_state(sim, meta['end_state']),
             section_hit=None if meta['sec_hit'] is None else tuple(meta['sec_hit']),
@@ -1519,11 +870,11 @@ class CppEngine:
             jac_bad=bool(out.jac_bad),
             jac_nonsmooth=bool(out.jac_nonsmooth),
             suppress=frozenset(map(tuple, meta['suppress'])),
-            delayed=[tuple(map(_number, pair)) for pair in meta['delayed']],
-            start_jumps=[(name, _number(size)) for name, size in meta['start_jumps']],
-            start_jump_energy=[(name, *map(_number, energies)) for name, *energies in meta['start_jump_energy']],
+            delayed=[tuple(map(number, pair)) for pair in meta['delayed']],
+            start_jumps=[(name, number(size)) for name, size in meta['start_jumps']],
+            start_jump_energy=[(name, *map(number, energies)) for name, *energies in meta['start_jump_energy']],
             stiffness=float(out.stiffness),
-            source_jumps=[tuple(map(_number, pair)) for pair in meta['source_jumps']],
+            source_jumps=[tuple(map(number, pair)) for pair in meta['source_jumps']],
         )
 
     def _emit_warnings(self, wlist):
@@ -1599,14 +950,14 @@ class CppEngine:
 
         ts = np.ascontiguousarray(sim._sample_times(t0, t_end, nsamp), dtype=np.float64)
         handle = c_voidp()
-        run = self._run(sim, self.lib.pwl_engine_run_recorded, start, t0, t_end, _pointer(ts), int(ts.size),
+        run = self._run(sim, self.lib.pwl_engine_run_recorded, start, t0, t_end, pointer(ts), int(ts.size),
                         ctypes.byref(handle))
         self._emit_start_jump_warning(run['start_jump_energy'])
         warn_stiff('transient', run['stiffness'], sim.options.precision)
         info = dict(cpu_s=time.perf_counter() - t_start, events=run['n_ev'], start_jumps=run['start_jumps'],
                     start_jump_energy=run['start_jump_energy'], stiffness=run['stiffness'],
                     source_jumps=run['source_jumps'])
-        res = _get_cpp_result_cls()(sim, self.lib, handle.value, kind='transient', info=info)
+        res = CppResult(sim, self.lib, handle.value, kind='transient', info=info)
         res.final_key, res.final_gv = run['key'], run['gv_next']
         res.final_pending = [(t - run['t'], sim.net.gate_names[gate], value) for t, gate, value, _ in run['pending']]
         res.final_suppress = sorted({sim.triggers[guard[1]].name for guard in run['suppress']})
@@ -1730,8 +1081,7 @@ class CppEngine:
         if not record:
             return x0_out, tuple(int(v) for v in key_out), info
 
-        res_cls = _get_cpp_result_cls()
-        res = res_cls(sim, self.lib, res_h.value, kind='steady_state', info=info)
+        res = CppResult(sim, self.lib, res_h.value, kind='steady_state', info=info)
         # periodic.py: res.key_start = the configuration at the start of the shooting interval before the
         # edges at the origin (key returned by the solver); key0 of the record is the key after them
         res.key_start = tuple(int(v) for v in key_out)
@@ -1786,8 +1136,7 @@ class CppEngine:
         if not record:
             return x0_out, float(Tp_out.value), info
 
-        res_cls = _get_cpp_result_cls()
-        res = res_cls(sim, self.lib, res_h.value, kind='autonomous', info=info)
+        res = CppResult(sim, self.lib, res_h.value, kind='autonomous', info=info)
         # periodic.py: res.key_start = the configuration at the start of the shooting interval before the
         # edges at the origin (key returned by the solver); key0 of the record is the key after them
         res.key_start = tuple(int(v) for v in key_out)

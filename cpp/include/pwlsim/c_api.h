@@ -407,32 +407,22 @@ PWL_API int32_t pwl_result_states(
     int32_t* out_gv0);
 
 PWL_API int32_t pwl_result_integral(const PwlResultHandle* res, const double* coef, double c0, double* out_val);
-PWL_API int32_t pwl_result_avg(const PwlResultHandle* res, const double* coef, double c0, double* out_val);
 PWL_API int32_t pwl_result_integral_sq(const PwlResultHandle* res, const double* coef, double c0, double* out_val);
-PWL_API int32_t pwl_result_mean_square(const PwlResultHandle* res, const double* coef, double c0, double* out_val);
-PWL_API int32_t pwl_result_rms(const PwlResultHandle* res, const double* coef, double c0, double* out_val);
 PWL_API int32_t pwl_result_integral_prod(
     const PwlResultHandle* res,
     const double* coef_a, double c0_a,
     const double* coef_b, double c0_b, double* out_val);
 PWL_API int32_t pwl_result_energy_element(const PwlResultHandle* res, const char* el_name, double* out_val);
-PWL_API int32_t pwl_result_power_element(const PwlResultHandle* res, const char* el_name, double* out_val);
-PWL_API int32_t pwl_result_stored_energy(const PwlResultHandle* res, const double* x, double* out_val);
+// the energy absorbed by every element that is no coupling, in the order of the elements
+PWL_API int32_t pwl_result_energies(const PwlResultHandle* res, double* out);
 
-PWL_API int32_t pwl_result_totals(
-    const PwlResultHandle* res,
-    double* out_I1, double* out_I2, double* out_vi_nonK);
-
-PWL_API int32_t pwl_result_losses(const PwlResultHandle* res, double* out_vals);
-PWL_API int32_t pwl_result_balance(const PwlResultHandle* res, double* out_vals_9);
-
-PWL_API int32_t pwl_result_wave_len(const PwlResultHandle* res, int32_t include_events, int32_t* out_len);
+// waveform samples: one per sample of the record, and with include_events both ends of every piece
 PWL_API int32_t pwl_result_wave(
     const PwlResultHandle* res, const double* coef, double c0, int32_t include_events,
-    double* out_t, double* out_y, int32_t* out_len);
+    double* out_t, double* out_y);
 PWL_API int32_t pwl_result_integral_wave(
     const PwlResultHandle* res, const double* coef, double c0,
-    double* out_t, double* out_y, int32_t* out_len);
+    double* out_t, double* out_y);
 // the output at the start (right limit) or the end (left limit) of the record
 PWL_API int32_t pwl_result_value(const PwlResultHandle* res, const double* coef, double c0, int32_t at_end, double* out_val);
 
@@ -447,26 +437,22 @@ PWL_API int32_t pwl_result_get_extras(const PwlResultHandle* res);
 PWL_API int32_t pwl_result_peak_work(const PwlResultHandle* res, int64_t* out_2);
 PWL_API int32_t pwl_result_peak(
     const PwlResultHandle* res, const double* coef, double c0, int32_t mode, int32_t ncand,
-    double* out_min, double* out_max, int32_t* out_has_tmin, double* out_tmin,
-    int32_t* out_has_tmax, double* out_tmax);
+    double* out_min, double* out_max, double* out_tmin, double* out_tmax,
+    int32_t* out_has_tmin, int32_t* out_has_tmax);
 PWL_API int32_t pwl_result_fourier(
     const PwlResultHandle* res, const double* coef, double c0,
     int32_t nmax, double T_override, int32_t method,
-    double* out_re_im,
-    int32_t* out_eform, int32_t* out_evals,
-    int32_t* out_has_eb, double* out_eb, double* out_scale,
-    int32_t* out_has_pars, double* out_pars);
+    double* out_re_im, double* out_eb, double* out_scale, double* out_pars,
+    int32_t* out_eform, int32_t* out_evals, int32_t* out_has_eb, int32_t* out_has_pars);
 
+// the diodes by their index, -1 for none
 PWL_API int32_t pwl_result_audit(
     const PwlResultHandle* res, double rtol,
-    int32_t* out_ok, double* out_worst,
-    double* out_v_ex, int32_t* out_v_di, int32_t* out_has_vt, double* out_vt,
-    double* out_i_neg, int32_t* out_i_di, int32_t* out_has_it, double* out_it,
-    double* out_rev_q, int32_t* out_rev_di);
+    double* out_worst, double* out_v_ex, double* out_vt, double* out_i_neg, double* out_it, double* out_rev_q,
+    int32_t* out_ok, int32_t* out_v_di, int32_t* out_i_di, int32_t* out_rev_di);
 
-PWL_API int32_t pwl_result_split(
-    const PwlResultHandle* res, const char* sw_or_diode_name,
-    double* out_on_4, double* out_off_4);
+// time, int i dt, int i^2 dt, int v i dt in the on state, then in the off state of a switch or diode (index in event-row order)
+PWL_API int32_t pwl_result_split(const PwlResultHandle* res, int32_t device, double* out_8);
 
 // kind: 0 a piece in binary64, 1 one stepped in binary64 on tables from the exact stamps, 2 one of the precise flow, 3 a
 // sliding segment
@@ -498,7 +484,7 @@ PWL_API int32_t pwl_result_sample_grid(
 
 PWL_API int32_t pwl_result_events_data(
     PwlResultHandle* res,
-    double* out_t, int32_t* out_is_gate, int32_t* out_piece_idx,
+    double* out_t, int32_t* out_piece_idx,
     double* out_vb, double* out_ib, double* out_va, double* out_ia,
     double* out_didt, double* out_dvdt,
     const char** out_json);

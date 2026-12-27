@@ -921,10 +921,12 @@ def test_outputs_inside_segment():
 
 
 def test_copies():
-    """a pickled and a deep-copied result of the Python backend with sliding segments, exact (buck) and numerically
-    integrated (boost), answers like the original: the copy holds the same data, so the bound is rounding (1e-12)"""
-    for make, expr in ((buck, 'v(o)'), (boost, 'D1.i')):
-        r = make('python').transient(5 * T, nsamp=50)
+    """a pickled and a deep-copied result with sliding segments, exact (buck) and numerically integrated (boost), answers like
+    the original.  A copy of a Python result holds the same data: rounding (1e-12).  One of a C++ result integrates the
+    motion of its segments again, with the other method: bars.TOOL_RESOLUTION"""
+    for make, expr, be, bound in ((buck, 'v(o)', 'python', 1e-12), (boost, 'D1.i', 'python', 1e-12),
+                                  (buck, 'v(o)', 'cpp', bars.TOOL_RESOLUTION), (boost, 'D1.i', 'cpp', bars.TOOL_RESOLUTION)):
+        r = make(be).transient(5 * T, nsamp=50)
         index = [i for i, p in enumerate(r.pieces) if getattr(p, 'sliding', False)]
         assert index, make.__name__
 
@@ -937,8 +939,8 @@ def test_copies():
         expected = answers(r)
         for how, twin in (('pickle', pickle.loads(pickle.dumps(r))), ('deepcopy', copy.deepcopy(r))):
             for a, b in zip(answers(twin), expected):
-                assert np.max(np.abs(a - b)) <= 1e-12 * np.max(np.abs(b)), (make.__name__, how, a, b)
-    print('[PASS] pickled and copied results with sliding segments answer like the original (python backend)')
+                assert np.max(np.abs(a - b)) <= bound * np.max(np.abs(b)), (make.__name__, be, how, a, b)
+    print('[PASS] pickled and copied results with sliding segments answer like the original, both backends')
 
 
 def test_singular_gain():

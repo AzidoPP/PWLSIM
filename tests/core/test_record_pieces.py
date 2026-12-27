@@ -1,15 +1,18 @@
 """The three kinds of a recorded piece (record.RecordedPiece) against closed forms: one configuration in binary64, one on
-tables from the exact stamps and a sliding segment answer the same questions, on the pieces of the records of both backends
-and through the queries of their results.
+tables from the exact stamps and a sliding segment answer the same questions, on the pieces of the records of both backends,
+through the queries of their results and through a pickled and a copied result.
 
     python -B -m tests.core.test_record_pieces"""
+import copy
 import math
+import pickle
 import warnings
 
 import numpy as np
 
 import pwlsim as P
 from pwlsim.record import OrdinaryPiece, PrecisePiece, SlidingPiece
+from tests.repro import circuits, mp_reference
 from tests.support import frozen
 
 BAR = 1e-10        # of the scale of the output; the sums of 40 Gauss points per panel below are exact to rounding
@@ -116,7 +119,29 @@ def test_closed_forms():
             what = '%s %s' % (backend, kind.__name__)
             assert [type(p) for p in result.pieces] == [kind], (what, result.pieces)
             check_piece(result, outputs, switch, what)
-        print('[PASS] %s: integrals, values, extrema, coefficients and shares in closed form, both backends' % kind.__name__)
+            for how, twin in (('pickled', pickle.loads(pickle.dumps(result))), ('copied', copy.deepcopy(result))):
+                assert twin.backend == backend and twin.code_stamp() == result.code_stamp(), (what, how)
+                assert [type(p) for p in twin.pieces] == [kind], (what, how, twin.pieces)
+                check_piece(twin, outputs, switch, '%s %s' % (what, how))
+                assert len(twin.events) == len(result.events), (what, how)
+                assert twin.summary().splitlines()[0] == result.summary().splitlines()[0], (what, how)
+                near(twin.stored_energy(which='start'), result.stored_energy(which='start'), result.stored_energy(), what)
+        print('[PASS] %s: integrals, values, extrema, coefficients and shares in closed form, both backends and copies' % kind.__name__)
+
+
+def test_audit_of_a_copy():
+    """two diodes in a charge pump behind 1 uohm, whose currents are read on the pair trajectory: the copy of a result judges the
+    same readings, those of the precise flow to its pair ends"""
+    elements, gates, period = circuits.pump(1e-9)
+    for backend in ('python', 'cpp'):
+        result = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend=backend, precision='required').steady_state()
+        assert any(isinstance(p, PrecisePiece) and p.extended and p.end is not None for p in result.pieces), backend
+        twin = pickle.loads(pickle.dumps(result))
+        mine, its = result.audit(), twin.audit()
+        assert mine['ok'] and its['ok'] and mine['v_diode'] == its['v_diode'], (backend, mine, its)
+        for key, scale in (('worst', 1.0), ('i_negative', result.peak('D1.i')['max']), ('reverse_charge', 1.0)):
+            near(its[key], mine[key], scale, '%s audit of a copy: %s' % (backend, key))
+    print('[PASS] audit of a copied result, both backends')
 
 
 def test_sampled_peak_of_a_cancelling_output():
@@ -154,5 +179,6 @@ def test_peak_of_an_output_that_is_zero():
 
 if __name__ == '__main__':
     test_closed_forms()
+    test_audit_of_a_copy()
     test_sampled_peak_of_a_cancelling_output()
     test_peak_of_an_output_that_is_zero()

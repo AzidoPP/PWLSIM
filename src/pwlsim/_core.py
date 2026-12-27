@@ -4,13 +4,18 @@ from __future__ import annotations
 import ctypes
 import enum
 import glob
+import math
 import os
 import threading
 
 import numpy as np
 
+from .errors import (
+    ChatteringError, ConsistencyError, ConvergenceError, EventDensityError, InputError, NonUniqueConfigError, PWLError,
+    SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
+)
 
-_ABI = 11                                # the core interface this binding is written for (pwl_abi_version)
+_ABI = 12                                # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -33,6 +38,82 @@ class Status(enum.IntEnum):
     ERR_CONSIST = 9
     ERR_INTERNAL = 10
     ERR_NONUNIQUE = 11
+
+
+def decode_structures(raw_list):
+    out = []
+    for item in raw_list:
+        pend = tuple((str(g), int(v)) for g, v in item.get('pending', ()))
+        supp = tuple(str(s) for s in item.get('suppress', ()))
+        gates = {str(k): int(v) for k, v in item.get('gates', {}).items()}
+        out.append(dict(gates=gates, pending=pend, suppress=supp))
+    return out
+
+
+def raise_status(status, msg, data):
+    """the engine error of a status number of the core, with the details of its record (a dict)"""
+    if status == Status.ERR_SINGULAR:
+        raise SingularConfigError(msg)
+    if status == Status.ERR_CHATTERING:
+        raise ChatteringError(msg)
+    if status == Status.ERR_EV_DENSITY:
+        err = EventDensityError(msg)
+        top = [((str(t[0]), str(t[1])), int(t[2])) for t in data.get('top', ())]
+        err.record_counts(int(data.get('ev_count', 0)),
+                          float(data.get('periods', 0.0)),
+                          int(data.get('ev_limit', 0)),
+                          top)
+        raise err
+    if status == Status.ERR_INPUT:
+        raise InputError(msg)
+    if status == Status.ERR_CONVERGE:
+        unstable = data.get('unstable')
+        if unstable is not None:
+            err = UnstableOrbitError(msg)
+            for u in unstable:
+                u['x0'] = np.asarray(u['x0'], dtype=np.float64)
+            err.unstable = list(unstable)
+            err.periods = int(data.get('periods', 0))
+            err.attractor = data.get('attractor')
+        else:
+            err = ConvergenceError(msg)
+        err.engine_errors = int(data.get('engine_errors', 0))
+        err.last_engine_error = data.get('last_engine_error')
+        err.subharmonic = data.get('subharmonic')
+        retry_err = data.get('n_init_retry_error')
+        if retry_err:
+            err.n_init_retry_error = str(retry_err)
+        raise err
+    if status == Status.ERR_STRUCTURE:
+        structs = decode_structures(data.get('structures', ()))
+        err = StructureError(msg, structs, data.get('cycle'))
+        err.subharmonic = data.get('subharmonic')
+        raise err
+    if status == Status.ERR_SYMMETRY:
+        raise SymmetryError(msg)
+    if status == Status.ERR_NONUNIQUE:
+        key = data.get('key')
+        raise NonUniqueConfigError(msg, data.get('diodes', ()), tuple(int(v) for v in key) if key else None,
+                                   data.get('idx', ()))
+    if status == Status.ERR_CONSIST:
+        key = data.get('key')
+        raise ConsistencyError(msg,
+                               data.get('diodes', ()),
+                               tuple(int(v) for v in key) if key else None,
+                               data.get('idx', ()))
+    raise PWLError(msg)
+
+
+def pointer(a):
+    """the C pointer to a float64 / int32 array, null for None and an empty one"""
+    if a is None or not a.size:
+        return None
+    return a.ctypes.data_as(c_dptr if a.dtype == np.float64 else c_i32p)
+
+
+def number(value):
+    """a number of the core's JSON text, where null stands for nan"""
+    return math.nan if value is None else float(value)
 
 
 class PwlNetDesc(ctypes.Structure):
@@ -480,11 +561,7 @@ def _bind_signatures(lib) -> None:
     ]
     lib.pwl_result_states.restype = ctypes.c_int32
 
-    for fn_name in (
-        'pwl_result_integral', 'pwl_result_avg', 'pwl_result_integral_sq',
-        'pwl_result_mean_square', 'pwl_result_rms',
-    ):
-        fn = getattr(lib, fn_name)
+    for fn in (lib.pwl_result_integral, lib.pwl_result_integral_sq):
         fn.argtypes = [c_voidp, c_dptr, ctypes.c_double, c_dptr]
         fn.restype = ctypes.c_int32
 
@@ -495,30 +572,19 @@ def _bind_signatures(lib) -> None:
 
     lib.pwl_result_energy_element.argtypes = [c_voidp, ctypes.c_char_p, c_dptr]
     lib.pwl_result_energy_element.restype = ctypes.c_int32
-    lib.pwl_result_power_element.argtypes = [c_voidp, ctypes.c_char_p, c_dptr]
-    lib.pwl_result_power_element.restype = ctypes.c_int32
-    lib.pwl_result_stored_energy.argtypes = [c_voidp, c_dptr, c_dptr]
-    lib.pwl_result_stored_energy.restype = ctypes.c_int32
+    lib.pwl_result_energies.argtypes = [c_voidp, c_dptr]
+    lib.pwl_result_energies.restype = ctypes.c_int32
 
-    lib.pwl_result_totals.argtypes = [c_voidp, c_dptr, c_dptr, c_dptr]
-    lib.pwl_result_totals.restype = ctypes.c_int32
-    lib.pwl_result_losses.argtypes = [c_voidp, c_dptr]
-    lib.pwl_result_losses.restype = ctypes.c_int32
-    lib.pwl_result_balance.argtypes = [c_voidp, c_dptr]
-    lib.pwl_result_balance.restype = ctypes.c_int32
-
-    lib.pwl_result_wave_len.argtypes = [c_voidp, ctypes.c_int32, c_i32p]
-    lib.pwl_result_wave_len.restype = ctypes.c_int32
-    lib.pwl_result_wave.argtypes = [c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
+    lib.pwl_result_wave.argtypes = [c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, c_dptr, c_dptr]
     lib.pwl_result_wave.restype = ctypes.c_int32
-    lib.pwl_result_integral_wave.argtypes = [c_voidp, c_dptr, ctypes.c_double, c_dptr, c_dptr, c_i32p]
+    lib.pwl_result_integral_wave.argtypes = [c_voidp, c_dptr, ctypes.c_double, c_dptr, c_dptr]
     lib.pwl_result_integral_wave.restype = ctypes.c_int32
     lib.pwl_result_value.argtypes = [c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, c_dptr]
     lib.pwl_result_value.restype = ctypes.c_int32
 
     lib.pwl_result_peak.argtypes = [
         c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, ctypes.c_int32,
-        c_dptr, c_dptr, c_i32p, c_dptr, c_i32p, c_dptr,
+        c_dptr, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p,
     ]
     lib.pwl_result_peak.restype = ctypes.c_int32
     lib.pwl_result_get_extras.argtypes = [c_voidp]
@@ -534,19 +600,16 @@ def _bind_signatures(lib) -> None:
 
     lib.pwl_result_fourier.argtypes = [
         c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, ctypes.c_double, ctypes.c_int32,
-        c_dptr, c_i32p, c_i32p, c_i32p, c_dptr, c_dptr, c_i32p, c_dptr,
+        c_dptr, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p, c_i32p, c_i32p,
     ]
     lib.pwl_result_fourier.restype = ctypes.c_int32
 
     lib.pwl_result_audit.argtypes = [
-        c_voidp, ctypes.c_double, c_i32p, c_dptr,
-        c_dptr, c_i32p, c_i32p, c_dptr,
-        c_dptr, c_i32p, c_i32p, c_dptr,
-        c_dptr, c_i32p,
+        c_voidp, ctypes.c_double, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p, c_i32p, c_i32p,
     ]
     lib.pwl_result_audit.restype = ctypes.c_int32
 
-    lib.pwl_result_split.argtypes = [c_voidp, ctypes.c_char_p, c_dptr, c_dptr]
+    lib.pwl_result_split.argtypes = [c_voidp, ctypes.c_int32, c_dptr]
     lib.pwl_result_split.restype = ctypes.c_int32
 
     lib.pwl_result_precise_ends.argtypes = [c_voidp, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
@@ -562,7 +625,7 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_sample_grid.argtypes = [c_voidp, c_dptr, c_dptr]
     lib.pwl_result_sample_grid.restype = ctypes.c_int32
     lib.pwl_result_events_data.argtypes = [
-        c_voidp, c_dptr, c_i32p, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_charpp,
+        c_voidp, c_dptr, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_charpp,
     ]
     lib.pwl_result_events_data.restype = ctypes.c_int32
 

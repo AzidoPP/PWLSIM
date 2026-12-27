@@ -164,7 +164,9 @@ class Result(object):
     Exact (Gramian) quantities: avg, rms, integral, mean_square, power, losses, balance, fourier.
     Sampled: wave (uniform samples plus both sides of every event), integral_wave."""
 
-    __slots__ = ('observations', 'replay', 'diode_audit', 'canonical_store', '_peak_grids', '_peak_work', '__dict__', '__weakref__')
+    __slots__ = ('observations', 'diode_audit', 'canonical_store', '_peak_grids', '_peak_work', '__dict__', '__weakref__')
+
+    backend = 'python'  # whose queries answer, or answered where this is a copy of the result of the C++ core
 
     extras = None       # output extras of the recording simulator when not all on (options.py), else None ('full')
 
@@ -177,7 +179,7 @@ class Result(object):
         if not all(ex.values()):
             self.extras = ex
         self.sim = sim
-        self.replay = circuit = rec.pieces.circuit
+        circuit = rec.pieces.circuit
         self.diode_audit = rec.pieces.audit_scales, rec.pieces.near_ideal
         self.net = circuit.net
         self.observations = layout = circuit.observations
@@ -219,14 +221,15 @@ class Result(object):
         return squares, elements
 
     _I2 = property(lambda self: self._products[0])
-    _vi = property(lambda self: self._products[1])
 
-    _stamp_backend = 'python'       # the backend that produces this class of Result (CppResult: 'cpp')
+    @cached_property
+    def _vi(self):
+        return self._products[1]
 
     def code_stamp(self):
         """Return the package and execution identity used to produce this Result."""
         from .provenance import execution_stamp
-        stamp = execution_stamp(self.sim, backend=self._stamp_backend,
+        stamp = execution_stamp(self.sim, backend=self.backend,
                                 extras=self.extras or EXTRA_PROFILES['full'])
         if self.extras:
             # a record evaluated without some output extras says so (how its peaks / rms were computed)
@@ -292,7 +295,7 @@ class Result(object):
 
     def power(self, name):
         """average power absorbed by an element (passive sign convention), exact."""
-        return self._vi[name] / self.span
+        return self.energy(name) / self.span
 
     def energy(self, name):
         """energy absorbed by an element over the span (int v i dt), exact."""
@@ -405,12 +408,8 @@ class Result(object):
         """exact on-/off-state integrals of a switch or diode over the span:
         {'on': {t, int_i, int_i2, int_vi}, 'off': {...}} (int_vi = absorbed energy; for a diode
         on-state int_vi = vf int_i + ron int_i2).  Divide by res.span for averages."""
-        layout = self.observations
-        names = [e.name for e in layout.switching_elements]
-        if name not in names:
-            raise InputError('%s is not a switch or diode' % name)
-        j = names.index(name)
-        rv, ri = layout.outputs[name + '.v'], layout.outputs[name + '.i']
+        j, outputs = self._switch(name), self.observations.outputs
+        rv, ri = outputs[name + '.v'], outputs[name + '.i']
         out = {s: dict(t=0.0, int_i=0.0, int_i2=0.0, int_vi=0.0) for s in ('on', 'off')}
         for p in self.pieces:
             for configuration, *integrals in p.parts(rv, ri, self.extras_in_force()):
@@ -458,7 +457,7 @@ class Result(object):
             return self._canonical_basis(inputs, a, p.aid)
         d = a.dyn
         if d is None:                       # dropped by the bounded cache: rebuild (identical)
-            d = self.replay.rebuild(a)
+            d = self.pieces.circuit.rebuild(a)
         return d, d.width
 
     def peak_work(self):
@@ -678,6 +677,12 @@ class Result(object):
     def sw_names(self):
         return [e.name for e in self.observations.switching_elements]
 
+    def _switch(self, name):
+        """the index of a switch or diode in event-row order"""
+        if name not in self.sw_names:
+            raise InputError('%r is not a switch or diode (switches / diodes: %s)' % (name, self.sw_names))
+        return self.sw_names.index(name)
+
     def state(self, which='start'):
         x = self.x1 if self._at_end('state', which) else self.x0
         return dict(zip(self.observations.state_names, x.tolist()))
@@ -701,10 +706,7 @@ class Result(object):
     def switching(self, element):
         """events at which 'element' changed state: list of dicts with time, new state and
         v/i before/after, di/dt before (ZVS / turn-off current checks)."""
-        if element not in self.sw_names:
-            raise InputError('%r is not a switch or diode (switches / diodes: %s)'
-                             % (element, self.sw_names))
-        j = self.sw_names.index(element)
+        j = self._switch(element)
         out = []
         for ev in self.events:
             for (nm, old, new) in ev['changes']:
@@ -718,10 +720,11 @@ class Result(object):
                     out.append(d)
         return out
 
+    def _count(self):
+        return len(self.pieces), len(self.events)
+
     def summary(self, exprs=()):
-        lines = ['%s result: span %.6g s, %d pieces, %d events' % (self.kind, self.span,
-                                                                    len(self.pieces),
-                                                                    len(self.events))]
+        lines = ['%s result: span %.6g s, %d pieces, %d events' % (self.kind, self.span, *self._count())]
         for k, v in self.info.items():
             lines.append('  %s: %s' % (k, v))
         b = self.balance()

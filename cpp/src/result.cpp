@@ -16,11 +16,14 @@ namespace pwlsim {
 // ============================================================================
 // PeakSearch
 // ============================================================================
-std::shared_ptr<const Dyn> PeakSearch::tables(const OrdinaryPiece& piece) const {
-    if (auto d = piece.dyn_weak.lock()) return d;
-    auto d = result_.cache->dynamics(piece.alg);
-    piece.dyn_weak = d;      // not pinned: the cache's budget decides how long it lives
-    return d;
+PeakSearch::Start& PeakSearch::start(const OrdinaryPiece& piece) {
+    Start& s = starts_[&piece];
+    if (!s.tables) {
+        s.tables = piece.dyn_weak.lock();
+        if (!s.tables) piece.dyn_weak = s.tables = result_.cache->dynamics(piece.alg);
+        s.steps.z = piece.za;
+    }
+    return s;
 }
 
 void PeakSearch::state(const OrdinaryPiece& piece, double offset, std::vector<double>& z) {
@@ -29,14 +32,15 @@ void PeakSearch::state(const OrdinaryPiece& piece, double offset, std::vector<do
         z = offset <= 0.0 ? piece.za : piece.zb;
         return;
     }
-    const auto d = tables(piece);
+    Start& from = start(piece);
+    const Dyn* d = from.tables.get();
     const int32_t n = piece.net->n, N = piece.net->N;
     int64_t steps = static_cast<int64_t>(offset / d->h);
     double rest = offset - static_cast<double>(steps) * d->h;
     if (rest < 0.0) { --steps; rest += d->h; }
     const int64_t width = std::max<int32_t>(1, d->get_power_width());
-    Step* at = &steps_[{&piece, d}];
-    if (at->z.empty()) at->z = piece.za;
+    Step* at = &from.steps;
+    increment_.resize(static_cast<size_t>(n));
     // steps by one table (token k >= 1: k base steps, -l <= -1: h 2^-l), each taken once per query
     auto step = [&](int64_t token, auto&& advance) {
         auto& next = at->after[token];
@@ -49,9 +53,8 @@ void PeakSearch::state(const OrdinaryPiece& piece, double offset, std::vector<do
     };
     auto by_table = [&](const double* table) {
         return [&, table](double* to) {
-            std::vector<double> inc(static_cast<size_t>(n));
-            if (n > 0) BlasLapack::instance().gemv(false, n, N, 1.0, table, at->z.data(), 0.0, inc.data());
-            for (int32_t i = 0; i < n; ++i) to[i] += inc[i];
+            if (n > 0) BlasLapack::instance().gemv(false, n, N, 1.0, table, at->z.data(), 0.0, increment_.data());
+            for (int32_t i = 0; i < n; ++i) to[i] += increment_[i];
         };
     };
     if (steps > 256 * width) {
@@ -73,17 +76,15 @@ void PeakSearch::state(const OrdinaryPiece& piece, double offset, std::vector<do
 // ============================================================================
 // SimResult
 // ============================================================================
-SimResult::SimResult(Recorder&& rec, double period, std::string kind_)
+SimResult::SimResult(Recorder&& rec, double period)
     : net(std::move(rec.net)),
       cache(std::move(rec.cache)),
-      triggers(std::move(rec.triggers)),
       pieces(std::move(rec.pieces)),
       samples(std::move(rec.samples)),
       events(std::move(rec.events)),
       t0(rec.t0),
       t1(rec.t1),
       T(period),
-      kind(std::move(kind_)),
       z0(std::move(rec.z0)),
       z1(std::move(rec.z1)),
       key_start(std::move(rec.key_start)),
@@ -92,17 +93,6 @@ SimResult::SimResult(Recorder&& rec, double period, std::string kind_)
       viq_audit(std::move(rec.viq_audit)),
       has_viq_audit(rec.has_viq_audit),
       near_ideal(rec.near_ideal) {}
-
-int32_t SimResult::single_pure_output(const double* coef, double c0) const noexcept {
-    if (c0 != 0.0 || !coef || !net) return -1;
-    int32_t found = -1;
-    for (int32_t j = 0; j < net->n_out; ++j) {
-        if (coef[j] == 0.0) continue;
-        if (coef[j] != 1.0 || found >= 0) return -1;
-        found = j;
-    }
-    return found;
-}
 
 // sum over the pieces of what each contributes
 template <class F>
@@ -113,37 +103,13 @@ static double total(const std::vector<std::shared_ptr<RecordedPiece>>& pieces, F
 }
 
 double SimResult::integral_expr(const double* coef, double c0) const {
-    const int32_t single = single_pure_output(coef, c0);
-    if (single >= 0) {
-        std::lock_guard<std::mutex> lk(mtx_);
-        if (has_I1_) return I1_[single];
-    }
     const Expression y(*net, coef, c0, extras);
     return total(pieces, [&](const RecordedPiece& p) { return p.linear(y); });
 }
 
-double SimResult::avg_expr(const double* coef, double c0) const {
-    double sp = span();
-    return (sp > 0.0) ? (integral_expr(coef, c0) / sp) : 0.0;
-}
-
 double SimResult::integral_sq_expr(const double* coef, double c0) const {
-    const int32_t single = single_pure_output(coef, c0);
-    if (single >= 0) {
-        std::lock_guard<std::mutex> lk(mtx_);
-        if (has_I2_) return I2_[single];
-    }
     const Expression y(*net, coef, c0, extras);
     return total(pieces, [&](const RecordedPiece& p) { return p.product(y); });
-}
-
-double SimResult::mean_square_expr(const double* coef, double c0) const {
-    double sp = span();
-    return (sp > 0.0) ? (integral_sq_expr(coef, c0) / sp) : 0.0;
-}
-
-double SimResult::rms_expr(const double* coef, double c0) const {
-    return std::sqrt(std::max(0.0, mean_square_expr(coef, c0)));
 }
 
 double SimResult::integral_prod_expr(
@@ -153,180 +119,35 @@ double SimResult::integral_prod_expr(
 }
 
 double SimResult::energy_element(const std::string& el_name) const {
-    {
-        std::lock_guard<std::mutex> lk(mtx_);
-        if (has_vi_) {
-            auto it = vi_map_.find(el_name);
-            if (it == vi_map_.end()) {
-                throw PwlException(PWL_ERR_INPUT, "unknown element '" + el_name + "'");
-            }
-            return it->second;
-        }
-    }
     std::vector<int32_t> vr, ir;
-    for (const auto& ep : net->el_vi_pairs) {
-        if (ep.el_name == el_name) {
-            vr.push_back(ep.v_row);
-            ir.push_back(ep.i_row);
+    for (const auto& port : net->el_vi_pairs)
+        if (port.el_name == el_name) {
+            vr.push_back(port.v_row);
+            ir.push_back(port.i_row);
         }
-    }
-    if (vr.empty()) {
-        throw PwlException(PWL_ERR_INPUT, "unknown element '" + el_name + "'");
-    }
-    std::vector<double> tmp;
+    if (vr.empty()) throw PwlException(PWL_ERR_INPUT, "unknown element '" + el_name + "'");
+    std::vector<double> ports;
     return total(pieces, [&](const RecordedPiece& p) {
-        p.products(vr, &ir, extras, tmp);
-        return std::accumulate(tmp.begin(), tmp.end(), 0.0);
+        p.products(vr, &ir, extras, ports);
+        return std::accumulate(ports.begin(), ports.end(), 0.0);
     });
 }
 
-double SimResult::power_element(const std::string& el_name) const {
-    double e = energy_element(el_name);
-    double sp = span();
-    return (sp > 0.0) ? (e / sp) : 0.0;
-}
-
-void SimResult::ensure_totals() const {
-    timers::Scoped tm_(timers::RES_TOTALS);
-    ensure_I1();
-    ensure_I2();
-    ensure_vi();
-}
-
-void SimResult::ensure_I1() const {
-    std::lock_guard<std::mutex> lk(mtx_);
-    if (has_I1_) return;
-    const int32_t n_out = net->n_out;
-    I1_.assign(n_out, 0.0);
-    std::vector<double> tmp;
+void SimResult::energies(double* out) const {
+    std::vector<int32_t> vr, ir;
+    for (const auto& port : net->el_vi_pairs) {
+        vr.push_back(port.v_row);
+        ir.push_back(port.i_row);
+    }
+    std::vector<double> sums(vr.size(), 0.0), ports;
     for (const auto& p : pieces) {
-        p->integrals(extras, tmp);
-        for (int32_t i = 0; i < n_out; ++i) I1_[i] += tmp[i];
+        p->products(vr, &ir, extras, ports);
+        for (size_t i = 0; i < ports.size(); ++i) sums[i] += ports[i];
     }
-    has_I1_ = true;
-}
-
-void SimResult::ensure_I2() const {
-    std::lock_guard<std::mutex> lk(mtx_);
-    if (has_I2_) return;
-    const int32_t n_out = net->n_out;
-    I2_.assign(n_out, 0.0);
-    std::vector<double> tmp;
-    std::vector<int32_t> all(n_out);
-    std::iota(all.begin(), all.end(), 0);
-    for (const auto& p : pieces) {
-        p->products(all, nullptr, extras, tmp);
-        for (int32_t i = 0; i < n_out; ++i) I2_[i] += tmp[i];
-    }
-    has_I2_ = true;
-}
-
-void SimResult::ensure_vi() const {
-    std::lock_guard<std::mutex> lk(mtx_);
-    if (has_vi_) return;
-    const int32_t npairs = static_cast<int32_t>(net->el_vi_pairs.size());
-    std::vector<int32_t> vr(npairs), ir(npairs);
-    for (int32_t i = 0; i < npairs; ++i) {
-        vr[i] = net->el_vi_pairs[i].v_row;
-        ir[i] = net->el_vi_pairs[i].i_row;
-    }
-    std::vector<double> vi_pair_acc(npairs, 0.0);
-    std::vector<double> tmp;
-    if (npairs > 0) {
-        for (const auto& p : pieces) {
-            p->products(vr, &ir, extras, tmp);
-            for (int32_t i = 0; i < npairs; ++i) vi_pair_acc[i] += tmp[i];
-        }
-    }
-    vi_map_.clear();
-    for (const auto& de : net->diag_elements) {
-        if (de.kind == 9) continue; // skip K
-        vi_map_[de.name] = 0.0;
-    }
-    for (int32_t i = 0; i < npairs; ++i) {
-        vi_map_[net->el_vi_pairs[i].el_name] += vi_pair_acc[i];
-    }
-    has_vi_ = true;
-}
-
-const std::vector<std::pair<std::string, double>>& SimResult::losses_list() const {
-    ensure_vi();
-    std::lock_guard<std::mutex> lk(mtx_);
-    if (!has_losses_) {
-        const double sp = span();
-        losses_cache_.clear();
-        for (const auto& de : net->diag_elements) {
-            if (de.kind == 2 || de.kind == 6 || de.kind == 7) { // R, SW, D
-                auto it = vi_map_.find(de.name);
-                double val = (it != vi_map_.end() && sp > 0.0) ? (it->second / sp) : 0.0;
-                losses_cache_.emplace_back(de.name, val);
-            }
-        }
-        has_losses_ = true;
-    }
-    return losses_cache_;
-}
-
-BalanceResult SimResult::balance() const {
-    ensure_vi();
-    const double sp = span();
-    double P_in = 0.0, P_sink = 0.0, P_diss = 0.0, P_store_el = 0.0, tellegen_acc = 0.0;
-    for (const auto& de : net->diag_elements) {
-        if (de.kind == 9) continue; // K
-        auto it = vi_map_.find(de.name);
-        double vi = (it != vi_map_.end()) ? it->second : 0.0;
-        tellegen_acc += vi;
-        double p = (sp > 0.0) ? (vi / sp) : 0.0;
-        if (de.kind == 0 || de.kind == 1) { // V or I
-            if (p < 0.0) P_in += -p;
-            else P_sink += p;
-        } else if (de.kind == 2 || de.kind == 6 || de.kind == 7) { // R, SW, D
-            P_diss += p;
-        } else {
-            P_store_el += p;
-        }
-    }
-    double dE = (sp > 0.0) ? ((stored_energy(z1.data()) - stored_energy(z0.data())) / sp) : 0.0;
-    double res = P_in - P_sink - P_diss - dE;
-    double ref = std::max({P_in, P_sink + P_diss, std::abs(dE), 1e-300});
-    BalanceResult out;
-    out.P_in = P_in;
-    out.P_sink = P_sink;
-    out.P_diss = P_diss;
-    out.P_store = dE;
-    out.P_store_elements = P_store_el;
-    out.residual = res;
-    out.rel = std::abs(res) / ref;
-    out.tellegen = (sp > 0.0) ? (tellegen_acc / sp) : 0.0;
-    out.storage_check = std::abs(P_store_el - dE) / ref;
-    return out;
-}
-
-double SimResult::stored_energy(const double* x) const {
-    const int32_t n = net->n;
-    double E = 0.0;
-    for (int32_t i = 0; i < n; ++i) {
-        int32_t kc = net->x_kind_code[i];
-        if (kc == 0) {
-            E += 0.5 * net->w_diag[i] * x[i] * x[i];
-        } else if (kc == 1) {
-            E += net->cq_els[net->x_cq_idx[i]].energy(x[i]);
-        } else if (kc == 2 && net->x_lgroup[i] < 0) {
-            E += 0.5 * net->w_diag[i] * x[i] * x[i];
-        }
-    }
-    for (const auto& kg : net->kgroups) {
-        const int32_t kl = static_cast<int32_t>(kg.x_indices.size());
-        std::vector<double> iv(kl);
-        for (int32_t i = 0; i < kl; ++i) iv[i] = x[kg.x_indices[i]];
-        double quad = 0.0;
-        for (int32_t i = 0; i < kl; ++i) {
-            const double* rowp = kg.Lm.row(i);
-            for (int32_t j = 0; j < kl; ++j) quad += iv[i] * rowp[j] * iv[j];
-        }
-        E += 0.5 * quad;
-    }
-    return E;
+    std::unordered_map<std::string, double> of;
+    for (size_t i = 0; i < sums.size(); ++i) of[net->el_vi_pairs[i].el_name] += sums[i];
+    for (const auto& element : net->diag_elements)
+        if (element.kind != 9) *out++ = of[element.name];      // (9: a coupling)
 }
 
 void SimResult::wave(const double* coef, double c0, bool include_events,
@@ -524,10 +345,12 @@ void SimResult::peak_sampled(const Expression& y, int32_t ncand, PeakSearch& sea
         p.values(y, offsets.data(), states, static_cast<int32_t>(times.size()), values.data() + (t.size() - times.size()));
     };
     for (const auto& blk : samples) add(static_cast<size_t>(blk.piece_idx), blk.t, blk.Z.ptr());
+    std::vector<double> times(2), ends;
     for (size_t k = 0; k < pieces.size(); ++k) {
-        std::vector<double> ends = pieces[k]->za;
+        ends = pieces[k]->za;
         ends.insert(ends.end(), pieces[k]->zb.begin(), pieces[k]->zb.end());
-        add(k, {pieces[k]->ta, pieces[k]->tb}, ends.data());
+        times = {pieces[k]->ta, pieces[k]->tb};
+        add(k, times, ends.data());
     }
     for (double sign : {1.0, -1.0}) {
         std::vector<size_t> order(t.size());
@@ -610,7 +433,7 @@ std::vector<std::complex<double>> SimResult::fourier(
         info_out->has_parseval = false;
         info_out->parseval = 0.0;
         if (std::abs(T_use - sp) <= 1e-15 * std::max(1.0, sp)) {
-            double ms = mean_square_expr(coef, c0);
+            double ms = integral_sq_expr(coef, c0) / sp;
             double dc = out[0].real();
             double ac = ms - dc * dc;
             if (ac > 0.0) {
@@ -711,9 +534,8 @@ AuditResult SimResult::audit(double rtol) const {
                 double V = measured[j];
                 if (V > out.v_excess) {
                     out.v_excess = V;
-                    out.v_diode = net->d_names[j];
+                    out.v_diode = j;
                     out.v_t = ts_val;
-                    out.has_v_t = true;
                 }
                 if (tv > 0.0) out.worst = std::max(out.worst, V / tv);
             } else {
@@ -722,9 +544,8 @@ AuditResult SimResult::audit(double rtol) const {
                     double neg_i = -measured[j];
                     if (neg_i > out.i_negative) {
                         out.i_negative = neg_i;
-                        out.i_diode = net->d_names[j];
+                        out.i_diode = j;
                         out.i_t = ts_val;
-                        out.has_i_t = true;
                     }
                     if (ti > 0.0) out.worst = std::max(out.worst, neg_i / ti);
                 }
@@ -742,7 +563,7 @@ AuditResult SimResult::audit(double rtol) const {
             double rr = rev[j] / std::max(fwd[j], 1e-300);
             if (rr > out.reverse_charge) {
                 out.reverse_charge = rr;
-                out.reverse_diode = net->d_names[j];
+                out.reverse_diode = j;
             }
         }
     }
@@ -750,22 +571,13 @@ AuditResult SimResult::audit(double rtol) const {
     return out;
 }
 
-SplitResult SimResult::split(const std::string& sw_or_diode_name) const {
-    int32_t sw_idx = -1;
-    for (int32_t j = 0; j < net->nsw + net->nd; ++j) {
-        if (net->swl_names[j] == sw_or_diode_name) {
-            sw_idx = j;
-            break;
-        }
-    }
-    if (sw_idx < 0) {
-        throw PwlException(PWL_ERR_INPUT, sw_or_diode_name + " is not a switch or diode");
-    }
+SplitResult SimResult::split(int32_t device) const {
+    if (device < 0 || device >= net->nsw + net->nd) throw PwlException(PWL_ERR_INPUT, "no switch or diode at the index");
     std::vector<RecordedPiece::Part> parts;
-    for (const auto& p : pieces) p->parts(net->swl_vrow[sw_idx], net->swl_irow[sw_idx], extras, parts);
+    for (const auto& p : pieces) p->parts(net->swl_vrow[device], net->swl_irow[device], extras, parts);
     SplitResult out;
     for (const auto& part : parts) {
-        SplitStateStats& st = part.alg->key[sw_idx] ? out.on : out.off;
+        SplitStateStats& st = part.alg->key[device] ? out.on : out.off;
         st.t += part.time;
         st.int_i += part.i;
         st.int_i2 += part.ii;

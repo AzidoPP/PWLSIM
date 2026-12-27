@@ -1,6 +1,6 @@
 {
-  "_compat": 0, "_core": 0, "constants": 0, "conserved": 0, "errors": 0,
-  "kernels": 1, "schedule": 1, "sliding": 1, "validate": 1, "waveforms": 1,
+  "_compat": 0, "constants": 0, "conserved": 0, "errors": 0,
+  "_core": 1, "kernels": 1, "schedule": 1, "sliding": 1, "validate": 1, "waveforms": 1,
   "options": 2,
   "elements": 3, "provenance": 3,
   "discrete": 4, "instrument": 4, "segments": 4,
@@ -9,5 +9,5 @@
   "ac": 7, "config": 7, "events": 7,
   "instant": 8, "periodic": 8, "result": 8,
   "sliding_watch": 9, "integrate": 10,
-  "_cpp_backend": 11, "sweep": 12, "simulator": 13
+  "_cpp_result": 9, "_cpp_backend": 11, "sweep": 12, "simulator": 13
 }

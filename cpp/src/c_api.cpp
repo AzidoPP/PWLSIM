@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 11;   // the interface of c_api.h; a binding checks it before any other call
+    return 12;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -1639,34 +1639,10 @@ int32_t pwl_result_integral(const PwlResultHandle* res, const double* coef, doub
     });
 }
 
-int32_t pwl_result_avg(const PwlResultHandle* res, const double* coef, double c0, double* out_val) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_SCALAR);
-    return wrap_res(res, [&]() -> int32_t {
-        *out_val = res->res->avg_expr(coef, c0);
-        return PWL_STATUS_OK;
-    });
-}
-
 int32_t pwl_result_integral_sq(const PwlResultHandle* res, const double* coef, double c0, double* out_val) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_SCALAR);
     return wrap_res(res, [&]() -> int32_t {
         *out_val = res->res->integral_sq_expr(coef, c0);
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_mean_square(const PwlResultHandle* res, const double* coef, double c0, double* out_val) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_SCALAR);
-    return wrap_res(res, [&]() -> int32_t {
-        *out_val = res->res->mean_square_expr(coef, c0);
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_rms(const PwlResultHandle* res, const double* coef, double c0, double* out_val) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_SCALAR);
-    return wrap_res(res, [&]() -> int32_t {
-        *out_val = res->res->rms_expr(coef, c0);
         return PWL_STATUS_OK;
     });
 }
@@ -1691,110 +1667,36 @@ int32_t pwl_result_energy_element(const PwlResultHandle* res, const char* el_nam
     });
 }
 
-int32_t pwl_result_power_element(const PwlResultHandle* res, const char* el_name, double* out_val) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_SCALAR);
-    return wrap_res(res, [&]() -> int32_t {
-        if (!el_name) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null element name");
-        *out_val = res->res->power_element(el_name);
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_stored_energy(const PwlResultHandle* res, const double* x, double* out_val) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_SCALAR);
-    return wrap_res(res, [&]() -> int32_t {
-        *out_val = res->res->stored_energy(x);
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_totals(
-    const PwlResultHandle* res,
-    double* out_I1, double* out_I2, double* out_vi_nonK) {
+int32_t pwl_result_energies(const PwlResultHandle* res, double* out) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_TOTALS);
     return wrap_res(res, [&]() -> int32_t {
-        const auto& r = *res->res;
-        r.ensure_totals();
-        const int32_t n_out = r.net->n_out;
-        if (out_I1 && n_out > 0) std::memcpy(out_I1, r.I1_all().data(), static_cast<size_t>(n_out) * sizeof(double));
-        if (out_I2 && n_out > 0) std::memcpy(out_I2, r.I2_all().data(), static_cast<size_t>(n_out) * sizeof(double));
-        if (out_vi_nonK) {
-            size_t idx = 0;
-            for (const auto& de : r.net->diag_elements) {
-                if (de.kind == 9) continue;
-                out_vi_nonK[idx++] = r.energy_element(de.name);
-            }
-        }
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_losses(const PwlResultHandle* res, double* out_vals) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_LOSSES);
-    return wrap_res(res, [&]() -> int32_t {
-        const auto& ls = res->res->losses_list();
-        if (out_vals) {
-            for (size_t i = 0; i < ls.size(); ++i) out_vals[i] = ls[i].second;
-        }
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_balance(const PwlResultHandle* res, double* out_vals_9) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_BALANCE);
-    return wrap_res(res, [&]() -> int32_t {
-        auto b = res->res->balance();
-        if (out_vals_9) {
-            out_vals_9[0] = b.P_in;
-            out_vals_9[1] = b.P_sink;
-            out_vals_9[2] = b.P_diss;
-            out_vals_9[3] = b.P_store;
-            out_vals_9[4] = b.P_store_elements;
-            out_vals_9[5] = b.residual;
-            out_vals_9[6] = b.rel;
-            out_vals_9[7] = b.tellegen;
-            out_vals_9[8] = b.storage_check;
-        }
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_wave_len(const PwlResultHandle* res, int32_t include_events, int32_t* out_len) {
-    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_WAVE);
-    return wrap_res(res, [&]() -> int32_t {
-        const auto& r = *res->res;
-        int64_t len = 0;
-        for (const auto& blk : r.samples) len += static_cast<int64_t>(blk.t.size());
-        if (include_events) len += static_cast<int64_t>(r.pieces.size()) * 2;
-        if (out_len) *out_len = static_cast<int32_t>(len);
+        res->res->energies(out);
         return PWL_STATUS_OK;
     });
 }
 
 int32_t pwl_result_wave(
     const PwlResultHandle* res, const double* coef, double c0, int32_t include_events,
-    double* out_t, double* out_y, int32_t* out_len) {
+    double* out_t, double* out_y) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_WAVE);
     return wrap_res(res, [&]() -> int32_t {
         std::vector<double> t, y;
         res->res->wave(coef, c0, include_events != 0, t, y);
-        if (out_len) *out_len = static_cast<int32_t>(t.size());
-        if (out_t && !t.empty()) std::memcpy(out_t, t.data(), t.size() * sizeof(double));
-        if (out_y && !y.empty()) std::memcpy(out_y, y.data(), y.size() * sizeof(double));
+        std::copy(t.begin(), t.end(), out_t);
+        std::copy(y.begin(), y.end(), out_y);
         return PWL_STATUS_OK;
     });
 }
 
 int32_t pwl_result_integral_wave(
     const PwlResultHandle* res, const double* coef, double c0,
-    double* out_t, double* out_y, int32_t* out_len) {
+    double* out_t, double* out_y) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_IWAVE);
     return wrap_res(res, [&]() -> int32_t {
         std::vector<double> t, y;
         res->res->integral_wave(coef, c0, t, y);
-        if (out_len) *out_len = static_cast<int32_t>(t.size());
-        if (out_t && !t.empty()) std::memcpy(out_t, t.data(), t.size() * sizeof(double));
-        if (out_y && !y.empty()) std::memcpy(out_y, y.data(), y.size() * sizeof(double));
+        std::copy(t.begin(), t.end(), out_t);
+        std::copy(y.begin(), y.end(), out_y);
         return PWL_STATUS_OK;
     });
 }
@@ -1809,18 +1711,17 @@ int32_t pwl_result_value(const PwlResultHandle* res, const double* coef, double 
 
 int32_t pwl_result_peak(
     const PwlResultHandle* res, const double* coef, double c0, int32_t mode, int32_t ncand,
-    double* out_min, double* out_max,
-    int32_t* out_has_tmin, double* out_tmin,
-    int32_t* out_has_tmax, double* out_tmax) {
+    double* out_min, double* out_max, double* out_tmin, double* out_tmax,
+    int32_t* out_has_tmin, int32_t* out_has_tmax) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_PEAK);
     return wrap_res(res, [&]() -> int32_t {
         auto p = res->res->peak(coef, c0, mode, ncand);
-        if (out_min) *out_min = p.min;
-        if (out_max) *out_max = p.max;
-        if (out_has_tmin) *out_has_tmin = p.has_t_min ? 1 : 0;
-        if (out_tmin) *out_tmin = p.t_min;
-        if (out_has_tmax) *out_has_tmax = p.has_t_max ? 1 : 0;
-        if (out_tmax) *out_tmax = p.t_max;
+        *out_min = p.min;
+        *out_max = p.max;
+        *out_tmin = p.t_min;
+        *out_tmax = p.t_max;
+        *out_has_tmin = p.has_t_min ? 1 : 0;
+        *out_has_tmax = p.has_t_max ? 1 : 0;
         return PWL_STATUS_OK;
     });
 }
@@ -1867,79 +1768,54 @@ int32_t pwl_get_tunables(double* out, int32_t n) {
 int32_t pwl_result_fourier(
     const PwlResultHandle* res, const double* coef, double c0,
     int32_t nmax, double T_override, int32_t method,
-    double* out_re_im,
-    int32_t* out_eform, int32_t* out_evals,
-    int32_t* out_has_eb, double* out_eb, double* out_scale,
-    int32_t* out_has_pars, double* out_pars) {
+    double* out_re_im, double* out_eb, double* out_scale, double* out_pars,
+    int32_t* out_eform, int32_t* out_evals, int32_t* out_has_eb, int32_t* out_has_pars) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_FOURIER);
     return wrap_res(res, [&]() -> int32_t {
         pwlsim::FourierInfo fi;
         auto c = res->res->fourier(coef, c0, nmax, T_override, method, &fi);
-        if (out_re_im) {
-            for (size_t i = 0; i < c.size(); ++i) {
-                out_re_im[2 * i] = c[i].real();
-                out_re_im[2 * i + 1] = c[i].imag();
-            }
+        for (size_t i = 0; i < c.size(); ++i) {
+            out_re_im[2 * i] = c[i].real();
+            out_re_im[2 * i + 1] = c[i].imag();
         }
-        if (out_eform) *out_eform = fi.eform;
-        if (out_evals) *out_evals = fi.evaluations;
-        if (out_has_eb) *out_has_eb = fi.has_error_bound ? 1 : 0;
-        if (out_eb) *out_eb = fi.error_bound;
-        if (out_scale) *out_scale = fi.scale;
-        if (out_has_pars) *out_has_pars = fi.has_parseval ? 1 : 0;
-        if (out_pars) *out_pars = fi.parseval;
+        *out_eb = fi.error_bound;
+        *out_scale = fi.scale;
+        *out_pars = fi.parseval;
+        *out_eform = fi.eform;
+        *out_evals = fi.evaluations;
+        *out_has_eb = fi.has_error_bound ? 1 : 0;
+        *out_has_pars = fi.has_parseval ? 1 : 0;
         return PWL_STATUS_OK;
     });
 }
 
 int32_t pwl_result_audit(
     const PwlResultHandle* res, double rtol,
-    int32_t* out_ok, double* out_worst,
-    double* out_v_ex, int32_t* out_v_di, int32_t* out_has_vt, double* out_vt,
-    double* out_i_neg, int32_t* out_i_di, int32_t* out_has_it, double* out_it,
-    double* out_rev_q, int32_t* out_rev_di) {
+    double* out_worst, double* out_v_ex, double* out_vt, double* out_i_neg, double* out_it, double* out_rev_q,
+    int32_t* out_ok, int32_t* out_v_di, int32_t* out_i_di, int32_t* out_rev_di) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_AUDIT);
     return wrap_res(res, [&]() -> int32_t {
-        auto a = res->res->audit(rtol);
-        const auto& dnames = res->res->net->d_names;
-        auto find_di = [&](const std::string& nm) -> int32_t {
-            if (nm.empty()) return -1;
-            for (size_t i = 0; i < dnames.size(); ++i) {
-                if (dnames[i] == nm) return static_cast<int32_t>(i);
-            }
-            return -1;
-        };
-        if (out_ok) *out_ok = a.ok ? 1 : 0;
-        if (out_worst) *out_worst = a.worst;
-        if (out_v_ex) *out_v_ex = a.v_excess;
-        if (out_v_di) *out_v_di = find_di(a.v_diode);
-        if (out_has_vt) *out_has_vt = a.has_v_t ? 1 : 0;
-        if (out_vt) *out_vt = a.v_t;
-        if (out_i_neg) *out_i_neg = a.i_negative;
-        if (out_i_di) *out_i_di = find_di(a.i_diode);
-        if (out_has_it) *out_has_it = a.has_i_t ? 1 : 0;
-        if (out_it) *out_it = a.i_t;
-        if (out_rev_q) *out_rev_q = a.reverse_charge;
-        if (out_rev_di) *out_rev_di = find_di(a.reverse_diode);
+        const auto a = res->res->audit(rtol);
+        *out_worst = a.worst;
+        *out_v_ex = a.v_excess;
+        *out_vt = a.v_t;
+        *out_i_neg = a.i_negative;
+        *out_it = a.i_t;
+        *out_rev_q = a.reverse_charge;
+        *out_ok = a.ok ? 1 : 0;
+        *out_v_di = a.v_diode;
+        *out_i_di = a.i_diode;
+        *out_rev_di = a.reverse_diode;
         return PWL_STATUS_OK;
     });
 }
 
-int32_t pwl_result_split(
-    const PwlResultHandle* res, const char* sw_or_diode_name,
-    double* out_on_4, double* out_off_4) {
+int32_t pwl_result_split(const PwlResultHandle* res, int32_t device, double* out_8) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_SPLIT);
     return wrap_res(res, [&]() -> int32_t {
-        if (!sw_or_diode_name) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null element name");
-        auto s = res->res->split(sw_or_diode_name);
-        if (out_on_4) {
-            out_on_4[0] = s.on.t; out_on_4[1] = s.on.int_i;
-            out_on_4[2] = s.on.int_i2; out_on_4[3] = s.on.int_vi;
-        }
-        if (out_off_4) {
-            out_off_4[0] = s.off.t; out_off_4[1] = s.off.int_i;
-            out_off_4[2] = s.off.int_i2; out_off_4[3] = s.off.int_vi;
-        }
+        const auto s = res->res->split(device);
+        for (const auto& state : {s.on, s.off})
+            for (double v : {state.t, state.int_i, state.int_i2, state.int_vi}) *out_8++ = v;
         return PWL_STATUS_OK;
     });
 }
@@ -2050,7 +1926,7 @@ int32_t pwl_result_sample_grid(
 
 int32_t pwl_result_events_data(
     PwlResultHandle* res,
-    double* out_t, int32_t* out_is_gate, int32_t* out_piece_idx,
+    double* out_t, int32_t* out_piece_idx,
     double* out_vb, double* out_ib, double* out_va, double* out_ia,
     double* out_didt, double* out_dvdt,
     const char** out_json) {
@@ -2070,7 +1946,6 @@ int32_t pwl_result_events_data(
         for (size_t i = 0; i < r.events.size(); ++i) {
             const auto& ev = r.events[i];
             if (out_t) out_t[i] = ev.t;
-            if (out_is_gate) out_is_gate[i] = (ev.kind == "gate") ? 1 : 0;
             if (out_piece_idx) out_piece_idx[i] = ev.piece_idx;
             if (ns > 0) {
                 // (a 'sliding' entry has no port values: zeros)
@@ -2425,25 +2300,28 @@ std::string serialize_periodic_info_json(
         }
         if (info.has_complementarity) {
             const auto& au = info.complementarity;
+            auto diode = [&](int32_t j) {
+                if (j >= 0) write_json_str(os, net.d_names[static_cast<size_t>(j)]); else os << "null";
+            };
             os << ",\"complementarity\":{\"ok\":" << (au.ok ? "true" : "false")
                << ",\"worst\":";
             write_json_num(os, au.worst);
             os << ",\"v_excess\":";
             write_json_num(os, au.v_excess);
             os << ",\"v_diode\":";
-            if (!au.v_diode.empty()) write_json_str(os, au.v_diode); else os << "null";
+            diode(au.v_diode);
             os << ",\"v_t\":";
-            if (au.has_v_t) write_json_num(os, au.v_t); else os << "null";
+            if (au.v_diode >= 0) write_json_num(os, au.v_t); else os << "null";
             os << ",\"i_negative\":";
             write_json_num(os, au.i_negative);
             os << ",\"i_diode\":";
-            if (!au.i_diode.empty()) write_json_str(os, au.i_diode); else os << "null";
+            diode(au.i_diode);
             os << ",\"i_t\":";
-            if (au.has_i_t) write_json_num(os, au.i_t); else os << "null";
+            if (au.i_diode >= 0) write_json_num(os, au.i_t); else os << "null";
             os << ",\"reverse_charge\":";
             write_json_num(os, au.reverse_charge);
             os << ",\"reverse_diode\":";
-            if (!au.reverse_diode.empty()) write_json_str(os, au.reverse_diode); else os << "null";
+            diode(au.reverse_diode);
             os << "}";
         }
     }

@@ -1029,7 +1029,7 @@ class RecordingSession:
         self.sliding = partial(recorder.sliding, inputs)
 
 
-class _RecordedPeriod(list):
+class RecordedPeriod(list):
     """Ordered pieces with the diode audit tolerances of their integration."""
     def seal(self, scales, near_ideal):
         self.audit_scales = None if scales is None else tuple(scales)
@@ -1042,7 +1042,7 @@ class _Rec(object):
     def __init__(self, ts):
         self.ts = np.asarray(ts, float)
         self.ip = 0
-        self.pieces = _RecordedPeriod()
+        self.pieces = RecordedPeriod()
         self.samples = []
         self.events = []
         self.irr = {}
