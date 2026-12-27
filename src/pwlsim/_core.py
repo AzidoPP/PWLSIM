@@ -186,6 +186,7 @@ class PwlRunStart(ctypes.Structure):
         ('armed', c_i32p),
         ('num_crossing', ctypes.c_int32),
         ('crossing', c_i32p),
+        ('x_low', c_dptr),
     ]
 
 

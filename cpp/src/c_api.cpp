@@ -703,6 +703,7 @@ struct RunStart {
     std::vector<pwlsim::EventId> fired;
     std::optional<std::vector<pwlsim::EventId>> armed;
     std::vector<pwlsim::EventId> crossing;
+    const double* x_low = nullptr;
 };
 
 RunStart read_run_start(const PwlEngineHandle& eng, const PwlRunStart& s) {
@@ -722,6 +723,7 @@ RunStart read_run_start(const PwlEngineHandle& eng, const PwlRunStart& s) {
     start.fired = guards(s.num_fired, s.fired);
     if (s.num_armed >= 0) start.armed = guards(s.num_armed, s.armed);
     start.crossing = guards(s.num_crossing, s.crossing);
+    start.x_low = s.x_low;
     return start;
 }
 
@@ -753,6 +755,9 @@ void write_run_state(std::ostringstream& os, const pwlsim::RunState& state) {
     else os << "null";
     os << ",\"crossing\":";
     write_json_guards(os, state.crossing);
+    os << ",\"x_low\":";
+    if (!state.x_low.empty()) write_json_nums(os, state.x_low);
+    else os << "null";
     os << "}";
 }
 
@@ -823,7 +828,7 @@ void run_engine(PwlEngineHandle& eng, const PwlRunStart* given, double t0, doubl
         .x0 = start.x0 ? start.x0 : net.x0_default.data(), .t0 = t0, .t1 = t1, .key0 = start.has_key0 ? &start.key0 : nullptr,
         .jac = jac, .rec = rec, .gv0 = start.gv0, .left = start.left, .section = section,
         .pending0 = &start.pending0, .suppress0 = &start.fired, .armed = start.armed ? &*start.armed : nullptr,
-        .crossing = &start.crossing, .nsec = nsec});
+        .crossing = &start.crossing, .x_low = start.x_low, .nsec = nsec});
     copy_out(run.x, out->x);
     copy_out(run.x_start, out->x_start);
     copy_out(run.dx, out->dx);

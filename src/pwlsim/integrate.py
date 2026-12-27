@@ -1025,7 +1025,7 @@ def propagate_interval(run, a, d, t_b, base, same_piece):
 
 
 def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None, pending0=None, suppress0=None,
-             nsec=1, border_log=None, left=False, armed=None, crossing=()):
+             nsec=1, border_log=None, left=False, armed=None, crossing=(), x_low=None):
     """simulate from t0 to t1.  Returns dict(z, x, key, gv, Jz, t, n_ev, pending, ...).
 
     pending0: delayed trigger actions still pending at t0, [(t_abs, gate index, value), ...].
@@ -1038,12 +1038,12 @@ def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, sect
     those before them, as a run hands them over at its end).  The
     start of such a run is an instant like every other (start_run).  With gv0 alone that configuration is resolved.
     Without both the run starts afresh: nothing stands before t0, no guard is judged across its start.  A section run starts at
-    a located crossing, whose actions gv0 holds already.  armed, crossing: of a state that a run reached (RunState), with
-    left.  section, nsec, border_log: Run."""
+    a located crossing, whose actions gv0 holds already.  armed, crossing, x_low: of a state that a run reached (RunState),
+    with left.  section, nsec, border_log: Run."""
     if section is None:
         check_edge_density(context, t0, t1)
     run = Run(context, x0, t0, t1, key0, jac, rec, gv0, section, pending0, nsec, border_log)
-    start_run(run, x0, key0, gv0, suppress0, left, armed, crossing)
+    start_run(run, x0, key0, gv0, suppress0, left, armed, crossing, x_low)
     while True:
         opened = run.t
         a, end = run_interval(run)
@@ -1059,11 +1059,12 @@ def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, sect
                 break
             scheduled_instant(run, a, end)
     if run.handed is None:
-        run.handed = run_state(run, a, Carry(end.armed, Carry.CONTINUED if run.t > opened else run.carry.since))
+        run.handed = run_state(run, a, Carry(end.armed, Carry.CONTINUED if run.t > opened else run.carry.since,
+                                              end.pair))
     return end_run(run)
 
 
-def start_run(run, x0, key0, gv0, suppress0, left, armed, crossing):
+def start_run(run, x0, key0, gv0, suppress0, left, armed, crossing, x_low):
     """from the arguments of run_core to the state and configuration the first interval starts from.  A run that continues from
     the configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved
     (network_before; only where something reads that: a trigger, the discrete layer, the record), starts at an instant like
@@ -1084,7 +1085,7 @@ def start_run(run, x0, key0, gv0, suppress0, left, armed, crossing):
         fresh_start(run, gv0 is None)
     elif resumed:
         a, rec, run.rec = context.configuration(tuple(before)), run.rec, opening
-        resume(run, x0, a, armed, crossing)
+        resume(run, x0, a, armed, crossing, x_low)
         run.rec = rec
     else:
         instant = start_instant(run, before, left)
@@ -1148,10 +1149,10 @@ def handed_sources(run, x0, a, z):
     return z
 
 
-def resume(run, x0, a, armed, crossing):
+def resume(run, x0, a, armed, crossing, x_low):
     """the run goes on in configuration a from the state another run reached: what is due there, the changes scheduled and the
-    crossings that are one instant with them, is taken as inside a run.  armed, crossing: event ids (RunState).  A guard that a
-    changed value of the circuit has moved off its zero is not armed"""
+    crossings that are one instant with them, is taken as inside a run.  armed, crossing (event ids), x_low: RunState.  A guard that
+    a changed value of the circuit has moved off its zero is not armed"""
     context, t, left = run.context, run.t, left_sources(run)
     run.key = run.key_start = a.key
     beside = BOUNDARY_RTOL * context.timing.period          # changes that close to the start belong to it, at their own time
@@ -1164,14 +1165,18 @@ def resume(run, x0, a, armed, crossing):
     crossed = np.array([event in crossing for event in a.ev_id], dtype=bool) & (np.abs(reading.value) <= band)
     held = np.array([event in armed for event in a.ev_id], dtype=bool) & (reading.value <= band) | crossed
     zero = np.zeros_like(run.z)
+    pair = None if x_low is None else pair_state(run.z)
+    if pair is not None:
+        same = run.z[:len(x_low)] == x0              # not of a source with another law
+        pair[1, :len(x_low)] = np.where(same, x_low, 0.0)
     event = _Event(run.z.copy(), crossed, run.z.copy(), held, zero) if crossed.any() else None
-    end = IntervalResult(t, run.z, run.Jz, event, zero, held, None)
+    end = IntervalResult(t, run.z, run.Jz, event, zero, held, pair)
     if event is not None and not judged_later(run, t):
         state_event(run, a, end)
     elif event is not None or run.schedule.next_stop(t) <= t:
         scheduled_instant(run, a, end)
     else:
-        run.carry = Carry(held, Carry.CONTINUED)
+        run.carry = Carry(held, Carry.CONTINUED, pair)
 
 
 def fresh_start(run, fresh):
@@ -1248,10 +1253,11 @@ def run_interval(run):
 
 
 def run_state(run, a, carry=None, crossing=()):
-    """the state of the run in configuration a as it hands it over (RunState).  carry: the arming of its guards (None: at a
-    section, not known); crossing: the event ids of those that cross here"""
-    context, net, armed = run.context, run.context.net, None
+    """the state of the run in configuration a as it hands it over (RunState).  carry: the arming of its guards and the unrounded
+    state (None: at a section, not known); crossing: the event ids of those that cross here"""
+    context, net, armed, pair = run.context, run.context.net, None, None
     if carry is not None:
+        pair = unrounded(carry.pair, run.z)
         held = carry.armed
         if held is None or carry.since != Carry.CONTINUED:
             # an instant without time after it: what the next interval would open with
@@ -1260,7 +1266,8 @@ def run_state(run, a, carry=None, crossing=()):
     names = net.run_names(context.triggers)
     pending = [(max(p.t - run.t, 0.0), net.gate_names[p.gate], p.value) for p in run.schedule.pending]
     x = run.z[:net.n]
-    return RunState(names, run.t, x[:len(names[0])], x[len(names[0]):], run.key, run.gv, pending, run.suppress, armed, crossing)
+    return RunState(names, run.t, x[:len(names[0])], x[len(names[0]):], run.key, run.gv, pending, run.suppress, armed, crossing,
+                    None if pair is None else pair[1, :net.n])
 
 
 def left_to_next(run):

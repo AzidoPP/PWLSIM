@@ -29,14 +29,16 @@ class RunState:
                  element as its index among those of its kind
     armed        the guards that cross where they reach zero (None: a state that no run reached)
     crossing     the guards that reached zero at t, one instant with the changes due: they cross in the run that starts here
+    x_low        of a run in more than binary64: what x and x_sources, one after the other, leave of its state (None: binary64)
 
     The object does not change; replace(x=..., ...) gives a state with other values.  It pickles and holds no simulator.
     Simulators of a circuit with other states, gates, elements or triggers refuse it by their names."""
-    __slots__ = ('t', 'x', 'x_sources', 'key', 'gates', 'pending', 'fired', 'armed', 'crossing',
+    __slots__ = ('t', 'x', 'x_sources', 'key', 'gates', 'pending', 'fired', 'armed', 'crossing', 'x_low',
                  'state_names', 'gate_names', 'elements', 'trigger_names')
     NAMES = ('state_names', 'gate_names', 'elements', 'trigger_names')
 
-    def __init__(self, names, t, x, x_sources, key, gates, pending=(), fired=(), armed=None, crossing=()):
+    def __init__(self, names, t, x, x_sources, key, gates, pending=(), fired=(), armed=None, crossing=(),
+                 x_low=None):
         def put(field, value):
             object.__setattr__(self, field, value)
         for field, given in zip(self.NAMES, names):
@@ -50,6 +52,7 @@ class RunState:
         put('fired', tuple(sorted(fired)))
         put('armed', None if armed is None else tuple(sorted(armed)))
         put('crossing', tuple(sorted(crossing)))
+        put('x_low', None if x_low is None else _fixed(x_low, float))
 
     def __setattr__(self, name, value):
         raise AttributeError('a RunState does not change: replace(%s=...) gives another one' % name)
@@ -67,7 +70,7 @@ class RunState:
 
     def __reduce__(self):
         return RunState, (self.names, self.t, self.x, self.x_sources, self.key, self.gates, self.pending, self.fired, self.armed,
-                          self.crossing)
+                          self.crossing, self.x_low)
 
     @property
     def names(self):
@@ -76,12 +79,13 @@ class RunState:
     @property
     def arguments(self):
         """the arguments of a run that starts from this state (integrate.run_core), its time apart"""
-        return dict(key0=self.key, gv0=self.gates, suppress0=self.fired, left=True, armed=self.armed, crossing=self.crossing,
+        return dict(key0=self.key, gv0=self.gates, suppress0=self.fired, left=True, armed=self.armed, crossing=self.crossing, x_low=self.x_low,
                     pending0=[(self.t + delay, self.gate_names.index(gate), value) for delay, gate, value in self.pending])
 
     def replace(self, *, t=None, x=None, key=None, gates=None, pending=None):
         """this state with other values: x as a vector or {state name: value}, gates as a vector or {gate: 0/1}, the others as
-        the fields.  Which guards are armed or cross was read from the state a run reached: the new one does not say"""
+        the fields.  Which guards are armed or cross and the unrounded part belong to the state a run reached: the new one
+        does not have them"""
         return RunState(self.names, self.t if t is None else _V.real('RunState', 't', t),
                         self.x if x is None else self._changed('x', self.state_names, self.x, x), self.x_sources,
                         self.key if key is None else key,
@@ -126,4 +130,6 @@ class RunState:
         for field in ('fired', 'crossing', 'armed'):
             if getattr(self, field):
                 parts.append('%s=[%s]' % (field, ', '.join(map(self.guard, getattr(self, field)))))
+        if self.x_low is not None:
+            parts.append('with x_low')
         return 'RunState(%s)' % ', '.join(parts)

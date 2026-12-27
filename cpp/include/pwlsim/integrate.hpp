@@ -221,6 +221,7 @@ struct RunState {
     // reached it at t, one instant with the changes due: they cross in the run that starts here
     std::optional<std::vector<EventId>> armed = {};
     std::vector<EventId> crossing = {};
+    std::vector<double> x_low = {};         // of a run in more than binary64: its state is x + x_low (empty: binary64)
 };
 
 struct RunOutput {
@@ -317,6 +318,7 @@ struct RunRequest {
     const std::vector<EventId>* suppress0 = nullptr;         // guards that crossed before t0 and wait
     const std::vector<EventId>* armed = nullptr;             // of a state that a run reached (RunState), with left
     const std::vector<EventId>* crossing = nullptr;
+    const double* x_low = nullptr;                           // n
     int32_t nsec = 1;
     std::vector<BorderEntry>* border_log = nullptr;          // the run adds its record for the border test
 };

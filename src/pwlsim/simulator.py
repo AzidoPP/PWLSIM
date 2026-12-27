@@ -511,7 +511,8 @@ class Simulator:
         return self.scales.kind_scale_vector(self.net)
 
     def _run(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None,
-             pending0=None, suppress0=None, nsec=1, border_log=None, left=False, armed=None, crossing=()):
+             pending0=None, suppress0=None, nsec=1, border_log=None, left=False, armed=None, crossing=(),
+             x_low=None):
         """one run (integrate.run_core); an unrecorded one on the chosen backend"""
         self._check()
         self._check_gates()
@@ -519,9 +520,9 @@ class Simulator:
             return self._get_cpp().run_raw(
                 self, x0, t0, t1, key0=key0, jac=jac, gv0=gv0,
                 pending0=pending0, suppress0=suppress0, section=section, nsec=nsec, left=left, armed=armed,
-                crossing=crossing)
+                crossing=crossing, x_low=x_low)
         return run_core(self._context(), x0, t0, t1, key0, jac, self._bind_recorder(rec), gv0, section, pending0,
-                        suppress0, nsec, border_log, left, armed, crossing)
+                        suppress0, nsec, border_log, left, armed, crossing, x_low)
 
     def _stated(self, owner, start, **given):
         """the RunState `start` of a public call, checked (of this circuit, and nothing of the start given beside it), and the

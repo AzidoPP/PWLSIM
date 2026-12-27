@@ -1525,7 +1525,7 @@ std::vector<double> handed_sources(const Run& run, const double* x0, const Alg& 
 // crossings that are one instant with them, is taken as inside a run.  A guard that a changed value of the circuit has moved
 // off its zero is not armed (python: integrate.resume)
 void resume(Run& run, const double* x0, const std::shared_ptr<const Alg>& a, const std::vector<EventId>& armed,
-            const std::vector<EventId>& crossing) {
+            const std::vector<EventId>& crossing, const double* x_low) {
     const RunContext& context = run.context;
     run.key = run.key_start = a->key;
     const double beside = BOUNDARY_RTOL * context.timing.period;       // changes that close to the start belong to it, at their own
@@ -1539,6 +1539,11 @@ void resume(Run& run, const double* x0, const std::shared_ptr<const Alg>& a, con
     reading.read(*a, run.z.data(), context.viq());
     IntervalResult end;
     end.t = run.t;
+    if (x_low) {
+        end.pair = PairState(run.z.data(), context.net.N);
+        for (int32_t q = 0; q < context.net.n; ++q)
+            if (run.z[q] == x0[q]) end.pair.lo[q] = x_low[q];          // not of a source with another law
+    }
     end.armed.assign(static_cast<size_t>(reading.size()), 0);
     end.ev.crossed = end.armed;
     auto band = [&](size_t i) {
@@ -1567,7 +1572,7 @@ void resume(Run& run, const double* x0, const std::shared_ptr<const Alg>& a, con
     } else if (end.hit || run.schedule.next_stop(run.t) <= run.t) {
         scheduled_instant(run, a, end);
     } else {
-        run.carry = Carry{std::move(end.armed), Carry::Since::Continued};
+        run.carry = Carry{std::move(end.armed), Carry::Since::Continued, std::move(end.pair)};
     }
 }
 
@@ -1597,7 +1602,7 @@ void start_run(Run& run, const RunRequest& request) {
         if (request.suppress0)
             run.suppress_start = stated_suppression(*request.suppress0, *a, run.z.data(), context.viq());
         RecorderSink* rec = std::exchange(run.rec, run.rec ? &opening : nullptr);
-        resume(run, request.x0, a, *request.armed, request.crossing ? *request.crossing : std::vector<EventId>());
+        resume(run, request.x0, a, *request.armed, request.crossing ? *request.crossing : std::vector<EventId>(), request.x_low);
         run.rec = rec;
     } else if (before) {
         Instant start = start_instant(run, *before, request.left);
@@ -1664,7 +1669,8 @@ bool judged_later(const Run& run, double t_stop) {
     return t_stop < run.t1 && t_stop - run.t <= run.schedule.width && instant_jumps(run, t_stop);
 }
 
-// the state of the run in configuration a as it hands it over.  carry: the arming of its guards (null: at a section, not known);
+// the state of the run in configuration a as it hands it over.  carry: the arming of its guards and the unrounded state (null:
+// at a section, not known);
 // crossing: those that cross here (python: integrate.run_state)
 RunState run_state(Run& run, const Alg& a, const Carry* carry, std::vector<EventId> crossing = {}) {
     const RunContext& context = run.context;
@@ -1672,6 +1678,7 @@ RunState run_state(Run& run, const Alg& a, const Carry* carry, std::vector<Event
                    {run.suppress.begin(), run.suppress.end()}};
     for (auto& p : state.pending) p.t = std::max(p.t - run.t, 0.0);
     if (carry) {
+        if (const PairState* pair = carry->unrounded(run.z)) state.x_low.assign(pair->lo.begin(), pair->lo.begin() + context.net.n);
         std::vector<uint8_t> flags = carry->armed;
         if (flags.empty() || carry->since != Carry::Since::Continued) {
             // an instant without time after it: what the next interval would open with
@@ -2120,7 +2127,7 @@ RunOutput run_core(const RunContext& context, const RunRequest& request) {
         }
     }
     if (!run.handed) {
-        const Carry carry{std::move(end.armed), run.t > opened ? Carry::Since::Continued : run.carry.since};
+        const Carry carry{std::move(end.armed), run.t > opened ? Carry::Since::Continued : run.carry.since, std::move(end.pair)};
         run.handed = run_state(run, *a, &carry);
     }
     return end_run(run, request);

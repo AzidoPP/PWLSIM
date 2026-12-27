@@ -1539,7 +1539,7 @@ class CppEngine:
         return {}
 
     def _pack_start(self, sim, x0, key0=None, gv0=None, pending0=None, suppress0=None, left=False, armed=None,
-                    crossing=()):
+                    crossing=(), x_low=None):
         """(PwlRunStart, the arrays it points to) from a state vector or None and the arguments of integrate.run_core for the
         start"""
         def ints(values):
@@ -1550,11 +1550,12 @@ class CppEngine:
                   None if key0 is None else ints(key0 if len(key0) else [0]),        # an empty key is given, not absent
                   None if gv0 is None else np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32),
                   np.array([float(p[0]) for p in pending]), ints([p[1] for p in pending]),
-                  ints([p[2] for p in pending]), *(ints(ids).ravel() for ids in guards)]
-        x, key, gates, times, gate, value, fired, held, crossed = map(_pointer, arrays)
+                  ints([p[2] for p in pending]), *(ints(ids).ravel() for ids in guards),
+                  None if x_low is None else np.ascontiguousarray(x_low, dtype=np.float64)]
+        x, key, gates, times, gate, value, fired, held, crossed, low = map(_pointer, arrays)
         return PwlRunStart(x, key, 0 if key0 is None else len(key0), gates, len(pending), times, gate, value,
                            1 if left else 0, len(guards[0]), fired, -1 if armed is None else len(armed), held, len(crossing),
-                           crossed), arrays
+                           crossed, low), arrays
 
     @staticmethod
     def _run_state(sim, state):
@@ -1563,7 +1564,8 @@ class CppEngine:
         x = [_number(v) for v in state['x']]
         return RunState(names, _number(state['t']), x[:len(names[0])], x[len(names[0]):], state['key'],
                         state['gates'], [(_number(t), gates[gate], value) for t, gate, value in state['pending']],
-                        *(None if ids is None else map(tuple, ids) for ids in (state['fired'], state['armed'], state['crossing'])))
+                        *(None if ids is None else map(tuple, ids) for ids in (state['fired'], state['armed'], state['crossing'])),
+                        None if state['x_low'] is None else [_number(v) for v in state['x_low']])
 
     def _run(self, sim, call, start, t0, t1, *args, jac=False):
         """One run of the core from `start` (_pack_start): call(handle, start, t0, t1, *args, output) and its outcome as
@@ -1646,7 +1648,7 @@ class CppEngine:
         return float(err.value), (worst.value.decode('utf-8') if worst.value else '')
 
     def run_raw(self, sim, x0, t0, t1, key0=None, jac=False, gv0=None, pending0=None, suppress0=None, section=None,
-                nsec=1, left=False, armed=None, crossing=()):
+                nsec=1, left=False, armed=None, crossing=(), x_low=None):
         """a run that is not recorded: the raw run dict"""
         self.sync(sim)
         if section is None:
@@ -1654,7 +1656,7 @@ class CppEngine:
         elif not isinstance(section, (int, np.integer)):
             section = self._trigger_index(sim, section)
         return self._run(sim, self.lib.pwl_engine_run_raw,
-                         self._pack_start(sim, x0, key0, gv0, pending0, suppress0, left, armed, crossing), t0, t1, 1 if jac else 0, int(section), int(nsec), jac=jac)
+                         self._pack_start(sim, x0, key0, gv0, pending0, suppress0, left, armed, crossing, x_low), t0, t1, 1 if jac else 0, int(section), int(nsec), jac=jac)
 
     @staticmethod
     def _trigger_index(sim, name):

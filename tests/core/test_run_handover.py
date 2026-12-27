@@ -11,6 +11,7 @@ Checks, on both backends:
 - a current limit reached at the very instant of a gate edge, a diode that touches its threshold at a source corner, a trigger
   that fires with a delayed action: the crossing and the changes are one instant of one run where the run is cut there;
 - circuits drawn at random, cut at the times of their own events and within the timing tolerance beside them;
+- diodes of 1e-12 ohm at a source corner, decided on the unrounded state inside a run and in a run cut there;
 - a load step between two runs: the state is an initial value of the changed circuit;
 - the state of a run with a time-varying source goes on where the source got another law;
 - pickle, print and changed copies; what a start cannot be given beside it; the state of another circuit refused by its names.
@@ -285,6 +286,28 @@ def test_drawn_circuits_at_their_events():
     print('[PASS] circuits drawn at random, cut at %d of their events' % cuts)
 
 
+def test_unrounded_state():
+    """a source rises to 10 V and falls again.  Through a diode of 1e-12 ohm it charges a capacitor, through another one it feeds a
+    clamp 2^-48 V below its peak: at the corner the currents are differences of voltages in their last digit"""
+    t1 = 2.0 ** -13
+    for be in BACKENDS:
+        c = P.Circuit('corner')
+        c.V('vs', 's', '0', P.PWL([0.0, t1, 2 * t1], [0.0, 10.0, 10.0 - 5000.0 * t1]))
+        c.D('d1', 's', 'c', 0.0, 1e-12, float('inf'))
+        c.C('c1', 'c', '0', 1e-6)
+        c.R('rl', 'c', '0', 1e3)
+        c.V('v2', 'k', '0', 10.0 - 2.0 ** -48)
+        c.D('d2', 's', 'k', 0.0, 1e-12, float('inf'))
+        sim = P.Simulator(c, 2 * t1, {}, backend=be)
+        whole = sim.transient(2 * t1, nsamp=2)
+        for at in (t1, .5 * t1, 1.5 * t1):
+            cut = cut_run(sim, [at], 2 * t1)
+            assert (cut[0].end_state.x_low is not None) and events(whole) == events(*cut), (be, at / t1, events(whole),
+                                                                                          events(*cut))
+            bars.assert_agree(cut[-1].x1, whole.x1, be)
+    print('[PASS] a state in more than binary64')
+
+
 def test_values_changed_between_two_runs():
     """a rectifier into 1 V whose load voltage is set to 3 V between two runs: the diode that conducted at the end of the first
     blocks in the second, without a refusal; and one whose load resistance alone changes goes on conducting"""
@@ -369,7 +392,8 @@ def main():
     failed = 0
     for test in (test_cut_runs, test_orbits, test_gate_moved_before_its_edge, test_cuts_beside_a_clock_edge,
                  test_duty_of_zero_at_a_reset, test_limit_at_an_edge, test_diode_at_a_corner, test_crossing_with_an_action,
-                 test_drawn_circuits_at_their_events, test_values_changed_between_two_runs, test_another_source_law, test_object):
+                 test_drawn_circuits_at_their_events, test_unrounded_state,
+                 test_values_changed_between_two_runs, test_another_source_law, test_object):
         try:
             test()
         except Exception:
