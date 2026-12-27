@@ -333,10 +333,30 @@ def test_threshold_ahead_of_a_start():
 
 
 def test_sensitivity_of_cut_runs():
-    """d x(end) / d x(0) of a buck stage whose current limit falls on a gate edge, on nothing or on a fixed time, and of circuits drawn
-    at random, cut at one of their events with no action pending there"""
+    """d x(end) / d x(0) of circuits drawn at random, cut at one of their events with no action pending there; and of a capacitor
+    that charges to 0.5 V, where a trigger connects a second one, at the instant of a gate edge in another circuit"""
     from tests.core.test_start_instant import drawn
-    checked = crossing = 0
+    checked, edge = 0, np.log(2.0) + 3e-13             # within the timing tolerance after the crossing
+    for be in BACKENDS:
+        c = P.Circuit('crossing beside an edge')
+        c.V('e', 'e', '0', 1.0)
+        c.R('r', 'e', 'a', 1.0)
+        c.C('c', 'a', '0', 1.0)
+        c.SW('s', 'e', 'x', 0.0, float('inf'), 'g')
+        c.R('rx', 'x', 'b', 1.0)
+        c.C('cb', 'b', '0', 1.0)
+        c.SW('so', 'e', 'o', 0.0, float('inf'), 'other')
+        c.R('ro', 'o', 'q', 1.0)
+        c.C('co', 'q', '0', 1.0)
+        sim = P.Simulator(c, 4.0, {'g': 0, 'other': [(edge, 3.0)]}, backend=be)
+        sim.add_trigger('t', 'v(a)', 'g', 1, const=-.5)
+        first = sim.replay(np.zeros(3), 0.0, edge, jac=True)
+        state = first['end_state']
+        second, whole = sim.replay(t1=2.0, start=state, jac=True), sim.replay(np.zeros(3), 0.0, 2.0, jac=True)
+        assert state.crossing and not (second['jac_bad'] or second['jac_nonsmooth']), (be, state)
+        names, product = sim.state_names, second['Jz'][:3] @ first['Jz'][:3]
+        bars.assert_agree(product, whole['Jz'][:3], '%s crossing beside an edge' % be)
+        bars.assert_agree(product[names.index('cb.v'), names.index('c.v')], np.exp(-(2.0 - edge)), be)
     for be, count in (('cpp', 40), ('python', 4)):
         for seed in range(count):
             sim, _ = drawn(seed, be)
@@ -350,13 +370,13 @@ def test_sensitivity_of_cut_runs():
                 second = sim.replay(t1=end, start=state, jac=True)
                 if state.pending or any(r['jac_bad'] or r['jac_nonsmooth'] for r in (whole, first, second)):
                     continue
-                checked, crossing = checked + 1, crossing + bool(state.crossing)
+                checked += 1
                 scale = np.maximum(np.abs(whole['x']), 1e-3)
                 product = second['Jz'][:n] @ first['Jz'][:n]
                 bars.assert_agree(product * scale / scale[:, None], whole['Jz'][:n] * scale / scale[:, None],
                                   '%s seed %d cut at %.9g T' % (be, seed, cut / T))
-    assert checked > 60, (checked, crossing)
-    print('[PASS] the sensitivity of runs cut at %d events, %d of them crossings with a change' % (checked, crossing))
+    assert checked > 60, checked
+    print('[PASS] the sensitivity of runs cut at %d events and at a crossing beside a gate edge' % checked)
 
 
 def test_values_changed_between_two_runs():

@@ -970,8 +970,27 @@ static void take_inputs(Run& run, Instant& instant) {
     project_state(run, a, false);
 }
 
+// whether the order of a source step (z_left -> z) at a fixed time and a change from configuration a to an whose time moves has a
+// part in the sensitivity: before the step the change bends the flow by (a.M - an.M) z_left, after it by (a.M - an.M) z.  The
+// run takes the step first, so its sensitivity is that of a later change (python: instant.step_order_matters)
+static bool step_order_matters(const Alg& a, const Alg& an, const std::vector<double>& z_left, const std::vector<double>& z) {
+    for (int32_t i = 0; i < a.M.rows; ++i) {
+        double bend = 0.0, size = 0.0;
+        for (int32_t j = 0; j < a.M.cols; ++j) {
+            const double step = z[j] - z_left[j];
+            bend += (a.M(i, j) - an.M(i, j)) * step;
+            size += (std::abs(a.M(i, j)) + std::abs(an.M(i, j))) * std::abs(step);
+        }
+        if (std::abs(bend) > std::sqrt(MACHINE_EPSILON) * size) return true;
+    }
+    return false;
+}
+
 void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
     const DiscreteNet* disc = run.discrete();
+    // the state before a source step at an instant whose own time moves
+    std::optional<std::vector<double>> stepped;
+    if (moves_time(instant.time())) stepped = instant.z_left;
     if (disc) {
         disc->combine(run.gv);
         disc->clocked(instant.gv, run.gv, instant.a, instant.clocked);
@@ -1013,6 +1032,10 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
             }
         }
         if (jump) {
+            if (stepped) {
+                run.jacobian_nonsmooth = run.jacobian_nonsmooth || step_order_matters(*a, *an, *stepped, z);
+                stepped.reset();
+            }
             if (moves_time(instant.time())) close_saltation(run, *an, *instant.gradient);
             run.context.scales.update(run.context.net, run.z.data());
         }

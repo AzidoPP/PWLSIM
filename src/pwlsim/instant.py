@@ -555,6 +555,15 @@ def mark_jump_times(run, steps):
         run.jacobian_bad = True
 
 
+def step_order_matters(a, an, z_left, z):
+    """whether the order of a source step (z_left -> z) at a fixed time and a change from configuration a to an whose time moves
+    has a part in the sensitivity: before the step the change bends the flow by (a.M - an.M) z_left, after it by
+    (a.M - an.M) z.  The run takes the step first, so its sensitivity is that of a later change"""
+    step = z - z_left
+    bends = np.abs((a.M - an.M) @ step)
+    return bool(np.any(bends > math.sqrt(MACHINE_EPSILON) * ((np.abs(a.M) + np.abs(an.M)) @ np.abs(step))))
+
+
 def crossing_groups(run, instant, an):
     """the crossings of the instant grouped by their time, [(guards, (), time gradient)] in the order they were realized; one
     without a time gradient (tangent) marks the sensitivity.  an: the configuration the instant leads to"""
@@ -804,6 +813,8 @@ def resolve_instant(run, instant, rec):
     to run.carry: the arming of the guards is carried through all rounds, a guard that a jump left on zero, falling, still
     crosses at a later one"""
     context, disc = run.context, run.context.timing.discrete
+    # the state on both sides of a source step at an instant whose own time moves
+    stepped = (instant.z_left, run.z) if instant.z_left is not None and moves_time(instant.gradient) else None
     if disc is not None:
         disc.combine(run.gv)
         instant.clocked = [*instant.clocked, *((block, instant.a) for block in disc.clocked(instant.gv, run.gv))]
@@ -838,6 +849,9 @@ def resolve_instant(run, instant, rec):
                     change_sensitivity(run, instant, an, allowance)
                 enter_constraints(run, a, an, allowance)
         if jump:
+            if stepped is not None:
+                run.jacobian_nonsmooth |= step_order_matters(a, an, *stepped)
+                stepped = None
             if moves_time(instant.gradient):
                 run.Jz = apply_saltation(run.Jz[:, :-1], run.Jz[:, -1], run.flow(an), instant.gradient)
             context.update_scales(run.z)

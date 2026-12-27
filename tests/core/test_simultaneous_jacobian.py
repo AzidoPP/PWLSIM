@@ -12,7 +12,8 @@ inadmissible order, a tangent guard, an action without a time gradient).
 Case: the pump-orbit witness (three-stage charge pump, tests/witness/core.py pump; KCL fixes 1 mC per diode
 and period, the independent Radau reference gives a top crest of 11.7802217686 V).  Its orbit has simultaneous diode
 transitions whose guards interact (kappa up to 1e6): no finite-difference Jacobian on either backend, the same orbit.
-A second case: a delayed action that starts where a state event moves its trigger's input by a jump, against its closed form.
+Further cases: a delayed action that starts where a state event moves its trigger's input by a jump, and one that is due where a
+source steps, against their closed forms.
 
 Another engine: PYTHONPATH=<source tree>/src.
 
@@ -164,9 +165,39 @@ def test_delayed_action_after_a_source_event():
           'corner, both backends')
 
 
+def test_delayed_action_at_a_source_step():
+    """A delayed action whose time moves with the start state, due exactly where a source steps.  C (1 F, from 0 V) charges from 1 V
+    through 1 ohm; the trigger at 0.5 V closes S a quarter of a second later, at t_A = ln 2 + 0.25, and Cb (1 F, from 0 V)
+    charges through 1 ohm.  d t_A / d v(C) = -1, so d v(Cb) / d v(C) at 2 s is W e^-(2 - t_A) with the voltage W behind the
+    switch after t_A for a later action, before it for an earlier one.  Where W steps from 1 V to 3 V the run gives the
+    first and says that it is one-sided; where another source steps, or W a little later, the map is smooth"""
+    at = np.log(2.) + .25
+    rest = np.exp(-(2. - at))
+    for be in ('python', 'cpp'):
+        for name, steps, other, want in (('at the action', [at], [at], 3.), ('elsewhere', [3.], [at], 1.), ('apart', [3.], [at + .1], 1.)):
+            c = P.Circuit()
+            c.V("E", "e", 0, 1.)
+            c.R("R", "e", "a", 1.)
+            c.C("C", "a", 0, 1.)
+            c.V("W", "w", 0, P.Steps(steps, [3.], initial=1.))
+            c.V("O", "o", 0, P.Steps(other, [3.], initial=1.))
+            c.R("Ro", "o", 0, 1.)
+            c.SW("S", "w", "x", 0., INF, gate="g")
+            c.R("Rx", "x", "b", 1.)
+            c.C("Cb", "b", 0, 1.)
+            sim = P.Simulator(c, 4., {"g": 0}, backend=be)
+            sim.add_trigger("t", "v(a)", "g", 1, const=-.5, delay=.25)
+            out = sim.replay(np.zeros(len(sim.state_names)), 0., 2., jac=True)
+            i, j = sim.state_names.index("Cb.v"), sim.state_names.index("C.v")
+            np.testing.assert_allclose(out['Jz'][i, j], want * rest, rtol=1e-9, err_msg=be + ' ' + name)
+            assert not out['jac_bad'] and out['jac_nonsmooth'] == (name == 'at the action'), (be, name, out['jac_nonsmooth'])
+    print('[PASS] a delayed action due at a source step: the derivative of a later action, marked as one-sided, both backends')
+
+
 def main():
     failed = 0
-    for test in (test_no_difference_jacobian, test_delayed_sensed_action, test_delayed_action_after_a_source_event):
+    for test in (test_no_difference_jacobian, test_delayed_sensed_action, test_delayed_action_after_a_source_event,
+                 test_delayed_action_at_a_source_step):
         try:
             test()
         except AssertionError as e:
