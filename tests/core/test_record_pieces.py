@@ -12,6 +12,7 @@ import numpy as np
 
 import pwlsim as P
 from pwlsim.record import OrdinaryPiece, PrecisePiece, SlidingPiece
+from tests.core import test_constraint_rounding as constraint_rounding
 from tests.repro import circuits, mp_reference
 from tests.support import frozen
 
@@ -163,6 +164,40 @@ def test_sampled_peak_of_a_cancelling_output():
     print('[PASS] sampled peak of a current through 1 nohm, both backends')
 
 
+def test_extrema_behind_a_fast_transient():
+    """outputs that turn a few fs after an edge and then drift slowly: the slope of the drift is 1e-12 of the terms it is the
+    difference of, below the error of the binary64 generator.  The extrema against the outputs at 400 geometrically spaced
+    offsets of every piece, read on its trajectory"""
+    T = 2e-5
+    c = P.Circuit()
+    c.V('Vg', 'p', '0', 100.0)
+    for name, a, b, gate in (('Q1', 'p', 'a', 'g1'), ('Q2', 'a', '0', 'g2')):
+        c.SW(name, a, b, ron=1e-3, roff=1e9, gate=gate)
+    c.C('Cq', 'a', '0', 1e-12)
+    c.L('L', 'a', 'x', 1e-4)
+    c.C('C', 'x', 'm', 1e-6)
+    c.D('D1', 'm', 'o', 1e-3, 1e-4, 1e9)
+    c.D('D2', '0', 'm', 1e-3, 1e-4, 1e9)
+    c.C('Cj', 'm', 'o', 1e-12)
+    c.V('Vo', 'o', '0', 40.0)
+    half_bridge = lambda backend: P.Simulator(c, T, P.halfbridge(T, dead=1e-7), steps=40, precision='full',
+                                              backend=backend).steady_state(nsamp=8)
+    rectifier = lambda backend: constraint_rounding.simulator(1e10, backend).transient(constraint_rounding.T, nsamp=4)
+    for run, names in ((rectifier, ('Ls2.v', 'Ls1.v', 'Lo.v')), (half_bridge, ('D1.v', 'D2.v', 'v(a)'))):
+        for backend in ('python', 'cpp'):
+            result = run(backend)
+            for name in names:
+                y, low, high = result.expression(name), math.inf, -math.inf
+                for p in result.pieces:
+                    offsets = np.append(0.0, np.geomspace(1e-9 * min(1e-9, p.duration), p.tb - p.ta, 400)) if p.tb > p.ta else np.zeros(1)
+                    values = p.values(y, offsets, np.array([result.state_at(p, t) for t in offsets]))
+                    low, high = min(low, values.min()), max(high, values.max())
+                peak = result.peak(name)
+                error = max(abs(peak['min'] - low), abs(peak['max'] - high)) / max(high, -low)
+                assert error <= 1e-6, (backend, name, peak, low, high)
+    print('[PASS] extrema behind a transient of a few fs, both backends')
+
+
 def test_peak_of_an_output_that_is_zero():
     """the output of a converter whose secondary reaches ground through one 100 Mohm resistor alone: no current returns
     through it and its node stands at 0 V, while the diodes of 10 uohm beside it carry the load"""
@@ -181,4 +216,5 @@ if __name__ == '__main__':
     test_closed_forms()
     test_audit_of_a_copy()
     test_sampled_peak_of_a_cancelling_output()
+    test_extrema_behind_a_fast_transient()
     test_peak_of_an_output_that_is_zero()

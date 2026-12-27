@@ -138,6 +138,27 @@ const PairState& Expression::pair_row(const PairMatrix& Y) const {
     return row;
 }
 
+const Expression::PairSlopes& Expression::pair_slopes(const PairMatrix& Y, const PairMatrix& M) const {
+    auto [it, fresh] = pair_slopes_.try_emplace(&Y);
+    PairSlopes& s = it->second;
+    if (fresh) {
+        auto derivative = [&](const PairState& row) {
+            PairMatrix head(1, net_.n);
+            std::copy_n(row.hi.begin(), net_.n, head.hi.row(0));
+            std::copy_n(row.lo.begin(), net_.n, head.lo.row(0));
+            const PairMatrix product = pair_matmul(head, M, 1, net_.n);
+            PairState out(product.cols());
+            std::copy_n(product.hi.row(0), product.cols(), out.hi.begin());
+            std::copy_n(product.lo.row(0), product.cols(), out.lo.begin());
+            return out;
+        };
+        s.first = derivative(pair_row(Y));
+        s.second = derivative(s.first);
+        s.rounded = {s.first.hi, s.second.hi, std::any_of(s.second.hi.begin(), s.second.hi.end(), [](double v) { return v != 0.0; })};
+    }
+    return s;
+}
+
 // ============================================================================
 // RecordedPiece
 // ============================================================================
@@ -733,7 +754,7 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
                             std::vector<double>& found) const {
     const int32_t n = net->n, N = net->N;
     const auto& bl = BlasLapack::instance();
-    const Expression::Slopes& rows = y.slopes(*alg);
+    const Expression::Slopes& rows = slopes(y);
     const std::vector<double>&rd = rows.first, &curvature = rows.second;
     const double duration = this->duration();
     std::vector<double> states_flat;
@@ -846,7 +867,7 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
 
 bool OrdinaryPiece::sampled_extremum(const Expression& y, double sign, double lo, double hi, PeakSearch& search,
                                      double& offset, double& value) const {
-    const std::vector<double>& slope = y.slopes(*alg).first;
+    const std::vector<double>& slope = slopes(y).first;
     std::vector<double> z;
     auto rate = [&](double t) {
         search.state(*this, t, z);
@@ -1195,29 +1216,35 @@ void PrecisePiece::diode_readings(const double* offsets, const double* states, i
     }
 }
 
-// On the pair trajectory where the output cancels at an end of the piece: the points of the mesh, and the stationary points
-// between them, the derivative (the row times the generator) bisected in local time to adjacent offsets.  An output whose
-// second derivative row is zero is read at the ends only
-void PrecisePiece::extrema(const Expression& y, PeakSearch& search, std::vector<double>& offsets,
-                           std::vector<double>& found) const {
+const Expression::Slopes& PrecisePiece::slopes(const Expression& y) const {
+    return y.refine_samples() ? y.pair_slopes(*Y_, M_->rows).rounded : OrdinaryPiece::slopes(y);
+}
+
+bool PrecisePiece::hidden(const Expression& y, PeakSearch& search) const {
     std::vector<double> ends = za;
     ends.insert(ends.end(), zb.begin(), zb.end());
     double unused[2];
-    if (!y.refine_samples() || cancelling(y.pair_row(*Y_).hi, ends.data(), 2, unused).empty())
-        return OrdinaryPiece::extrema(y, search, offsets, found);
+    if (!cancelling(y.pair_row(*Y_).hi, ends.data(), 2, unused).empty()) return true;
+    const Expression::Slopes& rows = slopes(y);
+    if (duration_ <= 0.0 || !rows.curved) return false;
+    const auto grid = search.grid(*this);
+    const int32_t N = net->N;
+    for (size_t i = 0; i < grid->mesh.size(); ++i) {
+        const double* z = grid->states.data() + i * static_cast<size_t>(N);
+        if (abs_dot_n(N, rows.first.data(), z) * 32.0 * MACHINE_EPSILON > std::abs(dot_n(N, rows.first.data(), z))) return true;
+    }
+    return false;
+}
+
+// On the pair trajectory where binary64 states hide the output or its slope: the points of the mesh, and the stationary points
+// between them, the derivative bisected in local time to adjacent offsets.  An output whose second derivative row is zero
+// is read at the ends only
+void PrecisePiece::extrema(const Expression& y, PeakSearch& search, std::vector<double>& offsets,
+                           std::vector<double>& found) const {
+    if (!y.refine_samples() || !hidden(y, search)) return OrdinaryPiece::extrema(y, search, offsets, found);
     Sampler sampler(*this);
-    const int32_t n = net->n;
-    const PairState& row = y.pair_row(*Y_);
-    auto derivative = [&](const PairState& of) {
-        PairMatrix head(1, n);
-        std::copy_n(of.hi.begin(), n, head.hi.row(0));
-        std::copy_n(of.lo.begin(), n, head.lo.row(0));
-        return output_row(pair_matmul(head, M_->rows, 1, n), 0);
-    };
-    const PairState rate = derivative(row), second = derivative(rate);
-    auto nonzero = [](double v) { return v != 0.0; };
-    const bool curved = std::any_of(second.hi.begin(), second.hi.end(), nonzero) ||
-                        std::any_of(second.lo.begin(), second.lo.end(), nonzero);
+    const PairState &row = y.pair_row(*Y_), &rate = y.pair_slopes(*Y_, M_->rows).first;
+    const bool curved = slopes(y).curved;
     auto observe = [&](double offset, double& value, double& slope) {
         const PairState& state = sampler.state(offset);
         value = row_dot(row, state).hi;

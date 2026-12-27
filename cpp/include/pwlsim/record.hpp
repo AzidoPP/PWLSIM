@@ -44,8 +44,14 @@ public:
     Expression(const CompiledNet& net, const double* coef, double c0, int32_t extras);
     const std::vector<double>& row(const Alg& alg) const;
     const Slopes& slopes(const Alg& alg) const;
-    // the row on the output rows Y from the exact stamps
+    // the row on the output rows Y from the exact stamps, and the rows of y' and of y'' on their generator M: pairs, and as
+    // they round to binary64
+    struct PairSlopes {
+        PairState first, second;
+        Slopes rounded;
+    };
     const PairState& pair_row(const PairMatrix& Y) const;
+    const PairSlopes& pair_slopes(const PairMatrix& Y, const PairMatrix& M) const;
     bool refine_moments() const noexcept { return (extras_ & EXTRA_REFINE_MOMENTS) != 0; }
     bool refine_samples() const noexcept { return (extras_ & EXTRA_REFINE_SAMPLES) != 0; }
 
@@ -57,6 +63,7 @@ private:
     mutable std::unordered_map<const Alg*, std::vector<double>> rows_;
     mutable std::unordered_map<const Alg*, Slopes> slopes_;
     mutable std::unordered_map<const PairMatrix*, PairState> pairs_;
+    mutable std::unordered_map<const PairMatrix*, PairSlopes> pair_slopes_;
 };
 
 // The points after 0 of the mesh of [0, duration] on which the extrema of the outputs of a configuration are bracketed, each
@@ -197,6 +204,10 @@ public:
     double h;
     mutable std::weak_ptr<const Dyn> dyn_weak;     // the cache's propagator, while the cache keeps it
 
+protected:
+    // the rows of y' and of y'' on the binary64 state
+    virtual const Expression::Slopes& slopes(const Expression& y) const { return y.slopes(*alg); }
+
 private:
     using Rows = std::vector<const double*>;       // rows over z, N each
 
@@ -258,6 +269,10 @@ public:
     const PairState start, end;
     const bool extended;          // the state was carried as a pair (the precise flow)
 
+protected:
+    // those from the exact stamps: the binary64 generator of a stiff configuration carries the condition of its solve
+    const Expression::Slopes& slopes(const Expression& y) const override;
+
 private:
     // the pair states of the piece at offsets, the leading steps of the last one kept (python: record._PairSampler)
     class Sampler {
@@ -292,6 +307,8 @@ private:
     const PairState& mean() const;
     double integral(const PairState& row) const;
     double pair_product(const PairState& a, const PairState& b) const;
+    // whether y cancels at an end of the piece, or the rounding of the state reaches the sign of y' at a point of the mesh
+    bool hidden(const Expression& y, PeakSearch& search) const;
 };
 
 // A Filippov sliding segment on k surfaces (python: record.SlidingPiece): algs are its 2^k configurations (bit i of the

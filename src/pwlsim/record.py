@@ -107,11 +107,11 @@ def _fourier_eform(M, za, kw, tau):
 class Expression:
     """An output expression y = c . Y z + c0 with the output extras of its query (options.EXTRA_SWITCHES), and its rows on the
     state z in the configurations the query meets, each formed once."""
-    __slots__ = ('coefficients', 'constant', 'column', 'extras', '_rows', '_slopes', '_pairs')
+    __slots__ = ('coefficients', 'constant', 'column', 'extras', '_rows', '_slopes', '_pairs', '_pair_slopes')
 
     def __init__(self, coefficients, constant, column, extras):
         self.coefficients, self.constant, self.column, self.extras = coefficients, constant, column, extras
-        self._rows, self._slopes, self._pairs = {}, {}, {}
+        self._rows, self._slopes, self._pairs, self._pair_slopes = {}, {}, {}, {}
 
     def row(self, alg):
         """y = row . z in a configuration, from its binary64 output rows"""
@@ -135,6 +135,16 @@ class Expression:
         if row is None:
             row = self._pairs[flow] = flow.output_row(self.coefficients, self.constant, self.column)
         return row
+
+    def pair_slopes(self, flow):
+        """the rows (2, N) of y' and of y'' on that generator"""
+        rows = self._pair_slopes.get(flow)
+        if rows is None:
+            n, M = flow.state_count, flow.rows[0]
+            generator = M[0][:n], M[1][:n]
+            slope = np.array(pair_matmul(self.pair_row(flow)[:, None, :n], generator))
+            rows = self._pair_slopes[flow] = slope[:, 0], np.array(pair_matmul(slope[:, :, :n], generator))[:, 0]
+        return rows
 
 
 class PieceConfiguration:
@@ -422,10 +432,14 @@ class OrdinaryPiece(RecordedPiece):
         return z
 
     # ---------------------------------------------------------------- extrema
+    def _slopes(self, y):
+        """the rows of y' and of y'' on the binary64 state"""
+        return y.slopes(self.configuration.alg)
+
     def extrema(self, y, search):
         """both ends and the stationary points: the roots of y' between the points of a mesh that resolves the time scales
         of the flow"""
-        slope, curvature = y.slopes(self.configuration.alg)
+        slope, curvature = self._slopes(y)
         duration = self.duration
         if duration <= 0.0 or not np.any(curvature):
             times, states = np.array([0.0, duration]), np.stack([self.za, self.zb])
@@ -478,7 +492,7 @@ class OrdinaryPiece(RecordedPiece):
         return offset, z
 
     def sampled_extremum(self, y, sign, lo, hi, search):
-        slope, _ = y.slopes(self.configuration.alg)
+        slope, _ = self._slopes(y)
         rising, falling = (sign * (slope @ search.state(self, t)) for t in (lo, hi))
         if not (rising > 0 and falling < 0):
             return None
@@ -645,15 +659,35 @@ class PrecisePiece(OrdinaryPiece):
         return (self.configuration, self._pair_values(rows, offsets)),
 
     # ---------------------------------------------------------------- extrema
+    def _slopes(self, y):
+        """those from the exact stamps: the binary64 generator of a stiff configuration carries the condition of its solve"""
+        if not y.extras['refine_samples']:
+            return super()._slopes(y)
+        slope, curvature = y.pair_slopes(self.flow)
+        return slope[0], curvature[0]
+
+    def _hidden(self, y, search):
+        """whether the output cancels at an end of the piece, or the rounding of the state reaches the sign of y' at a point of
+        the mesh"""
+        ends, row = np.array([self.za, self.zb]), y.pair_row(self.flow)[0]
+        if _cancels(ends, row, ends @ row).any():
+            return True
+        slope, curvature = self._slopes(y)
+        if self.duration <= 0.0 or not np.any(curvature):
+            return False
+        _, states = search.grid(self)
+        return bool((np.abs(states) @ np.abs(slope) * 32 * MACHINE_EPSILON > np.abs(states @ slope)).any())
+
     def extrema(self, y, search):
-        """On the pair trajectory where the output cancels at an end of the piece: the points of the mesh, and the
+        """On the pair trajectory where binary64 states hide the output or its slope: the points of the mesh, and the
         stationary points between them bisected in local time to adjacent offsets."""
-        ends = np.array([self.za, self.zb])
-        row = y.pair_row(self.flow)
-        if not (y.extras['refine_samples'] and _cancels(ends, row[0], ends @ row[0]).any()):
+        if not y.extras['refine_samples'] or not self._hidden(y, search):
             return super().extrema(y, search)
-        observe, curved = self._observer(row)
-        duration = self.duration
+        rows, duration = np.stack((y.pair_row(self.flow), y.pair_slopes(self.flow)[0]), axis=1), self.duration
+        reader, sampler, curved = PairRows(rows[0], rows[1]), _PairSampler(self), np.any(y.pair_slopes(self.flow)[1])
+
+        def observe(offsets):
+            return (reader @ sampler.states(offsets))[0]
         mesh = search.mesh(self) if curved and duration > 0 else np.array([0.0, duration])
         values, slopes = observe(mesh)
         times, found = list(mesh), values.tolist()
@@ -665,18 +699,6 @@ class PrecisePiece(OrdinaryPiece):
                 times.append(offset)
                 found.append(value)
         return np.array(times), np.array(found)
-
-    def _observer(self, row):
-        """The values and time derivatives of a pair row on the pair trajectory at offsets, read through one sampler (its
-        states kept between calls), and whether the second derivative is not zero throughout"""
-        n = self.flow.state_count
-        M = self.flow.rows[0]
-        slope, second = np.zeros_like(row), np.zeros_like(row)
-        for before, after in ((row, slope), (slope, second)):
-            after[0], after[1] = pair_matmul(before[:, None, :n], (M[0][:n], M[1][:n]))
-        reader = PairRows(np.array([row[0], slope[0]]), np.array([row[1], slope[1]]))
-        sampler = _PairSampler(self)
-        return (lambda offsets: (reader @ sampler.states(offsets))[0]), bool(np.any(second != 0))
 
 
 class _PairSampler:
