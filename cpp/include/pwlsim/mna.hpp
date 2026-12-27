@@ -206,7 +206,7 @@ struct CompiledNet {
 struct ReduceBlock {
     int32_t kind = 0; // 0=loop, 1=cut, 2=mixed
     std::vector<int32_t> ri;
-    Matrix Yb;
+    Matrix Yb, low;  // the left null basis on the rows ri and its low words
     Matrix Y;  // dim x k
     Matrix Vn; // dim x k
     std::vector<int32_t> dropped;   // positions in ri of the redundant rows

@@ -13,17 +13,17 @@ struct Dyn;
 
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                      Matrix& output, double& rcond);
-// The matrix G of a configuration with the low words of its stamp sums (net.G0_tail; zero in the rows of the switches and
-// in the rows `replaced`, which hold no sum).  python: pwlsim.precise.exact_stamps
-PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G, const std::vector<int32_t>& replaced = {});
+// The matrix G of a configuration with the low words of its stamp sums (net.G0_tail; zero in the rows of the switches,
+// which hold no sum).  python: pwlsim.precise.exact_stamps
+PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G);
 // Bases (one vector per column) of the left null space Y^T A = 0 and the right one A V = 0 of a singular square pair
 // matrix, and a generalized inverse X (w = X b solves A w = b wherever that has a solution, the free unknowns zero), by Gauss-Jordan elimination with complete pivoting on [A | I] and a running error bound from `uncertainty`, the
 // bound of the error of every entry of A: an entry within its bound is zero.  The last pivot is not taken.  python:
 // pwlsim.precise.null_spaces, the same operations in the same order
 void null_spaces(const PairMatrix& a, const Matrix& uncertainty, PairMatrix& Y, PairMatrix& V, Matrix& X);
-// The basis of the same space that is the identity on the given rows, as many as it has vectors, rounded to binary64
-// (python: pwlsim.precise.echelon)
-Matrix echelon(const PairMatrix& basis, const std::vector<int32_t>& rows);
+// The basis of the same space that is the identity on the given rows, as many as it has vectors (python:
+// pwlsim.precise.echelon)
+PairMatrix echelon(const PairMatrix& basis, const std::vector<int32_t>& rows);
 // z[:n] += E z for a pair table E (n x N) and a pair state
 void pair_step(const PairOperator& e, PairState& z);
 // (I + E)^2 - I = 2 E + E[:, :n] E of a pair table (the table of twice its step)
@@ -63,10 +63,11 @@ PairState pair_mean(const PairMatrix& M, const PairState& start, double duration
 PairMatrix pair_gramian(const PairMatrix& M, const PairState& start, double duration);
 // State rows of the generator (N x N, rows n.. zero) and the output rows from the exact resistor stamps (G and the
 // network's two-sum low words G0_tail), solved in pair arithmetic; false for a configuration singular in that
-// arithmetic.  python: pwlsim.precise.physical_rows
-bool physical_rows(const CompiledNet& net, const ConfigKey& key, const NormCons& cons, const Matrix& G,
-                   const Matrix& rhs, const std::vector<int32_t>& replaced, PairMatrix& generator,
-                   PairMatrix& output);
+// arithmetic.  reduction: the blocks of the index reduction (null: a regular configuration), whose redundant equations are
+// replaced by the rates of the constraints as pairs (python: precise.physical_equations).  python:
+// pwlsim.precise.physical_rows
+bool physical_rows(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
+                   const ReduceStruct* reduction, PairMatrix& generator, PairMatrix& output);
 // E-form exponentials e^{M h 2^-l} - I, l = 0..top, of a pair generator in pair arithmetic (Taylor terms at level
 // top, then doublings), state rows n x N, unprojected.  python: pwlsim.precise.physical_levels
 std::vector<PairMatrix> physical_levels(const PairMatrix& generator, int32_t n, double h, int32_t top);
@@ -86,9 +87,10 @@ struct SlowBounds {
 };
 double structural_error(const CompiledNet& net, const Matrix& M, double h, const Matrix& table, int32_t doublings,
                         SlowBounds* cache = nullptr);
-// Largest rate (1/s) at which a diode current reads capacitive states: the current guard of a conducting diode and
-// the current an off diode of finite on-resistance carries at its turn-on.  python: pwlsim.precise.current_guard_rate
-double current_guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind,
+// Largest rate (1/s) at which a diode's guard reads the states of the other kind: the current of a conducting diode, and the
+// current an off diode of finite on-resistance carries at its turn-on, capacitive states; the voltage of an off diode
+// inductive states.  python: pwlsim.precise.guard_rate
+double guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind,
                           const std::vector<int32_t>& ev_el);
 // Largest column of an error of a base-step table in energy coordinates.  python: pwlsim.precise.state_measure
 double state_measure(const CompiledNet& net, const Matrix& error, const Matrix& table);

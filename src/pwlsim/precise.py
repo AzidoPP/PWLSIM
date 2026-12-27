@@ -192,13 +192,12 @@ def pair_solve(matrix, rhs):
 
 # ---- the null spaces of a singular network matrix
 
-def exact_stamps(net, matrix, replaced=()):
-    """The low words of the stamp sums of a configuration's matrix (net.G0_tail; zero in the rows of the switches and in the
-    rows `replaced`, which hold no sum) as the pair (matrix, low words)."""
+def exact_stamps(net, matrix):
+    """The matrix of a configuration with the low words of its stamp sums (net.G0_tail; zero in the rows of the switches, which
+    hold no sum) as a pair."""
     matrix = np.asarray(matrix, dtype=float)
     tail = np.zeros_like(matrix) if net.G0_tail is None else np.array(net.G0_tail, dtype=float)
     tail[net.sw_rows] = 0.0
-    tail[np.asarray(replaced, dtype=int)] = 0.0
     return matrix, tail
 
 
@@ -293,12 +292,26 @@ def null_spaces(matrix, uncertainty):
 
 def echelon(basis, rows):
     """The basis (pair, one vector per column) of the same space that is the identity on the given rows, as many as it has
-    vectors, rounded to binary64."""
+    vectors."""
     solved = pair_solve(tuple(x[rows].T.copy() for x in basis), tuple(x.T.copy() for x in basis))
-    return solved[0].T
+    return solved[0].T, solved[1].T
 
 
 # ---- the physical generator of a configuration
+
+def physical_equations(net, algebraic):
+    """(matrix, right-hand sides, flow selectors of the configuration): its network equations as pairs, from the exact resistor
+    stamps, the redundant ones replaced by the rates of the constraints, (y^T Sx) x' = 0 with the null vectors y as pairs (cf.
+    mna._reduce): the rate of a cut-set is then zero to the pair rounding, and what the current of a blocked winding would do
+    when its diode turns on is told by the voltage that the diode has while it blocks, to its last digit."""
+    matrix, rhs, blocks, (selector, direct), flow = net.physical_system(algebraic.key, algebraic.cons_x is not None)
+    a, b, n = [x.copy() for x in exact_stamps(net, matrix)], pair(rhs.copy()), net.n
+    for _, rows, high, _, _, dropped, low in blocks:
+        states = pair_matmul((high.T, low.T), pair(rhs[rows, :n]))
+        for x, rate in ((a, pair_matmul(states, pair(selector))), (b, pair_neg(pair_matmul(states, pair(direct))))):
+            x[0][rows[dropped]], x[1][rows[dropped]] = rate
+    return tuple(a), b, flow
+
 
 def physical_rows(net, algebraic):
     """State rows of the generator and the output rows from the exact resistor stamps (the binary64 stamp sums
@@ -306,14 +319,11 @@ def physical_rows(net, algebraic):
     arrays (rows n.. of M zero), or None for a configuration singular in that arithmetic."""
     key = algebraic.key
     n, N = net.n, net.N
-    matrix, rhs, replaced, (selector, direct) = net.physical_system(key, algebraic.cons_x is not None)
-    w = pair_solve(exact_stamps(net, matrix, replaced), pair(rhs))
+    matrix, rhs, (selector, direct) = physical_equations(net, algebraic)
+    w = pair_solve(matrix, rhs)
     if w is None:
         return None
     ab = pair_add(pair_matmul(pair(selector), w), pair(direct))
-    if algebraic.cons_x is not None:
-        normal = pair_matmul(pair(algebraic.cons_x), ab)
-        ab = pair_add(ab, pair_neg(pair_matmul(pair(algebraic.cons_P), normal)))
     Y = pair_add(pair_matmul(pair(net.Ysel), w), pair(net.Ydir))
     tracking = tracking_states(net, key)
     if tracking:
@@ -472,30 +482,28 @@ def pair_gramian(generator, start, duration):
 
 # ---- the arithmetic of a configuration
 
-def current_guard_rate(net, algebraic):
-    """Largest rate (1/s) at which a diode current reads capacitive states in this configuration: the current guard
-    of a conducting diode, and the current an off diode of finite on-resistance r_on > 0 starts to carry when it turns
-    on (its voltage guard over r_on: the node voltages are continuous at the turn-on), as the sum over capacitor
-    voltages of |c_k| / C_k and over capacitor charges of |c_k|.  A binary64 state carries a voltage to eps |v|, so
-    such a current is read to eps |v| |c|, which against the current C |v| / h that the capacitances carry over a
-    base step h is eps h times this rate.  The off diodes count because the turn-on is located in the configuration
-    before it: where the current after it cannot be read from a binary64 state, its start must not be one either."""
+def guard_rate(net, algebraic):
+    """Largest rate (1/s) at which a diode's guard reads the states of the other kind in this configuration: the current guard
+    of a conducting diode, and the current an off diode of finite on-resistance r_on > 0 starts to carry when it turns on
+    (its voltage guard over r_on: the node voltages are continuous at the turn-on), as the sum over capacitor voltages of
+    |c_k| / C_k and over capacitor charges of |c_k|; the voltage guard of an off diode as the sum over inductor currents of
+    |c_k| / L_k (a winding current through a resistance to ground of 1e10 ohm).  A binary64 state carries a voltage to
+    eps |v|, so such a current is read to eps |v| |c|, which against the current C |v| / h that the capacitances carry over a
+    base step h is eps h times this rate; a voltage read from currents likewise against L |i| / h.  The off diodes count for
+    the currents because the turn-on is located in the configuration before it: where the current after it cannot be read from
+    a binary64 state, its start must not be one either."""
     n = net.n
-    kinds = list(net.x_kind[:n])
-    voltage = np.array([k == 'C' for k in kinds], dtype=bool)
-    charge = np.array([k == 'CQ' for k in kinds], dtype=bool)
-    if not (voltage.any() or charge.any()):
-        return 0.0
-    weights = np.where(voltage, np.asarray(net.w_diag[:n], dtype=float), 1.0)
-    per_state = np.where(voltage, 1.0 / weights, np.where(charge, 1.0, 0.0))
-    guard_kinds = np.asarray(algebraic.ev_kind)
-    guards = np.abs(np.asarray(algebraic.Cev, dtype=float)[:, :n])
-    conducting = np.flatnonzero((guard_kinds == EV_DOFF) | (guard_kinds == EV_IRR))
-    rate = float(np.max(guards[conducting] @ per_state)) if len(conducting) else 0.0
-    for i in np.flatnonzero(guard_kinds == EV_DON):
-        ron = net.d_el[algebraic.ev_el[i]].p['ron']
-        if 0.0 < ron < np.inf:
-            rate = max(rate, float(guards[i] @ per_state) / ron)
+    kinds = np.asarray(net.x_kind[:n], dtype=str)
+    weights = np.where((kinds == 'C') | (kinds == 'L'), np.asarray(net.w_diag[:n], dtype=float), 1.0)
+    capacitive = np.where((kinds == 'C') | (kinds == 'CQ'), 1.0 / weights, 0.0)
+    inductive = np.where(kinds == 'L', 1.0 / weights, 0.0)
+    rate = 0.0
+    for kind, el, row in zip(algebraic.ev_kind, algebraic.ev_el, np.abs(np.asarray(algebraic.Cev, dtype=float)[:, :n])):
+        if kind == EV_DOFF or kind == EV_IRR:
+            rate = max(rate, float(row @ capacitive))
+        elif kind == EV_DON:
+            ron = net.d_el[el].p['ron']
+            rate = max(rate, float(row @ inductive), float(row @ capacitive) / ron if 0.0 < ron < np.inf else 0.0)
     return rate
 
 

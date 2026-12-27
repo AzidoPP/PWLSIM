@@ -18,6 +18,7 @@ import warnings
 import numpy as np
 
 import pwlsim as P
+from pwlsim import precise
 from tests.support import bars, internals
 from tests.support.outcomes import assert_same_outcome
 
@@ -114,6 +115,39 @@ def test_voltage_behind_a_large_resistance():
     print('[PASS] the voltage behind 1e10 ohm is read from the winding current alone')
 
 
+def test_rate_at_a_turn_on():
+    """A diode in series with a winding turns on where v - vf = 0, and di / dt of the configuration after is (v - vf) / L with the
+    series inductance L of the winding: the two configurations have to agree on its sign, however close to zero it was found.
+    States with v - vf from 1 V down to 1e-24 V, the generators in pair arithmetic."""
+    c = P.Circuit('winding behind a diode')
+    c.V('V', 'p', 0, 10.)
+    c.R('R', 'p', 'w', .5)
+    c.L('Ls0', 'w', 'x0', 1.3e-6)
+    c.L('Lm', 'x0', 0, 17e-6)
+    c.L('Ls1', 'x1', 'a', 2.1e-6)
+    c.XF('X', [('x0', 0, 7.), ('x1', 0, 3.)])
+    c.D('D', 'a', 'o', .7, .02, P.INF)
+    c.C('C', 'o', 0, 1e-6)
+    c.R('Ro', 'o', 0, 50.)
+    sim = P.Simulator(c, T, {}, backend='python')
+    sim.transient(T, nsamp=4)
+    net, cache = sim.net, internals.python_cache(sim)
+    off, on = (cache.lookup(key).precise_flow(net, cache) for key in ((0,), (1,)))
+    i, ls0, lm, vc = (net.x_names.index(name) for name in ('Ls1.i', 'Ls0.i', 'Lm.i', 'C.v'))
+    z = precise.pair_state(np.zeros(net.N))
+    z[0, net.n:] = 10., 1.                       # V and the constant input
+    z[0, [ls0, lm]] = 2.                         # the cut-set Ls0, Lm holds while the diode blocks
+    guard = precise.PairRows(*off.Ydv)
+    ratios = []
+    for volts in (1., 1e-8, 1e-16, 1e-24):
+        for _ in range(3):                       # Newton on the capacitor voltage: v - vf falls by 1 V per volt
+            z[:, vc] = precise.pair_minus(z[:, [vc]], precise.pair_state(np.array([volts]) - (guard @ z)[0]))[:, 0]
+        ratios.append(float((guard @ z)[0, 0] / (on.generator @ z)[0, i]))
+    series = 2.1e-6 + (3. / 7.) ** 2 / (1. / 1.3e-6 + 1. / 17e-6)
+    assert np.all(np.abs(np.array(ratios) / series - 1.) < 1e-6), (ratios, series)
+    print('[PASS] di/dt after a turn-on has the sign of v - vf before it, down to 1e-24 V')
+
+
 def test_real_jump_refused():
     c = P.Circuit('inductor opened')
     c.V('V', 'p', 0, 10.)
@@ -135,6 +169,7 @@ def main():
     test_rows_are_exact()
     test_shared_cut_set_projects()
     test_voltage_behind_a_large_resistance()
+    test_rate_at_a_turn_on()
     test_real_jump_refused()
     print('ALL CONSTRAINT-ROUNDING TESTS PASSED.')
 

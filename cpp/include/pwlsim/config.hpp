@@ -435,7 +435,6 @@ private:
 
     void assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const;
     PreciseRows precise_rows_locked(const Alg& alg);
-    void physical_system_locked(const Alg& alg, Matrix& G, Matrix& rhs, std::vector<int32_t>& replaced);
 };
 
 } // namespace pwlsim

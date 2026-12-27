@@ -291,7 +291,7 @@ size_t ReduceStruct::nbytes() const {
     size_t b = 0;
     for (const auto& blk : blocks) {
         b += blk.ri.size() * sizeof(int32_t);
-        b += blk.Yb.nbytes() + blk.Y.nbytes() + blk.Vn.nbytes();
+        b += blk.Yb.nbytes() + blk.low.nbytes() + blk.Y.nbytes() + blk.Vn.nbytes();
         b += blk.dropped.size() * sizeof(int32_t);
     }
     return b;
@@ -469,14 +469,15 @@ static double left_to_cancel(int32_t unknowns, int32_t states, const Term& term)
 
 // exchange the redundant rows `dropped` for those with which the solution is read from the states with the least
 // cancellation; returns the null basis with the identity on them (python: mna.least_cancelling)
-static Matrix least_cancelling(const PairMatrix& basis, const Matrix& states, const Matrix& inverse,
+static PairMatrix least_cancelling(const PairMatrix& basis, const Matrix& states, const Matrix& inverse,
                                std::vector<int32_t>& dropped) {
     const auto& bl = BlasLapack::instance();
     const int32_t m = basis.rows(), k = basis.cols(), n = states.cols, u = inverse.rows;
-    Matrix block = echelon(basis, dropped);
+    PairMatrix found = echelon(basis, dropped);
     const Matrix through = bl.matmul(inverse, states);
     std::vector<double> moved(u);
     while (true) {
+        const Matrix& block = found.hi;
         Matrix left(k, n, 0.0), driven = through;
         for (int32_t d = 0; d < k; ++d)
             for (int32_t i = 0; i < m; ++i)
@@ -509,9 +510,9 @@ static Matrix least_cancelling(const PairMatrix& basis, const Matrix& states, co
             for (const auto& [value, r] : tried)
                 if (value <= (1.0 + PIVOT_TIE_TOLERANCE) * lowest) { row = r; break; }
         }
-        if (constraint < 0) return block;
+        if (constraint < 0) return found;
         dropped[constraint] = row;
-        block = echelon(basis, dropped);
+        found = echelon(basis, dropped);
     }
 }
 
@@ -570,8 +571,9 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
             for (int32_t j = 0; j < count; ++j) orthonormal(j, i) = Q(i, j) * dr[i];
         blk.dropped = pivots_tiesafe(orthonormal);                                // ties by row index, not by round-off
         blk.dropped.resize(count);
+        PairMatrix block;
         if (kind == 2) {
-            blk.Yb = echelon(basis, blk.dropped);                                 // mixed rows have no common unit
+            block = echelon(basis, blk.dropped);                                  // mixed rows have no common unit
         } else {
             // the states that the constraints hold, each to a largest entry of 1, and the solution per unit in each row, in the
             // node voltages for a cut-set and in the branch currents for a loop
@@ -603,8 +605,10 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
                 for (int32_t i = 0; i < rows; ++i) read(at, i) = inverse(c, blk.ri[i]);
                 ++at;
             }
-            blk.Yb = least_cancelling(basis, states, read, blk.dropped);
+            block = least_cancelling(basis, states, read, blk.dropped);
         }
+        blk.Yb = std::move(block.hi);
+        blk.low = std::move(block.lo);
         blk.Y.assign_zeros(dim, count);
         for (int32_t i = 0; i < rows; ++i) std::copy_n(blk.Yb.row(i), count, blk.Y.row(blk.ri[i]));
         blk.Vn.assign_zeros(dim, static_cast<int32_t>(free.size()));

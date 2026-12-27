@@ -177,8 +177,7 @@ def test_fixture_kernels():
             flow = d.physical
             if flow is None:
                 continue
-            matrix, rhs, replaced, _ = net.physical_system(a.key, a.cons_x is not None)
-            solve(precise.exact_stamps(net, matrix, replaced), precise.pair(rhs))
+            solve(*precise.physical_equations(net, a)[:2])
             if a.cons_x is not None:
                 null_spaces(net, mna.configuration_matrices(net, a.key)[0])
                 reduced += 1

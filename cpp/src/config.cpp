@@ -1034,15 +1034,15 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
         // the arithmetic of the grid of 2^j base steps (error per step; false: not binary64 there)
         std::vector<int8_t> tried(64, 0);
         std::vector<double> errors(64, 0.0);
-        double guard_rate = -1.0;
+        double readout_rate = -1.0;
         auto binary64_at = [&](int32_t j) -> bool {
             if (tried[static_cast<size_t>(j)]) return tried[static_cast<size_t>(j)] > 0;
             const double H = std::ldexp(d0.h, j);
             const double first = MACHINE_EPSILON * d0.normM * H;
             const bool stiff = first > EVENT_RELATIVE_TOLERANCE;
             auto readout = [&]() {
-                if (guard_rate < 0.0) guard_rate = current_guard_rate(*net_, alg.Cev, alg.ev_kind, alg.ev_el);
-                return MACHINE_EPSILON * guard_rate * H;
+                if (readout_rate < 0.0) readout_rate = guard_rate(*net_, alg.Cev, alg.ev_kind, alg.ev_el);
+                return MACHINE_EPSILON * readout_rate * H;
             };
             bool ok = true;
             double err = first;
@@ -1321,37 +1321,22 @@ std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Al
     return generator;
 }
 
-void ConfigurationCache::physical_system_locked(const Alg& alg, Matrix& G, Matrix& rhs,
-                                                std::vector<int32_t>& replaced) {
-    const int32_t N = net_->N;
-    Matrix rhs_all;
-    assemble_locked(alg.key, G, rhs_all);
-    rhs.resize(net_->dim, N);
-    for (int32_t i = 0; i < net_->dim; ++i) std::copy_n(rhs_all.row(i), N, rhs.row(i));
-    replaced.clear();
-    if (alg.cons.valid) {
-        RawCons raw;
-        ConfigKey fkey;
-        fkey.vals.assign(alg.key.vals.begin(), alg.key.vals.begin() + net_->nsw + net_->nd);
-        const auto& structure = get_or_build_struct_locked(fkey, G, alg.key);
-        Matrix reduced_G, reduced_rhs;
-        reduce_configuration(*net_, G, rhs, alg.key, structure, reduced_G, reduced_rhs, raw);
-        G = std::move(reduced_G);
-        rhs = std::move(reduced_rhs);
-        replaced = raw.replaced;
-    }
-}
-
 PreciseRows ConfigurationCache::precise_rows_locked(const Alg& alg) {
     // computed once per configuration (a function of the configuration and the stamps only), charged to the
     // algebraic budget like the configuration (python: _Alg.pair_rows)
     const auto it = rows_.find(alg.id);
     if (it != rows_.end()) return it->second;
-    Matrix G, rhs;
-    std::vector<int32_t> replaced;
-    physical_system_locked(alg, G, rhs, replaced);
+    Matrix G, rhs_all, rhs(net_->dim, net_->N);
+    assemble_locked(alg.key, G, rhs_all);
+    for (int32_t i = 0; i < net_->dim; ++i) std::copy_n(rhs_all.row(i), net_->N, rhs.row(i));
+    const ReduceStruct* reduction = nullptr;
+    if (alg.cons.valid) {
+        ConfigKey fkey;
+        fkey.vals.assign(alg.key.vals.begin(), alg.key.vals.begin() + net_->nsw + net_->nd);
+        reduction = &get_or_build_struct_locked(fkey, G, alg.key);
+    }
     PairMatrix generator, output;
-    if (!physical_rows(*net_, alg.key, alg.cons, G, rhs, replaced, generator, output))
+    if (!physical_rows(*net_, alg.key, G, rhs, reduction, generator, output))
         throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net_->describe_key(alg.key) +
                            "] in the solve from the exact resistor stamps");
     PreciseRows rows{std::make_shared<PairOperator>(std::move(generator)), std::make_shared<PairMatrix>(std::move(output))};
@@ -1438,7 +1423,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     // The arithmetic of the configuration and its error per base step (python: config.ConfigurationCache.arithmetic):
     // binary64 tables where eps |M|_1 h, or above it the structural error of the binary64 tables, is within the event
     // tolerance; tables from the generator of the exact stamps in pair arithmetic otherwise (binary64 stepping); in a
-    // stiff configuration, the precise flow where a diode current read from the state (current_guard_rate) misses the
+    // stiff configuration, the precise flow where a diode current read from the state (guard_rate) misses the
     // tolerance.  Settings: fast (binary64 only), full (the precise flow wherever eps |M|_1 h misses the tolerance,
     // tables from the exact stamps everywhere else).
     std::vector<Matrix> E_top;
@@ -1453,7 +1438,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     // the current criterion within a stiff configuration only: there a turn-on or turn-off can fall inside a fast
     // transient that binary64 does not resolve; without a stiff mode the crossing is located as in any circuit
     const bool stiff = first > EVENT_RELATIVE_TOLERANCE;
-    const double readout = stiff ? MACHINE_EPSILON * current_guard_rate(*net_, alg->Cev, alg->ev_kind, alg->ev_el) * h
+    const double readout = stiff ? MACHINE_EPSILON * guard_rate(*net_, alg->Cev, alg->ev_kind, alg->ev_el) * h
                                  : 0.0;
     bool physical = false;
     if (opts_.precision == PRECISION_FAST) {

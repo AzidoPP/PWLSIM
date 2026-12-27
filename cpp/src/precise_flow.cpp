@@ -1,6 +1,7 @@
 #include "pwlsim/precise_flow.hpp"
 #include "pwlsim/config.hpp"
 #include "pwlsim/segments.hpp"
+#include "pwlsim/small_linalg.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -192,12 +193,11 @@ double max_abs(const Matrix& m) {
 
 } // namespace
 
-PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G, const std::vector<int32_t>& replaced) {
+PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G) {
     Pair g(G);
     if (net.G0_tail.data.empty()) return g;
     std::vector<bool> keep(G.rows, true);
     for (int32_t i : net.sw_rows) keep[i] = false;
-    for (int32_t i : replaced) keep[i] = false;
     for (int32_t i = 0; i < G.rows; ++i)
         if (keep[i]) std::copy_n(net.G0_tail.row(i), G.cols, g.lo.row(i));
     return g;
@@ -286,7 +286,7 @@ void null_spaces(const PairMatrix& matrix, const Matrix& uncertainty, PairMatrix
     }
 }
 
-Matrix echelon(const PairMatrix& basis, const std::vector<int32_t>& rows) {
+PairMatrix echelon(const PairMatrix& basis, const std::vector<int32_t>& rows) {
     const int32_t k = basis.cols(), n = basis.rows();
     Pair square(k, k), solved(k, n);
     for (int32_t j = 0; j < k; ++j) {
@@ -300,36 +300,36 @@ Matrix echelon(const PairMatrix& basis, const std::vector<int32_t>& rows) {
         }
     }
     if (!pair_solve(square, solved)) throw PwlException(PWL_ERR_INTERNAL, "the redundant equations do not determine the null basis");
-    Matrix out(n, k);
+    Pair out(n, k);
     for (int32_t i = 0; i < n; ++i)
-        for (int32_t j = 0; j < k; ++j) out(i, j) = solved.hi(j, i);
+        for (int32_t j = 0; j < k; ++j) {
+            out.hi(i, j) = solved.hi(j, i);
+            out.lo(i, j) = solved.lo(j, i);
+        }
     return out;
 }
 
-double current_guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind,
-                          const std::vector<int32_t>& ev_el) {
+double guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind,
+                  const std::vector<int32_t>& ev_el) {
     const int32_t n = net.n;
-    std::vector<double> per_state(n, 0.0);
-    bool capacitive = false;
+    std::vector<double> capacitive(n, 0.0), inductive(n, 0.0);
     for (int32_t k = 0; k < n && k < static_cast<int32_t>(net.x_kind_code.size()); ++k) {
-        if (net.x_kind_code[k] == 0) per_state[k] = 1.0 / net.w_diag[k];
-        else if (net.x_kind_code[k] == 1) per_state[k] = 1.0;
-        capacitive |= net.x_kind_code[k] <= 1;
+        if (net.x_kind_code[k] == 0) capacitive[k] = 1.0 / net.w_diag[k];
+        else if (net.x_kind_code[k] == 1) capacitive[k] = 1.0;
+        else if (net.x_kind_code[k] == 2) inductive[k] = 1.0 / net.w_diag[k];
     }
-    if (!capacitive) return 0.0;
     double rate = 0.0;
     for (int32_t i = 0; i < Cev.rows; ++i) {
-        double scale = 0.0;
-        if (ev_kind[i] == EV_DOFF || ev_kind[i] == EV_IRR) {
-            scale = 1.0;
-        } else if (ev_kind[i] == EV_DON) {
-            const double ron = net.d_ron[ev_el[i]];
-            if (ron > 0.0 && std::isfinite(ron)) scale = 1.0 / ron;
+        const bool conducting = ev_kind[i] == EV_DOFF || ev_kind[i] == EV_IRR;
+        if (!conducting && ev_kind[i] != EV_DON) continue;
+        const double from_c = abs_dot_n(n, Cev.row(i), capacitive.data());
+        if (conducting) {
+            rate = std::max(rate, from_c);
+            continue;
         }
-        if (scale == 0.0) continue;
-        double sum = 0.0;
-        for (int32_t k = 0; k < n; ++k) sum += std::abs(Cev(i, k)) * per_state[k];
-        rate = std::max(rate, sum * scale);
+        const double ron = net.d_ron[ev_el[i]];
+        rate = std::max(rate, abs_dot_n(n, Cev.row(i), inductive.data()));
+        if (ron > 0.0 && std::isfinite(ron)) rate = std::max(rate, from_c / ron);
     }
     return rate;
 }
@@ -355,16 +355,40 @@ double state_measure(const CompiledNet& net, const Matrix& error, const Matrix& 
     return worst;
 }
 
-bool physical_rows(const CompiledNet& net, const ConfigKey& key, const NormCons& cons, const Matrix& G,
-                   const Matrix& rhs, const std::vector<int32_t>& replaced, PairMatrix& generator,
-                   PairMatrix& output) {
+bool physical_rows(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
+                   const ReduceStruct* reduction, PairMatrix& generator, PairMatrix& output) {
     const int32_t n = net.n, N = net.N;
-    Pair w = pair_rows(rhs);
-    if (!pair_solve(exact_stamps(net, G, replaced), w)) return false;
     Matrix ds, dd;
     const bool local_rows = mode_flow_rows(net, key, ds, dd);
     const Matrix& selector = local_rows ? ds : net.Dsel;
     const Matrix& direct = local_rows ? dd : net.Ddir;
+    Pair a = exact_stamps(net, G), w = pair_rows(rhs);
+    if (reduction) {
+        // the redundant equations replaced by the rates (y^T Sx) x' = 0 (python: precise.physical_equations)
+        for (const auto& blk : reduction->blocks) {
+            const int32_t rows = static_cast<int32_t>(blk.ri.size()), k = blk.Yb.cols;
+            Pair left(k, rows), states(rows, n);
+            for (int32_t i = 0; i < rows; ++i) {
+                for (int32_t j = 0; j < k; ++j) {
+                    left.hi(j, i) = blk.Yb(i, j);
+                    left.lo(j, i) = blk.low(i, j);
+                }
+                std::copy_n(rhs.row(blk.ri[i]), n, states.hi.row(i));
+            }
+            const Pair held = pair_matmul(left, states, k, rows);
+            const Pair rate = pair_matmul(held, pair_rows(selector), k, n), forced = pair_matmul(held, pair_rows(direct), k, n);
+            for (int32_t j = 0; j < k; ++j) {
+                const int32_t r = blk.ri[blk.dropped[j]];
+                std::copy_n(rate.hi.row(j), G.cols, a.hi.row(r));
+                std::copy_n(rate.lo.row(j), G.cols, a.lo.row(r));
+                for (int32_t c = 0; c < N; ++c) {
+                    w.hi(r, c) = -forced.hi(j, c);
+                    w.lo(r, c) = -forced.lo(j, c);
+                }
+            }
+        }
+    }
+    if (!pair_solve(std::move(a), w)) return false;
     Pair ab = pair_matmul(pair_rows(selector), w, n, selector.cols);
     for (size_t i = 0; i < ab.hi.data.size(); ++i)
         pair_add(ab.hi.data[i], ab.lo.data[i], direct.data[i], 0.0, ab.hi.data[i], ab.lo.data[i]);
@@ -373,10 +397,6 @@ bool physical_rows(const CompiledNet& net, const ConfigKey& key, const NormCons&
         const int32_t r = net.d_xq[j], b = net.nn + net.d_br[j];
         for (int32_t c = 0; c < N; ++c)
             pair_add(ab.hi(r, c), ab.lo(r, c), w.hi(b, c), w.lo(b, c), ab.hi(r, c), ab.lo(r, c));
-    }
-    if (cons.valid && cons.x.rows) {
-        Pair normal = pair_matmul(pair_rows(cons.x), ab, cons.x.rows, std::min(cons.x.cols, n));
-        pair_subtract(ab, pair_matmul(pair_rows(cons.P), normal, n, cons.P.cols));
     }
     Pair y = pair_matmul(pair_rows(net.Ysel), w, net.n_out, net.Ysel.cols);
     for (size_t i = 0; i < y.hi.data.size(); ++i)

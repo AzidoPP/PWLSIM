@@ -749,7 +749,7 @@ class ConfigurationCache:
         from . import precise
         # the current criterion within a stiff configuration only: there a turn-on or turn-off can fall inside a fast
         # transient that binary64 does not resolve; without a stiff mode the crossing is located as in any circuit
-        readout = MACHINE_EPSILON * precise.current_guard_rate(net, a) * h if stiff else 0.0
+        readout = MACHINE_EPSILON * precise.guard_rate(net, a) * h if stiff else 0.0
         extended = readout > EVENT_RELATIVE_TOLERANCE
         if setting == 'fast':
             return binary(), max(first, readout)
@@ -852,7 +852,7 @@ class ConfigurationCache:
                     ok, err = True, first
                     if stiff:
                         from . import precise
-                        readout = MACHINE_EPSILON * precise.current_guard_rate(net, a) * H
+                        readout = MACHINE_EPSILON * precise.guard_rate(net, a) * H
                         if setting == 'fast':
                             err = max(first, readout)
                         else:

@@ -746,16 +746,15 @@ class _Net(object):
         return guard_rows(self, key, M, U)
 
     def physical_system(self, key, constrained):
-        """Unfactored equations, replaced rows and flow selectors for a physical solve."""
+        """Unfactored equations, the blocks of the index reduction (constrained: _reduce_struct), and the flow selectors
+        of the network and of the configuration for a physical solve."""
         matrix, sx, su = configuration_matrices(self, key)
-        rhs = np.hstack((sx, su))
-        replaced = []
+        blocks = ()
         if constrained:
-            switches = tuple(key[:self.nsw + self.nd])
-            structure = self.sd_cache.get(switches, {}).get('struct')
-            matrix, rhs, constraints = _reduce(self, matrix, rhs, key, structure)
-            replaced = constraints[3]
-        return matrix, rhs, replaced, configuration_flow(self, key)
+            blocks = self.sd_cache.get(tuple(key[:self.nsw + self.nd]), {}).get('struct')
+            if blocks is None:
+                blocks = _reduce_struct(self, matrix, key)
+        return matrix, np.hstack((sx, su)), blocks, flow_rows(self, key), configuration_flow(self, key)
 
     def observation_inputs(self):
         """Port, stored-energy and device tables of this compiled network generation."""
@@ -808,7 +807,7 @@ def least_cancelling(basis, dropped, states, inverse):
     behind it would be 1e10 ohm times load currents that cancel; dropped at the port of a low impedance, it is read from the
     winding's own current (left_to_cancel)."""
     from .precise import echelon
-    block = echelon(basis, dropped)
+    block, low = echelon(basis, dropped)
     states = states[:, np.abs(block.T @ states).max(axis=0) > 0.0]
     while True:
         left = block.T @ states
@@ -826,16 +825,16 @@ def least_cancelling(basis, dropped, states, inverse):
                 least = float(cancelling.min())
                 found = d, rows[np.flatnonzero(cancelling <= (1.0 + PIVOT_TIE_TOLERANCE) * least)[0]]
         if found is None:
-            return dropped, block
+            return dropped, (block, low)
         dropped = dropped.copy()
         dropped[found[0]] = found[1]
-        block = echelon(basis, dropped)
+        block, low = echelon(basis, dropped)
 
 
 def _reduce_struct(net, G, key):
     """structural part of the index reduction (depends on the MNA matrix G, i.e. on the switch /
     diode states only, not on the CQ segments): per block (loop / cut / mixed) the row indices,
-    the left null basis, the free directions and the redundant rows.
+    the left null basis, the free directions, the redundant rows and the low words of the null basis.
 
     The left null vectors are the combinations of equations that a loop (supported on voltage rows; free direction: the loop
     current) or a cut-set (on current rows; free direction: node potentials) makes redundant, from an elimination on the exact
@@ -871,10 +870,10 @@ def _reduce_struct(net, G, key):
             block = echelon(basis, dropped)
         else:
             dropped, block = least_cancelling(basis, dropped, states[rows], inverse[np.ix_(read, rows)])
-        full = np.zeros((dim, block.shape[1]))
-        full[rows] = block
+        full = np.zeros((dim, len(dropped)))
+        full[rows] = block[0]
         free = V[0][:, right]
-        blocks.append([kind, rows, block, full, free / np.abs(free).max(axis=0), dropped])
+        blocks.append([kind, rows, block[0], full, free / np.abs(free).max(axis=0), dropped, block[1]])
     return blocks
 
 
@@ -898,7 +897,7 @@ def _reduce(net, G, rhs, key, struct=None):
     Gn = G.copy()
     rn = rhs.copy()
     Cxs, Cus, kinds, replaced = [], [], [], []
-    for kind, ri, Yb, Y, Vn, dropped in blocks:
+    for kind, ri, Yb, Y, Vn, dropped, _ in blocks:
         k = Y.shape[1]
         Cx = Y.T @ rhs[:, :n]                         # k x n
         Cu = Y.T @ rhs[:, n:]                         # k x m
