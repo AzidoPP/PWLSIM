@@ -267,13 +267,13 @@ ConfigKey RunContext::resolve(const double* z, const ConfigKey& key, const Decis
     p.banded_pairs = &decision.banded;
     p.field_z = decision.field_z;
     const std::function<bool(const Alg&, const double*)> jump_ok = [&](const Alg& a, const double* at) {
-        return strict_jump_ok(a, at, decision.allowance);
+        return strict_jump_ok(a, at, decision.bracket);
     };
     p.jump_ok = &jump_ok;
     return solve_instant(p, z, key);
 }
 
-void RunContext::jump_allowance(const Alg& a, const double* z, const Allowance& allowance, std::vector<double>& allowed,
+void RunContext::jump_allowance(const Alg& a, const double* z, const Bracket& bracket, std::vector<double>& allowed,
                                 std::vector<double>& scale) const {
     const int32_t r = a.cons.x.rows, n = net.n, m = net.m;
     allowed.resize(static_cast<size_t>(r));
@@ -286,7 +286,6 @@ void RunContext::jump_allowance(const Alg& a, const double* z, const Allowance& 
         size[i] = std::max(size[i], std::abs(z[i]));
         if (!scales.maximum.empty()) size[i] = std::max(size[i], scales.maximum[i]);
     }
-    const double rounding = a.cons.rounding + allowance.rounding;
     for (int32_t i = 0; i < r; ++i) {
         const double *cx = a.cons.x.row(i), *cu = a.cons.u.row(i);
         double s = 0.0, floor = 0.0;
@@ -298,20 +297,19 @@ void RunContext::jump_allowance(const Alg& a, const double* z, const Allowance& 
         for (int32_t j = 0; j < m; ++j) s += std::abs(cu[j]) * std::abs(z[n + j]);
         scale[i] = s;
         double al = 1e-8 * s + 1e-300 + CIRCUIT_SCALE_FLOOR * floor;
-        if (allowance.bracket_lo) {
+        if (bracket.lo) {
             double change = 0.0;
-            for (int32_t j = 0; j < n; ++j) change += cx[j] * (allowance.bracket_hi[j] - allowance.bracket_lo[j]);
+            for (int32_t j = 0; j < n; ++j) change += cx[j] * (bracket.hi[j] - bracket.lo[j]);
             al += 2.0 * std::abs(change);
         }
-        if (rounding != 0.0) al += rounding * s;
         allowed[i] = al;
     }
 }
 
-bool RunContext::refused_constraints(const Alg& a, const double* z, const Allowance& allowance, std::vector<double>& v,
+bool RunContext::refused_constraints(const Alg& a, const double* z, const Bracket& bracket, std::vector<double>& v,
                                      std::vector<double>& allowed, std::vector<double>& scale) const {
     constraint_residual(a, z, v);
-    jump_allowance(a, z, allowance, allowed, scale);
+    jump_allowance(a, z, bracket, allowed, scale);
     for (size_t i = 0; i < v.size(); ++i) {
         const double size = std::abs(v[i]);
         if (size > allowed[i] && !(opts.loop_jump_rtol > 0.0 && a.cons.kinds[i] == 0 &&
@@ -321,9 +319,9 @@ bool RunContext::refused_constraints(const Alg& a, const double* z, const Allowa
     return false;
 }
 
-bool RunContext::strict_jump_ok(const Alg& a, const double* z, const Allowance& allowance) const {
+bool RunContext::strict_jump_ok(const Alg& a, const double* z, const Bracket& bracket) const {
     std::vector<double> v, allowed, scale;
-    return !a.cons.any() || !refused_constraints(a, z, allowance, v, allowed, scale);
+    return !a.cons.any() || !refused_constraints(a, z, bracket, v, allowed, scale);
 }
 
 void RunContext::check_arrival(const Alg& a, const double* z) const {

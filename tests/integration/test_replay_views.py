@@ -247,7 +247,7 @@ def check_blocks(sim, key, kinds):
     scaled = scaled / np.where(largest > 0., largest, 1.)
     assert sum(b[3].shape[1] for b in blocks) == len(g) - np.linalg.matrix_rank(scaled)
     checks = 2
-    for _, rows, basis, full, free, pivots, _ in blocks:
+    for _, rows, basis, full, free, pivots in blocks:
         count = full.shape[1]
         assert np.all(np.abs(full.T @ g) <= 1e-12 * (np.abs(full).T @ np.abs(g)))
         assert np.all(np.abs(g @ free) <= 1e-12 * (np.abs(g) @ np.abs(free)))

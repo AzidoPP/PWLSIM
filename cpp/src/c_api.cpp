@@ -330,30 +330,6 @@ int32_t pwl_test_lu_solve(
     });
 }
 
-int32_t pwl_test_null_left(
-    const double* A, int32_t m, int32_t n, double rtol,
-    double* out_basis, int32_t* out_nullity) {
-    return wrap_call([&]() -> int32_t {
-        auto amat = mat_from_raw(A, m, n);
-        auto N = pwlsim::null_left(amat, rtol);
-        if (out_nullity) *out_nullity = N.cols;
-        copy_mat_to_raw(N, out_basis);
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_test_null_right(
-    const double* A, int32_t m, int32_t n, double rtol,
-    double* out_basis, int32_t* out_nullity) {
-    return wrap_call([&]() -> int32_t {
-        auto amat = mat_from_raw(A, m, n);
-        auto N = pwlsim::null_right(amat, rtol);
-        if (out_nullity) *out_nullity = N.cols;
-        copy_mat_to_raw(N, out_basis);
-        return PWL_STATUS_OK;
-    });
-}
-
 int32_t pwl_test_pivots_tiesafe(
     const double* B, int32_t m, int32_t n, double rtol,
     int32_t* out_pivots, int32_t* out_rank) {

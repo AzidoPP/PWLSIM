@@ -1,4 +1,5 @@
 #include "pwlsim/mna.hpp"
+#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/pyfmt.hpp"
 #include "pwlsim/segments.hpp"
 #include <algorithm>
@@ -48,16 +49,6 @@ Matrix sub_rows(const Matrix& M, const std::vector<int32_t>& rows) {
     for (size_t i = 0; i < rows.size(); ++i) {
         std::memcpy(out.row(static_cast<int32_t>(i)), M.row(rows[i]),
                     static_cast<size_t>(M.cols) * sizeof(double));
-    }
-    return out;
-}
-
-Matrix sub_cols(const Matrix& M, const std::vector<int32_t>& cols) {
-    Matrix out(M.rows, static_cast<int32_t>(cols.size()));
-    for (int32_t i = 0; i < M.rows; ++i) {
-        const double* mp = M.row(i);
-        double* op = out.row(i);
-        for (size_t j = 0; j < cols.size(); ++j) op[j] = mp[cols[j]];
     }
     return out;
 }
@@ -440,115 +431,85 @@ void diagnose_singular(const CompiledNet& net, const Matrix& G, const ConfigKey&
     throw PwlException(PWL_ERR_SINGULAR, err.str());
 }
 
+// bound of the error of every entry of G as the pair exact_stamps against the network it stands for (python:
+// mna.stamp_uncertainty)
+static Matrix stamp_uncertainty(const CompiledNet& net, const Matrix& G) {
+    Matrix bound(G.rows, G.cols, 0.0);
+    std::vector<bool> exact(G.rows, false);
+    for (int32_t r : net.sw_rows) exact[r] = true;
+    for (int32_t i = 0; i < G.rows; ++i) {
+        if (exact[i]) continue;
+        for (int32_t j = 0; j < G.cols; ++j) {
+            const double size = std::abs(G(i, j));
+            if (i < net.nn) bound(i, j) = j < net.nn ? size * (MACHINE_EPSILON * MACHINE_EPSILON) : 0.0;
+            else bound(i, j) = size == 1.0 ? 0.0 : size * MACHINE_EPSILON;
+        }
+    }
+    return bound;
+}
+
 ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, const ConfigKey& key) {
     const int32_t dim = G.rows;
-    auto rowV = net.row_types(key);
-    ReduceStruct rs;
+    const auto rowV = net.row_types(key);
+    PairMatrix Y, V;
+    null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G), Y, V);
+    const int32_t k = Y.cols();
 
-    auto process_block = [&](int32_t kind, bool r_target, bool c_target) {
-        std::vector<int32_t> ri, ci;
-        for (int32_t i = 0; i < dim; ++i) {
-            if ((rowV[i] != 0) == r_target) ri.push_back(i);
-            if ((net.colV[i] != 0) == c_target) ci.push_back(i);
+    // the type of every vector of a basis by its support: 1 the marked rows only, 0 the others only, -1 both
+    auto types = [&](const Matrix& basis, const std::vector<uint8_t>& marked) {
+        std::vector<int32_t> out(k, -1);
+        for (int32_t j = 0; j < k; ++j) {
+            bool in[2] = {false, false};
+            for (int32_t i = 0; i < dim; ++i)
+                if (basis(i, j) != 0.0) in[marked[i] != 0] = true;
+            if (in[0] != in[1]) out[j] = in[1];
         }
-        Matrix Gr = sub_rows(G, ri);
-        double rounding = 0.0;
-        Matrix Yb = null_left_rounding(Gr, rounding);
-        if (Yb.cols == 0) return;
-        Matrix Gc = sub_cols(G, ci);
-        Matrix Vb = null_right(Gc);
+        return out;
+    };
+    const auto left = types(Y.hi, rowV), right = types(V.hi, net.colV);          // 1: a loop; 1: node potentials
+    const bool separate = std::count(left.begin(), left.end(), -1) == 0 && std::count(right.begin(), right.end(), -1) == 0 &&
+                          std::count(left.begin(), left.end(), 1) == std::count(right.begin(), right.end(), 0);
+    ReduceStruct rs;
+    for (int32_t kind = separate ? 0 : 2; kind < (separate ? 2 : 3); ++kind) {
+        std::vector<int32_t> vectors, free;
+        for (int32_t j = 0; j < k; ++j) {
+            if (kind == 2 || left[j] == (kind == 0 ? 1 : 0)) vectors.push_back(j);
+            if (kind == 2 || right[j] == (kind == 0 ? 0 : 1)) free.push_back(j);
+        }
+        if (vectors.empty()) continue;
         ReduceBlock blk;
         blk.kind = kind;
-        blk.rounding = rounding;
-        blk.ri = std::move(ri);
-        blk.Yb = std::move(Yb);
-        blk.Y.assign_zeros(dim, blk.Yb.cols);
-        for (size_t i = 0; i < blk.ri.size(); ++i) {
-            std::memcpy(blk.Y.row(blk.ri[i]), blk.Yb.row(static_cast<int32_t>(i)),
-                        static_cast<size_t>(blk.Yb.cols) * sizeof(double));
-        }
-        blk.Vn.assign_zeros(dim, Vb.cols);
-        if (Vb.cols > 0) {
-            for (size_t i = 0; i < ci.size(); ++i) {
-                std::memcpy(blk.Vn.row(ci[i]), Vb.row(static_cast<int32_t>(i)),
-                            static_cast<size_t>(Vb.cols) * sizeof(double));
+        for (int32_t i = 0; i < dim; ++i)
+            if (kind == 2 || (rowV[i] != 0) == (kind == 0)) blk.ri.push_back(i);
+        const int32_t rows = static_cast<int32_t>(blk.ri.size()), count = static_cast<int32_t>(vectors.size());
+        PairMatrix basis(rows, count);
+        for (int32_t i = 0; i < rows; ++i)
+            for (int32_t j = 0; j < count; ++j) {
+                basis.hi(i, j) = Y.hi(blk.ri[i], vectors[j]);
+                basis.lo(i, j) = Y.lo(blk.ri[i], vectors[j]);
             }
+        Matrix scaled, Q, R;
+        std::vector<double> dr, dc;
+        std::vector<int32_t> order;
+        equilibrate_safe(sub_rows(G, blk.ri), scaled, dr, dc);
+        Matrix weighted = basis.hi;
+        for (int32_t i = 0; i < rows; ++i)
+            for (int32_t j = 0; j < count; ++j) weighted(i, j) /= dr[i];
+        BlasLapack::instance().qr_pivoted_econ(weighted, Q, R, order);
+        Matrix orthonormal(count, rows);
+        for (int32_t i = 0; i < rows; ++i)
+            for (int32_t j = 0; j < count; ++j) orthonormal(j, i) = Q(i, j) * dr[i];
+        blk.piv = pivots_tiesafe(orthonormal);                                    // ties by row index, not by round-off
+        blk.Yb = echelon(basis, blk.piv);
+        blk.Y.assign_zeros(dim, count);
+        for (int32_t i = 0; i < rows; ++i) std::copy_n(blk.Yb.row(i), count, blk.Y.row(blk.ri[i]));
+        blk.Vn.assign_zeros(dim, static_cast<int32_t>(free.size()));
+        for (size_t j = 0; j < free.size(); ++j) {
+            double largest = 0.0;
+            for (int32_t i = 0; i < dim; ++i) largest = std::max(largest, std::abs(V.hi(i, free[j])));
+            for (int32_t i = 0; i < dim; ++i) blk.Vn(i, static_cast<int32_t>(j)) = V.hi(i, free[j]) / largest;
         }
         rs.blocks.push_back(std::move(blk));
-    };
-
-    process_block(0, true, false);  // loop
-    process_block(1, false, true);  // cut
-
-    Matrix G2;
-    std::vector<double> dr, dc, s_full;
-    equilibrate_safe(G, G2, dr, dc);
-    BlasLapack::instance().svd(G2, false, false, nullptr, &s_full, nullptr);
-    double smax = (!s_full.empty() && s_full[0] > 0.0) ? s_full[0] : 1.0;
-    double thresh = smax * 1e-13 * static_cast<double>(dim);
-    int32_t k_full = 0;
-    for (double sv : s_full) {
-        if (sv <= thresh) ++k_full;
-    }
-    int32_t k_sep = 0;
-    bool mismatch = false;
-    for (const auto& b : rs.blocks) {
-        k_sep += b.Y.cols;
-        if (b.Y.cols != b.Vn.cols) mismatch = true;
-    }
-    if (k_full == 0 && k_sep == 0) k_full = 1;
-    if (k_sep != k_full || mismatch) {
-        rs.blocks.clear();
-        double rounding = 0.0;
-        Matrix Yb = null_left_rounding(G, rounding);
-        if (Yb.cols == 0) {
-            Matrix U, Vt;
-            std::vector<double> s;
-            BlasLapack::instance().svd(G2, true, true, &U, &s, &Vt);
-            Yb.resize(dim, 1);
-            int32_t last_col = std::max(0, U.cols - 1);
-            for (int32_t i = 0; i < dim; ++i) Yb(i, 0) = U(i, last_col) * dr[i];
-            if (!s.empty())
-                rounding = static_cast<double>(dim) * MACHINE_EPSILON * s.front() /
-                           std::max(s.back(), s.front() * MACHINE_EPSILON);
-        }
-        Matrix Vb = null_right(G);
-        if (Vb.cols != Yb.cols) {
-            Matrix U, Vt;
-            std::vector<double> s;
-            BlasLapack::instance().svd(G2, true, true, &U, &s, &Vt);
-            int32_t kk = Yb.cols;
-            Vb.resize(dim, kk);
-            int32_t start_r = Vt.rows - kk;
-            for (int32_t col = 0; col < kk; ++col) {
-                double maxabs = 0.0;
-                for (int32_t i = 0; i < dim; ++i) {
-                    double v = Vt(start_r + col, i) * dc[i];
-                    Vb(i, col) = v;
-                    maxabs = std::max(maxabs, std::abs(v));
-                }
-                if (maxabs > 0.0) {
-                    for (int32_t i = 0; i < dim; ++i) Vb(i, col) /= maxabs;
-                }
-            }
-        }
-        ReduceBlock blk;
-        blk.kind = 2; // mixed
-        blk.rounding = rounding;
-        blk.ri.resize(dim);
-        std::iota(blk.ri.begin(), blk.ri.end(), 0);
-        blk.Yb = Yb;
-        blk.Y = std::move(Yb);
-        blk.Vn = std::move(Vb);
-        rs.blocks.push_back(std::move(blk));
-    }
-    for (auto& blk : rs.blocks) {
-        // Transpose of Yb: (k x ri.size())
-        Matrix YbT(blk.Yb.cols, blk.Yb.rows);
-        for (int32_t i = 0; i < blk.Yb.rows; ++i) {
-            for (int32_t j = 0; j < blk.Yb.cols; ++j) YbT(j, i) = blk.Yb(i, j);
-        }
-        blk.piv = pivots_tiesafe(YbT);
     }
     return rs;
 }
@@ -668,7 +629,6 @@ void reduce_configuration(const CompiledNet& net, const Matrix& G, const Matrix&
             if (m > 0) std::memcpy(cons_out.Cu.row(row_off + j), Cu_b.row(j), static_cast<size_t>(m) * sizeof(double));
             cons_out.kinds.push_back(blk.kind);
         }
-        if (k > 0) cons_out.rounding = std::max(cons_out.rounding, blk.rounding);
         row_off += k;
     }
 }
@@ -725,7 +685,6 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
         if (std::abs(R(i, i)) > thresh) ++r;
     }
     nc.valid = true;
-    nc.rounding = cons.rounding;
     nc.kinds.reserve(r);
     Matrix Cx_keep(r, n), Cu_keep(r, m);
     for (int32_t i = 0; i < r; ++i) {

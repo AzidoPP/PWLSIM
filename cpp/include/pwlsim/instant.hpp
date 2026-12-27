@@ -50,13 +50,11 @@ struct Carry {
     const PairState* unrounded(const std::vector<double>& z) const { return !pair.empty() && pair.hi == z ? &pair : nullptr; }
 };
 
-// What a transition out of a configuration adds to the jump allowance of the configurations it may enter: the relative
-// rounding of the constraint rows of the configuration left (cons.rounding), and the change of the state across the bracket
-// of a located event (null: none).  python: instant.Allowance
-struct Allowance {
-    double rounding = 0.0;
-    const double* bracket_lo = nullptr;
-    const double* bracket_hi = nullptr;
+// The states that bracket a located event (null: none), whose difference widens the jump allowance of the configurations the
+// transition may enter (RunContext::jump_allowance)
+struct Bracket {
+    const double* lo = nullptr;
+    const double* hi = nullptr;
 };
 
 // How the configuration at one instant is decided (integrate.hpp RunContext::resolve; python: instant.Decision)
@@ -70,7 +68,7 @@ struct Decision {
     const ConfigKey* contact_key = nullptr;               // incoming configuration of a bracketed single guard
     std::vector<int32_t> banded = {};      // pairs that keep the banded binary64 verdicts
     const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
-    Allowance allowance = {};
+    Bracket bracket = {};
 };
 
 // a gradient that moves the time (null: not known, or no sensitivity) (python: instant.moves_time)
@@ -115,9 +113,9 @@ struct Instant {
 
 // ---- constraints and sensitivity
 // enforce the algebraic constraints of configuration a on the state and the sensitivity of the run.  strict: a violation
-// beyond rounding (and the allowance of the transition) means that the configuration change would need a state jump:
+// beyond rounding (and the change across the bracket of the event) means that the configuration change would need a state jump:
 // refused (python: instant.project_state)
-void project_state(Run& run, const Alg& a, bool strict, const Allowance& allowance = {});
+void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket = {});
 
 // ---- the triggers that fired
 // drop from the suppressed triggers those whose function in configuration a is back at zero (within its event tolerance)
@@ -251,9 +249,9 @@ Instant start_instant(Run& run, const ConfigKey& key0, bool left);
 // changing pair modes is reported in start_jumps (the pairs, resistive energy), a jump of the ordinary start projection in
 // start_projections; both in start_energy with the threshold loss V_F dQ.  exact: the start state carries no event-location
 // error (a section start is a located crossing: not exact).  entered: the key from which the instant of the start led to that
-// of the run, decided at its state (null: that of the run is still to be decided), allowance: that of the transition out of
+// of the run, decided at its state (null: that of the run is still to be decided), bracket: that of the event it was left
 // it.  The run counts its increments from the state projected (x_start, in the configuration key_start), those of the registers
 // from the values given: their writes at the start are increments
-void consistent_start(Run& run, bool exact, const ConfigKey* entered = nullptr, const Allowance& allowance = {});
+void consistent_start(Run& run, bool exact, const ConfigKey* entered = nullptr, const Bracket& bracket = {});
 
 } // namespace pwlsim

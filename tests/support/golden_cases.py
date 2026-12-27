@@ -994,8 +994,7 @@ def ringing(P):
 
 @case('stiff/shared_cut_set')
 def shared_cut_set(P):
-    """an inductor cut-set that every configuration of a stiff rectifier holds, its rows known to 1e-5 of the scale: from
-    rest, and with the precision changed on one simulator"""
+    """an inductor cut-set that every configuration of a stiff rectifier holds: from rest, and with the precision changed on one simulator"""
     from tests.core import test_constraint_rounding as CR
     for roff in (1e10, 1e7):
         CR.simulator(roff, None).transient(CR.T, nsamp=4)

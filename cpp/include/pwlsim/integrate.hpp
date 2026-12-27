@@ -282,17 +282,17 @@ struct RunContext {
     // allowed violation of the constraints of configuration a at z without a state jump, and their scale: running maxima of
     // the involved states and the sources, with an absolute floor in the circuit scales; the change of the constraint across
     // the bracket of a located event; the rounding of the rows of this configuration and of the one a transition leaves
-    void jump_allowance(const Alg& a, const double* z, const Allowance& allowance, std::vector<double>& allowed,
+    void jump_allowance(const Alg& a, const double* z, const Bracket& bracket, std::vector<double>& allowed,
                         std::vector<double>& scale) const;
     // whether the strict projection of a configuration change refuses the constraints of configuration a at z: beyond the
     // jump allowance and not the violation of a capacitor loop by rounding only (within loop_jump_rtol of its scale), which
     // is projected.  v: the residual
-    bool refused_constraints(const Alg& a, const double* z, const Allowance& allowance, std::vector<double>& v,
+    bool refused_constraints(const Alg& a, const double* z, const Bracket& bracket, std::vector<double>& v,
                              std::vector<double>& allowed, std::vector<double>& scale) const;
     // whether the constraints of configuration a can be enforced at z by the strict projection of a configuration change: the
     // instantaneous solver tells by it a configuration that needs a state jump (not admissible during a run) from one whose
     // constraints hold to rounding
-    bool strict_jump_ok(const Alg& a, const double* z, const Allowance& allowance) const;
+    bool strict_jump_ok(const Alg& a, const double* z, const Bracket& bracket) const;
     // check, do not repair: the residual of the constraints of configuration a, just propagated, on the state that arrives
     // at a configuration change.  The tables of a configuration are those of its minimal coordinates (config.cpp,
     // project_top), so it is the rounding of the last step; it is recorded relative to its rounding scale |C'||x| + |c'||u|

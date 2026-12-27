@@ -6,6 +6,7 @@ import numpy as np
 
 from .constants import (EV_DOFF, EV_DON, EV_IRR, EV_TRIG, MACHINE_EPSILON, EVENT_RELATIVE_TOLERANCE, PAIR_UNIT,
                         TAYLOR_NORM_LIMIT)
+from .kernels import equilibrate_safe
 from .segments import RATE, tracking_states
 
 # A pair (hi, lo) of binary64 arrays holds hi + lo with |lo| <= ulp(hi) / 2; its operations are built from the error-free
@@ -114,7 +115,7 @@ def pair_divide(a, b):
     r = pair_add(r, pair_neg(pair_times(b, q2)))
     q3 = r[0] / b[0]
     s, e = _quick_two_sum(q1, q2)
-    return pair_add((s, e), (q3, np.zeros_like(q3)))
+    return pair_add((s, e), (q3, 0.0))
 
 
 _CHUNK = 1 << 20                # elements of the product array formed at once
@@ -189,6 +190,109 @@ def pair_solve(matrix, rhs):
     return w[0] * columns.T, w[1] * columns.T
 
 
+# ---- the null spaces of a singular network matrix
+
+def exact_stamps(net, matrix, replaced=()):
+    """The low words of the stamp sums of a configuration's matrix (net.G0_tail; zero in the rows of the switches and in the
+    rows `replaced`, which hold no sum) as the pair (matrix, low words)."""
+    matrix = np.asarray(matrix, dtype=float)
+    tail = np.zeros_like(matrix) if net.G0_tail is None else np.array(net.G0_tail, dtype=float)
+    tail[net.sw_rows] = 0.0
+    tail[np.asarray(replaced, dtype=int)] = 0.0
+    return matrix, tail
+
+
+def _pair_less(a, factor, b):
+    """a - factor b of binary64 pairs as Python floats (pair_mul, pair_add: the same operations in the same order)"""
+    p = factor[0] * b[0]
+    e = _scalar_product_error(factor[0], b[0]) + (factor[0] * b[1] + factor[1] * b[0])
+    ph = p + e
+    pl = e - (ph - p)
+    s = a[0] - ph
+    v = s - a[0]
+    e = (a[0] - (s - v)) + (-ph - v)
+    t = a[1] - pl
+    v = t - a[1]
+    f = (a[1] - (t - v)) + (-pl - v)
+    e += t
+    h = s + e
+    e = (e - (h - s)) + f
+    s = h + e
+    return s, e - (s - h)
+
+
+def null_spaces(matrix, uncertainty):
+    """(Y, V) of a singular square pair matrix A: bases (binary64 pairs, one vector per column) of its left null space,
+    Y^T A = 0, and of its right one, A V = 0, by Gauss-Jordan elimination with complete pivoting in pair arithmetic on
+    [A | I], rows and columns scaled by powers of two, over the entries that are not zero.
+
+    uncertainty: a bound of the error of every entry of A.  It is carried through the elimination with the rounding of each
+    step (a running error bound), and an entry within its bound is zero: the elimination ends where nothing is left of the
+    rows without a pivot, whatever the ratio of the conductances, and what cancels in a loop or a cut-set leaves no trace
+    in the null vectors.  The matrix is known to be singular: the last pivot is not taken, however large it is."""
+    n = matrix[0].shape[0]
+    _, scale, column_scale = equilibrate_safe(matrix[0])
+    high, low, bound = (x * scale[:, None] * column_scale[None, :] for x in (*matrix, uncertainty))
+    rows = [{} for _ in range(n)]                       # per row {column: (value, low word, error bound)}, I in n .. 2 n - 1
+    for i, c in zip(*np.nonzero(high)):
+        rows[i][int(c)] = float(high[i, c]), float(low[i, c]), float(bound[i, c])
+    for i, row in enumerate(rows):
+        row[n + i] = 1.0, 0.0, 0.0
+    open_rows, pivots = list(range(n)), []
+    taken = set()
+    for _ in range(n - 1):
+        best = 0.0
+        for i in open_rows:
+            for c, (x, _, e) in rows[i].items():
+                if c < n and abs(x) > e and (abs(x) > best or abs(x) == best and (i, c) < place):
+                    best, place = abs(x), (i, c)
+        if best == 0.0:
+            break
+        p, c = place
+        pivots.append(place)
+        taken.add(c)
+        open_rows.remove(p)
+        pivot = rows[p][c]
+        others = [(k, x) for k, x in rows[p].items() if k != c]
+        for i, row in enumerate(rows):
+            if i == p or c not in row:
+                continue
+            lead = row.pop(c)
+            factor = pair_divide(lead[:2], pivot[:2])
+            size = abs(factor[0])
+            relative = (lead[2] + size * pivot[2]) / abs(pivot[0])
+            for k, x in others:
+                old = row.get(k, (0.0, 0.0, 0.0))
+                new = _pair_less(old, factor, x)
+                error = (old[2] + size * x[2] + relative * abs(x[0])
+                         + 2.0 * PAIR_UNIT * (abs(old[0]) + abs(factor[0] * x[0])))
+                if abs(new[0]) > error:
+                    row[k] = new[0], new[1], error
+                else:
+                    row.pop(k, None)                    # zero: nothing of it is known
+    free = [c for c in range(n) if c not in taken]
+    Y = np.zeros((n, len(open_rows))), np.zeros((n, len(open_rows)))
+    for j, i in enumerate(open_rows):
+        for c, (h, l, _) in rows[i].items():
+            if c >= n:
+                Y[0][c - n, j], Y[1][c - n, j] = h, l
+    V = np.zeros((n, len(free))), np.zeros((n, len(free)))
+    for j, c in enumerate(free):
+        V[0][c, j] = 1.0
+        for p, k in pivots:
+            if c in rows[p]:
+                h, l = pair_divide(rows[p][c][:2], rows[p][k][:2])
+                V[0][k, j], V[1][k, j] = -h, -l
+    return tuple(x * scale[:, None] for x in Y), tuple(x * column_scale[:, None] for x in V)
+
+
+def echelon(basis, rows):
+    """The basis (pair, one vector per column) of the same space that is the identity on the given rows, as many as it has
+    vectors, rounded to binary64."""
+    solved = pair_solve(tuple(x[rows].T.copy() for x in basis), tuple(x.T.copy() for x in basis))
+    return solved[0].T
+
+
 # ---- the physical generator of a configuration
 
 def physical_rows(net, algebraic):
@@ -198,11 +302,7 @@ def physical_rows(net, algebraic):
     key = algebraic.key
     n, N = net.n, net.N
     matrix, rhs, replaced, (selector, direct) = net.physical_system(key, algebraic.cons_x is not None)
-    tail = net.G0_tail
-    tail = np.zeros_like(matrix) if tail is None else np.array(tail, dtype=float)
-    tail[net.sw_rows] = 0
-    tail[replaced] = 0
-    w = pair_solve((np.asarray(matrix, dtype=float), tail), pair(rhs))
+    w = pair_solve(exact_stamps(net, matrix, replaced), pair(rhs))
     if w is None:
         return None
     ab = pair_add(pair_matmul(pair(selector), w), pair(direct))
@@ -602,10 +702,8 @@ def certified_solve(net, matrix, rhs, dr, dc):
     n = len(matrix)
     u = 2.0 ** -53
     rows, columns = np.asarray(dr, dtype=float)[:, None], np.asarray(dc, dtype=float)[None, :]
-    tail = net.G0_tail
-    tail = np.zeros((n, n)) if tail is None else np.array(tail, dtype=float)
-    tail[net.sw_rows] = 0.0
-    a = _two_sum(np.asarray(matrix, dtype=float) * rows * columns, tail * rows * columns)
+    matrix, tail = exact_stamps(net, matrix)
+    a = _two_sum(matrix * rows * columns, tail * rows * columns)
     inverse = pair_solve((a[0].copy(), a[1].copy()), pair(np.eye(n)))
     if inverse is None or not (np.isfinite(inverse[0]).all() and np.isfinite(inverse[1]).all()):
         return None, 0.0
@@ -614,7 +712,7 @@ def certified_solve(net, matrix, rhs, dr, dc):
     bound = np.abs(residual[0]) + np.abs(residual[1]) + product_rounding(n) * _sequential_products(a[0], inverse[0])
     nn = net.nn
     if nn:
-        high, low = np.asarray(matrix, dtype=float)[:nn, :nn], tail[:nn, :nn]
+        high, low = matrix[:nn, :nn], tail[:nn, :nn]
         uncertainty = u * u * np.abs(high + low) + u * np.abs(low)
         uncertainty = uncertainty + ((high != 0) | (low != 0)) * ((len(net.out_names) + 1) * 2.0 ** -1074)
         uncertainty = uncertainty * rows[:nn] * columns[:, :nn]

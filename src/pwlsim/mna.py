@@ -1,6 +1,4 @@
-from .kernels import (equilibrate, equilibrate_safe, left_null_space_rounding, right_null_space,
-                      tied_pivots,
-                      solve_factored, try_solve)
+from .kernels import equilibrate, equilibrate_safe, tied_pivots, solve_factored, try_solve
 import math
 import os
 import numpy as np
@@ -778,55 +776,53 @@ def output_coefficients(net, expr):
     return net.coefficients(expr)
 
 
+def stamp_uncertainty(net, G):
+    """bound of the error of every entry of G as the pair precise.exact_stamps against the network it stands for: conductance
+    sums carry the rounding of their low words, the ratios of transformers and the coefficients of controls that of their
+    binary64 value; the incidences (+-1) and the rows of switches and diodes, whose value is the element's, none"""
+    bound = np.where(np.abs(G) == 1.0, 0.0, np.abs(G)) * MACHINE_EPSILON
+    bound[:net.nn] = 0.0
+    bound[:net.nn, :net.nn] = np.abs(G[:net.nn, :net.nn]) * MACHINE_EPSILON ** 2
+    bound[net.sw_rows] = 0.0
+    return bound
+
+
 def _reduce_struct(net, G, key):
     """structural part of the index reduction (depends on the MNA matrix G, i.e. on the switch /
     diode states only, not on the CQ segments): per block (loop / cut / mixed) the row indices,
-    the left null basis, the free directions, the pivot order of the redundant rows and the relative rounding of the
-    null basis (kernels.left_null_space_rounding)."""
-    from scipy.linalg import qr as _qr
+    the left null basis, the free directions and the pivot order of the redundant rows.
+
+    The left null vectors are the combinations of equations that a loop (supported on voltage rows; free direction: the loop
+    current) or a cut-set (on current rows; free direction: node potentials) makes redundant, from an elimination on the exact
+    stamps (precise.null_spaces).  One block 'mixed' holds all of them where a null vector mixes both row types."""
+    from .precise import echelon, exact_stamps, null_spaces
     dim = G.shape[0]
-    rowV = net.row_types(key)
-    colV = net.colV
+    voltage, loops = net.row_types(key), ~net.colV
+    Y, V = null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G))
+
+    def within(basis, mask):
+        """the vectors of a basis that are zero outside the rows of the mask"""
+        return ~np.any(basis[~mask], axis=0)
+    loop, cut = within(Y[0], voltage), within(Y[0], ~voltage)
+    ring, group = within(V[0], loops), within(V[0], ~loops)
+    if np.all(loop | cut) and np.all(ring | group) and loop.sum() == ring.sum():
+        parts = [(kind, rows, left, right) for kind, rows, left, right in
+                 (('loop', voltage, loop, ring), ('cut', ~voltage, cut, group)) if left.any()]
+    else:
+        everything = np.ones(Y[0].shape[1], dtype=bool)
+        parts = [('mixed', np.ones(dim, dtype=bool), everything, everything)]
     blocks = []
-    rounding = []
-    for kind, rmask, cmask in (('loop', rowV, ~colV), ('cut', ~rowV, colV)):
-        ri = np.nonzero(rmask)[0]
-        ci = np.nonzero(cmask)[0]
-        Yb, rb = left_null_space_rounding(G[ri])
-        if Yb.shape[1] == 0:
-            continue
-        Vb = right_null_space(G[:, ci])
-        Y = np.zeros((dim, Yb.shape[1]))
-        Y[ri] = Yb
-        Vn = np.zeros((dim, Vb.shape[1]))
-        Vn[ci] = Vb
-        blocks.append([kind, ri, Yb, Y, Vn])
-        rounding.append(rb)
-    # consistency with the full null space (a null vector mixing both row types would indicate a
-    # loop / cut-set the separation does not represent: fall back to the joint basis)
-    G2, dr, dc = equilibrate_safe(G)
-    s_full = np.linalg.svd(G2, compute_uv=False)
-    smax = s_full[0] if s_full[0] > 0 else 1.0
-    k_full = int(np.sum(s_full <= smax * 1e-13 * dim))
-    k_sep = sum(b_[3].shape[1] for b_ in blocks)
-    if k_full == 0 and k_sep == 0:
-        k_full = 1                                    # numerically singular (rcond) only
-    if k_sep != k_full or any(b_[3].shape[1] != b_[4].shape[1] for b_ in blocks):
-        Yb, rb = left_null_space_rounding(G)
-        if Yb.shape[1] == 0:
-            U, s_, Vt = np.linalg.svd(G2)
-            Yb = U[:, -1:] * dr[:, None]
-            rb = dim * MACHINE_EPSILON * s_[0] / max(s_[-1], s_[0] * MACHINE_EPSILON)
-        Vb = right_null_space(G)
-        if Vb.shape[1] != Yb.shape[1]:
-            U, s_, Vt = np.linalg.svd(G2)
-            Vb = (Vt[-Yb.shape[1]:] * dc[None, :]).T
-            Vb = Vb / np.abs(Vb).max(axis=0)[None, :]
-        blocks = [['mixed', np.arange(dim), Yb, Yb, Vb]]
-        rounding = [rb]
-    for b_, rb in zip(blocks, rounding):
-        b_.append(tied_pivots(b_[2].T))      # ties by row index, not by round-off
-        b_.append(rb)
+    for kind, mask, left, right in parts:
+        rows = np.flatnonzero(mask)
+        basis = Y[0][np.ix_(rows, left)], Y[1][np.ix_(rows, left)]
+        scale = equilibrate_safe(G[rows])[1][:, None]
+        orthonormal = np.linalg.qr(basis[0] / scale)[0]
+        pivots = tied_pivots((orthonormal * scale).T)            # ties by row index, not by round-off
+        block = echelon(basis, pivots[:basis[0].shape[1]])
+        full = np.zeros((dim, block.shape[1]))
+        full[rows] = block
+        free = V[0][:, right]
+        blocks.append([kind, rows, block, full, free / np.abs(free).max(axis=0), pivots])
     return blocks
 
 
@@ -841,8 +837,7 @@ def _reduce(net, G, rhs, key, struct=None):
     The redundant equations (column-pivoted QR of each null basis) are replaced by the time
     derivatives of the constraints, (y^T Sx) xdot = (y^T Sx Dsel) w = 0, which determine the free
     directions.  struct: the cached structural part (_reduce_struct of the same G).
-    Returns (G', rhs', (Cx, Cu, kinds, replaced rows, relative rounding of each constraint row)) or raises
-    SingularConfigError."""
+    Returns (G', rhs', (Cx, Cu, kinds, replaced rows)) or raises SingularConfigError."""
     n = net.n
     dim = G.shape[0]
     blocks = struct if struct is not None else _reduce_struct(net, G, key)
@@ -850,8 +845,8 @@ def _reduce(net, G, rhs, key, struct=None):
     tracking = tracking_states(net, key)
     Gn = G.copy()
     rn = rhs.copy()
-    Cxs, Cus, kinds, replaced, rounding = [], [], [], [], []
-    for kind, ri, Yb, Y, Vn, piv, rb in blocks:
+    Cxs, Cus, kinds, replaced = [], [], [], []
+    for kind, ri, Yb, Y, Vn, piv in blocks:
         k = Y.shape[1]
         Cx = Y.T @ rhs[:, :n]                         # k x n
         Cu = Y.T @ rhs[:, n:]                         # k x m
@@ -895,8 +890,7 @@ def _reduce(net, G, rhs, key, struct=None):
         Cxs.append(Cx)
         Cus.append(Cu)
         kinds += [kind] * k
-        rounding += [rb] * k
-    return Gn, rn, (np.vstack(Cxs), np.vstack(Cus), kinds, np.array(replaced, dtype=int), np.array(rounding))
+    return Gn, rn, (np.vstack(Cxs), np.vstack(Cus), kinds, np.array(replaced, dtype=int))
 
 
 def _cons_normalize(net, key, Cx, Cu):
@@ -1072,7 +1066,7 @@ def solve_configuration(net, key, reduce, lu, structure_for):
 
 def normalized_constraints(net, key, cons):
     if cons is not None:
-        Cx, Cu, kinds = cons[:3]
+        Cx, Cu, kinds, _ = cons
         cons_x, cons_u, cons_P, keep = _cons_normalize(net, key, Cx, Cu)
         cons_kind = [kinds[i] for i in keep]
         names = []

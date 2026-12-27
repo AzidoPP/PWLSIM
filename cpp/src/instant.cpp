@@ -36,13 +36,13 @@ static std::string constraint_label(const Alg& a, int32_t i, const char* loop, c
     return os.str();
 }
 
-void project_state(Run& run, const Alg& a, bool strict, const Allowance& allowance) {
+void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket) {
     if (!a.cons.any()) return;
     const int32_t n = run.context.net.n, r = a.cons.x.rows;
     std::vector<double> v;
     if (strict) {
         std::vector<double> allowed, scale;
-        if (run.context.refused_constraints(a, run.z.data(), allowance, v, allowed, scale)) {
+        if (run.context.refused_constraints(a, run.z.data(), bracket, v, allowed, scale)) {
             int32_t worst = 0;
             for (int32_t i = 1; i < r; ++i)
                 if (std::abs(v[i]) / allowed[i] > std::abs(v[worst]) / allowed[worst]) worst = i;
@@ -78,10 +78,10 @@ void project_state(Run& run, const Alg& a, bool strict, const Allowance& allowan
 
 // the state arrives on the manifold of configuration a, just propagated, to the rounding of one step: that is checked, not
 // repaired; the strict projection onto the constraints of configuration an follows (python: instant.enter_constraints)
-static void enter_constraints(Run& run, const Alg& a, const Alg& an, const Allowance& allowance) {
+static void enter_constraints(Run& run, const Alg& a, const Alg& an, const Bracket& bracket) {
     if (!an.cons.any()) return;
     run.context.check_arrival(a, run.z.data());
-    project_state(run, an, true, allowance);
+    project_state(run, an, true, bracket);
 }
 
 // (diag) the energy of the constraints of configuration a that a jump of the inputs violates (python:
@@ -404,7 +404,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
         if (waits()) {
             try {
                 ConfigKey between = run.resolve(moved, decision);
-                if (context.strict_jump_ok(*run.configuration(between), z, decision.allowance)) return between;
+                if (context.strict_jump_ok(*run.configuration(between), z, decision.bracket)) return between;
             } catch (const PwlException& e) {
                 if (e.info.status != PWL_ERR_SINGULAR) throw;
             }
@@ -680,7 +680,7 @@ struct PassedSteps {
 
 // one step of a simultaneous transition from the steps passed (python: instant.advance_step)
 static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& step, const PassedSteps& from,
-                                const ConfigKey& target, const Allowance& allowance) {
+                                const ConfigKey& target, const Bracket& bracket) {
     const RunContext& context = run.context;
     const CompiledNet& net = context.net;
     std::vector<int32_t> gv = from.gv;
@@ -699,7 +699,7 @@ static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& st
     for (const auto& [gate, value] : step.writes) gv[gate] = value;
     Schedule trial;
     Settled settled = settle_sensed_gates(run, {.a = from.alg, .gv = gv, .armed = from.armed, .key = candidate}, gv, trial, nullptr,
-                                          {.allowance = allowance});
+                                          {.bracket = bracket});
     if (!trial.pending.empty()) throw UnorderedStep();
     if (settled.key == from.alg->key)
         return {std::move(settled.key), std::move(gv), std::move(settled.armed), from.alg, from.J, from.size};
@@ -726,7 +726,7 @@ static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& st
 // of the steps, given in the realized order, is composed over the subsets of steps (python: instant.compose_simultaneous)
 static std::pair<Matrix, Composition> compose_simultaneous(Run& run, const Instant& instant,
                                                            const std::vector<TransitionStep>& steps, const ConfigKey& target,
-                                                           const Allowance& allowance) {
+                                                           const Bracket& bracket) {
     const auto& a = instant.a;
     const Matrix& Jz = run.Jz;
     const int32_t count = static_cast<int32_t>(steps.size());
@@ -759,7 +759,7 @@ static std::pair<Matrix, Composition> compose_simultaneous(Run& run, const Insta
             uint32_t bit = (1u << s);
             if (mask & bit) continue;
             try {
-                PassedSteps to = advance_step(run, *a, steps[s], from, target, allowance);
+                PassedSteps to = advance_step(run, *a, steps[s], from, target, bracket);
                 const auto known = reached.find(mask | bit);
                 if (known == reached.end()) {
                     reached.emplace(mask | bit, std::move(to));
@@ -869,7 +869,7 @@ static std::vector<TransitionStep> crossing_groups(Run& run, const Instant& inst
 
 // the sensitivity across the change to configuration an at a fixed state: the saltation at the one time of the crossings and
 // the gate writes, or the composition of their orders where they have several (python: instant.change_sensitivity)
-static void change_sensitivity(Run& run, const Instant& instant, const Alg& an, const Allowance& allowance) {
+static void change_sensitivity(Run& run, const Instant& instant, const Alg& an, const Bracket& bracket) {
     const Alg& a = *instant.a;
     std::vector<TransitionStep> steps;
     if (instant.crossing) {
@@ -886,7 +886,7 @@ static void change_sensitivity(Run& run, const Instant& instant, const Alg& an, 
     else if (steps.size() == 1)
         apply_saltation(run.Jz, run.flow(a), run.flow(an), steps[0].grad);
     else
-        record_composition(run, compose_simultaneous(run, instant, steps, an.key, allowance));
+        record_composition(run, compose_simultaneous(run, instant, steps, an.key, bracket));
 }
 
 std::vector<PendingAction> collect_due_gates(Run& run) {
@@ -922,11 +922,11 @@ void set_generators(Run& run, const std::vector<double>& z, std::initializer_lis
 // of finite resistance, read from the state through its conductance, is decided on the unrounded state.  A blocking pair's
 // voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a constraint projected
 // in binary64: both keep the banded verdicts of the binary64 state
-static Decision decision_at(const Run& run, const Instant& instant, const Allowance& allowance, bool jump) {
+static Decision decision_at(const Run& run, const Instant& instant, const Bracket& bracket, bool jump) {
     const CompiledNet& net = run.context.net;
     const Alg& a = *instant.a;
-    if (instant.start) return {.jump = true, .exact = true, .allowance = allowance};
-    Decision decision{.jump = jump, .allowance = allowance};
+    if (instant.start) return {.jump = true, .exact = true, .bracket = bracket};
+    Decision decision{.jump = jump, .bracket = bracket};
     if (instant.pair && !instant.pair->empty() && instant.pair->hi == run.z) decision.precise_z = instant.pair;
     if (instant.crossing) {
         const EventCrossing& ev = *instant.crossing;
@@ -999,22 +999,22 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
     while (true) {
         const auto a = instant.a;
         const bool jump = instant.z_left || !instant.clocked.empty();
-        Allowance allowance{a->cons.rounding};
+        Bracket bracket;
         if (instant.crossing) {
-            allowance.bracket_lo = instant.crossing->zlo.data();
-            allowance.bracket_hi = z.data();
+            bracket.lo = instant.crossing->zlo.data();
+            bracket.hi = z.data();
         }
         if (jump) take_inputs(run, instant);
-        Settled settled = settle_sensed_gates(run, instant, run.gv, run.schedule, disc, decision_at(run, instant, allowance, jump));
+        Settled settled = settle_sensed_gates(run, instant, run.gv, run.schedule, disc, decision_at(run, instant, bracket, jump));
         auto an = run.configuration(settled.key);
         std::optional<std::vector<double>> z_left;                       // of the next round
         suppress_fired(run.suppress, settled.fired, settled.armed, *an);
         if (instant.start) {
             if (settled.key != a->key && jump) report_source_jump(run, *an);
-            else if (settled.key != a->key && run.jac) change_sensitivity(run, instant, *an, allowance);
+            else if (settled.key != a->key && run.jac) change_sensitivity(run, instant, *an, bracket);
             run.key = settled.key;
             std::vector<double> given = run.z;
-            consistent_start(run, true, &a->key, allowance);
+            consistent_start(run, true, &a->key, bracket);
             if (run.key != settled.key) {
                 settled.key = run.key;
                 an = run.configuration(run.key);
@@ -1027,8 +1027,8 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
                 report_source_jump(run, *an);
                 project_state(run, *an, false);
             } else {
-                if (run.jac) change_sensitivity(run, instant, *an, allowance);
-                enter_constraints(run, *a, *an, allowance);
+                if (run.jac) change_sensitivity(run, instant, *an, bracket);
+                enter_constraints(run, *a, *an, bracket);
             }
         }
         if (jump) {
@@ -1249,7 +1249,7 @@ static void project_start(Run& run, std::shared_ptr<const Alg> a, const ConfigKe
     const std::vector<double> x_b(run.z.begin(), run.z.begin() + net.n);
     std::vector<double> v, allowed, scale;
     constraint_residual(*a, run.z.data(), v);
-    context.jump_allowance(*a, run.z.data(), decision.allowance, allowed, scale);
+    context.jump_allowance(*a, run.z.data(), decision.bracket, allowed, scale);
     int32_t worst = -1;
     double worst_ratio = 1.0;
     for (int32_t i = 0; i < static_cast<int32_t>(v.size()); ++i) {
@@ -1291,9 +1291,9 @@ static void project_start(Run& run, std::shared_ptr<const Alg> a, const ConfigKe
     }
 }
 
-void consistent_start(Run& run, bool exact, const ConfigKey* entered, const Allowance& allowance) {
+void consistent_start(Run& run, bool exact, const ConfigKey* entered, const Bracket& bracket) {
     const RunContext& context = run.context;
-    const Decision decision{.jump = true, .exact = exact, .allowance = allowance};
+    const Decision decision{.jump = true, .exact = exact, .bracket = bracket};
     const ConfigKey from = entered ? *entered : run.key;
     if (!entered) run.key = run.resolve(run.key, decision);
     const auto a = run.configuration(run.key);

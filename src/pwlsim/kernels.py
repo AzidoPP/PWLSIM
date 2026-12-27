@@ -366,49 +366,6 @@ def _lu_solve(ent, rhs):
     return (X + dX) * dc[:, None], rcond
 
 
-def _null_left(A, rtol=1e-13):
-    """basis Y (rows of A x k) of the left null space of A (Y^T A = 0), from the SVD of the
-    row/column-equilibrated matrix (scale invariant)."""
-    return _null_left_rounding(A, rtol)[0]
-
-
-def _null_left_rounding(A, rtol=1e-13):
-    """(_null_left(A), its rounding): the relative error of the computed null basis, max(A.shape) eps s_max / s_gap
-    of the equilibrated matrix (s_gap its smallest singular value above the rank threshold; the backward error of
-    the SVD, max(A.shape) eps s_max, over the gap that separates the null space from the rest).  A row combination
-    that is exact in the circuit (a loop or cut-set) is computed to this relative error."""
-    r = A.shape[0]
-    if r == 0:
-        return np.zeros((0, 0)), 0.0
-    A2, dr, dc = _equilibrate_safe(A)
-    U, s, Vt = np.linalg.svd(A2, full_matrices=True)
-    sr = np.zeros(r)
-    sr[:len(s)] = s
-    smax = s[0] if len(s) and s[0] > 0 else 1.0
-    thresh = smax * rtol * max(A.shape)
-    nul = np.where(sr <= thresh)[0]
-    above = s[s > thresh]
-    gap = float(above.min()) if above.size else smax
-    return U[:, nul] * dr[:, None], max(A.shape) * MACHINE_EPSILON * smax / gap
-
-
-def _null_right(A, rtol=1e-13):
-    """basis V (columns of A x k) of the right null space of A (A V = 0), normalized columns."""
-    c = A.shape[1]
-    if c == 0:
-        return np.zeros((0, 0))
-    A2, dr, dc = _equilibrate_safe(A)
-    U, s, Vt = np.linalg.svd(A2, full_matrices=True)
-    sc_ = np.zeros(c)
-    sc_[:len(s)] = s
-    smax = s[0] if len(s) and s[0] > 0 else 1.0
-    nul = np.where(sc_ <= smax * rtol * max(A.shape))[0]
-    V = (Vt[nul] * dc[None, :]).T
-    if V.shape[1]:
-        V = V / np.abs(V).max(axis=0)[None, :]
-    return V
-
-
 def _pivots_tiesafe(B, rtol=PIVOT_TIE_TOLERANCE):
     """column order of B (k x m) by greedy pivoting on the residual column norms (as the pivoted
     QR of Businger-Golub: largest residual norm first, then orthogonalisation of the rest against
@@ -477,8 +434,5 @@ equilibrate_safe = _equilibrate_safe
 factorize_cached = _lu_cached
 solve_factored = _lu_solve
 near_ideal_knee = _ni_knee
-left_null_space = _null_left
-left_null_space_rounding = _null_left_rounding
-right_null_space = _null_right
 tied_pivots = _pivots_tiesafe
 try_solve = _try_solve

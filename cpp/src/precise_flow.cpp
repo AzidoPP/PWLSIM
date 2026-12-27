@@ -192,6 +192,117 @@ double max_abs(const Matrix& m) {
 
 } // namespace
 
+PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G, const std::vector<int32_t>& replaced) {
+    Pair g(G);
+    if (net.G0_tail.data.empty()) return g;
+    std::vector<bool> keep(G.rows, true);
+    for (int32_t i : net.sw_rows) keep[i] = false;
+    for (int32_t i : replaced) keep[i] = false;
+    for (int32_t i = 0; i < G.rows; ++i)
+        if (keep[i]) std::copy_n(net.G0_tail.row(i), G.cols, g.lo.row(i));
+    return g;
+}
+
+void null_spaces(const PairMatrix& matrix, const Matrix& uncertainty, PairMatrix& Y, PairMatrix& V) {
+    const int32_t n = matrix.rows(), width = 2 * n;
+    Matrix scaled;
+    std::vector<double> dr, dc;
+    equilibrate_safe(matrix.hi, scaled, dr, dc);
+    Pair a(n, width);                                   // [A | I]
+    Matrix error(n, width, 0.0);
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            a.hi(i, j) = matrix.hi(i, j) * dr[i] * dc[j];
+            a.lo(i, j) = matrix.lo(i, j) * dr[i] * dc[j];
+            error(i, j) = uncertainty(i, j) * dr[i] * dc[j];
+        }
+        a.hi(i, n + i) = 1.0;
+    }
+    std::vector<int32_t> open(n);
+    std::iota(open.begin(), open.end(), 0);
+    std::vector<bool> taken(n, false);
+    std::vector<std::pair<int32_t, int32_t>> pivots;
+    std::vector<int32_t> others;
+    for (int32_t step = 0; step + 1 < n; ++step) {
+        double best = 0.0;
+        int32_t p = -1, c = -1;
+        for (int32_t i : open)
+            for (int32_t j = 0; j < n; ++j) {
+                const double size = std::abs(a.hi(i, j));
+                if (size > error(i, j) && size > best) { best = size; p = i; c = j; }
+            }
+        if (best == 0.0) break;
+        pivots.emplace_back(p, c);
+        taken[c] = true;
+        open.erase(std::find(open.begin(), open.end(), p));
+        others.clear();
+        for (int32_t j = 0; j < width; ++j)
+            if (j != c && a.hi(p, j) != 0.0) others.push_back(j);
+        const double ph = a.hi(p, c), pl = a.lo(p, c);
+        for (int32_t i = 0; i < n; ++i) {
+            if (i == p || a.hi(i, c) == 0.0) continue;
+            double fh, fl;
+            pair_divide(a.hi(i, c), a.lo(i, c), ph, pl, fh, fl);
+            const double size = std::abs(fh);
+            const double relative = (error(i, c) + size * error(p, c)) / std::abs(ph);
+            a.hi(i, c) = a.lo(i, c) = error(i, c) = 0.0;
+            for (int32_t j : others) {
+                const double xh = a.hi(p, j), old = a.hi(i, j);
+                double mh, ml, nh, nl;
+                pair_mul(fh, fl, xh, a.lo(p, j), mh, ml);
+                pair_add(old, a.lo(i, j), -mh, -ml, nh, nl);
+                const double bound = error(i, j) + size * error(p, j) + relative * std::abs(xh) +
+                                     2.0 * PAIR_UNIT * (std::abs(old) + std::abs(fh * xh));
+                const bool held = std::abs(nh) > bound;                 // else zero: nothing of it is known
+                a.hi(i, j) = held ? nh : 0.0;
+                a.lo(i, j) = held ? nl : 0.0;
+                error(i, j) = held ? bound : 0.0;
+            }
+        }
+    }
+    const int32_t k = static_cast<int32_t>(open.size());
+    Y = Pair(n, k);
+    for (int32_t j = 0; j < k; ++j)
+        for (int32_t i = 0; i < n; ++i) {
+            Y.hi(i, j) = a.hi(open[j], n + i) * dr[i];
+            Y.lo(i, j) = a.lo(open[j], n + i) * dr[i];
+        }
+    V = Pair(n, k);
+    int32_t j = 0;
+    for (int32_t f = 0; f < n; ++f) {
+        if (taken[f]) continue;
+        V.hi(f, j) = dc[f];
+        for (const auto& [p, c] : pivots) {
+            if (a.hi(p, f) == 0.0) continue;
+            double h, l;
+            pair_divide(a.hi(p, f), a.lo(p, f), a.hi(p, c), a.lo(p, c), h, l);
+            V.hi(c, j) = -h * dc[c];
+            V.lo(c, j) = -l * dc[c];
+        }
+        ++j;
+    }
+}
+
+Matrix echelon(const PairMatrix& basis, const std::vector<int32_t>& rows) {
+    const int32_t k = basis.cols(), n = basis.rows();
+    Pair square(k, k), solved(k, n);
+    for (int32_t j = 0; j < k; ++j) {
+        for (int32_t i = 0; i < k; ++i) {
+            square.hi(j, i) = basis.hi(rows[i], j);
+            square.lo(j, i) = basis.lo(rows[i], j);
+        }
+        for (int32_t i = 0; i < n; ++i) {
+            solved.hi(j, i) = basis.hi(i, j);
+            solved.lo(j, i) = basis.lo(i, j);
+        }
+    }
+    if (!pair_solve(square, solved)) throw PwlException(PWL_ERR_INTERNAL, "the redundant equations do not determine the null basis");
+    Matrix out(n, k);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < k; ++j) out(i, j) = solved.hi(j, i);
+    return out;
+}
+
 double current_guard_rate(const CompiledNet& net, const Matrix& Cev, const std::vector<int32_t>& ev_kind,
                           const std::vector<int32_t>& ev_el) {
     const int32_t n = net.n;
@@ -245,19 +356,8 @@ bool physical_rows(const CompiledNet& net, const ConfigKey& key, const NormCons&
                    const Matrix& rhs, const std::vector<int32_t>& replaced, PairMatrix& generator,
                    PairMatrix& output) {
     const int32_t n = net.n, N = net.N;
-    Pair g;
-    g.hi = G;
-    g.lo.resize(G.rows, G.cols);
-    std::fill(g.lo.data.begin(), g.lo.data.end(), 0.0);
-    if (!net.G0_tail.data.empty()) {
-        std::vector<bool> keep(G.rows, true);
-        for (int32_t i : net.sw_rows) keep[i] = false;
-        for (int32_t i : replaced) keep[i] = false;
-        for (int32_t i = 0; i < G.rows; ++i)
-            if (keep[i]) std::copy_n(net.G0_tail.row(i), G.cols, g.lo.row(i));
-    }
     Pair w = pair_rows(rhs);
-    if (!pair_solve(g, w)) return false;
+    if (!pair_solve(exact_stamps(net, G, replaced), w)) return false;
     Matrix ds, dd;
     const bool local_rows = mode_flow_rows(net, key, ds, dd);
     const Matrix& selector = local_rows ? ds : net.Dsel;
@@ -644,15 +744,10 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
     // python: precise.certified_solve (the same operations in the same order; the derivation of the bound there)
     const int32_t n = G.rows, m = rhs.cols, nn = net.nn;
     const double u = 0x1p-53;
-    Pair a(n, n);
-    for (int32_t i = 0; i < n; ++i) {
-        bool keep = true;
-        for (int32_t r : net.sw_rows) keep = keep && r != i;
-        for (int32_t j = 0; j < n; ++j) {
-            const double low = keep && !net.G0_tail.data.empty() ? net.G0_tail(i, j) : 0.0;
-            two_sum(G(i, j) * dr[i] * dc[j], low * dr[i] * dc[j], a.hi(i, j), a.lo(i, j));
-        }
-    }
+    Pair a = exact_stamps(net, G);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j)
+            two_sum(G(i, j) * dr[i] * dc[j], a.lo(i, j) * dr[i] * dc[j], a.hi(i, j), a.lo(i, j));
     Pair inverse(n, n);
     for (int32_t i = 0; i < n; ++i) inverse.hi(i, i) = 1.0;
     if (!pair_solve(a, inverse)) return false;
@@ -806,6 +901,15 @@ void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double*
         const PairState z = state(dims[0]);
         if (op == 6) put(pair_mean(m, z, duration));
         else write(pair_gramian(m, z, duration));
+    } else if (op == 8) {                           // null spaces: (n), then the error bounds; k first
+        const PairMatrix a = read(dims[0], dims[0]);
+        Matrix uncertainty(dims[0], dims[0]);
+        std::copy_n(in, uncertainty.data.size(), uncertainty.data.begin());
+        PairMatrix left, right;
+        null_spaces(a, uncertainty, left, right);
+        *out++ = left.cols();
+        write(left);
+        write(right);
     } else {
         throw PwlException(PWL_ERR_INPUT, "pair_kernel_test: unknown operation");
     }

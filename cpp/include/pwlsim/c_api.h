@@ -78,14 +78,6 @@ PWL_API int32_t pwl_test_lu_solve(
     const double* G, int32_t n, const double* rhs, int32_t nrhs,
     double* out_X, double* out_rcond, int32_t* out_ok);
 
-PWL_API int32_t pwl_test_null_left(
-    const double* A, int32_t m, int32_t n, double rtol,
-    double* out_basis, int32_t* out_nullity);
-
-PWL_API int32_t pwl_test_null_right(
-    const double* A, int32_t m, int32_t n, double rtol,
-    double* out_basis, int32_t* out_nullity);
-
 PWL_API int32_t pwl_test_pivots_tiesafe(
     const double* B, int32_t m, int32_t n, double rtol,
     int32_t* out_pivots, int32_t* out_rank);

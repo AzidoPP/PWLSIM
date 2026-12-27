@@ -1,8 +1,8 @@
 """The pair arithmetic of stiff configurations: one arithmetic on both backends.
 
 - kernels: the pair operations of precise.py and precise_flow.cpp (products of pair matrices, the elimination, the
-  exponential levels, rows times a pair vector, the Taylor series and its sum, a table step, the record's moments of
-  a piece: the mean of the state and of its outer product) give bit-identical results
+  null spaces of a singular matrix, the exponential levels, rows times a pair vector, the Taylor series and its sum,
+  a table step, the record's moments of a piece: the mean of the state and of its outer product) give bit-identical results
   on the same inputs: random pairs over 60 binades with exact zeros, and the inputs of every configuration of the
   frozen fixtures, the near-ideal two-diode circuit of tests/repro and the P1 doubler with an ESR (precision='full':
   each configuration's matrix, stamp low words and right-hand sides of its solve from the exact stamps, its pair
@@ -23,7 +23,7 @@ import numpy as np  # noqa: E402
 
 import pwlsim as P  # noqa: E402
 from pwlsim import _cpp_backend as cb  # noqa: E402
-from pwlsim import precise  # noqa: E402
+from pwlsim import mna, precise  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
 from tests.support import core_kernels, internals  # noqa: E402
 from tests.support import frozen as FX  # noqa: E402
@@ -102,6 +102,15 @@ def moments(M, z, duration):
     _same('gramian', precise.pair_gramian(M, (z[0], z[1]), duration), theirs)
 
 
+def null_spaces(net, G):
+    """the null spaces of a singular network matrix G, on both backends"""
+    n, a, bound = len(G), precise.exact_stamps(net, G), mna.stamp_uncertainty(net, G)
+    ours = precise.null_spaces(a, bound)
+    theirs = _kernel(8, (n,), (*a, bound), 1 + 4 * n * n)
+    k = int(theirs[0])
+    _same('null spaces', [np.ravel(x) for basis in ours for x in basis], theirs[1:1 + 4 * n * k])
+
+
 def _pairs(rng, shape, zeros=0.2):
     hi = rng.standard_normal(shape) * np.exp2(rng.integers(-30, 30, shape))
     hi[rng.random(shape) < zeros] = 0.0
@@ -146,7 +155,7 @@ def _cases():
 def test_fixture_kernels():
     """The kernels on the inputs of every configuration the Python backend visits with precision='full'."""
     warnings.simplefilter('ignore')
-    count = 0
+    count = reduced = 0
     old = os.environ.get('PWLSIM_BACKEND')
     os.environ['PWLSIM_BACKEND'] = 'cpp'          # the run on C++, its configurations materialised in Python
     try:
@@ -169,10 +178,10 @@ def test_fixture_kernels():
             if flow is None:
                 continue
             matrix, rhs, replaced, _ = net.physical_system(a.key, a.cons_x is not None)
-            tail = np.zeros_like(matrix) if net.G0_tail is None else np.array(net.G0_tail, dtype=float)
-            tail[net.sw_rows] = 0
-            tail[replaced] = 0
-            solve((np.asarray(matrix, dtype=float), tail), precise.pair(rhs))
+            solve(precise.exact_stamps(net, matrix, replaced), precise.pair(rhs))
+            if a.cons_x is not None:
+                null_spaces(net, mna.configuration_matrices(net, a.key)[0])
+                reduced += 1
             M = flow.rows[0]
             levels(M, n, flow.h, flow.top)
             rows_times((M[0][:n], M[1][:n]), np.array(precise.pair(a.M[0])))
@@ -182,6 +191,7 @@ def test_fixture_kernels():
             moments(M, z, 1.37 * flow.h)
             count += 1
         assert count, name
+    assert reduced
     print('[PASS] pair kernels bit-identical on both backends on the inputs of %d configurations of the fixtures'
           % count)
 

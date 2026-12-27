@@ -43,19 +43,6 @@ def unrounded(pair, z):
     return pair if pair is not None and np.array_equal(pair[0], z) else None
 
 
-class Allowance:
-    """What a transition out of configuration a adds to the jump allowance of the configurations it may enter
-    (jump_allowance): the relative rounding of the constraint rows of a, and the change of the state across the bracket
-    (left, right) of a located event."""
-    __slots__ = ('rounding', 'bracket')
-
-    def __init__(self, a=None, bracket=None):
-        self.rounding, self.bracket = 0.0 if a is None else a.cons_rounding, bracket
-
-
-NO_TRANSITION = Allowance()
-
-
 class Decision:
     """How the configuration at an instant is decided (C++ Decision; RunContext.resolve, lcp.InstantProblem).
 
@@ -64,14 +51,15 @@ class Decision:
     unrounded state (a pair state); precise_crossing: it is a located crossing (else a scheduled instant), with roots, the
     diodes whose guards located it, and contact_key, the configuration left where a single bracketed guard did; banded: the
     pairs that keep the verdicts of the binary64 state.  field_z: the pair state of a crossing on tables from the exact
-    stamps.  allowance: that of the transition"""
-    __slots__ = ('jump', 'exact', 'precise_z', 'precise_crossing', 'roots', 'contact_key', 'banded', 'field_z', 'allowance')
+    stamps.  bracket: the states (left, right) that bracket a located event (None: none), whose difference widens the jump
+    allowance of the configurations the transition may enter (jump_allowance)"""
+    __slots__ = ('jump', 'exact', 'precise_z', 'precise_crossing', 'roots', 'contact_key', 'banded', 'field_z', 'bracket')
 
     def __init__(self, jump=False, exact=False, precise_z=None, precise_crossing=False, roots=(), contact_key=None, banded=(),
-                 field_z=None, allowance=NO_TRANSITION):
+                 field_z=None, bracket=None):
         self.jump, self.exact, self.precise_z, self.precise_crossing = jump, exact, precise_z, precise_crossing
         self.roots, self.contact_key, self.banded, self.field_z = roots, contact_key, banded, field_z
-        self.allowance = allowance
+        self.bracket = bracket
 
 
 class Instant:
@@ -101,15 +89,15 @@ def moves_time(gradient):
     return gradient is not None and bool(np.any(gradient))
 
 
-def project_state(run, a, strict, allowance=NO_TRANSITION):
+def project_state(run, a, strict, bracket=None):
     """enforce the algebraic constraints of configuration a (cut-sets / loops reduced by
-    _reduce) on the state and the sensitivity of the run.  strict: a violation beyond rounding (and the allowance of the
-    transition) means that the configuration change would need a state jump -> SingularConfigError."""
+    _reduce) on the state and the sensitivity of the run.  strict: a violation beyond rounding (and the change across
+    the bracket of the event, Decision) means that the configuration change would need a state jump -> SingularConfigError."""
     if a.cons_x is None:
         return
     context, n = run.context, run.context.net.n
     if strict:
-        refused, v, allow, sc = context.refused_constraints(a, run.z, allowance)
+        refused, v, allow, sc = context.refused_constraints(a, run.z, bracket)
         if refused.any():
             i = int(np.argmax(np.abs(v) / allow))
             raise SingularConfigError(
@@ -133,12 +121,12 @@ def project_state(run, a, strict, allowance=NO_TRANSITION):
         run.Jz[:n] = run.Jz[:n] - a.cons_P @ (a.cons_x @ run.Jz[:n])
 
 
-def enter_constraints(run, a, an, allowance):
+def enter_constraints(run, a, an, bracket):
     """the state arrives on the manifold of configuration a, just propagated, to the rounding of one step: that is checked,
     not repaired; the strict projection onto the constraints of configuration an follows"""
     if an.cons_x is not None:
         run.context.check_arrival(a, run.z)
-        project_state(run, an, True, allowance)
+        project_state(run, an, True, bracket)
 
 
 def report_source_jump(run, a):
@@ -387,7 +375,7 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
         if waits():
             try:
                 between = run.resolve(moved, decision)
-                if context.strict_jump_ok(context.configuration(between), z, decision.allowance):
+                if context.strict_jump_ok(context.configuration(between), z, decision.bracket):
                     return between
             except SingularConfigError:
                 pass
@@ -587,7 +575,7 @@ def crossing_groups(run, instant, an):
     return [(members, (), timing) for timing, members in groups]
 
 
-def change_sensitivity(run, instant, an, allowance):
+def change_sensitivity(run, instant, an, bracket):
     """the sensitivity across the change to configuration an at a fixed state: the saltation at the one time of the crossings
     and the gate writes, or the composition of their orders where they have several"""
     a, steps = instant.a, instant.steps
@@ -602,7 +590,7 @@ def change_sensitivity(run, instant, an, allowance):
     elif len(steps) == 1:
         run.Jz = apply_saltation(run.Jz, run.flow(a), run.flow(an), steps[0][2])
     else:
-        run.Jz = record_composition(run, *compose_simultaneous(run, instant, steps, an.key, allowance))
+        run.Jz = record_composition(run, *compose_simultaneous(run, instant, steps, an.key, bracket))
 
 
 def join_equal_times(groups, rate, scale):
@@ -656,7 +644,7 @@ def record_composition(run, Jz, status):
     return Jz
 
 
-def compose_simultaneous(run, instant, steps, target, allowance):
+def compose_simultaneous(run, instant, steps, target, bracket):
     """Sensitivity of simultaneous changes at one instant (storage state fixed), out of its left limit to the key target.
 
     steps: [(rows, writes, gradient)] in realized order, either a guard step (rows: crossing rows of the configuration left
@@ -688,7 +676,7 @@ def compose_simultaneous(run, instant, steps, target, allowance):
             if mask & bit:
                 continue
             try:
-                result = advance_step(run, a, step, state, target, allowance)
+                result = advance_step(run, a, step, state, target, bracket)
             except PWLError:
                 blocked = True
                 continue
@@ -712,7 +700,7 @@ def compose_simultaneous(run, instant, steps, target, allowance):
     return J, 'undefined' if blocked else status
 
 
-def advance_step(run, a, step, state, target, allowance):
+def advance_step(run, a, step, state, target, bracket):
     """One step of a simultaneous transition: the configuration it reaches and the composed sensitivity."""
     context, triggers, net, z = run.context, run.context.triggers, run.context.net, run.z
     key, gv, armed, current, J, size = state
@@ -732,7 +720,7 @@ def advance_step(run, a, step, state, target, allowance):
         gv[gate] = value
     trial = Schedule()
     new, _, armed, _ = settle_sensed_gates(run, Instant(current, gv.copy(), armed, key=tuple(candidate)), gv, trial, None,
-                                           Decision(allowance=allowance))
+                                           Decision(bracket=bracket))
     if trial.pending:
         raise _Unordered('a delayed sensed action inside a simultaneous transition')
     if new == current.key:
@@ -752,7 +740,7 @@ def advance_step(run, a, step, state, target, allowance):
             size + np.abs(np.outer(flow - flow_new, gradient)))
 
 
-def decision_at(run, instant, allowance, jump):
+def decision_at(run, instant, bracket, jump):
     """how the configurations of the instant are decided (jump: the state jumps with its inputs).
 
     A state event: on the unrounded state, or else with the Lie fields of its stiff candidates on the pair state of the
@@ -763,18 +751,18 @@ def decision_at(run, instant, allowance, jump):
     voltage left its threshold at a crossing located in binary64 time, an ideal pair's is held there by a constraint projected
     in binary64: both keep the banded verdicts of the binary64 state"""
     if instant.start:
-        return Decision(True, True, allowance=allowance)
+        return Decision(True, True, bracket=bracket)
     a, net, pair = instant.a, run.context.net, unrounded(instant.pair, run.z)
     if instant.crossing is not None:
         ev, rows = instant.crossing
         if pair is None:
-            return Decision(jump, field_z=None if jump else ev.field_z, allowance=allowance)
-        return Decision(jump, precise_z=pair, precise_crossing=True, allowance=allowance,
+            return Decision(jump, field_z=None if jump else ev.field_z, bracket=bracket)
+        return Decision(jump, precise_z=pair, precise_crossing=True, bracket=bracket,
                         roots={a.ev_el[i] for i in rows if a.ev_kind[i] in (EV_DON, EV_DOFF)},
                         contact_key=a.key if len(rows) == 1 and rows[0] == ev.bracketed_guard else None)
     if pair is None:
-        return Decision(jump, allowance=allowance)
-    return Decision(jump, precise_z=pair, allowance=allowance,
+        return Decision(jump, bracket=bracket)
+    return Decision(jump, precise_z=pair, bracket=bracket,
                     banded=[j for j in range(net.nd) if not a.key[net.nsw + j] or not net.d_ni[j]])
 
 
@@ -821,20 +809,20 @@ def resolve_instant(run, instant, rec):
     while True:
         a = instant.a
         jump = instant.z_left is not None or bool(instant.clocked)
-        allowance = Allowance(a, None if instant.crossing is None else (instant.crossing[0].zlo, run.z))
+        bracket = None if instant.crossing is None else (instant.crossing[0].zlo, run.z)
         if jump:
             take_inputs(run, instant)
         key, fired, armed, clocked = settle_sensed_gates(run, instant, run.gv, run.schedule, disc,
-                                                         decision_at(run, instant, allowance, jump))
+                                                         decision_at(run, instant, bracket, jump))
         an, z_left = context.configuration(key), None
         suppress_fired(run.suppress, fired, armed, an)
         if instant.start:
             if key != a.key and jump:
                 report_source_jump(run, an)
             elif key != a.key and run.Jz is not None:
-                change_sensitivity(run, instant, an, allowance)
+                change_sensitivity(run, instant, an, bracket)
             run.key, given = key, run.z
-            consistent_start(run, True, a.key, allowance)
+            consistent_start(run, True, a.key, bracket)
             if run.key != key:
                 key, an, armed = run.key, context.configuration(run.key), None
             if run.start_energy:
@@ -846,8 +834,8 @@ def resolve_instant(run, instant, rec):
                 project_state(run, an, False)
             else:
                 if run.Jz is not None:
-                    change_sensitivity(run, instant, an, allowance)
-                enter_constraints(run, a, an, allowance)
+                    change_sensitivity(run, instant, an, bracket)
+                enter_constraints(run, a, an, bracket)
         if jump:
             if stepped is not None:
                 run.jacobian_nonsmooth |= step_order_matters(a, an, *stepped)
@@ -1014,7 +1002,7 @@ def network_before(run, gates):
     z = run.z if left is None else left
     try:
         key = context.resolve(z, context.scheduled_key(run.key, gates), Decision(True, True))
-        return key if context.strict_jump_ok(context.configuration(key), z, NO_TRANSITION) else None
+        return key if context.strict_jump_ok(context.configuration(key), z) else None
     except (ConsistencyError, SingularConfigError):
         return None
 
@@ -1075,7 +1063,7 @@ def due_triggers(run, a, z):
     return armed
 
 
-def consistent_start(run, exact, entered=None, allowance=NO_TRANSITION):
+def consistent_start(run, exact, entered=None, bracket=None):
     """The initial value of a run.  The configuration at the start state is the instantaneous solver's decision, jumps
     included: the solver enters a configuration whose loop / cut-set constraints the start state violates only where the ideal
     pairs carry their impulses forward.  Such a start state is only an initial value (warm start, Newton iterate), never a
@@ -1089,11 +1077,11 @@ def consistent_start(run, exact, entered=None, allowance=NO_TRANSITION):
     search): the pairs are decided with the arithmetic bound (resolution 'exact', lcp module docstring) -- a crossing
     ahead of the start, however close, is a later instant located by its event function, not part of the start.
     entered: the key from which the instant of the start led to that of the run, decided at its state (None: that of the run is
-    still to be decided), allowance: that of the transition out of it.  The run counts its increments from the state projected
+    still to be decided), bracket: that of the event it was left at.  The run counts its increments from the state projected
     (x_start, in the configuration key_start), those of the registers from the values given: their writes at the start are
     increments."""
     context, disc, given = run.context, run.context.timing.discrete, run.z_start
-    decision = Decision(jump=True, exact=exact, allowance=allowance)
+    decision = Decision(jump=True, exact=exact, bracket=bracket)
     if entered is None:
         entered, run.key = run.key, run.resolve(run.key, decision)
     a = context.configuration(run.key)
@@ -1114,7 +1102,7 @@ def project_start(run, a, entered, decision):
     n, nsw = net.n, net.nsw
     x_b = run.z[:n].copy()
     v0 = constraint_residual(a, run.z)[0]
-    allowed = context.jump_allowance(a, run.z, decision.allowance)[0]
+    allowed = context.jump_allowance(a, run.z, decision.bracket)[0]
     label = None
     if (np.abs(v0) > allowed).any():
         i = int(np.argmax(np.abs(v0) / allowed))

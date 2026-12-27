@@ -17,7 +17,7 @@ from .events import (bisect_event, constraint_bands, constraint_violations, _Eve
                      unresolved_contacts)
 from .instant import (anchor_source_corner, apply_state_actions, BOUNDARY_RTOL, Carry, collect_due_gates, consistent_start,
                       correct_comparators, Decision, effective_writes, event_time_gradient, Instant, instant_gradient,
-                      instant_jumps, left_sources, network_before, NO_TRANSITION, project_state, release_turned,
+                      instant_jumps, left_sources, network_before, project_state, release_turned,
                       resolve_instant, section_instant, set_generators, standing_above, start_instant, stated_suppression,
                       unrounded, write_steps)
 from .kernels import dyadic_bits
@@ -266,7 +266,7 @@ class RunContext:
         if not isinstance(stats, InstantStats):
             stats = self.stats['lcp'] = InstantStats()
         problem = InstantProblem(self.configuration, self.net, self.scales.viq, self.timing.tolerance, decision.jump,
-                                 lambda a, z_: self.strict_jump_ok(a, z_, decision.allowance), self.impulses, self.active,
+                                 lambda a, z_: self.strict_jump_ok(a, z_, decision.bracket), self.impulses, self.active,
                                  stats, exact=decision.exact, precise_z=decision.precise_z, roots=decision.roots,
                                  contact_key=decision.contact_key, banded=decision.banded, field_z=decision.field_z,
                                  field_of=self.cache.field_generator,
@@ -279,18 +279,13 @@ class RunContext:
         return (impulse_charges(self.net, self.elements, key, z[:n], zp[:n]),
                 impulse_fluxes(self.net, self.elements, key, z[:n], zp[:n]))
 
-    def jump_allowance(self, a, z, allowance):
+    def jump_allowance(self, a, z, bracket=None):
         """allowed violation of the constraints of configuration a at z without a state jump, and their
         scale.  The constraint rows are energy-normalized (|v|^2 / 2 = energy of the jump); scale:
         running maxima of the involved states over the run plus the sources, with an absolute floor
-        at _FLOOR of the circuit voltage / current / charge scale (states near zero), the change
-        of the constraint function across the bracket of the event that caused the configuration
-        change (event-location tolerance, e.g. a CQ breakpoint swept within ps by a hard turn-on), and
-        the rounding of the constraint rows (the relative rounding of this configuration's rows plus that of the
-        rows of the configuration a transition leaves, config cons_rounding): the state arrives on the manifold of the
-        rows it was propagated with, so a loop or cut-set both configurations hold shows the difference of their two
-        roundings, up to the sum times the scale (a stiff configuration's null basis is computed to its dimension times eps
-        times its condition: 2e-6 of the scale on a rectifier with 1e7 ohm off-diodes on coupled windings)"""
+        at _FLOOR of the circuit voltage / current / charge scale (states near zero), and the change
+        of the constraint function across the bracket (left, right) of the event that caused the configuration
+        change (event-location tolerance, e.g. a CQ breakpoint swept within ps by a hard turn-on; None: no event)"""
         net, scales = self.net, self.scales
         n = net.n
         size = np.abs(z[:n])
@@ -301,21 +296,18 @@ class RunContext:
         allow = 1e-8 * sc + 1e-300
         if scales.viq is not None:
             allow = allow + CIRCUIT_SCALE_FLOOR * (np.abs(a.cons_x) @ scales.kind_scale_vector(net))
-        if allowance.bracket is not None:
-            lo, hi = allowance.bracket
+        if bracket is not None:
+            lo, hi = bracket
             allow = allow + 2.0 * np.abs(a.cons_x @ (hi[:n] - lo[:n]))
-        rounding = a.cons_rounding + allowance.rounding
-        if rounding:
-            allow = allow + rounding * sc
         return allow, sc
 
-    def refused_constraints(self, a, z, allowance):
+    def refused_constraints(self, a, z, bracket=None):
         """the constraints of configuration a that the strict projection of a configuration change refuses at z: beyond the
         jump allowance and not the violation of a capacitor loop by rounding only (within loop_jump_rtol of
         its scale, e.g. 1.5e-8 at a CQ segment change in a loop of junction capacitances), which is projected (a charge
         redistribution of relative energy <= loop_jump_rtol^2); cut-sets stay strict.  (mask, residual, allowed, scale)"""
         v = constraint_residual(a, z)[0]
-        allowed, scale = self.jump_allowance(a, z, allowance)
+        allowed, scale = self.jump_allowance(a, z, bracket)
         refused = np.abs(v) > allowed
         rtol = self.options.loop_jump_rtol
         if rtol > 0 and refused.any():
@@ -323,11 +315,11 @@ class RunContext:
             refused &= ~(loop & (np.abs(v) / (scale + 1e-300) <= rtol))
         return refused, v, allowed, scale
 
-    def strict_jump_ok(self, a, z, allowance):
+    def strict_jump_ok(self, a, z, bracket=None):
         """whether the constraints of configuration a can be enforced at z by the strict projection of a configuration
         change (project_state with strict=True) without raising.  The instantaneous solver uses it to tell a
         configuration that needs a state jump (not admissible during a run) from one whose constraints hold to rounding."""
-        return a.cons_x is None or not self.refused_constraints(a, z, allowance)[0].any()
+        return a.cons_x is None or not self.refused_constraints(a, z, bracket)[0].any()
 
     def check_arrival(self, a, z):
         """check, do not repair: the residual of the constraints of configuration a (the one just
@@ -1122,7 +1114,7 @@ def goes_on(run, key):
     if context.scheduled_key(key, run.gv) != tuple(key):
         return False
     a, z = context.configuration(tuple(key)), run.z if left is None else left
-    if not context.strict_jump_ok(a, z, NO_TRANSITION):
+    if not context.strict_jump_ok(a, z):
         return False
     disc, reading = context.timing.discrete, run.read(a, z)
     comparators = 0 if disc is None else 2 * len(disc.comparators)

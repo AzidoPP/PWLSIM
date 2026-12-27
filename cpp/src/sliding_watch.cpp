@@ -292,8 +292,7 @@ static std::string broken_constraints(const SlidingMode& mode, const std::vector
             std::vector<double> v = rows_of[b][r];
             const double length = norm2(v);
             remove_span(v, spans[o]);
-            if (!(norm2(v) <= (SLIDING_ADDITIVE_RTOL + configs[b]->cons.rounding + configs[o]->cons.rounding) * length))
-                return false;
+            if (!(norm2(v) <= SLIDING_ADDITIVE_RTOL * length)) return false;
         }
         return true;
     };
@@ -307,7 +306,7 @@ static std::string broken_constraints(const SlidingMode& mode, const std::vector
                     sc += std::abs(a->cons.x(r, i)) * size(i, s);
                     tm += std::abs(a->cons.x(r, i)) * terms(i, s);
                 }
-                if (std::abs(v) <= SLIDING_ADDITIVE_RTOL * sc + (4.0 * N * MACHINE_EPSILON + a->cons.rounding) * tm)
+                if (std::abs(v) <= SLIDING_ADDITIVE_RTOL * sc + 4.0 * N * MACHINE_EPSILON * tm)
                     continue;
                 if (common(b, static_cast<size_t>(r))) break;
                 std::string names;

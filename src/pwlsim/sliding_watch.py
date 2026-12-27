@@ -264,8 +264,7 @@ def broken_constraints(mode, configs, z, n):
             if q is None:
                 return np.zeros(len(v), dtype=bool)
             left = np.linalg.norm(v - (v @ q) @ q.T, axis=1)
-            kept &= left <= (SLIDING_ADDITIVE_RTOL + configs[b].cons_rounding + configs[o].cons_rounding
-                             ) * np.linalg.norm(v, axis=1)
+            kept &= left <= SLIDING_ADDITIVE_RTOL * np.linalg.norm(v, axis=1)
         return kept
     D = mode._Dz(z)[:n]
     az = np.abs(z)
@@ -276,7 +275,7 @@ def broken_constraints(mode, configs, z, n):
             continue
         rows = np.abs(a.cons_x)
         off = np.abs(a.cons_x @ D) > (SLIDING_ADDITIVE_RTOL * (rows @ size)
-                                      + (4 * len(z) * MACHINE_EPSILON + a.cons_rounding) * (rows @ terms))
+                                      + 4 * len(z) * MACHINE_EPSILON * (rows @ terms))
         off &= ~common(b)[:, None]
         if np.any(off):
             return ', '.join(a.cons_names[int(np.argmax(off.any(axis=1)))])

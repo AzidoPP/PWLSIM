@@ -181,7 +181,7 @@ def main():
     assert rel_q < 1e-14, f"refined_increment_mean rel={rel_q}"
     print(f"[PASS] refined_increment_mean (__float128 vs Decimal rel={rel_q:.2e}, ~{t_py_200/t_cpp_200:.0f}x faster)")
 
-    # 4. Linear algebra wrappers: LU, null spaces, pivots_tiesafe, qr_pivoted, eigvals, sym_eigh, balance, lstsq, zlu
+    # 4. Linear algebra wrappers: LU, pivots_tiesafe, qr_pivoted, eigvals, sym_eigh, balance, lstsq, zlu
     G = rng.standard_normal((12, 12)) + 5.0 * np.diag(np.geomspace(1e-5, 1e5, 12))
     rhs = rng.standard_normal((12, 3))
     X = np.empty((12, 3), dtype=np.float64)
@@ -191,17 +191,6 @@ def main():
     assert ok.value == 1 and la.norm(G @ X - rhs) / la.norm(rhs) < 1e-11
 
     A_rankdef = rng.standard_normal((6, 3)) @ rng.standard_normal((3, 8))
-    Nl = np.empty(6 * 6, dtype=np.float64)
-    nl_dim = ctypes.c_int32(0)
-    _assert_ok(lib, lib.pwl_test_null_left(_dptr(A_rankdef)[0], 6, 8, 1e-13, _dptr(Nl)[0], ctypes.byref(nl_dim)))
-    Nl_mat = Nl[: 6 * nl_dim.value].reshape(6, nl_dim.value)
-    assert nl_dim.value == 3 and la.norm(Nl_mat.T @ A_rankdef) < 1e-12
-
-    Nr = np.empty((8, 8), dtype=np.float64)
-    nr_dim = ctypes.c_int32(0)
-    _assert_ok(lib, lib.pwl_test_null_right(_dptr(A_rankdef)[0], 6, 8, 1e-13, _dptr(Nr)[0], ctypes.byref(nr_dim)))
-    Nr_mat = Nr.ravel()[: 8 * nr_dim.value].reshape(8, nr_dim.value)
-    assert nr_dim.value == 5 and la.norm(A_rankdef @ Nr_mat) < 1e-12
 
     # pivots_tiesafe (returns full column permutation of length n)
     B_tie = np.array([
@@ -266,7 +255,7 @@ def main():
         assert zok.value == 1
         Xz = Xz_i[0::2].reshape(6, 2) + 1j * Xz_i[1::2].reshape(6, 2)
         assert la.norm(mat @ Xz - Bz) < 1e-12
-    print("[PASS] LU, null_left/right, pivots_tiesafe, qr_pivoted, eigvals, sym_eigh, balance_scale, lstsq, zlu (N/T/C)")
+    print("[PASS] LU, pivots_tiesafe, qr_pivoted, eigvals, sym_eigh, balance_scale, lstsq, zlu (N/T/C)")
     print("ALL CORE-KERNEL TESTS PASSED.")
 
 

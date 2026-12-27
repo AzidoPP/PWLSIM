@@ -1,27 +1,22 @@
-"""A loop or cut-set that two configurations both hold is violated at a configuration change by the rounding of their
-two constraint rows only: the change projects, it does not refuse; a constraint that needs a real jump is refused.
+"""The constraint rows of loops and cut-sets are exact, whatever the ratio of the conductances around them: a cut-set that
+two configurations both hold is the same row in both, its change between them projects nothing but the rounding of the state;
+a constraint that needs a real jump is refused.
 
 Circuit: a phase-shifted bridge into a centre-tapped rectifier (coupled windings Lp, Ls1, Ls2; diodes with r_on 35 mOhm
-and r_off 10 GOhm; output choke Lo).  Ls1, Ls2 and Lo form an inductor cut-set in every configuration.  With a diode off
-the configuration is stiff (r_off against the leakage inductance): its MNA rows have condition ~1e12, and the null
-basis the cut-set row comes from is computed to eps times that (mna._reduce_struct, kernels.left_null_space_rounding).
-From rest the first event (D1 on, 1.5e-18 s after the start) arrives on the manifold of the off configuration's row;
-the on configuration's row of the same cut-set differs from it by its rounding, here ~1e-5 of the state's scale --
-far above the fixed 1e-8 of the scale the jump allowance has without the rows' rounding, far below the rounding bound
-of the two rows (config cons_rounding, jump_allowance).
+and r_off up to 1e12 ohm; output choke Lo).  Ls1, Ls2 and Lo form an inductor cut-set in every configuration: closed form
+i(Ls1) + i(Ls2) + i(Lo) = 0.
 
-Checked, both backends: one period from rest runs (no SingularConfigError), the backends agree on the events and the
-end state (tests/support/bars.py), KCL of the cut-set holds at the end; on the Python backend the strict check at the
-first event sees a violation above the allowance without the rows' rounding and inside the allowance with it; a
-switch that opens an inductor's only path is refused as before.
+Checked: the row in every configuration of the diodes against the closed form; on both backends one period from rest runs,
+the backends agree on the events and the end state (tests/support/bars.py), KCL of the cut-set holds at the end; a switch
+that opens an inductor's only path is refused.
 
 usage: python -B -m tests.core.test_constraint_rounding"""
+import itertools
 import warnings
 
 import numpy as np
 
 import pwlsim as P
-from pwlsim import integrate as I
 from tests.support import bars, internals
 from tests.support.outcomes import assert_same_outcome
 
@@ -52,44 +47,38 @@ def simulator(roff, backend):
                        backend=backend)
 
 
+def test_rows_are_exact():
+    for roff in (1e7, 1e10, 1e12):
+        sim = simulator(roff, 'python')
+        cut = [sim.state_names.index(name) for name in ('Ls1.i', 'Ls2.i', 'Lo.i')]
+        for bits in itertools.product((0, 1), repeat=2):
+            a = sim.configuration((1, 0, 0, 1) + bits)
+            assert a.constraint_kinds == ('cut',), (roff, bits, a.constraint_kinds)
+            row = a.cons_x[0] / a.cons_x[0, cut[0]]
+            assert np.all(np.abs(row[cut] - 1.0) <= 8 * np.finfo(float).eps), (roff, bits, row)
+            assert not np.any(np.delete(row, cut)) and not np.any(a.cons_u), (roff, bits, row, a.cons_u)
+    print('[PASS] the cut-set row is that of KCL in every configuration, r_off 1e7 .. 1e12 ohm')
+
+
 def test_shared_cut_set_projects():
-    runs = {}
-    for backend in ('python', 'cpp') if P.cpp_available() else ('python',):
-        sim = simulator(1e10, backend)
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            r = sim.transient(T, nsamp=64)
-        runs[backend] = (sim, r)
-        x = dict(zip(sim.state_names, r.x1))
-        _, i_lo = r.wave('Lo.i')
-        # KCL of the cut-set (closed form 0), against the choke current's scale
-        bars.assert_agree(x['Ls1.i'] + x['Ls2.i'] + x['Lo.i'], 0.0, backend + ' cut-set', scale=np.max(np.abs(i_lo)))
-    if len(runs) == 2:
-        (sp, rp), (sc, rc) = runs['python'], runs['cpp']
-        assert_same_outcome(rp, rc, 'backends')
-        assert np.all(np.abs(rc.x1 - rp.x1) <= bars.TOOL_RESOLUTION * internals.scales(sp)), 'backends: end state'
-    print('[PASS] shared cut-set: one period from rest on %s, %d events' % (sorted(runs), len(runs['python'][1].events)))
-
-
-def test_rows_rounding_decides():
-    seen = []
-
-    def check(context, a, z, allowance, result):
-        with_rows, sc = result
-        v = np.abs(I.constraint_residual(a, z)[0])
-        without = with_rows - (a.cons_rounding + allowance.rounding) * sc
-        if allowance.bracket is not None and np.any(v > without):
-            seen.append((float(np.max(v / sc)), bool(np.all(v <= with_rows))))
-
-    with warnings.catch_warnings(), internals.watched(I.RunContext, 'jump_allowance', check):
-        warnings.simplefilter('ignore')
-        simulator(1e10, 'python').transient(T, nsamp=4)
-    assert seen, 'no event leaves a violation above the allowance without the rounding of the rows'
-    rel, inside = seen[0]
-    print('  first strict check beyond the allowance without the rows\' rounding: violation %.2e of the scale, inside the '
-          'allowance with it %s' % (rel, inside))
-    assert inside, seen[0]
-    print('[PASS] the rounding of the constraint rows decides the jump')
+    for roff in (1e7, 1e10, 1e11, 1e12):
+        runs = {}
+        for backend in ('python', 'cpp') if P.cpp_available() else ('python',):
+            sim = simulator(roff, backend)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                r = sim.transient(T, nsamp=64)
+            runs[backend] = (sim, r)
+            x = dict(zip(sim.state_names, r.x1))
+            _, i_lo = r.wave('Lo.i')
+            # KCL of the cut-set (closed form 0), against the choke current's scale
+            bars.assert_agree(x['Ls1.i'] + x['Ls2.i'] + x['Lo.i'], 0.0, backend + ' cut-set', scale=np.max(np.abs(i_lo)))
+        if len(runs) == 2:
+            (sp, rp), (sc, rc) = runs['python'], runs['cpp']
+            assert_same_outcome(rp, rc, 'backends')
+            assert np.all(np.abs(rc.x1 - rp.x1) <= bars.TOOL_RESOLUTION * internals.scales(sp)), 'backends: end state'
+        print('[PASS] shared cut-set, r_off %.0e ohm: one period from rest on %s, %d events'
+              % (roff, sorted(runs), len(runs['python'][1].events)))
 
 
 def test_real_jump_refused():
@@ -110,8 +99,8 @@ def test_real_jump_refused():
 
 
 def main():
+    test_rows_are_exact()
     test_shared_cut_set_projects()
-    test_rows_rounding_decides()
     test_real_jump_refused()
     print('ALL CONSTRAINT-ROUNDING TESTS PASSED.')
 

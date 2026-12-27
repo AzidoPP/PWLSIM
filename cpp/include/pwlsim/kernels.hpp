@@ -62,11 +62,6 @@ LUFactor factorize_lu(const Matrix& G);
 bool solve_lu(const LUFactor& fac, const Matrix& rhs, Matrix& X_out, double& rcond_out);
 bool try_solve(const Matrix& G, const Matrix& rhs, Matrix& X_out, double& rcond_out);
 
-Matrix null_left(const Matrix& A, double rtol = 1e-13);
-// null_left and the relative rounding of its basis: max(rows, cols) eps s_max / s_gap of the equilibrated matrix
-// (python kernels._null_left_rounding)
-Matrix null_left_rounding(const Matrix& A, double& rounding, double rtol = 1e-13);
-Matrix null_right(const Matrix& A, double rtol = 1e-13);
 std::vector<int32_t> pivots_tiesafe(const Matrix& B, double rtol = PIVOT_TIE_TOLERANCE);
 
 // ============================================================================

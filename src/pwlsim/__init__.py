@@ -74,7 +74,7 @@ from .errors import (  # noqa: E402
     PWLError, SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
 )
 from .kernels import (
-    _bits, _equilibrate, _equilibrate_safe, _lu_cached, _lu_solve, _null_left, _null_right,
+    _bits, _equilibrate, _equilibrate_safe, _lu_cached, _lu_solve,
     _pivots_tiesafe, _taylor_E, _try_solve, expm_e,
 )
 from .netlist import (
@@ -173,8 +173,6 @@ _install(sys.modules[__package__], {
     '_lu_cached': 'factorize_cached',
     '_lu_solve': 'solve_factored',
     '_ni_knee': 'near_ideal_knee',
-    '_null_left': 'left_null_space',
-    '_null_right': 'right_null_space',
     '_parse_linear': 'parse_linear_terms',
     '_pivots_tiesafe': 'tied_pivots',
     '_reduce_struct': 'reduction_structure',

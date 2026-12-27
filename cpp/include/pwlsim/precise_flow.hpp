@@ -13,6 +13,17 @@ struct Dyn;
 
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                      Matrix& output, double& rcond);
+// The matrix G of a configuration with the low words of its stamp sums (net.G0_tail; zero in the rows of the switches and
+// in the rows `replaced`, which hold no sum).  python: pwlsim.precise.exact_stamps
+PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G, const std::vector<int32_t>& replaced = {});
+// Bases (one vector per column) of the left null space Y^T A = 0 and the right one A V = 0 of a singular square pair
+// matrix, by Gauss-Jordan elimination with complete pivoting on [A | I] and a running error bound from `uncertainty`, the
+// bound of the error of every entry of A: an entry within its bound is zero.  The last pivot is not taken.  python:
+// pwlsim.precise.null_spaces, the same operations in the same order
+void null_spaces(const PairMatrix& a, const Matrix& uncertainty, PairMatrix& Y, PairMatrix& V);
+// The basis of the same space that is the identity on the given rows, as many as it has vectors, rounded to binary64
+// (python: pwlsim.precise.echelon)
+Matrix echelon(const PairMatrix& basis, const std::vector<int32_t>& rows);
 // z[:n] += E z for a pair table E (n x N) and a pair state
 void pair_step(const PairOperator& e, PairState& z);
 // (I + E)^2 - I = 2 E + E[:, :n] E of a pair table (the table of twice its step)
@@ -39,7 +50,7 @@ std::vector<PairState> pair_series(const PairOperator& M, int32_t n, double widt
 // sum_k T_k u^k for a binary64 u
 PairState pair_combine(const std::vector<PairState>& terms, double u);
 // The pair kernels on given inputs (c_api pwl_test_pair_kernel: matmul, solve, levels, rows times a vector, series
-// and combine, step), for the comparison of the two backends' pair operations
+// and combine, step, null spaces), for the comparison of the two backends' pair operations
 void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double* out);
 // a[:rows, :inner] @ b in pair arithmetic: every entry pair_dot of a row of a and a column of b (python:
 // precise.pair_matmul, the same operations in the same order); _into reuses the storage of r (not a or b)
