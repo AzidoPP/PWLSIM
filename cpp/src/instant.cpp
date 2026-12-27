@@ -36,9 +36,9 @@ static std::string constraint_label(const Alg& a, int32_t i, const char* loop, c
     return os.str();
 }
 
-void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket, const PairState* reached) {
+void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket, const PairState* reached, const PairState* stood) {
     if (!a.cons.any()) {
-        if (reached) run.reach(a, *reached);
+        if (reached) run.reach(a, *reached, *stood);
         return;
     }
     const int32_t n = run.context.net.n, r = a.cons.x.rows;
@@ -77,14 +77,15 @@ void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket, 
         bl.gemm(false, false, r, jcols, n, 1.0, a.cons.x.ptr(), n, run.Jz.ptr(), jcols, 0.0, cxJ.ptr(), jcols);
         bl.gemm(false, false, n, jcols, r, -1.0, a.cons.P.ptr(), r, cxJ.ptr(), jcols, 1.0, run.Jz.ptr(), jcols);
     }
-    if (reached) run.reach(a, *reached);
+    if (reached) run.reach(a, *reached, *stood);
 }
 
 // the state arrives on the manifold of configuration a, just propagated, to the rounding of one step: that is checked, not
 // repaired; the strict projection onto the constraints of configuration an follows (python: instant.enter_constraints)
-static void enter_constraints(Run& run, const Alg& a, const Alg& an, const Bracket& bracket, const PairState* reached) {
+static void enter_constraints(Run& run, const Alg& a, const Alg& an, const Bracket& bracket, const PairState* reached,
+                              const PairState* stood) {
     if (an.cons.any()) run.context.check_arrival(a, run.z.data());
-    project_state(run, an, true, bracket, reached);
+    project_state(run, an, true, bracket, reached, stood);
 }
 
 // (diag) the energy of the constraints of configuration a that a jump of the inputs violates (python:
@@ -108,10 +109,11 @@ ConfigKey Run::resolve(const ConfigKey& k, const Decision& decision, std::option
     }
 }
 
-void Run::reach(const Alg& a, const PairState& state) {
+void Run::reach(const Alg& a, const PairState& state, const PairState& stood) {
     const int32_t n = context.net.n;
     for (int32_t i = 0; i < n; ++i) {
-        increments[i] += state.hi[i] - z[i];
+        const DD moved = two_sum(state.hi[i], -stood.hi[i]);
+        increments[i] += moved.hi + (moved.lo + (state.lo[i] - stood.lo[i]));
         z[i] = state.hi[i];
     }
     const auto passage = context.cache->passage(a, context.timing.tolerance);
@@ -1030,7 +1032,8 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
             bracket.hi = z.data();
         }
         if (jump) take_inputs(run, instant);
-        Settled settled = settle_sensed_gates(run, instant, run.gv, run.schedule, disc, decision_at(run, instant, bracket, jump));
+        const Decision decision = decision_at(run, instant, bracket, jump);
+        Settled settled = settle_sensed_gates(run, instant, run.gv, run.schedule, disc, decision);
         auto an = run.configuration(settled.key);
         std::optional<std::vector<double>> z_left;                       // of the next round
         suppress_fired(run.suppress, settled.fired, settled.armed, *an);
@@ -1048,13 +1051,17 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
             if (!run.start_energy.empty()) z_left = std::move(given);
         } else if (settled.key != a->key || settled.reached) {
             const PairState* reached = settled.reached ? &*settled.reached : nullptr;
+            // the pair state from which the solver started (python: Decision.stood)
+            const PairState* given = decision.precise_z ? decision.precise_z : decision.field_z;
+            const PairState stood = !reached || given ? PairState() : PairState(run.z.data(), run.context.net.N);
+            if (!given) given = &stood;
             if (jump) {
                 // the jump into the new configuration is reported like the projection of the one left
                 report_source_jump(run, *an);
-                project_state(run, *an, false, {}, reached);
+                project_state(run, *an, false, {}, reached, given);
             } else {
                 if (run.jac && settled.key != a->key) change_sensitivity(run, instant, *an, bracket);
-                enter_constraints(run, *a, *an, bracket, reached);
+                enter_constraints(run, *a, *an, bracket, reached, given);
             }
             if (reached) {
                 beyond = std::move(*settled.reached);

@@ -15,6 +15,7 @@ from .errors import ChatteringError, ConsistencyError, PWLError, SingularConfigE
 from .events import crossing_time_gradient, timing_guards
 from .lcp import constraint_correction, constraint_residual, constraints_violated
 from .mna import threshold_jump_loss
+from .precise import pair_state
 from .schedule import Schedule
 from .segments import MODE_EVENTS, mode_target
 
@@ -63,6 +64,10 @@ class Decision:
         self.roots, self.contact_key, self.banded, self.field_z = roots, contact_key, banded, field_z
         self.bracket, self.reached = bracket, None
 
+    def stood(self, z):
+        """the pair state from which the solver starts, that of the binary64 state z"""
+        return next((pair for pair in (self.precise_z, self.field_z) if pair is not None), pair_state(z))
+
 
 class Instant:
     """What changes at one time and what stood before it (C++ Instant).
@@ -91,16 +96,16 @@ def moves_time(gradient):
     return gradient is not None and bool(np.any(gradient))
 
 
-def project_state(run, a, strict, bracket=None, reached=None):
+def project_state(run, a, strict, bracket=None, reached=None, stood=None):
     """enforce the algebraic constraints of configuration a (cut-sets / loops reduced by
     _reduce) on the state and the sensitivity of the run.  strict: a violation beyond rounding (and the change across
     the bracket of the event, Decision) means that the configuration change would need a state jump -> SingularConfigError.
-    reached: the pair state that the solver went on to at the instant (Decision.reached), which lies on these constraints and
-    takes the place of the projection"""
+    reached: the pair state that the solver went on to at the instant (Decision.reached) from the pair state stood, which lies on
+    these constraints and takes the place of the projection"""
     context, n = run.context, run.context.net.n
     if a.cons_x is None:
         if reached is not None:
-            run.reach(a, reached)
+            run.reach(a, reached, stood)
         return
     if strict:
         refused, v, allow, sc = context.refused_constraints(a, run.z if reached is None else reached[0], bracket)
@@ -126,7 +131,7 @@ def project_state(run, a, strict, bracket=None, reached=None):
         run.Jz = run.Jz.copy()
         run.Jz[:n] = run.Jz[:n] - a.cons_P @ (a.cons_x @ run.Jz[:n])
     if reached is not None:
-        run.reach(a, reached)
+        run.reach(a, reached, stood)
 
 
 def enter_constraints(run, a, an, decision):
@@ -134,7 +139,7 @@ def enter_constraints(run, a, an, decision):
     not repaired; the strict projection onto the constraints of configuration an follows"""
     if an.cons_x is not None:
         run.context.check_arrival(a, run.z)
-    project_state(run, an, True, decision.bracket, decision.reached)
+    project_state(run, an, True, decision.bracket, decision.reached, decision.stood(run.z))
 
 
 def report_source_jump(run, a):
@@ -846,7 +851,7 @@ def resolve_instant(run, instant, rec):
             if jump:
                 # the jump into the new configuration is reported like the projection of the one left
                 report_source_jump(run, an)
-                project_state(run, an, False, reached=decision.reached)
+                project_state(run, an, False, reached=decision.reached, stood=decision.stood(run.z))
             else:
                 if run.Jz is not None and key != a.key:
                     change_sensitivity(run, instant, an, bracket)

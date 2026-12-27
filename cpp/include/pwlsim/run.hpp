@@ -165,9 +165,9 @@ struct Run {
     ConfigKey scheduled_key(const ConfigKey& k) const { return context.scheduled_key(k, gv); }
     // the configuration at the state of the run, from key k; a refusal names the time
     ConfigKey resolve(const ConfigKey& k, const Decision& decision, std::optional<PairState>* reached = nullptr) const;
-    // the state is the pair state that the solver reached at an instant, in configuration a; the sensitivity passes the
-    // transients of a like the state (python: Run.reach)
-    void reach(const Alg& a, const PairState& state);
+    // the state is the pair state that the solver reached at an instant, in configuration a, from the pair state stood; the
+    // sensitivity passes the transients of a like the state (python: Run.reach)
+    void reach(const Alg& a, const PairState& state, const PairState& stood);
     // the rate of the state in configuration a
     std::vector<double> flow(const Alg& a) const { return flow_rate(a, z.data()); }
 
@@ -193,14 +193,8 @@ struct Run {
         t = end.t;
         const bool pair = !end.pair.empty();
         for (size_t q = 0; q < z.size(); ++q) {
-            if (pair) {
-                // the increment from the run's start state, read from the pair state before rounding
-                const DD diff = two_sum(end.pair.hi[q], -z_start[q]);
-                increments[q] = diff.hi + (diff.lo + end.pair.lo[q]);
-            } else {
-                increments[q] += end.dz[q];
-                z[q] = z_start[q] + increments[q];
-            }
+            increments[q] += end.dz[q];
+            if (!pair) z[q] = z_start[q] + increments[q];
         }
         context.scales.update(context.net, z.data());
     }

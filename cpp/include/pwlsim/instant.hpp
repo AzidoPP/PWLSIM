@@ -115,9 +115,10 @@ struct Instant {
 // enforce the algebraic constraints of configuration a on the state and the sensitivity of the run.  strict: a violation
 // beyond rounding (and the change across the bracket of the event) means that the configuration change would need a state jump:
 // refused (python: instant.project_state)
-// reached: the pair state that the solver went on to at the instant, which lies on these constraints and takes the place of the
-// projection
-void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket = {}, const PairState* reached = nullptr);
+// reached: the pair state that the solver went on to at the instant from the pair state stood, which lies on these constraints
+// and takes the place of the projection
+void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket = {}, const PairState* reached = nullptr,
+                   const PairState* stood = nullptr);
 
 // ---- the triggers that fired
 // drop from the suppressed triggers those whose function in configuration a is back at zero (within its event tolerance)
@@ -252,7 +253,7 @@ Instant start_instant(Run& run, const ConfigKey& key0, bool left);
 // start_projections; both in start_energy with the threshold loss V_F dQ.  exact: the start state carries no event-location
 // error (a section start is a located crossing: not exact).  entered: the key from which the instant of the start led to that
 // of the run, decided at its state (null: that of the run is still to be decided), bracket: that of the event it was left
-// it.  The run counts its increments from the state projected (x_start, in the configuration key_start), those of the registers
+// at.  The run counts its increments from the state projected (x_start, in the configuration key_start), those of the registers
 // from the values given: their writes at the start are increments
 void consistent_start(Run& run, bool exact, const ConfigKey* entered = nullptr, const Bracket& bracket = {});
 

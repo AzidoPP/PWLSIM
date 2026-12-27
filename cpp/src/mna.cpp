@@ -476,6 +476,9 @@ static PairMatrix least_cancelling(const PairMatrix& basis, const Matrix& states
     PairMatrix found = echelon(basis, dropped);
     const Matrix through = bl.matmul(inverse, states);
     std::vector<double> moved(u);
+    PairMatrix kept;
+    std::vector<int32_t> kept_rows;
+    double reached = INF;
     while (true) {
         const Matrix& block = found.hi;
         Matrix left(k, n, 0.0), driven = through;
@@ -486,7 +489,15 @@ static PairMatrix least_cancelling(const PairMatrix& basis, const Matrix& states
         for (int32_t i = 0; i < u; ++i)
             for (int32_t d = 0; d < k; ++d)
                 for (int32_t s = 0; s < n; ++s) driven(i, s) -= inverse(i, dropped[d]) * left(d, s);
-        double least = EXCHANGE_GAIN * left_to_cancel(u, n, [&](int32_t i, int32_t s) { return driven(i, s); });
+        // evaluated again with the row exchanged: what is left at last is rounding, and no exchange lowers that
+        const double cancels = left_to_cancel(u, n, [&](int32_t i, int32_t s) { return driven(i, s); });
+        if (!(cancels <= EXCHANGE_GAIN * reached)) {
+            dropped = kept_rows;
+            return kept;
+        }
+        kept_rows = dropped;
+        reached = cancels;
+        double least = EXCHANGE_GAIN * cancels;
         int32_t constraint = -1, row = -1;
         for (int32_t d = 0; d < k; ++d) {
             double largest = 0.0, lowest = std::numeric_limits<double>::infinity();
@@ -512,6 +523,7 @@ static PairMatrix least_cancelling(const PairMatrix& basis, const Matrix& states
         }
         if (constraint < 0) return found;
         dropped[constraint] = row;
+        kept = std::move(found);
         found = echelon(basis, dropped);
     }
 }

@@ -96,7 +96,8 @@ def windings(data, rg):
 
 def test_windings():
     # the resistances at which an instant of the circuit is decided behind its transients
-    python = {0: (1e7,), 1: (1e8,), 2: (1e10, 1e8), 3: (1e7,), 4: (3e9,), 5: (1e10,), 6: (), 7: (1e9,)}
+    python = {0: (1e7,), 1: (1e8,), 2: (1e10, 1e8), 3: (1e7,), 4: (3e9,), 5: (1e10,), 6: (), 7: (1e9,),
+              8: (1e7,)}
     for k, data in enumerate(circuits()):
         reference, scales = np.array(data['values']), np.array(data['scales'])
         for backend in BACKENDS:

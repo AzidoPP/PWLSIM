@@ -908,6 +908,7 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
     rcond = 1.0 / (anorm * invnorm);
     return true;
 }
+
 size_t Passage::nbytes() const {
     return held.nbytes() + generator->nbytes() + 2 * output->hi.nbytes() + slow->M_top.nbytes() + slow->A.nbytes() +
            2 * (slow->Ydi.nbytes() + slow->Ydv.nbytes());

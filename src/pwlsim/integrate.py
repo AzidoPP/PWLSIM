@@ -473,11 +473,11 @@ class Run:
             pair[0, rows], pair[1, rows] = self.z[rows], 0.0
         return vectors, pair
 
-    def reach(self, a, pair):
-        """the state of the run is the pair state that the solver reached at an instant, in configuration a; the sensitivity
-        passes the transients of a like the state"""
+    def reach(self, a, pair, stood):
+        """the state of the run is the pair state that the solver reached at an instant, in configuration a, from the pair state
+        stood; the sensitivity passes the transients of a like the state"""
         n = self.context.net.n
-        self.increments[:n] += pair[0, :n] - self.z[:n]
+        self.increments[:n] += pair_minus(pair[:, :n], stood[:, :n])[0]
         self.z = pair[0].copy()
         passage = self.context.cache.passage(a, self.context.timing.tolerance)
         if self.Jz is not None and passage is not None:
@@ -487,13 +487,8 @@ class Run:
     def advance(self, end):
         """to the end of an interval (IntervalResult)"""
         self.t, self.Jz = end.t, end.Jz
-        if end.pair is None:
-            self.increments += end.dz
-            self.z = self.z_start + self.increments
-        else:
-            self.z = end.pair[0].copy()
-            # the increment from the run's start state, read from the pair state before rounding
-            self.increments[:] = pair_minus(end.pair, pair_state(self.z_start))[0]
+        self.increments += end.dz
+        self.z = self.z_start + self.increments if end.pair is None else end.pair[0].copy()
         self.context.update_scales(self.z)
 
     def shift(self, z, z_new):

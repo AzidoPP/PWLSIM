@@ -798,7 +798,8 @@ def left_to_cancel(solution):
 
 def least_cancelling(basis, dropped, states, inverse):
     """(redundant rows, null basis with the identity on them) with which the solution is read from the states with the least
-    cancellation: from the rows `dropped`, by exchanges of one row, as long as one brings it below EXCHANGE_GAIN of what it was.
+    cancellation: from the rows `dropped`, by exchanges of one row, as long as one brings it below EXCHANGE_GAIN of what it was,
+    evaluated again with the row exchanged: what is left at last is rounding, and no exchange lowers that.
 
     basis: the left null space (pair, one vector per constraint) on the rows of the block; states: the columns of the states in
     these rows, each to a largest entry of 1; inverse: the solution, in the node voltages for a cut-set or the branch currents
@@ -809,10 +810,15 @@ def least_cancelling(basis, dropped, states, inverse):
     from .precise import echelon
     block, low = echelon(basis, dropped)
     states = states[:, np.abs(block.T @ states).max(axis=0) > 0.0]
+    kept, reached = None, INF
     while True:
         left = block.T @ states
         driven = inverse @ states - inverse[:, dropped] @ left
-        found, least = None, EXCHANGE_GAIN * left_to_cancel(driven)
+        cancels = left_to_cancel(driven)
+        if not cancels <= EXCHANGE_GAIN * reached:
+            return kept
+        kept, reached = (dropped, (block, low)), cancels
+        found, least = None, EXCHANGE_GAIN * cancels
         for d in range(len(dropped)):
             rows = np.flatnonzero(np.abs(block[:, d]) > PIVOT_TIE_TOLERANCE * np.abs(block[:, d]).max())
             rows = rows[rows != dropped[d]]
@@ -825,7 +831,7 @@ def least_cancelling(basis, dropped, states, inverse):
                 least = float(cancelling.min())
                 found = d, rows[np.flatnonzero(cancelling <= (1.0 + PIVOT_TIE_TOLERANCE) * least)[0]]
         if found is None:
-            return dropped, (block, low)
+            return kept
         dropped = dropped.copy()
         dropped[found[0]] = found[1]
         block, low = echelon(basis, dropped)

@@ -286,7 +286,7 @@ struct RunContext {
     Behind passage(const Alg& a, const PairState& z, const Bracket& bracket, bool wide = true) const;
     // allowed violation of the constraints of configuration a at z without a state jump, and their scale: running maxima of
     // the involved states and the sources, with an absolute floor in the circuit scales; the change of the constraint across
-    // the bracket of a located event; the rounding of the rows of this configuration and of the one a transition leaves
+    // the bracket of a located event
     void jump_allowance(const Alg& a, const double* z, const Bracket& bracket, std::vector<double>& allowed,
                         std::vector<double>& scale) const;
     // whether the strict projection of a configuration change refuses the constraints of configuration a at z: beyond the
