@@ -1995,7 +1995,7 @@ def sample_clusters(t, T, rel=1e-15):
 class PwlGrid(object):
     """exact pwlsim solution of a Result at the sample times t of a SIMPLIS table (pwlsim time, inside
     [res.t0, res.t1]).  The full state z (states and inputs) at every time is computed once -- per recorded piece the
-    first time by Result._state_at (dyadic composition of the cached exponentials), the following ones by
+    first time by Result.state_at (dyadic composition of the cached exponentials), the following ones by
     z <- z + E(dt) z with E = e^{M dt} - I (pwlsim.expm_e, cached per configuration and step) -- and an output
     expression is then one product per piece.
     Event alignment (T given): SIMPLIS sample clusters (switching instants) and pwlsim piece boundaries are matched
@@ -2072,11 +2072,11 @@ class PwlGrid(object):
                     key = (p.aid, float("%.12e" % dt))
                     E = cache.get(key)
                     if E is None:
-                        E = P.expm_e(res._algs[p.aid].M, key[1])
+                        E = P.expm_e(res.piece_configuration(p).M, key[1])
                         cache[key] = E
                     z = z + E @ z
             else:
-                z = res._state_at(p, phases[ii])
+                z = res.state_at(p, phases[ii])
             Zs[ii] = z
             prev = (kk, ts[ii], z)
         self.Z = np.empty_like(Zs)
@@ -2088,18 +2088,11 @@ class PwlGrid(object):
 
     def __call__(self, expr):
         res = self.res
-        c, c0 = res._coef(expr)
+        expression = res.expression(expr)
         y = np.empty(len(self.t))
         for kk in np.unique(self.k):
             m = self.k == kk
-            piece = res.pieces[kk]
-            r = c @ res._algs[piece.aid].Y
-            evaluate = getattr(piece, "output_values", None)
-            if evaluate is None:
-                y[m] = self.Z[m] @ r + c0
-            else:
-                r[res.observations.constant_column] += c0
-                y[m] = evaluate(r, self.phases[m], self.Z[m])
+            y[m] = res.pieces[kk].values(expression, self.phases[m], self.Z[m])
         return y
 
 
@@ -2113,7 +2106,7 @@ def pwl_state_at(res, t):
     tas = np.array([p.ta for p in res.pieces])
     k = int(np.clip(np.searchsorted(tas, t, side="right") - 1, 0, len(res.pieces) - 1))
     p = res.pieces[k]
-    z = res._state_at(p, min(max(t - p.ta, 0.0), p.tb - p.ta))
+    z = res.state_at(p, min(max(t - p.ta, 0.0), p.tb - p.ta))
     return z[:res.net.n].copy()
 
 
@@ -2130,8 +2123,8 @@ def _pwl_state_key_after(res, t, tol=None):
         k = int(np.clip(np.searchsorted(tas, t, side="right") - 1, 0, len(res.pieces) - 1))
         tau = min(max(t - res.pieces[k].ta, 0.0), res.pieces[k].tb - res.pieces[k].ta)
     p = res.pieces[k]
-    z = res._state_at(p, tau)
-    return z[:res.net.n].copy(), tuple(res._algs[p.aid].key)
+    z = res.state_at(p, tau)
+    return z[:res.net.n].copy(), tuple(res.piece_configuration(p).key)
 
 
 def _trapz(t, y):

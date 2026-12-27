@@ -1,12 +1,21 @@
-from functools import partial
+from functools import cached_property, partial
 from decimal import Decimal, localcontext
 import math
 import numpy as np
 from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON
-from .precise import (PairArray, PreciseFlow, exact_product, pair_gramian, pair_matmul, pair_mean, pair_mul,
-                      pair_row_dots, pair_rows_of, pair_state, pair_times)
-from .kernels import balanced_flow, expm_e, increment_flow, increment_moments, refined_increment_mean
+from .options import EXTRA_PROFILES
+from .precise import (PairRows, PreciseFlow, _product_error, _running_sums, exact_product, pair_gramian, pair_matmul,
+                      pair_mean, pair_mul, pair_row_dots, pair_state, pair_times)
+from .kernels import balanced_flow, dyadic_bits, expm_e, increment_flow, increment_moments, refined_increment_mean
 from .sliding import mix_weights
+
+DECIMALS = np.vectorize(Decimal.from_float, otypes=[object])
+
+
+def brentq(*args, **kwargs):
+    """scipy.optimize.brentq, imported on first use (scipy.optimize costs ~0.25 s of import time)"""
+    from scipy.optimize import brentq as _brentq
+    return _brentq(*args, **kwargs)
 
 
 def observable_coordinates(flow, output):
@@ -32,259 +41,267 @@ def observable_coordinates(flow, output):
     return np.asarray(flow, dtype=float), transforms
 
 
-class _FactoredPiece:
-    """One configuration interval [ta, tb] with the end states za, zb (h: the base step of its propagator): its moments in
-    coordinates centered at the initial state give the exact integrals of any output expression."""
-    __slots__ = ('aid', 'ta', 'tb', 'za', 'zb', 'h', '_active', '_scale', '_flow', '_flow_norm', '_moments', '_first',
-                 '_storage_rows', '_matrix', '_refined_mean', '_balanced', '_precise_start', '_precise_end',
-                 '_precise_gramian', '_precise_mean', '_local_duration', '_precise_flow', '_precise_extended')
+# the bisection steps of a cancelling output's extremum whose midpoints are read together: the midpoints of every
+# outcome of this many steps (a binary tree of 2^k - 1 of them), of which the steps then take their own path
+BISECTION_READ_AHEAD = 5
 
-    def __init__(self, aid, matrix, ta, tb, za, zb, h, storage_rows, balanced=None):
-        self.aid, self.ta, self.tb, self.h = aid, ta, tb, h
-        self.za, self.zb = za.copy(), zb.copy()
-        self._balanced = balanced_flow(matrix) if balanced is None else balanced
-        self._active, self._scale = self._balanced[:2]
-        self._flow = None                       # built at the first moment query
-        self._moments = None
-        self._first = None                      # the first moments alone, where the factor is not built
-        self._storage_rows = storage_rows
-        self._matrix = matrix
-        self._refined_mean = None
 
-    def _duration(self):
-        return getattr(self, '_local_duration', self.tb - self.ta)
+def _bisect_extremum(observe, lo, hi, slope):
+    """The bisection of the derivative's sign change in [lo, hi] to adjacent offsets (the midpoint lo + (hi - lo) / 2,
+    stopped where it meets an end or the derivative is zero): (offset, value) at its last midpoint.  The midpoints of
+    BISECTION_READ_AHEAD steps for every outcome are read in one call (each value is the one a single read gives), and
+    the steps follow their own outcomes through them."""
+    while True:
+        mids, bounds = [], [(lo, hi)]
+        for _ in range(BISECTION_READ_AHEAD):
+            nxt = []
+            for a, b in bounds:
+                m = a + (b - a) * 0.5
+                mids.append(m)
+                nxt += [(m, b), (a, m)]          # the derivative keeps its sign at m / changes it
+            bounds = nxt
+        values, rates = observe(mids)
+        node = 0
+        for _ in range(BISECTION_READ_AHEAD):
+            mid, candidate, rate = mids[node], float(values[node]), float(rates[node])
+            if mid == lo or mid == hi or rate == 0:
+                return mid, candidate
+            if (rate > 0) == (slope > 0):
+                lo, node = mid, 2 * node + 1
+            else:
+                hi, node = mid, 2 * node + 2
 
-    def extend(self, tb, zb):
-        """the piece continued to tb (end state zb): its moments are those of the longer interval (the increment flow
-        depends on the start only)"""
-        self.tb, self.zb = tb, zb.copy()
-        self._moments = self._first = None
-        self._refined_mean = None
 
-    def bind_precise(self, flow):
-        """The rows from the exact stamps of the piece's configuration: a precise.PreciseFlow shared by the pieces of the
-        configuration, or a callable returning it (resolved at the piece's first query in pair arithmetic)."""
-        self._precise_flow = flow
+def _fourier_solve(Ms, rhs, r):
+    """X_k = Ms_k^-1 rhs_k and the adjoint W_k = Ms_k^-T r (one stacked batched solve); a
+    singular Ms_k (undamped mode at k w) gives non-finite rows instead of an exception"""
+    nk, N = rhs.shape
+    A = np.concatenate([Ms, np.transpose(Ms, (0, 2, 1))])
+    B = np.concatenate([rhs, np.broadcast_to(r.astype(complex), (nk, N))])
+    try:
+        XW = np.linalg.solve(A, B[:, :, None])[:, :, 0]
+    except np.linalg.LinAlgError:
+        XW = np.full((2 * nk, N), np.nan, complex)
+        for i in range(2 * nk):
+            try:
+                XW[i] = np.linalg.solve(A[i], B[i])
+            except np.linalg.LinAlgError:
+                pass
+    return XW[:nk], XW[nk:]
 
-    def exact_flow(self):
-        flow = self._precise_flow
-        if not isinstance(flow, PreciseFlow):
-            flow = self._precise_flow = flow()
-        return flow
+
+def _fourier_eform(M, za, kw, tau):
+    """int_0^tau e^{(M - j kw) s} ds z_a for every kw, by the complex E-form of the augmented
+    matrix [[M - j kw, z_a / s], [0, 0]] (s = power of 2 near max |z_a|, so the column does not
+    enlarge the scaling), batched over kw"""
+    N = M.shape[0]
+    sz = float(np.abs(za).max())
+    sz = 2.0 ** round(math.log2(sz)) if sz > 0 else 1.0
+    B = np.zeros((len(kw), N + 1, N + 1), complex)
+    B[:, :N, :N] = M[None, :, :]
+    B[:, np.arange(N), np.arange(N)] -= 1j * np.asarray(kw)[:, None]
+    B[:, :N, N] = za / sz
+    return expm_e(B, tau)[:, :N, N] * sz
+
+
+class Expression:
+    """An output expression y = c . Y z + c0 with the output extras of its query (options.EXTRA_SWITCHES), and its rows on the
+    state z in the configurations the query meets, each formed once."""
+    __slots__ = ('coefficients', 'constant', 'column', 'extras', '_rows', '_slopes', '_pairs')
+
+    def __init__(self, coefficients, constant, column, extras):
+        self.coefficients, self.constant, self.column, self.extras = coefficients, constant, column, extras
+        self._rows, self._slopes, self._pairs = {}, {}, {}
+
+    def row(self, alg):
+        """y = row . z in a configuration, from its binary64 output rows"""
+        row = self._rows.get(alg)
+        if row is None:
+            row = self._rows[alg] = self.coefficients @ alg.Y
+            row[self.column] += self.constant
+        return row
+
+    def slopes(self, alg):
+        """the rows of y' and of y'' in a configuration"""
+        rows = self._slopes.get(alg)
+        if rows is None:
+            slope = self.row(alg) @ alg.M
+            rows = self._slopes[alg] = slope, slope @ alg.M
+        return rows
+
+    def pair_row(self, flow):
+        """the row (2, N) on the generator from the exact stamps (a precise.PreciseFlow)"""
+        row = self._pairs.get(flow)
+        if row is None:
+            row = self._pairs[flow] = flow.output_row(self.coefficients, self.constant, self.column)
+        return row
+
+
+class PieceConfiguration:
+    """What the pieces of one configuration of a record share: its index in the record, the cache's entry alg, the diodes
+    that conduct in it, the row that reads each diode (its current where it conducts, else its voltage less the forward
+    voltage), its balanced generator and the rows of the lumped storage currents and voltages (C dv/dt = i,
+    L di/dt = v) with their C and L."""
+
+    def __init__(self, aid, alg, layout):
+        self.aid, self.alg = aid, alg
+        self.conducting = np.asarray(alg.key[layout.switch_count:layout.switch_count + layout.diode_count], dtype=bool)
+        self.reading = np.where(self.conducting[:, None], alg.Ydi, alg.Ydv)
+        self.balanced = balanced_flow(alg.M)
+        self.storage_rows = {}
+        if alg.cons_x is None:
+            for index, element in enumerate(layout.state_elements):
+                if element.kind == 'C' or element.kind == 'L' and element.name not in layout.coupled_inductors:
+                    rate = alg.Y[layout.outputs[element.name + ('.i' if element.kind == 'C' else '.v')]]
+                    self.storage_rows[index] = rate.copy(), float(layout.energy_weights[index])
+
+    @cached_property
+    def eigenvalues(self):
+        return np.linalg.eigvals(self.alg.A)
+
+
+class RecordedPiece:
+    """One recorded interval [ta, tb] with its end states za, zb, and what it answers.  y, ya, yb are Expressions, offsets are
+    times from the start of the piece, extras the output extras in force:
+
+    duration                         the length of the interval (that of a pulse shorter than an ulp of ta is not tb - ta)
+    integrals(extras)                int y dt of every output
+    products(rv, ri, extras)         int y^2 dt of every output, int y_v y_i dt of the pairs of outputs rv, ri
+    linear(y), product(ya, yb)       int y dt, int ya yb dt (yb None: int ya^2 dt)
+    partial(y, offsets)              int y dt from the start to each offset
+    values(y, offsets, states)       y at recorded states of the interval
+    value(y, at_end)                 y at one end
+    state(offset, tables, memo)      the state; tables(piece): the propagator tables of its configuration (Result)
+    extrema(y, search)               (offsets, values) that hold the least and the largest value of y (search: PeakSearch)
+    sampled_extremum(y, sign, lo, hi, search)     (offset, value) where sign y' falls through zero in [lo, hi], or None
+    magnitude(y), transform(y, fourier)           the scale of y in the interval, its Fourier integrals (FourierIntegrals)
+    parts(rv, ri, extras)            per configuration it spends time in: (configuration, time, int y_i, int y_i^2, int y_v y_i)
+    conduction(diodes)               per configuration: (configuration, int i dt of these diodes)
+    diode_readings(offsets, states)  per configuration: (configuration, current of the conducting diodes, voltage less forward
+                                     voltage of the others, a row per state)
+
+    An OrdinaryPiece is one configuration in binary64, a PrecisePiece one whose tables come from the exact stamps, a
+    SlidingPiece a segment on which 2^k configurations alternate."""
+    __slots__ = ('ta', 'tb', 'za', 'zb')
+    sliding = False
 
     @property
-    def _precise_outputs(self):
-        """Output rows of the generator from the exact stamps (a PairArray; pieces of precise configurations)."""
-        if getattr(self, '_precise_flow', None) is None:
-            raise AttributeError('_precise_outputs')
-        Y = self.exact_flow().rows[1]
-        return PairArray(Y[0], Y[1])
+    def duration(self):
+        return self.tb - self.ta
 
+
+def _cancels(states, row, values):
+    """where |terms| > 32 |value| in values = states @ row: the rounding of the state reaches the value by more than 32 eps"""
+    return np.abs(states) @ np.abs(row) > 32 * np.abs(values)
+
+
+class OrdinaryPiece(RecordedPiece):
+    """One configuration (h: the base step of its propagator): its moments in coordinates centered at the initial state
+    give the exact integrals of any output expression."""
+    __slots__ = ('configuration', 'h', '_flow', '_flow_norm', '_moments', '_first', '_refined_mean')
+
+    def __init__(self, configuration, ta, tb, za, zb, h):
+        self.configuration, self.ta, self.h = configuration, ta, h
+        self.za = za.copy()
+        self._flow = self._flow_norm = None     # built at the first moment query
+        self.extend(tb, zb)
+
+    @property
+    def aid(self):
+        return self.configuration.aid
+
+    @property
+    def configurations(self):
+        return self.configuration,
+
+    def extend(self, tb, zb):
+        """the piece ends at tb in the state zb: its moments are those of that interval (the increment flow depends on the
+        start only)"""
+        self.tb, self.zb = tb, zb.copy()
+        self._moments = self._first = self._refined_mean = None      # _first: the first moments alone
+
+    # ---------------------------------------------------------------- moments
     def _observe(self, rows):
-        dynamic = rows[..., self._active] * self._scale
+        active, scale = self.configuration.balanced[:2]
         initial = np.expand_dims(rows @ self.za, axis=-1)
-        return np.concatenate((dynamic, initial, np.zeros_like(initial)), axis=-1)
+        return np.concatenate((rows[..., active] * scale, initial, np.zeros_like(initial)), axis=-1)
 
     def _increment(self):
         if self._flow is None:
-            _, _, self._flow = increment_flow(self._matrix, self.za, self._balanced)
+            _, _, self._flow = increment_flow(self.configuration.alg.M, self.za, self.configuration.balanced)
+            self._flow_norm = np.linalg.norm(self._flow, ord=1)
         return self._flow
 
     def _basis(self):
         if self._moments is None:
-            self._moments = increment_moments(self._increment(), self._duration())
+            self._moments = increment_moments(self._increment(), self.duration)
         return self._moments
 
     def _mean_moments(self):
         """the first moments (linear integrals need no second-moment factor; the same mean as _basis)"""
         if self._moments is not None:
             return self._moments[0]
-        first = getattr(self, '_first', None)
-        if first is None:
-            first = self._first = increment_moments(self._increment(), self._duration(), square_root=False)[0]
-        return first
+        if self._first is None:
+            self._first = increment_moments(self._increment(), self.duration, square_root=False)[0]
+        return self._first
 
-    def _output_basis(self, output, refined=False):
+    def _output_basis(self, output, refined):
         """Use an output and its independent derivative directions as state coordinates."""
         if not np.any(output[:-2]):
             return self._increment(), output, ()
-        first = int(np.argmax(np.abs(output[:-2])))
-        if refined and getattr(self, '_storage_rows', None):
+        if refined and self.configuration.storage_rows:
             with localcontext() as precision:
                 precision.prec = 38
-                flow, transforms = self._refined_coordinates(output)
+                flow, transforms = observable_coordinates(self._decimal_flow(), DECIMALS(output))
         else:
             flow, transforms = observable_coordinates(self._increment().copy(), output)
+        first = int(np.argmax(np.abs(output[:-2])))
         aligned = np.zeros_like(output)
         aligned[first], aligned[-2:] = output[first], output[-2:]
         return flow, aligned, transforms
 
-    def _refined_coordinates(self, output):
-        decimal = np.vectorize(Decimal.from_float, otypes=[object])
-        return observable_coordinates(self._decimal_flow(decimal), decimal(output))
-
-    def _decimal_flow(self, decimal):
+    def _decimal_flow(self):
         # Retain physical C dv/dt = i and L di/dt = v quotients until
         # correlated coordinates have been subtracted.
-        flow = decimal(self._increment())
-        scale = decimal(self._scale)
-        initial = decimal(self.za)
-        count = len(self._active)
-        for index, lump in enumerate(self._active):
-            numerator, mass = self._storage_rows.get(lump, (self._matrix[lump], 1.0))
-            row = decimal(numerator)
+        flow = DECIMALS(self._increment())
+        active, scale = self.configuration.balanced[:2]
+        scale, initial, count = DECIMALS(scale), DECIMALS(self.za), len(active)
+        for index, lump in enumerate(active):
+            numerator, mass = self.configuration.storage_rows.get(lump, (self.configuration.alg.M[lump], 1.0))
+            row = DECIMALS(numerator)
             denominator = Decimal.from_float(mass) * scale[index]
-            flow[index, :count] = row[self._active] * scale / denominator
+            flow[index, :count] = row[active] * scale / denominator
             flow[index, count] = (row @ initial) / denominator
             flow[index, count + 1] = Decimal(0)
         return flow
 
-    def _mean(self, duration):
-        """Mean of the pair state over [0, duration] from the pair start (precise.pair_mean; kept for the piece's own
-        duration)."""
-        full = duration == self._duration()
-        mean = getattr(self, '_precise_mean', None) if full else None
-        if mean is None:
-            start = self._precise_start
-            mean = pair_mean(self.exact_flow().rows[0], (start[0], start[1]), duration)
-            if full:
-                self._precise_mean = mean
-        return mean
-
-    def _precise_linear(self, rows, duration):
-        """Integrals over [0, duration] of rows (a PairArray, or binary64 rows) on the pair trajectory: each row at the
-        pair mean times the duration, in pair arithmetic (C++ FactoredPiece::precise_integral)."""
-        mean = self._mean(duration)
-        dots = pair_row_dots(pair_rows_of(rows), (mean[0][None, :], mean[1][None, :]))
-        return pair_times(dots, duration)[0]
-
-    def precise_row(self, coefficients, constant, column):
-        """The pair row (2, N) of an output expression on the generator from the exact stamps."""
-        return self.exact_flow().output_row(coefficients, constant, column)
-
-    def precise_pair_row(self, coefficients, constant, column):
-        """The same row as a PairArray (the record's moments)."""
-        row = self.precise_row(coefficients, constant, column)
-        return PairArray(row[0], row[1])
-
-    def precise_expression(self, coefficients, constant, column, duration):
-        return self._precise_linear(self.precise_pair_row(coefficients, constant, column), duration)[0]
-
-    def precise_values(self, coefficients, constant, column, algebraic, durations):
-        """Observe an output on the pair trajectory before rounding (nearly equal node voltages of a small
-        resistance)."""
-        row = self.precise_row(coefficients, constant, column)
-        return self.precise_samples(row[:, None, :], algebraic, durations)[:, 0]
-
-    def precise_samples(self, rows, algebraic, durations):
-        """Observe pair output rows (2, m, N) on the pair trajectory at the local times durations: (len, m)."""
-        from .precise import PairRows
-        if not len(durations):
-            return np.empty((0, rows.shape[1]))
-        return (PairRows(rows[0], rows[1]) @ _PairSampler(self, algebraic).states(durations))[0].T
-
-    def precise_observer(self, coefficients, constant, column, algebraic):
-        """The values and local time derivatives of an output on the pair trajectory at local times (arrays), read
-        through one sampler (its states kept between calls)."""
-        from .precise import PairRows
-        flow = self.exact_flow()
-        sampler = _PairSampler(self, algebraic)
-        row = self.precise_row(coefficients, constant, column)
-        n = flow.state_count
-        M = flow.rows[0]
-        slope = np.zeros_like(row)
-        slope[0], slope[1] = pair_matmul((row[0][None, :n], row[1][None, :n]), (M[0][:n], M[1][:n]))
-        second = pair_matmul((slope[0][None, :n], slope[1][None, :n]), (M[0][:n], M[1][:n]))
-        curved = bool(np.any(second[0] != 0) or np.any(second[1] != 0))
-        reader = PairRows(np.array([row[0], slope[0]]), np.array([row[1], slope[1]]))
-
-        def observe(durations):
-            values = (reader @ sampler.states(durations))[0]
-            return values[0], values[1]
-
-        return observe, curved
-
-    def _physical_products(self, Ya, Yb):
-        """Integrals of (a z)(b z) over the piece on the pair trajectory: a^T W b times the duration, W the pair mean of
-        z z^T (precise.pair_gramian, kept); a row that reads only states the configuration keeps constant (zero rows of
-        the generator) multiplies the other row's first moment (its value at the pair start times that integral), in
-        pair arithmetic (C++ FactoredPiece::precise_product, the same operations)."""
-        duration = self._duration()
-        flow = self.exact_flow()
-        start = self._precise_start
-        if getattr(self, '_precise_gramian', None) is None:
-            self._precise_gramian = pair_gramian(flow.rows[0], (start[0], start[1]), duration)
-        W = self._precise_gramian
-        a = pair_rows_of(Ya)
-        b = a if Yb is None else pair_rows_of(Yb)
-        projected = pair_matmul(W, (b[0].T, b[1].T))
-        products = pair_times(pair_row_dots(a, (projected[0].T, projected[1].T)), duration)[0]
-        active = flow.active
-        const_a = ~np.any((a[0][:, active] != 0) | (a[1][:, active] != 0), axis=1)
-        const_b = ~np.any((b[0][:, active] != 0) | (b[1][:, active] != 0), axis=1)
-        if np.any(const_a | const_b):
-            mean = self._mean(duration)
-            for constant, moving, selected in ((a, b, const_a), (b, a, const_b & ~const_a)):
-                if selected.any():
-                    values = pair_row_dots((constant[0][selected], constant[1][selected]), (start[0][None], start[1][None]))
-                    linear = pair_row_dots((moving[0][selected], moving[1][selected]), (mean[0][None], mean[1][None]))
-                    products[selected] = pair_times(pair_mul(values, linear), duration)[0]
-        return products
-
-    def lin(self, rows):
-        """int (rows.z) dt (one row or a matrix of rows)"""
-        if getattr(self, '_precise_flow', None) is not None:
-            value = self._precise_linear(rows, self._duration())
-            return value[0] if rows.ndim == 1 else value
-        mean = self._mean_moments()
-        single = rows.ndim == 1
-        output = self._observe(np.atleast_2d(rows))
+    def _linear(self, rows, extras):
+        """int (rows z) dt of a matrix of rows"""
+        mean, duration = self._mean_moments(), self.duration
+        output = self._observe(rows)
         averages = output @ mean
         scale = np.abs(output) @ np.abs(mean)
-        duration = self._duration()
-        norm = getattr(self, '_flow_norm', None)
-        if norm is None:
-            norm = self._flow_norm = np.linalg.norm(self._increment(), ord=1)
-        amplification = max(1.0, norm * duration)
         sensitive = (scale > 32 * np.abs(averages)) & (
-            amplification * MACHINE_EPSILON * scale > 1e-10 * np.abs(averages))
-        if sensitive.any() and EXTRAS['refine_moments'] and getattr(self, '_matrix', None) is not None:
-            rows = np.atleast_2d(rows)[sensitive]
-            decimal = np.vectorize(Decimal.from_float, otypes=[object])
+            max(1.0, self._flow_norm * duration) * MACHINE_EPSILON * scale > 1e-10 * np.abs(averages))
+        if sensitive.any() and extras['refine_moments']:
+            active, scale = self.configuration.balanced[:2]
             with localcontext() as precision:
                 precision.prec = 38
                 if self._refined_mean is None:
-                    self._refined_mean = refined_increment_mean(self._decimal_flow(decimal), duration)
-                coeff = decimal(rows[..., self._active]) * decimal(self._scale)
-                at_start = decimal(rows) @ decimal(self.za)
-                averages[sensitive] = np.asarray(at_start + coeff @ self._refined_mean[:-2], dtype=float)
-        result = duration * averages
-        return result[0] if single else result
+                    self._refined_mean = refined_increment_mean(self._decimal_flow(), duration)
+                rows = DECIMALS(rows[sensitive])
+                averages[sensitive] = np.asarray(rows @ DECIMALS(self.za) + (rows[:, active] * DECIMALS(scale))
+                                                 @ self._refined_mean[:-2], dtype=float)
+        return duration * averages
 
-    def partial_integral(self, row, duration):
-        if getattr(self, '_precise_flow', None) is not None:
-            return self._precise_linear(row, duration)[0]
-        mean, _ = increment_moments(self._increment(), duration, square_root=False)
-        return duration * (self._observe(row) @ mean)
-
-    def quad(self, ra, rb=None):
-        """int (ra.z)(rb.z) dt"""
-        return float(self.quad_rows(ra[None, :], None if rb is None else rb[None, :])[0])
-
-    def quad_rows(self, Ya, Yb=None):
-        """int (Ya z)_i (Yb z)_i dt for all rows i"""
-        if getattr(self, '_precise_flow', None) is not None:
-            return self._physical_products(Ya, Yb)
-        return self._products(((Ya, Yb),))[0]
-
-    def _products(self, batches):
-        """One factorization per distinct sensitive output of the same piece."""
+    def _products(self, batches, extras):
+        """int (Ya z)_i (Yb z)_i dt for all rows i of every batch (Ya, Yb) (Yb None: Ya): one factorization per distinct
+        sensitive output"""
         pending = {}
-        values = [self._project_rows(ya, yb, pending) for ya, yb in batches]
-        duration = self._duration()
+        values = [self._project_rows(ya, yb, pending, extras) for ya, yb in batches]
+        duration = self.duration
         for (refined, _), jobs in pending.items():
-            first = jobs[0][0]
-            flow, output, transforms = self._output_basis(first, refined)
+            flow, output, transforms = self._output_basis(jobs[0][0], refined)
             if not transforms:
                 continue
             _, projection = increment_moments(flow, duration)
@@ -298,10 +315,9 @@ class _FactoredPiece:
                         other -= other[pivot] * change
                     right = other @ projection
                 result[i] = left @ right
-        return tuple(duration * value for value in values)
+        return [duration * value for value in values]
 
-    def _project_rows(self, Ya, Yb, pending):
-        duration = self._duration()
+    def _project_rows(self, Ya, Yb, pending, extras):
         _, factor = self._basis()
         a = self._observe(Ya)
         b = a if Yb is None else self._observe(Yb)
@@ -315,23 +331,18 @@ class _FactoredPiece:
         const_a = ~np.any(a[:, :-2] != 0.0, axis=1)
         const_b = const_a if Yb is None else ~np.any(b[:, :-2] != 0.0, axis=1)
         exact = const_a | const_b
-        if exact.any() and duration > 0:
-            Ya2 = np.atleast_2d(Ya)
-            Yb2 = Ya2 if Yb is None else np.atleast_2d(Yb)
-            for i in np.flatnonzero(exact):
-                # the same first moment as lin (with its refinement), per unit time
-                if const_a[i]:
-                    result[i] = a[i, -2] * self.lin(Yb2[i]) / duration
-                else:
-                    result[i] = b[i, -2] * self.lin(Ya2[i]) / duration
+        if self.duration > 0:
+            for constant, selected, moving in ((a, const_a, Ya if Yb is None else Yb), (b, const_b & ~const_a, Ya)):
+                if selected.any():
+                    result[selected] = constant[selected, -2] * self._linear(moving[selected], extras) / self.duration
         # Re-express branch directions if projection substantially amplifies
         # rounding of the shared factor. The threshold is in bits of precision.
         left_scale = np.max(np.abs(a) @ np.abs(factor), axis=1)
         left_signal = np.max(np.abs(left), axis=1)
         right_scale = left_scale if Yb is None else np.max(np.abs(b) @ np.abs(factor), axis=1)
         right_signal = left_signal if Yb is None else np.max(np.abs(right), axis=1)
-        refine = EXTRAS['refine_moments']
-        for i in np.flatnonzero(((left_scale > 32 * left_signal) | (right_scale > 32 * right_signal)) & refine & ~exact):
+        refine = extras['refine_moments'] & ~exact
+        for i in np.flatnonzero(((left_scale > 32 * left_signal) | (right_scale > 32 * right_signal)) & refine):
             first, second = a[i], b[i]
             if Yb is not None and left_scale[i] * right_signal[i] < right_scale[i] * left_signal[i]:
                 first, second = second, first
@@ -341,34 +352,345 @@ class _FactoredPiece:
                 (first, None if Yb is None else second, result, i))
         return result
 
-    def output_values(self, row, durations, states):
-        """Evaluate a branch in increment coordinates where direct subtraction loses digits."""
+    # ---------------------------------------------------------------- integrals
+    def integrals(self, extras):
+        return self._linear(self.configuration.alg.Y, extras)
+
+    def products(self, rv, ri, extras):
+        Y = self.configuration.alg.Y
+        return self._products(((Y, None), (Y[rv], Y[ri])), extras)
+
+    def linear(self, y):
+        return self._linear(y.row(self.configuration.alg)[None], y.extras)[0]
+
+    def product(self, ya, yb=None):
+        a, b = (None if y is None else y.row(self.configuration.alg)[None] for y in (ya, yb))
+        return self._products(((a, b),), ya.extras)[0][0]
+
+    def partial(self, y, offsets):
+        output, flow = self._observe(y.row(self.configuration.alg)), self._increment()
+        return np.array([dt * (output @ increment_moments(flow, dt, square_root=False)[0]) for dt in offsets])
+
+    def parts(self, rv, ri, extras):
+        Y = self.configuration.alg.Y
+        squares, energies = self._products(((Y[[ri]], None), (Y[[rv]], Y[[ri]])), extras)
+        return (self.configuration, self.duration, self._linear(Y[[ri]], extras)[0], squares[0], energies[0]),
+
+    def conduction(self, diodes=slice(None)):
+        return (self.configuration, self._linear(self.configuration.alg.Ydi[diodes], EXTRA_PROFILES['full'])),
+
+    # ---------------------------------------------------------------- values
+    def values(self, y, offsets, states):
+        row = y.row(self.configuration.alg)
         values = states @ row
-        magnitudes = np.abs(states) @ np.abs(row)
-        indices = np.flatnonzero(magnitudes > 32 * np.abs(values))
-        if len(indices) and EXTRAS['refine_samples']:
-            refined = np.any(magnitudes[indices] * math.sqrt(MACHINE_EPSILON) > np.abs(values[indices]))
-            flow, coefficient, _ = self._output_basis(self._observe(row), refined)
-            for i in range(0, len(indices), 64):
-                batch = indices[i:i + 64]
-                generators = flow[None] * durations[batch, None, None]
-                increments = expm_e(generators, 1.0)[:, :, -2:].sum(axis=2)
-                values[batch] = coefficient[-2] + increments @ coefficient
+        if y.extras['refine_samples']:
+            # increment coordinates where direct subtraction loses digits
+            indices = np.flatnonzero(_cancels(states, row, values))
+            if len(indices):
+                refined = np.any(np.abs(states[indices]) @ np.abs(row) * math.sqrt(MACHINE_EPSILON) > np.abs(values[indices]))
+                flow, coefficient, _ = self._output_basis(self._observe(row), refined)
+                for i in range(0, len(indices), 64):
+                    batch = indices[i:i + 64]
+                    generators = flow[None] * np.asarray(offsets)[batch, None, None]
+                    increments = expm_e(generators, 1.0)[:, :, -2:].sum(axis=2)
+                    values[batch] = coefficient[-2] + increments @ coefficient
         return values
+
+    def value(self, y, at_end):
+        return float(self.values(y, [self.duration if at_end else 0.0], (self.zb if at_end else self.za)[None])[0])
+
+    def diode_readings(self, offsets, states):
+        return (self.configuration, states @ self.configuration.reading.T),
+
+    def state(self, tau, tables, memo=None):
+        """The state by steps z <- z + P[k-1] z (chunks of the base step) and z <- z + E[l] z (binary sub-steps).  memo: a
+        dict owned by the caller (one per query): two times share the state after the common prefix of their steps, kept
+        in a trie; the array returned is shared, read-only."""
+        d, width = tables(self)
+        steps = int(tau / d.h)
+        rest = tau - steps * d.h
+        if rest < 0:
+            steps -= 1
+            rest += d.h
+        P = d.powers(min(max(steps, 1), width))
+        z, after = ({} if memo is None else memo).setdefault((self, d), (self.za, {}))
+        chunks, last = divmod(max(steps, 0), width)
+        for k in [width] * chunks + [last] * (last > 0) + [-l for l in (dyadic_bits(rest / d.h, d.L) if rest > 0 else ())]:
+            if k not in after:
+                after[k] = z + (P[k - 1] if k > 0 else d.E[-k]) @ z, {}
+            z, after = after[k]
+        return z
+
+    # ---------------------------------------------------------------- extrema
+    def extrema(self, y, search):
+        """both ends and the stationary points: the roots of y' between the points of a mesh that resolves the time scales
+        of the flow"""
+        slope, curvature = y.slopes(self.configuration.alg)
+        duration = self.duration
+        if duration <= 0.0 or not np.any(curvature):
+            times, states = np.array([0.0, duration]), np.stack([self.za, self.zb])
+            return times, self.values(y, times, states)
+        mesh, grid = search.grid(self)
+        rates = grid @ slope
+        # A turning point of the derivative can separate two
+        # stationary points even when the end slopes agree.
+        second = grid @ curvature
+        minimum = (second[:-1] < 0.) & (second[1:] > 0.) & (rates[:-1] >= 0.) & (rates[1:] >= 0.)
+        maximum = (second[:-1] > 0.) & (second[1:] < 0.) & (rates[:-1] <= 0.) & (rates[1:] <= 0.)
+        split = []
+        for i in np.flatnonzero(minimum | maximum):
+            lo, hi = mesh[i:i + 2]
+            offset, z = self._turning_point(grid[i], hi - lo, curvature, second[i] < 0.0, search)
+            if lo < lo + offset < hi:
+                split.append((i + 1, lo + offset, slope @ z))
+        if split:
+            indices, new_times, new_rates = zip(*split)
+            mesh = np.insert(mesh, indices, new_times)
+            rates = np.insert(rates, indices, new_rates)
+        roots = list(mesh[1:-1][rates[1:-1] == 0.0])
+        for i in np.flatnonzero(((rates[:-1] < 0.0) & (rates[1:] > 0.0)) | ((rates[:-1] > 0.0) & (rates[1:] < 0.0))):
+            ends = {mesh[i]: rates[i], mesh[i + 1]: rates[i + 1]}
+            search.roots += 1
+            roots.append(brentq(lambda t: ends[t] if t in ends else slope @ search.state(self, t), mesh[i], mesh[i + 1],
+                                xtol=max(np.spacing(duration), np.finfo(float).tiny)))
+        times = np.array([0.0, *sorted(roots), duration])
+        return times, self.values(y, times, np.stack([self.za, *(search.state(self, t) for t in times[1:-1]), self.zb]))
+
+    def _turning_point(self, z, cap, curvature, negative, search):
+        """The turning point of an output's derivative in a cell [0, cap) (offsets from the cell's left mesh state z; C++
+        OrdinaryPiece::extrema): steps of the propagator tables (h 2^-l, l = 0 .. L: the base
+        step repeated, then each finer level once) are taken while the curvature row keeps the sign it has at z
+        (negative: below zero) and the step stays inside the cell -- the last grid point of level L before its sign
+        change, one table product per step.  (offset, state there)."""
+        d, _ = search.tables(self)
+        offset = 0.0
+        for level in range(d.L + 1):
+            step = math.ldexp(d.h, -level)
+            while offset + step < cap:
+                moved = z + d.E[level] @ z
+                search.states += 1
+                c = float(curvature @ moved)
+                if not (c < 0.0 if negative else c > 0.0):
+                    break
+                z, offset = moved, offset + step
+                if level:
+                    break                    # a finer level is taken at most once
+        return offset, z
+
+    def sampled_extremum(self, y, sign, lo, hi, search):
+        slope, _ = y.slopes(self.configuration.alg)
+        rising, falling = (sign * (slope @ search.state(self, t)) for t in (lo, hi))
+        if not (rising > 0 and falling < 0):
+            return None
+        search.roots += 1
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            if hi - lo <= 1e-15 * max(abs(self.ta + mid), 1e-300):
+                break
+            if sign * (slope @ search.state(self, mid)) > 0:
+                lo = mid
+            else:
+                hi = mid
+        mid = 0.5 * (lo + hi)
+        return mid, float(self.values(y, [mid], search.state(self, mid)[None])[0])
+
+    # ---------------------------------------------------------------- harmonics
+    def magnitude(self, y):
+        return self.duration * 0.5 * (np.abs(y.row(self.configuration.alg)) @ (np.abs(self.za) + np.abs(self.zb)))
+
+    def transform(self, y, fourier):
+        """by the resolvent, or by the E-form where its error bound asks for it (Result.fourier)"""
+        M, row, za, zb, tau, kw = self.configuration.alg.M, y.row(self.configuration.alg), self.za, self.zb, self.duration, fourier.kw
+        e_form = 0.1 * MACHINE_EPSILON * float(np.abs(M).sum(axis=0).max()) * tau * self.magnitude(y)
+        if fourier.method == 'eform':
+            return _fourier_eform(M, za, kw, tau) @ row, np.full(len(kw), e_form), len(kw)
+        shifted = M[None, :, :] - 1j * kw[:, None, None] * np.eye(len(M))[None, :, :]
+        rhs = np.exp(-1j * kw * tau)[:, None] * zb[None, :] - za[None, :]
+        X, W = _fourier_solve(shifted, rhs, row)
+        terms = X @ row
+        ok = np.all(np.isfinite(X), axis=1) & np.isfinite(terms)
+        bound = np.zeros(len(kw))
+        if fourier.method == 'auto':
+            ok &= np.all(np.isfinite(W), axis=1)
+            X, W = np.where(ok[:, None], X, 0.0), np.where(ok[:, None], W, 0.0)
+            noise = np.abs(rhs - np.einsum('kij,kj->ki', shifted, X)) + (len(M) + 2) * MACHINE_EPSILON * (
+                np.einsum('kij,kj->ki', np.abs(shifted), np.abs(X)) + np.abs(rhs) + (np.abs(za) + np.abs(zb))[None, :])
+            bound = np.einsum('ki,ki->k', np.abs(W), noise)
+            ok &= (bound <= fourier.limit) | (bound <= e_form)
+        if not ok.all():
+            terms[~ok], bound[~ok] = _fourier_eform(M, za, kw[~ok], tau) @ row, e_form
+        return terms, bound, int(np.sum(~ok))
+
+
+class PrecisePiece(OrdinaryPiece):
+    """One configuration on tables from the exact stamps: its integrals, and its outputs where they cancel, on the pair
+    trajectory from the pair start of the interval, in pair arithmetic (a current through a small resistance read from a
+    rounded state carries eps |v| / r).  flow: the precise.PreciseFlow shared by the pieces of the configuration, or a
+    callable that gives it (called at the first query that needs it).  end: the pair end of the precise flow; None for
+    binary64 stepping, whose later states are read on the trajectory.  extended: the state was carried as a pair."""
+    __slots__ = ('_source', 'start', 'end', 'extended', '_local', '_mean', '_gramian')
+
+    def __init__(self, configuration, ta, tb, za, zb, h, flow, duration, start, end, extended):
+        super().__init__(configuration, ta, tb, za, zb, h)
+        self._source, self._local, self.extended = flow, duration, extended
+        self.start = pair_state(za if start is None else start)
+        self.end = None if end is None else end.copy()
+        self._mean = self._gramian = None
+
+    @property
+    def duration(self):
+        return self._local
+
+    @property
+    def flow(self):
+        if not isinstance(self._source, PreciseFlow):
+            self._source = self._source()
+        return self._source
+
+    # ---------------------------------------------------------------- integrals
+    def _pair_mean(self):
+        """the pair mean of the state over the piece"""
+        if self._mean is None:
+            self._mean = pair_mean(self.flow.rows[0], (self.start[0], self.start[1]), self.duration)
+        return self._mean
+
+    def _pair_linear(self, rows):
+        """Integrals of pair rows (2, m, N): each row at the pair mean times the duration, in pair arithmetic (C++
+        PrecisePiece::integral)"""
+        return self._at_mean(rows, self._pair_mean(), self.duration)
+
+    @staticmethod
+    def _at_mean(rows, mean, duration):
+        return pair_times(pair_row_dots(rows, (mean[0][None, :], mean[1][None, :])), duration)[0]
+
+    def _pair_products(self, a, b):
+        """Integrals of (a z)(b z) for pair rows (2, m, N): a^T W b times the duration, W the pair mean of
+        z z^T (precise.pair_gramian, kept); a row that reads only states the configuration keeps constant (zero rows of
+        the generator) multiplies the other row's first moment (its value at the pair start times that integral), in
+        pair arithmetic (C++ PrecisePiece::pair_product, the same operations)."""
+        duration, start = self.duration, self.start
+        if self._gramian is None:
+            self._gramian = pair_gramian(self.flow.rows[0], (start[0], start[1]), duration)
+        projected = pair_matmul(self._gramian, (b[0].T, b[1].T))
+        products = pair_times(pair_row_dots(a, (projected[0].T, projected[1].T)), duration)[0]
+        const_a, const_b = (~np.any((rows[0][:, self.flow.active] != 0) | (rows[1][:, self.flow.active] != 0), axis=1)
+                            for rows in (a, b))
+        if np.any(const_a | const_b):
+            mean = self._pair_mean()
+            for constant, moving, selected in ((a, b, const_a), (b, a, const_b & ~const_a)):
+                if selected.any():
+                    values = pair_row_dots(constant[:, selected], (start[0][None], start[1][None]))
+                    linear = pair_row_dots(moving[:, selected], (mean[0][None], mean[1][None]))
+                    products[selected] = pair_times(pair_mul(values, linear), duration)[0]
+        return products
+
+    def integrals(self, extras):
+        return self._pair_linear(self.flow.rows[1])
+
+    def products(self, rv, ri, extras):
+        Y = self.flow.rows[1]
+        return self._pair_products(Y, Y), self._pair_products(Y[:, rv], Y[:, ri])
+
+    def linear(self, y):
+        return self._pair_linear(y.pair_row(self.flow)[:, None])[0]
+
+    def product(self, ya, yb=None):
+        return self._pair_products(*(y.pair_row(self.flow)[:, None] for y in (ya, ya if yb is None else yb)))[0]
+
+    def partial(self, y, offsets):
+        row, start = y.pair_row(self.flow)[:, None], (self.start[0], self.start[1])
+        return np.array([self._at_mean(row, pair_mean(self.flow.rows[0], start, dt), dt)[0] for dt in offsets])
+
+    def parts(self, rv, ri, extras):
+        v, i = self.flow.rows[1][:, [rv]], self.flow.rows[1][:, [ri]]
+        return (self.configuration, self.duration, self._pair_linear(i)[0], self._pair_products(i, i)[0],
+                self._pair_products(v, i)[0]),
+
+    def conduction(self, diodes=slice(None)):
+        return (self.configuration, self._pair_linear(self.flow.Ydi[:, diodes])),
+
+    # ---------------------------------------------------------------- values
+    def _pair_values(self, rows, offsets):
+        """pair rows (2, m, N) read on the pair trajectory before rounding: (len, m)"""
+        if not len(offsets):
+            return np.empty((0, rows.shape[1]))
+        return (PairRows(rows[0], rows[1]) @ _PairSampler(self).states(offsets))[0].T
+
+    def values(self, y, offsets, states):
+        """from the recorded binary64 states where the output does not cancel there, on the pair trajectory where it does.
+        The row is the one from the exact stamps (rounded once): the binary64 output rows of a stiff configuration carry
+        the condition of its solve"""
+        if not y.extras['refine_samples']:
+            return states @ y.row(self.configuration.alg)
+        row = y.pair_row(self.flow)
+        values = states @ row[0]
+        cancel = _cancels(states, row[0], values)
+        if cancel.any():
+            values[cancel] = self._pair_values(row[:, None, :], np.asarray(offsets, dtype=float)[cancel])[:, 0]
+        return values
+
+    def value(self, y, at_end):
+        """on the pair trajectory (the binary64 state carries the rounding of the stepping)"""
+        if not y.extras['refine_samples']:
+            return super().value(y, at_end)
+        return float(self._pair_values(y.pair_row(self.flow)[:, None, :], (self.duration if at_end else 0.,))[0, 0])
+
+    def diode_readings(self, offsets, states):
+        """The states of the precise flow on the pair trajectory; those of binary64 stepping (also on tables from the exact
+        stamps) as they are: the criterion of the configuration holds its current readout within the event tolerance
+        (config.ConfigurationCache.arithmetic)"""
+        if not self.extended:
+            return super().diode_readings(offsets, states)
+        rows = np.where(self.configuration.conducting[None, :, None], self.flow.Ydi, self.flow.Ydv)
+        return (self.configuration, self._pair_values(rows, offsets)),
+
+    # ---------------------------------------------------------------- extrema
+    def extrema(self, y, search):
+        """On the pair trajectory where the output cancels at an end of the piece: the points of the mesh, and the
+        stationary points between them bisected in local time to adjacent offsets."""
+        ends = np.array([self.za, self.zb])
+        row = y.pair_row(self.flow)
+        if not (y.extras['refine_samples'] and _cancels(ends, row[0], ends @ row[0]).any()):
+            return super().extrema(y, search)
+        observe, curved = self._observer(row)
+        duration = self.duration
+        mesh = search.mesh(self) if curved and duration > 0 else np.array([0.0, duration])
+        values, slopes = observe(mesh)
+        times, found = list(mesh), values.tolist()
+        if curved and duration > 0:
+            for i in np.flatnonzero((slopes[:-1] < 0) & (slopes[1:] > 0) | (slopes[:-1] > 0) & (slopes[1:] < 0)):
+                # The first extremum can be many orders of magnitude earlier
+                # than the closing time. Resolve its local bracket to adjacent floats.
+                offset, value = _bisect_extremum(observe, mesh[i], mesh[i + 1], slopes[i])
+                times.append(offset)
+                found.append(value)
+        return np.array(times), np.array(found)
+
+    def _observer(self, row):
+        """The values and time derivatives of a pair row on the pair trajectory at offsets, read through one sampler (its
+        states kept between calls), and whether the second derivative is not zero throughout"""
+        n = self.flow.state_count
+        M = self.flow.rows[0]
+        slope, second = np.zeros_like(row), np.zeros_like(row)
+        for before, after in ((row, slope), (slope, second)):
+            after[0], after[1] = pair_matmul(before[:, None, :n], (M[0][:n], M[1][:n]))
+        reader = PairRows(np.array([row[0], slope[0]]), np.array([row[1], slope[1]]))
+        sampler = _PairSampler(self)
+        return (lambda offsets: (reader @ sampler.states(offsets))[0]), bool(np.any(second != 0))
 
 
 class _PairSampler:
     """Pair states of a piece of a configuration on tables from the exact stamps at local times, from its pair start
-    (C++ FactoredPiece::PreciseSampler, the same operations): whole steps by the power tables of the base step, the
+    (C++ PrecisePiece::Sampler, the same operations): whole steps by the power tables of the base step, the
     fraction by table steps down to the Taylor level and one point of the Taylor series of its tile below it.  The
     states after the leading bits of every time read and the Taylor terms of every tile read are kept, and the times of
     one call are read together: the states missing for them are stepped level by level in the order of the levels (a
     state's leading levels come first), one pair product per level for all of them; the missing tiles are expanded
     together; the points of the tiles are summed together (each state is the one a single read gives, bit for bit)."""
 
-    def __init__(self, piece, algebraic):
-        self.piece, self.algebraic = piece, algebraic
-        self.flow = flow = piece.exact_flow()
+    def __init__(self, piece):
+        self.piece = piece
+        self.flow = flow = piece.flow
         flow.ensure_tables(piece.h)
         self.trajectory = None
         self.nodes = {}                 # leading levels -> pair state (2, N)
@@ -390,8 +712,7 @@ class _PairSampler:
 
     def states(self, durations):
         piece, flow = self.piece, self.flow
-        full = piece._duration()
-        end = getattr(piece, '_precise_end', None)
+        full, end, free = piece.duration, piece.end, piece.configuration.alg.cons_x is None
         out = np.empty((2, flow.size, len(durations)))
         leaves = []
         for i, dt in enumerate(durations):
@@ -399,11 +720,11 @@ class _PairSampler:
             if dt == full and end is not None:
                 out[:, :, i] = end
                 continue
-            if dt <= 0 and self.algebraic.cons_x is None:
-                out[:, :, i] = piece._precise_start
+            if dt <= 0 and free:
+                out[:, :, i] = piece.start
                 continue
             if self.trajectory is None:
-                self.trajectory = flow.trajectory(piece._precise_start)
+                self.trajectory = flow.trajectory(piece.start)
                 self.nodes[()] = self.trajectory.opening
             if dt <= 0:
                 out[:, :, i] = self.trajectory.opening
@@ -446,7 +767,6 @@ class _PairSampler:
 def _combine_points(terms, tiles, fractions):
     """The points sum_k T_k u^k of the Taylor terms (K + 1, 2, N, J) of tiles, one per (tile, u): (2, N, len), each
     the running sums of precise._Trajectory.combine (the terms' entries of a component times the pair powers of u)."""
-    from .precise import _product_error, _running_sums
     T = terms[:, :, :, tiles].transpose(3, 1, 2, 0)                     # (L, 2, N, K + 1)
     # the pair powers of every fraction (precise.pair_powers of each: the same operations, elementwise)
     u = np.asarray(fractions, dtype=float)
@@ -464,120 +784,6 @@ def _combine_points(terms, tiles, fractions):
     sums = _running_sums(p.reshape(L * N, K), _product_error(hi, ph, p).reshape(L * N, K),
                          (hi * pl + lo * ph).reshape(L * N, K), ((hi == 0.0) & (lo == 0.0)).reshape(L * N, K))
     return sums.reshape(2, L, N).transpose(0, 2, 1)
-
-
-def branch_products(piece, Y, rv, ri):
-    """All squares and voltage-current products for one recorded interval."""
-    if isinstance(piece, _FactoredPiece) and getattr(piece, '_precise_flow', None) is None:
-        return piece._products(((Y, None), (Y[rv], Y[ri])))
-    return piece.quad_rows(Y), piece.quad_rows(Y[rv], Y[ri])
-
-
-def quadratic_form(piece, ra, rb=None):
-    """piece.quad(ra, rb) for single rows"""
-    return piece.quad(ra, rb)
-
-
-# Output extras in force for the current Result query (set by result.py around each query; options.py).
-EXTRAS = {'refine_moments': True, 'refine_samples': True}
-
-
-def recorded_span(rec):
-    """Capture the named endpoint, sample and integral containers of a completed recorder."""
-    return ((rec.t0, rec.t_end), (rec.z0, rec.z1), (rec.key0, rec.key1), rec.gv0,
-            rec.pieces, rec.samples, rec.events)
-
-
-class RecordedCircuit:
-    """Compiled output layout and configuration generation retained by an observation."""
-    __slots__ = ('net', 'period', 'elements', 'configurations', 'rebuild', 'observations', 'event_ports')
-
-    def __init__(self, net, period, elements, configurations, rebuild, observations, event_ports):
-        self.net = net
-        self.period = period
-        self.elements = elements
-        self.configurations = configurations
-        self.rebuild = rebuild
-        self.observations = observations
-        self.event_ports = event_ports
-
-
-class RecorderInputs:
-    """Operations and policies used only while collecting an interval and its events."""
-    __slots__ = ('circuit', 'lookup', 'event_name', 'audit_settings', 'options')
-
-    def __init__(self, circuit, lookup, event_name, audit_settings, options):
-        self.circuit = circuit
-        self.lookup = lookup
-        self.event_name = event_name
-        self.audit_settings = audit_settings
-        self.options = options
-
-
-class _MixScalar(object):
-    """one entry of a _MixRow (every configuration's value)"""
-    __slots__ = ('v',)
-
-    def __init__(self, v):
-        self.v = list(v)
-
-    def __add__(self, x):
-        return _MixScalar([v_ + x for v_ in self.v])
-
-    __radd__ = __add__
-
-
-class _MixRow(object):
-    """an output row over the state of a sliding piece: the rows of its configurations (y = sum_b w_b r_b z);
-    supports the row[ic] += c0 of the Result's expressions"""
-    __slots__ = ('R',)
-
-    def __init__(self, R):
-        self.R = [np.array(r_, float) for r_ in R]
-
-    def __getitem__(self, i):
-        if isinstance(i, (int, np.integer)):
-            return _MixScalar([r_[i] for r_ in self.R])
-        return _MixRow([r_[i] for r_ in self.R])
-
-    def __setitem__(self, i, v):
-        if isinstance(v, _MixScalar):
-            for r_, v_ in zip(self.R, v.v):
-                r_[i] = v_
-        else:
-            for r_ in self.R:
-                r_[i] = v
-
-
-class _MixMatrix(object):
-    """the output matrix of a sliding piece: c @ Y gives the rows of every configuration, Y[rows] selects rows of
-    all"""
-    __slots__ = ('Ys',)
-    __array_ufunc__ = None          # numpy defers c @ Y to __rmatmul__
-
-    def __init__(self, Ys):
-        self.Ys = [np.asarray(Y_, float) for Y_ in Ys]
-
-    def __rmatmul__(self, c):
-        return _MixRow([c @ Y_ for Y_ in self.Ys])
-
-    def __getitem__(self, i):
-        return _MixMatrix([Y_[i] for Y_ in self.Ys])
-
-    @property
-    def shape(self):
-        return self.Ys[0].shape
-
-
-class _SlidingAlg(object):
-    """the configuration entry of a sliding piece in the Result (outputs of every configuration of the segment, bit i
-    of the index: surface i on its second side)"""
-    __slots__ = ('Y', 'aids', 'M')
-
-    def __init__(self, Ys, aids, M):
-        self.Y = _MixMatrix(Ys)
-        self.aids = aids
-        self.M = M
 
 
 SLIDING_QUAD_POINTS = 8       # Gauss-Legendre points per panel of a sliding piece (SlidingMode.panels)
@@ -628,151 +834,181 @@ def _peak_brackets(ts, g, f):
     return out
 
 
-class _SlidingPiece(object):
-    """a Filippov sliding segment [ta, tb] on k surfaces (pwlsim.sliding): states from the segment's flow (exact
-    matrix exponential in the affine case, dense output of the numerical integration otherwise: numeric = True);
-    outputs are the averages over the chattering configurations y = sum_b w_b y_b (w_b the shares of the 2^k
-    configurations, (1 - lam, lam) for one surface), mean squares and products the averages of the squares /
-    products, sum_b w_b y_b^2; integrals by composite Gauss-Legendre quadrature (SLIDING_QUAD_POINTS nodes on each of
-    the segment's panels); extrema at the ends and at the stationary points of the averaged output along the
-    flow (bracketed on the nodes, located by golden section to SLIDING_EXTREMUM_RTOL of the piece)"""
+def smooth_extrema(f, ts, vs, tol):
+    """(t_min, t_max), (f_min, f_max) of a smooth f with the values vs at the times ts, both ends among them: the largest and
+    smallest of these and of the stationary points they bracket (golden section to tol)"""
+    out = []
+    for sgn in (-1.0, 1.0):
+        i = int(np.argmax(sgn * vs))
+        best = float(ts[i]), float(vs[i])
+        for low, high in _peak_brackets(ts, sgn * vs, lambda s: sgn * f(s)):
+            t, v = _golden(lambda s: sgn * f(s), low, high, tol)
+            if v > sgn * best[1]:
+                best = t, sgn * v
+        out.append(best)
+    return tuple(zip(*out))
+
+
+class SlidingPiece(RecordedPiece):
+    """a Filippov sliding segment on k surfaces (mode: pwlsim.sliding.SlidingMode): states from the segment's flow (exact
+    matrix exponential in the affine case, dense output of the numerical integration otherwise); configurations: the 2^k,
+    bit i of the index: surface i on its second side.  Outputs are the averages over the chattering configurations
+    y = sum_b w_b y_b (w_b the shares of the configurations, (1 - lam, lam) for one surface), mean squares and products
+    the averages of the squares / products, sum_b w_b y_b^2; integrals by composite Gauss-Legendre quadrature
+    (SLIDING_QUAD_POINTS nodes on each of the segment's panels); extrema at the ends and at the stationary points of
+    the averaged output along the flow (bracketed on the nodes, located by golden section to SLIDING_EXTREMUM_RTOL of
+    the piece)"""
     sliding = True
 
-    def __init__(self, aid, mode, ta, tb, za, zb, flow):
-        self.aid = aid
-        self.mode = mode
-        self.numeric = not mode.affine
+    def __init__(self, configurations, mode, ta, tb, za, zb, flow):
+        self.configurations, self.mode, self.flow = tuple(configurations), mode, flow
         self.ta, self.tb = float(ta), float(tb)
         self.za, self.zb = np.asarray(za, float), np.asarray(zb, float)
-        self.flow = flow
-        self.edges = mode.panels(self.tb - self.ta, self.za, flow)
-        self.tq, self.wq, self.Zq = self._on_panels(self.edges)
-        self.lq = mode.shares(self.Zq)
-        self.Wq = mix_weights(self.lq)
+        self.aid = ('sliding',) + tuple(c.aid for c in self.configurations)
 
-    def _duration(self):
-        return self.tb - self.ta
+    # ---------------------------------------------------------------- quadrature
+    @cached_property
+    def edges(self):
+        return self.mode.panels(self.duration, self.za, self.flow)
 
-    def _rows(self, r):
-        if isinstance(r, _MixRow):
-            return r.R
-        if isinstance(r, _MixMatrix):
-            return r.Ys
-        return [r] * (1 << self.mode.k)
-
-    def _mix(self, W, Z, R):
-        """sum_b W[:, b] (Z @ R_b^T) (rows R_b: vectors or matrices)"""
-        out = 0.0
-        for b, r_ in enumerate(R):
-            y = Z @ np.asarray(r_).T
-            out = out + W[:, b].reshape((-1,) + (1,) * (y.ndim - 1)) * y
-        return out
-
-    def lin(self, r):
-        y = self._mix(self.Wq, self.Zq, self._rows(r))
-        return (self.wq.reshape((-1,) + (1,) * (np.ndim(y) - 1)) * y).sum(axis=0)
-
-    def quad_rows(self, Ya, Yb=None):
-        RA = self._rows(Ya)
-        RB = RA if Yb is None else self._rows(Yb)
-        out = 0.0
-        for b, (ra, rb) in enumerate(zip(RA, RB)):
-            p = (self.Zq @ np.atleast_2d(ra).T) * (self.Zq @ np.atleast_2d(rb).T)
-            out = out + self.Wq[:, b][:, None] * p
-        return (self.wq[:, None] * out).sum(axis=0)
-
-    def quad(self, ra, rb=None):
-        return float(self.quad_rows(ra, rb)[0])
-
-    def output_values(self, r, durations, states):
-        S = np.atleast_2d(states)
-        W = mix_weights(self.mode.shares(S))
-        return self._mix(W, S, self._rows(r))
-
-    def state(self, tau):
-        return np.asarray(self.flow(tau), float)
+    @cached_property
+    def nodes(self):
+        return self._on_panels(self.edges)
 
     def _on_panels(self, edges):
-        """Gauss-Legendre nodes (offsets in the segment), weights and states on the panels between the edges"""
+        """The Gauss-Legendre nodes of the panels between the edges: (offsets in the segment, weights, states, shares of the
+        surfaces, time in every configuration at each node)"""
         x, w = np.polynomial.legendre.leggauss(SLIDING_QUAD_POINTS)
-        h = np.diff(edges)
-        if not len(h):
-            return np.zeros(0), np.zeros(0), np.zeros((0, len(self.za)))
+        h = np.diff(edges)[:, None]
         points = 0.5 * (x + 1.0)
-        return ((edges[:-1, None] + h[:, None] * points).ravel(), (0.5 * h[:, None] * w).ravel(),
-                self.mode.states(edges, points, self.za, self.flow))
+        weights = (0.5 * h * w).ravel()
+        states = self.mode.states(edges, points, self.za, self.flow) if len(h) else np.zeros((0, len(self.za)))
+        shares = self.mode.shares(states)
+        return (edges[:-1, None] + h * points).ravel(), weights, states, shares, weights[:, None] * mix_weights(shares)
 
-    def partial_integral(self, r, duration):
-        """int_0^duration of the averaged output of row r"""
-        if duration <= 0.0:
-            return 0.0
-        before = self.edges[self.edges < duration]
-        _, wq, Z = self._on_panels(np.append(before, float(duration)))
-        W = mix_weights(self.mode.shares(Z))
-        return float(wq @ self._mix(W, Z, self._rows(r)))
+    def _averaged(self, y, states, weights):
+        return sum(weights[:, b] * (states @ y.row(c.alg)) for b, c in enumerate(self.configurations))
 
-    def fourier_terms(self, r, kw):
-        """int_0^tau y e^{-j kw s} ds of the averaged output (rows of r) for every kw"""
+    def _integrated(self, rows, nodes=None):
+        """int of sum_b w_b (rows(alg_b) z) dt, rows(alg) a matrix over z"""
+        _, _, states, _, time = self.nodes if nodes is None else nodes
+        return sum(time[:, b] @ (states @ rows(c.alg).T) for b, c in enumerate(self.configurations))
+
+    def _integrated_products(self, first, second):
+        _, _, states, _, time = self.nodes
+        return sum(time[:, b] @ ((states @ first(c.alg).T) * (states @ second(c.alg).T))
+                   for b, c in enumerate(self.configurations))
+
+    # ---------------------------------------------------------------- integrals
+    def integrals(self, extras):
+        return self._integrated(lambda alg: alg.Y)
+
+    def products(self, rv, ri, extras):
+        return (self._integrated_products(lambda alg: alg.Y, lambda alg: alg.Y),
+                self._integrated_products(lambda alg: alg.Y[rv], lambda alg: alg.Y[ri]))
+
+    def linear(self, y):
+        return self._integrated(y.row)
+
+    def product(self, ya, yb=None):
+        return self._integrated_products(ya.row, (ya if yb is None else yb).row)
+
+    def partial(self, y, offsets):
+        return np.array([self._integrated(y.row, self._on_panels(np.append(self.edges[self.edges < dt], dt)))
+                         if dt > 0.0 else 0.0 for dt in offsets])
+
+    def parts(self, rv, ri, extras):
+        _, _, states, _, time = self.nodes
+        out = []
+        for b, c in enumerate(self.configurations):
+            v, i = states @ c.alg.Y[rv], states @ c.alg.Y[ri]
+            out.append((c, time[:, b].sum(), time[:, b] @ i, time[:, b] @ (i * i), time[:, b] @ (v * i)))
+        return out
+
+    def conduction(self, diodes=slice(None)):
+        _, _, states, _, time = self.nodes
+        return [(c, time[:, b] @ (states @ c.alg.Ydi[diodes].T)) for b, c in enumerate(self.configurations)]
+
+    # ---------------------------------------------------------------- values
+    def values(self, y, offsets, states):
+        return self._averaged(y, states, mix_weights(self.mode.shares(states)))
+
+    def value(self, y, at_end):
+        return float(self.values(y, None, (self.zb if at_end else self.za)[None])[0])
+
+    def diode_readings(self, offsets, states):
+        return [(c, states @ c.reading.T) for c in self.configurations]
+
+    def state(self, tau, tables=None, memo=None):
+        return np.asarray(self.flow(tau), float)
+
+    # ---------------------------------------------------------------- extrema
+    def extrema(self, y, search=None):
+        offsets, _, states, shares, _ = self.nodes
+        values = self._averaged(y, states, mix_weights(shares))
+        return self._extremes(lambda s: float(self.values(y, None, self.state(s)[None])[0]), values)
+
+    def _extremes(self, f, at_nodes):
+        tau = self.duration
+        ts = np.concatenate([[0.0], self.nodes[0], [tau]])
+        return smooth_extrema(f, ts, np.concatenate([[f(0.0)], at_nodes, [f(tau)]]), SLIDING_EXTREMUM_RTOL * max(tau, 1e-300))
+
+    def lam_range(self):
+        """(lam_min, lam_max) per surface over the whole segment, both ends included"""
+        ranges = [self._extremes(lambda s: float(self.mode.lam(self.state(s))[i]), self.nodes[3][:, i])[1]
+                  for i in range(self.mode.k)]
+        return [low for low, _ in ranges], [high for _, high in ranges]
+
+    def sampled_extremum(self, y, sign, lo, hi, search):
+        return None                     # (its sampled values alone)
+
+    # ---------------------------------------------------------------- harmonics
+    def magnitude(self, y):
+        _, weights, states, shares, _ = self.nodes
+        return float(weights @ np.abs(self._averaged(y, states, mix_weights(shares))))
+
+    def transform(self, y, fourier):
+        """the Legendre interpolant of the averaged output on each panel integrated against the exact exponential: on
+        [-1, 1] the integral of P_l exp(-iax) is 2 (-i)^l j_l(a)"""
         from scipy.special import spherical_jn
-        # Integrate the Legendre interpolant of the output on each panel against
-        # the exact exponential. On [-1,1] the integral of P_l exp(-iax) is 2 (-i)^l j_l(a).
-        n = SLIDING_QUAD_POINTS
+        kw, n = fourier.kw, SLIDING_QUAD_POINTS
         x, w = np.polynomial.legendre.leggauss(n)
-        y = self._mix(self.Wq, self.Zq, self._rows(r)).reshape(-1, n)
+        _, _, states, shares, _ = self.nodes
+        values = self._averaged(y, states, mix_weights(shares)).reshape(-1, n)
         order = np.arange(n)
-        coeff = ((y * w) @ np.polynomial.legendre.legvander(x, n - 1)) * (order + .5)
+        coeff = ((values * w) @ np.polynomial.legendre.legvander(x, n - 1)) * (order + .5)
         width, centres = np.diff(self.edges), .5 * (self.edges[:-1] + self.edges[1:])
-        kw, out = np.asarray(kw), 0.0
+        out = 0.0
         for h in np.unique(width):
             same = width == h
             moments = spherical_jn(order, kw[:, None] * (h / 2)) * (-1j)**order
             out = out + h * np.sum((np.exp(-1j*np.outer(kw, centres[same])) @ coeff[same]) * moments, axis=1)
-        return out
+        return out, 0.0, 0
 
-    def share(self, which):
-        """int w_which dt over the segment (the time share of configuration 'which')"""
-        return float(self.wq @ self.Wq[:, which])
 
-    def _extremes(self, f, rtol=SLIDING_EXTREMUM_RTOL, at_nodes=None):
-        """(t_min, f_min, t_max, f_max) of a scalar function of the offset over [0, tau]: the ends, the quadrature
-        nodes, and the stationary points bracketed by them (golden section); at_nodes: f at the quadrature nodes when
-        the caller has them"""
-        tau = self.tb - self.ta
-        ts = np.concatenate([[0.0], self.tq, [tau]])
-        if at_nodes is None:
-            vs = np.array([f(t_) for t_ in ts])
-        else:
-            vs = np.concatenate([[f(0.0)], np.asarray(at_nodes, float), [f(tau)]])
-        out = []
-        for sgn in (-1.0, 1.0):
-            g = sgn * vs
-            i = int(np.argmax(g))
-            t_best, v_best = float(ts[i]), float(vs[i])
-            for low, high in _peak_brackets(ts, g, lambda s: sgn * f(s)):
-                t_, v_ = _golden(lambda s: sgn * f(s), low, high, rtol * max(tau, 1e-300))
-                if v_ > sgn * v_best:
-                    t_best, v_best = t_, sgn * v_
-            out.append((t_best, v_best))
-        return out[0][0], out[0][1], out[1][0], out[1][1]
+class RecordedCircuit:
+    """The compiled circuit of a record: its output layout, and rebuild(configuration), its propagator tables."""
+    __slots__ = ('net', 'period', 'elements', 'rebuild', 'observations', 'event_ports')
 
-    def extrema(self, r):
-        """(t_min, y_min, t_max, y_max) of the averaged output of row r (offsets in the segment)"""
-        R = self._rows(r)
+    def __init__(self, net, period, elements, rebuild, observations, event_ports):
+        self.net = net
+        self.period = period
+        self.elements = elements
+        self.rebuild = rebuild
+        self.observations = observations
+        self.event_ports = event_ports
 
-        def f(s):
-            z = np.atleast_2d(self.flow(s))
-            return float(self._mix(np.atleast_2d(self.mode.weights(z[0])), z, R)[0])
-        return self._extremes(f)
 
-    def lam_range(self):
-        """(lam_min, lam_max) per surface over the whole segment, both ends included"""
-        lo, hi = [], []
-        for i in range(self.mode.k):
-            tmin, vmin, tmax, vmax = self._extremes(lambda s: float(self.mode.lam(self.flow(s))[i]),
-                                                    at_nodes=self.lq[:, i])
-            lo.append(vmin)
-            hi.append(vmax)
-        return lo, hi
+class RecorderInputs:
+    """Operations and policies used only while collecting an interval and its events."""
+    __slots__ = ('circuit', 'lookup', 'event_name', 'audit_settings', 'options')
+
+    def __init__(self, circuit, lookup, event_name, audit_settings, options):
+        self.circuit = circuit
+        self.lookup = lookup
+        self.event_name = event_name
+        self.audit_settings = audit_settings
+        self.options = options
 
 
 class RecordingSession:
@@ -804,8 +1040,7 @@ class _Rec(object):
         self.samples = []
         self.events = []
         self.irr = {}
-        self.storage_rows = {}
-        self.balanced = {}
+        self.configurations = {}        # index -> PieceConfiguration
 
     def begin(self, context, t0, t1, z, key, gv):
         self.pieces.circuit = context.circuit
@@ -827,6 +1062,11 @@ class _Rec(object):
                 if current < 0.0:
                     self.irr.setdefault(di, [t0, 0.0, 0.0])
 
+    def configuration(self, context, a):
+        if a.id not in self.configurations:
+            self.configurations[a.id] = PieceConfiguration(a.id, a, context.circuit.observations)
+        return self.configurations[a.id]
+
     def end(self, context, t, z, key):
         self.pieces.seal(*context.audit_settings())
         self.t_end = t
@@ -840,12 +1080,11 @@ class _Rec(object):
         coarser grid -- one piece, its moments and state queries those of the base propagator from its start (C++
         Recorder::on_piece)"""
         base = d if base is None else base
-        aid, _, _, current_rows = a.recording_rows()
         h, levels, level_count = d.dyadic_steps()
         precise = d.physical
         last = self.pieces[-1] if self.pieces else None
-        extend = (continued and precise is None and isinstance(last, _FactoredPiece)
-                  and getattr(last, '_precise_flow', None) is None and last.aid == aid and last.tb == t_a)
+        extend = (continued and precise is None and type(last) is OrdinaryPiece and last.configuration.alg is a
+                  and last.tb == t_a)
         if extend:
             p = last
             p.extend(t_b, z_b)
@@ -854,56 +1093,32 @@ class _Rec(object):
                 # Freeze the reconstruction inputs of this configuration: state queries rebuild their basis with
                 # the base chunk width, whatever the cache did to the live tables (R option).
                 inputs = vars(self.pieces).setdefault('peak_inputs', {})
-                if aid not in inputs:
+                if a.id not in inputs:
                     base_h, base_levels, base_count = base.dyadic_steps()
-                    inputs[aid] = (a.M.copy(), base_h, base_count, context.options.chunk, a.manifold())
+                    inputs[a.id] = (a.M.copy(), base_h, base_count, context.options.chunk, a.manifold())
                     if base.physical is not None:
-                        inputs[aid] += (base_levels,)   # tables from the exact stamps, not from a.M
+                        inputs[a.id] += (base_levels,)   # tables from the exact stamps, not from a.M
                     if context.options.canonical_peaks == 'per-query':
                         vars(self.pieces)['peak_basis'] = 'per-query'   # a fresh basis per query
-            if aid not in self.storage_rows:
-                layout = context.circuit.observations
-                rows = {}
-                if a.cons_x is None:
-                    for index, element in enumerate(layout.state_elements):
-                        if element.kind == 'C':
-                            output = '.i'
-                        elif element.kind == 'L' and element.name not in layout.coupled_inductors:
-                            output = '.v'
-                        else:
-                            continue
-                        rows[index] = (a.Y[layout.outputs[element.name + output]].copy(),
-                                       float(layout.energy_weights[index]))
-                self.storage_rows[aid] = rows
-            if aid not in self.balanced:
-                self.balanced[aid] = balanced_flow(a.M)
-            p = _FactoredPiece(aid, a.M, t_a, t_b, z_a, z_b, base.h, self.storage_rows[aid], self.balanced[aid])
-            if precise is not None:
-                # moments, samples and audit of the piece from the generator of the exact stamps, from the pair start
-                # of the precise flow or the binary64 start of binary64 stepping (whose later states, the end included,
-                # are then read on the pair trajectory from it where an output cancels: a current through a small
-                # resistance read from a rounded state would carry eps |v| / r)
-                p.bind_precise(precise)
-                p._precise_extended = d.precise is not None
-                p._precise_start = pair_state(precise_start if precise_start is not None else z_a)
-                if precise_end is not None:
-                    p._precise_end = precise_end.copy()
+            interval = self.configuration(context, a), t_a, t_b, z_a, z_b, base.h
+            if precise is None:
+                p = OrdinaryPiece(*interval)
+            else:
                 # the local duration h ksteps + sum h 2^-l correctly rounded (C++ Recorder::on_piece, the same terms)
-                p._local_duration = math.fsum([*exact_product(h, ksteps), *(math.ldexp(h, -l) for l in path)])
+                p = PrecisePiece(*interval, precise, math.fsum([*exact_product(h, ksteps), *(math.ldexp(h, -l) for l in path)]),
+                                 precise_start, precise_end, d.precise is not None)
             self.pieces.append(p)
         # reverse-recovery charge: the piece's integral replaces the one of its earlier parts
-        for j in list(self.irr.keys()):
-            row = (PairArray(precise.rows[1][0][context.circuit.net.d_irow[j]], precise.rows[1][1][context.circuit.net.d_irow[j]])
-                   if precise is not None else current_rows[j])
-            share = p.lin(row)
-            self.irr[j][1] += share - (self.irr[j][2] if extend else 0.0)
-            self.irr[j][2] = share
+        for j, recovery in self.irr.items():
+            (_, (share,)), = p.conduction([j])
+            recovery[1] += share - (recovery[2] if extend else 0.0)
+            recovery[2] = share
         # ---- samples in [t_a, t_b)
         ts = self.ts
         i0 = self.ip
         # A positive local interval can be shorter than an ulp of the clock.
         # Its opening sample still belongs to this interval.
-        same_tick = t_a == t_b and precise is not None and p._duration() > 0
+        same_tick = t_a == t_b and precise is not None and p.duration > 0
         i1 = int(np.searchsorted(ts, t_b, side='right' if same_tick else 'left'))
         if i1 > i0:
             tt = ts[i0:i1]
@@ -921,12 +1136,12 @@ class _Rec(object):
                     Zs[msk] += Zs[msk] @ levels[l].T
                 if not fr.any():
                     break
-            self.samples.append((aid, tt, Zs, len(self.pieces) - 1))
+            self.samples.append((a.id, tt, Zs, len(self.pieces) - 1))
             self.ip = i1
 
     def sliding(self, context, mode, configs, t_a, t_b, z_a, z_b, flow, surfaces=()):
         """a Filippov sliding segment on the configurations configs (2^k, bit i of the index: surface i on its second
-        side): a _SlidingPiece, its Result entry (outputs of every configuration), the samples inside it, and an event
+        side): a SlidingPiece, the samples inside it, and an event
         entry 'sliding' with the surfaces (their trigger pairs) and the range of every lam over the whole segment"""
         # the segment starts at the first crossing of the alternation: the pieces and samples recorded after it and the
         # firings of its surfaces (the chattering reversals within the event resolution) are replaced by the segment;
@@ -941,17 +1156,12 @@ class _Rec(object):
             e['kind'] == 'sliding' or (e['kind'] == 'state' and e['triggered'] and e['triggered'][0][1] in names))]
         self.events = [e for e in self.events if e['t'] < t_a] + [e for e in kept if e['t'] == t_a]
         self.ip = int(np.searchsorted(self.ts, t_a, side='left'))
-        algs = vars(self.pieces).setdefault('sliding_algs', {})
-        aids = tuple(a_.recording_rows()[0] for a_ in configs)
-        aid = ('sliding',) + aids
-        if aid not in algs:
-            algs[aid] = _SlidingAlg([a_.Y for a_ in configs], aids, mode.MS if mode.affine else None)
-        p = _SlidingPiece(aid, mode, t_a, t_b, z_a, z_b, flow)
+        p = SlidingPiece([self.configuration(context, a) for a in configs], mode, t_a, t_b, z_a, z_b, flow)
         self.pieces.append(p)
         lo, hi = p.lam_range()
         self.events.append(dict(t=t_a, kind='sliding', piece=len(self.pieces) - 1, changes=[], triggered=[],
                                 t_end=t_b, surfaces=[tuple(s_) for s_ in surfaces], lam_min=lo, lam_max=hi,
-                                numeric=bool(p.numeric)))
+                                numeric=not mode.affine))
         self.events += [e for e in kept if e['t'] > t_a]
         ts = self.ts
         i0 = self.ip
@@ -959,14 +1169,13 @@ class _Rec(object):
         if i1 > i0:
             tt = ts[i0:i1]
             Zs = np.array([flow(t_ - t_a) for t_ in tt])
-            self.samples.append((aid, tt, Zs, len(self.pieces) - 1))
+            self.samples.append((p.aid, tt, Zs, len(self.pieces) - 1))
             self.ip = i1
 
     def event(self, context, t, kind, a_old, key_old, key_new, z, gv_old, gv_new, evlist):
         switches, capacitors, diodes, gate_names, nsw, nd, vrows, irows = context.circuit.event_ports
         a_new = context.lookup(key_new)
-        _, flow_matrix, before_rows, _ = a_old.recording_rows()
-        _, _, after_rows, _ = a_new.recording_rows()
+        before_rows, after_rows = a_old.Y, a_new.Y
         ent = dict(t=t, kind=kind, piece=len(self.pieces))
         ch = []
         for j, e in enumerate(switches):
@@ -992,7 +1201,7 @@ class _Rec(object):
         ent['v_before'], ent['i_before'] = yo, io
         ent['v_after'] = after_rows[vrows] @ z if len(switches) else np.zeros(0)
         ent['i_after'] = after_rows[irows] @ z if len(switches) else np.zeros(0)
-        fo = flow_matrix @ z
+        fo = a_old.M @ z
         ent['didt_before'] = before_rows[irows] @ fo if len(switches) else np.zeros(0)
         ent['dvdt_before'] = before_rows[vrows] @ fo if len(switches) else np.zeros(0)
         for di, diode in enumerate(diodes):

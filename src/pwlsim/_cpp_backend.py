@@ -523,20 +523,20 @@ def _restore_pickled_result(fields, slots):
 # ============================================================================
 def _make_cpp_result_cls():
     import weakref
-    from .kernels import balanced_flow
-    from .record import RecordedCircuit, _FactoredPiece, _RecordedPeriod
-    from .result import Result
+    from .record import OrdinaryPiece, PieceConfiguration, PrecisePiece, RecordedCircuit, RecordedPiece, _RecordedPeriod
+    from .result import MeshGrids, Result
 
-    class _CppSlidingPiece(_FactoredPiece):
-        """a sliding segment of a C++ record: its states come from the segment's flow in the C++ record (the
-        configuration entry is the segment's first configuration, for the piece's metadata only)"""
+    class _CppSlidingPiece(RecordedPiece):
+        """a sliding segment of a C++ record: its states come from the segment's flow in the C++ record (its configuration is
+        the segment's first one)"""
         sliding = True
 
-        def bind(self, result, index):
-            self._res = weakref.ref(result)
-            self._index = int(index)
+        def __init__(self, configuration, ta, tb, za, zb, result, index):
+            self.configurations, self.aid = (configuration,), configuration.aid
+            self.ta, self.tb, self.za, self.zb = ta, tb, za, zb
+            self._res, self._index = weakref.ref(result), index
 
-        def state(self, tau):
+        def state(self, tau, tables=None, memo=None):
             res = self._res()
             N = len(self.za)
             out = np.empty(N, dtype=np.float64)
@@ -558,7 +558,7 @@ def _make_cpp_result_cls():
         def __init__(self, sim, lib, handle, kind='transient', info=None):
             self.sim = sim
             # the Python configuration-cache generation of the recorded circuit: pieces / configurations
-            # materialized later (r.pieces, r._algs) must describe the circuit as recorded, not the simulator
+            # materialized later (r.pieces) must describe the circuit as recorded, not the simulator
             # after later parameter edits (the Python Result captures them at record time)
             self._py_cache = sim._cache
             self._lib = lib
@@ -1020,12 +1020,9 @@ def _make_cpp_result_cls():
                         self._raise_res(rc)
 
             cache = self._py_cache
-            algs = []
+            configurations = []
             cpp_to_local_aid = {}
             layout = self.observations
-            storage_cache = {}
-            bal_cache = {}
-            precise_cache = {}
             pieces = _RecordedPeriod()
             sliding_pieces = set(e['piece'] for e in self.events if e.get('kind') == 'sliding') if npieces else set()
 
@@ -1034,55 +1031,35 @@ def _make_cpp_result_cls():
                 laid = cpp_to_local_aid.get(caid)
                 if laid is None:
                     key_t = tuple(int(v) for v in keys_flat[i]) if klen else ()
-                    a = cache.lookup(key_t)
-                    laid = len(algs)
-                    algs.append(a)
-                    cpp_to_local_aid[caid] = laid
-                    rows = {}
-                    if a.cons_x is None:
-                        for index, element in enumerate(layout.state_elements):
-                            if element.kind == 'C':
-                                out_sfx = '.i'
-                            elif element.kind == 'L' and element.name not in layout.coupled_inductors:
-                                out_sfx = '.v'
-                            else:
-                                continue
-                            rows[index] = (a.Y[layout.outputs[element.name + out_sfx]].copy(),
-                                           float(layout.energy_weights[index]))
-                    storage_cache[laid] = rows
-                    bal_cache[laid] = balanced_flow(a.M)
-                a = algs[laid]
+                    laid = cpp_to_local_aid[caid] = len(configurations)
+                    configurations.append(PieceConfiguration(laid, cache.lookup(key_t), layout))
+                configuration = configurations[laid]
+                a = configuration.alg
                 # the piece only carries the standard step h; the level / power tables of the
                 # configuration are built on demand (RecordedCircuit.rebuild) by the few Python paths that
                 # compose states.  Building them here for every configuration of the record put a second
                 # copy of the C++ propagators (322-379 MB on a hard-switched converter ladder) into the Python
                 # cache at the first res.pieces access (a turn-on energy evaluated from the pieces).
-                h_piece = cache.base_step(a)
-                cls = _CppSlidingPiece if i in sliding_pieces else _FactoredPiece
-                pieces.append(cls(
-                    laid, a.M, float(tas[i]), float(tbs[i]), zas[i], zbs[i],
-                    float(h_piece), storage_cache[laid], bal_cache[laid],
-                ))
-                if durations[i] >= 0:
-                    if laid not in precise_cache:
-                        # the rows from the exact stamps are solved when a piece of the configuration is first
-                        # queried in pair arithmetic (kept with the configuration, _Alg.precise_flow)
-                        precise_cache[laid] = functools.partial(
-                            a.precise_flow, self.net, cache)
-                    pieces[-1].bind_precise(precise_cache[laid])
-                    pieces[-1]._local_duration = durations[i]
+                interval = configuration, float(tas[i]), float(tbs[i]), zas[i], zbs[i]
+                if i in sliding_pieces:
+                    piece = _CppSlidingPiece(*interval, self, i)
+                elif durations[i] >= 0:
                     # the pair start state (hi, lo) of the piece
                     start = np.empty((2, N), dtype=np.float64)
                     rc = self._lib.pwl_result_precise_start(self._handle, i, start.ctypes.data_as(c_dptr))
                     if rc != Status.OK:
                         self._raise_res(rc)
-                    pieces[-1]._precise_start = start
-                if cls is _CppSlidingPiece:
-                    pieces[-1].bind(self, i)
+                    # the rows from the exact stamps are solved when a piece of the configuration is first
+                    # queried in pair arithmetic (kept with the configuration, _Alg.precise_flow)
+                    piece = PrecisePiece(*interval, float(cache.base_step(a)), functools.partial(a.precise_flow, self.net, cache),
+                                         float(durations[i]), start, None, False)
+                else:
+                    piece = OrdinaryPiece(*interval, float(cache.base_step(a)))
+                pieces.append(piece)
 
             pieces.seal(*self.diode_audit)
             circuit = RecordedCircuit(
-                self.net, self.T, self.net.ckt.elements, algs, cache.propagate,
+                self.net, self.T, self.net.ckt.elements, cache.propagate,
                 self.observations, self.net.event_log_inputs(),
             )
             pieces.circuit = circuit
@@ -1117,7 +1094,6 @@ def _make_cpp_result_cls():
                     samples_raw.append((laid, tt, Zs, ip_))
                     off += c_
 
-            self._algs = algs
             self.pieces = pieces
             self.samples_raw = samples_raw
             self.replay = circuit
@@ -1125,7 +1101,7 @@ def _make_cpp_result_cls():
         def __getattr__(self, name):
             if name == 'events':
                 self._ensure_events()
-            elif name in ('pieces', '_algs', 'samples_raw', 'replay'):
+            elif name in ('pieces', 'samples_raw', 'replay'):
                 self._ensure_pieces_and_samples()
             else:
                 raise AttributeError(name)
@@ -1136,7 +1112,8 @@ def _make_cpp_result_cls():
             self._ensure_pieces_and_samples()
             fields = {k: v for k, v in vars(self).items() if k != '_totals'}
             fields.update(_I1=self._I1, _products=(self._I2, self._vi))
-            slots = dict(observations=self.observations, replay=self.replay, diode_audit=self.diode_audit)
+            slots = dict(observations=self.observations, replay=self.replay, diode_audit=self.diode_audit,
+                         _peak_grids=MeshGrids(), _peak_work=(0, 0))
             return _restore_pickled_result, (fields, slots)
 
     return CppResult

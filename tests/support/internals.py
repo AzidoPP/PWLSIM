@@ -5,7 +5,7 @@ import contextlib
 
 import numpy as np
 
-from pwlsim import integrate
+from pwlsim import integrate, record
 from pwlsim.integrate import state_classes
 
 
@@ -89,7 +89,7 @@ def binary64_only(sim):
 
 def precise_starts(result):
     """start states of the pieces the extended (pair) flow propagates"""
-    return [np.asarray(p._precise_start) for p in result.pieces if getattr(p, '_precise_start', None) is not None]
+    return [np.asarray(p.start) for p in result.pieces if isinstance(p, record.PrecisePiece)]
 
 
 def python_cache(sim):
@@ -108,13 +108,13 @@ def power_table(configuration, steps):
 
 
 def record_configurations(result):
-    """the cache entries a Python record's pieces index by their aid (.key, .Y, .dyn)"""
-    return result._algs
+    """{aid: the cache entry} of the configurations of a record's pieces (.key, .Y, .dyn)"""
+    return {p.aid: p.configurations[0].alg for p in result.pieces}
 
 
-def fourier_solve(result, matrices, rhs, row):
+def fourier_solve(matrices, rhs, row):
     """the solves of one piece's Fourier integrals: (x, w) with matrices x = rhs and matrices^T w = row"""
-    return result._fourier_solve(matrices, rhs, row)
+    return record._fourier_solve(matrices, rhs, row)
 
 
 # ---------------------------------------------------------------- the run (Python backend)

@@ -47,9 +47,6 @@ class _Alg(object):
     def derivative_rows(self):
         return self.Cev, self.CevM
 
-    def recording_rows(self):
-        return self.id, self.M, self.Y, self.Ydi
-
     def pair_rows(self, net, cache=None):
         """The generator and output rows from the exact resistor stamps (precise.physical_rows, pairs), computed once
         and kept with the configuration (a function of the configuration and the stamps only), their bytes charged to
@@ -533,10 +530,6 @@ class ConfigurationCache:
             return d.h
         h_base, n_osc, _, _ = self.propagation_parameters()
         return _base_step(a.A, self.network.n, h_base, n_osc)[0]
-
-    def retain(self):
-        """A record keeps this generation of integer configuration handles after clear."""
-        return self.configurations
 
     def __len__(self):
         return len(self.configurations)

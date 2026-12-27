@@ -492,8 +492,8 @@ class Simulator:
         self.compiled.event_ports = self.net.event_log_inputs()
 
     def recording_context(self):
-        circuit = RecordedCircuit(self.net, self.timing.period, self.ckt.elements, self._cache.retain(),
-                                  self._cache.propagate, self.compiled.observations, self.compiled.event_ports)
+        circuit = RecordedCircuit(self.net, self.timing.period, self.ckt.elements, self._cache.propagate,
+                                  self.compiled.observations, self.compiled.event_ports)
         return RecorderInputs(circuit, self._alg, self._ev_elname, self.recorded_audit_settings, self.options)
 
     def recorded_audit_settings(self):

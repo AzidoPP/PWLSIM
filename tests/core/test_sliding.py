@@ -1,4 +1,4 @@
-"""Filippov sliding segments (pwlsim.sliding; sliding_watch.enter_sliding / slide_segment; record._SlidingPiece).
+"""Filippov sliding segments (pwlsim.sliding; sliding_watch.enter_sliding / slide_segment; record.SlidingPiece).
 
 A peak-current buck whose clock sets a reset-dominant latch with a 50 % pulse, comparator on i_L without hysteresis:
 while the pulse lasts, a current that reaches I_ref slides on it (the comparator resets, the latch sets again at
@@ -27,7 +27,6 @@ from tests.support.numeric import finite_max
 import copy
 import os
 import pickle
-import types
 
 import numpy as np
 from scipy.integrate import solve_ivp
@@ -827,7 +826,7 @@ def test_sliding_spectrum_and_competing_peaks():
 def test_peak_between_uneven_nodes():
     """the peak search of a segment on panels with a narrow last one, for oscillations of half a period per panel: a peak
     beside an end of the segment or far from its node is found (against a dense evaluation)"""
-    from pwlsim.record import SLIDING_QUAD_POINTS, _SlidingPiece
+    from pwlsim.record import SLIDING_QUAD_POINTS, smooth_extrema
     x = np.polynomial.legendre.leggauss(SLIDING_QUAD_POINTS)[0]
     rng, worst = np.random.default_rng(1), 0.0
     for _ in range(400):
@@ -838,8 +837,8 @@ def test_peak_between_uneven_nodes():
 
         def f(s):
             return np.exp(decay * s) * np.cos(np.pi * s + phase) + slope * s
-        piece = types.SimpleNamespace(ta=0.0, tb=float(edges[-1]), tq=nodes)
-        _, low, _, high = _SlidingPiece._extremes(piece, f, rtol=1e-9)
+        at = np.concatenate([[0.0], nodes, edges[-1:]])
+        _, (low, high) = smooth_extrema(f, at, f(at), 1e-9 * edges[-1])
         y = f(np.linspace(0.0, edges[-1], 4001))
         worst = max(worst, float(y.max()) - high, low - float(y.min()))
     assert worst <= bars.TOOL_RESOLUTION, worst

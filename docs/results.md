@@ -87,6 +87,7 @@ output name raises `InputError` that lists examples.
 | `state(which='start')`; `state_at(piece, tau)` | `{state name: value}`; `z = [x; u]` at `piece.ta + tau`, `0 <= tau <= piece.tb - piece.ta` |
 | `audit(rtol=1e-06)` | dict `ok`, `worst`, `v_excess`, `v_diode`, `v_t`, `i_negative`, `i_diode`, `i_t`, `reverse_charge`, `reverse_diode` |
 | `output_coefficients(expr)`; `piece_configuration(piece)` | `(coefficient array, constant)`; `ConfigurationView` of the piece's configuration |
+| `expression(expr)` | the expression as the methods of a piece take it (`pwlsim.record.RecordedPiece`: `linear(y)`, `product(ya, yb)`, `values(y, offsets, states)`, ...) |
 | `summary(exprs=())`; `code_stamp()`; `extras_in_force()` | text; identity string `pwlsim-exec:<hash>:<json>`; `{switch: bool}` under which the quantities are evaluated |
 
 ### ac_analysis and ACResult

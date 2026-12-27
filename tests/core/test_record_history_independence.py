@@ -1,6 +1,6 @@
 """Memory of materialised C++ records; history independence of a C++ solve.
 
-test_materialised_pieces_no_python_tables: the first access to res.pieces / res._algs of a C++ record
+test_materialised_pieces_no_python_tables: the first access to res.pieces of a C++ record
 (a caller evaluating turn-on energies from the pieces does it for every hard turn-on) materialises Python pieces.  The pieces carry h from
 ConfigurationCache.base_step (same h as dynamics() builds) and no Python level / power table is built (a second copy
 of the C++ propagators would take 322-379 MB on a hard-switched converter ladder); quad() of a materialised piece equals the C++ query.
@@ -40,13 +40,10 @@ def test_materialised_pieces_no_python_tables():
     cache = internals.python_cache(sim)
     st = sim.instrument.cache_statistics(cache)
     assert st['dyn'] == 0 and st['dyn_mb'] == 0.0, st
-    oi = sim.net.out_index
-    Y = algs[pieces[0].aid].Y
-    row_v, row_i = Y[oi['Lr.v']], Y[oi['Lr.i']]
-    e_py = sum(p_.quad(algs[p_.aid].Y[oi['Lr.v']], algs[p_.aid].Y[oi['Lr.i']]) for p_ in pieces)
+    v, i = r.expression('Lr.v'), r.expression('Lr.i')
+    e_py = sum(p_.product(v, i) for p_ in pieces)
     e_cpp = r.integral_prod('Lr.v', 'Lr.i')
-    scale = sum(abs(p_.quad(algs[p_.aid].Y[oi['Lr.v']], algs[p_.aid].Y[oi['Lr.v']])) for p_ in pieces) ** 0.5 * \
-        sum(abs(p_.quad(algs[p_.aid].Y[oi['Lr.i']], algs[p_.aid].Y[oi['Lr.i']])) for p_ in pieces) ** 0.5
+    scale = (sum(p_.product(v) for p_ in pieces) * sum(p_.product(i) for p_ in pieces)) ** 0.5
     assert abs(e_py - e_cpp) <= 1e-9 * scale, (e_py, e_cpp, scale)
     for p_ in pieces[:20]:
         a = algs[p_.aid]
@@ -54,7 +51,6 @@ def test_materialised_pieces_no_python_tables():
     # the tables are still available on demand (built then, identical h)
     d = cache.propagate(algs[pieces[0].aid])
     assert d.h == pieces[0].h
-    del row_v, row_i
     print('[PASS] materialised pieces: no Python tables built (%d pieces, %d configurations)' % (
         len(pieces), len(algs)))
 

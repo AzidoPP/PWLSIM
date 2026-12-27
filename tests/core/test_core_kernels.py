@@ -62,14 +62,18 @@ def test_increment_integrals(lib):
 
 def test_joint_products():
     """Two almost equal capacitor discharges measured differentially and against either voltage."""
-    from pwlsim.record import _FactoredPiece, branch_products
+    from types import SimpleNamespace
+    from pwlsim.options import EXTRA_PROFILES
+    from pwlsim.record import OrdinaryPiece, PieceConfiguration
     gap = 2.**-12
     rates = np.array([1., 1.+gap])
-    piece = _FactoredPiece(0, -np.diag(rates), 0., 1., np.ones(2), np.exp(-rates), 1., {})
-    rows = np.array([[1., -1.], [1., 0.], [0., 1.], [1., -1.]])
+    rows, none = np.array([[1., -1.], [1., 0.], [0., 1.], [1., -1.]]), np.zeros((0, 2))
+    alg = SimpleNamespace(key=(), M=-np.diag(rates), Y=rows, Ydi=none, Ydv=none, cons_x=None)
+    layout = SimpleNamespace(switch_count=0, diode_count=0, state_elements=())
+    piece = OrdinaryPiece(PieceConfiguration(0, alg, layout), 0., 1., np.ones(2), np.exp(-rates), 1.)
     a = np.array([0, 2, 0])
     b = np.array([1, 3, 3])
-    squares, products = branch_products(piece, rows, a, b)
+    squares, products = piece.products(a, b, EXTRA_PROFILES['full'])
     nodes, weights = np.polynomial.legendre.leggauss(32)
     t = .5*(nodes + 1)
     dc = -np.exp(-t)*np.expm1(-gap*t)

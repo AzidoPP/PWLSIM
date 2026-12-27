@@ -334,7 +334,7 @@ def physical_equations(net, algebraic):
 def physical_rows(net, algebraic):
     """State rows of the generator and the output rows from the exact resistor stamps (the binary64 stamp sums
     G0 and their two-sum low words G0_tail), solved in pair arithmetic: (M, Y) as pairs of N x N and n_out x N
-    arrays (rows n.. of M zero), or None for a configuration singular in that arithmetic."""
+    arrays (rows n.. of M zero; Y one array (2, n_out, N)), or None for a configuration singular in that arithmetic."""
     key = algebraic.key
     n, N = net.n, net.N
     matrix, rhs, (selector, direct) = physical_equations(net, algebraic)
@@ -357,7 +357,7 @@ def physical_rows(net, algebraic):
         ab[0][tracking], ab[1][tracking] = solved
     M = (np.zeros((N, N)), np.zeros((N, N)))
     M[0][:n], M[1][:n] = ab
-    return M, Y
+    return M, np.array(Y)
 
 
 def physical_levels(generator, n, h, L):

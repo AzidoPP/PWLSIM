@@ -183,7 +183,7 @@ def eform_count_range(res, expr, nmax):
         thr = max(lim, 0.1 * eps * float(np.abs(M).sum(axis=0).max()) * tau * s_p)
         Ms = M[None, :, :] - 1j * kw[:, None, None] * I[None, :, :]
         rhs = np.exp(-1j * kw * tau)[:, None] * p.zb[None, :] - p.za[None, :]
-        X, Wa = internals.fourier_solve(res, Ms, rhs, r)
+        X, Wa = internals.fourier_solve(Ms, rhs, r)
         for k in range(len(kw)):
             if not (np.all(np.isfinite(X[k])) and np.all(np.isfinite(Wa[k]))):
                 certain += 1
