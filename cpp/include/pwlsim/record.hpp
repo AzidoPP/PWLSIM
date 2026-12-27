@@ -77,7 +77,7 @@ public:
         int32_t top;                        // the Taylor level of the pair tables
         PairState start_pair, end_pair;     // the pair states at the ends (end: empty where read on the trajectory)
         std::shared_ptr<const PairOperator> pair_M;   // the generator from the exact stamps
-        std::shared_ptr<const ManifoldMap> map;       // the projection of its propagator
+        std::shared_ptr<const PairManifold> map;      // the projection of its propagator
         std::shared_ptr<const PairMatrix> Y;          // the output rows from the exact stamps
         PairState mean;             // pair_mean over the piece
         PairMatrix gramian;         // pair_gramian over the piece

@@ -112,6 +112,7 @@ struct Dyn {
     // map onto the configuration's constraint manifold: every table is that of the minimal coordinates
     // (levels Pi Phi Pi - I; kernels.hpp project_top); invalid without constraints
     std::shared_ptr<const ManifoldMap> proj;
+    std::shared_ptr<const PairManifold> precise_proj;   // the same map as pairs, of a propagator with precise_M
     mutable std::mutex fine_mtx;
     mutable std::atomic<bool> fine_ready{false};
     mutable size_t fine_bytes = 0;
@@ -245,6 +246,7 @@ struct Alg {
     Matrix seg_u;   // nmode x N: the mode blocks' inputs u = seg_u z (segments.hpp)
 
     NormCons cons;
+    PairManifold onto;       // the map onto the constraints by the least energy (python: config._Alg.onto)
 
     // Guard / event rows
     Matrix Cev;     // n_ev x N

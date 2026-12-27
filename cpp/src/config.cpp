@@ -223,17 +223,11 @@ ManifoldMap manifold_map(const CompiledNet& net, const Alg& a, double h) {
     ManifoldMap mp;
     const NormCons& cons = a.cons;
     if (!cons.any()) return mp;
-    const int32_t k = cons.x.rows, n = net.n, m = net.m;
-    const int32_t N = n + m;
-    mp.K.resize(k, N);
-    for (int32_t i = 0; i < k; ++i) {
-        double* kr = mp.K.row(i);
-        if (n > 0) std::memcpy(kr, cons.x.row(i), static_cast<size_t>(n) * sizeof(double));
-        if (m > 0) std::memcpy(kr + n, cons.u.row(i), static_cast<size_t>(m) * sizeof(double));
-    }
     Matrix Wi, Wih, Wh;
     net.metric(a.key, Wi, Wih, Wh);
-    mp.P = quiet_correction(a.A, cons.x, Wih, Wh, h);
+    PairManifold exact = exact_manifold(a.onto.K, quiet_correction(a.A, cons.x, Wih, Wh, h));
+    mp.K = std::move(exact.K.hi);
+    mp.P = std::move(exact.P.hi);
     mp.valid = true;
     return mp;
 }
@@ -685,6 +679,7 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
 
     if (!solved) solved = certified_solve(net, key, G, rhs_all, W_all, rcond);
     RawCons raw_cons;
+    PairMatrix exact_constraints;
     if (!solved) {
         timers::Scoped tm_rd(timers::ALG_REDUCE);
         if (!opts_.reduce) {
@@ -697,6 +692,7 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
         }
         Matrix G_red, rhs_red;
         reduce_configuration(net, G, rhs_base, key, rstruct, G_red, rhs_red, raw_cons);
+        exact_constraints = constraint_rows(rstruct, rhs_base);
         Matrix rhs_red_all(dim, N + nd, 0.0);
         for (int32_t i = 0; i < dim; ++i) {
             std::memcpy(rhs_red_all.row(i), rhs_red.row(i), static_cast<size_t>(N) * sizeof(double));
@@ -723,6 +719,7 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
     alg->rcond = rcond;
     timers::Scoped tm_ss(timers::ALG_SSR);
     alg->cons = normalize_constraints(net, key, raw_cons);
+    if (alg->cons.any()) alg->onto = exact_manifold(exact_constraints, alg->cons.P);
     state_space_rows(net, key, W, Wvf, alg->cons,
                      alg->M, alg->A, alg->Y, alg->Ydi, alg->Ydv,
                      alg->Ydi_abs, alg->Ydv_abs, alg->d_sens, &alg->d_self, &alg->seg_u);
@@ -740,7 +737,7 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
                   alg->Ydi.nbytes() + alg->Ydv.nbytes() +
                   alg->Ydi_abs.nbytes() + alg->Ydv_abs.nbytes() +
                   alg->Cev.nbytes() + alg->Cabs.nbytes() + alg->CevM.nbytes() +
-                  alg->cons.nbytes() + alg->d_sens.size() * sizeof(double) + alg->d_self.size() * sizeof(double) +
+                  alg->cons.nbytes() + alg->onto.nbytes() + alg->d_sens.size() * sizeof(double) + alg->d_self.size() * sizeof(double) +
                   alg->seg_u.nbytes();
     return alg;
 }
@@ -1374,7 +1371,7 @@ const PairOperator& Dyn::precise_table(int32_t level) const {
     std::lock_guard<std::mutex> lk(precise_mtx);
     auto& table = projected_E[static_cast<size_t>(level)];
     if (!table) {
-        table = std::make_shared<PairOperator>(pair_projected_table(precise_E[static_cast<size_t>(level)], *proj));
+        table = std::make_shared<PairOperator>(pair_projected_table(precise_E[static_cast<size_t>(level)], *precise_proj));
         charge(static_cast<int64_t>(table->nbytes()));
     }
     return *table;
@@ -1454,6 +1451,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     std::vector<Matrix> E_top;
     std::shared_ptr<const PairOperator> precise_M;
     std::shared_ptr<const PairMatrix> precise_Y;
+    std::shared_ptr<const PairManifold> precise_proj;
     std::vector<PairMatrix> precise_E;
     bool extended = false;
     int32_t precise_top = -1;
@@ -1497,6 +1495,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     if (physical) {
         timers::Scoped tm_p(timers::DYN_PHYSICAL);
         auto rows = precise_rows_locked(*alg);
+        precise_proj = std::make_shared<const PairManifold>(exact_manifold(alg->onto.K, map->P));
         precise_M = std::move(rows.first);
         precise_Y = std::move(rows.second);
         // the pair tables: levels 0 .. s + 2 (the Taylor level, |M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) in pair
@@ -1531,6 +1530,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->precise_M = std::move(precise_M);
     d->precise_Y = std::move(precise_Y);
     d->precise_E = std::move(precise_E);
+    d->precise_proj = std::move(precise_proj);
     d->projected_E.resize(d->precise_E.size());
     d->extended = extended;
     d->precise_top = precise_top;
@@ -1551,6 +1551,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj->K.nbytes() + d->proj->P.nbytes();
     // the pair rows are the configuration's (charged with it, precise_rows_locked), the pair levels the propagator's
     for (const auto& e : d->precise_E) d->static_nbytes += 2 * e.hi.nbytes();
+    if (d->precise_proj) d->static_nbytes += d->precise_proj->nbytes();
     d->power_width = opts_.chunk;
 
     // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by

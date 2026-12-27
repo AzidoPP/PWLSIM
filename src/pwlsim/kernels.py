@@ -427,22 +427,9 @@ def _solve_upper(R, b, trans=0):
     return _lapack.dtrtrs(R, b, trans=trans)[0]
 
 
-def manifold_projection(cons_x, cons_u, P):
-    """(Z, K) of a configuration with algebraic constraints K z = 0 (K = [C' c'], energy-normalized rows over
-    z = [x; u]) and a map onto them, Pi = I - Z K (Z = [P; 0], C' P = I): the coordinate map of
-    the configuration's minimal coordinates expressed in z .  None without constraints."""
-    if cons_x is None:
-        return None
-    n, k = P.shape
-    K = np.hstack([cons_x, cons_u])
-    Z = np.zeros((K.shape[1], k))
-    Z[:n] = P
-    return Z, K
-
-
 def project_propagator(X, projection):
     """Pi X Pi - Z K for a propagator table X = Phi - I (one matrix or a stack (..., N, N)) of a configuration with
-    constraints (projection = manifold_projection(...)).
+    constraints (projection = (Z, K), config._Alg.manifold).
 
     The configuration's flow keeps K z constant (K M = 0), so a propagator of the redundant state z carries the
     constraint residual with multiplier exactly 1: the rounding of every product enters it and accumulates.

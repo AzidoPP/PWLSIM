@@ -634,7 +634,7 @@ const PairState& FactoredPiece::PreciseSampler::state(double offset) {
     const auto& record = *piece_.precise;
     const int32_t n = piece_.net->n;
     if (offset <= 0.0) {
-        if (!record.map->valid) return record.start_pair;
+        if (!record.map->valid()) return record.start_pair;
         if (opening_.empty()) {
             // a new configuration reads the right limit on its constraint manifold
             opening_ = record.start_pair;
@@ -1458,7 +1458,7 @@ void Recorder::on_piece(
             rec.start_pair = precise_start.empty() ? PairState(z_a, net->N) : std::move(precise_start);
             rec.end_pair = precise_end;
             rec.pair_M = d->precise_M;
-            rec.map = d->proj;
+            rec.map = d->precise_proj;
             rec.Y = d->precise_Y;
             // the local duration h ksteps + sum h 2^-l correctly rounded (the product's exact error included; python:
             // record piece, math.fsum of the same terms)

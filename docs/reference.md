@@ -411,13 +411,18 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   physical current and blocking voltage of a precise piece on its pair trajectory.  Cost per interval: one product for
   the opening's tile ends (s + 3 of them), one per base step, one per level of a crossing's descent to the Taylor
   level, and one Taylor series (16 products) per resolved tile.
+- A configuration with constraints keeps the map onto them as pairs (`config._Alg.onto`, C++ `Alg::onto`): the rows from the
+  null vectors of the exact stamps, in which a winding that its diodes block stands alone.  The step tables, the projection
+  at an instant and the precise flow read it, so that the current of such a winding is zero and not the rounding of the
+  other currents of its cut-set (across 1e10 ohm 5e-18 A are 5e-8 V).
 - Transients that are over within the event-time tolerance belong to the instant (`precise.Passage`,
   `RunContext.passage`, `InstantProblem.follow`; precision settings `'required'` and `'full'`).  A bridge on a winding that
   only 1e10 ohm tie to ground keeps, at a located turn-off or as leakage current of the configuration before, a current whose
   product with that resistance is a voltage of the circuit's size, for L / R = 1e-18 s.  The configuration is sought at the
   state as it stands, passing only what the bracket of the located event leaves open.  Where the pivoting cycles there, or
   the configuration found is consistent only by the time band and not by the values of its pairs, it is sought again with
-  every such transient passed that holds at most `PASSAGE_CONTENT`.  A configuration is then judged by the rows of its slow
+  every such transient passed that holds at most `PASSAGE_CONTENT`; where nothing is consistent there either, the state as
+  it stands decides under the finer resolutions of the solver.  Behind its transients a configuration is judged by the rows of its slow
   motion, the state goes the way of the pivots, and the interval after the instant starts from the state reached.  Charges,
   fluxes and inputs that a configuration conserves are the same before and after; the sensitivity passes with the state.  A
   transient that holds more runs its course, its crossings located by the event functions.

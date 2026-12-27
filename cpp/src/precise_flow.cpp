@@ -510,33 +510,76 @@ void pair_envelope(const CompiledNet& net, const double* z, double* out) {
     pair_envelope(energy_roots(net), net.n, net.N, z, out);
 }
 
-void pair_project(const ManifoldMap& map, PairState& z) {
-    if (!map.valid) return;
-    const int32_t k = map.K.rows, N = map.K.cols;
-    std::vector<double> rh(k), rl(k), zero(std::max(N, k), 0.0);
-    for (int32_t r = 0; r < k; ++r) pair_dot(map.K.row(r), zero.data(), z.hi.data(), z.lo.data(), N, rh[r], rl[r]);
-    for (int32_t i = 0; i < map.P.rows; ++i) {
+PairMatrix constraint_rows(const ReduceStruct& reduction, const Matrix& rhs) {
+    int32_t count = 0;
+    for (const auto& blk : reduction.blocks) count += blk.Yb.cols;
+    Pair out(count, rhs.cols);
+    int32_t at = 0;
+    for (const auto& blk : reduction.blocks) {
+        const int32_t rows = static_cast<int32_t>(blk.ri.size()), k = blk.Yb.cols;
+        Pair left(k, rows), sides(rows, rhs.cols);
+        for (int32_t i = 0; i < rows; ++i) {
+            for (int32_t j = 0; j < k; ++j) {
+                left.hi(j, i) = blk.Yb(i, j);
+                left.lo(j, i) = blk.low(i, j);
+            }
+            std::copy_n(rhs.row(blk.ri[i]), rhs.cols, sides.hi.row(i));
+        }
+        const Pair part = pair_matmul(left, sides, k, rows);
+        for (int32_t j = 0; j < k; ++j, ++at) {
+            std::copy_n(part.hi.row(j), rhs.cols, out.hi.row(at));
+            std::copy_n(part.lo.row(j), rhs.cols, out.lo.row(at));
+        }
+    }
+    return out;
+}
+
+PairManifold exact_manifold(const PairMatrix& rows, const Matrix& directions) {
+    const int32_t n = directions.rows, k = rows.rows();
+    if (!k) return {};
+    const Pair inner = pair_matmul(rows, pair_rows(directions), k, n);
+    Pair transposed(k, k), solved(k, n);
+    for (int32_t i = 0; i < k; ++i) {
+        for (int32_t j = 0; j < k; ++j) {
+            transposed.hi(i, j) = inner.hi(j, i);
+            transposed.lo(i, j) = inner.lo(j, i);
+        }
+        for (int32_t j = 0; j < n; ++j) solved.hi(i, j) = directions(j, i);
+    }
+    if (!pair_solve(std::move(transposed), solved)) throw PwlException(PWL_ERR_INTERNAL, "the directions do not cross the constraints");
+    PairManifold map{Pair(n, k), rows};
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < k; ++j) {
+            map.P.hi(i, j) = solved.hi(j, i);
+            map.P.lo(i, j) = solved.lo(j, i);
+        }
+    return map;
+}
+
+void pair_project(const PairManifold& map, PairState& z) {
+    if (!map.valid()) return;
+    const int32_t k = map.K.rows(), N = map.K.cols();
+    std::vector<double> rh(k), rl(k);
+    for (int32_t r = 0; r < k; ++r)
+        pair_dot(map.K.hi.row(r), map.K.lo.row(r), z.hi.data(), z.lo.data(), N, rh[r], rl[r]);
+    for (int32_t i = 0; i < map.P.rows(); ++i) {
         double sh, sl;
-        pair_dot(map.P.row(i), zero.data(), rh.data(), rl.data(), k, sh, sl);
+        pair_dot(map.P.hi.row(i), map.P.lo.row(i), rh.data(), rl.data(), k, sh, sl);
         pair_accumulate(z.hi[i], z.lo[i], -sh, -sl);
     }
 }
 
-PairMatrix pair_projected_table(const PairMatrix& e, const ManifoldMap& map) {
-    if (!map.valid) return e;
-    const int32_t n = e.rows(), N = e.cols(), k = map.K.rows;
+PairMatrix pair_projected_table(const PairMatrix& e, const PairManifold& map) {
+    if (!map.valid()) return e;
+    const int32_t n = e.rows(), k = map.K.rows();
     // E' = E - P (K[:, :n] E), then E'' = E' - (E'[:, :n] P + P) K
-    Matrix Kn(k, n, 0.0);
-    for (int32_t r = 0; r < k; ++r) std::copy_n(map.K.row(r), n, Kn.row(r));
-    Pair left = pair_matmul(pair_rows(map.P), pair_matmul(pair_rows(Kn), e, k, n), n, k);
     Pair step = e;
-    pair_subtract(step, left);
-    Pair right = pair_matmul(step, pair_rows(map.P), n, n);
+    pair_subtract(step, pair_matmul(map.P, pair_matmul(map.K, e, k, n), n, k));
+    Pair right = pair_matmul(step, map.P, n, n);
     for (int32_t i = 0; i < n; ++i)
         for (int32_t c = 0; c < k; ++c)
-            pair_add(right.hi(i, c), right.lo(i, c), map.P(i, c), 0.0, right.hi(i, c), right.lo(i, c));
-    pair_subtract(step, pair_matmul(right, pair_rows(map.K), n, k));
-    (void)N;
+            pair_add(right.hi(i, c), right.lo(i, c), map.P.hi(i, c), map.P.lo(i, c), right.hi(i, c), right.lo(i, c));
+    pair_subtract(step, pair_matmul(right, map.K, n, k));
     return step;
 }
 
@@ -601,7 +644,7 @@ PWLSIM_PAIR_KERNEL PairState pair_combine(const std::vector<PairState>& terms, d
 PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::vector<int32_t>& path) {
     const int32_t n = d.n, N = d.N, top = d.precise_top;
     PairState state(z, N);
-    pair_project(*d.proj, state);
+    pair_project(*d.precise_proj, state);
     // the step tables of d map any state onto the constraint manifold; the series from a state on it stays there
     for (int32_t b = 0; steps; steps >>= 1, ++b)
         if (steps & 1) pair_step(*d.pair_power(b), state);

@@ -38,10 +38,21 @@ void pair_envelope(const CompiledNet& net, const double* z, double* out);
 // the same with the roots of the energy weights given (energy_roots: sqrt(w_k), 0 for a state without a weight)
 void pair_envelope(const std::vector<double>& roots, int32_t n, int32_t N, const double* z, double* out);
 std::vector<double> energy_roots(const CompiledNet& net);
-// z[:n] -= P (K z): a pair state onto the constraint manifold of a map (no change without one)
-void pair_project(const ManifoldMap& map, PairState& z);
+// The map x -> x - P (K z) onto the constraints K z = 0 of a configuration, K P = I, as pairs (no constraints: empty).  Rows
+// rounded to binary64 leave eps of the other currents of a cut-set in a blocked winding, and that times 1e9 ohm is a voltage
+struct PairManifold {
+    PairMatrix P, K;                                    // n x k, k x N
+    bool valid() const noexcept { return K.rows() > 0; }
+    size_t nbytes() const { return 2 * (P.hi.nbytes() + K.hi.nbytes()); }
+};
+// K of the constraints: y^T (Sx x + Su u) with the null vectors y as pairs (python: precise.constraint_rows)
+PairMatrix constraint_rows(const ReduceStruct& reduction, const Matrix& rhs);
+// the map along the directions (n x k), which P spans (python: precise.exact_manifold)
+PairManifold exact_manifold(const PairMatrix& rows, const Matrix& directions);
+// z[:n] -= P (K z): a pair state onto the constraints of a map (no change without one)
+void pair_project(const PairManifold& map, PairState& z);
 // the table of a step between projections, Pi (I + E) Pi - I, of a pair table (no change without a map)
-PairMatrix pair_projected_table(const PairMatrix& e, const ManifoldMap& map);
+PairMatrix pair_projected_table(const PairMatrix& e, const PairManifold& map);
 // The pair state after `steps` base steps and the dyadic path from a binary64 state z on the pair tables of d (the
 // state at a crossing of binary64 stepping on them, the fast modes the binary64 rounding excited decayed on the pair
 // trajectory; python: PreciseFlow.replay)

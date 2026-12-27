@@ -291,8 +291,8 @@ class RunContext:
         return key
 
     def passage(self, a, z, bracket=None, wide=True):
-        """((precise.Passage of configuration a, the floors of its diode currents and voltages: CIRCUIT_SCALE_FLOOR of what
-        their rows read from states at their scales) where the transients that are over within the time resolution hold no more
+        """((precise.Passage of configuration a, the floors of its diode currents and voltages: CIRCUIT_SCALE_FLOOR of the
+        terms that their rows add up) where the transients that are over within the time resolution hold no more
         of the state z (binary64 or pair) than the bracket (left, right) of a located event leaves open, and where wide than
         PASSAGE_CONTENT^2 of the stored energy besides, None without such transients or where they hold more; whether they
         hold more only for want of wide)"""
@@ -307,9 +307,7 @@ class RunContext:
             return None, False
         if not wide and content > allowed:
             return None, True
-        size = np.concatenate([np.maximum(scales.state_scale_vector(self.net), scales.kind_scale_vector(self.net)),
-                               np.abs(state[0, n:])])
-        return (passage, tuple(CIRCUIT_SCALE_FLOOR * (rows @ size) for rows in passage.rows[3:5])), False
+        return (passage, tuple(CIRCUIT_SCALE_FLOOR * (rows @ np.abs(state[0])) for rows in passage.rows[3:5])), False
 
     def impulses(self, key, z, zp):
         n = self.net.n

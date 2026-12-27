@@ -118,7 +118,7 @@ def project_state(run, a, strict, bracket=None, reached=None):
     else:
         v = constraint_residual(a, run.z)[0]
     if reached is None and np.any(v != 0.0):
-        move = constraint_correction(a, run.z, v)
+        move = constraint_correction(a, run.z)
         run.z = run.z.copy()
         run.z[:n] += move
         run.increments[:n] += move

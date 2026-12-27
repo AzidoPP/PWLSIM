@@ -90,8 +90,9 @@ struct InstantProblem {
 void constraint_residual(const Alg& a, const double* z, std::vector<double>& v, std::vector<double>* scale = nullptr);
 // whether a residual exceeds LCP_CONSTRAINT_RTOL of its scale: the configuration does not hold at z without a projection
 bool constraints_violated(const Alg& a, const double* z);
-// the move of x onto the constraints by the energy-orthogonal projection (two passes), v the residual at z
-std::vector<double> constraint_correction(const Alg& a, const double* z, std::vector<double> v);
+// the move of x onto the constraints by the least energy (two passes), read through the rows of Alg::onto, in which a winding
+// that its diodes block stands alone: its current is then zero, not the rounding of the other currents
+std::vector<double> constraint_correction(const Alg& a, const double* z);
 
 // Lexicographic verdicts of the pairs of configuration `alg` (key) at z: sign +1 consistent, -1 violated, 0 resting;
 // level = deciding level; exit = time a level >= 1 violation needs to leave its band (inf otherwise).

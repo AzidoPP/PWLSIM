@@ -8,7 +8,7 @@ from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSI
 from .errors import SingularConfigError
 from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
 from .kernels import (
-    factorize_cached, expm_e, manifold_projection, project_propagator, quiet_correction,
+    factorize_cached, expm_e, project_propagator, quiet_correction,
 )
 
 
@@ -19,15 +19,19 @@ class _Alg(object):
     __slots__ = ('key', 'M', 'A', 'Y', 'Cev', 'Cabs', 'ev_kind', 'ev_el', 'Ydi', 'Ydv', 'rcond',
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'metric_roots', 'manifold_step', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
-                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff',
+                 'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'onto', 'seg_u', 'moff',
                  'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'passage', 'tiers', 'slow_bounds')
 
     def manifold(self):
         """(Z, K) of the map onto this configuration's constraint manifold that its propagators take (None without
-        constraints; kernels.manifold_projection, quiet_correction)."""
+        constraints): that of onto along the directions of kernels.quiet_correction, rounded to binary64."""
         if self.manifold_zk is False:
-            P = None if self.cons_x is None else quiet_correction(self.A, self.cons_x, *self.metric_roots, self.manifold_step)
-            self.manifold_zk = manifold_projection(self.cons_x, self.cons_u, P)
+            self.manifold_zk = None
+            if self.onto is not None:
+                from .precise import exact_manifold
+                (P, _), (K, _) = exact_manifold(self.onto[1], quiet_correction(self.A, self.cons_x, *self.metric_roots,
+                                                                               self.manifold_step))
+                self.manifold_zk = np.vstack((P, np.zeros((K.shape[1] - len(P), len(K))))), K
         return self.manifold_zk
 
     def diode_rows(self):
@@ -89,6 +93,11 @@ def _build_alg(net, key, uid, triggers, reduce, cache):
     a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
     (a.M, a.A, a.Y, a.Ydi, a.Ydv, a.Ydi_abs, a.Ydv_abs, a.d_sens, a.seg_u) = state_space_rows(
         net, key, W, Wvf, a.cons_x, a.cons_P)
+    # (P, K) of the map x -> x - P (K z) onto the constraints by the least energy, pairs (precise.exact_manifold)
+    a.onto = None
+    if a.cons_x is not None:
+        from .precise import constraint_rows, exact_manifold
+        a.onto = exact_manifold(constraint_rows(net, a), a.cons_P)
     # of _Alg.manifold: W^-1/2 and W^1/2 of the energy metric, the time over which a correction is to drive little
     a.metric_roots = None if a.cons_x is None else net.metric(key)[1:]
     a.manifold_step = cache.propagation_parameters()[0]
@@ -508,7 +517,7 @@ class ConfigurationCache:
         return (self.arithmetic_setting(),) + tuple(self.propagation_parameters())
 
     def exponential_levels(self, M, h, levels, manifold=None):
-        """expm_e(M, h, levels=levels) in the minimal coordinates of manifold (kernels.manifold_projection; None: of
+        """expm_e(M, h, levels=levels) in the minimal coordinates of manifold (_Alg.manifold; None: of
         z): every level Pi Phi Pi - I."""
         return project_propagator(expm_e(M, h, levels=levels), manifold)
 

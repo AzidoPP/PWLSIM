@@ -64,7 +64,7 @@ void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket, 
         constraint_residual(a, run.z.data(), v);
     }
     if (!reached && std::any_of(v.begin(), v.end(), [](double x) { return x != 0.0; })) {
-        const std::vector<double> move = constraint_correction(a, run.z.data(), std::move(v));
+        const std::vector<double> move = constraint_correction(a, run.z.data());
         for (int32_t i = 0; i < n; ++i) {
             run.z[i] += move[i];
             run.increments[i] += move[i];

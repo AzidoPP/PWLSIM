@@ -299,6 +299,24 @@ def echelon(basis, rows):
 
 # ---- the physical generator of a configuration
 
+def constraint_rows(net, algebraic):
+    """K (k x N, a pair) of the constraints K z = 0 of a configuration that has some: y^T (Sx x + Su u) with the null vectors y
+    as pairs.  A winding that its diodes block has a row of its own current alone, or that and what it feeds a resistance"""
+    _, rhs, blocks, _, _ = net.physical_system(algebraic.key, True)
+    parts = [pair_matmul((high.T, low.T), pair(rhs[rows])) for _, rows, high, _, _, _, low in blocks]
+    return np.vstack([part[0] for part in parts]), np.vstack([part[1] for part in parts])
+
+
+def exact_manifold(rows, directions):
+    """(P, K) of the map z -> z - P (K z) onto the constraints K z = 0 (rows, a pair) along the directions (n x k, binary64): P
+    spans them and K P = I, as pairs.  Rows rounded to binary64 leave eps of the other currents of a cut-set in a blocked
+    winding, and that times 1e9 ohm is a voltage"""
+    n = len(directions)
+    inner = pair_matmul((rows[0][:, :n], rows[1][:, :n]), pair(directions))
+    solved = pair_solve((inner[0].T.copy(), inner[1].T.copy()), pair(directions.T.copy()))
+    return (solved[0].T.copy(), solved[1].T.copy()), rows
+
+
 def physical_equations(net, algebraic):
     """(matrix, right-hand sides, flow selectors of the configuration): its network equations as pairs, from the exact resistor
     stamps, the redundant ones replaced by the rates of the constraints, (y^T Sx) x' = 0 with the null vectors y as pairs (cf.
@@ -936,11 +954,12 @@ class PreciseFlow:
         return self._generator
 
     def _projection(self):
-        """(p, k) of the constraint manifold z -> z - p k z (binary64; None without constraints)."""
+        """(p, k) of the constraint manifold, x -> x - p k z (pairs; None without constraints), along the directions of the
+        propagator (config._Alg.manifold)."""
         if 'manifold' not in self._tables:
             manifold = self._algebraic.manifold()
-            self._tables['manifold'] = None if manifold is None else tuple(np.asarray(m, dtype=float)
-                                                                            for m in manifold)
+            self._tables['manifold'] = None if manifold is None else exact_manifold(
+                self._algebraic.onto[1], manifold[0][:self.state_count])
         return self._tables['manifold']
 
     def _projected(self, table):
@@ -951,10 +970,10 @@ class PreciseFlow:
             return table
         n = self.state_count
         p, k = projection
-        left = pair_matmul(pair(p[:n]), pair_matmul(pair(k[:, :n]), table))
+        left = pair_matmul(p, pair_matmul((k[0][:, :n], k[1][:, :n]), table))
         step = pair_add(table, pair_neg(left))
-        right = pair_add(pair_matmul(step, pair(p)), pair(p[:n]))
-        return pair_add(step, pair_neg(pair_matmul(right, pair(k))))
+        right = pair_add(pair_matmul((step[0][:, :n], step[1][:, :n]), p), p)
+        return pair_add(step, pair_neg(pair_matmul(right, k)))
 
     def table(self, level):
         """PairRows of the step table of a tile, Pi e^{M h 2^-level} Pi - I (state rows), level 0 .. top: applied to
@@ -1179,14 +1198,16 @@ class _Trajectory:
         self.flow = flow
         self.start = pair_state(state)
         projection = flow._projection()
-        self.projection = None if projection is None else (PairRows(projection[0]), PairRows(projection[1]))
+        self.projection = None if projection is None else (PairRows(*projection[0]), PairRows(*projection[1]))
         self.opening = self.project(self.start)
 
     def project(self, z):
         if self.projection is None:
             return z
         p, k = self.projection
-        return pair_minus(z, p @ (k @ z))
+        n, out = self.flow.state_count, z.copy()
+        out[:, :n] = pair_minus(z[:, :n], p @ (k @ z))
+        return out
 
     def apply(self, z, table):
         n = self.flow.state_count

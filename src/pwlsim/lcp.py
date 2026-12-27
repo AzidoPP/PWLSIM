@@ -22,7 +22,8 @@ and that current times the resistance is a voltage of the circuit's size for L /
 stands, behind those transients only that hold no more than the location of the event leaves open.  Where the pivoting cycles
 there, or its answer is consistent by the time resolution and not by the values of the pairs (InstantProblem.firm), it is
 sought again behind all transients that hold next to nothing of the stored energy (RunContext.passage); one that holds more
-carries a charge or a flux of the circuit, and its crossings are found by the event functions.  Behind its transients sigma is
+carries a charge or a flux of the circuit, and its crossings are found by the event functions.  Where nothing is consistent
+behind them either, the state as it stands decides, under the finer resolutions below.  Behind its transients sigma is
 judged by the rows of its slow motion, which read the state as if they had passed (precise.Passage), and the state goes the way
 of the pivots (InstantProblem.follow): a configuration is left with its constraints met and with that share of its transients
 passed at which the guard of the pair that switches next is zero.  The next configuration is read in this state, and the
@@ -208,20 +209,24 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
     return sign, level, exit_
 
 
-def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_tolerance, resolution=None):
+def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_tolerance, resolution=None, root_levels=1,
+                       floors=None):
     """Complementarity at a located physical crossing or a scheduled instant on its pair state (2, N): the pair rows
     and the pair Lie fields of the configuration's generator from the exact stamps.  Bands:
     - level k: 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z): the pair state carries a few units of PAIR_UNIT of its
       largest energy-coordinate component in every component (the step tables mix the components;
       precise.PreciseFlow.envelope), and every product adds PAIR_UNIT per term;
-    - level 0 at a located crossing, and behind transients (the slow motion lags by up to it), also the time resolution of the instant, min(|C M z| time_tolerance, 1e-6 of the
-      circuit's current / voltage scale) as for binary64 states: a pair that reaches its threshold within the timing
+    - level 0 at a located crossing, and behind transients (the slow motion lags by up to it), also the time resolution
+      of the instant, min(|C M z| time_tolerance, 1e-6 of the circuit's current / voltage scale) as for binary64
+      states: a pair that reaches its threshold within the timing
       tolerance of the crossing is decided at it by its derivatives, so that crossings closer than the event resolution
       are one event in every precision setting (time_tolerance 0 at a scheduled instant: its time is exact, and a later
       crossing is located by the next interval); not for a pair at the resolution 'exact' or 'window', whose crossing
       is a separate instant;
     - a root (a pair whose guard located the crossing), read through a candidate's own rows: at its threshold to
-      LCP_ARITH_FACTOR N eps of its scale (the binary64 evaluation bound of the guard rows the location used).
+      LCP_ARITH_FACTOR N eps of its scale (the binary64 evaluation bound of the guard rows the location used), at the
+      levels below root_levels (InstantProblem.added_constraints);
+    - floors, behind transients: the values of the pairs' currents and voltages that count as zero at level 0.
     A value inside its band at every level up to N rests on its threshold (sign 0)."""
     nd, size, n = net.nd, z.shape[1], net.n
     sign = np.zeros(nd, dtype=int)
@@ -261,9 +266,11 @@ def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_toleranc
         for j in pending:
             if k == 0 and j == contact:
                 continue
-            band = max(root_error if k == 0 and j in roots else 0.0, unit) * scales[j]
+            band = max(root_error if k < root_levels and j in roots else 0.0, unit) * scales[j]
             if k == 0 and next_field is not None and (resolution is None or resolution[j] == RES_INSTANT):
                 band += min(abs(next_values[j]) * time_tolerance, caps[j])
+            if k == 0 and floors is not None:
+                band += floors[0 if on[j] else 1][j]
             if abs(values[j]) > band:
                 sign[j] = 1 if values[j] > 0 else -1
                 level[j] = k
@@ -323,11 +330,13 @@ def constraints_violated(a, z):
     return bool(np.any(np.abs(v) > LCP_CONSTRAINT_RTOL * np.maximum(scale, 1e-300)))
 
 
-def constraint_correction(a, z, v):
-    """the move of x onto the constraints of a by the energy-orthogonal projection (two passes), v the residual at z"""
-    n = a.cons_x.shape[1]
-    d1 = a.cons_P @ v
-    d2 = a.cons_P @ (a.cons_x @ (z[:n] - d1) + a.cons_u @ z[n:])          # second pass: rounding level
+def constraint_correction(a, z):
+    """the move of x onto the constraints of a by the least energy (two passes).  Read through the rows of onto, in which a
+    winding that its diodes block stands alone: its current is then zero, not the rounding of the other currents"""
+    (P, _), (K, _) = a.onto
+    n = len(P)
+    d1 = P @ (K @ z)
+    d2 = P @ (K[:, :n] @ (z[:n] - d1) + K[:, n:] @ z[n:])                 # second pass: rounding level
     return -(d1 + d2)
 
 
@@ -417,9 +426,22 @@ class InstantProblem(object):
         """the state as it stands, for back_to"""
         return self.z, self.reached, self.precise_z, self.field_z
 
-    def back_to(self, standing):
-        self.z, self.reached, self.precise_z, self.field_z = standing
-        self._memo.clear()
+    def back_to(self, standing, wide):
+        """at the state that stood, judged behind its transients widely or not"""
+        if self.z is not standing[0] or wide != self.wide:
+            self.z, self.reached, self.precise_z, self.field_z = standing
+            self.wide = wide
+            self._memo.clear()
+
+    def added_constraints(self, a):
+        """the number of constraints of configuration a less that of contact_key, the configuration left (0 without one).  With
+        as many the guard that located the crossing is on zero in both.  A diode that interrupts a winding, or closes a loop
+        of capacitors, adds one: its voltage (its current) jumps at the crossing and is judged by its value.  One that
+        releases a winding takes one away: its current leaves zero at the rate (v - vf) / L, on zero as v - vf is"""
+        if self.contact_key is None:
+            return 0
+        left = self.lookup(self.contact_key)
+        return (0 if a.cons_x is None else len(a.cons_x)) - (0 if left.cons_x is None else len(left.cons_x))
 
     def pair(self):
         """the state as a pair state"""
@@ -448,7 +470,7 @@ class InstantProblem(object):
         impulse = None
         if constraints_violated(a, z):
             zc = z.copy()
-            zc[:a.cons_x.shape[1]] += constraint_correction(a, z, constraint_residual(a, z)[0])
+            zc[:a.cons_x.shape[1]] += constraint_correction(a, z)
             if not self.jump_ok(a, z):
                 # a jump beyond the allowance (not the rounding of an event state): decided here at a run start or a
                 # source step (the impulses must flow in the conducting direction), not admissible during a run
@@ -464,14 +486,16 @@ class InstantProblem(object):
             rows, floors = (a.diode_rows(), None) if behind is None else (behind[0].rows, behind[1])
             if self.precise_z is not None and zc is z:
                 if behind is None:
+                    added = self.added_constraints(a)
                     sign, level, exit_ = _physical_verdicts(self.flow_of(a), self.precise_z, key, net, self.roots, self.viq,
-                                                             self.contact_key, self.time_tolerance if self.precise_crossing
-                                                             else 0.0, resolution)
+                                                             None if added else self.contact_key,
+                                                             self.time_tolerance if self.precise_crossing else 0.0, resolution,
+                                                             root_levels=2 if added < 0 else 1)
                 else:
                     # the guard that located the crossing is not on zero behind the transients (a diode of small resistance
                     # between two capacitors carries their charging current then)
                     sign, level, exit_ = _physical_verdicts(behind[0].flow, self.precise_z, key, net, (), self.viq, None,
-                                                             self.time_tolerance, resolution)
+                                                             self.time_tolerance, resolution, floors=floors)
                 if self.banded:
                     # these pairs keep the banded verdicts of the binary64 state
                     banded = list(self.banded)
@@ -504,15 +528,17 @@ class InstantProblem(object):
     def status(self, key):
         return self.evaluate(key).status
 
-    def firm(self, key, ev, resolution):
-        """whether the configuration found at the state as it stands is consistent there by the values of its pairs: not where
-        it has transients that did not pass and the time resolution, which covers what they do, made it so.  The guard that
-        located the crossing is on zero"""
+    def firm(self, key, ev):
+        """whether the configuration found at the state as it stands is consistent there by the values of its pairs, to the
+        rounding with which a crossing is located: not where it has transients that did not pass and the time resolution,
+        which covers what they do, made it so"""
         if not ev.held:
             return True
-        exact = np.where(resolution == RES_INSTANT, RES_EXACT, resolution)
-        exact[list(self.roots)] = resolution[list(self.roots)]
-        return not np.any(self.evaluate(key, exact).sign < 0)
+        nd = self.net.nd
+        roots, self.roots = self.roots, range(nd)
+        exact = self.evaluate(key, np.full(nd, RES_EXACT, dtype=int))
+        self.roots = roots
+        return not np.any(exact.sign < 0)
 
     def next_switch(self, key, ev):
         """(the violated pair of the evaluation ev of configuration key that switches first, the share of the transients that
@@ -544,10 +570,8 @@ class InstantProblem(object):
             return
         a, state = ev.a, self.pair().copy()
         if a.cons_x is not None and (self.jump_ok(a, self.z) or last and self.allow_jump):
-            n = a.cons_x.shape[1]
-            rows, directions = PairRows(np.hstack((a.cons_x, a.cons_u))), PairRows(a.cons_P)
-            for _ in range(2):                          # the second pass: rounding level
-                state[:, :n] = pair_minus(state[:, :n], directions @ (rows @ state))
+            p, k = (PairRows(*part) for part in a.onto)
+            state[:, :p.hi.shape[0]] = pair_minus(state[:, :p.hi.shape[0]], p @ (k @ state))
         if ev.behind is not None:
             state = ev.behind[0].behind(state, share)
         self.start_from(state)
@@ -802,23 +826,11 @@ def _check_unique(problem, key, ev):
                 names, key, [j])
 
 
-def solve_instant(problem, key):
-    """the consistent configuration key at the state of the problem, starting from `key` (see the module docstring)"""
-    net = problem.net
-    nsw, nd, ncq = net.nsw, net.nd, net.ncq
-    stats, z = problem.stats, problem.z
-    stats.solves += 1
-    key = list(key)
-    for c in range(ncq):
-        q = z[net.cq_x[c]]
-        qs = 1e-12 * max(abs(q), np.abs(net.cq_q[c]).max())
-        key[nsw + nd + c] = net.cq_segment(c, q, prev=key[nsw + nd + c], tol=qs)
-    for j, sb in enumerate(net.seg):
-        if sb.kind == CLAMP:
-            key[net.moff + j] = clamp_mode(sb, z[sb.x])
-    key = tuple(key)
-    if nd == 0 and ncq == 0 and net.nmode == 0:
-        return key
+def _decide(problem, key):
+    """(key, Evaluation) of the criss-cross pivoting from key, under the resolutions in turn while it cycles, each from the
+    state as it stood; the search after the last one"""
+    net, stats = problem.net, problem.stats
+    nsw, nd = net.nsw, net.nd
     # an exact state (a run start) is decided with the arithmetic bound from the first stage: a crossing ahead of it
     # within the event-time tolerance is a later instant, located by its event function
     stage = RES_EXACT if problem.exact else RES_INSTANT
@@ -826,17 +838,9 @@ def solve_instant(problem, key):
     standing = problem.standing()
     while True:
         try:
-            found = _criss_cross(problem, key, resolution)
-            if not problem.firm(*found, resolution):
-                problem.back_to(standing)
-                problem.wide = True
-                continue
+            return _criss_cross(problem, key, resolution)
         except _Cycle as cyc:
-            problem.back_to(standing)
-            if problem.held and not problem.wide:
-                # at the state as it stands no configuration is found: behind the transients then
-                problem.wide = True
-                continue
+            problem.back_to(standing, problem.wide)
             if cyc.singular is not None:
                 # the cycle runs through exchange pivots forced by a singular diagonal target: the configuration this
                 # instant needs is that singular one (e.g. both rectifier diodes off without the index reduction)
@@ -855,15 +859,53 @@ def solve_instant(problem, key):
                                            'among %s under every resolution of the instant (instant bands, exact, '
                                            'time window) and no configuration of these pairs is consistent'
                                            % names, names, key, list(cyc.pairs))
-                break
+                return found
             if stage == RES_INSTANT:
                 stats.exact += 1
             else:
                 stats.window += 1
             stage += 1
             resolution[np.asarray(cyc.pairs, dtype=int)] = stage
-            continue
-        break
+
+
+def solve_instant(problem, key):
+    """the consistent configuration key at the state of the problem, starting from `key` (see the module docstring)"""
+    net = problem.net
+    nsw, nd, ncq = net.nsw, net.nd, net.ncq
+    stats, z = problem.stats, problem.z
+    stats.solves += 1
+    key = list(key)
+    for c in range(ncq):
+        q = z[net.cq_x[c]]
+        qs = 1e-12 * max(abs(q), np.abs(net.cq_q[c]).max())
+        key[nsw + nd + c] = net.cq_segment(c, q, prev=key[nsw + nd + c], tol=qs)
+    for j, sb in enumerate(net.seg):
+        if sb.kind == CLAMP:
+            key[net.moff + j] = clamp_mode(sb, z[sb.x])
+    key = tuple(key)
+    if nd == 0 and ncq == 0 and net.nmode == 0:
+        return key
+    found, standing = None, problem.standing()
+    if problem.passage is not None:
+        try:
+            found = _criss_cross(problem, key, np.full(nd, RES_INSTANT, dtype=int))
+            if not problem.firm(*found):
+                found = None
+        except _Cycle:
+            pass
+        if found is None and problem.held:
+            # the state as it stands gives no answer, or one that takes its transients for passed: behind them
+            problem.back_to(standing, True)
+            try:
+                found = _decide(problem, key)
+                if found[1].status != ST_OK:
+                    found = None
+            except (ConsistencyError, SingularConfigError):
+                pass
+        if found is None:
+            problem.back_to(standing, False)
+    if found is None:
+        found = _decide(problem, key)
     k, ev = found
     if problem.active and nd:
         _check_unique(problem, k, ev)

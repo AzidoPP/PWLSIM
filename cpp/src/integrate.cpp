@@ -306,12 +306,8 @@ Behind RunContext::passage(const Alg& a, const PairState& z, const Bracket& brac
     if (!(held <= allowed + PASSAGE_CONTENT * std::sqrt(2.0 * scales.energy))) return out;
     out.held = !wide && held > allowed;
     if (out.held) return out;
-    std::vector<double> state, kind(n, 0.0);
-    scales.state_scale_vector(net, state);
-    if (scales.has_viq) scales.kind_scale_vector(net, kind);
-    state.resize(N);
-    for (int32_t i = 0; i < n; ++i) state[i] = std::max(state[i], kind[i]);
-    for (int32_t i = n; i < N; ++i) state[i] = std::abs(z.hi[i]);
+    std::vector<double> state(N);
+    for (int32_t i = 0; i < N; ++i) state[i] = std::abs(z.hi[i]);
     out.current.resize(net.nd);
     out.voltage.resize(net.nd);
     for (int32_t j = 0; j < net.nd; ++j) {
