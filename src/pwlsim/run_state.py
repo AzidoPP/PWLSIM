@@ -1,4 +1,4 @@
-"""What a run hands to the run that continues it (C++ run.hpp RunState)."""
+"""What a run hands to the run that continues it (C++ integrate.hpp RunState)."""
 import numpy as np
 
 from . import validate as _V

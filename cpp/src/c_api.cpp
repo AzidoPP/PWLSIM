@@ -685,8 +685,6 @@ struct PublicRunGuard {
     }
     ~PublicRunGuard() { call.leave(); }
 };
-// the guard ids of a trigger named in continuation data: the rows its direction creates (python:
-// integrate.suppressed_triggers)
 // what the runs of an engine are given
 pwlsim::RunContext run_context(PwlEngineHandle& eng) {
     return {*eng.net, eng.cache, eng.triggers, eng.timing, eng.run_opts, eng.u_vec.empty() ? nullptr : eng.u_vec.data(),
