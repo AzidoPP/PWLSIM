@@ -292,7 +292,7 @@ size_t ReduceStruct::nbytes() const {
     for (const auto& blk : blocks) {
         b += blk.ri.size() * sizeof(int32_t);
         b += blk.Yb.nbytes() + blk.Y.nbytes() + blk.Vn.nbytes();
-        b += blk.piv.size() * sizeof(int32_t);
+        b += blk.dropped.size() * sizeof(int32_t);
     }
     return b;
 }
@@ -448,11 +448,80 @@ static Matrix stamp_uncertainty(const CompiledNet& net, const Matrix& G) {
     return bound;
 }
 
+static constexpr double EXCHANGE_GAIN = 0.5;     // python: mna.EXCHANGE_GAIN
+
+// the largest sum of terms of an unknown of a solution but its largest one: what can cancel in it.  term(i, k): of unknown i,
+// of state k (python: mna.left_to_cancel)
+template <typename Term>
+static double left_to_cancel(int32_t unknowns, int32_t states, const Term& term) {
+    double worst = 0.0;
+    for (int32_t i = 0; i < unknowns; ++i) {
+        double sum = 0.0, largest = 0.0;
+        for (int32_t k = 0; k < states; ++k) {
+            const double size = std::abs(term(i, k));
+            sum += size;
+            largest = std::max(largest, size);
+        }
+        worst = std::max(worst, sum - largest);
+    }
+    return worst;
+}
+
+// exchange the redundant rows `dropped` for those with which the solution is read from the states with the least
+// cancellation; returns the null basis with the identity on them (python: mna.least_cancelling)
+static Matrix least_cancelling(const PairMatrix& basis, const Matrix& states, const Matrix& inverse,
+                               std::vector<int32_t>& dropped) {
+    const auto& bl = BlasLapack::instance();
+    const int32_t m = basis.rows(), k = basis.cols(), n = states.cols, u = inverse.rows;
+    Matrix block = echelon(basis, dropped);
+    const Matrix through = bl.matmul(inverse, states);
+    std::vector<double> moved(u);
+    while (true) {
+        Matrix left(k, n, 0.0), driven = through;
+        for (int32_t d = 0; d < k; ++d)
+            for (int32_t i = 0; i < m; ++i)
+                if (block(i, d) != 0.0)
+                    for (int32_t s = 0; s < n; ++s) left(d, s) += block(i, d) * states(i, s);
+        for (int32_t i = 0; i < u; ++i)
+            for (int32_t d = 0; d < k; ++d)
+                for (int32_t s = 0; s < n; ++s) driven(i, s) -= inverse(i, dropped[d]) * left(d, s);
+        double least = EXCHANGE_GAIN * left_to_cancel(u, n, [&](int32_t i, int32_t s) { return driven(i, s); });
+        int32_t constraint = -1, row = -1;
+        for (int32_t d = 0; d < k; ++d) {
+            double largest = 0.0, lowest = std::numeric_limits<double>::infinity();
+            for (int32_t i = 0; i < m; ++i) largest = std::max(largest, std::abs(block(i, d)));
+            std::vector<std::pair<double, int32_t>> tried;
+            for (int32_t r = 0; r < m; ++r) {
+                if (r == dropped[d] || std::abs(block(r, d)) <= PIVOT_TIE_TOLERANCE * largest) continue;
+                for (int32_t i = 0; i < u; ++i) {
+                    double at = inverse(i, r);
+                    for (int32_t o = 0; o < k; ++o)
+                        if (o != d) at -= inverse(i, dropped[o]) * block(r, o);
+                    moved[i] = inverse(i, dropped[d]) - at / block(r, d);
+                }
+                tried.emplace_back(left_to_cancel(u, n, [&](int32_t i, int32_t s) {
+                    return driven(i, s) + moved[i] * left(d, s); }), r);
+                lowest = std::min(lowest, tried.back().first);
+            }
+            if (!(lowest < least)) continue;
+            least = lowest;
+            constraint = d;
+            for (const auto& [value, r] : tried)
+                if (value <= (1.0 + PIVOT_TIE_TOLERANCE) * lowest) { row = r; break; }
+        }
+        if (constraint < 0) return block;
+        dropped[constraint] = row;
+        block = echelon(basis, dropped);
+    }
+}
+
+// python: mna._reduce_struct (the choice of the redundant rows there)
 ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, const ConfigKey& key) {
     const int32_t dim = G.rows;
     const auto rowV = net.row_types(key);
     PairMatrix Y, V;
-    null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G), Y, V);
+    Matrix inverse;
+    null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G), Y, V, inverse);
     const int32_t k = Y.cols();
 
     // the type of every vector of a basis by its support: 1 the marked rows only, 0 the others only, -1 both
@@ -499,8 +568,43 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
         Matrix orthonormal(count, rows);
         for (int32_t i = 0; i < rows; ++i)
             for (int32_t j = 0; j < count; ++j) orthonormal(j, i) = Q(i, j) * dr[i];
-        blk.piv = pivots_tiesafe(orthonormal);                                    // ties by row index, not by round-off
-        blk.Yb = echelon(basis, blk.piv);
+        blk.dropped = pivots_tiesafe(orthonormal);                                // ties by row index, not by round-off
+        blk.dropped.resize(count);
+        if (kind == 2) {
+            blk.Yb = echelon(basis, blk.dropped);                                 // mixed rows have no common unit
+        } else {
+            // the states that the constraints hold, each to a largest entry of 1, and the solution per unit in each row, in the
+            // node voltages for a cut-set and in the branch currents for a loop
+            Matrix columns(rows, net.n, 0.0), read(static_cast<int32_t>(std::count(net.colV.begin(), net.colV.end(), uint8_t(kind))), rows);
+            int32_t held = 0;
+            for (int32_t s = 0; s < net.n; ++s) {
+                auto entry = [&](int32_t i) {
+                    for (const auto& cq : net.cq_els)
+                        if (cq.row == i && cq.x_idx == s) return 1.0;
+                    return net.Sx0(i, s);
+                };
+                double largest = 0.0;
+                for (int32_t i = 0; i < dim; ++i) largest = std::max(largest, std::abs(entry(i)));
+                bool in = false;
+                for (int32_t j = 0; j < count && largest > 0.0; ++j) {
+                    double sum = 0.0;
+                    for (int32_t i = 0; i < rows; ++i) sum += basis.hi(i, j) * (entry(blk.ri[i]) / largest);
+                    in = in || sum != 0.0;
+                }
+                if (!in) continue;
+                for (int32_t i = 0; i < rows; ++i) columns(i, held) = entry(blk.ri[i]) / largest;
+                ++held;
+            }
+            Matrix states(rows, held);
+            for (int32_t i = 0; i < rows; ++i) std::copy_n(columns.row(i), held, states.row(i));
+            int32_t at = 0;
+            for (int32_t c = 0; c < dim; ++c) {
+                if (net.colV[c] != kind) continue;
+                for (int32_t i = 0; i < rows; ++i) read(at, i) = inverse(c, blk.ri[i]);
+                ++at;
+            }
+            blk.Yb = least_cancelling(basis, states, read, blk.dropped);
+        }
         blk.Y.assign_zeros(dim, count);
         for (int32_t i = 0; i < rows; ++i) std::copy_n(blk.Yb.row(i), count, blk.Y.row(blk.ri[i]));
         blk.Vn.assign_zeros(dim, static_cast<int32_t>(free.size()));
@@ -609,7 +713,7 @@ void reduce_configuration(const CompiledNet& net, const Matrix& G, const Matrix&
         }
 
         for (int32_t j = 0; j < k; ++j) {
-            int32_t r = blk.ri[blk.piv[j]];
+            int32_t r = blk.ri[blk.dropped[j]];
             std::memcpy(G_out.row(r), D.row(j), static_cast<size_t>(dim) * sizeof(double));
             const double* cdr = CD.row(j);
             bool direct = false;

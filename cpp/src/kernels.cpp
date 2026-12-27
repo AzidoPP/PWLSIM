@@ -233,6 +233,52 @@ void project_top(Matrix& E, const ManifoldMap& map, int32_t n_top) {
     bl.gemm(false, false, n_top, N, k, -1.0, W.ptr(), k, map.K.ptr(), N, 1.0, E.ptr(), N);
 }
 
+// X with R X = B (upper triangular R), or R^T X = B (transposed)
+static Matrix solve_upper(const Matrix& R, Matrix B, bool transposed) {
+    const int32_t n = R.cols;
+    for (int32_t c = 0; c < B.cols; ++c)
+        for (int32_t t = 0; t < n; ++t) {
+            const int32_t i = transposed ? t : n - 1 - t;
+            double x = B(i, c);
+            for (int32_t j = transposed ? 0 : i + 1; j < (transposed ? i : n); ++j)
+                x -= (transposed ? R(j, i) : R(i, j)) * B(j, c);
+            B(i, c) = x / R(i, i);
+        }
+    return B;
+}
+
+Matrix quiet_correction(const Matrix& A, const Matrix& cons_x, const Matrix& Wih, const Matrix& Wh, double h) {
+    const auto& bl = BlasLapack::instance();
+    const int32_t n = A.rows, k = cons_x.rows;
+    const Matrix C = bl.matmul(cons_x, Wih), driven = bl.matmul(Wh, bl.matmul(A, Wih));
+    Matrix S(2 * n, n, 0.0), Q, R;
+    for (int32_t i = 0; i < n; ++i) {
+        S(i, i) = 1.0;
+        if (std::all_of(Wih.row(i), Wih.row(i) + n, [](double x) { return x == 0.0; })) continue;
+        for (int32_t j = 0; j < n; ++j) S(n + i, j) = h * driven(i, j);
+    }
+    std::vector<int32_t> order, turn;
+    if (!bl.qr_pivoted_econ(S, Q, R, order)) throw PwlException(PWL_ERR_INTERNAL, "dgeqp3 failed in quiet_correction");
+    Matrix B(n, k);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < k; ++j) B(i, j) = C(j, order[i]);
+    B = solve_upper(R, std::move(B), true);
+    Matrix Q2, T;
+    if (!bl.qr_pivoted_econ(B, Q2, T, turn)) throw PwlException(PWL_ERR_INTERNAL, "dgeqp3 failed in quiet_correction");
+    // B (B^T B)^-1 = Q2 T^-T with the columns turned back
+    Matrix rows(k, n);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < k; ++j) rows(j, i) = Q2(i, j);
+    rows = solve_upper(T, std::move(rows), false);
+    Matrix inverse(n, k);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < k; ++j) inverse(i, turn[j]) = rows(j, i);
+    inverse = solve_upper(R, std::move(inverse), false);
+    Matrix out(n, k);
+    for (int32_t i = 0; i < n; ++i) std::copy_n(inverse.row(i), k, out.row(order[i]));
+    return bl.matmul(Wih, out);
+}
+
 std::vector<int32_t> dyadic_bits(double frac, int32_t L) {
     std::vector<int32_t> out;
     double f = frac;

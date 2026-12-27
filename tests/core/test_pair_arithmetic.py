@@ -103,12 +103,12 @@ def moments(M, z, duration):
 
 
 def null_spaces(net, G):
-    """the null spaces of a singular network matrix G, on both backends"""
+    """the null spaces and the generalized inverse of a singular network matrix G, on both backends"""
     n, a, bound = len(G), precise.exact_stamps(net, G), mna.stamp_uncertainty(net, G)
-    ours = precise.null_spaces(a, bound)
-    theirs = _kernel(8, (n,), (*a, bound), 1 + 4 * n * n)
+    left, right, inverse = precise.null_spaces(a, bound)
+    theirs = _kernel(8, (n,), (*a, bound), 1 + 5 * n * n)
     k = int(theirs[0])
-    _same('null spaces', [np.ravel(x) for basis in ours for x in basis], theirs[1:1 + 4 * n * k])
+    _same('null spaces', np.concatenate([np.ravel(x) for x in (*left, *right, inverse)]), theirs[1:1 + 4 * n * k + n * n])
 
 
 def _pairs(rng, shape, zeros=0.2):

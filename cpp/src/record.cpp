@@ -633,16 +633,12 @@ PairState FactoredPiece::precise_row(const double* coef, double c0) const {
 const PairState& FactoredPiece::PreciseSampler::state(double offset) {
     const auto& record = *piece_.precise;
     const int32_t n = piece_.net->n;
-    if (!ready_) {
-        map_ = manifold_map(piece_.alg->cons, n, piece_.net->m);
-        ready_ = true;
-    }
     if (offset <= 0.0) {
-        if (!map_.valid) return record.start_pair;
+        if (!record.map->valid) return record.start_pair;
         if (opening_.empty()) {
             // a new configuration reads the right limit on its constraint manifold
             opening_ = record.start_pair;
-            pair_project(map_, opening_);
+            pair_project(*record.map, opening_);
         }
         return opening_;
     }
@@ -652,7 +648,7 @@ const PairState& FactoredPiece::PreciseSampler::state(double offset) {
         if (!cached_ || cached_->precise_M != record.pair_M || cached_->h != piece_.h ||
             cached_->precise_top != record.top) {
             for (const auto& level : physical_levels(record.pair_M->rows, n, piece_.h, record.top))
-                restored_.emplace_back(pair_projected_table(level, map_));
+                restored_.emplace_back(pair_projected_table(level, *record.map));
         }
         if (restored_.empty()) cached_power_ = true;
         else powers_.push_back(restored_[0]);
@@ -662,7 +658,7 @@ const PairState& FactoredPiece::PreciseSampler::state(double offset) {
     // the step tables map any state onto the constraint manifold; the series from a state on it stays there
     if (base_.size() == 0) {
         base_ = record.start_pair;
-        pair_project(map_, base_);
+        pair_project(*record.map, base_);
     }
     const PairState* z = &base_;
     size_t index = 0;
@@ -1462,6 +1458,7 @@ void Recorder::on_piece(
             rec.start_pair = precise_start.empty() ? PairState(z_a, net->N) : std::move(precise_start);
             rec.end_pair = precise_end;
             rec.pair_M = d->precise_M;
+            rec.map = d->proj;
             rec.Y = d->precise_Y;
             // the local duration h ksteps + sum h 2^-l correctly rounded (the product's exact error included; python:
             // record piece, math.fsum of the same terms)

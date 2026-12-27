@@ -247,14 +247,14 @@ def check_blocks(sim, key, kinds):
     scaled = scaled / np.where(largest > 0., largest, 1.)
     assert sum(b[3].shape[1] for b in blocks) == len(g) - np.linalg.matrix_rank(scaled)
     checks = 2
-    for _, rows, basis, full, free, pivots in blocks:
+    for _, rows, basis, full, free, dropped in blocks:
         count = full.shape[1]
         assert np.all(np.abs(full.T @ g) <= 1e-12 * (np.abs(full).T @ np.abs(g)))
         assert np.all(np.abs(g @ free) <= 1e-12 * (np.abs(g) @ np.abs(free)))
         assert np.linalg.matrix_rank(full) == count and np.linalg.matrix_rank(free) == count
         outside = np.delete(full, rows, axis=0)
         assert np.array_equal(full[rows], basis) and not outside.any()
-        assert np.linalg.matrix_rank(basis[pivots[:count]]) == count
+        assert np.allclose(basis[dropped], np.eye(count), rtol=0., atol=1e-15)
         checks += 5
     kept = len(blocks)
     blocks.append(None)

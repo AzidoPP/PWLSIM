@@ -219,10 +219,11 @@ std::vector<double> flow_rate(const Alg& a, const double* z) {
     return f;
 }
 
-ManifoldMap manifold_map(const NormCons& cons, int32_t n, int32_t m) {
+ManifoldMap manifold_map(const CompiledNet& net, const Alg& a, double h) {
     ManifoldMap mp;
+    const NormCons& cons = a.cons;
     if (!cons.any()) return mp;
-    const int32_t k = cons.x.rows;
+    const int32_t k = cons.x.rows, n = net.n, m = net.m;
     const int32_t N = n + m;
     mp.K.resize(k, N);
     for (int32_t i = 0; i < k; ++i) {
@@ -230,7 +231,9 @@ ManifoldMap manifold_map(const NormCons& cons, int32_t n, int32_t m) {
         if (n > 0) std::memcpy(kr, cons.x.row(i), static_cast<size_t>(n) * sizeof(double));
         if (m > 0) std::memcpy(kr + n, cons.u.row(i), static_cast<size_t>(m) * sizeof(double));
     }
-    mp.P = cons.P;
+    Matrix Wi, Wih, Wh;
+    net.metric(a.key, Wi, Wih, Wh);
+    mp.P = quiet_correction(a.A, cons.x, Wih, Wh, h);
     mp.valid = true;
     return mp;
 }
@@ -243,7 +246,7 @@ void Dyn::ensure_fine() const {
     if (L > Lm) {
         // the dyadic chain of the full grid from its Taylor level L, doubled down to level Lm + 1 (the levels finer
         // than the eager ones), in the minimal coordinates
-        auto full = expm_e_top(M_src, n, h, L, Lm + 1, &proj);
+        auto full = expm_e_top(M_src, n, h, L, Lm + 1, proj.get());
         size_t nb = 0;
         for (int32_t l = Lm + 1; l <= L; ++l) {
             E_top[static_cast<size_t>(l)] = std::move(full[static_cast<size_t>(l)]);
@@ -300,7 +303,7 @@ const Matrix& Dyn::doubled(int32_t i) const {
         Matrix e(n, N);
         for (size_t q = 0; q < e.size(); ++q) e.data[q] = 2.0 * f.data[q];
         if (n > 0 && N > 0) bl.gemm(false, false, n, N, n, 1.0, f.ptr(), N, f.ptr(), N, 1.0, e.ptr(), N);
-        project_top(e, proj, n);
+        project_top(e, *proj, n);
         charge(static_cast<int64_t>(e.nbytes()));
         doubled_levels.push_back(std::move(e));
     }
@@ -337,7 +340,7 @@ std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
         std::lock_guard<std::mutex> lp(p_mtx);
         s->power_width = power_width;
     }
-    size_t nb = s->E0_xx.nbytes() + s->M_src.nbytes() + s->proj.K.nbytes() + s->proj.P.nbytes();
+    size_t nb = s->E0_xx.nbytes() + s->M_src.nbytes() + s->proj->K.nbytes() + s->proj->P.nbytes();
     for (const auto& em : s->E_top) nb += em.nbytes();
     s->static_nbytes = nb;
     {
@@ -1361,7 +1364,7 @@ const PairOperator& Dyn::precise_table(int32_t level) const {
     std::lock_guard<std::mutex> lk(precise_mtx);
     auto& table = projected_E[static_cast<size_t>(level)];
     if (!table) {
-        table = std::make_shared<PairOperator>(pair_projected_table(precise_E[static_cast<size_t>(level)], proj));
+        table = std::make_shared<PairOperator>(pair_projected_table(precise_E[static_cast<size_t>(level)], *proj));
         charge(static_cast<int64_t>(table->nbytes()));
     }
     return *table;
@@ -1446,7 +1449,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     int32_t precise_top = -1;
     const double first = MACHINE_EPSILON * nrmh;
     double table_error = first;
-    const auto map = manifold_map(alg->cons, n, net_->m);
+    const auto map = std::make_shared<const ManifoldMap>(manifold_map(*net_, *alg, opts_.h_base));
     // the current criterion within a stiff configuration only: there a turn-on or turn-off can fall inside a fast
     // transient that binary64 does not resolve; without a stiff mode the crossing is located as in any circuit
     const bool stiff = first > EVENT_RELATIVE_TOLERANCE;
@@ -1471,7 +1474,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     {
         // the levels of the minimal coordinates, Pi Phi Pi - I
         timers::Scoped tm_l(timers::DYN_LEVELS);
-        E_top = expm_e_top(alg->M, n, h, Lm, 0, &map);
+        E_top = expm_e_top(alg->M, n, h, Lm, 0, map.get());
     }
     if (physical && !extended && opts_.precision == PRECISION_REQUIRED) {
         timers::Scoped tm_m(timers::DYN_STRUCTURE);
@@ -1495,7 +1498,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         // (Dyn::precise_table)
         for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) {
             E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
-            project_top(E_top[static_cast<size_t>(l)], map, n);
+            project_top(E_top[static_cast<size_t>(l)], *map, n);
         }
         if (extended) {
             timers::count(timers::DYN_EXTENDED);
@@ -1535,7 +1538,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
 
     size_t e_bytes = 0;
     for (const auto& em : d->E_top) e_bytes += em.nbytes();
-    d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj.K.nbytes() + d->proj.P.nbytes();
+    d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj->K.nbytes() + d->proj->P.nbytes();
     // the pair rows are the configuration's (charged with it, precise_rows_locked), the pair levels the propagator's
     for (const auto& e : d->precise_E) d->static_nbytes += 2 * e.hi.nbytes();
     d->power_width = opts_.chunk;

@@ -91,8 +91,10 @@ struct PowerBlock {
 constexpr int32_t JET_MIN_NN = 128;
 int32_t dyn_matrix_levels(double norm1_h, int32_t L, int32_t n, int32_t N) noexcept;
 
-// the manifold map of a configuration's normalized constraints (invalid without constraints)
-ManifoldMap manifold_map(const NormCons& cons, int32_t n, int32_t m);
+// the map onto the constraint manifold of configuration a (invalid without constraints) that its propagators take: its
+// corrections in the directions of kernels.hpp quiet_correction with the time h (python: config._Alg.manifold)
+struct Alg;
+ManifoldMap manifold_map(const CompiledNet& net, const Alg& a, double h);
 
 struct Dyn {
     int32_t n = 0;
@@ -109,7 +111,7 @@ struct Dyn {
     Matrix M_src;       // N x N state matrix, for the on-demand fine levels
     // map onto the configuration's constraint manifold: every table is that of the minimal coordinates
     // (levels Pi Phi Pi - I; kernels.hpp project_top); invalid without constraints
-    ManifoldMap proj;
+    std::shared_ptr<const ManifoldMap> proj;
     mutable std::mutex fine_mtx;
     mutable std::atomic<bool> fine_ready{false};
     mutable size_t fine_bytes = 0;

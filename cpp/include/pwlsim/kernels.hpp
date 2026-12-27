@@ -37,6 +37,10 @@ struct ManifoldMap {
     Matrix P;   // n x k
 };
 void project_top(Matrix& E, const ManifoldMap& map, int32_t n_top);
+// The directions P (n x k, cons_x P = I) along which the rounding of the constraints cons_x is corrected on the way: the
+// correction of the least energy together with the change of the state that it drives in the time h (state matrix A; Wih, Wh:
+// W^-1/2 and W^1/2 of the energy metric).  python: kernels.quiet_correction
+Matrix quiet_correction(const Matrix& A, const Matrix& cons_x, const Matrix& Wih, const Matrix& Wh, double h);
 
 // Binary digits of frac in [0, 1): levels j in 1..L
 std::vector<int32_t> dyadic_bits(double frac, int32_t L);

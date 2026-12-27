@@ -399,16 +399,44 @@ def _ni_knee(t0, S, k, c):
         return np.minimum(t0, np.maximum((k * MACHINE_EPSILON) * S, c * c / t0))
 
 
-def manifold_projection(cons_x, cons_u, cons_P):
+def quiet_correction(A, cons_x, Wih, Wh, h):
+    """The directions P (n x k, cons_x P = I) along which the rounding of k constraints is corrected on the way: of all
+    corrections the one that is least in energy together with the change of the state that it drives in the time h (state
+    matrix A; Wih, Wh: W^-1/2 and W^1/2 of the energy metric, 0 and 1 for a state that is never moved).  The least energy
+    alone, which a real jump takes (it conserves charge and flux), leaves a share of the rounding of load currents in the
+    current of a winding that only 1e10 ohm ties to ground: volts."""
+    C = cons_x @ Wih
+    moved = np.any(Wih != 0.0, axis=1)
+    R, order = _qr_r(np.vstack((np.eye(len(A)), h * (Wh @ A @ Wih)[moved])))
+    B = _solve_upper(R, C[:, order].T, trans=1)                         # R^-T C^T
+    Q, S = np.linalg.qr(B)
+    out = np.empty_like(B)
+    out[order] = _solve_upper(R, Q @ np.linalg.inv(S).T)
+    return Wih @ out
+
+
+def _qr_r(S):
+    """(R, column order) of the QR factorization of S with column pivoting"""
+    packed, order, _, _, info = _lapack.dgeqp3(S)
+    if info:
+        raise np.linalg.LinAlgError(f"dgeqp3 failed with info={info}")
+    return np.triu(packed[:S.shape[1]]), order - 1
+
+
+def _solve_upper(R, b, trans=0):
+    return _lapack.dtrtrs(R, b, trans=trans)[0]
+
+
+def manifold_projection(cons_x, cons_u, P):
     """(Z, K) of a configuration with algebraic constraints K z = 0 (K = [C' c'], energy-normalized rows over
-    z = [x; u]) and the W-orthogonal map onto them, Pi = I - Z K (Z = [P; 0], K Z = I): the coordinate map of
+    z = [x; u]) and a map onto them, Pi = I - Z K (Z = [P; 0], C' P = I): the coordinate map of
     the configuration's minimal coordinates expressed in z .  None without constraints."""
     if cons_x is None:
         return None
-    n, k = cons_P.shape
+    n, k = P.shape
     K = np.hstack([cons_x, cons_u])
     Z = np.zeros((K.shape[1], k))
-    Z[:n] = cons_P
+    Z[:n] = P
     return Z, K
 
 

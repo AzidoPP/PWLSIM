@@ -77,6 +77,7 @@ public:
         int32_t top;                        // the Taylor level of the pair tables
         PairState start_pair, end_pair;     // the pair states at the ends (end: empty where read on the trajectory)
         std::shared_ptr<const PairOperator> pair_M;   // the generator from the exact stamps
+        std::shared_ptr<const ManifoldMap> map;       // the projection of its propagator
         std::shared_ptr<const PairMatrix> Y;          // the output rows from the exact stamps
         PairState mean;             // pair_mean over the piece
         PairMatrix gramian;         // pair_gramian over the piece
@@ -94,8 +95,7 @@ public:
         const FactoredPiece& piece_;
         std::shared_ptr<const Dyn> cached_;
         std::vector<PairOperator> restored_, powers_;
-        ManifoldMap map_;
-        bool ready_ = false, cached_power_ = false;
+        bool cached_power_ = false;
         PairState opening_, sample_;
         // the projected start, the states after the leading dyadic steps of the last offset read (adjacent offsets
         // share them) and the Taylor terms of the last tile read (python: record._precise_sampler)

@@ -17,10 +17,10 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
 // in the rows `replaced`, which hold no sum).  python: pwlsim.precise.exact_stamps
 PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G, const std::vector<int32_t>& replaced = {});
 // Bases (one vector per column) of the left null space Y^T A = 0 and the right one A V = 0 of a singular square pair
-// matrix, by Gauss-Jordan elimination with complete pivoting on [A | I] and a running error bound from `uncertainty`, the
+// matrix, and a generalized inverse X (w = X b solves A w = b wherever that has a solution, the free unknowns zero), by Gauss-Jordan elimination with complete pivoting on [A | I] and a running error bound from `uncertainty`, the
 // bound of the error of every entry of A: an entry within its bound is zero.  The last pivot is not taken.  python:
 // pwlsim.precise.null_spaces, the same operations in the same order
-void null_spaces(const PairMatrix& a, const Matrix& uncertainty, PairMatrix& Y, PairMatrix& V);
+void null_spaces(const PairMatrix& a, const Matrix& uncertainty, PairMatrix& Y, PairMatrix& V, Matrix& X);
 // The basis of the same space that is the identity on the given rows, as many as it has vectors, rounded to binary64
 // (python: pwlsim.precise.echelon)
 Matrix echelon(const PairMatrix& basis, const std::vector<int32_t>& rows);

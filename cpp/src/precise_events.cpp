@@ -279,7 +279,7 @@ const PreciseFlow& precise_flow_of(const CompiledNet& net, const Alg& alg, const
     return *d.flow;
 }
 
-void PreciseFlow::project(PairState& z) const { pair_project(dyn_.proj, z); }
+void PreciseFlow::project(PairState& z) const { pair_project(*dyn_.proj, z); }
 
 PairState PreciseFlow::step(PairState z, int32_t level) const {
     pair_step(dyn_.precise_table(level), z);

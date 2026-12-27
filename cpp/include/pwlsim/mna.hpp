@@ -209,7 +209,7 @@ struct ReduceBlock {
     Matrix Yb;
     Matrix Y;  // dim x k
     Matrix Vn; // dim x k
-    std::vector<int32_t> piv;
+    std::vector<int32_t> dropped;   // positions in ri of the redundant rows
 };
 
 struct ReduceStruct {
@@ -238,7 +238,7 @@ struct NormCons {
     bool valid = false;
     Matrix x; // r x n
     Matrix u; // r x m
-    Matrix P; // n x r
+    Matrix P; // n x r: the correction of the least energy, that of a real jump
     std::vector<int32_t> kinds;
     std::vector<std::vector<std::string>> names;
     bool any() const noexcept { return valid && x.rows > 0; }

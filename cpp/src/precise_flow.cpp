@@ -203,7 +203,7 @@ PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G, const std::vect
     return g;
 }
 
-void null_spaces(const PairMatrix& matrix, const Matrix& uncertainty, PairMatrix& Y, PairMatrix& V) {
+void null_spaces(const PairMatrix& matrix, const Matrix& uncertainty, PairMatrix& Y, PairMatrix& V, Matrix& X) {
     const int32_t n = matrix.rows(), width = 2 * n;
     Matrix scaled;
     std::vector<double> dr, dc;
@@ -267,6 +267,9 @@ void null_spaces(const PairMatrix& matrix, const Matrix& uncertainty, PairMatrix
             Y.hi(i, j) = a.hi(open[j], n + i) * dr[i];
             Y.lo(i, j) = a.lo(open[j], n + i) * dr[i];
         }
+    X = Matrix(n, n, 0.0);
+    for (const auto& [p, c] : pivots)
+        for (int32_t i = 0; i < n; ++i) X(c, i) = a.hi(p, n + i) / a.hi(p, c) * dc[c] * dr[i];
     V = Pair(n, k);
     int32_t j = 0;
     for (int32_t f = 0; f < n; ++f) {
@@ -578,7 +581,7 @@ PWLSIM_PAIR_KERNEL PairState pair_combine(const std::vector<PairState>& terms, d
 PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::vector<int32_t>& path) {
     const int32_t n = d.n, N = d.N, top = d.precise_top;
     PairState state(z, N);
-    pair_project(d.proj, state);
+    pair_project(*d.proj, state);
     // the step tables of d map any state onto the constraint manifold; the series from a state on it stays there
     for (int32_t b = 0; steps; steps >>= 1, ++b)
         if (steps & 1) pair_step(*d.pair_power(b), state);
@@ -901,15 +904,17 @@ void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double*
         const PairState z = state(dims[0]);
         if (op == 6) put(pair_mean(m, z, duration));
         else write(pair_gramian(m, z, duration));
-    } else if (op == 8) {                           // null spaces: (n), then the error bounds; k first
+    } else if (op == 8) {                           // null spaces and generalized inverse: (n), then the error bounds; k first
         const PairMatrix a = read(dims[0], dims[0]);
         Matrix uncertainty(dims[0], dims[0]);
         std::copy_n(in, uncertainty.data.size(), uncertainty.data.begin());
         PairMatrix left, right;
-        null_spaces(a, uncertainty, left, right);
+        Matrix inverse;
+        null_spaces(a, uncertainty, left, right, inverse);
         *out++ = left.cols();
         write(left);
         write(right);
+        std::copy(inverse.data.begin(), inverse.data.end(), out);
     } else {
         throw PwlException(PWL_ERR_INPUT, "pair_kernel_test: unknown operation");
     }

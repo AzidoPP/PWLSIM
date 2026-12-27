@@ -8,7 +8,7 @@ from .constants import TAYLOR_NORM_LIMIT, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSI
 from .errors import SingularConfigError
 from .mna import reduction_structure, solve_configuration, normalized_constraints, state_space_rows
 from .kernels import (
-    factorize_cached, expm_e, manifold_projection, project_propagator,
+    factorize_cached, expm_e, manifold_projection, project_propagator, quiet_correction,
 )
 
 
@@ -17,16 +17,17 @@ from .kernels import (
 # =============================================================================================
 class _Alg(object):
     __slots__ = ('key', 'M', 'A', 'Y', 'Cev', 'Cabs', 'ev_kind', 'ev_el', 'Ydi', 'Ydv', 'rcond',
-                 'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'cons_names',
+                 'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'metric_roots', 'manifold_step', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
                  'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff',
                  'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'tiers', 'slow_bounds')
 
     def manifold(self):
-        """(Z, K) of the W-orthogonal map onto this configuration's constraint manifold (None without
-        constraints; kernels.manifold_projection)."""
+        """(Z, K) of the map onto this configuration's constraint manifold that its propagators take (None without
+        constraints; kernels.manifold_projection, quiet_correction)."""
         if self.manifold_zk is False:
-            self.manifold_zk = manifold_projection(self.cons_x, self.cons_u, self.cons_P)
+            P = None if self.cons_x is None else quiet_correction(self.A, self.cons_x, *self.metric_roots, self.manifold_step)
+            self.manifold_zk = manifold_projection(self.cons_x, self.cons_u, P)
         return self.manifold_zk
 
     def diode_rows(self):
@@ -75,10 +76,8 @@ class _Alg(object):
         return self.decision_flow
 
 
-def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
+def _build_alg(net, key, uid, triggers, reduce, cache):
     """Build one state-space realization and its ordered event rows."""
-    if cache is None:
-        cache = ConfigurationCache(factors=net.sd_cache)
     W, Wvf, cons, rcond = solve_configuration(net, key, reduce, cache.lu, cache.structure)
     a = _Alg()
     a.key, a.id, a.rcond, a.dyn = key, uid, rcond, None
@@ -89,6 +88,9 @@ def _build_alg(net, key, uid, triggers=(), reduce=True, *, cache=None):
     a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
     (a.M, a.A, a.Y, a.Ydi, a.Ydv, a.Ydi_abs, a.Ydv_abs, a.d_sens, a.seg_u) = state_space_rows(
         net, key, W, Wvf, a.cons_x, a.cons_P)
+    # of _Alg.manifold: W^-1/2 and W^1/2 of the energy metric, the time over which a correction is to drive little
+    a.metric_roots = None if a.cons_x is None else net.metric(key)[1:]
+    a.manifold_step = cache.propagation_parameters()[0]
     # signed self-sensitivity of every diode's current to its own branch-row source: -1 / (R + R_th) for a
     # passive port (< 0), > 0 for a port of negative resistance, 0 where the row has no source term (r = inf)
     a.d_self = (np.array([Wvf[net.nn + net.br[e.name], j] for j, e in enumerate(net.d_el)]) if net.nd
@@ -634,7 +636,7 @@ class ConfigurationCache:
             t0 = now()
             try:
                 a = _build_alg(self.network, key, len(self.configurations), self.trigger_inputs(),
-                               reduce, cache=self)
+                               reduce, self)
             except SingularConfigError as error:
                 # Structural singularity depends on the compiled topology and
                 # reduction policy. Store data only, so a failed trial retains
@@ -688,6 +690,8 @@ class ConfigurationCache:
         h_base, n_osc, levels, chunk = self.propagation_parameters()
         stats = self.counter_values()
         M = a.M
+        if a.manifold_step != h_base:
+            a.manifold_step, a.manifold_zk = h_base, False
         h, d.rho = _base_step(a.A, n, h_base, n_osc)
         d.h = h
         nrm = np.abs(M).sum(axis=0).max()

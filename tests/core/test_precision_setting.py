@@ -224,7 +224,7 @@ def test_switching_sequences():
     (Q2.bd with Q3.bd, Q1.bd with Q4.bd) in every half-period."""
     from tests.support import frozen as FX
     names = sorted(f[:-5] for f in os.listdir(FX.FIXDIR) if f.endswith('.json'))
-    mirrored = ('fb_tank_fourier', 'fb_doubler_fourier', 'idle_winding_roff1e+06', 'idle_winding_roff1e+09')
+    mirrored = ('fb_tank_fourier', 'fb_doubler_fourier', 'idle_winding_roff1e+06', 'idle_winding_roff1e+09', 'cw3_ron0.001')
     old = os.environ.get('PWLSIM_BACKEND')
     warnings.simplefilter('ignore')
     try:

@@ -1,5 +1,6 @@
 """The constraint rows of loops and cut-sets are exact, whatever the ratio of the conductances around them: a cut-set that
 two configurations both hold is the same row in both, its change between them projects nothing but the rounding of the state;
+the voltage behind a large resistance is read from the current through it, not from the load currents of its cut-set;
 a constraint that needs a real jump is refused.
 
 Circuit: a phase-shifted bridge into a centre-tapped rectifier (coupled windings Lp, Ls1, Ls2; diodes with r_on 35 mOhm
@@ -81,6 +82,38 @@ def test_shared_cut_set_projects():
               % (roff, sorted(runs), len(runs['python'][1].events)))
 
 
+def behind_resistance(rg, backend, turns=(1.0, 2.0)):
+    """an R-L primary at a dc source, its flux linked to a winding that only rg ties to ground"""
+    c = P.Circuit('winding behind a resistance')
+    c.V('V', 'p', 0, 10.)
+    c.R('R', 'p', 'w', .5)
+    c.L('Ls0', 'w', 'x0', 1e-6)
+    c.L('Lm', 'x0', 0, 20e-6)
+    c.L('Ls1', 'a', 'x1', 2e-6)
+    c.XF('X', [('x0', 0, turns[0]), ('x1', 'b', turns[1])])
+    c.R('Ra', 'a', 0, .1)
+    c.R('Rg', 'b', 0, rg)
+    return P.Simulator(c, T, {}, backend=backend)
+
+
+def test_voltage_behind_a_large_resistance():
+    """The winding current is the leakage current v / rg, the primary current ten orders of magnitude above it, and the
+    transformer ties them in one cut-set (Ls0, Lm, Ls1).  Closed form without the leakage: v(b) = turns x Lm di / dt of the R-L
+    primary.  It holds to 1e-9 where the voltage is read from the winding's own current; read from the difference of the
+    primary currents it is known to eps x 20 A x rg = 4e-5 V."""
+    ratio, tau = 20. / 21., 21e-6 / .5
+    for backend in ('python', 'cpp') if P.cpp_available() else ('python',):
+        for rg in (1e8, 1e10):
+            sim = behind_resistance(rg, backend)
+            t, v = sim.transient(5 * T, nsamp=50).samples('v(b)')
+            bars.assert_agree(v[1:], -2. * ratio * 10. * np.exp(-t[1:] / tau), '%s, rg %.0e: v(b)' % (backend, rg), scale=20.)
+        a = sim.configuration(())
+        row = a.Y[sim.net.out_index['v(b)']]
+        read = {name: float(x) for name, x in zip(sim.state_names, row) if abs(x) > 1.}
+        assert set(read) == {'Ls1.i'} and abs(read['Ls1.i'] / rg - 1.) < 1e-9, read
+    print('[PASS] the voltage behind 1e10 ohm is read from the winding current alone')
+
+
 def test_real_jump_refused():
     c = P.Circuit('inductor opened')
     c.V('V', 'p', 0, 10.)
@@ -101,6 +134,7 @@ def test_real_jump_refused():
 def main():
     test_rows_are_exact()
     test_shared_cut_set_projects()
+    test_voltage_behind_a_large_resistance()
     test_real_jump_refused()
     print('ALL CONSTRAINT-ROUNDING TESTS PASSED.')
 

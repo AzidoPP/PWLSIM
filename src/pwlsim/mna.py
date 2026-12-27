@@ -9,7 +9,7 @@ from .segments import compile_blocks, flow_rows, guard_rows, input_rows, mode_na
 # [enabled, reduced constraint blocks checked]: assert Cx Ddir = 0 (design D1 c is neutral) on every reduced
 # configuration of a circuit without blocks; PWLSIM_CHECK_D1C=1 for a whole suite run, or set CHECK_D1C[0] in a test
 CHECK_D1C = [os.environ.get('PWLSIM_CHECK_D1C') == '1', 0]
-from .constants import INF, MACHINE_EPSILON, STIFFNESS_WARNING_THRESHOLD
+from .constants import INF, MACHINE_EPSILON, PIVOT_TIE_TOLERANCE, STIFFNESS_WARNING_THRESHOLD
 from .errors import PWLError, SingularConfigError
 
 
@@ -787,18 +787,65 @@ def stamp_uncertainty(net, G):
     return bound
 
 
+EXCHANGE_GAIN = 0.5     # a redundant row is exchanged where that at least halves what cancels in the solution
+
+
+def left_to_cancel(solution):
+    """per solution (last axis: the states, axis 0: the unknowns read) the largest sum of terms of an unknown but its largest
+    one: what can cancel in it"""
+    size = np.abs(solution)
+    return (size.sum(axis=-1) - size.max(axis=-1, initial=0.0)).max(axis=0, initial=0.0)
+
+
+def least_cancelling(basis, dropped, states, inverse):
+    """(redundant rows, null basis with the identity on them) with which the solution is read from the states with the least
+    cancellation: from the rows `dropped`, by exchanges of one row, as long as one brings it below EXCHANGE_GAIN of what it was.
+
+    basis: the left null space (pair, one vector per constraint) on the rows of the block; states: the columns of the states in
+    these rows, each to a largest entry of 1; inverse: the solution, in the node voltages for a cut-set or the branch currents
+    for a loop, per unit in each row (precise.null_spaces).  The current of a dropped equation is the sum of the others of its
+    cut-set.  Where it flows through a large resistance, as that of a winding which only 1e10 ohm ties to ground, the voltage
+    behind it would be 1e10 ohm times load currents that cancel; dropped at the port of a low impedance, it is read from the
+    winding's own current (left_to_cancel)."""
+    from .precise import echelon
+    block = echelon(basis, dropped)
+    states = states[:, np.abs(block.T @ states).max(axis=0) > 0.0]
+    while True:
+        left = block.T @ states
+        driven = inverse @ states - inverse[:, dropped] @ left
+        found, least = None, EXCHANGE_GAIN * left_to_cancel(driven)
+        for d in range(len(dropped)):
+            rows = np.flatnonzero(np.abs(block[:, d]) > PIVOT_TIE_TOLERANCE * np.abs(block[:, d]).max())
+            rows = rows[rows != dropped[d]]
+            share = block[rows].copy()
+            share[:, d] = 0.0
+            # what is left of constraint d put in at each of these rows, what that leaves in the others put in at theirs
+            moved = inverse[:, dropped[d], None] - (inverse[:, rows] - inverse[:, dropped] @ share.T) / block[rows, d]
+            cancelling = left_to_cancel(driven[:, None] + moved[:, :, None] * left[d])
+            if cancelling.min(initial=least) < least:
+                least = float(cancelling.min())
+                found = d, rows[np.flatnonzero(cancelling <= (1.0 + PIVOT_TIE_TOLERANCE) * least)[0]]
+        if found is None:
+            return dropped, block
+        dropped = dropped.copy()
+        dropped[found[0]] = found[1]
+        block = echelon(basis, dropped)
+
+
 def _reduce_struct(net, G, key):
     """structural part of the index reduction (depends on the MNA matrix G, i.e. on the switch /
     diode states only, not on the CQ segments): per block (loop / cut / mixed) the row indices,
-    the left null basis, the free directions and the pivot order of the redundant rows.
+    the left null basis, the free directions and the redundant rows.
 
     The left null vectors are the combinations of equations that a loop (supported on voltage rows; free direction: the loop
     current) or a cut-set (on current rows; free direction: node potentials) makes redundant, from an elimination on the exact
-    stamps (precise.null_spaces).  One block 'mixed' holds all of them where a null vector mixes both row types."""
+    stamps (precise.null_spaces).  One block 'mixed' holds all of them where a null vector mixes both row types.  The rows to
+    drop are those with the largest shares in the constraints, exchanged for others with which less
+    cancels in the solution (least_cancelling; mixed rows have no common unit)."""
     from .precise import echelon, exact_stamps, null_spaces
     dim = G.shape[0]
     voltage, loops = net.row_types(key), ~net.colV
-    Y, V = null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G))
+    Y, V, inverse = null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G))
 
     def within(basis, mask):
         """the vectors of a basis that are zero outside the rows of the mask"""
@@ -806,23 +853,28 @@ def _reduce_struct(net, G, key):
     loop, cut = within(Y[0], voltage), within(Y[0], ~voltage)
     ring, group = within(V[0], loops), within(V[0], ~loops)
     if np.all(loop | cut) and np.all(ring | group) and loop.sum() == ring.sum():
-        parts = [(kind, rows, left, right) for kind, rows, left, right in
-                 (('loop', voltage, loop, ring), ('cut', ~voltage, cut, group)) if left.any()]
+        parts = [part for part in (('loop', voltage, loop, ring, loops), ('cut', ~voltage, cut, group, ~loops)) if part[2].any()]
     else:
         everything = np.ones(Y[0].shape[1], dtype=bool)
-        parts = [('mixed', np.ones(dim, dtype=bool), everything, everything)]
+        parts = [('mixed', np.ones(dim, dtype=bool), everything, everything, None)]
+    states = net.Sx0.copy()
+    states[net.cq_rows, net.cq_x] = 1.0
+    states /= np.maximum(np.abs(states).max(axis=0, initial=0.0), 1e-300)
     blocks = []
-    for kind, mask, left, right in parts:
+    for kind, mask, left, right, read in parts:
         rows = np.flatnonzero(mask)
         basis = Y[0][np.ix_(rows, left)], Y[1][np.ix_(rows, left)]
         scale = equilibrate_safe(G[rows])[1][:, None]
         orthonormal = np.linalg.qr(basis[0] / scale)[0]
-        pivots = tied_pivots((orthonormal * scale).T)            # ties by row index, not by round-off
-        block = echelon(basis, pivots[:basis[0].shape[1]])
+        dropped = tied_pivots((orthonormal * scale).T)[:basis[0].shape[1]]       # ties by row index, not by round-off
+        if read is None:
+            block = echelon(basis, dropped)
+        else:
+            dropped, block = least_cancelling(basis, dropped, states[rows], inverse[np.ix_(read, rows)])
         full = np.zeros((dim, block.shape[1]))
         full[rows] = block
         free = V[0][:, right]
-        blocks.append([kind, rows, block, full, free / np.abs(free).max(axis=0), pivots])
+        blocks.append([kind, rows, block, full, free / np.abs(free).max(axis=0), dropped])
     return blocks
 
 
@@ -834,7 +886,7 @@ def _reduce(net, G, rhs, key, struct=None):
     voltage-type rows (loops; the free directions are loop currents) and on the current-type
     rows (cut-sets; the free directions are node potentials), so that every constraint and every
     rank test is dimensionally homogeneous (invariant under impedance, time and voltage scaling).
-    The redundant equations (column-pivoted QR of each null basis) are replaced by the time
+    The redundant equations (_reduce_struct) are replaced by the time
     derivatives of the constraints, (y^T Sx) xdot = (y^T Sx Dsel) w = 0, which determine the free
     directions.  struct: the cached structural part (_reduce_struct of the same G).
     Returns (G', rhs', (Cx, Cu, kinds, replaced rows)) or raises SingularConfigError."""
@@ -846,7 +898,7 @@ def _reduce(net, G, rhs, key, struct=None):
     Gn = G.copy()
     rn = rhs.copy()
     Cxs, Cus, kinds, replaced = [], [], [], []
-    for kind, ri, Yb, Y, Vn, piv in blocks:
+    for kind, ri, Yb, Y, Vn, dropped in blocks:
         k = Y.shape[1]
         Cx = Y.T @ rhs[:, :n]                         # k x n
         Cu = Y.T @ rhs[:, n:]                         # k x m
@@ -880,7 +932,7 @@ def _reduce(net, G, rhs, key, struct=None):
             if CD.any():
                 raise AssertionError('D1 c neutrality: Cx Ddir != 0 in a circuit without blocks [%s]'
                                      % net.describe_key(key))
-        for j, r in enumerate(ri[piv[:k]]):
+        for j, r in enumerate(ri[dropped]):
             Gn[r] = Dn[j]
             if CD[j].any():
                 rn[r] = -CD[j] / dmax[j]
@@ -1263,5 +1315,5 @@ def reduction_blocks(net, G, key):
     """Public: structural part of the index reduction of the MNA matrix G of configuration `key` (G0 with the
     key's switch / diode rows), = _reduce_struct(net, G, key), freshly computed. A new list with one block per
     loop / cut-set group ('loop', 'cut' or 'mixed'): [kind, row indices, left null basis on those rows, the
-    same basis on all rows, free directions (columns of the MNA unknowns), pivot order of the redundant rows]."""
+    same basis on all rows, free directions (columns of the MNA unknowns), positions of the redundant rows among them]."""
     return _reduce_struct(net, G, key)

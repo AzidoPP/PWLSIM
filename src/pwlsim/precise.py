@@ -222,8 +222,9 @@ def _pair_less(a, factor, b):
 
 
 def null_spaces(matrix, uncertainty):
-    """(Y, V) of a singular square pair matrix A: bases (binary64 pairs, one vector per column) of its left null space,
-    Y^T A = 0, and of its right one, A V = 0, by Gauss-Jordan elimination with complete pivoting in pair arithmetic on
+    """(Y, V, X) of a singular square pair matrix A: bases (binary64 pairs, one vector per column) of its left null space,
+    Y^T A = 0, and of its right one, A V = 0, and a generalized inverse (binary64): w = X b solves A w = b wherever that has
+    a solution, with the unknowns that A leaves free at zero.  By Gauss-Jordan elimination with complete pivoting in pair arithmetic on
     [A | I], rows and columns scaled by powers of two, over the entries that are not zero.
 
     uncertainty: a bound of the error of every entry of A.  It is carried through the elimination with the rounding of each
@@ -276,14 +277,18 @@ def null_spaces(matrix, uncertainty):
         for c, (h, l, _) in rows[i].items():
             if c >= n:
                 Y[0][c - n, j], Y[1][c - n, j] = h, l
-    V = np.zeros((n, len(free))), np.zeros((n, len(free)))
-    for j, c in enumerate(free):
-        V[0][c, j] = 1.0
-        for p, k in pivots:
-            if c in rows[p]:
-                h, l = pair_divide(rows[p][c][:2], rows[p][k][:2])
+    V, X = (np.zeros((n, len(free))), np.zeros((n, len(free)))), np.zeros((n, n))
+    V[0][free, np.arange(len(free))] = 1.0
+    for p, k in pivots:
+        for c, x in rows[p].items():
+            if c >= n:
+                X[k, c - n] = x[0] / rows[p][k][0]
+            elif c != k:
+                j = free.index(c)
+                h, l = pair_divide(x[:2], rows[p][k][:2])
                 V[0][k, j], V[1][k, j] = -h, -l
-    return tuple(x * scale[:, None] for x in Y), tuple(x * column_scale[:, None] for x in V)
+    return (tuple(x * scale[:, None] for x in Y), tuple(x * column_scale[:, None] for x in V),
+            X * column_scale[:, None] * scale[None, :])
 
 
 def echelon(basis, rows):
