@@ -5,10 +5,12 @@
 #include "pwlsim/pair.hpp"
 
 #include <map>
+#include <memory>
 #include <mutex>
 
 namespace pwlsim {
 
+struct Alg;
 struct Dyn;
 
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
@@ -68,6 +70,22 @@ PairMatrix pair_gramian(const PairMatrix& M, const PairState& start, double dura
 // pwlsim.precise.physical_rows
 bool physical_rows(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                    const ReduceStruct* reduction, PairMatrix& generator, PairMatrix& output);
+// event-time tolerances over which a transient passes, and the states it is extrapolated back from (python: precise.PASSAGE,
+// PASSAGE_ORDER)
+constexpr double PASSAGE = 8.0;
+constexpr int32_t PASSAGE_ORDER = 4;
+// A configuration behind its transients that are over within the time resolution, at the same time (python: precise.Passage)
+struct Passage {
+    PairOperator held;                                  // n x N: what the transients hold of a state
+    std::shared_ptr<const PairOperator> generator;      // of the slow motion (N x N), and its output rows
+    std::shared_ptr<const PairMatrix> output;
+    std::shared_ptr<const Alg> slow;                    // its generator and diode rows in binary64 (those that pair_verdicts reads)
+    size_t nbytes() const;
+    // the pair state z with this share of its transients passed
+    PairState behind(const PairState& z, double share) const;
+};
+std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a, const PairMatrix& generator,
+                                            const PairMatrix& output, double tolerance);
 // E-form exponentials e^{M h 2^-l} - I, l = 0..top, of a pair generator in pair arithmetic (Taylor terms at level
 // top, then doublings), state rows n x N, unprojected.  python: pwlsim.precise.physical_levels
 std::vector<PairMatrix> physical_levels(const PairMatrix& generator, int32_t n, double h, int32_t top);

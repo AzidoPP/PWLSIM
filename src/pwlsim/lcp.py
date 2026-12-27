@@ -14,6 +14,21 @@ outside its zero band positive; all entries inside their bands = the pair rests 
 the leading-coefficient form of the rational complementarity problem of the instantaneous network (Laplace variable
 s = 1/eps: the k-th derivative is the coefficient of eps^k), solved level by level only on the pairs that are still tied;
 K = N (the augmented dimension: by Cayley-Hamilton, an exponential polynomial whose first N derivatives vanish is zero).
+
+The state of the instant.  Transients of sigma that are over within the event-time tolerance belong to the instant, like the
+redistribution onto its constraints, which is the limit of such a transient: a diode bridge on a winding that only 1e10 ohm ties to
+ground is left with 1e-10 of the load current at a located turn-off, or with the leakage current of the configuration before,
+and that current times the resistance is a voltage of the circuit's size for L / R = 1e-18 s.  sigma is sought at the state as it
+stands, behind those transients only that hold no more than the location of the event leaves open.  Where the pivoting cycles
+there, or its answer is consistent by the time resolution and not by the values of the pairs (InstantProblem.firm), it is
+sought again behind all transients that hold next to nothing of the stored energy (RunContext.passage); one that holds more
+carries a charge or a flux of the circuit, and its crossings are found by the event functions.  Behind its transients sigma is
+judged by the rows of its slow motion, which read the state as if they had passed (precise.Passage), and the state goes the way
+of the pivots (InstantProblem.follow): a configuration is left with its constraints met and with that share of its transients
+passed at which the guard of the pair that switches next is zero.  The next configuration is read in this state, and the
+interval after the instant starts from the one reached in the end.  An exact state (a run start) holds no such residual: its
+transients run their course.
+
 z+ is z itself, or, when sigma's loop / cut-set constraints do not hold at z, the impulsive charge / flux redistribution
 onto them (the engine's W-metric projection).  Such a jump is a decision of this solver only where the caller allows
 jumps (run start, source step); there an ideal pair that carries an impulse in mode on must carry it forward (dQ_j >= 0)
@@ -49,6 +64,7 @@ self-sensitivity (r = inf), or that rests on its threshold, is checked for the a
 names the pair (genuinely non-unique; not guessed).  For passive networks the trajectory is unique (Camlibel, Heemels,
 Schumacher, linear passive complementarity systems), redundant ideal paths give several keys with one trajectory.
 """
+import collections
 import itertools
 import math
 
@@ -57,6 +73,7 @@ import numpy as np
 from .constants import (INF, MACHINE_EPSILON, PAIR_UNIT, CIRCUIT_SCALE_FLOOR, RESOLUTION_RELATIVE_TOLERANCE,
                         EV_CQUP, EV_CQDN)
 from .errors import ChatteringError, ConsistencyError, NonUniqueConfigError, SingularConfigError
+from .precise import lie_fields, pair_minus, pair_state, PairRows
 from .segments import CLAMP, clamp_mode, departures as mode_departures
 
 LCP_ARITH_FACTOR = 4.0          # (arith) resolution 'exact': bound k N eps sum |c||.| of a computed guard value
@@ -99,13 +116,15 @@ class InstantStats(dict):
 # =============================================================================================
 # verdicts of one configuration
 # =============================================================================================
-def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, resolution=None, lie=None):
+def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, resolution=None, lie=None, floors=None):
     """Lexicographic verdict of every pair of configuration `key` at the state z.
 
     rows = a.diode_rows() (M, current rows, voltage rows (with -vf), their absolute values, threshold sensitivity).
     resolution: None (all 'instant') or an int array per pair (RES_INSTANT / RES_EXACT / RES_WINDOW).
     lie: None (the Lie fields M^k z of the binary64 state) or an iterator of the fields M^k z, k = 1, 2, ..., read on
     a pair state with the generator from the exact stamps (a stiff configuration, ConfigurationCache.field_generator).
+    floors: per pair the values of its current and its voltage that count as zero (None: CIRCUIT_SCALE_FLOOR of the circuit's
+    current and voltage scale).
     Returns (sign, level, exit): sign +1 consistent, -1 violated, 0 resting on the threshold (all levels within their
     bands); level = the level that decided (0..K; K + 1 for resting); exit = for a violation decided at a level >= 1
     with the value inside its band, the time the value needs to leave the band (inf otherwise)."""
@@ -133,8 +152,10 @@ def pair_verdicts(rows, nsw, nd, charge_states, viq, time_tolerance, z, key, res
     dy = C @ f
     # level-0 band of the instant
     dt = time_tolerance
-    ti = RESOLUTION_RELATIVE_TOLERANCE * (abs_current @ az) + (CIRCUIT_SCALE_FLOOR * sc[1] if sc is not None else 0.0)
-    tv = RESOLUTION_RELATIVE_TOLERANCE * (abs_voltage @ az) + (CIRCUIT_SCALE_FLOOR * sc[0] if sc is not None else 0.0)
+    if floors is None:
+        floors = (CIRCUIT_SCALE_FLOOR * sc[1], CIRCUIT_SCALE_FLOOR * sc[0]) if sc is not None else (0.0, 0.0)
+    ti = RESOLUTION_RELATIVE_TOLERANCE * (abs_current @ az) + floors[0]
+    tv = RESOLUTION_RELATIVE_TOLERANCE * (abs_voltage @ az) + floors[1]
     capi = 1e-6 * sc[1] if sc is not None else 0.0
     capv = 1e-6 * sc[0] if sc is not None else 0.0
     bi = ti + np.minimum(np.abs(current @ f) * dt, capi)
@@ -193,7 +214,7 @@ def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_toleranc
     - level k: 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z): the pair state carries a few units of PAIR_UNIT of its
       largest energy-coordinate component in every component (the step tables mix the components;
       precise.PreciseFlow.envelope), and every product adds PAIR_UNIT per term;
-    - level 0 at a located crossing also the time resolution of the instant, min(|C M z| time_tolerance, 1e-6 of the
+    - level 0 at a located crossing, and behind transients (the slow motion lags by up to it), also the time resolution of the instant, min(|C M z| time_tolerance, 1e-6 of the
       circuit's current / voltage scale) as for binary64 states: a pair that reaches its threshold within the timing
       tolerance of the crossing is decided at it by its derivatives, so that crossings closer than the event resolution
       are one event in every precision setting (time_tolerance 0 at a scheduled instant: its time is exact, and a later
@@ -202,7 +223,6 @@ def _physical_verdicts(flow, z, key, net, roots, viq, contact_key, time_toleranc
     - a root (a pair whose guard located the crossing), read through a candidate's own rows: at its threshold to
       LCP_ARITH_FACTOR N eps of its scale (the binary64 evaluation bound of the guard rows the location used).
     A value inside its band at every level up to N rests on its threshold (sign 0)."""
-    from .precise import PairRows
     nd, size, n = net.nd, z.shape[1], net.n
     sign = np.zeros(nd, dtype=int)
     level = np.zeros(nd, dtype=int)
@@ -338,8 +358,11 @@ def trajectories_differ(a1, z1, a2, z2, n):
 ST_SINGULAR, ST_JUMP, ST_OK = 0, 1, 2
 
 
+Evaluation = collections.namedtuple('Evaluation', 'status a z sign level exit behind held')
+
+
 class InstantProblem(object):
-    """Everything the solver reads (one per call).
+    """Everything the solver reads (one per call), and the state it reads it in.
 
     lookup(key) -> configuration (raises SingularConfigError); net: the compiled network; viq, time_tolerance: circuit
     scales and event tolerance; allow_jump: jumps are decided here (run start, source step); jump_ok(a, z) -> bool:
@@ -347,14 +370,18 @@ class InstantProblem(object):
     projection); impulses(key, z, zp) -> {diode index: forward charge} of the conducting ideal pairs for the jump
     z -> zp and {diode index: forward flux} of the blocking ideal pairs (r_off = inf); active: the network has active
     elements (non-uniqueness checks); stats: InstantStats; exact: the state is exact (a run start), every pair starts
-    at the resolution 'exact'."""
+    at the resolution 'exact'.
+    z: the state; reached: the pair state the pivots have moved it to (None: it stands).  passage(a, z, wide) ->
+    ((precise.Passage, floors of pair_verdicts) of a configuration that is judged behind its transients, None for one that is
+    not; whether it is so only where wide).  wide: the pivoting cycles at the state as it stands; held: some configuration
+    evaluated is judged behind its transients only then."""
     __slots__ = ('lookup', 'net', 'viq', 'time_tolerance', 'allow_jump', 'jump_ok', 'impulses', 'active', 'stats',
-                 'exact', '_memo', 'precise_z', 'roots', 'contact_key', 'banded', 'field_z', 'field_of', 'flow_of',
-                 'precise_crossing')
+                 'exact', '_memo', 'z', 'reached', 'precise_z', 'roots', 'contact_key', 'banded', 'field_z', 'field_of', 'flow_of',
+                 'precise_crossing', 'passage', 'wide', 'held')
 
-    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, exact=False,
+    def __init__(self, lookup, net, viq, time_tolerance, allow_jump, jump_ok, impulses, active, stats, z, exact=False,
                  precise_z=None, roots=(), contact_key=None, banded=(), field_z=None, field_of=None, flow_of=None,
-                 precise_crossing=False):
+                 precise_crossing=False, passage=None):
         self.exact = exact
         self.lookup = lookup
         self.net = net
@@ -366,6 +393,8 @@ class InstantProblem(object):
         self.active = active
         self.stats = stats
         self._memo = {}
+        self.z, self.reached, self.passage = z, None, passage
+        self.wide = self.held = False
         self.contact_key = contact_key
         self.precise_z, self.roots = precise_z, roots
         self.banded = tuple(banded)
@@ -375,18 +404,42 @@ class InstantProblem(object):
         self.field_z, self.field_of, self.flow_of = field_z, field_of, flow_of
         self.precise_crossing = precise_crossing    # precise_z is a located crossing (else a scheduled instant)
 
-    def evaluate(self, key, z, resolution=None):
-        """(status, a, z+, sign, level, exit) of configuration key at z.  status: ST_SINGULAR (a None), ST_JUMP (during
+    def start_from(self, state):
+        """the solver goes on from the pair state another one reached at this instant"""
+        self.reached, self.z = state, state[0].copy()
+        if self.precise_z is None:
+            self.field_z = state
+        else:
+            self.precise_z = state
+        self._memo.clear()
+
+    def standing(self):
+        """the state as it stands, for back_to"""
+        return self.z, self.reached, self.precise_z, self.field_z
+
+    def back_to(self, standing):
+        self.z, self.reached, self.precise_z, self.field_z = standing
+        self._memo.clear()
+
+    def pair(self):
+        """the state as a pair state"""
+        return pair_state(self.z) if self.precise_z is None and self.field_z is None else \
+            self.field_z if self.precise_z is None else self.precise_z
+
+    def evaluate(self, key, resolution=None):
+        """Evaluation of configuration key at the state.  status: ST_SINGULAR (a None), ST_JUMP (during
         a run the constraints of a need a state jump beyond the allowance; verdicts at the projected state, used only
-        when nothing else is admissible so that the projection reports the jump as before), ST_OK."""
+        when nothing else is admissible so that the projection reports the jump as before), ST_OK.  z: the state on the
+        constraints of a.  behind: passage(a, z)."""
         mk = (key, None if resolution is None else resolution.tobytes())
         memo = self._memo.get(mk)
         if memo is not None:
             return memo
+        z = self.z
         try:
             a = self.lookup(key)
         except SingularConfigError:
-            out = self._memo[mk] = (ST_SINGULAR, None, z, None, None, None)
+            out = self._memo[mk] = Evaluation(ST_SINGULAR, None, z, None, None, None, None, False)
             return out
         net = self.net
         nsw, nd = net.nsw, net.nd
@@ -403,26 +456,36 @@ class InstantProblem(object):
                 impulse = self.impulses(key, z, zc)
                 if not self.allow_jump:
                     status = ST_JUMP
+        behind, held = None, False
+        if self.passage is not None:
+            behind, held = self.passage(a, zc if zc is not z else self.pair(), self.wide)
+            self.held |= held
         if nd:
+            rows, floors = (a.diode_rows(), None) if behind is None else (behind[0].rows, behind[1])
             if self.precise_z is not None and zc is z:
-                sign, level, exit_ = _physical_verdicts(self.flow_of(a), self.precise_z, key, net, self.roots,
-                                                         self.viq, self.contact_key,
-                                                         self.time_tolerance if self.precise_crossing else 0.0, resolution)
+                if behind is None:
+                    sign, level, exit_ = _physical_verdicts(self.flow_of(a), self.precise_z, key, net, self.roots, self.viq,
+                                                             self.contact_key, self.time_tolerance if self.precise_crossing
+                                                             else 0.0, resolution)
+                else:
+                    # the guard that located the crossing is not on zero behind the transients (a diode of small resistance
+                    # between two capacitors carries their charging current then)
+                    sign, level, exit_ = _physical_verdicts(behind[0].flow, self.precise_z, key, net, (), self.viq, None,
+                                                             self.time_tolerance, resolution)
                 if self.banded:
                     # these pairs keep the banded verdicts of the binary64 state
                     banded = list(self.banded)
-                    s2, l2, e2 = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
-                                               zc, key, resolution)
+                    s2, l2, e2 = pair_verdicts(rows, nsw, nd, net.d_xq, self.viq, self.time_tolerance,
+                                               zc, key, resolution, floors=floors)
                     sign[banded], level[banded], exit_[banded] = s2[banded], l2[banded], e2[banded]
             else:
                 lie = None
                 if self.field_z is not None and zc is z:
-                    generator = self.field_of(a)
+                    generator = self.field_of(a) if behind is None else behind[0].flow.generator
                     if generator is not None:
-                        from .precise import lie_fields
                         lie = lie_fields(generator, self.field_z, net.n)
-                sign, level, exit_ = pair_verdicts(a.diode_rows(), nsw, nd, net.d_xq, self.viq, self.time_tolerance,
-                                                   zc, key, resolution, lie)
+                sign, level, exit_ = pair_verdicts(rows, nsw, nd, net.d_xq, self.viq, self.time_tolerance,
+                                                   zc, key, resolution, lie, floors)
             if impulse:
                 # level -1: a conducting ideal pair carries its charge impulse forward (dQ >= 0), a blocking one
                 # takes its flux impulse in the reverse direction (forward flux <= 0); each kind relative to its total
@@ -435,11 +498,59 @@ class InstantProblem(object):
         else:
             sign = level = np.zeros(0, dtype=int)
             exit_ = np.zeros(0)
-        out = self._memo[mk] = (status, a, zc, sign, level, exit_)
+        out = self._memo[mk] = Evaluation(status, a, zc, sign, level, exit_, behind, held)
         return out
 
-    def status(self, key, z):
-        return self.evaluate(key, z)[0]
+    def status(self, key):
+        return self.evaluate(key).status
+
+    def firm(self, key, ev, resolution):
+        """whether the configuration found at the state as it stands is consistent there by the values of its pairs: not where
+        it has transients that did not pass and the time resolution, which covers what they do, made it so.  The guard that
+        located the crossing is on zero"""
+        if not ev.held:
+            return True
+        exact = np.where(resolution == RES_INSTANT, RES_EXACT, resolution)
+        exact[list(self.roots)] = resolution[list(self.roots)]
+        return not np.any(self.evaluate(key, exact).sign < 0)
+
+    def next_switch(self, key, ev):
+        """(the violated pair of the evaluation ev of configuration key that switches first, the share of the transients that
+        have passed then): the least index; behind transients the pair whose guard is the first to cross zero as they pass,
+        at once where it is violated before them, at their end where its derivatives decide it"""
+        violated = np.flatnonzero(ev.sign < 0)
+        # a violation of the impulse level (a jump against the conducting direction) first: the jump problem is the leading
+        # level of the lexicographic problem
+        impulsive = violated[ev.level[violated] < 0]
+        if len(impulsive) or ev.behind is None:
+            return int(impulsive[0] if len(impulsive) else violated[0]), 1.0
+        on = np.asarray(key[self.net.nsw:self.net.nsw + self.net.nd], dtype=bool)
+        before, after = (np.where(on, rows[1] @ ev.z, -(rows[2] @ ev.z)) for rows in (ev.a.diode_rows(), ev.behind[0].rows))
+
+        def share(j):
+            if ev.level[j] != 0 or before[j] > 0.0 and not after[j] < 0.0:
+                return 1.0
+            return float(before[j] / (before[j] - after[j])) if before[j] > 0.0 else 0.0
+        shares = [share(j) for j in violated]
+        first = int(np.argmin(shares))
+        return int(violated[first]), shares[first]
+
+    def follow(self, ev, share=1.0, last=False):
+        """the state goes the way of the configuration of the evaluation ev, which is left (last: in which the instant ends):
+        onto its constraints, also by a jump where jumps are decided here and it is the last one, and behind this share of
+        its transients.  The state stands where nothing moves it: a last configuration without transients is left to the
+        projection of the run"""
+        if self.reached is None and ev.behind is None and (last or ev.z is self.z):
+            return
+        a, state = ev.a, self.pair().copy()
+        if a.cons_x is not None and (self.jump_ok(a, self.z) or last and self.allow_jump):
+            n = a.cons_x.shape[1]
+            rows, directions = PairRows(np.hstack((a.cons_x, a.cons_u))), PairRows(a.cons_P)
+            for _ in range(2):                          # the second pass: rounding level
+                state[:, :n] = pair_minus(state[:, :n], directions @ (rows @ state))
+        if ev.behind is not None:
+            state = ev.behind[0].behind(state, share)
+        self.start_from(state)
 
 
 def _flip(key, nsw, js):
@@ -449,14 +560,14 @@ def _flip(key, nsw, js):
     return tuple(k)
 
 
-def _first_admissible(problem, z, key, minimum, pivot=None):
+def _first_admissible(problem, key, minimum, pivot=None):
     """the least-index single flip (of `pivot` only, when given), else the least pair flip (containing `pivot`), whose
     configuration has at least status `minimum`; None if there is none"""
     nsw, nd = problem.net.nsw, problem.net.nd
     singles = (pivot,) if pivot is not None else range(nd)
     for r in singles:
         cand = _flip(key, nsw, (r,))
-        if problem.status(cand, z) >= minimum:
+        if problem.status(cand) >= minimum:
             return cand, (r,)
     if pivot is not None:
         pairs = ((pivot, s) for s in range(nd) if s != pivot)
@@ -464,7 +575,7 @@ def _first_admissible(problem, z, key, minimum, pivot=None):
         pairs = ((r, s) for r in range(nd) for s in range(r + 1, nd))
     for rs in pairs:
         cand = _flip(key, nsw, rs)
-        if problem.status(cand, z) >= minimum:
+        if problem.status(cand) >= minimum:
             return cand, rs
     return None
 
@@ -476,8 +587,8 @@ class _Cycle(Exception):
         self.singular = singular        # a singular diagonal target that forced an exchange pivot inside the cycle
 
 
-def _criss_cross(problem, z, start, resolution):
-    """one pass of the least-index criss-cross from `start`; returns (key, a, z+, sign, level) or raises _Cycle /
+def _criss_cross(problem, start, resolution):
+    """one pass of the least-index criss-cross from `start`; returns (key, Evaluation) or raises _Cycle /
     ConsistencyError"""
     net = problem.net
     nsw, nd, ncq, nmode = net.nsw, net.nd, net.ncq, net.nmode
@@ -495,14 +606,15 @@ def _criss_cross(problem, z, start, resolution):
         sing = next((k_ for p_, k_ in forced if p_ >= pos), None)
         return _Cycle(sorted(set(trail[pos:])), sing)
     while True:
-        status, a, zc, sign, level, _ = problem.evaluate(key, z, res)
+        ev = problem.evaluate(key, res)
+        status, a, zc, sign, level = ev[:5]
         if status != ST_OK:
             # leave a configuration that is singular, or that needs a state jump during a run, by the least admissible
             # diagonal / exchange pivot; a configuration needing a jump is kept when nothing admissible is near (the
             # projection then reports the jump)
-            found = _first_admissible(problem, z, key, ST_OK)
+            found = _first_admissible(problem, key, ST_OK)
             if found is None and status == ST_SINGULAR:
-                found = _first_admissible(problem, z, key, ST_JUMP)
+                found = _first_admissible(problem, key, ST_JUMP)
             if found is not None:
                 if key in seen:
                     raise cycle(seen[key])
@@ -518,7 +630,7 @@ def _criss_cross(problem, z, start, resolution):
                 # pairs' (a loop of ideal switches, a source loop) and the configuration's own SingularConfigError names
                 # its elements
                 if 0 < nd <= LCP_SEARCH_PAIRS:
-                    found = _search(problem, z, key, list(range(nd)), resolution)
+                    found = _search(problem, key, list(range(nd)), resolution)
                     if found is not None:
                         return found
                 try:
@@ -548,39 +660,37 @@ def _criss_cross(problem, z, start, resolution):
                 cq_moves += 1
                 continue
         if nd == 0:
-            return key, a, zc, sign, level
+            return key, ev
         decided = level[sign != 0]
         if len(decided):
             stats.max_level = max(stats.max_level, int(decided.max()))
         viol = np.nonzero(sign < 0)[0]
         if not len(viol):
-            return key, a, zc, sign, level
+            return key, ev
         if key in seen:
             raise cycle(seen[key])
         seen[key] = len(trail)
         if len(seen) > budget:
             raise cycle(0)
-        # least index; a violation of the impulse level (a jump against the conducting direction) first: the jump
-        # problem is the leading level of the lexicographic problem
-        imp = viol[level[viol] < 0]
-        r = int(imp[0]) if len(imp) else int(viol[0])
-        found = _first_admissible(problem, z, key, ST_OK, r)
+        r, share = problem.next_switch(key, ev)
+        problem.follow(ev, share)
+        found = _first_admissible(problem, key, ST_OK, r)
         if found is not None and len(found[1]) == 1:
             # a degenerate diagonal (criss-cross: m_rr = 0): r stays violated after its own flip -> the exchange pivot
             # with the least s that leaves r satisfied, if there is one
-            ev = problem.evaluate(found[0], z, res)
-            if ev[3] is not None and ev[3][r] < 0:
+            flipped = problem.evaluate(found[0], res)
+            if flipped.sign is not None and flipped.sign[r] < 0:
                 for s_ in range(nd):
                     if s_ == r:
                         continue
                     cand = _flip(key, nsw, (r, s_))
-                    ec = problem.evaluate(cand, z, res)
-                    if ec[0] == ST_OK and ec[3][r] >= 0:
+                    ec = problem.evaluate(cand, res)
+                    if ec.status == ST_OK and ec.sign[r] >= 0:
                         found = (cand, (r, s_))
                         break
         if found is None:
-            found = _first_admissible(problem, z, key, ST_JUMP, r)
-        if found is not None and len(found[1]) > 1 and problem.status(_flip(key, nsw, (r,)), z) == ST_SINGULAR:
+            found = _first_admissible(problem, key, ST_JUMP, r)
+        if found is not None and len(found[1]) > 1 and problem.status(_flip(key, nsw, (r,))) == ST_SINGULAR:
             forced.append((len(trail), _flip(key, nsw, (r,))))
         if found is None:
             # every pivot on r gives a singular configuration (e.g. an inductor cut-set without the index reduction):
@@ -616,7 +726,7 @@ def _port_passive(diode, on, d_self):
     return r_other + r_th >= 0.0
 
 
-def _search(problem, z, key, pairs, resolution):
+def _search(problem, key, pairs, resolution):
     """last stage, only where the criss-cross cycles under every resolution (outside the class it is proved finite
     for; seen at cold starts of ideal-diode charge pumps where every value is zero and the derivative levels decide):
     the configurations of the cycling pairs, then of all pairs (at most LCP_SEARCH_PAIRS), in the order of fewest
@@ -624,7 +734,7 @@ def _search(problem, z, key, pairs, resolution):
     then with every searched pair at 'window') and no pending charge-segment departure.  When none is admissible, the
     first one that needs a state jump during the run (ST_JUMP) and is consistent at its projected state: the instant
     needs that jump (an ideal clamp closed onto a charged capacitor), which the strict projection of the run reports as
-    the SingularConfigError of a required jump.  Counted in stats.searched.  Returns (key, a, z+, sign, level) or
+    the SingularConfigError of a required jump.  Counted in stats.searched.  Returns (key, Evaluation) or
     None."""
     net = problem.net
     nsw, nd = net.nsw, net.nd
@@ -643,14 +753,14 @@ def _search(problem, z, key, pairs, resolution):
                 for size in range(0, len(pool) + 1):
                     for comb in itertools.combinations(pool, size):
                         cand = _flip(key, nsw, comb)
-                        status, a, zc, sign, level, _ = problem.evaluate(cand, z, res if res.any() else None)
-                        if status != wanted or np.any(sign < 0):
+                        ev = problem.evaluate(cand, res if res.any() else None)
+                        if ev.status != wanted or np.any(ev.sign < 0):
                             continue
-                        if net.ncq and any(True for _ in charge_departures(a, zc)):
+                        if net.ncq and any(True for _ in charge_departures(ev.a, ev.z)):
                             continue
-                        if net.nmode and mode_departures(net, a, zc, problem.time_tolerance):
+                        if net.nmode and mode_departures(net, ev.a, ev.z, problem.time_tolerance):
                             continue
-                        return cand, a, zc, sign, level
+                        return cand, ev
     # no configuration is consistent without a jump and none that needs one has consistent verdicts at its projected
     # state: when a configuration of the pools needs a state jump during the run (a switch closed onto a charged
     # capacitor), the instant needs an impulsive transition, which a run does not enter -- the first such
@@ -663,26 +773,26 @@ def _search(problem, z, key, pairs, resolution):
         for size in range(0, len(pool) + 1):
             for comb in itertools.combinations(pool, size):
                 cand = _flip(key, nsw, comb)
-                status, a, zc, sign, level, _ = problem.evaluate(cand, z)
-                if status == ST_JUMP:
-                    return cand, a, zc, sign, level
+                ev = problem.evaluate(cand)
+                if ev.status == ST_JUMP:
+                    return cand, ev
     return None
 
 
-def _check_unique(problem, z, key, a, zc, sign):
+def _check_unique(problem, key, ev):
     """in networks with active elements: the alternative mode of every pair whose port is not certified passive, or
     that rests on its threshold; NonUniqueConfigError when it is consistent with a different trajectory"""
     net = problem.net
     nsw, nd = net.nsw, net.nd
     for j in range(nd):
-        if sign[j] != 0 and _port_passive(net.d_el[j], key[nsw + j], a.d_self[j]):
+        if ev.sign[j] != 0 and _port_passive(net.d_el[j], key[nsw + j], ev.a.d_self[j]):
             continue
         cand = _flip(key, nsw, (j,))
-        status, b, zb, sb, _, _ = problem.evaluate(cand, z)
-        if status != ST_OK or np.any(sb < 0):
+        other = problem.evaluate(cand)
+        if other.status != ST_OK or np.any(other.sign < 0):
             continue
         problem.stats.checks += 1
-        if trajectories_differ(a, zc, b, zb, net.n):
+        if trajectories_differ(ev.a, ev.z, other.a, other.z, net.n):
             names = [net.d_el[j].name]
             raise NonUniqueConfigError(
                 'non-unique configuration at this state: %s is consistent in both modes with different trajectories '
@@ -692,11 +802,11 @@ def _check_unique(problem, z, key, a, zc, sign):
                 names, key, [j])
 
 
-def solve_instant(problem, z, key):
-    """the consistent configuration key at the state z, starting from `key` (see the module docstring)"""
+def solve_instant(problem, key):
+    """the consistent configuration key at the state of the problem, starting from `key` (see the module docstring)"""
     net = problem.net
     nsw, nd, ncq = net.nsw, net.nd, net.ncq
-    stats = problem.stats
+    stats, z = problem.stats, problem.z
     stats.solves += 1
     key = list(key)
     for c in range(ncq):
@@ -711,12 +821,22 @@ def solve_instant(problem, z, key):
         return key
     # an exact state (a run start) is decided with the arithmetic bound from the first stage: a crossing ahead of it
     # within the event-time tolerance is a later instant, located by its event function
-    resolution = np.full(nd, RES_EXACT if problem.exact else RES_INSTANT, dtype=int)
-    found = None
-    for stage in ((RES_EXACT, RES_WINDOW) if problem.exact else (RES_INSTANT, RES_EXACT, RES_WINDOW)):
+    stage = RES_EXACT if problem.exact else RES_INSTANT
+    resolution = np.full(nd, stage, dtype=int)
+    standing = problem.standing()
+    while True:
         try:
-            found = _criss_cross(problem, z, key, resolution)
+            found = _criss_cross(problem, key, resolution)
+            if not problem.firm(*found, resolution):
+                problem.back_to(standing)
+                problem.wide = True
+                continue
         except _Cycle as cyc:
+            problem.back_to(standing)
+            if problem.held and not problem.wide:
+                # at the state as it stands no configuration is found: behind the transients then
+                problem.wide = True
+                continue
             if cyc.singular is not None:
                 # the cycle runs through exchange pivots forced by a singular diagonal target: the configuration this
                 # instant needs is that singular one (e.g. both rectifier diodes off without the index reduction)
@@ -728,7 +848,7 @@ def solve_instant(problem, z, key):
                                               'through exchanges forced by this singular configuration)'
                                               % (err, names)) from None
             if stage == RES_WINDOW or not cyc.pairs:
-                found = _search(problem, z, key, cyc.pairs, resolution)
+                found = _search(problem, key, cyc.pairs, resolution)
                 if found is None:
                     names = [net.d_el[j].name for j in cyc.pairs]
                     raise ConsistencyError('the configuration at this instant is undecidable: the pivoting cycles '
@@ -740,12 +860,14 @@ def solve_instant(problem, z, key):
                 stats.exact += 1
             else:
                 stats.window += 1
-            resolution[np.asarray(cyc.pairs, dtype=int)] = stage + 1
+            stage += 1
+            resolution[np.asarray(cyc.pairs, dtype=int)] = stage
             continue
         break
-    k, a, zc, sign, level = found
+    k, ev = found
     if problem.active and nd:
-        _check_unique(problem, z, k, a, zc, sign)
-    if problem.allow_jump and a is not None and k != key and constraints_violated(a, z):
+        _check_unique(problem, k, ev)
+    if problem.allow_jump and ev.a is not None and k != key and constraints_violated(ev.a, z):
         stats.jumps += 1
+    problem.follow(ev, last=True)
     return k

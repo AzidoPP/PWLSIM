@@ -52,14 +52,16 @@ class Decision:
     diodes whose guards located it, and contact_key, the configuration left where a single bracketed guard did; banded: the
     pairs that keep the verdicts of the binary64 state.  field_z: the pair state of a crossing on tables from the exact
     stamps.  bracket: the states (left, right) that bracket a located event (None: none), whose difference widens the jump
-    allowance of the configurations the transition may enter (jump_allowance)"""
-    __slots__ = ('jump', 'exact', 'precise_z', 'precise_crossing', 'roots', 'contact_key', 'banded', 'field_z', 'bracket')
+    allowance of the configurations the transition may enter (jump_allowance).  reached: the pair state behind the transients
+    of the instant that the solver went on to (lcp.InstantProblem.follow); None: the state stands"""
+    __slots__ = ('jump', 'exact', 'precise_z', 'precise_crossing', 'roots', 'contact_key', 'banded', 'field_z', 'bracket',
+                 'reached')
 
     def __init__(self, jump=False, exact=False, precise_z=None, precise_crossing=False, roots=(), contact_key=None, banded=(),
                  field_z=None, bracket=None):
         self.jump, self.exact, self.precise_z, self.precise_crossing = jump, exact, precise_z, precise_crossing
         self.roots, self.contact_key, self.banded, self.field_z = roots, contact_key, banded, field_z
-        self.bracket = bracket
+        self.bracket, self.reached = bracket, None
 
 
 class Instant:
@@ -89,15 +91,19 @@ def moves_time(gradient):
     return gradient is not None and bool(np.any(gradient))
 
 
-def project_state(run, a, strict, bracket=None):
+def project_state(run, a, strict, bracket=None, reached=None):
     """enforce the algebraic constraints of configuration a (cut-sets / loops reduced by
     _reduce) on the state and the sensitivity of the run.  strict: a violation beyond rounding (and the change across
-    the bracket of the event, Decision) means that the configuration change would need a state jump -> SingularConfigError."""
-    if a.cons_x is None:
-        return
+    the bracket of the event, Decision) means that the configuration change would need a state jump -> SingularConfigError.
+    reached: the pair state that the solver went on to at the instant (Decision.reached), which lies on these constraints and
+    takes the place of the projection"""
     context, n = run.context, run.context.net.n
+    if a.cons_x is None:
+        if reached is not None:
+            run.reach(a, reached)
+        return
     if strict:
-        refused, v, allow, sc = context.refused_constraints(a, run.z, bracket)
+        refused, v, allow, sc = context.refused_constraints(a, run.z if reached is None else reached[0], bracket)
         if refused.any():
             i = int(np.argmax(np.abs(v) / allow))
             raise SingularConfigError(
@@ -111,7 +117,7 @@ def project_state(run, a, strict, bracket=None):
                    a.cons_names[i], 0.5 * v[i] ** 2, abs(v[i]) / (sc[i] + 1e-300)))
     else:
         v = constraint_residual(a, run.z)[0]
-    if np.any(v != 0.0):
+    if reached is None and np.any(v != 0.0):
         move = constraint_correction(a, run.z, v)
         run.z = run.z.copy()
         run.z[:n] += move
@@ -119,14 +125,16 @@ def project_state(run, a, strict, bracket=None):
     if run.Jz is not None:
         run.Jz = run.Jz.copy()
         run.Jz[:n] = run.Jz[:n] - a.cons_P @ (a.cons_x @ run.Jz[:n])
+    if reached is not None:
+        run.reach(a, reached)
 
 
-def enter_constraints(run, a, an, bracket):
+def enter_constraints(run, a, an, decision):
     """the state arrives on the manifold of configuration a, just propagated, to the rounding of one step: that is checked,
     not repaired; the strict projection onto the constraints of configuration an follows"""
     if an.cons_x is not None:
         run.context.check_arrival(a, run.z)
-        project_state(run, an, True, bracket)
+    project_state(run, an, True, decision.bracket, decision.reached)
 
 
 def report_source_jump(run, a):
@@ -325,7 +333,8 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
     comparator gives after that edge, whether a source, a register or a switch moved its input.  Where the network has no
     configuration before they act nothing stands between: they act with the switches.  A pulse has two edges, however short:
     they act on a change before a trigger takes it back.
-    decision: how the configurations of the instant are decided, all of them at its one state.
+    decision: how the configurations of the instant are decided, all of them at its one time; its state goes on behind the
+    transients that are over within the time resolution (Decision.reached).
     Returns the key, the event ids of the triggers that fired, the arming of the guards of the configuration of the key (None
     where that of the instant was and nothing changed) and the sampled blocks that the comparators and the logic network
     clocked, each with the configuration that stood when they did: a block reads the left limit of its clock edge."""
@@ -337,6 +346,10 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
     # the bits that the logic network and the sampled blocks saw last (a start: the bits given may contradict the nodes)
     acted, sampled = None if instant.start else gv0, gv.copy()
     jumped = z_left is not None
+
+    def at():
+        """the state that the instant has reached"""
+        return z if decision.reached is None else decision.reached[0]
 
     def waits():
         """whether the logic network has changes to act on"""
@@ -373,12 +386,14 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
         if decided and moved == key:
             return key
         if waits():
+            reached = decision.reached
             try:
                 between = run.resolve(moved, decision)
-                if context.strict_jump_ok(context.configuration(between), z, decision.bracket):
+                if context.strict_jump_ok(context.configuration(between), at(), decision.bracket):
                     return between
             except SingularConfigError:
                 pass
+            decision.reached = reached
             moved = act(key)
         return run.resolve(moved, decision)
 
@@ -431,7 +446,7 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
             first = False
             if key in visited:
                 cycle = rounds[[k_ for k_, _ in rounds].index(key):]
-                reading = read(context.configuration(key), z)
+                reading = read(context.configuration(key), at())
                 rows = [reading.a.ev_row[f_] for _, fs in cycle for f_ in fs]
                 reread = comparators and all(len(fs) == 1 for _, fs in cycle)
                 on_zero_all = bool(np.all(np.abs(reading.value[rows]) <= reading.tolerance[rows]))
@@ -447,7 +462,7 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
             visited.add(key)
             rounds.append((key, []))
             after = context.configuration(key)
-            reading = read(after, z)
+            reading = read(after, at())
             below = reading.below()
             waiting = (armed | on_zero) & left           # the triggers that fire where they are not below zero any more
             following = still_armed(before, waiting, reading, below)
@@ -475,7 +490,7 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
         if seen is None:
             seen, settled = {(key0, gv0.tobytes())}, len(fired)
             held0 = _comparator_reading(context, read(instant.a, zl), gv0)[0]
-        changed = reread_comparators(context, read(context.configuration(key), z), gv, t, schedule,
+        changed = reread_comparators(context, read(context.configuration(key), at()), gv, t, schedule,
                                      delay_gradient, (gv0, held0), write)
         if not changed:
             break
@@ -498,12 +513,12 @@ def settle_sensed_gates(run, instant, gv, schedule, disc, decision):
         # threshold, wrote its gate back, its function on zero and rising: the crossing is due again (a comparator held
         # on its threshold over the instant).  It fires as the next interval starts, where the run enters the sliding
         # segment.  A gate written back by anything else leaves the trigger as fired: once per crossing
-        reading = read(context.configuration(key), z)
+        reading = read(context.configuration(key), at())
         armed = armed.copy()
         for f_ in again:
             r_ = reading.a.ev_row.get(f_)
             if r_ is not None and reading.rate[r_] > 0.0 and abs(reading.value[r_]) <= reading.tolerance[r_] and (
-                    trigger_partner(reading.a, f_, z, read, triggers) in fired):
+                    trigger_partner(reading.a, f_, at(), read, triggers) in fired):
                 armed[r_] = True
     return key, fired, armed, clocked
 
@@ -812,8 +827,8 @@ def resolve_instant(run, instant, rec):
         bracket = None if instant.crossing is None else (instant.crossing[0].zlo, run.z)
         if jump:
             take_inputs(run, instant)
-        key, fired, armed, clocked = settle_sensed_gates(run, instant, run.gv, run.schedule, disc,
-                                                         decision_at(run, instant, bracket, jump))
+        decision = decision_at(run, instant, bracket, jump)
+        key, fired, armed, clocked = settle_sensed_gates(run, instant, run.gv, run.schedule, disc, decision)
         an, z_left = context.configuration(key), None
         suppress_fired(run.suppress, fired, armed, an)
         if instant.start:
@@ -827,15 +842,17 @@ def resolve_instant(run, instant, rec):
                 key, an, armed = run.key, context.configuration(run.key), None
             if run.start_energy:
                 z_left = given
-        elif key != a.key:
+        elif key != a.key or decision.reached is not None:
             if jump:
                 # the jump into the new configuration is reported like the projection of the one left
                 report_source_jump(run, an)
-                project_state(run, an, False)
+                project_state(run, an, False, reached=decision.reached)
             else:
-                if run.Jz is not None:
+                if run.Jz is not None and key != a.key:
                     change_sensitivity(run, instant, an, bracket)
-                enter_constraints(run, a, an, bracket)
+                enter_constraints(run, a, an, decision)
+            if decision.reached is not None:
+                instant.pair = decision.reached
         if jump:
             if stepped is not None:
                 run.jacobian_nonsmooth |= step_order_matters(a, an, *stepped)

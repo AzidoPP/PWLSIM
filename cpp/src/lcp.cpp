@@ -86,6 +86,8 @@ struct Evaluation {
     std::vector<double> zc;
     std::vector<int32_t> sign, level;
     std::vector<double> exit;
+    bool projected = false;        // zc is not the state itself: the constraints of a do not hold there
+    Behind behind;
 };
 
 struct MemoKey {
@@ -144,12 +146,15 @@ struct Cycle {
 // The pair incoming state and the candidate's rows from the exact stamps (pairs) determine its right-hand signs
 // (python: lcp._physical_verdicts).
 void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const PairOperator& generator,
-                       const PairMatrix& Y, const std::vector<int32_t>* resolution, Evaluation& ev) {
+                       const PairMatrix& Y, bool behind, const std::vector<int32_t>* resolution, Evaluation& ev) {
     const PairMatrix& M = generator.rows;
     const auto& net = *problem.net;
     const int32_t N = net.N, nd = net.nd, n = net.n;
     const auto& state = *problem.precise_z;
-    const auto* roots = problem.root_diodes;
+    // behind transients the guard that located the crossing is not on zero any more (a diode of small resistance between two
+    // capacitors carries their charging current then), and the slow motion lags by up to the time resolution
+    const auto* roots = behind ? nullptr : problem.root_diodes;
+    const double time_tol = behind || problem.precise_crossing ? problem.time_tol : 0.0;
     ev.sign.assign(nd, 0);
     ev.level.assign(nd, N + 1);
     ev.exit.assign(nd, INF);
@@ -177,7 +182,7 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
     // LCP_ARITH_FACTOR N eps of its scale (the binary64 evaluation bound of the guard rows the location used)
     const double root_error = LCP_ARITH_FACTOR * N * MACHINE_EPSILON;
     int32_t contact = -1;
-    if (problem.contact_key && roots && roots->size() == 1) {
+    if (roots && problem.contact_key && roots->size() == 1) {
         const int32_t diode = roots->front(), sw = net.nsw + diode;
         const auto& incoming = problem.contact_key->vals;
         bool common = key.vals == incoming;
@@ -234,9 +239,9 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
             }
             const bool root = k == 0 && roots && std::find(roots->begin(), roots->end(), j) != roots->end();
             double band = (root ? root_error : 4.0 * N * PAIR_UNIT * (k + 1)) * scales[j];
-            if (k == 0 && more && problem.precise_crossing && !(resolution && !resolution->empty() && (*resolution)[j])) {
+            if (k == 0 && more && !(resolution && !resolution->empty() && (*resolution)[j])) {
                 const double cap = problem.viq ? 1e-6 * (key[net.nsw + j] ? problem.viq[1] : problem.viq[0]) : 0.0;
-                band += std::min(std::abs(next_values[j]) * problem.time_tol, cap);
+                band += std::min(std::abs(next_values[j]) * time_tol, cap);
             }
             if (std::abs(values[j]) > band) {
                 ev.sign[j] = values[j] > 0 ? 1 : -1;
@@ -255,7 +260,108 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
 
 class Solver {
 public:
-    Solver(InstantProblem& p, const double* z) : p_(p), net_(*p.net), z_(z) {}
+    Solver(InstantProblem& p, const double* z, std::optional<PairState>& reached)
+        : p_(p), net_(*p.net), z_(z), reached_(reached) {
+        if (reached_) {
+            standing_ = *reached_;
+            start_from(*standing_);
+        }
+    }
+
+    // back at the state as it stood; true: from now on judged behind the transients that hold more than the event leaves open,
+    // where there are any and they are not passed yet (python: InstantProblem.back_to, wide)
+    bool back_to_standing(const double* z, const InstantProblem& given) {
+        if (standing_) {
+            start_from(*standing_);
+        } else {
+            reached_.reset();
+            z_ = z;
+            p_.precise_z = given.precise_z;
+            p_.field_z = given.field_z;
+            first_.reset();
+            memo_.clear();
+        }
+        return held_ && !std::exchange(wide_, wide_ || held_);
+    }
+
+    // the state as a pair state (python: InstantProblem.pair)
+    PairState pair() const {
+        const PairState* given = p_.precise_z ? p_.precise_z : p_.field_z;
+        return given ? *given : PairState(z_, net_.N);
+    }
+
+    // the solver goes on from a pair state (python: InstantProblem.start_from)
+    void start_from(PairState state) {
+        reached_ = std::move(state);
+        z_ = reached_->hi.data();
+        (p_.precise_z ? p_.precise_z : p_.field_z) = &*reached_;
+        first_.reset();
+        memo_.clear();
+    }
+
+    // whether the configuration found at the state as it stands is consistent there by the values of its pairs (python:
+    // InstantProblem.firm)
+    bool firm(const ConfigKey& key, const Evaluation& ev, const std::vector<int32_t>& resolution) {
+        if (!ev.behind.held) return true;
+        std::vector<int32_t> exact = resolution;
+        for (int32_t j = 0; j < net_.nd; ++j) {
+            const auto* roots = p_.root_diodes;
+            const bool root = roots && std::find(roots->begin(), roots->end(), j) != roots->end();
+            if (exact[j] == RES_INSTANT && !root) exact[j] = RES_EXACT;
+        }
+        const std::vector<int32_t>& sign = evaluate(key, &exact).sign;
+        return std::none_of(sign.begin(), sign.end(), [](int32_t s) { return s < 0; });
+    }
+
+    // the violated pair that switches first, and the share of the transients that have passed then (python:
+    // InstantProblem.next_switch); -1: no pair is violated
+    std::pair<int32_t, double> next_switch(const ConfigKey& key, const Evaluation& ev) const {
+        const int32_t nd = net_.nd, N = net_.N;
+        for (int32_t j = 0; j < nd; ++j)
+            if (ev.sign[j] < 0 && ev.level[j] < 0) return {j, 1.0};
+        std::pair<int32_t, double> first{-1, 1.0};
+        for (int32_t j = 0; j < nd; ++j) {
+            if (ev.sign[j] >= 0) continue;
+            double share = 1.0;
+            if (ev.behind.passage && ev.level[j] == 0) {
+                const bool on = key[net_.nsw + j] != 0;
+                auto value = [&](const Alg& a) {
+                    return on ? dot_n(N, a.Ydi.row(j), ev.zc.data()) : -dot_n(N, a.Ydv.row(j), ev.zc.data());
+                };
+                const double before = value(*ev.a), after = value(*ev.behind.passage->slow);
+                if (!(before > 0.0)) share = 0.0;
+                else if (after < 0.0) share = before / (before - after);
+            }
+            if (first.first < 0 || share < first.second) first = {j, share};
+        }
+        return first;
+    }
+
+    // the state goes the way of the configuration of an evaluation (python: InstantProblem.follow)
+    void follow(const Evaluation& ev, double share = 1.0, bool last = false) {
+        if (!reached_ && !ev.behind.passage && (last || !ev.projected)) return;
+        const Alg& a = *ev.a;
+        PairState state = pair();
+        if (a.cons.any() && ((*p_.jump_ok)(a, z_) || (last && p_.allow_jump))) {
+            const int32_t n = net_.n, m = net_.m, r = a.cons.x.rows;
+            const std::vector<double> none(n + m, 0.0);
+            std::vector<double> row(n + m), vh(r), vl(r);
+            for (int pass = 0; pass < 2; ++pass) {                  // the second pass: rounding level
+                for (int32_t i = 0; i < r; ++i) {
+                    std::copy_n(a.cons.x.row(i), n, row.begin());
+                    std::copy_n(a.cons.u.row(i), m, row.begin() + n);
+                    pair_dot(row.data(), none.data(), state.hi.data(), state.lo.data(), n + m, vh[i], vl[i]);
+                }
+                for (int32_t i = 0; i < n; ++i) {
+                    double h, l;
+                    pair_dot(a.cons.P.row(i), none.data(), vh.data(), vl.data(), r, h, l);
+                    pair_accumulate(state.hi[i], state.lo[i], -h, -l);
+                }
+            }
+        }
+        if (ev.behind.passage) state = ev.behind.passage->behind(state, share);
+        start_from(std::move(state));
+    }
 
     const Evaluation& evaluate(const ConfigKey& key, const std::vector<int32_t>* res) {
         MemoKey mk{key, res ? *res : std::vector<int32_t>{}};
@@ -277,7 +383,7 @@ public:
         ev.zc.assign(z_, z_ + net_.N);
         std::vector<std::pair<int32_t, double>> charges, fluxes;
         bool has_impulse = false;
-        const bool projected = constraints_violated(*ev.a, z_);
+        const bool projected = ev.projected = constraints_violated(*ev.a, z_);
         if (projected) {
             std::vector<double> v;
             constraint_residual(*ev.a, z_, v);
@@ -293,16 +399,23 @@ public:
                 if (!p_.allow_jump) ev.status = ST_JUMP;
             }
         }
+        if (p_.passage) {
+            ev.behind = (*p_.passage)(*ev.a, projected ? PairState(ev.zc.data(), net_.N) : pair(), wide_);
+            held_ = held_ || ev.behind.held;
+        }
         if (net_.nd > 0) {
+            const Passage* passage = ev.behind.passage.get();
+            const Alg& judged = passage ? *passage->slow : *ev.a;
+            const Behind* floors = passage ? &ev.behind : nullptr;
             if (p_.precise_z && !projected) {
-                const auto rows = p_.cache->precise_rows(*ev.a);
-                physical_verdicts(p_, key, *rows.first, *rows.second, res, ev);
+                const auto rows = passage ? PreciseRows{passage->generator, passage->output} : p_.cache->precise_rows(*ev.a);
+                physical_verdicts(p_, key, *rows.first, *rows.second, passage != nullptr, res, ev);
                 if (p_.banded_pairs && !p_.banded_pairs->empty()) {
                     // these pairs keep the banded verdicts of the binary64 state
                     std::vector<int32_t> sign, level;
                     std::vector<double> exit;
-                    pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key,
-                                  res && !res->empty() ? res->data() : nullptr, sign, level, exit);
+                    pair_verdicts(net_, judged, p_.viq, p_.time_tol, ev.zc.data(), key,
+                                  res && !res->empty() ? res->data() : nullptr, sign, level, exit, nullptr, nullptr, floors);
                     for (int32_t j : *p_.banded_pairs) {
                         ev.sign[j] = sign[j];
                         ev.level[j] = level[j];
@@ -311,10 +424,12 @@ public:
                 }
             } else {
                 // a stiff candidate at a crossing on tables from the exact stamps: its Lie fields in pair arithmetic
-                const auto generator = p_.field_z && !projected ? p_.cache->field_generator(*ev.a) : nullptr;
-                pair_verdicts(net_, *ev.a, p_.viq, p_.time_tol, ev.zc.data(), key,
+                const auto generator = !p_.field_z || projected ? nullptr
+                                       : passage                ? passage->generator
+                                                                : p_.cache->field_generator(*ev.a);
+                pair_verdicts(net_, judged, p_.viq, p_.time_tol, ev.zc.data(), key,
                               res && !res->empty() ? res->data() : nullptr, ev.sign, ev.level, ev.exit,
-                              generator.get(), generator ? p_.field_z : nullptr);
+                              generator.get(), generator ? p_.field_z : nullptr, floors);
             }
             if (has_impulse) {
                 // level -1: charge impulses forward through conducting ideal pairs, flux impulses reverse across
@@ -469,19 +584,10 @@ public:
                 *out_ev = &evaluate(key, res);
                 return key;
             }
-            // least violated index; a violation of the impulse level first (the jump problem leads the lexicographic one)
             for (int32_t j = 0; j < nd; ++j) {
                 if (ev.sign[j] != 0) st.max_level = std::max<int64_t>(st.max_level, ev.level[j]);
             }
-            int32_t r = -1;
-            for (int32_t j = 0; j < nd; ++j) {
-                if (ev.sign[j] < 0 && ev.level[j] < 0) { r = j; break; }
-            }
-            if (r < 0) {
-                for (int32_t j = 0; j < nd; ++j) {
-                    if (ev.sign[j] < 0) { r = j; break; }
-                }
-            }
+            const auto [r, share] = next_switch(key, ev);
             if (r < 0) {
                 *out_ev = &ev;
                 return key;
@@ -490,6 +596,7 @@ public:
             if (it != seen.end()) throw cycle_from(it->second);
             seen.emplace(key, trail.size());
             if (static_cast<int32_t>(seen.size()) > budget) throw cycle_from(0);
+            follow(ev, share);                                     // the evaluations before it are gone
             ConfigKey nxt;
             std::vector<int32_t> fl;
             bool found = first_admissible(key, ST_OK, r, nxt, fl);
@@ -672,6 +779,9 @@ private:
     InstantProblem& p_;
     const CompiledNet& net_;
     const double* z_;
+    std::optional<PairState>& reached_;                            // the state the pivots have moved to, that z_ reads then
+    std::optional<PairState> standing_;                            // the one another solve handed over
+    bool wide_ = false, held_ = false;                             // python: InstantProblem.wide, held
     std::optional<std::pair<MemoKey, Evaluation>> first_;
     std::unordered_map<MemoKey, Evaluation, MemoKeyHash> memo_;
 };
@@ -681,7 +791,7 @@ private:
 void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
                    const ConfigKey& key, const int32_t* resolution, std::vector<int32_t>& sign,
                    std::vector<int32_t>& level, std::vector<double>& exit_out, const PairOperator* field_M,
-                   const PairState* field_z) {
+                   const PairState* field_z, const Behind* floors) {
     const int32_t nd = net.nd, nsw = net.nsw, n = net.n, N = net.N;
     sign.assign(nd, 0);
     level.assign(nd, 0);
@@ -703,8 +813,6 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
     const double sv1 = viq ? viq[1] : 0.0;
     const double capi = viq ? 1e-6 * sv1 : 0.0;
     const double capv = viq ? 1e-6 * sv0 : 0.0;
-    const double fl_i = CIRCUIT_SCALE_FLOOR * sv1;
-    const double fl_v = CIRCUIT_SCALE_FLOOR * sv0;
     const double fl_q = viq ? CIRCUIT_SCALE_FLOOR * viq[2] : 0.0;
     const double arith = LCP_ARITH_FACTOR * static_cast<double>(N) * MACHINE_EPSILON;
     // A zero sign denotes an unresolved pair until the Lie derivative sequence ends.
@@ -720,6 +828,8 @@ void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, do
         const double* ya = on ? alg.Ydi_abs.row(j) : alg.Ydv_abs.row(j);
         double y0 = dot_n(N, y, z);
         if (!on) y0 = -y0;
+        const double fl_i = floors ? floors->current[j] : CIRCUIT_SCALE_FLOOR * sv1;
+        const double fl_v = floors ? floors->voltage[j] : CIRCUIT_SCALE_FLOOR * sv0;
         double b0;
         if (resolution && resolution[j] == RES_EXACT) {
             b0 = arith * abs_dot_n(N, ya, z);
@@ -848,7 +958,7 @@ void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<in
     }
 }
 
-ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKey& start_key) {
+ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKey& start_key, std::optional<PairState>& reached) {
     const CompiledNet& net = *problem.net;
     const int32_t nsw = net.nsw, nd = net.nd, ncq = net.ncq;
     InstantStats local;
@@ -869,16 +979,22 @@ ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKe
         if (net.seg[j].kind == MODE_CLAMP) key.vals[net.moff() + j] = clamp_mode(net.seg[j], z[net.seg[j].x]);
     }
     if (nd == 0 && ncq == 0 && net.nmode() == 0) return key;
-    Solver solver(p, z);
+    Solver solver(p, z, reached);
     // an exact state (a run start) is decided with the arithmetic bound from the first stage: a crossing ahead of it
     // within the event-time tolerance is a later instant, located by its event function (python: lcp.solve_instant)
     std::vector<int32_t> resolution(nd, p.exact ? RES_EXACT : RES_INSTANT);
-    for (int32_t stage = p.exact ? RES_EXACT : RES_INSTANT; stage <= RES_WINDOW; ++stage) {
+    for (int32_t stage = p.exact ? RES_EXACT : RES_INSTANT;;) {
         const Evaluation* ev = nullptr;
         ConfigKey k;
         try {
             k = solver.criss_cross(key, resolution, &ev);
+            if (!solver.firm(k, *ev, resolution)) {
+                solver.back_to_standing(z, problem);
+                continue;
+            }
         } catch (const Cycle& cyc) {
+            // at the state as it stands no configuration is found: behind the transients then
+            if (solver.back_to_standing(z, problem)) continue;
             if (cyc.has_singular) {
                 // the cycle runs through exchange pivots forced by a singular diagonal target: the configuration this
                 // instant needs is that singular one
@@ -906,15 +1022,16 @@ ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKe
             } else {
                 if (stage == RES_INSTANT) ++st.exact;
                 else ++st.window;
-                for (int32_t j : cyc.pairs) resolution[j] = stage + 1;
+                ++stage;
+                for (int32_t j : cyc.pairs) resolution[j] = stage;
                 continue;
             }
         }
         if (p.active && nd > 0) solver.check_unique(k, *ev);
         if (p.allow_jump && ev->a && k != key && constraints_violated(*ev->a, z)) ++st.jumps;
+        if (ev->a) solver.follow(*ev, 1.0, true);
         return k;
     }
-    throw PwlException(PWL_ERR_INTERNAL, "solve_instant: unreachable");
 }
 
 } // namespace pwlsim

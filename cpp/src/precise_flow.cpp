@@ -865,6 +865,73 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
     rcond = 1.0 / (anorm * invnorm);
     return true;
 }
+size_t Passage::nbytes() const {
+    return held.nbytes() + generator->nbytes() + 2 * output->hi.nbytes() + slow->M_top.nbytes() + slow->A.nbytes() +
+           2 * (slow->Ydi.nbytes() + slow->Ydv.nbytes());
+}
+
+PairState Passage::behind(const PairState& z, double share) const {
+    const int32_t n = held.outputs();
+    PairState out = z, content(n);
+    pair_apply(held, z.hi.data(), z.lo.data(), content.hi.data(), content.lo.data());
+    for (int32_t i = 0; i < n; ++i) {
+        pair_scale(content.hi[i], content.lo[i], share);
+        pair_add(z.hi[i], z.lo[i], -content.hi[i], -content.lo[i], out.hi[i], out.lo[i]);
+    }
+    return out;
+}
+
+std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a, const PairMatrix& generator,
+                                            const PairMatrix& output, double tolerance) {
+    const int32_t n = net.n, N = net.N;
+    auto p = std::make_shared<Passage>();
+    const double width = PASSAGE * tolerance;
+    double norm = 0.0;
+    for (int32_t c = 0; c < N; ++c) {
+        double sum = 0.0;
+        for (int32_t i = 0; i < N; ++i) sum += std::abs(generator.hi(i, c));
+        norm = std::max(norm, sum);
+    }
+    norm *= width;
+    const int32_t level = std::max(0, static_cast<int32_t>(std::ceil(std::log2(norm / (TAYLOR_NORM_LIMIT / 4)))));
+    const PairMatrix step = std::move(physical_levels(generator, n, width, level).front());
+    PairMatrix held = step;
+    for (int32_t k = 1; k < PASSAGE_ORDER; ++k) held = pair_matmul(held, step, n, n);
+    // X (I - E^4) of rows X
+    auto slow = [&](const PairMatrix& rows) {
+        const PairMatrix passed = pair_matmul(rows, held, rows.rows(), n);
+        PairMatrix out(rows.rows(), N);
+        for (size_t i = 0; i < out.hi.data.size(); ++i)
+            pair_add(rows.hi.data[i], rows.lo.data[i], -passed.hi.data[i], -passed.lo.data[i], out.hi.data[i], out.lo.data[i]);
+        return out;
+    };
+    p->generator = std::make_shared<PairOperator>(slow(generator));
+    p->output = std::make_shared<PairMatrix>(slow(output));
+    p->held = PairOperator(std::move(held));
+    auto b = std::make_shared<Alg>();
+    b->key = a.key;
+    b->M_top.resize(n, N);
+    b->A.resize(n, n);
+    for (int32_t i = 0; i < n; ++i) {
+        std::copy_n(p->generator->rows.hi.row(i), N, b->M_top.row(i));
+        std::copy_n(p->generator->rows.hi.row(i), n, b->A.row(i));
+    }
+    for (Matrix* m : {&b->Ydi, &b->Ydv, &b->Ydi_abs, &b->Ydv_abs}) m->resize(net.nd, N);
+    for (int32_t j = 0; j < net.nd; ++j) {
+        const double* current = p->output->hi.row(net.swl_irow[net.nsw + j]);
+        const double* voltage = p->output->hi.row(net.swl_vrow[net.nsw + j]);
+        for (int32_t c = 0; c < N; ++c) {
+            b->Ydi(j, c) = current[c];
+            b->Ydv(j, c) = voltage[c] - (c == n + net.ic ? net.d_vf[j] : 0.0);
+            b->Ydi_abs(j, c) = std::abs(b->Ydi(j, c));
+            b->Ydv_abs(j, c) = std::abs(b->Ydv(j, c));
+        }
+    }
+    b->d_sens = a.d_sens;
+    p->slow = std::move(b);
+    return p;
+}
+
 void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double* out) {
     auto read = [&](int32_t rows, int32_t cols) {
         PairMatrix m(rows, cols);

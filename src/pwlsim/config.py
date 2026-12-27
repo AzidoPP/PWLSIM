@@ -20,7 +20,7 @@ class _Alg(object):
                  'id', 'Ydi_abs', 'Ydv_abs', 'dyn', 'cons_x', 'cons_u', 'cons_P', 'metric_roots', 'manifold_step', 'cons_names',
                  'cons_kind', 'ev_id', 'ev_row', 'ev_sk', 'CevM', 'd_sens', 'd_self',
                  'ev_irows', 'ev_iel', 'ev_vrows', 'ev_vel', 'nbytes', 'n_dyn_built', 'manifold_zk', 'seg_u', 'moff',
-                 'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'tiers', 'slow_bounds')
+                 'trigger_rows', 'exact_rows', 'decision_flow', 'field', 'passage', 'tiers', 'slow_bounds')
 
     def manifold(self):
         """(Z, K) of the map onto this configuration's constraint manifold that its propagators take (None without
@@ -84,6 +84,7 @@ def _build_alg(net, key, uid, triggers, reduce, cache):
     a.exact_rows = a.decision_flow = a.tiers = a.slow_bounds = None
     a.manifold_zk = False                   # _Alg.manifold: computed at the first call
     a.field = None                          # ConfigurationCache.field_generator: (setting, h, generator or None)
+    a.passage = None                        # ConfigurationCache.passage: (setting, tolerance, precise.Passage or None)
     a.moff = net.moff                       # key position of the first mode block
     a.cons_x, a.cons_u, a.cons_P, a.cons_kind, a.cons_names = normalized_constraints(net, key, cons)
     (a.M, a.A, a.Y, a.Ydi, a.Ydv, a.Ydi_abs, a.Ydv_abs, a.d_sens, a.seg_u) = state_space_rows(
@@ -673,6 +674,22 @@ class ConfigurationCache:
             a.field = (setting, h, a.precise_flow(self.network, self).generator if stiff else None)
         return a.field[2]
 
+    def passage(self, a, tolerance):
+        """The configuration behind its transients that are over within the time resolution (precise.Passage), None for one
+        without a mode whose time constant is below the event-time tolerance and with the precision setting 'fast'
+        (binary64 only).  Kept with a, like field_generator's decision."""
+        from .precise import Passage
+        setting = self.arithmetic_setting()
+        if a.passage is None or a.passage[:2] != (setting, tolerance):
+            passage = None
+            # the norm bounds the rates; their computation is left to the configurations it does not decide
+            if (setting != 'fast' and np.abs(a.M).sum(axis=0).max(initial=0.0) * tolerance > 1.0
+                    and np.abs(np.linalg.eigvals(a.A)).max() * tolerance > 1.0):
+                passage = Passage(self.network, a, a.pair_rows(self.network, self), tolerance)
+                self.charge_algebraic(a, passage.nbytes)
+            a.passage = (setting, tolerance, passage)
+        return a.passage[2]
+
     def dynamics(self, a):
         d = a.dyn
         settings = self.dyn_settings()
@@ -725,9 +742,10 @@ class ConfigurationCache:
                      pair arithmetic, rounded once per level, binary64 stepping; error PAIR_UNIT |M|_1 h (the pair
                      rounding of generator and doubling chain, propagated like eps |M|_1 h in binary64);
         precise      in a configuration with eps |M|_1 h above the tolerance, a diode current read from capacitive
-                     states with eps h sum |c_k| / C_k above it (precise.current_guard_rate: a conducting diode's, or
+                     states with eps h sum |c_k| / C_k above it (precise.guard_rate: a conducting diode's, or
                      the current an off diode of finite r_on starts with at its turn-on, which can fall inside a fast
-                     transient of this configuration): a binary64 state cannot carry it; the state is carried as a
+                     transient of this configuration), or an off diode's voltage read from inductive states with
+                     eps h sum |c_k| / L_k above it: a binary64 state cannot carry it; the state is carried as a
                      pair (d.precise: the precise flow on the same pair tables, events located on the grid of level
                      s + 53), error PAIR_UNIT (|M|_1 h + 1).
         Every decision is an a-priori function of the configuration, not of a measured rounding: both backends, a

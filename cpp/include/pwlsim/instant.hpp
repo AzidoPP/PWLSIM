@@ -115,7 +115,9 @@ struct Instant {
 // enforce the algebraic constraints of configuration a on the state and the sensitivity of the run.  strict: a violation
 // beyond rounding (and the change across the bracket of the event) means that the configuration change would need a state jump:
 // refused (python: instant.project_state)
-void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket = {});
+// reached: the pair state that the solver went on to at the instant, which lies on these constraints and takes the place of the
+// projection
+void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket = {}, const PairState* reached = nullptr);
 
 // ---- the triggers that fired
 // drop from the suppressed triggers those whose function in configuration a is back at zero (within its event tolerance)

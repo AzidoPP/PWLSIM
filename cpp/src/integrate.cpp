@@ -178,8 +178,9 @@ void StateScales::update(const CompiledNet& net, const double* z) {
         if (net.L_min > 0.0) I = std::max(I, std::sqrt(2.0 * E / net.L_min));
         if (net.C_max > 0.0) Q = std::max(Q, std::sqrt(2.0 * E * net.C_max));
     }
-    if (I == 0.0 && V > 0.0) I = V * 1e-3;
-    if (V == 0.0 && I > 0.0) V = I * 1e3;
+    // a scale below the rounding of the one the other stands for is none yet
+    if (I <= CIRCUIT_SCALE_FLOOR * V * 1e-3) I = V * 1e-3;
+    if (V <= CIRCUIT_SCALE_FLOOR * I * 1e3) V = I * 1e3;
 
     viq = {V, I, Q, 0.0};
     has_viq = true;
@@ -250,7 +251,8 @@ std::string RunContext::event_name(int32_t kind, int32_t el) const {
     return at(triggers, own);
 }
 
-ConfigKey RunContext::resolve(const double* z, const ConfigKey& key, const Decision& decision) const {
+ConfigKey RunContext::resolve(const double* z, const ConfigKey& key, const Decision& decision,
+                              std::optional<PairState>* reached) const {
     InstantProblem p;
     p.net = &net;
     p.cache = cache.get();
@@ -270,7 +272,54 @@ ConfigKey RunContext::resolve(const double* z, const ConfigKey& key, const Decis
         return strict_jump_ok(a, at, decision.bracket);
     };
     p.jump_ok = &jump_ok;
-    return solve_instant(p, z, key);
+    const std::function<Behind(const Alg&, const PairState&, bool)> judged =
+        [&](const Alg& a, const PairState& at, bool wide) { return passage(a, at, decision.bracket, wide); };
+    if (!decision.exact) p.passage = &judged;
+    std::optional<PairState> own;
+    return solve_instant(p, z, key, reached ? *reached : own);
+}
+
+Behind RunContext::passage(const Alg& a, const PairState& z, const Bracket& bracket, bool wide) const {
+    Behind out;
+    auto found = cache->passage(a, timing.tolerance);
+    if (!found) return out;
+    const int32_t n = net.n, N = net.N;
+    Matrix Wi, Wih, Wh;
+    net.metric(a.key, Wi, Wih, Wh);
+    auto size = [&](const std::vector<double>& x) {
+        double sum = 0.0;
+        for (int32_t i = 0; i < n; ++i) {
+            const double part = dot_n(n, Wh.row(i), x.data());
+            sum += part * part;
+        }
+        return std::sqrt(sum);
+    };
+    double allowed = 0.0;
+    if (bracket.lo) {
+        std::vector<double> change(n);
+        for (int32_t i = 0; i < n; ++i) change[i] = bracket.hi[i] - bracket.lo[i];
+        allowed = 2.0 * size(change);
+    }
+    PairState content(n);
+    pair_apply(found->held, z.hi.data(), z.lo.data(), content.hi.data(), content.lo.data());
+    const double held = size(content.hi);
+    if (!(held <= allowed + PASSAGE_CONTENT * std::sqrt(2.0 * scales.energy))) return out;
+    out.held = !wide && held > allowed;
+    if (out.held) return out;
+    std::vector<double> state, kind(n, 0.0);
+    scales.state_scale_vector(net, state);
+    if (scales.has_viq) scales.kind_scale_vector(net, kind);
+    state.resize(N);
+    for (int32_t i = 0; i < n; ++i) state[i] = std::max(state[i], kind[i]);
+    for (int32_t i = n; i < N; ++i) state[i] = std::abs(z.hi[i]);
+    out.current.resize(net.nd);
+    out.voltage.resize(net.nd);
+    for (int32_t j = 0; j < net.nd; ++j) {
+        out.current[j] = CIRCUIT_SCALE_FLOOR * dot_n(N, found->slow->Ydi_abs.row(j), state.data());
+        out.voltage[j] = CIRCUIT_SCALE_FLOOR * dot_n(N, found->slow->Ydv_abs.row(j), state.data());
+    }
+    out.passage = std::move(found);
+    return out;
 }
 
 void RunContext::jump_allowance(const Alg& a, const double* z, const Bracket& bracket, std::vector<double>& allowed,
@@ -761,8 +810,10 @@ static void open_guards(Interval& s) {
         ++context.stats.start_fire;
         std::vector<int32_t> inconsistent;
         std::vector<double> current, voltage;
-        violated_pairs(s.net, a, viq, context.timing.tolerance, z, a.key, inconsistent);
-        constraint_bands(s.net, a, viq, context.timing.tolerance, z, current, voltage);
+        const Behind behind = context.passage(a, PairState(z, s.net.N), {});
+        const Alg& judged = behind.passage ? *behind.passage->slow : a;             // as the instant judged it
+        violated_pairs(s.net, judged, viq, context.timing.tolerance, z, a.key, inconsistent);
+        constraint_bands(s.net, judged, viq, context.timing.tolerance, z, current, voltage);
         for (int32_t i = 0; i < nev; ++i) {
             if (!diode(i)) continue;
             suppressed[i] = 0;
@@ -1487,7 +1538,11 @@ bool goes_on(const Run& run, const ConfigKey& key) {
     const auto a = run.configuration(key);
     if (!context.strict_jump_ok(*a, z, {})) return false;
     std::vector<double> current, voltage;
-    if (context.net.nd > 0) constraint_bands(context.net, *a, context.viq(), context.timing.tolerance, z, current, voltage);
+    if (context.net.nd > 0) {
+        const Behind behind = context.passage(*a, PairState(z, context.net.N), {});
+        constraint_bands(context.net, behind.passage ? *behind.passage->slow : *a, context.viq(), context.timing.tolerance, z, current,
+                         voltage);
+    }
     GuardReading reading;
     reading.read(*a, z, context.viq());
     const int32_t comparators = run.discrete() ? 2 * static_cast<int32_t>(run.discrete()->comparators.size()) : 0;

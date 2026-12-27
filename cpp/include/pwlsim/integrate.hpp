@@ -278,7 +278,12 @@ struct RunContext {
     std::string event_name(int32_t kind, int32_t el) const;
 
     // the configuration at an instant, from key: one complementarity solver (lcp.cpp solve_instant)
-    ConfigKey resolve(const double* z, const ConfigKey& key, const Decision& decision) const;
+    // reached: the pair state behind the transients of the instant, in and out (null: it is not asked for)
+    ConfigKey resolve(const double* z, const ConfigKey& key, const Decision& decision,
+                      std::optional<PairState>* reached = nullptr) const;
+    // configuration a judged behind its transients at the pair state z, where these hold no more of it than the bracket of a
+    // located event leaves open, and where wide than PASSAGE_CONTENT^2 of the stored energy besides (python: RunContext.passage)
+    Behind passage(const Alg& a, const PairState& z, const Bracket& bracket, bool wide = true) const;
     // allowed violation of the constraints of configuration a at z without a state jump, and their scale: running maxima of
     // the involved states and the sources, with an absolute floor in the circuit scales; the change of the constraint across
     // the bracket of a located event; the rounding of the rows of this configuration and of the one a transition leaves

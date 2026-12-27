@@ -31,6 +31,8 @@ from .schedule import PendingAction, Schedule
 from .segments import anchor as anchor_modes, MODE_EVENTS
 from .sliding_watch import enter_sliding, one_crossing, resume_sliding, slide_segment, SlidingWatch
 
+PASSAGE_CONTENT = 1e-9           # of the amplitude that holds the stored energy: what transients shorter than the time resolution
+                                 # may hold of a state for the instant to stand behind them
 OBSERVED_STEPS = 64              # base steps of an interval without guards that StateScales observes one by one
 
 
@@ -93,9 +95,10 @@ class StateScales:
                 I = max(I, math.sqrt(2.0 * E / net.L_min))
             if net.C_max > 0.0:
                 Q = max(Q, math.sqrt(2.0 * E * net.C_max))
-        if I == 0.0 and V > 0.0:
+        # a scale below the rounding of the one the other stands for is none yet
+        if I <= CIRCUIT_SCALE_FLOOR * V * 1e-3:
             I = V * 1e-3
-        if V == 0.0 and I > 0.0:
+        if V <= CIRCUIT_SCALE_FLOOR * I * 1e3:
             V = I * 1e3
         self.viq = np.array([V, I, Q, 0.0])
         self.energy = E
@@ -223,12 +226,18 @@ class RunContext:
     def observe_current(self, a, G):
         track_diode_currents(self.scales.diode_maximum, self._monitored(a), G)
 
+    def judged_rows(self, a, z):
+        """the diode rows by which the pairs of configuration a are judged at z: behind its transients where the instantaneous
+        solver judges it so (passage)"""
+        behind = self.passage(a, z)[0]
+        return a.diode_rows() if behind is None else behind[0].rows
+
     def bands(self, a, z):
-        return constraint_bands(a.diode_rows(), self.scales.viq, self.timing.tolerance, z)
+        return constraint_bands(self.judged_rows(a, z), self.scales.viq, self.timing.tolerance, z)
 
     def violations(self, a, z, key):
         net = self.net
-        return constraint_violations(a.diode_rows() if net.nd else None, net.nsw, net.nd, net.d_xq, self.scales.viq,
+        return constraint_violations(self.judged_rows(a, z) if net.nd else None, net.nsw, net.nd, net.d_xq, self.scales.viq,
                                      self.timing.tolerance, z, key)
 
     # ------------------------------------------------------------------ steps of an interval
@@ -260,19 +269,47 @@ class RunContext:
         return self.scales.state_scale_vector(self.net)
 
     # ------------------------------------------------------------------ the configuration at an instant
-    def resolve(self, z, key, decision=Decision()):
+    def resolve(self, z, key, decision=None):
         """the configuration at an instant, from key: lcp.solve_instant (one complementarity solver)"""
+        decision = decision or Decision()
         stats = self.stats.get('lcp')
         if not isinstance(stats, InstantStats):
             stats = self.stats['lcp'] = InstantStats()
         problem = InstantProblem(self.configuration, self.net, self.scales.viq, self.timing.tolerance, decision.jump,
                                  lambda a, z_: self.strict_jump_ok(a, z_, decision.bracket), self.impulses, self.active,
-                                 stats, exact=decision.exact, precise_z=decision.precise_z, roots=decision.roots,
+                                 stats, z, exact=decision.exact, precise_z=decision.precise_z, roots=decision.roots,
                                  contact_key=decision.contact_key, banded=decision.banded, field_z=decision.field_z,
                                  field_of=self.cache.field_generator,
                                  flow_of=lambda a: a.precise_flow(self.net, self.cache),
-                                 precise_crossing=decision.precise_crossing)
-        return solve_instant(problem, z, key)
+                                 precise_crossing=decision.precise_crossing,
+                                 passage=None if decision.exact else
+                                 lambda a, z_, wide: self.passage(a, z_, decision.bracket, wide))
+        if decision.reached is not None:
+            problem.start_from(decision.reached)            # in the place of z
+        key = solve_instant(problem, key)
+        decision.reached = problem.reached
+        return key
+
+    def passage(self, a, z, bracket=None, wide=True):
+        """((precise.Passage of configuration a, the floors of its diode currents and voltages: CIRCUIT_SCALE_FLOOR of what
+        their rows read from states at their scales) where the transients that are over within the time resolution hold no more
+        of the state z (binary64 or pair) than the bracket (left, right) of a located event leaves open, and where wide than
+        PASSAGE_CONTENT^2 of the stored energy besides, None without such transients or where they hold more; whether they
+        hold more only for want of wide)"""
+        passage = self.cache.passage(a, self.timing.tolerance)
+        if passage is None:
+            return None, False
+        n, scales, state = self.net.n, self.scales, pair_state(z)
+        root = self.net.metric(a.key)[2]
+        allowed = 0.0 if bracket is None else 2.0 * float(np.linalg.norm(root @ (bracket[1][:n] - bracket[0][:n])))
+        content = float(np.linalg.norm(root @ (passage.held @ state)[0]))
+        if not content <= allowed + PASSAGE_CONTENT * math.sqrt(2.0 * scales.energy):
+            return None, False
+        if not wide and content > allowed:
+            return None, True
+        size = np.concatenate([np.maximum(scales.state_scale_vector(self.net), scales.kind_scale_vector(self.net)),
+                               np.abs(state[0, n:])])
+        return (passage, tuple(CIRCUIT_SCALE_FLOOR * (rows @ size) for rows in passage.rows[3:5])), False
 
     def impulses(self, key, z, zp):
         n = self.net.n
@@ -410,7 +447,7 @@ class Run:
         sources = self.context.timing.sources
         return [] if sources is None else [slice(off, off + g.dim) for off, g in sources.entries]
 
-    def resolve(self, key, decision=Decision()):
+    def resolve(self, key, decision=None):
         """the configuration at the state of the run, from key (RunContext.resolve); a refusal names the time"""
         try:
             return self.context.resolve(self.z, key, decision)
@@ -437,6 +474,17 @@ class Run:
             pair = pair.copy()
             pair[0, rows], pair[1, rows] = self.z[rows], 0.0
         return vectors, pair
+
+    def reach(self, a, pair):
+        """the state of the run is the pair state that the solver reached at an instant, in configuration a; the sensitivity
+        passes the transients of a like the state"""
+        n = self.context.net.n
+        self.increments[:n] += pair[0, :n] - self.z[:n]
+        self.z = pair[0].copy()
+        passage = self.context.cache.passage(a, self.context.timing.tolerance)
+        if self.Jz is not None and passage is not None:
+            self.Jz = self.Jz.copy()
+            self.Jz[:n] -= (passage.held @ np.array([self.Jz, np.zeros_like(self.Jz)]))[0]
 
     def advance(self, end):
         """to the end of an interval (IntervalResult)"""

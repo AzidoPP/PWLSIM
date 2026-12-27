@@ -8,11 +8,14 @@
 
 #include "pwlsim/config.hpp"
 #include "pwlsim/mna.hpp"
+#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/types.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <vector>
 
 namespace pwlsim {
@@ -51,6 +54,13 @@ struct InstantStats {
     }
 };
 
+// a configuration judged behind its transients (python: the pair that RunContext.passage returns)
+struct Behind {
+    std::shared_ptr<const Passage> passage;          // null: it is not
+    bool held = false;                               // it is so only where the solver asks widely (InstantProblem.passage)
+    std::vector<double> current, voltage;            // per diode the values that count as zero (pair_verdicts)
+};
+
 struct InstantProblem {
     const CompiledNet* net = nullptr;
     ConfigurationCache* cache = nullptr;
@@ -70,6 +80,9 @@ struct InstantProblem {
     // during a run: can the constraints of a be enforced at z without a state jump (strict projection test)?
     const std::function<bool(const Alg&, const double*)>* jump_ok = nullptr;
     InstantStats* stats = nullptr;
+    // whether a configuration is judged behind its transients at a pair state; the last argument (wide): the pivoting cycles at
+    // the state as it stands (null: none is; python: InstantProblem.passage)
+    const std::function<Behind(const Alg&, const PairState&, bool)>* passage = nullptr;
 };
 
 // The constraints C'x + c'u = 0 of configuration a (a.cons.any()) at z = [x; u].
@@ -85,10 +98,11 @@ std::vector<double> constraint_correction(const Alg& a, const double* z, std::ve
 // resolution_or_null: per pair RES_INSTANT / RES_EXACT / RES_WINDOW.
 // field_M / field_z: the Lie fields M^k z read in pair arithmetic on a pair state with the generator from the exact
 // stamps (a stiff configuration at a crossing), instead of the binary64 generator on z.
+// floors: per pair the values of its current and its voltage that count as zero (null: CIRCUIT_SCALE_FLOOR of viq).
 void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
                    const ConfigKey& key, const int32_t* resolution_or_null, std::vector<int32_t>& sign,
                    std::vector<int32_t>& level, std::vector<double>& exit_out, const PairOperator* field_M = nullptr,
-                   const PairState* field_z = nullptr);
+                   const PairState* field_z = nullptr, const Behind* floors = nullptr);
 
 // indices of the pairs violated at z (resolution 'instant')
 void violated_pairs(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
@@ -97,6 +111,8 @@ void violated_pairs(const CompiledNet& net, const Alg& alg, const double* viq, d
 // CQ segment departures at a breakpoint contact (first resolved Lie derivative, arithmetic bound)
 void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<int32_t, int32_t>>& dep_out);
 
-ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKey& key);
+// reached: in, the pair state that another solve reached at this instant, from which this one goes on (empty: z stands); out,
+// the one this solve reached (python: InstantProblem.reached)
+ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKey& key, std::optional<PairState>& reached);
 
 } // namespace pwlsim

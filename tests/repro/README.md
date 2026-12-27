@@ -44,9 +44,3 @@ rounding puts each peak on).  Open item in `STATUS.md` (grazing touch of a clamp
 `python -B -m tests.repro.run_cuts` compares an uncut run with one that is cut and goes on from its `end_state`, on both
 backends, for a source that touches the threshold of two triggers at a corner and for a diode left beside its threshold.  Open
 item in `STATUS.md` (runs cut at an instant).
-
-# Rectifier grounded through a large resistance
-
-`python -B -m tests.repro.floating_bridge` runs a diode bridge on a floating source whose only path to ground is 1e10, 1e9, 1e8
-or 1e6 Ohm on both backends and prints the deviation of its current from the closed form, or the refusal.  Open item in
-`STATUS.md` (rectifier grounded only through a large resistance).

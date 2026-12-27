@@ -195,6 +195,8 @@ exist in both backends have equal values (tests/core/test_constants_twins.py).
 | band caps | events.py / events.cpp `constraint_bands` | 1e-6 x circuit V / I scale | the time-tolerance part of the level-0 band of the instant | configuration in stiff relaxations | tol |
 | `LCP_ARITH_FACTOR` | lcp.py / lcp.cpp | 4 (bound 4 N eps sum abs(c) abs(.)) | resolution 'exact' of a pair that cycles under the bands | configuration at a cycling instant | arith |
 | `LCP_WINDOW_FACTOR` | lcp.py / lcp.cpp | 1e3 event-time tolerances | resolution 'window': a violation needing more to leave its band counts as resting | configuration at a cycling instant | tol |
+| `PASSAGE`, `PASSAGE_ORDER` | precise.py, precise_flow.hpp | 8 event-time tolerances, 4 | time given to the transients that are over within the time resolution (a mode counts when its time constant is below one tolerance), and the states they are extrapolated back from: a slow mode of rate s keeps 1 - (8 s tol_t)^4 of itself | configuration and state at an instant with such transients | tol |
+| `PASSAGE_CONTENT` | integrate.py, types.hpp | 1e-9 of the amplitude that holds the stored energy | the most that such transients may hold of a state for the instant to stand behind them, where the state as it stands decides no configuration; what the bracket of a located event leaves open always passes | configuration and state at an instant with such transients | tol |
 | `LCP_CONSTRAINT_RTOL` | lcp.py / lcp.cpp `constraints_violated` | 1e-10 relative | a configuration's constraints hold at z without a projection | admissible configurations; intermediate steps of simultaneous transitions | tol |
 | `LCP_SEARCH_PAIRS` | lcp.py / lcp.cpp | 12 pairs (2^12 keys) | last-stage search of the cycling pairs | ConsistencyError beyond it | budget |
 | `pivot_budget` | lcp.py / lcp.cpp | 8 m + 64 pivots per criss-cross pass | diagnostic limit of one pass (the method is finite) | only whether an instant errors | diag |
@@ -409,6 +411,16 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   physical current and blocking voltage of a precise piece on its pair trajectory.  Cost per interval: one product for
   the opening's tile ends (s + 3 of them), one per base step, one per level of a crossing's descent to the Taylor
   level, and one Taylor series (16 products) per resolved tile.
+- Transients that are over within the event-time tolerance belong to the instant (`precise.Passage`,
+  `RunContext.passage`, `InstantProblem.follow`; precision settings `'required'` and `'full'`).  A bridge on a winding that
+  only 1e10 ohm tie to ground keeps, at a located turn-off or as leakage current of the configuration before, a current whose
+  product with that resistance is a voltage of the circuit's size, for L / R = 1e-18 s.  The configuration is sought at the
+  state as it stands, passing only what the bracket of the located event leaves open.  Where the pivoting cycles there, or
+  the configuration found is consistent only by the time band and not by the values of its pairs, it is sought again with
+  every such transient passed that holds at most `PASSAGE_CONTENT`.  A configuration is then judged by the rows of its slow
+  motion, the state goes the way of the pivots, and the interval after the instant starts from the state reached.  Charges,
+  fluxes and inputs that a configuration conserves are the same before and after; the sensitivity passes with the state.  A
+  transient that holds more runs its course, its crossings located by the event functions.
 - A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
   `precise.certified_solve` (C++ `certified_solve`, the same operations) inverts the physical matrix (the stamp sums and
   their low words, scaled by powers of two) in pair arithmetic and certifies full rank when every row sum of a bound of

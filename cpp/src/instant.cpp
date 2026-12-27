@@ -36,13 +36,16 @@ static std::string constraint_label(const Alg& a, int32_t i, const char* loop, c
     return os.str();
 }
 
-void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket) {
-    if (!a.cons.any()) return;
+void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket, const PairState* reached) {
+    if (!a.cons.any()) {
+        if (reached) run.reach(a, *reached);
+        return;
+    }
     const int32_t n = run.context.net.n, r = a.cons.x.rows;
     std::vector<double> v;
     if (strict) {
         std::vector<double> allowed, scale;
-        if (run.context.refused_constraints(a, run.z.data(), bracket, v, allowed, scale)) {
+        if (run.context.refused_constraints(a, reached ? reached->hi.data() : run.z.data(), bracket, v, allowed, scale)) {
             int32_t worst = 0;
             for (int32_t i = 1; i < r; ++i)
                 if (std::abs(v[i]) / allowed[i] > std::abs(v[worst]) / allowed[worst]) worst = i;
@@ -60,7 +63,7 @@ void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket) 
     } else {
         constraint_residual(a, run.z.data(), v);
     }
-    if (std::any_of(v.begin(), v.end(), [](double x) { return x != 0.0; })) {
+    if (!reached && std::any_of(v.begin(), v.end(), [](double x) { return x != 0.0; })) {
         const std::vector<double> move = constraint_correction(a, run.z.data(), std::move(v));
         for (int32_t i = 0; i < n; ++i) {
             run.z[i] += move[i];
@@ -74,14 +77,14 @@ void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket) 
         bl.gemm(false, false, r, jcols, n, 1.0, a.cons.x.ptr(), n, run.Jz.ptr(), jcols, 0.0, cxJ.ptr(), jcols);
         bl.gemm(false, false, n, jcols, r, -1.0, a.cons.P.ptr(), r, cxJ.ptr(), jcols, 1.0, run.Jz.ptr(), jcols);
     }
+    if (reached) run.reach(a, *reached);
 }
 
 // the state arrives on the manifold of configuration a, just propagated, to the rounding of one step: that is checked, not
 // repaired; the strict projection onto the constraints of configuration an follows (python: instant.enter_constraints)
-static void enter_constraints(Run& run, const Alg& a, const Alg& an, const Bracket& bracket) {
-    if (!an.cons.any()) return;
-    run.context.check_arrival(a, run.z.data());
-    project_state(run, an, true, bracket);
+static void enter_constraints(Run& run, const Alg& a, const Alg& an, const Bracket& bracket, const PairState* reached) {
+    if (an.cons.any()) run.context.check_arrival(a, run.z.data());
+    project_state(run, an, true, bracket, reached);
 }
 
 // (diag) the energy of the constraints of configuration a that a jump of the inputs violates (python:
@@ -95,14 +98,28 @@ static void report_source_jump(Run& run, const Alg& a) {
     if (big) run.source_jumps.emplace_back(run.t, 0.5 * dot_n(static_cast<int32_t>(v.size()), v.data(), v.data()));
 }
 
-ConfigKey Run::resolve(const ConfigKey& k, const Decision& decision) const {
+ConfigKey Run::resolve(const ConfigKey& k, const Decision& decision, std::optional<PairState>* reached) const {
     timers::Scoped tm_rs(timers::EV_RESOLVE);
     try {
-        return context.resolve(z.data(), k, decision);
+        return context.resolve(z.data(), k, decision, reached);
     } catch (const PwlException& e) {
         if (e.info.status != PWL_ERR_SINGULAR) throw;
         throw PwlException(PWL_ERR_SINGULAR, e.info.message + " (at t = " + pyfmt::g(t, 12) + ")");
     }
+}
+
+void Run::reach(const Alg& a, const PairState& state) {
+    const int32_t n = context.net.n;
+    for (int32_t i = 0; i < n; ++i) {
+        increments[i] += state.hi[i] - z[i];
+        z[i] = state.hi[i];
+    }
+    const auto passage = context.cache->passage(a, context.timing.tolerance);
+    if (!jac || !passage) return;
+    const int32_t N = context.net.N, columns = Jz.cols;
+    const PairMatrix passed = pair_matmul(passage->held.rows, PairMatrix(Jz), n, N);
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t c = 0; c < columns; ++c) Jz(i, c) -= passed.hi(i, c);
 }
 
 // a matrix with one more column
@@ -332,12 +349,14 @@ static std::vector<uint8_t> still_armed(const Alg& before, const std::vector<uin
 
 // what the sensed gates settled on: the configuration, the triggers that fired, the arming of its guards (empty where that of
 // the instant was and nothing changed), and the sampled blocks that the comparators and the logic network clocked, each with
-// the configuration that stood when they did: a block reads the left limit of its clock edge
+// the configuration that stood when they did: a block reads the left limit of its clock edge.  reached: the pair state behind the
+// transients of the instant that the solver went on to; none: the state stands (python: Decision.reached)
 struct Settled {
     ConfigKey key;
     std::vector<EventId> fired;
     std::vector<uint8_t> armed;
     ClockedBlocks clocked;
+    std::optional<PairState> reached;
 };
 
 // the configuration after the changes of an instant at a fixed storage state, that of the run, with the directed jumps of
@@ -350,7 +369,8 @@ struct Settled {
 // the changes since they acted last: a flip-flop clocked by an edge sees the reset that a comparator gives after that edge,
 // whether a source, a register or a switch moved its input.  Where the network has no configuration before they act nothing
 // stands between: they act with the switches.  A pulse has two edges, however short: they act on a change before a trigger
-// takes it back. decision: how the configurations of the instant are decided, all of them at its one state
+// takes it back. decision: how the configurations of the instant are decided, all of them at its one time; its state goes on
+// behind the transients that are over within the time resolution (Settled::reached)
 static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector<int32_t>& gv, Schedule& schedule, const DiscreteNet* disc,
                             Decision decision) {
     const RunContext& context = run.context;
@@ -369,6 +389,8 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
     const bool history = !armed.empty();
     const bool jumped = instant.z_left.has_value();
 
+    std::optional<PairState> reached;
+    auto at = [&] { return reached ? reached->hi.data() : z; };          // the state that the instant has reached
     ClockedBlocks clocked;
     std::vector<int32_t> acted = gv0, sampled = gv;        // the bits that the logic network and the sampled blocks saw last
     bool opening = instant.start;                          // a start: the bits given may contradict the nodes
@@ -402,15 +424,17 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
         if (stands && moved == from && waits()) moved = act(from);
         if (decided && moved == from) return moved;
         if (waits()) {
+            const std::optional<PairState> before_trial = reached;
             try {
-                ConfigKey between = run.resolve(moved, decision);
-                if (context.strict_jump_ok(*run.configuration(between), z, decision.bracket)) return between;
+                ConfigKey between = run.resolve(moved, decision, &reached);
+                if (context.strict_jump_ok(*run.configuration(between), at(), decision.bracket)) return between;
             } catch (const PwlException& e) {
                 if (e.info.status != PWL_ERR_SINGULAR) throw;
             }
+            reached = before_trial;
             moved = act(from);
         }
-        return run.resolve(moved, decision);
+        return run.resolve(moved, decision, &reached);
     };
 
     ConfigKey key = instant.key ? *instant.key : key0;
@@ -419,7 +443,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
     bool first = jumped || key != key0 || waits();
     if (triggers.empty())
         while (waits()) key = answered(key, true);
-    if (triggers.empty() || !first) return {key, fired, armed, clocked};
+    if (triggers.empty() || !first) return {key, fired, armed, clocked, reached};
     const double* zl = jumped ? instant.z_left->data() : z;
 
     const int32_t N = context.net.N;
@@ -469,7 +493,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
                 size_t j0 = 0;
                 while (j0 < rounds.size() && rounds[j0].first != key) ++j0;
                 auto ak = run.configuration(key);
-                reading.read(*ak, z, viq);
+                reading.read(*ak, at(), viq);
                 bool on_zero_all = true, single = true;
                 for (size_t j = j0; j < rounds.size(); ++j) {
                     single = single && rounds[j].second.size() == 1;
@@ -500,7 +524,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
             visited.insert(key);
             rounds.push_back({key, {}});
             auto after = run.configuration(key);
-            reading.read(*after, z, viq);
+            reading.read(*after, at(), viq);
             std::vector<uint8_t> below_a = reading.all(&GuardReading::below);
             // the triggers that fire where they are not below zero any more
             std::vector<uint8_t> waiting(left.size());
@@ -538,7 +562,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
             comparator_reading(context, reading, held0);
         }
         auto a_ = run.configuration(key);
-        reading.read(*a_, z, viq);
+        reading.read(*a_, at(), viq);
         std::vector<EventId> changed = reread_comparators(context, reading, gv0, held0, gv, t, schedule, gradient, write);
         if (changed.empty()) break;
         fired.insert(fired.end(), changed.begin(), changed.end());
@@ -571,14 +595,14 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
         if (tr.delay != 0.0 || gv[tr.gate] == tr.value) continue;
         if (!at_end) at_end = run.configuration(key);
         const auto row = at_end->ev_row.find(f);
-        if (row == at_end->ev_row.end() || !(dot_n(N, at_end->CevM.row(row->second), z) > 0.0)) continue;
-        const auto [value, tolerance] = read_guard(*at_end, row->second, z, viq);
+        if (row == at_end->ev_row.end() || !(dot_n(N, at_end->CevM.row(row->second), at()) > 0.0)) continue;
+        const auto [value, tolerance] = read_guard(*at_end, row->second, at(), viq);
         if (!(std::abs(value) <= tolerance)) continue;
-        const auto partner = trigger_partner(*at_end, f, z, viq, triggers);
+        const auto partner = trigger_partner(*at_end, f, at(), viq, triggers);
         if (partner && std::find(fired.begin(), fired.end(), *partner) != fired.end())
             armed[static_cast<size_t>(row->second)] = 1;
     }
-    return {key, fired, armed, clocked};
+    return {key, fired, armed, clocked, reached};
 }
 
 // ============================================================================
@@ -996,6 +1020,7 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
         disc->clocked(instant.gv, run.gv, instant.a, instant.clocked);
     }
     const std::vector<double> z = run.z;                             // of an event: the right end of its bracket
+    PairState beyond;                                                // the state reached behind the transients of the instant
     while (true) {
         const auto a = instant.a;
         const bool jump = instant.z_left || !instant.clocked.empty();
@@ -1021,14 +1046,19 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
                 settled.armed.clear();
             }
             if (!run.start_energy.empty()) z_left = std::move(given);
-        } else if (settled.key != a->key) {
+        } else if (settled.key != a->key || settled.reached) {
+            const PairState* reached = settled.reached ? &*settled.reached : nullptr;
             if (jump) {
                 // the jump into the new configuration is reported like the projection of the one left
                 report_source_jump(run, *an);
-                project_state(run, *an, false);
+                project_state(run, *an, false, {}, reached);
             } else {
-                if (run.jac) change_sensitivity(run, instant, *an, bracket);
-                enter_constraints(run, *a, *an, bracket);
+                if (run.jac && settled.key != a->key) change_sensitivity(run, instant, *an, bracket);
+                enter_constraints(run, *a, *an, bracket, reached);
+            }
+            if (reached) {
+                beyond = std::move(*settled.reached);
+                instant.pair = &beyond;
             }
         }
         if (jump) {

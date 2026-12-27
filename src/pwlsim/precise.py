@@ -1130,6 +1130,46 @@ def lie_fields(generator, z, n):
         yield f[0]
 
 
+PASSAGE = 8.0           # event-time tolerances given to a transient to pass: 1e-3 is left of a mode whose time constant is the
+                        # tolerance, nothing of a faster one
+PASSAGE_ORDER = 4       # states extrapolated back from: a slow mode of rate s keeps 1 - (s PASSAGE tolerance)^4 of itself
+
+
+class Passage:
+    """A configuration behind its transients that are over within the time resolution, at the same time.
+
+    The states z(w), z(2 w), z(3 w), z(4 w) on the trajectory from z, w = PASSAGE event-time tolerances, extrapolated back to
+    its start: with E = e^{M w} - I this is z - E^4 z.  E is -1 on a mode that is over within w and s w on a slow one, so
+    that E^4 z is what the transients hold of the state.  A quantity that the configuration conserves (y M = 0: a charge, a
+    flux, an input) stays as it is.  All in pair arithmetic.
+    held: E^4 (state rows); flow: the generator M (I - E^4) and the outputs Y (I - E^4) of the slow motion, which read a state
+    as if its transients had passed; rows: its generator and diode rows in binary64 (config._Alg.diode_rows)."""
+    __slots__ = ('held', 'flow', 'rows')
+
+    def __init__(self, net, algebraic, rows, tolerance):
+        n, width = net.n, PASSAGE * tolerance
+        norm = np.abs(rows[0][0]).sum(axis=0).max() * width
+        level = max(0, int(math.ceil(math.log2(norm / (TAYLOR_NORM_LIMIT / 4)))))
+        step = held = physical_levels(rows[0], n, width, level)[0]
+        for _ in range(PASSAGE_ORDER - 1):
+            held = pair_matmul((held[0][:, :n], held[1][:, :n]), step)
+        self.held = PairRows(*held)
+        slow = [pair_add(x, pair_neg(pair_matmul((x[0][:, :n], x[1][:, :n]), held))) for x in rows]
+        self.flow = PreciseFlow(net, algebraic, slow)
+        current, voltage = self.flow.Ydi[0], self.flow.Ydv[0]
+        self.rows = slow[0][0], current, voltage, np.abs(current), np.abs(voltage), algebraic.d_sens
+
+    @property
+    def nbytes(self):
+        return self.held.nbytes + 2 * sum(x[0].nbytes for x in self.flow.rows) + 5 * self.rows[1].nbytes
+
+    def behind(self, z, share=1.0):
+        """the pair state z with this share of its transients passed"""
+        out, n = z.copy(), self.held.hi.shape[0]
+        out[:, :n] = pair_minus(out[:, :n], pair_scaled(self.held @ z, share))
+        return out
+
+
 class _Trajectory:
     """Pair-state propagation of one configuration from a start state: tile steps on the pair step tables (each maps
     any state onto the constraint manifold), the Taylor series of the generator within a tile of the Taylor level

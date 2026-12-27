@@ -33,6 +33,8 @@ inline double FOURIER_RELATIVE_TOLERANCE = 1e-10;      // _FOURIER_RTOL
 inline double SHOOTING_SCALE_FLOOR = 1e-3;             // _SHOOT_FLOOR
 inline constexpr double PIVOT_TIE_TOLERANCE = 1e-9;
 inline constexpr int SIMULTANEOUS_STEP_LIMIT = 10;
+inline constexpr double PASSAGE_CONTENT = 1e-9;   // of the amplitude that holds the stored energy: what transients shorter than the
+                                                  // time resolution may hold of a state for the instant to stand behind them
 inline constexpr int64_t OBSERVED_STEPS = 64;   // base steps of an interval without guards observed one by one
 
 enum EventKind : int32_t {

@@ -424,6 +424,7 @@ void ConfigurationCache::update_triggers(std::vector<TriggerDef> triggers) {
     active_bytes_ = 0;
     alg_dyn_builds_.clear();
     fields_.clear();
+    passages_.clear();
     rows_.clear();
     counters_.trigger_clears.fetch_add(1, std::memory_order_relaxed);   // cache_stats()['trigger_clears']
 }
@@ -463,6 +464,7 @@ void ConfigurationCache::clear_locked() {
     active_bytes_ = 0;
     alg_dyn_builds_.clear();
     fields_.clear();
+    passages_.clear();
     rows_.clear();
 }
 
@@ -1319,6 +1321,29 @@ std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Al
     std::unique_lock<std::shared_mutex> lk(mtx_);
     fields_[alg.id] = FieldDecision{precision, h, generator};
     return generator;
+}
+
+std::shared_ptr<const Passage> ConfigurationCache::passage(const Alg& alg, double tolerance) {
+    const int32_t precision = stated_precision();
+    {
+        std::shared_lock<std::shared_mutex> lk(mtx_);
+        const auto it = passages_.find(alg.id);
+        if (it != passages_.end() && it->second.precision == precision && it->second.tolerance == tolerance)
+            return it->second.passage;
+    }
+    std::shared_ptr<const Passage> passage;
+    // the norm bounds the rates; their computation is left to the configurations it does not decide
+    if (precision != PRECISION_FAST && alg.M_top.norm1() * tolerance > 1.0) {
+        alg.ensure_eigvals();
+        if (alg.eig_rho * tolerance > 1.0) {
+            const PreciseRows rows = precise_rows(alg);
+            passage = make_passage(*net_, alg, rows.first->rows, *rows.second, tolerance);
+        }
+    }
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    if (passage) alg_bytes_ += passage->nbytes();
+    passages_[alg.id] = PassageDecision{precision, tolerance, passage};
+    return passage;
 }
 
 PreciseRows ConfigurationCache::precise_rows_locked(const Alg& alg) {

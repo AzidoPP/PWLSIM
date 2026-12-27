@@ -348,6 +348,9 @@ public:
     // in pair arithmetic for a stiff configuration, decided a priori, the same whether it is propagated or only
     // evaluated (python: ConfigurationCache.field_generator)
     std::shared_ptr<const PairOperator> field_generator(const Alg& alg);
+    // the configuration behind its transients that are over within the time resolution, null for one without a mode whose time
+    // constant is below the event-time tolerance and with the precision setting fast (python: ConfigurationCache.passage)
+    std::shared_ptr<const Passage> passage(const Alg& alg, double tolerance);
     // the standard step h of a configuration as dynamics() chooses it (python: ConfigurationCache.base_step)
     double base_step(const Alg& alg) const;
     std::shared_ptr<const Dyn> dynamics(const std::shared_ptr<const Alg>& alg);
@@ -424,6 +427,12 @@ private:
         std::shared_ptr<const PairOperator> generator;
     };
     std::unordered_map<int32_t, FieldDecision> fields_;
+    struct PassageDecision {
+        int32_t precision = PRECISION_UNSET;
+        double tolerance = 0.0;
+        std::shared_ptr<const Passage> passage;
+    };
+    std::unordered_map<int32_t, PassageDecision> passages_;
     std::unordered_map<int32_t, PreciseRows> rows_;    // precise_rows_locked, by configuration id
 
     FactorEntry& get_or_build_lu_locked(const ConfigKey& fkey, const Matrix& G);
