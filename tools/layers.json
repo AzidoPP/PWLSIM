@@ -4,7 +4,7 @@
   "options": 2,
   "elements": 3, "provenance": 3,
   "discrete": 4, "instrument": 4, "segments": 4,
-  "homotopy": 5, "netlist": 5, "precise": 5,
+  "homotopy": 5, "netlist": 5, "precise": 5, "run_state": 5,
   "lcp": 6, "mna": 6, "record": 6, "symmetry": 6,
   "ac": 7, "config": 7, "events": 7,
   "instant": 8, "periodic": 8, "result": 8,
