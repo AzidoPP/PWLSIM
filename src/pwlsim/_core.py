@@ -179,8 +179,9 @@ class PwlRunStart(ctypes.Structure):
         ('pend0_t', c_dptr),
         ('pend0_gate', c_i32p),
         ('pend0_val', c_i32p),
-        ('num_suppress0', ctypes.c_int32),
-        ('supp0_trig_idx', c_i32p),
+        ('gates_left', ctypes.c_int32),        # gv0 holds the gates before the changes at the start
+        ('num_fired', ctypes.c_int32),
+        ('fired', c_i32p),                     # (kind, element, sign) of each
     ]
 
 

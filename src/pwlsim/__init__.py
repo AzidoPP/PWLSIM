@@ -96,6 +96,7 @@ from .events import _Event, _first_cross, _tolg
 from .kernels import _ni_knee
 from .record import _Rec, _RecordedPeriod
 from .result import Result
+from .run_state import RunState
 from .periodic import _cycle_period
 from .homotopy import _continuation_core, _param_access
 from ._cpp_backend import cpp_available, get_backend, set_backend

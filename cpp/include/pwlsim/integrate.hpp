@@ -202,6 +202,16 @@ public:
     }
 };
 
+// What a run hands to the run that continues it: the state at t before the changes due there (python: run_state.RunState)
+struct RunState {
+    double t = 0.0;
+    std::vector<double> x;
+    ConfigKey key;
+    std::vector<int32_t> gates;
+    std::vector<PendingAction> pending;     // times after t
+    std::vector<EventId> fired;             // the guards that crossed and wait for their function to come back to zero
+};
+
 struct RunOutput {
     std::vector<double> z;
     std::vector<double> x;
@@ -221,7 +231,8 @@ struct RunOutput {
     std::vector<double> dx;
     bool jac_bad = false;
     bool jac_nonsmooth = false;
-    std::vector<EventId> suppress; // triggers (EV_TRIG) a continued run has to be told
+    std::vector<EventId> fired;    // the guards that crossed and wait for their function to come back to zero
+    std::vector<EventId> suppress; // ... the triggers of them a run that starts in this state would not find by itself
     std::vector<EventId> suppress_start;    // ... and this run, of those given to it (python: stated_suppression)
     std::vector<std::pair<double, double>> delayed; // (fired_t, due_t)
     std::vector<std::pair<std::string, double>> start_jumps;
@@ -231,6 +242,12 @@ struct RunOutput {
     std::vector<ConfigKey> pattern;   // the configurations of the run in the order visited
     std::vector<std::pair<double, double>> source_jumps;   // (t, J) constraint projections at source steps
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
+
+    RunState end_state() const {
+        RunState state{t, x, key, gv, pending, fired};
+        for (auto& p : state.pending) p.t -= t;
+        return state;
+    }
 };
 
 // What is constant during a run, with the operations on configurations that need nothing else (python: integrate.RunContext).
@@ -282,16 +299,17 @@ struct RunRequest {
     const double* x0 = nullptr;
     double t0 = 0.0;
     double t1 = 0.0;
-    // the configuration before the changes scheduled at t0 (the left limit; gv0 holds the gates after them): the start of
-    // such a run is an instant like every other.  Without it the run starts afresh, and a section run starts at a located
-    // crossing
+    // the configuration before the changes scheduled at t0 (the left limit; gv0 holds the gates after them, with left those
+    // before them, as a run hands them over at its end): the start of such a run is an instant like every other.  Without it
+    // the run starts afresh, and a section run starts at a located crossing
     const ConfigKey* key0 = nullptr;
     bool jac = false;                                        // with the sensitivity
     RecorderSink* rec = nullptr;
     const int32_t* gv0 = nullptr;
+    bool left = false;
     int32_t section = -1;                                    // the trigger whose nsec-th firing ends the run
     const std::vector<PendingAction>* pending0 = nullptr;
-    const std::vector<EventId>* suppress0 = nullptr;         // triggers that fired just before t0
+    const std::vector<EventId>* suppress0 = nullptr;         // guards that crossed before t0 and wait
     int32_t nsec = 1;
     std::vector<BorderEntry>* border_log = nullptr;          // the run adds its record for the border test
 };

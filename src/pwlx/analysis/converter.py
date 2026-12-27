@@ -25,33 +25,14 @@ def _raw(value):
     return value.raw if isinstance(value, AnalysisResult) else value
 
 
-def _continuation(raw):
-    """Continuation fields are explicit on transients and stored in POP info."""
-    return dict(key0=raw.final_key,
-                gv0=getattr(raw, "final_gv", raw.info.get("gv0", {})),
-                pending0=getattr(raw, "final_pending", raw.info.get("pending", [])),
-                suppress0=getattr(raw, "final_suppress", raw.info.get("suppress", [])))
-
-
 def _end_state(raw):
-    """{state: value} at the end of a result, without the states of time-varying source laws: a study may replace the law"""
-    last = raw.results[-1] if isinstance(raw, RunResult) else raw
-    layout = last.observations
-    return {name: float(value) for name, value, kind in zip(layout.state_names, last.x1, layout.state_kinds)
-            if kind != "G"}
-
-
-def _start_state(start, initial):
-    raw = _raw(start) if start is not None else None
-    if raw is not None:
-        return (_end_state(raw), _continuation(raw), raw.t1)
-    if initial is None:
-        return None, {}, 0.0
-    return initial, {}, 0.0
+    """the state a study goes on from: that at the end of the last run of a result"""
+    return (raw.results[-1] if isinstance(raw, RunResult) else raw).end_state
 
 
 def _run_intervals(sim, circuit, intervals, *, start=None, initial=None, nsamp=200):
-    state, continuation, t = _start_state(start, initial)
+    state = None if start is None else _end_state(_raw(start))
+    t, begin = (0.0, dict(x0=initial)) if state is None else (state.t, dict(start=state))
     results = []
     for stop, changes in intervals:
         stop = float(stop)
@@ -59,17 +40,9 @@ def _run_intervals(sim, circuit, intervals, *, start=None, initial=None, nsamp=2
             raise ValueError("interval end times must be strictly increasing")
         for name, value in changes.items():
             circuit.set(name, float(value))
-        kwargs = dict(continuation)
-        if state is not None:
-            kwargs["x0"] = state
-        result = sim.transient(stop, t0=t, nsamp=int(nsamp), **kwargs)
-        results.append(result)
-        state = result.x1
-        continuation = dict(key0=result.final_key, gv0=result.final_gv,
-                            pending0=result.final_pending, suppress0=result.final_suppress)
-        t = stop
-    return RunResult(tuple(results), metadata={"continuation": continuation,
-                                                "state": state, "time": t})
+        results.append(sim.transient(stop, nsamp=int(nsamp), **begin))
+        t, begin = stop, dict(start=results[-1].end_state)
+    return RunResult(tuple(results), metadata={"state": begin.get("start"), "time": t})
 
 
 def startup(system, *, input_source=None, target=None, duration=0.0, points=16,
@@ -129,8 +102,8 @@ def transient_from_orbit(orbit, duration, *, changes=None, nsamp=200):
     with restored(circuit, dict(changes or {})):
         for name, value in dict(changes or {}).items():
             circuit.set(name, float(value))
-        result = sim.transient(raw.t1 + float(duration), t0=raw.t1, x0=_end_state(raw),
-                               **_continuation(raw), nsamp=int(nsamp))
+        state = _end_state(raw)
+        result = sim.transient(state.t + float(duration), start=state, nsamp=int(nsamp))
         return AnalysisResult(result, "orbit_transient", metadata={"orbit": raw})
 
 
@@ -150,8 +123,8 @@ def load_step(system, load, initial_value, final_value, duration, *, start=None,
             run_start = start
         circuit.set(load, float(final_value))
         raw = _raw(run_start)
-        result = sim.transient(raw.t1 + float(duration), t0=raw.t1, x0=_end_state(raw),
-                               **_continuation(raw), nsamp=int(nsamp))
+        state = _end_state(raw)
+        result = sim.transient(state.t + float(duration), start=state, nsamp=int(nsamp))
         return AnalysisResult(result, "load_step", metadata={"load": load,
                                                                 "initial": initial_value,
                                                                 "final": final_value,
@@ -193,8 +166,8 @@ def _source_step(system, source, initial, final, duration, name, *, start, perio
         circuit.set(source, float(initial))
         raw_start = _raw(start) if start is not None else sim.steady_state(nsamp=max(2, nsamp))
         circuit.set(source, float(final))
-        raw = sim.transient(raw_start.t1 + float(duration), t0=raw_start.t1,
-                            x0=_end_state(raw_start), **_continuation(raw_start), nsamp=int(nsamp))
+        state = _end_state(raw_start)
+        raw = sim.transient(state.t + float(duration), start=state, nsamp=int(nsamp))
         return AnalysisResult(raw, name, metadata={"source": source, "initial": initial, "final": final})
 
 
@@ -208,13 +181,11 @@ def short_circuit(system, load, *, initial_value=None, short_value=1e-6,
         circuit.set(load, original)
         orbit = sim.steady_state(nsamp=max(2, nsamp))
         circuit.set(load, float(short_value))
-        first = sim.transient(orbit.t1 + float(duration), t0=orbit.t1, x0=orbit.x1,
-                              **_continuation(orbit), nsamp=int(nsamp))
+        first = sim.transient(orbit.t1 + float(duration), start=orbit.end_state, nsamp=int(nsamp))
         parts = [first]
         if recovery_time is not None:
             circuit.set(load, original if recovery_value is None else float(recovery_value))
-            second = sim.transient(first.t1 + float(recovery_time), t0=first.t1,
-                                   x0=first.x1, **_continuation(first), nsamp=int(nsamp))
+            second = sim.transient(first.t1 + float(recovery_time), start=first.end_state, nsamp=int(nsamp))
             parts.append(second)
         return RunResult(tuple(parts), "short_circuit", {"load": load, "short_value": short_value,
                                                            "recovered": recovery_time is not None})
@@ -242,24 +213,17 @@ def shutdown(system, source, *, initial_value=None, duration=0.0, points=16,
 
 @dataclass
 class Snapshot:
-    time: float
-    state: np.ndarray
-    key: tuple
+    """The end of a run (state: pwlsim.RunState) with the gate schedule, its period and the sources of its circuit."""
+    state: P.RunState
     gates: object
-    pending: list
-    suppress: object
     sources: dict[str, object]
     period: float
-    gate_values: object = None
     metadata: dict = field(default_factory=dict)
 
     @classmethod
     def from_result(cls, result):
-        return cls(time=float(result.t1), state=np.asarray(result.x1, float).copy(),
-                   key=tuple(result.final_key), gates=dict(result.sim.gates or {}),
-                   pending=list(result.final_pending), suppress=result.final_suppress,
-                   sources=source_settings(result.sim.ckt), period=float(result.sim.T),
-                   gate_values=result.final_gv, metadata={})
+        return cls(state=result.end_state, gates=dict(result.sim.gates or {}), sources=source_settings(result.sim.ckt),
+                   period=float(result.sim.T))
 
     def save(self, path):
         path = Path(path)
@@ -287,20 +251,13 @@ def long_transient(system, stop, *, period=None, gates=None, initial=None,
         result = sim.transient(float(stop), x0=initial, nsamp=max(1, int(nsamp)//decimate), **options)
         snapshots = [Snapshot.from_result(result)] if snapshot_path else []
     else:
-        snapshots, parts, state, continuation, t = [], [], initial, {}, 0.0
+        snapshots, parts, begin, t = [], [], dict(x0=initial), 0.0
         while t < float(stop) - 1e-15 * max(1.0, float(stop)):
             end = min(float(stop), t + float(snapshot_interval))
-            kwargs = dict(continuation)
-            if state is not None:
-                kwargs["x0"] = state
-            part = sim.transient(end, t0=t, nsamp=max(1, int(nsamp)//decimate), **kwargs)
+            part = sim.transient(end, nsamp=max(1, int(nsamp)//decimate), **begin)
             parts.append(part)
-            snapshot = Snapshot.from_result(part)
-            snapshots.append(snapshot)
-            state = part.x1
-            continuation = dict(key0=part.final_key, gv0=part.final_gv,
-                                pending0=part.final_pending, suppress0=part.final_suppress)
-            t = end
+            snapshots.append(Snapshot.from_result(part))
+            t, begin = end, dict(start=part.end_state)
         result = RunResult(tuple(parts), "long_transient")
     if snapshot_path:
         path = Path(snapshot_path)
@@ -322,11 +279,7 @@ def restart_from_snapshot(system, snapshot, stop, *, period=None, gates=None, ns
     with restored(circuit, sources):
         for name, value in sources.items():
             circuit.set(name, value)
-        result = sim.transient(float(stop), t0=snapshot.time, x0=snapshot.state,
-                               key0=snapshot.key, gv0=(snapshot.gate_values if snapshot.gate_values is not None
-                                                       else snapshot.gates),
-                               pending0=snapshot.pending, suppress0=snapshot.suppress,
-                               nsamp=int(nsamp))
+        result = sim.transient(float(stop), start=snapshot.state, nsamp=int(nsamp))
     return AnalysisResult(result, "restart", metadata={"snapshot": snapshot})
 
 

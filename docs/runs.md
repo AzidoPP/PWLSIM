@@ -4,7 +4,7 @@ Examples: `examples/guide_runs.py`, `examples/guide_performance.py`. Conventions
 
 ## Transient runs
 
-`sim.transient(t_end, x0=None, t0=0.0, ...)`: `x0` a vector in `sim.state_names` order or `{state name: value}` (others take element initial
+`sim.transient(t_end, x0=None, t0=None, ...)` from `t0` (0 if not given): `x0` a vector in `sim.state_names` order or `{state name: value}` (others take element initial
 conditions). `nsamp` is samples **per period `T`** (`nsamp (t_end - t0) / T` samples at `t0 + k T / nsamp`; the end is not a sample).
 `record=False` returns the raw run dict (`'lazy'` is accepted for `True`). `gv0`: gate vector at `t0+`, used as given (scheduled edges at
 exactly `t0` not applied on top); `key0`: the configuration before those edges (with it the triggers are judged across the start, without it the
@@ -13,14 +13,21 @@ run starts afresh: `reference.md`, "Start of a run"); `pending0`: `[(t_rel, gate
 `res.info['start_jumps']`, `['start_jump_energy']`, `['source_jumps']` [J]. Assignable `Simulator` settings are listed under Interface; ranges:
 `reference.md`.
 
-A run continues exactly from its end when the discrete state is handed over; the result equals one long run. `final_gv` is the gate vector
-at `t_end+` (edges at exactly `t_end` applied), `final_pending` is relative to `t_end`:
+A run goes on from the state of another one; both together are one long run:
 
 ```python
 a = sim.transient(1e-3)
-b = sim.transient(2e-3, t0=1e-3, x0=a.x1, key0=a.final_key, gv0=a.final_gv,
-                  pending0=a.final_pending, suppress0=a.final_suppress)
+b = sim.transient(2e-3, start=a.end_state)
+c = sim.transient(2e-3, start=a.end_state.replace(x={'L.i': 0.0}))
 ```
+
+`end_state` is a `pwlsim.RunState`: time, state, configuration and gates before the changes due at that time, pending actions, triggers that fired.
+It prints readably, pickles, does not change (`replace` returns another one) and belongs to its circuit: a `Simulator` with other states, gates,
+switches, diodes, segments or triggers refuses it by their names; element values may differ. It holds no state of a time-varying source, whose law may
+be replaced too. An orbit has `end_state` and `start_state` (t = 0). `transient`, `replay`, `period_map`, `steady_state` and
+`steady_state_autonomous` take `start=`; beside it `t0`, `x0`, `key0`, `gv0`, `pending0` and `suppress0` are refused. For a start stated by hand a
+transient also gives the single values `final_key`, `final_gv` (the gates at `t_end+`, edges at exactly `t_end` applied), `final_pending`
+(relative to `t_end`) and `final_suppress`.
 
 `pwlx.control.transient_steps` and `pwlx.analysis.RunResult` chain such runs and change element values between them.
 
@@ -29,7 +36,8 @@ b = sim.transient(2e-3, t0=1e-3, x0=a.x1, key0=a.final_key, gv0=a.final_gv,
 ### Driven orbits
 
 `sim.steady_state(**kw)` runs `n_init` plain periods, then Newton on the period map with the exact monodromy, and returns a `Result` over
-one orbit. Warm start from a neighbour: `x0=res.x0, key0=res.key_start`, usually one iteration. Arguments (full list: the `steady_state` row under Interface):
+one orbit. Warm start from a neighbour: `start=res.start_state`, usually one iteration; `start=` the `end_state` of a run shoots from its phase
+in the period. Arguments (full list: the `steady_state` row under Interface):
 
 | Argument | Meaning |
 |---|---|
@@ -163,14 +171,14 @@ Methods:
 
 | Signature | Meaning, returns, exceptions |
 |---|---|
-| `transient` (signature: [start.md](start.md#core-calls)) | `Result` (`record=True`) or the raw run dict (`False`: keys `z x key key_start gv gv_next gv_end Jz t n_ev pending section_hit x_start dx jac_bad jac_nonsmooth suppress delayed start_jumps start_jump_energy stiffness source_jumps`). `Result` extras: `final_key`, `final_gv`, `final_pending`, `final_suppress`. `InputError`: `t_end <= t0`, `x0` of wrong length or unknown state name, `nsamp` outside `1 .. 2^31 - 1` |
-| `steady_state` (signature: [start.md](start.md#core-calls)) | periodic steady state; `args` / `kw` are `x0, key0, tol=1e-9, max_iter=300, n_init=3, nsamp=1000, record=True, verbose=False, jacobian='exact', max_transient=3000, gv0=None, pending0=None, symmetry=False, origin='auto', suppress0=None, nper=1, orbit='stable', route=None` plus the wrapper arguments `attractor=True`, `aperiodic='refuse'`, `snap=None` (meanings: [Driven orbits](#driven-orbits)). `Result`, or `(x0, key, info)` when `record=False`. Raises `ConvergenceError` (`UnstableOrbitError`, `StructureError`), `QuasiPeriodicError`, `SymmetryError`, `InputError`, `SingularConfigError`, `ChatteringError` |
-| `steady_state_autonomous(section, x0=None, gv0=None, t_max=None, tol=1e-09, max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False, pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1, **kw)` | free-running orbit on the section of the trigger `section`; `kw`: `aperiodic` (`'refuse'`, `'hold'`), `orbit`; other keywords raise `TypeError`; a circuit with clocks raises `InputError` |
+| `transient` (signature: [start.md](start.md#core-calls)) | `Result` (`record=True`) or the raw run dict (`False`: keys `end_state z x key key_start gv gv_next gv_end Jz t n_ev pending section_hit x_start dx jac_bad jac_nonsmooth suppress delayed start_jumps start_jump_energy stiffness source_jumps`). `Result` extras: `end_state`, `final_key`, `final_gv`, `final_pending`, `final_suppress`. `InputError`: `t_end <= t0`, `x0` of wrong length or unknown state name, `nsamp` outside `1 .. 2^31 - 1` |
+| `steady_state` (signature: [start.md](start.md#core-calls)) | periodic steady state; `args` / `kw` are `x0, key0, tol=1e-9, max_iter=300, n_init=3, nsamp=1000, record=True, verbose=False, jacobian='exact', max_transient=3000, gv0=None, pending0=None, symmetry=False, origin='auto', suppress0=None, nper=1, orbit='stable', route=None` plus the wrapper arguments `start=None` (a `RunState` in place of `x0, key0, gv0, pending0, suppress0, origin`), `attractor=True`, `aperiodic='refuse'`, `snap=None` (meanings: [Driven orbits](#driven-orbits)). `Result`, or `(x0, key, info)` when `record=False`. Raises `ConvergenceError` (`UnstableOrbitError`, `StructureError`), `QuasiPeriodicError`, `SymmetryError`, `InputError`, `SingularConfigError`, `ChatteringError` |
+| `steady_state_autonomous(section, x0=None, gv0=None, t_max=None, tol=1e-09, max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False, pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1, start=None, **kw)` | free-running orbit on the section of the trigger `section`; `kw`: `aperiodic` (`'refuse'`, `'hold'`), `orbit`; other keywords raise `TypeError`; a circuit with clocks raises `InputError` |
 | `steady_state_continuation(param, target, **kw)` | `pwlsim.continuation(self, param, target, **kw)` |
 | `add_trigger(name, expr, gate, value, direction=1, delay=0.0, const=0.0)` | `direction` `+1`, `-1`, `0`; returns the trigger; clears caches; `InputError` for an unknown gate or one written by the discrete layer |
 | `set_timing(T, gates=None)` | another period and schedule, keeping configuration data |
 | `set_symmetry(pairs=(), nodes=(), negate=(), keep=(), check=True)`, `clear_symmetry()` | declare `x(T/2) = S x(0)`; returns the symmetry data dict; `PWLError` for an undetermined image |
-| `period_map(x0, key0=None, jac=True)` | `key0=res.key_start` for the map of an orbit (without it a fresh start). `(x(T), exact monodromy dx(T)/dx(0) (None with jac=False), raw run dict of replay())` |
+| `period_map(x0=None, key0=None, jac=True, start=None)` | `start=res.start_state` (or `key0=res.key_start`) for the map of an orbit (without either a fresh start); the period begins at the time of `start`. `(x(T), exact monodromy dx(T)/dx(0) (None with jac=False), raw run dict of replay())` |
 | `set_extras(profile=None, **switches)`, `extras()` | profile `'full'` or `'search'`; switches `exact_peaks`, `refine_moments`, `refine_samples`; `extras()` returns `{switch: bool}` |
 | `backend_stats()` | `{'cpp': n, 'python': n, 'fallback': {reason: n}}` |
 | `cache_stats()`, `configuration_count()`, `clear_cache()` | residency and counters of the configuration cache (fields count differently on the two backends); number of configurations; release all configuration data (results stay valid) |
@@ -184,7 +192,7 @@ Engine views (read-only; contracts in the docstrings, `tests/integration/test_vi
 | `event_label(kind, element)` | `(event kind name, element name)` of a guard id |
 | `gate_edges(t0, t1)`, `gate_edges_at(t)` | scheduled gate changes strictly inside `(t0, t1)` as `[(t, [(gate index, value), ...]), ...]`; at the instant `t` (mod `T`, within `1e-12 T`) as `[(gate index, value), ...]` |
 | `pending_actions(pending)`, `suppressed_guards(names)` | `[(t, gate index, value)]` sorted by `t` (`InputError` for an unknown gate); trigger names to `frozenset` of guard ids |
-| `replay(x0, t0, t1, key0=None, jac=False, gv0=None, pending0=None, suppress0=None, section=None, nsec=1)` | advance without recording (times of `pending0` on the run's clock; `section`: a trigger's name or index): raw run dict (`x z t key key_start gv Jz x_start dx jac_bad n_ev pending delayed suppress section_hit start_jumps start_jump_energy stiffness source_jumps`) |
+| `replay(x0=None, t0=None, t1=None, key0=None, jac=False, gv0=None, pending0=None, suppress0=None, section=None, nsec=1, start=None)` | advance without recording (times of `pending0` on the run's clock; `section`: a trigger's name or index): raw run dict (`end_state x z t key key_start gv Jz x_start dx jac_bad n_ev pending delayed suppress section_hit start_jumps start_jump_energy stiffness source_jumps`) |
 | `source_vector()` | copy of the source vector `u` of the live circuit; `1.0` at the constant column |
 
 ### continuation

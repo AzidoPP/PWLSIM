@@ -8,6 +8,7 @@ from .errors import (
 )
 from .events import crossing_time_gradient
 from .record import Recorder
+from .run_state import RunState
 
 
 def _cycle_period(seq, pmax=8):
@@ -70,9 +71,10 @@ class HalfWaveShooting:
         self.edges_at = edges_at
 
 
-def period_map(initial, propagate, period, compiled, x0, key0=None, jac=True):
-    """(x(T), the monodromy matrix dx(T)/dx(0), the raw run dict): Simulator.period_map"""
-    o = propagate(initial(x0), 0.0, period, key0, jac=jac)
+def period_map(propagate, period, compiled, x0, t0, start, jac):
+    """(x(T), the monodromy matrix dx(T)/dx(0), the raw run dict): Simulator.period_map; start: the arguments of
+    integrate.run_core for the start beside x0 and t0"""
+    o = propagate(x0, t0, t0 + period, jac=jac, **start)
     return o['x'], (o['Jz'][:compiled.network.n] if jac else None), o
 
 
@@ -718,7 +720,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         info['cpu_transfer_s'] = now() - t1
     info['suppress'] = sorted(set(triggers[f[1]].name for f in spr))
     info['stiffness'] = o.get('stiffness', 0.0)
-    return record_driven_solution(record, info, outcomes, shoot, o, n, make_result,
+    return record_driven_solution(record, info, outcomes, shoot, discrete, o, n, make_result,
         (x, kr, gr, p0, spr), (Tp_, nsamp, now, t1, t_start), (sym, org, sym_reject, sym_verdict))
 
 
@@ -2839,7 +2841,7 @@ def evolve_orbit(state, budget, evaluate, plain, local, stability, orbit, cnt, f
         modes.append('evolve')
 
 
-def record_driven_solution(record, info, outcomes, shoot, o, n, make_result, start, sampling,
+def record_driven_solution(record, info, outcomes, shoot, discrete, o, n, make_result, start, sampling,
         validation):
     x, kr, gr, p0, spr = start
     Tp_, nsamp, now, t1, t_start = sampling
@@ -2863,6 +2865,9 @@ def record_driven_solution(record, info, outcomes, shoot, o, n, make_result, sta
     res = make_result(rec, 'steady_state', info=info)
     res.final_key = ofin['key']
     res.key_start = kr
+    res.end_state = end = ofin['end_state']
+    res.start_state = RunState(end.names, 0.0, x[:len(end.x)], kr, end.gates, discrete.pending_names([p_[0] for p_ in p0],
+                                                                                       [p_[1:] for p_ in p0]), end.fired)
     au = res.audit()
     info['complementarity'] = au
     if not au['ok']:
@@ -3067,4 +3072,7 @@ def record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outc
     res.T = Tp
     res.key_start = ofin['key_start']
     res.final_key = ofin['key']
+    res.end_state = end = ofin['end_state']
+    res.start_state = RunState(end.names, 0.0, X[:len(end.x)], o['key'], o['gv0'], discrete.pending_names(X[n:], o['pss']),
+                               end.fired)
     return res

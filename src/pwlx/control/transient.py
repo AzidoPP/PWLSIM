@@ -12,18 +12,9 @@ def transient_steps(sim, intervals, *, start=None, nsamp=64):
     boundary. Return one Result per interval and leave the circuit at its last values.
     If a run fails, restore the supplied element values.
     """
-    if start is None:
-        t, state = 0.0, {}
-    elif hasattr(start, "final_gv"):
-        t = start.t1
-        state = dict(x0=start.x1, key0=start.final_key, gv0=start.final_gv,
-                     pending0=start.final_pending, suppress0=start.final_suppress)
-    else:
-        t = start.t0
-        state = dict(x0=start.x0, key0=start.key_start, gv0=start.info["gv0"],
-                     pending0=start.info["pending"], suppress0=start.info["suppress"])
+    state = None if start is None else start.end_state if start.kind == "transient" else start.start_state
     spans = [(float(stop), dict(changes)) for stop, changes in intervals]
-    previous, stepped = t, set()
+    previous, stepped = 0.0 if state is None else state.t, set()
     for stop, changes in spans:
         if not math.isfinite(stop) or stop <= previous:
             raise ValueError("interval end times must be finite and strictly increasing")
@@ -38,9 +29,6 @@ def transient_steps(sim, intervals, *, start=None, nsamp=64):
         for stop, changes in spans:
             for name, value in changes.items():
                 sim.ckt.set(name, value)
-            r = sim.transient(stop, t0=t, nsamp=nsamp, **state)
-            out.append(r)
-            t = stop
-            state = dict(x0=r.x1, key0=r.final_key, gv0=r.final_gv,
-                         pending0=r.final_pending, suppress0=r.final_suppress)
+            out.append(sim.transient(stop, start=state, nsamp=nsamp))
+            state = out[-1].end_state
     return out

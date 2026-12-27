@@ -29,7 +29,7 @@ class _LazyLapack:
 
 _lapack = _LazyLapack()
 
-__all__ = ['Circuit', 'Simulator', 'Result', 'PWLError', 'SingularConfigError', 'ChatteringError',
+__all__ = ['Circuit', 'Simulator', 'Result', 'RunState', 'PWLError', 'SingularConfigError', 'ChatteringError',
            'EventDensityError',
            'ConvergenceError', 'StructureError', 'SymmetryError', 'ConsistencyError', 'InputError',
            'fullbridge',

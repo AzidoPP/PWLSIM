@@ -1151,28 +1151,32 @@ std::optional<ConfigKey> network_before(const Run& run, const std::vector<int32_
     return std::nullopt;
 }
 
-Instant start_instant(Run& run, const ConfigKey& key0) {
+Instant start_instant(Run& run, const ConfigKey& key0, bool left) {
     const RunContext& context = run.context;
     const DiscreteNet* disc = run.discrete();
     const std::vector<int32_t> given = run.gv;
     const size_t ngates = given.size();
-    Instant start{.gv = context.timing.gates_before(run.t, given), .z_left = left_sources(run), .start = true};
+    Instant start{.gv = left ? given : context.timing.gates_before(run.t, given), .z_left = left_sources(run), .start = true};
     const double* z = start.z_left ? start.z_left->data() : run.z.data();
-    std::vector<uint8_t> scheduled(ngates, 0), stands(ngates, 0);
-    if (disc) {
-        for (const auto& c : disc->clocks) stands[c.bit] = 1;
-        for (const auto& node : disc->nodes)
-            for (int32_t bit : node.outs) stands[bit] = 1;
-        for (int32_t bit : disc->comparators) stands[bit] = 1;
+    auto edges = context.timing.edges_at(run.t);
+    if (!left) {
+        std::vector<uint8_t> scheduled(ngates, 0), stands(ngates, 0);
+        if (disc) {
+            for (const auto& c : disc->clocks) stands[c.bit] = 1;
+            for (const auto& node : disc->nodes)
+                for (int32_t bit : node.outs) stands[bit] = 1;
+            for (int32_t bit : disc->comparators) stands[bit] = 1;
+        }
+        for (const auto& [gate, _] : edges) {
+            scheduled[gate] = 1;
+            stands[gate] = 0;
+        }
+        for (int32_t j = context.net.nsw - 1; j >= 0; --j)           // of several switches of a gate the first one counts
+            if (!stands[context.net.sw_gate[j]]) start.gv[context.net.sw_gate[j]] = key0[j];
+        edges.clear();
+        for (size_t i = 0; i < ngates; ++i)
+            if (scheduled[i] || start.gv[i] != given[i]) edges.emplace_back(static_cast<int32_t>(i), given[i]);
     }
-    for (const auto& [gate, _] : context.timing.edges_at(run.t)) {
-        scheduled[gate] = 1;
-        stands[gate] = 0;
-    }
-    for (int32_t j = context.net.nsw - 1; j >= 0; --j)               // of several switches of a gate the first one counts
-        if (!stands[context.net.sw_gate[j]]) start.gv[context.net.sw_gate[j]] = key0[j];
-    for (size_t i = 0; i < ngates; ++i)
-        if (start.gv[i] != given[i]) scheduled[i] = 1;
     // the configuration with the switches at the gates of the left limit: key where they stand there, otherwise its
     // diodes and modes are resolved for them
     auto standing = [&](const ConfigKey& from) {
@@ -1188,11 +1192,10 @@ Instant start_instant(Run& run, const ConfigKey& key0) {
     start.a = run.configuration(run.key);
     run.gv = start.gv;
     std::vector<PendingAction> writes;
-    for (size_t i = 0; i < ngates; ++i)
-        if (scheduled[i]) {
-            run.gv[i] = given[i];
-            writes.push_back({run.t, static_cast<int32_t>(i), given[i], run.jac, run.fixed});
-        }
+    for (const auto& [gate, value] : edges) {
+        run.gv[gate] = value;
+        writes.push_back({run.t, gate, value, run.jac, run.fixed});
+    }
     run.schedule.take_actions(run.t, run.gv, writes);
     if (run.gv != start.gv) start.steps = write_steps(effective_writes(writes, start.gv));
     start.gradient = instant_gradient(run, start.steps);

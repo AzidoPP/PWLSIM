@@ -3999,6 +3999,8 @@ PeriodicOutput solve_driven_orbit(
     build_audit_warning(au, info.warnings);
 
     res_out.result = std::move(sim_res);
+    info.end_state = ofin.end_state();
+    info.start_state = {0.0, x, kr, ofin.gv, p0, ofin.fired};
     res_out.x0 = std::move(x);
     res_out.key = std::move(kr);
     return res_out;
@@ -4697,6 +4699,8 @@ PeriodicOutput solve_section_core(
     res_out.x0.assign(X.begin(), X.begin() + n);
     res_out.period = Tp;
     res_out.key = ofin.key_start;
+    info.end_state = ofin.end_state();
+    info.start_state = {0.0, res_out.x0, o.key, o.gv0, p0, ofin.fired};
     return res_out;
 }
 

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -165,6 +166,7 @@ struct PeriodicInfo {
     std::string n_init_retry;
     bool has_complementarity = false;
     AuditResult complementarity;
+    std::optional<RunState> start_state, end_state;     // of the recorded period
     std::vector<WarningItem> warnings;
 };
 

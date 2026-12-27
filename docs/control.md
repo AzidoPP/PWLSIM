@@ -142,4 +142,4 @@ transient_steps(sim, intervals, *, start=None, nsamp=64)
 - `phase_shift_bridge`: `gates = (A_high, A_low, B_high, B_low)` distinct; leg B lags A by `shift` cycles in (0, 0.5); `dead_time` in [0, T/2).
 - `voltage_oscillator`: autonomous square-wave VCO of frequency `hz_per_volt * v(p, n)` [Hz]; its section is `name + '.lower'`.
 - `phase_oscillator`: free orbit: `steady_state_autonomous(name + '.cycle.on')`.
-- `transient_steps`: runs `(stop [s], {element: value})` intervals in order, continuing state, configuration, gates, pending actions and suppression; `start`: a periodic or transient `Result`; each dict is applied at the interval start; elements must be `V`, `I` or `R` (ValueError); one `Result` per interval; the circuit keeps the last values (restored on failure).
+- `transient_steps`: runs `(stop [s], {element: value})` intervals in order, each from the `end_state` of the one before; `start`: a periodic or transient `Result`, gone on from its `start_state` or its `end_state`; each dict is applied at the interval start; elements must be `V`, `I` or `R` (ValueError); one `Result` per interval; the circuit keeps the last values (restored on failure).

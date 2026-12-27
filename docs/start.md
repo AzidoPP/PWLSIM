@@ -47,7 +47,7 @@ res = sim.steady_state(); vout = res.avg("v(out)")        # Newton on the period
 Circuit(title='')
 Simulator(ckt, T, gates=None, steps=200, h=None, n_osc=12, chunk=64, levels=50, scan=True, tol_event=None,
           reduce=True, hump=True, cache_mb=None, alg_mb=None, stamp_hook=None, backend=None, precision=...)
-sim.transient(t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200, gv0=None, pending0=None, suppress0=None)
+sim.transient(t_end, x0=None, t0=None, key0=None, record=True, nsamp=200, gv0=None, pending0=None, suppress0=None, start=None)
 sim.steady_state(*args, homotopy=None, **kw)      # kw: see the steady_state row in runs.md
 ```
 

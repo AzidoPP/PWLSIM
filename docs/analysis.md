@@ -55,7 +55,7 @@ SweepResult(points: tuple[dict, ...], results: tuple, scalars: dict[str, ndarray
   .require_complete()
 SteadyStateReport(result: object, efficiency: float, losses: dict[str, float], ripple: dict[str, float], stress: dict[str, dict[str, float]], switching: dict[str, tuple[dict, ...]], balance: dict[str, float]);
 FrequencyAnalysis(frequencies: ndarray, response: ndarray, margins: object = None, model: object = None);  AveragedModel(frequencies: ndarray, response: ndarray, poles: ndarray, zeros: ndarray, numerator: ndarray, denominator: ndarray)
-Snapshot(time: float, state: ndarray, key: tuple, gates: object, pending: list, suppress: object, sources: dict[str, float], period: float, gate_values: object = None, metadata: dict = <factory>)
+Snapshot(state: RunState, gates: object, sources: dict[str, object], period: float, metadata: dict = <factory>)
   .from_result(result)  .save(path)  .load(path)
 PlanResult(rows: list[dict])
   .csv()  .text()  .passed  .failed
@@ -98,7 +98,7 @@ run_plan(plan, *, runner=None, analyse=None, output_csv=None, output_text=None)
 - `ACResult`: wraps `pwlsim.ACResult`; `phase` unwrapped, degrees by default; `bode` -> (dB, degrees); `impedance(source)` = `raw.zin`; units of `poles` / `zeros`: see `ac_dc`.
 - `SweepResult`: `results` entry None for a failed point; `failures` `[(index, 'Type: message')]`; `require_complete()` returns itself or raises RuntimeError listing the failures.
 - `AveragedModel`: `numerator`, `denominator` polynomials in `s = 2j pi f` [rad/s], highest power first, denominator monic; `poles`, `zeros` their roots Hz-equivalent (`s / 2 pi`); calling it with `f` [Hz] gives `numerator(s) / denominator(s)`.
-- `Snapshot`: `sources` = `{name: value or law}` of the `V` / `I` sources; `restart_from_snapshot` applies them for its run; `load` reads a `pickle`: load only files you trust (TypeError for another object).
+- `Snapshot`: `state` = the `end_state` of a run, `gates` the gate schedule, `sources` = `{name: value or law}` of the `V` / `I` sources; `restart_from_snapshot` applies them for its run; `load` reads a `pickle`: load only files you trust (TypeError for another object).
 - `dc_operating_point`: a constant gate schedule counts as a fixed switch state, a schedule with edges raises ValueError naming the gate; `branches=True` solves every 0/1 assignment of the free switch gates, those the discrete layer does not drive (2^k solves, each on a `Circuit.copy()`); `nsamp`, `**solve_options` go to `steady_state`; a deck ignores `period`, `gates`, `branches`.
 - `dc_sweep`: `parameter`: a `V`, `I`, `R`, `C`, `L`, `CQ`, `K` or `XF` element (else ValueError); `values`: finite 1-D in that element's unit; each point warm-started (`n_init=0`) with a cold retry on an engine error; `both_directions=True` adds a pass from the last value to the first; element value restored.
 - `ac_dc`: `operating_point`: a result of one configuration (default `dc_operating_point(sim, branches=False)`); with `output` and `source` a rational model is fitted to `raw.transfer(output, source)`; `poles`, `zeros` Hz-equivalent (`s / 2 pi`): `poles` the eigenvalues of the first piece's state matrix, else the fitted ones, `zeros` the fitted ones; `poles_zeros=False` leaves both None; a deck runs the netlist AC and ignores every other argument.

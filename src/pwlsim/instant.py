@@ -1005,30 +1005,33 @@ def network_before(run, gates):
         return None
 
 
-def start_instant(run, key0):
+def start_instant(run, key0, left):
     """The instant a run starts at that continues from the configuration key0: the left limit, and the changes scheduled there,
     which the gates of the run take.
 
-    Left limit: the given state, with the generator states at their left limits where t0 is a source knot.  A gate stood where
+    Left limit: the given state, with the generator states at their left limits where t0 is a source knot.  The gates given are
+    those of the left limit (left) or those after the changes.  From the latter a gate stood where
     its switch stands in key0, whatever the schedule says (a trigger may have switched it before): one that the given gates
     hold at the other level changes at t0, with or without a scheduled edge.  A gate that drives no switch (a clock, a logic
     input) stood at the other level where it has an edge.  The bits of the discrete layer stand as given, the comparators where
     their inputs are at this limit (correct_comparators); where these bits move a switch away from key0 its diodes and modes
     are resolved for them.  The arming is that of a point."""
     context, disc, gv = run.context, run.context.timing.discrete, run.gv
-    z_left, before, clocked = left_sources(run), context.gates_before(run.t, gv), []
+    z_left, before, clocked = left_sources(run), gv.copy() if left else context.gates_before(run.t, gv), []
     z = run.z if z_left is None else z_left
 
     def standing(key):
         forced = context.scheduled_key(key, before)
         return key if forced == key else context.resolve(z, forced, Decision(True))
-    scheduled = {gate for gate, _ in context.edges_at(run.t)}
-    given = () if disc is None else disc.driven
-    gates = context.net.sw_gate
-    for j in range(len(gates) - 1, -1, -1):          # of several switches of a gate the first one counts
-        if gates[j] in scheduled or gates[j] not in given:
-            before[gates[j]] = key0[j]
-    edges = [(gate, int(gv[gate])) for gate in range(len(gv)) if gate in scheduled or before[gate] != gv[gate]]
+    edges = context.edges_at(run.t)
+    if not left:
+        scheduled = {gate for gate, _ in edges}
+        given = () if disc is None else disc.driven
+        gates = context.net.sw_gate
+        for j in range(len(gates) - 1, -1, -1):          # of several switches of a gate the first one counts
+            if gates[j] in scheduled or gates[j] not in given:
+                before[gates[j]] = key0[j]
+        edges = [(gate, int(gv[gate])) for gate in range(len(gv)) if gate in scheduled or before[gate] != gv[gate]]
     run.key = standing(tuple(key0))
     if disc is not None and disc.comparators:
         _, clocked = correct_comparators(run, run.key, z, before)

@@ -16,6 +16,7 @@ from ._core import (
 from .constants import INF
 from .integrate import state_classes
 from .options import precision_code
+from .run_state import RunState
 
 _KIND_TO_CODE = {
     'V': 0, 'I': 1, 'R': 2, 'C': 3, 'CQ': 4,
@@ -1537,21 +1538,29 @@ class CppEngine:
             return json.loads(jp.value.decode('utf-8'))
         return {}
 
-    def _pack_start(self, sim, x0, key0, gv0, pending0, suppress0, offset=0.0):
-        """(PwlRunStart, the arrays it points to) from the arguments of a public call: x0 a state vector or None, the
-        times of pending0 relative to `offset`"""
+    def _pack_start(self, sim, x0, key0=None, gv0=None, pending0=None, suppress0=None, left=False):
+        """(PwlRunStart, the arrays it points to) from a state vector or None and the arguments of integrate.run_core for the
+        start"""
         def ints(values):
             return np.asarray(values, dtype=np.int32)
         pending = sim._pend_list(pending0) if pending0 else []
-        suppressed = sorted({int(guard[1]) for guard in sim._supp_ids(suppress0) or ()})
+        fired = sorted(sim._supp_ids(suppress0))
         arrays = [None if x0 is None else np.ascontiguousarray(x0, dtype=np.float64),
                   None if key0 is None else ints(key0 if len(key0) else [0]),        # an empty key is given, not absent
                   None if gv0 is None else np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32),
-                  np.array([offset + float(p[0]) for p in pending]), ints([p[1] for p in pending]),
-                  ints([p[2] for p in pending]), ints(suppressed)]
-        x, key, gates, times, gate, value, triggers = map(_pointer, arrays)
+                  np.array([float(p[0]) for p in pending]), ints([p[1] for p in pending]),
+                  ints([p[2] for p in pending]), ints(fired).ravel()]
+        x, key, gates, times, gate, value, guards = map(_pointer, arrays)
         return PwlRunStart(x, key, 0 if key0 is None else len(key0), gates, len(pending), times, gate, value,
-                           len(suppressed), triggers), arrays
+                           1 if left else 0, len(fired), guards), arrays
+
+    @staticmethod
+    def _run_state(sim, state):
+        """the RunState of its metadata text"""
+        gates, names = sim.net.gate_names, sim.net.run_names(sim.triggers)
+        return RunState(names, _number(state['t']), [_number(v) for v in state['x'][:len(names[0])]], state['key'],
+                        state['gates'], [(_number(t), gates[gate], value) for t, gate, value in state['pending']],
+                        map(tuple, state['fired']))
 
     def _run(self, sim, call, start, t0, t1, *args, jac=False):
         """One run of the core from `start` (_pack_start): call(handle, start, t0, t1, *args, output) and its outcome as
@@ -1582,6 +1591,7 @@ class CppEngine:
             n_ev=int(out.n_ev),
             pending=[(_number(t), gate, value, None if gradient is None else np.asarray(gradient, dtype=np.float64))
                      for t, gate, value, gradient in meta['pending']],
+            end_state=self._run_state(sim, meta['end_state']),
             section_hit=None if meta['sec_hit'] is None else tuple(meta['sec_hit']),
             x_start=states[1],
             dx=states[2],
@@ -1633,14 +1643,14 @@ class CppEngine:
         return float(err.value), (worst.value.decode('utf-8') if worst.value else '')
 
     def run_raw(self, sim, x0, t0, t1, key0=None, jac=False, gv0=None, pending0=None, suppress0=None, section=None,
-                nsec=1):
+                nsec=1, left=False):
         """a run that is not recorded: the raw run dict"""
         self.sync(sim)
         if section is None:
             section = -1
         elif not isinstance(section, (int, np.integer)):
             section = self._trigger_index(sim, section)
-        return self._run(sim, self.lib.pwl_engine_run_raw, self._pack_start(sim, x0, key0, gv0, pending0, suppress0),
+        return self._run(sim, self.lib.pwl_engine_run_raw, self._pack_start(sim, x0, key0, gv0, pending0, suppress0, left),
                          t0, t1, 1 if jac else 0, int(section), int(nsec), jac=jac)
 
     @staticmethod
@@ -1651,14 +1661,14 @@ class CppEngine:
             raise InputError('unknown trigger %r' % (name,))
         return names.index(name)
 
-    def transient(self, sim, t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200,
-                  gv0=None, pending0=None, suppress0=None):
+    def transient(self, sim, t_end, x0, t0, record, nsamp, start):
+        """Simulator.transient; start: the arguments of integrate.run_core for the start beside x0 and t0"""
         import time
         from .integrate import warn_stiff
 
         self.sync(sim)
         t_start = time.perf_counter()
-        start = self._pack_start(sim, sim._x_from(x0), key0, gv0, pending0, suppress0, offset=float(t0))
+        start = self._pack_start(sim, sim._x_from(x0), **start)
         if not record:
             run = self._run(sim, self.lib.pwl_engine_run_raw, start, t0, t_end, 0, -1, 1)
             run['gv'] = run['gv_next']
@@ -1678,6 +1688,7 @@ class CppEngine:
         res.final_key, res.final_gv = run['key'], run['gv_next']
         res.final_pending = [(t - run['t'], sim.net.gate_names[gate], value) for t, gate, value, _ in run['pending']]
         res.final_suppress = sorted({sim.triggers[guard[1]].name for guard in run['suppress']})
+        res.end_state = run['end_state']
         return res
 
     def _build_popts(self, sim, *, tol=1e-9, max_iter=300, n_init=3, nsamp=1000, record=True,
@@ -1783,6 +1794,7 @@ class CppEngine:
             for L in search['left']:
                 L['x0'] = np.asarray(L['x0'], dtype=np.float64)
             info['orbit_search'] = search
+        states = [self._run_state(sim, info.pop(name)) for name in ('start_state', 'end_state') if name in info]
         warns = self._postprocess_info(info)
         self._emit_warnings(warns)
 
@@ -1801,6 +1813,7 @@ class CppEngine:
         # periodic.py: res.key_start = the configuration at the start of the shooting interval before the
         # edges at the origin (key returned by the solver); key0 of the record is the key after them
         res.key_start = tuple(int(v) for v in key_out)
+        res.start_state, res.end_state = states
         return res
 
     def steady_state_autonomous(self, sim, section, x0=None, gv0=None, t_max=None, tol=1e-9,
@@ -1840,6 +1853,7 @@ class CppEngine:
         if 'conserved' in info:
             info['conserved'] = [(str(k), float(v)) for k, v in info['conserved']]
         _floquet_sides(info)
+        states = [self._run_state(sim, info.pop(name)) for name in ('start_state', 'end_state') if name in info]
         warns = self._postprocess_info(info)
         self._emit_warnings(warns)
 
@@ -1855,5 +1869,6 @@ class CppEngine:
         # periodic.py: res.key_start = the configuration at the start of the shooting interval before the
         # edges at the origin (key returned by the solver); key0 of the record is the key after them
         res.key_start = tuple(int(v) for v in key_out)
+        res.start_state, res.end_state = states
         return res
 

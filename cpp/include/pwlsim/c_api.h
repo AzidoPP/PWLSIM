@@ -341,7 +341,7 @@ PWL_API int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOpt
 
 // The start of a run or of a periodic solve.  A null pointer or a zero count: not given (x0: the default state of a run,
 // key0: resolved from the state and the gates, gv0: the schedule at the start).  key0 is the configuration before the
-// edges scheduled at the start, gv0 the gates after them; the key of a circuit without switches, diodes and segments is a
+// edges scheduled at the start, gv0 the gates after them, or before them with gates_left; the key of a circuit without switches, diodes and segments is a
 // non-null pointer with key0_len 0.
 typedef struct PwlRunStart {
     const double*  x0;              // n
@@ -352,13 +352,15 @@ typedef struct PwlRunStart {
     const double*  pend0_t;
     const int32_t* pend0_gate;
     const int32_t* pend0_val;
-    int32_t        num_suppress0;   // triggers that fired just before the start
-    const int32_t* supp0_trig_idx;
+    int32_t        gates_left;
+    int32_t        num_fired;       // guards that crossed before the start and wait for their function to come back
+    const int32_t* fired;           // (kind, element, sign) of each
 } PwlRunStart;
 
 // What a run returns.  The arrays are the caller's (null: not wanted): n states, the key, one entry per gate, Jz N x
 // (n + num_pending0).  meta_json holds until the next run of the engine: the section hit, pending actions with their
-// time gradients, suppressed triggers, delayed actions and the jumps of the start and of source steps.
+// time gradients, suppressed triggers, delayed actions, the jumps of the start and of source steps, and "end_state", the
+// start of a run that goes on (integrate.hpp RunState).
 typedef struct PwlRunOutput {
     double*     x;
     double*     x_start;

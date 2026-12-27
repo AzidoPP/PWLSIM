@@ -720,6 +720,14 @@ class _Net(object):
         return txt
 
 
+    def run_names(self, triggers):
+        """the names a RunState carries (RunState.NAMES): states but those of the time-varying sources, gates, (kind, name) of
+        the element of every entry of a configuration key, triggers"""
+        states = [name for name, kind in zip(self.x_names, self.x_kind) if kind != 'G']
+        elements = tuple((kind, e.name) for kind, members in (('switch', self.sw_el), ('diode', self.d_el),
+                                                              ('charge curve', self.cq_el), ('mode', self.seg)) for e in members)
+        return states, self.gate_names, elements, [trigger.name for trigger in triggers]
+
     def source_vector(self, circuit):
         u = np.zeros(self.m)
         for name, k in self.ui.items():

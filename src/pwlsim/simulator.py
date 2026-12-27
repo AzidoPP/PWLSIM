@@ -30,6 +30,7 @@ from .periodic import (
 )
 from .record import RecordedCircuit, RecorderInputs, RecordingSession
 from .result import ObservationLayout, Result
+from .run_state import RunState
 from .symmetry import (
     SymmetryState, check_half_schedule, check_half_trajectory, clear_permutation,
     declare_symmetry, permute_configuration, select_symmetry,
@@ -510,16 +511,29 @@ class Simulator:
         return self.scales.kind_scale_vector(self.net)
 
     def _run(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None,
-             pending0=None, suppress0=None, nsec=1, border_log=None):
+             pending0=None, suppress0=None, nsec=1, border_log=None, left=False):
         """one run (integrate.run_core); an unrecorded one on the chosen backend"""
         self._check()
         self._check_gates()
         if rec is None and self._use_cpp():
             return self._get_cpp().run_raw(
                 self, x0, t0, t1, key0=key0, jac=jac, gv0=gv0,
-                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
+                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec, left=left)
         return run_core(self._context(), x0, t0, t1, key0, jac, self._bind_recorder(rec), gv0, section, pending0,
-                        suppress0, nsec, border_log)
+                        suppress0, nsec, border_log, left)
+
+    def _stated(self, owner, start, **given):
+        """the RunState `start` of a public call, checked (of this circuit, and nothing of the start given beside it), and the
+        state vector a run takes from it (a run sets the states of the time-varying sources itself)"""
+        beside = [name for name, value in given.items() if value is not None]
+        if not isinstance(start, RunState):
+            _V.refuse(owner, 'start', start, 'must be a RunState (Result.end_state)')
+        if beside:
+            raise InputError('%s: start is the whole state of a run; not together with %s (RunState.replace changes a state)'
+                             % (owner, ', '.join(beside)))
+        self._check()
+        start.check(owner, self.net.run_names(self.trigger_registry.items))
+        return start, np.concatenate([start.x, np.zeros(self.net.n - len(start.x))])
 
     def _ev_elname(self, kind, el):
         return event_element_name(self.net, self.trigger_registry.items, kind, el)
@@ -570,16 +584,16 @@ class Simulator:
         directions the trigger has: the guards replay() does not count again at its start (= _supp_ids)."""
         return self._supp_ids(names)
 
-    def replay(self, x0, t0, t1, key0=None, jac=False, gv0=None, pending0=None, suppress0=None,
-               section=None, nsec=1):
+    def replay(self, x0=None, t0=None, t1=None, key0=None, jac=False, gv0=None, pending0=None, suppress0=None,
+               section=None, nsec=1, start=None):
         """Advance the state x0 from t0 to t1 without recording (= _run): the engine's own continuation of a run.
 
-        key0: configuration key before the edges at t0 (None: resolved from x0 and gv0, without gv0 a fresh start); jac: carry the state Jacobian;
+        start: a RunState in place of x0, t0, key0, gv0, pending0 and suppress0: replay(t1=..., start=state); key0: configuration key before the edges at t0 (None: resolved from x0 and gv0, without gv0 a fresh start); jac: carry the state Jacobian;
         gv0: gate levels at t0+, {gate: 0/1} or a vector (as given, the scheduled edges at exactly t0 are not
         applied on top); pending0: pending_actions(...), their times on the run's own clock (not relative to t0);
         suppress0: suppressed_guards(...); section: the trigger (its name or index) whose nsec-th crossing ends the run
         (a Poincare section) instead of t1.
-        Returns the raw run dict: x, z, t, key, key_start (the configuration of x_start, after the changes at t0 and
+        Returns the raw run dict: end_state (RunState), x, z, t, key, key_start (the configuration of x_start, after the changes at t0 and
         the triggers that fire across them), gv, Jz, x_start (start after projection, registers before their writes at t0),
         dx (exact increment, x_end = x_start + dx), jac_bad, n_ev, pending [(t, gate index, value, d t / d z0 or
         None)], delayed, suppress, section_hit, start_jumps, start_jump_energy, stiffness. Like the engine's
@@ -589,6 +603,9 @@ class Simulator:
             if section not in names:
                 raise InputError('unknown trigger %r' % section)
             section = names.index(section)
+        if start is not None:
+            start, x0 = self._stated('replay', start, x0=x0, t0=t0, key0=key0, gv0=gv0, pending0=pending0, suppress0=suppress0)
+            return self._run(x0, start.t, t1, jac=jac, section=section, nsec=nsec, **start.arguments)
         return self._run(x0, t0, t1, key0, jac=jac, gv0=None if gv0 is None else self._gv_vec(gv0),
                          pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
 
@@ -622,9 +639,9 @@ class Simulator:
         return warn_stiff(what, s, self.options.precision)
 
     @guarded
-    def transient(self, t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200, gv0=None,
-                  pending0=None, suppress0=None):
-        """simulate from t0 to t_end (gate schedule repeated with period T).  x0: vector or
+    def transient(self, t_end, x0=None, t0=None, key0=None, record=True, nsamp=200, gv0=None,
+                  pending0=None, suppress0=None, start=None):
+        """simulate from t0 (0 where not given) to t_end (gate schedule repeated with period T).  x0: vector or
         {state name: value} (others from the element initial conditions).  nsamp = uniform
         samples per period T.  record: True (or 'lazy', the same) or False.
         gv0: gate vector at t0+ ({gate: 0/1} or array; default: the
@@ -635,31 +652,33 @@ class Simulator:
         not counted again); key0: the configuration before the edges at t0 (final_key of the run before, key_start
         of a steady state): the triggers are then judged across those edges as inside a run; None: resolved from x0
         and gv0, without gv0 a fresh start.
-        The Result has final_key, final_gv (gate vector at t_end+: the vector at the end of the
+        start: a RunState in place of all of these: transient(t2, start=res.end_state) goes on where res ended, and
+        both together are one run over (t0, t2); of an orbit also start=res.start_state.  start.replace(x=...) changes it.
+        The Result has end_state, and the same as single values for a start stated by hand: final_key, final_gv (gate vector at t_end+: the vector at the end of the
         run with the scheduled edges at exactly t_end applied, i.e. the gv0 of a continuation),
-        final_pending ([(t_rel to t_end, gate, value)]) and final_suppress for continuing the run:
-        transient(t2, t0=t_end, x0=res.x1, key0=res.final_key, gv0=res.final_gv,
-        pending0=res.final_pending, suppress0=res.final_suppress) reproduces one run over
-        (t0, t2).  With record=False the raw run dict is returned (states 'x', configuration
+        final_pending ([(t_rel to t_end, gate, value)]) and final_suppress.
+        With record=False the raw run dict is returned (end_state, states 'x', configuration
         'key', 'gv' = 'gv_next' = final_gv, 'gv_end' = the vector before the edges at t_end,
         'pending' with absolute times, 'suppress' as event ids)."""
         t_end = _V.real('transient', 't_end', t_end)
-        t0 = _V.real('transient', 't0', t0)
+        if start is not None:
+            start, x0 = self._stated('transient', start, x0=x0, t0=t0, key0=key0, gv0=gv0, pending0=pending0,
+                                     suppress0=suppress0)
+            t0 = start.t
+        t0 = 0.0 if t0 is None else _V.real('transient', 't0', t0)
         if not t_end > t0:
             _V.refuse('transient', 't_end', t_end, 'must be > t0 = %r' % t0)
         self._check()
         nsamp = _V.sample_count('transient', 'nsamp', nsamp, self.net.n + 1)
         self._check_gates()
+        given = start.arguments if start is not None else dict(
+            key0=key0, gv0=None if gv0 is None else self._gv_vec(gv0), suppress0=self._supp_ids(suppress0),
+            pending0=[(t0 + delay, gate, value) for delay, gate, value in self._pend_list(pending0)])
         if self._use_cpp():
-            return self._get_cpp().transient(
-                self, t_end, x0=x0, t0=t0, key0=key0, record=record, nsamp=nsamp,
-                gv0=gv0, pending0=pending0, suppress0=suppress0,
-            )
-        ops = TransientOperations(self._x_from, self._sample_times, self._gv_vec, self._pend_list,
-                    self._supp_ids, self._run, self._edges_at, self._warn_stiff)
+            return self._get_cpp().transient(self, t_end, x0, t0, record, nsamp, given)
+        ops = TransientOperations(self._x_from, self._sample_times, self._run, self._edges_at, self._warn_stiff)
         return transient_run(ops, self.net.gate_names, self.trigger_registry.items,
-            partial(Result, self), t_end, x0, t0, key0, record, nsamp, gv0,
-            pending0, suppress0)
+            partial(Result, self), t_end, x0, t0, record, nsamp, given)
 
     def set_symmetry(self, pairs=(), nodes=(), negate=(), keep=(), check=True):
         """declare the half-period symmetry of a symmetric converter, x(T/2) = S x(0) on the
@@ -714,12 +733,16 @@ class Simulator:
             self._sym_check_schedule, symmetry)
 
     @guarded
-    def period_map(self, x0, key0=None, jac=True):
+    def period_map(self, x0=None, key0=None, jac=True, start=None):
         """(x(T), the monodromy matrix dx(T)/dx(0) (exact, with saltation matrices; None with jac=False), the raw run
         dict of replay()).  key0: the configuration before the edges at t = 0, key_start of an orbit (None: a fresh
-        start, whose edges at t = 0 no trigger is judged across)."""
+        start, whose edges at t = 0 no trigger is judged across).  start: a RunState in place of both; the period begins at
+        its time."""
+        if start is not None:
+            start, x0 = self._stated('period_map', start, x0=x0, key0=key0)
+            return period_map(self._run, self.timing.period, self.compiled, x0, start.t, start.arguments, jac)
         self._check()
-        return period_map(self._x_from, self._run, self.timing.period, self.compiled, x0, key0, jac)
+        return period_map(self._run, self.timing.period, self.compiled, self._x_from(x0), 0.0, dict(key0=key0), jac)
 
     def _scales(self):
         return shooting_scales(self.net, self.scales, self.timing.period)
@@ -740,7 +763,7 @@ class Simulator:
     def steady_state_autonomous(self, section, x0=None, gv0=None, t_max=None, tol=1e-9,
                                 max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False,
                                 pending0=None, key0=None, suppress0=None, max_transient=3000,
-                                nper=1, **kw):
+                                nper=1, start=None, **kw):
         """autonomous periodic orbit (see _steady_state_autonomous_core for the method).  When a
         start state x0 is given and the solve with n_init > 0 initial section-to-section periods
         fails (e.g. after a parameter step of an unregulated self-oscillating converter the physical
@@ -750,7 +773,12 @@ class Simulator:
         raised, with the retry's error as attribute n_init_retry_error).  For larger steps use
         continuation(sim, param, target, start=..., x0=..., section=section, gv0=..., pending0=...).
         time-varying sources: a periodic one is refused (it fixes the time base: use steady_state); aperiodic
-        ones are refused unless aperiodic='hold' (held at t = 0); idle_in_steady_state laws are held at t = 0."""
+        ones are refused unless aperiodic='hold' (held at t = 0); idle_in_steady_state laws are held at t = 0.
+        start: a RunState (the start_state of a neighbouring orbit) in place of x0, key0, gv0, pending0 and suppress0."""
+        if start is not None:
+            start, x0 = self._stated('steady_state_autonomous', start, x0=x0, key0=key0, gv0=gv0, pending0=pending0,
+                                     suppress0=suppress0)
+            key0, gv0, pending0, suppress0 = start.key, start.gates, start.pending, start.fired
         aperiodic = kw.pop('aperiodic', 'refuse')
         orbit = kw.pop('orbit', 'stable')
         if kw:
@@ -789,7 +817,9 @@ class Simulator:
     def steady_state(self, *args, homotopy=None, **kw):
         """periodic steady state (arguments of _steady_state_core: x0, key0, tol, max_iter,
         n_init, nsamp, record, verbose, jacobian, max_transient, gv0, pending0, symmetry, origin,
-        suppress0, nper).  homotopy: element name, or dict(param=..., start=..., steps=...,
+        suppress0, nper), or start: a RunState in place of x0, key0, gv0, pending0 and suppress0 (the
+        start_state of a neighbouring orbit, the end_state of a run); its phase in the period is where the shooting
+        interval begins (origin).  homotopy: element name, or dict(param=..., start=..., steps=...,
         target=...), for an automatic continuation in that parameter when the direct solve fails
         (e.g. homotopy='RL' for a voltage multiplier at very light load): the present value is the
         target; the march starts at a converging value found by continuation().  Every failure
@@ -806,6 +836,11 @@ class Simulator:
         an evolution that settles on no periodic pattern within max_transient periods raises UnstableOrbitError
         (aperiodic=True when no period-k pattern up to the pattern search's limit was found: the transient is the
         analysis of such an attractor)."""
+        start = kw.pop('start', None)
+        if start is not None:
+            given = {name: kw.get(name) for name in ('x0', 'key0', 'gv0', 'pending0', 'suppress0', 'origin')}
+            start, x0 = self._stated('steady_state', start, **(dict(given, x0=args[0]) if args else given))
+            kw.update(x0=x0, **self._orbit_seed(start))
         x0_ = kw['x0'] if 'x0' in kw else (args[0] if args else None)
         # no period requested: the attractor's is taken (attractor=False: the base period only, e.g. on a
         # continuation path, which follows one branch)
@@ -860,6 +895,16 @@ class Simulator:
             info['tol_event'] = float(self.timing.tolerance)
             info['settings'] = dict(self._tunables_used)
         return out
+
+    def _orbit_seed(self, state):
+        """the arguments of _steady_state_core beside x0 for a solve that starts at a RunState"""
+        phase, period = state.t, self.timing.period
+        if abs(phase - period * round(phase / period)) <= 1e-12 * max(period, abs(phase)):
+            phase = period * round(phase / period)
+        gates = state.gates.copy()
+        for gate, value in self._edges_at(state.t):
+            gates[gate] = value
+        return dict(key0=state.key, gv0=gates, pending0=state.pending, suppress0=state.fired, origin=('auto', phase))
 
     def _steady_state_attractor(self, args, homotopy, kw):
         """The orbit the plain call returns is the circuit's periodic attractor: when the time evolution from the

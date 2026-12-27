@@ -687,12 +687,6 @@ struct PublicRunGuard {
 };
 // the guard ids of a trigger named in continuation data: the rows its direction creates (python:
 // integrate.suppressed_triggers)
-void push_trigger_ids(const std::vector<pwlsim::TriggerDef>& triggers, int32_t ti, std::vector<pwlsim::EventId>& out) {
-    const int32_t dir = (ti >= 0 && ti < static_cast<int32_t>(triggers.size())) ? triggers[ti].direction : 0;
-    if (dir >= 0) out.push_back({pwlsim::EV_TRIG, ti, 1});
-    if (dir <= 0) out.push_back({pwlsim::EV_TRIG, ti, -1});
-}
-
 // what the runs of an engine are given
 pwlsim::RunContext run_context(PwlEngineHandle& eng) {
     return {*eng.net, eng.cache, eng.triggers, eng.timing, eng.run_opts, eng.u_vec.empty() ? nullptr : eng.u_vec.data(),
@@ -704,8 +698,9 @@ struct RunStart {
     bool has_key0 = false;
     pwlsim::ConfigKey key0;
     const int32_t* gv0 = nullptr;
+    bool left = false;
     std::vector<pwlsim::PendingAction> pending0;
-    std::vector<pwlsim::EventId> suppress0;
+    std::vector<pwlsim::EventId> fired;
 };
 
 RunStart read_run_start(const PwlEngineHandle& eng, const PwlRunStart& s) {
@@ -716,8 +711,35 @@ RunStart read_run_start(const PwlEngineHandle& eng, const PwlRunStart& s) {
     if (!eng.net->gate_names.empty()) start.gv0 = s.gv0;
     for (int32_t i = 0; i < s.num_pending0; ++i)
         start.pending0.push_back({s.pend0_t[i], s.pend0_gate[i], s.pend0_val[i], false, {}});
-    for (int32_t i = 0; i < s.num_suppress0; ++i) push_trigger_ids(eng.triggers, s.supp0_trig_idx[i], start.suppress0);
+    start.left = s.gates_left != 0;
+    for (int32_t i = 0; i < s.num_fired; ++i) start.fired.push_back({s.fired[3 * i], s.fired[3 * i + 1], s.fired[3 * i + 2]});
     return start;
+}
+
+void write_json_guards(std::ostringstream& os, const std::vector<pwlsim::EventId>& guards) {
+    write_json_list(os, guards, [&](const pwlsim::EventId& id) {
+        os << "[" << id.kind << "," << id.el << "," << id.sign << "]";
+    });
+}
+
+void write_run_state(std::ostringstream& os, const pwlsim::RunState& state) {
+    os << "{\"t\":";
+    write_json_num(os, state.t);
+    os << ",\"x\":";
+    write_json_nums(os, state.x);
+    os << ",\"key\":";
+    write_json_list(os, state.key.vals, [&](int32_t v) { os << v; });
+    os << ",\"gates\":";
+    write_json_list(os, state.gates, [&](int32_t v) { os << v; });
+    os << ",\"pending\":";
+    write_json_list(os, state.pending, [&](const pwlsim::PendingAction& p) {
+        os << "[";
+        write_json_num(os, p.t);
+        os << "," << p.gate << "," << p.value << "]";
+    });
+    os << ",\"fired\":";
+    write_json_guards(os, state.fired);
+    os << "}";
 }
 
 std::string run_meta_json(const pwlsim::RunOutput& run) {
@@ -742,9 +764,9 @@ std::string run_meta_json(const pwlsim::RunOutput& run) {
         os << "]";
     });
     os << ",\"suppress\":";
-    write_json_list(os, run.suppress, [&](const pwlsim::EventId& id) {
-        os << "[" << id.kind << "," << id.el << "," << id.sign << "]";
-    });
+    write_json_guards(os, run.suppress);
+    os << ",\"end_state\":";
+    write_run_state(os, run.end_state());
     os << ",\"delayed\":";
     write_json_list(os, run.delayed, pair);
     os << ",\"start_jumps\":";
@@ -785,8 +807,8 @@ void run_engine(PwlEngineHandle& eng, const PwlRunStart* given, double t0, doubl
     const RunStart start = read_run_start(eng, *given);
     const auto run = pwlsim::run_core(run_context(eng), {
         .x0 = start.x0 ? start.x0 : net.x0_default.data(), .t0 = t0, .t1 = t1, .key0 = start.has_key0 ? &start.key0 : nullptr,
-        .jac = jac, .rec = rec, .gv0 = start.gv0, .section = section, .pending0 = &start.pending0,
-        .suppress0 = &start.suppress0, .nsec = nsec});
+        .jac = jac, .rec = rec, .gv0 = start.gv0, .left = start.left, .section = section,
+        .pending0 = &start.pending0, .suppress0 = &start.fired, .nsec = nsec});
     copy_out(run.x, out->x);
     copy_out(run.x_start, out->x_start);
     copy_out(run.dx, out->dx);
@@ -2152,7 +2174,7 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const PwlEngineHandle& eng, const P
     o.has_gv0 = start.gv0 != nullptr;
     if (o.has_gv0) o.gv0.assign(start.gv0, start.gv0 + eng.net->gate_names.size());
     o.pending0 = std::move(start.pending0);
-    o.suppress0 = std::move(start.suppress0);
+    o.suppress0 = std::move(start.fired);
     return o;
 }
 
@@ -2436,6 +2458,12 @@ std::string serialize_periodic_info_json(
         }
     }
 
+    if (info.start_state && info.end_state) {
+        os << ",\"start_state\":";
+        write_run_state(os, *info.start_state);
+        os << ",\"end_state\":";
+        write_run_state(os, *info.end_state);
+    }
     os << ",\"warnings\":[";
     for (size_t i = 0; i < info.warnings.size(); ++i) {
         if (i > 0) os << ",";

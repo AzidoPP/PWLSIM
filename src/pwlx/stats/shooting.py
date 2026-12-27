@@ -11,22 +11,15 @@ class ClockSection:
 
     def __init__(self, result, nsamp):
         self.nsamp = nsamp
-        self.key = tuple(result.key_start)
+        self.origin = result.start_state
         self.mode = event_signature(result)
         self.physical_names = tuple(result.sim.state_names)
         self.nphysical = len(self.physical_names)
         self.triggered = bool(result.sim.triggers)
-        pending = result.info.get("pending", ())
-        self.queue = tuple((gate, value) for time, gate, value in pending)
-        self.gates = np.array([result.info["gv0"][name] for name in result.sim.net.gate_names], result.gv0.dtype)
-        self.suppress = tuple(result.info.get("suppress", ()))
+        self.queue = tuple((gate, value) for time, gate, value in self.origin.pending)
         self.states = self.physical_names + tuple(f"pending[{i}] {g}={v} (s)"
                                                   for i, (g, v) in enumerate(self.queue))
-        self.x = np.r_[result.x0, [t for t, g, v in pending]]
-        self.default_start = not self.queue and not self.suppress
-        if self.triggered and self.default_start:
-            natural = result.sim.transient(result.T, x0=result.x0, key0=self.key, nsamp=nsamp)
-            self.default_start = np.array_equal(natural.gv0, result.gv0)
+        self.x = np.r_[result.x0, [t for t, g, v in self.origin.pending]]
         self.reference = self.record(result.sim, self.x)
         scale = np.array([np.max(abs(self.reference.wave(name)[1]), initial=0.)
                           for name in self.physical_names])
@@ -36,37 +29,32 @@ class ClockSection:
     def start(self, z):
         if np.shape(z) != self.x.shape:
             raise ValueError("incorrect number of shooting coordinates")
-        if self.default_start:
-            return {}
         times = z[self.nphysical:]
         if np.any(times < 0) or np.any(np.diff(times) < 0):
             raise ModeBoundary("a pending action moves across the clock origin or another action")
-        return dict(gv0=self.gates, pending0=[(t, *pair) for t, pair in zip(times, self.queue)],
-                    suppress0=self.suppress)
+        return self.origin.replace(x=z[:len(self.origin.x)], pending=[(t, *pair) for t, pair in zip(times, self.queue)])
 
     def record(self, sim, z):
         if tuple(sim.state_names) != self.physical_names or bool(sim.triggers) != self.triggered:
             raise ModeBoundary("parameter changes the circuit state or trigger structure")
         start = self.start(z)
-        rec = sim.transient(sim.T, x0=z[:self.nphysical], key0=self.key, nsamp=self.nsamp, **start)
+        rec = sim.transient(sim.T, start=start, nsamp=self.nsamp)
         mode = event_signature(rec)
         if mode != self.mode:
             raise ModeBoundary(f"event sequence changes from {self.mode!r} to {mode!r}")
         if self.triggered:
-            labels = tuple((g, v) for t, g, v in rec.final_pending)
-            if (labels != self.queue or tuple(rec.final_suppress) != self.suppress
-                    or not np.array_equal(rec.final_gv, self.gates)):
+            end = rec.end_state
+            if (tuple((g, v) for t, g, v in end.pending) != self.queue or end.fired != self.origin.fired
+                    or not np.array_equal(end.gates, self.origin.gates)):
                 raise ModeBoundary("clock-boundary gate, pending-action order or re-arm state changes")
-            rec.info["pwlx_start"] = dict(gv0=self.gates.copy(), pending0=start.get("pending0", ()),
-                                         suppress0=start.get("suppress0", ()))
-        rec.info["pwlx_key"] = self.key
+        rec.info["pwlx_start"] = start
         audit = rec.audit()
         if not audit["ok"]:
             raise P.ConsistencyError(f"period-map probe fails diode complementarity: {audit}")
         return rec
 
     def endpoint(self, rec):
-        return np.r_[rec.x1, [t for t, g, v in rec.final_pending]]
+        return np.r_[rec.x1, [t for t, g, v in rec.end_state.pending]]
 
     def increment(self, sim, z, rec):
         """F(z)-z from the public raw run's accumulated increments and start projection.
@@ -75,11 +63,8 @@ class ClockSection:
         energy states would discard digits when the period is short against a time constant.
         """
         x = z[:self.nphysical]
-        if self.default_start:
-            raw = sim.period_map(x, self.key, jac=False)[2]
-        else:
-            raw = sim.transient(sim.T, x0=x, key0=self.key, record=False, **self.start(z))
-        times = np.array([t for t, g, v in rec.final_pending])
+        raw = sim.transient(sim.T, start=self.start(z), record=False)
+        times = np.array([t for t, g, v in rec.end_state.pending])
         return np.r_[(raw["x_start"]-x) + raw["dx"], times-z[self.nphysical:]]
 
     def residual_jacobian(self, sim, z):
@@ -97,8 +82,8 @@ class ClockSection:
     def matrices(self, sim, z):
         """Physical M, an accurate I-M, its stencil error and the derivative source."""
         I = np.eye(len(z))
-        if self.default_start:
-            _, M, info = sim.period_map(z, self.key, jac=True)
+        if not self.queue:
+            _, M, info = sim.period_map(start=self.start(z), jac=True)
             if info["jac_bad"] or info.get("jac_nonsmooth"):
                 raise ModeBoundary("grazing or order-dependent simultaneous event makes the monodromy undefined")
             A = I-M

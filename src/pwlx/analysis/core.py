@@ -43,13 +43,6 @@ def _result_states(result):
     return switch_states(result)
 
 
-def _continuation(result):
-    return dict(key0=result.final_key,
-                gv0=getattr(result, "final_gv", result.info.get("gv0", {})),
-                pending0=getattr(result, "final_pending", result.info.get("pending", [])),
-                suppress0=getattr(result, "final_suppress", result.info.get("suppress", [])))
-
-
 def _measure_values(result, measures):
     return {name: float(measure_result(result, measure)) for name, measure in named_measures(measures).items()}
 
@@ -128,7 +121,7 @@ def _sweep_direction(system, parameter, values, measures, direction, *, period, 
             _set_parameter(circuit, parameter, point)
             options = dict(solve_options)
             if previous is not None:
-                options.update(x0=previous.x1, **_continuation(previous), n_init=0)
+                options.update(start=previous.end_state, n_init=0)
             try:
                 result = sim.steady_state(**options)
             except (P.PWLError, np.linalg.LinAlgError):
@@ -370,7 +363,7 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
         source_offset = float(circuit[source].val)
     gains = np.empty(len(frequencies), complex)
     details = []
-    state, continuation, t = initial, {}, 0.0
+    start, t = dict(x0=initial), 0.0
     with restored(circuit, [source]):
         for k, frequency in enumerate(frequencies):
             count = max(8, int(samples_per_cycle))
@@ -381,21 +374,18 @@ def time_fra(system, frequencies, *, source, output, amplitude=1.0, cycles=8,
             hold = (1.0 - np.exp(-1j*omega*dt)) / (1j*omega) / cycle
 
             def run_cycle():
-                nonlocal state, continuation, t
+                nonlocal start, t
                 Y = U = 0.0
                 t_start = t
                 for index in range(count):
                     t_i = t_start + index*dt
                     injected = float(amplitude * np.sin(omega*(t_i + .5*dt - t_start)))
                     circuit.set(source, source_offset + injected)
-                    kwargs = dict(x0=state, **continuation) if state is not None or continuation else {}
-                    result = sim.transient(t_i + dt, t0=t_i, nsamp=1, **kwargs)
+                    result = sim.transient(t_i + dt, nsamp=1, **start)
                     phase = np.exp(-1j*omega*(t_i - t_start))
                     Y = Y + result.fourier(output, 1, T=cycle)[1] * phase
                     U = U + injected * hold * phase
-                    state = result.x1
-                    continuation = dict(key0=result.final_key, gv0=result.final_gv,
-                                        pending0=result.final_pending, suppress0=result.final_suppress)
+                    start = dict(start=result.end_state)
                 t = t_start + count*dt
                 return Y, U
 

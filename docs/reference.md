@@ -110,9 +110,9 @@ Python path taken.
   of lam) in place of the pair's own firings; every other event stays listed.  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
   that is not attractive.
-- Start of a run.  A continued run (`key0` given: `final_key` of the run before it, `key_start` of an orbit) starts at an
-  instant like every other.  `key0` is the configuration before the changes scheduled at the start, `gv0` holds the gates
-  after them.  A gate stood where its switch stands in `key0`: one that `gv0` (or the schedule) holds at the other level
+- Start of a run.  A continued run (`start` or `key0` given) starts at an instant like every other.  A `RunState` holds the
+  configuration and the gates before the changes due at the start.  Of a start stated by hand `key0` (`final_key` of a run,
+  `key_start` of an orbit) is the configuration before these changes, `gv0` holds the gates after them.  A gate stood where its switch stands in `key0`: one that `gv0` (or the schedule) holds at the other level
   changes at the start, with or without a scheduled edge.  One that drives no switch stood at the other level where it has
   an edge; the bits of the discrete layer stand as given.  The gate edges, a source knot, the delayed actions due there and
   the sampled blocks the edges clock act together, and every trigger and comparator is judged from the left limit to the

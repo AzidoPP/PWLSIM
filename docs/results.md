@@ -61,7 +61,7 @@ Returned by `transient`, `steady_state`, `steady_state_autonomous`, `pwlx.netlis
 Attributes: `kind` (`'transient'`, `'steady_state'`, `'autonomous'`), `t0`, `t1`, `span`, `T`, `x0`, `x1` (state vectors in
 `sim.state_names` order), `u` (source vector at `t0`), `key0`, `key1`, `gv0`, `pieces` (exact intervals with `ta`, `tb`,
 `aid`), `samples_raw`, `events`, `info` (keys: [runs.md](runs.md#what-the-orbit-means)), `el_names`, `sw_names`, `sim`, `net`; steady states also
-`key_start`; transients `final_key`, `final_gv`, `final_pending`, `final_suppress`. Every `expr` argument: an unknown
+`key_start` and `start_state`; every one `end_state` (`RunState`, [runs.md](runs.md#transient-runs)); transients `final_key`, `final_gv`, `final_pending`, `final_suppress`. Every `expr` argument: an unknown
 output name raises `InputError` that lists examples.
 
 | Signature | Returns |

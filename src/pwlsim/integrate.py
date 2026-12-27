@@ -25,6 +25,7 @@ from .mna import impulse_charges, impulse_fluxes
 from .netlist import edges_at, gates_at, interior_edges
 from .precise import pair_minus, pair_state
 from .record import Recorder
+from .run_state import RunState
 from .schedule import PendingAction, Schedule
 from .segments import anchor as anchor_modes, MODE_EVENTS
 from .sliding_watch import enter_sliding, one_crossing, resume_sliding, slide_segment, SlidingWatch
@@ -146,15 +147,11 @@ def state_classes(kinds, generator_class):
 
 
 class TransientOperations:
-    __slots__ = ('initial_state', 'sample_times', 'gates', 'pending', 'suppressed', 'run', 'edges_at',
-                 'warn_stiff')
+    __slots__ = ('initial_state', 'sample_times', 'run', 'edges_at', 'warn_stiff')
 
-    def __init__(self, initial_state, sample_times, gates, pending, suppressed, run, edges_at, warn_stiff):
+    def __init__(self, initial_state, sample_times, run, edges_at, warn_stiff):
         self.initial_state = initial_state
         self.sample_times = sample_times
-        self.gates = gates
-        self.pending = pending
-        self.suppressed = suppressed
         self.run = run
         self.edges_at = edges_at
         self.warn_stiff = warn_stiff
@@ -1022,7 +1019,7 @@ def propagate_interval(run, a, d, t_b, base, same_piece):
 
 
 def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None, pending0=None, suppress0=None,
-             nsec=1, border_log=None):
+             nsec=1, border_log=None, left=False):
     """simulate from t0 to t1.  Returns dict(z, x, key, gv, Jz, t, n_ev, pending, ...).
 
     pending0: delayed trigger actions still pending at t0, [(t_abs, gate index, value), ...].
@@ -1031,14 +1028,15 @@ def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, sect
     pending at the end carries its time sensitivity d t / d[x0, t_pending0] (row vector).
     suppress0: trigger functions that fired just before t0 and have not re-armed (edge-
     triggered: a trigger fires once per crossing); out['suppress'] is the set at the end.
-    key0: the configuration before the changes scheduled at t0 (the left limit; gv0 holds the gates after them).  The
+    key0: the configuration before the changes scheduled at t0 (the left limit; gv0 holds the gates after them, with left
+    those before them, as a run hands them over at its end).  The
     start of such a run is an instant like every other (start_run).  With gv0 alone that configuration is resolved.
     Without both the run starts afresh: nothing stands before t0, no guard is judged across its start.  A section run starts at
     a located crossing, whose actions gv0 holds already.  section, nsec, border_log: Run."""
     if section is None:
         check_edge_density(context, t0, t1)
     run = Run(context, x0, t0, t1, key0, jac, rec, gv0, section, pending0, nsec, border_log)
-    start_run(run, key0, gv0, suppress0)
+    start_run(run, key0, gv0, suppress0, left)
     while True:
         a, end = run_interval(run)
         if end is None:
@@ -1055,7 +1053,7 @@ def run_core(context, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, sect
     return end_run(run)
 
 
-def start_run(run, key0, gv0, suppress0):
+def start_run(run, key0, gv0, suppress0, left):
     """from the arguments of run_core to the state and configuration the first interval starts from.  A run that continues from
     the configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved
     (network_before; only where something reads that: a trigger, the discrete layer, the record), starts at an instant like
@@ -1073,7 +1071,7 @@ def start_run(run, key0, gv0, suppress0):
     if before is None:
         fresh_start(run, gv0 is None)
     else:
-        instant = start_instant(run, before)
+        instant = start_instant(run, before, left)
         a = instant.a
         run.suppress.update(standing_above(a, run.z if instant.z_left is None else instant.z_left, run.read))
         changes = instant.z_left is not None or bool(instant.clocked) or not np.array_equal(run.gv, instant.gv)
@@ -1370,8 +1368,11 @@ def end_run(run):
         set_generators(run, z)
     context.stats['n_events'] += run.cluster.n_ev
     context.stats['t_simulated'] = context.stats.get('t_simulated', 0.0) + (t - run.t0)
-    out = dict(z=run.z, x=run.z[:n].copy(), key=run.key, gv=run.gv, Jz=run.Jz, t=t, n_ev=run.cluster.n_ev,
-               pending=[(max(p.t, t), *p[1:]) for p in run.schedule.pending],                # none is due before the end
+    pending = [(max(p.t, t), *p[1:]) for p in run.schedule.pending]                # none is due before the end
+    names = context.net.run_names(context.triggers)
+    out = dict(z=run.z, x=run.z[:n].copy(), key=run.key, gv=run.gv, Jz=run.Jz, t=t, n_ev=run.cluster.n_ev, pending=pending,
+               end_state=RunState(names, t, run.z[:len(names[0])], run.key, run.gv,
+                                  [(p[0] - t, context.net.gate_names[p[1]], p[2]) for p in pending], run.suppress),
                section_hit=run.section_hit, x_start=run.z_start[:n].copy(), key_start=run.key_start,
                dx=run.increments[:n].copy(), jac_bad=run.jacobian_bad, jac_nonsmooth=run.jacobian_nonsmooth,
                suppress=stated_suppression(run.suppress, context.configuration(run.key), run.z, run.read),
@@ -1407,32 +1408,12 @@ def warn_stiff(what, s, precision):
                       "info['stiffness'])" % (what, s))
 
 
-def transient_run(ops, gate_names, triggers, result_factory,
-        t_end, x0=None, t0=0.0, key0=None, record=True, nsamp=200, gv0=None, pending0=None, suppress0=None):
-    """simulate from t0 to t_end (gate schedule repeated with period T).  x0: vector or
-    {state name: value} (others from the element initial conditions).  nsamp = uniform
-    samples per period T.  record: True (or 'lazy', the same) or False.
-    gv0: gate vector at t0+ ({gate: 0/1} or array; default: the
-    schedule at t0+; a given gv0 is used as it is, the scheduled edges at exactly t0 are
-    not applied on top of it); pending0: delayed trigger actions pending at t0,
-    [(t_rel, gate, value), ...] with t_rel relative to t0 (e.g. res.info['pending'] of a
-    steady state); suppress0: names of triggers that fired just before t0 (their crossing is
-    not counted again); key0: the configuration before the edges at t0 (None: a fresh start).
-    The Result has final_key, final_gv (gate vector at t_end+: the vector at the end of the
-    run with the scheduled edges at exactly t_end applied, i.e. the gv0 of a continuation),
-    final_pending ([(t_rel to t_end, gate, value)]) and final_suppress for continuing the run:
-    transient(t2, t0=t_end, x0=res.x1, key0=res.final_key, gv0=res.final_gv,
-    pending0=res.final_pending, suppress0=res.final_suppress) reproduces one run over
-    (t0, t2).  With record=False the raw run dict is returned (states 'x', configuration
-    'key', 'gv' = 'gv_next' = final_gv, 'gv_end' = the vector before the edges at t_end,
-    'pending' with absolute times, 'suppress' as event ids)."""
+def transient_run(ops, gate_names, triggers, result_factory, t_end, x0, t0, record, nsamp, start):
+    """Simulator.transient on the Python backend.  start: the arguments of run_core for the start beside x0 and t0"""
     x = ops.initial_state(x0)
     rec = Recorder(ops.sample_times(t0, t_end, nsamp)) if record else None
     tt = time.perf_counter()
-    gv = None if gv0 is None else ops.gates(gv0)
-    p0 = [(t0 + t_, g_, v_) for (t_, g_, v_) in ops.pending(pending0)]
-    sp = ops.suppressed(suppress0)
-    out = ops.run(x, t0, t_end, key0=key0, rec=rec, gv0=gv, pending0=p0, suppress0=sp)
+    out = ops.run(x, t0, t_end, rec=rec, **start)
     # gate vector at t_end+: the run stops before the scheduled edges at exactly t_end (they
     # belong to the next interval, as the edges at t0 belong to this one).  In the raw dict of
     # record=False, 'gv' (and 'gv_next') is that vector, the gv0 of a continuation; 'gv_end'
@@ -1465,6 +1446,7 @@ def transient_run(ops, gate_names, triggers, result_factory,
     res.final_pending = [(tp - out['t'], gate_names[gi], int(v))
                          for (tp, gi, v, dt) in out['pending']]
     res.final_suppress = sorted(set(triggers[f[1]].name for f in out['suppress']))
+    res.end_state = out['end_state']
     return res
 
 

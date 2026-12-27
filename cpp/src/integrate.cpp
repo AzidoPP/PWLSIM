@@ -1488,7 +1488,7 @@ void start_run(Run& run, const RunRequest& request) {
     };
     OpeningEvents opening(static_cast<int32_t>(run.gv.size()), context.net.N);
     if (before) {
-        Instant start = start_instant(run, *before);
+        Instant start = start_instant(run, *before, request.left);
         if (request.suppress0 && request.key0)
             // read at the left limit of a continued run, as the run before it reads its own set at its end
             run.suppress_start = stated_suppression(*request.suppress0, *start.a, run.z.data(), context.viq());
@@ -1883,8 +1883,10 @@ RunOutput end_run(Run& run, const RunRequest& request) {
     if (run.rec) run.rec->on_end(run.t, run.z.data(), run.key);
 
     RunOutput out;
-    if (!run.suppress.empty())
+    if (!run.suppress.empty()) {
         out.suppress = stated_suppression(run.suppress, *run.configuration(run.key), run.z.data(), context.viq());
+        out.fired.assign(run.suppress.begin(), run.suppress.end());
+    }
     out.x.assign(run.z.begin(), run.z.begin() + n);
     out.z = std::move(run.z);
     out.key = std::move(run.key);
