@@ -129,8 +129,11 @@ def test_touch_at_the_corner():
         for backend in ('python', 'cpp'):
             sim = P.Simulator(ckt, PERIOD, {}, backend=backend)
             r = sim.transient(T1, nsamp=2)
-            assert r.events and not any(e['changes'] for e in r.events), (name, backend, r.events)
+            # the touch and the corner are one instant, the first of a run that goes on
+            assert not r.events and r.end_state.crossing, (name, backend, r.events, r.end_state)
             assert tuple(r.final_key) == conducting, (name, backend, r.final_key)
+            rest = sim.transient(PERIOD, start=r.end_state, nsamp=2)
+            assert not any(e['changes'] for e in rest.events) and tuple(rest.final_key) == conducting, (name, backend, rest.events)
             on = sim.transient(PERIOD, nsamp=2)
             assert not any(e['changes'] for e in on.events) and tuple(on.final_key) == conducting, (name, backend, on.events)
             if name == 'pair state':

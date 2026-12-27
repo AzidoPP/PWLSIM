@@ -31,9 +31,11 @@ def test_next_stop():
     assert s.next_stop(0.0) == 1.5 and s.next_stop(1.6) == 1.6, 'an action that is late is due at once'
     for event, stop in ((1.0, 1.0), (1.95, 2.0), (2.05, 2.0), (3.0, 2.0)):
         assert Schedule(edges, 0.1, 9.0, 8.99, Cursor(event)).next_stop(0.0) == stop, event
-    # an event within the width of the end of the run ends the interval; one at the end belongs to the next run
+    # an event before the end of the run ends the interval, also one so near the end that it belongs to the next run, which
+    # starts there; one behind the end does not
     assert Schedule((), 0.1, 9.0, 8.99, Cursor(8.95)).next_stop(6.0) == 8.95
-    assert Schedule((), 0.1, 9.0, 8.99, Cursor(8.995)).next_stop(6.0) == 9.0
+    assert Schedule((), 0.1, 9.0, 8.99, Cursor(8.995)).next_stop(6.0) == 8.995
+    assert Schedule((), 0.1, 9.0, 8.99, Cursor(9.005)).next_stop(6.0) == 9.0
 
 
 def test_due():
