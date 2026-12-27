@@ -60,6 +60,11 @@ struct GateTiming {
         for (const auto& [gate, value] : edges_at(t)) gv[gate] = 1 - value;
         return gv;
     }
+    // ... and with them done
+    std::vector<int32_t> gates_after(double t, std::vector<int32_t> gv) const {
+        for (const auto& [gate, value] : edges_at(t)) gv[gate] = value;
+        return gv;
+    }
     void append_clock_edges_at(double tm, double eps, std::vector<std::pair<int32_t, int32_t>>& out) const;
 };
 

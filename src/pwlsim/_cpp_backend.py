@@ -1693,7 +1693,7 @@ class CppEngine:
 
     def _build_popts(self, sim, *, tol=1e-9, max_iter=300, n_init=3, nsamp=1000, record=True,
                      jacobian='exact', max_transient=3000, nper=1, symmetry=False,
-                     origin='auto', x0=None, key0=None, gv0=None, pending0=None, suppress0=None,
+                     origin='auto', x0=None, key0=None, gv0=None, pending0=None, suppress0=None, left=False,
                      t_max=None, orbit='stable', route='newton'):
         sym_mode = 0
         if symmetry:
@@ -1706,7 +1706,7 @@ class CppEngine:
         else:
             org_mode, org_s = 1, float(origin)
 
-        start, keep = self._pack_start(sim, None if x0 is None else sim._x_from(x0), key0, gv0, pending0, suppress0)
+        start, keep = self._pack_start(sim, None if x0 is None else sim._x_from(x0), key0, gv0, pending0, suppress0, left)
         popts = PwlPeriodicOptions(
             tol=float(tol),
             max_iter=int(max_iter),
@@ -1751,7 +1751,7 @@ class CppEngine:
     def steady_state(self, sim, x0=None, key0=None, tol=1e-9, max_iter=300, n_init=3,
                      nsamp=1000, record=True, verbose=False, jacobian='exact',
                      max_transient=3000, gv0=None, pending0=None, symmetry=False,
-                     origin='auto', suppress0=None, nper=1, orbit='stable', route='newton'):
+                     origin='auto', suppress0=None, nper=1, orbit='stable', route='newton', left=False):
         # Match Python validation of symmetry state/version before entering C++
         sym_ov = None
         if symmetry:
@@ -1765,7 +1765,7 @@ class CppEngine:
             sim, tol=tol, max_iter=max_iter, n_init=n_init, nsamp=nsamp, record=record,
             jacobian=jacobian, max_transient=max_transient, nper=nper, symmetry=symmetry,
             origin=origin, x0=x0, key0=key0, gv0=gv0, pending0=pending0, suppress0=suppress0,
-            orbit=orbit, route=route,
+            orbit=orbit, route=route, left=left,
         )
         res_h = c_voidp()
         x0_out = np.empty(n, dtype=np.float64)

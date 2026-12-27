@@ -120,7 +120,7 @@ Python path taken.
   that is cut add up to those of the uncut run (exceptions: `STATUS.md`, "Runs cut at an instant").  The registers of the
   start state are those before the writes at the start: `res.x1` of an orbit or of the run before, not `res.x0`, which
   holds them after the writes.  An orbit is made of such runs: a current limit that the turn-on at t = 0 exceeds fires in
-  every period, and the switch positions before the edges at the origin are part of its discrete state.  A change within
+  every period, and the gates before the edges at the origin are part of its discrete state.  A change within
   1e-12 T of the end of a run belongs to the next one.  With `gv0` alone the configuration before the start is resolved at the
   start state with the gates before the edges; only a gate that a trigger had moved before its scheduled edge needs `key0`.  A
   fresh start (neither: the first run of a transient, `period_map(x)`), and one whose state has no network before the edges

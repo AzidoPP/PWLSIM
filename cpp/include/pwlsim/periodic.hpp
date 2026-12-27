@@ -61,6 +61,7 @@ struct PeriodicOptions {
     ConfigKey key0;
     bool has_gv0 = false;
     std::vector<int32_t> gv0;
+    bool left = false;          // gv0 holds the gates before the scheduled changes at the origin
     std::vector<PendingAction> pending0;
     std::vector<EventId> suppress0;
 };

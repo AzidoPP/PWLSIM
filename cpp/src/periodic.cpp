@@ -1398,9 +1398,6 @@ struct DrivenCtx {
     advance(const RunOutput& oo) const {
         const double t_end = s + Tm;
         std::vector<int32_t> gvn = oo.gv;
-        for (const auto& [gi, val] : timing.edges_at(t_end)) {
-            if (gi >= 0 && gi < static_cast<int32_t>(gvn.size())) gvn[gi] = val;
-        }
         std::vector<PendingAction> pe = oo.pending;
         for (auto& pa : pe) pa.t -= t_end;
         ConfigKey kk = oo.key;
@@ -1420,12 +1417,23 @@ struct DrivenCtx {
                 canon_suppressed(oo.suppress)};
     }
 
-    // the switch positions of the configuration kk before the changes at the shooting origin: the part of the discrete state
-    // there that the gate vector after them does not hold and that the triggers judged across them depend on (empty without
-    // triggers; python: periodic.solve_driven_orbit left_levels)
-    std::vector<int32_t> left_levels(const ConfigKey& kk) const {
-        if (triggers.empty()) return {};
-        return {kk.vals.begin(), kk.vals.begin() + net.nsw};
+    // the gates a run from the origin is given: those before the changes there; without a configuration kk (the first run of a
+    // solve) those after them, from which the run resolves it (python: periodic.origin_start)
+    std::vector<int32_t> origin_gates(const ConfigKey* kk, const std::vector<int32_t>& gg) const {
+        return kk ? gg : timing.gates_after(s, gg);
+    }
+
+    // the gates before the changes at the origin that a solve starts with (python: periodic.solve_driven_orbit seed_gates,
+    // gates_before)
+    std::vector<int32_t> seed_gates() const {
+        std::vector<int32_t> gates = popts.has_gv0 ? popts.gv0 : timing.gates_at(s);
+        if (popts.left) return gates;
+        for (const auto& [gate, value] : timing.edges_at(s)) {
+            gates[gate] = 1 - value;
+            for (int32_t j = net.nsw - 1; popts.has_key0 && j >= 0; --j)       // of several switches the first one counts
+                if (net.sw_gate[j] == gate) gates[gate] = popts.key0[j];
+        }
+        return gates;
     }
 
     void run_map(const std::vector<double>& XX, const ConfigKey* kk_or_null,
@@ -1446,8 +1454,9 @@ struct DrivenCtx {
             p0.push_back(std::move(pa));
         }
         auto sp_sorted = canon_suppressed(sp);
+        const auto gates = origin_gates(kk_or_null, gg);
         oo = run_core(run, {.x0 = XX.data(), .t0 = s, .t1 = s + Tm, .key0 = kk_or_null, .jac = jac_,
-                            .gv0 = gg.empty() ? nullptr : gg.data(), .pending0 = &p0, .suppress0 = &sp_sorted,
+                            .gv0 = gates.empty() ? nullptr : gates.data(), .left = kk_or_null != nullptr, .pending0 = &p0, .suppress0 = &sp_sorted,
                             .border_log = border_log});
         std::tie(kn, gn, pe, psn, spn) = advance(oo);
 
@@ -1473,8 +1482,7 @@ struct DrivenCtx {
         for (size_t k = 0; k < pe.size(); ++k) Xe[n + k] = pe[k].t;
         register_residual(Fx, oo.register_rounding, n);
 
-        if (psn == pss && spn == canon_suppressed(oo.suppress_start) && gn == gg &&
-            (!kk_or_null || left_levels(kn) == left_levels(*kk_or_null))) {
+        if (psn == pss && spn == canon_suppressed(oo.suppress_start) && gn == gg) {
             has_Ft = true;
             Ft.resize(pe.size());
             for (size_t k = 0; k < pe.size(); ++k) Ft[k] = pe[k].t - XX[n + k];
@@ -1515,8 +1523,9 @@ struct DrivenCtx {
         }
         double span = Tm;
         auto sp_sorted = canon_suppressed(sp);
+        const auto gates = origin_gates(has_k ? &kk : nullptr, gg);
         auto oo = run_core(run, {.x0 = XX.data(), .t0 = s0, .t1 = s0 + 2.0 * span, .key0 = has_k ? &kk : nullptr,
-                                 .gv0 = gg.empty() ? nullptr : gg.data(), .pending0 = &p0, .suppress0 = &sp_sorted});
+                                 .gv0 = gates.empty() ? nullptr : gates.data(), .left = has_k, .pending0 = &p0, .suppress0 = &sp_sorted});
         std::vector<std::pair<double, double>> busy;
         for (const auto& [tf, tdue] : oo.delayed) {
             if (tdue - tf >= span) return false;
@@ -1583,11 +1592,8 @@ struct DrivenCtx {
 
         double s_new = s0 + rel;
         auto o2 = run_core(run, {.x0 = XX.data(), .t0 = s0, .t1 = s_new, .key0 = has_k ? &kk : nullptr,
-                                 .gv0 = gg.empty() ? nullptr : gg.data(), .pending0 = &p0, .suppress0 = &sp_sorted});
-        std::vector<int32_t> gvn = o2.gv;
-        for (const auto& [gi, val] : timing.edges_at(s_new)) {
-            if (gi >= 0 && gi < static_cast<int32_t>(gvn.size())) gvn[gi] = val;
-        }
+                                 .gv0 = gates.empty() ? nullptr : gates.data(), .left = has_k, .pending0 = &p0,
+                                 .suppress0 = &sp_sorted});
         std::vector<std::pair<int32_t, int32_t>> new_pss;
         XX = o2.x;
         for (const auto& pa : o2.pending) {
@@ -1598,7 +1604,7 @@ struct DrivenCtx {
         ++shifts;
         kk = std::move(o2.key);
         has_k = true;
-        gg = std::move(gvn);
+        gg = std::move(o2.gv);
         pss = std::move(new_pss);
         sp = canon_suppressed(std::move(o2.suppress));
         return true;
@@ -1631,9 +1637,10 @@ struct DrivenCtx {
                     oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn, log.get());
             sp = canon_suppressed(oo.suppress_start);
             if (!has_k && !triggers.empty() && !timing.edges_at(s).empty()) {
-                // a start without the configuration before the edges at the origin: the end of the run gives it, the state
-                // being kept (python: evaluate_driven_return)
+                // a start without the configuration before the edges at the origin: the end of the run gives it with the levels
+                // of their gates, the state being kept (python: evaluate_driven_return)
                 kk = std::move(kn);
+                for (const auto& [gate, _] : timing.edges_at(s)) gg[gate] = gn[gate];
                 has_k = true;
                 continue;
             }
@@ -1895,7 +1902,7 @@ struct DrivenCtx {
                 for (const auto& p : popts.pending0) { XX.push_back(p.t); pss.emplace_back(p.gate, p.value); }
                 has_k = popts.has_key0;
                 if (has_k) kk = popts.key0;
-                gg = popts.has_gv0 ? popts.gv0 : ((s != 0.0) ? timing.gates_at(s) : timing.initial);
+                gg = seed_gates();
                 sp = canon_suppressed(popts.suppress0);
                 sc_ = shooting_scales_sym();
             } else {
@@ -3319,7 +3326,7 @@ PeriodicOutput solve_driven_orbit(
     }
 
     // Seed orbit
-    std::vector<int32_t> gv = popts.has_gv0 ? popts.gv0 : timing.gates_at(ctx.s);
+    std::vector<int32_t> gv = ctx.seed_gates();
     std::vector<PendingAction> pend = popts.pending0;
     std::stable_sort(pend.begin(), pend.end(), [](const PendingAction& a, const PendingAction& b) { return a.t < b.t; });
     std::vector<std::pair<int32_t, int32_t>> pss;
@@ -3829,7 +3836,7 @@ PeriodicOutput solve_driven_orbit(
     for (size_t k = 0; k < o.pss.size(); ++k) {
         info.pending.push_back({X[n + k], o.pss[k].first, o.pss[k].second, false, {}});
     }
-    info.gv0 = o.gv0;
+    info.gv0 = timing.gates_after(ctx.s, o.gv0);
     info.symmetry = (sym && sym->active);
     info.nper = popts.nper;
     if (has_eN && eN > std::max(1e3 * popts.tol, 1e-6)) {
@@ -3905,6 +3912,7 @@ PeriodicOutput solve_driven_orbit(
         fb_opts.key0 = o.key_next;
         fb_opts.has_gv0 = true;
         fb_opts.gv0 = o.gv0;
+        fb_opts.left = true;
         fb_opts.origin_mode = (ctx.s == 0.0) ? 0 : (ctx.auto_origin ? 2 : 1);
         fb_opts.origin_s = ctx.s;
         fb_out = solve_driven_orbit(run, nullptr, fb_opts);
@@ -3920,7 +3928,7 @@ PeriodicOutput solve_driven_orbit(
 
     if (sym && sym->active && (!popts.record || ctx.s != 0.0)) {
         auto of_ = run_core(run, {.x0 = x_org.data(), .t0 = ctx.s, .t1 = ctx.s + T, .key0 = &o.key_next,
-                                  .gv0 = o.gv0.empty() ? nullptr : o.gv0.data()});
+                                  .gv0 = o.gv0.empty() ? nullptr : o.gv0.data(), .left = true});
         bool fb = false;
         PeriodicOutput fb_out;
         if (sym_reject(sym_verdict(of_.dx), fb, fb_out)) return fb_out;
@@ -3930,7 +3938,7 @@ PeriodicOutput solve_driven_orbit(
     info.has_origin_state = true;
     info.origin_state.x0 = x_org;
     info.origin_state.key0 = o.key_next;
-    info.origin_state.gv0 = o.gv0;
+    info.origin_state.gv0 = info.gv0;
     info.origin_state.pending0 = info.pending;
     for (const auto& f : o.sp0) info.origin_state.suppress_trig_indices.push_back(f.el);
 
@@ -3945,18 +3953,16 @@ PeriodicOutput solve_driven_orbit(
         for (auto& pa : p0_abs) pa.t += s0;
         auto spr_s = canon_suppressed(spr);
         auto o2 = run_core(run, {.x0 = x.data(), .t0 = s0, .t1 = Tp, .key0 = &kr,
-                                 .gv0 = gr.empty() ? nullptr : gr.data(), .pending0 = &p0_abs, .suppress0 = &spr_s});
+                                 .gv0 = gr.empty() ? nullptr : gr.data(), .left = true, .pending0 = &p0_abs,
+                                 .suppress0 = &spr_s});
         x = std::move(o2.x);
         kr = std::move(o2.key);
         gr = std::move(o2.gv);
-        for (const auto& [gi, val] : timing.edges_at(Tp)) {
-            if (gi >= 0 && gi < static_cast<int32_t>(gr.size())) gr[gi] = val;
-        }
         p0 = std::move(o2.pending);
         for (auto& pa : p0) pa.t -= Tp;
         spr = std::move(o2.suppress);
         info.pending = p0;
-        info.gv0 = gr;
+        info.gv0 = timing.gates_after(Tp, gr);
         info.cpu_transfer_s = now_s() - t1;
     }
     for (const auto& f : canon_suppressed(spr)) info.suppress_trig_indices.push_back(f.el);
@@ -3974,7 +3980,8 @@ PeriodicOutput solve_driven_orbit(
     auto spr_s = canon_suppressed(spr);
     timers::Scoped tm_rec(timers::SS_RECORD_RUN);
     auto ofin = run_core(run, {.x0 = x.data(), .t0 = 0.0, .t1 = Tp, .key0 = &kr, .rec = &rec,
-                               .gv0 = gr.empty() ? nullptr : gr.data(), .pending0 = &p0, .suppress0 = &spr_s});
+                               .gv0 = gr.empty() ? nullptr : gr.data(), .left = true, .pending0 = &p0,
+                               .suppress0 = &spr_s});
     rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
 
     info.cpu_record_s = now_s() - t1;
@@ -4000,7 +4007,7 @@ PeriodicOutput solve_driven_orbit(
 
     res_out.result = std::move(sim_res);
     info.end_state = ofin.end_state();
-    info.start_state = {0.0, x, kr, ofin.gv, p0, ofin.fired};
+    info.start_state = {0.0, x, kr, gr, p0, ofin.fired};
     res_out.x0 = std::move(x);
     res_out.key = std::move(kr);
     return res_out;

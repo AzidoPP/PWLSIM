@@ -50,6 +50,14 @@ class RunState:
     def __delattr__(self, name):
         raise AttributeError('a RunState does not change')
 
+    def __eq__(self, other):
+        if not isinstance(other, RunState):
+            return NotImplemented
+        return all(np.array_equal(getattr(self, field), getattr(other, field)) for field in self.__slots__)
+
+    def __hash__(self):
+        return hash((self.t, self.key, self.x.tobytes(), self.gates.tobytes(), self.pending))
+
     def __reduce__(self):
         return RunState, (self.names, self.t, self.x, self.key, self.gates, self.pending, self.fired)
 

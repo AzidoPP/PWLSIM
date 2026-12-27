@@ -71,6 +71,24 @@ class HalfWaveShooting:
         self.edges_at = edges_at
 
 
+def gates_after(edges, gates):
+    """the gates after the scheduled changes edges [(gate, value)]"""
+    out = np.array(gates, dtype=np.int8)
+    for gate, value in edges:
+        out[gate] = value
+    return out
+
+
+def gates_before(edges, gates, key, switch_gates):
+    """the gates before the scheduled changes edges that led to `gates`: a gate stood where its switch stands in the
+    configuration key before them (None: not known), else at the other level"""
+    out = np.array(gates, dtype=np.int8)
+    stood = {} if key is None else {gate: key[j] for j, gate in reversed(list(enumerate(switch_gates)))}
+    for gate, value in edges:
+        out[gate] = stood.get(gate, 1 - value)
+    return out
+
+
 def period_map(propagate, period, compiled, x0, t0, start, jac):
     """(x(T), the monodromy matrix dx(T)/dx(0), the raw run dict): Simulator.period_map; start: the arguments of
     integrate.run_core for the start beside x0 and t0"""
@@ -290,7 +308,7 @@ def autonomous_entry(solve,
 def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, shoot, discrete, outcomes,
         half_wave, make_result,
         x0=None, key0=None, tol=1e-09, max_iter=300, n_init=3, nsamp=1000, record=True, verbose=False, jacobian='exact', max_transient=3000, gv0=None, pending0=None, symmetry=False, origin='auto', suppress0=None, nper=1,
-        orbit='stable', route='newton'):
+        orbit='stable', route='newton', left=False):
     """periodic steady state x(T) = x(0) by shooting (definition of the orbit returned, convergence test and
     iteration: Simulator._steady_state_core).  Returns a Result (record=True) or (x0, key, info).
 
@@ -352,11 +370,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         org = dict(s=float(origin) % Tp_, auto=False, shifts=0)
 
     def advance(oo):
-        """discrete state at the start of the next map from the end of run oo"""
-        t_end = org['s'] + Tm
-        gvn = oo['gv'].copy()
-        for (gi, v) in half_wave.edges_at(t_end):
-            gvn[gi] = v
+        """discrete state at the start of the next map, before the changes there, from the end of run oo"""
+        t_end, gvn = org['s'] + Tm, oo['gv']
         pe = [(tp - t_end, gi, v, dt) for (tp, gi, v, dt) in oo['pending']]
         kk = oo['key']
         if sym is not None:
@@ -374,14 +389,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             Fx = St @ oo['dx'] + (St @ oo['x_start'] - oo['x_start'])
         return Fx
 
-    def left_levels(kk):
-        """the switch positions of the configuration kk before the changes at the shooting origin: the part of the discrete
-        state there that the gate vector after them does not hold and that the triggers judged across them depend on (()
-        without triggers)"""
-        return tuple(int(k_) for k_ in kk[:net.nsw]) if triggers else ()
-
     def run_map(XX, kk, gg, pss, jac_, sp, border_log=None):
-        return driven_period_residual(n, org, shoot, Tm, advance, resid, left_levels, XX, kk, gg, pss, jac_, sp, border_log)
+        return driven_period_residual(n, org, shoot, Tm, advance, resid, half_wave, XX, kk, gg, pss, jac_, sp, border_log)
 
     def plain(XX, kk, gg, pss, sp):
         oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, False, sp)
@@ -408,7 +417,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     def evaluate(XX, kk, gg, pss, sp):
         oo = evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym,
             nper, scales, classes, T, XX, kk, gg, pss, sp,
-            lambda: bool(triggers) and bool(half_wave.edges_at(org['s'])))
+            half_wave.edges_at(org['s']) if triggers else ())
         if 'border_log' in oo:
             if logged[0] is not None:
                 logged[0].pop('border_log', None)
@@ -474,8 +483,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     eng = dict(n=0, last=None)
 
     def subharmonic(oo):
-        return diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gv0, suppress0, org,
-            half_wave, scales, n, plain, pattern_resolution(tol, shoot.products), nper, oo)
+        return diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, seed_gates, suppress0, scales, n, plain, pattern_resolution(tol, shoot.products), nper, oo)
 
     def failed(err):
         """an engine error of a trial evaluation (a rejected step): counted and remembered for
@@ -483,8 +491,11 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         eng['n'] += 1
         eng['last'] = '%s: %s' % (type(err).__name__, str(err)[:240])
 
-    X, key, gv, pss, sp, pend = seed_driven_orbit(discrete, org, half_wave, net, shoot, plain, rephase,
-        n_init, (x0, key0, gv0, pending0, suppress0), settled)
+    seed_gates = discrete.gates(gv0) if gv0 is not None or org['s'] == 0.0 else half_wave.gates_at(org['s'])
+    if not left:
+        seed_gates = gates_before(half_wave.edges_at(org['s']), seed_gates, key0, net.sw_gate)
+    X, key, gv, pss, sp, pend = seed_driven_orbit(discrete, org, net, shoot, plain, rephase,
+        n_init, (x0, key0, seed_gates, pending0, suppress0), settled)
     products = shoot.products
 
     generator_states = np.array([k_ == 'G' for k_ in net.x_kind], bool)
@@ -651,7 +662,7 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
                 cpu_s=now() - t_start,
                 configs=outcomes.configuration_count(), events_per_period=o['n_ev'],
                 pending=discrete.pending_names(taus, o['pss']),
-                gv0=dict(zip(net.gate_names, [int(v) for v in o['gv0']])),
+                gv0=dict(zip(net.gate_names, gates_after(half_wave.edges_at(org['s']), o['gv0']).tolist())),
                 symmetry=sym is not None, nper=nper, orbit_search=search)
     held.clear()                                 # only the quantities held at the solution
     hold(o)
@@ -691,14 +702,13 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
             nsamp, record, verbose, jacobian, max_transient, dxf)
 
     if sym is not None and (not record or org['s'] != 0.0):
-        of_ = shoot.propagate(x_org, org['s'], org['s'] + T, o['key_next'], gv0=o['gv0'])
+        of_ = shoot.propagate(x_org, org['s'], org['s'] + T, o['key_next'], gv0=o['gv0'], left=True)
         fb = sym_reject(sym_verdict(of_['dx']))
         if fb is not None:
             return fb
     info['origin'] = org['s']
     info['origin_state'] = dict(
-        x0=np.array(x, float).copy(), key0=tuple(o['key_next']),
-        gv0=dict(zip(net.gate_names, [int(v) for v in o['gv0']])),
+        x0=np.array(x, float).copy(), key0=tuple(o['key_next']), gv0=dict(info['gv0']),
         pending0=discrete.pending_names(taus, o['pss']),
         suppress0=sorted(set(triggers[f[1]].name for f in o['sp0'])))
     kr, gr, spr = o['key_next'], o['gv0'], o['sp0']
@@ -707,16 +717,12 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
         # transfer the converged orbit from the shooting origin s to t = 0 (= T)
         s0 = org['s']
         o2 = shoot.propagate(x, s0, Tp_, kr, gv0=gr, pending0=[(s0 + t_, gi, v) for (t_, gi, v) in p0],
-                       suppress0=spr)
-        x = o2['x']
-        kr = o2['key']
-        gr = o2['gv'].copy()
-        for (gi, v) in half_wave.edges_at(Tp_):
-            gr[gi] = v
+                       suppress0=spr, left=True)
+        x, kr, gr = o2['x'], o2['key'], o2['gv']
         p0 = [(tp - Tp_, gi, v) for (tp, gi, v, dt) in o2['pending']]
         spr = o2['suppress']
         info['pending'] = [(float(t_), net.gate_names[gi], int(v)) for (t_, gi, v) in p0]
-        info['gv0'] = dict(zip(net.gate_names, [int(v) for v in gr]))
+        info['gv0'] = dict(zip(net.gate_names, gates_after(half_wave.edges_at(Tp_), gr).tolist()))
         info['cpu_transfer_s'] = now() - t1
     info['suppress'] = sorted(set(triggers[f[1]].name for f in spr))
     info['stiffness'] = o.get('stiffness', 0.0)
@@ -837,7 +843,8 @@ def choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, 
     s0 = org['s']
     p0 = [(s0 + XX[n + k_], gi, v) for k_, (gi, v) in enumerate(pss)]
     span = Tm
-    oo = shoot.propagate(XX[:n], s0, s0 + 2 * span, kk, gv0=gg, pending0=p0, suppress0=sp)
+    start = dict(origin_start(half_wave, s0, kk, gg), pending0=p0, suppress0=sp)
+    oo = shoot.propagate(XX[:n], s0, s0 + 2 * span, **start)
     busy = []
     for (tf, tdue) in oo['delayed']:
         if tdue - tf >= span:
@@ -883,15 +890,12 @@ def choose_shooting_origin(org, Tm, shoot, n, triggers, timing, half_wave, Tp_, 
     s_new = s0 + rel
     if rel == 0.0:
         return None
-    o2 = shoot.propagate(XX[:n], s0, s_new, kk, gv0=gg, pending0=p0, suppress0=sp)
-    gvn = o2['gv'].copy()
-    for (gi, v) in half_wave.edges_at(s_new):
-        gvn[gi] = v
+    o2 = shoot.propagate(XX[:n], s0, s_new, **start)
     pe = [(tp - s_new, gi, v) for (tp, gi, v, dt) in o2['pending']]
     org['s'] = s_new % Tp_
     org['shifts'] += 1
     Xn = np.concatenate([o2['x'], [p_[0] for p_ in pe]])
-    return Xn, o2['key'], gvn, tuple((gi, v) for (_, gi, v) in pe), o2['suppress']
+    return Xn, o2['key'], o2['gv'], tuple((gi, v) for (_, gi, v) in pe), o2['suppress']
 
 
 def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, discrete, sym, nper,
@@ -899,8 +903,8 @@ def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, di
     """one evaluation of the period map from XX (continued physically while the discrete structure changes); with
     exact sensitivities the evaluated run records its border log (oo['border_log']: the record the
     border test of this orbit reads, classify_orbit).  oo['key0'] is the configuration before the edges at the origin the
-    accepted run was given: every further run of this evaluation starts from it.  Without one (edges_at_origin: the
-    triggers have edges to be judged across) the end of the run gives it, the state being kept"""
+    accepted run was given: every further run of this evaluation starts from it.  Without one (edges_at_origin: those there
+    that triggers are judged across) the end of the run gives it with the levels of their gates, the state being kept"""
     seq, descs = [], []
     for _s in range(40):
         if _s == 8 and org['auto'] and org['shifts'] < 4:
@@ -914,8 +918,8 @@ def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, di
         blog = [] if use_exact else None
         oo, Xs, Fx, Ft, Xe, kn, gn, pe, psn, spn = run_map(XX, kk, gg, pss, use_exact, sp, blog)
         sp = oo['suppress_start']
-        if kk is None and edges_at_origin():
-            kk = kn
+        if kk is None and edges_at_origin:
+            kk, gg = kn, gates_after([(gate, gn[gate]) for gate, _ in edges_at_origin], gg)
             continue
         oo['key0'] = kk
         if Ft is not None:
@@ -956,8 +960,7 @@ def evaluate_driven_return(org, rephase, tracked, n, run_map, use_exact, cnt, di
     return oo
 
 
-def diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gv0, suppress0, org, half_wave,
-        scales, n, plain, tol, nper, oo):
+def diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gates, suppress0, scales, n, plain, tol, nper, oo):
     """period-p pattern (p = 2..8 maps) of the physical transient (only when the solve fails):
         48 plain maps continued from the state of evaluation oo, or from the default start x0 =
         element initial conditions when oo is None; returns (p in periods T, p-map residual, maps
@@ -969,10 +972,7 @@ def diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, gv0, sup
     try:
         if oo is None:
             XX = np.concatenate([net.x0_default.copy(), [p_[0] for p_ in pend]])
-            kk, gg, ps_, sp_ = key0, discrete.gates(gv0), tuple((g_, v_) for (_, g_, v_) in pend), \
-                discrete.suppressed(suppress0)
-            if org['s'] != 0.0 and gv0 is None:
-                gg = half_wave.gates_at(org['s'])
+            kk, gg, ps_, sp_ = key0, gates, tuple((g_, v_) for (_, g_, v_) in pend), discrete.suppressed(suppress0)
             sc_ = scales()
         else:
             XX, kk, gg = oo['X_end'], oo['key_next'], oo['gv_next']
@@ -1982,16 +1982,22 @@ def driven_ptc_trial(cnt, shoot, jac, evaluate, failed, X, o, delta, ptc_best, p
     return X, o, delta, ptc_best, ptc_stall, mode, to_picard
 
 
-def driven_period_residual(n, org, shoot, Tm, advance, resid, left_levels, XX, kk, gg, pss, jac_, sp, border_log=None):
+def origin_start(half_wave, s, kk, gg):
+    """the configuration and the gates a run from the shooting origin s is given: those before the changes there; without a
+    configuration (the first run of a solve) the gates after them, from which the run resolves it"""
+    return dict(key0=kk, gv0=gg if kk is not None else gates_after(half_wave.edges_at(s), gg), left=kk is not None)
+
+
+def driven_period_residual(n, org, shoot, Tm, advance, resid, half_wave, XX, kk, gg, pss, jac_, sp, border_log=None):
     xx = XX[:n]
     s0 = org['s']
     p0 = [(s0 + XX[n + k_], gi, v) for k_, (gi, v) in enumerate(pss)]
-    oo = shoot.propagate(xx, s0, s0 + Tm, kk, jac=jac_, gv0=gg, pending0=p0, suppress0=sp, border_log=border_log)
+    oo = shoot.propagate(xx, s0, s0 + Tm, jac=jac_, pending0=p0, suppress0=sp, border_log=border_log,
+                         **origin_start(half_wave, s0, kk, gg))
     kn, gn, pe, psn, spn = advance(oo)
     Fx = resid(oo, XX)
     Xs = np.concatenate([oo['x_start'], XX[n:]])
-    if (psn == tuple(pss) and spn == oo['suppress_start'] and np.array_equal(gn, gg)
-            and (kk is None or left_levels(kn) == left_levels(kk))):
+    if psn == tuple(pss) and spn == oo['suppress_start'] and np.array_equal(gn, gg):
         Ft = np.array([p_[0] for p_ in pe], float) - XX[n:]
     else:
         Ft = None
@@ -2066,7 +2072,7 @@ def recover_broken_symmetry(info, tol, symmetry, org, half_wave, x_org, o, max_i
     out = half_wave.retry(
         x0=x_org + dxf, key0=o['key_next'], tol=tol, max_iter=max_iter, n_init=n_init,
         nsamp=nsamp, record=record, verbose=verbose, jacobian=jacobian,
-        max_transient=max_transient, gv0=o['gv0'], symmetry=False, origin=org_,
+        max_transient=max_transient, gv0=o['gv0'], left=True, symmetry=False, origin=org_,
         orbit=info['orbit_search']['orbit'])
     inf_ = out.info if record else out[2]
     inf_['symmetry_fallback'] = dict(symmetry_error=es, symmetry_residual=rs_,
@@ -2343,14 +2349,11 @@ class SettledPattern:
         return (XX, kk, gg, pss, sp), k
 
 
-def seed_driven_orbit(discrete, org, half_wave, net, shoot, plain, rephase, n_init, start, settled=None):
-    x0, key0, gv0, pending0, suppress0 = start
-    gv = discrete.gates(gv0)
+def seed_driven_orbit(discrete, org, net, shoot, plain, rephase, n_init, start, settled=None):
+    x0, key0, gv, pending0, suppress0 = start
     pend = discrete.pending(pending0)
     pss = tuple((g_, v_) for (_, g_, v_) in pend)
     sp = discrete.suppressed(suppress0)
-    if org['s'] != 0.0 and gv0 is None:
-        gv = half_wave.gates_at(org['s'])
     if x0 is None:
         X = np.concatenate([net.x0_default.copy(), [p_[0] for p_ in pend]])
         key = key0
@@ -2852,7 +2855,7 @@ def record_driven_solution(record, info, outcomes, shoot, discrete, o, n, make_r
         outcomes.warn('steady state', info['stiffness'])
         return x, kr, info
     rec = Recorder(outcomes.sample_times(0.0, Tp_, nsamp))
-    ofin = shoot.propagate(x, 0.0, Tp_, kr, rec=rec, gv0=gr, pending0=p0, suppress0=spr)
+    ofin = shoot.propagate(x, 0.0, Tp_, kr, rec=rec, gv0=gr, pending0=p0, suppress0=spr, left=True)
     info['cpu_record_s'] = now() - t1
     info['cpu_total_s'] = now() - t_start
     info['period_residual'] = float(np.max(np.abs(ofin['dx']) / o['sc'][:n])) if n else 0.0
@@ -2866,7 +2869,7 @@ def record_driven_solution(record, info, outcomes, shoot, discrete, o, n, make_r
     res.final_key = ofin['key']
     res.key_start = kr
     res.end_state = end = ofin['end_state']
-    res.start_state = RunState(end.names, 0.0, x[:len(end.x)], kr, end.gates, discrete.pending_names([p_[0] for p_ in p0],
+    res.start_state = RunState(end.names, 0.0, x[:len(end.x)], kr, gr, discrete.pending_names([p_[0] for p_ in p0],
                                                                                        [p_[1:] for p_ in p0]), end.fired)
     au = res.audit()
     info['complementarity'] = au

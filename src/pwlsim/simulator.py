@@ -901,10 +901,8 @@ class Simulator:
         phase, period = state.t, self.timing.period
         if abs(phase - period * round(phase / period)) <= 1e-12 * max(period, abs(phase)):
             phase = period * round(phase / period)
-        gates = state.gates.copy()
-        for gate, value in self._edges_at(state.t):
-            gates[gate] = value
-        return dict(key0=state.key, gv0=gates, pending0=state.pending, suppress0=state.fired, origin=('auto', phase))
+        return dict(key0=state.key, gv0=state.gates, left=True, pending0=state.pending, suppress0=state.fired,
+                    origin=('auto', phase))
 
     def _steady_state_attractor(self, args, homotopy, kw):
         """The orbit the plain call returns is the circuit's periodic attractor: when the time evolution from the
@@ -952,7 +950,7 @@ class Simulator:
             target = spec.pop('target', get())
             if target is None:
                 raise InputError('homotopy with a setter needs dict(param=setter, target=..., start=...)')
-            for k_ in ('gv0', 'pending0', 'suppress0'):
+            for k_ in ('gv0', 'left', 'pending0', 'suppress0'):
                 ka.pop(k_, None)
             x0_ = ka.pop('x0', None)
             key0_ = ka.pop('key0', None)
@@ -980,7 +978,7 @@ class Simulator:
     def _steady_state_core(self, x0=None, key0=None, tol=1e-9, max_iter=300, n_init=3, nsamp=1000,
                            record=True, verbose=False, jacobian='exact', max_transient=3000,
                            gv0=None, pending0=None, symmetry=False, origin='auto',
-                           suppress0=None, nper=1, orbit='stable', route=None):
+                           suppress0=None, nper=1, orbit='stable', route=None, left=False):
         """periodic steady state x(T) = x(0) by shooting.
 
         What is returned.  A circuit can have several periodic orbits (a hardening resonance at one drive frequency,
@@ -1049,7 +1047,8 @@ class Simulator:
         and the delayed trigger actions still pending at t = T.  The times of the pending actions
         are unknowns of the shooting problem next to the states (augmented Newton system with
         the exact time sensitivities); gv0 / pending0 = [(t, gate, value), ...] give their
-        initial values (default: schedule at 0+, none).
+        initial values (default: schedule at 0+, none); left: gv0 holds the gates before the scheduled edges at the
+        origin, as a RunState does.
         symmetry=True: shooting over T/2 with x(T/2) = S x(0) (declared by set_symmetry());
         the recorded Result still covers the full period, info['symmetry_residual'] is
         max |x(T) - x(0)| / scale of that full period and info['symmetry_error'] the distance of
@@ -1097,7 +1096,7 @@ class Simulator:
                     self, x0=x0, key0=key0, tol=tol, max_iter=max_iter, n_init=n_init,
                     nsamp=nsamp, record=record, verbose=verbose, jacobian=jacobian,
                     max_transient=max_transient, gv0=gv0, pending0=pending0, symmetry=symmetry,
-                    origin=origin, suppress0=suppress0, nper=nper, orbit=orbit, route=route,
+                    origin=origin, suppress0=suppress0, nper=nper, orbit=orbit, route=route, left=left,
                 )
             else:
                 shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
@@ -1110,7 +1109,7 @@ class Simulator:
                 out = solve_driven_orbit(self.net, self.timing, self.trigger_registry.items, self.options,
                     self.scales, self.instrument, shoot, discrete, outcomes, half_wave, partial(Result, self),
                     x0, key0, tol, max_iter, n_init, nsamp, record, verbose, jacobian, max_transient, gv0,
-                    pending0, symmetry, origin, suppress0, nper, orbit, route)
+                    pending0, symmetry, origin, suppress0, nper, orbit, route, left)
         info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
         if isinstance(info, dict):
             info['bisect_rtol'] = rho

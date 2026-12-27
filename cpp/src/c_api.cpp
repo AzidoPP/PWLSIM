@@ -815,10 +815,7 @@ void run_engine(PwlEngineHandle& eng, const PwlRunStart* given, double t0, doubl
     copy_out(run.key.vals, out->key);
     copy_out(run.key_start.vals, out->key_start);
     copy_out(run.gv, out->gv_end);
-    auto gv_next = run.gv;
-    if (section < 0)
-        for (const auto& [gate, value] : eng.timing.edges_at(run.t)) gv_next[gate] = value;
-    copy_out(gv_next, out->gv_next);
+    copy_out(section < 0 ? eng.timing.gates_after(run.t, run.gv) : run.gv, out->gv_next);
     if (jac) copy_out(run.Jz.data, out->Jz);
     out->t_end = run.t;
     out->n_ev = run.n_ev;
@@ -2173,6 +2170,7 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const PwlEngineHandle& eng, const P
     o.key0 = std::move(start.key0);
     o.has_gv0 = start.gv0 != nullptr;
     if (o.has_gv0) o.gv0.assign(start.gv0, start.gv0 + eng.net->gate_names.size());
+    o.left = start.left;
     o.pending0 = std::move(start.pending0);
     o.suppress0 = std::move(start.fired);
     return o;
