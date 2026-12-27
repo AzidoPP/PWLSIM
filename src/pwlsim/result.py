@@ -627,12 +627,15 @@ class Result(object):
         """exact complex Fourier coefficients c_k = (1/T) int y e^{-j k w t} dt, k = 0..nmax
         (w = 2 pi / T, T = span by default).  Per piece and harmonic two exact representations:
           resolvent  X = int_0^tau e^{(M - jkw) s} ds z_a = (M - jkw)^{-1} (e^{-jkw tau} z_b - z_a),
-                     error bound e_R = |w| (|R| + g (|M - jkw| |X| + |rhs| + |z_a| + |z_b|)) with the
-                     adjoint solution w = (M - jkw)^-T r of the output row r, the residual R and
-                     g = (N + 2) eps (large near an undamped mode at k w, and in stiff circuits);
+                     error bound e_R = |w| (|R| + g (|M - jkw| |X| + |rhs| + |z_a| + |z_b|)) + g |r| |X|
+                     with the adjoint solution w = (M - jkw)^-T r of the output row r, the residual R
+                     and g = (N + 2) eps (large near an undamped mode at k w, and in stiff circuits);
           E-form     the complex E-form of the augmented matrix [[M - jkw, z_a], [0, 0]] (expm_e),
                      error bound e_E = 0.1 eps |M|_1 tau S_piece (rounding of the doubling chain,
                      measured against 60-digit references; S_piece = tau |r| (|z_a| + |z_b|) / 2).
+        A configuration on tables from the exact stamps takes M and r from them, S_piece from the output itself
+        (tau (|y_a| + |y_b|) / 2 + |int y|), and the doubling chain in pair arithmetic (precise.pair_transform): e_E
+        is PAIR_UNIT |M - jkw| tau on the terms |r| |z| and the rounding of the result.
         The resolvent is used unless e_R > _FOURIER_RTOL S (S = sum of S_piece over the span: the
         coefficient scale) and e_E < e_R.
         method: 'auto' (default), 'resolvent' (no check, no fallback), 'eform' (every piece by the

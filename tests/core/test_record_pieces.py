@@ -164,6 +164,43 @@ def test_sampled_peak_of_a_cancelling_output():
     print('[PASS] sampled peak of a current through 1 nohm, both backends')
 
 
+def test_coefficients_of_a_stiff_tank():
+    """an undamped tank at the third harmonic whose capacitor is two halves joined by r: a mode at 1 / (r C / 2) up to 1e18 / s
+    beside one on the axis, and a current through r that is 1e-12 of the terms v / r it is the difference of.  The
+    coefficients against (M - j w)^-1 (e^{(M - j w) T} - 1) z0 in 60 digits: within the bounds the query reports and one
+    rounding of the largest; the resolvent alone meets the mode on the axis"""
+    import mpmath as mp
+    T, C, V = 1e-5, 1e-6, 7.0
+    L = 1 / ((6 * math.pi / T) ** 2 * 2 * C)
+    for r in (1e-12, 1e-9, 1e-6):
+        c = P.Circuit()
+        c.C('Ca', 'a', '0', C, v0=V)
+        c.R('R', 'a', 'b', r)
+        c.C('Cb', 'b', '0', C, v0=V)
+        c.L('L', 'a', '0', L)
+        with mp.workdps(60):
+            g, inv = 1 / mp.mpf(r), 1 / mp.mpf(C)
+            M, z0 = mp.matrix([[-g * inv, g * inv, -inv], [g * inv, -g * inv, 0], [1 / mp.mpf(L), 0, 0]]), mp.matrix([V, V, 0])
+            rows = {'Ca.v': mp.matrix([[1, 0, 0]]), 'R.i': mp.matrix([[g, -g, 0]]), 'L.i': mp.matrix([[0, 0, 1]])}
+            wants = {name: [] for name in rows}
+            for k in range(1, 7):
+                S = M - 1j * mp.mpf(k * (2 * math.pi / T)) * mp.eye(3)
+                integral = mp.lu_solve(S, (mp.expm(S * mp.mpf(T)) - mp.eye(3)) * z0) / mp.mpf(T)
+                for name, row in rows.items():
+                    wants[name].append(complex((row * integral)[0]))
+        for backend in ('python', 'cpp'):
+            result = P.Simulator(c, T, {}, backend=backend, precision='full').transient(T, nsamp=5)
+            assert all(isinstance(p, PrecisePiece) for p in result.pieces), backend
+            for name, want in wants.items():
+                for method in ('auto', 'eform'):
+                    got, info = result.fourier(name, 6, method=method, info=True)
+                    error, largest = np.abs(got[1:] - want), np.abs(want).max()
+                    assert info['error_bound'] * info['scale'] <= 1e-5 * largest, (backend, r, name, method, info)
+                    assert error.max() <= info['error_bound'] * info['scale'] + 4 * np.finfo(float).eps * largest, (
+                        backend, r, name, method, error / largest, info)
+    print('[PASS] coefficients of an undamped tank with a mode of 1e18 / s, both backends')
+
+
 def test_extrema_behind_a_fast_transient():
     """outputs that turn a few fs after an edge and then drift slowly: the slope of the drift is 1e-12 of the terms it is the
     difference of, below the error of the binary64 generator.  The extrema against the outputs at 400 geometrically spaced
@@ -216,5 +253,6 @@ if __name__ == '__main__':
     test_closed_forms()
     test_audit_of_a_copy()
     test_sampled_peak_of_a_cancelling_output()
+    test_coefficients_of_a_stiff_tank()
     test_extrema_behind_a_fast_transient()
     test_peak_of_an_output_that_is_zero()

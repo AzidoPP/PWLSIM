@@ -142,45 +142,38 @@ CASES = [
 def eform_count_range(res, expr, nmax):
     """(certain, possible): the number of (piece, harmonic) evaluations that take the E-form on every platform, and
     on some platform.  Result.fourier takes the E-form where the resolvent's computed bound
-        e_R = |w| (|R| + g A),  A = |M - jkw| |X| + |rhs| + |z_a| + |z_b|,  g = (N + 2) eps
+        e_R = |w| (|R| + g A) + g |r| |X|,  A = |M - jkw| |X| + |rhs| + |z_a| + |z_b|,  g = (N + 2) eps
     exceeds the threshold max(_FOURIER_RTOL S, e_E) (or X, w are not finite).  The threshold is platform independent
-    (sums of absolute values); e_R is not: the residual R = rhs - (M - jkw) X of the computed solve is rounding, and X
+    (sums of absolute values; e_E = 0 on tables from the exact stamps, whose chain is always the better one); e_R is not: the residual R = rhs - (M - jkw) X of the computed solve is rounding, and X
     and the adjoint w = (M - jkw)^-T r carry the rounding of their solves.  The interval of e_R over all platforms
     follows from the backward error of an LU solve with partial pivoting, (Ms + dMs) X = rhs with
     |dMs| <= gamma P^T |L| |U| (Higham, Accuracy and Stability, Thm 9.4; complex arithmetic: gamma = sqrt(2) gamma_{3N+2},
     gamma_m = m eps / (1 - m eps)), plus the rounding of forming R (sqrt(2) gamma_{N+3} (|Ms| |X| + |rhs|)):
         |R| <= R_max = gamma P^T |L| |U| |X| + sqrt(2) gamma_{N+3} (|Ms| |X| + |rhs|)   on every platform,
     and two platforms' solutions differ by |dX| <= |Ms^-1| (R_max + R_max') ~ 2 |Ms^-1| R_max (the same for w with Ms^T
-    and r).  Hence e_R lies in [e_0 - d, e_0 + d + (|w| + |dw|) (R_max + |Ms| |dX|)], e_0 = |w| g A, d = g (|dw| A +
-    (|w| + |dw|) |Ms| |dX|): a decision is certain where the whole interval is above the threshold, possible where
+    and r).  Hence e_R lies in [e_0 - d, e_0 + d + (|w| + |dw|) (R_max + |Ms| |dX|)], e_0 = g (|w| A + |r| |X|), d = g
+    (|dw| A + (|w| + |dw|) |Ms| |dX| + |r| |dX|): a decision is certain where the whole interval is above the threshold, possible where
     its upper end is.  A non-finite solution (an undamped mode exactly at k w) counts as certain."""
     import scipy.linalg as sl
     eps = np.finfo(float).eps
-    c, c0 = res.output_coefficients(expr)
+    y = res.expression(expr)
     N = res.observations.dimension
-    ic = res.observations.constant_column
     kw = np.arange(1, nmax + 1) * (2 * math.pi / res.span)
     g = (N + 2) * eps
 
     def gam(m):
         return m * eps / (1 - m * eps)
     c_lu, c_r = math.sqrt(2) * gam(3 * N + 2), math.sqrt(2) * gam(N + 3)
-    rows, Sp = [], []
-    for p in res.pieces:
-        r = c @ res.piece_configuration(p).Y
-        r[ic] += c0
-        tau = p.tb - p.ta
-        rows.append(r)
-        Sp.append(tau * 0.5 * (np.abs(r) @ (np.abs(p.za) + np.abs(p.zb))) if tau > 0 else 0.0)
-    lim = P.constants.FOURIER_RELATIVE_TOLERANCE * float(sum(Sp))
+    pieces = [p for p in res.pieces if p.duration > 0]
+    lim = P.constants.FOURIER_RELATIVE_TOLERANCE * sum(p.magnitude(y) for p in pieces)
     certain = possible = 0
     I = np.eye(N)
-    for p, r, s_p in zip(res.pieces, rows, Sp):
-        tau = p.tb - p.ta
-        if tau <= 0 or getattr(p, 'sliding', False):
+    for p in pieces:
+        if p.sliding:
             continue
-        M = res.piece_configuration(p).M
-        thr = max(lim, 0.1 * eps * float(np.abs(M).sum(axis=0).max()) * tau * s_p)
+        tau = p.duration
+        M, r, _, chain = internals.fourier_terms(p, y)
+        thr = max(lim, chain)
         Ms = M[None, :, :] - 1j * kw[:, None, None] * I[None, :, :]
         rhs = np.exp(-1j * kw * tau)[:, None] * p.zb[None, :] - p.za[None, :]
         X, Wa = internals.fourier_solve(Ms, rhs, r)
@@ -202,8 +195,8 @@ def eform_count_range(res, expr, nmax):
             Ai = np.abs(np.linalg.inv(Ms[k]))
             dX, dW = 2 * Ai @ Rx, 2 * Ai.T @ Rw
             A = aM @ aX + np.abs(rhs[k]) + np.abs(p.za) + np.abs(p.zb)
-            e0 = g * float(aW @ A)
-            d = g * float(dW @ A + (aW + dW) @ (aM @ dX))
+            e0 = g * float(aW @ A + np.abs(r) @ aX)
+            d = g * float(dW @ A + (aW + dW) @ (aM @ dX) + np.abs(r) @ dX)
             certain += e0 - d > thr
             possible += e0 + d + float((aW + dW) @ (Rx + aM @ dX)) > thr
     return int(certain), int(possible)

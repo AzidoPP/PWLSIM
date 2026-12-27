@@ -1053,9 +1053,9 @@ void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double*
 
 namespace {
 
-// halvings of a duration to a step of norm <= 1/4: the largest row or column sum of |M| (each sum in index order)
-// times the duration (python: precise._moment_depth)
-int32_t moment_depth(const PairMatrix& M, double duration) {
+// halvings of a duration to a step of norm <= 1/4: the largest row or column sum of |M| (each sum in index order) plus a
+// rate, times the duration (python: precise._moment_depth)
+int32_t moment_depth(const PairMatrix& M, double duration, double rate = 0.0) {
     const int32_t N = M.rows();
     double norm = 0.0;
     for (int32_t j = 0; j < N; ++j) {
@@ -1068,7 +1068,7 @@ int32_t moment_depth(const PairMatrix& M, double duration) {
         for (int32_t j = 0; j < N; ++j) row += std::abs(M.hi(i, j));
         norm = std::max(norm, row);
     }
-    return std::max(0, static_cast<int32_t>(std::ceil(std::log2(std::max(1.0, norm * duration * 4)))));
+    return std::max(0, static_cast<int32_t>(std::ceil(std::log2(std::max(1.0, (norm + rate) * duration * 4)))));
 }
 
 double max_abs_hi(const PairMatrix& m) { return max_abs(m.hi); }
@@ -1084,6 +1084,26 @@ void entries_times(PairMatrix& a, double f) {
 void entries_over(PairMatrix& a, double k) {
     for (size_t i = 0; i < a.hi.data.size(); ++i)
         pair_divide(a.hi.data[i], a.lo.data[i], k, 0.0, a.hi.data[i], a.lo.data[i]);
+}
+// values (m x 2 K: the real parts of K columns, then their imaginary parts) times the complex factors (1 x 2 K) of the
+// columns (python: precise._pair_turned)
+PairMatrix turned(const PairMatrix& factors, const PairMatrix& values) {
+    const int32_t K = values.cols() / 2;
+    PairMatrix out(values.rows(), values.cols());
+    const double *fh = factors.hi.row(0), *fl = factors.lo.row(0);
+    for (int32_t i = 0; i < values.rows(); ++i) {
+        const double *h = values.hi.row(i), *l = values.lo.row(i);
+        for (int32_t k = 0; k < K; ++k) {
+            double ph, pl, qh, ql;
+            pair_mul(fh[k], fl[k], h[k], l[k], ph, pl);
+            pair_mul(fh[K + k], fl[K + k], h[K + k], l[K + k], qh, ql);
+            pair_add(ph, pl, -qh, -ql, out.hi(i, k), out.lo(i, k));
+            pair_mul(fh[k], fl[k], h[K + k], l[K + k], ph, pl);
+            pair_mul(fh[K + k], fl[K + k], h[k], l[k], qh, ql);
+            pair_add(ph, pl, qh, ql, out.hi(i, K + k), out.lo(i, K + k));
+        }
+    }
+    return out;
 }
 PairMatrix transposed(const PairMatrix& a) {
     PairMatrix t(a.cols(), a.rows());
@@ -1139,6 +1159,60 @@ PairState pair_mean(const PairMatrix& M, const PairState& start, double duration
         out.lo[i] = mean.lo(i, 0);
     }
     return out;
+}
+
+PairMatrix pair_transform(const PairMatrix& M, const PairState& start, double duration, const std::vector<double>& frequencies) {
+    const int32_t N = M.rows(), K = static_cast<int32_t>(frequencies.size());
+    PairMatrix mean(N, 2 * K), turn(1, 2 * K);
+    double fastest = 0.0;
+    for (int32_t k = 0; k < K; ++k) {
+        for (int32_t i = 0; i < N; ++i) {
+            mean.hi(i, k) = start.hi[i];
+            mean.lo(i, k) = start.lo[i];
+        }
+        turn.hi(0, K + k) = -frequencies[k];
+        fastest = std::max(fastest, std::abs(frequencies[k]));
+    }
+    const int32_t depth = moment_depth(M, duration, fastest);
+    const double h = std::ldexp(duration, -depth);
+    PairMatrix x = M;
+    entries_times(x, h);
+    entries_times(turn, h);                        // -j w h
+    PairMatrix step(N, N), phase(1, 2 * K), exponential = x, power = turn, term = mean, product;
+    for (int32_t k = 1;; ++k) {
+        pair_matmul_into(x, term, N, N, product);
+        entries_add(product, turned(turn, term));
+        std::swap(term, product);
+        entries_over(term, double(k));
+        PairMatrix share = term;
+        entries_over(share, double(k + 1));
+        entries_add(mean, share);
+        entries_add(step, exponential);
+        entries_add(phase, power);
+        if (max_abs_hi(share) <= PAIR_UNIT * max_abs_hi(mean) &&
+            std::max(max_abs_hi(exponential), max_abs_hi(power)) <= PAIR_UNIT * std::max(max_abs_hi(step), 1.0))
+            break;
+        pair_matmul_into(exponential, x, N, N, product);
+        std::swap(exponential, product);
+        entries_over(exponential, double(k + 1));
+        power = turned(turn, power);
+        entries_over(power, double(k + 1));
+    }
+    for (int32_t level = 0; level < depth; ++level) {
+        PairMatrix moved, after = mean;
+        pair_matmul_into(step, mean, N, N, moved);
+        entries_add(after, moved);
+        entries_add(moved, turned(phase, after));
+        entries_times(moved, 0.5);
+        entries_add(mean, moved);
+        pair_matmul_into(step, step, N, N, product);
+        entries_times(step, 2.0);
+        entries_add(step, product);
+        const PairMatrix squared = turned(phase, phase);
+        entries_times(phase, 2.0);
+        entries_add(phase, squared);
+    }
+    return mean;
 }
 
 PairMatrix pair_gramian(const PairMatrix& M, const PairState& start, double duration) {

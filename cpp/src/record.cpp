@@ -888,120 +888,117 @@ bool OrdinaryPiece::sampled_extremum(const Expression& y, double sign, double lo
 }
 
 double OrdinaryPiece::magnitude(const Expression& y) const {
-    const std::vector<double>& r = y.row(*alg);
+    const std::vector<double>& r = output(y);
     double sum = 0.0;
     for (int32_t c = 0; c < net->N; ++c) sum += std::abs(r[c]) * (std::abs(za[c]) + std::abs(zb[c]));
     return duration() * 0.5 * sum;
 }
 
-// by the resolvent, or by the E-form where its error bound asks for it (python: Result.fourier)
+OrdinaryPiece::Chained OrdinaryPiece::chain(const Expression& y, const std::vector<double>& w) const {
+    // the complex E-form of [[M - j w, za / s], [0, 0]], s a power of 2 near max |za|
+    const int32_t N = net->N;
+    const Matrix& M = generator();
+    const std::vector<double>& row = output(y);
+    double largest = 0.0;
+    for (int32_t i = 0; i < N; ++i) largest = std::max(largest, std::abs(za[i]));
+    const double unit = largest > 0.0 ? std::exp2(std::round(std::log2(largest))) : 1.0;
+    Chained out;
+    out.bounds.assign(w.size(), chain_bound(y));
+    CMatrix augmented;
+    for (const double rate : w) {
+        augmented.resize(N + 1, N + 1);
+        std::fill(augmented.data.begin(), augmented.data.end(), std::complex<double>(0.0, 0.0));
+        for (int32_t i = 0; i < N; ++i) {
+            for (int32_t j = 0; j < N; ++j) augmented(i, j) = std::complex<double>(M(i, j), i == j ? -rate : 0.0);
+            augmented(i, N) = std::complex<double>(za[i] / unit, 0.0);
+        }
+        const CMatrix E = expm_e_complex(augmented, duration());
+        std::complex<double> sum(0.0, 0.0);
+        for (int32_t i = 0; i < N; ++i) sum += (E(i, N) * unit) * row[i];
+        out.terms.push_back(sum);
+    }
+    return out;
+}
+
+double OrdinaryPiece::chain_bound(const Expression& y) const {
+    return 0.1 * MACHINE_EPSILON * generator().norm1() * duration() * magnitude(y);
+}
+
+// by the resolvent, or by the doubling chain where its error bound asks for it (python: Result.fourier)
 void OrdinaryPiece::transform(const Expression& y, double at, FourierIntegrals& query) const {
     const int32_t N = net->N, nk = static_cast<int32_t>(query.kw.size());
     const auto& bl = BlasLapack::instance();
     const double tau = duration(), g = static_cast<double>(N + 2) * MACHINE_EPSILON;
-    const double e_E = 0.1 * MACHINE_EPSILON * alg->M.norm1() * tau * magnitude(y);
-    const std::vector<double>& r = y.row(*alg);
+    const Matrix& M = generator();
+    const std::vector<double>& r = output(y);
+    const double accepted = query.method == 0 ? std::max(query.limit, chain_bound(y)) : 0.0;
     const std::vector<std::complex<double>> rc_buf(r.begin(), r.end());
-    std::vector<std::complex<double>> rhs_buf(N), X_buf(N), Wa_buf(N);
-    CMatrix aug_M;
-    auto& factors = query.factors[alg.get()];
+    std::vector<std::complex<double>> rhs(N), X(N), W(N), terms(nk);
+    std::vector<int32_t> chained;                  // the frequencies left to the chain
+    auto& factors = query.factors[&M];
     factors.resize(static_cast<size_t>(nk));
-    for (int32_t ki = 0; ki < nk; ++ki) {
+    auto finite = [](const std::vector<std::complex<double>>& v) {
+        return std::all_of(v.begin(), v.end(), [](const std::complex<double>& c) { return std::isfinite(c.real()) && std::isfinite(c.imag()); });
+    };
+    // the term by the solve, and whether it is accepted
+    auto resolvent = [&](int32_t ki) {
         const double w_k = query.kw[ki];
-        bool ok = false;
-        double e_R = 0.0;
-        std::complex<double> yk(0.0, 0.0);
-
-        if (query.method != 2) {
-            FourierIntegrals::Factor& fac = factors[static_cast<size_t>(ki)];
-            if (fac.lu.empty()) {
-                fac.lu.resize(static_cast<size_t>(N) * N);
-                // Build col-major M - j * w_k * I
-                for (int32_t col = 0; col < N; ++col) {
-                    for (int32_t row = 0; row < N; ++row) {
-                        double re = alg->M(row, col);
-                        double im = (row == col) ? -w_k : 0.0;
-                        fac.lu[static_cast<size_t>(col) * N + row] = std::complex<double>(re, im);
-                    }
-                }
-                fac.valid = (bl.zgetrf_col(N, N, fac.lu.data(), N, fac.pivots) == 0);
-            }
-            if (fac.valid) {
-                const double ang = -w_k * tau;
-                const std::complex<double> e_mjkwt(std::cos(ang), std::sin(ang));
-                for (int32_t i = 0; i < N; ++i) {
-                    rhs_buf[i] = e_mjkwt * zb[i] - za[i];
-                }
-                X_buf = rhs_buf;
-                Wa_buf = rc_buf;
-                bool s1 = (bl.zgetrs_col('N', N, 1, fac.lu.data(), N, fac.pivots, X_buf.data(), N) == 0);
-                // Adjoint is ordinary transpose 'T' (NOT 'C'!)
-                bool s2 = (bl.zgetrs_col('T', N, 1, fac.lu.data(), N, fac.pivots, Wa_buf.data(), N) == 0);
-                if (s1 && s2) {
-                    bool fin = true;
-                    for (int32_t i = 0; i < N; ++i) {
-                        if (!std::isfinite(X_buf[i].real()) || !std::isfinite(X_buf[i].imag()) ||
-                            !std::isfinite(Wa_buf[i].real()) || !std::isfinite(Wa_buf[i].imag())) {
-                            fin = false;
-                            break;
-                        }
-                    }
-                    if (fin) {
-                        yk = std::complex<double>(0.0, 0.0);
-                        for (int32_t i = 0; i < N; ++i) yk += X_buf[i] * r[i];
-                        ok = std::isfinite(yk.real()) && std::isfinite(yk.imag());
-                        if (ok && query.method == 0) {
-                            e_R = 0.0;
-                            for (int32_t row = 0; row < N; ++row) {
-                                std::complex<double> ax(0.0, 0.0);
-                                double abs_ax = 0.0;
-                                const double* mrow = alg->M.row(row);
-                                for (int32_t col = 0; col < N; ++col) {
-                                    std::complex<double> mij(mrow[col], (row == col) ? -w_k : 0.0);
-                                    ax += mij * X_buf[col];
-                                    abs_ax += std::abs(mij) * std::abs(X_buf[col]);
-                                }
-                                std::complex<double> res = rhs_buf[row] - ax;
-                                double noise = std::abs(res) +
-                                               g * (abs_ax + std::abs(rhs_buf[row]) +
-                                                    std::abs(za[row]) + std::abs(zb[row]));
-                                e_R += std::abs(Wa_buf[row]) * noise;
-                            }
-                            ok = (e_R <= query.limit) || (e_R <= e_E);
-                        }
-                    }
-                }
-            }
+        FourierIntegrals::Factor& fac = factors[static_cast<size_t>(ki)];
+        if (fac.lu.empty()) {
+            fac.lu.resize(static_cast<size_t>(N) * N);     // column-major M - j w_k
+            for (int32_t col = 0; col < N; ++col)
+                for (int32_t row = 0; row < N; ++row)
+                    fac.lu[static_cast<size_t>(col) * N + row] = std::complex<double>(M(row, col), row == col ? -w_k : 0.0);
+            fac.valid = bl.zgetrf_col(N, N, fac.lu.data(), N, fac.pivots) == 0;
         }
-
-        if (ok) {
-            query.bound[ki] += e_R;
-        } else {
-            // Fallback to complex E-form on augmented [[M - jkw I, za/sz], [0, 0]]
-            double max_za = 0.0;
-            for (int32_t i = 0; i < N; ++i) max_za = std::max(max_za, std::abs(za[i]));
-            double sz = (max_za > 0.0) ? std::exp2(std::round(std::log2(max_za))) : 1.0;
-            aug_M.resize(N + 1, N + 1);
-            std::fill(aug_M.data.begin(), aug_M.data.end(), std::complex<double>(0.0, 0.0));
-            for (int32_t row = 0; row < N; ++row) {
-                const double* mrow = alg->M.row(row);
-                for (int32_t col = 0; col < N; ++col) {
-                    aug_M(row, col) = std::complex<double>(mrow[col], (row == col) ? -w_k : 0.0);
-                }
-                aug_M(row, N) = std::complex<double>(za[row] / sz, 0.0);
-            }
-            CMatrix E_c = expm_e_complex(aug_M, tau);
-            yk = std::complex<double>(0.0, 0.0);
-            for (int32_t i = 0; i < N; ++i) {
-                yk += (E_c(i, N) * sz) * r[i];
-            }
-            ++query.eform;
-            query.bound[ki] += e_E;
+        if (!fac.valid) return false;
+        const std::complex<double> turn(std::cos(-w_k * tau), std::sin(-w_k * tau));
+        for (int32_t i = 0; i < N; ++i) rhs[i] = turn * zb[i] - za[i];
+        X = rhs;
+        W = rc_buf;                                        // the adjoint: the transpose, not conjugated
+        if (bl.zgetrs_col('N', N, 1, fac.lu.data(), N, fac.pivots, X.data(), N) != 0 ||
+            bl.zgetrs_col('T', N, 1, fac.lu.data(), N, fac.pivots, W.data(), N) != 0 || !finite(X) || !finite(W))
+            return false;
+        std::complex<double> sum(0.0, 0.0);
+        double size = 0.0;
+        for (int32_t i = 0; i < N; ++i) {
+            sum += X[i] * r[i];
+            size += std::abs(X[i]) * std::abs(r[i]);
         }
-
-        const double ang0 = -w_k * at;
-        const std::complex<double> ph0(std::cos(ang0), std::sin(ang0));
-        query.out[ki] += ph0 * yk;
+        if (!std::isfinite(sum.real()) || !std::isfinite(sum.imag())) return false;
+        terms[ki] = sum;
+        if (query.method != 0) return true;
+        double bound = g * size;
+        for (int32_t row = 0; row < N; ++row) {
+            std::complex<double> ax(0.0, 0.0);
+            double abs_ax = 0.0;
+            for (int32_t col = 0; col < N; ++col) {
+                const std::complex<double> entry(M(row, col), row == col ? -w_k : 0.0);
+                ax += entry * X[col];
+                abs_ax += std::abs(entry) * std::abs(X[col]);
+            }
+            bound += std::abs(W[row]) *
+                     (std::abs(rhs[row] - ax) + g * (abs_ax + std::abs(rhs[row]) + std::abs(za[row]) + std::abs(zb[row])));
+        }
+        if (!(bound <= accepted)) return false;
+        query.bound[ki] += bound;
+        return true;
+    };
+    for (int32_t ki = 0; ki < nk; ++ki)
+        if (query.method == 2 || !resolvent(ki)) chained.push_back(ki);
+    if (!chained.empty()) {
+        std::vector<double> w;
+        for (const int32_t ki : chained) w.push_back(query.kw[ki]);
+        const Chained found = chain(y, w);
+        for (size_t i = 0; i < chained.size(); ++i) {
+            terms[chained[i]] = found.terms[i];
+            query.bound[chained[i]] += found.bounds[i];
+        }
+        query.eform += static_cast<int32_t>(chained.size());
+    }
+    for (int32_t ki = 0; ki < nk; ++ki) {
+        const double angle = -query.kw[ki] * at;
+        query.out[ki] += std::complex<double>(std::cos(angle), std::sin(angle)) * terms[ki];
     }
 }
 
@@ -1055,6 +1052,45 @@ const PairState& PrecisePiece::mean() const {
 // int (row z) dt: the row at the pair mean times the duration, in pair arithmetic (python: _pair_linear)
 double PrecisePiece::integral(const PairState& row) const {
     return duration_ > 0.0 ? times(row_dot(row, mean()), duration_) : 0.0;
+}
+
+double PrecisePiece::magnitude(const Expression& y) const {
+    const double offsets[2] = {0.0, duration_};
+    std::vector<double> ends = za;
+    ends.insert(ends.end(), zb.begin(), zb.end());
+    double found[2];
+    values(y, offsets, ends.data(), 2, found);
+    return duration_ * 0.5 * (std::abs(found[0]) + std::abs(found[1])) + std::abs(linear(y));
+}
+
+// the errors: those of the pair chain on the terms of y (its states at the ends and in the integrals) and the rounding of the
+// result
+OrdinaryPiece::Chained PrecisePiece::chain(const Expression& y, const std::vector<double>& w) const {
+    const int32_t N = net->N, K = static_cast<int32_t>(w.size());
+    const PairMatrix mean = pair_transform(M_->rows, start, duration_, w);
+    const PairState& row = y.pair_row(*Y_);
+    PairState column(N);
+    auto part = [&](int32_t k) {
+        for (int32_t i = 0; i < N; ++i) {
+            column.hi[i] = mean.hi(i, k);
+            column.lo[i] = mean.lo(i, k);
+        }
+        return times(row_dot(row, column), duration_);
+    };
+    double terms = 0.0;
+    for (int32_t i = 0; i < N; ++i) {
+        const double largest = std::abs(*std::max_element(mean.hi.row(i), mean.hi.row(i) + 2 * K,
+                                                          [](double a, double b) { return std::abs(a) < std::abs(b); }));
+        terms += std::abs(row.hi[i]) * (0.5 * (std::abs(za[i]) + std::abs(zb[i])) + 2 * largest);
+    }
+    const double norm = generator().norm1();
+    Chained out;
+    for (int32_t k = 0; k < K; ++k) {
+        out.terms.emplace_back(part(k), part(K + k));
+        out.bounds.push_back(PAIR_UNIT * (N + (norm + std::abs(w[k])) * duration_) * duration_ * terms +
+                             MACHINE_EPSILON * std::abs(out.terms.back()));
+    }
+    return out;
 }
 
 double PrecisePiece::pair_product(const PairState& a, const PairState& b) const {

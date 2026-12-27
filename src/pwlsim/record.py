@@ -2,10 +2,10 @@ from functools import cached_property, partial
 from decimal import Decimal, localcontext
 import math
 import numpy as np
-from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON
+from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON, PAIR_UNIT
 from .options import EXTRA_PROFILES
 from .precise import (PairRows, PreciseFlow, _product_error, _running_sums, exact_product, pair_gramian, pair_matmul,
-                      pair_mean, pair_mul, pair_row_dots, pair_state, pair_times)
+                      pair_mean, pair_mul, pair_row_dots, pair_state, pair_times, pair_transform)
 from .kernels import balanced_flow, dyadic_bits, expm_e, increment_flow, increment_moments, refined_increment_mean
 from .sliding import mix_weights
 
@@ -510,14 +510,27 @@ class OrdinaryPiece(RecordedPiece):
 
     # ---------------------------------------------------------------- harmonics
     def magnitude(self, y):
-        return self.duration * 0.5 * (np.abs(y.row(self.configuration.alg)) @ (np.abs(self.za) + np.abs(self.zb)))
+        return self.duration * 0.5 * (np.abs(self._propagation(y)[1]) @ (np.abs(self.za) + np.abs(self.zb)))
+
+    def _propagation(self, y):
+        """the generator, and the row of y on its state"""
+        return self.configuration.alg.M, y.row(self.configuration.alg)
+
+    def _chain(self, y, kw):
+        """the Fourier integrals of y by the doubling chain of the exponential, and the bounds of their errors"""
+        M, row = self._propagation(y)
+        return _fourier_eform(M, self.za, kw, self.duration) @ row, np.full(len(kw), self._chain_bound(y))
+
+    def _chain_bound(self, y):
+        """what an error bound of the resolvent must exceed for the chain to be the better one"""
+        M, _ = self._propagation(y)
+        return 0.1 * MACHINE_EPSILON * float(np.abs(M).sum(axis=0).max()) * self.duration * self.magnitude(y)
 
     def transform(self, y, fourier):
-        """by the resolvent, or by the E-form where its error bound asks for it (Result.fourier)"""
-        M, row, za, zb, tau, kw = self.configuration.alg.M, y.row(self.configuration.alg), self.za, self.zb, self.duration, fourier.kw
-        e_form = 0.1 * MACHINE_EPSILON * float(np.abs(M).sum(axis=0).max()) * tau * self.magnitude(y)
+        """by the resolvent, or by the doubling chain where its error bound asks for it (Result.fourier)"""
+        (M, row), za, zb, tau, kw = self._propagation(y), self.za, self.zb, self.duration, fourier.kw
         if fourier.method == 'eform':
-            return _fourier_eform(M, za, kw, tau) @ row, np.full(len(kw), e_form), len(kw)
+            return *self._chain(y, kw), len(kw)
         shifted = M[None, :, :] - 1j * kw[:, None, None] * np.eye(len(M))[None, :, :]
         rhs = np.exp(-1j * kw * tau)[:, None] * zb[None, :] - za[None, :]
         X, W = _fourier_solve(shifted, rhs, row)
@@ -529,10 +542,10 @@ class OrdinaryPiece(RecordedPiece):
             X, W = np.where(ok[:, None], X, 0.0), np.where(ok[:, None], W, 0.0)
             noise = np.abs(rhs - np.einsum('kij,kj->ki', shifted, X)) + (len(M) + 2) * MACHINE_EPSILON * (
                 np.einsum('kij,kj->ki', np.abs(shifted), np.abs(X)) + np.abs(rhs) + (np.abs(za) + np.abs(zb))[None, :])
-            bound = np.einsum('ki,ki->k', np.abs(W), noise)
-            ok &= (bound <= fourier.limit) | (bound <= e_form)
+            bound = np.einsum('ki,ki->k', np.abs(W), noise) + (len(M) + 2) * MACHINE_EPSILON * (np.abs(X) @ np.abs(row))
+            ok &= bound <= max(fourier.limit, self._chain_bound(y))
         if not ok.all():
-            terms[~ok], bound[~ok] = _fourier_eform(M, za, kw[~ok], tau) @ row, e_form
+            terms[~ok], bound[~ok] = self._chain(y, kw[~ok])
         return terms, bound, int(np.sum(~ok))
 
 
@@ -622,6 +635,31 @@ class PrecisePiece(OrdinaryPiece):
 
     def conduction(self, diodes=slice(None)):
         return (self.configuration, self._pair_linear(self.flow.Ydi[:, diodes])),
+
+    # ---------------------------------------------------------------- harmonics
+    def magnitude(self, y):
+        """from y itself at the ends and its mean: the terms of an output that cancels are no scale of it"""
+        ends = self.values(y, np.array([0.0, self.duration]), np.array([self.za, self.zb]))
+        return self.duration * 0.5 * float(np.sum(np.abs(ends))) + abs(float(self.linear(y)))
+
+    def _propagation(self, y):
+        """those from the exact stamps, rounded once"""
+        return self.flow.rows[0][0], y.pair_row(self.flow)[0]
+
+    def _chain(self, y, kw):
+        """in pair arithmetic, from the pair start: the errors are those of the pair chain on the terms of y (its states at the
+        ends and in the integrals) and the rounding of the result"""
+        row, duration, K = y.pair_row(self.flow), self.duration, len(kw)
+        mean = pair_transform(self.flow.rows[0], (self.start[0], self.start[1]), duration, kw)
+        parts = pair_times(pair_matmul((row[0][None], row[1][None]), mean), duration)[0][0]
+        found = parts[:K] + 1j * parts[K:]
+        states = 0.5 * (np.abs(self.za) + np.abs(self.zb)) + 2 * np.max(np.abs(mean[0]), axis=1)
+        chain = len(row[0]) + (float(np.abs(self.flow.rows[0][0]).sum(axis=0).max()) + np.abs(kw)) * duration
+        return found, PAIR_UNIT * chain * duration * (np.abs(row[0]) @ states) + MACHINE_EPSILON * np.abs(found)
+
+    def _chain_bound(self, y):
+        """the rounding of a solve in binary64 is never below that of the chain's result"""
+        return 0.0
 
     # ---------------------------------------------------------------- values
     def _pair_values(self, rows, offsets):

@@ -108,7 +108,7 @@ private:
 };
 
 // of a Fourier query: the angular frequencies, the method (0 auto, 1 resolvent, 2 E-form), the error bound a coefficient
-// may have, and the factors of M - j w of the configurations it meets
+// may have, and the factors of M - j w of the generators it meets
 struct FourierIntegrals {
     struct Factor {
         bool valid = false;
@@ -118,8 +118,8 @@ struct FourierIntegrals {
     std::vector<double> kw;
     int32_t method = 0;
     double limit = 0.0;
-    std::unordered_map<const Alg*, std::vector<Factor>> factors;
-    // terms added to out[k], their error bounds to bound[k]; the number of terms by the E-form
+    std::unordered_map<const Matrix*, std::vector<Factor>> factors;     // of a generator, per frequency
+    // terms added to out[k], their error bounds to bound[k]; the number of terms by the doubling chain
     std::vector<std::complex<double>> out;
     std::vector<double> bound;
     int32_t eform = 0;
@@ -207,6 +207,17 @@ public:
 protected:
     // the rows of y' and of y'' on the binary64 state
     virtual const Expression::Slopes& slopes(const Expression& y) const { return y.slopes(*alg); }
+    // of the Fourier integrals: the generator, the row of y on its state, the integrals at the frequencies w by the doubling
+    // chain of the exponential with the bounds of their errors, and what an error bound of the resolvent must exceed for the
+    // chain to be the better one
+    struct Chained {
+        std::vector<std::complex<double>> terms;
+        std::vector<double> bounds;
+    };
+    virtual const Matrix& generator() const { return alg->M; }
+    virtual const std::vector<double>& output(const Expression& y) const { return y.row(*alg); }
+    virtual Chained chain(const Expression& y, const std::vector<double>& w) const;
+    virtual double chain_bound(const Expression& y) const;
 
 private:
     using Rows = std::vector<const double*>;       // rows over z, N each
@@ -265,6 +276,8 @@ public:
     void parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const override;
     void conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const override;
     void diode_readings(const double* offsets, const double* states, int32_t count, std::vector<Diodes>& out) const override;
+    // from y itself at the ends and its mean: the terms of an output that cancels are no scale of it
+    double magnitude(const Expression& y) const override;
 
     const PairState start, end;
     const bool extended;          // the state was carried as a pair (the precise flow)
@@ -272,6 +285,12 @@ public:
 protected:
     // those from the exact stamps: the binary64 generator of a stiff configuration carries the condition of its solve
     const Expression::Slopes& slopes(const Expression& y) const override;
+    // the generator and the row from the exact stamps, rounded once; the chain in pair arithmetic from the pair start.  The
+    // rounding of a solve in binary64 is never below that of the chain's result
+    const Matrix& generator() const override { return M_->rows.hi; }
+    const std::vector<double>& output(const Expression& y) const override { return y.pair_row(*Y_).hi; }
+    Chained chain(const Expression& y, const std::vector<double>& w) const override;
+    double chain_bound(const Expression&) const override { return 0.0; }
 
 private:
     // the pair states of the piece at offsets, the leading steps of the last one kept (python: record._PairSampler)

@@ -112,6 +112,12 @@ def record_configurations(result):
     return {p.aid: p.configurations[0].alg for p in result.pieces}
 
 
+def fourier_terms(piece, expression):
+    """what a piece takes for the Fourier integrals of an output: the generator, the row of the output, the scale of the
+    coefficients and the error bound of the doubling chain that stands against the resolvent's"""
+    return (*piece._propagation(expression), piece.magnitude(expression), piece._chain_bound(expression))
+
+
 def fourier_solve(matrices, rhs, row):
     """the solves of one piece's Fourier integrals: (x, w) with matrices x = rhs and matrices^T w = row"""
     return record._fourier_solve(matrices, rhs, row)

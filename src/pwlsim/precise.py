@@ -386,12 +386,12 @@ def _pair_transpose(a):
     return a[0].T, a[1].T
 
 
-def _moment_depth(generator, duration):
+def _moment_depth(generator, duration, rate=0.0):
     """Halvings of the duration to a step of norm <= 1/4: the largest row or column sum of |M| (each sum in index
-    order, C++ moment_depth), times the duration."""
+    order, C++ moment_depth) plus a rate, times the duration."""
     magnitude = np.abs(generator[0])
     norm = max(np.add.accumulate(magnitude, axis=0)[-1].max(), np.add.accumulate(magnitude, axis=1)[:, -1].max())
-    return max(0, math.ceil(math.log2(max(1.0, norm * duration * 4))))
+    return max(0, math.ceil(math.log2(max(1.0, (norm + rate) * duration * 4))))
 
 
 def pair_mean(generator, start, duration):
@@ -424,6 +424,53 @@ def pair_mean(generator, start, duration):
         mean = pair_add(mean, pair_times(pair_matmul(step, mean), 0.5))
         step = pair_add(pair_times(step, 2.0), pair_matmul(step, step))
     return mean[0][:, 0], mean[1][:, 0]
+
+
+def _pair_turned(factors, values):
+    """values (pairs, m x 2 K: the real parts of K columns, then their imaginary parts) times the complex factors
+    (1 x 2 K) of the columns"""
+    K = values[0].shape[1] // 2
+    ar, ai, br, bi = (tuple(word[:, part] for word in a) for a in (factors, values) for part in (slice(K), slice(K, None)))
+    real = pair_add(pair_mul(ar, br), pair_neg(pair_mul(ai, bi)))
+    imaginary = pair_add(pair_mul(ar, bi), pair_mul(ai, br))
+    return tuple(np.concatenate(words, axis=1) for words in zip(real, imaginary))
+
+
+def pair_transform(generator, start, duration, frequencies):
+    """Mean over [0, duration] of e^{-j w s} z(s) for z' = M z, z(0) = start (pairs) at K angular frequencies w: a pair of
+    N x 2 K, the real parts and then the imaginary parts.  The operations of pair_mean for the generators M - j w, whose
+    exponentials share those of M: e^{(M - j w) h} = (I + E)(1 + f), E of M and the scalar f = e^{-j w h} - 1, so a
+    frequency costs products with vectors only (C++ pair_transform: the same operations in the same order).  Nothing is
+    solved, so a mode of M at j w is as good as any: the error is PAIR_UNIT (|M|_1 + |w|) duration relative to |z|."""
+    M, w = generator, np.asarray(frequencies, dtype=float)
+    N, K = len(M[0]), len(w)
+    mean = tuple(np.concatenate((np.repeat(word[:, None], K, axis=1), np.zeros((N, K))), axis=1) for word in start)
+    depth = _moment_depth(M, duration, float(np.max(np.abs(w))))
+    h = math.ldexp(duration, -depth)
+    x = pair_times(M, h)
+    turn = pair_times((np.concatenate((np.zeros(K), -w))[None, :], np.zeros((1, 2 * K))), h)      # -j w h
+    step, phase = (np.zeros((N, N)), np.zeros((N, N))), (np.zeros((1, 2 * K)), np.zeros((1, 2 * K)))
+    exponential, power, term = x, turn, mean
+    k = 0
+    while True:
+        k += 1
+        term = pair_divide(pair_add(pair_matmul(x, term), _pair_turned(turn, term)), (float(k), 0.0))
+        share = pair_divide(term, (float(k + 1), 0.0))
+        mean = pair_add(mean, share)
+        step, phase = pair_add(step, exponential), pair_add(phase, power)
+        if (np.max(np.abs(share[0])) <= PAIR_UNIT * np.max(np.abs(mean[0]))
+                and max(np.max(np.abs(exponential[0])), np.max(np.abs(power[0])))
+                <= PAIR_UNIT * max(np.max(np.abs(step[0])), 1.0)):
+            break
+        exponential = pair_divide(pair_matmul(exponential, x), (float(k + 1), 0.0))
+        power = pair_divide(_pair_turned(turn, power), (float(k + 1), 0.0))
+    for _ in range(depth):
+        moved = pair_matmul(step, mean)
+        moved = pair_add(moved, _pair_turned(phase, pair_add(mean, moved)))
+        mean = pair_add(mean, pair_times(moved, 0.5))
+        step = pair_add(pair_times(step, 2.0), pair_matmul(step, step))
+        phase = pair_add(pair_times(phase, 2.0), _pair_turned(phase, phase))
+    return mean
 
 
 class PairArray:

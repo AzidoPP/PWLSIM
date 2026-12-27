@@ -75,6 +75,9 @@ void pair_matmul_into(const PairMatrix& a, const PairMatrix& b, int32_t rows, in
 // the same operations in the same order)
 PairState pair_mean(const PairMatrix& M, const PairState& start, double duration);
 PairMatrix pair_gramian(const PairMatrix& M, const PairState& start, double duration);
+// The mean of e^{-j w s} z(s) at K angular frequencies w: N x 2 K, the real parts and then the imaginary parts (python:
+// precise.pair_transform)
+PairMatrix pair_transform(const PairMatrix& M, const PairState& start, double duration, const std::vector<double>& frequencies);
 // State rows of the generator (N x N, rows n.. zero) and the output rows from the exact resistor stamps (G and the
 // network's two-sum low words G0_tail), solved in pair arithmetic; false for a configuration singular in that
 // arithmetic.  reduction: the blocks of the index reduction (null: a regular configuration), whose redundant equations are
