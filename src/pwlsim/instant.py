@@ -1015,7 +1015,8 @@ def start_instant(run, key0, left):
     hold at the other level changes at t0, with or without a scheduled edge.  A gate that drives no switch (a clock, a logic
     input) stood at the other level where it has an edge.  The bits of the discrete layer stand as given, the comparators where
     their inputs are at this limit (correct_comparators); where these bits move a switch away from key0 its diodes and modes
-    are resolved for them.  The arming is that of a point."""
+    are resolved for them.  The arming is that of a point; where the gates of the left limit are given, so are all triggers that
+    fired: another one that stands on its zero, rising, has its crossing due here."""
     context, disc, gv = run.context, run.context.timing.discrete, run.gv
     z_left, before, clocked = left_sources(run), gv.copy() if left else context.gates_before(run.t, gv), []
     z = run.z if z_left is None else z_left
@@ -1041,8 +1042,23 @@ def start_instant(run, key0, left):
         run.gv[gate] = value
     writes = [(gate, value, run.fixed) for gate, value in edges] + run.schedule.take_actions(run.t, run.gv)
     steps = [] if np.array_equal(run.gv, before) else write_steps(effective_writes(writes, before))
-    return Instant(context.configuration(run.key), before, None, instant_gradient(run, steps), z_left, steps=steps,
+    armed = due_triggers(run, context.configuration(run.key), z) if left else None
+    return Instant(context.configuration(run.key), before, armed, instant_gradient(run, steps), z_left, steps=steps,
                    clocked=clocked, start=True)
+
+
+def due_triggers(run, a, z):
+    """the arming of a point z in configuration a with the triggers that reached their zero there, within the timing tolerance
+    before it, rise and have not fired; None without any"""
+    reading = run.read(a, z)
+    since = reading.value - reading.rate * run.schedule.width            # the values that long before
+    reached = (reading.value >= -reading.tolerance) & (since <= reading.tolerance) & (reading.rate > 0.0)
+    due = [i for i in np.flatnonzero(reached & (a.ev_kind == EV_TRIG)) if a.ev_id[i] not in run.suppress]
+    if not due:
+        return None
+    armed = reading.point_arming()
+    armed[due] = True
+    return armed
 
 
 def consistent_start(run, exact, entered=None, allowance=NO_TRANSITION):

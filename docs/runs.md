@@ -21,10 +21,11 @@ b = sim.transient(2e-3, start=a.end_state)
 c = sim.transient(2e-3, start=a.end_state.replace(x={'L.i': 0.0}))
 ```
 
-`end_state` is a `pwlsim.RunState`: time, state, configuration and gates before the changes due at that time, pending actions, triggers that fired.
+`end_state` is a `pwlsim.RunState`: time, state, configuration and gates before the changes due at that time, pending actions, triggers that fired,
+guards that are armed or cross there.
 It prints readably, pickles, does not change (`replace` returns another one) and belongs to its circuit: a `Simulator` with other states, gates,
-switches, diodes, segments or triggers refuses it by their names; element values may differ. It holds no state of a time-varying source, whose law may
-be replaced too. An orbit has `end_state` and `start_state` (t = 0). `transient`, `replay`, `period_map`, `steady_state` and
+switches, diodes, segments or triggers refuses it by their names; element values may differ, and so may the laws of
+time-varying sources, whose states have no names in it. An orbit has `end_state` and `start_state` (t = 0). `transient`, `replay`, `period_map`, `steady_state` and
 `steady_state_autonomous` take `start=`; beside it `t0`, `x0`, `key0`, `gv0`, `pending0` and `suppress0` are refused. For a start stated by hand a
 transient also gives the single values `final_key`, `final_gv` (the gates at `t_end+`, edges at exactly `t_end` applied), `final_pending`
 (relative to `t_end`) and `final_suppress`.

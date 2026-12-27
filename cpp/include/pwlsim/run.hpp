@@ -131,6 +131,8 @@ struct Run {
     Carry carry;                             // what the next interval is handed
     EventSet suppress;                       // the triggers that fired and wait for their function to come back to zero
     std::vector<EventId> suppress_start;
+    std::optional<RunState> handed;          // the state of the next run where that starts at an instant before the end of this
+                                             // one (left_to_next)
     ConfigKey key_start;
     SlidingWatch sliding;
     std::optional<EventId> exit_guard;       // the guard on whose zero the sliding segment before ended

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -207,14 +208,19 @@ public:
     }
 };
 
-// What a run hands to the run that continues it: the state at t before the changes due there (python: run_state.RunState)
+// What a run hands to the run that continues it: the state at t before the changes due there.  t: the end of the run, or within
+// the timing tolerance before it a crossing or an action that is one instant with changes due there (python: run_state.RunState)
 struct RunState {
     double t = 0.0;
-    std::vector<double> x;
+    std::vector<double> x;                  // with the states of the time-varying sources
     ConfigKey key;
     std::vector<int32_t> gates;
     std::vector<PendingAction> pending;     // times after t
     std::vector<EventId> fired;             // the guards that crossed and wait for their function to come back to zero
+    // of a state that a run reached: the guards that cross where they reach zero (none: not such a state), and those that
+    // reached it at t, one instant with the changes due: they cross in the run that starts here
+    std::optional<std::vector<EventId>> armed = {};
+    std::vector<EventId> crossing = {};
 };
 
 struct RunOutput {
@@ -236,8 +242,8 @@ struct RunOutput {
     std::vector<double> dx;
     bool jac_bad = false;
     bool jac_nonsmooth = false;
-    std::vector<EventId> fired;    // the guards that crossed and wait for their function to come back to zero
-    std::vector<EventId> suppress; // ... the triggers of them a run that starts in this state would not find by itself
+    RunState end_state;            // for the run that goes on
+    std::vector<EventId> suppress; // the triggers of its guards that fired a run that starts in this state would not find by itself
     std::vector<EventId> suppress_start;    // ... and this run, of those given to it (python: stated_suppression)
     std::vector<std::pair<double, double>> delayed; // (fired_t, due_t)
     std::vector<std::pair<std::string, double>> start_jumps;
@@ -247,12 +253,6 @@ struct RunOutput {
     std::vector<ConfigKey> pattern;   // the configurations of the run in the order visited
     std::vector<std::pair<double, double>> source_jumps;   // (t, J) constraint projections at source steps
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
-
-    RunState end_state() const {
-        RunState state{t, x, key, gv, pending, fired};
-        for (auto& p : state.pending) p.t -= t;
-        return state;
-    }
 };
 
 // What is constant during a run, with the operations on configurations that need nothing else (python: integrate.RunContext).
@@ -315,6 +315,8 @@ struct RunRequest {
     int32_t section = -1;                                    // the trigger whose nsec-th firing ends the run
     const std::vector<PendingAction>* pending0 = nullptr;
     const std::vector<EventId>* suppress0 = nullptr;         // guards that crossed before t0 and wait
+    const std::vector<EventId>* armed = nullptr;             // of a state that a run reached (RunState), with left
+    const std::vector<EventId>* crossing = nullptr;
     int32_t nsec = 1;
     std::vector<BorderEntry>* border_log = nullptr;          // the run adds its record for the border test
 };

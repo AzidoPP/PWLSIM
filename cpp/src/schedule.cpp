@@ -7,10 +7,10 @@ namespace pwlsim {
 double Schedule::next_stop(double t) const {
     double stop = end;
     if (next_edge < edges.size()) stop = std::min(stop, edges[next_edge].t);
-    if (!pending.empty() && pending.front().t < std::min(stop, own_end)) stop = std::max(pending.front().t, t);
+    if (!pending.empty() && pending.front().t < stop) stop = std::max(pending.front().t, t);
     if (has_source) {
         const double event = source.next_time();
-        if (event < std::min(stop, own_end) && (stop == end || event < stop - width)) stop = std::max(event, t);
+        if (event < stop && (stop == end || event < stop - width)) stop = std::max(event, t);
     }
     return stop;
 }

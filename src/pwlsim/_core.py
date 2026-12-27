@@ -182,6 +182,10 @@ class PwlRunStart(ctypes.Structure):
         ('gates_left', ctypes.c_int32),        # gv0 holds the gates before the changes at the start
         ('num_fired', ctypes.c_int32),
         ('fired', c_i32p),                     # (kind, element, sign) of each
+        ('num_armed', ctypes.c_int32),         # -1: not a state that a run reached
+        ('armed', c_i32p),
+        ('num_crossing', ctypes.c_int32),
+        ('crossing', c_i32p),
     ]
 
 

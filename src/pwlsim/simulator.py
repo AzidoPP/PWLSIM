@@ -511,20 +511,21 @@ class Simulator:
         return self.scales.kind_scale_vector(self.net)
 
     def _run(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None,
-             pending0=None, suppress0=None, nsec=1, border_log=None, left=False):
+             pending0=None, suppress0=None, nsec=1, border_log=None, left=False, armed=None, crossing=()):
         """one run (integrate.run_core); an unrecorded one on the chosen backend"""
         self._check()
         self._check_gates()
         if rec is None and self._use_cpp():
             return self._get_cpp().run_raw(
                 self, x0, t0, t1, key0=key0, jac=jac, gv0=gv0,
-                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec, left=left)
+                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec, left=left, armed=armed,
+                crossing=crossing)
         return run_core(self._context(), x0, t0, t1, key0, jac, self._bind_recorder(rec), gv0, section, pending0,
-                        suppress0, nsec, border_log, left)
+                        suppress0, nsec, border_log, left, armed, crossing)
 
     def _stated(self, owner, start, **given):
         """the RunState `start` of a public call, checked (of this circuit, and nothing of the start given beside it), and the
-        state vector a run takes from it (a run sets the states of the time-varying sources itself)"""
+        state vector a run takes from it"""
         beside = [name for name, value in given.items() if value is not None]
         if not isinstance(start, RunState):
             _V.refuse(owner, 'start', start, 'must be a RunState (Result.end_state)')
@@ -533,7 +534,11 @@ class Simulator:
                              % (owner, ', '.join(beside)))
         self._check()
         start.check(owner, self.net.run_names(self.trigger_registry.items))
-        return start, np.concatenate([start.x, np.zeros(self.net.n - len(start.x))])
+        x = np.zeros(self.net.n)
+        x[:len(start.x)] = start.x
+        if len(start.x) + len(start.x_sources) == len(x):
+            x[len(start.x):] = start.x_sources
+        return start, x
 
     def _ev_elname(self, kind, el):
         return event_element_name(self.net, self.trigger_registry.items, kind, el)

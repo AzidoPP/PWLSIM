@@ -8,6 +8,10 @@ Checks, on both backends:
 - a gate that a trigger moved before its scheduled edge: the edge changes nothing for what the gate clocks, where a run is
   cut at it or an orbit starts there; a clock edge between two cuts closer than the rounding of times acts once; a sampled
   duty of 0 at the reset of its carrier gives no pulse in a run cut there;
+- a current limit reached at the very instant of a gate edge, a diode that touches its threshold at a source corner, a trigger
+  that fires with a delayed action: the crossing and the changes are one instant of one run where the run is cut there;
+- circuits drawn at random, cut at the times of their own events and within the timing tolerance beside them;
+- a load step between two runs: the state is an initial value of the changed circuit;
 - the state of a run with a time-varying source goes on where the source got another law;
 - pickle, print and changed copies; what a start cannot be given beside it; the state of another circuit refused by its names.
 
@@ -116,6 +120,12 @@ def test_orbits():
     print('[PASS] orbits of period 1 and 5 and one without a clock go on from both ends')
 
 
+def differing(whole, cut):
+    """the events of the uncut run that the cut one does not have, and the other way round"""
+    a, b = events(whole), events(*cut)
+    return [e for e in a if e not in b][:3], [e for e in b if e not in a][:3]
+
+
 def cut_run(sim, cuts, end):
     """the runs of [0, end] cut at `cuts`"""
     out = [sim.transient(cuts[0], nsamp=2)]
@@ -196,6 +206,105 @@ def test_duty_of_zero_at_a_reset():
     print('[PASS] a sampled duty of 0 at the reset of the carrier')
 
 
+def test_limit_at_an_edge():
+    """the switch current reaches its limit at the instant p T of the gate's scheduled on-edge: the edge has the last word, the
+    switch stays on"""
+    p = .337
+    for be in BACKENDS:
+        c = ramped('limit at an edge')
+        c.V('v', 'in', '0', 1.0)
+        c.SW('s', 'in', 'x', 0.0, float('inf'), 'g')
+        c.L('L', 'x', 'y', 1e-5)
+        c.D('d', '0', 'x', .5, 0.0, float('inf'))
+        c.V('vo', 'y', '0', .4)
+        sim = P.Simulator(c, T, {'g': [(p * T, .95 * T)]}, backend=be)
+        sim.add_trigger('on', 'v(ra)', 'g', 1, const=-.02)
+        sim.add_trigger('lim', 's.i', 'g', 0, const=-.6 * (p - .02) * T / 1e-5)
+        whole, cut = sim.transient(3.7 * T, nsamp=2), cut_run(sim, [(3 + p) * T], 3.7 * T)
+        assert cut[0].end_state.crossing, (be, cut[0].end_state)
+        assert events(whole) == events(*cut), (be, events(whole), events(*cut))
+        bars.assert_agree(cut[-1].x1, whole.x1, be)
+        assert np.array_equal(whole.final_gv, cut[-1].final_gv) and whole.final_gv[0] == 1, (be, cut[-1].final_gv)
+    print('[PASS] a current limit reached at a gate edge')
+
+
+def test_diode_at_a_corner():
+    """a triangular source passes the clamp of a diode by 1e-9 V at its corner, for less than the timing tolerance: the crossing is
+    judged with the corner and the diode stays off"""
+    for be in BACKENDS:
+        c = P.Circuit('diode at a corner')
+        c.V('v', 's', '0', P.Triangle(0.0, 1.0, T))
+        c.D('d', 's', 'k', 0.0, 1.0, float('inf'))
+        c.V('vk', 'k', '0', 1.0 - 1e-9)
+        sim = P.Simulator(c, T, {}, backend=be)
+        whole, cut = sim.transient(.9 * T, nsamp=2), cut_run(sim, [.5 * T], .9 * T)
+        changed = [[e for r in runs for e in r.events if e['changes']] for runs in ([whole], cut)]
+        assert changed == [[], []], (be, changed)
+    print('[PASS] a diode that touches its threshold at a source corner')
+
+
+def test_crossing_with_an_action():
+    """a trigger at 0.25 V of a ramp closes a switch 0.25 T later, when the ramp fires another trigger that opens it: the action,
+    which is later in the order of an instant, has the last word"""
+    for be in BACKENDS:
+        c = ramped('crossing with an action')
+        c.V('w', 'b', '0', 1.0)
+        c.SW('s', 'b', 'd', 1e3, 1e9, 'm')
+        c.C('c', 'd', '0', 1e-9)
+        c.R('rl', 'd', '0', 1e3)
+        sim = P.Simulator(c, T, {'m': 0}, backend=be)
+        sim.add_trigger('up', 'v(ra)', 'm', 1, const=-.25, delay=.25 * T)
+        sim.add_trigger('down', 'v(ra)', 'm', 0, const=-.5)
+        whole = sim.transient(1.9 * T, nsamp=2)
+        for cut_at in (.5 * T, 1.5 * T, np.nextafter(1.5 * T, 0.0)):
+            cut = cut_run(sim, [cut_at], 1.9 * T)
+            assert events(whole) == events(*cut), (be, cut_at / T, events(whole), events(*cut))
+            bars.assert_agree(cut[-1].x1, whole.x1, be)
+    print('[PASS] a trigger that fires with a delayed action')
+
+
+def test_drawn_circuits_at_their_events():
+    from tests.core.test_start_instant import drawn
+    cuts = 0
+    for be, count in (('cpp', 80), ('python', 6)):
+        for seed in range(count):
+            sim, _ = drawn(seed, be)
+            end, rng = 2.6 * T, np.random.default_rng(seed)
+            whole = sim.transient(end, nsamp=2)
+            at = sorted({e['t'] for e in whole.events if .1 * T < e['t'] < 2.5 * T})
+            beside = [0.0, 0.0, 1e-21, -1e-21, .5 * sim.timing.tolerance, -.5 * sim.timing.tolerance]
+            pick = [t + float(rng.choice(beside)) for t in sorted(rng.choice(at, 2, replace=False))]
+            cut = cut_run(sim, pick, end)
+            cuts += len(pick)
+            what = (be, seed, [t / T for t in pick])
+            assert [e[1:] for e in events(whole)] == [e[1:] for e in events(*cut)], (what, differing(whole, cut))
+            scale = np.maximum(np.max(np.abs([r.x1 for r in cut + [whole]]), axis=0), 1e-3)
+            bars.assert_agree(cut[-1].x1 / scale, whole.x1 / scale, str(what), scale=1.0)
+            assert cut[-1].end_state.fired == whole.end_state.fired, what
+            assert np.array_equal(cut[-1].final_gv, whole.final_gv), what
+    print('[PASS] circuits drawn at random, cut at %d of their events' % cuts)
+
+
+def test_values_changed_between_two_runs():
+    """a rectifier into 1 V whose load voltage is set to 3 V between two runs: the diode that conducted at the end of the first
+    blocks in the second, without a refusal; and one whose load resistance alone changes goes on conducting"""
+    for be in BACKENDS:
+        c = P.Circuit()
+        c.V('v', 'a', '0', 2.0)
+        c.D('d', 'a', 'x', 0.0, 1.0, float('inf'))
+        c.R('r', 'x', 'k', 1.0)
+        c.V('vk', 'k', '0', 1.0)
+        sim = P.Simulator(c, T, {}, backend=be)
+        state = sim.transient(T, nsamp=2).end_state
+        assert state.key == (1,), (be, state)
+        c.set('r', 3.0)
+        bars.assert_agree(sim.transient(2 * T, start=state, nsamp=2).avg('d.i'), .25, be)
+        c.set('vk', 3.0)
+        r = sim.transient(2 * T, start=state, nsamp=2)
+        assert r.final_key == (0,) and r.avg('d.i') == 0.0, (be, r.final_key, r.avg('d.i'))
+    print('[PASS] element values changed between two runs')
+
+
 def test_another_source_law():
     """a capacitor charged through R C = T by a sine, from T on by 3 V"""
     for be in BACKENDS:
@@ -209,7 +318,7 @@ def test_another_source_law():
         c.set('v', 3.0)
         r = sim.transient(2 * T, start=state, nsamp=2)
         bars.assert_agree(r.value('c.v', 'end'), 3.0 + (state.x[0] - 3.0) * np.exp(-1.0), be)
-    print('[PASS] a state holds no part of a source law')
+    print('[PASS] a state where the source got another law')
 
 
 def refused(call, *words):
@@ -259,7 +368,8 @@ def test_object():
 def main():
     failed = 0
     for test in (test_cut_runs, test_orbits, test_gate_moved_before_its_edge, test_cuts_beside_a_clock_edge,
-                 test_duty_of_zero_at_a_reset, test_another_source_law, test_object):
+                 test_duty_of_zero_at_a_reset, test_limit_at_an_edge, test_diode_at_a_corner, test_crossing_with_an_action,
+                 test_drawn_circuits_at_their_events, test_values_changed_between_two_runs, test_another_source_law, test_object):
         try:
             test()
         except Exception:

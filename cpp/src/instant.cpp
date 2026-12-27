@@ -1128,9 +1128,7 @@ bool instant_jumps(const Run& run, double t) {
 // The start of a run
 // ============================================================================
 
-// the state with the generators at their left limits at the start of the run where they differ (t0 is a source knot that the
-// run before left to this one), else none (python: instant.left_sources)
-static std::optional<std::vector<double>> left_sources(const Run& run) {
+std::optional<std::vector<double>> left_sources(const Run& run) {
     const GateTiming& timing = run.context.timing;
     if (!timing.sources || !timing.sources->any_active()) return std::nullopt;
     std::vector<double> left = run.z;
@@ -1149,6 +1147,23 @@ std::optional<ConfigKey> network_before(const Run& run, const std::vector<int32_
         if (e.info.status != PWL_ERR_SINGULAR && e.info.status != PWL_ERR_CONSISTENCY) throw;
     }
     return std::nullopt;
+}
+
+// the arming of a point z in configuration a with the triggers that reached their zero there, within the timing tolerance before
+// it, rise and have not fired; empty without any (python: instant.due_triggers)
+static std::vector<uint8_t> due_triggers(const Run& run, const Alg& a, const double* z) {
+    GuardReading reading;
+    reading.read(a, z, run.context.viq());
+    std::vector<uint8_t> armed;
+    for (int32_t i = 0; i < reading.size(); ++i) {
+        const double value = reading.value[i], tolerance = reading.tolerance[i], rate = reading.rate(i);
+        if (a.ev_kind[i] != EV_TRIG || value < -tolerance || value - rate * run.schedule.width > tolerance || !(rate > 0.0) ||
+            run.suppress.contains(a.ev_id[i]))
+            continue;
+        if (armed.empty()) armed = reading.all(&GuardReading::point_armed);
+        armed[static_cast<size_t>(i)] = 1;
+    }
+    return armed;
 }
 
 Instant start_instant(Run& run, const ConfigKey& key0, bool left) {
@@ -1199,6 +1214,7 @@ Instant start_instant(Run& run, const ConfigKey& key0, bool left) {
     run.schedule.take_actions(run.t, run.gv, writes);
     if (run.gv != start.gv) start.steps = write_steps(effective_writes(writes, start.gv));
     start.gradient = instant_gradient(run, start.steps);
+    if (left) start.armed = due_triggers(run, *start.a, z);
     return start;
 }
 

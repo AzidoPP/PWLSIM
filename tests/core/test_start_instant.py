@@ -32,9 +32,8 @@ BACKENDS = ('python', 'cpp')
 
 
 def continued(sim, r, end, **kw):
-    """the run r ended, continued to `end` with its whole discrete state"""
-    return sim.transient(end, t0=r.t1, x0=r.x1, key0=r.final_key, gv0=r.final_gv, pending0=r.final_pending,
-                         suppress0=r.final_suppress, nsamp=2, **kw)
+    """the run r ended, continued to `end`"""
+    return sim.transient(end, start=r.end_state, nsamp=2, **kw)
 
 
 def parts(sim, cuts, end):

@@ -2869,8 +2869,9 @@ def record_driven_solution(record, info, outcomes, shoot, discrete, o, n, make_r
     res.final_key = ofin['key']
     res.key_start = kr
     res.end_state = end = ofin['end_state']
-    res.start_state = RunState(end.names, 0.0, x[:len(end.x)], kr, gr, discrete.pending_names([p_[0] for p_ in p0],
-                                                                                       [p_[1:] for p_ in p0]), end.fired)
+    res.start_state = RunState(end.names, 0.0, x[:len(end.x)], x[len(end.x):], kr, gr,
+                               discrete.pending_names([p_[0] for p_ in p0], [p_[1:] for p_ in p0]), end.fired,
+                               None if end.crossing else end.armed)
     au = res.audit()
     info['complementarity'] = au
     if not au['ok']:
@@ -3076,6 +3077,7 @@ def record_section_solution(o, X, e, n, net, tracked, triggers, instrument, outc
     res.key_start = ofin['key_start']
     res.final_key = ofin['key']
     res.end_state = end = ofin['end_state']
-    res.start_state = RunState(end.names, 0.0, X[:len(end.x)], o['key'], o['gv0'], discrete.pending_names(X[n:], o['pss']),
+    res.start_state = RunState(end.names, 0.0, X[:len(end.x)], X[len(end.x):n], o['key'], o['gv0'],
+                               discrete.pending_names(X[n:], o['pss']),
                                end.fired)
     return res

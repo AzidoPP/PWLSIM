@@ -355,6 +355,10 @@ typedef struct PwlRunStart {
     int32_t        gates_left;
     int32_t        num_fired;       // guards that crossed before the start and wait for their function to come back
     const int32_t* fired;           // (kind, element, sign) of each
+    int32_t        num_armed;       // the guards that are armed at the start; -1: not a state that a run reached
+    const int32_t* armed;
+    int32_t        num_crossing;    // the guards that reached zero at the start: their events belong to this run
+    const int32_t* crossing;
 } PwlRunStart;
 
 // What a run returns.  The arrays are the caller's (null: not wanted): n states, the key, one entry per gate, Jz N x

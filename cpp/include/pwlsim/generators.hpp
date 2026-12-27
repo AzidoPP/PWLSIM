@@ -70,11 +70,14 @@ struct SourceCursor {
     std::vector<uint8_t> next_jump;
 
     void start(const SourceSet& s, double t0, double tol_t);
+    // the knots at the start t of the run, up to width before it (SourceGenerator::left), are ahead too: those of the generators
+    // whose states differ between the left and the right limit there
+    void reopen(double t, double width, const double* left, const double* right);
     double next_time() const noexcept;
     // anchor every generator whose event is due at t (within tol) into z; returns whether any is a jump
     bool apply(double t, double* z);
-    // whether an event due at t (within tol) is a jump (a value step or a corner), not a pure re-anchor
-    bool jump_due(double t) const noexcept;
+    // whether an event due at t (within tol), not before `since`, is a jump (a value step or a corner), not a pure re-anchor
+    bool jump_due(double t, double since = -std::numeric_limits<double>::infinity()) const noexcept;
 };
 
 } // namespace pwlsim

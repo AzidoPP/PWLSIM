@@ -1127,13 +1127,22 @@ class _SourceCursor(object):
         for k in group.active:
             self.next[k] = group.entries[k][1].next_event(t, tol)
 
+    def reopen(self, t, width, left, right):
+        """the knots at the start t of the run, up to width before it (GenSpec.left), are ahead too: those of the generators whose
+        states differ between the left and the right limit there"""
+        for k in self.next:
+            off, g = self.group.entries[k]
+            if not np.array_equal(left[off:off + g.dim], right[off:off + g.dim]):
+                self.next[k] = min(g.next_event(t - width - self.tol, self.tol)[0], t + self.tol), True
+
     @property
     def next_time(self):
         return min((te for te, _ in self.next.values()), default=math.inf)
 
-    def jump_due(self, t):
-        """whether an event due at t (within tol) is a jump (a value step or a corner), not a pure re-anchor"""
-        return any(jp for te, jp in self.next.values() if te <= t + self.tol)
+    def jump_due(self, t, since=-math.inf):
+        """whether an event due at t (within tol), not before `since`, is a jump (a value step or a corner), not a pure
+        re-anchor"""
+        return any(jp for te, jp in self.next.values() if since <= te <= t + self.tol)
 
     def apply(self, t, z):
         """anchor every generator whose event is due at t (within tol) into z; returns whether any is a jump"""

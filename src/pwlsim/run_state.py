@@ -17,32 +17,39 @@ class RunState:
     """The state of a run at the time t: Result.end_state, and of an orbit Result.start_state.  A run started from it
     (transient, replay, period_map, steady_state: start=) goes on as the run it came from.
 
-    t            time [s]
-    x            the state in the order of state_names (read-only); the states of time-varying sources are not among them, they
-                 follow from the law of the source and t
+    t            time [s]: the end of the run, or within the timing tolerance before it a crossing or an action that is one
+                 instant with changes due there
+    x            the state in the order of state_names (read-only)
+    x_sources    the states of the time-varying sources, which have no names: a run that goes on takes them where the laws of
+                 the sources still give them to the timing tolerance, else those of the laws
     key          the configuration before the changes due at t, one entry per entry (kind, name) of elements
     gates        the gates before the changes due at t, in the order of gate_names (read-only)
     pending      the delayed gate writes still to come: ((time after t, gate, value), ...)
     fired        the guards that crossed and wait for their function to come back to zero: ((kind, element, sign), ...), the
                  element as its index among those of its kind
+    armed        the guards that cross where they reach zero (None: a state that no run reached)
+    crossing     the guards that reached zero at t, one instant with the changes due: they cross in the run that starts here
 
     The object does not change; replace(x=..., ...) gives a state with other values.  It pickles and holds no simulator.
     Simulators of a circuit with other states, gates, elements or triggers refuse it by their names."""
-    __slots__ = ('t', 'x', 'key', 'gates', 'pending', 'fired',
+    __slots__ = ('t', 'x', 'x_sources', 'key', 'gates', 'pending', 'fired', 'armed', 'crossing',
                  'state_names', 'gate_names', 'elements', 'trigger_names')
     NAMES = ('state_names', 'gate_names', 'elements', 'trigger_names')
 
-    def __init__(self, names, t, x, key, gates, pending=(), fired=()):
+    def __init__(self, names, t, x, x_sources, key, gates, pending=(), fired=(), armed=None, crossing=()):
         def put(field, value):
             object.__setattr__(self, field, value)
         for field, given in zip(self.NAMES, names):
             put(field, tuple(given))
         put('t', float(t))
         put('x', _fixed(x, float))
+        put('x_sources', _fixed(x_sources, float))
         put('key', tuple(int(v) for v in key))
         put('gates', _fixed(gates, np.int8))
         put('pending', tuple((float(d), str(g), int(v)) for d, g, v in pending))
         put('fired', tuple(sorted(fired)))
+        put('armed', None if armed is None else tuple(sorted(armed)))
+        put('crossing', tuple(sorted(crossing)))
 
     def __setattr__(self, name, value):
         raise AttributeError('a RunState does not change: replace(%s=...) gives another one' % name)
@@ -59,7 +66,8 @@ class RunState:
         return hash((self.t, self.key, self.x.tobytes(), self.gates.tobytes(), self.pending))
 
     def __reduce__(self):
-        return RunState, (self.names, self.t, self.x, self.key, self.gates, self.pending, self.fired)
+        return RunState, (self.names, self.t, self.x, self.x_sources, self.key, self.gates, self.pending, self.fired, self.armed,
+                          self.crossing)
 
     @property
     def names(self):
@@ -68,14 +76,14 @@ class RunState:
     @property
     def arguments(self):
         """the arguments of a run that starts from this state (integrate.run_core), its time apart"""
-        return dict(key0=self.key, gv0=self.gates, suppress0=self.fired, left=True,
+        return dict(key0=self.key, gv0=self.gates, suppress0=self.fired, left=True, armed=self.armed, crossing=self.crossing,
                     pending0=[(self.t + delay, self.gate_names.index(gate), value) for delay, gate, value in self.pending])
 
     def replace(self, *, t=None, x=None, key=None, gates=None, pending=None):
         """this state with other values: x as a vector or {state name: value}, gates as a vector or {gate: 0/1}, the others as
-        the fields"""
+        the fields.  Which guards are armed or cross was read from the state a run reached: the new one does not say"""
         return RunState(self.names, self.t if t is None else _V.real('RunState', 't', t),
-                        self.x if x is None else self._changed('x', self.state_names, self.x, x),
+                        self.x if x is None else self._changed('x', self.state_names, self.x, x), self.x_sources,
                         self.key if key is None else key,
                         self.gates if gates is None else self._changed('gates', self.gate_names, self.gates, gates),
                         self.pending if pending is None else pending, self.fired)
@@ -115,6 +123,7 @@ class RunState:
                  'gates={%s}' % ', '.join('%s: %d' % p for p in zip(self.gate_names, self.gates))]
         if self.pending:
             parts.append('pending=[%s]' % ', '.join('%s = %d after %.6g s' % (g, v, d) for d, g, v in self.pending))
-        if self.fired:
-            parts.append('fired=[%s]' % ', '.join(map(self.guard, self.fired)))
+        for field in ('fired', 'crossing', 'armed'):
+            if getattr(self, field):
+                parts.append('%s=[%s]' % (field, ', '.join(map(self.guard, getattr(self, field)))))
         return 'RunState(%s)' % ', '.join(parts)

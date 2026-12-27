@@ -309,8 +309,8 @@ def event_driven_sampling(be):
 def sampled_before_the_switch(be):
     """a block reads the left limit of its clock edge.  The current of a switch rises with 1 A/s; at 0.5 A a comparator opens the
     switch through a latch and clocks a ZOH of its current, itself or by the output of the latch: 0.5 A, not the 0 A after the
-    opening.  A trigger opens a switch 0.2 time tolerances before a run ends (or goes on), and an action due half a tolerance
-    later, the same instant, clocks a ZOH of the node behind it: the 1 V before"""
+    opening.  A trigger opens a switch and an action due 0.7 time tolerances later, the same instant, clocks a ZOH of the node
+    behind it: the 1 V before; where a run ends between the two they are the first instant of the next one"""
     for clock, edge in (('pk', 'rise'), ('on', 'fall')):
         c = P.Circuit('hold')
         c.V('v', 'in', '0', 1.0)
@@ -336,6 +336,9 @@ def sampled_before_the_switch(be):
     tol = sim.timing.tolerance
     for end in (0.5 + 0.2 * tol, 0.6):
         r = sim.transient(end, pending0=[(0.5 + 0.7 * tol, 'ck', 1)])
+        if end < 0.6:
+            assert r.x1[sim.net.x_names.index('h.y0')] == 0.0 and r.final_gv[0] == 1, (be, r.end_state)
+            r = sim.transient(0.6, start=r.end_state)
         _check(be, 'node held at the opening', [r.x1[sim.net.x_names.index('h.y0')]], [1.0], rtol=1e-12)
     print('[PASS] %s: a sampled block reads the network before the change that clocks it is answered' % be)
 

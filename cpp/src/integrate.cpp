@@ -395,12 +395,17 @@ Run::Run(const RunContext& context_, const RunRequest& request)
                 for (int32_t i = 0; i < g.dim; ++i) Jz(g.offset + i, g.offset + i) = 0.0;   // d w / d x0 = 0
         fixed.assign(static_cast<size_t>(n + np0), 0.0);
     }
-    if (section < 0) schedule.edges = timing.edges_inside(t0, t1);
+    const double beside = BOUNDARY_RTOL * timing.period;
+    if (section < 0) {
+        schedule.edges = timing.edges_inside(t0, t1);
+        for (auto& group : timing.edges_inside(t1 - 2.0 * beside, t1 + 2.0 * beside))
+            if (t0 < group.t && group.t < t1) schedule.edges.push_back(std::move(group));
+    }
     schedule.width = timing.tolerance;
     schedule.end = t1;
     // the changes scheduled at the end of the run (gate edges, source knots, delayed actions) are the start of the next
     // one, whatever the rounding of the two times
-    schedule.own_end = section >= 0 ? t1 : t1 - BOUNDARY_RTOL * timing.period;
+    schedule.own_end = section >= 0 ? t1 : t1 - beside;
     schedule.has_source = sources && sources->any_active();
     if (schedule.has_source) schedule.source.start(*sources, t0, timing.tolerance);
     for (int32_t k = 0; k < np0; ++k) {
@@ -1342,7 +1347,7 @@ static double finish_interval(Interval& s, const std::shared_ptr<const Alg>& a, 
 // propagate configuration a on the grid of d from the state of the run to t_b or to the first state event.  end is filled with
 // what the interval returns; the run keeps its state, its sensitivity goes on.  base: the configuration's base propagator, d
 // or the one it is a coarser grid of (the recorder's piece belongs to it); same_piece: the recorder's piece before goes on
-// (python: integrate.propagate_interval)
+// (python: integrate.propagate_interval).  Past the instant at which the next run starts no guard is searched
 static void propagate_interval(Run& run, const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
                                const std::shared_ptr<const Dyn>& base, double t_b, bool same_piece, IntervalResult& end) {
     timers::Scoped tm_pi(timers::PI_START);
@@ -1358,7 +1363,7 @@ static void propagate_interval(Run& run, const std::shared_ptr<const Alg>& a, co
         return;
     }
     Interval s(run, *a, *d, t_b, end);
-    if (s.nev > 0) {
+    if (s.nev > 0 && !run.handed) {
         open_guards(s);
         if (s.flow) {
             scan_stiff_guards(s);
@@ -1468,10 +1473,109 @@ void fresh_start(Run& run, bool fresh) {
         resolve_instant(run, {.a = a, .gv = before, .gradient = run.fixed_time(), .z_left = run.z}, nullptr);
 }
 
+bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& end);
+void scheduled_instant(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& end);
+bool judged_later(const Run& run, double t_stop);
+
+// whether the state of the run, which another run reached in configuration key, stands in this circuit as in that one's: the
+// switches at the gates, the constraints to rounding, every pair within the bands of an instant, no segment beyond its ends and no
+// comparator bit against its input.  Values of the circuit changed since then can contradict it: it is an initial value then (python:
+// integrate.goes_on)
+bool goes_on(const Run& run, const ConfigKey& key) {
+    const RunContext& context = run.context;
+    if (!(run.scheduled_key(key) == key)) return false;
+    const auto left = left_sources(run);
+    const double* z = left ? left->data() : run.z.data();
+    const auto a = run.configuration(key);
+    if (!context.strict_jump_ok(*a, z, {})) return false;
+    std::vector<double> current, voltage;
+    if (context.net.nd > 0) constraint_bands(context.net, *a, context.viq(), context.timing.tolerance, z, current, voltage);
+    GuardReading reading;
+    reading.read(*a, z, context.viq());
+    const int32_t comparators = run.discrete() ? 2 * static_cast<int32_t>(run.discrete()->comparators.size()) : 0;
+    for (int32_t i = 0; i < reading.size(); ++i) {
+        const int32_t kind = a->ev_kind[i], el = a->ev_el[i];
+        if (!reading.above(i)) continue;
+        if (kind == EV_CQUP || kind == EV_CQDN || is_mode_event(kind)) return false;
+        if (kind == EV_DON && reading.value[i] > voltage[el]) return false;
+        if (kind == EV_DOFF && reading.value[i] > current[el]) return false;
+        if (kind != EV_TRIG || el >= comparators) continue;
+        const TriggerDef& trigger = context.triggers[el];
+        if (run.gv[trigger.gate] != trigger.value && !run.schedule.waits(trigger.gate, trigger.value)) return false;
+    }
+    return true;
+}
+
+// the state z at the left limit of the start with the generator states of x0, as the run before it propagated them, where the
+// closed forms of the laws in z give the same to the timing tolerance (configuration a: the rates) (python:
+// integrate.handed_sources)
+std::vector<double> handed_sources(const Run& run, const double* x0, const Alg& a, std::vector<double> z) {
+    if (!run.context.timing.sources) return z;
+    const std::vector<double> rate = flow_rate(a, z.data());
+    for (const auto& g : run.context.timing.sources->gens) {
+        bool same = true;
+        for (int32_t q = g.offset; q < g.offset + g.dim; ++q)
+            same = same && std::abs(x0[q] - z[q]) <= EVENT_RELATIVE_TOLERANCE * std::abs(z[q]) + std::abs(rate[q]) * run.schedule.width;
+        if (same) std::copy(x0 + g.offset, x0 + g.offset + g.dim, z.begin() + g.offset);
+    }
+    return z;
+}
+
+// the run goes on in configuration a from the state another run reached: what is due there, the changes scheduled and the
+// crossings that are one instant with them, is taken as inside a run.  A guard that a changed value of the circuit has moved
+// off its zero is not armed (python: integrate.resume)
+void resume(Run& run, const double* x0, const std::shared_ptr<const Alg>& a, const std::vector<EventId>& armed,
+            const std::vector<EventId>& crossing) {
+    const RunContext& context = run.context;
+    run.key = run.key_start = a->key;
+    const double beside = BOUNDARY_RTOL * context.timing.period;       // changes that close to the start belong to it, at their own
+                                                                       // time
+    const auto opening = context.timing.edges_inside(run.t - 2.0 * beside, run.t + 2.0 * beside);
+    run.schedule.edges.insert(run.schedule.edges.begin(), opening.begin(), opening.end());
+    const auto left = left_sources(run);
+    if (left) run.schedule.source.reopen(run.t, beside, left->data(), run.z.data());
+    set_generators(run, handed_sources(run, x0, *a, left ? *left : run.z));
+    GuardReading reading;
+    reading.read(*a, run.z.data(), context.viq());
+    IntervalResult end;
+    end.t = run.t;
+    end.armed.assign(static_cast<size_t>(reading.size()), 0);
+    end.ev.crossed = end.armed;
+    auto band = [&](size_t i) {
+        return UNARMED_THRESHOLD_FACTOR * reading.tolerance[i] +
+               std::abs(reading.rate(static_cast<int32_t>(i))) * run.schedule.width;
+    };
+    for (const EventId& id : armed) {
+        const auto row = a->ev_row.find(id);
+        if (row == a->ev_row.end()) continue;
+        const size_t i = static_cast<size_t>(row->second);
+        if (reading.value[i] <= band(i)) end.armed[i] = 1;
+    }
+    for (const EventId& id : crossing) {
+        const auto row = a->ev_row.find(id);
+        if (row == a->ev_row.end()) continue;
+        const size_t i = static_cast<size_t>(row->second);
+        if (std::abs(reading.value[i]) > band(i)) continue;
+        end.armed[i] = end.ev.crossed[i] = 1;
+        end.hit = true;
+    }
+    if (end.hit && !judged_later(run, run.t)) {
+        end.ev.z = end.ev.zlo = run.z;
+        end.ev.dz.assign(run.z.size(), 0.0);
+        end.ev.armed = end.armed;
+        state_event(run, a, end);
+    } else if (end.hit || run.schedule.next_stop(run.t) <= run.t) {
+        scheduled_instant(run, a, end);
+    } else {
+        run.carry = Carry{std::move(end.armed), Carry::Since::Continued};
+    }
+}
+
 // from the arguments of run_core to the state and configuration the first interval starts from.  A run that continues from the
 // configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved (network_before;
 // only where something reads that: a trigger, the discrete layer, the record), starts at an instant like every other
-// (start_instant). Else nothing stands before t0 (fresh_start) (python: integrate.start_run)
+// (start_instant); one from a state that a run reached goes on as that run (resume) where the state still stands in the circuit
+// (goes_on).  Else nothing stands before t0 (fresh_start) (python: integrate.start_run)
 void start_run(Run& run, const RunRequest& request) {
     const RunContext& context = run.context;
     context.scales.init_for_run(context.net, context.opts, run.z.data());
@@ -1487,7 +1591,15 @@ void start_run(Run& run, const RunRequest& request) {
         run.suppress.insert(above.begin(), above.end());
     };
     OpeningEvents opening(static_cast<int32_t>(run.gv.size()), context.net.N);
-    if (before) {
+    const bool resumed = before && request.armed && goes_on(run, *before);
+    if (resumed) {
+        const auto a = run.configuration(*before);
+        if (request.suppress0)
+            run.suppress_start = stated_suppression(*request.suppress0, *a, run.z.data(), context.viq());
+        RecorderSink* rec = std::exchange(run.rec, run.rec ? &opening : nullptr);
+        resume(run, request.x0, a, *request.armed, request.crossing ? *request.crossing : std::vector<EventId>());
+        run.rec = rec;
+    } else if (before) {
         Instant start = start_instant(run, *before, request.left);
         if (request.suppress0 && request.key0)
             // read at the left limit of a continued run, as the run before it reads its own set at its end
@@ -1545,17 +1657,47 @@ bool any_crossed(const EventCrossing& ev) {
     return std::any_of(ev.crossed.begin(), ev.crossed.end(), [](uint8_t c) { return c != 0; });
 }
 
-// whether the event ev of configuration a, found before the stop t_stop, belongs to what follows at its time: a guard
+// whether a state event at the time of the run, found before the stop t_stop, belongs to what follows at its time: a guard
 // that reaches zero at a scheduled instant whose changes jump z (a source step, a register write) is judged across that
-// instant, from its left limit to its right limit, not as a state event before it; a passive diode
-// transition coincident with the next run's opening gate edge is resolved with that edge by the start of that run (python:
-// integrate.judged_later)
-bool judged_later(const Run& run, const Alg& a, const EventCrossing& ev, double t_stop) {
-    if (t_stop < run.t1 && t_stop - run.t <= run.schedule.width && instant_jumps(run, t_stop)) return true;
-    if (run.t != run.t1 || run.section >= 0 || run.context.timing.edges_at(run.t).empty()) return false;
-    for (size_t i = 0; i < ev.crossed.size(); ++i)
-        if (ev.crossed[i] && a.ev_kind[i] != EV_DON && a.ev_kind[i] != EV_DOFF) return false;
-    return true;
+// instant, from its left limit to its right limit, not as a state event before it (python: integrate.judged_later)
+bool judged_later(const Run& run, double t_stop) {
+    return t_stop < run.t1 && t_stop - run.t <= run.schedule.width && instant_jumps(run, t_stop);
+}
+
+// the state of the run in configuration a as it hands it over.  carry: the arming of its guards (null: at a section, not known);
+// crossing: those that cross here (python: integrate.run_state)
+RunState run_state(Run& run, const Alg& a, const Carry* carry, std::vector<EventId> crossing = {}) {
+    const RunContext& context = run.context;
+    RunState state{run.t, {run.z.begin(), run.z.begin() + context.net.n}, run.key, run.gv, run.schedule.pending,
+                   {run.suppress.begin(), run.suppress.end()}};
+    for (auto& p : state.pending) p.t = std::max(p.t - run.t, 0.0);
+    if (carry) {
+        std::vector<uint8_t> flags = carry->armed;
+        if (flags.empty() || carry->since != Carry::Since::Continued) {
+            // an instant without time after it: what the next interval would open with
+            run.ws.opening.read(a, run.z.data(), context.viq(), guard_knees(context.scales, a, run.ws.knees));
+            opening_arming(run.ws.opening, *carry, flags);
+        }
+        state.armed.emplace();
+        for (size_t i = 0; i < flags.size(); ++i)
+            if (flags[i] && std::find(crossing.begin(), crossing.end(), a.ev_id[i]) == crossing.end())
+                state.armed->push_back(a.ev_id[i]);
+    }
+    state.crossing = std::move(crossing);
+    return state;
+}
+
+// whether the instant at the time of the run, a crossing or scheduled changes, is one with changes that are the start of the next
+// run: within the timing tolerance, as inside a run.  The next run starts here then, and the flow of this one goes on to its end
+// undisturbed (python: integrate.left_to_next)
+bool left_to_next(const Run& run) {
+    const Schedule& schedule = run.schedule;
+    const double last = run.t + schedule.width;
+    if (run.section >= 0 || schedule.own_end > last) return false;
+    return (schedule.has_source && schedule.source.jump_due(run.t, schedule.own_end)) ||
+           std::any_of(schedule.pending.begin(), schedule.pending.end(),
+                       [&](const PendingAction& p) { return p.t >= schedule.own_end && p.t <= last; }) ||
+           !run.context.timing.edges_at(run.t1).empty();
 }
 
 // propagate configuration a (base propagator d) to t_stop or the first state event: the parts of the interval on its base and
@@ -1654,11 +1796,11 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
 }
 
 // one interval: from the present state in its configuration a to the next stop of the schedule or the first state event, end
-// (hit: an event that is judged here, not at the instant or the start after it); false where the search found a contact that
-// is no crossing: the run goes on from it (python: integrate.run_interval)
+// (hit: an event that is judged here, not at the instant after it); false where the search found a contact that is no crossing,
+// or the next run starts here: the run goes on from it (python: integrate.run_interval)
 bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) {
     const RunContext& context = run.context;
-    const double t_stop = run.schedule.next_stop(run.t);
+    const double t_stop = run.handed ? run.t1 : run.schedule.next_stop(run.t);
     {
         timers::Scoped tm_lk(timers::CFG_LOOKUP);
         a = run.configuration(run.key);
@@ -1681,7 +1823,16 @@ bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) 
         run.log_border(BorderEntry::Interval, a);
         if (!propagate_to_stop(run, a, d, t_stop, end)) return false;
     }
-    if (end.hit && judged_later(run, *a, end.ev, t_stop)) end.hit = false;
+    if (run.handed) return true;
+    if ((end.hit || run.t < run.t1) && left_to_next(run)) {
+        std::vector<EventId> crossing;
+        for (size_t i = 0; end.hit && i < end.ev.crossed.size(); ++i)
+            if (end.ev.crossed[i]) crossing.push_back(a->ev_id[i]);
+        run.carry = Carry{end.armed, Carry::Since::Continued, end.pair};
+        run.handed = run_state(run, *a, &run.carry, std::move(crossing));
+        return false;
+    }
+    if (end.hit && judged_later(run, t_stop)) end.hit = false;
     return true;
 }
 
@@ -1868,6 +2019,8 @@ void scheduled_instant(Run& run, const std::shared_ptr<const Alg>& a, IntervalRe
 // constraint manifold (python: integrate.end_run)
 RunOutput end_run(Run& run, const RunRequest& request) {
     const RunContext& context = run.context;
+    RunOutput out;
+    out.end_state = run.handed ? std::move(*run.handed) : run_state(run, *run.configuration(run.key), nullptr);
     const int32_t n = context.net.n;
     if (run.schedule.has_source) {
         // the generators end the run at their closed-form right limit at t: a source step at the run
@@ -1877,16 +2030,17 @@ RunOutput end_run(Run& run, const RunRequest& request) {
         context.timing.sources->anchor_into(z.data(), run.t, context.timing.tolerance);
         set_generators(run, z);
     }
-    for (auto& p : run.schedule.pending) p.t = std::max(p.t, run.t);      // none is due before the end
+    // what the next run takes with the changes at its start (left_to_next): the edges change the gates, the actions stay pending
+    for (size_t k = run.schedule.next_edge; k < run.schedule.edges.size(); ++k)
+        for (const auto& [gate, value] : run.schedule.edges[k].updates)
+            if (run.schedule.edges[k].t < run.schedule.own_end) run.gv[gate] = value;
+    for (auto& p : run.schedule.pending) p.t = std::max(p.t, run.t);
     context.stats.n_events += run.cluster.n_ev;
     context.stats.t_simulated += run.t - run.t0;
     if (run.rec) run.rec->on_end(run.t, run.z.data(), run.key);
 
-    RunOutput out;
-    if (!run.suppress.empty()) {
+    if (!run.suppress.empty())
         out.suppress = stated_suppression(run.suppress, *run.configuration(run.key), run.z.data(), context.viq());
-        out.fired.assign(run.suppress.begin(), run.suppress.end());
-    }
     out.x.assign(run.z.begin(), run.z.begin() + n);
     out.z = std::move(run.z);
     out.key = std::move(run.key);
@@ -1953,15 +2107,21 @@ RunOutput run_core(const RunContext& context, const RunRequest& request) {
     start_run(run, request);
     std::shared_ptr<const Alg> a;
     IntervalResult end;
+    double opened = run.t;
     while (true) {
+        opened = run.t;
         if (!run_interval(run, a, end)) continue;
         if (end.hit) {
-            if (!state_event(run, a, end)) break;
+            if (!state_event(run, a, end)) return end_run(run, request);
         } else {
             if (run.border_log) run.border_log->push_back({BorderEntry::Instant, nullptr, run.t, {}, {}, {}, {}});
             if (run.t >= run.t1) break;
             scheduled_instant(run, a, end);
         }
+    }
+    if (!run.handed) {
+        const Carry carry{std::move(end.armed), run.t > opened ? Carry::Since::Continued : run.carry.since};
+        run.handed = run_state(run, *a, &carry);
     }
     return end_run(run, request);
 }

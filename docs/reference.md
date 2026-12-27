@@ -111,7 +111,13 @@ Python path taken.
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
   that is not attractive.
 - Start of a run.  A continued run (`start` or `key0` given) starts at an instant like every other.  A `RunState` holds the
-  configuration and the gates before the changes due at the start.  Of a start stated by hand `key0` (`final_key` of a run,
+  configuration and the gates before the changes due at the start, the guards that are armed and those that cross at that
+  very time.  A crossing or a delayed action within the timing tolerance before the end of a run, where a gate edge, a source
+  knot or another action is due, is one instant with that change: it belongs to the next run, whose start is that instant
+  (`end_state.t`, up to the tolerance before `t1`), and the run itself goes on to its end without it.  From the `end_state` of a run
+  the next one goes on as inside a run, nothing is resolved again.  Where element values changed in between and contradict
+  the state (a constraint, a diode or segment beyond its bands, a comparator bit), and after `replace`, it is an initial value.
+  Of a start stated by hand `key0` (`final_key` of a run,
   `key_start` of an orbit) is the configuration before these changes, `gv0` holds the gates after them.  A gate stood where its switch stands in `key0`: one that `gv0` (or the schedule) holds at the other level
   changes at the start, with or without a scheduled edge.  One that drives no switch stood at the other level where it has
   an edge; the bits of the discrete layer stand as given.  The gate edges, a source knot, the delayed actions due there and
@@ -128,7 +134,8 @@ Python path taken.
   read their levels, and no event is recorded; pass `key0=res.key_start` to `period_map` for the map of an orbit.  A sampled
   block clocked at the start reads the network before the edges, as inside a run, wherever that exists.  Where a scheduled
   change at the start needs a jump of
-  the state, the start makes it (`info['start_jumps']`), an instant inside a run refuses it.
+  the state, a start stated by hand makes it (`info['start_jumps']`), an instant inside a run and one a run goes on from
+  refuse it.
 - Comparator bits at a run start: a fresh start reads every comparator from its input; a continued run (`gv0` given)
   keeps its bits except one that its input contradicts at the left limit by more than the guard's event tolerance (a
   gate vector carried over from another state, as an orbit solver's iterate): that bit takes its input's level and the

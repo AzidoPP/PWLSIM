@@ -223,6 +223,10 @@ void section_instant(Run& run, const std::shared_ptr<const Alg>& a);
 bool instant_jumps(const Run& run, double t);
 
 // ---- the start of a run
+// the state with the generators at their left limits at the start of the run where they differ (t0 is a source knot that the
+// run before left to this one), else none (python: instant.left_sources)
+std::optional<std::vector<double>> left_sources(const Run& run);
+
 // the key at the left limit of the start of a run whose switches stood at these gates, resolved at the given state with the
 // sources at their left limits; none where the state has no network there (a current that only the edges at the start give a
 // path) (python: instant.network_before)
@@ -235,7 +239,8 @@ std::optional<ConfigKey> network_before(const Run& run, const std::vector<int32_
 // at the other level changes at t0, with or without a scheduled edge.  A gate that drives no switch (a clock, a logic input)
 // stood at the other level where it has an edge.  The bits of the discrete layer stand as given, the comparators where their
 // inputs are at this limit (correct_comparators); where these bits move a switch away from key0 its diodes and modes are
-// resolved for them.  The arming is that of a point
+// resolved for them.  The arming is that of a point; where the gates of the left limit are given, so are all triggers that
+// fired: another one that stands on its zero, rising, has its crossing due here
 Instant start_instant(Run& run, const ConfigKey& key0, bool left);
 
 // the initial value of a run (python: instant.consistent_start).  The configuration at the start state is the instantaneous

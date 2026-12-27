@@ -234,15 +234,25 @@ void SourceCursor::start(const SourceSet& s, double t0, double tol_t) {
     }
 }
 
+void SourceCursor::reopen(double t, double width, const double* left, const double* right) {
+    for (size_t k = 0; k < next_t.size(); ++k) {
+        const auto& g = set->gens[k];
+        if (g.held || std::equal(left + g.offset, left + g.offset + g.dim, right + g.offset)) continue;
+        bool jp = false;
+        next_t[k] = std::min(g.next_event(t - width - tol, tol, jp), t + tol);
+        next_jump[k] = 1;
+    }
+}
+
 double SourceCursor::next_time() const noexcept {
     double m = kInf;
     for (double v : next_t) m = std::min(m, v);
     return m;
 }
 
-bool SourceCursor::jump_due(double t) const noexcept {
+bool SourceCursor::jump_due(double t, double since) const noexcept {
     for (size_t k = 0; k < next_t.size(); ++k) {
-        if (next_t[k] <= t + tol && next_jump[k]) return true;
+        if (next_t[k] >= since && next_t[k] <= t + tol && next_jump[k]) return true;
     }
     return false;
 }

@@ -34,7 +34,8 @@ struct Schedule {
     bool has_source = false;
     double width = 0.0;
     double end = 0.0;                        // of the run
-    double own_end = 0.0;                    // the changes from there on are the start of the next run
+    double own_end = 0.0;                    // the changes from there on are the start of the next run, also those
+                                             // before the end
     std::vector<std::pair<double, double>> log;     // (fired, due) of every delayed action
 
     // where the interval that starts at t ends: the next change, or the end of the run.  A source event within width before
