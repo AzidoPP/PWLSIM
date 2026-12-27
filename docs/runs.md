@@ -25,7 +25,8 @@ c = sim.transient(2e-3, start=a.end_state.replace(x={'L.i': 0.0}))
 guards that are armed or cross there, and of a run in more than binary64 the unrounded part of the state.
 It prints readably, pickles, does not change (`replace` returns another one) and belongs to its circuit: a `Simulator` with other states, gates,
 switches, diodes, segments or triggers refuses it by their names; element values may differ, and so may the laws of
-time-varying sources, whose states have no names in it. An orbit has `end_state` and `start_state` (t = 0). `transient`, `replay`, `period_map`, `steady_state` and
+time-varying sources, whose states have no names in it. An orbit has `end_state` and `start_state` (t = 0; with a source that begins after a
+delay go on from `end_state`). `transient`, `replay`, `period_map`, `steady_state` and
 `steady_state_autonomous` take `start=`; beside it `t0`, `x0`, `key0`, `gv0`, `pending0` and `suppress0` are refused. For a start stated by hand a
 transient also gives the single values `final_key`, `final_gv` (the gates at `t_end+`, edges at exactly `t_end` applied), `final_pending`
 (relative to `t_end`) and `final_suppress`.
