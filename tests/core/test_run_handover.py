@@ -232,8 +232,8 @@ def test_limit_at_an_edge():
 
 
 def test_diode_at_a_corner():
-    """a triangular source passes the clamp of a diode by 1e-9 V at its corner, for less than the timing tolerance: the crossing is
-    judged with the corner and the diode stays off"""
+    """a triangular source passes the clamp of a diode by 1e-9 V at its corner, for less than the timing tolerance: the
+    crossing is judged with the corner and the diode stays off"""
     for be in BACKENDS:
         c = P.Circuit('diode at a corner')
         c.V('v', 's', '0', P.Triangle(0.0, 1.0, T))
@@ -289,8 +289,8 @@ def test_drawn_circuits_at_their_events():
 
 
 def test_unrounded_state():
-    """a source rises to 10 V and falls again.  Through a diode of 1e-12 ohm it charges a capacitor, through another one it feeds a
-    clamp 2^-48 V below its peak: at the corner the currents are differences of voltages in their last digit"""
+    """a source rises to 10 V and falls again.  Through a diode of 1e-12 ohm it charges a capacitor, through another one
+    it feeds a clamp 2^-48 V below its peak: at the corner the currents are differences of voltages in their last digit"""
     t1 = 2.0 ** -13
     for be in BACKENDS:
         c = P.Circuit('corner')
@@ -311,9 +311,9 @@ def test_unrounded_state():
 
 
 def test_threshold_ahead_of_a_start():
-    """a source rises 4 V per period from a knot at 0.5 V, the threshold of a diode lies `gap` above it: it turns on gap / slope after
-    the knot in a run that starts there by hand, and in the uncut run and one cut at the knot, which resolve the knot to the
-    bands of an instant (1e-8 V lies within them: on at the knot)"""
+    """a source rises 4 V per period from a knot at 0.5 V, the threshold of a diode lies `gap` above it: it turns on gap /
+    slope after the knot in a run that starts there by hand, and in the uncut run and one cut at the knot, which resolve
+    the knot to the bands of an instant (1e-8 V lies within them: on at the knot)"""
     for be in BACKENDS:
         for gap in (1e-6, 1e-8, 1e-10, 1e-12):
             c = P.Circuit('threshold ahead of a start')

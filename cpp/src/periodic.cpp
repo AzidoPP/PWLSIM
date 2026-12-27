@@ -1456,8 +1456,8 @@ struct DrivenCtx {
         auto sp_sorted = canon_suppressed(sp);
         const auto gates = origin_gates(kk_or_null, gg);
         oo = run_core(run, {.x0 = XX.data(), .t0 = s, .t1 = s + Tm, .key0 = kk_or_null, .jac = jac_,
-                            .gv0 = gates.empty() ? nullptr : gates.data(), .left = kk_or_null != nullptr, .pending0 = &p0, .suppress0 = &sp_sorted,
-                            .border_log = border_log});
+                            .gv0 = gates.empty() ? nullptr : gates.data(), .left = kk_or_null != nullptr,
+                            .pending0 = &p0, .suppress0 = &sp_sorted, .border_log = border_log});
         std::tie(kn, gn, pe, psn, spn) = advance(oo);
 
         Fx.resize(n);
@@ -1525,7 +1525,8 @@ struct DrivenCtx {
         auto sp_sorted = canon_suppressed(sp);
         const auto gates = origin_gates(has_k ? &kk : nullptr, gg);
         auto oo = run_core(run, {.x0 = XX.data(), .t0 = s0, .t1 = s0 + 2.0 * span, .key0 = has_k ? &kk : nullptr,
-                                 .gv0 = gates.empty() ? nullptr : gates.data(), .left = has_k, .pending0 = &p0, .suppress0 = &sp_sorted});
+                                 .gv0 = gates.empty() ? nullptr : gates.data(), .left = has_k, .pending0 = &p0,
+                                 .suppress0 = &sp_sorted});
         std::vector<std::pair<double, double>> busy;
         for (const auto& [tf, tdue] : oo.delayed) {
             if (tdue - tf >= span) return false;

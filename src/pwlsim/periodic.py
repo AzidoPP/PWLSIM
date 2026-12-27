@@ -483,7 +483,8 @@ def solve_driven_orbit(layout, timing, triggers, policy, tracked, instrument, sh
     eng = dict(n=0, last=None)
 
     def subharmonic(oo):
-        return diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, seed_gates, suppress0, scales, n, plain, pattern_resolution(tol, shoot.products), nper, oo)
+        return diagnose_driven_subharmonic(policy, sym, net, pend, key0, discrete, seed_gates, suppress0,
+            scales, n, plain, pattern_resolution(tol, shoot.products), nper, oo)
 
     def failed(err):
         """an engine error of a trial evaluation (a rejected step): counted and remembered for

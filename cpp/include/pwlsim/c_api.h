@@ -340,9 +340,9 @@ PWL_API int32_t pwl_engine_set_triggers(
 PWL_API int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* opts);
 
 // The start of a run or of a periodic solve.  A null pointer or a zero count: not given (x0: the default state of a run,
-// key0: resolved from the state and the gates, gv0: the schedule at the start).  key0 is the configuration before the
-// edges scheduled at the start, gv0 the gates after them, or before them with gates_left; the key of a circuit without switches, diodes and segments is a
-// non-null pointer with key0_len 0.
+// key0: resolved from the state and the gates, gv0: the schedule at the start).  key0 is the configuration before the edges
+// scheduled at the start, gv0 the gates after them, or before them with gates_left; the key of a circuit without switches,
+// diodes and segments is a non-null pointer with key0_len 0.
 typedef struct PwlRunStart {
     const double*  x0;              // n
     const int32_t* key0;

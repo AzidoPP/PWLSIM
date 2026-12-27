@@ -234,13 +234,14 @@ std::optional<ConfigKey> network_before(const Run& run, const std::vector<int32_
 
 // the instant a run starts at that continues from the configuration key0: the left limit, and the changes scheduled there,
 // which the gates of the run take (python: instant.start_instant).
-// Left limit: the given state, with the generator states at their left limits where t0 is a source knot.  The gates given are
-// those of the left limit (left) or those after the changes.  From the latter a gate stood where its switch stands in key0, whatever the schedule says (a trigger may have switched it before): one that the given gates hold
-// at the other level changes at t0, with or without a scheduled edge.  A gate that drives no switch (a clock, a logic input)
-// stood at the other level where it has an edge.  The bits of the discrete layer stand as given, the comparators where their
-// inputs are at this limit (correct_comparators); where these bits move a switch away from key0 its diodes and modes are
-// resolved for them.  The arming is that of a point; where the gates of the left limit are given, so are all triggers that
-// fired: another one that stands on its zero, rising, has its crossing due here
+// Left limit: the given state, with the generator states at their left limits where t0 is a source knot.  The gates given
+// are those of the left limit (left) or those after the changes.  From the latter a gate stood where its switch stands in
+// key0, whatever the schedule says (a trigger may have switched it before): one that the given gates hold at the other level
+// changes at t0, with or without a scheduled edge.  A gate that drives no switch (a clock, a logic input) stood at the other
+// level where it has an edge.  The bits of the discrete layer stand as given, the comparators where their inputs are at this
+// limit (correct_comparators); where these bits move a switch away from key0 its diodes and modes are resolved for them.
+// The arming is that of a point; where the gates of the left limit are given, so are all triggers that fired: another one
+// that stands on its zero, rising, has its crossing due here
 Instant start_instant(Run& run, const ConfigKey& key0, bool left);
 
 // the initial value of a run (python: instant.consistent_start).  The configuration at the start state is the instantaneous

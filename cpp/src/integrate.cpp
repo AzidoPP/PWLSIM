@@ -1478,9 +1478,9 @@ void scheduled_instant(Run& run, const std::shared_ptr<const Alg>& a, IntervalRe
 bool judged_later(const Run& run, double t_stop);
 
 // whether the state of the run, which another run reached in configuration key, stands in this circuit as in that one's: the
-// switches at the gates, the constraints to rounding, every pair within the bands of an instant, no segment beyond its ends and no
-// comparator bit against its input.  Values of the circuit changed since then can contradict it: it is an initial value then (python:
-// integrate.goes_on)
+// switches at the gates, the constraints to rounding, every pair within the bands of an instant, no segment beyond its ends
+// and no comparator bit against its input.  Values of the circuit changed since then can contradict it: it is an initial
+// value then (python: integrate.goes_on)
 bool goes_on(const Run& run, const ConfigKey& key) {
     const RunContext& context = run.context;
     if (!(run.scheduled_key(key) == key)) return false;
@@ -1515,7 +1515,8 @@ std::vector<double> handed_sources(const Run& run, const double* x0, const Alg& 
     for (const auto& g : run.context.timing.sources->gens) {
         bool same = true;
         for (int32_t q = g.offset; q < g.offset + g.dim; ++q)
-            same = same && std::abs(x0[q] - z[q]) <= EVENT_RELATIVE_TOLERANCE * std::abs(z[q]) + std::abs(rate[q]) * run.schedule.width;
+            same = same && std::abs(x0[q] - z[q]) <=
+                               EVENT_RELATIVE_TOLERANCE * std::abs(z[q]) + std::abs(rate[q]) * run.schedule.width;
         if (same) std::copy(x0 + g.offset, x0 + g.offset + g.dim, z.begin() + g.offset);
     }
     return z;
@@ -1528,8 +1529,8 @@ void resume(Run& run, const double* x0, const std::shared_ptr<const Alg>& a, con
             const std::vector<EventId>& crossing, const double* x_low) {
     const RunContext& context = run.context;
     run.key = run.key_start = a->key;
-    const double beside = BOUNDARY_RTOL * context.timing.period;       // changes that close to the start belong to it, at their own
-                                                                       // time
+    // changes that close to the start belong to it, at their own time
+    const double beside = BOUNDARY_RTOL * context.timing.period;
     const auto opening = context.timing.edges_inside(run.t - 2.0 * beside, run.t + 2.0 * beside);
     run.schedule.edges.insert(run.schedule.edges.begin(), opening.begin(), opening.end());
     const auto left = left_sources(run);
@@ -1683,7 +1684,8 @@ RunState run_state(Run& run, const Alg& a, const Carry* carry, std::vector<Event
                    {run.suppress.begin(), run.suppress.end()}};
     for (auto& p : state.pending) p.t = std::max(p.t - run.t, 0.0);
     if (carry) {
-        if (const PairState* pair = carry->unrounded(run.z)) state.x_low.assign(pair->lo.begin(), pair->lo.begin() + context.net.n);
+        if (const PairState* pair = carry->unrounded(run.z))
+            state.x_low.assign(pair->lo.begin(), pair->lo.begin() + context.net.n);
         std::vector<uint8_t> flags = carry->armed;
         if (flags.empty() || carry->since != Carry::Since::Continued) {
             // an instant without time after it: what the next interval would open with

@@ -166,15 +166,17 @@ def test_delayed_action_after_a_source_event():
 
 
 def test_delayed_action_at_a_source_step():
-    """A delayed action whose time moves with the start state, due exactly where a source steps.  C (1 F, from 0 V) charges from 1 V
-    through 1 ohm; the trigger at 0.5 V closes S a quarter of a second later, at t_A = ln 2 + 0.25, and Cb (1 F, from 0 V)
-    charges through 1 ohm.  d t_A / d v(C) = -1, so d v(Cb) / d v(C) at 2 s is W e^-(2 - t_A) with the voltage W behind the
-    switch after t_A for a later action, before it for an earlier one.  Where W steps from 1 V to 3 V the run gives the
-    first and says that it is one-sided; where another source steps, or W a little later, the map is smooth"""
+    """A delayed action whose time moves with the start state, due exactly where a source steps.  C (1 F, from 0 V)
+    charges from 1 V through 1 ohm; the trigger at 0.5 V closes S a quarter of a second later, at t_A = ln 2 + 0.25, and
+    Cb (1 F, from 0 V) charges through 1 ohm. d t_A / d v(C) = -1, so d v(Cb) / d v(C) at 2 s is W e^-(2 - t_A) with the
+    voltage W behind the switch after t_A for a later action, before it for an earlier one.  Where W steps from 1 V to 3 V
+    the run gives the first and says that it is one-sided; where another source steps, or W a little later, the map is
+    smooth"""
     at = np.log(2.) + .25
     rest = np.exp(-(2. - at))
     for be in ('python', 'cpp'):
-        for name, steps, other, want in (('at the action', [at], [at], 3.), ('elsewhere', [3.], [at], 1.), ('apart', [3.], [at + .1], 1.)):
+        for name, steps, other, want in (('at the action', [at], [at], 3.), ('elsewhere', [3.], [at], 1.),
+                                         ('apart', [3.], [at + .1], 1.)):
             c = P.Circuit()
             c.V("E", "e", 0, 1.)
             c.R("R", "e", "a", 1.)

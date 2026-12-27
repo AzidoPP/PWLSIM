@@ -594,12 +594,15 @@ class Simulator:
                section=None, nsec=1, start=None):
         """Advance the state x0 from t0 to t1 without recording (= _run): the engine's own continuation of a run.
 
-        start: a RunState in place of x0, t0, key0, gv0, pending0 and suppress0: replay(t1=..., start=state); key0: configuration key before the edges at t0 (None: resolved from x0 and gv0, without gv0 a fresh start); jac: carry the state Jacobian;
+        start: a RunState in place of x0, t0, key0, gv0, pending0 and suppress0: replay(t1=..., start=state);
+        key0: configuration key before the edges at t0 (None: resolved from x0 and gv0, without gv0 a fresh start);
+        jac: carry the state Jacobian;
         gv0: gate levels at t0+, {gate: 0/1} or a vector (as given, the scheduled edges at exactly t0 are not
         applied on top); pending0: pending_actions(...), their times on the run's own clock (not relative to t0);
         suppress0: suppressed_guards(...); section: the trigger (its name or index) whose nsec-th crossing ends the run
         (a Poincare section) instead of t1.
-        Returns the raw run dict: end_state (RunState), x, z, t, key, key_start (the configuration of x_start, after the changes at t0 and
+        Returns the raw run dict: end_state (RunState), x, z, t, key,
+        key_start (the configuration of x_start, after the changes at t0 and
         the triggers that fire across them), gv, Jz, x_start (start after projection, registers before their writes at t0),
         dx (exact increment, x_end = x_start + dx), jac_bad, n_ev, pending [(t, gate index, value, d t / d z0 or
         None)], delayed, suppress, section_hit, start_jumps, start_jump_energy, stiffness. Like the engine's
@@ -660,7 +663,8 @@ class Simulator:
         and gv0, without gv0 a fresh start.
         start: a RunState in place of all of these: transient(t2, start=res.end_state) goes on where res ended, and
         both together are one run over (t0, t2); of an orbit also start=res.start_state.  start.replace(x=...) changes it.
-        The Result has end_state, and the same as single values for a start stated by hand: final_key, final_gv (gate vector at t_end+: the vector at the end of the
+        The Result has end_state, and the same as single values for a start stated by hand:
+        final_key, final_gv (gate vector at t_end+: the vector at the end of the
         run with the scheduled edges at exactly t_end applied, i.e. the gv0 of a continuation),
         final_pending ([(t_rel to t_end, gate, value)]) and final_suppress.
         With record=False the raw run dict is returned (end_state, states 'x', configuration

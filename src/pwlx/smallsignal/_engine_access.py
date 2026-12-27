@@ -155,32 +155,23 @@ def trial_map(orbit, sim, vector, section=None):
         raise ValueError("supply the section trigger name for an autonomous orbit only")
     n = len(orbit.x0)
     pending = [(t, g, v) for t, (_, g, v) in zip(vector[n:], orbit.info["pending"])]
-    gv = [orbit.info["gv0"][name] for name in sim.net.gate_names]
     normal = None
-    # A public period_map with the complete discrete start state would cover all these cases.
-    if (not autonomous and orbit.info["nper"] == 1 and not pending
-            and not orbit.info["suppress"] and np.array_equal(gv, sim.g0)):
-        _, matrix, run = sim.period_map(vector[:n], key0=orbit.key_start, jac=True)
-    else:
-        triggers = [trigger.name for trigger in sim.triggers]
-        if autonomous and section not in triggers:
-            raise ValueError(f"unknown section trigger {section!r}")
-        index = triggers.index(section) if autonomous else None
-        end = 1.25 * orbit.span if autonomous else sim.T * orbit.info["nper"]
-        # Public section/period replay (the engine's unrecorded continuation of a run).
-        run = sim.replay(vector[:n], 0.0, end, orbit.key_start, jac=True, gv0=gv,
-                       pending0=sim.pending_actions(pending),
-                       suppress0=sim.suppressed_guards(orbit.info["suppress"]),
-                       section=index, nsec=orbit.info["nper"])
-        matrix = run["Jz"][:n]
-        if autonomous:
-            if run["section_hit"] is None:
-                raise ValueError("section replay did not reach the named trigger")
-            # A public section map should return its guard normal and projected Jacobian.
-            guard = sim.configuration(run["key"]).Cev[run["section_hit"][0], :n]
-            normal = np.r_[guard, np.zeros(len(pending))]
-            if not np.any(normal):
-                raise ValueError("section has no state-space normal")
+    if autonomous and section not in [trigger.name for trigger in sim.triggers]:
+        raise ValueError(f"unknown section trigger {section!r}")
+    start = orbit.start_state
+    start = start.replace(x=vector[:len(start.x)], pending=pending)
+    end = 1.25 * orbit.span if autonomous else sim.T * orbit.info["nper"]
+    # Public section/period replay (the engine's unrecorded continuation of a run).
+    run = sim.replay(t1=end, start=start, jac=True, section=section, nsec=orbit.info["nper"])
+    matrix = run["Jz"][:n]
+    if autonomous:
+        if run["section_hit"] is None:
+            raise ValueError("section replay did not reach the named trigger")
+        # A public section map should return its guard normal and projected Jacobian.
+        guard = sim.configuration(run["key"]).Cev[run["section_hit"][0], :n]
+        normal = np.r_[guard, np.zeros(len(pending))]
+        if not np.any(normal):
+            raise ValueError("section has no state-space normal")
     # A public augmented map should expose pending action times and their derivatives.
     labels = [(sim.net.gate_names[g], v) for _, g, v, _ in run["pending"]]
     if labels != [(g, v) for _, g, v in pending]:

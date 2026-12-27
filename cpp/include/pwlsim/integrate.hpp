@@ -244,7 +244,7 @@ struct RunOutput {
     bool jac_bad = false;
     bool jac_nonsmooth = false;
     RunState end_state;            // for the run that goes on
-    std::vector<EventId> suppress; // the triggers of its guards that fired a run that starts in this state would not find by itself
+    std::vector<EventId> suppress; // the triggers that fired, those a run that starts here by hand would not find by itself
     std::vector<EventId> suppress_start;    // ... and this run, of those given to it (python: stated_suppression)
     std::vector<std::pair<double, double>> delayed; // (fired_t, due_t)
     std::vector<std::pair<std::string, double>> start_jumps;

@@ -1564,7 +1564,8 @@ class CppEngine:
         x = [_number(v) for v in state['x']]
         return RunState(names, _number(state['t']), x[:len(names[0])], x[len(names[0]):], state['key'],
                         state['gates'], [(_number(t), gates[gate], value) for t, gate, value in state['pending']],
-                        *(None if ids is None else map(tuple, ids) for ids in (state['fired'], state['armed'], state['crossing'])),
+                        *(None if ids is None else map(tuple, ids)
+                          for ids in (state['fired'], state['armed'], state['crossing'])),
                         None if state['x_low'] is None else [_number(v) for v in state['x_low']])
 
     def _run(self, sim, call, start, t0, t1, *args, jac=False):
@@ -1656,7 +1657,8 @@ class CppEngine:
         elif not isinstance(section, (int, np.integer)):
             section = self._trigger_index(sim, section)
         return self._run(sim, self.lib.pwl_engine_run_raw,
-                         self._pack_start(sim, x0, key0, gv0, pending0, suppress0, left, armed, crossing, x_low), t0, t1, 1 if jac else 0, int(section), int(nsec), jac=jac)
+                         self._pack_start(sim, x0, key0, gv0, pending0, suppress0, left, armed, crossing, x_low),
+                         t0, t1, 1 if jac else 0, int(section), int(nsec), jac=jac)
 
     @staticmethod
     def _trigger_index(sim, name):

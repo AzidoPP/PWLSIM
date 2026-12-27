@@ -12,8 +12,9 @@ class Schedule:
     tolerance) after it, so that a delayed write a rounding step after a clock edge acts at the edge's instant.
 
     edges: [(t, [(gate, value), ...])] in time order; source: the cursor of the source events or None; end: that of the
-    run; own_end: the changes from there on are the start of the next run, also those before the end; pending: the actions (PendingAction) in the order
-    of their times, those of one time in the order they were added; log: (fired, due) of every delayed action."""
+    run; own_end: the changes from there on are the start of the next run, also those before the end; pending: the actions
+    (PendingAction) in the order of their times, those of one time in the order they were added; log: (fired, due) of
+    every delayed action."""
     __slots__ = ('edges', 'next_edge', 'source', 'width', 'end', 'own_end', 'pending', 'log', '_withdrawn')
 
     def __init__(self, edges=(), width=0.0, end=0.0, own_end=0.0, source=None):

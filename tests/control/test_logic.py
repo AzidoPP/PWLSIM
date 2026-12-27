@@ -13,7 +13,7 @@ from ._bits import edges, orbit_map, watch
 def test_clock_guard_delay_collision_and_restart(check):
     """On a 1 V/s ramp the 0.25 V comparator, a delayed action (a clock at 0.125 s through a 0.125 s transport
     delay) and the setting clock coincide at 0.25 s.  The reset-dominant latch falls there; a run cut exactly at
-    that instant continues with the delayed action still due and gives the same averages as the uncut run."""
+    that instant leaves all three to the next one, which starts with them, and gives the same averages as the uncut run."""
     c = P.Circuit()
     watch(c, "q")
     c.C("C", "r", "0", 1)
@@ -26,11 +26,14 @@ def test_clock_guard_delay_collision_and_restart(check):
     c.Latch("q", "clock", "stop", init=1)
     sim = P.Simulator(c, 1, {}, steps=32)
     a = sim.transient(0.25, nsamp=8)
-    check.equal([p[1:] for p in a.final_pending], [("due", 0)])
-    check.near(a.final_pending[0][0], 0.01, tol=1e-12)
+    check.equal([p[1:] for p in a.final_pending], [("due", 1), ("due", 0)])
+    check.near([p[0] for p in a.final_pending], [0, 0.01], tol=1e-12)
+    check.equal(len(a.end_state.crossing), 1)
     b, = transient_steps(sim, [(0.6, {})], start=a, nsamp=8)
     full = sim.transient(0.6, nsamp=8)
-    check.equal(edges(b, "q"), [])
+    edges_of_q = edges(b, "q")
+    check.equal([value for _, value in edges_of_q], [0])
+    check.near(edges_of_q[0][0], 0.25, tol=1e-12)
     check.near(b.value("C.v", "start"), 0.25, tol=1e-11)
     check.near(a.avg("v(q)"), 1, tol=1e-12)
     check.near(b.avg("v(q)"), 0, tol=1e-12)

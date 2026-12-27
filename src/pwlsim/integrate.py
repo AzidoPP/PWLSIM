@@ -1116,7 +1116,8 @@ def start_run(run, x0, key0, gv0, suppress0, left, armed, crossing, x_low):
 def goes_on(run, key):
     """whether the state of the run, which another run reached in configuration key, stands in this circuit as in that one's: the
     switches at the gates, the constraints to rounding, every pair within the bands of an instant, no segment beyond its ends and
-    no comparator bit against its input.  Values of the circuit changed since then can contradict it: it is an initial value then"""
+    no comparator bit against its input.  Values of the circuit changed since then can contradict it: it is an initial value
+    then"""
     context, left = run.context, left_sources(run)
     if context.scheduled_key(key, run.gv) != tuple(key):
         return False
@@ -1153,8 +1154,8 @@ def handed_sources(run, x0, a, z):
 
 def resume(run, x0, a, armed, crossing, x_low):
     """the run goes on in configuration a from the state another run reached: what is due there, the changes scheduled and the
-    crossings that are one instant with them, is taken as inside a run.  armed, crossing (event ids), x_low: RunState.  A guard that
-    a changed value of the circuit has moved off its zero is not armed"""
+    crossings that are one instant with them, is taken as inside a run.  armed, crossing (event ids), x_low: RunState.  A
+    guard that a changed value of the circuit has moved off its zero is not armed"""
     context, t, left = run.context, run.t, left_sources(run)
     run.key = run.key_start = a.key
     beside = BOUNDARY_RTOL * context.timing.period          # changes that close to the start belong to it, at their own time

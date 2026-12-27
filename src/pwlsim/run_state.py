@@ -79,7 +79,8 @@ class RunState:
     @property
     def arguments(self):
         """the arguments of a run that starts from this state (integrate.run_core), its time apart"""
-        return dict(key0=self.key, gv0=self.gates, suppress0=self.fired, left=True, armed=self.armed, crossing=self.crossing, x_low=self.x_low,
+        return dict(key0=self.key, gv0=self.gates, suppress0=self.fired, left=True, armed=self.armed,
+                    crossing=self.crossing, x_low=self.x_low,
                     pending0=[(self.t + delay, self.gate_names.index(gate), value) for delay, gate, value in self.pending])
 
     def replace(self, *, t=None, x=None, key=None, gates=None, pending=None):
