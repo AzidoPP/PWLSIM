@@ -1616,11 +1616,16 @@ void start_run(Run& run, const RunRequest& request) {
         fresh_start(run, !request.gv0);
     }
     const auto a = run.configuration(run.key);
-    if (!run.carry.armed.empty()) {
-        // the first interval arms its guards as at any point, and those the instant left with their crossing due
-        run.ws.opening.read(*a, run.z.data(), context.viq());
-        const std::vector<uint8_t> point = run.ws.opening.all(&GuardReading::point_armed);
-        for (size_t i = 0; i < point.size(); ++i) run.carry.armed[i] = run.carry.armed[i] || point[i];
+    if (run.section < 0 && !resumed) {
+        // the first interval arms its guards as at any point, those the instant left with their crossing due and, by the side on
+        // which the exact start decided them, the diodes
+        GuardReading& reading = run.ws.opening;
+        reading.read(*a, run.z.data(), context.viq());
+        std::vector<uint8_t> armed;
+        opening_arming(reading, run.carry, armed);
+        for (int32_t i = 0; i < reading.size(); ++i) armed[i] = armed[i] || reading.exact_armed(i);
+        run.carry.armed = std::move(armed);
+        run.carry.since = Carry::Since::Continued;
     }
     if (request.suppress0 && !(before && request.key0))
         run.suppress_start = stated_suppression(*request.suppress0, *a, run.z.data(), context.viq());

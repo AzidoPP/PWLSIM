@@ -135,7 +135,8 @@ Python path taken.
   block clocked at the start reads the network before the edges, as inside a run, wherever that exists.  Where a scheduled
   change at the start needs a jump of
   the state, a start stated by hand makes it (`info['start_jumps']`), an instant inside a run and one a run goes on from
-  refuse it.
+  refuse it.  A start stated by hand is an exact state: a diode is decided to the rounding of its voltage or current, and one
+  whose threshold lies ahead, however close, switches where it is reached.
 - Comparator bits at a run start: a fresh start reads every comparator from its input; a continued run (`gv0` given)
   keeps its bits except one that its input contradicts at the left limit by more than the guard's event tolerance (a
   gate vector carried over from another state, as an orbit solver's iterate): that bit takes its input's level and the

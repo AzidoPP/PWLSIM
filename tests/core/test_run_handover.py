@@ -12,6 +12,8 @@ Checks, on both backends:
   that fires with a delayed action: the crossing and the changes are one instant of one run where the run is cut there;
 - circuits drawn at random, cut at the times of their own events and within the timing tolerance beside them;
 - diodes of 1e-12 ohm at a source corner, decided on the unrounded state inside a run and in a run cut there;
+- a diode whose threshold lies less than its event tolerance ahead of a start, handed over or stated by hand;
+- the sensitivity of a cut run, the product of those of its parts, is that of the uncut one, a crossing at the cut included;
 - a load step between two runs: the state is an initial value of the changed circuit;
 - the state of a run with a time-varying source goes on where the source got another law;
 - pickle, print and changed copies; what a start cannot be given beside it; the state of another circuit refused by its names.
@@ -308,6 +310,55 @@ def test_unrounded_state():
     print('[PASS] a state in more than binary64')
 
 
+def test_threshold_ahead_of_a_start():
+    """a source rises 4 V per period from a knot at 0.5 V, the threshold of a diode lies `gap` above it: it turns on gap / slope after
+    the knot in a run that starts there by hand, and in the uncut run and one cut at the knot, which resolve the knot to the
+    bands of an instant (1e-8 V lies within them: on at the knot)"""
+    for be in BACKENDS:
+        for gap in (1e-6, 1e-8, 1e-10, 1e-12):
+            c = P.Circuit('threshold ahead of a start')
+            c.V('v', 's', '0', P.PWL([0.0, .5 * T, T], [0.0, .5, 2.5]))
+            c.D('d', 's', 'k', 0.0, 1.0, float('inf'))
+            c.V('vk', 'k', '0', .5 + gap)
+            sim = P.Simulator(c, T, {}, backend=be)
+            a = sim.transient(.5 * T, nsamp=2)
+            runs = dict(uncut=sim.transient(.9 * T, nsamp=2), cut=sim.transient(.9 * T, start=a.end_state, nsamp=2),
+                        key=sim.transient(.9 * T, t0=a.t1, x0=a.x1, key0=a.final_key, nsamp=2),
+                        fresh=sim.transient(.9 * T, t0=a.t1, x0=a.x1, nsamp=2))
+            for name, r in runs.items():
+                on = [e['t'] - .5 * T for e in r.events if e['changes']]
+                late = 0.0 if gap == 1e-8 and name in ('uncut', 'cut') else gap / 4 * T
+                assert len(on) == 1 and abs(on[0] - late) <= sim.timing.tolerance, (be, name, gap, [t / T for t in on])
+    print('[PASS] a diode whose threshold lies just ahead of a start')
+
+
+def test_sensitivity_of_cut_runs():
+    """d x(end) / d x(0) of a buck stage whose current limit falls on a gate edge, on nothing or on a fixed time, and of circuits drawn
+    at random, cut at one of their events with no action pending there"""
+    from tests.core.test_start_instant import drawn
+    checked = crossing = 0
+    for be, count in (('cpp', 40), ('python', 4)):
+        for seed in range(count):
+            sim, _ = drawn(seed, be)
+            n, end = len(sim.state_names), 2.3 * T
+            x0 = sim.transient(.01 * T, nsamp=2).x0
+            whole = sim.replay(x0, 0.0, end, jac=True)
+            at = sorted({e['t'] for e in sim.transient(end, nsamp=2).events if .1 * T < e['t'] < 2.2 * T})
+            for cut in at[::3]:
+                first = sim.replay(x0, 0.0, cut, jac=True)
+                state = first['end_state']
+                second = sim.replay(t1=end, start=state, jac=True)
+                if state.pending or any(r['jac_bad'] or r['jac_nonsmooth'] for r in (whole, first, second)):
+                    continue
+                checked, crossing = checked + 1, crossing + bool(state.crossing)
+                scale = np.maximum(np.abs(whole['x']), 1e-3)
+                product = second['Jz'][:n] @ first['Jz'][:n]
+                bars.assert_agree(product * scale / scale[:, None], whole['Jz'][:n] * scale / scale[:, None],
+                                  '%s seed %d cut at %.9g T' % (be, seed, cut / T))
+    assert checked > 60, (checked, crossing)
+    print('[PASS] the sensitivity of runs cut at %d events, %d of them crossings with a change' % (checked, crossing))
+
+
 def test_values_changed_between_two_runs():
     """a rectifier into 1 V whose load voltage is set to 3 V between two runs: the diode that conducted at the end of the first
     blocks in the second, without a refusal; and one whose load resistance alone changes goes on conducting"""
@@ -393,6 +444,7 @@ def main():
     for test in (test_cut_runs, test_orbits, test_gate_moved_before_its_edge, test_cuts_beside_a_clock_edge,
                  test_duty_of_zero_at_a_reset, test_limit_at_an_edge, test_diode_at_a_corner, test_crossing_with_an_action,
                  test_drawn_circuits_at_their_events, test_unrounded_state,
+                 test_threshold_ahead_of_a_start, test_sensitivity_of_cut_runs,
                  test_values_changed_between_two_runs, test_another_source_law, test_object):
         try:
             test()

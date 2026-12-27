@@ -187,8 +187,17 @@ struct GuardReading {
     // the arming at a point without propagation history: clearly below zero, or, for a trigger, resolved below zero (beyond
     // rounding) and rising (a restart near the root)
     bool point_armed(int32_t i) const noexcept {
-        return clear_below(i) || (a->ev_kind[i] == EV_TRIG && value[i] < -(4.0 * a->Cev.cols * MACHINE_EPSILON) * scale[i] &&
-                                  rate(i) > 0.0);
+        return clear_below(i) || (a->ev_kind[i] == EV_TRIG && resolved_below(i) && rate(i) > 0.0);
+    }
+    // ... of an exact state, a run start whose pairs were decided with this resolution (lcp.hpp, resolution 'exact'): the diode
+    // guards too
+    bool exact_armed(int32_t i) const noexcept {
+        const int32_t kind = a->ev_kind[i];
+        return point_armed(i) || ((kind == EV_DON || kind == EV_DOFF) && resolved_below(i) && rate(i) > 0.0);
+    }
+    // below zero beyond the rounding of the value
+    bool resolved_below(int32_t i) const noexcept {
+        return value[i] < -(4.0 * a->Cev.cols * MACHINE_EPSILON) * scale[i];
     }
     std::vector<uint8_t> all(bool (GuardReading::*side)(int32_t) const noexcept) const {
         std::vector<uint8_t> out(static_cast<size_t>(size()));

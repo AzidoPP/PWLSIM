@@ -41,9 +41,9 @@ rounding puts each peak on).  Open item in `STATUS.md` (grazing touch of a clamp
 
 # Runs cut at an instant
 
-`python -B -m tests.repro.run_cuts` compares an uncut run with the same span cut at a scheduled edge, for a current limit
-reached at that edge and for a gate that a trigger moved before it, on both backends.  Open item in `STATUS.md` (runs cut at
-an instant).
+`python -B -m tests.repro.run_cuts` compares an uncut run with one that is cut and goes on from its `end_state`, on both
+backends, for a source that touches the threshold of two triggers at a corner and for a diode left beside its threshold.  Open
+item in `STATUS.md` (runs cut at an instant).
 
 # Rectifier grounded through a large resistance
 

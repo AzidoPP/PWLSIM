@@ -2,7 +2,7 @@ from .kernels import expm_e, near_ideal_knee
 import collections
 import math
 import numpy as np
-from .constants import (EV_DOFF, EV_IRR, EV_TRIG, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
+from .constants import (EV_DON, EV_DOFF, EV_IRR, EV_TRIG, INF, MACHINE_EPSILON, CIRCUIT_SCALE_FLOOR, UNARMED_THRESHOLD_FACTOR,
     PAIR_UNIT, NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE,
     RESOLUTION_RELATIVE_TOLERANCE)
 from .lcp import violated_pairs
@@ -657,11 +657,12 @@ class GuardReading:
         """clearly below zero or rising: a guard armed before the instant of the reading stays armed"""
         return self.clear_below() | (self.rate > 0.0)
 
-    def point_arming(self):
+    def point_arming(self, exact=False):
         """the arming at a point without propagation history: clearly below zero, or, for a trigger, resolved below zero
-        (beyond rounding) and rising (a restart near the root)"""
-        armed = self.clear_below()
-        close = ((self.a.ev_kind == EV_TRIG) & ~armed
+        (beyond rounding) and rising (a restart near the root).  exact: the state is exact, a run start whose pairs were decided
+        with this resolution (lcp 'exact'): so are the diode guards"""
+        armed, kinds = self.clear_below(), self.a.ev_kind
+        close = (((kinds == EV_TRIG) | exact & ((kinds == EV_DON) | (kinds == EV_DOFF))) & ~armed
                  & (self.value < -(4 * self.z.size * MACHINE_EPSILON) * self.scale))
         return armed | (close & (self.rate > 0.0)) if close.any() else armed
 

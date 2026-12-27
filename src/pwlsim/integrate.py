@@ -1099,9 +1099,11 @@ def start_run(run, x0, key0, gv0, suppress0, left, armed, crossing, x_low):
         # read at the left limit of a continued run, as the run before it reads its own set at its end
         run.suppress_start = stated_suppression(suppress0, a, given, run.read)
     a = context.configuration(run.key)
-    if run.carry.armed is not None:
-        # the first interval arms its guards as at any point, and those the instant left with their crossing due
-        run.carry.armed = run.carry.armed | run.read(a, run.z).point_arming()
+    if run.section is None and not resumed:
+        # the first interval arms its guards as at any point, those the instant left with their crossing due and, by the side on
+        # which the exact start decided them, the diodes
+        reading = run.read(a, run.z)
+        run.carry = Carry(opening_arming(reading, run.carry) | reading.point_arming(exact=True), Carry.CONTINUED, run.carry.pair)
     run.suppress.update(standing_above(a, run.z, run.read))
     if run.rec is not None:
         run.rec.begin(run.t0, run.t1, run.z, run.key, run.gv)
