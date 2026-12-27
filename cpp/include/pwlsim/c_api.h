@@ -468,20 +468,21 @@ PWL_API int32_t pwl_result_split(
     const PwlResultHandle* res, const char* sw_or_diode_name,
     double* out_on_4, double* out_off_4);
 
-// Propagated durations of stiff pieces, negative for ordinary and sliding pieces.
-PWL_API int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out);
-
-// The pair start state of a piece of a precise configuration: N high words, then N low words.
-PWL_API int32_t pwl_result_precise_start(const PwlResultHandle* res, int32_t piece, double* out);
-
+// kind: 0 a piece in binary64, 1 one stepped in binary64 on tables from the exact stamps, 2 one of the precise flow, 3 a
+// sliding segment
 PWL_API int32_t pwl_result_pieces_meta(
     const PwlResultHandle* res,
-    int32_t* out_aid, double* out_ta, double* out_tb,
+    int32_t* out_kind, double* out_ta, double* out_tb, double* out_duration,
     double* out_za, double* out_zb);
 
-// the states of a piece at offsets taus (count of them) into out_Z (count x N)
-PWL_API int32_t pwl_result_piece_states(
-    const PwlResultHandle* res, int32_t piece, int32_t count, const double* taus, double* out_Z);
+// The pair states at the ends of a piece of kind 1 or 2, each N high words, then N low words; has_end 0: only the start.
+PWL_API int32_t pwl_result_precise_ends(const PwlResultHandle* res, int32_t piece, double* out_start, double* out_end,
+                                        int32_t* out_has_end);
+
+// The motion of a piece of kind 3 on k surfaces: the keys of its 2^k configurations, the guard rows (k x N), the state scale
+// (N) and the period its construction takes (python: sliding.SlidingMode); each may be null.
+PWL_API int32_t pwl_result_sliding_mode(const PwlResultHandle* res, int32_t piece, int32_t* out_k, int32_t* out_keys,
+                                        double* out_C, double* out_scale, double* out_period);
 
 PWL_API int32_t pwl_result_piece_keys(
     const PwlResultHandle* res,
@@ -489,7 +490,7 @@ PWL_API int32_t pwl_result_piece_keys(
 
 PWL_API int32_t pwl_result_sample_meta(
     const PwlResultHandle* res,
-    int32_t* out_aid, int32_t* out_piece_idx, int32_t* out_counts);
+    int32_t* out_piece_idx, int32_t* out_counts);
 
 PWL_API int32_t pwl_result_sample_grid(
     const PwlResultHandle* res,

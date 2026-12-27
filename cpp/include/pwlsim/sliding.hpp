@@ -45,12 +45,13 @@ struct SlidingMode {
     Matrix MS, D, L;                     // affine case: N x N, N x k, k x N
     Matrix onto;                         // N x k: C onto = 1, in the span of the switching directions (project)
     std::vector<double> scale;
+    double period = 0.0;                 // that of the timing (0: none), of the test for equal entries
     bool affine = false;
     bool coupled = false;                // init failed because the switchings interact / C D is singular
 
     // returns false (reason) when no unique sliding flow exists
     bool init(const std::vector<Matrix>& Ms_, const Matrix& C_, const std::vector<double>& z,
-              const std::vector<double>& scale_, double period, std::string& reason);
+              const std::vector<double>& scale_, double period_, std::string& reason);
     void lam(const double* z, double* out) const;                 // k shares
     void weights(const double* z, double* out) const;             // 2^k shares
     void cramer(const double* z, double* N_, double& d) const;    // lam_i = N_i / d

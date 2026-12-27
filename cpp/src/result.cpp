@@ -1,123 +1,74 @@
 #include "pwlsim/result.hpp"
-#include "pwlsim/timers.hpp"
-#include <set>
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/events.hpp"
 #include "pwlsim/kernels.hpp"
-#include "pwlsim/precise_flow.hpp"
 #include "pwlsim/small_linalg.hpp"
+#include "pwlsim/timers.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <limits>
 #include <numeric>
-#include <unordered_map>
+#include <set>
 
 namespace pwlsim {
 
-namespace {
-
-// Brent's root finder matching scipy.optimize.brentq on f(lo)*f(hi) < 0
-template <typename Fn>
-double cpp_brentq(Fn&& f, double xa, double xb, double fa, double fb, double xtol, double rtol, int maxiter = 100) {
-    if (fa == 0.0) return xa;
-    if (fb == 0.0) return xb;
-    double xpre = xa, xcur = xb;
-    double fpre = fa, fcur = fb;
-    double xblk = 0.0, fblk = 0.0, spre = 0.0, scur = 0.0;
-
-    for (int iter = 0; iter < maxiter; ++iter) {
-        if (fpre * fcur < 0.0) {
-            xblk = xpre;
-            fblk = fpre;
-            spre = scur = xcur - xpre;
-        }
-        if (std::abs(fblk) < std::abs(fcur)) {
-            xpre = xcur; xcur = xblk; xblk = xpre;
-            fpre = fcur; fcur = fblk; fblk = fpre;
-        }
-        const double delta = (xtol + rtol * std::abs(xcur)) * 0.5;
-        const double sbis = (xblk - xcur) * 0.5;
-        if (fcur == 0.0 || std::abs(sbis) < delta) return xcur;
-
-        if (std::abs(spre) > delta && std::abs(fcur) < std::abs(fpre)) {
-            double stry = 0.0;
-            if (xpre == xblk) {
-                stry = -fcur * (xcur - xpre) / (fcur - fpre);
-            } else {
-                double dpre = (fpre - fcur) / (xpre - xcur);
-                double dblk = (fblk - fcur) / (xblk - xcur);
-                stry = -fcur * (fblk * dblk - fpre * dpre) / (dblk * dpre * (fblk - fpre));
-            }
-            if (2.0 * std::abs(stry) < std::min(std::abs(spre), 3.0 * std::abs(sbis) - delta)) {
-                spre = scur;
-                scur = stry;
-            } else {
-                spre = sbis;
-                scur = sbis;
-            }
-        } else {
-            spre = sbis;
-            scur = sbis;
-        }
-        xpre = xcur;
-        fpre = fcur;
-        if (std::abs(scur) > delta) {
-            xcur += scur;
-        } else {
-            xcur += (sbis > 0.0 ? delta : -delta);
-        }
-        fcur = f(xcur);
-    }
-    return xcur;
+// ============================================================================
+// PeakSearch
+// ============================================================================
+std::shared_ptr<const Dyn> PeakSearch::tables(const OrdinaryPiece& piece) const {
+    if (auto d = piece.dyn_weak.lock()) return d;
+    auto d = result_.cache->dynamics(piece.alg);
+    piece.dyn_weak = d;      // not pinned: the cache's budget decides how long it lives
+    return d;
 }
 
-struct TrieNode {
-    std::vector<double> z;
-    std::unordered_map<int64_t, std::unique_ptr<TrieNode>> kids;
-};
-
-struct PeakTrie {
-    struct RootKey {
-        const FactoredPiece* p = nullptr;
-        const Dyn* d = nullptr;
-        bool operator==(const RootKey& o) const noexcept { return p == o.p && d == o.d; }
-    };
-    struct RootHash {
-        size_t operator()(const RootKey& k) const noexcept {
-            return reinterpret_cast<size_t>(k.p) ^ (reinterpret_cast<size_t>(k.d) * 1315423911ULL);
+void PeakSearch::state(const OrdinaryPiece& piece, double offset, std::vector<double>& z) {
+    ++states;
+    if (offset <= 0.0 || offset >= piece.duration()) {
+        z = offset <= 0.0 ? piece.za : piece.zb;
+        return;
+    }
+    const auto d = tables(piece);
+    const int32_t n = piece.net->n, N = piece.net->N;
+    int64_t steps = static_cast<int64_t>(offset / d->h);
+    double rest = offset - static_cast<double>(steps) * d->h;
+    if (rest < 0.0) { --steps; rest += d->h; }
+    const int64_t width = std::max<int32_t>(1, d->get_power_width());
+    Step* at = &steps_[{&piece, d}];
+    if (at->z.empty()) at->z = piece.za;
+    // steps by one table (token k >= 1: k base steps, -l <= -1: h 2^-l), each taken once per query
+    auto step = [&](int64_t token, auto&& advance) {
+        auto& next = at->after[token];
+        if (!next) {
+            next = std::make_unique<Step>();
+            next->z = at->z;
+            advance(next->z.data());
         }
+        at = next.get();
     };
-    std::unordered_map<RootKey, std::unique_ptr<TrieNode>, RootHash> roots;
-};
-
-void binary_advance_top(const BlasLapack& bl, int32_t n, int32_t N, const Matrix& E0_top,
-                        int64_t K, std::vector<double>& z) {
-    if (K <= 0 || n <= 0) return;
-    Matrix pow_E = E0_top;
-    Matrix acc = Matrix::zeros(n, N);
-    Matrix tmp(n, N);
-    int64_t rem = K;
-    while (rem > 0) {
-        if (rem & 1LL) {
-            for (size_t i = 0; i < acc.size(); ++i) tmp.data[i] = acc.data[i] + pow_E.data[i];
-            bl.gemm(false, false, n, N, n, 1.0, acc.ptr(), N, pow_E.ptr(), N, 1.0, tmp.ptr(), N);
-            acc.data.swap(tmp.data);
-        }
-        rem >>= 1;
-        if (rem > 0) {
-            for (size_t i = 0; i < pow_E.size(); ++i) tmp.data[i] = pow_E.data[i];
-            bl.gemm(false, false, n, N, n, 1.0, pow_E.ptr(), N, pow_E.ptr(), N, 2.0, tmp.ptr(), N);
-            pow_E.data.swap(tmp.data);
+    auto by_table = [&](const double* table) {
+        return [&, table](double* to) {
+            std::vector<double> inc(static_cast<size_t>(n));
+            if (n > 0) BlasLapack::instance().gemv(false, n, N, 1.0, table, at->z.data(), 0.0, inc.data());
+            for (int32_t i = 0; i < n; ++i) to[i] += inc[i];
+        };
+    };
+    if (steps > 256 * width) {
+        step(steps, [&](double* to) { StepPowers(d->E_top[0]).advance(steps, to); });
+        steps = 0;
+    }
+    if (steps > 0) {
+        const auto powers = d->get_powers(static_cast<int32_t>(std::min(steps, width)));
+        for (; steps > 0; steps -= std::min(steps, width)) {
+            const int32_t k = static_cast<int32_t>(std::min(steps, width));
+            step(k, by_table(powers->row_block(k - 1)));
         }
     }
-    std::vector<double> inc(n);
-    bl.gemv(false, n, N, 1.0, acc.ptr(), z.data(), 0.0, inc.data());
-    for (int32_t i = 0; i < n; ++i) z[i] += inc[i];
+    if (rest > 0.0)
+        for (int32_t l : dyadic_bits(rest / d->h, d->L)) step(-static_cast<int64_t>(l), by_table(d->E(l).ptr()));
+    z = at->z;
 }
-
-} // namespace
 
 // ============================================================================
 // SimResult
@@ -153,60 +104,22 @@ int32_t SimResult::single_pure_output(const double* coef, double c0) const noexc
     return found;
 }
 
-void SimResult::eval_expr_row(const Alg& alg, const double* coef, double c0, std::vector<double>& r_out) const {
-    const int32_t N = net->N;
-    const int32_t n_out = net->n_out;
-    r_out.assign(N, 0.0);
-    if (coef) {
-        for (int32_t j = 0; j < n_out; ++j) {
-            double cj = coef[j];
-            if (cj == 0.0) continue;
-            const double* yr = alg.Y.row(j);
-            for (int32_t c = 0; c < N; ++c) r_out[c] += cj * yr[c];
-        }
-    }
-    r_out[net->n + net->ic] += c0;
-}
-
-void SimResult::eval_piece_row(const FactoredPiece& p, const double* coef, double c0, std::vector<double>& r_out) const {
-    eval_expr_row(*p.alg, coef, c0, r_out);
-    if (!p.sliding) return;
-    std::vector<double> rb;
-    for (size_t b = 1; b < p.algs.size(); ++b) {
-        eval_expr_row(*p.algs[b], coef, c0, rb);
-        r_out.insert(r_out.end(), rb.begin(), rb.end());
-    }
-}
-
-const Matrix& SimResult::piece_Y(const FactoredPiece& p) const {
-    if (!p.sliding) return p.alg->Y;
-    std::lock_guard<std::mutex> lk(pair_mtx_);
-    auto it = pair_Y_.find(&p);
-    if (it != pair_Y_.end()) return it->second;
-    const int32_t nc = p.alg->Y.cols;
-    Matrix P(p.alg->Y.rows, static_cast<int32_t>(p.algs.size()) * nc, 0.0);
-    for (size_t b = 0; b < p.algs.size(); ++b) {
-        const Matrix& Yb = p.algs[b]->Y;
-        for (int32_t i = 0; i < Yb.rows; ++i)
-            for (int32_t j = 0; j < nc; ++j) P(i, static_cast<int32_t>(b) * nc + j) = Yb(i, j);
-    }
-    return pair_Y_.emplace(&p, std::move(P)).first->second;
+// sum over the pieces of what each contributes
+template <class F>
+static double total(const std::vector<std::shared_ptr<RecordedPiece>>& pieces, F&& contribution) {
+    double sum = 0.0;
+    for (const auto& p : pieces) sum += contribution(*p);
+    return sum;
 }
 
 double SimResult::integral_expr(const double* coef, double c0) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
-    int32_t single = single_pure_output(coef, c0);
+    const int32_t single = single_pure_output(coef, c0);
     if (single >= 0) {
         std::lock_guard<std::mutex> lk(mtx_);
         if (has_I1_) return I1_[single];
     }
-    std::vector<double> r;
-    double acc = 0.0;
-    for (const auto& p : pieces) {
-        eval_piece_row(*p,coef, c0, r);
-        acc += p->precise ? p->precise_expression(coef, c0, p->duration()) : p->lin_one(r.data());
-    }
-    return acc;
+    const Expression y(*net, coef, c0, extras);
+    return total(pieces, [&](const RecordedPiece& p) { return p.linear(y); });
 }
 
 double SimResult::avg_expr(const double* coef, double c0) const {
@@ -215,19 +128,13 @@ double SimResult::avg_expr(const double* coef, double c0) const {
 }
 
 double SimResult::integral_sq_expr(const double* coef, double c0) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
-    int32_t single = single_pure_output(coef, c0);
+    const int32_t single = single_pure_output(coef, c0);
     if (single >= 0) {
         std::lock_guard<std::mutex> lk(mtx_);
         if (has_I2_) return I2_[single];
     }
-    std::vector<double> r;
-    double acc = 0.0;
-    for (const auto& p : pieces) {
-        eval_piece_row(*p,coef, c0, r);
-        acc += p->precise ? p->precise_expr_product(coef, c0, nullptr, 0.0) : p->quad_one(r.data(), nullptr);
-    }
-    return acc;
+    const Expression y(*net, coef, c0, extras);
+    return total(pieces, [&](const RecordedPiece& p) { return p.product(y); });
 }
 
 double SimResult::mean_square_expr(const double* coef, double c0) const {
@@ -241,19 +148,11 @@ double SimResult::rms_expr(const double* coef, double c0) const {
 
 double SimResult::integral_prod_expr(
     const double* coef_a, double c0_a, const double* coef_b, double c0_b) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
-    std::vector<double> ra, rb;
-    double acc = 0.0;
-    for (const auto& p : pieces) {
-        eval_piece_row(*p,coef_a, c0_a, ra);
-        eval_piece_row(*p,coef_b, c0_b, rb);
-        acc += p->precise ? p->precise_expr_product(coef_a, c0_a, coef_b, c0_b) : p->quad_one(ra.data(), rb.data());
-    }
-    return acc;
+    const Expression a(*net, coef_a, c0_a, extras), b(*net, coef_b, c0_b, extras);
+    return total(pieces, [&](const RecordedPiece& p) { return p.product(a, &b); });
 }
 
 double SimResult::energy_element(const std::string& el_name) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
     {
         std::lock_guard<std::mutex> lk(mtx_);
         if (has_vi_) {
@@ -274,14 +173,11 @@ double SimResult::energy_element(const std::string& el_name) const {
     if (vr.empty()) {
         throw PwlException(PWL_ERR_INPUT, "unknown element '" + el_name + "'");
     }
-    double acc = 0.0;
     std::vector<double> tmp;
-    const int32_t np = static_cast<int32_t>(vr.size());
-    for (const auto& p : pieces) {
-        p->quad_many_indexed(piece_Y(*p),vr.data(), ir.data(), np, tmp);
-        for (double v : tmp) acc += v;
-    }
-    return acc;
+    return total(pieces, [&](const RecordedPiece& p) {
+        p.products(vr, &ir, extras, tmp);
+        return std::accumulate(tmp.begin(), tmp.end(), 0.0);
+    });
 }
 
 double SimResult::power_element(const std::string& el_name) const {
@@ -298,35 +194,34 @@ void SimResult::ensure_totals() const {
 }
 
 void SimResult::ensure_I1() const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
     std::lock_guard<std::mutex> lk(mtx_);
     if (has_I1_) return;
     const int32_t n_out = net->n_out;
     I1_.assign(n_out, 0.0);
     std::vector<double> tmp;
     for (const auto& p : pieces) {
-        p->lin_many(piece_Y(*p),tmp);
+        p->integrals(extras, tmp);
         for (int32_t i = 0; i < n_out; ++i) I1_[i] += tmp[i];
     }
     has_I1_ = true;
 }
 
 void SimResult::ensure_I2() const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
     std::lock_guard<std::mutex> lk(mtx_);
     if (has_I2_) return;
     const int32_t n_out = net->n_out;
     I2_.assign(n_out, 0.0);
     std::vector<double> tmp;
+    std::vector<int32_t> all(n_out);
+    std::iota(all.begin(), all.end(), 0);
     for (const auto& p : pieces) {
-        p->quad_many(piece_Y(*p),nullptr, tmp);
+        p->products(all, nullptr, extras, tmp);
         for (int32_t i = 0; i < n_out; ++i) I2_[i] += tmp[i];
     }
     has_I2_ = true;
 }
 
 void SimResult::ensure_vi() const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
     std::lock_guard<std::mutex> lk(mtx_);
     if (has_vi_) return;
     const int32_t npairs = static_cast<int32_t>(net->el_vi_pairs.size());
@@ -339,7 +234,7 @@ void SimResult::ensure_vi() const {
     std::vector<double> tmp;
     if (npairs > 0) {
         for (const auto& p : pieces) {
-            p->quad_many_indexed(piece_Y(*p),vr.data(), ir.data(), npairs, tmp);
+            p->products(vr, &ir, extras, tmp);
             for (int32_t i = 0; i < npairs; ++i) vi_pair_acc[i] += tmp[i];
         }
     }
@@ -434,104 +329,30 @@ double SimResult::stored_energy(const double* x) const {
     return E;
 }
 
-namespace {
-// output values of a piece of a precise configuration (python: result._precise_values): from its recorded binary64
-// states where the output row r does not cancel there (|terms| <= 32 |value|: the state's rounding reaches the value
-// by at most 32 eps), on its pair trajectory where it does (e.g. a current read across a small resistance)
-void precise_values(const FactoredPiece& piece, const double* coef, double c0, const std::vector<double>& r,
-                    const double* offsets, const double* states, int32_t count, double* out) {
-    const int32_t N = static_cast<int32_t>(r.size());
-    std::vector<double> refine;
-    std::vector<int32_t> index;
-    for (int32_t i = 0; i < count; ++i) {
-        const double* z = states + static_cast<size_t>(i) * N;
-        double value = 0.0, magnitude = 0.0;
-        for (int32_t c = 0; c < N; ++c) {
-            value += r[c] * z[c];
-            magnitude += std::abs(r[c] * z[c]);
-        }
-        out[i] = value;
-        // the state's rounding reaches the value by eps |terms|: a sample is read in binary64 where that is at most 32 eps
-        // of the value (5 bits, the accuracy accepted for a binary64 sample and the trigger of the record's refined
-        // moments), on the pair trajectory beyond it (python: result._precise_values)
-        if (magnitude > 32.0 * std::abs(value)) {
-            index.push_back(i);
-            refine.push_back(offsets[i]);
-        }
-    }
-    if (index.empty()) return;
-    std::vector<double> values(index.size());
-    piece.precise_samples(coef, c0, refine.data(), static_cast<int32_t>(index.size()), values.data());
-    for (size_t k = 0; k < index.size(); ++k) out[index[k]] = values[k];
-}
-
-// the output row of an expression on a piece of a precise configuration: the row from the exact stamps, rounded once
-// (the binary64 output rows of a stiff configuration carry the condition of its solve)
-void precise_row_values(const FactoredPiece& piece, const double* coef, double c0, std::vector<double>& r) {
-    r = piece.precise_row(coef, c0).hi;
-}
-
-// whether an output row cancels at either end of a piece (the test of precise_values)
-bool cancels(const FactoredPiece& piece, const std::vector<double>& r) {
-    for (const auto* z : {piece.za.data(), piece.zb.data()}) {
-        double value = 0.0, magnitude = 0.0;
-        for (size_t c = 0; c < r.size(); ++c) {
-            value += r[c] * z[c];
-            magnitude += std::abs(r[c] * z[c]);
-        }
-        if (magnitude > 32.0 * std::abs(value)) return true;
-    }
-    return false;
-}
-} // namespace
-
 void SimResult::wave(const double* coef, double c0, bool include_events,
                      std::vector<double>& t_out, std::vector<double>& y_out) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
-    const int32_t N = net->N;
-    std::vector<double> ts_raw, ys_raw;
-    std::vector<double> r;
+    const Expression y(*net, coef, c0, extras);
+    std::vector<double> ts_raw, ys_raw, offsets, values;
+    auto add = [&](const RecordedPiece& piece, const std::vector<double>& t, const double* states) {
+        values.resize(t.size());
+        piece.values(y, offsets.data(), states, static_cast<int32_t>(t.size()), values.data());
+        ts_raw.insert(ts_raw.end(), t.begin(), t.end());
+        ys_raw.insert(ys_raw.end(), values.begin(), values.end());
+    };
     for (const auto& blk : samples) {
-        const int32_t ns = static_cast<int32_t>(blk.t.size());
-        if (ns == 0) continue;
-        const auto& piece = *pieces[blk.piece_idx];
-        std::vector<double> dur(ns), y_blk(ns);
-        for (int32_t i = 0; i < ns; ++i) dur[i] = blk.t[i] - piece.ta;
-        if (piece.precise && g_refine_samples) {
-            precise_row_values(piece, coef, c0, r);
-            precise_values(piece, coef, c0, r, dur.data(), blk.Z.ptr(), ns, y_blk.data());
-        } else {
-            eval_piece_row(piece, coef, c0, r);
-            piece.output_values(r.data(), dur.data(), blk.Z.ptr(), ns, y_blk.data());
-        }
-        ts_raw.insert(ts_raw.end(), blk.t.begin(), blk.t.end());
-        ys_raw.insert(ys_raw.end(), y_blk.begin(), y_blk.end());
+        const RecordedPiece& piece = *pieces[blk.piece_idx];
+        offsets.clear();
+        for (double t : blk.t) offsets.push_back(t - piece.ta);
+        add(piece, blk.t, blk.Z.ptr());
     }
     const size_t n_uniform = ts_raw.size();
     if (include_events) {
-        std::vector<double> st(static_cast<size_t>(2) * N);
-        double durs[2];
-        double vals[2];
+        std::vector<double> ends;
         for (const auto& piece : pieces) {
-            if (piece->precise && g_refine_samples) {
-                precise_row_values(*piece, coef, c0, r);
-                durs[0] = 0.0;
-                durs[1] = piece->duration();
-                std::memcpy(st.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
-                std::memcpy(st.data() + N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
-                precise_values(*piece, coef, c0, r, durs, st.data(), 2, vals);
-            } else {
-                eval_piece_row(*piece,coef, c0, r);
-                durs[0] = 0.0;
-                durs[1] = piece->tb - piece->ta;
-                std::memcpy(st.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
-                std::memcpy(st.data() + N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
-                piece->output_values(r.data(), durs, st.data(), 2, vals);
-            }
-            ts_raw.push_back(piece->ta);
-            ts_raw.push_back(piece->tb);
-            ys_raw.push_back(vals[0]);
-            ys_raw.push_back(vals[1]);
+            ends = piece->za;
+            ends.insert(ends.end(), piece->zb.begin(), piece->zb.end());
+            offsets = {0.0, piece->duration()};
+            add(*piece, {piece->ta, piece->tb}, ends.data());
         }
     }
     std::vector<size_t> ord(ts_raw.size());
@@ -551,158 +372,26 @@ void SimResult::wave(const double* coef, double c0, bool include_events,
     }
 }
 
-void SimResult::uniform_samples(const double* coef, double c0,
-                                std::vector<double>& t_out, std::vector<double>& y_out) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
-    wave(coef, c0, false, t_out, y_out);
-}
-
 void SimResult::integral_wave(const double* coef, double c0,
                               std::vector<double>& t_out, std::vector<double>& y_out) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
+    const Expression y(*net, coef, c0, extras);
     t_out.clear();
     y_out.clear();
-    const size_t np = pieces.size();
-    std::vector<double> tot(np + 1, 0.0);
-    std::vector<double> r;
-    for (size_t k = 0; k < np; ++k) {
-        eval_piece_row(*pieces[k],coef, c0, r);
-        tot[k + 1] = tot[k] + (pieces[k]->precise ? pieces[k]->precise_expression(coef, c0, pieces[k]->duration())
-                                               : pieces[k]->lin_one(r.data()));
-    }
+    std::vector<double> before{0.0}, offsets, part;
+    for (const auto& p : pieces) before.push_back(before.back() + p->linear(y));
     for (const auto& blk : samples) {
-        const auto& piece = *pieces[blk.piece_idx];
-        eval_piece_row(*pieces[blk.piece_idx],coef, c0, r);
-        const size_t nb = blk.t.size();
-        std::vector<double> dts(nb), part(nb);
-        for (size_t q = 0; q < nb; ++q) dts[q] = blk.t[q] - piece.ta;
-        if (piece.precise) {
-            for (size_t q = 0; q < nb; ++q) part[q] = piece.precise_expression(coef, c0, dts[q]);
-        } else piece.partial_integrals(r.data(), dts.data(), static_cast<int32_t>(nb), part.data());
-        for (size_t q = 0; q < nb; ++q) {
-            t_out.push_back(blk.t[q]);
-            y_out.push_back(tot[blk.piece_idx] + part[q]);
-        }
+        const RecordedPiece& piece = *pieces[blk.piece_idx];
+        offsets.clear();
+        for (double t : blk.t) offsets.push_back(t - piece.ta);
+        piece.partial(y, offsets, part);
+        t_out.insert(t_out.end(), blk.t.begin(), blk.t.end());
+        for (double v : part) y_out.push_back(before[blk.piece_idx] + v);
     }
-}
-
-std::shared_ptr<const Dyn> SimResult::get_piece_dyn(const FactoredPiece& piece) const {
-    if (auto d = piece.dyn_weak.lock()) return d;
-    auto d = cache->dynamics(piece.alg);
-    piece.dyn_weak = d;      // not pinned: the cache's budget decides how long it lives
-    return d;
-}
-
-void SimResult::state_at_piece(const FactoredPiece& piece, double tau,
-                               std::vector<double>& z_out, void* trie_memo_void) const {
-    const int32_t n = net->n;
-    const int32_t N = net->N;
-    const auto& bl = BlasLapack::instance();
-    if (piece.sliding) {
-        // a sliding segment: its flow (python: _SlidingPiece.state)
-        z_out.assign(static_cast<size_t>(N), 0.0);
-        piece.flow(std::min(std::max(tau, 0.0), piece.tb - piece.ta), z_out.data());
-        return;
-    }
-    if (tau <= 0.0) {
-        z_out = piece.za;
-        return;
-    }
-    if (tau >= piece.duration()) {
-        z_out = piece.zb;
-        return;
-    }
-    auto d = get_piece_dyn(piece);
-    const double h = d->h;
-    const int32_t L = d->L;
-    int64_t K = static_cast<int64_t>(tau / h);
-    double rem = tau - static_cast<double>(K) * h;
-    if (rem < 0.0) { --K; rem += h; }
-
-    const int32_t nP = std::max<int32_t>(1, d->get_power_width());
-    if (K > static_cast<int64_t>(nP) * 256LL || !trie_memo_void) {
-        z_out = piece.za;
-        if (K > nP) {
-            binary_advance_top(bl, n, N, d->E_top[0], K, z_out);
-            K = 0;
-        } else if (K > 0) {
-            auto pblk = d->get_powers(static_cast<int32_t>(K));
-            std::vector<double> inc(n);
-            if (n > 0) bl.gemv(false, n, N, 1.0, pblk->row_block(static_cast<int32_t>(K - 1)), z_out.data(), 0.0, inc.data());
-            for (int32_t i = 0; i < n; ++i) z_out[i] += inc[i];
-        }
-        if (rem > 0.0 && n > 0) {
-            auto bits = dyadic_bits(rem / h, L);
-            std::vector<double> inc(n);
-            for (int32_t l : bits) {
-                bl.gemv(false, n, N, 1.0, d->E(l).ptr(), z_out.data(), 0.0, inc.data());
-                for (int32_t i = 0; i < n; ++i) z_out[i] += inc[i];
-            }
-        }
-        return;
-    }
-
-    auto* memo = static_cast<PeakTrie*>(trie_memo_void);
-    PeakTrie::RootKey rk{&piece, d.get()};
-    auto rit = memo->roots.find(rk);
-    if (rit == memo->roots.end()) {
-        auto root = std::make_unique<TrieNode>();
-        root->z = piece.za;
-        rit = memo->roots.emplace(rk, std::move(root)).first;
-    }
-    TrieNode* cur = rit->second.get();
-    auto pblk = d->get_powers(static_cast<int32_t>(std::min<int64_t>(std::max<int64_t>(K, 1), nP)));
-    std::vector<double> inc(n);
-
-    while (K > 0) {
-        int32_t k = static_cast<int32_t>(std::min<int64_t>(K, nP));
-        int64_t token = k;
-        auto it = cur->kids.find(token);
-        if (it == cur->kids.end()) {
-            auto nx = std::make_unique<TrieNode>();
-            nx->z = cur->z;
-            if (n > 0) {
-                bl.gemv(false, n, N, 1.0, pblk->row_block(k - 1), cur->z.data(), 0.0, inc.data());
-                for (int32_t i = 0; i < n; ++i) nx->z[i] += inc[i];
-            }
-            it = cur->kids.emplace(token, std::move(nx)).first;
-        }
-        cur = it->second.get();
-        K -= k;
-    }
-    if (rem > 0.0) {
-        auto bits = dyadic_bits(rem / h, L);
-        for (int32_t l : bits) {
-            int64_t token = -static_cast<int64_t>(l);
-            auto it = cur->kids.find(token);
-            if (it == cur->kids.end()) {
-                auto nx = std::make_unique<TrieNode>();
-                nx->z = cur->z;
-                if (n > 0) {
-                    bl.gemv(false, n, N, 1.0, d->E(l).ptr(), cur->z.data(), 0.0, inc.data());
-                    for (int32_t i = 0; i < n; ++i) nx->z[i] += inc[i];
-                }
-                it = cur->kids.emplace(token, std::move(nx)).first;
-            }
-            cur = it->second.get();
-        }
-    }
-    z_out = cur->z;
 }
 
 double SimResult::value(const double* coef, double c0, bool at_end) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
     if (pieces.empty()) throw PwlException(PWL_ERR_INPUT, "result has no pieces");
-    const auto& piece = at_end ? *pieces.back() : *pieces.front();
-    // a single value of a precise piece is read on its pair trajectory (the binary64 state carries the stepping's
-    // rounding); waveforms and peaks read it there only where the output cancels
-    if (piece.precise && g_refine_samples) return piece.precise_boundary(coef, c0, at_end);
-    std::vector<double> r;
-    eval_piece_row(piece, coef, c0, r);
-    const double dt = at_end ? piece.duration() : 0.0;
-    double val = 0.0;
-    piece.output_values(r.data(), &dt, (at_end ? piece.zb : piece.za).data(), 1, &val);
-    return val;
+    return (at_end ? pieces.back() : pieces.front())->value(Expression(*net, coef, c0, extras), at_end);
 }
 
 std::shared_ptr<const Matrix> SimResult::mesh_step(const Alg& alg, double step) const {
@@ -737,208 +426,7 @@ void SimResult::mesh_chain(const Alg& alg, double top, int32_t levels) const {
     }
 }
 
-PeakResult SimResult::peak_sampled(const double* coef, double c0, int32_t ncand) const {
-    // sampled method: candidates are the sampled values (uniform samples, both ends of every piece); the ncand
-    // largest (smallest) of different pieces / times are refined by bisection on the sign of the derivative
-    // r M z between their neighbouring candidate times in the piece (states composed from the piece start).
-    const int32_t n = net->n;
-    const int32_t N = net->N;
-    std::vector<double> tt, yy;
-    std::vector<int32_t> pp;
-    std::vector<double> r;
-    // the value of a row at a state: the averaged output inside a sliding segment
-    auto value_at = [&](const FactoredPiece& pc, const double* z) {
-        if (!pc.sliding) return dot_n(N, r.data(), z);
-        double v = 0.0, dummy = 0.0;
-        pc.output_values(r.data(), &dummy, z, 1, &v);
-        return v;
-    };
-    for (const auto& blk : samples) {
-        eval_piece_row(*pieces[blk.piece_idx], coef, c0, r);
-        for (size_t i = 0; i < blk.t.size(); ++i) {
-            tt.push_back(blk.t[i]);
-            yy.push_back(value_at(*pieces[blk.piece_idx], blk.Z.row(static_cast<int32_t>(i))));
-            pp.push_back(blk.piece_idx);
-        }
-    }
-    for (size_t k = 0; k < pieces.size(); ++k) {
-        eval_piece_row(*pieces[k], coef, c0, r);
-        tt.push_back(pieces[k]->ta); yy.push_back(value_at(*pieces[k], pieces[k]->za.data())); pp.push_back(static_cast<int32_t>(k));
-        tt.push_back(pieces[k]->tb); yy.push_back(value_at(*pieces[k], pieces[k]->zb.data())); pp.push_back(static_cast<int32_t>(k));
-    }
-    PeakResult out;
-    if (tt.empty()) return out;
-    const double sp = std::max(span(), 1e-300);
-    PeakTrie trie;
-    std::vector<double> z0, z1, zm, rd(N);
-    int64_t bisections = 0, states = 0;
-    for (int sgn_i = 0; sgn_i < 2; ++sgn_i) {
-        const double sgn = sgn_i == 0 ? 1.0 : -1.0;
-        std::vector<size_t> order(tt.size());
-        std::iota(order.begin(), order.end(), 0);
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return -sgn * yy[a] < -sgn * yy[b]; });
-        double best_v = sgn * -INF, best_t = 0.0;
-        bool has_t = false;
-        std::set<std::pair<int32_t, long long>> seen;
-        const size_t lim = std::min(order.size(), static_cast<size_t>(std::max(4 * ncand, 8)));
-        for (size_t oi = 0; oi < lim; ++oi) {
-            const size_t j = order[oi];
-            const int32_t k = pp[j];
-            auto tag = std::make_pair(k, static_cast<long long>(std::nearbyint(tt[j] / sp * 1e6)));
-            if (seen.count(tag)) continue;
-            seen.insert(tag);
-            if (static_cast<int32_t>(seen.size()) > ncand) break;
-            const auto& p = *pieces[k];
-            if (p.sliding) {
-                // (no derivative refinement inside a sliding segment: its sampled values)
-                const double v = yy[j];
-                if (sgn * v > sgn * best_v) { best_v = v; best_t = tt[j]; has_t = true; }
-                continue;
-            }
-            const Alg& a = *p.alg;
-            eval_expr_row(a, coef, c0, r);
-            std::fill(rd.begin(), rd.end(), 0.0);
-            for (int32_t q = 0; q < n; ++q) {
-                const double rq = r[q];
-                if (rq == 0.0) continue;
-                const double* mr = a.M_top.row(q);
-                for (int32_t c = 0; c < N; ++c) rd[c] += rq * mr[c];
-            }
-            std::vector<double> ts_k{p.ta, p.tb};
-            for (size_t q = 0; q < tt.size(); ++q) if (pp[q] == k) ts_k.push_back(tt[q]);
-            std::sort(ts_k.begin(), ts_k.end());
-            ts_k.erase(std::unique(ts_k.begin(), ts_k.end()), ts_k.end());
-            std::vector<double> kept;
-            for (double v : ts_k) if (v >= p.ta && v <= p.tb) kept.push_back(v);
-            const size_t pos = static_cast<size_t>(std::lower_bound(kept.begin(), kept.end(), tt[j]) - kept.begin());
-            const double lo = kept[pos > 0 ? pos - 1 : 0];
-            const double hi = kept[std::min(pos + 1, kept.size() - 1)];
-            std::vector<std::pair<double, double>> cands{{yy[j], tt[j]}};
-            const double brackets[2][2] = {{lo, tt[j]}, {tt[j], hi}};
-            for (const auto& br : brackets) {
-                const double u0 = br[0], u1 = br[1];
-                if (u1 <= u0) continue;
-                state_at_piece(p, u0 - p.ta, z0, &trie);
-                state_at_piece(p, u1 - p.ta, z1, &trie);
-                states += 2;
-                const double d0 = sgn * dot_n(N, rd.data(), z0.data());
-                const double d1 = sgn * dot_n(N, rd.data(), z1.data());
-                if (d0 > 0.0 && d1 < 0.0) {
-                    ++bisections;
-                    double a_ = u0, b_ = u1;
-                    for (int it = 0; it < 60; ++it) {
-                        const double m_ = 0.5 * (a_ + b_);
-                        if (b_ - a_ <= 1e-15 * std::max(std::abs(m_), 1e-300)) break;
-                        state_at_piece(p, m_ - p.ta, zm, &trie);
-                        ++states;
-                        if (sgn * dot_n(N, rd.data(), zm.data()) > 0.0) a_ = m_; else b_ = m_;
-                    }
-                    state_at_piece(p, 0.5 * (a_ + b_) - p.ta, zm, &trie);
-                    ++states;
-                    cands.emplace_back(dot_n(N, r.data(), zm.data()), 0.5 * (a_ + b_));
-                }
-            }
-            for (const auto& cv : cands) {
-                if (sgn * cv.first > sgn * best_v) { best_v = cv.first; best_t = cv.second; has_t = true; }
-            }
-        }
-        if (sgn_i == 0) { out.max = best_v; out.t_max = best_t; out.has_t_max = has_t; }
-        else { out.min = best_v; out.t_min = best_t; out.has_t_min = has_t; }
-    }
-    peak_roots_.fetch_add(bisections, std::memory_order_relaxed);
-    peak_states_.fetch_add(states, std::memory_order_relaxed);
-    return out;
-}
-
-namespace {
-
-// The first step resolves the fastest decay. The oscillation frequency
-// limits the spacing after the initial layer.
-template<class Visit>
-void extrema_mesh(const Alg& alg, double duration, Visit visit) {
-    alg.ensure_eigvals();
-    const double omega = alg.eig_omega_max, decay = alg.eig_decay_max;
-    const double width = omega == 0.0 ? duration : std::min(duration, 3.14159265358979323846 / (4.0 * omega));
-    double step = decay == 0.0 ? width : std::min(width, 0.25 / decay);
-    double cur = 0.0;
-    while (cur < duration) {
-        double end = std::min(duration, cur + step);
-        double used = end == cur + step ? step : 0.0;
-        if (end <= cur) {
-            end = std::min(duration, std::nextafter(cur, INF));
-            used = 0.0;
-        }
-        visit(end, used);
-        cur = end;
-        step = std::min(width, 2.0 * step);
-    }
-}
-
-void precise_extrema(const FactoredPiece& piece, const double* coef, double c0, PeakResult& out) {
-    // python: result._precise_extrema with _FactoredPiece.precise_observer: the output and its time derivative (the
-    // row times the generator, in pair arithmetic) read on the pair trajectory at the mesh points, a sign change of the
-    // derivative bisected in local time to adjacent offsets; an output whose second derivative row is zero is read at
-    // the ends only
-    FactoredPiece::PreciseSampler sampler(piece);
-    const int32_t n = piece.net->n;
-    const auto& M = piece.precise->pair_M->rows;
-    const PairState row = piece.precise_row(coef, c0);
-    PairMatrix head(1, n);
-    std::copy_n(row.hi.begin(), n, head.hi.row(0));
-    std::copy_n(row.lo.begin(), n, head.lo.row(0));
-    const PairMatrix slope = pair_matmul(head, M, 1, n);
-    std::copy_n(slope.hi.row(0), n, head.hi.row(0));
-    std::copy_n(slope.lo.row(0), n, head.lo.row(0));
-    const PairMatrix second = pair_matmul(head, M, 1, n);
-    bool curved = false;
-    for (int32_t j = 0; j < second.cols(); ++j) curved = curved || second.hi(0, j) != 0.0 || second.lo(0, j) != 0.0;
-    PairState rate(slope.cols());
-    std::copy_n(slope.hi.row(0), slope.cols(), rate.hi.begin());
-    std::copy_n(slope.lo.row(0), slope.cols(), rate.lo.begin());
-    auto observe = [&](double offset, double& value, double& derivative) {
-        const auto& state = sampler.state(offset);
-        double low;
-        pair_dot(row.hi.data(), row.lo.data(), state.hi.data(), state.lo.data(), row.size(), value, low);
-        pair_dot(rate.hi.data(), rate.lo.data(), state.hi.data(), state.lo.data(), rate.size(), derivative, low);
-    };
-    auto record = [&](double offset, double y) {
-        if (y < out.min) { out.min = y; out.t_min = piece.ta + offset; out.has_t_min = true; }
-        if (y > out.max) { out.max = y; out.t_max = piece.ta + offset; out.has_t_max = true; }
-    };
-    const double duration = piece.duration();
-    double left = 0.0, value, before;
-    observe(left, value, before);
-    record(left, value);
-    if (!curved || duration <= 0.0) {
-        double derivative;
-        observe(duration, value, derivative);
-        record(duration, value);
-        return;
-    }
-    extrema_mesh(*piece.alg, duration, [&](double right, double) {
-        double at_right, after;
-        observe(right, at_right, after);
-        if ((before < 0 && 0 < after) || (before > 0 && 0 > after)) {
-            // An early extremum can be much closer to the opening than one
-            // ulp of the entire interval. Bisect in local time until adjacent.
-            double lo = left, hi = right, mid, candidate, derivative;
-            for (;;) {
-                mid = lo + (hi - lo) * 0.5;
-                observe(mid, candidate, derivative);
-                if (mid == lo || mid == hi || derivative == 0) break;
-                if ((derivative > 0) == (before > 0)) lo = mid;
-                else hi = mid;
-            }
-            record(mid, candidate);
-        }
-        record(right, at_right);
-        left = right;
-        before = after;
-    });
-}
-} // namespace
-
-std::shared_ptr<const SimResult::MeshGrid> SimResult::mesh_grid(const FactoredPiece& piece, int64_t& states) const {
+std::shared_ptr<const PeakSearch::Grid> SimResult::mesh_grid(const OrdinaryPiece& piece, PeakSearch& search) const {
     {
         std::lock_guard<std::mutex> lk(grid_mtx_);
         auto it = grid_cache_.find(&piece);
@@ -948,15 +436,15 @@ std::shared_ptr<const SimResult::MeshGrid> SimResult::mesh_grid(const FactoredPi
     const int32_t n = net->n;
     const int32_t N = net->N;
     const auto& bl = BlasLapack::instance();
-    auto g = std::make_shared<MeshGrid>();
+    auto g = std::make_shared<PeakSearch::Grid>();
     std::vector<double> nominal{0.0};   // the step that produced each mesh point (0: not a plain step)
     g->mesh.push_back(0.0);
-    extrema_mesh(a, piece.duration(), [&](double end, double used) {
+    for (const auto& [end, used] : extrema_mesh(a, piece.duration())) {
         g->mesh.push_back(end);
         nominal.push_back(used);
-    });
+    }
     const size_t nm = g->mesh.size();
-    g->grid.resize(nm * static_cast<size_t>(N));
+    g->states.resize(nm * static_cast<size_t>(N));
     // The doubling steps s0 2^k of the mesh share one dyadic chain (one exponential of the largest, halved down by
     // the squaring chain of expm_e_top): their propagators are taken from it, the remaining step (the cap) alone.
     double first = 0.0, top = 0.0;
@@ -967,13 +455,12 @@ std::shared_ptr<const SimResult::MeshGrid> SimResult::mesh_grid(const FactoredPi
         if (std::frexp(nominal[i] / first, &e) == 0.5) top = std::max(top, nominal[i]);
     }
     if (top > first) mesh_chain(a, top, std::ilogb(top / first));
-    std::memcpy(g->grid.data(), piece.za.data(), static_cast<size_t>(N) * sizeof(double));
-    std::memcpy(g->grid.data() + (nm - 1) * N, piece.zb.data(), static_cast<size_t>(N) * sizeof(double));
+    std::memcpy(g->states.data(), piece.za.data(), static_cast<size_t>(N) * sizeof(double));
+    std::memcpy(g->states.data() + (nm - 1) * N, piece.zb.data(), static_cast<size_t>(N) * sizeof(double));
     // Mesh states by stepping: z(t_i) = z(t_{i-1}) + E(s_i) z(t_{i-1}), E(s) = e^{M s} - I for the nominal step s_i
     // (cached per configuration and step).  The rates only bracket the stationary points; the roots and the extreme
     // values use states composed from the piece start.  A point not reached by a plain step (degenerate spacing) is
     // composed from the start.
-    PeakTrie trie;
     std::vector<double> zc(piece.za);
     std::vector<double> inc(static_cast<size_t>(std::max(n, 1)));
     for (size_t i = 1; i + 1 < nm; ++i) {
@@ -982,208 +469,90 @@ std::shared_ptr<const SimResult::MeshGrid> SimResult::mesh_grid(const FactoredPi
             bl.gemv(false, n, N, 1.0, E->ptr(), zc.data(), 0.0, inc.data());
             for (int32_t q = 0; q < n; ++q) zc[q] += inc[q];
         } else {
-            state_at_piece(piece, g->mesh[i], zc, &trie);
-            ++states;
+            search.state(piece, g->mesh[i], zc);
         }
-        std::memcpy(g->grid.data() + i * N, zc.data(), static_cast<size_t>(N) * sizeof(double));
+        std::memcpy(g->states.data() + i * N, zc.data(), static_cast<size_t>(N) * sizeof(double));
     }
-    const size_t bytes = (g->grid.size() + nm) * sizeof(double);
+    const size_t bytes = (g->states.size() + nm) * sizeof(double);
     const double budget = cache ? cache->options().cache_mb * 1048576.0 : 0.0;
     std::lock_guard<std::mutex> lk(grid_mtx_);
     if (static_cast<double>(grid_bytes_ + bytes) <= budget && grid_cache_.emplace(&piece, g).second) grid_bytes_ += bytes;
     return g;
 }
+
+std::shared_ptr<const PeakSearch::Grid> PeakSearch::grid(const OrdinaryPiece& piece) { return result_.mesh_grid(piece, *this); }
+
 PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t ncand) const {
-    const bool exact = mode < 0 ? ((extras & EXTRA_EXACT_PEAKS) != 0) : (mode != 0);
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
-    if (!exact) return peak_sampled(coef, c0, ncand);
+    const Expression y(*net, coef, c0, extras);
+    PeakSearch search(*this);
     PeakResult out;
-    const int32_t n = net->n;
-    const int32_t N = net->N;
-    const auto& bl = BlasLapack::instance();
-    std::vector<double> r_precise;
-    struct Rows {
-        std::vector<double> r, rd, curvature;
-        bool curved = false;
+    auto record = [&](double t, double value) {
+        if (value < out.min) { out.min = value; out.t_min = t; out.has_t_min = true; }
+        if (value > out.max) { out.max = value; out.t_max = t; out.has_t_max = true; }
     };
-    std::unordered_map<const Alg*, Rows> rows_of;
-    int64_t roots_solved = 0, states = 0;
-    struct Count {
-        std::atomic<int64_t>& to;
-        int64_t& value;
-        ~Count() { to.fetch_add(value, std::memory_order_relaxed); }
-    } count_roots{peak_roots_, roots_solved}, count_states{peak_states_, states};
-
-    for (const auto& piece : pieces) {
-        if (piece->precise && g_refine_samples) [[unlikely]] {
-            // an output that cancels at an end of the piece: its extrema on the pair trajectory
-            precise_row_values(*piece, coef, c0, r_precise);
-            if (cancels(*piece, r_precise)) {
-                precise_extrema(*piece, coef, c0, out);
-                continue;
-            }
+    if (mode < 0 ? (extras & EXTRA_EXACT_PEAKS) != 0 : mode != 0) {
+        std::vector<double> offsets, values;
+        for (const auto& piece : pieces) {
+            search.next_piece();
+            offsets.clear();
+            values.clear();
+            piece->extrema(y, search, offsets, values);
+            for (size_t i = 0; i < values.size(); ++i) record(piece->ta + offsets[i], values[i]);
         }
-        if (piece->sliding) {
-            // the averaged output at the ends and at its stationary points along the segment's flow (python:
-            // Result._peak_exact, _SlidingPiece.extrema)
-            std::vector<double> r2;
-            eval_piece_row(*piece, coef, c0, r2);
-            double ex[4];
-            piece->sliding_extrema(r2.data(), ex);
-            if (ex[3] > out.max) { out.max = ex[3]; out.t_max = piece->ta + ex[2]; out.has_t_max = true; }
-            if (ex[1] < out.min) { out.min = ex[1]; out.t_min = piece->ta + ex[0]; out.has_t_min = true; }
-            continue;
-        }
-        const auto& a = *piece->alg;
-        // the output row r, its derivative row rd = r M = r[:n] M_top and curvature row rd M, once per configuration
-        auto found = rows_of.find(&a);
-        if (found == rows_of.end()) {
-            Rows rw;
-            eval_expr_row(a, coef, c0, rw.r);
-            rw.rd.assign(N, 0.0);
-            if (n > 0) bl.gemv(true, n, N, 1.0, a.M_top.ptr(), rw.r.data(), 0.0, rw.rd.data());
-            rw.curvature.assign(N, 0.0);
-            for (int32_t c = 0; c < N; ++c) {
-                double acc = 0.0;
-                for (int32_t k = 0; k < n; ++k) acc += rw.rd[k] * a.M_top(k, c);
-                rw.curvature[c] = acc;
-                if (acc != 0.0) rw.curved = true;
-            }
-            found = rows_of.emplace(&a, std::move(rw)).first;
-        }
-        const std::vector<double>& r = found->second.r;
-        const std::vector<double>& rd = found->second.rd;
-        const std::vector<double>& curvature = found->second.curvature;
-        const bool any_rdM = found->second.curved;
+    } else {
+        peak_sampled(y, ncand, search, record);
+    }
+    peak_roots_.fetch_add(search.roots, std::memory_order_relaxed);
+    peak_states_.fetch_add(search.states, std::memory_order_relaxed);
+    return out;
+}
 
-        double duration = piece->duration();
-        std::vector<double> times;
-        std::vector<double> states_flat;
-        if (duration <= 0.0 || !any_rdM) {
-            times = {0.0, duration};
-            states_flat.resize(static_cast<size_t>(2) * N);
-            std::memcpy(states_flat.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
-            std::memcpy(states_flat.data() + N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
-        } else {
-            std::shared_ptr<const MeshGrid> mg;
-            {
-                timers::Scoped tm_mesh(timers::PEAK_MESH);
-                mg = mesh_grid(*piece, states);
+// The candidates are the sampled values (uniform samples, both ends of every piece); the ncand largest and smallest of
+// different pieces / times are refined by bisection on the sign of the derivative between their neighbouring candidate
+// times in the piece (python: Result._peak_sampled)
+void SimResult::peak_sampled(const Expression& y, int32_t ncand, PeakSearch& search,
+                             const std::function<void(double, double)>& record) const {
+    std::vector<double> t, values, offsets;
+    std::vector<int32_t> index;
+    auto add = [&](size_t k, const std::vector<double>& times, const double* states) {
+        const RecordedPiece& p = *pieces[k];
+        offsets.clear();
+        for (double at : times) offsets.push_back(std::min(at - p.ta, p.duration()));
+        t.insert(t.end(), times.begin(), times.end());
+        index.insert(index.end(), times.size(), static_cast<int32_t>(k));
+        values.resize(t.size());
+        p.values(y, offsets.data(), states, static_cast<int32_t>(times.size()), values.data() + (t.size() - times.size()));
+    };
+    for (const auto& blk : samples) add(static_cast<size_t>(blk.piece_idx), blk.t, blk.Z.ptr());
+    for (size_t k = 0; k < pieces.size(); ++k) {
+        std::vector<double> ends = pieces[k]->za;
+        ends.insert(ends.end(), pieces[k]->zb.begin(), pieces[k]->zb.end());
+        add(k, {pieces[k]->ta, pieces[k]->tb}, ends.data());
+    }
+    for (double sign : {1.0, -1.0}) {
+        std::vector<size_t> order(t.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return sign * values[a] > sign * values[b]; });
+        std::set<std::pair<int32_t, long long>> seen;
+        order.resize(std::min(order.size(), static_cast<size_t>(std::max(4 * ncand, 8))));
+        for (size_t j : order) {
+            const auto tag = std::make_pair(index[j], std::llrint(t[j] / std::max(span(), 1e-300) * 1e6));
+            if (!seen.insert(tag).second) continue;
+            if (static_cast<int32_t>(seen.size()) > ncand) break;
+            record(t[j], values[j]);
+            const RecordedPiece& p = *pieces[index[j]];
+            double before = p.ta, after = p.tb;         // the candidate times of the piece beside this one
+            for (size_t q = 0; q < t.size(); ++q) {
+                if (index[q] != index[j]) continue;
+                if (t[q] < t[j]) before = std::max(before, t[q]);
+                if (t[q] > t[j]) after = std::min(after, t[q]);
             }
-            const std::vector<double>& mesh = mg->mesh;
-            const std::vector<double>& grid = mg->grid;
-            PeakTrie trie;
-            const size_t nm = mesh.size();
-            std::vector<double> rates(nm), second(nm);
-            std::vector<double> z_tmp;
-            for (size_t i = 0; i < nm; ++i) {
-                rates[i] = dot_n(N, rd.data(), grid.data() + i * N);
-                second[i] = dot_n(N, curvature.data(), grid.data() + i * N);
-            }
-            timers::Scoped tm_roots(timers::PEAK_ROOTS);
-            std::vector<double> roots;
-            for (size_t i = 1; i + 1 < nm; ++i) {
-                if (rates[i] == 0.0) roots.push_back(mesh[i]);
-            }
-            const double xtol = std::max(std::nextafter(duration, INF) - duration,
-                                         std::numeric_limits<double>::min());
-            const double rtol = 4.0 * MACHINE_EPSILON;
-            auto opposite = [](double a, double b) {
-                return (a < 0. && b > 0.) || (a > 0. && b < 0.);
-            };
-            auto solve = [&](const double* row, double lo, double hi, double left, double right) {
-                auto evaluate = [&](double t) -> double {
-                    if (t == lo) return left;
-                    if (t == hi) return right;
-                    state_at_piece(*piece, t, z_tmp, &trie);
-                    ++states;
-                    return dot_n(N, row, z_tmp.data());
-                };
-                ++roots_solved;
-                return cpp_brentq(evaluate, lo, hi, left, right, xtol, rtol);
-            };
-            // The turning point of the derivative in the cell i (python: _turning_point): from the cell's left mesh
-            // state, steps of the propagator tables (h 2^-l, l = 0 .. L: the base step repeated, then each finer level
-            // once) are taken while the curvature row keeps the sign it has at the left end and the step stays inside
-            // the cell: the last grid point of level L before its sign change, one table product per step.  mid: its
-            // time, slope: the derivative there.
-            auto turning_point = [&](size_t i, double& mid, double& slope) {
-                auto d = get_piece_dyn(*piece);
-                const double cap = mesh[i + 1] - mesh[i];
-                const bool negative = second[i] < 0.0;
-                std::vector<double> za(grid.begin() + static_cast<std::ptrdiff_t>(i * N),
-                                       grid.begin() + static_cast<std::ptrdiff_t>((i + 1) * N));
-                std::vector<double> zm(za.size()), inc(static_cast<size_t>(n));
-                double off = 0.0;
-                for (int32_t l = 0; l <= d->L; ++l) {
-                    const double step = std::ldexp(d->h, -l);
-                    const Matrix& E = d->E(l);
-                    while (off + step < cap) {
-                        bl.gemv(false, n, N, 1.0, E.ptr(), za.data(), 0.0, inc.data());
-                        zm = za;
-                        for (int32_t q = 0; q < n; ++q) zm[q] += inc[q];
-                        ++states;
-                        const double c = dot_n(N, curvature.data(), zm.data());
-                        if (!(negative ? c < 0.0 : c > 0.0)) break;
-                        za.swap(zm);
-                        off += step;
-                        if (l > 0) break;            // a finer level is taken at most once
-                    }
-                }
-                mid = mesh[i] + off;
-                slope = dot_n(N, rd.data(), za.data());
-            };
-            for (size_t i = 0; i + 1 < nm; ++i) {
-                const double lo = mesh[i], hi = mesh[i+1], left = rates[i], right = rates[i+1];
-                if (opposite(left, right)) {
-                    roots.push_back(solve(rd.data(), lo, hi, left, right));
-                } else if ((second[i] < 0. && second[i+1] > 0. && left >= 0. && right >= 0.) ||
-                           (second[i] > 0. && second[i+1] < 0. && left <= 0. && right <= 0.)) {
-                    // A derivative extremum can separate two stationary points: the derivative there, at the turning
-                    // point (the sign change of the curvature row) located on the cell's own dyadic grid
-                    double mid, slope;
-                    turning_point(i, mid, slope);
-                    if (mid <= lo || mid >= hi) continue;
-                    if (slope == 0.) roots.push_back(mid);
-                    if (opposite(left, slope)) roots.push_back(solve(rd.data(), lo, mid, left, slope));
-                    if (opposite(slope, right)) roots.push_back(solve(rd.data(), mid, hi, slope, right));
-                }
-            }
-            std::sort(roots.begin(), roots.end());
-            times.reserve(roots.size() + 2);
-            times.push_back(0.0);
-            times.insert(times.end(), roots.begin(), roots.end());
-            times.push_back(duration);
-
-            const size_t nt = times.size();
-            states_flat.resize(nt * N);
-            std::memcpy(states_flat.data(), piece->za.data(), static_cast<size_t>(N) * sizeof(double));
-            for (size_t i = 1; i + 1 < nt; ++i) {
-                state_at_piece(*piece, times[i], z_tmp, &trie);
-                ++states;
-                std::memcpy(states_flat.data() + i * N, z_tmp.data(), static_cast<size_t>(N) * sizeof(double));
-            }
-            std::memcpy(states_flat.data() + (nt - 1) * N, piece->zb.data(), static_cast<size_t>(N) * sizeof(double));
-        }
-
-        const int32_t nt = static_cast<int32_t>(times.size());
-        std::vector<double> vals(nt);
-        timers::Scoped tm_vals(timers::PEAK_VALUES);
-        piece->output_values(r.data(), times.data(), states_flat.data(), nt, vals.data());
-        for (int32_t i = 0; i < nt; ++i) {
-            if (vals[i] < out.min) {
-                out.min = vals[i];
-                out.t_min = piece->ta + times[i];
-                out.has_t_min = true;
-            }
-            if (vals[i] > out.max) {
-                out.max = vals[i];
-                out.t_max = piece->ta + times[i];
-                out.has_t_max = true;
+            for (const auto& [lo, hi] : {std::pair{before, t[j]}, std::pair{t[j], after}}) {
+                double offset, value;
+                if (hi > lo && p.sampled_extremum(y, sign, lo - p.ta, hi - p.ta, search, offset, value)) record(p.ta + offset, value);
             }
         }
     }
-    return out;
 }
 
 std::vector<std::complex<double>> SimResult::fourier(
@@ -1202,211 +571,38 @@ std::vector<std::complex<double>> SimResult::fourier(
         return zero_out;
     }
 
-    const int32_t N = net->N;
-    const auto& bl = BlasLapack::instance();
     const double w = 2.0 * 3.14159265358979323846 / T_use;
-    const double g = static_cast<double>(N + 2) * MACHINE_EPSILON;
 
     std::vector<std::complex<double>> out(static_cast<size_t>(nmax + 1), std::complex<double>(0.0, 0.0));
     const double integral_y = integral_expr(coef, c0);
     out[0] = std::complex<double>(integral_y / T_use, 0.0);
 
-    const int32_t nk = nmax;
-    std::vector<double> kw(nk);
-    for (int32_t i = 0; i < nk; ++i) kw[i] = static_cast<double>(i + 1) * w;
-
-    const size_t np = pieces.size();
-    std::vector<std::vector<double>> rows(np);
-    std::vector<std::vector<double>> averaged(np);     // of a sliding piece: the averaged output at its quadrature nodes
-    std::vector<double> Sp(np, 0.0);
+    const Expression y(*net, coef, c0, extras);
+    FourierIntegrals query;
+    query.method = method;
+    for (int32_t k = 1; k <= nmax; ++k) query.kw.push_back(static_cast<double>(k) * w);
+    query.out.assign(query.kw.size(), {0.0, 0.0});
+    query.bound.assign(query.kw.size(), 0.0);
     double S = 0.0;
-    for (size_t pi = 0; pi < np; ++pi) {
-        const auto& p = *pieces[pi];
-        eval_piece_row(p, coef, c0, rows[pi]);
-        double tau = p.duration();
-        if (tau > 0.0) {
-            if (p.sliding) {
-                averaged[pi].resize(p.tq.size());
-                for (size_t q = 0; q < p.tq.size(); ++q) {
-                    averaged[pi][q] = p.sliding_value(rows[pi].data(), p.Zq.row(static_cast<int32_t>(q)));
-                    Sp[pi] += p.wq[q] * std::abs(averaged[pi][q]);
-                }
-            } else {
-                double dot_abs = 0.0;
-                for (int32_t c = 0; c < N; ++c) {
-                    dot_abs += std::abs(rows[pi][c]) * (std::abs(p.za[c]) + std::abs(p.zb[c]));
-                }
-                Sp[pi] = tau * 0.5 * dot_abs;
-            }
-            S += Sp[pi];
+    int32_t evaluations = 0;
+    for (const auto& p : pieces)
+        if (p->duration() > 0.0) {
+            S += p->magnitude(y);
+            evaluations += nmax;
         }
-    }
-
-    const double lim = FOURIER_RELATIVE_TOLERANCE * S;
-    int32_t n_eform = 0;
-    int32_t n_eval = 0;
-    std::vector<double> bound(nk, 0.0);
-
-    // Cache complex LU factorizations across pieces by (alg_id, harmonic_idx)
-    struct AlgComplexLU {
-        bool valid = false;
-        std::vector<std::complex<double>> colLU;
-        std::vector<int64_t> ipiv;
-    };
-    struct LUKey {
-        int32_t aid;
-        int32_t kidx;
-        bool operator==(const LUKey& o) const noexcept { return aid == o.aid && kidx == o.kidx; }
-    };
-    struct LUHash {
-        size_t operator()(const LUKey& k) const noexcept {
-            return (static_cast<size_t>(k.aid) << 32) ^ static_cast<size_t>(k.kidx);
-        }
-    };
-    std::unordered_map<LUKey, AlgComplexLU, LUHash> lu_cache;
-    std::unordered_map<int32_t, double> normM_cache;
-
-    std::vector<std::complex<double>> rhs_buf(N), X_buf(N), Wa_buf(N), rc_buf(N), colA_buf;
-    CMatrix aug_M;
-
-    for (size_t pi = 0; pi < np; ++pi) {
-        const auto& p = *pieces[pi];
-        const double tau = p.duration();
-        if (tau <= 0.0 || nk == 0) continue;
-        if (p.sliding) {
-            // quadrature of the averaged output over the segment (python: _SlidingPiece.fourier_terms)
-            n_eval += nk;
-            const auto terms = p.sliding_fourier(averaged[pi], kw);
-            for (int32_t ki = 0; ki < nk; ++ki)
-                out[ki + 1] += std::polar(1., -kw[ki] * (p.ta - t0)) * terms[ki];
-            continue;
-        }
-        const auto& a = *p.alg;
-        const int32_t aid = a.id;
-        n_eval += nk;
-
-        auto nit = normM_cache.find(aid);
-        double normM = (nit != normM_cache.end())
-                           ? nit->second
-                           : (normM_cache[aid] = a.M.norm1());
-        const double e_E = 0.1 * MACHINE_EPSILON * normM * tau * Sp[pi];
-        const auto& r = rows[pi];
-        for (int32_t c = 0; c < N; ++c) rc_buf[c] = std::complex<double>(r[c], 0.0);
-
-        for (int32_t ki = 0; ki < nk; ++ki) {
-            const double w_k = kw[ki];
-            bool ok = false;
-            double e_R = 0.0;
-            std::complex<double> yk(0.0, 0.0);
-
-            if (method != 2) {
-                LUKey lk{aid, ki};
-                auto lit = lu_cache.find(lk);
-                if (lit == lu_cache.end()) {
-                    AlgComplexLU fac;
-                    colA_buf.resize(static_cast<size_t>(N) * N);
-                    // Build col-major M - j * w_k * I
-                    for (int32_t col = 0; col < N; ++col) {
-                        for (int32_t row = 0; row < N; ++row) {
-                            double re = a.M(row, col);
-                            double im = (row == col) ? -w_k : 0.0;
-                            colA_buf[static_cast<size_t>(col) * N + row] = std::complex<double>(re, im);
-                        }
-                    }
-                    fac.colLU = std::move(colA_buf);
-                    fac.valid = (bl.zgetrf_col(N, N, fac.colLU.data(), N, fac.ipiv) == 0);
-                    lit = lu_cache.emplace(lk, std::move(fac)).first;
-                }
-                const AlgComplexLU& fac = lit->second;
-                if (fac.valid) {
-                    const double ang = -w_k * tau;
-                    const std::complex<double> e_mjkwt(std::cos(ang), std::sin(ang));
-                    for (int32_t i = 0; i < N; ++i) {
-                        rhs_buf[i] = e_mjkwt * p.zb[i] - p.za[i];
-                    }
-                    X_buf = rhs_buf;
-                    Wa_buf = rc_buf;
-                    bool s1 = (bl.zgetrs_col('N', N, 1, fac.colLU.data(), N, fac.ipiv, X_buf.data(), N) == 0);
-                    // Adjoint is ordinary transpose 'T' (NOT 'C'!)
-                    bool s2 = (bl.zgetrs_col('T', N, 1, fac.colLU.data(), N, fac.ipiv, Wa_buf.data(), N) == 0);
-                    if (s1 && s2) {
-                        bool fin = true;
-                        for (int32_t i = 0; i < N; ++i) {
-                            if (!std::isfinite(X_buf[i].real()) || !std::isfinite(X_buf[i].imag()) ||
-                                !std::isfinite(Wa_buf[i].real()) || !std::isfinite(Wa_buf[i].imag())) {
-                                fin = false;
-                                break;
-                            }
-                        }
-                        if (fin) {
-                            yk = std::complex<double>(0.0, 0.0);
-                            for (int32_t i = 0; i < N; ++i) yk += X_buf[i] * r[i];
-                            ok = std::isfinite(yk.real()) && std::isfinite(yk.imag());
-                            if (ok && method == 0) {
-                                e_R = 0.0;
-                                for (int32_t row = 0; row < N; ++row) {
-                                    std::complex<double> ax(0.0, 0.0);
-                                    double abs_ax = 0.0;
-                                    const double* mrow = a.M.row(row);
-                                    for (int32_t col = 0; col < N; ++col) {
-                                        std::complex<double> mij(mrow[col], (row == col) ? -w_k : 0.0);
-                                        ax += mij * X_buf[col];
-                                        abs_ax += std::abs(mij) * std::abs(X_buf[col]);
-                                    }
-                                    std::complex<double> res = rhs_buf[row] - ax;
-                                    double noise = std::abs(res) +
-                                                   g * (abs_ax + std::abs(rhs_buf[row]) +
-                                                        std::abs(p.za[row]) + std::abs(p.zb[row]));
-                                    e_R += std::abs(Wa_buf[row]) * noise;
-                                }
-                                ok = (e_R <= lim) || (e_R <= e_E);
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (ok) {
-                bound[ki] += e_R;
-            } else {
-                // Fallback to complex E-form on augmented [[M - jkw I, za/sz], [0, 0]]
-                double max_za = 0.0;
-                for (int32_t i = 0; i < N; ++i) max_za = std::max(max_za, std::abs(p.za[i]));
-                double sz = (max_za > 0.0) ? std::exp2(std::round(std::log2(max_za))) : 1.0;
-                aug_M.resize(N + 1, N + 1);
-                std::fill(aug_M.data.begin(), aug_M.data.end(), std::complex<double>(0.0, 0.0));
-                for (int32_t row = 0; row < N; ++row) {
-                    const double* mrow = a.M.row(row);
-                    for (int32_t col = 0; col < N; ++col) {
-                        aug_M(row, col) = std::complex<double>(mrow[col], (row == col) ? -w_k : 0.0);
-                    }
-                    aug_M(row, N) = std::complex<double>(p.za[row] / sz, 0.0);
-                }
-                CMatrix E_c = expm_e_complex(aug_M, tau);
-                yk = std::complex<double>(0.0, 0.0);
-                for (int32_t i = 0; i < N; ++i) {
-                    yk += (E_c(i, N) * sz) * r[i];
-                }
-                if (method != 2) ++n_eform;
-                else ++n_eform;
-                bound[ki] += e_E;
-            }
-
-            const double ang0 = -w_k * (p.ta - t0);
-            const std::complex<double> ph0(std::cos(ang0), std::sin(ang0));
-            out[ki + 1] += ph0 * yk;
-        }
-    }
-
-    for (int32_t ki = 0; ki < nk; ++ki) out[ki + 1] /= T_use;
+    query.limit = FOURIER_RELATIVE_TOLERANCE * S;
+    if (nmax > 0)
+        for (const auto& p : pieces)
+            if (p->duration() > 0.0) p->transform(y, p->ta - t0, query);
+    for (int32_t k = 0; k < nmax; ++k) out[k + 1] = query.out[k] / T_use;
 
     if (info_out) {
-        info_out->eform = n_eform;
-        info_out->evaluations = n_eval;
+        info_out->eform = query.eform;
+        info_out->evaluations = evaluations;
         info_out->scale = S / T_use;
-        if (nk > 0 && S > 0.0 && method != 1) {
+        if (nmax > 0 && S > 0.0 && method != 1) {
             info_out->has_error_bound = true;
-            info_out->error_bound = *std::max_element(bound.begin(), bound.end()) / S;
+            info_out->error_bound = *std::max_element(query.bound.begin(), query.bound.end()) / S;
         } else {
             info_out->has_error_bound = false;
             info_out->error_bound = 0.0;
@@ -1419,7 +615,7 @@ std::vector<std::complex<double>> SimResult::fourier(
             double ac = ms - dc * dc;
             if (ac > 0.0) {
                 double sum2 = 0.0;
-                for (int32_t ki = 0; ki < nk; ++ki) sum2 += std::norm(out[ki + 1]);
+                for (int32_t ki = 0; ki < nmax; ++ki) sum2 += std::norm(out[ki + 1]);
                 info_out->has_parseval = true;
                 info_out->parseval = 2.0 * sum2 / ac;
             }
@@ -1446,110 +642,49 @@ AuditResult SimResult::audit(double rtol) const {
     const double tq = CIRCUIT_SCALE_FLOOR * Qs;
     const double band = 1e3 * EVENT_RELATIVE_TOLERANCE;
 
-    std::vector<double> Ij(nd, 0.0), rev(nd, 0.0), fwd(nd, 0.0), q_lin;
-    // Each diode contributes its conducting current or its blocking voltage
-    // relative to the forward drop. The two audit passes share these readings.
-    std::vector<double> openings, sampled;
-    // Pieces of the precise flow read the diode currents and voltages on their pair trajectory; binary64
-    // stepping (also on tables from the exact stamps) reads them from its binary64 states, whose current readout
-    // its configuration's criterion holds within the event tolerance (config.cpp dynamics)
-    auto unrounded = [](const FactoredPiece& p) { return p.precise && p.precise->extended; };
-    // the pair row of diode j from the exact stamps: its current (on) or its voltage minus the forward drop (off;
-    // python: PreciseFlow.Ydi / Ydv), read by pair_dot
-    auto diode_value = [&](const FactoredPiece& p, int32_t j, bool on, const PairState& z) {
-        const auto& Y = *p.precise->Y;
-        const int32_t r = (on ? net->swl_irow : net->swl_vrow)[nsw + j];
-        PairState row(N);
-        std::copy_n(Y.hi.row(r), N, row.hi.begin());
-        std::copy_n(Y.lo.row(r), N, row.lo.begin());
-        if (!on) pair_accumulate(row.hi[net->n + net->ic], row.lo[net->n + net->ic], -net->d_vf[j], 0.0);
-        double value, low;
-        pair_dot(row.hi.data(), row.lo.data(), z.hi.data(), z.lo.data(), N, value, low);
-        return value;
+    // what is audited, the diodes read once: the uniform samples and the start of every piece (resolved configuration); the end
+    // state of a piece that ends in a state event lies just after the crossing by construction and is not audited
+    struct Audited {
+        const double *times, *states;
+        int32_t count;
+        std::vector<RecordedPiece::Diodes> readings;
     };
-    auto measure = [&](const FactoredPiece& p, const PairState& z, std::vector<double>& values) {
-        for (int32_t j = 0; j < nd; ++j) {
-            const bool on = p.alg->key[nsw + j] != 0;
-            const double value = diode_value(p, j, on, z);
-            if (on) Ij[j] = std::max(Ij[j], value);
-            values.push_back(value);
-        }
+    std::vector<Audited> audited;
+    std::vector<double> Ij(nd, 0.0), rev(nd, 0.0), fwd(nd, 0.0), offsets;
+    // the largest on-state current of every diode over the record
+    auto conducted = [&](const std::vector<RecordedPiece::Diodes>& readings) {
+        for (const auto& r : readings)
+            for (size_t i = 0; i < r.values.size(); ++i) {
+                const size_t j = i % static_cast<size_t>(nd);
+                if (r.alg->key[nsw + static_cast<int32_t>(j)]) Ij[j] = std::max(Ij[j], r.values[i]);
+            }
     };
-    for (const auto& p : pieces) {
-        if (p->sliding) {
-            // a sliding segment: each of its configurations over its share of the time
-            for (int which = 0; which < static_cast<int>(p->algs.size()); ++which) {
-                const Alg& a = *p->algs[static_cast<size_t>(which)];
-                for (int32_t j = 0; j < nd; ++j) {
-                    if (!a.key[nsw + j]) continue;
-                    double q = 0.0;
-                    for (int32_t k = 0; k < p->Zq.rows; ++k) {
-                        const double w = p->wq[k] * p->Wq(k, which);
-                        q += w * dot_n(N, a.Ydi.row(j), p->Zq.row(k));
-                    }
-                    if (net->d_xq[j] < 0) {
-                        if (q < 0.0) rev[j] += -q;
-                        else fwd[j] += q;
-                    }
-                    Ij[j] = std::max(Ij[j], std::max(dot_n(N, a.Ydi.row(j), p->za.data()),
-                                                     dot_n(N, a.Ydi.row(j), p->zb.data())));
-                }
-            }
-            continue;
-        }
-        const auto& a = *p->alg;
-        if (unrounded(*p)) {
-            FactoredPiece::PreciseSampler sampler(*p);
-            measure(*p, sampler.state(0), openings);
-        }
-        bool any_on = false;
-        for (int32_t j = 0; j < nd; ++j) if (a.key[nsw + j]) { any_on = true; break; }
-        if (!any_on) continue;
-        p->lin_many(a.Ydi, q_lin);
-        // the pair end of the piece: the precise flow's, or read on the trajectory from a binary64 start
-        std::unique_ptr<FactoredPiece::PreciseSampler> at_end;
-        const PairState* end = nullptr;
-        if (unrounded(*p)) {
-            if (p->precise->end_pair.empty()) {
-                at_end = std::make_unique<FactoredPiece::PreciseSampler>(*p);
-                end = &at_end->state(p->precise->duration);
-            } else {
-                end = &p->precise->end_pair;
-            }
-        }
-        for (int32_t j = 0; j < nd; ++j) {
-            if (!a.key[nsw + j]) continue;
-            if (net->d_xq[j] < 0) {
-                if (q_lin[j] < 0.0) rev[j] += -q_lin[j];
-                else fwd[j] += q_lin[j];
-            }
-            if (unrounded(*p)) {
-                Ij[j] = std::max(Ij[j], diode_value(*p, j, true, *end));
-            } else {
-                double ia = dot_n(N, a.Ydi.row(j), p->za.data());
-                double ib = dot_n(N, a.Ydi.row(j), p->zb.data());
-                Ij[j] = std::max(Ij[j], std::max(ia, ib));
-            }
-        }
-    }
-
     for (const auto& blk : samples) {
-        const auto& a = *blk.alg;
-        const int32_t ns = static_cast<int32_t>(blk.t.size());
-        if (ns == 0) continue;
-        const auto& pc = *pieces[blk.piece_idx];
-        if (unrounded(pc)) {
-            FactoredPiece::PreciseSampler sampler(pc);
-            for (double t : blk.t) measure(pc, sampler.state(t - pc.ta), sampled);
-            continue;
-        }
-        for (int32_t j = 0; j < nd; ++j) {
-            if (!a.key[nsw + j]) continue;
-            const double* yr = a.Ydi.row(j);
-            for (int32_t s = 0; s < ns; ++s) {
-                Ij[j] = std::max(Ij[j], dot_n(N, yr, blk.Z.row(s)));
-            }
-        }
+        const RecordedPiece& p = *pieces[blk.piece_idx];
+        offsets.clear();
+        for (double t : blk.t) offsets.push_back(t - p.ta);
+        audited.push_back({blk.t.data(), blk.Z.ptr(), static_cast<int32_t>(blk.t.size()), {}});
+        p.diode_readings(offsets.data(), blk.Z.ptr(), audited.back().count, audited.back().readings);
+        conducted(audited.back().readings);
+    }
+    std::vector<int32_t> diodes(nd);
+    std::iota(diodes.begin(), diodes.end(), 0);
+    for (const auto& p : pieces) {
+        std::vector<RecordedPiece::Diodes> charges, end;
+        const double begin = 0.0, duration = p->duration();
+        audited.push_back({&p->ta, p->za.data(), 1, {}});
+        p->diode_readings(&begin, p->za.data(), 1, audited.back().readings);
+        conducted(audited.back().readings);
+        auto conducts = [&](const std::shared_ptr<const Alg>& a) {
+            return std::any_of(diodes.begin(), diodes.end(), [&](int32_t j) { return a->key[nsw + j] != 0; });
+        };
+        if (std::none_of(p->algs.begin(), p->algs.end(), conducts)) continue;
+        p->diode_readings(&duration, p->zb.data(), 1, end);
+        conducted(end);
+        p->conduction(diodes, charges);
+        for (const auto& c : charges)
+            for (int32_t j = 0; j < nd; ++j)
+                if (c.alg->key[nsw + j] && net->d_xq[j] < 0) (c.values[j] < 0.0 ? rev : fwd)[j] += std::abs(c.values[j]);
     }
 
     bool any_ni = false;
@@ -1561,7 +696,7 @@ AuditResult SimResult::audit(double rtol) const {
         }
     }
 
-    auto chk_state = [&](const Alg& a, double ts_val, const double* zp, const double* measured = nullptr) {
+    auto chk_state = [&](const Alg& a, double ts_val, const double* zp, const double* measured) {
         for (int32_t j = 0; j < nd; ++j) {
             bool on = (a.key[nsw + j] != 0);
             double Sv = abs_dot_n(N, a.Ydv_abs.row(j), zp);
@@ -1573,7 +708,7 @@ AuditResult SimResult::audit(double rtol) const {
                                                              NEAR_IDEAL_NOISE_FACTOR, ci[j]))
                             : std::max(rtol * Is, band * Si);
             if (!on) {
-                double V = measured ? measured[j] : dot_n(N, a.Ydv.row(j), zp);
+                double V = measured[j];
                 if (V > out.v_excess) {
                     out.v_excess = V;
                     out.v_diode = net->d_names[j];
@@ -1584,7 +719,7 @@ AuditResult SimResult::audit(double rtol) const {
             } else {
                 bool rec = (net->d_xq[j] >= 0) && (zp[net->d_xq[j]] > -tq);
                 if (!rec) {
-                    double neg_i = -(measured ? measured[j] : dot_n(N, a.Ydi.row(j), zp));
+                    double neg_i = -measured[j];
                     if (neg_i > out.i_negative) {
                         out.i_negative = neg_i;
                         out.i_diode = net->d_names[j];
@@ -1597,22 +732,10 @@ AuditResult SimResult::audit(double rtol) const {
         }
     };
 
-    size_t sample_index = 0, opening_index = 0;
-    for (const auto& blk : samples) {
-        const auto& pc = *pieces[blk.piece_idx];
-        for (size_t s = 0; s < blk.t.size(); ++s) {
-            const auto* measured = unrounded(pc) ? sampled.data() + nd * sample_index++ : nullptr;
-            chk_state(*pc.alg, blk.t[s], blk.Z.row(static_cast<int32_t>(s)), measured);
-            if (pc.sliding)
-                for (size_t b = 1; b < pc.algs.size(); ++b) chk_state(*pc.algs[b], blk.t[s], blk.Z.row(static_cast<int32_t>(s)));
-        }
-    }
-    for (const auto& p : pieces) {
-        const auto* measured = unrounded(*p) ? openings.data() + nd * opening_index++ : nullptr;
-        chk_state(*p->alg, p->ta, p->za.data(), measured);
-        if (p->sliding)
-            for (size_t b = 1; b < p->algs.size(); ++b) chk_state(*p->algs[b], p->ta, p->za.data());
-    }
+    for (const Audited& block : audited)
+        for (int32_t s = 0; s < block.count; ++s)
+            for (const auto& r : block.readings)
+                chk_state(*r.alg, block.times[s], block.states + static_cast<size_t>(s) * N, r.values.data() + static_cast<size_t>(s) * nd);
 
     for (int32_t j = 0; j < nd; ++j) {
         if (rev[j] > 0.0) {
@@ -1628,7 +751,6 @@ AuditResult SimResult::audit(double rtol) const {
 }
 
 SplitResult SimResult::split(const std::string& sw_or_diode_name) const {
-    ExtrasScope extras_scope_(refine_moments(), refine_samples());
     int32_t sw_idx = -1;
     for (int32_t j = 0; j < net->nsw + net->nd; ++j) {
         if (net->swl_names[j] == sw_or_diode_name) {
@@ -1639,37 +761,15 @@ SplitResult SimResult::split(const std::string& sw_or_diode_name) const {
     if (sw_idx < 0) {
         throw PwlException(PWL_ERR_INPUT, sw_or_diode_name + " is not a switch or diode");
     }
-    int32_t vr = net->swl_vrow[sw_idx];
-    int32_t ir = net->swl_irow[sw_idx];
+    std::vector<RecordedPiece::Part> parts;
+    for (const auto& p : pieces) p->parts(net->swl_vrow[sw_idx], net->swl_irow[sw_idx], extras, parts);
     SplitResult out;
-    for (const auto& p : pieces) {
-        if (p->sliding) {
-            // a sliding segment: each of its configurations over its share of the time
-            const int32_t Nn = static_cast<int32_t>(p->za.size());
-            for (int which = 0; which < static_cast<int>(p->algs.size()); ++which) {
-                const Alg& a = *p->algs[static_cast<size_t>(which)];
-                SplitStateStats& st = a.key[sw_idx] ? out.on : out.off;
-                for (int32_t k = 0; k < p->Zq.rows; ++k) {
-                    const double w = p->wq[k] * p->Wq(k, which);
-                    double iv = 0.0, vv = 0.0;
-                    for (int32_t j = 0; j < Nn; ++j) {
-                        iv += a.Y(ir, j) * p->Zq(k, j);
-                        vv += a.Y(vr, j) * p->Zq(k, j);
-                    }
-                    st.t += w;
-                    st.int_i += w * iv;
-                    st.int_i2 += w * iv * iv;
-                    st.int_vi += w * vv * iv;
-                }
-            }
-            continue;
-        }
-        const auto& a = *p->alg;
-        SplitStateStats& st = a.key[sw_idx] ? out.on : out.off;
-        st.t += p->duration();
-        st.int_i += p->precise ? p->precise_output(ir) : p->lin_one(a.Y.row(ir));
-        st.int_i2 += p->precise ? p->precise_output_product(ir, ir) : p->quad_one(a.Y.row(ir), nullptr);
-        st.int_vi += p->precise ? p->precise_output_product(vr, ir) : p->quad_one(a.Y.row(vr), a.Y.row(ir));
+    for (const auto& part : parts) {
+        SplitStateStats& st = part.alg->key[sw_idx] ? out.on : out.off;
+        st.t += part.time;
+        st.int_i += part.i;
+        st.int_i2 += part.ii;
+        st.int_vi += part.vi;
     }
     return out;
 }

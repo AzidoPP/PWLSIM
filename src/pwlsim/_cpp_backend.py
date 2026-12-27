@@ -523,29 +523,9 @@ def _restore_pickled_result(fields, slots):
 # ============================================================================
 def _make_cpp_result_cls():
     import weakref
-    from .record import OrdinaryPiece, PieceConfiguration, PrecisePiece, RecordedCircuit, RecordedPiece, _RecordedPeriod
+    from .record import OrdinaryPiece, PieceConfiguration, PrecisePiece, RecordedCircuit, SlidingPiece, _RecordedPeriod
+    from .sliding import SlidingMode
     from .result import MeshGrids, Result
-
-    class _CppSlidingPiece(RecordedPiece):
-        """a sliding segment of a C++ record: its states come from the segment's flow in the C++ record (its configuration is
-        the segment's first one)"""
-        sliding = True
-
-        def __init__(self, configuration, ta, tb, za, zb, result, index):
-            self.configurations, self.aid = (configuration,), configuration.aid
-            self.ta, self.tb, self.za, self.zb = ta, tb, za, zb
-            self._res, self._index = weakref.ref(result), index
-
-        def state(self, tau, tables=None, memo=None):
-            res = self._res()
-            N = len(self.za)
-            out = np.empty(N, dtype=np.float64)
-            taus = np.array([float(tau)], dtype=np.float64)
-            rc = res._lib.pwl_result_piece_states(res._handle, self._index, 1, taus.ctypes.data_as(c_dptr),
-                                                  out.ctypes.data_as(c_dptr))
-            if rc != Status.OK:
-                res._raise_res(rc)
-            return out
 
     class CppResult(Result):
         """Result over a record held by the C++ core: its queries are the core's, the events, pieces and samples are
@@ -988,74 +968,59 @@ def _make_cpp_result_cls():
         def _ensure_pieces_and_samples(self):
             if 'pieces' in vars(self):
                 return
-            npieces = self._n_pieces
-            N = self.observations.dimension
-            klen = self.net.nkey
+            N, klen, cache = self.observations.dimension, self.net.nkey, self._py_cache
+            lib, handle = self._lib, self._handle
 
-            aids_c = np.empty(npieces, dtype=np.int32)
-            tas = np.empty(npieces, dtype=np.float64)
-            tbs = np.empty(npieces, dtype=np.float64)
-            zas = np.empty((npieces, N), dtype=np.float64)
-            zbs = np.empty((npieces, N), dtype=np.float64)
-            keys_flat = np.empty((npieces, klen), dtype=np.int32) if (npieces and klen) else np.empty((npieces, 0), dtype=np.int32)
-
-            durations = np.empty(npieces, dtype=np.float64)
-            if npieces > 0:
-                rc = self._lib.pwl_result_precise_durations(self._handle, durations.ctypes.data_as(c_dptr))
+            def read(query, *arguments):
+                rc = query(handle, *(_pointer(a) if isinstance(a, np.ndarray) else a for a in arguments))
                 if rc != Status.OK:
                     self._raise_res(rc)
-                rc = self._lib.pwl_result_pieces_meta(
-                    self._handle,
-                    aids_c.ctypes.data_as(c_i32p),
-                    tas.ctypes.data_as(c_dptr),
-                    tbs.ctypes.data_as(c_dptr),
-                    zas.ctypes.data_as(c_dptr),
-                    zbs.ctypes.data_as(c_dptr),
-                )
-                if rc != Status.OK:
-                    self._raise_res(rc)
-                if klen > 0:
-                    rc = self._lib.pwl_result_piece_keys(self._handle, keys_flat.ctypes.data_as(c_i32p))
-                    if rc != Status.OK:
-                        self._raise_res(rc)
+            count = self._n_pieces
+            kinds, keys = np.empty(count, dtype=np.int32), np.empty((count, klen), dtype=np.int32)
+            tas, tbs, durations = np.empty(count), np.empty(count), np.empty(count)
+            zas, zbs = np.empty((count, N)), np.empty((count, N))
+            read(lib.pwl_result_pieces_meta, kinds, tas, tbs, durations, zas, zbs)
+            read(lib.pwl_result_piece_keys, keys)
+            configurations = {}
 
-            cache = self._py_cache
-            configurations = []
-            cpp_to_local_aid = {}
-            layout = self.observations
-            pieces = _RecordedPeriod()
-            sliding_pieces = set(e['piece'] for e in self.events if e.get('kind') == 'sliding') if npieces else set()
+            def configuration(key):
+                """the entry of this simulator's Python cache for a configuration of the record"""
+                key = tuple(key.tolist())
+                if key not in configurations:
+                    configurations[key] = PieceConfiguration(len(configurations), cache.lookup(key), self.observations)
+                return configurations[key]
 
-            for i in range(npieces):
-                caid = int(aids_c[i])
-                laid = cpp_to_local_aid.get(caid)
-                if laid is None:
-                    key_t = tuple(int(v) for v in keys_flat[i]) if klen else ()
-                    laid = cpp_to_local_aid[caid] = len(configurations)
-                    configurations.append(PieceConfiguration(laid, cache.lookup(key_t), layout))
-                configuration = configurations[laid]
-                a = configuration.alg
+            def base_step(a):
                 # the piece only carries the standard step h; the level / power tables of the
                 # configuration are built on demand (RecordedCircuit.rebuild) by the few Python paths that
                 # compose states.  Building them here for every configuration of the record put a second
                 # copy of the C++ propagators (322-379 MB on a hard-switched converter ladder) into the Python
                 # cache at the first res.pieces access (a turn-on energy evaluated from the pieces).
-                interval = configuration, float(tas[i]), float(tbs[i]), zas[i], zbs[i]
-                if i in sliding_pieces:
-                    piece = _CppSlidingPiece(*interval, self, i)
-                elif durations[i] >= 0:
-                    # the pair start state (hi, lo) of the piece
-                    start = np.empty((2, N), dtype=np.float64)
-                    rc = self._lib.pwl_result_precise_start(self._handle, i, start.ctypes.data_as(c_dptr))
-                    if rc != Status.OK:
-                        self._raise_res(rc)
-                    # the rows from the exact stamps are solved when a piece of the configuration is first
-                    # queried in pair arithmetic (kept with the configuration, _Alg.precise_flow)
-                    piece = PrecisePiece(*interval, float(cache.base_step(a)), functools.partial(a.precise_flow, self.net, cache),
-                                         float(durations[i]), start, None, False)
-                else:
-                    piece = OrdinaryPiece(*interval, float(cache.base_step(a)))
-                pieces.append(piece)
+                return float(cache.base_step(a.alg))
+            pieces = _RecordedPeriod()
+            for i, kind in enumerate(kinds.tolist()):
+                interval = float(tas[i]), float(tbs[i]), zas[i], zbs[i]
+                if kind == 3:
+                    k, period = ctypes.c_int32(), ctypes.c_double()
+                    read(lib.pwl_result_sliding_mode, i, ctypes.byref(k), None, None, None, None)
+                    sides, guards = np.empty((1 << k.value, klen), dtype=np.int32), np.empty((k.value, N))
+                    scale = np.empty(N)
+                    read(lib.pwl_result_sliding_mode, i, None, sides, guards, scale, ctypes.byref(period))
+                    sides = [configuration(key) for key in sides]
+                    mode = SlidingMode([c.alg.M for c in sides], guards, zas[i], scale, period.value)
+                    pieces.append(SlidingPiece(sides, mode, *interval))
+                    continue
+                a = configuration(keys[i])
+                if kind == 0:
+                    pieces.append(OrdinaryPiece(a, *interval, base_step(a)))
+                    continue
+                start, end, has_end = np.empty((2, N)), np.empty((2, N)), ctypes.c_int32()
+                read(lib.pwl_result_precise_ends, i, start, end, ctypes.byref(has_end))
+                # the rows from the exact stamps are solved when a piece of the configuration is first
+                # queried in pair arithmetic (kept with the configuration, _Alg.precise_flow)
+                flow = functools.partial(a.alg.precise_flow, self.net, cache)
+                pieces.append(PrecisePiece(a, *interval, base_step(a), flow, float(durations[i]), start,
+                                           end if has_end.value else None, kind == 2))
 
             pieces.seal(*self.diode_audit)
             circuit = RecordedCircuit(
@@ -1064,35 +1029,13 @@ def _make_cpp_result_cls():
             )
             pieces.circuit = circuit
 
-            nsamp = self._n_samples
-            nrows = self._total_sample_rows
-            samples_raw = []
-            if nsamp > 0 and nrows > 0:
-                s_aid = np.empty(nsamp, dtype=np.int32)
-                s_ip = np.empty(nsamp, dtype=np.int32)
-                s_cnt = np.empty(nsamp, dtype=np.int32)
-                rc = self._lib.pwl_result_sample_meta(
-                    self._handle, s_aid.ctypes.data_as(c_i32p), s_ip.ctypes.data_as(c_i32p),
-                    s_cnt.ctypes.data_as(c_i32p),
-                )
-                if rc != Status.OK:
-                    self._raise_res(rc)
-                t_all = np.empty(nrows, dtype=np.float64)
-                Z_all = np.empty((nrows, N), dtype=np.float64)
-                rc = self._lib.pwl_result_sample_grid(
-                    self._handle, t_all.ctypes.data_as(c_dptr), Z_all.ctypes.data_as(c_dptr),
-                )
-                if rc != Status.OK:
-                    self._raise_res(rc)
-                off = 0
-                for j in range(nsamp):
-                    c_ = int(s_cnt[j])
-                    ip_ = int(s_ip[j])
-                    laid = cpp_to_local_aid.get(int(s_aid[j]), pieces[ip_].aid if ip_ < npieces else 0)
-                    tt = t_all[off:off + c_]
-                    Zs = Z_all[off:off + c_]
-                    samples_raw.append((laid, tt, Zs, ip_))
-                    off += c_
+            owner, counts = np.empty(self._n_samples, dtype=np.int32), np.empty(self._n_samples, dtype=np.int32)
+            times, states = np.empty(self._total_sample_rows), np.empty((self._total_sample_rows, N))
+            read(lib.pwl_result_sample_meta, owner, counts)
+            read(lib.pwl_result_sample_grid, times, states)
+            stops = np.cumsum(counts)
+            samples_raw = [(pieces[ip].aid, times[stop - n:stop], states[stop - n:stop], ip)
+                           for ip, n, stop in zip(owner.tolist(), counts.tolist(), stops.tolist())]
 
             self.pieces = pieces
             self.samples_raw = samples_raw

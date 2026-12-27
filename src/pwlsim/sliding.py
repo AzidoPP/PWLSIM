@@ -268,6 +268,10 @@ class SlidingMode(object):
         return not self.affine and abs(self._cramer(z)[1]) <= SLIDING_GRIP * abs(self._cramer(z0)[1])
 
     # ---------------------------------------------------------------- propagation
+    def flow(self, z0, tau):
+        """tau -> z of the motion from z0 over [0, tau]"""
+        return ExactFlow(self.MS, z0) if self.affine else self._propagate_numeric(z0, tau, None, None)[4]
+
     def propagate(self, z0, tau_max, exits=None, Jz=None):
         """from z0 (on the surfaces) over at most tau_max: returns (tau, z, Jz, reason, flow, armed) with reason None
         (tau = tau_max), ('lam0', i), ('lam1', i) or ('guard', g).  exits: (E, offsets, arms), the functions

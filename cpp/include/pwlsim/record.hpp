@@ -30,184 +30,318 @@ private:
     std::vector<std::pair<int64_t, Matrix>> powers_;
 };
 
-class FactoredPiece {
+// Output extras (Python options.py): exact_peaks, refine_moments, refine_samples; bit flags of the C API
+enum : int32_t { EXTRA_EXACT_PEAKS = 1, EXTRA_REFINE_MOMENTS = 2, EXTRA_REFINE_SAMPLES = 4, EXTRAS_FULL = 7 };
+
+// An output expression y = c . Y z + c0 with the output extras of its query, and its rows on the state z in the
+// configurations the query meets, each formed once (python: record.Expression).  One thread uses it.
+class Expression {
 public:
-    FactoredPiece() = default;
-    FactoredPiece(std::shared_ptr<const CompiledNet> net,
-                  std::shared_ptr<const Alg> alg,
-                  double ta, double tb,
-                  const double* za_in, const double* zb_in,
-                  double h_val);
+    struct Slopes {
+        std::vector<double> first, second;   // the rows of y' and of y''
+        bool curved = false;                 // y'' is not zero throughout
+    };
+    Expression(const CompiledNet& net, const double* coef, double c0, int32_t extras);
+    const std::vector<double>& row(const Alg& alg) const;
+    const Slopes& slopes(const Alg& alg) const;
+    // the row on the output rows Y from the exact stamps
+    const PairState& pair_row(const PairMatrix& Y) const;
+    bool refine_moments() const noexcept { return (extras_ & EXTRA_REFINE_MOMENTS) != 0; }
+    bool refine_samples() const noexcept { return (extras_ & EXTRA_REFINE_SAMPLES) != 0; }
 
-    int32_t aid() const noexcept { return alg ? alg->id : -1; }
-    // the piece continued to tb_new (end state zb_new): its moments are those of the longer interval
-    void extend(double tb_new, const double* zb_new);
-    double duration() const noexcept { return precise ? precise->duration : tb - ta; }
+private:
+    const CompiledNet& net_;
+    std::vector<double> coef_;
+    double c0_;
+    int32_t extras_;
+    mutable std::unordered_map<const Alg*, std::vector<double>> rows_;
+    mutable std::unordered_map<const Alg*, Slopes> slopes_;
+    mutable std::unordered_map<const PairMatrix*, PairState> pairs_;
+};
 
-    double lin_one(const double* row_N) const;
-    void lin_many(const Matrix& rows, std::vector<double>& out) const;
-    void lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vector<double>& out) const;
+// The points after 0 of the mesh of [0, duration] on which the extrema of the outputs of a configuration are bracketed, each
+// with the step that led to it (0: not a plain step).  The first step resolves the fastest decay; the oscillation frequency
+// limits the spacing after the initial layer.
+std::vector<std::pair<double, double>> extrema_mesh(const Alg& alg, double duration);
 
-    double quad_one(const double* row_a_N, const double* row_b_N_or_null = nullptr) const;
-    void quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const;
-    void quad_many_indexed(const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
-                           int32_t nrows, std::vector<double>& out) const;
-    void quad_many_core(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const;
-    void quad_many_indexed_core(const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
-                                int32_t nrows, std::vector<double>& out) const;
-    // a product with a row that is constant over the interval, from the first moments (record.cpp)
-    bool constant_product(const double* ra, const double* rb, double& out) const;
+class OrdinaryPiece;
+class SimResult;
 
-    double partial_integral(const double* row_N, double dt) const;
-    // partial_integral at several offsets (ascending runs are continued step by step, see record.cpp)
-    void partial_integrals(const double* row_N, const double* dts, int32_t count, double* out) const;
-    void output_values(const double* row_N, const double* durations, const double* states_kxN,
-                       int32_t count, double* out) const;
+// What the pieces take from their result for the extrema of an output: the propagator tables and states of a configuration
+// (the steps two states share are composed once), the extrema mesh; roots, states: the work done (python: result.PeakSearch)
+class PeakSearch {
+public:
+    struct Grid {
+        std::vector<double> mesh;   // offsets from the piece start
+        std::vector<double> states; // mesh.size() x N
+    };
+    explicit PeakSearch(const SimResult& result) : result_(result) {}
+    std::shared_ptr<const Dyn> tables(const OrdinaryPiece& piece) const;
+    void state(const OrdinaryPiece& piece, double offset, std::vector<double>& z);
+    std::shared_ptr<const Grid> grid(const OrdinaryPiece& piece);
+    void next_piece() { steps_.clear(); }
+
+    int64_t roots = 0, states = 0;
+
+private:
+    // the state after a sequence of steps from the start of the piece, and the steps that follow it
+    struct Step {
+        std::vector<double> z;
+        std::unordered_map<int64_t, std::unique_ptr<Step>> after;
+    };
+    const SimResult& result_;
+    std::map<std::pair<const OrdinaryPiece*, std::shared_ptr<const Dyn>>, Step> steps_;
+};
+
+// of a Fourier query: the angular frequencies, the method (0 auto, 1 resolvent, 2 E-form), the error bound a coefficient
+// may have, and the factors of M - j w of the configurations it meets
+struct FourierIntegrals {
+    struct Factor {
+        bool valid = false;
+        std::vector<std::complex<double>> lu;
+        std::vector<int64_t> pivots;
+    };
+    std::vector<double> kw;
+    int32_t method = 0;
+    double limit = 0.0;
+    std::unordered_map<const Alg*, std::vector<Factor>> factors;
+    // terms added to out[k], their error bounds to bound[k]; the number of terms by the E-form
+    std::vector<std::complex<double>> out;
+    std::vector<double> bound;
+    int32_t eform = 0;
+};
+
+// One recorded interval [ta, tb] with its end states za, zb, and what it answers (python: record.RecordedPiece, which
+// states the methods).  offsets are times from the start of the piece, states rows of N, extras the output extras in force.
+class RecordedPiece {
+public:
+    // the time a piece spends in a configuration and the integrals of a current i and a voltage v there
+    struct Part {
+        const Alg* alg;
+        double time, i, ii, vi;
+    };
+    // of the diodes in a configuration: their charges, or their currents (conducting) and voltages less the forward voltage
+    // (blocking), a row per state
+    struct Diodes {
+        const Alg* alg;
+        std::vector<double> values;
+    };
+    RecordedPiece(std::shared_ptr<const CompiledNet> net, std::vector<std::shared_ptr<const Alg>> configurations, double ta,
+                  double tb, const double* za, const double* zb);
+    virtual ~RecordedPiece() = default;
+
+    virtual double duration() const noexcept { return tb - ta; }
+    virtual bool sliding() const noexcept { return false; }
+    // int y dt of every output; int y_a y_b dt of pairs of outputs (b null: the squares)
+    virtual void integrals(int32_t extras, std::vector<double>& out) const = 0;
+    virtual void products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
+                          std::vector<double>& out) const = 0;
+    virtual double linear(const Expression& y) const = 0;
+    virtual double product(const Expression& a, const Expression* b = nullptr) const = 0;
+    // int y dt from the start to each offset
+    virtual void partial(const Expression& y, const std::vector<double>& offsets, std::vector<double>& out) const = 0;
+    virtual void values(const Expression& y, const double* offsets, const double* states, int32_t count, double* out) const = 0;
+    virtual double value(const Expression& y, bool at_end) const;
+    // offsets and values among which the least and the largest value of y are
+    virtual void extrema(const Expression& y, PeakSearch& search, std::vector<double>& offsets,
+                         std::vector<double>& values) const = 0;
+    // where sign y' falls through zero in [lo, hi]
+    virtual bool sampled_extremum(const Expression& y, double sign, double lo, double hi, PeakSearch& search, double& offset,
+                                  double& value) const = 0;
+    virtual double magnitude(const Expression& y) const = 0;
+    // int y exp(-j w s) ds over the piece times exp(-j w at), added to the query
+    virtual void transform(const Expression& y, double at, FourierIntegrals& query) const = 0;
+    virtual void parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const = 0;
+    virtual void conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const = 0;
+    virtual void diode_readings(const double* offsets, const double* states, int32_t count, std::vector<Diodes>& out) const;
 
     std::shared_ptr<const CompiledNet> net;
-    std::shared_ptr<const Alg> alg;
+    std::vector<std::shared_ptr<const Alg>> algs;   // of a sliding piece 2^k, else one
+    double ta, tb;
+    std::vector<double> za, zb;
+};
+
+// One configuration (h: the base step of its propagator): its moments in coordinates centered at the initial state give the
+// exact integrals of any output expression.
+class OrdinaryPiece : public RecordedPiece {
+public:
+    OrdinaryPiece(std::shared_ptr<const CompiledNet> net, std::shared_ptr<const Alg> alg, double ta, double tb,
+                  const double* za, const double* zb, double h);
+    // the piece continued to tb_new (end state zb_new): its moments are those of the longer interval
+    void extend(double tb_new, const double* zb_new);
+
+    void integrals(int32_t extras, std::vector<double>& out) const override;
+    void products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
+                  std::vector<double>& out) const override;
+    double linear(const Expression& y) const override;
+    double product(const Expression& a, const Expression* b) const override;
+    void partial(const Expression& y, const std::vector<double>& offsets, std::vector<double>& out) const override;
+    void values(const Expression& y, const double* offsets, const double* states, int32_t count, double* out) const override;
+    void extrema(const Expression& y, PeakSearch& search, std::vector<double>& offsets,
+                 std::vector<double>& values) const override;
+    bool sampled_extremum(const Expression& y, double sign, double lo, double hi, PeakSearch& search, double& offset,
+                          double& value) const override;
+    double magnitude(const Expression& y) const override;
+    void transform(const Expression& y, double at, FourierIntegrals& query) const override;
+    void parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const override;
+    void conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const override;
+
+    const std::shared_ptr<const Alg>& alg;         // its configuration, algs[0]
+    double h;
     mutable std::weak_ptr<const Dyn> dyn_weak;     // the cache's propagator, while the cache keeps it
-    double ta = 0.0;
-    double tb = 0.0;
-    // a piece of a configuration on tables from the exact stamps: its pair ends, local duration, the generator and
-    // output rows from the exact stamps, and its moments in pair arithmetic (pair_mean, pair_gramian; built on first
-    // use; python: record._FactoredPiece, the same operations)
-    struct PreciseRecord {
-        double duration;
-        int32_t top;                        // the Taylor level of the pair tables
-        PairState start_pair, end_pair;     // the pair states at the ends (end: empty where read on the trajectory)
-        std::shared_ptr<const PairOperator> pair_M;   // the generator from the exact stamps
-        std::shared_ptr<const PairManifold> map;      // the projection of its propagator
-        std::shared_ptr<const PairMatrix> Y;          // the output rows from the exact stamps
-        PairState mean;             // pair_mean over the piece
-        PairMatrix gramian;         // pair_gramian over the piece
-        std::vector<int32_t> active;    // the states whose generator rows are not zero
-        bool extended = false;      // the state of the piece was carried as a pair (the precise flow)
+
+private:
+    using Rows = std::vector<const double*>;       // rows over z, N each
+
+    // an output in the coordinates of itself and its independent derivatives: the factor of the moments there, the output, and
+    // the transforms that take another output there
+    struct Rotated {
+        Matrix projection; // k x k
+        std::vector<double> aligned;
+        std::vector<CoordTransform> transforms;
     };
-    std::unique_ptr<PreciseRecord> precise;
-    class PreciseSampler {
+
+    mutable std::mutex mtx_;
+    mutable std::unique_ptr<Matrix> flow_;                        // increment flow and its 1-norm
+    mutable double flow_norm_ = 0.0;
+    mutable std::unique_ptr<IncrementMoments> moments_;
+    mutable std::unique_ptr<std::vector<double>> first_;          // the first moments alone (linear integrals need no factor)
+    mutable std::unique_ptr<QMatrix> qflow_;
+    mutable std::unique_ptr<std::vector<qreal>> refined_mean_;
+    mutable std::map<std::pair<bool, std::vector<double>>, Rotated> rotated_;
+
+    void linear_rows(const Rows& rows, bool refine, double* out) const;
+    void product_rows(const Rows& a, const Rows* b, bool refine, double* out) const;
+    const Matrix& increment_locked() const;
+    const IncrementMoments& moments_locked() const;
+    const std::vector<double>& mean_locked() const;
+    const QMatrix& quad_flow_locked() const;
+    const std::vector<qreal>& refined_mean_locked() const;
+    const Rotated& rotated_locked(const double* output, int32_t k, bool refined) const;
+    void observe(const double* row, double* out) const;
+    Matrix output_basis_locked(const double* output, int32_t k, bool refined, std::vector<double>& aligned,
+                               std::vector<CoordTransform>& transforms) const;
+};
+
+// One configuration on tables from the exact stamps: its integrals, and its outputs where they cancel, on the pair
+// trajectory from the pair start of the interval, in pair arithmetic (python: record.PrecisePiece, the same operations).
+class PrecisePiece : public OrdinaryPiece {
+public:
+    // d: the propagator the interval was stepped on; end: empty for binary64 stepping, whose later states are read on the
+    // trajectory
+    PrecisePiece(std::shared_ptr<const CompiledNet> net, std::shared_ptr<const Alg> alg, double ta, double tb,
+                 const double* za, const double* zb, double h, const Dyn& d, double duration, PairState start,
+                 const PairState& end);
+
+    double duration() const noexcept override { return duration_; }
+    void integrals(int32_t extras, std::vector<double>& out) const override;
+    void products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
+                  std::vector<double>& out) const override;
+    double linear(const Expression& y) const override;
+    double product(const Expression& a, const Expression* b) const override;
+    void partial(const Expression& y, const std::vector<double>& offsets, std::vector<double>& out) const override;
+    void values(const Expression& y, const double* offsets, const double* states, int32_t count, double* out) const override;
+    double value(const Expression& y, bool at_end) const override;
+    void extrema(const Expression& y, PeakSearch& search, std::vector<double>& offsets,
+                 std::vector<double>& values) const override;
+    void parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const override;
+    void conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const override;
+    void diode_readings(const double* offsets, const double* states, int32_t count, std::vector<Diodes>& out) const override;
+
+    const PairState start, end;
+    const bool extended;          // the state was carried as a pair (the precise flow)
+
+private:
+    // the pair states of the piece at offsets, the leading steps of the last one kept (python: record._PairSampler)
+    class Sampler {
     public:
-        explicit PreciseSampler(const FactoredPiece& piece) : piece_(piece) {}
-        // Local offset from the opening. The state is valid until the next call.
+        explicit Sampler(const PrecisePiece& piece) : piece_(piece) {}
+        // the state is valid until the next call
         const PairState& state(double offset);
 
     private:
-        const FactoredPiece& piece_;
+        const PrecisePiece& piece_;
         std::shared_ptr<const Dyn> cached_;
         std::vector<PairOperator> restored_, powers_;
         bool cached_power_ = false;
-        PairState opening_, sample_;
         // the projected start, the states after the leading dyadic steps of the last offset read (adjacent offsets
-        // share them) and the Taylor terms of the last tile read (python: record._precise_sampler)
-        PairState base_;
+        // share them) and the Taylor terms of the last tile read
+        PairState base_, sample_;
         std::vector<std::pair<int32_t, PairState>> prefix_;
         std::vector<PairState> tile_;
         size_t tile_length_ = 0;
         bool tile_valid_ = false;
     };
-    // the pair row of an output expression on the output rows from the exact stamps (python: PreciseFlow.output_row)
-    PairState precise_row(const double* coef, double c0) const;
-    double precise_boundary(const double* coef, double c0, bool at_end) const;
-    void precise_samples(const double* coef, double c0, const double* offsets, int32_t count, double* out) const;
-    double precise_expression(const double* coef, double c0, double dt) const;
-    double precise_output(int32_t row) const;
-    double precise_output_product(int32_t a, int32_t b) const;
-    double precise_expr_product(const double* a, double a0, const double* b, double b0) const;
-    double h = 0.0;
-    std::vector<double> za;
-    std::vector<double> zb;
+    double duration_;
+    int32_t top_;                                  // the Taylor level of the pair tables
+    std::shared_ptr<const PairOperator> M_;        // the generator from the exact stamps
+    std::shared_ptr<const PairManifold> map_;      // the projection of its propagator
+    std::shared_ptr<const PairMatrix> Y_;          // the output rows from the exact stamps
+    std::vector<int32_t> active_;                  // the states whose generator rows are not zero
+    mutable std::mutex pair_mtx_;
+    mutable PairState mean_;                       // pair_mean over the piece
+    mutable PairMatrix gramian_;                   // pair_gramian over the piece
 
-    // a Filippov sliding segment on k surfaces (python: record._SlidingPiece): algs are its 2^k configurations (bit i
-    // of the index: surface i on its second side; alg = algs[0]); rows of expressions are 2^k N long (each
-    // configuration's row in turn: eval_piece_row); outputs are the averages sum_b w_b y_b, squares / products the
-    // averages of the squares / products; integrals by composite Gauss-Legendre quadrature on the nodes tq (weights
-    // wq, states Zq, shares Lq, configuration weights Wq) from the segment's flow; extrema at the ends and the
-    // stationary points along the flow
-    bool sliding = false;
-    bool numeric = false;
-    std::vector<std::shared_ptr<const Alg>> algs;
-    std::vector<double> edges, tq, wq;
-    Matrix Zq, Lq, Wq;
-    SlidingMode mode;
-    std::function<void(double, double*)> flow;
-    void init_sliding(const SlidingMode& m, std::vector<std::shared_ptr<const Alg>> configs,
-                      const std::function<void(double, double*)>& fl, const std::vector<double>& times);
-    int32_t sliding_width() const { return (1 << mode.k) * static_cast<int32_t>(za.size()); }
-    // averaged value at z, integral / mean-square integral of mixed rows (2^k N each; b null: square of a)
-    double sliding_value(const double* rowmN, const double* z) const;
-    double sliding_lin(const double* rowmN) const;
-    double sliding_quad(const double* amN, const double* bmN) const;
-    std::vector<std::complex<double>> sliding_fourier(const std::vector<double>& y,
-                                                      const std::vector<double>& kw) const;
-    double sliding_partial(const double* rowmN, double dt) const;
-    double sliding_share(int32_t which) const;
-    void sliding_extremes(const std::function<double(double)>& f, double out[4], const Matrix* at_nodes = nullptr,
-                          int32_t col = 0) const;
-    void sliding_extrema(const double* rowmN, double out[4]) const;    // t_min, y_min, t_max, y_max (offsets)
-    void sliding_lam_range(std::vector<double>& lo, std::vector<double>& hi) const;
-
-private:
-    struct RotatedEntry {
-        Matrix projection; // k x k
-        std::vector<CoordTransform> transforms;
-        bool has_transforms = false;
-    };
-
-    struct RotKey {
-        uint64_t hash = 0;
-        bool refined = false;
-        std::vector<double> vec;
-        bool operator==(const RotKey& o) const noexcept {
-            return refined == o.refined && hash == o.hash && vec == o.vec;
-        }
-    };
-    struct RotKeyHash {
-        size_t operator()(const RotKey& k) const noexcept {
-            return static_cast<size_t>(k.hash ^ (k.refined ? 0x9e3779b97f4a7c15ULL : 0ULL));
-        }
-    };
-
-    mutable std::mutex mtx_;
-    mutable bool has_inc_ = false;
-    mutable Matrix inc_flow_;
-    mutable double inc_norm1_ = 0.0;
-
-    mutable bool has_basis_ = false;
-    mutable IncrementMoments basis_;
-    // the first moments alone (linear integrals need no second-moment factor): basis_.mean where that is built
-    mutable bool has_mean_ = false;
-    mutable std::vector<double> mean_;
-
-    mutable bool has_qflow_ = false;
-    mutable QMatrix qflow_;
-
-    mutable bool has_qmean_ = false;
-    mutable std::vector<qreal> refined_mean_;
-
-    mutable std::unordered_map<RotKey, std::shared_ptr<const RotatedEntry>, RotKeyHash> rot_cache_;
-
-    const Matrix& ensure_inc_flow_locked() const;
-    const IncrementMoments& ensure_basis_locked() const;
-    const std::vector<double>& ensure_mean_locked() const;
-    double precise_integral(const PairState& row, double dt) const;
-    double precise_product(const PairState& a, const PairState& b) const;
-    const QMatrix& ensure_qflow_locked() const;
-    const std::vector<qreal>& ensure_refined_mean_locked() const;
-    std::shared_ptr<const RotatedEntry> get_rotated_entry_locked(const double* obs_row, int32_t k, bool refined) const;
-    void observe_row(const double* row_N, double* out_k) const;
-    bool output_basis_direct(const double* obs_row, int32_t k, bool refined,
-                             Matrix& flow_out, std::vector<double>& aligned_out,
-                             std::vector<CoordTransform>& transforms_out) const;
+    const PairState& mean() const;
+    double integral(const PairState& row) const;
+    double pair_product(const PairState& a, const PairState& b) const;
 };
 
-// Refinement switches of the piece evaluations for the current query (thread-local; set by SimResult around its
-// queries, ExtrasScope in result.hpp).  Off: cancelling rows / samples are evaluated by the plain products.
-extern thread_local bool g_refine_moments;
-extern thread_local bool g_refine_samples;
+// A Filippov sliding segment on k surfaces (python: record.SlidingPiece): algs are its 2^k configurations (bit i of the
+// index: surface i on its second side); outputs are the averages sum_b w_b y_b, squares / products the averages of the
+// squares / products; integrals by composite Gauss-Legendre quadrature on the nodes of its panels; extrema at the ends and
+// the stationary points along the flow.
+class SlidingPiece : public RecordedPiece {
+public:
+    using Flow = std::function<void(double, double*)>;
+    SlidingPiece(std::shared_ptr<const CompiledNet> net, std::vector<std::shared_ptr<const Alg>> configurations,
+                 const SlidingMode& mode, double ta, double tb, const double* za, const double* zb, const Flow& flow,
+                 const std::vector<double>& times);
+
+    bool sliding() const noexcept override { return true; }
+    void integrals(int32_t extras, std::vector<double>& out) const override;
+    void products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
+                  std::vector<double>& out) const override;
+    double linear(const Expression& y) const override;
+    double product(const Expression& a, const Expression* b) const override;
+    void partial(const Expression& y, const std::vector<double>& offsets, std::vector<double>& out) const override;
+    void values(const Expression& y, const double* offsets, const double* states, int32_t count, double* out) const override;
+    void extrema(const Expression& y, PeakSearch& search, std::vector<double>& offsets,
+                 std::vector<double>& values) const override;
+    bool sampled_extremum(const Expression&, double, double, double, PeakSearch&, double&, double&) const override {
+        return false;                              // (its sampled values alone)
+    }
+    double magnitude(const Expression& y) const override;
+    void transform(const Expression& y, double at, FourierIntegrals& query) const override;
+    void parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const override;
+    void conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const override;
+    // the range of every share over the whole segment
+    void lam_range(std::vector<double>& lo, std::vector<double>& hi) const;
+
+    const SlidingMode mode;
+
+private:
+    // Gauss-Legendre nodes of panels: offsets in the segment, weights, states, shares of the surfaces, weights of the
+    // configurations
+    struct Nodes {
+        std::vector<double> offsets, weights;
+        Matrix states, shares, mix;
+    };
+    Nodes on_panels(const std::vector<double>& edges) const;
+    // the integral of sum_b w_b f(b, z)
+    template <class F>
+    double integrated(const Nodes& nodes, F&& f) const;
+    std::vector<const double*> rows(const Expression& y) const;     // per configuration
+    double averaged(const std::vector<const double*>& rows, const double* z, const double* weights) const;
+    std::vector<double> at_nodes(const Expression& y) const;
+    void extremes(const std::function<double(double)>& f, const std::vector<double>& at_nodes, double t[2], double v[2]) const;
+
+    Flow flow_;
+    std::vector<double> edges_;
+    Nodes nodes_;
+};
 
 struct SampleBlock {
-    int32_t aid = -1;
-    std::shared_ptr<const Alg> alg;
     int32_t piece_idx = -1;
     std::vector<double> t;   // ns
     Matrix Z;                // ns x N
@@ -284,7 +418,7 @@ public:
     std::vector<double> ts;
     size_t ip = 0;
 
-    std::vector<std::shared_ptr<FactoredPiece>> pieces;
+    std::vector<std::shared_ptr<RecordedPiece>> pieces;
     std::vector<SampleBlock> samples;
     std::vector<RecordedEvent> events;
 

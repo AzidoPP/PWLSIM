@@ -475,8 +475,9 @@ static Matrix sliding_inverse(const Matrix& G) {
 }
 
 bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const std::vector<double>& z,
-                       const std::vector<double>& scale_, double period, std::string& reason) {
+                       const std::vector<double>& scale_, double period_, std::string& reason) {
     Ms = Ms_;
+    period = period_;
     C = C_;
     k = C.rows;
     N = Ms[0].rows;

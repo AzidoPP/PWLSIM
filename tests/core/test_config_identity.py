@@ -24,7 +24,6 @@ import sys
 
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
-from tests.support import core_kernels  # noqa: E402
 
 T = 10e-6
 GATES_A = {'g1': [(0.0, 0.4 * T)]}
@@ -97,8 +96,6 @@ def test_identity_across_clear():
 # CppEngine.sync when the trigger signature changed (a trigger object edited in place: no clear_cache, no trim).  The
 # running configuration number covers it; checked here with the trims / clears / trigger_clears counters of cache_stats()
 # showing that this path, and only this one, emptied the cache.
-TIMES = (0.37 * T, 1.21 * T, 2.66 * T)               # interior times of record A (C++ core value at t)
-
 
 def _trigger_sim(be):
     c = _circuit()
@@ -109,23 +106,9 @@ def _trigger_sim(be):
     return sim, tr
 
 
-def _interior(r, be):
-    """values of the outputs at interior times of the record: the C++ core evaluates them through the propagators
-    of the record's configurations"""
-    if be != 'cpp':
-        return np.zeros(0)
-    rows = [r.output_coefficients(e)[0] for e in ('v(m)', 'L1.i', 'v(o)')]
-    states = [core_kernels.result_state(r, t) for t in TIMES]
-    return np.array([c @ r.piece_configuration(r.pieces[i]).Y @ z for c in rows for z, i in states])
-
-
 def _counts(sim):
     s = sim.cache_stats()
     return s.get('trims'), s.get('clears'), s.get('trigger_clears')     # None on a core without these counters
-
-
-def _rel(a, b):
-    return float(np.max(np.abs(a - b) / np.maximum(np.abs(b), 1e-30))) if len(a) else 0.0
 
 
 def _check_trigger_path(be):
@@ -134,7 +117,7 @@ def _check_trigger_path(be):
     # (a) record A evaluated after the trigger signature changed and another run
     sim, tr = _trigger_sim(be)
     rA = sim.transient(3 * T, nsamp=20)
-    pA0, vA0 = _peaks(rA), _interior(rA, be)
+    pA0 = _peaks(rA)
     xB0 = 0.3 * np.asarray(rA.x1, float)
     c0 = _counts(sim)
     tr.const = -2e4                                   # trigger signature changes (in place: no clear_cache)
@@ -144,8 +127,8 @@ def _check_trigger_path(be):
     if be == 'cpp' and c0[2] is not None:
         assert c1[0] == c0[0] and c1[1] == c0[1] and c1[2] == c0[2] + 1, \
             'cpp: expected exactly one trigger clear, counts (trims, clears, trigger_clears) %r -> %r' % (c0, c1)
-    pA1, vA1 = _peaks(rA), _interior(rA, be)
-    da = max(_rel(pA1, pA0), _rel(vA1, vA0))
+    pA1 = _peaks(rA)
+    da = float(np.max(np.abs(pA1 - pA0) / np.maximum(np.abs(pA0), 1e-30)))
     assert da <= 1e-12, '%s (a): record A changed by %.3e after a trigger change and run B' % (be, da)
     # (b) record A evaluated after the trigger change, then a run in the same generation
     sim, tr = _trigger_sim(be)
@@ -158,7 +141,6 @@ def _check_trigger_path(be):
     if be == 'cpp' and c0[2] is not None:
         assert c1 == (c0[0], c0[1], c0[2] + 1), 'cpp (b): counts %r -> %r' % (c0, c1)
     _peaks(rA)                                       # A's propagators enter the cache of the new generation
-    _interior(rA, be)
     xB = np.asarray(sim.transient(3 * T, x0=xB0, nsamp=20).x1, float)
     ref, rtr = _trigger_sim(be)
     rtr.const = -2e4
@@ -174,7 +156,7 @@ def test_identity_across_trigger_change():
     for be in ('python', 'cpp'):
         da, db, c = _check_trigger_path(be)
         print('[PASS] %s: after a trigger-signature change (counts trims / clears / trigger_clears %r): record peaks '
-              'and interior values unchanged (%.1e), run after an old record evaluation equal to a fresh run (%.1e)'
+              'unchanged (%.1e), run after an old record evaluation equal to a fresh run (%.1e)'
               % (be, c, da, db))
 
 

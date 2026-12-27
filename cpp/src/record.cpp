@@ -11,7 +11,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
-#include <numeric>
+#include <limits>
 
 namespace pwlsim {
 
@@ -23,17 +23,6 @@ inline qreal qdot_n(int32_t len, const double* a, const double* b) noexcept {
         s += static_cast<qreal>(a[i]) * static_cast<qreal>(b[i]);
     }
     return s;
-}
-
-inline uint64_t hash_doubles(const double* p, int32_t n) noexcept {
-    uint64_t h = 14695981039346656037ULL;
-    for (int32_t i = 0; i < n; ++i) {
-        uint64_t bits = 0;
-        std::memcpy(&bits, p + i, sizeof(bits));
-        h ^= bits;
-        h *= 1099511628211ULL;
-    }
-    return h;
 }
 
 } // namespace
@@ -91,1112 +80,414 @@ void sample_dyadics(double fraction, int32_t L, Step step) {
 
 } // namespace
 
-thread_local bool g_refine_moments = true;
-thread_local bool g_refine_samples = true;
+// ============================================================================
+// Expression
+// ============================================================================
+Expression::Expression(const CompiledNet& net, const double* coef, double c0, int32_t extras)
+    : net_(net), coef_(coef, coef + net.n_out), c0_(c0), extras_(extras) {}
 
-// ============================================================================
-// FactoredPiece
-// ============================================================================
-FactoredPiece::FactoredPiece(
-    std::shared_ptr<const CompiledNet> net_,
-    std::shared_ptr<const Alg> alg_,
-    double ta_, double tb_,
-    const double* za_in, const double* zb_in,
-    double h_val)
-    : net(std::move(net_)),
-      alg(std::move(alg_)),
-      ta(ta_),
-      tb(tb_),
-      h(h_val) {
-    const int32_t N = alg->M.rows;
-    za.assign(za_in, za_in + N);
-    zb.assign(zb_in, zb_in + N);
+const std::vector<double>& Expression::row(const Alg& alg) const {
+    auto [it, fresh] = rows_.try_emplace(&alg);
+    std::vector<double>& r = it->second;
+    if (fresh) {
+        r.assign(static_cast<size_t>(net_.N), 0.0);
+        for (int32_t j = 0; j < net_.n_out; ++j) {
+            if (coef_[j] == 0.0) continue;
+            const double* yr = alg.Y.row(j);
+            for (int32_t c = 0; c < net_.N; ++c) r[c] += coef_[j] * yr[c];
+        }
+        r[net_.n + net_.ic] += c0_;
+    }
+    return r;
 }
 
-void FactoredPiece::extend(double tb_new, const double* zb_new) {
+const Expression::Slopes& Expression::slopes(const Alg& alg) const {
+    auto [it, fresh] = slopes_.try_emplace(&alg);
+    Slopes& s = it->second;
+    if (fresh) {
+        s.first.assign(static_cast<size_t>(net_.N), 0.0);
+        s.second = s.first;
+        if (net_.n > 0) {
+            const auto& bl = BlasLapack::instance();
+            bl.gemv(true, net_.n, net_.N, 1.0, alg.M_top.ptr(), row(alg).data(), 0.0, s.first.data());
+            bl.gemv(true, net_.n, net_.N, 1.0, alg.M_top.ptr(), s.first.data(), 0.0, s.second.data());
+        }
+        s.curved = std::any_of(s.second.begin(), s.second.end(), [](double v) { return v != 0.0; });
+    }
+    return s;
+}
+
+const PairState& Expression::pair_row(const PairMatrix& Y) const {
+    // python: PreciseFlow.output_row: every column j pair_dot of the output rows' column j with the coefficients (low
+    // words zero), then the constant added at the constant column (the accurate pair sum on every entry)
+    auto [it, fresh] = pairs_.try_emplace(&Y);
+    PairState& row = it->second;
+    if (fresh) {
+        const int32_t N = Y.cols(), m = Y.rows();
+        row = PairState(N);
+        std::vector<double> low(m, 0.0), yh(m), yl(m);
+        for (int32_t j = 0; j < N; ++j) {
+            for (int32_t i = 0; i < m; ++i) {
+                yh[i] = Y.hi(i, j);
+                yl[i] = Y.lo(i, j);
+            }
+            pair_dot(yh.data(), yl.data(), coef_.data(), low.data(), m, row.hi[j], row.lo[j]);
+            pair_accumulate(row.hi[j], row.lo[j], j == net_.n + net_.ic ? c0_ : 0.0, 0.0);
+        }
+    }
+    return row;
+}
+
+// ============================================================================
+// RecordedPiece
+// ============================================================================
+RecordedPiece::RecordedPiece(std::shared_ptr<const CompiledNet> net_, std::vector<std::shared_ptr<const Alg>> configurations,
+                             double ta_, double tb_, const double* za_, const double* zb_)
+    : net(std::move(net_)), algs(std::move(configurations)), ta(ta_), tb(tb_), za(za_, za_ + net->N), zb(zb_, zb_ + net->N) {}
+
+double RecordedPiece::value(const Expression& y, bool at_end) const {
+    const double offset = at_end ? duration() : 0.0;
+    double out;
+    values(y, &offset, (at_end ? zb : za).data(), 1, &out);
+    return out;
+}
+
+void RecordedPiece::diode_readings(const double*, const double* states, int32_t count, std::vector<Diodes>& out) const {
+    const int32_t N = net->N, nd = net->nd;
+    for (const auto& a : algs) {
+        out.push_back({a.get(), std::vector<double>(static_cast<size_t>(count) * nd)});
+        double* value = out.back().values.data();
+        for (int32_t s = 0; s < count; ++s)
+            for (int32_t j = 0; j < nd; ++j)
+                *value++ = dot_n(N, (a->key[net->nsw + j] ? a->Ydi : a->Ydv).row(j), states + static_cast<size_t>(s) * N);
+    }
+}
+
+// ============================================================================
+// OrdinaryPiece
+// ============================================================================
+OrdinaryPiece::OrdinaryPiece(std::shared_ptr<const CompiledNet> net_, std::shared_ptr<const Alg> alg_, double ta_, double tb_,
+                             const double* za_, const double* zb_, double h_)
+    : RecordedPiece(std::move(net_), {std::move(alg_)}, ta_, tb_, za_, zb_), alg(algs.front()), h(h_) {}
+
+void OrdinaryPiece::extend(double tb_new, const double* zb_new) {
     std::lock_guard<std::mutex> lk(mtx_);
     tb = tb_new;
     zb.assign(zb_new, zb_new + zb.size());
     // the moments over the duration (the increment flow and its quad form depend on the start only)
-    has_basis_ = false;
-    basis_ = IncrementMoments{};
-    has_mean_ = false;
-    mean_.clear();
-    has_qmean_ = false;
-    refined_mean_.clear();
-    rot_cache_.clear();
+    moments_.reset();
+    first_.reset();
+    refined_mean_.reset();
+    rotated_.clear();
 }
 
-void FactoredPiece::observe_row(const double* row_N, double* out_k) const {
+void OrdinaryPiece::observe(const double* row, double* out) const {
     const BalancedFlow& bf = alg->get_balanced_flow();
-    const int32_t na = static_cast<int32_t>(bf.active.size());
-    const int32_t N = alg->M.rows;
-    for (int32_t i = 0; i < na; ++i) {
-        out_k[i] = row_N[bf.active[i]] * bf.scale[i];
-    }
-    out_k[na] = BlasLapack::instance().dot(N, row_N, za.data());
-    out_k[na + 1] = 0.0;
+    const size_t na = bf.active.size();
+    for (size_t i = 0; i < na; ++i) out[i] = row[bf.active[i]] * bf.scale[i];
+    out[na] = BlasLapack::instance().dot(net->N, row, za.data());
+    out[na + 1] = 0.0;
 }
 
-const Matrix& FactoredPiece::ensure_inc_flow_locked() const {
-    if (!has_inc_) {
-        inc_flow_ = increment_flow(alg->M, za.data(), alg->get_balanced_flow());
-        inc_norm1_ = inc_flow_.norm1();
-        has_inc_ = true;
+const Matrix& OrdinaryPiece::increment_locked() const {
+    if (!flow_) {
+        flow_ = std::make_unique<Matrix>(increment_flow(alg->M, za.data(), alg->get_balanced_flow()));
+        flow_norm_ = flow_->norm1();
     }
-    return inc_flow_;
+    return *flow_;
 }
 
-const IncrementMoments& FactoredPiece::ensure_basis_locked() const {
-    if (!has_basis_) {
+const IncrementMoments& OrdinaryPiece::moments_locked() const {
+    if (!moments_) {
         timers::Scoped tm_(timers::P_BASIS);
-        const Matrix& flow = ensure_inc_flow_locked();
-        basis_ = increment_moments(flow, std::max(0.0, duration()), true);
-        has_basis_ = true;
+        moments_ = std::make_unique<IncrementMoments>(increment_moments(increment_locked(), std::max(0.0, duration()), true));
     }
-    return basis_;
+    return *moments_;
 }
 
-const std::vector<double>& FactoredPiece::ensure_mean_locked() const {
-    if (has_basis_) return basis_.mean;
-    if (!has_mean_) {
+const std::vector<double>& OrdinaryPiece::mean_locked() const {
+    if (moments_) return moments_->mean;
+    if (!first_) {
         timers::Scoped tm_(timers::P_MEAN);
-        // the same first moments as increment_moments with the factor (its mean does not depend on the factor)
-        mean_ = increment_moments(ensure_inc_flow_locked(), std::max(0.0, duration()), false).mean;
-        has_mean_ = true;
+        // the same first moments as with the factor (the mean does not depend on it)
+        first_ = std::make_unique<std::vector<double>>(
+            increment_moments(increment_locked(), std::max(0.0, duration()), false).mean);
     }
-    return mean_;
+    return *first_;
 }
 
-const QMatrix& FactoredPiece::ensure_qflow_locked() const {
-    if (!has_qflow_) {
-        timers::Scoped tm_(timers::P_QFLOW);
-        const Matrix& flow = ensure_inc_flow_locked();
-        const BalancedFlow& bf = alg->get_balanced_flow();
-        const int32_t na = static_cast<int32_t>(bf.active.size());
-        const int32_t k = flow.rows;
-        const int32_t N = alg->M.rows;
-        qflow_.resize(k, k);
-        for (int32_t r = 0; r < k; ++r) {
-            for (int32_t c = 0; c < k; ++c) {
-                qflow_(r, c) = static_cast<qreal>(flow(r, c));
-            }
-        }
-        const bool has_storage = !alg->cons.any();
-        if (has_storage && net) {
-
-            for (int32_t idx = 0; idx < na; ++idx) {
-                int32_t lump = bf.active[idx];
-                if (lump < static_cast<int32_t>(net->storage_out_row.size()) &&
-                    net->storage_out_row[lump] >= 0) {
-                    const double* yrow = alg->Y.row(net->storage_out_row[lump]);
-                    qreal denom = static_cast<qreal>(net->storage_mass[lump]) * static_cast<qreal>(bf.scale[idx]);
-                    if (denom != qreal(0)) {
-                        for (int32_t c = 0; c < na; ++c) {
-                            qflow_(idx, c) = static_cast<qreal>(yrow[bf.active[c]]) *
-                                              static_cast<qreal>(bf.scale[c]) / denom;
-                        }
-                        qflow_(idx, na) = qdot_n(N, yrow, za.data()) / denom;
-                        qflow_(idx, na + 1) = qreal(0);
-                    }
-                }
-            }
-        }
-        has_qflow_ = true;
+const QMatrix& OrdinaryPiece::quad_flow_locked() const {
+    if (qflow_) return *qflow_;
+    timers::Scoped tm_(timers::P_QFLOW);
+    const Matrix& flow = increment_locked();
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const int32_t na = static_cast<int32_t>(bf.active.size()), k = flow.rows;
+    qflow_ = std::make_unique<QMatrix>();
+    QMatrix& q = *qflow_;
+    q.resize(k, k);
+    for (int32_t r = 0; r < k; ++r)
+        for (int32_t c = 0; c < k; ++c) q(r, c) = static_cast<qreal>(flow(r, c));
+    if (alg->cons.any()) return q;
+    // the physical quotients C dv/dt = i, L di/dt = v of the lumped storages
+    for (int32_t idx = 0; idx < na; ++idx) {
+        const int32_t lump = bf.active[idx];
+        if (lump >= static_cast<int32_t>(net->storage_out_row.size()) || net->storage_out_row[lump] < 0) continue;
+        const double* yrow = alg->Y.row(net->storage_out_row[lump]);
+        const qreal denom = static_cast<qreal>(net->storage_mass[lump]) * static_cast<qreal>(bf.scale[idx]);
+        if (denom == qreal(0)) continue;
+        for (int32_t c = 0; c < na; ++c)
+            q(idx, c) = static_cast<qreal>(yrow[bf.active[c]]) * static_cast<qreal>(bf.scale[c]) / denom;
+        q(idx, na) = qdot_n(net->N, yrow, za.data()) / denom;
+        q(idx, na + 1) = qreal(0);
     }
-    return qflow_;
+    return q;
 }
 
-const std::vector<qreal>& FactoredPiece::ensure_refined_mean_locked() const {
-    if (!has_qmean_) {
+const std::vector<qreal>& OrdinaryPiece::refined_mean_locked() const {
+    if (!refined_mean_) {
         timers::Scoped tm_(timers::P_QMEAN);
-        refined_mean_ = refined_increment_mean(ensure_qflow_locked(), std::max(0.0, duration()));
-        has_qmean_ = true;
+        refined_mean_ = std::make_unique<std::vector<qreal>>(
+            refined_increment_mean(quad_flow_locked(), std::max(0.0, duration())));
     }
-    return refined_mean_;
+    return *refined_mean_;
 }
 
-bool FactoredPiece::output_basis_direct(
-    const double* obs_row, int32_t k, bool refined,
-    Matrix& flow_out, std::vector<double>& aligned_out,
-    std::vector<CoordTransform>& transforms_out) const {
-    timers::Scoped tm_(timers::P_OBASIS);
-    transforms_out.clear();
-    bool any_dyn = false;
+// the output with the index of its largest dynamic coordinate alone, as the rotated coordinates leave it
+static void align_output(const double* output, int32_t k, std::vector<double>& aligned) {
     int32_t first = 0;
-    double maxabs = -1.0;
-    for (int32_t i = 0; i < k - 2; ++i) {
-        double a = std::abs(obs_row[i]);
-        if (a > 0.0) any_dyn = true;
-        if (a > maxabs) {
-            maxabs = a;
-            first = i;
+    for (int32_t i = 1; i < k - 2; ++i)
+        if (std::abs(output[i]) > std::abs(output[first])) first = i;
+    aligned.assign(static_cast<size_t>(k), 0.0);
+    aligned[first] = output[first];
+    aligned[k - 2] = output[k - 2];
+    aligned[k - 1] = output[k - 1];
+}
+
+// The increment flow with an output and its independent derivative directions as coordinates, the output there and the
+// transforms (none: the output has no dynamic coordinate, or the flow is as it was)
+Matrix OrdinaryPiece::output_basis_locked(const double* output, int32_t k, bool refined, std::vector<double>& aligned,
+                                          std::vector<CoordTransform>& transforms) const {
+    timers::Scoped tm_(timers::P_OBASIS);
+    transforms.clear();
+    align_output(output, k, aligned);
+    if (std::all_of(output, output + k - 2, [](double v) { return v == 0.0; })) return increment_locked();
+    if (!refined || alg->cons.any() || net->storage_out_row.empty()) {
+        Matrix flow = increment_locked();
+        observable_coordinates(flow, output, k, transforms);
+        return flow;
+    }
+    QMatrix q = quad_flow_locked();
+    const std::vector<qreal> qout(output, output + k);
+    observable_coordinates_quad(q, qout.data(), k, transforms);
+    Matrix flow(k, k);
+    for (int32_t r = 0; r < k; ++r)
+        for (int32_t c = 0; c < k; ++c) flow(r, c) = static_cast<double>(q(r, c));
+    return flow;
+}
+
+const OrdinaryPiece::Rotated& OrdinaryPiece::rotated_locked(const double* output, int32_t k, bool refined) const {
+    auto [it, fresh] = rotated_.try_emplace({refined, std::vector<double>(output, output + k)});
+    Rotated& r = it->second;
+    if (fresh) {
+        const Matrix flow = output_basis_locked(output, k, refined, r.aligned, r.transforms);
+        if (!r.transforms.empty()) {
+            timers::Scoped tm_(timers::QROW_ROTATED);
+            r.projection = increment_moments(flow, std::max(0.0, duration()), true).factor;
         }
     }
-    if (!any_dyn) {
-        flow_out = ensure_inc_flow_locked();
-        aligned_out.assign(obs_row, obs_row + k);
-        return false;
-    }
-
-    const bool has_storage = !alg->cons.any() && net &&
-                             !net->storage_out_row.empty();
-    if (refined && has_storage) {
-        QMatrix qf = ensure_qflow_locked();
-        std::vector<qreal> qout(k);
-        for (int32_t i = 0; i < k; ++i) qout[i] = static_cast<qreal>(obs_row[i]);
-        observable_coordinates_quad(qf, qout.data(), k, transforms_out);
-        flow_out.resize(k, k);
-        for (int32_t r = 0; r < k; ++r) {
-            for (int32_t c = 0; c < k; ++c) {
-                flow_out(r, c) = static_cast<double>(qf(r, c));
-            }
-        }
-    } else {
-        flow_out = ensure_inc_flow_locked();
-        observable_coordinates(flow_out, obs_row, k, transforms_out);
-    }
-
-    aligned_out.assign(k, 0.0);
-    aligned_out[first] = obs_row[first];
-    aligned_out[k - 2] = obs_row[k - 2];
-    aligned_out[k - 1] = obs_row[k - 1];
-    return !transforms_out.empty();
+    return r;
 }
 
-std::shared_ptr<const FactoredPiece::RotatedEntry> FactoredPiece::get_rotated_entry_locked(
-    const double* obs_row, int32_t k, bool refined) const {
-    RotKey key;
-    key.refined = refined;
-    key.vec.assign(obs_row, obs_row + k);
-    key.hash = hash_doubles(obs_row, k);
-    auto it = rot_cache_.find(key);
-    if (it != rot_cache_.end()) return it->second;
-
-    auto entry = std::make_shared<RotatedEntry>();
-    Matrix flow_rot;
-    std::vector<double> aligned;
-    entry->has_transforms = output_basis_direct(obs_row, k, refined, flow_rot, aligned, entry->transforms);
-    if (entry->has_transforms) {
-        timers::Scoped tm_(timers::QROW_ROTATED);
-        IncrementMoments rot = increment_moments(flow_rot, std::max(0.0, duration()), true);
-        // projection = aligned @ rot.factor (1 x k) stored in 1 x k Matrix, or store whole rot.factor?
-        // Store whole factor + aligned in projection? No, only factor and aligned are needed if another output uses transforms!
-        // Actually storing rot.factor in `projection` lets `quad_rows` compute BOTH `aligned @ rot.factor` and `other @ rot.factor`!
-        entry->projection = std::move(rot.factor);
-    }
-    rot_cache_.emplace(std::move(key), entry);
-    return entry;
-}
-
-// ---- sliding segments (python: record._SlidingPiece)
-namespace {
-constexpr int32_t SLIDING_QUAD_POINTS = 8;
-constexpr double SLIDING_EXTREMUM_RTOL = 1e-13;
-constexpr double PEAK_HEIGHT_MARGIN = 4.0;   // height of a peak over its node, times that of the parabola through the nodes
-constexpr double PEAK_END_STEP = 1e-4;       // of the gap to the next node: offset at which the slope at an end is read
-void gauss_legendre8(double* x, double* w) {
-    static const double xs[4] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
-    static const double ws[4] = {0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
-    for (int i = 0; i < 4; ++i) {
-        x[3 - i] = -xs[i];
-        w[3 - i] = ws[i];
-        x[4 + i] = xs[i];
-        w[4 + i] = ws[i];
-    }
-}
-// nodes (offsets in the segment), weights and states on the panels between the edges (python: _SlidingPiece._on_panels)
-Matrix sliding_nodes(const SlidingMode& mode, const std::vector<double>& edges, const std::vector<double>& z0,
-                     const std::function<void(double, double*)>& flow, std::vector<double>& tq, std::vector<double>& wq) {
-    double x[8], w[8];
-    gauss_legendre8(x, w);
-    std::vector<double> points;
-    for (double xi : x) points.push_back(0.5 * (xi + 1.0));
-    tq.clear();
-    wq.clear();
-    for (size_t s = 0; s + 1 < edges.size(); ++s) {
-        const double h = edges[s + 1] - edges[s];
-        for (int i = 0; i < SLIDING_QUAD_POINTS; ++i) {
-            tq.push_back(edges[s] + h * points[static_cast<size_t>(i)]);
-            wq.push_back(0.5 * h * w[i]);
-        }
-    }
-    return sliding_states(mode, edges, points, z0, flow);
-}
-}  // namespace
-
-void FactoredPiece::init_sliding(const SlidingMode& m, std::vector<std::shared_ptr<const Alg>> configs,
-                                 const std::function<void(double, double*)>& fl,
-                                 const std::vector<double>& times) {
-    sliding = true;
-    numeric = !m.affine;
-    mode = m;
-    algs = std::move(configs);
-    flow = fl;
-    const int32_t nm = 1 << mode.k;
-    edges = sliding_panels(mode, tb - ta, za, times);
-    Zq = sliding_nodes(mode, edges, za, flow, tq, wq);
-    Lq = Matrix(static_cast<int32_t>(tq.size()), mode.k, 0.0);
-    Wq = Matrix(static_cast<int32_t>(tq.size()), nm, 0.0);
-    for (size_t q = 0; q < tq.size(); ++q) {
-        const int32_t r = static_cast<int32_t>(q);
-        mode.lam(Zq.row(r), Lq.row(r));
-        sliding_mix_weights(Lq.row(r), mode.k, Wq.row(r));
-    }
-}
-
-std::vector<std::complex<double>> FactoredPiece::sliding_fourier(const std::vector<double>& y,
-                                                                 const std::vector<double>& kw) const {
-    // Integrate the Legendre interpolant on each panel using
-    // integral_{-1}^1 P_l(x) exp(-iax) dx = 2 (-i)^l j_l(a).
-    constexpr int n = SLIDING_QUAD_POINTS;
-    const size_t panels = edges.size() - 1;
-    std::vector<std::array<double, n>> coeff(panels);
-    for (auto& c : coeff) c.fill(0.0);
-    double x[n], w[n];
-    gauss_legendre8(x, w);
-    for (int q = 0; q < n; ++q) {
-        double prev = 0., cur = 1.;
-        for (int l = 0; l < n; ++l) {
-            const double weight = (l + 0.5) * w[q] * cur;
-            for (size_t j = 0; j < panels; ++j) coeff[j][static_cast<size_t>(l)] += weight * y[j * n + static_cast<size_t>(q)];
-            const double next = ((2 * l + 1) * x[q] * cur - l * prev) / (l + 1);
-            prev = cur;
-            cur = next;
-        }
-    }
-    std::vector<std::complex<double>> result(kw.size());
-    for (size_t k = 0; k < kw.size(); ++k) {
-        std::complex<double> moments[n];
-        double at = -1.0;                       // the panel width the moments hold for
-        for (size_t j = 0; j < panels; ++j) {
-            const double width = edges[j + 1] - edges[j];
-            if (width != at) {
-                std::complex<double> factor(1., 0.);
-                for (int l = 0; l < n; ++l) {
-                    // the spherical Bessel functions of the library take non-negative arguments: j_l(-a) = (-1)^l j_l(a)
-                    const double arg = kw[k] * width / 2;
-                    moments[l] = factor * (arg < 0.0 && l % 2 ? -1.0 : 1.0) * std::sph_bessel(l, std::abs(arg));
-                    factor *= std::complex<double>(0., -1.);
-                }
-                at = width;
-            }
-            std::complex<double> value(0., 0.);
-            for (int l = 0; l < n; ++l) value += coeff[j][static_cast<size_t>(l)] * moments[l];
-            result[k] += std::polar(width, -kw[k] * 0.5 * (edges[j] + edges[j + 1])) * value;
-        }
-    }
-    return result;
-}
-
-double FactoredPiece::sliding_value(const double* rowmN, const double* z) const {
-    const int32_t N = static_cast<int32_t>(za.size());
-    const int32_t nm = 1 << mode.k;
-    std::vector<double> w(static_cast<size_t>(nm));
-    mode.weights(z, w.data());
-    double acc = 0.0;
-    for (int32_t b = 0; b < nm; ++b) {
-        const double* r = rowmN + static_cast<size_t>(b) * N;
-        double y = 0.0;
-        for (int32_t j = 0; j < N; ++j) y += r[j] * z[j];
-        acc += w[b] * y;
-    }
-    return acc;
-}
-
-double FactoredPiece::sliding_lin(const double* rowmN) const {
-    const int32_t N = static_cast<int32_t>(za.size());
-    const int32_t nm = 1 << mode.k;
-    double acc = 0.0;
-    for (int32_t q = 0; q < Zq.rows; ++q) {
-        const double* zq = Zq.row(q);
-        const double* wb = Wq.row(q);
-        double y = 0.0;
-        for (int32_t b = 0; b < nm; ++b) {
-            const double* r = rowmN + static_cast<size_t>(b) * N;
-            double yb = 0.0;
-            for (int32_t j = 0; j < N; ++j) yb += r[j] * zq[j];
-            y += wb[b] * yb;
-        }
-        acc += wq[q] * y;
-    }
-    return acc;
-}
-
-double FactoredPiece::sliding_quad(const double* amN, const double* bmN) const {
-    const int32_t N = static_cast<int32_t>(za.size());
-    const int32_t nm = 1 << mode.k;
-    if (!bmN) bmN = amN;
-    double acc = 0.0;
-    for (int32_t q = 0; q < Zq.rows; ++q) {
-        const double* zq = Zq.row(q);
-        const double* wb = Wq.row(q);
-        double y = 0.0;
-        for (int32_t b = 0; b < nm; ++b) {
-            const double* ra = amN + static_cast<size_t>(b) * N;
-            const double* rb = bmN + static_cast<size_t>(b) * N;
-            double ya = 0.0, yb = 0.0;
-            for (int32_t j = 0; j < N; ++j) {
-                ya += ra[j] * zq[j];
-                yb += rb[j] * zq[j];
-            }
-            y += wb[b] * ya * yb;
-        }
-        acc += wq[q] * y;
-    }
-    return acc;
-}
-
-double FactoredPiece::sliding_partial(const double* rowmN, double dt) const {
-    if (dt <= 0.0) return 0.0;
-    std::vector<double> part, tn, wn;
-    for (double e : edges)
-        if (e < dt) part.push_back(e);
-    part.push_back(dt);
-    const Matrix Z = sliding_nodes(mode, part, za, flow, tn, wn);
-    double acc = 0.0;
-    for (size_t q = 0; q < tn.size(); ++q) acc += wn[q] * sliding_value(rowmN, Z.row(static_cast<int32_t>(q)));
-    return acc;
-}
-
-double FactoredPiece::sliding_share(int32_t which) const {
-    double acc = 0.0;
-    for (int32_t q = 0; q < Wq.rows; ++q) acc += wq[q] * Wq(q, which);
-    return acc;
-}
-
-// the intervals between the nodes ts (values vs of f there) in which a stationary point of sgn f can exceed the largest of
-// the values (python: record._peak_brackets)
-static std::vector<std::pair<double, double>> peak_brackets(const std::vector<double>& ts, const std::vector<double>& vs,
-                                                            double sgn, const std::function<double(double)>& f) {
-    double top = -INF, size = 0.0;
-    for (double v : vs) {
-        top = std::max(top, sgn * v);
-        size = std::max(size, std::abs(v));
-    }
-    const double rounding = 16.0 * MACHINE_EPSILON * size;
-    std::vector<std::pair<double, double>> out;
-    for (size_t i = 1; i + 1 < ts.size(); ++i) {
-        const double up = sgn * (vs[i] - vs[i - 1]), down = sgn * (vs[i] - vs[i + 1]);
-        if (!(up > 0.0 && down >= 0.0)) continue;
-        const double hl = ts[i] - ts[i - 1], hr = ts[i + 1] - ts[i];
-        const double curvature = (up / hl + down / hr) / (hl + hr), slope = up / hl - curvature * hl;
-        if (sgn * vs[i] + PEAK_HEIGHT_MARGIN * slope * slope / (4.0 * curvature) > top && std::max(up, down) > rounding)
-            out.push_back({ts[i - 1], ts[i + 1]});
-    }
-    const size_t last = ts.size() - 1;
-    for (const auto& [end, inner] : {std::pair<size_t, size_t>{0, 1}, {last, last - 1}}) {
-        if (ts[end] == ts[inner] || !(sgn * vs[end] >= sgn * vs[inner])) continue;
-        const double rise = sgn * (f(ts[end] + PEAK_END_STEP * (ts[inner] - ts[end])) - vs[end]);
-        if (rise > rounding && sgn * vs[end] + rise / PEAK_END_STEP > top)
-            out.push_back({std::min(ts[end], ts[inner]), std::max(ts[end], ts[inner])});
-    }
-    return out;
-}
-
-// (t_min, f_min, t_max, f_max) of f over [0, tau]: the ends, the quadrature nodes and the stationary points they
-// bracket (golden section to SLIDING_EXTREMUM_RTOL of the piece; python _SlidingPiece._extremes); at_nodes: f at the
-// quadrature nodes when the caller has them (column "col" of a matrix over the nodes)
-void FactoredPiece::sliding_extremes(const std::function<double(double)>& f, double out[4], const Matrix* at_nodes,
-                                     int32_t col) const {
-    const double tau = tb - ta;
-    std::vector<double> ts;
-    ts.reserve(tq.size() + 2);
-    ts.push_back(0.0);
-    for (double x : tq) ts.push_back(x);
-    ts.push_back(tau);
-    std::vector<double> vs(ts.size());
-    for (size_t i = 0; i < ts.size(); ++i)
-        vs[i] = (at_nodes && i > 0 && i + 1 < ts.size()) ? (*at_nodes)(static_cast<int32_t>(i - 1), col) : f(ts[i]);
-    for (int s = 0; s < 2; ++s) {
-        const double sgn = s == 0 ? -1.0 : 1.0;
-        size_t ib = 0;
-        for (size_t i = 1; i < ts.size(); ++i)
-            if (sgn * vs[i] > sgn * vs[ib]) ib = i;
-        double tbest = ts[ib], vbest = vs[ib];
-        for (const auto& [low, high] : peak_brackets(ts, vs, sgn, f)) {
-            const double g = 0.5 * (std::sqrt(5.0) - 1.0);
-            double a = low, b = high;
-            double c = b - g * (b - a), d = a + g * (b - a);
-            double fc = sgn * f(c), fd = sgn * f(d);
-            const double tol = SLIDING_EXTREMUM_RTOL * std::max(tau, 1e-300);
-            while (b - a > tol) {
-                if (fc >= fd) {
-                    b = d; d = c; fd = fc;
-                    c = b - g * (b - a);
-                    fc = sgn * f(c);
-                } else {
-                    a = c; c = d; fc = fd;
-                    d = a + g * (b - a);
-                    fd = sgn * f(d);
-                }
-            }
-            const double tm = 0.5 * (a + b), vm = f(tm);
-            if (sgn * vm > sgn * vbest) {
-                tbest = tm;
-                vbest = vm;
-            }
-        }
-        out[2 * s] = tbest;
-        out[2 * s + 1] = vbest;
-    }
-}
-
-void FactoredPiece::sliding_extrema(const double* rowmN, double out[4]) const {
-    const int32_t N = static_cast<int32_t>(za.size());
-    std::vector<double> z(N);
-    sliding_extremes([&](double s) {
-        flow(s, z.data());
-        return sliding_value(rowmN, z.data());
-    }, out);
-}
-
-void FactoredPiece::sliding_lam_range(std::vector<double>& lo, std::vector<double>& hi) const {
-    const int32_t N = static_cast<int32_t>(za.size());
-    std::vector<double> z(N), l(static_cast<size_t>(mode.k));
-    lo.assign(mode.k, 0.0);
-    hi.assign(mode.k, 0.0);
-    for (int32_t i = 0; i < mode.k; ++i) {
-        double out[4];
-        sliding_extremes([&](double s) {
-            flow(s, z.data());
-            mode.lam(z.data(), l.data());
-            return l[i];
-        }, out, &Lq, i);
-        lo[i] = out[1];
-        hi[i] = out[3];
-    }
-}
-namespace {
-// the pair row (Y row i) of the output rows from the exact stamps
-PairState output_row(const PairMatrix& Y, int32_t i) {
-    PairState row(Y.cols());
-    std::copy_n(Y.hi.row(i), Y.cols(), row.hi.begin());
-    std::copy_n(Y.lo.row(i), Y.cols(), row.lo.begin());
-    return row;
-}
-
-// pair_dot of a pair row and a pair state (the binary64 value is .hi)
-DD row_dot(const PairState& row, const PairState& z) {
-    DD out;
-    pair_dot(row.hi.data(), row.lo.data(), z.hi.data(), z.lo.data(), row.size(), out.hi, out.lo);
-    return out;
-}
-
-// (a pair) times a binary64 factor, its binary64 value (pair_times)
-double times(DD a, double f) {
-    double h, l;
-    pair_times(a.hi, a.lo, f, h, l);
-    return h;
-}
-} // namespace
-
-double FactoredPiece::precise_integral(const PairState& row, double dt) const {
-    // the row at the pair mean over [0, dt] times dt, in pair arithmetic (python: _FactoredPiece._precise_linear)
-    if (dt <= 0.0) return 0.0;
-    PairState partial;
-    const PairState* mean = &partial;
-    {
-        std::lock_guard<std::mutex> lock(mtx_);
-        if (dt == duration()) {
-            if (precise->mean.empty()) precise->mean = pair_mean(precise->pair_M->rows, precise->start_pair, dt);
-            mean = &precise->mean;
-        }
-    }
-    if (mean == &partial) partial = pair_mean(precise->pair_M->rows, precise->start_pair, dt);
-    return times(row_dot(row, *mean), dt);
-}
-
-double FactoredPiece::precise_output(int32_t id) const {
-    return precise_integral(output_row(*precise->Y, id), duration());
-}
-
-PairState FactoredPiece::precise_row(const double* coef, double c0) const {
-    // python: PreciseFlow.output_row: every column j pair_dot of the output rows' column j with the coefficients (low
-    // words zero), then the constant added at the constant column (the accurate pair sum on every entry)
-    const auto& Y = *precise->Y;
-    const int32_t N = Y.cols(), m = Y.rows();
-    PairState row(N);
-    std::vector<double> ch(m, 0.0), cl(m, 0.0), yh(m), yl(m);
-    if (coef) std::copy_n(coef, m, ch.begin());
-    for (int32_t j = 0; j < N; ++j) {
-        for (int32_t i = 0; i < m; ++i) {
-            yh[i] = Y.hi(i, j);
-            yl[i] = Y.lo(i, j);
-        }
-        pair_dot(yh.data(), yl.data(), ch.data(), cl.data(), m, row.hi[j], row.lo[j]);
-        pair_accumulate(row.hi[j], row.lo[j], j == net->n + net->ic ? c0 : 0.0, 0.0);
-    }
-    return row;
-}
-
-const PairState& FactoredPiece::PreciseSampler::state(double offset) {
-    const auto& record = *piece_.precise;
-    const int32_t n = piece_.net->n;
-    if (offset <= 0.0) {
-        if (!record.map->valid()) return record.start_pair;
-        if (opening_.empty()) {
-            // a new configuration reads the right limit on its constraint manifold
-            opening_ = record.start_pair;
-            pair_project(*record.map, opening_);
-        }
-        return opening_;
-    }
-    if (offset >= record.duration && !record.end_pair.empty()) return record.end_pair;
-    if (powers_.empty() && !cached_power_) {
-        cached_ = piece_.dyn_weak.lock();
-        if (!cached_ || cached_->precise_M != record.pair_M || cached_->h != piece_.h ||
-            cached_->precise_top != record.top) {
-            for (const auto& level : physical_levels(record.pair_M->rows, n, piece_.h, record.top))
-                restored_.emplace_back(pair_projected_table(level, *record.map));
-        }
-        if (restored_.empty()) cached_power_ = true;
-        else powers_.push_back(restored_[0]);
-    }
-    // whole steps by doublings of the base step, the fraction by table steps down to the Taylor level and one point
-    // of the Taylor series below it (python: record._precise_sampler)
-    // the step tables map any state onto the constraint manifold; the series from a state on it stays there
-    if (base_.size() == 0) {
-        base_ = record.start_pair;
-        pair_project(*record.map, base_);
-    }
-    const PairState* z = &base_;
-    size_t index = 0;
-    double fine = 0.0;
-    sample_dyadics(offset / piece_.h, std::numeric_limits<int32_t>::max(), [&](int level) {
-        if (level > record.top) {
-            fine += std::ldexp(1.0, record.top - level);
-            return;
-        }
-        if (index < prefix_.size() && prefix_[index].first == level) {
-            z = &prefix_[index++].second;
-            return;
-        }
-        prefix_.resize(index);
-        if (tile_length_ > index) tile_valid_ = false;
-        PairState next = *z;
-        if (level > 0) {
-            pair_step(cached_power_ ? cached_->precise_table(level) : restored_[static_cast<size_t>(level)], next);
-        } else {
-            const size_t bit = static_cast<size_t>(-level);
-            if (cached_power_) {
-                // the powers of the configuration's tables are kept with them
-                pair_step(*cached_->pair_power(static_cast<int32_t>(bit)), next);
-            } else {
-                while (powers_.size() <= bit) powers_.emplace_back(pair_doubled(powers_.back().rows));
-                pair_step(powers_[bit], next);
-            }
-        }
-        prefix_.emplace_back(level, std::move(next));
-        z = &prefix_.back().second;
-        ++index;
-    });
-    if (fine <= 0.0) return *z;
-    if (!tile_valid_ || tile_length_ != index) {
-        tile_ = pair_series(*record.pair_M, n, std::ldexp(piece_.h, -record.top), *z, 16);
-        tile_length_ = index;
-        tile_valid_ = true;
-    }
-    sample_ = pair_combine(tile_, fine);
-    return sample_;
-}
-
-double FactoredPiece::precise_boundary(const double* coef, double c0, bool at_end) const {
-    const auto row = precise_row(coef, c0);
-    PreciseSampler sampler(*this);
-    return row_dot(row, sampler.state(at_end ? precise->duration : 0.0)).hi;
-}
-
-void FactoredPiece::precise_samples(const double* coef, double c0, const double* offsets,
-                                    int32_t count, double* out) const {
-    const auto row = precise_row(coef, c0);
-    // A rounded state can lose the terminal voltage difference of a conducting
-    // branch. Apply the physical output row before rounding each sample.
-    PreciseSampler sampler(*this);
-    for (int32_t i = 0; i < count; ++i) out[i] = row_dot(row, sampler.state(offsets[i])).hi;
-}
-
-double FactoredPiece::precise_expression(const double* coef, double c0, double dt) const {
-    return precise_integral(precise_row(coef, c0), dt);
-}
-
-double FactoredPiece::precise_product(const PairState& a, const PairState& b) const {
-    // python: _FactoredPiece._physical_products: a row that reads only states the configuration keeps constant (zero
-    // generator rows) multiplies the other row's first moment; otherwise a^T W b times the duration, W the pair mean
-    // of z z^T
-    const double dur = duration();
-    {
-        std::lock_guard<std::mutex> lock(mtx_);
-        if (precise->active.empty() && precise->pair_M) {
-            const auto& M = precise->pair_M->rows;
-            for (int32_t i = 0; i < net->n; ++i) {
-                bool zero = true;
-                for (int32_t j = 0; j < M.cols() && zero; ++j) zero = M.hi(i, j) == 0.0 && M.lo(i, j) == 0.0;
-                if (!zero) precise->active.push_back(i);
-            }
-        }
-    }
-    auto constant = [&](const PairState& r) {
-        for (int32_t i : precise->active)
-            if (r.hi[i] != 0.0 || r.lo[i] != 0.0) return false;
-        return true;
-    };
-    const bool constant_a = constant(a);
-    if (constant_a || constant(b)) {
-        const DD value = row_dot(constant_a ? a : b, precise->start_pair);
-        const PairState* mean;
-        {
-            std::lock_guard<std::mutex> lock(mtx_);
-            if (precise->mean.empty()) precise->mean = pair_mean(precise->pair_M->rows, precise->start_pair, dur);
-            mean = &precise->mean;
-        }
-        const DD linear = row_dot(constant_a ? b : a, *mean);
-        double ph, pl;
-        pair_mul(value.hi, value.lo, linear.hi, linear.lo, ph, pl);
-        return times(DD{ph, pl}, dur);
-    }
-    const PairMatrix* W;
-    {
-        std::lock_guard<std::mutex> lock(mtx_);
-        if (precise->gramian.rows() == 0)
-            precise->gramian = pair_gramian(precise->pair_M->rows, precise->start_pair, dur);
-        W = &precise->gramian;
-    }
-    const int32_t N = W->rows();
-    PairState projected(N);
-    for (int32_t i = 0; i < N; ++i)
-        pair_dot(W->hi.row(i), W->lo.row(i), b.hi.data(), b.lo.data(), N, projected.hi[i], projected.lo[i]);
-    return times(row_dot(a, projected), dur);
-}
-
-double FactoredPiece::precise_output_product(int32_t a, int32_t b) const {
-    return precise_product(output_row(*precise->Y, a), output_row(*precise->Y, b));
-}
-
-double FactoredPiece::precise_expr_product(const double* a, double a0, const double* b, double b0) const {
-    const auto row = precise_row(a, a0);
-    return precise_product(row, b ? precise_row(b, b0) : row);
-}
-double FactoredPiece::lin_one(const double* row_N) const {
-    std::vector<double> out;
-    lin_many_ptr(row_N, 1, out);
-    return out[0];
-}
-
-void FactoredPiece::lin_many(const Matrix& rows, std::vector<double>& out) const {
-    if (precise && (&rows == &alg->Y || &rows == &alg->Ydi)) {
-        out.resize(rows.rows);
-        for (int32_t i = 0; i < rows.rows; ++i)
-            out[i] = precise_output(&rows == &alg->Y ? i : net->swl_irow[net->nsw + i]);
-        return;
-    }
-    lin_many_ptr(rows.ptr(), rows.rows, out);
-}
-
-void FactoredPiece::lin_many_ptr(const double* rows_ptr, int32_t nrows, std::vector<double>& out) const {
-    if (sliding) {
-        const int32_t W = sliding_width();
-        out.assign(nrows, 0.0);
-        for (int32_t k = 0; k < nrows; ++k) out[k] = sliding_lin(rows_ptr + static_cast<size_t>(k) * W);
-        return;
-    }
+// int (row z) dt of every row
+void OrdinaryPiece::linear_rows(const Rows& rows, bool refine, double* out) const {
     timers::Scoped tm_(timers::P_LIN);
-    out.assign(nrows, 0.0);
+    std::fill_n(out, rows.size(), 0.0);
     const double dur = duration();
-    if (nrows <= 0 || dur <= 0.0) return;
-
-    const int32_t N = alg->M.rows;
-    if (precise) {
-        for (int32_t i = 0; i < nrows; ++i) out[i] = precise_integral(PairState(rows_ptr + static_cast<size_t>(i) * N, N), dur);
-        return;
-    }
+    if (rows.empty() || dur <= 0.0) return;
     const BalancedFlow& bf = alg->get_balanced_flow();
-    const int32_t na = static_cast<int32_t>(bf.active.size());
-    const int32_t k = na + 2;
-
+    const int32_t na = static_cast<int32_t>(bf.active.size()), k = na + 2, N = net->N;
     std::lock_guard<std::mutex> lk(mtx_);
-    const std::vector<double>& mean = ensure_mean_locked();
-    const double amp = std::max(1.0, inc_norm1_ * dur);
-
-    const auto& bl = BlasLapack::instance();
+    const std::vector<double>& mean = mean_locked();
+    const double amplification = std::max(1.0, flow_norm_ * dur);
     std::vector<double> obs(k);
-    std::vector<int32_t> sens_rows;
-    for (int32_t r = 0; r < nrows; ++r) {
-        const double* rp = rows_ptr + static_cast<size_t>(r) * N;
-        observe_row(rp, obs.data());
-        double avg = bl.dot(k, obs.data(), mean.data());
-        double sc = 0.0;
-        for (int32_t c = 0; c < k; ++c) {
-            sc += std::abs(obs[c]) * std::abs(mean[c]);
+    for (size_t r = 0; r < rows.size(); ++r) {
+        observe(rows[r], obs.data());
+        double average = BlasLapack::instance().dot(k, obs.data(), mean.data());
+        const double scale = abs_dot_n(k, obs.data(), mean.data());
+        if (refine && scale > 32.0 * std::abs(average) &&
+            amplification * MACHINE_EPSILON * scale > 1e-10 * std::abs(average)) {
+            const std::vector<qreal>& qmean = refined_mean_locked();
+            qreal q = qdot_n(N, rows[r], za.data());
+            for (int32_t i = 0; i < na; ++i)
+                q += static_cast<qreal>(rows[r][bf.active[i]]) * static_cast<qreal>(bf.scale[i]) * qmean[i];
+            average = static_cast<double>(q);
         }
-        out[r] = avg;
-        if (sc > 32.0 * std::abs(avg) && amp * MACHINE_EPSILON * sc > 1e-10 * std::abs(avg)) {
-            sens_rows.push_back(r);
-        }
-    }
-
-    if (!sens_rows.empty() && g_refine_moments) {
-        const std::vector<qreal>& qmean = ensure_refined_mean_locked();
-        for (int32_t r : sens_rows) {
-            const double* rp = rows_ptr + static_cast<size_t>(r) * N;
-            qreal qavg = qdot_n(N, rp, za.data());
-            for (int32_t i = 0; i < na; ++i) {
-                qreal c_i = static_cast<qreal>(rp[bf.active[i]]) * static_cast<qreal>(bf.scale[i]);
-                qavg += c_i * qmean[i];
-            }
-            out[r] = static_cast<double>(qavg);
-        }
-    }
-
-    for (int32_t r = 0; r < nrows; ++r) out[r] *= dur;
-}
-
-// python _FactoredPiece.quad_rows: a row without dynamic coordinates (a DC source's voltage, a constant input) is
-// constant over the interval: int c y dt = c int y dt from the first moments (lin), not through the second-moment
-// factor (whose rounding in stiff intervals is not that of the first moments).  Returns true with the value.
-bool FactoredPiece::constant_product(const double* ra, const double* rb, double& out) const {
-    const BalancedFlow& bf = alg->get_balanced_flow();
-    auto is_const = [&](const double* r) {
-        for (int32_t k : bf.active) if (r[k] != 0.0) return false;
-        return true;
-    };
-    const int32_t N = static_cast<int32_t>(za.size());
-    auto value = [&](const double* r) {
-        double v = 0.0;
-        for (int32_t j = 0; j < N; ++j) v += r[j] * za[j];
-        return v;
-    };
-    if (is_const(ra)) {
-        out = value(ra) * lin_one(rb);
-        return true;
-    }
-    if (is_const(rb)) {
-        out = value(rb) * lin_one(ra);
-        return true;
-    }
-    return false;
-}
-
-double FactoredPiece::quad_one(const double* row_a_N, const double* row_b_N_or_null) const {
-    if (sliding) return sliding_quad(row_a_N, row_b_N_or_null);
-    {
-        double v = 0.0;
-        if (duration() > 0.0 && constant_product(row_a_N, row_b_N_or_null ? row_b_N_or_null : row_a_N, v)) return v;
-    }
-    const int32_t N = alg->M.rows;
-    Matrix Ya(1, N);
-    std::memcpy(Ya.ptr(), row_a_N, static_cast<size_t>(N) * sizeof(double));
-    std::vector<double> out;
-    if (row_b_N_or_null) {
-        Matrix Yb(1, N);
-        std::memcpy(Yb.ptr(), row_b_N_or_null, static_cast<size_t>(N) * sizeof(double));
-        quad_many(Ya, &Yb, out);
-    } else {
-        quad_many(Ya, nullptr, out);
-    }
-    return out[0];
-}
-
-void FactoredPiece::quad_many(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const {
-    if (sliding) {
-        out.assign(Ya.rows, 0.0);
-        for (int32_t k = 0; k < Ya.rows; ++k) out[k] = sliding_quad(Ya.row(k), Yb_or_null ? Yb_or_null->row(k) : nullptr);
-        return;
-    }
-    if (precise) {
-        out.resize(Ya.rows);
-        for (int32_t i = 0; i < Ya.rows; ++i) {
-            if (&Ya == &alg->Y && (!Yb_or_null || Yb_or_null == &Ya)) {
-                out[i] = precise_output_product(i, i);
-            } else {
-                const PairState a(Ya.row(i), Ya.cols);
-                out[i] = precise_product(a, Yb_or_null ? PairState(Yb_or_null->row(i), Ya.cols) : a);
-            }
-        }
-        return;
-    }
-    quad_many_core(Ya, Yb_or_null, out);
-    if (duration() <= 0.0) return;
-    for (int32_t k = 0; k < Ya.rows; ++k) {
-        double v = 0.0;
-        if (constant_product(Ya.row(k), Yb_or_null ? Yb_or_null->row(k) : Ya.row(k), v)) out[k] = v;
+        out[r] = average * dur;
     }
 }
 
-void FactoredPiece::quad_many_core(const Matrix& Ya, const Matrix* Yb_or_null, std::vector<double>& out) const {
+// int (a z)(b z) dt of every pair of rows (b null: the squares)
+void OrdinaryPiece::product_rows(const Rows& a, const Rows* b, bool refine, double* out) const {
     timers::Scoped tm_(timers::P_QUAD);
-    const int32_t nrows = Ya.rows;
-    out.assign(nrows, 0.0);
     const double dur = duration();
-    if (nrows <= 0 || dur <= 0.0) return;
-
-    std::vector<int32_t> idx(nrows);
-    for (int32_t i = 0; i < nrows; ++i) idx[i] = i;
-
-    if (!Yb_or_null) {
-        quad_many_indexed(Ya, idx.data(), nullptr, nrows, out);
-        return;
-    }
-
+    std::fill_n(out, a.size(), 0.0);
+    if (dur <= 0.0) return;
     const BalancedFlow& bf = alg->get_balanced_flow();
-    const int32_t na = static_cast<int32_t>(bf.active.size());
-    const int32_t k = na + 2;
-    const auto& bl = BlasLapack::instance();
+    const int32_t N = net->N, k = static_cast<int32_t>(bf.active.size()) + 2;
+    // a row without dynamic coordinates (a DC source's voltage, a constant input) is constant over the interval:
+    // int c y dt = c int y dt from the first moments, not through the second-moment factor (whose rounding in stiff
+    // intervals is not that of the first moments)
+    auto constant = [&](const double* r) {
+        return std::none_of(bf.active.begin(), bf.active.end(), [&](int32_t i) { return r[i] != 0.0; });
+    };
+    Rows moving, left_rows, right_rows;
+    std::vector<size_t> at_level, at_factor;
+    std::vector<double> level;
+    for (size_t r = 0; r < a.size(); ++r) {
+        const double *ra = a[r], *rb = b ? (*b)[r] : ra;
+        const bool first = constant(ra);
+        if (first || constant(rb)) {
+            at_level.push_back(r);
+            level.push_back(dot_n(N, first ? ra : rb, za.data()));
+            moving.push_back(first ? rb : ra);
+        } else {
+            at_factor.push_back(r);
+            left_rows.push_back(ra);
+            right_rows.push_back(rb);
+        }
+    }
+    if (!moving.empty()) {
+        std::vector<double> linear(moving.size());
+        linear_rows(moving, refine, linear.data());
+        for (size_t i = 0; i < moving.size(); ++i) out[at_level[i]] = level[i] * linear[i];
+    }
+    if (at_factor.empty()) return;
 
+    const auto& bl = BlasLapack::instance();
+    const int32_t rows = static_cast<int32_t>(at_factor.size());
     std::lock_guard<std::mutex> lk(mtx_);
-    const Matrix& factor = ensure_basis_locked().factor;
+    const Matrix& factor = moments_locked().factor;
     const int32_t fcols = factor.cols;
     if (fcols <= 0) return;
-
-    Matrix a(nrows, k), b(nrows, k);
-    for (int32_t r = 0; r < nrows; ++r) {
-        observe_row(Ya.row(r), a.row(r));
-        observe_row(Yb_or_null->row(r), b.row(r));
-    }
-
-    Matrix left(nrows, fcols), right(nrows, fcols);
-    bl.gemm(false, false, nrows, fcols, k, 1.0, a.ptr(), k, factor.ptr(), fcols, 0.0, left.ptr(), fcols);
-    bl.gemm(false, false, nrows, fcols, k, 1.0, b.ptr(), k, factor.ptr(), fcols, 0.0, right.ptr(), fcols);
-
-    Matrix abs_f(k, fcols);
-    for (size_t i = 0; i < factor.size(); ++i) abs_f.data[i] = std::abs(factor.data[i]);
-    Matrix abs_a(nrows, k), abs_b(nrows, k), sc_l(nrows, fcols), sc_r(nrows, fcols);
-    for (size_t i = 0; i < a.size(); ++i) {
-        abs_a.data[i] = std::abs(a.data[i]);
-        abs_b.data[i] = std::abs(b.data[i]);
-    }
-    bl.gemm(false, false, nrows, fcols, k, 1.0, abs_a.ptr(), k, abs_f.ptr(), fcols, 0.0, sc_l.ptr(), fcols);
-    bl.gemm(false, false, nrows, fcols, k, 1.0, abs_b.ptr(), k, abs_f.ptr(), fcols, 0.0, sc_r.ptr(), fcols);
-
-    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
-    std::vector<double> rot_a(k), rot_b(k), p_a, p_b;
-    for (int32_t r = 0; r < nrows; ++r) {
-        const double* lp = left.row(r);
-        const double* rp = right.row(r);
-        out[r] = dot_n(fcols, lp, rp);
-
-        double ls = 0.0, lsig = 0.0, rs = 0.0, rsig = 0.0;
-        const double* slp = sc_l.row(r);
-        const double* srp = sc_r.row(r);
-        for (int32_t c = 0; c < fcols; ++c) {
-            ls = std::max(ls, slp[c]);
-            lsig = std::max(lsig, std::abs(lp[c]));
-            rs = std::max(rs, srp[c]);
-            rsig = std::max(rsig, std::abs(rp[c]));
-        }
-        if (g_refine_moments && (ls > 32.0 * lsig || rs > 32.0 * rsig)) {
-            const double* first = a.row(r);
-            const double* second = b.row(r);
-            if (ls * rsig < rs * lsig) std::swap(first, second);
-            bool refined = (ls * sqrt_eps > lsig) || (rs * sqrt_eps > rsig);
-            auto entry = get_rotated_entry_locked(first, k, refined);
-            if (!entry->has_transforms || entry->projection.cols <= 0) continue;
-            const int32_t pcols = entry->projection.cols;
-            p_a.resize(pcols);
-            p_b.resize(pcols);
-
-            int32_t first_idx = 0;
-            double maxabs = -1.0;
-            for (int32_t i = 0; i < k - 2; ++i) {
-                double av = std::abs(first[i]);
-                if (av > maxabs) { maxabs = av; first_idx = i; }
-            }
-            rot_a.assign(k, 0.0);
-            rot_a[first_idx] = first[first_idx];
-            rot_a[k - 2] = first[k - 2];
-            rot_a[k - 1] = first[k - 1];
-
-            rot_b.assign(second, second + k);
-            for (const auto& tr : entry->transforms) {
-                double pv = rot_b[tr.pivot];
-                for (int32_t j = 0; j < k; ++j) rot_b[j] -= pv * tr.change[j];
-            }
-            bl.gemv(true, k, pcols, 1.0, entry->projection.ptr(), rot_a.data(), 0.0, p_a.data());
-            bl.gemv(true, k, pcols, 1.0, entry->projection.ptr(), rot_b.data(), 0.0, p_b.data());
-            out[r] = dot_n(pcols, p_a.data(), p_b.data());
-        }
-    }
-
-    for (int32_t r = 0; r < nrows; ++r) out[r] *= dur;
-}
-
-void FactoredPiece::quad_many_indexed(
-    const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
-    int32_t nrows, std::vector<double>& out) const {
-    if (sliding) {
-        out.assign(nrows, 0.0);
-        for (int32_t k = 0; k < nrows; ++k)
-            out[k] = sliding_quad(Y.row(rows_a[k]), rows_b_or_null ? Y.row(rows_b_or_null[k]) : nullptr);
-        return;
-    }
-    if (precise && &Y == &alg->Y) {
-        out.resize(nrows);
-        for (int32_t i = 0; i < nrows; ++i)
-            out[i] = precise_output_product(rows_a[i], rows_b_or_null ? rows_b_or_null[i] : rows_a[i]);
-        return;
-    }
-    quad_many_indexed_core(Y, rows_a, rows_b_or_null, nrows, out);
-    if (duration() <= 0.0) return;
-    // products with a constant row from the first moments (constant_product)
-    for (int32_t k = 0; k < nrows; ++k) {
-        double v = 0.0;
-        const double* ra = Y.row(rows_a[k]);
-        const double* rb = rows_b_or_null ? Y.row(rows_b_or_null[k]) : ra;
-        if (constant_product(ra, rb, v)) out[k] = v;
-    }
-}
-
-void FactoredPiece::quad_many_indexed_core(
-    const Matrix& Y, const int32_t* rows_a, const int32_t* rows_b_or_null,
-    int32_t nrows, std::vector<double>& out) const {
-    timers::Scoped tm_(timers::P_QUADX);
-    out.assign(nrows, 0.0);
-    const double dur = duration();
-    if (nrows <= 0 || dur <= 0.0) return;
-
-    const BalancedFlow& bf = alg->get_balanced_flow();
-    const int32_t na = static_cast<int32_t>(bf.active.size());
-    const int32_t k = na + 2;
-    const auto& bl = BlasLapack::instance();
-
-    std::lock_guard<std::mutex> lk(mtx_);
-    const Matrix& factor = ensure_basis_locked().factor;
-    const int32_t fcols = factor.cols;
-    if (fcols <= 0) return;
-
-    Matrix a(nrows, k);
-    for (int32_t r = 0; r < nrows; ++r) {
-        observe_row(Y.row(rows_a[r]), a.row(r));
-    }
-    Matrix b;
-    if (rows_b_or_null) {
-        b.resize(nrows, k);
-        for (int32_t r = 0; r < nrows; ++r) {
-            observe_row(Y.row(rows_b_or_null[r]), b.row(r));
-        }
-    }
-
-    Matrix left(nrows, fcols), right;
-    bl.gemm(false, false, nrows, fcols, k, 1.0, a.ptr(), k, factor.ptr(), fcols, 0.0, left.ptr(), fcols);
-    if (rows_b_or_null) {
-        right.resize(nrows, fcols);
-        bl.gemm(false, false, nrows, fcols, k, 1.0, b.ptr(), k, factor.ptr(), fcols, 0.0, right.ptr(), fcols);
-    }
-
-    Matrix abs_f(k, fcols);
-    for (size_t i = 0; i < factor.size(); ++i) abs_f.data[i] = std::abs(factor.data[i]);
-    Matrix abs_a(nrows, k), sc_l(nrows, fcols);
-    for (size_t i = 0; i < a.size(); ++i) abs_a.data[i] = std::abs(a.data[i]);
-    bl.gemm(false, false, nrows, fcols, k, 1.0, abs_a.ptr(), k, abs_f.ptr(), fcols, 0.0, sc_l.ptr(), fcols);
-
-    Matrix abs_b, sc_r;
-    if (rows_b_or_null) {
-        abs_b.resize(nrows, k);
-        sc_r.resize(nrows, fcols);
-        for (size_t i = 0; i < b.size(); ++i) abs_b.data[i] = std::abs(b.data[i]);
-        bl.gemm(false, false, nrows, fcols, k, 1.0, abs_b.ptr(), k, abs_f.ptr(), fcols, 0.0, sc_r.ptr(), fcols);
-    }
-
-    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
-    std::vector<double> rot_a(k), rot_b(k), p_a, p_b;
-    for (int32_t r = 0; r < nrows; ++r) {
-        const double* lp = left.row(r);
-        const double* rp = rows_b_or_null ? right.row(r) : lp;
-        out[r] = dot_n(fcols, lp, rp);
-
-        double ls = 0.0, lsig = 0.0;
-        const double* slp = sc_l.row(r);
-        for (int32_t c = 0; c < fcols; ++c) {
-            ls = std::max(ls, slp[c]);
-            lsig = std::max(lsig, std::abs(lp[c]));
-        }
-        double rs = ls, rsig = lsig;
-        if (rows_b_or_null) {
-            rs = 0.0; rsig = 0.0;
-            const double* srp = sc_r.row(r);
+    Matrix magnitudes = factor;
+    for (double& v : magnitudes.data) v = std::abs(v);
+    // the rows in the coordinates of the moments, their projection on the factor, and per row the largest entry of the
+    // projection and of the sum of the terms' magnitudes behind it
+    struct Side {
+        Matrix observed, projected;
+        std::vector<double> scale, signal;
+    };
+    auto project = [&](const Rows& of) {
+        Side s{Matrix(rows, k), Matrix(rows, fcols), std::vector<double>(rows, 0.0), std::vector<double>(rows, 0.0)};
+        for (int32_t r = 0; r < rows; ++r) observe(of[r], s.observed.row(r));
+        bl.gemm(false, false, rows, fcols, k, 1.0, s.observed.ptr(), k, factor.ptr(), fcols, 0.0, s.projected.ptr(), fcols);
+        Matrix sizes = s.observed, terms(rows, fcols);
+        for (double& v : sizes.data) v = std::abs(v);
+        bl.gemm(false, false, rows, fcols, k, 1.0, sizes.ptr(), k, magnitudes.ptr(), fcols, 0.0, terms.ptr(), fcols);
+        for (int32_t r = 0; r < rows; ++r)
             for (int32_t c = 0; c < fcols; ++c) {
-                rs = std::max(rs, srp[c]);
-                rsig = std::max(rsig, std::abs(rp[c]));
+                s.scale[r] = std::max(s.scale[r], terms(r, c));
+                s.signal[r] = std::max(s.signal[r], std::abs(s.projected(r, c)));
             }
-        }
-        if (g_refine_moments && (ls > 32.0 * lsig || rs > 32.0 * rsig)) {
-            {
-                const double ratio = std::max(ls / std::max(lsig, 1e-300), rs / std::max(rsig, 1e-300));
-                timers::count(ratio < 1e2 ? timers::QROW_R2 : ratio < 1e3 ? timers::QROW_R3 : ratio < 1e4 ? timers::QROW_R4
-                              : ratio < 1e6 ? timers::QROW_R6 : timers::QROW_RBIG);
-            }
-            const double* first = a.row(r);
-            const double* second = rows_b_or_null ? b.row(r) : first;
-            if (rows_b_or_null && ls * rsig < rs * lsig) std::swap(first, second);
-            bool refined = (ls * sqrt_eps > lsig) || (rs * sqrt_eps > rsig);
-            auto entry = get_rotated_entry_locked(first, k, refined);
-            if (!entry->has_transforms || entry->projection.cols <= 0) continue;
-            const int32_t pcols = entry->projection.cols;
-            p_a.resize(pcols);
-            p_b.resize(pcols);
-
-            int32_t first_idx = 0;
-            double maxabs = -1.0;
-            for (int32_t i = 0; i < k - 2; ++i) {
-                double av = std::abs(first[i]);
-                if (av > maxabs) { maxabs = av; first_idx = i; }
-            }
-            rot_a.assign(k, 0.0);
-            rot_a[first_idx] = first[first_idx];
-            rot_a[k - 2] = first[k - 2];
-            rot_a[k - 1] = first[k - 1];
-
-            bl.gemv(true, k, pcols, 1.0, entry->projection.ptr(), rot_a.data(), 0.0, p_a.data());
-            if (!rows_b_or_null) {
-                out[r] = dot_n(pcols, p_a.data(), p_a.data());
-            } else {
-                rot_b.assign(second, second + k);
-                for (const auto& tr : entry->transforms) {
-                    double pv = rot_b[tr.pivot];
-                    for (int32_t j = 0; j < k; ++j) rot_b[j] -= pv * tr.change[j];
+        return s;
+    };
+    const Side left = project(left_rows);
+    const Side other = b ? project(right_rows) : Side{};
+    const Side& right = b ? other : left;
+    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
+    std::vector<double> turned, pa, pb;
+    for (int32_t r = 0; r < rows; ++r) {
+        double value = dot_n(fcols, left.projected.row(r), right.projected.row(r));
+        // where the projection substantially amplifies the rounding of the shared factor: in the coordinates of the
+        // output itself (python: _output_basis)
+        const double ls = left.scale[r], lsig = left.signal[r], rs = right.scale[r], rsig = right.signal[r];
+        if (refine && (ls > 32.0 * lsig || rs > 32.0 * rsig)) {
+            const double *first = left.observed.row(r), *second = right.observed.row(r);
+            if (ls * rsig < rs * lsig) std::swap(first, second);
+            const Rotated& own = rotated_locked(first, k, ls * sqrt_eps > lsig || rs * sqrt_eps > rsig);
+            const int32_t cols = own.projection.cols;
+            if (!own.transforms.empty() && cols > 0) {
+                pa.resize(cols);
+                bl.gemv(true, k, cols, 1.0, own.projection.ptr(), own.aligned.data(), 0.0, pa.data());
+                pb = pa;
+                if (b) {
+                    turned.assign(second, second + k);
+                    for (const auto& t : own.transforms) {
+                        const double pivot = turned[t.pivot];
+                        for (int32_t j = 0; j < k; ++j) turned[j] -= pivot * t.change[j];
+                    }
+                    bl.gemv(true, k, cols, 1.0, own.projection.ptr(), turned.data(), 0.0, pb.data());
                 }
-                bl.gemv(true, k, pcols, 1.0, entry->projection.ptr(), rot_b.data(), 0.0, p_b.data());
-                out[r] = dot_n(pcols, p_a.data(), p_b.data());
+                value = dot_n(cols, pa.data(), pb.data());
             }
         }
+        out[at_factor[r]] = value * dur;
     }
-
-    for (int32_t r = 0; r < nrows; ++r) out[r] *= dur;
 }
 
-double FactoredPiece::partial_integral(const double* row_N, double dt) const {
-    if (sliding) return sliding_partial(row_N, dt);
-    if (dt <= 0.0) return 0.0;
-    const BalancedFlow& bf = alg->get_balanced_flow();
-    const int32_t k = static_cast<int32_t>(bf.active.size()) + 2;
-    std::vector<double> obs(k);
-    observe_row(row_N, obs.data());
-    std::lock_guard<std::mutex> lk(mtx_);
-    const Matrix& flow = ensure_inc_flow_locked();
-    IncrementMoments mom = increment_moments(flow, dt, false);
-    return dt * dot_n(k, obs.data(), mom.mean.data());
+void OrdinaryPiece::integrals(int32_t extras, std::vector<double>& out) const {
+    Rows rows(net->n_out);
+    for (int32_t i = 0; i < net->n_out; ++i) rows[i] = alg->Y.row(i);
+    out.resize(rows.size());
+    linear_rows(rows, (extras & EXTRA_REFINE_MOMENTS) != 0, out.data());
 }
 
-void FactoredPiece::partial_integrals(const double* row_N, const double* dts, int32_t count, double* out) const {
-    if (sliding) {
-        for (int32_t k = 0; k < count; ++k) out[k] = sliding_partial(row_N, dts[k]);
-        return;
-    }
+void OrdinaryPiece::products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
+                             std::vector<double>& out) const {
+    Rows ra, rb;
+    for (int32_t i : a) ra.push_back(alg->Y.row(i));
+    if (b) for (int32_t i : *b) rb.push_back(alg->Y.row(i));
+    out.resize(a.size());
+    product_rows(ra, b ? &rb : nullptr, (extras & EXTRA_REFINE_MOMENTS) != 0, out.data());
+}
+
+double OrdinaryPiece::linear(const Expression& y) const {
+    double out;
+    linear_rows({y.row(*alg).data()}, y.refine_moments(), &out);
+    return out;
+}
+
+double OrdinaryPiece::product(const Expression& a, const Expression* b) const {
+    double out;
+    const Rows second{b ? b->row(*alg).data() : nullptr};
+    product_rows({a.row(*alg).data()}, b ? &second : nullptr, a.refine_moments(), &out);
+    return out;
+}
+
+void OrdinaryPiece::parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const {
+    const bool refine = (extras & EXTRA_REFINE_MOMENTS) != 0;
+    const Rows v{alg->Y.row(v_row)}, i{alg->Y.row(i_row)};
+    Part p{alg.get(), duration(), 0.0, 0.0, 0.0};
+    linear_rows(i, refine, &p.i);
+    product_rows(i, nullptr, refine, &p.ii);
+    product_rows(v, &i, refine, &p.vi);
+    out.push_back(p);
+}
+
+void OrdinaryPiece::conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const {
+    Rows rows;
+    for (int32_t j : diodes) rows.push_back(alg->Ydi.row(j));
+    out.push_back({alg.get(), std::vector<double>(rows.size())});
+    linear_rows(rows, true, out.back().values.data());
+}
+
+void OrdinaryPiece::partial(const Expression& y, const std::vector<double>& offsets, std::vector<double>& out) const {
     // int_0^dt zeta, zeta(s) = e^{F s} zeta0, zeta0 = [0; 1; 1] (increment_flow layout).  The first offset of an
-    // ascending run takes the moments of partial_integral (Gauss / doubling) and zeta(dt) from its exponential; each
+    // ascending run takes its first moments (increment_moments) and zeta(dt) from its exponential; each
     // later offset continues by the augmented propagator of the step s:
     //     d/dt [I; zeta] = [zeta; F zeta]  ->  [I; zeta](dt + s) = [I; zeta](dt) + P(s) [I; zeta](dt),
     // P(s) = e^{A s} - I, cached for up to 4 step sizes per call (a step within 2 ulps of a cached one reuses it).
-    if (count <= 0) return;
+    out.assign(offsets.size(), 0.0);
+    if (offsets.empty()) return;
     const BalancedFlow& bf = alg->get_balanced_flow();
     const int32_t k = static_cast<int32_t>(bf.active.size()) + 2;
     const int32_t m = 2 * k;
     std::vector<double> obs(k);
-    observe_row(row_N, obs.data());
+    observe(y.row(*alg).data(), obs.data());
     Matrix flow;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        flow = ensure_inc_flow_locked();
+        flow = increment_locked();
     }
     const auto& bl = BlasLapack::instance();
     // augmented state v = [I (k); zeta (k)]; rows 0..m-3 dynamic, the two constant zeta words last
@@ -1208,10 +499,9 @@ void FactoredPiece::partial_integrals(const double* row_N, const double* dts, in
     std::vector<std::pair<double, Matrix>> steps;
     std::vector<double> v(static_cast<size_t>(m), 0.0), dv(static_cast<size_t>(m), 0.0);
     double dt_prev = -1.0;
-    for (int32_t i = 0; i < count; ++i) {
-        const double dt = dts[i];
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        const double dt = offsets[i];
         if (dt <= 0.0) {
-            out[i] = 0.0;
             dt_prev = -1.0;
             continue;
         }
@@ -1245,50 +535,42 @@ void FactoredPiece::partial_integrals(const double* row_N, const double* dts, in
     }
 }
 
-void FactoredPiece::output_values(
-    const double* row_N, const double* durations, const double* states_kxN,
-    int32_t count, double* out) const {
-    if (sliding) {
-        // the averaged output sum_b w_b r_b z of the mixed row
-        const int32_t N = static_cast<int32_t>(za.size());
-        for (int32_t k = 0; k < count; ++k) out[k] = sliding_value(row_N, states_kxN + static_cast<size_t>(k) * N);
-        return;
-    }
-    if (count <= 0) return;
-    const int32_t N = alg->M.rows;
-    const BalancedFlow& bf = alg->get_balanced_flow();
-    const int32_t k = static_cast<int32_t>(bf.active.size()) + 2;
-
-    std::vector<double> mags(count);
-    std::vector<int32_t> sens;
+// the values row . z of states (rows of N), and which of them cancel, |terms| > 32 |value|: the rounding of the state reaches
+// the value by more than 32 eps; severe: one by more than 1 / sqrt(eps)
+static std::vector<int32_t> cancelling(const std::vector<double>& row, const double* states, int32_t count, double* out,
+                                       bool* severe = nullptr) {
+    const int32_t N = static_cast<int32_t>(row.size());
+    std::vector<int32_t> found;
     for (int32_t i = 0; i < count; ++i) {
-        const double* sp = states_kxN + static_cast<size_t>(i) * N;
-        double v = 0.0, m = 0.0;
+        const double* z = states + static_cast<size_t>(i) * N;
+        double value = 0.0, magnitude = 0.0;
         for (int32_t j = 0; j < N; ++j) {
-            v += sp[j] * row_N[j];
-            m += std::abs(sp[j]) * std::abs(row_N[j]);
+            value += z[j] * row[j];
+            magnitude += std::abs(z[j]) * std::abs(row[j]);
         }
-        out[i] = v;
-        mags[i] = m;
-        if (m > 32.0 * std::abs(v)) sens.push_back(i);
+        out[i] = value;
+        if (!(magnitude > 32.0 * std::abs(value))) continue;
+        found.push_back(i);
+        if (severe && magnitude * std::sqrt(MACHINE_EPSILON) > std::abs(value)) *severe = true;
     }
+    return found;
+}
 
-    if (sens.empty() || !g_refine_samples) return;
-
-    const double sqrt_eps = std::sqrt(MACHINE_EPSILON);
+void OrdinaryPiece::values(const Expression& y, const double* offsets, const double* states, int32_t count, double* out) const {
+    const std::vector<double>& row = y.row(*alg);
     bool refined = false;
-    for (int32_t idx : sens) {
-        if (mags[idx] * sqrt_eps > std::abs(out[idx])) { refined = true; break; }
-    }
+    const std::vector<int32_t> sens = cancelling(row, states, count, out, &refined);
+    if (sens.empty() || !y.refine_samples()) return;
+    const int32_t k = static_cast<int32_t>(alg->get_balanced_flow().active.size()) + 2;
 
     timers::Scoped tm_refine(timers::OUTVAL_REFINE);
     std::vector<double> obs(k), aligned;
-    observe_row(row_N, obs.data());
+    observe(row.data(), obs.data());
     Matrix flow_rot;
     std::vector<CoordTransform> trs;
     {
         std::lock_guard<std::mutex> lk(mtx_);
-        output_basis_direct(obs.data(), k, refined, flow_rot, aligned, trs);
+        flow_rot = output_basis_locked(obs.data(), k, refined, aligned, trs);
     }
 
     const int32_t n_top = std::max<int32_t>(0, k - 2);
@@ -1313,7 +595,7 @@ void FactoredPiece::output_values(
     const auto& bl = BlasLapack::instance();
     double dt_prev = -1.0;
     for (int32_t idx : sens) {
-        const double dt = durations[idx];
+        const double dt = offsets[idx];
         bool stepped = false;
         if (dt_prev > 0.0 && dt > dt_prev) {
             const double s = dt - dt_prev;
@@ -1360,6 +642,917 @@ void FactoredPiece::output_values(
             if (aligned[r] != 0.0) acc += w[r] * aligned[r];
         }
         out[idx] = acc;
+    }
+}
+
+namespace {
+
+// Brent's root finder matching scipy.optimize.brentq on f(lo)*f(hi) < 0
+template <typename Fn>
+double cpp_brentq(Fn&& f, double xa, double xb, double fa, double fb, double xtol, double rtol, int maxiter = 100) {
+    if (fa == 0.0) return xa;
+    if (fb == 0.0) return xb;
+    double xpre = xa, xcur = xb;
+    double fpre = fa, fcur = fb;
+    double xblk = 0.0, fblk = 0.0, spre = 0.0, scur = 0.0;
+
+    for (int iter = 0; iter < maxiter; ++iter) {
+        if (fpre * fcur < 0.0) {
+            xblk = xpre;
+            fblk = fpre;
+            spre = scur = xcur - xpre;
+        }
+        if (std::abs(fblk) < std::abs(fcur)) {
+            xpre = xcur; xcur = xblk; xblk = xpre;
+            fpre = fcur; fcur = fblk; fblk = fpre;
+        }
+        const double delta = (xtol + rtol * std::abs(xcur)) * 0.5;
+        const double sbis = (xblk - xcur) * 0.5;
+        if (fcur == 0.0 || std::abs(sbis) < delta) return xcur;
+
+        if (std::abs(spre) > delta && std::abs(fcur) < std::abs(fpre)) {
+            double stry = 0.0;
+            if (xpre == xblk) {
+                stry = -fcur * (xcur - xpre) / (fcur - fpre);
+            } else {
+                double dpre = (fpre - fcur) / (xpre - xcur);
+                double dblk = (fblk - fcur) / (xblk - xcur);
+                stry = -fcur * (fblk * dblk - fpre * dpre) / (dblk * dpre * (fblk - fpre));
+            }
+            if (2.0 * std::abs(stry) < std::min(std::abs(spre), 3.0 * std::abs(sbis) - delta)) {
+                spre = scur;
+                scur = stry;
+            } else {
+                spre = sbis;
+                scur = sbis;
+            }
+        } else {
+            spre = sbis;
+            scur = sbis;
+        }
+        xpre = xcur;
+        fpre = fcur;
+        if (std::abs(scur) > delta) {
+            xcur += scur;
+        } else {
+            xcur += (sbis > 0.0 ? delta : -delta);
+        }
+        fcur = f(xcur);
+    }
+    return xcur;
+}
+
+} // namespace
+
+std::vector<std::pair<double, double>> extrema_mesh(const Alg& alg, double duration) {
+    std::vector<std::pair<double, double>> points;
+    alg.ensure_eigvals();
+    const double omega = alg.eig_omega_max, decay = alg.eig_decay_max;
+    const double width = omega == 0.0 ? duration : std::min(duration, 3.14159265358979323846 / (4.0 * omega));
+    double step = decay == 0.0 ? width : std::min(width, 0.25 / decay);
+    double cur = 0.0;
+    while (cur < duration) {
+        double end = std::min(duration, cur + step);
+        double used = end == cur + step ? step : 0.0;
+        if (end <= cur) {
+            end = std::min(duration, std::nextafter(cur, INF));
+            used = 0.0;
+        }
+        points.emplace_back(end, used);
+        cur = end;
+        step = std::min(width, 2.0 * step);
+    }
+    return points;
+}
+
+void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector<double>& times,
+                            std::vector<double>& found) const {
+    const int32_t n = net->n, N = net->N;
+    const auto& bl = BlasLapack::instance();
+    const Expression::Slopes& rows = y.slopes(*alg);
+    const std::vector<double>&rd = rows.first, &curvature = rows.second;
+    const double duration = this->duration();
+    std::vector<double> states_flat;
+    if (duration <= 0.0 || !rows.curved) {
+        times = {0.0, duration};
+        states_flat = za;
+        states_flat.insert(states_flat.end(), zb.begin(), zb.end());
+    } else {
+        std::shared_ptr<const PeakSearch::Grid> mg;
+        {
+            timers::Scoped tm_mesh(timers::PEAK_MESH);
+            mg = search.grid(*this);
+        }
+        const std::vector<double>& mesh = mg->mesh;
+        const std::vector<double>& grid = mg->states;
+        const size_t nm = mesh.size();
+        std::vector<double> rates(nm), second(nm);
+        std::vector<double> z_tmp;
+        for (size_t i = 0; i < nm; ++i) {
+            rates[i] = dot_n(N, rd.data(), grid.data() + i * N);
+            second[i] = dot_n(N, curvature.data(), grid.data() + i * N);
+        }
+        timers::Scoped tm_roots(timers::PEAK_ROOTS);
+        std::vector<double> roots;
+        for (size_t i = 1; i + 1 < nm; ++i) {
+            if (rates[i] == 0.0) roots.push_back(mesh[i]);
+        }
+        const double xtol = std::max(std::nextafter(duration, INF) - duration,
+                                     std::numeric_limits<double>::min());
+        const double rtol = 4.0 * MACHINE_EPSILON;
+        auto opposite = [](double a, double b) {
+            return (a < 0. && b > 0.) || (a > 0. && b < 0.);
+        };
+        auto solve = [&](double lo, double hi, double left, double right) {
+            auto evaluate = [&](double t) -> double {
+                if (t == lo) return left;
+                if (t == hi) return right;
+                search.state(*this, t, z_tmp);
+                return dot_n(N, rd.data(), z_tmp.data());
+            };
+            ++search.roots;
+            return cpp_brentq(evaluate, lo, hi, left, right, xtol, rtol);
+        };
+        // The turning point of the derivative in the cell i (python: _turning_point): from the cell's left mesh
+        // state, steps of the propagator tables (h 2^-l, l = 0 .. L: the base step repeated, then each finer level
+        // once) are taken while the curvature row keeps the sign it has at the left end and the step stays inside
+        // the cell: the last grid point of level L before its sign change, one table product per step.  mid: its
+        // time, slope: the derivative there.
+        auto turning_point = [&](size_t i, double& mid, double& slope) {
+            auto d = search.tables(*this);
+            const double cap = mesh[i + 1] - mesh[i];
+            const bool negative = second[i] < 0.0;
+            std::vector<double> z(grid.begin() + static_cast<std::ptrdiff_t>(i * N),
+                                   grid.begin() + static_cast<std::ptrdiff_t>((i + 1) * N));
+            std::vector<double> zm(z.size()), inc(static_cast<size_t>(n));
+            double off = 0.0;
+            for (int32_t l = 0; l <= d->L; ++l) {
+                const double step = std::ldexp(d->h, -l);
+                const Matrix& E = d->E(l);
+                while (off + step < cap) {
+                    bl.gemv(false, n, N, 1.0, E.ptr(), z.data(), 0.0, inc.data());
+                    zm = z;
+                    for (int32_t q = 0; q < n; ++q) zm[q] += inc[q];
+                    ++search.states;
+                    const double c = dot_n(N, curvature.data(), zm.data());
+                    if (!(negative ? c < 0.0 : c > 0.0)) break;
+                    z.swap(zm);
+                    off += step;
+                    if (l > 0) break;            // a finer level is taken at most once
+                }
+            }
+            mid = mesh[i] + off;
+            slope = dot_n(N, rd.data(), z.data());
+        };
+        for (size_t i = 0; i + 1 < nm; ++i) {
+            const double lo = mesh[i], hi = mesh[i+1], left = rates[i], right = rates[i+1];
+            if (opposite(left, right)) {
+                roots.push_back(solve(lo, hi, left, right));
+            } else if ((second[i] < 0. && second[i+1] > 0. && left >= 0. && right >= 0.) ||
+                       (second[i] > 0. && second[i+1] < 0. && left <= 0. && right <= 0.)) {
+                // A derivative extremum can separate two stationary points: the derivative there, at the turning
+                // point (the sign change of the curvature row) located on the cell's own dyadic grid
+                double mid, slope;
+                turning_point(i, mid, slope);
+                if (mid <= lo || mid >= hi) continue;
+                if (slope == 0.) roots.push_back(mid);
+                if (opposite(left, slope)) roots.push_back(solve(lo, mid, left, slope));
+                if (opposite(slope, right)) roots.push_back(solve(mid, hi, slope, right));
+            }
+        }
+        std::sort(roots.begin(), roots.end());
+        times.reserve(roots.size() + 2);
+        times.push_back(0.0);
+        times.insert(times.end(), roots.begin(), roots.end());
+        times.push_back(duration);
+
+        const size_t nt = times.size();
+        states_flat.resize(nt * N);
+        std::memcpy(states_flat.data(), za.data(), static_cast<size_t>(N) * sizeof(double));
+        for (size_t i = 1; i + 1 < nt; ++i) {
+            search.state(*this, times[i], z_tmp);
+            std::memcpy(states_flat.data() + i * N, z_tmp.data(), static_cast<size_t>(N) * sizeof(double));
+        }
+        std::memcpy(states_flat.data() + (nt - 1) * N, zb.data(), static_cast<size_t>(N) * sizeof(double));
+    }
+    timers::Scoped tm_vals(timers::PEAK_VALUES);
+    found.resize(times.size());
+    values(y, times.data(), states_flat.data(), static_cast<int32_t>(times.size()), found.data());
+}
+
+bool OrdinaryPiece::sampled_extremum(const Expression& y, double sign, double lo, double hi, PeakSearch& search,
+                                     double& offset, double& value) const {
+    const std::vector<double>& slope = y.slopes(*alg).first;
+    std::vector<double> z;
+    auto rate = [&](double t) {
+        search.state(*this, t, z);
+        return sign * dot_n(net->N, slope.data(), z.data());
+    };
+    const double rising = rate(lo), falling = rate(hi);
+    if (!(rising > 0.0 && falling < 0.0)) return false;
+    ++search.roots;
+    for (int it = 0; it < 60; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (hi - lo <= 1e-15 * std::max(std::abs(ta + mid), 1e-300)) break;
+        (rate(mid) > 0.0 ? lo : hi) = mid;
+    }
+    offset = 0.5 * (lo + hi);
+    search.state(*this, offset, z);
+    values(y, &offset, z.data(), 1, &value);
+    return true;
+}
+
+double OrdinaryPiece::magnitude(const Expression& y) const {
+    const std::vector<double>& r = y.row(*alg);
+    double sum = 0.0;
+    for (int32_t c = 0; c < net->N; ++c) sum += std::abs(r[c]) * (std::abs(za[c]) + std::abs(zb[c]));
+    return duration() * 0.5 * sum;
+}
+
+// by the resolvent, or by the E-form where its error bound asks for it (python: Result.fourier)
+void OrdinaryPiece::transform(const Expression& y, double at, FourierIntegrals& query) const {
+    const int32_t N = net->N, nk = static_cast<int32_t>(query.kw.size());
+    const auto& bl = BlasLapack::instance();
+    const double tau = duration(), g = static_cast<double>(N + 2) * MACHINE_EPSILON;
+    const double e_E = 0.1 * MACHINE_EPSILON * alg->M.norm1() * tau * magnitude(y);
+    const std::vector<double>& r = y.row(*alg);
+    const std::vector<std::complex<double>> rc_buf(r.begin(), r.end());
+    std::vector<std::complex<double>> rhs_buf(N), X_buf(N), Wa_buf(N);
+    CMatrix aug_M;
+    auto& factors = query.factors[alg.get()];
+    factors.resize(static_cast<size_t>(nk));
+    for (int32_t ki = 0; ki < nk; ++ki) {
+        const double w_k = query.kw[ki];
+        bool ok = false;
+        double e_R = 0.0;
+        std::complex<double> yk(0.0, 0.0);
+
+        if (query.method != 2) {
+            FourierIntegrals::Factor& fac = factors[static_cast<size_t>(ki)];
+            if (fac.lu.empty()) {
+                fac.lu.resize(static_cast<size_t>(N) * N);
+                // Build col-major M - j * w_k * I
+                for (int32_t col = 0; col < N; ++col) {
+                    for (int32_t row = 0; row < N; ++row) {
+                        double re = alg->M(row, col);
+                        double im = (row == col) ? -w_k : 0.0;
+                        fac.lu[static_cast<size_t>(col) * N + row] = std::complex<double>(re, im);
+                    }
+                }
+                fac.valid = (bl.zgetrf_col(N, N, fac.lu.data(), N, fac.pivots) == 0);
+            }
+            if (fac.valid) {
+                const double ang = -w_k * tau;
+                const std::complex<double> e_mjkwt(std::cos(ang), std::sin(ang));
+                for (int32_t i = 0; i < N; ++i) {
+                    rhs_buf[i] = e_mjkwt * zb[i] - za[i];
+                }
+                X_buf = rhs_buf;
+                Wa_buf = rc_buf;
+                bool s1 = (bl.zgetrs_col('N', N, 1, fac.lu.data(), N, fac.pivots, X_buf.data(), N) == 0);
+                // Adjoint is ordinary transpose 'T' (NOT 'C'!)
+                bool s2 = (bl.zgetrs_col('T', N, 1, fac.lu.data(), N, fac.pivots, Wa_buf.data(), N) == 0);
+                if (s1 && s2) {
+                    bool fin = true;
+                    for (int32_t i = 0; i < N; ++i) {
+                        if (!std::isfinite(X_buf[i].real()) || !std::isfinite(X_buf[i].imag()) ||
+                            !std::isfinite(Wa_buf[i].real()) || !std::isfinite(Wa_buf[i].imag())) {
+                            fin = false;
+                            break;
+                        }
+                    }
+                    if (fin) {
+                        yk = std::complex<double>(0.0, 0.0);
+                        for (int32_t i = 0; i < N; ++i) yk += X_buf[i] * r[i];
+                        ok = std::isfinite(yk.real()) && std::isfinite(yk.imag());
+                        if (ok && query.method == 0) {
+                            e_R = 0.0;
+                            for (int32_t row = 0; row < N; ++row) {
+                                std::complex<double> ax(0.0, 0.0);
+                                double abs_ax = 0.0;
+                                const double* mrow = alg->M.row(row);
+                                for (int32_t col = 0; col < N; ++col) {
+                                    std::complex<double> mij(mrow[col], (row == col) ? -w_k : 0.0);
+                                    ax += mij * X_buf[col];
+                                    abs_ax += std::abs(mij) * std::abs(X_buf[col]);
+                                }
+                                std::complex<double> res = rhs_buf[row] - ax;
+                                double noise = std::abs(res) +
+                                               g * (abs_ax + std::abs(rhs_buf[row]) +
+                                                    std::abs(za[row]) + std::abs(zb[row]));
+                                e_R += std::abs(Wa_buf[row]) * noise;
+                            }
+                            ok = (e_R <= query.limit) || (e_R <= e_E);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ok) {
+            query.bound[ki] += e_R;
+        } else {
+            // Fallback to complex E-form on augmented [[M - jkw I, za/sz], [0, 0]]
+            double max_za = 0.0;
+            for (int32_t i = 0; i < N; ++i) max_za = std::max(max_za, std::abs(za[i]));
+            double sz = (max_za > 0.0) ? std::exp2(std::round(std::log2(max_za))) : 1.0;
+            aug_M.resize(N + 1, N + 1);
+            std::fill(aug_M.data.begin(), aug_M.data.end(), std::complex<double>(0.0, 0.0));
+            for (int32_t row = 0; row < N; ++row) {
+                const double* mrow = alg->M.row(row);
+                for (int32_t col = 0; col < N; ++col) {
+                    aug_M(row, col) = std::complex<double>(mrow[col], (row == col) ? -w_k : 0.0);
+                }
+                aug_M(row, N) = std::complex<double>(za[row] / sz, 0.0);
+            }
+            CMatrix E_c = expm_e_complex(aug_M, tau);
+            yk = std::complex<double>(0.0, 0.0);
+            for (int32_t i = 0; i < N; ++i) {
+                yk += (E_c(i, N) * sz) * r[i];
+            }
+            ++query.eform;
+            query.bound[ki] += e_E;
+        }
+
+        const double ang0 = -w_k * at;
+        const std::complex<double> ph0(std::cos(ang0), std::sin(ang0));
+        query.out[ki] += ph0 * yk;
+    }
+}
+
+// ============================================================================
+// PrecisePiece
+// ============================================================================
+namespace {
+// the pair row i of the output rows from the exact stamps
+PairState output_row(const PairMatrix& Y, int32_t i) {
+    PairState row(Y.cols());
+    std::copy_n(Y.hi.row(i), Y.cols(), row.hi.begin());
+    std::copy_n(Y.lo.row(i), Y.cols(), row.lo.begin());
+    return row;
+}
+
+// pair_dot of a pair row and a pair state (the binary64 value is .hi)
+DD row_dot(const PairState& row, const PairState& z) {
+    DD out;
+    pair_dot(row.hi.data(), row.lo.data(), z.hi.data(), z.lo.data(), row.size(), out.hi, out.lo);
+    return out;
+}
+
+// (a pair) times a binary64 factor, its binary64 value (pair_times)
+double times(DD a, double f) {
+    double h, l;
+    pair_times(a.hi, a.lo, f, h, l);
+    return h;
+}
+} // namespace
+
+PrecisePiece::PrecisePiece(std::shared_ptr<const CompiledNet> net_, std::shared_ptr<const Alg> alg_, double ta_, double tb_,
+                           const double* za_, const double* zb_, double h_, const Dyn& d, double duration, PairState start_,
+                           const PairState& end_)
+    : OrdinaryPiece(std::move(net_), std::move(alg_), ta_, tb_, za_, zb_, h_),
+      start(start_.empty() ? PairState(za_, net->N) : std::move(start_)), end(end_), extended(d.extended),
+      duration_(duration), top_(d.precise_top), M_(d.precise_M), map_(d.precise_proj), Y_(d.precise_Y) {
+    const PairMatrix& M = M_->rows;
+    for (int32_t i = 0; i < net->n; ++i) {
+        bool zero = true;
+        for (int32_t j = 0; j < M.cols() && zero; ++j) zero = M.hi(i, j) == 0.0 && M.lo(i, j) == 0.0;
+        if (!zero) active_.push_back(i);
+    }
+}
+
+const PairState& PrecisePiece::mean() const {
+    std::lock_guard<std::mutex> lock(pair_mtx_);
+    if (mean_.empty()) mean_ = pair_mean(M_->rows, start, duration_);
+    return mean_;
+}
+
+// int (row z) dt: the row at the pair mean times the duration, in pair arithmetic (python: _pair_linear)
+double PrecisePiece::integral(const PairState& row) const {
+    return duration_ > 0.0 ? times(row_dot(row, mean()), duration_) : 0.0;
+}
+
+double PrecisePiece::pair_product(const PairState& a, const PairState& b) const {
+    // python: _pair_products: a row that reads only states the configuration keeps constant (zero generator rows)
+    // multiplies the other row's first moment; otherwise a^T W b times the duration, W the pair mean of z z^T
+    auto constant = [&](const PairState& r) {
+        return std::none_of(active_.begin(), active_.end(), [&](int32_t i) { return r.hi[i] != 0.0 || r.lo[i] != 0.0; });
+    };
+    const bool constant_a = constant(a);
+    if (constant_a || constant(b)) {
+        const DD value = row_dot(constant_a ? a : b, start), linear = row_dot(constant_a ? b : a, mean());
+        DD p;
+        pair_mul(value.hi, value.lo, linear.hi, linear.lo, p.hi, p.lo);
+        return times(p, duration_);
+    }
+    {
+        std::lock_guard<std::mutex> lock(pair_mtx_);
+        if (gramian_.rows() == 0) gramian_ = pair_gramian(M_->rows, start, duration_);
+    }
+    const int32_t N = gramian_.rows();
+    PairState projected(N);
+    for (int32_t i = 0; i < N; ++i)
+        pair_dot(gramian_.hi.row(i), gramian_.lo.row(i), b.hi.data(), b.lo.data(), N, projected.hi[i], projected.lo[i]);
+    return times(row_dot(a, projected), duration_);
+}
+
+void PrecisePiece::integrals(int32_t, std::vector<double>& out) const {
+    out.resize(static_cast<size_t>(net->n_out));
+    for (int32_t i = 0; i < net->n_out; ++i) out[i] = integral(output_row(*Y_, i));
+}
+
+void PrecisePiece::products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t,
+                            std::vector<double>& out) const {
+    out.resize(a.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        const PairState row = output_row(*Y_, a[i]);
+        out[i] = pair_product(row, b ? output_row(*Y_, (*b)[i]) : row);
+    }
+}
+
+double PrecisePiece::linear(const Expression& y) const { return integral(y.pair_row(*Y_)); }
+
+double PrecisePiece::product(const Expression& a, const Expression* b) const {
+    return pair_product(a.pair_row(*Y_), (b ? *b : a).pair_row(*Y_));
+}
+
+void PrecisePiece::partial(const Expression& y, const std::vector<double>& offsets, std::vector<double>& out) const {
+    const PairState& row = y.pair_row(*Y_);
+    out.assign(offsets.size(), 0.0);
+    for (size_t i = 0; i < offsets.size(); ++i)
+        if (offsets[i] > 0.0) out[i] = times(row_dot(row, pair_mean(M_->rows, start, offsets[i])), offsets[i]);
+}
+
+void PrecisePiece::parts(int32_t v_row, int32_t i_row, int32_t, std::vector<Part>& out) const {
+    const PairState v = output_row(*Y_, v_row), i = output_row(*Y_, i_row);
+    out.push_back({alg.get(), duration_, integral(i), pair_product(i, i), pair_product(v, i)});
+}
+
+void PrecisePiece::conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const {
+    out.push_back({alg.get(), {}});
+    for (int32_t j : diodes) out.back().values.push_back(integral(output_row(*Y_, net->swl_irow[net->nsw + j])));
+}
+
+const PairState& PrecisePiece::Sampler::state(double offset) {
+    const int32_t n = piece_.net->n;
+    if (offset <= 0.0 && !piece_.map_->valid()) return piece_.start;
+    if (offset >= piece_.duration_ && !piece_.end.empty()) return piece_.end;
+    if (base_.empty()) {
+        // a new configuration reads the right limit on its constraint manifold
+        base_ = piece_.start;
+        pair_project(*piece_.map_, base_);
+    }
+    if (offset <= 0.0) return base_;
+    if (powers_.empty() && !cached_power_) {
+        cached_ = piece_.dyn_weak.lock();
+        if (!cached_ || cached_->precise_M != piece_.M_ || cached_->h != piece_.h || cached_->precise_top != piece_.top_) {
+            for (const auto& level : physical_levels(piece_.M_->rows, n, piece_.h, piece_.top_))
+                restored_.emplace_back(pair_projected_table(level, *piece_.map_));
+        }
+        if (restored_.empty()) cached_power_ = true;
+        else powers_.push_back(restored_[0]);
+    }
+    // whole steps by doublings of the base step, the fraction by table steps down to the Taylor level and one point
+    // of the Taylor series below it: the step tables map any state onto the constraint manifold; the series from a state
+    // on it stays there
+    const PairState* z = &base_;
+    size_t index = 0;
+    double fine = 0.0;
+    sample_dyadics(offset / piece_.h, std::numeric_limits<int32_t>::max(), [&](int level) {
+        if (level > piece_.top_) {
+            fine += std::ldexp(1.0, piece_.top_ - level);
+            return;
+        }
+        if (index < prefix_.size() && prefix_[index].first == level) {
+            z = &prefix_[index++].second;
+            return;
+        }
+        prefix_.resize(index);
+        if (tile_length_ > index) tile_valid_ = false;
+        PairState next = *z;
+        if (level > 0) {
+            pair_step(cached_power_ ? cached_->precise_table(level) : restored_[static_cast<size_t>(level)], next);
+        } else {
+            const size_t bit = static_cast<size_t>(-level);
+            if (cached_power_) {
+                // the powers of the configuration's tables are kept with them
+                pair_step(*cached_->pair_power(static_cast<int32_t>(bit)), next);
+            } else {
+                while (powers_.size() <= bit) powers_.emplace_back(pair_doubled(powers_.back().rows));
+                pair_step(powers_[bit], next);
+            }
+        }
+        prefix_.emplace_back(level, std::move(next));
+        z = &prefix_.back().second;
+        ++index;
+    });
+    if (fine <= 0.0) return *z;
+    if (!tile_valid_ || tile_length_ != index) {
+        tile_ = pair_series(*piece_.M_, n, std::ldexp(piece_.h, -piece_.top_), *z, 16);
+        tile_length_ = index;
+        tile_valid_ = true;
+    }
+    sample_ = pair_combine(tile_, fine);
+    return sample_;
+}
+
+// From the recorded binary64 states where the output does not cancel there, on the pair trajectory where it does (e.g. a
+// current read across a small resistance).  The row is the one from the exact stamps (rounded once): the binary64 output
+// rows of a stiff configuration carry the condition of its solve
+void PrecisePiece::values(const Expression& y, const double* offsets, const double* states, int32_t count, double* out) const {
+    if (!y.refine_samples()) return OrdinaryPiece::values(y, offsets, states, count, out);
+    const PairState& row = y.pair_row(*Y_);
+    Sampler sampler(*this);
+    for (int32_t i : cancelling(row.hi, states, count, out)) out[i] = row_dot(row, sampler.state(offsets[i])).hi;
+}
+
+// on the pair trajectory (the binary64 state carries the rounding of the stepping)
+double PrecisePiece::value(const Expression& y, bool at_end) const {
+    if (!y.refine_samples()) return RecordedPiece::value(y, at_end);
+    return row_dot(y.pair_row(*Y_), Sampler(*this).state(at_end ? duration_ : 0.0)).hi;
+}
+
+// The states of the precise flow on the pair trajectory; those of binary64 stepping (also on tables from the exact stamps)
+// as they are: the criterion of the configuration holds its current readout within the event tolerance (config.cpp dynamics)
+void PrecisePiece::diode_readings(const double* offsets, const double* states, int32_t count, std::vector<Diodes>& out) const {
+    if (!extended) return RecordedPiece::diode_readings(offsets, states, count, out);
+    const int32_t nd = net->nd, constant = net->n + net->ic;
+    std::vector<PairState> rows;
+    for (int32_t j = 0; j < nd; ++j) {
+        const bool on = alg->key[net->nsw + j] != 0;
+        rows.push_back(output_row(*Y_, (on ? net->swl_irow : net->swl_vrow)[net->nsw + j]));
+        if (!on) pair_accumulate(rows.back().hi[constant], rows.back().lo[constant], -net->d_vf[j], 0.0);
+    }
+    out.push_back({alg.get(), {}});
+    Sampler sampler(*this);
+    for (int32_t s = 0; s < count; ++s) {
+        const PairState& z = sampler.state(offsets[s]);
+        for (const PairState& row : rows) out.back().values.push_back(row_dot(row, z).hi);
+    }
+}
+
+// On the pair trajectory where the output cancels at an end of the piece: the points of the mesh, and the stationary points
+// between them, the derivative (the row times the generator) bisected in local time to adjacent offsets.  An output whose
+// second derivative row is zero is read at the ends only
+void PrecisePiece::extrema(const Expression& y, PeakSearch& search, std::vector<double>& offsets,
+                           std::vector<double>& found) const {
+    std::vector<double> ends = za;
+    ends.insert(ends.end(), zb.begin(), zb.end());
+    double unused[2];
+    if (!y.refine_samples() || cancelling(y.pair_row(*Y_).hi, ends.data(), 2, unused).empty())
+        return OrdinaryPiece::extrema(y, search, offsets, found);
+    Sampler sampler(*this);
+    const int32_t n = net->n;
+    const PairState& row = y.pair_row(*Y_);
+    auto derivative = [&](const PairState& of) {
+        PairMatrix head(1, n);
+        std::copy_n(of.hi.begin(), n, head.hi.row(0));
+        std::copy_n(of.lo.begin(), n, head.lo.row(0));
+        return output_row(pair_matmul(head, M_->rows, 1, n), 0);
+    };
+    const PairState rate = derivative(row), second = derivative(rate);
+    auto nonzero = [](double v) { return v != 0.0; };
+    const bool curved = std::any_of(second.hi.begin(), second.hi.end(), nonzero) ||
+                        std::any_of(second.lo.begin(), second.lo.end(), nonzero);
+    auto observe = [&](double offset, double& value, double& slope) {
+        const PairState& state = sampler.state(offset);
+        value = row_dot(row, state).hi;
+        slope = row_dot(rate, state).hi;
+    };
+    auto record = [&](double offset, double value) {
+        offsets.push_back(offset);
+        found.push_back(value);
+    };
+    double left = 0.0, value, before;
+    observe(left, value, before);
+    record(left, value);
+    if (!curved || duration_ <= 0.0) {
+        observe(duration_, value, before);
+        return record(duration_, value);
+    }
+    for (const auto& [right, step] : extrema_mesh(*alg, duration_)) {
+        double at_right, after;
+        observe(right, at_right, after);
+        if ((before < 0 && 0 < after) || (before > 0 && 0 > after)) {
+            // An early extremum can be much closer to the opening than one
+            // ulp of the entire interval. Bisect in local time until adjacent.
+            double lo = left, hi = right, mid, candidate, slope;
+            for (;;) {
+                mid = lo + (hi - lo) * 0.5;
+                observe(mid, candidate, slope);
+                if (mid == lo || mid == hi || slope == 0) break;
+                ((slope > 0) == (before > 0) ? lo : hi) = mid;
+            }
+            record(mid, candidate);
+        }
+        record(right, at_right);
+        left = right;
+        before = after;
+    }
+}
+
+// ============================================================================
+// SlidingPiece
+// ============================================================================
+namespace {
+constexpr int32_t SLIDING_QUAD_POINTS = 8;
+constexpr double SLIDING_EXTREMUM_RTOL = 1e-13;
+constexpr double PEAK_HEIGHT_MARGIN = 4.0;   // height of a peak over its node, times that of the parabola through the nodes
+constexpr double PEAK_END_STEP = 1e-4;       // of the gap to the next node: offset at which the slope at an end is read
+void gauss_legendre8(double* x, double* w) {
+    static const double xs[4] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
+    static const double ws[4] = {0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+    for (int i = 0; i < 4; ++i) {
+        x[3 - i] = -xs[i];
+        w[3 - i] = ws[i];
+        x[4 + i] = xs[i];
+        w[4 + i] = ws[i];
+    }
+}
+
+// the intervals between the nodes ts (values vs of f there) in which a stationary point of sgn f can exceed the largest of
+// the values (python: record._peak_brackets)
+std::vector<std::pair<double, double>> peak_brackets(const std::vector<double>& ts, const std::vector<double>& vs,
+                                                     double sgn, const std::function<double(double)>& f) {
+    double top = -INF, size = 0.0;
+    for (double v : vs) {
+        top = std::max(top, sgn * v);
+        size = std::max(size, std::abs(v));
+    }
+    const double rounding = 16.0 * MACHINE_EPSILON * size;
+    std::vector<std::pair<double, double>> out;
+    for (size_t i = 1; i + 1 < ts.size(); ++i) {
+        const double up = sgn * (vs[i] - vs[i - 1]), down = sgn * (vs[i] - vs[i + 1]);
+        if (!(up > 0.0 && down >= 0.0)) continue;
+        const double hl = ts[i] - ts[i - 1], hr = ts[i + 1] - ts[i];
+        const double curvature = (up / hl + down / hr) / (hl + hr), slope = up / hl - curvature * hl;
+        if (sgn * vs[i] + PEAK_HEIGHT_MARGIN * slope * slope / (4.0 * curvature) > top && std::max(up, down) > rounding)
+            out.push_back({ts[i - 1], ts[i + 1]});
+    }
+    const size_t last = ts.size() - 1;
+    for (const auto& [end, inner] : {std::pair<size_t, size_t>{0, 1}, {last, last - 1}}) {
+        if (ts[end] == ts[inner] || !(sgn * vs[end] >= sgn * vs[inner])) continue;
+        const double rise = sgn * (f(ts[end] + PEAK_END_STEP * (ts[inner] - ts[end])) - vs[end]);
+        if (rise > rounding && sgn * vs[end] + rise / PEAK_END_STEP > top)
+            out.push_back({std::min(ts[end], ts[inner]), std::max(ts[end], ts[inner])});
+    }
+    return out;
+}
+} // namespace
+
+SlidingPiece::SlidingPiece(std::shared_ptr<const CompiledNet> net_, std::vector<std::shared_ptr<const Alg>> configurations,
+                           const SlidingMode& mode_, double ta_, double tb_, const double* za_, const double* zb_,
+                           const Flow& flow, const std::vector<double>& times)
+    : RecordedPiece(std::move(net_), std::move(configurations), ta_, tb_, za_, zb_), mode(mode_), flow_(flow),
+      edges_(sliding_panels(mode, tb - ta, za, times)), nodes_(on_panels(edges_)) {}
+
+SlidingPiece::Nodes SlidingPiece::on_panels(const std::vector<double>& edges) const {
+    double x[8], w[8];
+    gauss_legendre8(x, w);
+    std::vector<double> points;
+    for (double xi : x) points.push_back(0.5 * (xi + 1.0));
+    Nodes nodes;
+    for (size_t s = 0; s + 1 < edges.size(); ++s) {
+        const double h = edges[s + 1] - edges[s];
+        for (int i = 0; i < SLIDING_QUAD_POINTS; ++i) {
+            nodes.offsets.push_back(edges[s] + h * points[static_cast<size_t>(i)]);
+            nodes.weights.push_back(0.5 * h * w[i]);
+        }
+    }
+    nodes.states = sliding_states(mode, edges, points, za, flow_);
+    const int32_t count = static_cast<int32_t>(nodes.offsets.size());
+    nodes.shares = Matrix(count, mode.k, 0.0);
+    nodes.mix = Matrix(count, 1 << mode.k, 0.0);
+    for (int32_t q = 0; q < count; ++q) {
+        mode.lam(nodes.states.row(q), nodes.shares.row(q));
+        sliding_mix_weights(nodes.shares.row(q), mode.k, nodes.mix.row(q));
+    }
+    return nodes;
+}
+
+template <class F>
+double SlidingPiece::integrated(const Nodes& nodes, F&& f) const {
+    double sum = 0.0;
+    for (int32_t q = 0; q < nodes.states.rows; ++q) {
+        double y = 0.0;
+        for (size_t b = 0; b < algs.size(); ++b) y += nodes.mix(q, static_cast<int32_t>(b)) * f(b, nodes.states.row(q));
+        sum += nodes.weights[static_cast<size_t>(q)] * y;
+    }
+    return sum;
+}
+
+std::vector<const double*> SlidingPiece::rows(const Expression& y) const {
+    std::vector<const double*> out;
+    for (const auto& a : algs) out.push_back(y.row(*a).data());
+    return out;
+}
+
+void SlidingPiece::integrals(int32_t, std::vector<double>& out) const {
+    out.resize(static_cast<size_t>(net->n_out));
+    for (int32_t i = 0; i < net->n_out; ++i)
+        out[i] = integrated(nodes_, [&](size_t b, const double* z) { return dot_n(net->N, algs[b]->Y.row(i), z); });
+}
+
+void SlidingPiece::products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t,
+                            std::vector<double>& out) const {
+    out.resize(a.size());
+    for (size_t i = 0; i < a.size(); ++i)
+        out[i] = integrated(nodes_, [&](size_t c, const double* z) {
+            const double first = dot_n(net->N, algs[c]->Y.row(a[i]), z);
+            return first * (b ? dot_n(net->N, algs[c]->Y.row((*b)[i]), z) : first);
+        });
+}
+
+double SlidingPiece::linear(const Expression& y) const {
+    const auto r = rows(y);
+    return integrated(nodes_, [&](size_t b, const double* z) { return dot_n(net->N, r[b], z); });
+}
+
+double SlidingPiece::product(const Expression& a, const Expression* b) const {
+    const auto ra = rows(a), rb = rows(b ? *b : a);
+    return integrated(nodes_, [&](size_t c, const double* z) { return dot_n(net->N, ra[c], z) * dot_n(net->N, rb[c], z); });
+}
+
+void SlidingPiece::partial(const Expression& y, const std::vector<double>& offsets, std::vector<double>& out) const {
+    const auto r = rows(y);
+    out.assign(offsets.size(), 0.0);
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        if (offsets[i] <= 0.0) continue;
+        std::vector<double> part;
+        for (double e : edges_)
+            if (e < offsets[i]) part.push_back(e);
+        part.push_back(offsets[i]);
+        out[i] = integrated(on_panels(part), [&](size_t b, const double* z) { return dot_n(net->N, r[b], z); });
+    }
+}
+
+void SlidingPiece::parts(int32_t v_row, int32_t i_row, int32_t, std::vector<Part>& out) const {
+    for (size_t b = 0; b < algs.size(); ++b) {
+        Part p{algs[b].get(), 0.0, 0.0, 0.0, 0.0};
+        for (int32_t q = 0; q < nodes_.states.rows; ++q) {
+            const double w = nodes_.weights[static_cast<size_t>(q)] * nodes_.mix(q, static_cast<int32_t>(b));
+            const double i = dot_n(net->N, p.alg->Y.row(i_row), nodes_.states.row(q));
+            p.time += w;
+            p.i += w * i;
+            p.ii += w * i * i;
+            p.vi += w * i * dot_n(net->N, p.alg->Y.row(v_row), nodes_.states.row(q));
+        }
+        out.push_back(p);
+    }
+}
+
+void SlidingPiece::conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const {
+    for (size_t b = 0; b < algs.size(); ++b) {
+        out.push_back({algs[b].get(), {}});
+        for (int32_t j : diodes)
+            out.back().values.push_back(integrated(nodes_, [&](size_t c, const double* z) {
+                return c == b ? dot_n(net->N, algs[b]->Ydi.row(j), z) : 0.0;
+            }));
+    }
+}
+
+double SlidingPiece::averaged(const std::vector<const double*>& rows, const double* z, const double* weights) const {
+    double y = 0.0;
+    for (size_t b = 0; b < rows.size(); ++b) y += weights[b] * dot_n(net->N, rows[b], z);
+    return y;
+}
+
+std::vector<double> SlidingPiece::at_nodes(const Expression& y) const {
+    const auto r = rows(y);
+    std::vector<double> out;
+    for (int32_t q = 0; q < nodes_.states.rows; ++q) out.push_back(averaged(r, nodes_.states.row(q), nodes_.mix.row(q)));
+    return out;
+}
+
+void SlidingPiece::values(const Expression& y, const double*, const double* states, int32_t count, double* out) const {
+    const auto r = rows(y);
+    std::vector<double> weights(algs.size());
+    for (int32_t i = 0; i < count; ++i) {
+        const double* z = states + static_cast<size_t>(i) * net->N;
+        mode.weights(z, weights.data());
+        out[i] = averaged(r, z, weights.data());
+    }
+}
+
+// the times t and values v of the least and the largest value of f over [0, duration]: the ends, the quadrature nodes (f there:
+// at_nodes) and the stationary points they bracket (golden section to SLIDING_EXTREMUM_RTOL of the piece; python
+// smooth_extrema)
+void SlidingPiece::extremes(const std::function<double(double)>& f, const std::vector<double>& at_nodes, double t[2],
+                            double v[2]) const {
+    const double tau = duration();
+    std::vector<double> ts{0.0}, vs{f(0.0)};
+    ts.insert(ts.end(), nodes_.offsets.begin(), nodes_.offsets.end());
+    vs.insert(vs.end(), at_nodes.begin(), at_nodes.end());
+    ts.push_back(tau);
+    vs.push_back(f(tau));
+    for (int s = 0; s < 2; ++s) {
+        const double sgn = s == 0 ? -1.0 : 1.0;
+        size_t ib = 0;
+        for (size_t i = 1; i < ts.size(); ++i)
+            if (sgn * vs[i] > sgn * vs[ib]) ib = i;
+        double tbest = ts[ib], vbest = vs[ib];
+        for (const auto& [low, high] : peak_brackets(ts, vs, sgn, f)) {
+            const double g = 0.5 * (std::sqrt(5.0) - 1.0);
+            double a = low, b = high;
+            double c = b - g * (b - a), d = a + g * (b - a);
+            double fc = sgn * f(c), fd = sgn * f(d);
+            const double tol = SLIDING_EXTREMUM_RTOL * std::max(tau, 1e-300);
+            while (b - a > tol) {
+                if (fc >= fd) {
+                    b = d; d = c; fd = fc;
+                    c = b - g * (b - a);
+                    fc = sgn * f(c);
+                } else {
+                    a = c; c = d; fc = fd;
+                    d = a + g * (b - a);
+                    fd = sgn * f(d);
+                }
+            }
+            const double tm = 0.5 * (a + b), vm = f(tm);
+            if (sgn * vm > sgn * vbest) {
+                tbest = tm;
+                vbest = vm;
+            }
+        }
+        t[s] = tbest;
+        v[s] = vbest;
+    }
+}
+
+void SlidingPiece::extrema(const Expression& y, PeakSearch&, std::vector<double>& offsets, std::vector<double>& found) const {
+    std::vector<double> z(za.size());
+    offsets.resize(2);
+    found.resize(2);
+    extremes([&](double s) {
+        flow_(s, z.data());
+        double value;
+        values(y, nullptr, z.data(), 1, &value);
+        return value;
+    }, at_nodes(y), offsets.data(), found.data());
+}
+
+void SlidingPiece::lam_range(std::vector<double>& lo, std::vector<double>& hi) const {
+    std::vector<double> z(za.size()), lam(static_cast<size_t>(mode.k)), at_nodes(nodes_.offsets.size());
+    for (int32_t i = 0; i < mode.k; ++i) {
+        for (size_t q = 0; q < at_nodes.size(); ++q) at_nodes[q] = nodes_.shares(static_cast<int32_t>(q), i);
+        double t[2], v[2];
+        extremes([&](double s) {
+            flow_(s, z.data());
+            mode.lam(z.data(), lam.data());
+            return lam[static_cast<size_t>(i)];
+        }, at_nodes, t, v);
+        lo.push_back(v[0]);
+        hi.push_back(v[1]);
+    }
+}
+
+double SlidingPiece::magnitude(const Expression& y) const {
+    const std::vector<double> values = at_nodes(y);
+    double sum = 0.0;
+    for (size_t q = 0; q < values.size(); ++q) sum += nodes_.weights[q] * std::abs(values[q]);
+    return sum;
+}
+
+void SlidingPiece::transform(const Expression& output, double at, FourierIntegrals& query) const {
+    const std::vector<double> y = at_nodes(output), &edges = edges_, &kw = query.kw;
+    // Integrate the Legendre interpolant on each panel using
+    // integral_{-1}^1 P_l(x) exp(-iax) dx = 2 (-i)^l j_l(a).
+    constexpr int n = SLIDING_QUAD_POINTS;
+    const size_t panels = edges.size() - 1;
+    std::vector<std::array<double, n>> coeff(panels);
+    for (auto& c : coeff) c.fill(0.0);
+    double x[n], w[n];
+    gauss_legendre8(x, w);
+    for (int q = 0; q < n; ++q) {
+        double prev = 0., cur = 1.;
+        for (int l = 0; l < n; ++l) {
+            const double weight = (l + 0.5) * w[q] * cur;
+            for (size_t j = 0; j < panels; ++j) coeff[j][static_cast<size_t>(l)] += weight * y[j * n + static_cast<size_t>(q)];
+            const double next = ((2 * l + 1) * x[q] * cur - l * prev) / (l + 1);
+            prev = cur;
+            cur = next;
+        }
+    }
+    for (size_t k = 0; k < kw.size(); ++k) {
+        std::complex<double> moments[n], total;
+        double held = -1.0;                     // the panel width the moments hold for
+        for (size_t j = 0; j < panels; ++j) {
+            const double width = edges[j + 1] - edges[j];
+            if (width != held) {
+                std::complex<double> factor(1., 0.);
+                for (int l = 0; l < n; ++l) {
+                    // the spherical Bessel functions of the library take non-negative arguments: j_l(-a) = (-1)^l j_l(a)
+                    const double arg = kw[k] * width / 2;
+                    moments[l] = factor * (arg < 0.0 && l % 2 ? -1.0 : 1.0) * std::sph_bessel(l, std::abs(arg));
+                    factor *= std::complex<double>(0., -1.);
+                }
+                held = width;
+            }
+            std::complex<double> value(0., 0.);
+            for (int l = 0; l < n; ++l) value += coeff[j][static_cast<size_t>(l)] * moments[l];
+            total += std::polar(width, -kw[k] * 0.5 * (edges[j] + edges[j + 1])) * value;
+        }
+        query.out[k] += std::polar(1.0, -kw[k] * at) * total;
     }
 }
 
@@ -1437,29 +1630,14 @@ void Recorder::on_piece(
     const auto& bl = BlasLapack::instance();
     // a part on a coarser grid continues the piece of the part before it (the same flow, no event between): the piece
     // is the configuration interval, its moments and state queries those of its base propagator from its start
-    const bool extend = continued && !d->precise_M && !pieces.empty() && !pieces.back()->sliding &&
-                        !pieces.back()->precise && pieces.back()->alg == a && pieces.back()->tb == t_a;
-    std::shared_ptr<FactoredPiece> p;
+    auto last = continued && !d->precise_M && !pieces.empty() ? std::dynamic_pointer_cast<OrdinaryPiece>(pieces.back()) : nullptr;
+    const bool extend = last && !dynamic_cast<PrecisePiece*>(last.get()) && last->alg == a && last->tb == t_a;
     if (extend) {
-        p = pieces.back();
-        p->extend(t_b, z_b);
+        last->extend(t_b, z_b);
     } else {
         // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
-        // queries fetch it from the cache again (SimResult::get_piece_dyn)
-        p = std::make_shared<FactoredPiece>(net, a, t_a, t_b, z_a, z_b, base->h);
-        p->dyn_weak = base;
+        // queries fetch it from the cache again (PeakSearch::tables)
         if (d->precise_M) {
-            p->precise = std::make_unique<FactoredPiece::PreciseRecord>();
-            p->precise->top = d->precise_top;
-            p->precise->extended = d->extended;
-            // binary64 stepping on tables from the exact stamps hands no pair ends: the piece reads its later states,
-            // the end included, on the pair trajectory from its binary64 start (python: record.piece)
-            auto& rec = *p->precise;
-            rec.start_pair = precise_start.empty() ? PairState(z_a, net->N) : std::move(precise_start);
-            rec.end_pair = precise_end;
-            rec.pair_M = d->precise_M;
-            rec.map = d->precise_proj;
-            rec.Y = d->precise_Y;
             // the local duration h ksteps + sum h 2^-l correctly rounded (the product's exact error included; python:
             // record piece, math.fsum of the same terms)
             ExactSum steps;
@@ -1467,24 +1645,29 @@ void Recorder::on_piece(
             steps.add(whole.hi);
             steps.add(whole.lo);
             for (int32_t level : path) steps.add(std::ldexp(d->h, -level));
-            p->precise->duration = steps.sum();
+            last = std::make_shared<PrecisePiece>(net, a, t_a, t_b, z_a, z_b, base->h, *d, steps.sum(), std::move(precise_start),
+                                                  precise_end);
+        } else {
+            last = std::make_shared<OrdinaryPiece>(net, a, t_a, t_b, z_a, z_b, base->h);
         }
-        pieces.push_back(p);
+        last->dyn_weak = base;
+        pieces.push_back(last);
     }
 
     // reverse-recovery charge: the piece's integral replaces the one of its earlier parts
-    for (auto& kv : irr_) {
-        const double share = p->precise ? p->precise_output(net->swl_irow[net->nsw + kv.first])
-                                        : p->lin_one(a->Ydi.row(kv.first));
-        kv.second.charge += share - (extend ? kv.second.piece : 0.0);
-        kv.second.piece = share;
+    for (auto& [diode, recovery] : irr_) {
+        std::vector<RecordedPiece::Diodes> charge;
+        last->conduction({diode}, charge);
+        const double share = charge[0].values[0];
+        recovery.charge += share - (extend ? recovery.piece : 0.0);
+        recovery.piece = share;
     }
 
     const double h = d->h;
     const int32_t L = d->L;
     // Even a positive interval shorter than an ulp of the clock owns its opening sample.
     auto first = ts.begin() + static_cast<ptrdiff_t>(ip);
-    const bool same_tick = t_a == t_b && p->precise && p->precise->duration > 0;
+    const bool same_tick = t_a == t_b && d->precise_M && last->duration() > 0;
     auto it_end = same_tick ? std::upper_bound(first, ts.end(), t_b) : std::lower_bound(first, ts.end(), t_b);
     const size_t i1 = static_cast<size_t>(it_end - ts.begin());
     if (i1 <= ip) return;
@@ -1492,8 +1675,6 @@ void Recorder::on_piece(
     timers::Scoped tm_samples_(timers::REC_SAMPLES);
     const int32_t nsamp = static_cast<int32_t>(i1 - ip);
     SampleBlock blk;
-    blk.aid = a->id;
-    blk.alg = a;
     blk.piece_idx = static_cast<int32_t>(pieces.size()) - 1;
     blk.t.assign(ts.begin() + static_cast<ptrdiff_t>(ip), ts.begin() + static_cast<ptrdiff_t>(i1));
     blk.Z.resize(nsamp, N);
@@ -1696,14 +1877,7 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     for (auto& e : at_entry) events.push_back(std::move(e));
     ip = 0;
     while (ip < ts.size() && ts[ip] < t_a) ++ip;
-    auto p = std::make_shared<FactoredPiece>();
-    p->net = net;
-    p->alg = configs[0];
-    p->ta = t_a;
-    p->tb = t_b;
-    p->za.assign(z_a, z_a + N);
-    p->zb.assign(z_b, z_b + N);
-    p->init_sliding(mode, configs, flow, times);
+    const auto p = std::make_shared<SlidingPiece>(net, configs, mode, t_a, t_b, z_a, z_b, flow, times);
     pieces.push_back(p);
     const int32_t pidx = static_cast<int32_t>(pieces.size()) - 1;
     RecordedEvent ev;
@@ -1712,8 +1886,8 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     ev.piece_idx = pidx;
     ev.t_end = t_b;
     ev.surfaces = surfaces;
-    p->sliding_lam_range(ev.lam_min, ev.lam_max);
-    ev.numeric = p->numeric;
+    p->lam_range(ev.lam_min, ev.lam_max);
+    ev.numeric = !mode.affine;
     events.push_back(std::move(ev));
     for (auto& e : after) events.push_back(std::move(e));
     // samples inside the segment
@@ -1721,8 +1895,6 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     while (i1 < ts.size() && ts[i1] < t_b) ++i1;
     if (i1 > ip) {
         SampleBlock blk;
-        blk.aid = configs[0]->id;
-        blk.alg = configs[0];
         blk.piece_idx = pidx;
         blk.t.assign(ts.begin() + static_cast<std::ptrdiff_t>(ip), ts.begin() + static_cast<std::ptrdiff_t>(i1));
         blk.Z = Matrix(static_cast<int32_t>(blk.t.size()), N, 0.0);

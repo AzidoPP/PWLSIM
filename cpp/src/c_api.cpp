@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 10;   // the interface of c_api.h; a binding checks it before any other call
+    return 11;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -1546,6 +1546,14 @@ int32_t wrap_res(const PwlResultHandle* h, Fn&& fn) {
     }
 }
 
+template <class Piece>
+const Piece& piece_of(const pwlsim::SimResult& r, int32_t index) {
+    const auto* piece = index >= 0 && static_cast<size_t>(index) < r.pieces.size()
+                            ? dynamic_cast<const Piece*>(r.pieces[static_cast<size_t>(index)].get()) : nullptr;
+    if (!piece) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "no piece of this kind at the index");
+    return *piece;
+}
+
 } // namespace
 
 extern "C" {
@@ -1936,34 +1944,37 @@ int32_t pwl_result_split(
     });
 }
 
-int32_t pwl_result_precise_durations(const PwlResultHandle* res, double* out) {
+int32_t pwl_result_precise_ends(const PwlResultHandle* res, int32_t piece, double* out_start, double* out_end,
+                                int32_t* out_has_end) {
     return wrap_res(res, [&]() -> int32_t {
-        const auto& pieces = res->res->pieces;
-        for (size_t i = 0; i < pieces.size(); ++i) out[i] = pieces[i]->precise ? pieces[i]->duration() : -1.0;
+        const auto& p = piece_of<pwlsim::PrecisePiece>(*res->res, piece);
+        auto put = [](const pwlsim::PairState& z, double* to) {
+            std::copy(z.lo.begin(), z.lo.end(), std::copy(z.hi.begin(), z.hi.end(), to));
+        };
+        put(p.start, out_start);
+        put(p.end, out_end);
+        *out_has_end = p.end.empty() ? 0 : 1;
         return PWL_STATUS_OK;
     });
 }
 
-int32_t pwl_result_precise_start(const PwlResultHandle* res, int32_t piece, double* out) {
+int32_t pwl_result_sliding_mode(const PwlResultHandle* res, int32_t piece, int32_t* out_k, int32_t* out_keys, double* out_C,
+                                double* out_scale, double* out_period) {
     return wrap_res(res, [&]() -> int32_t {
-        const auto& pieces = res->res->pieces;
-        if (piece < 0 || static_cast<size_t>(piece) >= pieces.size() || !out)
-            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "invalid precise start destination or piece index");
-        const auto& p = *pieces[piece];
-        const size_t N = p.za.size();
-        // the pair start state: N high words, then N low words
-        for (size_t j = 0; j < N; ++j) {
-            const bool pair = p.precise && !p.precise->start_pair.empty();
-            out[j] = pair ? p.precise->start_pair.hi[j] : p.za[j];
-            out[N + j] = pair ? p.precise->start_pair.lo[j] : 0.0;
-        }
+        const auto& p = piece_of<pwlsim::SlidingPiece>(*res->res, piece);
+        if (out_k) *out_k = p.mode.k;
+        if (out_keys)
+            for (const auto& a : p.algs) out_keys = std::copy(a->key.vals.begin(), a->key.vals.end(), out_keys);
+        if (out_C) std::copy(p.mode.C.data.begin(), p.mode.C.data.end(), out_C);
+        if (out_scale) std::copy(p.mode.scale.begin(), p.mode.scale.end(), out_scale);
+        if (out_period) *out_period = p.mode.period;
         return PWL_STATUS_OK;
     });
 }
 
 int32_t pwl_result_pieces_meta(
     const PwlResultHandle* res,
-    int32_t* out_aid, double* out_ta, double* out_tb,
+    int32_t* out_kind, double* out_ta, double* out_tb, double* out_duration,
     double* out_za, double* out_zb) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
     return wrap_res(res, [&]() -> int32_t {
@@ -1971,27 +1982,15 @@ int32_t pwl_result_pieces_meta(
         const int32_t N = r.net->N;
         for (size_t i = 0; i < r.pieces.size(); ++i) {
             const auto& p = *r.pieces[i];
-            if (out_aid) out_aid[i] = p.aid();
+            if (out_kind) {
+                const auto* precise = dynamic_cast<const pwlsim::PrecisePiece*>(&p);
+                out_kind[i] = p.sliding() ? 3 : precise ? (precise->extended ? 2 : 1) : 0;
+            }
+            if (out_duration) out_duration[i] = p.duration();
             if (out_ta) out_ta[i] = p.ta;
             if (out_tb) out_tb[i] = p.tb;
             if (out_za) std::memcpy(out_za + i * static_cast<size_t>(N), p.za.data(), static_cast<size_t>(N) * sizeof(double));
             if (out_zb) std::memcpy(out_zb + i * static_cast<size_t>(N), p.zb.data(), static_cast<size_t>(N) * sizeof(double));
-        }
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_piece_states(
-    const PwlResultHandle* res, int32_t piece, int32_t count, const double* taus, double* out_Z) {
-    return wrap_res(res, [&]() -> int32_t {
-        const auto& r = *res->res;
-        if (piece < 0 || piece >= static_cast<int32_t>(r.pieces.size()))
-            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "piece index out of range");
-        const size_t N = static_cast<size_t>(r.net->N);
-        std::vector<double> z;
-        for (int32_t i = 0; i < count; ++i) {
-            r.piece_state(static_cast<size_t>(piece), taus[i], z);
-            std::memcpy(out_Z + static_cast<size_t>(i) * N, z.data(), N * sizeof(double));
         }
         return PWL_STATUS_OK;
     });
@@ -2006,7 +2005,7 @@ int32_t pwl_result_piece_keys(
         const size_t klen = static_cast<size_t>(r.net->key_len());
         if (out_keys && klen > 0) {
             for (size_t i = 0; i < r.pieces.size(); ++i) {
-                const auto& kv = r.pieces[i]->alg->key.vals;
+                const auto& kv = r.pieces[i]->algs[0]->key.vals;
                 std::memcpy(out_keys + i * klen, kv.data(), klen * sizeof(int32_t));
             }
         }
@@ -2016,13 +2015,12 @@ int32_t pwl_result_piece_keys(
 
 int32_t pwl_result_sample_meta(
     const PwlResultHandle* res,
-    int32_t* out_aid, int32_t* out_piece_idx, int32_t* out_counts) {
+    int32_t* out_piece_idx, int32_t* out_counts) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
     return wrap_res(res, [&]() -> int32_t {
         const auto& r = *res->res;
         for (size_t i = 0; i < r.samples.size(); ++i) {
             const auto& blk = r.samples[i];
-            if (out_aid) out_aid[i] = blk.aid;
             if (out_piece_idx) out_piece_idx[i] = blk.piece_idx;
             if (out_counts) out_counts[i] = static_cast<int32_t>(blk.t.size());
         }

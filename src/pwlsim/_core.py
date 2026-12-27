@@ -10,7 +10,7 @@ import threading
 import numpy as np
 
 
-_ABI = 10                                # the core interface this binding is written for (pwl_abi_version)
+_ABI = 11                                # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -549,17 +549,15 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_split.argtypes = [c_voidp, ctypes.c_char_p, c_dptr, c_dptr]
     lib.pwl_result_split.restype = ctypes.c_int32
 
-    lib.pwl_result_precise_start.argtypes = [c_voidp, ctypes.c_int32, c_dptr]
-    lib.pwl_result_precise_start.restype = ctypes.c_int32
-    lib.pwl_result_precise_durations.argtypes = [c_voidp, c_dptr]
-    lib.pwl_result_precise_durations.restype = ctypes.c_int32
-    lib.pwl_result_pieces_meta.argtypes = [c_voidp, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr]
+    lib.pwl_result_precise_ends.argtypes = [c_voidp, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
+    lib.pwl_result_precise_ends.restype = ctypes.c_int32
+    lib.pwl_result_sliding_mode.argtypes = [c_voidp, ctypes.c_int32, c_i32p, c_i32p, c_dptr, c_dptr, c_dptr]
+    lib.pwl_result_sliding_mode.restype = ctypes.c_int32
+    lib.pwl_result_pieces_meta.argtypes = [c_voidp, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr]
     lib.pwl_result_pieces_meta.restype = ctypes.c_int32
-    lib.pwl_result_piece_states.argtypes = [c_voidp, ctypes.c_int32, ctypes.c_int32, c_dptr, c_dptr]
-    lib.pwl_result_piece_states.restype = ctypes.c_int32
     lib.pwl_result_piece_keys.argtypes = [c_voidp, c_i32p]
     lib.pwl_result_piece_keys.restype = ctypes.c_int32
-    lib.pwl_result_sample_meta.argtypes = [c_voidp, c_i32p, c_i32p, c_i32p]
+    lib.pwl_result_sample_meta.argtypes = [c_voidp, c_i32p, c_i32p]
     lib.pwl_result_sample_meta.restype = ctypes.c_int32
     lib.pwl_result_sample_grid.argtypes = [c_voidp, c_dptr, c_dptr]
     lib.pwl_result_sample_grid.restype = ctypes.c_int32

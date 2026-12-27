@@ -68,15 +68,6 @@ def bare_engine(sim):
         lib.pwl_engine_destroy(handle)
 
 
-def result_state(result, t):
-    """(state, index of its piece) of a C++ result at a time inside its record, composed by the core (pwl_result_piece_states)"""
-    index = next(i for i, p in enumerate(result.pieces) if t <= p.tb)
-    offset, z = np.array([t - result.pieces[index].ta]), np.empty(result.net.N)
-    rc = result._lib.pwl_result_piece_states(result._handle, index, 1, offset.ctypes.data_as(_D), z.ctypes.data_as(_D))
-    assert rc == 0, rc
-    return z, index
-
-
 def lookup_configuration(handle, key, net):
     """(status, message, configuration) of a configuration key on an engine of the network `net`: the matrices,
     constraint rows and projector, base step, level count and the first level table (top rows)"""

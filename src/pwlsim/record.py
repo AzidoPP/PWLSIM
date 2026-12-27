@@ -860,11 +860,17 @@ class SlidingPiece(RecordedPiece):
     the piece)"""
     sliding = True
 
-    def __init__(self, configurations, mode, ta, tb, za, zb, flow):
-        self.configurations, self.mode, self.flow = tuple(configurations), mode, flow
+    def __init__(self, configurations, mode, ta, tb, za, zb, flow=None):
+        self.configurations, self.mode = tuple(configurations), mode
+        if flow is not None:
+            self.flow = flow
         self.ta, self.tb = float(ta), float(tb)
         self.za, self.zb = np.asarray(za, float), np.asarray(zb, float)
         self.aid = ('sliding',) + tuple(c.aid for c in self.configurations)
+
+    @cached_property
+    def flow(self):
+        return self.mode.flow(self.za, self.duration)
 
     # ---------------------------------------------------------------- quadrature
     @cached_property

@@ -17,8 +17,7 @@ enum Id : int {
     // inner sections
     PEAK_MESH, PEAK_ROOTS, PEAK_VALUES, OUTVAL_REFINE, RECORD_FINISH,
     RUN_CORE, RUN_CORE_RECORDED, ALG_BUILD, DYN_LOOKUP, SS_RECORD_RUN, SS_RESULT_BUILD, RES_TOTALS, RES_AUDIT,
-    QROW_ROTATED, QROW_R2, QROW_R3, QROW_R4, QROW_R6, QROW_RBIG,
-    P_LIN, P_QUAD, P_QUADX, P_BASIS, P_QMEAN, P_OBASIS, P_QFLOW, P_MEAN,
+    QROW_ROTATED, P_LIN, P_QUAD, P_BASIS, P_QMEAN, P_OBASIS, P_QFLOW, P_MEAN,
     // propagate_interval: start-of-interval scan
     PI_SCAN, DYN_EIG, DYN_LEVELS, DYN_POWERS, DYN_BUILD, DYN_STRUCTURE, DYN_EXTENDED, DYN_PHYSICAL,
     PI_STEPS, PI_REM, PI_BISECT, EV_RESOLVE, EV_SETTLE, EV_BOOK, EV_PROJECT, PI_START, CFG_LOOKUP, ALG_LU, ALG_SOLVE, ALG_REDUCE, ALG_SSR, ALG_GUARD, SC_JET, SC_JET_FAIL, BI_JET, BI_JET_FAIL, SC_T_JET, SC_T_FINE, SC_T_COARSE, SC_T_HUMP, SC_KSUM,
@@ -39,9 +38,7 @@ inline const char* name(int id) {
         "peak.mesh_states", "peak.roots", "peak.values", "output_values.refine", "record.finish",
         "run_core", "run_core.recorded", "config.build_alg", "config.dynamics", "steady.record_run",
         "steady.result_build", "result.totals", "result.audit",
-        "quad.rotated_moments", "quad.refine_ratio<1e2", "quad.refine_ratio<1e3", "quad.refine_ratio<1e4",
-        "quad.refine_ratio<1e6", "quad.refine_ratio>=1e6",
-        "piece.lin_many", "piece.quad_many", "piece.quad_many_indexed", "piece.basis_moments",
+        "quad.rotated_moments", "piece.linear", "piece.products", "piece.basis_moments",
         "piece.refined_mean(quad)", "piece.output_basis", "piece.qflow(quad)", "piece.first_moments",
         "interval.scan", "dyn.eig", "dyn.levels", "dyn.powers", "dyn.build", "dyn.structure", "dyn.extended",
         "dyn.physical",

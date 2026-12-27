@@ -73,18 +73,6 @@ struct SplitResult {
     SplitStateStats off;
 };
 
-// Output extras (Python options.py): exact_peaks, refine_moments, refine_samples; bit flags of the C API
-enum : int32_t { EXTRA_EXACT_PEAKS = 1, EXTRA_REFINE_MOMENTS = 2, EXTRA_REFINE_SAMPLES = 4, EXTRAS_FULL = 7 };
-
-struct ExtrasScope {
-    bool m0, s0;
-    ExtrasScope(bool moments, bool samples) : m0(g_refine_moments), s0(g_refine_samples) {
-        g_refine_moments = moments;
-        g_refine_samples = samples;
-    }
-    ~ExtrasScope() { g_refine_moments = m0; g_refine_samples = s0; }
-};
-
 class SimResult {
 public:
     SimResult() = default;
@@ -120,8 +108,6 @@ public:
 
     void wave(const double* coef, double c0, bool include_events,
               std::vector<double>& t_out, std::vector<double>& y_out) const;
-    void uniform_samples(const double* coef, double c0,
-                         std::vector<double>& t_out, std::vector<double>& y_out) const;
     void integral_wave(const double* coef, double c0,
                        std::vector<double>& t_out, std::vector<double>& y_out) const;
     // the output at the start (right limit) or the end (left limit) of the record
@@ -129,7 +115,6 @@ public:
 
     // mode -1: the result's exact_peaks switch, 0: sampled (largest sampled value), 1: exact (extrema mesh)
     PeakResult peak(const double* coef, double c0, int32_t mode = -1, int32_t ncand = 3) const;
-    PeakResult peak_sampled(const double* coef, double c0, int32_t ncand) const;
     // work of the peak queries so far (python Result.peak_work): root solves (a bisection of the sampled method counts
     // as one), states composed inside a piece
     int64_t peak_roots() const noexcept { return peak_roots_.load(std::memory_order_relaxed); }
@@ -137,8 +122,6 @@ public:
 
     // output extras of this record (from the engine at recording time)
     int32_t extras = EXTRAS_FULL;
-    bool refine_moments() const noexcept { return (extras & EXTRA_REFINE_MOMENTS) != 0; }
-    bool refine_samples() const noexcept { return (extras & EXTRA_REFINE_SAMPLES) != 0; }
 
     // method: 0=auto, 1=resolvent, 2=eform
     std::vector<std::complex<double>> fourier(
@@ -152,7 +135,7 @@ public:
     std::shared_ptr<const CompiledNet> net;
     std::shared_ptr<ConfigurationCache> cache;
     std::vector<TriggerDef> triggers;
-    std::vector<std::shared_ptr<FactoredPiece>> pieces;
+    std::vector<std::shared_ptr<RecordedPiece>> pieces;
     std::vector<SampleBlock> samples;
     std::vector<RecordedEvent> events;
 
@@ -170,8 +153,9 @@ public:
     bool has_viq_audit = false;
     bool near_ideal = true;
 
-    // the state of piece i at offset tau (a sliding segment: its flow)
-    void piece_state(size_t i, double tau, std::vector<double>& z) const { state_at_piece(*pieces[i], tau, z, nullptr); }
+    // the extrema mesh of a piece and its states, shared by the queries; kept per piece while the grids of the result stay
+    // within the propagation cache budget (cache_mb)
+    std::shared_ptr<const PeakSearch::Grid> mesh_grid(const OrdinaryPiece& piece, PeakSearch& search) const;
 
 private:
     mutable std::atomic<int64_t> peak_roots_{0};
@@ -203,27 +187,12 @@ private:
     std::shared_ptr<const Matrix> mesh_step(const Alg& alg, double step) const;
     // fills mesh_step's cache with the dyadic chain top 2^-l, l = 0 .. levels (one exponential)
     void mesh_chain(const Alg& alg, double top, int32_t levels) const;
-    // peak(): the extrema mesh of a piece and its states (rows), shared by the queries; kept per piece while the
-    // grids of the result stay within the propagation cache budget (cache_mb)
-    struct MeshGrid {
-        std::vector<double> mesh;   // offsets from the piece start
-        std::vector<double> grid;   // mesh.size() x N
-    };
     mutable std::mutex grid_mtx_;
-    mutable std::unordered_map<const FactoredPiece*, std::shared_ptr<const MeshGrid>> grid_cache_;
+    mutable std::unordered_map<const OrdinaryPiece*, std::shared_ptr<const PeakSearch::Grid>> grid_cache_;
     mutable size_t grid_bytes_ = 0;
-    std::shared_ptr<const MeshGrid> mesh_grid(const FactoredPiece& piece, int64_t& states) const;
-    void eval_expr_row(const Alg& alg, const double* coef, double c0, std::vector<double>& r_out) const;
-    // the expression row of a piece: N long, or 2N (configuration A's row, then B's) for a sliding piece
-    void eval_piece_row(const FactoredPiece& p, const double* coef, double c0, std::vector<double>& r_out) const;
-    // the output matrix of a piece: its configuration's Y, or [Y_A | Y_B] (n_out x 2N) for a sliding piece
-    const Matrix& piece_Y(const FactoredPiece& p) const;
-    mutable std::map<const FactoredPiece*, Matrix> pair_Y_;
-    mutable std::mutex pair_mtx_;
+    void peak_sampled(const Expression& y, int32_t ncand, PeakSearch& search,
+                      const std::function<void(double, double)>& record) const;
     int32_t single_pure_output(const double* coef, double c0) const noexcept;
-    std::shared_ptr<const Dyn> get_piece_dyn(const FactoredPiece& piece) const;
-    void state_at_piece(const FactoredPiece& piece, double tau, std::vector<double>& z_out,
-                        void* trie_memo = nullptr) const;
 };
 
 } // namespace pwlsim
