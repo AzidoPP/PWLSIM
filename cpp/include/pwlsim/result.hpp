@@ -116,7 +116,7 @@ public:
     const std::vector<std::pair<std::string, double>>& losses_list() const;
     BalanceResult balance() const;
 
-    double stored_energy(const double* z_or_null, bool at_end = true) const;
+    double stored_energy(const double* x) const;
 
     void wave(const double* coef, double c0, bool include_events,
               std::vector<double>& t_out, std::vector<double>& y_out) const;
@@ -124,7 +124,8 @@ public:
                          std::vector<double>& t_out, std::vector<double>& y_out) const;
     void integral_wave(const double* coef, double c0,
                        std::vector<double>& t_out, std::vector<double>& y_out) const;
-    double value(const double* coef, double c0, double t) const;
+    // the output at the start (right limit) or the end (left limit) of the record
+    double value(const double* coef, double c0, bool at_end) const;
 
     // mode -1: the result's exact_peaks switch, 0: sampled (largest sampled value), 1: exact (extrema mesh)
     PeakResult peak(const double* coef, double c0, int32_t mode = -1, int32_t ncand = 3) const;

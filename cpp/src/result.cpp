@@ -391,7 +391,7 @@ BalanceResult SimResult::balance() const {
             P_store_el += p;
         }
     }
-    double dE = (sp > 0.0) ? ((stored_energy(nullptr, true) - stored_energy(nullptr, false)) / sp) : 0.0;
+    double dE = (sp > 0.0) ? ((stored_energy(z1.data()) - stored_energy(z0.data())) / sp) : 0.0;
     double res = P_in - P_sink - P_diss - dE;
     double ref = std::max({P_in, P_sink + P_diss, std::abs(dE), 1e-300});
     BalanceResult out;
@@ -407,8 +407,7 @@ BalanceResult SimResult::balance() const {
     return out;
 }
 
-double SimResult::stored_energy(const double* z_or_null, bool at_end) const {
-    const double* x = z_or_null ? z_or_null : (at_end ? z1.data() : z0.data());
+double SimResult::stored_energy(const double* x) const {
     const int32_t n = net->n;
     double E = 0.0;
     for (int32_t i = 0; i < n; ++i) {
@@ -609,7 +608,7 @@ void SimResult::state_at_piece(const FactoredPiece& piece, double tau,
         z_out = piece.za;
         return;
     }
-    if (tau >= piece.tb - piece.ta) {
+    if (tau >= piece.duration()) {
         z_out = piece.zb;
         return;
     }
@@ -691,37 +690,18 @@ void SimResult::state_at_piece(const FactoredPiece& piece, double tau,
     z_out = cur->z;
 }
 
-double SimResult::value(const double* coef, double c0, double t) const {
+double SimResult::value(const double* coef, double c0, bool at_end) const {
     ExtrasScope extras_scope_(refine_moments(), refine_samples());
     if (pieces.empty()) throw PwlException(PWL_ERR_INPUT, "result has no pieces");
-    if (t < t0 || t > t1) {
-        throw PwlException(PWL_ERR_INPUT, "time out of recorded span");
-    }
-    // Several physical intervals may share a rounded time at the end of the span.
+    const auto& piece = at_end ? *pieces.back() : *pieces.front();
     // a single value of a precise piece is read on its pair trajectory (the binary64 state carries the stepping's
     // rounding); waveforms and peaks read it there only where the output cancels
-    if (t == t1 && t != t0 && pieces.back()->precise && g_refine_samples)
-        return pieces.back()->precise_boundary(coef, c0, true);
-    size_t idx = pieces.size() - 1;
-    for (size_t i = 0; i < pieces.size(); ++i) {
-        if (t <= pieces[i]->tb || i + 1 == pieces.size()) {
-            idx = i;
-            break;
-        }
-    }
-    const auto& piece = *pieces[idx];
-    double dt = t - piece.ta;
-    if (piece.precise && g_refine_samples) {
-        if (t == piece.ta || t == piece.tb) return piece.precise_boundary(coef, c0, t != piece.ta);
-        double value;
-        piece.precise_samples(coef, c0, &dt, 1, &value);
-        return value;
-    }
-    std::vector<double> z_at, r;
-    state_at_piece(piece, dt, z_at, nullptr);
+    if (piece.precise && g_refine_samples) return piece.precise_boundary(coef, c0, at_end);
+    std::vector<double> r;
     eval_piece_row(piece, coef, c0, r);
+    const double dt = at_end ? piece.duration() : 0.0;
     double val = 0.0;
-    piece.output_values(r.data(), &dt, z_at.data(), 1, &val);
+    piece.output_values(r.data(), &dt, (at_end ? piece.zb : piece.za).data(), 1, &val);
     return val;
 }
 
@@ -1050,8 +1030,8 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
             eval_piece_row(*piece, coef, c0, r2);
             double ex[4];
             piece->sliding_extrema(r2.data(), ex);
-            if (ex[3] > out.max) { out.max = ex[3]; out.t_max = piece->ta + ex[2]; }
-            if (ex[1] < out.min) { out.min = ex[1]; out.t_min = piece->ta + ex[0]; }
+            if (ex[3] > out.max) { out.max = ex[3]; out.t_max = piece->ta + ex[2]; out.has_t_max = true; }
+            if (ex[1] < out.min) { out.min = ex[1]; out.t_min = piece->ta + ex[0]; out.has_t_min = true; }
             continue;
         }
         const auto& a = *piece->alg;
@@ -1237,6 +1217,7 @@ std::vector<std::complex<double>> SimResult::fourier(
 
     const size_t np = pieces.size();
     std::vector<std::vector<double>> rows(np);
+    std::vector<std::vector<double>> averaged(np);     // of a sliding piece: the averaged output at its quadrature nodes
     std::vector<double> Sp(np, 0.0);
     double S = 0.0;
     for (size_t pi = 0; pi < np; ++pi) {
@@ -1244,11 +1225,19 @@ std::vector<std::complex<double>> SimResult::fourier(
         eval_piece_row(p, coef, c0, rows[pi]);
         double tau = p.duration();
         if (tau > 0.0) {
-            double dot_abs = 0.0;
-            for (int32_t c = 0; c < N; ++c) {
-                dot_abs += std::abs(rows[pi][c]) * (std::abs(p.za[c]) + std::abs(p.zb[c]));
+            if (p.sliding) {
+                averaged[pi].resize(p.tq.size());
+                for (size_t q = 0; q < p.tq.size(); ++q) {
+                    averaged[pi][q] = p.sliding_value(rows[pi].data(), p.Zq.row(static_cast<int32_t>(q)));
+                    Sp[pi] += p.wq[q] * std::abs(averaged[pi][q]);
+                }
+            } else {
+                double dot_abs = 0.0;
+                for (int32_t c = 0; c < N; ++c) {
+                    dot_abs += std::abs(rows[pi][c]) * (std::abs(p.za[c]) + std::abs(p.zb[c]));
+                }
+                Sp[pi] = tau * 0.5 * dot_abs;
             }
-            Sp[pi] = tau * 0.5 * dot_abs;
             S += Sp[pi];
         }
     }
@@ -1287,19 +1276,7 @@ std::vector<std::complex<double>> SimResult::fourier(
         if (p.sliding) {
             // quadrature of the averaged output over the segment (python: _SlidingPiece.fourier_terms)
             n_eval += nk;
-            const auto& r2 = rows[pi];
-            std::vector<double> yq(p.Zq.rows, 0.0);
-            const int32_t nm = static_cast<int32_t>(p.algs.size());
-            for (int32_t k = 0; k < p.Zq.rows; ++k) {
-                double y = 0.0;
-                for (int32_t b = 0; b < nm; ++b) {
-                    double yb = 0.0;
-                    for (int32_t c = 0; c < N; ++c) yb += r2[static_cast<size_t>(b) * N + c] * p.Zq(k, c);
-                    y += p.Wq(k, b) * yb;
-                }
-                yq[k] = y;
-            }
-            const auto terms = p.sliding_fourier(yq, kw);
+            const auto terms = p.sliding_fourier(averaged[pi], kw);
             for (int32_t ki = 0; ki < nk; ++ki)
                 out[ki + 1] += std::polar(1., -kw[ki] * (p.ta - t0)) * terms[ki];
             continue;

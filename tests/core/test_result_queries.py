@@ -1,6 +1,7 @@
 """Queries of a recorded result, the two backends against each other: states, averages, rms values, peaks, waveforms,
 integrals, end values, Fourier coefficients (both methods), products, energies, losses, balance, split, audit and the
-data of the events.  Errors are relative to max(1, |python|) at the bar of each quantity.
+data of the events.  Errors are relative to max(1, |python|) at the bar of each quantity.  Records whose answers have a
+closed form are checked against it on both: one sliding segment, a pulse shorter than an ulp of the clock.
 
     python -B -m tests.core.test_result_queries"""
 import numpy as np
@@ -148,12 +149,80 @@ def test_losses_beside_a_logic_source():
     print('[PASS] losses beside a LogicSource')
 
 
+def test_one_sliding_segment():
+    """a record that is one sliding segment: a buck whose inductor current stands at its peak-current threshold, so that the
+    output capacitor is charged by the constant threshold current I, v = I R + (v0 - I R) e^(-t / RC), and the switch
+    conducts the share v / Vin of the time.  Values and times of the extrema, both ends, averages and the Fourier scale
+    (the mean magnitude of the output) of the output, of the switch current and of an output that changes its sign"""
+    Vin, L, C, R, I, T = 12.0, 22e-6, 100e-6, 4.0, 2.8, 1e-5
+
+    def run(backend):
+        c = P.Circuit()
+        c.V('Vin', 'in', '0', Vin)
+        c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
+        c.D('D1', '0', 'sw', 0.0, 0.0, float('inf'))
+        c.L('L1', 'sw', 'o', L, i0=I)
+        c.C('C1', 'o', '0', C, v0=6.0)
+        c.R('R1', 'o', '0', R)
+        c.Clock('ck', T, duty=0.5)
+        c.Comparator('pk', 'L1.i', I)
+        c.Latch('q', 'ck', 'pk', dominant='reset')
+        sim = P.Simulator(c, T, {}, backend=backend)
+        first = sim.transient(0.1 * T, nsamp=2)
+        return sim.transient(0.4 * T, start=first.end_state, nsamp=4)
+    for backend, r in compare_backends(run, 'one sliding segment').items():
+        assert [e['kind'] for e in r.events] == ['sliding'] and len(r.pieces) == 1, (backend, r.events)
+        final, start = I * R, r.x0[list(r.sim.state_names).index('C1.v')]
+        nodes, weights = np.polynomial.legendre.leggauss(20)
+        t, w = 0.5 * r.span * (nodes + 1.0), 0.5 * weights
+
+        def v(s):
+            return final + (start - final) * np.exp(-s / (R * C))
+        middle = v(0.5 * r.span)                    # the output v - middle is zero there: two panels for its magnitude
+        half = np.concatenate([0.5 * t, 0.5 * (t + r.span)])
+        for expr, y in (('v(o)', v), ('S1.i', lambda s: I * v(s) / Vin), ('v(o) - %r' % middle, lambda s: v(s) - middle)):
+            at = '%s one sliding segment, %s: ' % (backend, expr)
+            peak = r.peak(expr)
+            near([peak['min'], peak['max']], [y(0.0), y(r.span)], 1e-12, at + 'extrema')
+            assert (peak['t_min'], peak['t_max']) == (r.t0, r.t1), (at, peak)
+            near([r.value(expr, 'start'), r.value(expr, 'end')], [y(0.0), y(r.span)], 1e-12, at + 'ends')
+            c, info = r.fourier(expr, 3, info=True)
+            near(info['scale'], np.tile(0.5 * w, 2) @ np.abs(y(half)), 1e-12, at + 'scale')
+            near(c, [w @ (y(t) * np.exp(-2j * np.pi * k * t / r.span)) for k in range(4)], 1e-12, at + 'coefficients')
+    print('[PASS] one sliding segment: extrema with their times, ends, Fourier coefficients and scale')
+
+
+def test_pulse_within_an_ulp():
+    """a capacitor charged through r C = 1e-20 s at t = 0.5 ms (one ulp there: 1.1e-19 s) until a comparator opens the switch:
+    the current is a pulse of the charge Q at one tick of the clock, its Fourier coefficients Q e^(-j k w t) / T"""
+    T, C = 1e-3, 1e-6
+
+    def run(backend):
+        c = P.Circuit()
+        c.V('V1', 'a', '0', 1.0)
+        c.SW('S', 'a', 'b', 1e-14, float('inf'), 'q')
+        c.C('C1', 'b', '0', C)
+        c.Clock('ck', T, offset=0.5 * T, duty=0.3)
+        c.Comparator('pk', 'C1.v', 0.5)
+        c.Latch('q', 'ck', 'pk', dominant='reset')
+        return P.Simulator(c, T, {}, backend=backend).transient(T, nsamp=4)
+    for backend, r in compare_backends(run, 'pulse within an ulp').items():
+        assert any(p.ta == p.tb for p in r.pieces), (backend, [(p.ta, p.tb) for p in r.pieces])
+        charge = C * r.x1[0]
+        near(r.fourier('S.i', 4) * T, charge * np.array([1, -1, 1, -1, 1]), 1e-9, backend + ' coefficients', floor=0.0)
+        peak = r.peak('S.i')
+        near(peak['max'], 1.0 / 1e-14, 1e-9, backend + ' largest current')
+    print('[PASS] pulse shorter than an ulp of the clock: its Fourier coefficients')
+
+
 def main():
     check('multiplier', multiplier, 10, ['Rload.v', 'Da1.i', 'Vin.i'], ('Da1.v', 'Da1.i'), 'Da1', steps=65)
     check('full-bridge LCC', full_bridge, 8, ['Lr.i', 'Cs.v', 'Vo.i'], ('Q1.v', 'Q1.i'), 'Q1', steps=81)
     check('coupled charge', coupled, 3, ['L1.i', 'Cnl.v', 'D1.i'], ('D1.v', 'D1.i'), 'D1')
     test_cancellation()
     test_losses_beside_a_logic_source()
+    test_one_sliding_segment()
+    test_pulse_within_an_ulp()
     print('ALL RESULT-QUERY TESTS PASSED.')
 
 

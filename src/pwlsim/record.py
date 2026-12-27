@@ -650,6 +650,9 @@ class _SlidingPiece(object):
         self.lq = mode.shares(self.Zq)
         self.Wq = mix_weights(self.lq)
 
+    def _duration(self):
+        return self.tb - self.ta
+
     def _rows(self, r):
         if isinstance(r, _MixRow):
             return r.R

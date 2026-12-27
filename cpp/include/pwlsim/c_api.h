@@ -417,7 +417,7 @@ PWL_API int32_t pwl_result_integral_prod(
     const double* coef_b, double c0_b, double* out_val);
 PWL_API int32_t pwl_result_energy_element(const PwlResultHandle* res, const char* el_name, double* out_val);
 PWL_API int32_t pwl_result_power_element(const PwlResultHandle* res, const char* el_name, double* out_val);
-PWL_API int32_t pwl_result_stored_energy(const PwlResultHandle* res, const double* z_or_null, int32_t at_end, double* out_val);
+PWL_API int32_t pwl_result_stored_energy(const PwlResultHandle* res, const double* x, double* out_val);
 
 PWL_API int32_t pwl_result_totals(
     const PwlResultHandle* res,
@@ -433,7 +433,8 @@ PWL_API int32_t pwl_result_wave(
 PWL_API int32_t pwl_result_integral_wave(
     const PwlResultHandle* res, const double* coef, double c0,
     double* out_t, double* out_y, int32_t* out_len);
-PWL_API int32_t pwl_result_value(const PwlResultHandle* res, const double* coef, double c0, double t, double* out_val);
+// the output at the start (right limit) or the end (left limit) of the record
+PWL_API int32_t pwl_result_value(const PwlResultHandle* res, const double* coef, double c0, int32_t at_end, double* out_val);
 
 // Output extras: bit 1 exact_peaks, 2 refine_moments, 4 refine_samples (7 = 'full', 0 = 'search').
 // peak mode: -1 the result's exact_peaks switch, 0 sampled (largest sampled value), 1 exact; ncand as Python peak().

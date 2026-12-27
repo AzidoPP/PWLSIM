@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 9;   // the interface of c_api.h; a binding checks it before any other call
+    return 10;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -1692,10 +1692,10 @@ int32_t pwl_result_power_element(const PwlResultHandle* res, const char* el_name
     });
 }
 
-int32_t pwl_result_stored_energy(const PwlResultHandle* res, const double* z_or_null, int32_t at_end, double* out_val) {
+int32_t pwl_result_stored_energy(const PwlResultHandle* res, const double* x, double* out_val) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_SCALAR);
     return wrap_res(res, [&]() -> int32_t {
-        *out_val = res->res->stored_energy(z_or_null, at_end != 0);
+        *out_val = res->res->stored_energy(x);
         return PWL_STATUS_OK;
     });
 }
@@ -1791,10 +1791,10 @@ int32_t pwl_result_integral_wave(
     });
 }
 
-int32_t pwl_result_value(const PwlResultHandle* res, const double* coef, double c0, double t, double* out_val) {
+int32_t pwl_result_value(const PwlResultHandle* res, const double* coef, double c0, int32_t at_end, double* out_val) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_VALUE);
     return wrap_res(res, [&]() -> int32_t {
-        *out_val = res->res->value(coef, c0, t);
+        *out_val = res->res->value(coef, c0, at_end != 0);
         return PWL_STATUS_OK;
     });
 }

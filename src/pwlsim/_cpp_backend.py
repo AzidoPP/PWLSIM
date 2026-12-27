@@ -13,6 +13,7 @@ from ._core import (
     c_dptr, c_i32p, c_i64p, c_u8p, c_voidp,
     _dll_path, _find_openblas_dll, get_lib, core_identity, cpp_available, cpp_timers, get_backend, set_backend, resolve_backend,
 )
+from . import validate as _V
 from .constants import INF
 from .integrate import state_classes
 from .options import precision_code
@@ -435,11 +436,6 @@ def _floquet_sides(info):
 
 
 def _raise_cpp_error(lib, eng, rc: int) -> None:
-    from .errors import (
-        ChatteringError, ConsistencyError, ConvergenceError, EventDensityError,
-        InputError, PWLError, SingularConfigError, StructureError, SymmetryError,
-    )
-
     raw_json = lib.pwl_engine_error_details_json(eng)
     data = {}
     if raw_json:
@@ -448,7 +444,15 @@ def _raise_cpp_error(lib, eng, rc: int) -> None:
         except Exception:
             data = {}
     msg = data.get('message') or lib.pwl_engine_last_error(eng).decode('utf-8', errors='replace')
-    status = int(data.get('status', rc))
+    _raise_status(int(data.get('status', rc)), msg, data)
+
+
+def _raise_status(status, msg, data):
+    """the engine error of a status number of the core, with the details of its record (a dict)"""
+    from .errors import (
+        ChatteringError, ConsistencyError, ConvergenceError, EventDensityError,
+        InputError, PWLError, SingularConfigError, StructureError, SymmetryError,
+    )
 
     if status == Status.ERR_SINGULAR:
         raise SingularConfigError(msg)
@@ -519,7 +523,6 @@ def _restore_pickled_result(fields, slots):
 # ============================================================================
 def _make_cpp_result_cls():
     import weakref
-    from .errors import PWLError
     from .kernels import balanced_flow
     from .record import RecordedCircuit, _FactoredPiece, _RecordedPeriod
     from .result import Result
@@ -580,7 +583,7 @@ def _make_cpp_result_cls():
                 ctypes.byref(np_c), ctypes.byref(nsm_c), ctypes.byref(nev_c), ctypes.byref(nsr_c),
             )
             if rc != Status.OK:
-                raise PWLError(lib.pwl_result_last_error(handle).decode('utf-8', errors='replace'))
+                self._raise_res(rc)
 
             self.t0 = float(t0.value)
             self.t1 = float(t1.value)
@@ -612,7 +615,7 @@ def _make_cpp_result_cls():
                 gv0_arr.ctypes.data_as(c_i32p) if ngates else c_i32p(),
             )
             if rc != Status.OK:
-                raise PWLError(lib.pwl_result_last_error(handle).decode('utf-8', errors='replace'))
+                self._raise_res(rc)
 
             self.x0 = x0_arr
             self.x1 = x1_arr
@@ -636,8 +639,7 @@ def _make_cpp_result_cls():
                                'refine_samples': bool(fl & 4)}
 
         def _raise_res(self, rc: int) -> None:
-            msg = self._lib.pwl_result_last_error(self._handle).decode('utf-8', errors='replace')
-            raise PWLError(msg)
+            _raise_status(rc, self._lib.pwl_result_last_error(self._handle).decode('utf-8', errors='replace'), {})
 
         def _coef_arr(self, expr):
             if isinstance(expr, str):
@@ -709,14 +711,8 @@ def _make_cpp_result_cls():
 
         def stored_energy(self, z=None, which='end'):
             val = ctypes.c_double()
-            if z is None:
-                zptr = c_dptr()
-            else:
-                zarr = np.ascontiguousarray(z, dtype=np.float64)
-                zptr = zarr.ctypes.data_as(c_dptr) if zarr.size else c_dptr()
-            rc = self._lib.pwl_result_stored_energy(
-                self._handle, zptr, 1 if which == 'end' else 0, ctypes.byref(val),
-            )
+            x = np.ascontiguousarray(self._stored_state(z, which), dtype=np.float64)
+            rc = self._lib.pwl_result_stored_energy(self._handle, _pointer(x), ctypes.byref(val))
             if rc != Status.OK:
                 self._raise_res(rc)
             return float(val.value)
@@ -792,14 +788,11 @@ def _make_cpp_result_cls():
             return t_out[:k], y_out[:k]
 
         def value(self, expr, which='start'):
-            if which not in ('start', 'end'):
-                from . import validate as _V
-                _V.refuse('Result.value', 'which', which, "must be 'start' or 'end'")
+            at_end = self._at_end('value', which)
             ca, c0 = self._coef_arr(expr)
             val = ctypes.c_double()
-            tq = self.t0 if which == 'start' else self.t1
             rc = self._lib.pwl_result_value(
-                self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0, float(tq),
+                self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0, int(at_end),
                 ctypes.byref(val),
             )
             if rc != Status.OK:
@@ -807,13 +800,14 @@ def _make_cpp_result_cls():
             return float(val.value)
 
         def peak(self, expr, ncand=3, exact=None):
+            ncand = _V.integer('Result.peak', 'ncand', ncand, lo=1, hi=_V.SAMPLE_COUNT_MAX)
             ca, c0 = self._coef_arr(expr)
             mn, mx = ctypes.c_double(), ctypes.c_double()
             hmn, hmx = ctypes.c_int32(), ctypes.c_int32()
             tmn, tmx = ctypes.c_double(), ctypes.c_double()
             rc = self._lib.pwl_result_peak(
                 self._handle, ca.ctypes.data_as(c_dptr) if ca.size else c_dptr(), c0,
-                -1 if exact is None else (1 if exact else 0), int(ncand),
+                -1 if exact is None else (1 if exact else 0), ncand,
                 ctypes.byref(mn), ctypes.byref(mx),
                 ctypes.byref(hmn), ctypes.byref(tmn),
                 ctypes.byref(hmx), ctypes.byref(tmx),
@@ -864,10 +858,11 @@ def _make_cpp_result_cls():
             return out, inf
 
         def audit(self, rtol=1e-6):
+            rtol = _V.real('Result.audit', 'rtol', rtol, lo=0.0)
             aok, vdi, hvt, idi, hit, rdi = (ctypes.c_int32() for _ in range(6))
             aw, avex, avt, ain, ait, arq = (ctypes.c_double() for _ in range(6))
             rc = self._lib.pwl_result_audit(
-                self._handle, float(rtol),
+                self._handle, rtol,
                 ctypes.byref(aok), ctypes.byref(aw),
                 ctypes.byref(avex), ctypes.byref(vdi), ctypes.byref(hvt), ctypes.byref(avt),
                 ctypes.byref(ain), ctypes.byref(idi), ctypes.byref(hit), ctypes.byref(ait),

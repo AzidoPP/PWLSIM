@@ -14,7 +14,7 @@ def brentq(*args, **kwargs):
     from scipy.optimize import brentq as _brentq
     return _brentq(*args, **kwargs)
 from .constants import INF, FOURIER_RELATIVE_TOLERANCE, NEAR_IDEAL_NOISE_FACTOR, NEAR_IDEAL_CURRENT_FRACTION, EVENT_RELATIVE_TOLERANCE, CIRCUIT_SCALE_FLOOR
-from .errors import PWLError
+from .errors import InputError
 from .kernels import near_ideal_knee
 from .kernels import dyadic_bits, expm_e, project_propagator
 from .precise import PairArray
@@ -381,9 +381,26 @@ class Result(object):
         return self._vi[name]
 
     # ------------------------------------------------------------------ balance
+    @staticmethod
+    def _at_end(method, which):
+        """whether a query named method reads the end of the span (which = 'end') or its start ('start')"""
+        if which not in ('start', 'end'):
+            _V.refuse('Result.' + method, 'which', which, "must be 'start' or 'end'")
+        return which == 'end'
+
+    def _stored_state(self, z, which):
+        """the states whose energy stored_energy(z, which) reads"""
+        at_end = self._at_end('stored_energy', which)
+        if z is None:
+            return self.x1 if at_end else self.x0
+        x = _V.array('Result.stored_energy', 'z', z, ndim=1)
+        if len(x) < self.observations.state_count:
+            _V.refuse('Result.stored_energy', 'z', z, 'must have the %d states' % self.observations.state_count)
+        return x[:self.observations.state_count]
+
     def stored_energy(self, z=None, which='end'):
         layout = self.observations
-        x = (self.x1 if which == 'end' else self.x0) if z is None else z[:layout.state_count]
+        x = self._stored_state(z, which)
         E = 0.0
         for i, e in enumerate(layout.state_elements):
             k = layout.state_kinds[i]
@@ -506,7 +523,7 @@ class Result(object):
         layout = self.observations
         names = [e.name for e in layout.switching_elements]
         if name not in names:
-            raise PWLError('%s is not a switch or diode' % name)
+            raise InputError('%s is not a switch or diode' % name)
         j = names.index(name)
         rv, ri = layout.outputs[name + '.v'], layout.outputs[name + '.i']
         out = {s: dict(t=0.0, int_i=0.0, int_i2=0.0, int_vi=0.0) for s in ('on', 'off')}
@@ -683,6 +700,7 @@ class Result(object):
     def peak(self, expr, ncand=3, exact=None):
         """Extrema from one-sided endpoints and stationary points of each flow.  exact=False (or the
         simulator's exact_peaks switch off): the sampled method, _peak_sampled."""
+        ncand = _V.integer('Result.peak', 'ncand', ncand, lo=1, hi=_V.SAMPLE_COUNT_MAX)
         if exact is None:
             exact = self.extras_in_force()['exact_peaks']
         if not exact:
@@ -797,7 +815,7 @@ class Result(object):
                 continue
             r = c @ a.Y
             r[ic] += c0
-            duration = piece.tb - piece.ta
+            duration = piece._duration()
             if getattr(piece, 'sliding', False):
                 # the averaged output at the ends and at its stationary points along the segment's flow
                 tmin, vmin, tmax, vmax = piece.extrema(r)
@@ -868,6 +886,7 @@ class Result(object):
         (an ideal PWL diode turns off at i = 0; above 1e-6 the audit fails: a turn-off was missed).
         Returns dict(ok, worst (violation / allowed), v_excess, v_diode, v_t, i_negative, i_diode,
         i_t, reverse_charge, reverse_diode)."""
+        rtol = _V.real('Result.audit', 'rtol', rtol, lo=0.0)
         layout = self.observations
         nsw, nd = layout.switch_count, layout.diode_count
         out = dict(ok=True, worst=0.0, v_excess=0.0, v_diode=None, v_t=None, i_negative=0.0,
@@ -1000,8 +1019,7 @@ class Result(object):
 
     def value(self, expr, which='start'):
         """value of an output at the start (t0+) or end (t1-) of the span; which: 'start' or 'end'"""
-        if which not in ('start', 'end'):
-            _V.refuse('Result.value', 'which', which, "must be 'start' or 'end'")
+        self._at_end('value', which)
         c, c0 = self._coef(expr)
         piece = self.pieces[0] if which == 'start' else self.pieces[-1]
         if hasattr(piece, '_precise_flow') and _record.EXTRAS['refine_samples']:
@@ -1064,7 +1082,7 @@ class Result(object):
             a = self._algs[p.aid]
             r = c @ a.Y
             r[ic] += c0
-            tau = p.tb - p.ta
+            tau = p._duration()
             rows.append(r)
             if getattr(p, 'sliding', False):
                 Sp.append(float(p.wq @ np.abs(p.output_values(r, None, p.Zq))) if tau > 0 else 0.0)
@@ -1075,7 +1093,7 @@ class Result(object):
         n_eform = n_eval = 0
         bound = np.zeros(nk)
         for p, r, s_p in zip(self.pieces, rows, Sp):
-            tau = p.tb - p.ta
+            tau = p._duration()
             if tau <= 0 or nk == 0:
                 continue
             if getattr(p, 'sliding', False):
@@ -1172,7 +1190,7 @@ class Result(object):
         return [e.name for e in self.observations.switching_elements]
 
     def state(self, which='start'):
-        x = self.x0 if which == 'start' else self.x1
+        x = self.x1 if self._at_end('state', which) else self.x0
         return dict(zip(self.observations.state_names, x.tolist()))
 
     def event_table(self, elements=None, kinds=None):
@@ -1195,8 +1213,8 @@ class Result(object):
         """events at which 'element' changed state: list of dicts with time, new state and
         v/i before/after, di/dt before (ZVS / turn-off current checks)."""
         if element not in self.sw_names:
-            raise PWLError('%r is not a switch or diode (switches / diodes: %s)'
-                           % (element, self.sw_names))
+            raise InputError('%r is not a switch or diode (switches / diodes: %s)'
+                             % (element, self.sw_names))
         j = self.sw_names.index(element)
         out = []
         for ev in self.events:

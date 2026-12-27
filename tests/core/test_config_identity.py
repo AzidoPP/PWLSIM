@@ -111,10 +111,12 @@ def _trigger_sim(be):
 
 def _interior(r, be):
     """values of the outputs at interior times of the record: the C++ core evaluates them through the propagators
-    of the record's configurations (pwl_result_value); the Python Result has no interior value (start / end only)"""
+    of the record's configurations"""
     if be != 'cpp':
         return np.zeros(0)
-    return np.array([core_kernels.result_value(r, e, t) for e in ('v(m)', 'L1.i', 'v(o)') for t in TIMES])
+    rows = [r.output_coefficients(e)[0] for e in ('v(m)', 'L1.i', 'v(o)')]
+    states = [core_kernels.result_state(r, t) for t in TIMES]
+    return np.array([c @ r.piece_configuration(r.pieces[i]).Y @ z for c in rows for z, i in states])
 
 
 def _counts(sim):

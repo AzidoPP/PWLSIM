@@ -81,8 +81,8 @@ output name raises `InputError` that lists examples.
 | `wave(expr, events=True)`, `samples(expr)` | `(t, y)`: uniform samples plus limits on both sides of every piece boundary; uniform samples only |
 | `integral_wave(expr)` | `(t, y)`: exact cumulative integral at the uniform sample times |
 | `flux(expr, turns=1.0, remove_mean=True)` | `(t, lambda)` [Wb] |
-| `split(name)` | `{'on': {...}, 'off': {...}}` with `t`, `int_i`, `int_i2`, `int_vi`; `PWLError` if not a switch or diode |
-| `switching(element)` | list of dicts `t`, `old`, `new`, `kind`, `v_before`, `i_before`, `v_after`, `i_after`, `didt_before`, `dvdt_before` (+ recovery keys); `PWLError` if not a switch or diode |
+| `split(name)` | `{'on': {...}, 'off': {...}}` with `t`, `int_i`, `int_i2`, `int_vi`; `InputError` if not a switch or diode |
+| `switching(element)` | list of dicts `t`, `old`, `new`, `kind`, `v_before`, `i_before`, `v_after`, `i_after`, `didt_before`, `dvdt_before` (+ recovery keys); `InputError` if not a switch or diode |
 | `event_table(elements=None, kinds=None)` | `[(t, kind, changes, {element: (v_before, i_before, v_after, i_after, di/dt)})]` |
 | `state(which='start')`; `state_at(piece, tau)` | `{state name: value}`; `z = [x; u]` at `piece.ta + tau`, `0 <= tau <= piece.tb - piece.ta` |
 | `audit(rtol=1e-06)` | dict `ok`, `worst`, `v_excess`, `v_diode`, `v_t`, `i_negative`, `i_diode`, `i_t`, `reverse_charge`, `reverse_diode` |

@@ -68,13 +68,13 @@ def bare_engine(sim):
         lib.pwl_engine_destroy(handle)
 
 
-def result_value(result, expr, t):
-    """output expression of a C++ result at a time inside its record (pwl_result_value)"""
-    c, c0 = result._coef_arr(expr)
-    value = ctypes.c_double()
-    rc = result._lib.pwl_result_value(result._handle, c.ctypes.data_as(_D), c0, float(t), ctypes.byref(value))
+def result_state(result, t):
+    """(state, index of its piece) of a C++ result at a time inside its record, composed by the core (pwl_result_piece_states)"""
+    index = next(i for i, p in enumerate(result.pieces) if t <= p.tb)
+    offset, z = np.array([t - result.pieces[index].ta]), np.empty(result.net.N)
+    rc = result._lib.pwl_result_piece_states(result._handle, index, 1, offset.ctypes.data_as(_D), z.ctypes.data_as(_D))
     assert rc == 0, rc
-    return value.value
+    return z, index
 
 
 def lookup_configuration(handle, key, net):

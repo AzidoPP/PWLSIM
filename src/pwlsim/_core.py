@@ -10,7 +10,7 @@ import threading
 import numpy as np
 
 
-_ABI = 9                                 # the core interface this binding is written for (pwl_abi_version)
+_ABI = 10                                # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -497,7 +497,7 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_energy_element.restype = ctypes.c_int32
     lib.pwl_result_power_element.argtypes = [c_voidp, ctypes.c_char_p, c_dptr]
     lib.pwl_result_power_element.restype = ctypes.c_int32
-    lib.pwl_result_stored_energy.argtypes = [c_voidp, c_dptr, ctypes.c_int32, c_dptr]
+    lib.pwl_result_stored_energy.argtypes = [c_voidp, c_dptr, c_dptr]
     lib.pwl_result_stored_energy.restype = ctypes.c_int32
 
     lib.pwl_result_totals.argtypes = [c_voidp, c_dptr, c_dptr, c_dptr]
@@ -513,7 +513,7 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_wave.restype = ctypes.c_int32
     lib.pwl_result_integral_wave.argtypes = [c_voidp, c_dptr, ctypes.c_double, c_dptr, c_dptr, c_i32p]
     lib.pwl_result_integral_wave.restype = ctypes.c_int32
-    lib.pwl_result_value.argtypes = [c_voidp, c_dptr, ctypes.c_double, ctypes.c_double, c_dptr]
+    lib.pwl_result_value.argtypes = [c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, c_dptr]
     lib.pwl_result_value.restype = ctypes.c_int32
 
     lib.pwl_result_peak.argtypes = [
