@@ -37,8 +37,7 @@ class ClockSection:
     def record(self, sim, z):
         if tuple(sim.state_names) != self.physical_names or bool(sim.triggers) != self.triggered:
             raise ModeBoundary("parameter changes the circuit state or trigger structure")
-        start = self.start(z)
-        rec = sim.transient(sim.T, start=start, nsamp=self.nsamp)
+        rec = sim.transient(sim.T, start=self.start(z), nsamp=self.nsamp)
         mode = event_signature(rec)
         if mode != self.mode:
             raise ModeBoundary(f"event sequence changes from {self.mode!r} to {mode!r}")
@@ -47,7 +46,6 @@ class ClockSection:
             if (tuple((g, v) for t, g, v in end.pending) != self.queue or end.fired != self.origin.fired
                     or not np.array_equal(end.gates, self.origin.gates)):
                 raise ModeBoundary("clock-boundary gate, pending-action order or re-arm state changes")
-        rec.info["pwlx_start"] = start
         audit = rec.audit()
         if not audit["ok"]:
             raise P.ConsistencyError(f"period-map probe fails diode complementarity: {audit}")

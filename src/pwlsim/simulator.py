@@ -663,7 +663,7 @@ class Simulator:
         and gv0, without gv0 a fresh start.
         start: a RunState in place of all of these: transient(t2, start=res.end_state) goes on where res ended, and
         both together are one run over (t0, t2); of an orbit also start=res.start_state.  start.replace(x=...) changes it.
-        The Result has end_state, and the same as single values for a start stated by hand:
+        The Result has end_state, with start= also start_state, and the same as single values for a start stated by hand:
         final_key, final_gv (gate vector at t_end+: the vector at the end of the
         run with the scheduled edges at exactly t_end applied, i.e. the gv0 of a continuation),
         final_pending ([(t_rel to t_end, gate, value)]) and final_suppress.
@@ -685,10 +685,14 @@ class Simulator:
             key0=key0, gv0=None if gv0 is None else self._gv_vec(gv0), suppress0=self._supp_ids(suppress0),
             pending0=[(t0 + delay, gate, value) for delay, gate, value in self._pend_list(pending0)])
         if self._use_cpp():
-            return self._get_cpp().transient(self, t_end, x0, t0, record, nsamp, given)
-        ops = TransientOperations(self._x_from, self._sample_times, self._run, self._edges_at, self._warn_stiff)
-        return transient_run(ops, self.net.gate_names, self.trigger_registry.items,
-            partial(Result, self), t_end, x0, t0, record, nsamp, given)
+            result = self._get_cpp().transient(self, t_end, x0, t0, record, nsamp, given)
+        else:
+            ops = TransientOperations(self._x_from, self._sample_times, self._run, self._edges_at, self._warn_stiff)
+            result = transient_run(ops, self.net.gate_names, self.trigger_registry.items,
+                                   partial(Result, self), t_end, x0, t0, record, nsamp, given)
+        if record and start is not None:
+            result.start_state = start
+        return result
 
     def set_symmetry(self, pairs=(), nodes=(), negate=(), keep=(), check=True):
         """declare the half-period symmetry of a symmetric converter, x(T/2) = S x(0) on the

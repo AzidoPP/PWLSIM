@@ -18,12 +18,8 @@ def event_signature(result):
 
 
 def warm_start(result):
-    """Small, detached warm start at clock phase zero for a neighbouring circuit."""
-    kw = dict(x0=result.x0.copy(), key0=tuple(result.key_start))
-    if result.sim.triggers:
-        kw.update(gv0=dict(result.info["gv0"]), pending0=list(result.info["pending"]),
-                  suppress0=list(result.info["suppress"]))
-    return kw
+    """The start of a solve of a neighbouring circuit from an orbit: steady_state(**warm_start(orbit))."""
+    return dict(start=result.start_state)
 
 
 class PeriodicModel:
@@ -64,13 +60,11 @@ def state_at_phase(result, phase):
         return result.x0.copy()
     if phase == 1:
         return result.x1.copy()
-    if result.kind == "steady_state":
+    if result.start_state is not None:
         start = {"start": result.start_state}
-    elif "pwlx_start" in result.info:
-        start = {"start": result.info["pwlx_start"]}
     elif result.sim.triggers:
         raise ValueError("this transient lacks its initial pending-action and re-arm history")
     else:
-        start = {"t0": result.t0, "x0": result.x0, "key0": result.key0}
+        start = {"t0": result.t0, "x0": result.x0, "key0": result.key0, "gv0": result.gv0}
     raw = result.sim.transient(result.t0 + result.span*phase, record=False, **start)
     return raw["x"]

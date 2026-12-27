@@ -756,9 +756,8 @@ def m3_api():
     r, e = attempt(res.avg, 'L1.i/C1.v')
     true('m3 division by an output raises "nonlinear"', e is not None and 'nonlinear' in e, e or '')
     check('m3 v(gnd) = 0', res.avg('v(gnd)') + res.avg('v(0)'), 0.0, atol=0.0)
-    r, e = attempt(res.switching, 'Q9')
-    true('m3 switching() of an unknown element raises PWLError', e is not None and 'PWLError' in e,
-         e or '')
+    x = raised(res.switching, 'Q9')
+    true('m3 switching() of an unknown element raises InputError', isinstance(x, P.InputError), repr(x))
     # a schedule entry for a gate the circuit does not have is refused at once, naming it and the circuit's gates;
     # a gate missing from the schedule -> warning naming the switch
     ck2 = P.Circuit('api2')

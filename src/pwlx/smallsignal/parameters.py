@@ -107,16 +107,14 @@ def sampled_parameters(orbit, inputs, outputs, *, rtol=1e-7):
                 raise PatternChange(f"parameter factory rejected {label}={value:g}") from err
             check_basis(orbit, sim)
             end = sim.T * orbit.info["nper"]
-            start = dict(x0=orbit.x0, key0=orbit.key_start, gv0=orbit.info["gv0"],
-                         pending0=pending, suppress0=orbit.info["suppress"])
-            result = sim.transient(end, **start, nsamp=1)
+            result = sim.transient(end, start=orbit.start_state, nsamp=1)
             if ((result.key0, result.key1) != (orbit.key0, orbit.key1) or
                     not _same_itinerary(base_pattern, _event_groups(result)) or
                     [(g, v) for _, g, v in result.final_pending] != base_pending):
                 raise PatternChange("event sequence changed across the parameter difference")
             # Recording gives the full event sequence. The public raw run also supplies the
             # accumulated state increment before it is rounded onto the DC operating state.
-            return observation(result, sim.transient(end, **start, record=False))
+            return observation(result, sim.transient(end, start=orbit.start_state, record=False))
 
         base = evaluate(parameter.value)
         if not np.allclose(base, expected, rtol=1e-8, atol=1e-12 + 32*np.finfo(float).eps*roundoff):

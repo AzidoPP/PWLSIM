@@ -12,11 +12,11 @@ namespace pwlsim::timers {
 enum Id : int {
     // C API entry points (one crossing each)
     API_RUN_RAW = 0, API_RUN_RECORDED, API_STEADY, API_STEADY_AUTO, API_ENGINE_CREATE,
-    API_RES_SCALAR, API_RES_TOTALS, API_RES_BALANCE, API_RES_LOSSES, API_RES_WAVE, API_RES_IWAVE, API_RES_VALUE,
+    API_RES_SCALAR, API_RES_TOTALS, API_RES_WAVE, API_RES_IWAVE, API_RES_VALUE,
     API_RES_PEAK, API_RES_PEAK_MANY, API_RES_FOURIER, API_RES_AUDIT, API_RES_SPLIT, API_RES_EXPORT, API_RES_OTHER,
     // inner sections
     PEAK_MESH, PEAK_ROOTS, PEAK_VALUES, OUTVAL_REFINE, RECORD_FINISH,
-    RUN_CORE, RUN_CORE_RECORDED, ALG_BUILD, DYN_LOOKUP, SS_RECORD_RUN, SS_RESULT_BUILD, RES_TOTALS, RES_AUDIT,
+    RUN_CORE, RUN_CORE_RECORDED, ALG_BUILD, DYN_LOOKUP, SS_RECORD_RUN, SS_RESULT_BUILD, RES_AUDIT,
     QROW_ROTATED, P_LIN, P_QUAD, P_BASIS, P_QMEAN, P_OBASIS, P_QFLOW, P_MEAN,
     // propagate_interval: start-of-interval scan
     PI_SCAN, DYN_EIG, DYN_LEVELS, DYN_POWERS, DYN_BUILD, DYN_STRUCTURE, DYN_EXTENDED, DYN_PHYSICAL,
@@ -32,12 +32,12 @@ inline const char* name(int id) {
     static const char* names[] = {
         "api.run_raw", "api.run_recorded", "api.steady_state", "api.steady_state_autonomous",
         "api.engine_create",
-        "api.result.scalar", "api.result.totals", "api.result.balance", "api.result.losses", "api.result.wave",
+        "api.result.scalar", "api.result.totals", "api.result.wave",
         "api.result.integral_wave", "api.result.value", "api.result.peak", "api.result.peak_many",
         "api.result.fourier", "api.result.audit", "api.result.split", "api.result.export", "api.result.other",
         "peak.mesh_states", "peak.roots", "peak.values", "output_values.refine", "record.finish",
         "run_core", "run_core.recorded", "config.build_alg", "config.dynamics", "steady.record_run",
-        "steady.result_build", "result.totals", "result.audit",
+        "steady.result_build", "result.audit",
         "quad.rotated_moments", "piece.linear", "piece.products", "piece.basis_moments",
         "piece.refined_mean(quad)", "piece.output_basis", "piece.qflow(quad)", "piece.first_moments",
         "interval.scan", "dyn.eig", "dyn.levels", "dyn.powers", "dyn.build", "dyn.structure", "dyn.extended",

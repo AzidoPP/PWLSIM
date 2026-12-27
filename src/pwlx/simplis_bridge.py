@@ -2597,13 +2597,12 @@ def pwl_fd_gain(sim, modulator, expr, h, value=None, res0=None, line=None, stead
     if res0 is None:
         sim.set_timing(T0, g0)
         res0 = sim.steady_state(**steady_kw)
-    x_ws, k_ws = res0.x0, res0.key_start
 
     if line is not None:
         def fun(v):
             sim.ckt.set(line, v)
             sim.set_timing(T0, g0)
-            r = sim.steady_state(x0=x_ws, key0=k_ws, **steady_kw)
+            r = sim.steady_state(start=res0.start_state, **steady_kw)
             return r.avg(expr)
         try:
             with restored(sim.ckt, [line]):
@@ -2616,7 +2615,7 @@ def pwl_fd_gain(sim, modulator, expr, h, value=None, res0=None, line=None, stead
     def fun(v):
         T, g = modulator_schedule(modulator, v)
         sim.set_timing(T, _merge_gates(base, g))
-        r = sim.steady_state(x0=x_ws, key0=k_ws, **steady_kw)
+        r = sim.steady_state(start=res0.start_state, **steady_kw)
         return r.avg(expr)
     try:
         out = fd_gain(fun, x0v, h, levels=levels)
@@ -2735,16 +2734,16 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
                           "is not supported" % (T0, T1, tt))
     g_new = _merge_gates(gg, g1)
     if tt:
-        x_s, k_s = _pwl_state_key_after(res0, res0.t0 + tt)
+        start = dict(zip(("x0", "key0"), _pwl_state_key_after(res0, res0.t0 + tt)))
         g_new = _shift_schedule(g_new, -tt)
     else:
-        x_s, k_s = res0.x0, res0.key_start
+        start = dict(start=res0.start_state)
     try:
         with restored(ckt, [] if line is None else [line]):
             if line is not None:
                 ckt.set(line, float(ckt[line].val) + delta)
             sim.set_timing(T1, g_new)
-            rt = sim.transient(n_after * T1, x0=x_s, key0=k_s, nsamp=nsamp_pwl)
+            rt = sim.transient(n_after * T1, nsamp=nsamp_pwl, **start)
         tw, iw = rt.integral_wave(expr)
         for k in range(1, n_after + 1):
             ia = np.interp((k - 1) * T1, tw, iw) if k > 1 else 0.0

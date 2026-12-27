@@ -4,7 +4,7 @@ from ._check import check, run
 import numpy as np
 import pwlsim as P
 from pwlx.stats import (Parameter, Parameters, PeriodicModel, continue_periodic, sensitivities,
-                        state_at_phase)
+                        state_at_phase, warm_start)
 
 
 def current_mode(pending=False):
@@ -98,6 +98,44 @@ def test_current_mode_flip():
         raise AssertionError(f"unexpected current-mode branch: {b.status}, {b.events}")
     ratio = -(b.parameter+.1)/(12-b.parameter)
     return max(check(b.events[0].parameter, 5.95, 1e-8), check(b.multipliers[:,0], ratio, 1e-8))
+
+
+def test_clocked_logic():
+    """No trigger, a bit that remembers: a switch of 1 ohm driven by a flip-flop that halves the clock charges C beside R.
+    The orbit of two clock periods exists with the bit set and with it reset at t = 0.  With vf = V R/(1+R), on and off
+    for T each, the voltage ends the on time at vf(1-e1)/(1-e0 e1), e1 = exp(-T (1+R)/(R C)), e0 = exp(-T/(R C)).  A
+    solve warm started from one orbit, and a state at a phase of it, stay on that orbit.
+    """
+    V, C, T = 10., 1e-6, 1e-5
+
+    def simulator(R):
+        c = P.Circuit()
+        c.V("V", "in", "0", V)
+        c.Clock("ck", T, offset=T/4)
+        c.Logic("n", "not", ["q"])
+        c.FlipFlop("q", "d", "ck", d="n")
+        c.SW("S", "in", "a", 1., np.inf, "q")
+        c.C("C", "a", "0", C)
+        c.R("R", "a", "0", R)
+        return P.Simulator(c, T, {})
+
+    def voltages(R, bit):
+        """at t = 0 and at 0.3 of the orbit, 0.35 T behind the edge at T/4"""
+        on, off, vf = R*C/(1+R), R*C, V*R/(1+R)
+        peak = vf*(1-np.exp(-T/on))/(1-np.exp(-T/on-T/off))
+        def rising(t):
+            return vf+(peak*np.exp(-T/off)-vf)*np.exp(-t/on)
+        def falling(t):
+            return peak*np.exp(-t/off)
+        return (rising(.75*T), falling(.35*T)) if bit else (falling(.75*T), rising(.35*T))
+
+    worst = 0.
+    for bit in (0, 1):
+        orbit = simulator(10.).steady_state(nper=2, gv0={"ck": 0, "q": bit, "n": 1-bit}, tol=1e-12)
+        near = simulator(10.5).steady_state(nper=2, tol=1e-12, **warm_start(orbit))
+        for r, R in ((orbit, 10.), (near, 10.5)):
+            worst = max(worst, check([r.x0[0], state_at_phase(r, .3)[0]], voltages(R, bit), 1e-9))
+    return worst
 
 
 if __name__ == "__main__":

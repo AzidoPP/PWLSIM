@@ -168,6 +168,7 @@ class Result(object):
 
     backend = 'python'  # whose queries answer, or answered where this is a copy of the result of the C++ core
 
+    start_state = None  # the run_state.RunState an orbit, or a run with start=, began from
     extras = None       # output extras of the recording simulator when not all on (options.py), else None ('full')
 
     def extras_in_force(self):

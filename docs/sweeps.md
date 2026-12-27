@@ -100,7 +100,7 @@ tune_periodic(model, names, targets, bounds, *, values=None, output_scale, **opt
 - `ModeBoundary`: a local difference crosses a change in the discrete event sequence.
 - `NonSmoothResponse`: one-sided limits of a recorded quantity differ across the refined stencil.
 - `event_signature`: `(key0, events, key1)`: start configuration, ordered interior event labels, end configuration.
-- `warm_start`: `dict(x0, key0[, gv0, pending0, suppress0])` for `steady_state` of a neighbouring circuit (trigger fields only with triggers).
+- `warm_start`: `dict(start=orbit.start_state)` for `steady_state` of a neighbouring circuit.
 - `Sensitivity`: first-order result of `sensitivities`: `dstate` (states x parameters), `dvalue` (measures x parameters), `dtime` (event times x parameters, s per parameter unit), `*_error` estimates, `step`.
 - `sensitivities`: solves `(I - M) x_p = F_p` with the exact monodromy `M`, differentiates the one-period map by centred stencils (`step`: fraction of `Parameter.scale`); raises `ModeBoundary` or `NonSmoothResponse` when the stencil crosses a change of event pattern, `SingularOrbit` for a singular tangent.
 - `Curvature`: `quadratic_bound(radii)`: `0.5 sum abs(d2value) r r` in a box of half-widths; `nonlinearity(radii)`: diagonal quadratic change over linear change per single-parameter radius.

@@ -11,6 +11,7 @@ import time
 from collections.abc import Mapping, Sequence
 
 import numpy as np
+from pwlsim import RunState
 
 from pwlx import stats
 
@@ -88,6 +89,8 @@ def _predict(a, b):
         return None
     if isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.shape == b.shape:
         return b + (b - a)
+    if isinstance(a, RunState) and isinstance(b, RunState) and a.names == b.names:
+        return b.replace(x=b.x + (b.x - a.x))
     if isinstance(a, Mapping) and isinstance(b, Mapping) and set(a) == set(b):
         result = dict(b)
         for key in result:
