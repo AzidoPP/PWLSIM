@@ -339,14 +339,8 @@ def identity():
 
 
 def load(path):
-    """a record; of one that holds the results of several engines per case, those of the C++ core"""
     with gzip.open(path, 'rt', encoding='utf-8') as f:
-        record = json.load(f)
-    record['cases'] = {name: case.get('cpp', case) for name, case in record['cases'].items()}
-    for case in record['cases'].values():
-        for entry in case['entries']:
-            entry['outcome'].pop('backend', None)
-    return record
+        return json.load(f)
 
 
 def cmd_record(a):

@@ -1,5 +1,5 @@
 """Benchmark set of the engine: transients and steady states of the main circuit classes, with deterministic work
-counts next to the process CPU time, and a paired comparison of two engines.
+counts next to the process CPU time, and a paired comparison of two builds.
 
   python -B -m tools.bench run   [--engine TREE] [--cases a,b] [--out FILE]
   python -B -m tools.bench pair  --a TREE --b TREE [--pairs 6] [--cases ...] [--core N] --out DIR
@@ -9,7 +9,7 @@ counts next to the process CPU time, and a paired comparison of two engines.
 run: every case once in this process (the engine of TREE through a child process); one JSON line per case
   with cpu_s (process CPU time of the case), wall_s, counts (work counts, deterministic) and values (results that
   identify the outcome: averages, multipliers, the stability class, event counts).
-pair: the two engines interleaved, one child process per arm and pair, the order of the arms alternating; with --core
+pair: the two builds interleaved, one child process per arm and pair, the order of the arms alternating; with --core
   the children run on that core alone (taskset); prints per case the median CPU ratio b / a with its distribution-free
   interval and confidence (tools.paired_stats, at least six pairs), every count and every discrete value that differs
   and the largest relative difference of the continuous values.
