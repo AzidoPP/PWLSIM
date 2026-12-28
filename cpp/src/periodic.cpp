@@ -1153,7 +1153,7 @@ void build_stiff_warning(const char* what, double s, int32_t precision, std::vec
               "configurations in the arithmetic they need (docs/reference.md, info['stiffness'])";
     } else if (s > STIFFNESS_WARNING_THRESHOLD) {
         os << what << ": stiff configurations, propagation error per base step = " << fmt_e(s, 1)
-           << ": the relative error of the propagated state per base step in the arithmetic used (pwlsim.config: "
+           << ": the relative error of the propagated state per base step in the arithmetic used ("
               "binary64 tables, tables from the exact resistor stamps or the precise flow; docs/reference.md, "
               "info['stiffness'])";
     } else {
