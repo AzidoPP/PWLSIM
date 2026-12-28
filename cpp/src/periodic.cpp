@@ -2466,15 +2466,12 @@ struct SectionSolve : OrbitSolve<SectionMap> {
     PwlException refused(const Floquet& f) const {
         const char* kind = f.stability == "unstable"
                                ? "unstable" : "grazing (on a border of the Poincare map) with a growing or undetermined side";
-        PwlException refusal = unstable("autonomous steady state: the orbit Newton reached is " + std::string(kind) +
+        return unstable("autonomous steady state: the orbit Newton reached is " + std::string(kind) +
                             " (largest Floquet multiplier |mu| = " + pyfmt::g(f.mu_max, 6) +
                             "): a solution of the periodic equations that a transient leaves -- "
                             "steady_state_autonomous(orbit='any') returns it; a transient from the start state shows where the "
                             "circuit goes",
                         {{.mu_max = f.mu_max, .mu_top = f.mu_top, .x0 = states(o.start), .period = o.run.t}});
-        refusal.info.engine_errors = 0;
-        refusal.info.last_engine_error.clear();
-        return refusal;
     }
 };
 

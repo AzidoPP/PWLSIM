@@ -4,6 +4,7 @@
    (a driven orbit) the start of the solve, 48 maps each: an iterate that is both the best and the last is followed once.
 2. A probe of the border test that meets more events than allowed ends the solve with EventDensityError, also when the orbit
    has converged and no recorded run follows.
+3. The refusal of an unstable orbit carries the trial runs that raised an engine error, on a section as with a given period.
 
 usage: python -B -m tests.core.test_return_map"""
 from __future__ import annotations
@@ -61,9 +62,37 @@ def test_event_limit_in_probe():
     print('[PASS] event limit exceeded by a border probe: EventDensityError')
 
 
+def test_engine_errors_of_a_refused_orbit():
+    """an undamped tank that a relay drives, clamped by a diode: a Newton trial leads to a state from which the section does not
+    fire again within t_max, a later one to the unstable orbit"""
+    c = P.Circuit()
+    c.L('L', 'a', '0', 1e-3)
+    c.C('C', 'a', '0', 1e-6)
+    c.G('G', 'a', '0', '-5.26e-4*v(a)')
+    c.I('Ib', '0', 'a', 3.5e-3)
+    c.V('Vn', 'n', '0', -198.0)
+    c.R('Rn', 'n', 'x', 1e4)
+    c.SW('S', 'x', 'a', 1.0, 1e9, 'g')
+    c.V('Vc', 'c', '0', 31.8)
+    c.D('D', 'a', 'c', 0.5, 5.0, float('inf'))
+    sim = P.Simulator(c, 2e-4, {})
+    sim.add_trigger('up', 'v(a)', 'g', 1, direction=1, const=-3.4)
+    sim.add_trigger('dn', 'v(a)', 'g', 0, direction=-1, const=3.4)
+    try:
+        sim.steady_state_autonomous('up', x0={'C.v': 3.4, 'L.i': -0.13}, gv0={'g': 1}, n_init=0, t_max=4e-4,
+                                    max_transient=200, record=False)
+    except P.UnstableOrbitError as err:
+        assert err.unstable[0]['mu_max'] > 1.0 and err.unstable[0]['period'] < 4e-4, err.unstable
+        assert err.engine_errors >= 1 and 'did not fire' in err.last_engine_error, (err.engine_errors, err.last_engine_error)
+    else:
+        raise AssertionError('the unstable orbit was returned')
+    print('[PASS] refused autonomous orbit: its engine errors are reported')
+
+
 def main():
     test_pattern_search_once()
     test_event_limit_in_probe()
+    test_engine_errors_of_a_refused_orbit()
 
 
 if __name__ == '__main__':
