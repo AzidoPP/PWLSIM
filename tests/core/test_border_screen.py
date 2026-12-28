@@ -1,4 +1,4 @@
-"""Border candidates that no probe can reach (cpp/src/periodic.cpp, screen_border_candidates).
+"""Border candidates that no probe can reach (cpp/src/border.cpp, screen_border_candidates).
 
 A half-bridge LLC with a centre-tapped two-diode rectifier: at every diode commutation (a state event) the guard of
 the diode's other side sits on zero and falls, a candidate of the orbit's record at the start of the interval the

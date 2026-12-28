@@ -1,6 +1,6 @@
 #pragma once
 
-#include "pwlsim/conserved.hpp"
+#include "pwlsim/border.hpp"
 #include "pwlsim/integrate.hpp"
 #include "pwlsim/result.hpp"
 #include "pwlsim/types.hpp"
@@ -106,25 +106,7 @@ struct PeriodicInfo {
     bool symmetry = false;
     int32_t nper = 1;
     bool has_sym_metrics = false;
-    // stability of the orbit (info['floquet']): largest multiplier modulus, 'stable' / 'neutral' /
-    // 'unstable', the four largest moduli, the rounding bound of the monodromy
-    bool has_floquet = false;
-    double floquet_mu_max = 0.0;
-    std::string floquet_stability;
-    std::vector<double> floquet_mu_top;
-    double floquet_bound = 0.0;
-    int32_t floquet_held = 0;
-    // an orbit on a border of the period map (stability 'grazing'): the one-sided
-    // reports and the probe distance
-    struct FloquetSideInfo {
-        int32_t side = 0;
-        std::string stability;
-        double mu_max = 0.0;
-        std::vector<double> mu_top;
-        bool singular = false;
-    };
-    std::vector<FloquetSideInfo> floquet_sides;
-    double floquet_probe = 0.0;
+    std::optional<Floquet> floquet;
     // the orbit search (info['orbit_search']): the unstable orbits left (mu_max, mu_top, x0 at the shooting
     // origin, iterations of the Newton run that reached it), unstable orbits met by the evolution, displacement side
     bool has_search = false;

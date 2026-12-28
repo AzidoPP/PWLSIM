@@ -1,4 +1,4 @@
-"""The monodromy of periodic orbits and the border test (cpp/src/periodic.cpp classify_orbit).
+"""The monodromy of periodic orbits and the border test (cpp/src/border.cpp orbit_stability).
 
 1. saltation against differences: on cases with state-dependent events the exact monodromy of the engine (the
    product of propagators and saltation matrices) equals central differences of the engine's own period map

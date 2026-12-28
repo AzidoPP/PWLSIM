@@ -2160,37 +2160,31 @@ std::string serialize_periodic_info_json(
     os << ",\"stiffness\":";
     write_json_num(os, info.stiffness);
 
-    if (info.has_floquet) {
+    if (info.floquet) {
+        const pwlsim::Floquet& f = *info.floquet;
+        auto number = [&](double v) { write_json_num(os, v); };
         os << ",\"floquet\":{\"mu_max\":";
-        write_json_num(os, info.floquet_mu_max);
+        number(f.mu_max);
         os << ",\"stability\":";
-        write_json_str(os, info.floquet_stability);
-        os << ",\"mu_top\":[";
-        for (size_t i = 0; i < info.floquet_mu_top.size(); ++i) {
-            if (i > 0) os << ",";
-            write_json_num(os, info.floquet_mu_top[i]);
-        }
-        os << "],\"bound\":";
-        write_json_num(os, info.floquet_bound);
-        os << ",\"held\":" << info.floquet_held;
-        if (!info.floquet_sides.empty()) {      // an orbit on a border (whatever its label): its sides
-            os << ",\"sides\":[";
-            for (size_t k = 0; k < info.floquet_sides.size(); ++k) {
-                const auto& s_ = info.floquet_sides[k];
-                if (k > 0) os << ",";
-                os << "{\"side\":" << s_.side << ",\"stability\":";
-                write_json_str(os, s_.stability);
+        write_json_str(os, f.stability);
+        os << ",\"mu_top\":";
+        write_json_list(os, f.mu_top, number);
+        os << ",\"bound\":";
+        number(f.bound);
+        os << ",\"held\":" << f.held;
+        if (!f.sides.empty()) {      // an orbit on a border (whatever its label): its sides
+            os << ",\"sides\":";
+            write_json_list(os, f.sides, [&](const pwlsim::Floquet::Side& s) {
+                os << "{\"side\":" << s.side << ",\"stability\":";
+                write_json_str(os, s.stability);
                 os << ",\"mu_max\":";
-                write_json_num(os, s_.mu_max);
-                os << ",\"mu_top\":[";
-                for (size_t i = 0; i < s_.mu_top.size(); ++i) {
-                    if (i > 0) os << ",";
-                    write_json_num(os, s_.mu_top[i]);
-                }
-                os << "],\"singular\":" << (s_.singular ? "true" : "false") << "}";
-            }
-            os << "],\"probe\":";
-            write_json_num(os, info.floquet_probe);
+                number(s.mu_max);
+                os << ",\"mu_top\":";
+                write_json_list(os, s.mu_top, number);
+                os << ",\"singular\":" << (s.singular ? "true" : "false") << "}";
+            });
+            os << ",\"probe\":";
+            number(f.probe);
         }
         os << "}";
     }
