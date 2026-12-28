@@ -136,7 +136,7 @@ class Simulator:
         self.net = CompiledNetwork(self.ckt)
         self.compiled.observations = ObservationLayout(*self.net.observation_inputs())
         # the comparators of the circuit are triggers ahead of the triggers added by add_trigger
-        self.trigger_registry.set_circuit(self._parse, self.net.gate_names, self.net.circuit_triggers)
+        self.trigger_registry.set_circuit(self.net.coefficients, self.net.gate_names, self.net.circuit_triggers)
         hook = self.stamp_hook
         if hook is not None:
             tail = self.net.G0_tail
@@ -236,7 +236,7 @@ class Simulator:
     def _check(self):
         if self.ckt.version != self.net.version:
             self._compile()
-            self.trigger_registry.rebind(self._parse, self.net.gate_names)
+            self.trigger_registry.rebind(self.net.coefficients, self.net.gate_names)
             self.set_timing(self.T, self.gates)
         elif self.track_gate_edits and self.timing.compiled_inputs != gate_snapshot(self.gates, self.net.gate_names):
             self.set_timing(self.T, self.gates)
@@ -274,31 +274,13 @@ class Simulator:
         disc = self.net.discrete
         if disc is not None and gate in self.net.gate_names and self.net.gate_names.index(gate) in disc.driven:
             raise InputError('trigger %r: bit %r is written by the discrete layer of the circuit' % (name, gate))
-        return self.trigger_registry.add(self._parse, self.net.gate_names, name, expr, gate, value, direction, delay, const)
-
-    def _u(self, hold=None):
-        u = self.net.source_vector(self.ckt)
-        # a held generator (aperiodic='hold' / idle_in_steady_state): its value at the hold time joins the
-        # source's offset column for the solve; the generator itself is zero and has no events
-        for k, th in (hold or {}).items():
-            e, gi, off, g = self.net.gen_list[k]
-            u[self.net.ui[e.name]] += e.p['law'].gens[gi].value(th, self.timing.tolerance)
-        return u
-
-    def _parse(self, expr):
-        return self.net.coefficients(expr)
+        return self.trigger_registry.add(self.net.coefficients, self.net.gate_names, name, expr, gate, value, direction, delay, const)
 
     def _gates_at(self, t):
         return gates_at(self.timing.period, self.timing.initial, self.timing.edges, t, self.timing.clocks)
 
-    def _edges_at(self, tm):
-        return edges_at(self.timing.period, self.timing.initial, self.timing.edges, tm, self.timing.clocks)
-
     def _gv_vec(self, gv0):
         return gate_vector(self.timing.initial, self.net.gate_names, gv0)
-
-    def _pend_list(self, pending0):
-        return pending_gates(self.net.gate_names, pending0)
 
     def _network_active(self):
         """active elements in the compiled network (core controlled sources, blocks): the instantaneous solver
@@ -357,10 +339,42 @@ class Simulator:
         ts = np.arange(int(math.ceil(t0 / dt - 1e-9)), int(math.ceil(t1 / dt - 1e-9))) * dt
         return ts[(ts >= t0) & (ts < t1)]
 
-    def _supp_ids(self, names):
-        """trigger names (or event ids) -> set of trigger event ids: the guard rows the trigger's direction creates (a
-        falling-only trigger has no rising row; an id of a row that does not exist would never be released and would come
-        back as the trigger's name at the end, suppressing the real row of the next continued run)"""
+    # ------------------------------------------------------------------ restart / replay views (public)
+    # Each returns a new container (or an immutable one) that the caller owns.
+    def source_vector(self, hold=None):
+        """Source vector u of the live circuit (new array): independent source values at net.ui[name] and 1.0 at
+        net.ic - the u a run starts with.  hold: {generator index: time} of time-varying sources held at their value then."""
+        u = self.net.source_vector(self.ckt)
+        # a held generator (aperiodic='hold' / idle_in_steady_state): its value at the hold time joins the
+        # source's offset column for the solve; the generator itself is zero and has no events
+        for k, th in (hold or {}).items():
+            e, gi, off, g = self.net.gen_list[k]
+            u[self.net.ui[e.name]] += e.p['law'].gens[gi].value(th, self.timing.tolerance)
+        return u
+
+    def gate_edges(self, t0, t1):
+        """Scheduled gate changes strictly inside (t0, t1), grouped by time and in time order:
+        [(t, [(gate index, value), ...]), ...], including the group that restores the period-start gates at each
+        k T (every group is a new list)."""
+        timing = self.timing
+        edges = interior_edges(timing.period, timing.initial, timing.edges, t0, t1, timing.clocks)
+        return [(t, list(changes)) for t, changes in edges]
+
+    def gate_edges_at(self, t):
+        """Scheduled gate changes at time t (mod T, within 1e-12 T): [(gate index, value), ...]; at a period
+        boundary the gates that the schedule restores."""
+        timing = self.timing
+        return list(edges_at(timing.period, timing.initial, timing.edges, t, timing.clocks))
+
+    def pending_actions(self, pending):
+        """Delayed gate actions [(t, gate name or index, value), ...] (e.g. Result.info['pending']) in the form
+        replay() takes: [(float t, gate index, value)] sorted by t (InputError for an unknown gate)."""
+        return pending_gates(self.net.gate_names, pending)
+
+    def suppressed_guards(self, names):
+        """Trigger names (or event ids) -> frozenset of trigger event ids (EV_TRIG, index, +1 / -1), the
+        directions the trigger has (an id of a row that does not exist would never be released and would come back as
+        the trigger's name at the end): the guards replay() does not count again at its start."""
         out, triggers = set(), self.trigger_registry.items
         known = [trigger.name for trigger in triggers]
         for name in names or ():
@@ -373,41 +387,9 @@ class Simulator:
             out.update((EV_TRIG, k, sign) for sign in (1, -1) if triggers[k].direction * sign >= 0)
         return frozenset(out)
 
-    # ------------------------------------------------------------------ restart / replay views (public)
-    # Today's values of the private calls above, with today's semantics; each returns a new container (or an
-    # immutable one) that the caller owns.
-    def source_vector(self):
-        """Source vector u of the live circuit (new array): independent source values at net.ui[name] and 1.0 at
-        net.ic - the u a run starts with (= _u())."""
-        return self._u()
-
-    def gate_edges(self, t0, t1):
-        """Scheduled gate changes strictly inside (t0, t1), grouped by time and in time order:
-        [(t, [(gate index, value), ...]), ...], including the group that restores the period-start gates at each
-        k T (every group is a new list)."""
-        timing = self.timing
-        edges = interior_edges(timing.period, timing.initial, timing.edges, t0, t1, timing.clocks)
-        return [(t, list(changes)) for t, changes in edges]
-
-    def gate_edges_at(self, t):
-        """Scheduled gate changes at time t (mod T, within 1e-12 T): [(gate index, value), ...]; at a period
-        boundary the gates that the schedule restores (= _edges_at; a new list)."""
-        return list(self._edges_at(t))
-
-    def pending_actions(self, pending):
-        """Delayed gate actions [(t, gate name or index, value), ...] (e.g. Result.info['pending']) in the form
-        replay() takes: [(float t, gate index, value)] sorted by t (= _pend_list; a new list; InputError for an
-        unknown gate)."""
-        return self._pend_list(pending)
-
-    def suppressed_guards(self, names):
-        """Trigger names (or event ids) -> frozenset of trigger event ids (EV_TRIG, index, +1 / -1), the
-        directions the trigger has: the guards replay() does not count again at its start (= _supp_ids)."""
-        return self._supp_ids(names)
-
     def replay(self, x0=None, t0=None, t1=None, key0=None, jac=False, gv0=None, pending0=None, suppress0=None,
                section=None, nsec=1, start=None):
-        """Advance the state x0 from t0 to t1 without recording (= _run): the engine's own continuation of a run.
+        """Advance the state x0 from t0 to t1 without recording: the engine's own continuation of a run.
 
         start: a RunState in place of x0, t0, key0, gv0, pending0 and suppress0: replay(t1=..., start=state);
         key0: configuration key before the edges at t0 (None: resolved from x0 and gv0, without gv0 a fresh start);
@@ -502,7 +484,7 @@ class Simulator:
         self._check_gates()
         given = start.arguments if start is not None else dict(
             key0=key0, gv0=gv0, suppress0=suppress0,
-            pending0=[(t0 + delay, gate, value) for delay, gate, value in self._pend_list(pending0)])
+            pending0=[(t0 + delay, gate, value) for delay, gate, value in self.pending_actions(pending0)])
         result = self._synced_engine().transient(self, t_end, x0, t0, record, nsamp, given)
         if record and start is not None:
             result.start_state = start

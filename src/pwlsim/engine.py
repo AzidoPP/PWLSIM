@@ -102,7 +102,7 @@ def _set_symmetry(lib, handle, sim, symmetry):
 # value)); hold, symmetry: the held sources and the half-period map of a periodic solve.  A tuple is uploaded again when its values
 # differ from the ones uploaded last, another object when it is not the same one
 SECTIONS = (
-    ('sources', lambda sim, hold, symmetry: (sim._u(hold).tobytes(),), _set_sources),
+    ('sources', lambda sim, hold, symmetry: (sim.source_vector(hold).tobytes(),), _set_sources),
     ('generators', lambda sim, hold, symmetry: sim._source_group(hold), _set_generators),
     ('cache', _cache, lambda lib, handle, sim, value: lib.pwl_engine_set_cache(
         handle, ctypes.byref(cache_settings(sim, sim.triggers)))),
@@ -603,8 +603,8 @@ class Engine:
         actions; suppress0: the triggers that fired and wait; armed, crossing, x_low: of a state that a run reached (RunState)"""
         def ints(values):
             return np.asarray(values, dtype=np.int32)
-        pending = sim._pend_list(pending0) if pending0 else []
-        guards = [sorted(sim._supp_ids(suppress0)), armed or (), crossing]
+        pending = sim.pending_actions(pending0) if pending0 else []
+        guards = [sorted(sim.suppressed_guards(suppress0)), armed or (), crossing]
         arrays = [None if x0 is None else np.ascontiguousarray(x0, dtype=np.float64),
                   None if key0 is None else ints(key0 if len(key0) else [0]),        # an empty key is given, not absent
                   None if gv0 is None else np.ascontiguousarray(sim._gv_vec(gv0), dtype=np.int32),
@@ -643,7 +643,7 @@ class Engine:
         meta = json.loads(out.meta_json)
         gv_end, gv_next = gates.astype(np.int8)
         return dict(
-            z=np.concatenate([states[0], np.asarray(sim._u(), dtype=np.float64)]),
+            z=np.concatenate([states[0], np.asarray(sim.source_vector(), dtype=np.float64)]),
             x=states[0],
             key=tuple(keys[0].tolist()),
             key_start=tuple(keys[1].tolist()),
