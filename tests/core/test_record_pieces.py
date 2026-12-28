@@ -1,6 +1,5 @@
-"""The three kinds of a recorded piece (record.RecordedPiece) against closed forms: one configuration in binary64, one on
-tables from the exact stamps and a sliding segment answer the same questions, on the pieces of the records of both backends,
-through the queries of their results and through a pickled and a copied result.
+"""The kinds of a recorded piece against closed forms: one configuration in binary64, one on tables from the exact stamps and a
+sliding segment answer the same questions, through the queries of the result and through a pickled and a copied result.
 
     python -B -m tests.core.test_record_pieces"""
 import copy
@@ -11,15 +10,15 @@ import warnings
 import numpy as np
 
 import pwlsim as P
-from pwlsim.record import OrdinaryPiece, PrecisePiece, SlidingPiece
 from tests.core import test_constraint_rounding as constraint_rounding
 from tests.repro import circuits, mp_reference
 from tests.support import frozen
+from tests.support.circuits import lcc_fb
 
 BAR = 1e-10        # of the scale of the output; the sums of 40 Gauss points per panel below are exact to rounding
 
 
-def ringing(backend, precision):
+def ringing(precision):
     """5 V switched to 10 ohm, 1 mH and 1 uF at rest: one piece, v and i of an underdamped oscillation"""
     V, R, L, C, T = 5.0, 10.0, 1e-3, 1e-6, 4e-4
     c = P.Circuit()
@@ -35,12 +34,12 @@ def ringing(backend, precision):
 
     def i(t):
         return V / (w * L) * np.exp(-a * t) * np.sin(w * t)
-    result = P.Simulator(c, T, {'g': 1}, backend=backend, precision=precision).transient(T, nsamp=7)
+    result = P.Simulator(c, T, {'g': 1}, precision=precision).transient(T, nsamp=7)
     # the switch conducts throughout: (share of the time, voltage, current) of its on state
     return result, {'v(o)': v, 'S1.i': i, 'v(o) - 3*S1.i - 4.5': lambda t: v(t) - 3 * i(t) - 4.5}, (np.ones_like, np.zeros_like, i)
 
 
-def held(backend, precision):
+def held(precision):
     """a buck whose inductor current stands at its peak-current threshold I: the output capacitor charged by I, the switch
     conducting I for the share v / Vin of the time"""
     Vin, L, C, R, I, T = 12.0, 22e-6, 1e-6, 4.0, 2.8, 1e-5
@@ -54,7 +53,7 @@ def held(backend, precision):
     c.Clock('ck', T, duty=0.9)
     c.Comparator('pk', 'L1.i', I)
     c.Latch('q', 'ck', 'pk', dominant='reset')
-    sim = P.Simulator(c, T, {}, backend=backend, precision=precision)
+    sim = P.Simulator(c, T, {}, precision=precision)
     first = sim.transient(0.1 * T, nsamp=2)
     result = sim.transient(0.8 * T, start=first.end_state, nsamp=7)
     v0 = result.x0[list(sim.state_names).index('C1.v')]
@@ -83,17 +82,18 @@ def check_piece(result, outputs, switch, what):
     share, voltage, current = switch
     dense = np.linspace(0.0, tau, 200001)
     offsets = tau * np.array([0.0, 0.31, 0.77, 1.0])
-    states = np.array([result.state_at(piece, t) for t in np.minimum(offsets, piece.tb - piece.ta)])
+    states = result.state_at(piece, offsets)
     for name, f in outputs.items():
-        y, at = result.expression(name), '%s %s: ' % (what, name)
+        at = '%s %s: ' % (what, name)
         scale = float(np.max(np.abs(f(dense))))
-        near(piece.linear(y), quadrature(f, tau), scale * tau, at + 'linear')
         near(result.integral(name), quadrature(f, tau), scale * tau, at + 'integral')
-        near(piece.partial(y, offsets), [quadrature(f, t) for t in offsets], scale * tau, at + 'partial')
-        near(piece.values(y, offsets, states), f(offsets), scale, at + 'values')
-        near([piece.value(y, False), piece.value(y, True)], f(np.array([0.0, tau])), scale, at + 'ends')
+        near(result.values_at(piece, name, offsets), f(offsets), scale, at + 'values')
+        near(result.values_at(piece, name, offsets, states), f(offsets), scale, at + 'values of given states')
+        near([result.value(name), result.value(name, 'end')], f(np.array([0.0, tau])), scale, at + 'ends')
         t, values = result.wave(name)
         near(values, f(t - result.t0), scale, at + 'wave')
+        t, values = result.integral_wave(name)
+        near(values, [quadrature(f, x - result.t0) for x in t], scale * tau, at + 'cumulative integral')
         peak = result.peak(name)
         # the largest of 200001 points lies within (w dt)^2 / 8 of the extremum
         for got, want in ((peak['min'], f(dense).min()), (peak['max'], f(dense).max())):
@@ -102,11 +102,10 @@ def check_piece(result, outputs, switch, what):
             want = complex(quadrature(lambda t: f(t) * np.cos(w * t), tau), -quadrature(lambda t: f(t) * np.sin(w * t), tau))
             near(result.fourier(name, 3)[k] * result.span, want, scale * tau, at + 'coefficient')
     # products are averages of the products of the configurations: the switch carries its current for its share of the time
-    v, i = result.expression('v(o)'), result.expression('S1.i')
     size = float(np.max(np.abs(current(dense))))
-    near(piece.product(i), quadrature(lambda t: share(t) * current(t) ** 2, tau), size ** 2 * tau, what + ' square')
-    near(piece.product(v, i), quadrature(lambda t: outputs['v(o)'](t) * share(t) * current(t), tau), 12.0 * size * tau, what + ' product')
-    near(result.integral_prod('v(o)', 'S1.i'), piece.product(v, i), 12.0 * size * tau, what + ' product of the result')
+    near(result.integral_sq('S1.i'), quadrature(lambda t: share(t) * current(t) ** 2, tau), size ** 2 * tau, what + ' square')
+    near(result.integral_prod('v(o)', 'S1.i'), quadrature(lambda t: outputs['v(o)'](t) * share(t) * current(t), tau),
+         12.0 * size * tau, what + ' product')
     on = result.split('S1')['on']
     for got, f, scale in ((on['t'], share, 1.0), (on['int_i'], lambda t: share(t) * current(t), size),
                           (on['int_i2'], lambda t: share(t) * current(t) ** 2, size ** 2), (on['int_vi'], voltage, 12.0 * size)):
@@ -114,54 +113,94 @@ def check_piece(result, outputs, switch, what):
 
 
 def test_closed_forms():
-    for circuit, precision, kind in ((ringing, 'fast', OrdinaryPiece), (ringing, 'full', PrecisePiece), (held, 'required', SlidingPiece)):
-        for backend in ('python', 'cpp'):
-            result, outputs, switch = circuit(backend, precision)
-            what = '%s %s' % (backend, kind.__name__)
-            assert [type(p) for p in result.pieces] == [kind], (what, result.pieces)
-            check_piece(result, outputs, switch, what)
-            for how, twin in (('pickled', pickle.loads(pickle.dumps(result))), ('copied', copy.deepcopy(result))):
-                assert twin.backend == backend and twin.code_stamp() == result.code_stamp(), (what, how)
-                assert [type(p) for p in twin.pieces] == [kind], (what, how, twin.pieces)
-                check_piece(twin, outputs, switch, '%s %s' % (what, how))
-                assert len(twin.events) == len(result.events), (what, how)
-                assert twin.summary().splitlines()[0] == result.summary().splitlines()[0], (what, how)
-                near(twin.stored_energy(which='start'), result.stored_energy(which='start'), result.stored_energy(), what)
-        print('[PASS] %s: integrals, values, extrema, coefficients and shares in closed form, both backends and copies' % kind.__name__)
+    for circuit, precision, kind in ((ringing, 'fast', 'ordinary'), (ringing, 'full', 'stepped'), (held, 'required', 'sliding')):
+        result, outputs, switch = circuit(precision)
+        assert [p.kind for p in result.pieces] == [kind], result.pieces
+        check_piece(result, outputs, switch, kind)
+        for how, twin in (('pickled', pickle.loads(pickle.dumps(result))), ('copied', copy.deepcopy(result))):
+            assert twin.code_stamp() == result.code_stamp(), (kind, how)
+            assert [p.kind for p in twin.pieces] == [kind], (kind, how, twin.pieces)
+            check_piece(twin, outputs, switch, '%s %s' % (kind, how))
+            assert len(twin.events) == len(result.events), (kind, how)
+            assert twin.summary().splitlines()[0] == result.summary().splitlines()[0], (kind, how)
+            near(twin.stored_energy(which='start'), result.stored_energy(which='start'), result.stored_energy(), kind)
+        print('[PASS] %s piece: integrals, values, extrema, coefficients and shares in closed form and by copies' % kind)
+
+
+def test_offsets_of_a_piece():
+    """an offset reaches from 0 to the piece's own duration, which exceeds the difference of its rounded ends by rounding"""
+    for circuit in (ringing, held):
+        result, _, _ = circuit('required')
+        piece, = result.pieces
+        near(result.state_at(piece, piece.duration), piece.zb, np.max(np.abs(piece.zb)), 'end state')
+        near(result.state_at(piece, [0.0, piece.duration]), [piece.za, piece.zb], np.max(np.abs(piece.zb)), 'both ends')
+        for outside in (-1e-9 * piece.duration, piece.duration * (1 + 1e-9), math.nan):
+            try:
+                result.state_at(piece, outside)
+            except P.InputError as error:
+                assert 'tau' in str(error), error
+            else:
+                raise AssertionError('an offset outside the piece: %r' % outside)
+    circuit, gates, T, _ = lcc_fb()
+    result = P.Simulator(circuit, T, gates, steps=100, precision='full').transient(3 * T, nsamp=2)
+    assert any(p.duration > p.tb - p.ta for p in result.pieces), 'no piece whose duration exceeds the difference of its ends'
+    for p in result.pieces:
+        near(result.state_at(p, p.duration), p.zb, np.max(np.abs(p.zb)), 'end of piece %d' % p.index)
+    print('[PASS] state_at over the whole duration of a piece')
 
 
 def test_audit_of_a_copy():
     """two diodes in a charge pump behind 1 uohm, whose currents are read on the pair trajectory: the copy of a result judges the
     same readings, those of the precise flow to its pair ends"""
     elements, gates, period = circuits.pump(1e-9)
-    for backend in ('python', 'cpp'):
-        result = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend=backend, precision='required').steady_state()
-        assert any(isinstance(p, PrecisePiece) and p.extended and p.end is not None for p in result.pieces), backend
+    for backend in ('cpp',):
+        result = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision='required').steady_state()
+        assert any(p.kind == 'precise' for p in result.pieces), backend
         twin = pickle.loads(pickle.dumps(result))
         mine, its = result.audit(), twin.audit()
         assert mine['ok'] and its['ok'] and mine['v_diode'] == its['v_diode'], (backend, mine, its)
         for key, scale in (('worst', 1.0), ('i_negative', result.peak('D1.i')['max']), ('reverse_charge', 1.0)):
             near(its[key], mine[key], scale, '%s audit of a copy: %s' % (backend, key))
-    print('[PASS] audit of a copied result, both backends')
+    print('[PASS] audit of a copied result')
+
+
+def test_products_of_almost_equal_outputs():
+    """two capacitor discharges of 1 V whose rates differ by 2^-12: their difference, its square and its products with either
+    voltage"""
+    gap = 2.0 ** -12
+    c = P.Circuit()
+    for name, rate in (('a', 1.0), ('b', 1.0 + gap)):
+        c.C('C' + name, name, '0', 1.0, v0=1.0)
+        c.R('R' + name, name, '0', 1.0 / rate)
+    result = P.Simulator(c, 1.0, {}).transient(1.0, nsamp=3)
+    traces = {'v(a)': lambda t: np.exp(-t), 'v(b)': lambda t: np.exp(-(1 + gap) * t),
+              'v(a) - v(b)': lambda t: -np.exp(-t) * np.expm1(-gap * t)}
+    for x, f in traces.items():
+        for y, g in traces.items():
+            want = quadrature(lambda t: f(t) * g(t), 1.0)
+            got = result.integral_prod(x, y)
+            assert abs(got / want - 1.0) <= 1e-10, (x, y, got, want)
+        assert abs(result.integral_sq(x) / quadrature(lambda t: f(t) ** 2, 1.0) - 1.0) <= 1e-10, x
+    print('[PASS] products of almost equal outputs and of their difference')
 
 
 def test_sampled_peak_of_a_cancelling_output():
     """two equal capacitors joined by 1 nohm: the current falls from 0.1 V / r to its share of the load; read from rounded node
     voltages of 5 V its smallest sample is off by 5 eps / r = 1e-6 A.  The sampled peak reads the samples as wave() does"""
     r, C = 1e-9, 1e-6
-    for backend in ('python', 'cpp'):
+    for backend in ('cpp',):
         c = P.Circuit()
         c.C('Ca', 'a', '0', C, v0=5.1)
         c.R('R', 'a', 'b', r)
         c.C('Cb', 'b', '0', C, v0=5.0)
         c.R('Rl', 'b', '0', 1e6)
-        result = P.Simulator(c, 1e-6, {}, backend=backend, precision='required').transient(1e-6, nsamp=5)
+        result = P.Simulator(c, 1e-6, {}, precision='required').transient(1e-6, nsamp=5)
         peak = result.peak('R.i', exact=False)
         assert abs(peak['max'] - 0.1 / r) <= 1e-6 * 0.1 / r, (backend, peak)
         # afterwards half the current of the load comes from Ca
         assert abs(peak['min'] - 0.5 * 5.05e-6) <= 1e-9, (backend, peak)
         assert abs(peak['min'] - min(result.wave('R.i')[1])) <= 1e-12, (backend, peak)
-    print('[PASS] sampled peak of a current through 1 nohm, both backends')
+    print('[PASS] sampled peak of a current through 1 nohm')
 
 
 def test_coefficients_of_a_stiff_tank():
@@ -188,9 +227,9 @@ def test_coefficients_of_a_stiff_tank():
                 integral = mp.lu_solve(S, (mp.expm(S * mp.mpf(T)) - mp.eye(3)) * z0) / mp.mpf(T)
                 for name, row in rows.items():
                     wants[name].append(complex((row * integral)[0]))
-        for backend in ('python', 'cpp'):
-            result = P.Simulator(c, T, {}, backend=backend, precision='full').transient(T, nsamp=5)
-            assert all(isinstance(p, PrecisePiece) for p in result.pieces), backend
+        for backend in ('cpp',):
+            result = P.Simulator(c, T, {}, precision='full').transient(T, nsamp=5)
+            assert all(p.kind in ('stepped', 'precise') for p in result.pieces), backend
             for name, want in wants.items():
                 for method in ('auto', 'eform'):
                     got, info = result.fourier(name, 6, method=method, info=True)
@@ -198,7 +237,7 @@ def test_coefficients_of_a_stiff_tank():
                     assert info['error_bound'] * info['scale'] <= 1e-5 * largest, (backend, r, name, method, info)
                     assert error.max() <= info['error_bound'] * info['scale'] + 4 * np.finfo(float).eps * largest, (
                         backend, r, name, method, error / largest, info)
-    print('[PASS] coefficients of an undamped tank with a mode of 1e18 / s, both backends')
+    print('[PASS] coefficients of an undamped tank with a mode of 1e18 / s')
 
 
 def test_extrema_behind_a_fast_transient():
@@ -217,22 +256,21 @@ def test_extrema_behind_a_fast_transient():
     c.D('D2', '0', 'm', 1e-3, 1e-4, 1e9)
     c.C('Cj', 'm', 'o', 1e-12)
     c.V('Vo', 'o', '0', 40.0)
-    half_bridge = lambda backend: P.Simulator(c, T, P.halfbridge(T, dead=1e-7), steps=40, precision='full',
-                                              backend=backend).steady_state(nsamp=8)
+    half_bridge = lambda backend: P.Simulator(c, T, P.halfbridge(T, dead=1e-7), steps=40, precision='full').steady_state(nsamp=8)
     rectifier = lambda backend: constraint_rounding.simulator(1e10, backend).transient(constraint_rounding.T, nsamp=4)
     for run, names in ((rectifier, ('Ls2.v', 'Ls1.v', 'Lo.v')), (half_bridge, ('D1.v', 'D2.v', 'v(a)'))):
-        for backend in ('python', 'cpp'):
+        for backend in ('cpp',):
             result = run(backend)
             for name in names:
-                y, low, high = result.expression(name), math.inf, -math.inf
+                low, high = math.inf, -math.inf
                 for p in result.pieces:
-                    offsets = np.append(0.0, np.geomspace(1e-9 * min(1e-9, p.duration), p.tb - p.ta, 400)) if p.tb > p.ta else np.zeros(1)
-                    values = p.values(y, offsets, np.array([result.state_at(p, t) for t in offsets]))
+                    offsets = np.append(0.0, np.geomspace(1e-9 * min(1e-9, p.duration), p.duration, 400)) if p.duration else np.zeros(1)
+                    values = result.values_at(p, name, offsets)
                     low, high = min(low, values.min()), max(high, values.max())
                 peak = result.peak(name)
                 error = max(abs(peak['min'] - low), abs(peak['max'] - high)) / max(high, -low)
                 assert error <= 1e-6, (backend, name, peak, low, high)
-    print('[PASS] extrema behind a transient of a few fs, both backends')
+    print('[PASS] extrema behind a transient of a few fs')
 
 
 def test_extrema_of_a_small_part_of_a_large_output():
@@ -261,14 +299,14 @@ def test_extrema_of_a_small_part_of_a_large_output():
             t = mp.findroot(lambda t: (row * M * mp.expm(M * t) * z0)[0], (mp.mpf(2e-6), mp.mpf(9e-6)), solver='anderson',
                             tol=1e-40)
             want = float((row * mp.expm(M * t) * z0)[0])
-        for backend in ('python', 'cpp'):
-            result = P.Simulator(c, T, {}, backend=backend, precision='required', steps=200).transient(T, nsamp=3000)
-            assert all(type(p) is OrdinaryPiece for p in result.pieces), (backend, r)
+        for backend in ('cpp',):
+            result = P.Simulator(c, T, {}, precision='required', steps=200).transient(T, nsamp=3000)
+            assert all(p.kind == 'ordinary' for p in result.pieces), (backend, r)
             peak = result.peak('Ca.i')
             assert abs(peak['max'] - largest) <= 1e-12 * largest, (backend, r, peak)
             assert abs(peak['min'] - want) <= 1e-12 * largest, (backend, r, peak, want)
             assert peak['min'] <= min(result.wave('Ca.i')[1]) + 1e-12 * largest, (backend, r, peak)
-    print('[PASS] extrema of a small part of a large output, both backends')
+    print('[PASS] extrema of a small part of a large output')
 
 
 def test_peak_of_an_output_that_is_zero():
@@ -277,17 +315,19 @@ def test_peak_of_an_output_that_is_zero():
     data = frozen.load('src_xf_vf1e-04')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        result = frozen.load_sim(data, P, backend='cpp').steady_state(nsamp=64)
-    assert any(isinstance(p, PrecisePiece) for p in result.pieces)
+        result = frozen.load_sim(data, P).steady_state(nsamp=64)
+    assert any(p.kind in ('stepped', 'precise') for p in result.pieces)
     for exact in (True, False):
         peak = result.peak('v(on)', exact=exact)
         assert max(abs(peak['min']), abs(peak['max'])) <= 1e-12 * result.value('Vo.v'), (exact, peak)
-    print('[PASS] peak of a node without current to ground, C++')
+    print('[PASS] peak of a node without current to ground')
 
 
 if __name__ == '__main__':
     test_closed_forms()
+    test_offsets_of_a_piece()
     test_audit_of_a_copy()
+    test_products_of_almost_equal_outputs()
     test_sampled_peak_of_a_cancelling_output()
     test_coefficients_of_a_stiff_tank()
     test_extrema_behind_a_fast_transient()

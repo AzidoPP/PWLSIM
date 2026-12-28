@@ -25,7 +25,7 @@ import psutil
 import pwlsim as P  # noqa: E402
 from pwlx.devices import add_device  # noqa: E402
 
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 NAN, INF = float("nan"), math.inf
 
 
@@ -53,16 +53,16 @@ def base():
 
 
 def run_sim(c, be, period=1e-3, gates=None, tmax=1e-3, nsamp=4, x0=None, **kw):
-    sim = P.Simulator(c, period, gates or {}, backend=be, **kw)
+    sim = P.Simulator(c, period, gates or {}, **kw)
     return sim.transient(tmax, nsamp=nsamp) if x0 is None else sim.transient(tmax, nsamp=nsamp, x0=x0)
 
 
-def probe_child(code, backend, timeout=20., mem_gb=1.5):
+def probe_child(code, timeout=20., mem_gb=1.5):
     """run ``code`` (after the pwlsim import) in a child process: ('ok', stdout) | ('timeout', '') | ('memory', '').
     ``timeout`` counts the processor time of the child, so a busy machine does not shorten it; a child that waits
     without computing ends after 20 times that in wall time."""
     env = dict(os.environ, OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
-               PWLSIM_BACKEND=backend, PYTHONIOENCODING="utf-8")
+               PYTHONIOENCODING="utf-8")
     pre = "import math, pwlsim as P\nnan = float('nan'); inf = float('inf')\n"
     child = subprocess.Popen([sys.executable, "-B", "-c", pre + textwrap.dedent(code)], stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, env=env)
@@ -147,9 +147,8 @@ def check_misuse_names_the_element():
         else:
             raise AssertionError(f"{label}: accepted")
     for label, word, fn, kinds in (
-            ("unknown backend", "fortran", lambda: P.Simulator(base(), 1e-3, {}, backend="fortran"), (ValueError,)),
-            ("x0 of the wrong length", "x0", lambda: run_sim(base(), "python", x0=[1., 2., 3.]), (P.InputError,)),
-            ("unknown probe", "zzz", lambda: run_sim(base(), "python").avg("zzz"), (P.PWLError,)),
+            ("x0 of the wrong length", "x0", lambda: run_sim(base(), "cpp", x0=[1., 2., 3.]), (P.InputError,)),
+            ("unknown probe", "zzz", lambda: run_sim(base(), "cpp").avg("zzz"), (P.PWLError,)),
             ("Pulse wider than its period", "Pulse", lambda: P.Pulse(0, 1, 0, 0, 0, 2e-3, 1e-3), (P.InputError,)),
             ("PWL with decreasing times", "PWL", lambda: P.PWL([1, 0], [0, 1]), (P.InputError,))):
         try:
@@ -183,10 +182,10 @@ def check_refused_calls_leave_the_circuit_usable():
 
 def check_rebuilds_and_reuse():
     """Changing a value, adding an element after a Simulator exists, running a transient twice and building two
-    Simulators on one circuit give the closed-form result of the circuit as it is then; the backends agree."""
+    Simulators on one circuit give the closed-form result of the circuit as it is then."""
     for be in BACKENDS:
         c = base()
-        sim = P.Simulator(c, 1e-3, {}, backend=be, steps=8)
+        sim = P.Simulator(c, 1e-3, {}, steps=8)
         a = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
         b = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
         assert a == b, (a, b)
@@ -200,14 +199,14 @@ def check_rebuilds_and_reuse():
         t = (100. * 150. / 250.) * 1e-6
         got = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
         assert abs(got - 5. * 150. / 250. * (1 - math.exp(-1e-3 / t))) < 1e-9, got
-        other = P.Simulator(c, 1e-3, {}, backend="cpp" if be == "python" else "python", steps=8)
+        other = P.Simulator(c, 1e-3, {}, steps=8)
         assert abs(other.transient(1e-3, nsamp=4).value("v(b)", "end") - got) < 1e-9
     return 0.
 
 
 def check_simulation_of_degenerate_circuits_is_named():
     """A voltage-source loop, a floating node group, a zero resistance across a source: SingularConfigError that names
-    the problem, on both backends."""
+    the problem."""
     def loop(c):
         c.V("V1", "a", "0", 5.)
         c.V("V2", "a", "0", 4.)
@@ -278,10 +277,10 @@ def check_run_arguments_named():
     for be in BACKENDS:
         c = base()
         for period in (0., NAN, INF, "1m"):
-            named("period", lambda: P.Simulator(c, period, {}, backend=be, steps=8).transient(1e-3, nsamp=4))
+            named("period", lambda: P.Simulator(c, period, {}, steps=8).transient(1e-3, nsamp=4))
         for steps in (0, 2.5):
-            named("steps", lambda: P.Simulator(c, 1e-3, {}, backend=be, steps=steps).transient(1e-3, nsamp=4))
-        sim = P.Simulator(c, 1e-3, {}, backend=be, steps=8)
+            named("steps", lambda: P.Simulator(c, 1e-3, {}, steps=steps).transient(1e-3, nsamp=4))
+        sim = P.Simulator(c, 1e-3, {}, steps=8)
         for tmax in (0., -1e-3, NAN, INF):
             named("t_end", lambda: sim.transient(tmax, nsamp=4))
         for nsamp in (0, -2):
@@ -290,7 +289,7 @@ def check_run_arguments_named():
 
 
 def check_negative_period_or_steps_refused():
-    """A negative period or a negative number of steps per period is refused at once, on both backends."""
+    """A negative period or a negative number of steps per period is refused at once."""
     for code in ("c=P.Circuit(); c.V('V1','a','0',5); c.R('R1','a','b',100); c.R('R2','b','0',100)\n"
                  "try:\n    P.Simulator(c,-1e-3,{},steps=8).transient(1e-3,nsamp=4); print('returned')\n"
                  "except Exception as e:\n    print('refused', e)",
@@ -298,7 +297,7 @@ def check_negative_period_or_steps_refused():
                  "try:\n    P.Simulator(c,1e-3,{},steps=-3).transient(1e-3,nsamp=4); print('returned')\n"
                  "except Exception as e:\n    print('refused', e)"):
         for be in BACKENDS:
-            state, out = probe_child(code, be, timeout=15.)
+            state, out = probe_child(code, timeout=15.)
             assert state == "ok" and out.startswith("refused") and ("period" in out or "steps" in out), (be, state, out)
 
 
@@ -312,7 +311,7 @@ def check_clock_edge_count_bounded():
             "c.ZOH('z','v(u)','c2')\ntry:\n    P.Simulator(c,1e-3,{},steps=8).transient(5e-3,nsamp=4); print('returned')\n"
             "except Exception as e:\n    print('refused', type(e).__name__)")
     for be in BACKENDS:
-        state, out = probe_child(code, be, timeout=40., mem_gb=1.0)
+        state, out = probe_child(code, timeout=40., mem_gb=1.0)
         assert state == "ok" and out.startswith("refused"), (be, state, out)
 
 
@@ -369,7 +368,7 @@ def main():
     for chk in checks:
         t = time.time()
         chk()
-        print(f"PASS adversarial api {chk.__name__[len('check_'):]}: both backends ({time.time() - t:.1f} s)")
+        print(f"PASS adversarial api {chk.__name__[len('check_'):]} ({time.time() - t:.1f} s)")
     for x in xfails:
         x()
 

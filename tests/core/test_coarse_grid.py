@@ -13,6 +13,7 @@ import math
 import numpy as np
 import scipy.linalg as la
 import pwlsim as P
+from pwlsim._core import cpp_timers
 from tests.support.bars import assert_agree
 
 
@@ -27,7 +28,7 @@ def converter(be):
     c.L("l", "x", "o", 22e-6)
     c.C("co", "o", 0, 47e-6)
     c.R("rl", "o", 0, 3.)
-    return P.Simulator(c, 10e-6, {"g": [(0., 4e-6)]}, backend=be)
+    return P.Simulator(c, 10e-6, {"g": [(0., 4e-6)]})
 
 
 # the base steps of one period on the base grid (n_osc = 12 steps per half period of the 160 MHz ring)
@@ -35,15 +36,12 @@ BASE_STEPS = 10e-6 / (math.pi / (12.0 * 2.0 * math.pi * 1.0 / (2.0 * math.pi * m
 OUTPUTS = ("l.i", "co.v", "cp.v", "lp.i", "v(x)", "d.i")
 
 
-def base_steps(be, run):
-    """(result of run(), base steps the C++ core took for it; None on the Python backend)"""
-    if be != "cpp":
-        return run(), None
-    import pwlsim._cpp_backend as CB
-    CB.cpp_timers(enable=True, reset=True)
+def base_steps(run):
+    """(result of run(), base steps the core took for it)"""
+    cpp_timers(enable=True, reset=True)
     out = run()
-    steps = CB.cpp_timers()["interval.base_steps"][0]
-    CB.cpp_timers(enable=False, reset=True)
+    steps = cpp_timers()["interval.base_steps"][0]
+    cpp_timers(enable=False, reset=True)
     return out, steps
 
 
@@ -53,13 +51,12 @@ def test_coarse_grid(be):
     assert res.info["floquet"]["stability"] == "stable"
     epp = res.info["events_per_period"]
     n0 = sim.stats["n_events"]
-    x1, steps = base_steps(be, lambda: sim.period_map(res.x0, key0=res.key0, jac=False)[0])
+    x1, steps = base_steps(lambda: sim.period_map(res.x0, key0=res.key0, jac=False)[0])
     events = sim.stats["n_events"] - n0
     assert events == epp, (events, epp)
     assert_agree(x1, res.x1, "end state of the period map against the record")
     assert_agree(x1, res.x0, "periodicity on the coarse grid")
-    if steps is not None:
-        assert steps < BASE_STEPS / 8, (steps, BASE_STEPS)
+    assert steps < BASE_STEPS / 8, (steps, BASE_STEPS)
     return epp
 
 
@@ -78,11 +75,10 @@ def test_coarse_record(be, nsamp=200):
     # one piece per configuration interval: each opens at an event of the record
     opened = sorted(e["piece"] for e in res.events)
     assert opened == list(range(len(res.pieces))), (opened, len(res.pieces))
-    rec, steps = base_steps(be, lambda: sim.transient(sim.timing.period, x0=res.state(), key0=res.key0, nsamp=nsamp,
+    rec, steps = base_steps(lambda: sim.transient(sim.timing.period, x0=res.state(), key0=res.key0, nsamp=nsamp,
                                                       gv0=res.info.get("gv0"), pending0=res.info.get("pending")))
     assert_agree(rec.x1, res.x1, "a recorded period from the orbit's start against the orbit's record")
-    if steps is not None:
-        assert steps < BASE_STEPS / 8, (steps, BASE_STEPS)
+    assert steps < BASE_STEPS / 8, (steps, BASE_STEPS)
     pieces = res.pieces
     generators = [res.piece_configuration(p).M for p in pieces]
     times = res.samples(OUTPUTS[0])[0]
@@ -104,20 +100,20 @@ def test_coarse_record(be, nsamp=200):
         rows = []
         for p in pieces:
             r = c @ res.piece_configuration(p).Y
-            r[res.observations.constant_column] += c0
+            r[res.net.n + res.net.ic] += c0
             rows.append(r)
         before = np.concatenate(([0.0], np.cumsum([r @ q for r, q in zip(rows, whole)])))
         reference = np.array([before[k] + rows[k] @ q for k, q in zip(owner, part)])
         worst_integral = max(worst_integral, assert_agree(res.integral_wave(expr)[1], reference,
                                                           "cumulative integral of %s" % expr))
     if nsamp == 200:
-        blocks = [ip for *_, ip in res.samples_raw]
+        blocks = [ip for ip, *_ in res.samples_raw]
         assert len(blocks) > len(set(blocks)), "no piece continued on the coarse grid with samples on both grids"
     return len(pieces), worst_state, worst_integral
 
 
 if __name__ == "__main__":
-    for backend in ("python", "cpp"):
+    for backend in ("cpp",):
         e = test_coarse_grid(backend)
         print("PASS", backend, "coarse grid of a ringing switch node: %d events per period, record and map agree" % e)
         for nsamp in (200, 50):

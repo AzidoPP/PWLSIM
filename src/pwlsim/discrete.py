@@ -56,7 +56,6 @@ Delayed outputs are pending actions with the time gradient of their instant (New
 import math
 import numpy as np
 
-from .constants import MACHINE_EPSILON
 from .errors import InputError, PWLError
 from . import validate as V
 
@@ -597,7 +596,7 @@ class _Node(object):
 
 class _Block(object):
     __slots__ = ('name', 'btype', 'clock', 'edge', 'off', 'nreg', 'nin', 'coef', 'const', 'F', 'f0', 'params',
-                 'rows_cache', 'target', 'regs')
+                 'target', 'regs')
 
 
 class DiscreteNet(object):
@@ -615,127 +614,22 @@ class DiscreteNet(object):
         self.comparators = []       # comparator bits; comparator k owns the triggers 2k (on) and 2k + 1 (off)
 
     # ------------------------------------------------------------------ bits
-    def settle(self, t, prev, gv, schedule, grad):
-        """evaluate the logic network at an instant where bits changed from prev (left limit) to gv (written
-        in place): zero-delay outputs are written, delayed ones are added to the schedule (schedule.Schedule; grad: their
-        time gradient), inertial ones cancel a reverted change.  An input that reverts within the same instant (a change and
-        its reversal at one time, from the rounds of an instant: source step, gate edges, register writes) restores the action
-        an inertial node cancelled."""
-        for nd in self.nodes:
-            op = nd.op
-            if op < 20:
-                vn = comb_value(op, [gv[i] for i in nd.ins], nd.table)
-                out = nd.outs[0]
-                if nd.delay == 0.0:
-                    gv[out] = vn
-                    continue
-                if nd.inertial:
-                    if vn == comb_value(op, [prev[i] for i in nd.ins], nd.table):
-                        continue
-                    if schedule.restore(t, out, vn):
-                        continue
-                    schedule.cancel(t, out)
-                    if vn != gv[out]:
-                        schedule.add(t, nd.delay, out, vn, grad)
-                elif vn != schedule.final_value(out, gv):
-                    # transport: the line reproduces the function after the delay; a change is scheduled when the
-                    # function differs from the value the line's pending writes leave (also at a start whose left
-                    # limit is not a fixed point of the node, e.g. a delayed inverter on its own output)
-                    schedule.add(t, nd.delay, out, vn, grad)
-                continue
-            if op in (OP_DFF, OP_JK, OP_T, OP_SRFF):
-                out = nd.outs[0]
-                q = schedule.final_value(out, gv)
-                clk = nd.ins[0]
-                if nd.reset >= 0 and gv[nd.reset]:
-                    qn = 0
-                elif nd.set >= 0 and gv[nd.set]:
-                    qn = 1
-                elif edge_active(nd.edge, prev[clk], gv[clk]):
-                    a = prev[nd.ins[1]]
-                    if op == OP_DFF:
-                        qn = int(a)
-                    elif op == OP_JK:
-                        b = prev[nd.ins[2]]
-                        qn = int((a and not q) or (not b and q))
-                    elif op == OP_T:
-                        qn = q ^ int(a)
-                    else:
-                        b = prev[nd.ins[2]]
-                        qn = 1 if (a and not b) else (0 if (b and not a) else q)
-                else:
-                    continue
-                _write(nd, schedule, gv, t, out, qn, q, grad)
-                continue
-            if op == OP_LATCH:
-                out = nd.outs[0]
-                q = schedule.final_value(out, gv)
-                s, r = gv[nd.ins[0]], gv[nd.ins[1]]
-                qn = nd.dominant if (s and r) else (1 if s else (0 if r else q))
-                _write(nd, schedule, gv, t, out, qn, q, grad)
-                continue
-            if op == OP_COUNTER:
-                c = 0
-                for k, b in enumerate(nd.outs):
-                    c |= int(gv[b]) << k
-                cn = c
-                if nd.reset >= 0 and gv[nd.reset]:
-                    cn = 0
-                elif edge_active(nd.edge, prev[nd.ins[0]], gv[nd.ins[0]]):
-                    cn = (c - 1) % nd.modulus if nd.down else (c + 1) % nd.modulus
-                for k, b in enumerate(nd.outs):
-                    gv[b] = (cn >> k) & 1
-                continue
-            if op == OP_ONESHOT:
-                out = nd.outs[0]
-                if not edge_active(nd.edge, prev[nd.ins[0]], gv[nd.ins[0]]):
-                    continue
-                active = gv[out] == 1 or schedule.waits(out)
-                if active and not nd.retrigger:
-                    continue
-                schedule.drop(out)
-                gv[out] = 1
-                schedule.add(t, nd.width, out, 0, grad)
-
     def clocked(self, prev, gv):
         """the sampled blocks with an active edge of their clock bit from prev to gv"""
         return [bi for bi, b in enumerate(self.blocks) if edge_active(b.edge, prev[b.clock], gv[b.clock])]
 
-    def comparator_levels(self, triggers, a, z, gv, tol=None):
-        """a fresh start: every comparator bit from the sign of its input in configuration a at z (1 above
-        +hysteresis / 2, 0 below -hysteresis / 2, its init inside the band); returns whether a bit changed.
-        tol(i): a margin for trigger i (a continued run: only a bit its input contradicts by more than the guard's
-        event tolerance changes; a comparator that has just fired stays)"""
-        if not self.comparators:
-            return False
-        Yz = a.Y @ z
-        changed = False
-        for k, bit in enumerate(self.comparators):
-            on, off = triggers[2 * k], triggers[2 * k + 1]
-            m_on, m_off = (0.0, 0.0) if tol is None else (tol(2 * k), tol(2 * k + 1))
-            v = 1 if on.coef @ Yz + on.const > m_on else (0 if off.coef @ Yz + off.const < -m_off else gv[bit])
-            if v != gv[bit]:
-                gv[bit] = v
-                changed = True
-        return changed
-
-    def combine(self, gv, delayed=False):
-        """every combinational output without delay from its inputs (evaluation order); delayed: those with a delay too, as at
-        a fresh start"""
+    def combine(self, gv):
+        """every combinational output without delay from its inputs (evaluation order)"""
         for nd in self.nodes:
-            if nd.op < 20 and (delayed or nd.delay == 0.0):
+            if nd.op < 20 and nd.delay == 0.0:
                 gv[nd.outs[0]] = comb_value(nd.op, [gv[i] for i in nd.ins], nd.table)
 
     # ------------------------------------------------------------------ registers
     def input_rows(self, b, a):
         """rows c (nin x N) with u = c z of block b in configuration a (output map a.Y, constant on the '1'
         column)"""
-        cache = b.rows_cache
-        if cache is not None and cache[0] is a:
-            return cache[1]
         rows = b.coef @ a.Y
         rows[:, self.ic_col] += b.const
-        b.rows_cache = (a, rows)
         return rows
 
     def circulating(self):
@@ -765,43 +659,6 @@ class DiscreteNet(object):
                 if j == i:
                     out.append(('%s.%s' % (b.name, b.regs[i]), b.off + i))
         return out
-
-    def write(self, clocked, z, Jz, vecs=(), rounding=None):
-        """the register writes of the blocks clocked at an instant [(block, configuration it reads z in)]: all blocks
-        read z before any write.  Returns (z+, Jz+, mapped vecs) with Jz+ rows of the registers
-        Fr Jz[r] + Fu c Jz and the vectors mapped the same way (R v).  rounding (a vector over the states, or None):
-        raised to the arithmetic rounding bound of each register written, (terms + 2) eps (|Fr| |r| + |Fu| |c| |z| +
-        |f0|): a register is exact to that bound after its map (periodic.register_residual)"""
-        ups, once = [], {}
-        for bi, a in clocked:
-            once.setdefault(bi, a)
-        for bi, a in once.items():
-            b = self.blocks[bi]
-            C = self.input_rows(b, a)
-            u = C @ z
-            r = z[b.off:b.off + b.nreg]
-            rn, Fr, Fu = block_step(b, r, u)
-            ups.append((b, rn, Fr, Fu, C))
-            if rounding is not None and b.nreg:
-                f0 = np.abs(b.f0) if b.btype == BLK_LINEAR else 0.0
-                rho = (b.nreg + b.nin + 2) * MACHINE_EPSILON * (np.abs(Fr) @ np.abs(r)
-                                                                + np.abs(Fu) @ (np.abs(C) @ np.abs(z)) + f0)
-                np.maximum(rounding[b.off:b.off + b.nreg], rho, out=rounding[b.off:b.off + b.nreg])
-        zn = z.copy()
-        for b, rn, Fr, Fu, C in ups:
-            zn[b.off:b.off + b.nreg] = rn
-        Jn = None
-        if Jz is not None:
-            Jn = Jz.copy()
-            for b, rn, Fr, Fu, C in ups:
-                Jn[b.off:b.off + b.nreg] = Fr @ Jz[b.off:b.off + b.nreg] + Fu @ (C @ Jz)
-        out = []
-        for v in vecs:
-            w = v.copy()
-            for b, rn, Fr, Fu, C in ups:
-                w[b.off:b.off + b.nreg] = Fr @ v[b.off:b.off + b.nreg] + Fu @ (C @ v)
-            out.append(w)
-        return zn, Jn, out
 
     # ------------------------------------------------------------------ C++ upload
     def pack(self):
@@ -834,14 +691,6 @@ def block_step(b, r, u):
         y, _ = quantize(b.params, float(u[0]))
         return np.array([y]), np.zeros((1, 1)), np.zeros((1, 1))
     return pid_step(b.params, r, float(u[0]))
-
-
-def _write(nd, schedule, gv, t, out, qn, q, grad):
-    """output write of a sequential node: at once, or after its delay when the value changes"""
-    if nd.delay == 0.0:
-        gv[out] = qn
-    elif qn != q:
-        schedule.add(t, nd.delay, out, qn, grad)
 
 
 def discrete_bits(decls):
@@ -963,7 +812,6 @@ def compile_discrete(net, decls):
         b.F = p['F'] if p['btype'] == BLK_LINEAR else np.zeros((b.nreg, b.nreg + b.nin))
         b.f0 = p['f0']
         b.params = p['params']
-        b.rows_cache = None
         disc.blocks.append(b)
     # every state a block writes: its registers, for a reset the block state it sets
     written = set(i for i, k in enumerate(net.x_kind) if k == 'H')

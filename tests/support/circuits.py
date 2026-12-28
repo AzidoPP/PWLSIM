@@ -288,7 +288,7 @@ def hysteretic_buck(backend, ron=10e-3, i0=0.0, v0=10.0):
     ckt.L('L1', 'sw', 'out', 50e-6, i0=i0)
     ckt.C('Co', 'out', '0', 10e-6, v0=v0)
     ckt.R('Rl', 'out', '0', 5.0)
-    sim = P.Simulator(ckt, 20e-6, {'g1': 1}, steps=100, backend=backend)
+    sim = P.Simulator(ckt, 20e-6, {'g1': 1}, steps=100)
     sim.add_trigger('ov', 'v(out) - 12.2', 'g1', 0, direction=1, delay=0.0)
     sim.add_trigger('uv', 'v(out) - 11.8', 'g1', 1, direction=-1, delay=200e-9)
     return sim

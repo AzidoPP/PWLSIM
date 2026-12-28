@@ -2,8 +2,8 @@
 instances, hard-switched inductive loads and energy conservation.
 
 Every case is a deck with X cards and a closed form (or a hand-computed sequence, or the exact monodromy of the
-piecewise-linear system evaluated with numpy's matrix exponential); it runs four ways like ``test_library``: the Python
-builder (``add_device``) and the netlist route, each on the Python and the C++ backend.
+piecewise-linear system evaluated with numpy's matrix exponential); it runs both ways like ``test_library``: the Python
+builder (``add_device``) and the netlist route.
 
 A check that exposes an engine defect is registered as an expected failure named after its STATUS row: it passes
 while the defect is present and fails (strictly) the moment the engine behaves correctly.  The Python builder takes the
@@ -16,14 +16,13 @@ import math
 
 import numpy as np
 import pwlsim as P
-from pwlsim import get_backend, set_backend
 
 import pwlx.netlist as N
 from pwlx.devices.library import DEVICES, REQUIRED, add_device
 from tests.support import internals
 from .test_library import case, worst
 
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 NAN, INF = float("nan"), math.inf
 
 
@@ -267,32 +266,25 @@ def _bit_changes(res, bit):
 
 
 def _runs(build, deck, gates, period, stop):
-    """[(route, bit prefix, result)] over both routes and both backends of one transient"""
+    """[(route, bit prefix, result)] over both routes of one transient"""
     out = []
     for be in BACKENDS:
         for route in ("python", "netlist"):
-            previous_backend = get_backend()
-            set_backend(be)
-            try:
-                if route == "python":
-                    c = P.Circuit()
-                    stamps = build(c)
-                    g = dict(gates)
-                    for s in stamps:
-                        g.update(s.controls.initial)
-                    sim = P.Simulator(c, period, g, steps=64)
-                    for s in stamps:
-                        s.controls.attach(sim)
-                    prefix = "{}."
-                else:
-                    sim = N.simulator(N.elaborate(N.parse(deck)), steps=64)
-                    prefix = "{}:a."
-                res = sim.transient(stop, nsamp=8)
-                st = sim.backend_stats()
-                assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
-                out.append((route, prefix, res))
-            finally:
-                set_backend(previous_backend)
+            if route == "python":
+                c = P.Circuit()
+                stamps = build(c)
+                g = dict(gates)
+                for s in stamps:
+                    g.update(s.controls.initial)
+                sim = P.Simulator(c, period, g, steps=64)
+                for s in stamps:
+                    s.controls.attach(sim)
+                prefix = "{}."
+            else:
+                sim = N.simulator(N.elaborate(N.parse(deck)), steps=64)
+                prefix = "{}:a."
+            res = sim.transient(stop, nsamp=8)
+            out.append((route, prefix, res))
     return out
 
 
@@ -388,12 +380,7 @@ def _steady(text):
     """{backend: result} of the deck's steady-state analysis"""
     out = {}
     for be in BACKENDS:
-        previous_backend = get_backend()
-        set_backend(be)
-        try:
-            out[be] = N.simulate(N.elaborate(N.parse(text)), nsamp=16)
-        finally:
-            set_backend(previous_backend)
+        out[be] = N.simulate(N.elaborate(N.parse(text)), nsamp=16)
     return out
 
 
@@ -432,17 +419,12 @@ def test_adv_buck_orbit_fet_pair_with_pulse_gates():
 # ------------------------------------------------------------------------------------------------ conservation
 
 def _device_energy_gap(text, instance, terminals, stop):
-    """|sum of the energies absorbed by the device's elements - energy through its terminals| / scale, on both
-    backends of the netlist route.  terminals: [(node, series resistor, sign)] with the resistor current positive
+    """|sum of the energies absorbed by the device's elements - energy through its terminals| / scale on the netlist
+    route.  terminals: [(node, series resistor, sign)] with the resistor current positive
     towards the node when sign = +1."""
     worst_gap = 0.
     for be in BACKENDS:
-        previous_backend = get_backend()
-        set_backend(be)
-        try:
-            res = N.simulate(N.elaborate(N.parse(text + f"\n.tran {stop!r}")), nsamp=16)
-        finally:
-            set_backend(previous_backend)
+        res = N.simulate(N.elaborate(N.parse(text + f"\n.tran {stop!r}")), nsamp=16)
         kinds = res.observations.element_kinds
         inside = sum(res.energy(n) for n in kinds if n.startswith(instance + ":"))
         through = sum(sign * res.integral_prod(f"v({node})", f"{r}.i") for node, r, sign in terminals)
@@ -603,18 +585,13 @@ def test_adv_comparator_infinite_level_refused():
 
 def test_adv_tl431_reference_at_vref():
     """A shunt regulator whose reference input sits exactly at vref carries no current (12 V behind 1 kOhm, open
-    cathode): a purely resistive network with a tied ideal-diode pair must solve on the Python backend."""
+    cathode): a purely resistive network with a tied ideal-diode pair."""
     ckt = P.Circuit()
     ckt.V("VI", "in", "0", 12.)
     ckt.R("R1", "in", "k", 1e3)
     ckt.V("VR", "r", "0", 2.5)
     add_device(ckt, "tl431", "X", "k", "0", "r", vref=2.5, gm=5., v_min=2.)
-    previous_backend = get_backend()
-    set_backend("python")
-    try:
-        got = P.Simulator(ckt, 1e-3, {}, steps=16).transient(1e-3, nsamp=2).value("v(k)", "end")
-    finally:
-        set_backend(previous_backend)
+    got = P.Simulator(ckt, 1e-3, {}, steps=16).transient(1e-3, nsamp=2).value("v(k)", "end")
     assert abs(got - 12.) < 1e-9, got
     return 0., 1.
 

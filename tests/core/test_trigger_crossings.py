@@ -22,7 +22,7 @@ import numpy as np
 import pwlsim as P
 
 T = 1e-3
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def firings(result, name):
@@ -54,7 +54,7 @@ def test_settled_above():
                 c.SW('s', 'b', 'n', 100.0, 1e12, 'p')
                 monitored(c)
                 gates = {'p': [(t2 * T, 9.9 * T)], 'm': [(t2 * T, 9.9 * T)]}
-                sim = P.Simulator(c, 10 * T, gates, backend=be)
+                sim = P.Simulator(c, 10 * T, gates)
                 sim.add_trigger('over', 'c1.v', 'm', 0, direction=1, const=-(1.0 - off))
                 r = sim.transient((t2 + 0.5) * T, nsamp=2)
                 assert len(firings(r, 'over')) == 1, (be, off, t2, firings(r, 'over'))
@@ -67,7 +67,7 @@ def test_settled_above():
                 c.V('v', 'in', '0', P.PWL([0, .1 * T, .3 * T, .5 * T, .6 * T], [0, top, 1 + level, end, 2.0]))
                 c.R('r', 'in', '0', 1e3)
                 monitored(c)
-                sim = P.Simulator(c, T, {'m': 1}, backend=be)
+                sim = P.Simulator(c, T, {'m': 1})
                 sim.add_trigger('over', 'v.v', 'm', 0, direction=1, const=-1.0)
                 times = firings(sim.transient(.8 * T, nsamp=2), 'over')
                 assert len(times) == 1, (be, level, top, times)
@@ -90,7 +90,7 @@ def test_gate_written_back_at_the_crossing():
             for bit, volts in (('n.b0', 1.0), ('n.b1', 2.0)):
                 c.LogicSource('l' + bit, 'x' + bit, '0', bit, 0.0, volts, rout=1.0)
                 c.R('r' + bit, 'x' + bit, '0', 1e6)
-            sim = P.Simulator(c, T, {'m': 0}, backend=be)
+            sim = P.Simulator(c, T, {'m': 0})
             sim.add_trigger('up', 'a.v', 'm', 1, direction=1, const=-1.0)
             sim.add_trigger('trip', 'v(s2)', 'm', 0, direction=1, const=-2.0)
             r = sim.transient(.7 * T, nsamp=2)
@@ -114,7 +114,7 @@ def test_falling_through_beside_a_held_node():
             c.SW('s', 'a', 'b', 10.0, float('inf'), 'q')
             c.Comparator('q', 'v(a)', 0.5)
             monitored(c)
-            sim = P.Simulator(c, T, {'m': 0}, backend=be)
+            sim = P.Simulator(c, T, {'m': 0})
             sim.add_trigger('first', 'v(b)', 'm', 1, direction=1, const=-level)
             sim.add_trigger('second', 'v(b)', 'm', 0, direction=1, const=-(level + .03))
             r = sim.transient(T, nsamp=2)
@@ -138,7 +138,7 @@ def test_tolerance_that_grows_after_a_cut():
                                                            1e-2 * common, 2e-2 * common])))
             c.R('ra', 'a', '0', 1e3)
             monitored(c)
-            sim = P.Simulator(c, T, {'m': [(.55 * T, .999 * T)]}, backend=be)
+            sim = P.Simulator(c, T, {'m': [(.55 * T, .999 * T)]})
             sim.add_trigger('over', {'v(a)': 1, 'v(cm)': -1}, 'm', 0, direction=1)
             whole = sim.transient(.9 * T, nsamp=2)
             a = sim.transient(.25 * T, nsamp=2)
@@ -160,7 +160,7 @@ def test_write_across_a_cut():
         c.SW('s', 'b', 'd', 1e3, 1e9, 'q')
         c.C('c', 'd', '0', 1e-7)
         c.R('rl', 'd', '0', 1e3)
-        return P.Simulator(c, T, {}, backend=be)
+        return P.Simulator(c, T, {})
 
     def mean_current():
         """the mean switch current: half a period 1 kohm, half a period 1 Gohm in series with 1 kohm || 0.1 uF"""
@@ -204,7 +204,7 @@ def oscillator(be, p, monitor):
         c.V('vd', 'dd', '0', 1.0)
         c.SW('sd', 'dd', 'de', 10.0, 1e6, 'm')
         c.R('rd', 'de', '0', 1e3)
-    sim = P.Simulator(c, 1e-5, {'g': 1, 'gn': 0, **({'m': 0} if monitor else {})}, backend=be)
+    sim = P.Simulator(c, 1e-5, {'g': 1, 'gn': 0, **({'m': 0} if monitor else {})})
     for name, d, level, v in (('up', 1, p['Ip'], 0), ('lo', -1, p['Il'], 1)):
         sim.add_trigger(name, 'l.i', 'g', v, direction=d, const=-level)
         sim.add_trigger(name + 'n', 'l.i', 'gn', 1 - v, direction=d, const=-level)
@@ -218,15 +218,13 @@ def test_settled_trigger_in_an_orbit():
     count = 0
     for be in BACKENDS:
         rng = np.random.default_rng(7)
-        for k in range(100 if be == 'cpp' else 14):
+        for k in range(100):
             m1, mu, r = rng.uniform(.5, 2) * 1e5, rng.uniform(.3, 3), 10 ** rng.uniform(1, 3)
             p = dict(m1=m1, m2=mu * m1, Ip=rng.uniform(3, 9), r=r, C=1e-5 / r / rng.uniform(200, 3000),
                      V=rng.uniform(1, 400))
             D = mu / (1 + mu)
             p['i0'] = p['Ip'] - m1 * D * 1e-5 + rng.uniform(-.03, .03) * m1 * 1e-5 * D
             p['Il'] = p['Ip'] * rng.uniform(.3, .7)
-            if be == 'python' and k < 12:
-                continue
             period = (p['Ip'] - p['Il']) * (1 / p['m1'] + 1 / p['m2'])
             r_ = oscillator(be, p, True).steady_state_autonomous('up', nsamp=2, gv0={'g': 1, 'gn': 0}, t_max=6e-4)
             assert abs(r_.info['period'] / period - 1) <= bars.TOOL_RESOLUTION, (be, k, r_.info['period'], period)

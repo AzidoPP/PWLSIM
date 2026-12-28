@@ -641,9 +641,8 @@ def test_a1_attributes():
         err = P.ConvergenceError('forced failure of the direct solve')
         err.engine_errors, err.last_engine_error, err.subharmonic = 3, 'ConsistencyError: forced', 2
         raise err
-    # an error with these attributes, injected into the Python solver (errors of real solves on both backends:
-    # test_solver P2)
-    s = FX.load_sim(d, P, backend='python')
+    # an error with these attributes, injected (errors of real solves: test_solver P2)
+    s = FX.load_sim(d, P)
     s._steady_state_core = forced
     try:
         quiet(s.steady_state, homotopy='Vin')

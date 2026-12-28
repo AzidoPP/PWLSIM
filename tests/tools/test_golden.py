@@ -10,8 +10,8 @@ from tools import golden
 class GoldenTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.triggers = golden.run_case('instant/triggers', 'python')[2]['entries']
-        cls.coincident = golden.run_case('instant/coincident_events', 'python')[2]['entries']
+        cls.triggers = golden.run_case('instant/triggers')[1]['entries']
+        cls.coincident = golden.run_case('instant/coincident_events')[1]['entries']
 
     def changed(self, entries, change):
         """(judged differences, (largest deviation, where)) after change(outcome or entry of the first call)"""
@@ -21,7 +21,7 @@ class GoldenTest(unittest.TestCase):
         return bad, worst
 
     def test_unchanged(self):
-        again = golden.run_case('instant/triggers', 'python')[2]['entries']
+        again = golden.run_case('instant/triggers')[1]['entries']
         self.assertEqual(golden.compare_case(self.triggers, again), ([], (0.0, '-'), []))
 
     def test_dropped_trigger(self):
@@ -61,10 +61,7 @@ class GoldenTest(unittest.TestCase):
                 self.assertEqual(len(bad), int(judged), bad)
                 self.assertTrue(all(key in line for line in bad))
 
-    def test_backend_and_work(self):
-        def fallback(entry):
-            entry['outcome']['backend'] = ['python', 'reason']
-        self.assertIn('reason', self.changed(self.triggers, fallback)[0][0])
+    def test_work(self):
         other = copy.deepcopy(self.triggers)
         other[0]['work']['n_events'] += 1
         bad, _, work = golden.compare_case(self.triggers, other)
@@ -80,7 +77,7 @@ class GoldenTest(unittest.TestCase):
             c.I('I%d' % k, '0', 'a%d' % k, 1e-3)
             c.C('C%d' % k, 'a%d' % k, '0', 1e-6)
             c.D('D%d' % k, 'a%d' % k, '0', 0.7, 1.0, 1e6)
-        result = P.Simulator(c, 1e-3, {}, backend='python').transient(1e-3, nsamp=4)
+        result = P.Simulator(c, 1e-3, {}).transient(1e-3, nsamp=4)
         both = next(e for e in result.events if len(e['changes']) == 2)
         before = outcomes.outcome(result)
         both['changes'].reverse()

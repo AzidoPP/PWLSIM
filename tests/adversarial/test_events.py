@@ -31,7 +31,7 @@ def simultaneous_gate_commutation():
     c.SW('S2', 'x', '0', 0.0, INF, 'g2')
     c.L('L', 'x', 'o', 1e-3)
     c.R('R', 'o', '0', 1.0)
-    sim = P.Simulator(c, T, {'g1': [(0, D * T)], 'g2': [(D * T, T)]}, backend=BE)
+    sim = P.Simulator(c, T, {'g1': [(0, D * T)], 'g2': [(D * T, T)]})
     r = sim.transient(T, nsamp=8)
     i1 = 10 * (1 - math.exp(-D * T / tau))
     e = check('i(T)', [r.value('L.i', 'end')], [i1 * math.exp(-(1 - D) * T / tau)], scale=10.0)
@@ -47,7 +47,7 @@ def _buck_dcm(be):
     c.D('D', '0', 'x', 0.0, 0.0, INF)
     c.L('L', 'x', 'o', 1e-3)
     c.R('R', 'o', '0', 1.0)
-    return P.Simulator(c, 1e-3, {'g1': [(0.0, 0.5e-3)]}, backend=be)
+    return P.Simulator(c, 1e-3, {'g1': [(0.0, 0.5e-3)]})
 
 
 def edges_at_run_start_and_end():
@@ -133,7 +133,7 @@ def grazing_mid_run():
         c.L('L1', '0', 'a', L, i0=I0)
         c.D('D1', 'a', 'k', V0 * (1 - d), 0.0, INF)
         c.R('Rk', 'k', '0', Rk)
-        r = P.Simulator(c, Tt, backend=BE).transient(2 * Tt, nsamp=40)
+        r = P.Simulator(c, Tt).transient(2 * Tt, nsamp=40)
         q = r.integral('D1.i')
         ev = H.events_of(r, 'D1')
         if d == 0.0:
@@ -164,7 +164,7 @@ def asymptotic_approach_no_chatter():
         c.R('R', 's', 'a', R)
         c.C('C', 'a', '0', C)
         c.D('D', 'a', '0', vf, 0.0, INF)
-        r = P.Simulator(c, 200 * R * C, backend=BE).transient(200 * R * C, nsamp=50)
+        r = P.Simulator(c, 200 * R * C).transient(200 * R * C, nsamp=50)
         assert len(r.events) <= 2, r.events
         check('v_C end', [r.value('C.v', 'end')], [vf], rtol=1e-14)
         check('diode charge', [r.integral('D.i')], [0.0], scale=vf / R * 200 * R * C, rtol=1e-13)
@@ -186,7 +186,7 @@ def diode_string_turn_off():
             c.D('D%d' % k, prev, nxt, vf, 0.0, 1e9)
             prev = nxt
         c.R('R1', 'm', 'a', R)
-        r = P.Simulator(c, 1e-3, backend=BE).transient(1e-3, nsamp=4)
+        r = P.Simulator(c, 1e-3).transient(1e-3, nsamp=4)
         t_off = L / R * math.log(1 + i0 * R / (N * vf))
         times = sorted({e['t'] for e in r.events})
         assert len(times) == 1, (N, times)
@@ -209,7 +209,7 @@ def three_phase_overlap():
         c.D('Dt%d' % k, 'p%d' % k, 'P', 0.0, 0.0, INF)
         c.D('Db%d' % k, 'N', 'p%d' % k, 0.0, 0.0, INF)
     c.I('Id', 'P', 'N', Id)
-    sim = P.Simulator(c, T, backend=BE)
+    sim = P.Simulator(c, T)
     r0 = sim.transient(3 * T, nsamp=10)
     r = sim.transient(4 * T, t0=3 * T, x0=r0.x1, key0=r0.final_key, nsamp=10)
     mu = math.acos(1 - 2 * w * Ls * Id / Vll)
@@ -234,7 +234,7 @@ def clamp_closed_by_switch():
         c.SW('S', 'a', 'b', 0.0, roff, 'g')
         c.D('D', 'b', '0', 1.0, 0.0, roff)
         c.R('Rb', 'b', '0', 1e3)
-        return P.Simulator(c, 1e-3, {'g': [(t1, 1e-3)]}, backend=BE)
+        return P.Simulator(c, 1e-3, {'g': [(t1, 1e-3)]})
     r = quiet(build(0.0, 1e6).transient, 1e-3, nsamp=4)
     j = r.info['start_jumps']
     assert j and j[0][0] == 'D', j
@@ -256,7 +256,7 @@ def sliding_comparator():
     c.SW('S', 'a', 'n', 1.0, INF, 'q')
     c.V('Vn', 'n', '0', -1.0)
     c.Comparator('q', 'v(a)', 0.5)
-    sim = P.Simulator(c, 1e-3, {}, backend=BE)
+    sim = P.Simulator(c, 1e-3, {})
     t0 = time.process_time()
     r = sim.transient(2e-3, nsamp=4)
     dt = time.process_time() - t0
@@ -280,7 +280,7 @@ def event_accumulation():
         c.C('C', 'x', '0', RC_, v0=0.3)
         c.Comparator('q', 'v(x)', 0.5, hysteresis=0.5)
         c.Logic('qn', 'not', ['q'])
-        sim = P.Simulator(c, 1e-3, {}, backend=BE)
+        sim = P.Simulator(c, 1e-3, {})
         t0 = time.process_time()
         err = expect_error('RC %g' % RC_, kinds, sim.transient, 1e-3, nsamp=4)
         dt = time.process_time() - t0
@@ -302,7 +302,7 @@ def parallel_ideal_diodes():
         for nm in names:
             c.D(nm, '0', 'm', vf, 0.0, INF)
         c.R('R', 'm', 'a', R)
-        r = P.Simulator(c, 1e-3, backend=BE).transient(0.2e-3, nsamp=4)
+        r = P.Simulator(c, 1e-3).transient(0.2e-3, nsamp=4)
         tau = L / R
         ix = (i0 + vf / R) * math.exp(-0.2e-3 / tau) - vf / R
         check('i_L', [r.value('L1.i', 'end')], [ix], scale=i0)
@@ -324,7 +324,7 @@ def reverse_recovery_instant():
     c.L('L', 's', 'a', L, i0=I_F)
     c.D('D', 'a', '0', vf, 0.0, 1e6, tau=tau, q0=tau * a)
     c.R('Rp', 'a', '0', Rp)
-    r = quiet(P.Simulator(c, 10e-6, backend=BE).transient, 5e-6, nsamp=20)
+    r = quiet(P.Simulator(c, 10e-6).transient, 5e-6, nsamp=20)
     a_, k_, t_ = mp.mpf(a), mp.mpf(k), mp.mpf(tau)
 
     def q(t):
@@ -350,7 +350,7 @@ def charge_capacitor_breakpoints():
         c.I('I', '0', 'a', I0)
         c.CQ('Cq', 'a', '0', qv, v0=v0)
         c.R('R', 'a', '0', 1e12)
-        r = quiet(P.Simulator(c, 1e-3, backend=BE).transient, t_end, nsamp=8)
+        r = quiet(P.Simulator(c, 1e-3).transient, t_end, nsamp=8)
         e = check('v end (I %g, v0 %g)' % (I0, v0), [r.value('Cq.v', 'end')], [v_end], scale=2.0, rtol=1e-9)
         ev = [ev_['t'] for ev_ in r.events]
         if v0 == 0.0:

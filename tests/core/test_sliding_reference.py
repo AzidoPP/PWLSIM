@@ -137,7 +137,7 @@ def test_reference_self_check():
 
 def test_local_periods():
     bad = []
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         sim = boost(be)
         bar = _local_bar(sim)
         tally = _Tally()
@@ -185,7 +185,7 @@ def test_global_from_rest():
                 g += max(float(abs(b['x'][j] - ref['x'][j]) / d) / sc_end[j] for j in (0, 1))
         gain.append(g)
     bad = []
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         sim = boost(be)
         bar = _local_bar(sim) * sum(gain)
         tally = _Tally()

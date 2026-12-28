@@ -5,19 +5,19 @@ In the configuration with Q1 and Q4 on and the body diodes of Q2 and Q3 conducti
 exact arithmetic (smallest singular value of the equilibrated matrix ~1e-17 of the largest, an LU pivot ~1e-20).  The
 regular / singular decision reads the reciprocal condition of the LU factors: LAPACK's estimate (dgecon) can miss the
 direction of the vanishing pivot (on one platform it returned 3.9e-10), so the decision also takes the bound the factors
-give, rcond <= n min|u_ii| / |A|_1 (kernels._lu_rcond, kernels.cpp factorize_lu).  Accepted as regular, the
+give, rcond <= n min|u_ii| / |A|_1 (kernels.cpp factorize_lu).  Accepted as regular, the
 configuration's generator has entries ~1e25 instead of ~1e8 and its tables overflow.
 
-Checked, both backends: the configuration has its constraint row, its generator the size of the reduced one, the rcond
-used is within the pivot bound."""
+Checked: the configuration has its constraint row, its generator the size of the reduced one, and the solve of its matrix is
+rejected."""
 import math
-import warnings
 
 import numpy as np
+from scipy.linalg import lapack
 
 import pwlsim as P
-from pwlsim import kernels as K
 from pwlsim import mna
+from pwlsim._core import pointer
 from tests.regression import test_near_ideal as T
 from tests.support import core_kernels
 from tests.support import frozen as FX
@@ -29,7 +29,7 @@ def simulator(backend):
     t_on = 1.02 * st['th_fw']
     gates = {'g1': [(0, t_on)], 'g4': [(0, t_on)], 'g2': [(period / 2, period / 2 + t_on)],
              'g3': [(period / 2, period / 2 + t_on)]}
-    return P.Simulator(T.src_circ(P, st['k'], st['M'], 5e-4, 5e-5, 1e-4), period, gates, steps=400, backend=backend)
+    return P.Simulator(T.src_circ(P, st['k'], st['M'], 5e-4, 5e-5, 1e-4), period, gates, steps=400)
 
 
 def shoot_through_key(net):
@@ -42,45 +42,33 @@ def shoot_through_key(net):
 
 
 def test_pivot_bound():
-    sim = simulator('python')
-    key = shoot_through_key(sim.net)
-    G, _, _ = mna.configuration_matrices(sim.net, key)
-    G2, _, _ = K._equilibrate_safe(G)
-    from scipy.linalg import lapack
-    lu, _, info = lapack.dgetrf(G2)
-    anorm = np.abs(G2).sum(axis=0).max()
-    bound = lu.shape[0] * np.min(np.abs(np.diagonal(lu))) / anorm
-    rcond = K._lu_rcond(lu, anorm)
-    print('  LU pivot bound %.2e, rcond used %.2e, dgecon %.2e' % (bound, rcond, lapack.dgecon(lu, anorm, norm='1')[0]))
-    assert info == 0 and rcond <= bound < 1e-15
+    sim = simulator('cpp')
+    G, _, _ = mna.configuration_matrices(sim.net, shoot_through_key(sim.net))
+    n = len(G)
+    row = np.abs(G).max(axis=1)
+    A = G / row[:, None]
+    A /= np.abs(A).max(axis=0)
+    lu, _, _ = lapack.dgetrf(A)
+    bound = n * np.min(np.abs(np.diagonal(lu))) / np.abs(A).sum(axis=0).max()
+    x, rcond, ok = np.empty((n, 1)), np.empty(1), np.ones(1, dtype=np.int32)
+    status = core_kernels.library().pwl_test_lu_solve(*map(pointer, (np.ascontiguousarray(G),)), n, pointer(np.ones((n, 1))), 1,
+                                                      *map(pointer, (x, rcond, ok)))
+    print('  LU pivot bound %.2e, status %d, accepted %d, rcond %.2e' % (bound, status, ok[0], rcond[0]))
+    assert bound < 1e-15 and not ok[0]
 
 
-def cpp_configuration(sim, key):
-    """(constraint rows, M_top) of the configuration built by the C++ core"""
-    status, message, out = core_kernels.lookup_configuration(core_kernels.engine_handle(sim), key, sim.net)
-    assert status == 0, message
-    return out['n_cons'], out['M']
-
-
-def test_reduced_on_both_backends():
-    sim = simulator('python')
-    key = shoot_through_key(sim.net)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        a = sim.configuration(key)
-    built = {'python': (0 if a.cons_x is None else np.asarray(a.cons_x).shape[0], np.asarray(a.M)[:sim.net.n])}
-    if P.cpp_available():
-        built['cpp'] = cpp_configuration(sim, key)
-    for backend, (rows, M) in built.items():
-        size = float(np.abs(M).sum(axis=0).max())
-        print('  %s: %d constraint row(s), |M_top|_1 %.2e' % (backend, rows, size))
-        # the reduced generator is set by the smallest time constant r_on C_oss (5e-9 s): |M|_1 of order 1e9
-        assert rows == 1 and size < 1e12, (backend, rows, size)
+def test_reduced():
+    sim = simulator('cpp')
+    a = sim.configuration(shoot_through_key(sim.net))
+    size = float(np.abs(a.M).sum(axis=0).max())
+    print('  %d constraint row(s), |M|_1 %.2e' % (len(a.constraint_kinds), size))
+    # the reduced generator is set by the smallest time constant r_on C_oss (5e-9 s): |M|_1 of order 1e9
+    assert len(a.constraint_kinds) == 1 and size < 1e12, (a.constraint_kinds, size)
 
 
 def main():
     test_pivot_bound()
-    test_reduced_on_both_backends()
+    test_reduced()
     print('ALL SINGULAR-CONFIGURATION TESTS PASSED.')
 
 

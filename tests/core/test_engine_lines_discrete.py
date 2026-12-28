@@ -11,15 +11,12 @@ The expected instants and values follow from the declared periods and widths alo
 usage: python -B -m tests.core.test_engine_lines_discrete"""
 import pwlsim as P
 
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def _run(c, period, stop, be):
-    sim = P.Simulator(c, period, {}, backend=be)
-    r = sim.transient(stop, nsamp=8)
-    st = sim.backend_stats()
-    assert st['cpp' if be == 'python' else 'python'] == 0 and not st['fallback'], (be, st)
-    return r
+    sim = P.Simulator(c, period, {})
+    return sim.transient(stop, nsamp=8)
 
 
 def _edges(r, bit):

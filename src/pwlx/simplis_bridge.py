@@ -44,6 +44,7 @@ import warnings
 import numpy as np
 
 from pwlsim.constants import PACKAGE_VERSION as __version__  # noqa: E402  (the package version)
+from pwlsim.netlist import _compile_gates, parse_linear_terms
 from pwlx.analysis._common import restored
 from pwlx.netlist.export_common import unwritable
 
@@ -690,9 +691,9 @@ def _gate_names(ckt):
 
 def schedule_intervals(gates, T, gate_names):
     """{gate: 'const0' | 'const1' | [(t_on, width), ...]} with pwlsim's own reading of the schedule
-    (pwlsim._compile_gates: intervals modulo T, edges within 1e-12 T snapped together)"""
+    (pwlsim.netlist._compile_gates: intervals modulo T, edges within 1e-12 T snapped together)"""
     import pwlsim as P
-    g0, edges = P._compile_gates(gates or {}, T, gate_names)
+    g0, edges = _compile_gates(gates or {}, T, gate_names)
     out = {}
     for gi, g in enumerate(gate_names):
         ev = [(t, v) for (t, j, v) in edges if j == gi]
@@ -1531,7 +1532,7 @@ def _parse_expr(expr):
     if isinstance(expr, (list, tuple)):
         return list(expr)
     import pwlsim as P
-    return P._parse_linear(str(expr))
+    return parse_linear_terms(str(expr))
 
 
 class _Mapped(object):
@@ -1994,10 +1995,8 @@ def sample_clusters(t, T, rel=1e-15):
 
 class PwlGrid(object):
     """exact pwlsim solution of a Result at the sample times t of a SIMPLIS table (pwlsim time, inside
-    [res.t0, res.t1]).  The full state z (states and inputs) at every time is computed once -- per recorded piece the
-    first time by Result.state_at (dyadic composition of the cached exponentials), the following ones by
-    z <- z + E(dt) z with E = e^{M dt} - I (pwlsim.expm_e, cached per configuration and step) -- and an output
-    expression is then one product per piece.
+    [res.t0, res.t1]).  The full state z (states and inputs) at every time is computed once (Result.state_at), and an
+    output expression is then one product per piece (Result.values_at).
     Event alignment (T given): SIMPLIS sample clusters (switching instants) and pwlsim piece boundaries are matched
     one-to-one in time order within tol = max(tol_abs, tol_rel T) (defaults 1e-12 s, 5e-8 T: the two programs place
     an event at slightly different times when their orbits differ slightly -- a crossing with a small rate, e.g. the
@@ -2008,7 +2007,6 @@ class PwlGrid(object):
     numbers of matched / other clusters, `max_offset` = largest |time difference| of a matched pair."""
 
     def __init__(self, res, t, T=None, tol_abs=1e-12, tol_rel=5e-8):
-        import pwlsim as P
         self.res = res
         t = np.atleast_1d(np.asarray(t, float))
         self.t = t
@@ -2044,55 +2042,20 @@ class PwlGrid(object):
                 for jj in range(j0 + 1, j1 + 1):
                     fixed[jj] = (k_start, "a")
                 self.aligned += 1
-        order = np.argsort(t, kind="stable")
-        ts = t[order]
-        ks = np.clip(np.searchsorted(tas, ts, side="right") - 1, 0, npcs - 1)
-        Zs = np.empty((n, res.net.N))
-        kout = ks.copy()
-        phases = np.empty(len(ts))
-        cache = {}
-        prev = None             # (piece index, time, z) of the last regular sample
-        for ii in range(n):
-            j = order[ii]
-            if j in fixed:
-                kk, side = fixed[j]
-                p = res.pieces[kk]
-                Zs[ii] = p.zb if side == "b" else p.za
-                kout[ii] = kk
-                phases[ii] = p.tb - p.ta if side == "b" else 0.0
-                prev = None
-                continue
-            kk = ks[ii]
-            p = res.pieces[kk]
-            phases[ii] = min(max(ts[ii] - p.ta, 0.0), p.tb - p.ta)
-            if prev is not None and prev[0] == kk and ts[ii] >= prev[1]:
-                dt = ts[ii] - prev[1]
-                z = prev[2]
-                if dt > 0.0:
-                    key = (p.aid, float("%.12e" % dt))
-                    E = cache.get(key)
-                    if E is None:
-                        E = P.expm_e(res.piece_configuration(p).M, key[1])
-                        cache[key] = E
-                    z = z + E @ z
-            else:
-                z = res.state_at(p, phases[ii])
-            Zs[ii] = z
-            prev = (kk, ts[ii], z)
-        self.Z = np.empty_like(Zs)
-        self.Z[order] = Zs
-        self.k = np.empty_like(kout)
-        self.k[order] = kout
-        self.phases = np.empty_like(phases)
-        self.phases[order] = phases
+        self.k = np.clip(np.searchsorted(tas, t, side="right") - 1, 0, npcs - 1)
+        self.phases = np.minimum(np.maximum(t - tas[self.k], 0.0), (tbs - tas)[self.k])
+        for j, (k, side) in fixed.items():
+            self.k[j], self.phases[j] = k, tbs[k] - tas[k] if side == "b" else 0.0
+        self.Z = np.empty((n, res.net.N))
+        for k in np.unique(self.k):
+            m = self.k == k
+            self.Z[m] = res.state_at(res.pieces[k], self.phases[m])
 
     def __call__(self, expr):
-        res = self.res
-        expression = res.expression(expr)
         y = np.empty(len(self.t))
-        for kk in np.unique(self.k):
-            m = self.k == kk
-            y[m] = res.pieces[kk].values(expression, self.phases[m], self.Z[m])
+        for k in np.unique(self.k):
+            m = self.k == k
+            y[m] = self.res.values_at(self.res.pieces[k], expr, self.phases[m], self.Z[m])
         return y
 
 
@@ -2124,7 +2087,7 @@ def _pwl_state_key_after(res, t, tol=None):
         tau = min(max(t - res.pieces[k].ta, 0.0), res.pieces[k].tb - res.pieces[k].ta)
     p = res.pieces[k]
     z = res.state_at(p, tau)
-    return z[:res.net.n].copy(), tuple(res.piece_configuration(p).key)
+    return z[:res.net.n].copy(), p.key
 
 
 def _trapz(t, y):

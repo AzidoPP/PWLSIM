@@ -1,20 +1,18 @@
 """Outcomes of a fixed set of cases of one engine build, and the comparison of another build with them.
 
   python -B -m tools.golden record [--out FILE]                       run every case, write the record
-  python -B -m tools.golden check  [--against FILE] [--backend B]     run the cases again, compare with the record
+  python -B -m tools.golden check  [--against FILE]                   run the cases again, compare with the record
   python -B -m tools.golden diff A B                                  compare two records
   python -B -m tools.golden list                                      the cases
-  (record and check: --only PATTERN, --jobs N (default: all cores but four); check also
-  --backend cpp|python|both)
+  (record and check: --only PATTERN, --jobs N (default: all cores but four))
 
 This is a change detector between two builds, not a reference of correctness: the record holds what the recorded build
 does, right or wrong, on one platform.  It is not part of the source tree: local/golden/<platform>.json.gz by default,
 written by `record` alone.  Correctness is judged by the suites, which compare with closed forms and independent tools.
 
-Per case (tests/support/golden_cases.py) and backend the record holds one entry per outermost engine call: the discrete
+Per case (tests/support/golden_cases.py) the record holds one entry per outermost engine call: the discrete
 outcome (tests/support/outcomes.py: events, configurations, end data, orbit class, or the refusal with the elements it
-names), the backend that ran and the reasons of a fallback, the event times relative to the span, the start and end
-state, the mean and rms of every state, the balance, the energy of the state jumps, the due times of pending actions, the
+names), the event times relative to the span, the start and end state, the mean and rms of every state, the balance, the energy of the state jumps, the due times of pending actions, the
 Floquet multipliers, a Jacobian and its validity where the call returns one, and the work counters.
 
 `check` and `diff` judge the outcome exactly and the times and values within tests/support/bars.TOOL_RESOLUTION of
@@ -50,7 +48,7 @@ import numpy as np  # noqa: E402
 
 from tests.support import outcomes  # noqa: E402
 from tests.support.bars import TOOL_RESOLUTION  # noqa: E402
-from tests.support.golden_cases import BOTH, CASES  # noqa: E402
+from tests.support.golden_cases import CASES  # noqa: E402
 from tests.support.machine import default_jobs  # noqa: E402
 from tests.support.paths import REPO  # noqa: E402
 from tests.support.workers import run_each  # noqa: E402
@@ -220,8 +218,6 @@ class Recorder:
                     raise
                 finally:
                     if 'entry' in locals():
-                        ran = sim.backend_stats()
-                        entry['outcome']['backend'] = [b for b in BOTH if ran[b]] + sorted(ran['fallback'])
                         entry['work'].update({k: sim.stats.get(k, 0) - before.get(k, 0) for k in STATS})
                         self.entries.append(_plain(entry))
             finally:
@@ -230,23 +226,18 @@ class Recorder:
         return call
 
 
-def run_case(name, backend):
-    """(name, backend, {entries, wall_s}) of one case in this process"""
+def run_case(name):
+    """(name, {entries, wall_s}) of one case in this process"""
     import pwlsim as P
     started = time.perf_counter()
-    previous = P.get_backend()
-    P.set_backend(backend)
-    try:
-        with Recorder(P) as record, warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
-            warnings.simplefilter('ignore')
-            try:
-                CASES[name][0](P)
-            except Exception as error:  # noqa: BLE001  (how a case ends is part of its record)
-                record.entries.append(dict(call='case', outcome=dict(error=type(error).__name__), times=[], values={},
-                                           work={}, message=str(error)[:400]))
-    finally:
-        P.set_backend(previous)
-    return name, backend, dict(entries=record.entries, wall_s=round(time.perf_counter() - started, 3))
+    with Recorder(P) as record, warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
+        warnings.simplefilter('ignore')
+        try:
+            CASES[name](P)
+        except Exception as error:  # noqa: BLE001  (how a case ends is part of its record)
+            record.entries.append(dict(call='case', outcome=dict(error=type(error).__name__), times=[], values={},
+                                       work={}, message=str(error)[:400]))
+    return name, dict(entries=record.entries, wall_s=round(time.perf_counter() - started, 3))
 
 
 # --------------------------------------------------------------------------------------------------------- comparison
@@ -308,11 +299,11 @@ def compare_case(ref, cur):
     return bad, worst, work
 
 
-def report(name, backend, ref, cur, wall=''):
+def report(name, ref, cur, wall=''):
     """print the comparison of one case; True when it differs"""
     bad, worst, work = compare_case(ref['entries'], cur['entries'])
-    print('%-4s %-34s %-6s %s largest deviation %.1e%s' % (
-        'FAIL' if bad else 'ok', name, backend, wall, worst[0], ' (%s)' % worst[1] if worst[0] else ''), flush=True)
+    print('%-4s %-34s %s largest deviation %.1e%s' % (
+        'FAIL' if bad else 'ok', name, wall, worst[0], ' (%s)' % worst[1] if worst[0] else ''), flush=True)
     for line in bad:
         print('      ' + line)
     for line in work:
@@ -321,22 +312,20 @@ def report(name, backend, ref, cur, wall=''):
 
 
 # ----------------------------------------------------------------------------------------------------------- commands
-def selected(only, backends):
-    """[(case, backend)] whose name contains or matches the pattern"""
-    return [(name, be) for name, (_, on) in CASES.items() for be in backends if be in on
-            and (not only or only in name or fnmatch.fnmatch(name, only))]
+def selected(only):
+    """the cases whose name contains or matches the pattern"""
+    return [name for name in CASES if not only or only in name or fnmatch.fnmatch(name, only)]
 
 
 def run(plan, jobs, durations=None):
-    """yield (case, backend, what run_case recorded or None, why there is no record) of every (case, backend) of the plan,
-    the longest first"""
+    """yield (case, what run_case recorded or None, why there is no record) of every case of the plan, the longest first"""
     durations = durations or {}
-    plan = sorted(plan, key=lambda item: -durations.get(item, 1e9))
+    plan = sorted(((name,) for name in plan), key=lambda item: -durations.get(item[0], 1e9))
 
     def limit(item):
-        return max(SHORTEST_LIMIT, 20.0 * durations[item]) if item in durations else LIMIT
-    for item, done, reason in run_each(run_case, plan, jobs or default_jobs(), limit):
-        yield (*item, done and done[2], reason)
+        return max(SHORTEST_LIMIT, 20.0 * durations[item[0]]) if item[0] in durations else LIMIT
+    for (name,), done, reason in run_each(run_case, plan, jobs or default_jobs(), limit):
+        yield name, done and done[1], reason
 
 
 def identity():
@@ -350,23 +339,28 @@ def identity():
 
 
 def load(path):
+    """a record; of one that holds the results of several engines per case, those of the C++ core"""
     with gzip.open(path, 'rt', encoding='utf-8') as f:
-        return json.load(f)
+        record = json.load(f)
+    record['cases'] = {name: case.get('cpp', case) for name, case in record['cases'].items()}
+    for case in record['cases'].values():
+        for entry in case['entries']:
+            entry['outcome'].pop('backend', None)
+    return record
 
 
 def cmd_record(a):
     path = Path(a.out) if a.out else default_file()
     cases, failed, started = {}, [], time.perf_counter()
-    for name, be, got, reason in run(selected(a.only, BOTH), a.jobs):
+    for name, got, reason in run(selected(a.only), a.jobs):
         if reason:
-            print('FAIL %s %s: %s' % (name, be, reason), flush=True)
+            print('FAIL %s: %s' % (name, reason), flush=True)
             failed.append(name)
             continue
-        cases.setdefault(name, {})[be] = got
-        odd = [e for e in got['entries'] if e['call'] == 'case' or e['outcome'].get('backend', [be]) not in ([be], [])]
-        print('%-34s %-6s %7.2f s %3d calls%s' % (name, be, got['wall_s'], len(got['entries']), ''.join(
-            '\n      ended with %s: %s' % (e['outcome']['error'], e['message']) if e['call'] == 'case' else
-            '\n      ran on %s' % e['outcome']['backend'] for e in odd)), flush=True)
+        cases[name] = got
+        print('%-34s %7.2f s %3d calls%s' % (name, got['wall_s'], len(got['entries']), ''.join(
+            '\n      ended with %s: %s' % (e['outcome']['error'], e['message']) for e in got['entries']
+            if e['call'] == 'case')), flush=True)
     if failed or not cases:
         print('nothing written: %s' % (', '.join(failed) or 'no case'))
         return 1
@@ -386,35 +380,32 @@ def cmd_check(a):
     for key in ('platform', 'settings'):
         if ref[key] != own[key]:
             print('%s of the record %s, of this run %s' % (key, ref[key], own[key]))
-    plan = selected(a.only, BOTH if a.backend == 'both' else (a.backend,))
-    stored = {(name, be) for name, by in ref['cases'].items() for be in by}
-    missing = [item for item in plan if item not in stored]
-    durations = {item: ref['cases'][item[0]][item[1]]['wall_s'] for item in plan if item in stored}
+    plan = selected(a.only)
+    durations = {name: ref['cases'][name]['wall_s'] for name in plan if name in ref['cases']}
     failed = []
-    for name, be, got, reason in run(list(durations), a.jobs, durations):
+    for name, got, reason in run(list(durations), a.jobs, durations):
         if reason:
-            print('FAIL %s %s: %s' % (name, be, reason), flush=True)
-        if reason or report(name, be, ref['cases'][name][be], got, '%7.2f s' % got['wall_s']):
-            failed.append('%s %s' % (name, be))
-    for item in missing:
-        print('FAIL %s %s: not in the record' % item)
-        failed.append('%s %s' % item)
+            print('FAIL %s: %s' % (name, reason), flush=True)
+        if reason or report(name, ref['cases'][name], got, '%7.2f s' % got['wall_s']):
+            failed.append(name)
+    for name in plan:
+        if name not in durations:
+            print('FAIL %s: not in the record' % name)
+            failed.append(name)
     print('%d of %d differ, %d s%s' % (len(failed), len(plan), time.perf_counter() - started,
                                        ': ' + ', '.join(sorted(failed)) if failed else ''))
     return int(bool(failed) or not plan)
 
 
 def cmd_diff(a):
-    ref, cur = load(a.a), load(a.b)
+    ref, cur = load(a.a)['cases'], load(a.b)['cases']
     failed = 0
-    for name in sorted(set(ref['cases']) | set(cur['cases'])):
-        x, y = ref['cases'].get(name, {}), cur['cases'].get(name, {})
-        for be in sorted(set(x) | set(y)):
-            if be in x and be in y:
-                failed += report(name, be, x[be], y[be])
-            else:
-                failed += 1
-                print('FAIL %s %s: in one of the two records only' % (name, be))
+    for name in sorted(set(ref) | set(cur)):
+        if name in ref and name in cur:
+            failed += report(name, ref[name], cur[name])
+        else:
+            failed += 1
+            print('FAIL %s: in one of the two records only' % name)
     print('%d differ' % failed)
     return int(failed > 0)
 
@@ -430,15 +421,14 @@ def main(argv=None):
             s.add_argument('--out')
         else:
             s.add_argument('--against')
-            s.add_argument('--backend', default='both', choices=('cpp', 'python', 'both'))
     s = sub.add_parser('diff')
     s.add_argument('a')
     s.add_argument('b')
     sub.add_parser('list')
     a = ap.parse_args(argv)
     if a.cmd == 'list':
-        for name, (fn, backends) in CASES.items():
-            print('%-34s %-11s %s' % (name, ','.join(backends), (fn.__doc__ or '').split('\n')[0]))
+        for name, fn in CASES.items():
+            print('%-34s %s' % (name, (fn.__doc__ or '').split('\n')[0]))
         return 0
     return dict(record=cmd_record, check=cmd_check, diff=cmd_diff)[a.cmd](a)
 

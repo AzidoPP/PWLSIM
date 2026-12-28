@@ -82,8 +82,7 @@ import re
 import numpy as np
 
 from . import validate as V
-from .constants import EV_HOLD, EV_RELEASE, EV_SLEW, EV_TRACK, MACHINE_EPSILON, RESOLUTION_RELATIVE_TOLERANCE  # noqa: F401
-from .errors import SingularConfigError
+from .constants import _RTOL_R, EV_HOLD, EV_RELEASE, EV_SLEW, EV_TRACK
 
 INF = math.inf
 IDEAL = dict(vf=0.0, ron=0.0, roff=INF, tau=None)
@@ -91,8 +90,6 @@ CLAMP, RATE = 0, 1
 MODE_EVENTS = (EV_HOLD, EV_RELEASE, EV_SLEW, EV_TRACK)
 CLAMP_POSITION_RTOL = 1e-12   # (tol) a clamped integrator within this distance of a limit, relative to max(|x|,
                               # |limit|), is at the limit (the band of the CQ segment choice)
-TRACKING_LOOP_RCOND = 1e-13   # (tol) the tracking set's input equations (I - R_TT) are singular (a loop of gain 1)
-                              # below this smallest / largest singular value
 
 # kind: r c l v i d e g cq; value: number (r c l v i), diode dict (d), [(v, q)] (cq); control: [('v', a, b, k) |
 # ('i', local v part, k)] and const for e / g; ic: C v0 / CQ v0
@@ -103,7 +100,7 @@ def part(kind, local, nodes, value=None, control=(), const=0.0, ic=0.0):
     return Part(kind, local, tuple(nodes), value, tuple(control), float(const), float(ic))
 
 
-SEGMENT_MIN_RELATIVE_WIDTH = RESOLUTION_RELATIVE_TOLERANCE   # narrowest segment, relative to its own breakpoints
+SEGMENT_MIN_RELATIVE_WIDTH = _RTOL_R   # narrowest segment, relative to its own breakpoints
 RAMP_FORM_CONDITION = 1e3       # largest ramp-sum condition (digits the ramp form may lose, 3) before the segment form
 
 
@@ -415,7 +412,7 @@ def clamp_mode(sb, x):
 
 def flow_rows(net, key):
     """(Dsel, Ddir) of configuration key: the network's rows with the rows of the held integrators 0 and the slewing
-    rate limiters' constant rates (the tracking rows are set after the solve: tracking_rows)"""
+    rate limiters' constant rates"""
     Dsel, Ddir = net.Dsel, net.Ddir
     copied = False
     for j, sb in enumerate(net.seg):
@@ -432,11 +429,6 @@ def flow_rows(net, key):
     return Dsel, Ddir
 
 
-def tracking_states(net, key):
-    """state indices of the rate limiters tracking in configuration key"""
-    return [sb.x for j, sb in enumerate(net.seg) if sb.kind == RATE and key[net.moff + j] == 0]
-
-
 def input_rows(net, Y):
     """the mode blocks' inputs u = U z of a configuration with output rows Y (nmode x N, the constant on the '1'
     column)"""
@@ -447,158 +439,9 @@ def input_rows(net, Y):
     return U
 
 
-def _tracking_solve(net, key, T, A, B):
-    """X with (I - R_TT) X = B for the tracking set T (A = I - R_TT); a loop of gain 1 is a SingularConfigError"""
-    if A.shape[0] == 1:
-        if abs(A[0, 0]) > TRACKING_LOOP_RCOND:
-            return B / A[0, 0]
-    else:
-        s = np.linalg.svd(A, compute_uv=False)
-        if s[-1] > TRACKING_LOOP_RCOND * s[0]:
-            return np.linalg.solve(A, B)
-    raise SingularConfigError('singular configuration [%s]: the rate limiters %s track their inputs through a loop of '
-                              'gain 1 (y = u has no unique solution)'
-                              % (net.describe_key(key), [net.seg[j].name for j in T]))
-
-
-def tracking_rows(net, key, AB, U):
-    """the rows x_T' = u_T' of the tracking rate limiters, in place in AB (n x N): (I - R_TT) x_T' = R_T,other AB_other
-    with R the input rows U restricted to the states"""
-    T = [j for j, sb in enumerate(net.seg) if sb.kind == RATE and key[net.moff + j] == 0]
-    if not T:
-        return
-    xs = [net.seg[j].x for j in T]
-    R = U[T][:, :net.n].copy()
-    A = np.eye(len(T)) - R[:, xs]
-    R[:, xs] = 0.0
-    AB[xs] = _tracking_solve(net, key, T, A, R @ AB)
-
-
-def anchor(net, a, z, Jz):
-    """the held values of configuration a's modes (module docstring, Anchors): returns (z, Jz) with the states of the
-    held integrators at their limits and of the tracking rate limiters at their inputs, the Jacobian rows alike; z and
-    Jz are returned as they are when no state moves"""
-    if not net.seg:
-        return z, Jz
-    key = a.key
-    T, xs = [], []
-    held = []
-    for j, sb in enumerate(net.seg):
-        m = key[net.moff + j]
-        if sb.kind == CLAMP:
-            if m:
-                held.append((sb.x, sb.p[2] if m == 1 else sb.p[1]))
-        elif m == 0:
-            T.append(j)
-            xs.append(sb.x)
-    if not held and not T:
-        return z, Jz
-    zn = z.copy()
-    Jn = None if Jz is None else Jz.copy()
-    for x, v in held:
-        zn[x] = v
-        if Jn is not None:
-            Jn[x] = 0.0
-    if T:
-        R = a.seg_u[T].copy()
-        A = np.eye(len(T)) - R[:, xs]
-        R[:, xs] = 0.0
-        zn[xs] = _tracking_solve(net, key, T, A, (R @ zn)[:, None])[:, 0]
-        if Jn is not None:
-            Jn[xs] = _tracking_solve(net, key, T, A, R @ Jn)
-    if np.array_equal(zn, z) and (Jz is None or np.array_equal(Jn, Jz)):
-        return z, Jz
-    return zn, Jn
-
-
 def mode_target(event):
     """the mode an event id (kind, block, sign) of a mode guard names"""
     kind, _, sign = event
     if kind in (EV_HOLD, EV_SLEW):
         return 1 if sign > 0 else 2
     return 0
-
-
-def _resolved_rise(a, row, z):
-    """the sign of the first resolved Lie derivative of the guard row at z is positive (the arithmetic bound
-    4 N eps sum |c||z| at every order, as charge departures)"""
-    norm = np.linalg.norm(a.M, 1)
-    if norm == 0.0:
-        return False
-    generator = a.M / norm
-    derivative = row
-    for _ in range(z.size):
-        derivative = derivative @ generator
-        slope = derivative @ z
-        error = (4 * z.size * MACHINE_EPSILON) * (np.abs(derivative) @ np.abs(z))
-        if abs(slope) > error:
-            return slope > 0.0
-    return False
-
-
-def departures(net, a, z, time_tolerance):
-    """[(block index, mode)] of the mode blocks that leave their mode in configuration a at z (module docstring,
-    Instant): a tracking rate limiter away from its input, else the first guard of the block resolved positive"""
-    out = []
-    if not net.seg:
-        return out
-    arith = 4 * z.size * MACHINE_EPSILON
-    done = set()
-    for j, sb in enumerate(net.seg):
-        if sb.kind == RATE and a.key[net.moff + j] == 0:
-            u = a.seg_u[j]
-            d = z[sb.x] - u @ z
-            band = (RESOLUTION_RELATIVE_TOLERANCE * (abs(z[sb.x]) + np.abs(u) @ np.abs(z))
-                    + (max(sb.p) + abs(a.M[sb.x] @ z)) * time_tolerance)
-            if abs(d) > band:
-                out.append((j, 2 if d > 0 else 1))
-                done.add(j)
-    for i, event in enumerate(a.ev_id):
-        if event[0] not in MODE_EVENTS or event[1] in done:
-            continue
-        row = a.Cev[i]
-        g = row @ z
-        unc = arith * (np.abs(row) @ np.abs(z))
-        if g > unc or (abs(g) <= unc and _resolved_rise(a, row, z)):
-            out.append((event[1], mode_target(event)))
-            done.add(event[1])
-    return out
-
-
-def guard_rows(net, key, M, U):
-    """[(row, kind, block, sign)] of the mode guards of configuration key (module docstring, Guards)"""
-    out = []
-    n, N, ic = net.n, net.N, net.n + net.ic
-    for j, sb in enumerate(net.seg):
-        m = key[net.moff + j]
-        if sb.kind == CLAMP:
-            gain, lower, upper = sb.p
-            if m == 0:
-                if math.isfinite(upper):
-                    r = np.zeros(N)
-                    r[sb.x] = 1.0
-                    r[ic] = -upper
-                    out.append((r, EV_HOLD, j, 1))
-                if math.isfinite(lower):
-                    r = np.zeros(N)
-                    r[sb.x] = -1.0
-                    r[ic] = lower
-                    out.append((r, EV_HOLD, j, -1))
-            elif m == 1:
-                out.append((-gain * U[j], EV_RELEASE, j, 1))
-            else:
-                out.append((gain * U[j], EV_RELEASE, j, -1))
-        else:
-            rise, fall = sb.p
-            if m == 0:
-                r = M[sb.x].copy()
-                r[ic] -= rise
-                out.append((r, EV_SLEW, j, 1))
-                r = -M[sb.x]
-                r[ic] -= fall
-                out.append((r, EV_SLEW, j, -1))
-            else:
-                r = -U[j]
-                r[sb.x] += 1.0
-                out.append((r if m == 1 else -r, EV_TRACK, j, 1 if m == 1 else -1))
-    return out

@@ -122,7 +122,7 @@ def _check(case, ref, kv=1.0, ki=1.0, kt=1.0, middle=None, check_peaks=False, **
     # the edge is the right limit even if a later diode event rounds to T/2.
     closing_current = 10.0 * kv / next(e[4] for e in elements if e[1] == 'S')
     for backend in BACKENDS:
-        result = runner.run_engine(P, elements, gates, period, backend, **kwargs)
+        result = runner.run_engine(P, elements, gates, period, **kwargs)
         assert 'error' not in result, result.get('tb')
         _check_events(result['r'], elements, ref, period, backend, kt)
         _check_currents(result['r'], elements, ref, period, backend, kv, middle)
@@ -182,7 +182,7 @@ def test_initial_current():
                 ('C', 'Cc', 'c', '0', 1e-6, v), ('R', 'Rl', 'c', '0', 1e4)]
     expected = (mp.mpf(u) - mp.mpf(v)) / r
     for backend in BACKENDS:
-        out = runner.run_engine(P, elements, {}, 1e-3, backend)
+        out = runner.run_engine(P, elements, {}, 1e-3)
         assert 'error' not in out, out.get('tb')
         result = out['r']
         _close(result.value('R2.i', 'start'), expected, expected, (backend, 'R2.i', 'start'))
@@ -199,7 +199,7 @@ def test_pump():
     ref = _reference((seeded, gates, period), dmode0=modes)
     assert ref['dmode'] == modes
     for backend in BACKENDS:
-        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend=backend)
+        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)
         result = sim.steady_state()
         assert result.span == period
         _check_events(result, elements, ref, period, backend)
@@ -225,7 +225,7 @@ def test_gate_edge_conducting_loop():
         ref = _reference(base)
         for (elements, gates, period), kt, kv, ki in cases:
             for backend in BACKENDS:
-                result = runner.run_engine(P, elements, gates, period, backend)
+                result = runner.run_engine(P, elements, gates, period)
                 assert 'error' not in result, (r, kt, kv, ki, backend, result.get('error'))
                 scale = finite_max(abs(float(v)) for v in ref['state'].values())
                 for name, value in ref['state'].items():

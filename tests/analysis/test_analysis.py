@@ -211,12 +211,12 @@ def test_studies_from_a_driven_start():
     import pwlsim as P
     from pwlx.analysis import line_step, load_step, startup, transient_from_orbit
 
-    for backend in ("python", "cpp"):
+    for backend in ("cpp",):
         c = P.Circuit()
         c.V("V", "a", 0, P.Sine(1., 1e3, offset=.5))
         c.R("R", "a", "b", 1e3)
         c.C("C", "b", 0, 1e-6)
-        sim = P.Simulator(c, 1e-3, {}, backend=backend, precision="required")
+        sim = P.Simulator(c, 1e-3, {}, precision="required")
         orbit = sim.steady_state(nsamp=2)
         v0, kept = orbit.value("C.v", "end"), np.exp(-1.)
         ends = [(transient_from_orbit(orbit, 1e-3, changes={"V": 3.}), 3. + (v0-3.)*kept),
@@ -230,7 +230,7 @@ def test_studies_from_a_driven_start():
         c.R("R", "a", "b", 1e3)
         c.C("C", "b", 0, 1e-6)
         c.I("I", "b", 0, P.Sine(1e-3, 1e3))
-        orbit = P.Simulator(c, 1e-3, {}, backend=backend, precision="required").steady_state(nsamp=2)
+        orbit = P.Simulator(c, 1e-3, {}, precision="required").steady_state(nsamp=2)
         result, v0 = load_step(orbit.sim, "I", 0., 1e-3, 1e-3, start=orbit), orbit.value("C.v", "end")
         assert abs(result.value("C.v", "end") - (1. + (v0-1.)*kept)) < 1e-12, (backend, result.value("C.v", "end"))
     print("PASS studies start from the state of a circuit whose source law they replace")
@@ -400,12 +400,12 @@ def test_measures_over_a_joint():
     from pwlx.analysis import RunResult, efficiency, fft, maximum, peak, power, thd
 
     T, tau = 1e-3, 1e-5
-    for backend in ("python", "cpp"):
+    for backend in ("cpp",):
         c = P.Circuit()
         c.V("V", "a", 0, 0.)
         c.R("R", "a", "b", 1.)
         c.C("C", "b", 0, tau)
-        sim = P.Simulator(c, T, {}, backend=backend, precision="required")
+        sim = P.Simulator(c, T, {}, precision="required")
         first = sim.transient(T, nsamp=20)
         c.set("V", 1.)
         run = RunResult((first, sim.transient(2*T, t0=T, x0=first.x1, nsamp=20)))
@@ -417,7 +417,7 @@ def test_measures_over_a_joint():
         s = P.Circuit()
         s.V("V", "a", 0, P.Sine(1., 1./T))
         s.R("R", "a", 0, 1.)
-        orbit = P.Simulator(s, T, {}, backend=backend, precision="required").steady_state(nsamp=50)
+        orbit = P.Simulator(s, T, {}, precision="required").steady_state(nsamp=50)
         assert thd(orbit, "v(a)") < 1e-9
         f, spectrum = fft(orbit, "v(a)", window=None)
         assert abs(f[1]*T - 1.) < 1e-12 and abs(abs(spectrum[1]) - 1.) < 1e-9

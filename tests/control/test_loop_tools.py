@@ -10,7 +10,6 @@ from tests.xval import mode_blocks, sampled_loop
 from tests.xval.compare import tool_bar
 from tests.xval.metrics import complex_bars
 from tests.xval.pcm_sliding import available_tools
-from pwlsim._cpp_backend import resolve_backend
 
 
 def _compare(check, tool, label, engine, measured, bar):
@@ -42,7 +41,7 @@ def _loops(check, tool):
     with tempfile.TemporaryDirectory(dir=scratch, ignore_cleanup_errors=True) as work:
         folder = Path(work)
         if tool != "ngspice":
-            orbit, pred = sampled_loop.engine(resolve_backend())
+            orbit, pred = sampled_loop.engine()
             for probe in ("analog", "digital"):
                 values, bar, _ = sampled_loop.tool_values(tool, handles[tool], folder, probe, orbit)
                 _compare(check, tool, probe, pred[probe], values, bar)

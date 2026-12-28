@@ -11,15 +11,11 @@ def test_delayed_pulse(be):
     rise = 1e-6
     stop = 3.33333e-4
     drive = P.Pulse(0., 5., 1e-5, rise, rise, 3e-5, tau)
-    gen = drive.gens[0]
-    for k in range(4):
-        edge = 1e-5 + k*tau
-        assert gen.next_event(edge, 1e-13)[0] == edge + rise
     c = P.Circuit()
     c.V("v", "a", 0, drive)
     c.R("r", "a", "b", 1e3)
     c.C("c", "b", 0, 1e-7)
-    r = P.Simulator(c, tau, backend=be).transient(stop)
+    r = P.Simulator(c, tau).transient(stop)
     t, y = 1e-5, 0.
     while t < stop:
         for width, u, slope in ((rise, 0., 5./rise), (3e-5, 5., 0.), (rise, 5., -5./rise),
@@ -38,7 +34,7 @@ def test_terminal_knot(be):
     c.V("v", "a", 0, P.PWL([0, 1e-6, end, 2e-6], [0, 1, 0, 0]))
     c.R("r", "a", "b", 1e3)
     c.C("c", "b", 0, 1e-9)
-    r = P.Simulator(c, 2e-6, backend=be).transient(end)
+    r = P.Simulator(c, 2e-6).transient(end)
     assert r.value("v.v", "end") == 0.
     # The two close knots form one scheduled instant at the first knot.
     y = math.exp(-1.) * math.exp(-(end-1e-6)/1e-6)
@@ -51,7 +47,7 @@ def test_terminal_trigger(be):
     c.SW("s", "x", 0, 0., math.inf, "g")
     c.I("j", 0, "y", 1.)
     c.C("c", "y", 0, 1.)
-    s = P.Simulator(c, 2., {"g": 0}, backend=be)
+    s = P.Simulator(c, 2., {"g": 0})
     s.add_trigger("edge", "v(y)", "g", 1, const=-1.)
     before = s.transient(.5)
     assert not before.final_gv[0]
@@ -68,7 +64,7 @@ def test_comparator_at_knot(be):
     c.R("r", "x", 0, 1.)
     c.Comparator("pk", "s.i", 2.8)
     c.Logic("q", "not", ["pk"])
-    s = P.Simulator(c, 1., backend=be)
+    s = P.Simulator(c, 1.)
     first = s.transient(.5)
     for kw in ({}, dict(t0=.5, x0=first.x1, key0=first.final_key,
                         gv0=first.final_gv, pending0=first.final_pending, suppress0=first.final_suppress)):
@@ -85,7 +81,7 @@ def test_comparator_cycle(be):
         c.Comparator("pk"+leg, "s"+other+".i", 2.8)
         c.Logic("inv"+leg, "not", ["pk"+leg])
         c.Logic("q"+leg, "and", ["en", "inv"+leg])
-    sim = P.Simulator(c, 1., {"en": [(.1, .9)]}, backend=be)
+    sim = P.Simulator(c, 1., {"en": [(.1, .9)]})
     with np.testing.assert_raises_regex(P.ChatteringError, r"pk1.*pk2"):
         sim.transient(.2)
 
@@ -107,7 +103,7 @@ def test_armed_across_an_event(be):
         c.R("rm", "m", 0, 1e20)
         c.SW("s3", "a", "n", 0., math.inf, "h")
         c.R("rn", "n", 0, 1.)
-        s = P.Simulator(c, 1., {"g": gate, "h": 0}, backend=be)
+        s = P.Simulator(c, 1., {"g": gate, "h": 0})
         if not gate:
             s.add_trigger("start", "v(x)", "g", 1, const=-1.)
         s.add_trigger("up", "v(m)", "h", 1, const=-1.)
@@ -136,7 +132,7 @@ def test_armed_across_a_comparator_read_again(be):
     c.R("rm", "m", 0, 1e20)
     c.SW("s4", "b", "n", 0., math.inf, "h")
     c.R("rn", "n", 0, 1.)
-    s = P.Simulator(c, 1., {"h": 0}, backend=be)
+    s = P.Simulator(c, 1., {"h": 0})
     s.add_trigger("up", "v(m)", "h", 1, const=-1.)
     r = s.transient(.8)
     assert not dict(zip(s.net.gate_names, r.final_gv))["pk"]
@@ -164,7 +160,7 @@ def test_crossing_by_a_comparator_read_again(be):
         c.R("rm", "m", 0, 1.)
         c.SW("s3", "b", "n", 0., math.inf, "h")
         c.R("rn", "n", 0, 1.)
-        s = P.Simulator(c, 1., {"h": 0}, backend=be)
+        s = P.Simulator(c, 1., {"h": 0})
         s.add_trigger("up", "v(m)", "h", 1, const=-1.)
         r = s.transient(.8, gv0={"ck": 1, "q": 1, "pk": 0, "off": 0, "h": 0})
         times = [e["t"] for e in r.events if ("trigger", "up") in e["triggered"]]
@@ -185,7 +181,7 @@ def test_write_against_the_input(be):
     c.R("r", "y", 0, 1.)
     c.R("r2", "y", "z", 1.)
     c.C("c", "z", 0, 1.)
-    r = P.Simulator(c, 1., backend=be).transient(1., x0=[.5], gv0={"cp": 0}, pending0=[(.1, "cp", 1)])
+    r = P.Simulator(c, 1.).transient(1., x0=[.5], gv0={"cp": 0}, pending0=[(.1, "cp", 1)])
     assert [round(e["t"], 12) for e in r.events if e["changes"]] == [.1, .3]
     y = .5*math.exp(-.05)
     y = (1. + (y - 1.)*math.exp(-.2)) * math.exp(-.35)
@@ -214,7 +210,7 @@ def test_reset_released_by_the_clock_edge(be):
                 c.R("ry", "y", 0, 1.)
                 c.V("ramp", "ra", 0, P.PWL([0., 1.], [0., 1.]))
                 c.R("rr", "ra", 0, 1.)
-                s = P.Simulator(c, 1., {"one": 1, "g": [(.5, .9)] if kind == "edge" else 0}, backend=be)
+                s = P.Simulator(c, 1., {"one": 1, "g": [(.5, .9)] if kind == "edge" else 0})
                 if kind == "trigger":
                     s.add_trigger("up", "v(ra)", "g", 1, const=-.5)
                 bits = dict(zip(s.net.gate_names, s.transient(.7).final_gv))
@@ -253,7 +249,7 @@ def test_change_over(be):
                 if extra == "source":
                     c.V("w", "w", 0, P.Steps([.5], [2.], initial=1.))
                     c.R("rw", "w", 0, 1.)
-                s = P.Simulator(c, 1., gates, backend=be)
+                s = P.Simulator(c, 1., gates)
                 r = s.transient(.7)
                 bits = dict(zip(s.net.gate_names, r.final_gv))
                 # cc changes once, at the change-over (and at the start where the first edge raises it)
@@ -267,7 +263,7 @@ def test_two_stationary_points(be):
     c = P.Circuit()
     c.V("v", "x", 0, P.PiecewisePoly([0.], [[0., .09, -1., 2.]]))
     c.R("r", "x", 0, 1.)
-    pk = P.Simulator(c, 1., backend=be).transient(1., nsamp=2).peak("v(x)", exact=True)
+    pk = P.Simulator(c, 1.).transient(1., nsamp=2).peak("v(x)", exact=True)
     for label, t in (("max", .1), ("min", .9)):
         np.testing.assert_allclose(pk["t_"+label], t, rtol=1e-12)
         np.testing.assert_allclose(pk[label], .09*t - t*t/2 + t**3/3, rtol=1e-12)
@@ -283,7 +279,7 @@ def test_hidden_pair_of_a_rotation(be):
     c.V("ramp", "x", "y", P.PiecewisePoly([0.], [[0., a]]))
     c.V("turn", "y", 0, P.Sine(1.0, 1.0, phase=math.degrees(theta0)))
     c.R("r", "x", 0, 1.)
-    pk = P.Simulator(c, 1., backend=be).transient((math.pi / 4.0) / w, nsamp=2).peak("v(x)", exact=True)
+    pk = P.Simulator(c, 1.).transient((math.pi / 4.0) / w, nsamp=2).peak("v(x)", exact=True)
     for label, theta in (("max", math.pi - math.acos(a / w)), ("min", math.pi + math.acos(a / w))):
         t = (theta - theta0) / w
         np.testing.assert_allclose(pk["t_" + label], t, rtol=1e-12)
@@ -291,7 +287,7 @@ def test_hidden_pair_of_a_rotation(be):
 
 
 if __name__ == "__main__":
-    for backend in ("python", "cpp"):
+    for backend in ("cpp",):
         for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
                      test_comparator_at_knot, test_comparator_cycle, test_armed_across_an_event,
                      test_armed_across_a_comparator_read_again, test_crossing_by_a_comparator_read_again,

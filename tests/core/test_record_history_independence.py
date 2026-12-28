@@ -1,11 +1,4 @@
-"""Memory of materialised C++ records; history independence of a C++ solve.
-
-test_materialised_pieces_no_python_tables: the first access to res.pieces of a C++ record
-(a caller evaluating turn-on energies from the pieces does it for every hard turn-on) materialises Python pieces.  The pieces carry h from
-ConfigurationCache.base_step (same h as dynamics() builds) and no Python level / power table is built (a second copy
-of the C++ propagators would take 322-379 MB on a hard-switched converter ladder); quad() of a materialised piece equals the C++ query.
-
-test_solve_history_independent: a C++ solve gives the same iteration and event counts, and an orbit, event times and
+"""History independence of a solve: the same iteration and event counts, and an orbit, event times and
 iteration history within bars.TOOL_RESOLUTION of their scale (tests/support/bars.py), whatever was queried or evicted
 before (queries of both extras profiles, a 1 MB propagator budget that evicts and rebuilds inside the solve and the
 queries).
@@ -19,40 +12,17 @@ import sys
 
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
-from tests.support import bars, internals  # noqa: E402
+from tests.support import bars  # noqa: E402
 from tests.support.circuits import lcc_fb  # noqa: E402
 
 
 def _sim(budget=None, profile='full'):
     ckt, gates, T, _ = lcc_fb()
-    sim = P.Simulator(ckt, T, gates, steps=100, backend='cpp')
+    sim = P.Simulator(ckt, T, gates, steps=100)
     sim.set_extras(profile)
     if budget is not None:
         sim.cpp_cache_mb = sim.cache_mb = float(budget)
     return sim
-
-
-def test_materialised_pieces_no_python_tables():
-    sim = _sim()
-    r = sim.steady_state(nsamp=400)
-    pieces = r.pieces
-    algs = internals.record_configurations(r)
-    cache = internals.python_cache(sim)
-    st = sim.instrument.cache_statistics(cache)
-    assert st['dyn'] == 0 and st['dyn_mb'] == 0.0, st
-    v, i = r.expression('Lr.v'), r.expression('Lr.i')
-    e_py = sum(p_.product(v, i) for p_ in pieces)
-    e_cpp = r.integral_prod('Lr.v', 'Lr.i')
-    scale = (sum(p_.product(v) for p_ in pieces) * sum(p_.product(i) for p_ in pieces)) ** 0.5
-    assert abs(e_py - e_cpp) <= 1e-9 * scale, (e_py, e_cpp, scale)
-    for p_ in pieces[:20]:
-        a = algs[p_.aid]
-        assert p_.h == cache.base_step(a), (p_.h, cache.base_step(a))
-    # the tables are still available on demand (built then, identical h)
-    d = cache.propagate(algs[pieces[0].aid])
-    assert d.h == pieces[0].h
-    print('[PASS] materialised pieces: no Python tables built (%d pieces, %d configurations)' % (
-        len(pieces), len(algs)))
 
 
 def _sig(r):
@@ -101,7 +71,6 @@ def test_solve_history_independent():
 
 
 def main():
-    test_materialised_pieces_no_python_tables()
     test_solve_history_independent()
     print('ALL RECORD AND HISTORY-INDEPENDENCE TESTS PASSED.')
 

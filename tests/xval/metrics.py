@@ -275,7 +275,7 @@ def three_way_verdict(engine, refs, closed_form=None, route=None, floor=0., clos
     refs         {tool: (value, error_bar)} of the tools that ran; error_bar is the tool's measured bar
                  (absolute, same units); a non-finite bar or value makes the tool unusable
     closed_form  closed form c or None; it is a reference with bar closed_rel * |c|
-    route        the engine's second route (other backend / second method) or None
+    route        the engine's second route (precision='full' / second method) or None
     floor        print / round-off resolution of the coarsest reference (absolute); d_ref >= floor
     closed_rel   bar of the closed form relative to |c| (1e-12), or closed_bar (absolute) when given
 

@@ -4,27 +4,19 @@ import math
 import numpy as np
 from .checks import close, run
 
-from pwlsim import get_backend, set_backend
 
 from pwlx.netlist import elaborate, parse, simulator, write, write_ngspice, write_simplis
 from pwlx.netlist.syntax import ExportError
 from tests.xval.plecs_model import build_model
 
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 
 
 def _transient(text, stop, nsamp=8, period=None):
     out = {}
     for be in BACKENDS:
-        previous_backend = get_backend()
-        set_backend(be)
-        try:
-            sim = simulator(elaborate(parse(text + f"\n.tran {stop!r}")), steps=64)
-            out[be] = (sim, sim.transient(stop, nsamp=nsamp))
-            st = sim.backend_stats()
-            assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
-        finally:
-            set_backend(previous_backend)
+        sim = simulator(elaborate(parse(text + f"\n.tran {stop!r}")), steps=64)
+        out[be] = (sim, sim.transient(stop, nsamp=nsamp))
     return out
 
 
@@ -77,12 +69,7 @@ def hierarchy_and_round_trip():
     worst = 0.
     for d in (deck, again):
         for be in BACKENDS:
-            previous_backend = get_backend()
-            set_backend(be)
-            try:
-                res = simulator(d, steps=64).transient(4 * T, nsamp=8)
-            finally:
-                set_backend(previous_backend)
+            res = simulator(d, steps=64).transient(4 * T, nsamp=8)
             worst = max(worst, close([res.avg("ro.v")], [0.5], tol=1e-12))
     plecs = lambda dk: build_model(dk, "m", ("v(o)",), duration=4 * T)[0]
     forms = {write_ngspice: ("d_dff", "adc_bridge", "dac_bridge"), write_simplis: ("CLK_DFF", "INV", "PUL"),
@@ -104,7 +91,7 @@ def hierarchy_and_round_trip():
 
 
 def reset_card():
-    """RESET sets the state of an INTEG / LAPLACE block at the clock edges: closed forms on both backends (a reset at
+    """RESET sets the state of an INTEG / LAPLACE block at the clock edges: closed forms (a reset at
     t = 0 included, the start-inclusive edge), the canonical text parses back, the writers give their forms (aswitch
     tracker / VCSW onto the state capacitor / Integrator with external reset) and refuse what they cannot carry"""
     T = 1e-4

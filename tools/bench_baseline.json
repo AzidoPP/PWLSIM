@@ -1,5 +1,5 @@
 {
- "linux-aarch64/ac_ladder_200/cpp": {
+ "linux-aarch64/ac_ladder_200": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -18,7 +18,7 @@
    "v_sweep_mid": 0.9032552730741971
   }
  },
- "linux-aarch64/ac_ladder_50/cpp": {
+ "linux-aarch64/ac_ladder_50": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -37,26 +37,7 @@
    "v_sweep_mid": 0.8561405761982869
   }
  },
- "linux-aarch64/ac_ladder_50/python": {
-  "counts": {
-   "ac_compiled": 1,
-   "ac_factorizations": 1020,
-   "ac_frequencies": 1020,
-   "ac_residuals": 3002,
-   "ac_structures": 1,
-   "configs": 0,
-   "events": 0,
-   "propagators": 0,
-   "runs": 0
-  },
-  "cpu_s": 0.8908280170000005,
-  "values": {
-   "v_1MHz": 0.8630412858234301,
-   "v_sweep_end": 2.4347810985835117e-78,
-   "v_sweep_mid": 0.8561405761982869
-  }
- },
- "linux-aarch64/ac_rc/cpp": {
+ "linux-aarch64/ac_rc": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -75,26 +56,7 @@
    "v_sweep_mid": 0.0005004003154119083
   }
  },
- "linux-aarch64/ac_rc/python": {
-  "counts": {
-   "ac_compiled": 1,
-   "ac_factorizations": 1020,
-   "ac_frequencies": 1020,
-   "ac_residuals": 2301,
-   "ac_structures": 1,
-   "configs": 0,
-   "events": 0,
-   "propagators": 0,
-   "runs": 0
-  },
-  "cpu_s": 0.08994602099999938,
-  "values": {
-   "v_1MHz": 0.00015915494107617448,
-   "v_sweep_end": 1.5915494309169378e-06,
-   "v_sweep_mid": 0.0005004003154119083
-  }
- },
- "linux-aarch64/boost_ccm_steady/cpp": {
+ "linux-aarch64/boost_ccm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -152,65 +114,7 @@
    ]
   }
  },
- "linux-aarch64/boost_ccm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 4,
-   "events": 0,
-   "fd": 0,
-   "local": 8,
-   "newton": 8,
-   "periods": 8,
-   "propagators": 2,
-   "runs": 48,
-   "screened": 0
-  },
-  "cpu_s": 0.14014181799999958,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    0.9771273396924787,
-    0.9771273396924786,
-    0.9771273396924787,
-    0.9771273396924789,
-    0.9771273396924788,
-    0.9771273396924786,
-    0.9771273396924789,
-    0.9771273396924789
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    16.468103191164822,
-    17.743078313693154,
-    19.22278968221468,
-    20.959872557629453,
-    23.026159699725433,
-    25.52199047495533,
-    28.59118060769937,
-    32.44564052311814
-   ]
-  }
- },
- "linux-aarch64/boost_dcm_steady/cpp": {
+ "linux-aarch64/boost_dcm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -268,65 +172,7 @@
    ]
   }
  },
- "linux-aarch64/boost_dcm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 4,
-   "events": 272,
-   "fd": 0,
-   "local": 16,
-   "newton": 48,
-   "periods": 216,
-   "propagators": 3,
-   "runs": 312,
-   "screened": 0
-  },
-  "cpu_s": 0.7396730679999997,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.9986147256020895,
-    0.9987384078421169,
-    0.9987938887237026,
-    0.9988252515265588,
-    0.9988453836242618,
-    0.9988593915935564,
-    0.9988696971862305,
-    0.9988775952358692
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    30.263829124769757,
-    41.87209853036416,
-    53.53114916866616,
-    65.17635044665798,
-    76.78576332496752,
-    88.35003888353778,
-    99.86461668008039,
-    111.32708041871729
-   ]
-  }
- },
- "linux-aarch64/buck_boundary_ladder/cpp": {
+ "linux-aarch64/buck_boundary_ladder": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -384,65 +230,7 @@
    ]
   }
  },
- "linux-aarch64/buck_boundary_ladder/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 28,
-   "events": 50,
-   "fd": 0,
-   "local": 9,
-   "newton": 18,
-   "periods": 34,
-   "propagators": 21,
-   "runs": 64,
-   "screened": 0
-  },
-  "cpu_s": 0.303761411,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.97009515814983,
-    0.971032901100673,
-    0.9718213056630404,
-    0.9598371312288183,
-    0.962258103729316,
-    0.9643778210021238,
-    0.96624978738232,
-    0.9679154878821037
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    13.744844939399236,
-    13.76498160346533,
-    13.781942054051834,
-    14.184678142119264,
-    14.620043501121476,
-    15.03481877743458,
-    15.431034027537303,
-    15.810413370270242
-   ]
-  }
- },
- "linux-aarch64/buck_ccm_steady/cpp": {
+ "linux-aarch64/buck_ccm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -500,65 +288,7 @@
    ]
   }
  },
- "linux-aarch64/buck_ccm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 4,
-   "events": 0,
-   "fd": 0,
-   "local": 8,
-   "newton": 8,
-   "periods": 8,
-   "propagators": 2,
-   "runs": 48,
-   "screened": 0
-  },
-  "cpu_s": 0.12610021100000024,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    0.956475600093812,
-    0.9566190821947075,
-    0.9567625858195322,
-    0.9569061109715157,
-    0.9570496576538859,
-    0.9571932258698739,
-    0.9573368156227093,
-    0.9574804269156237
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    8.7776903847778,
-    11.587589443974188,
-    14.399111151447638,
-    17.212256117213144,
-    20.02702520757201,
-    22.843419537035125,
-    25.66144046006314,
-    28.481089562631656
-   ]
-  }
- },
- "linux-aarch64/buck_ccm_transient/cpp": {
+ "linux-aarch64/buck_ccm_transient": {
   "counts": {
    "configs": 4,
    "events": 11,
@@ -571,7 +301,7 @@
    "v_out": 13.478535384124463
   }
  },
- "linux-aarch64/buck_dcm_steady/cpp": {
+ "linux-aarch64/buck_dcm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -629,65 +359,7 @@
    ]
   }
  },
- "linux-aarch64/buck_dcm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 4,
-   "events": 56,
-   "fd": 0,
-   "local": 8,
-   "newton": 46,
-   "periods": 8,
-   "propagators": 3,
-   "runs": 88,
-   "screened": 0
-  },
-  "cpu_s": 0.3269871339999999,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.9959824759948043,
-    0.9955739625998529,
-    0.9951171948626806,
-    0.9946051222389088,
-    0.9940332424170245,
-    0.993398202051392,
-    0.9926973618175451,
-    0.9919286083845018
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    15.13369757612581,
-    19.73633586340048,
-    23.623545878045327,
-    26.901997378637077,
-    29.666567493869767,
-    31.99994612398655,
-    33.973022423955506,
-    35.645779234696015
-   ]
-  }
- },
- "linux-aarch64/buck_dcm_transient/cpp": {
+ "linux-aarch64/buck_dcm_transient": {
   "counts": {
    "configs": 4,
    "events": 987,
@@ -701,7 +373,7 @@
    "v_out": 23.530311309284585
   }
  },
- "linux-aarch64/hysteretic_autonomous/cpp": {
+ "linux-aarch64/hysteretic_autonomous": {
   "counts": {
    "configs": 12,
    "events": 106,
@@ -746,52 +418,7 @@
    ]
   }
  },
- "linux-aarch64/hysteretic_autonomous/python": {
-  "counts": {
-   "configs": 12,
-   "events": 106,
-   "fd": 0,
-   "local": 0,
-   "newton": 13,
-   "periods": 0,
-   "propagators": 8,
-   "runs": 53
-  },
-  "cpu_s": 0.12696677399999956,
-  "values": {
-   "events_per_period": [
-    null,
-    null,
-    null,
-    null
-   ],
-   "mu_max": [
-    0.9690400939157094,
-    0.9791453670726378,
-    0.9835996792967805,
-    0.9853538062248087
-   ],
-   "period": [
-    1.8878072906285526e-06,
-    1.6867065414786342e-06,
-    1.6543365947902203e-06,
-    1.771452161669731e-06
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    14.999157317277488,
-    19.999578634729357,
-    25.00019586148707,
-    30.001166847508998
-   ]
-  }
- },
- "linux-aarch64/lcc_frequency_ladder/cpp": {
+ "linux-aarch64/lcc_frequency_ladder": {
   "counts": {
    "candidates": 204,
    "classify": 180,
@@ -857,7 +484,7 @@
    ]
   }
  },
- "linux-aarch64/lcc_steady/cpp": {
+ "linux-aarch64/lcc_steady": {
   "counts": {
    "candidates": 60,
    "classify": 54,
@@ -895,45 +522,7 @@
    ]
   }
  },
- "linux-aarch64/lcc_steady/python": {
-  "counts": {
-   "candidates": 60,
-   "classify": 54,
-   "configs": 19,
-   "events": 777,
-   "fd": 0,
-   "local": 3,
-   "newton": 9,
-   "periods": 3,
-   "propagators": 17,
-   "runs": 79,
-   "screened": 39
-  },
-  "cpu_s": 2.7915852600000006,
-  "values": {
-   "events_per_period": [
-    10,
-    10,
-    10
-   ],
-   "mu_max": [
-    0.949766383224396,
-    0.9592097583923195,
-    0.9653514990182883
-   ],
-   "p_out": [
-    226.9090378744901,
-    307.26049910015274,
-    380.58842699333496
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable"
-   ]
-  }
- },
- "linux-aarch64/limiter_sine_transient/cpp": {
+ "linux-aarch64/limiter_sine_transient": {
   "counts": {
    "configs": 3,
    "events": 0,
@@ -946,20 +535,7 @@
    "v_out": 1.4924999999999997
   }
  },
- "linux-aarch64/limiter_sine_transient/python": {
-  "counts": {
-   "configs": 3,
-   "events": 0,
-   "propagators": 1,
-   "runs": 1
-  },
-  "cpu_s": 0.049508906000000685,
-  "values": {
-   "events": 0,
-   "v_out": 1.4925000000000002
-  }
- },
- "linux-aarch64/limiter_steady/cpp": {
+ "linux-aarch64/limiter_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -1001,49 +577,7 @@
    ]
   }
  },
- "linux-aarch64/limiter_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 16,
-   "events": 0,
-   "fd": 0,
-   "local": 4,
-   "newton": 3,
-   "periods": 4,
-   "propagators": 8,
-   "runs": 24,
-   "screened": 0
-  },
-  "cpu_s": 0.09768844300000001,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    4.539992976248589e-05,
-    0.018315638888734064,
-    0.1353352832366127,
-    0.36787944117144245
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    -0.9832678726892876,
-    -0.7019926949447068,
-    -0.32764644657501224,
-    -0.056148328004636275
-   ]
-  }
- },
- "linux-aarch64/llc_load_ladder/cpp": {
+ "linux-aarch64/llc_load_ladder": {
   "counts": {
    "candidates": 46,
    "classify": 0,
@@ -1101,7 +635,7 @@
    ]
   }
  },
- "linux-aarch64/llc_steady/cpp": {
+ "linux-aarch64/llc_steady": {
   "counts": {
    "candidates": 20,
    "classify": 0,
@@ -1139,7 +673,7 @@
    ]
   }
  },
- "linux-aarch64/multiplier_continuation/cpp": {
+ "linux-aarch64/multiplier_continuation": {
   "counts": {
    "candidates": 12,
    "classify": 0,
@@ -1168,36 +702,7 @@
    "v_out": 6084.777439316362
   }
  },
- "linux-aarch64/multiplier_continuation/python": {
-  "counts": {
-   "candidates": 12,
-   "classify": 0,
-   "configs": 35,
-   "events": 493,
-   "fd": 0,
-   "local": 0,
-   "newton": 5,
-   "periods": 0,
-   "propagators": 35,
-   "runs": 43,
-   "screened": 12
-  },
-  "cpu_s": 1.0849081199999997,
-  "values": {
-   "events_per_period": [
-    12
-   ],
-   "mu_max": [
-    0.9992188964712251
-   ],
-   "stability": [
-    "stable"
-   ],
-   "steps": 1,
-   "v_out": 6084.777438984399
-  }
- },
- "linux-aarch64/multiplier_steady/cpp": {
+ "linux-aarch64/multiplier_steady": {
   "counts": {
    "candidates": 36,
    "classify": 0,
@@ -1235,7 +740,7 @@
    ]
   }
  },
- "linux-aarch64/pcm_newton_unstable/cpp": {
+ "linux-aarch64/pcm_newton_unstable": {
   "counts": {
    "candidates": 0,
    "classify": 2,
@@ -1277,7 +782,7 @@
    ]
   }
  },
- "linux-aarch64/pcm_sliding_steady/cpp": {
+ "linux-aarch64/pcm_sliding_steady": {
   "counts": {
    "candidates": 4,
    "classify": 9,
@@ -1319,7 +824,7 @@
    ]
   }
  },
- "linux-aarch64/pcm_sliding_transient/cpp": {
+ "linux-aarch64/pcm_sliding_transient": {
   "counts": {
    "configs": 3,
    "events": 312,
@@ -1332,7 +837,7 @@
    "i_avg": 2.2595414611034563
   }
  },
- "linux-aarch64/pcm_slope_steady/cpp": {
+ "linux-aarch64/pcm_slope_steady": {
   "counts": {
    "candidates": 0,
    "classify": 1,
@@ -1374,49 +879,7 @@
    ]
   }
  },
- "linux-aarch64/pcm_slope_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 1,
-   "configs": 12,
-   "events": 184,
-   "fd": 0,
-   "local": 8,
-   "newton": 14,
-   "periods": 108,
-   "propagators": 8,
-   "runs": 142,
-   "screened": 0
-  },
-  "cpu_s": 0.48052562200000004,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    2,
-    2
-   ],
-   "i_avg": [
-    2.2269696958559577,
-    2.124612282731595,
-    2.1450850680925115,
-    2.2883858834757658
-   ],
-   "mu_max": [
-    0.9088543390148874,
-    0.937046682426181,
-    0.9529974508321563,
-    0.9639233058001403
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ]
-  }
- },
- "linux-aarch64/pcm_trigger_steady/cpp": {
+ "linux-aarch64/pcm_trigger_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -1474,65 +937,7 @@
    ]
   }
  },
- "linux-aarch64/pcm_trigger_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 32,
-   "events": 81,
-   "fd": 0,
-   "local": 8,
-   "newton": 33,
-   "periods": 8,
-   "propagators": 16,
-   "runs": 81,
-   "screened": 0
-  },
-  "cpu_s": 0.40209990500000004,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.8912525636401374,
-    0.9051857366553098,
-    0.9164112312672225,
-    0.925803470335848,
-    0.9339093855831239,
-    0.9410949221359566,
-    0.9476216639247341,
-    0.9536913441182626
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    11.648519804794754,
-    13.010671406264153,
-    14.309142297120575,
-    15.56313712441731,
-    16.789605058676887,
-    18.004690968217332,
-    19.225162510317194,
-    20.470179079558346
-   ]
-  }
- },
- "linux-aarch64/pwlmap_breakpoints/cpp": {
+ "linux-aarch64/pwlmap_breakpoints": {
   "counts": {
    "configs": 594,
    "events": 100,
@@ -1553,7 +958,7 @@
    ]
   }
  },
- "linux-aarch64/rc_ladder/cpp": {
+ "linux-aarch64/rc_ladder": {
   "counts": {
    "configs": 3,
    "events": 0,
@@ -1569,7 +974,7 @@
    ]
   }
  },
- "linux-aarch64/rc_samples/cpp": {
+ "linux-aarch64/rc_samples": {
   "counts": {
    "configs": 1,
    "events": 0,
@@ -1582,20 +987,7 @@
    "v_end": 4.323310050153275
   }
  },
- "linux-aarch64/rc_samples/python": {
-  "counts": {
-   "configs": 1,
-   "events": 0,
-   "propagators": 1,
-   "runs": 1
-  },
-  "cpu_s": 0.33288859199999976,
-  "values": {
-   "n": 100000,
-   "v_end": 4.323310050153275
-  }
- },
- "linux-aarch64/resonant_hv_peaks/cpp": {
+ "linux-aarch64/resonant_hv_peaks": {
   "counts": {
    "candidates": 127,
    "classify": 6,
@@ -1675,87 +1067,7 @@
    ]
   }
  },
- "linux-aarch64/resonant_hv_peaks/python": {
-  "counts": {
-   "candidates": 127,
-   "classify": 6,
-   "configs": 99,
-   "events": 817,
-   "fd": 0,
-   "local": 0,
-   "newton": 2,
-   "peak_roots": 200,
-   "peak_states": 96057,
-   "periods": 0,
-   "propagators": 95,
-   "runs": 13,
-   "screened": 86
-  },
-  "cpu_s": 9.177248726,
-  "values": {
-   "events_per_period": [
-    62
-   ],
-   "mu_max": [
-    0.19562519069611756
-   ],
-   "p_out": 2335.649001904079,
-   "peak_max": [
-    50.92488088609326,
-    50.92315042442025,
-    13.645944574910947,
-    233.74942601431542,
-    232.3080265588959,
-    322.759370877301,
-    322.7593708772977,
-    0.598538064415872,
-    10051.861113374045,
-    10025.930556687024,
-    10025.985280321223,
-    233.07142031037205,
-    233.74942601431542,
-    25.930556687020726,
-    0.5930556687021555,
-    25.98528032122278,
-    0.5985280321222506,
-    25.98528032121727,
-    0.5985280321216382,
-    25.930556687019557,
-    0.5930556687020649,
-    10025.985280321216,
-    10051.861113374045
-   ],
-   "peak_min": [
-    -0.9231504244239866,
-    -0.9248808860952705,
-    -13.595498109317983,
-    -0.7775781364464611,
-    -0.7783437551779707,
-    -324.6444393093641,
-    -324.64443930934084,
-    -0.5930657008413625,
-    -10051.970560642443,
-    -25.98528032121727,
-    -25.930556687019557,
-    -51.542014018028084,
-    -0.7775781364464611,
-    -10025.985280321216,
-    -1.0025985280321218e-05,
-    -10025.930556687024,
-    -1.0025930556687025e-05,
-    -10025.930556687024,
-    -1.002593055668702e-05,
-    -10025.985280321223,
-    -1.0025985280321225e-05,
-    -25.930556687020726,
-    -10051.970560642443
-   ],
-   "stability": [
-    "stable"
-   ]
-  }
- },
- "linux-aarch64/sampled_pi_steady/cpp": {
+ "linux-aarch64/sampled_pi_steady": {
   "counts": {
    "candidates": 0,
    "classify": 3,
@@ -1805,57 +1117,7 @@
    ]
   }
  },
- "linux-aarch64/sampled_pi_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 3,
-   "configs": 12,
-   "events": 56,
-   "fd": 0,
-   "local": 6,
-   "newton": 17,
-   "periods": 6,
-   "propagators": 12,
-   "runs": 56,
-   "screened": 0
-  },
-  "cpu_s": 0.23093894700000028,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.8808708426893274,
-    0.8797230237069131,
-    0.8785988223373818,
-    0.8774979810453765,
-    0.8764202265806871,
-    0.8753652710391123
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    0.32708531255351114,
-    0.3894110964501839,
-    0.45078063514591593,
-    0.5112228285443295,
-    0.5707652858977122,
-    0.6294344015324917
-   ]
-  }
- },
- "linux-aarch64/sampled_pi_transient/cpp": {
+ "linux-aarch64/sampled_pi_transient": {
   "counts": {
    "configs": 2,
    "events": 300,
@@ -1868,7 +1130,7 @@
    "v_out": 0.44867305913685557
   }
  },
- "linux-aarch64/stiff_doubler_esr/cpp": {
+ "linux-aarch64/stiff_doubler_esr": {
   "counts": {
    "candidates": 6,
    "classify": 2,
@@ -1898,7 +1160,7 @@
    ]
   }
  },
- "linux-aarch64/stiff_doubler_esr_fast/cpp": {
+ "linux-aarch64/stiff_doubler_esr_fast": {
   "counts": {
    "candidates": 5,
    "classify": 0,
@@ -1928,7 +1190,7 @@
    ]
   }
  },
- "linux-aarch64/stiff_doubler_steady/cpp": {
+ "linux-aarch64/stiff_doubler_steady": {
   "counts": {
    "candidates": 6,
    "classify": 0,
@@ -1958,7 +1220,7 @@
    ]
   }
  },
- "linux-aarch64/stiff_doubler_steady_fast/cpp": {
+ "linux-aarch64/stiff_doubler_steady_fast": {
   "counts": {
    "candidates": 6,
    "classify": 0,
@@ -1988,7 +1250,7 @@
    ]
   }
  },
- "linux-x86_64/ac_ladder_200/cpp": {
+ "linux-x86_64/ac_ladder_200": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -2007,7 +1269,7 @@
    "v_sweep_mid": 0.9032552730741971
   }
  },
- "linux-x86_64/ac_ladder_50/cpp": {
+ "linux-x86_64/ac_ladder_50": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -2026,26 +1288,7 @@
    "v_sweep_mid": 0.8561405761982869
   }
  },
- "linux-x86_64/ac_ladder_50/python": {
-  "counts": {
-   "ac_compiled": 1,
-   "ac_factorizations": 1020,
-   "ac_frequencies": 1020,
-   "ac_residuals": 3002,
-   "ac_structures": 1,
-   "configs": 0,
-   "events": 0,
-   "propagators": 0,
-   "runs": 0
-  },
-  "cpu_s": 0.61776241,
-  "values": {
-   "v_1MHz": 0.8630412858234301,
-   "v_sweep_end": 2.4347810985835117e-78,
-   "v_sweep_mid": 0.8561405761982869
-  }
- },
- "linux-x86_64/ac_rc/cpp": {
+ "linux-x86_64/ac_rc": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -2064,26 +1307,7 @@
    "v_sweep_mid": 0.0005004003154119083
   }
  },
- "linux-x86_64/ac_rc/python": {
-  "counts": {
-   "ac_compiled": 1,
-   "ac_factorizations": 1020,
-   "ac_frequencies": 1020,
-   "ac_residuals": 2301,
-   "ac_structures": 1,
-   "configs": 0,
-   "events": 0,
-   "propagators": 0,
-   "runs": 0
-  },
-  "cpu_s": 0.04475530999999999,
-  "values": {
-   "v_1MHz": 0.00015915494107617448,
-   "v_sweep_end": 1.5915494309169378e-06,
-   "v_sweep_mid": 0.0005004003154119083
-  }
- },
- "linux-x86_64/boost_ccm_steady/cpp": {
+ "linux-x86_64/boost_ccm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 8,
@@ -2141,65 +1365,7 @@
    ]
   }
  },
- "linux-x86_64/boost_ccm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 8,
-   "configs": 4,
-   "events": 0,
-   "fd": 0,
-   "local": 8,
-   "newton": 8,
-   "periods": 8,
-   "propagators": 2,
-   "runs": 56,
-   "screened": 0
-  },
-  "cpu_s": 0.16854575000000005,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    0.9771273396924787,
-    0.9771273396924786,
-    0.9771273396924788,
-    0.9771273396924789,
-    0.9771273396924788,
-    0.9771273396924787,
-    0.977127339692479,
-    0.9771273396924789
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    16.46810319116482,
-    17.74307831369315,
-    19.222789682214675,
-    20.959872557629446,
-    23.02615969972543,
-    25.521990474955324,
-    28.59118060769936,
-    32.44564052311814
-   ]
-  }
- },
- "linux-x86_64/boost_dcm_steady/cpp": {
+ "linux-x86_64/boost_dcm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 8,
@@ -2257,65 +1423,7 @@
    ]
   }
  },
- "linux-x86_64/boost_dcm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 8,
-   "configs": 4,
-   "events": 280,
-   "fd": 0,
-   "local": 16,
-   "newton": 48,
-   "periods": 216,
-   "propagators": 3,
-   "runs": 320,
-   "screened": 0
-  },
-  "cpu_s": 0.9401546000000001,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.9986147256020895,
-    0.9987384078421169,
-    0.9987938887237026,
-    0.9988252515265588,
-    0.9988453836242618,
-    0.9988593915935564,
-    0.9988696971862305,
-    0.9988775952358692
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    30.263829124769753,
-    41.872098530364156,
-    53.531149168666154,
-    65.17635044665796,
-    76.7857633249675,
-    88.35003888353778,
-    99.86461668008037,
-    111.32708041871727
-   ]
-  }
- },
- "linux-x86_64/buck_boundary_ladder/cpp": {
+ "linux-x86_64/buck_boundary_ladder": {
   "counts": {
    "candidates": 0,
    "classify": 8,
@@ -2373,65 +1481,7 @@
    ]
   }
  },
- "linux-x86_64/buck_boundary_ladder/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 8,
-   "configs": 28,
-   "events": 55,
-   "fd": 0,
-   "local": 9,
-   "newton": 18,
-   "periods": 34,
-   "propagators": 21,
-   "runs": 72,
-   "screened": 0
-  },
-  "cpu_s": 0.3875420110000003,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.97009515814983,
-    0.971032901100673,
-    0.9718213056630404,
-    0.9598371312288183,
-    0.962258103729316,
-    0.9643778210021238,
-    0.96624978738232,
-    0.9679154878821037
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    13.744844939399233,
-    13.76498160346533,
-    13.781942054051829,
-    14.184678142119264,
-    14.620043501121472,
-    15.034818777434577,
-    15.431034027537297,
-    15.810413370270242
-   ]
-  }
- },
- "linux-x86_64/buck_ccm_steady/cpp": {
+ "linux-x86_64/buck_ccm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 8,
@@ -2489,65 +1539,7 @@
    ]
   }
  },
- "linux-x86_64/buck_ccm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 8,
-   "configs": 4,
-   "events": 0,
-   "fd": 0,
-   "local": 8,
-   "newton": 8,
-   "periods": 8,
-   "propagators": 2,
-   "runs": 56,
-   "screened": 0
-  },
-  "cpu_s": 0.15759690599999998,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    0.9564756000938119,
-    0.9566190821947075,
-    0.9567625858195322,
-    0.9569061109715156,
-    0.9570496576538859,
-    0.9571932258698738,
-    0.9573368156227093,
-    0.9574804269156237
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    8.777690384777802,
-    11.587589443974187,
-    14.399111151447634,
-    17.212256117213144,
-    20.027025207572006,
-    22.84341953703512,
-    25.661440460063137,
-    28.48108956263165
-   ]
-  }
- },
- "linux-x86_64/buck_ccm_transient/cpp": {
+ "linux-x86_64/buck_ccm_transient": {
   "counts": {
    "configs": 4,
    "events": 11,
@@ -2560,7 +1552,7 @@
    "v_out": 13.478535384124463
   }
  },
- "linux-x86_64/buck_dcm_steady/cpp": {
+ "linux-x86_64/buck_dcm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 8,
@@ -2618,65 +1610,7 @@
    ]
   }
  },
- "linux-x86_64/buck_dcm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 8,
-   "configs": 4,
-   "events": 64,
-   "fd": 0,
-   "local": 8,
-   "newton": 46,
-   "periods": 8,
-   "propagators": 3,
-   "runs": 96,
-   "screened": 0
-  },
-  "cpu_s": 0.4403115900000001,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.9959824759948043,
-    0.9955739625998529,
-    0.9951171948626806,
-    0.9946051222389088,
-    0.9940332424170245,
-    0.993398202051392,
-    0.9926973618175451,
-    0.9919286083845018
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    15.133697576125806,
-    19.73633586340048,
-    23.623545878045327,
-    26.901997378637077,
-    29.666567493869756,
-    31.999946123986547,
-    33.9730224239555,
-    35.645779234696015
-   ]
-  }
- },
- "linux-x86_64/buck_dcm_transient/cpp": {
+ "linux-x86_64/buck_dcm_transient": {
   "counts": {
    "configs": 4,
    "events": 987,
@@ -2690,7 +1624,7 @@
    "v_out": 23.530311309284585
   }
  },
- "linux-x86_64/hysteretic_autonomous/cpp": {
+ "linux-x86_64/hysteretic_autonomous": {
   "counts": {
    "configs": 12,
    "events": 106,
@@ -2735,52 +1669,7 @@
    ]
   }
  },
- "linux-x86_64/hysteretic_autonomous/python": {
-  "counts": {
-   "configs": 12,
-   "events": 106,
-   "fd": 0,
-   "local": 0,
-   "newton": 13,
-   "periods": 0,
-   "propagators": 8,
-   "runs": 53
-  },
-  "cpu_s": 0.14573443999999824,
-  "values": {
-   "events_per_period": [
-    null,
-    null,
-    null,
-    null
-   ],
-   "mu_max": [
-    0.9690400939157094,
-    0.9791453670726378,
-    0.9835996792967805,
-    0.9853538062248087
-   ],
-   "period": [
-    1.8878072906285526e-06,
-    1.6867065414786342e-06,
-    1.6543365947902203e-06,
-    1.771452161669731e-06
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    14.999157317277488,
-    19.999578634729353,
-    25.00019586148707,
-    30.001166847508998
-   ]
-  }
- },
- "linux-x86_64/lcc_frequency_ladder/cpp": {
+ "linux-x86_64/lcc_frequency_ladder": {
   "counts": {
    "candidates": 186,
    "classify": 204,
@@ -2846,7 +1735,7 @@
    ]
   }
  },
- "linux-x86_64/lcc_steady/cpp": {
+ "linux-x86_64/lcc_steady": {
   "counts": {
    "candidates": 54,
    "classify": 63,
@@ -2884,45 +1773,7 @@
    ]
   }
  },
- "linux-x86_64/lcc_steady/python": {
-  "counts": {
-   "candidates": 54,
-   "classify": 63,
-   "configs": 19,
-   "events": 694,
-   "fd": 0,
-   "local": 3,
-   "newton": 9,
-   "periods": 3,
-   "propagators": 16,
-   "runs": 88,
-   "screened": 30
-  },
-  "cpu_s": 4.508673716000004,
-  "values": {
-   "events_per_period": [
-    8,
-    8,
-    8
-   ],
-   "mu_max": [
-    0.949766383203264,
-    0.959209758380649,
-    0.965351499010946
-   ],
-   "p_out": [
-    226.90903768152677,
-    307.2604989438993,
-    380.5884268596119
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable"
-   ]
-  }
- },
- "linux-x86_64/limiter_sine_transient/cpp": {
+ "linux-x86_64/limiter_sine_transient": {
   "counts": {
    "configs": 3,
    "events": 0,
@@ -2935,20 +1786,7 @@
    "v_out": 1.4925000000000002
   }
  },
- "linux-x86_64/limiter_sine_transient/python": {
-  "counts": {
-   "configs": 3,
-   "events": 0,
-   "propagators": 1,
-   "runs": 1
-  },
-  "cpu_s": 0.04573145999999895,
-  "values": {
-   "events": 0,
-   "v_out": 1.4925000000000002
-  }
- },
- "linux-x86_64/limiter_steady/cpp": {
+ "linux-x86_64/limiter_steady": {
   "counts": {
    "candidates": 0,
    "classify": 4,
@@ -2990,49 +1828,7 @@
    ]
   }
  },
- "linux-x86_64/limiter_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 4,
-   "configs": 16,
-   "events": 0,
-   "fd": 0,
-   "local": 4,
-   "newton": 3,
-   "periods": 4,
-   "propagators": 8,
-   "runs": 28,
-   "screened": 0
-  },
-  "cpu_s": 0.122833270000001,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    4.539992976248589e-05,
-    0.018315638888734064,
-    0.1353352832366127,
-    0.36787944117144245
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    -0.9832678726892878,
-    -0.7019926949447068,
-    -0.32764644657501224,
-    -0.056148328004636275
-   ]
-  }
- },
- "linux-x86_64/llc_load_ladder/cpp": {
+ "linux-x86_64/llc_load_ladder": {
   "counts": {
    "candidates": 46,
    "classify": 8,
@@ -3090,7 +1886,7 @@
    ]
   }
  },
- "linux-x86_64/llc_steady/cpp": {
+ "linux-x86_64/llc_steady": {
   "counts": {
    "candidates": 20,
    "classify": 3,
@@ -3128,7 +1924,7 @@
    ]
   }
  },
- "linux-x86_64/multiplier_continuation/cpp": {
+ "linux-x86_64/multiplier_continuation": {
   "counts": {
    "candidates": 12,
    "classify": 1,
@@ -3157,36 +1953,7 @@
    "v_out": 6084.777439563993
   }
  },
- "linux-x86_64/multiplier_continuation/python": {
-  "counts": {
-   "candidates": 12,
-   "classify": 1,
-   "configs": 35,
-   "events": 505,
-   "fd": 0,
-   "local": 0,
-   "newton": 5,
-   "periods": 0,
-   "propagators": 35,
-   "runs": 44,
-   "screened": 12
-  },
-  "cpu_s": 1.6489185639999988,
-  "values": {
-   "events_per_period": [
-    12
-   ],
-   "mu_max": [
-    0.9992188964713561
-   ],
-   "stability": [
-    "stable"
-   ],
-   "steps": 1,
-   "v_out": 6084.77743928147
-  }
- },
- "linux-x86_64/multiplier_steady/cpp": {
+ "linux-x86_64/multiplier_steady": {
   "counts": {
    "candidates": 36,
    "classify": 3,
@@ -3224,7 +1991,7 @@
    ]
   }
  },
- "linux-x86_64/pcm_newton_unstable/cpp": {
+ "linux-x86_64/pcm_newton_unstable": {
   "counts": {
    "candidates": 0,
    "classify": 4,
@@ -3266,7 +2033,7 @@
    ]
   }
  },
- "linux-x86_64/pcm_sliding_steady/cpp": {
+ "linux-x86_64/pcm_sliding_steady": {
   "counts": {
    "candidates": 4,
    "classify": 12,
@@ -3308,7 +2075,7 @@
    ]
   }
  },
- "linux-x86_64/pcm_sliding_transient/cpp": {
+ "linux-x86_64/pcm_sliding_transient": {
   "counts": {
    "configs": 3,
    "events": 312,
@@ -3321,7 +2088,7 @@
    "i_avg": 2.2595415361834448
   }
  },
- "linux-x86_64/pcm_slope_steady/cpp": {
+ "linux-x86_64/pcm_slope_steady": {
   "counts": {
    "candidates": 0,
    "classify": 4,
@@ -3363,49 +2130,7 @@
    ]
   }
  },
- "linux-x86_64/pcm_slope_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 4,
-   "configs": 12,
-   "events": 189,
-   "fd": 0,
-   "local": 8,
-   "newton": 14,
-   "periods": 108,
-   "propagators": 8,
-   "runs": 145,
-   "screened": 0
-  },
-  "cpu_s": 0.5655956199999963,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    2,
-    2
-   ],
-   "i_avg": [
-    2.226969695855957,
-    2.124612282731594,
-    2.1450850680928064,
-    2.288385883475766
-   ],
-   "mu_max": [
-    0.9088543390148874,
-    0.937046682426181,
-    0.9529974508321658,
-    0.9639233058001403
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ]
-  }
- },
- "linux-x86_64/pcm_trigger_steady/cpp": {
+ "linux-x86_64/pcm_trigger_steady": {
   "counts": {
    "candidates": 0,
    "classify": 8,
@@ -3463,65 +2188,7 @@
    ]
   }
  },
- "linux-x86_64/pcm_trigger_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 8,
-   "configs": 32,
-   "events": 89,
-   "fd": 0,
-   "local": 8,
-   "newton": 33,
-   "periods": 8,
-   "propagators": 16,
-   "runs": 89,
-   "screened": 0
-  },
-  "cpu_s": 0.48905391,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.8912525636401374,
-    0.9051857366553098,
-    0.9164112312672225,
-    0.925803470335848,
-    0.9339093855831239,
-    0.9410949221359566,
-    0.9476216639247341,
-    0.9536913441182626
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    11.648519804794754,
-    13.010671406264153,
-    14.309142297120571,
-    15.563137124417308,
-    16.78960505867688,
-    18.004690968217332,
-    19.22516251031719,
-    20.470179079558346
-   ]
-  }
- },
- "linux-x86_64/pwlmap_breakpoints/cpp": {
+ "linux-x86_64/pwlmap_breakpoints": {
   "counts": {
    "configs": 594,
    "events": 100,
@@ -3542,7 +2209,7 @@
    ]
   }
  },
- "linux-x86_64/rc_ladder/cpp": {
+ "linux-x86_64/rc_ladder": {
   "counts": {
    "configs": 3,
    "events": 0,
@@ -3558,7 +2225,7 @@
    ]
   }
  },
- "linux-x86_64/rc_samples/cpp": {
+ "linux-x86_64/rc_samples": {
   "counts": {
    "configs": 1,
    "events": 0,
@@ -3571,20 +2238,7 @@
    "v_end": 4.323310050153275
   }
  },
- "linux-x86_64/rc_samples/python": {
-  "counts": {
-   "configs": 1,
-   "events": 0,
-   "propagators": 1,
-   "runs": 1
-  },
-  "cpu_s": 0.3076060299999881,
-  "values": {
-   "n": 100000,
-   "v_end": 4.323310050153275
-  }
- },
- "linux-x86_64/sampled_pi_steady/cpp": {
+ "linux-x86_64/sampled_pi_steady": {
   "counts": {
    "candidates": 0,
    "classify": 6,
@@ -3634,57 +2288,7 @@
    ]
   }
  },
- "linux-x86_64/sampled_pi_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 6,
-   "configs": 12,
-   "events": 59,
-   "fd": 0,
-   "local": 6,
-   "newton": 17,
-   "periods": 6,
-   "propagators": 12,
-   "runs": 59,
-   "screened": 0
-  },
-  "cpu_s": 0.2596253100000041,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.8808708426893274,
-    0.8797230237069131,
-    0.8785988223373818,
-    0.8774979810453766,
-    0.8764202265806871,
-    0.8753652710391124
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    0.32708531255351114,
-    0.38941109645018385,
-    0.4507806351459158,
-    0.5112228285443295,
-    0.5707652858977122,
-    0.6294344015324917
-   ]
-  }
- },
- "linux-x86_64/sampled_pi_transient/cpp": {
+ "linux-x86_64/sampled_pi_transient": {
   "counts": {
    "configs": 2,
    "events": 300,
@@ -3697,7 +2301,7 @@
    "v_out": 0.44867305913685557
   }
  },
- "linux-x86_64/stiff_doubler_esr/cpp": {
+ "linux-x86_64/stiff_doubler_esr": {
   "counts": {
    "candidates": 6,
    "classify": 7,
@@ -3727,7 +2331,7 @@
    ]
   }
  },
- "linux-x86_64/stiff_doubler_esr_fast/cpp": {
+ "linux-x86_64/stiff_doubler_esr_fast": {
   "counts": {
    "candidates": 6,
    "classify": 5,
@@ -3757,7 +2361,7 @@
    ]
   }
  },
- "linux-x86_64/stiff_doubler_steady/cpp": {
+ "linux-x86_64/stiff_doubler_steady": {
   "counts": {
    "candidates": 7,
    "classify": 7,
@@ -3787,7 +2391,7 @@
    ]
   }
  },
- "linux-x86_64/stiff_doubler_steady_fast/cpp": {
+ "linux-x86_64/stiff_doubler_steady_fast": {
   "counts": {
    "candidates": 7,
    "classify": 7,
@@ -3817,7 +2421,7 @@
    ]
   }
  },
- "windows-amd64/ac_ladder_200/cpp": {
+ "windows-amd64/ac_ladder_200": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -3836,7 +2440,7 @@
    "v_sweep_mid": 0.9032552730741971
   }
  },
- "windows-amd64/ac_ladder_50/cpp": {
+ "windows-amd64/ac_ladder_50": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -3855,26 +2459,7 @@
    "v_sweep_mid": 0.8561405761982869
   }
  },
- "windows-amd64/ac_ladder_50/python": {
-  "counts": {
-   "ac_compiled": 1,
-   "ac_factorizations": 1020,
-   "ac_frequencies": 1020,
-   "ac_residuals": 3002,
-   "ac_structures": 1,
-   "configs": 0,
-   "events": 0,
-   "propagators": 0,
-   "runs": 0
-  },
-  "cpu_s": 1.03125,
-  "values": {
-   "v_1MHz": 0.8630412858234301,
-   "v_sweep_end": 2.4347810985835117e-78,
-   "v_sweep_mid": 0.8561405761982869
-  }
- },
- "windows-amd64/ac_rc/cpp": {
+ "windows-amd64/ac_rc": {
   "counts": {
    "ac_compiled": 1,
    "ac_factorizations": 1020,
@@ -3893,26 +2478,7 @@
    "v_sweep_mid": 0.0005004003154119083
   }
  },
- "windows-amd64/ac_rc/python": {
-  "counts": {
-   "ac_compiled": 1,
-   "ac_factorizations": 1020,
-   "ac_frequencies": 1020,
-   "ac_residuals": 2301,
-   "ac_structures": 1,
-   "configs": 0,
-   "events": 0,
-   "propagators": 0,
-   "runs": 0
-  },
-  "cpu_s": 0.09375,
-  "values": {
-   "v_1MHz": 0.00015915494107617448,
-   "v_sweep_end": 1.5915494309169378e-06,
-   "v_sweep_mid": 0.0005004003154119083
-  }
- },
- "windows-amd64/boost_ccm_steady/cpp": {
+ "windows-amd64/boost_ccm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -3970,65 +2536,7 @@
    ]
   }
  },
- "windows-amd64/boost_ccm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 4,
-   "events": 0,
-   "fd": 0,
-   "local": 8,
-   "newton": 8,
-   "periods": 8,
-   "propagators": 2,
-   "runs": 48,
-   "screened": 0
-  },
-  "cpu_s": 0.390625,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    0.9771273396924787,
-    0.9771273396924786,
-    0.9771273396924788,
-    0.9771273396924789,
-    0.9771273396924788,
-    0.9771273396924787,
-    0.977127339692479,
-    0.9771273396924789
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    16.46810319116482,
-    17.74307831369315,
-    19.222789682214675,
-    20.959872557629446,
-    23.02615969972543,
-    25.521990474955324,
-    28.59118060769936,
-    32.44564052311814
-   ]
-  }
- },
- "windows-amd64/boost_dcm_steady/cpp": {
+ "windows-amd64/boost_dcm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -4086,65 +2594,7 @@
    ]
   }
  },
- "windows-amd64/boost_dcm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 4,
-   "events": 272,
-   "fd": 0,
-   "local": 16,
-   "newton": 48,
-   "periods": 216,
-   "propagators": 3,
-   "runs": 312,
-   "screened": 0
-  },
-  "cpu_s": 2.046875,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.9986147256020895,
-    0.9987384078421169,
-    0.9987938887237026,
-    0.9988252515265588,
-    0.9988453836242618,
-    0.9988593915935564,
-    0.9988696971862305,
-    0.9988775952358692
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    30.263829124769753,
-    41.872098530364156,
-    53.531149168666154,
-    65.17635044665796,
-    76.7857633249675,
-    88.35003888353778,
-    99.86461668008037,
-    111.32708041871727
-   ]
-  }
- },
- "windows-amd64/buck_boundary_ladder/cpp": {
+ "windows-amd64/buck_boundary_ladder": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -4202,65 +2652,7 @@
    ]
   }
  },
- "windows-amd64/buck_boundary_ladder/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 28,
-   "events": 50,
-   "fd": 0,
-   "local": 9,
-   "newton": 18,
-   "periods": 34,
-   "propagators": 21,
-   "runs": 64,
-   "screened": 0
-  },
-  "cpu_s": 0.78125,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.97009515814983,
-    0.971032901100673,
-    0.9718213056630404,
-    0.9598371312288183,
-    0.962258103729316,
-    0.9643778210021238,
-    0.96624978738232,
-    0.9679154878821037
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    13.744844939399233,
-    13.76498160346533,
-    13.781942054051829,
-    14.184678142119264,
-    14.620043501121472,
-    15.034818777434577,
-    15.431034027537297,
-    15.810413370270242
-   ]
-  }
- },
- "windows-amd64/buck_ccm_steady/cpp": {
+ "windows-amd64/buck_ccm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -4318,65 +2710,7 @@
    ]
   }
  },
- "windows-amd64/buck_ccm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 4,
-   "events": 0,
-   "fd": 0,
-   "local": 8,
-   "newton": 8,
-   "periods": 8,
-   "propagators": 2,
-   "runs": 48,
-   "screened": 0
-  },
-  "cpu_s": 0.3125,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    0.9564756000938119,
-    0.9566190821947075,
-    0.9567625858195322,
-    0.9569061109715156,
-    0.9570496576538859,
-    0.9571932258698738,
-    0.9573368156227093,
-    0.9574804269156237
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    8.777690384777802,
-    11.587589443974187,
-    14.399111151447634,
-    17.212256117213144,
-    20.027025207572006,
-    22.84341953703512,
-    25.661440460063137,
-    28.48108956263165
-   ]
-  }
- },
- "windows-amd64/buck_ccm_transient/cpp": {
+ "windows-amd64/buck_ccm_transient": {
   "counts": {
    "configs": 4,
    "events": 11,
@@ -4389,7 +2723,7 @@
    "v_out": 13.478535384124463
   }
  },
- "windows-amd64/buck_dcm_steady/cpp": {
+ "windows-amd64/buck_dcm_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -4447,65 +2781,7 @@
    ]
   }
  },
- "windows-amd64/buck_dcm_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 4,
-   "events": 56,
-   "fd": 0,
-   "local": 8,
-   "newton": 46,
-   "periods": 8,
-   "propagators": 3,
-   "runs": 88,
-   "screened": 0
-  },
-  "cpu_s": 0.84375,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.9959824759948043,
-    0.9955739625998529,
-    0.9951171948626806,
-    0.9946051222389088,
-    0.9940332424170245,
-    0.993398202051392,
-    0.9926973618175451,
-    0.9919286083845018
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    15.133697576125806,
-    19.73633586340048,
-    23.623545878045327,
-    26.901997378637077,
-    29.666567493869756,
-    31.999946123986547,
-    33.9730224239555,
-    35.645779234696015
-   ]
-  }
- },
- "windows-amd64/buck_dcm_transient/cpp": {
+ "windows-amd64/buck_dcm_transient": {
   "counts": {
    "configs": 4,
    "events": 987,
@@ -4519,7 +2795,7 @@
    "v_out": 23.530311309284585
   }
  },
- "windows-amd64/hysteretic_autonomous/cpp": {
+ "windows-amd64/hysteretic_autonomous": {
   "counts": {
    "configs": 12,
    "events": 106,
@@ -4564,52 +2840,7 @@
    ]
   }
  },
- "windows-amd64/hysteretic_autonomous/python": {
-  "counts": {
-   "configs": 12,
-   "events": 106,
-   "fd": 0,
-   "local": 0,
-   "newton": 13,
-   "periods": 0,
-   "propagators": 8,
-   "runs": 53
-  },
-  "cpu_s": 0.34375,
-  "values": {
-   "events_per_period": [
-    null,
-    null,
-    null,
-    null
-   ],
-   "mu_max": [
-    0.9690400939157094,
-    0.9791453670726378,
-    0.9835996792967805,
-    0.9853538062248087
-   ],
-   "period": [
-    1.8878072906285526e-06,
-    1.6867065414786342e-06,
-    1.6543365947902203e-06,
-    1.771452161669731e-06
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    14.999157317277488,
-    19.999578634729353,
-    25.00019586148707,
-    30.001166847508998
-   ]
-  }
- },
- "windows-amd64/lcc_frequency_ladder/cpp": {
+ "windows-amd64/lcc_frequency_ladder": {
   "counts": {
    "candidates": 204,
    "classify": 220,
@@ -4675,7 +2906,7 @@
    ]
   }
  },
- "windows-amd64/lcc_steady/cpp": {
+ "windows-amd64/lcc_steady": {
   "counts": {
    "candidates": 60,
    "classify": 66,
@@ -4713,45 +2944,7 @@
    ]
   }
  },
- "windows-amd64/lcc_steady/python": {
-  "counts": {
-   "candidates": 60,
-   "classify": 66,
-   "configs": 17,
-   "events": 715,
-   "fd": 0,
-   "local": 3,
-   "newton": 9,
-   "periods": 3,
-   "propagators": 15,
-   "runs": 91,
-   "screened": 33
-  },
-  "cpu_s": 6.671875,
-  "values": {
-   "events_per_period": [
-    8,
-    8,
-    8
-   ],
-   "mu_max": [
-    0.9497663831973671,
-    0.9592097583774352,
-    0.9653514990089276
-   ],
-   "p_out": [
-    226.9090376548486,
-    307.2604989163938,
-    380.5884268252493
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable"
-   ]
-  }
- },
- "windows-amd64/limiter_sine_transient/cpp": {
+ "windows-amd64/limiter_sine_transient": {
   "counts": {
    "configs": 3,
    "events": 0,
@@ -4764,20 +2957,7 @@
    "v_out": 1.4924999999999997
   }
  },
- "windows-amd64/limiter_sine_transient/python": {
-  "counts": {
-   "configs": 3,
-   "events": 0,
-   "propagators": 1,
-   "runs": 1
-  },
-  "cpu_s": 0.078125,
-  "values": {
-   "events": 0,
-   "v_out": 1.4924999999999997
-  }
- },
- "windows-amd64/limiter_steady/cpp": {
+ "windows-amd64/limiter_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -4819,49 +2999,7 @@
    ]
   }
  },
- "windows-amd64/limiter_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 16,
-   "events": 0,
-   "fd": 0,
-   "local": 4,
-   "newton": 3,
-   "periods": 4,
-   "propagators": 8,
-   "runs": 24,
-   "screened": 0
-  },
-  "cpu_s": 0.203125,
-  "values": {
-   "events_per_period": [
-    0,
-    0,
-    0,
-    0
-   ],
-   "mu_max": [
-    4.539992976248589e-05,
-    0.018315638888734064,
-    0.1353352832366127,
-    0.36787944117144245
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    -0.9832678726892878,
-    -0.7019926949447068,
-    -0.32764644657501224,
-    -0.056148328004636275
-   ]
-  }
- },
- "windows-amd64/llc_load_ladder/cpp": {
+ "windows-amd64/llc_load_ladder": {
   "counts": {
    "candidates": 46,
    "classify": 0,
@@ -4919,7 +3057,7 @@
    ]
   }
  },
- "windows-amd64/llc_steady/cpp": {
+ "windows-amd64/llc_steady": {
   "counts": {
    "candidates": 20,
    "classify": 0,
@@ -4957,7 +3095,7 @@
    ]
   }
  },
- "windows-amd64/multiplier_continuation/cpp": {
+ "windows-amd64/multiplier_continuation": {
   "counts": {
    "candidates": 12,
    "classify": 0,
@@ -4986,36 +3124,7 @@
    "v_out": 6084.777439581432
   }
  },
- "windows-amd64/multiplier_continuation/python": {
-  "counts": {
-   "candidates": 12,
-   "classify": 0,
-   "configs": 35,
-   "events": 493,
-   "fd": 0,
-   "local": 0,
-   "newton": 5,
-   "periods": 0,
-   "propagators": 35,
-   "runs": 43,
-   "screened": 12
-  },
-  "cpu_s": 2.609375,
-  "values": {
-   "events_per_period": [
-    12
-   ],
-   "mu_max": [
-    0.9992188964714104
-   ],
-   "stability": [
-    "stable"
-   ],
-   "steps": 1,
-   "v_out": 6084.777439415631
-  }
- },
- "windows-amd64/multiplier_steady/cpp": {
+ "windows-amd64/multiplier_steady": {
   "counts": {
    "candidates": 36,
    "classify": 0,
@@ -5053,7 +3162,7 @@
    ]
   }
  },
- "windows-amd64/pcm_newton_unstable/cpp": {
+ "windows-amd64/pcm_newton_unstable": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -5095,7 +3204,7 @@
    ]
   }
  },
- "windows-amd64/pcm_sliding_steady/cpp": {
+ "windows-amd64/pcm_sliding_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -5137,7 +3246,7 @@
    ]
   }
  },
- "windows-amd64/pcm_sliding_transient/cpp": {
+ "windows-amd64/pcm_sliding_transient": {
   "counts": {
    "configs": 3,
    "events": 312,
@@ -5150,7 +3259,7 @@
    "i_avg": 2.2595414611034563
   }
  },
- "windows-amd64/pcm_slope_steady/cpp": {
+ "windows-amd64/pcm_slope_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -5192,49 +3301,7 @@
    ]
   }
  },
- "windows-amd64/pcm_slope_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 12,
-   "events": 58,
-   "fd": 0,
-   "local": 4,
-   "newton": 17,
-   "periods": 4,
-   "propagators": 8,
-   "runs": 43,
-   "screened": 0
-  },
-  "cpu_s": 0.421875,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    2,
-    2
-   ],
-   "i_avg": [
-    2.226969695855957,
-    2.1246122827293736,
-    2.145085068118833,
-    2.2883858834771513
-   ],
-   "mu_max": [
-    0.9088543390148874,
-    0.9370466824260879,
-    0.9529974508330047,
-    0.9639233058001765
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ]
-  }
- },
- "windows-amd64/pcm_trigger_steady/cpp": {
+ "windows-amd64/pcm_trigger_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -5292,65 +3359,7 @@
    ]
   }
  },
- "windows-amd64/pcm_trigger_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 32,
-   "events": 81,
-   "fd": 0,
-   "local": 8,
-   "newton": 33,
-   "periods": 8,
-   "propagators": 16,
-   "runs": 81,
-   "screened": 0
-  },
-  "cpu_s": 1.046875,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.8912525636401374,
-    0.9051857366553098,
-    0.9164112312672225,
-    0.925803470335848,
-    0.9339093855831239,
-    0.9410949221359566,
-    0.9476216639247341,
-    0.9536913441182626
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    11.648519804794754,
-    13.010671406264153,
-    14.309142297120571,
-    15.563137124417308,
-    16.78960505867688,
-    18.004690968217332,
-    19.22516251031719,
-    20.470179079558346
-   ]
-  }
- },
- "windows-amd64/pwlmap_breakpoints/cpp": {
+ "windows-amd64/pwlmap_breakpoints": {
   "counts": {
    "configs": 594,
    "events": 100,
@@ -5371,7 +3380,7 @@
    ]
   }
  },
- "windows-amd64/rc_ladder/cpp": {
+ "windows-amd64/rc_ladder": {
   "counts": {
    "configs": 3,
    "events": 0,
@@ -5387,7 +3396,7 @@
    ]
   }
  },
- "windows-amd64/rc_samples/cpp": {
+ "windows-amd64/rc_samples": {
   "counts": {
    "configs": 1,
    "events": 0,
@@ -5400,20 +3409,7 @@
    "v_end": 4.323310050153275
   }
  },
- "windows-amd64/rc_samples/python": {
-  "counts": {
-   "configs": 1,
-   "events": 0,
-   "propagators": 1,
-   "runs": 1
-  },
-  "cpu_s": 0.5625,
-  "values": {
-   "n": 100000,
-   "v_end": 4.323310050153275
-  }
- },
- "windows-amd64/resonant_hv_peaks/cpp": {
+ "windows-amd64/resonant_hv_peaks": {
   "counts": {
    "candidates": 125,
    "classify": 6,
@@ -5493,87 +3489,7 @@
    ]
   }
  },
- "windows-amd64/resonant_hv_peaks/python": {
-  "counts": {
-   "candidates": 130,
-   "classify": 6,
-   "configs": 101,
-   "events": 817,
-   "fd": 0,
-   "local": 0,
-   "newton": 2,
-   "peak_roots": 200,
-   "peak_states": 96750,
-   "periods": 0,
-   "propagators": 95,
-   "runs": 13,
-   "screened": 86
-  },
-  "cpu_s": 18.109375,
-  "values": {
-   "events_per_period": [
-    62
-   ],
-   "mu_max": [
-    0.1956251906966021
-   ],
-   "p_out": 2335.649001882974,
-   "peak_max": [
-    50.92488088609191,
-    50.92315042442342,
-    13.645944574833592,
-    233.74942601329536,
-    232.30802656081715,
-    322.7593708779481,
-    322.75937087795904,
-    0.5985380644128789,
-    10051.861113374121,
-    10025.93055668706,
-    10025.985280321202,
-    233.07142031229466,
-    233.74942601329536,
-    25.930556687060744,
-    0.5930556687060209,
-    25.985280321197273,
-    0.5985280321199498,
-    25.985280321201632,
-    0.5985280321201794,
-    25.930556687059813,
-    0.5930556687061075,
-    10025.985280321205,
-    10051.861113374121
-   ],
-   "peak_min": [
-    -0.9231504244256921,
-    -0.9248808860939207,
-    -13.595498109410201,
-    -0.7775781364472335,
-    -0.7783437551775597,
-    -324.6444393087511,
-    -324.64443930873296,
-    -0.5930657008449248,
-    -10051.970560642403,
-    -25.985280321201632,
-    -25.930556687059813,
-    -51.54201401802618,
-    -0.7775781364472335,
-    -10025.985280321205,
-    -1.0025985280321203e-05,
-    -10025.93055668706,
-    -1.002593055668706e-05,
-    -10025.93055668706,
-    -1.002593055668706e-05,
-    -10025.985280321202,
-    -1.0025985280321201e-05,
-    -25.930556687060744,
-    -10051.970560642403
-   ],
-   "stability": [
-    "stable"
-   ]
-  }
- },
- "windows-amd64/sampled_pi_steady/cpp": {
+ "windows-amd64/sampled_pi_steady": {
   "counts": {
    "candidates": 0,
    "classify": 0,
@@ -5623,57 +3539,7 @@
    ]
   }
  },
- "windows-amd64/sampled_pi_steady/python": {
-  "counts": {
-   "candidates": 0,
-   "classify": 0,
-   "configs": 12,
-   "events": 53,
-   "fd": 0,
-   "local": 6,
-   "newton": 17,
-   "periods": 6,
-   "propagators": 12,
-   "runs": 53,
-   "screened": 0
-  },
-  "cpu_s": 0.515625,
-  "values": {
-   "events_per_period": [
-    1,
-    1,
-    1,
-    1,
-    1,
-    1
-   ],
-   "mu_max": [
-    0.8808708426893274,
-    0.8797230237069131,
-    0.8785988223373818,
-    0.8774979810453766,
-    0.8764202265806871,
-    0.8753652710391124
-   ],
-   "stability": [
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable",
-    "stable"
-   ],
-   "v_out": [
-    0.32708531255351114,
-    0.38941109645018385,
-    0.4507806351459158,
-    0.5112228285443295,
-    0.5707652858977122,
-    0.6294344015324917
-   ]
-  }
- },
- "windows-amd64/sampled_pi_transient/cpp": {
+ "windows-amd64/sampled_pi_transient": {
   "counts": {
    "configs": 2,
    "events": 300,
@@ -5686,7 +3552,7 @@
    "v_out": 0.44867305913685557
   }
  },
- "windows-amd64/stiff_doubler_esr/cpp": {
+ "windows-amd64/stiff_doubler_esr": {
   "counts": {
    "candidates": 5,
    "classify": 2,
@@ -5716,7 +3582,7 @@
    ]
   }
  },
- "windows-amd64/stiff_doubler_esr_fast/cpp": {
+ "windows-amd64/stiff_doubler_esr_fast": {
   "counts": {
    "candidates": 7,
    "classify": 2,
@@ -5746,7 +3612,7 @@
    ]
   }
  },
- "windows-amd64/stiff_doubler_steady/cpp": {
+ "windows-amd64/stiff_doubler_steady": {
   "counts": {
    "candidates": 8,
    "classify": 0,
@@ -5776,7 +3642,7 @@
    ]
   }
  },
- "windows-amd64/stiff_doubler_steady_fast/cpp": {
+ "windows-amd64/stiff_doubler_steady_fast": {
   "counts": {
    "candidates": 8,
    "classify": 0,

@@ -1,4 +1,4 @@
-"""The monodromy of periodic orbits and the border test (periodic.classify_orbit), both backends.
+"""The monodromy of periodic orbits and the border test (cpp/src/periodic.cpp classify_orbit).
 
 1. saltation against differences: on cases with state-dependent events the exact monodromy of the engine (the
    product of propagators and saltation matrices) equals central differences of the engine's own period map
@@ -7,11 +7,11 @@
 2. a grazing orbit: a random circuit with a clamped integrator whose orbit touches its limit with a contact of zero
    duration.  Its period map is piecewise smooth there: on the contact side the clamp removes the integrator state
    (stable, 0.917), on the free side it does not (growing, 1.662).  orbit='any' classifies it 'grazing' with these
-   two sides on both backends, whichever side the realized trajectory is on; the exact Jacobian at start states
+   two sides, whichever side the realized trajectory is on; the exact Jacobian at start states
    displaced into each side converges to the reported side as the displacement shrinks; inside each side the
    exact Jacobian equals the differences of the period map.  A plain solve does not return it: the time evolution
    reaches it and a second grazing orbit, each attracting from its contact side and left along its free side
-   (UnstableOrbitError naming the grazing orbits, both backends).
+   (UnstableOrbitError naming the grazing orbits).
 
 usage: python -B -m tests.core.test_orbit_border"""
 from __future__ import annotations
@@ -25,10 +25,9 @@ import warnings  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
-from pwlsim.periodic import probe_direction  # noqa: E402
 
 INF = float('inf')
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def random_segment_circuit(seed):
@@ -115,7 +114,7 @@ def pcm(backend, D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
     c.Clock('ck', T, duty=0.01)
     c.Comparator('pk', 'L1.i', Ipk)
     c.Latch('q', 'ck', 'pk')
-    return P.Simulator(c, T, {}, backend=backend)
+    return P.Simulator(c, T, {})
 
 
 def rectifier(backend):
@@ -126,7 +125,7 @@ def rectifier(backend):
     c.D('D1', 'b', 'o', 0.7, 0.05, 1e9)
     c.C('Co', 'o', '0', 20e-6)
     c.R('Ro', 'o', '0', 100.0)
-    return P.Simulator(c, 1e-3, {}, backend=backend)
+    return P.Simulator(c, 1e-3, {})
 
 
 def period_jacobians(sim, x0, key0, steps):
@@ -189,7 +188,7 @@ def test_grazing_orbit():
     report = []
     xs = {}
     for be in BACKENDS:
-        sim = P.Simulator(c, T, gates, backend=be)
+        sim = P.Simulator(c, T, gates)
         r = sim.steady_state(tol=1e-10, nsamp=40, orbit='any')
         fl = r.info['floquet']
         assert fl['stability'] == 'grazing', (be, fl)
@@ -213,13 +212,12 @@ def test_grazing_orbit():
                 assert 'grazing' in str(e), (be, str(e)[:300])
             else:
                 raise AssertionError('%s: the plain solve returned an orbit' % be)
-    assert float(np.max(np.abs(xs['python'] - xs['cpp']))) <= 1e-9, (xs['python'] - xs['cpp'])
-    # one-sided limits and the map inside each side (Python backend)
-    sim = P.Simulator(c, T, gates, backend='python')
-    x0 = xs['python']
+    # one-sided limits and the map inside each side
+    sim = P.Simulator(c, T, gates)
+    x0 = xs['cpp']
     n = x0.size
     sc = np.maximum(np.abs(x0), 1e-3 * float(np.max(np.abs(x0))))
-    u = probe_direction(n, sc)
+    u = np.random.default_rng(1).uniform(-1.0, 1.0, n)         # any direction that crosses the border
     names = list(sim.state_names)
     mus, events = {}, {}
     for s_ in (1, -1):
@@ -230,7 +228,7 @@ def test_grazing_orbit():
             events[s_] = o['n_ev']
     assert events[1] != events[-1], events
     for s_ in (1, -1):
-        # the side the probe direction reaches: the contact side has the two contact events more
+        # the side the direction reaches: the contact side has the two contact events more
         side = 1 if events[s_] > events[-s_] else -1
         errs = [abs(m - SIDES[side]) for m in mus[s_]]
         assert errs[-1] <= 1e-5 and errs[-1] <= errs[0], (s_, side, mus[s_])
@@ -263,11 +261,11 @@ def touch_circuit(kind, d, backend):
     else:
         c.V('Vh', 'h', '0', H)
         c.D('Dc', 'a', 'h', 0.0, 0.0, float('inf'))
-    return P.Simulator(c, T, {}, backend=backend)
+    return P.Simulator(c, T, {})
 
 
 def test_touch_borders():
-    """borders from the orbit's own record (periodic.border_candidates): a peak that touches a limiter bound or an
+    """borders from the orbit's own record (border_candidates): a peak that touches a limiter bound or an
     ideal clamp exactly (d = 0; the record shows the guard's interior maximum at zero or a tangent contact) is
     classified on its border on both backends: its sides are reported (two determined sides, both stable) and the
     label is 'stable'; well inside (d = 1e-3) the orbit is smooth (no sides)"""
@@ -305,7 +303,7 @@ def edge_circuit(d, backend):
     c.Comparator('cmp', 'C.v', v_pk * (1.0 + d))
     c.SW('S2', 'a', 'm', 1.0, INF, 'cmp')
     c.R('Rm', 'm', '0', 300.0)
-    return P.Simulator(c, T, {'g': [(0.0, ton)]}, backend=backend)
+    return P.Simulator(c, T, {'g': [(0.0, ton)]})
 
 
 def rate_circuit(backend):
@@ -319,7 +317,7 @@ def rate_circuit(backend):
     c.E('Eb', 'o', '0', 'rb.y0')
     c.R('Ro', 'o', 'p', 1.0)
     c.C('Co', 'p', '0', 0.1 * T)
-    return P.Simulator(c, T, {}, backend=backend)
+    return P.Simulator(c, T, {})
 
 
 def test_edge_and_start_borders():
@@ -377,7 +375,7 @@ def jump_circuit(d, backend, delay=0.0):
     c.V('Vc', 'vc', '0', 100.0)
     c.SW('S4', 'vc', 'k', 0.0, INF, 'cmp')
     c.R('Rc', 'k', 'a', 36e3)
-    return P.Simulator(c, T, {'g': [(0.0, 0.5 * T)], 'h': [(0.6 * T, T)]}, backend=backend)
+    return P.Simulator(c, T, {'g': [(0.0, 0.5 * T)], 'h': [(0.6 * T, T)]})
 
 
 def test_jump_border():
@@ -409,81 +407,10 @@ def test_jump_border():
     print('[PASS] jump borders: ' + '; '.join(out))
 
 
-def test_side_rules():
-    """the side rules of the border test on a one-dimensional map with a border at 0 (periodic.classify_orbit with
-    its probe): G = 0.5 x on the right (no exact Jacobian there: determined by differences, stable) and 2 x on the left
-    (exact, unstable): 'grazing' with an unstable side, not acceptable.  A right side whose difference runs leave its
-    pattern: 'undetermined', not acceptable.  A left side whose Jacobian runs fail: 'inadmissible', the orbit acceptable
-    on its determined stable side"""
-    from pwlsim import periodic as PD
-    sc, tol = np.ones(1), 1e-10
-    report = lambda J: PD.floquet_report(np.asarray(J, float), sc, 1)
-
-    def probe_for(left_fails=False, fine_right=False):
-        def probe(XX, jac):
-            x = float(XX[0])
-            if x < 0.0:
-                if left_fails and jac:
-                    return None
-                return 'L', np.array([[2.0]]) if jac else None, np.array([2.0 * x])
-            sig = ('R', int(x / (PD.BORDER_PROBE_TOLERANCES * tol / 1e4))) if fine_right else 'R'
-            return sig, None, np.array([0.5 * x])
-        return probe
-    out = {}
-    for name, kw in (('plain', {}), ('undetermined', dict(fine_right=True)), ('inadmissible', dict(left_fails=True))):
-        probe = probe_for(**kw)
-        fl = PD.classify_orbit(np.array([[0.5]]), False, False, probe(np.zeros(1), False)[0], np.zeros(1), 1, sc, tol,
-                               report, probe)
-        out[name] = (fl['stability'], sorted(s['stability'] for s in fl.get('sides', [])), PD.orbit_acceptable(fl))
-    assert out['plain'] == ('grazing', ['stable', 'unstable'], False), out
-    assert out['undetermined'] == ('grazing', ['undetermined', 'unstable'], False), out
-    assert out['inadmissible'] == ('stable', ['inadmissible', 'stable'], True), out
-    print('[PASS] side rules: %s' % out)
-
-
-def test_edge_cell_maximum():
-    from types import SimpleNamespace
-    from pwlsim import periodic as pd
-    # g = -margin - (t - peak)^2. Its largest mesh sample is an endpoint.
-    system = SimpleNamespace(M=np.array([[0., 1., 0.], [0., 0., 1.], [0., 0., 0.]]),
-                             Cev=np.array([[1., 0., 0.]]))
-    margin = 2e-9
-    for peak in (.01, .99):
-        initial = np.array([-margin - peak**2, 2*peak, -2.])
-        log = [("piece", system, 0., initial, np.eye(3))]
-        result = pd.border_candidates(log, 2, np.ones(2), 1e-8, 1., 2)
-        assert len(result) == 1, result
-        distance, normal = result[0]
-        np.testing.assert_allclose(normal, [1., peak], rtol=1e-12)
-        np.testing.assert_allclose(distance * (1.+peak), margin, atol=np.finfo(float).eps*4, rtol=0.)
-    print("[PASS] maxima inside first and last guard cells")
-
-
-def test_difference_across_two_borders():
-    from pwlsim import periodic as pd
-    tol = 1e-10
-    threshold = pd.BORDER_PROBE_TOLERANCES * tol / 2
-
-    def probe(x, jac):
-        if x[0] < 0.:
-            return "left", np.array([[.25]]), x*.25
-        if x[0] < threshold:
-            return "near", None, x*.5
-        return "far", None, x*2. - 1.5*threshold
-
-    report = lambda j: pd.floquet_report(j, np.ones(1), 1)
-    fl = pd.classify_orbit(np.array([[.5]]), False, False, "near", np.zeros(1), 1,
-                           np.ones(1), tol, report, probe)
-    np.testing.assert_allclose(sorted(s["mu_max"] for s in fl["sides"]), [.25, .5], rtol=1e-12)
-    print("[PASS] difference probe stays on the adjacent side")
-
-
 def main():
-    test_edge_cell_maximum()
-    test_difference_across_two_borders()
     failed = 0
     for test in (test_saltation_against_differences, test_grazing_orbit, test_touch_borders,
-                 test_edge_and_start_borders, test_jump_border, test_side_rules):
+                 test_edge_and_start_borders, test_jump_border):
         try:
             test()
         except AssertionError as e:

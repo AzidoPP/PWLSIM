@@ -6,7 +6,7 @@ same duty with 20 mV hysteresis (relay chattering, every tool on its own ladder)
 20 mV.  Every quantity (end state, window means and peak of a 5 ms transient from rest; the engine's steady state
 against the tools' window means) passes the acceptance rule (tests.xval.metrics.three_way_verdict: IN / NEAR, bars
 from each tool's own refinement; for hysteresis 0 each tool's value is the first-order Richardson limit h -> 0 of
-its hysteresis ladder, its bar the change of that limit).  The two backends agree to 1e-9.  A tool is left out only
+its hysteresis ladder, its bar the change of that limit).  The engine's second route (precision='full') agrees to 1e-9.  A tool is left out only
 when it is absent (pwlx.toolpaths, PLECS unconfigured); with none the test is skipped, with one the engine
 must lie within that tool's own bar (d_ref: the IN band).  A failed engine steady state is a failed row.  The
 ladder's estimator (Richardson limit for a bias smooth in h, last level for alternating levels) is checked on
@@ -19,7 +19,6 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from pwlsim._cpp_backend import resolve_backend
 from ._checks import Skip, main
 from tests.xval import pcm_sliding as S
 from tests.xval.metrics import PASS
@@ -46,7 +45,7 @@ def _judge(check, name):
             bad.append(f"{r['quantity']}: {r['verdict']} E={r['engine']} centre={r['centre']} dE={r['d_E']:.3g} "
                        f"dref={r['d_ref']:.3g} " + " ".join(f"{t}={r[t]} (bar {r[t + '_bar']})" for t in tools))
         check.near(r["engine_route"], r["engine"], scale=max(abs(r["engine"]), 1.0), tol=1e-9,
-                   label=r["quantity"] + " backends")
+                   label=r["quantity"] + " second route")
     if bad:
         raise AssertionError(f"{name}: " + "; ".join(bad))
 
@@ -78,7 +77,7 @@ def test_ladder_estimates(check):
     check.near(r["values"]["iL_end"], hist[-1][2]["iL_end"], scale=1., tol=0., label="alternating: the last level")
     assert r["estimator"]["iL_end"] == "last level" and r["bar"]["iL_end"] >= abs(hist[-1][2]["iL_end"] - 2.), r
     keys = ("iL_end", "vo_avg", "iL_avg")
-    engine = S.engine(p, resolve_backend(), steady=False)
+    engine = S.engine(p, steady=False)
     for n in range(4, len(SIMPLIS_LADDER) + 1):
         hist = []
         for k, row in enumerate(SIMPLIS_LADDER[:n]):

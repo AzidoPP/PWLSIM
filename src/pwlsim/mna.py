@@ -1,16 +1,16 @@
-from .kernels import equilibrate, equilibrate_safe, tied_pivots, solve_factored, try_solve
+"""The compiled network of a circuit: the indexing and the configuration-independent part of its modified nodal analysis
+system, which the core solves, and the rows of one configuration."""
 import math
-import os
-import numpy as np
-from .netlist import linear_coefficients, verify_inductance_matrix
-from .discrete import allocate_registers, circuit_triggers, compile_discrete, discrete_bits
-from .segments import compile_blocks, flow_rows, guard_rows, input_rows, mode_names, tracking_rows, tracking_states
+import warnings
 
-# [enabled, reduced constraint blocks checked]: assert Cx Ddir = 0 (design D1 c is neutral) on every reduced
-# configuration of a circuit without blocks; PWLSIM_CHECK_D1C=1 for a whole suite run, or set CHECK_D1C[0] in a test
-CHECK_D1C = [os.environ.get('PWLSIM_CHECK_D1C') == '1', 0]
-from .constants import INF, MACHINE_EPSILON, PIVOT_TIE_TOLERANCE, STIFFNESS_WARNING_THRESHOLD
-from .errors import PWLError, SingularConfigError
+import numpy as np
+
+from . import constants
+from .constants import INF, MACHINE_EPSILON
+from .discrete import allocate_registers, circuit_triggers, compile_discrete, discrete_bits
+from .errors import PWLError
+from .netlist import linear_coefficients, verify_inductance_matrix
+from .segments import compile_blocks, flow_rows, mode_names
 
 
 # =============================================================================================
@@ -24,8 +24,7 @@ def conditioning_warning(name, Lm):
     float entries, couplings 1 - 1e-6 .. 1 - 1e-12, independent of the step); warned above the threshold of the
     stiffness warning"""
     est = MACHINE_EPSILON * float(np.linalg.cond(Lm))
-    if est > STIFFNESS_WARNING_THRESHOLD:
-        import warnings
+    if est > constants._STIFF_WARN:
         warnings.warn('%s: coupled inductance matrix of condition number %.1e: the inductor currents carry a relative '
                       'error up to about eps * cond(L) = %.1e (the state equations use the inverse of the matrix); '
                       'a coupling this close to 1 is modelled better as an ideal transformer (XF) with the leakage '
@@ -33,10 +32,10 @@ def conditioning_warning(name, Lm):
 
 class CompiledCircuit:
     """Live circuit and its current compiled network generation."""
-    __slots__ = ('circuit', 'network', 'observations', 'event_ports')
+    __slots__ = ('circuit', 'network', 'observations')
 
 
-class _Net(object):
+class CompiledNetwork:
     """indexing and the configuration-independent part of the MNA system
 
     unknowns w = [node voltages (nn), branch currents (nb)];  equations: KCL per node, one
@@ -45,7 +44,7 @@ class _Net(object):
 
     G0_tail = None
 
-    def __init__(self, ckt, factor_entries=None):
+    def __init__(self, ckt):
         revision, els, element_by_name = ckt.compilation_inputs()
         self.ckt = ckt
         self.version = revision
@@ -300,7 +299,6 @@ class _Net(object):
                 if self.G0_tail is None:
                     self.G0_tail = np.zeros_like(G)
                 self.G0_tail[cell] = tail
-        self.sd_cache = {} if factor_entries is None else factor_entries            # switch / diode states -> cached LU / reduction structure
         # ---- physical unit of every MNA row / column (dimensionally homogeneous reduction):
         # voltage rows = branch equations of V / C / CQ / R = 0 / SW or D with R <= 1 and the
         # voltage-ratio rows of XF windings j > 0; current rows = KCL, the XF ampere-turn row and
@@ -316,7 +314,7 @@ class _Net(object):
                 for j in self.br[e.name][1:]:
                     rowV[nn + j] = True
         # signal rows: voltage-type side of the separation (a loop through a signal is found there or, when it
-        # mixes row types, by the joint null space of _reduce_struct)
+        # mixes row types, by the joint null space)
         rowV[nn + nb:] = True
         self.rowV0 = rowV
         self.colV = np.arange(dim) < nn
@@ -669,42 +667,6 @@ class _Net(object):
             E += 0.5 * (va + vbb) * (b - a)
         return E
 
-    def row_types(self, key):
-        """boolean mask of the voltage-type MNA rows of configuration 'key'"""
-        rowV = self.rowV0.copy()
-        ns = self.nsw + self.nd
-        if ns:
-            rowV[self.sw_rows] = self.sw_rowV[np.arange(ns), np.asarray(key[:ns], dtype=int)]
-        return rowV
-
-    def metric(self, key):
-        """energy metric of the states (stored energy = 1/2 x^T W x locally): C for capacitor
-        voltages, 1/C_segment for CQ charges, L (or the K inductance matrix) for inductor
-        currents, 1 for diode stored charges.  Returns (W^-1, W^-1/2, W^1/2) as dense matrices."""
-        n = self.n
-        Wi = np.eye(n)
-        for i, e in enumerate(self.x_el):
-            k = self.x_kind[i]
-            if k == 'C':
-                Wi[i, i] = 1.0 / e.val
-            elif k == 'CQ':
-                c = self.cq_el.index(e)
-                Wi[i, i] = self.cq_C[c][key[self.nsw + self.nd + c]]
-            elif k == 'L' and e.name not in self.lgroup:
-                Wi[i, i] = 1.0 / e.val
-            elif k in ('B', 'H', 'G'):
-                Wi[i, i] = 0.0          # block, register and generator states are never moved by a projection
-        Wih = np.diag(np.sqrt(np.diag(Wi)))
-        dW = np.sqrt(np.diag(Wi))
-        Wh = np.diag(np.where(dW > 0, 1.0 / np.where(dW > 0, dW, 1.0), 1.0))
-        for (kn, lns, Lm) in self.kgroups:
-            ix = np.ix_([self.xi[ln] for ln in lns], [self.xi[ln] for ln in lns])
-            lam, Q = np.linalg.eigh(Lm)
-            Wi[ix] = (Q / lam) @ Q.T
-            Wih[ix] = (Q / np.sqrt(lam)) @ Q.T
-            Wh[ix] = (Q * np.sqrt(lam)) @ Q.T
-        return Wi, Wih, Wh
-
     def describe_key(self, key):
         nsw, nd = self.nsw, self.nd
         on_sw = [e.name for e, s in zip(self.sw_el, key[:nsw]) if s]
@@ -736,318 +698,22 @@ class _Net(object):
     def coefficients(self, expr):
         return linear_coefficients(self.n_out, self.out_index, self.out_names, expr)
 
-    def guard_layout(self):
-        """Switch/diode counts, augmented dimensions and the stored-charge breakpoints."""
-        return (self.nsw, self.nd, self.ncq, self.n, self.N, self.ic, self.d_xq,
-                self.cq_q, self.cq_x, self.d_ni, self.mode_guards if self.seg else None)
-
-    def mode_guards(self, key, M, U):
-        """the guard rows of the mode blocks in configuration key (segments.guard_rows)"""
-        return guard_rows(self, key, M, U)
-
-    def physical_system(self, key, constrained):
-        """Unfactored equations, the blocks of the index reduction (constrained: _reduce_struct), and the flow selectors
-        of the network and of the configuration for a physical solve."""
-        matrix, sx, su = configuration_matrices(self, key)
-        blocks = ()
-        if constrained:
-            blocks = self.sd_cache.get(tuple(key[:self.nsw + self.nd]), {}).get('struct')
-            if blocks is None:
-                blocks = _reduce_struct(self, matrix, key)
-        return matrix, np.hstack((sx, su)), blocks, flow_rows(self, key), configuration_flow(self, key)
-
     def observation_inputs(self):
         """Port, stored-energy and device tables of this compiled network generation."""
-        ports = self.out_index, self.out_names, self.n_out, self.N, self.n, self.n + self.ic, self.x_names
+        ports = self.out_index, self.out_names, self.n_out, self.N, self.n, self.x_names
         energy = self.x_el, self.x_kind, self.w_diag, self.kgroups, self.lgroup, self.xi, self.cq_el, self.cq_energy
-        devices = self.swl, self.d_el, self.nsw, self.nd, self.d_xq, self.d_ni, self.el_kind
+        devices = self.swl, self.d_el, self.el_kind
         return ports, energy, devices
-
-    def event_log_inputs(self):
-        return (self.swl, self.cq_el, self.d_el, self.gate_names, self.nsw, self.nd,
-                self.swl_vrow, self.swl_irow)
 
     def phasor_state_inputs(self):
         return self.x0_default, self.x_el, self.x_kind, self.cq_el, self.cq_q_of_v, self.x_names
-
-
-def output_coefficients(net, expr):
-    return net.coefficients(expr)
-
-
-def stamp_uncertainty(net, G):
-    """bound of the error of every entry of G as the pair precise.exact_stamps against the network it stands for: conductance
-    sums carry the rounding of their low words, the ratios of transformers and the coefficients of controls that of their
-    binary64 value; the incidences (+-1) and the rows of switches and diodes, whose value is the element's, none"""
-    bound = np.where(np.abs(G) == 1.0, 0.0, np.abs(G)) * MACHINE_EPSILON
-    bound[:net.nn] = 0.0
-    bound[:net.nn, :net.nn] = np.abs(G[:net.nn, :net.nn]) * MACHINE_EPSILON ** 2
-    bound[net.sw_rows] = 0.0
-    return bound
-
-
-EXCHANGE_GAIN = 0.5     # a redundant row is exchanged where that at least halves what cancels in the solution
-
-
-def left_to_cancel(solution):
-    """per solution (last axis: the states, axis 0: the unknowns read) the largest sum of terms of an unknown but its largest
-    one: what can cancel in it"""
-    size = np.abs(solution)
-    return (size.sum(axis=-1) - size.max(axis=-1, initial=0.0)).max(axis=0, initial=0.0)
-
-
-def least_cancelling(basis, dropped, states, inverse):
-    """(redundant rows, null basis with the identity on them) with which the solution is read from the states with the least
-    cancellation: from the rows `dropped`, by exchanges of one row, as long as one brings it below EXCHANGE_GAIN of what it was,
-    evaluated again with the row exchanged: what is left at last is rounding, and no exchange lowers that.
-
-    basis: the left null space (pair, one vector per constraint) on the rows of the block; states: the columns of the states in
-    these rows, each to a largest entry of 1; inverse: the solution, in the node voltages for a cut-set or the branch currents
-    for a loop, per unit in each row (precise.null_spaces).  The current of a dropped equation is the sum of the others of its
-    cut-set.  Where it flows through a large resistance, as that of a winding which only 1e10 ohm ties to ground, the voltage
-    behind it would be 1e10 ohm times load currents that cancel; dropped at the port of a low impedance, it is read from the
-    winding's own current (left_to_cancel)."""
-    from .precise import echelon
-    block, low = echelon(basis, dropped)
-    states = states[:, np.abs(block.T @ states).max(axis=0) > 0.0]
-    kept, reached = None, INF
-    while True:
-        left = block.T @ states
-        driven = inverse @ states - inverse[:, dropped] @ left
-        cancels = left_to_cancel(driven)
-        if not cancels <= EXCHANGE_GAIN * reached:
-            return kept
-        kept, reached = (dropped, (block, low)), cancels
-        found, least = None, EXCHANGE_GAIN * cancels
-        for d in range(len(dropped)):
-            rows = np.flatnonzero(np.abs(block[:, d]) > PIVOT_TIE_TOLERANCE * np.abs(block[:, d]).max())
-            rows = rows[rows != dropped[d]]
-            share = block[rows].copy()
-            share[:, d] = 0.0
-            # what is left of constraint d put in at each of these rows, what that leaves in the others put in at theirs
-            moved = inverse[:, dropped[d], None] - (inverse[:, rows] - inverse[:, dropped] @ share.T) / block[rows, d]
-            cancelling = left_to_cancel(driven[:, None] + moved[:, :, None] * left[d])
-            if cancelling.min(initial=least) < least:
-                least = float(cancelling.min())
-                found = d, rows[np.flatnonzero(cancelling <= (1.0 + PIVOT_TIE_TOLERANCE) * least)[0]]
-        if found is None:
-            return kept
-        dropped = dropped.copy()
-        dropped[found[0]] = found[1]
-        block, low = echelon(basis, dropped)
-
-
-def _reduce_struct(net, G, key):
-    """structural part of the index reduction (depends on the MNA matrix G, i.e. on the switch /
-    diode states only, not on the CQ segments): per block (loop / cut / mixed) the row indices,
-    the left null basis, the free directions, the redundant rows and the low words of the null basis.
-
-    The left null vectors are the combinations of equations that a loop (supported on voltage rows; free direction: the loop
-    current) or a cut-set (on current rows; free direction: node potentials) makes redundant, from an elimination on the exact
-    stamps (precise.null_spaces).  One block 'mixed' holds all of them where a null vector mixes both row types.  The rows to
-    drop are those with the largest shares in the constraints, exchanged for others with which less
-    cancels in the solution (least_cancelling; mixed rows have no common unit)."""
-    from .precise import echelon, exact_stamps, null_spaces
-    dim = G.shape[0]
-    voltage, loops = net.row_types(key), ~net.colV
-    Y, V, inverse = null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G))
-
-    def within(basis, mask):
-        """the vectors of a basis that are zero outside the rows of the mask"""
-        return ~np.any(basis[~mask], axis=0)
-    loop, cut = within(Y[0], voltage), within(Y[0], ~voltage)
-    ring, group = within(V[0], loops), within(V[0], ~loops)
-    if np.all(loop | cut) and np.all(ring | group) and loop.sum() == ring.sum():
-        parts = [part for part in (('loop', voltage, loop, ring, loops), ('cut', ~voltage, cut, group, ~loops)) if part[2].any()]
-    else:
-        everything = np.ones(Y[0].shape[1], dtype=bool)
-        parts = [('mixed', np.ones(dim, dtype=bool), everything, everything, None)]
-    states = net.Sx0.copy()
-    states[net.cq_rows, net.cq_x] = 1.0
-    states /= np.maximum(np.abs(states).max(axis=0, initial=0.0), 1e-300)
-    blocks = []
-    for kind, mask, left, right, read in parts:
-        rows = np.flatnonzero(mask)
-        basis = Y[0][np.ix_(rows, left)], Y[1][np.ix_(rows, left)]
-        scale = equilibrate_safe(G[rows])[1][:, None]
-        orthonormal = np.linalg.qr(basis[0] / scale)[0]
-        dropped = tied_pivots((orthonormal * scale).T)[:basis[0].shape[1]]       # ties by row index, not by round-off
-        if read is None:
-            block = echelon(basis, dropped)
-        else:
-            dropped, block = least_cancelling(basis, dropped, states[rows], inverse[np.ix_(read, rows)])
-        full = np.zeros((dim, len(dropped)))
-        full[rows] = block[0]
-        free = V[0][:, right]
-        blocks.append([kind, rows, block[0], full, free / np.abs(free).max(axis=0), dropped, block[1]])
-    return blocks
-
-
-def _reduce(net, G, rhs, key, struct=None):
-    """index reduction of a singular MNA system.  Every left null vector y of G is a redundant
-    combination of equations whose right-hand side y^T (Sx x + Su u) = 0 is an algebraic
-    constraint on the states (capacitor / voltage-source loop, inductor / current-source
-    cut-set, also through ideal transformers).  The null space is computed separately on the
-    voltage-type rows (loops; the free directions are loop currents) and on the current-type
-    rows (cut-sets; the free directions are node potentials), so that every constraint and every
-    rank test is dimensionally homogeneous (invariant under impedance, time and voltage scaling).
-    The redundant equations (_reduce_struct) are replaced by the time
-    derivatives of the constraints, (y^T Sx) xdot = (y^T Sx Dsel) w = 0, which determine the free
-    directions.  struct: the cached structural part (_reduce_struct of the same G).
-    Returns (G', rhs', (Cx, Cu, kinds, replaced rows)) or raises SingularConfigError."""
-    n = net.n
-    dim = G.shape[0]
-    blocks = struct if struct is not None else _reduce_struct(net, G, key)
-    Dsel, Ddir = flow_rows(net, key)
-    tracking = tracking_states(net, key)
-    Gn = G.copy()
-    rn = rhs.copy()
-    Cxs, Cus, kinds, replaced = [], [], [], []
-    for kind, ri, Yb, Y, Vn, dropped, _ in blocks:
-        k = Y.shape[1]
-        Cx = Y.T @ rhs[:, :n]                         # k x n
-        Cu = Y.T @ rhs[:, n:]                         # k x m
-        if tracking:
-            # the derivative u' of a tracking rate limiter is not a row of the reduced network (segments module)
-            big = 1e-9 * np.abs(Cx).max(axis=1)
-            hit = [net.x_names[i] for i in tracking if np.any(np.abs(Cx[:, i]) > big)]
-            if hit:
-                raise SingularConfigError('singular configuration [%s]: a loop or cut-set constraint of the network '
-                                          'contains the tracking rate limiter state(s) %s (an E source on a rate '
-                                          'limiter output across a capacitor or a voltage source): put a resistance '
-                                          'in series' % (net.describe_key(key), hit))
-        D = Cx @ Dsel if n else np.zeros((k, dim))
-        dmax = np.abs(D).max(axis=1)
-        if np.any(dmax == 0):
-            _diagnose(net, G, key)
-        Dn = D / dmax[:, None]
-        # the derivative constraints must determine the free directions: D Vn nonsingular
-        # (homogeneous block: loop inverse capacitances / cut-set inverse inductances)
-        sv = np.linalg.svd(Dn @ Vn, compute_uv=False)
-        if sv.min() <= 1e-12 * max(sv.max(), 1e-300):
-            _diagnose(net, G, key)
-        # Cx xdot = Cx (Dsel w + Ddir z) = 0: the direct part Cx Ddir z goes to the right-hand
-        # side.  It is exactly zero for physical circuits (Ddir has entries only in the columns of diode stored
-        # charges, which no constraint contains: Sx has no such column), nonzero when a constraint contains block
-        # states (a capacitor across a source controlled by a block)
-        CD = Cx @ Ddir if n else np.zeros((k, rn.shape[1]))
-        if CHECK_D1C[0] and net.n_phys == n:
-            # neutrality assertion of D1 c on circuits without blocks (PWLSIM_CHECK_D1C=1, test runs only)
-            CHECK_D1C[1] += 1
-            if CD.any():
-                raise AssertionError('D1 c neutrality: Cx Ddir != 0 in a circuit without blocks [%s]'
-                                     % net.describe_key(key))
-        for j, r in enumerate(ri[dropped]):
-            Gn[r] = Dn[j]
-            if CD[j].any():
-                rn[r] = -CD[j] / dmax[j]
-            else:
-                rn[r] = 0.0
-            replaced.append(r)
-        Cxs.append(Cx)
-        Cus.append(Cu)
-        kinds += [kind] * k
-    return Gn, rn, (np.vstack(Cxs), np.vstack(Cus), kinds, np.array(replaced, dtype=int))
-
-
-def _cons_normalize(net, key, Cx, Cu):
-    """energy-normalized constraint set.  With the metric W of net.metric() (stored energy
-    1/2 x^T W x) and A = Cx W^-1/2 = R^T Q^T (QR of A^T), the constraints Cx x + Cu u = 0 are
-    rewritten as C' x + c' u = 0 with C' = R^-T Cx, c' = R^-T Cu, and the W-orthogonal projector
-    onto them is x <- x - P (C' x + c' u), P = W^-1/2 Q (C' P = I).  The minimum-W-norm correction
-    is the impulsive charge / flux redistribution that conserves charge at the nodes and flux
-    in the loops; |C' x + c' u|^2 / 2 is the energy such a jump would dissipate.  Returns
-    (C', c', P, indices of the kept rows of Cx)."""
-    from scipy.linalg import qr as _qr
-    if net.n_phys < net.n:
-        # a constraint with no physical state cannot be met by moving physical states: an
-        # inconsistent source / block configuration (e.g. a source controlled by a block in parallel with a voltage
-        # source).  Same relative rank bound as below.
-        mx = np.abs(Cx).max(axis=1) if Cx.size else np.zeros(0)
-        mp = np.abs(Cx[:, :net.n_phys]).max(axis=1) if net.n_phys else np.zeros(len(mx))
-        bad = np.nonzero(mp <= 1e-13 * mx)[0]
-        if bad.size:
-            row = Cx[bad[0]]
-            names = [net.x_names[i] for i in np.nonzero(np.abs(row) > 1e-9 * np.abs(row).max())[0]]
-            raise SingularConfigError('singular configuration [%s]: an algebraic constraint between block states '
-                                      '%s and sources only (no capacitor voltage / inductor current in it): a '
-                                      'controlled source or block output fixes a quantity another source fixes'
-                                      % (net.describe_key(key), names))
-    Wi, Wih, Wh = net.metric(key)
-    A = Cx @ Wih
-    Q, R, piv = _qr(A.T, mode='economic', pivoting=True)
-    d = np.abs(np.diag(R))
-    r = int(np.sum(d > 1e-13 * max(d.max(), 1e-300))) if d.size else 0
-    keep = piv[:r]                       # (dependent rows cannot occur for a basis of the
-    Q, R = Q[:, :r], R[:r, :r]           # left null space; kept for robustness)
-    Rt_inv = np.linalg.inv(R.T)
-    return Rt_inv @ Cx[keep], Rt_inv @ Cu[keep], Wih @ Q, keep
-
-
-def _diagnose(net, G, key, scaled=False):
-    """explain why the MNA matrix of a configuration is singular and raise."""
-    dim = G.shape[0]
-    msgs = []
-    zero_rows = np.where(np.abs(G).max(axis=1) == 0)[0]
-    zero_cols = np.where(np.abs(G).max(axis=0) == 0)[0]
-    Gs = G
-    if len(zero_rows) == 0 and len(zero_cols) == 0 and not scaled:
-        Gs, _, _ = equilibrate(G)
-    U, s, Vt = np.linalg.svd(Gs)
-    smax = s[0] if s[0] > 0 else 1.0
-    nul = list(np.where(s <= smax * 1e-13 * dim)[0])
-    if not nul:
-        nul = [len(s) - 1]
-    for k in nul:
-        v = Vt[k]
-        big = np.where(np.abs(v) > 1e-6 * np.abs(v).max())[0]
-        nodes = [net.col_owner[i][1] for i in big if i < net.nn]
-        brs = [net.col_owner[i][1] for i in big if i >= net.nn and net.col_owner[i] is not None]
-        sigs = [net.col_owner[i][1] for i in big if net.col_owner[i] is not None and net.col_owner[i][0] == 'sig']
-        if sigs and len(sigs) == len(brs) and not nodes:
-            msgs.append('algebraic loop of block outputs %s with a singular direct feedthrough (I - D around the '
-                        'loop is singular)' % sigs)
-        elif nodes:
-            msgs.append('floating node group %s (no DC path to ground: node potentials undetermined'
-                        ', add a resistor to ground)' % nodes)
-        elif brs:
-            msgs.append('loop of voltage-defined branches without resistance (capacitors / voltage '
-                        'sources / zero-resistance switches or diodes / ideal-transformer windings): '
-                        '%s -- add series resistance' % brs)
-        y = U[:, k]
-        bigr = np.where(np.abs(y) > 1e-6 * np.abs(y).max())[0]
-        kcl = [net.row_owner[i][1] for i in bigr if i < net.nn]
-        bre = [net.row_owner[i][1] for i in bigr if i >= net.nn and net.row_owner[i] is not None]
-        if kcl:
-            S = set(kcl)
-            cut = []
-            for e in net.ckt.elements:
-                if e.kind in ('L', 'I') or (e.kind in ('SW', 'D') and _branch_open(net, e, key)):
-                    if (e.n1 in S) != (e.n2 in S):
-                        cut.append(e.name)
-            if cut or not nodes:
-                msgs.append('cut-set of current-defined elements: KCL of node group %s contains only '
-                            'inductor / current-source / open-switch currents %s' % (sorted(S), cut))
-        elif bre and not brs:
-            msgs.append('linearly dependent branch constraints of %s (voltage-defined loop, possibly '
-                        'through an ideal transformer)' % bre)
-    for r in zero_rows:
-        msgs.append('equation of %s is empty' % (net.row_owner[r],))
-    raise SingularConfigError('singular configuration [%s]: %s' % (net.describe_key(key),
-                                                                    '; '.join(dict.fromkeys(msgs))))
-
-
-def _branch_open(net, e, key):
-    j = net.swl.index(e)
-    R = e.p['ron'] if key[j] else e.p['roff']
-    return R == INF
 
 
 def configuration_matrices(net, key, cq_slopes=None):
     """The MNA rows G w = Sx x + Su u of configuration key: G0, Sx0, Su0 with the branch rows of the switches and
     diodes in their key states and the CQ rows of their key segments (v = q / C_s + offset).  cq_slopes: one
     incremental capacitance per CQ in place of its segment's (the small-signal capacitance at a breakpoint, pwlsim.ac);
-    the offsets stay those of the key segments.  Every analysis of a configuration (state space, AC) stamps it here."""
+    the offsets stay those of the key segments."""
     nsw, nd, ncq = net.nsw, net.nd, net.ncq
     G = net.G0.copy()
     Sx = net.Sx0.copy()
@@ -1068,7 +734,7 @@ def configuration_matrices(net, key, cq_slopes=None):
 
 def configuration_flow(net, key):
     """(Dsel, Ddir) of configuration key, x' = Dsel w + Ddir z: the network's rows with the mode blocks' rows of the
-    key (segments.flow_rows; the tracking rate limiters' rows follow from the solved outputs, segments.tracking_rows)
+    key (segments.flow_rows; a tracking rate limiter's state is its input, its row here is not used)
     and the current of every conducting diode with stored charge added to its charge row (dq/dt = i - q / tau)."""
     Dsel, Ddir = flow_rows(net, key)
     on = [j for j in range(net.nd) if net.d_xq[j] >= 0 and key[net.nsw + j]]
@@ -1077,248 +743,3 @@ def configuration_flow(net, key):
         for j in on:
             Dsel[net.d_xq[j], net.nn + net.br[net.d_el[j].name]] += 1.0
     return Dsel, Ddir
-
-
-def solve_configuration(net, key, reduce, lu, structure_for):
-    """Stamp and solve the circuit for one discrete configuration and its diode sensitivities."""
-    nsw, nd = net.nsw, net.nd
-    G, Sx, Su = configuration_matrices(net, key)
-    st = np.asarray(key[:nsw + nd], dtype=int)
-    rhs = np.hstack([Sx, Su])
-    # sensitivity of every diode current to its own forward voltage (extra right-hand sides):
-    # maps a diode's voltage tolerance band onto its current band (consistent complementarity
-    # decisions at a turn-on: an on-state current (v_ak - vf) / (r_on + R_th))
-    Evf = np.zeros((G.shape[0], nd))
-    for j in range(nd):
-        Evf[net.sw_rows[nsw + j], j] = net.sw_def[nsw + j, st[nsw + j]]
-    nrhs = rhs.shape[1]
-    factor_key = tuple(int(v) for v in st)
-    ent = lu(factor_key, G)
-    if ent is not None:
-        W, rcond = solve_factored(ent, np.hstack([rhs, Evf]))
-    else:
-        W, rcond = None, 0.0
-    if W is None and (np.any(G[:net.nn, :net.nn]) or
-                      any(net.sw_def[j, state] and G[r, r] for j, (state, r) in enumerate(zip(st, net.sw_rows)))):
-        # An empty equation or column leaves the system singular in any precision.
-        # Only a scalable system can have an inverse to certify.
-        _, dr, dc = equilibrate(G)
-        if dr is not None:
-            from .precise import certified_solve
-            W, rcond = certified_solve(net, G, np.hstack([rhs, Evf]), dr, dc)
-    cons = None
-    if W is None:
-        if not reduce:
-            _diagnose(net, G, key)
-        structure = structure_for(factor_key, net, G, key)
-        G, rhs, cons = _reduce(net, G, rhs, key, structure)
-        Evf[cons[3]] = 0.0                     # replaced (redundant) equations
-        W, rcond = try_solve(G, np.hstack([rhs, Evf]))
-        if W is None:
-            _diagnose(net, G, key)
-    Wvf = W[:, nrhs:]
-    W = W[:, :nrhs]
-    return W, Wvf, cons, rcond
-
-
-def normalized_constraints(net, key, cons):
-    if cons is not None:
-        Cx, Cu, kinds, _ = cons
-        cons_x, cons_u, cons_P, keep = _cons_normalize(net, key, Cx, Cu)
-        cons_kind = [kinds[i] for i in keep]
-        names = []
-        for row in cons_x:
-            names.append([net.x_names[i] for i in
-                          np.nonzero(np.abs(row) > 1e-9 * np.abs(row).max())[0]])
-        cons_names = names
-    else:
-        cons_x = cons_u = cons_P = cons_names = cons_kind = None
-    return cons_x, cons_u, cons_P, cons_kind, cons_names
-
-
-def state_space_rows(net, key, W, Wvf, cons_x, cons_P):
-    """Flow, output and threshold-sensitivity rows in compiled element order."""
-    nd, n, N, nn = net.nd, net.n, net.N, net.nn
-    Dsel, Ddir = configuration_flow(net, key)
-    AB = Dsel @ W + Ddir
-    if cons_x is not None:
-        # Cx xdot = 0 exactly (the solve satisfies it only to ~eps/rcond)
-        AB = AB - cons_P @ (cons_x @ AB)
-    Y = net.Ysel @ W + net.Ydir
-    U = input_rows(net, Y)
-    tracking_rows(net, key, AB, U)
-    M = np.zeros((N, N))
-    M[:n] = AB
-    A = AB[:, :n]
-    Ydi = Y[net.d_irow] if nd else np.zeros((0, N))
-    Ydv = Y[net.d_vrow].copy() if nd else np.zeros((0, N))
-    if nd:
-        Ydv[:, n + net.ic] -= net.d_vf
-    Ydi_abs = np.abs(Ydi)
-    Ydv_abs = np.abs(Ydv)
-    d_sens = np.abs(np.array([Wvf[nn + net.br[e.name], j] for j, e in enumerate(net.d_el)])) \
-        if nd else np.zeros(0)
-    return M, A, Y, Ydi, Ydv, Ydi_abs, Ydv_abs, d_sens, U
-
-
-def impulse_charges(net, elements, key, x_before, x_after):
-    """impulsive branch charges of an impulsive jump x_before -> x_after in configuration key: charge
-    conservation (KCL in charge form) on the branches that can carry an impulse -- capacitors (dQ = C dv, CQ: dq;
-    known), voltage sources (V, E), R = 0, switches / diodes at zero resistance and transformer windings (with their
-    ampere-turn balance) -- all other branches carry none (minimum-norm solution where the split between parallel
-    impulse paths is not determined).  Returns {diode index: dQ (C), positive = forward} for the conducting diodes with
-    r_on = 0."""
-    nn = net.nn
-    if not net.nd:
-        return {}
-    on_ideal = [j for j, e in enumerate(net.d_el) if key[net.nsw + j] and e.p['ron'] == 0.0]
-    if not on_ideal:
-        return {}
-    dq = {}
-    for i, e in enumerate(net.x_el):
-        k = net.x_kind[i]
-        dx = float(x_after[i] - x_before[i])
-        if k == 'C':
-            dq[e.name] = e.val * dx
-        elif k == 'CQ':
-            dq[e.name] = dx
-    unk = []                       # (branch column, element name or None)
-    for e in elements:
-        if e.kind in ('V', 'E') or (e.kind == 'R' and e.val == 0.0):
-            unk.append((net.br[e.name], e.name))
-        elif e.kind in ('SW', 'D'):
-            j = net.swl.index(e)
-            R = e.p['ron'] if key[j] else e.p['roff']
-            if R == 0.0:
-                unk.append((net.br[e.name], e.name))
-        elif e.kind == 'XF':
-            for c in net.br[e.name]:
-                unk.append((c, None))
-    if not unk:
-        return {}
-    A = net.G0[:nn, nn:]
-    rhs = np.zeros(nn)
-    for name, q in dq.items():
-        rhs -= A[:, net.br[name]] * q
-    cols = [c for (c, _) in unk]
-    Au = A[:, cols]
-    rows = [Au]
-    b = [rhs]
-    for e in elements:
-        if e.kind == 'XF':
-            c0 = nn + net.br[e.name][0]
-            r = np.zeros(len(cols))
-            for k_, c in enumerate(cols):
-                if c in net.br[e.name]:
-                    r[k_] = net.G0[c0, nn + c]
-            rows.append(r[None, :])
-            b.append(np.zeros(1))
-    Q = np.linalg.lstsq(np.vstack(rows), np.concatenate(b), rcond=None)[0]
-    qd = {name: float(Q[k_]) for k_, (c, name) in enumerate(unk) if name is not None}
-    return {j: qd.get(net.d_el[j].name, 0.0) for j in on_ideal}
-
-
-def impulse_fluxes(net, elements, key, x_before, x_after):
-    """impulsive voltages (node fluxes, V s) of a jump x_before -> x_after in configuration key: KVL in flux form
-    -- every inductor branch carries its flux change (L di, the inductance matrix for a coupled group), every branch
-    with a finite voltage (resistors, capacitors, voltage sources, E, switches / diodes at a finite resistance, the
-    voltage ratios of transformer windings) none, current-defined branches (current sources, G, open switches /
-    diodes) any (minimum-norm node fluxes where they are not determined).  Returns {diode index: forward flux} of the
-    non-conducting diodes with r_off = inf (positive = an impulsive forward voltage: the diode would conduct)."""
-    nn = net.nn
-    if not net.nd:
-        return {}
-    off_open = [j for j, e in enumerate(net.d_el) if not key[net.nsw + j] and e.p['roff'] == INF]
-    if not off_open:
-        return {}
-    dpsi = {}
-    di = {}
-    for i, e in enumerate(net.x_el):
-        if net.x_kind[i] == 'L':
-            di[e.name] = float(x_after[i] - x_before[i])
-    if not any(di.values()):
-        return {}
-    for e in elements:
-        if e.kind == 'L' and e.name not in net.lgroup:
-            dpsi[e.name] = e.val * di.get(e.name, 0.0)
-    for (kn, lns, Lm) in net.kgroups:
-        d = np.array([di.get(ln, 0.0) for ln in lns])
-        for j, ln in enumerate(lns):
-            dpsi[ln] = float(Lm[j] @ d)
-    rows, rhs = [], []
-
-    def branch(a, b, value):
-        r = np.zeros(nn)
-        if a >= 0:
-            r[a] += 1.0
-        if b >= 0:
-            r[b] -= 1.0
-        if r.any():
-            rows.append(r)
-            rhs.append(value)
-    for e in elements:
-        k = e.kind
-        if k in ('K', 'I', 'G'):
-            continue
-        if k == 'XF':
-            for j in range(1, len(e.val)):
-                c = nn + net.br[e.name][j]
-                rows.append(net.G0[c, :nn].copy())
-                rhs.append(0.0)
-            continue
-        a, b = net.nid.get(e.n1, -1), net.nid.get(e.n2, -1)
-        if k == 'L':
-            branch(a, b, dpsi.get(e.name, 0.0))
-        elif k in ('SW', 'D'):
-            j = net.swl.index(e)
-            R = e.p['ron'] if key[j] else e.p['roff']
-            if R < INF:
-                branch(a, b, 0.0)
-        elif k == 'R' and e.val == INF:
-            continue
-        else:
-            branch(a, b, 0.0)
-    if not rows:
-        return {}
-    phi = np.linalg.lstsq(np.array(rows), np.array(rhs), rcond=None)[0]
-    out = {}
-    for j in off_open:
-        e = net.d_el[j]
-        a, b = net.nid.get(e.n1, -1), net.nid.get(e.n2, -1)
-        out[j] = (phi[a] if a >= 0 else 0.0) - (phi[b] if b >= 0 else 0.0)
-    return out
-
-
-def threshold_jump_loss(net, elements, key, x_before, x_after):
-    """energy dissipated in the forward voltages of the ideal (r_on = 0) conducting diodes
-    by an impulsive start jump x_before -> x_after in configuration key: sum V_F dQ_D, with the impulsive
-    branch charges dQ of impulse_charges.  The resistive part |C'x + c'u|^2 / 2 of the jump is reported separately.
-    Returns (loss J, {diode: dQ C})."""
-    if not net.nd:
-        return 0.0, {}
-    on_ideal = [(j, e) for j, e in enumerate(net.d_el) if key[net.nsw + j] and e.p['ron'] == 0.0
-                and e.p['vf'] != 0.0]
-    if not on_ideal:
-        return 0.0, {}
-    q_all = impulse_charges(net, elements, key, x_before, x_after)
-    if not q_all:
-        return 0.0, {}
-    loss = 0.0
-    out = {}
-    for j, e in on_ideal:
-        q = q_all.get(j, 0.0)
-        out[e.name] = q
-        loss += e.p['vf'] * q
-    return loss, out
-
-
-reduction_structure = _reduce_struct
-CompiledNetwork = _Net
-
-
-def reduction_blocks(net, G, key):
-    """Public: structural part of the index reduction of the MNA matrix G of configuration `key` (G0 with the
-    key's switch / diode rows), = _reduce_struct(net, G, key), freshly computed. A new list with one block per
-    loop / cut-set group ('loop', 'cut' or 'mixed'): [kind, row indices, left null basis on those rows, the
-    same basis on all rows, free directions (columns of the MNA unknowns), positions of the redundant rows among them]."""
-    return _reduce_struct(net, G, key)

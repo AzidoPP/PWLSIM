@@ -1,8 +1,7 @@
 """Stable release identity for one pwlsim execution context.
 
-The stamp excludes paths, process IDs, host names and clocks.  It states the backend that computed, the hashes of the
-Python layers and (C++ backend) of the core image with the build info that image carries, the output extras and the
-BLAS thread request.  It does not state a git commit: a hash of what ran is
+The stamp excludes paths, process IDs, host names and clocks.  It states the hashes of the Python layers and of the core
+image with the build info that image carries, the output extras and the BLAS thread request.  It does not state a git commit: a hash of what ran is
 also right for an uncommitted tree.
 """
 import hashlib
@@ -12,7 +11,9 @@ from pathlib import Path
 
 import numpy as np
 
+from ._core import core_identity
 from .constants import PACKAGE_VERSION
+from .options import EXTRA_PROFILES, extras_from_environment
 
 
 def _value(simulator, options, name, environment, default):
@@ -52,8 +53,6 @@ _SWITCHES = [
     ('creep_cap_s', 'PWLSIM_CREEP_CAP_S', '0'),
     ('creep_k', 'PWLSIM_CREEP_K', '20'),
     ('creep_ntarget', 'PWLSIM_CREEP_NTARGET', '5'),
-    ('check_d1c', 'PWLSIM_CHECK_D1C', '0'),
-    ('canonical_peaks', 'PWLSIM_CANONICAL_PEAKS', 'off'),
     ('track_gate_edits', 'PWLSIM_TRACK_GATE_EDITS', 'off'),
 ]
 
@@ -77,29 +76,18 @@ def stamp_switches():
     return tuple(_SWITCHES)
 
 
-def _backend_of(simulator):
-    from . import _core
-    if simulator is not None and hasattr(simulator, '_python_reason'):
-        return 'cpp' if simulator._python_reason() is None else 'python'
-    return _core.resolve_backend(None)
-
-
 def _extras_of(simulator):
-    from .options import EXTRA_PROFILES, extras_from_environment
     if simulator is not None and hasattr(simulator, 'extras'):
         return dict(simulator.extras())
     return dict(EXTRA_PROFILES['full'], **extras_from_environment())
 
 
-def execution_stamp(simulator=None, options=None, backend=None, extras=None):
+def execution_stamp(simulator=None, options=None, extras=None):
     """Return a deterministic identity of what computed a result: package version and a hash of its Python layers,
-    the backend ('cpp' / 'python'; of the simulator, or given by the result), for the C++ backend the core image's
-    sha256 and the build info it carries (compiler, options, hash of the compiled sources), the output extras, the
+    the core image's sha256 and the build info it carries (compiler, options, hash of the compiled sources), the output extras, the
     option switches (the engine's and those registered with register_stamp_switch) and the BLAS thread request."""
     if simulator is not None:
         options = getattr(simulator, 'options', options)
-    if backend is None:
-        backend = _backend_of(simulator)
     if extras is None:
         extras = _extras_of(simulator)
     values = {}
@@ -114,7 +102,7 @@ def execution_stamp(simulator=None, options=None, backend=None, extras=None):
         'package': 'pwlsim',
         'version': PACKAGE_VERSION,
         'python_layers': python_layers_digest(),
-        'backend': backend,
+        'core': core_identity(),
         'extras': {k: bool(v) for k, v in sorted(extras.items())},
         'options': values,
         'blas': {
@@ -129,8 +117,5 @@ def execution_stamp(simulator=None, options=None, backend=None, extras=None):
         payload['tol_event'] = float(timing.tolerance)
     if simulator is not None and simulator._tunables_used:
         payload['settings'] = {k: float(v) for k, v in sorted(simulator._tunables_used.items())}
-    if backend == 'cpp':
-        from . import _core
-        payload['core'] = _core.core_identity()
     encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'))
     return 'pwlsim-exec:' + hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:24] + ':' + encoded

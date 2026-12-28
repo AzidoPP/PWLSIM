@@ -6,20 +6,21 @@ The chattering guard counts events whose times are within 4 x the event toleranc
   - events at advancing times that accumulate faster than the event tolerance (Zeno-like).
 The message names the kind: "all at the same time t" or "<k> distinct event times over <span> s".
 
-Sliding of a trigger pair is recognised before either guard (sliding_watch.SlidingWatch): two triggers firing in
+Sliding of a trigger pair is recognised before either guard (cpp/src/sliding.cpp): two triggers firing in
 alternation, adjacent in time, with the state still, enter a Filippov sliding segment (docs/reference.md).
 
 Case: a zero-hysteresis comparator (triggers 'up' / 'dn' at v(a) = 1 V switch a discharge path on / off) reaches
-v(a) = 1 V and stays there: every crossing reverses the slope at once.  Both backends record one sliding segment from
+v(a) = 1 V and stays there: every crossing reverses the slope at once.  The record has one sliding segment from
 the first crossing to the end of the run, v(a) = 1 V on it (to the rounding of the guard), lam = the on-share of the
 discharge path S1 + R2 (the side the rising trigger 'up' switches to) from the current balance:
-(V1 - 1) / R1 = lam 1 / (1 + R2), lam = 0.099 (the off-state leakage of S1 shifts it by 1e-8), and the two backends
-agree.
+(V1 - 1) / R1 = lam 1 / (1 + R2), lam = 0.099 (the off-state leakage of S1 shifts it by 1e-8); its entry time and the average of
+v(a) are the closed form of the charging before it.
 
 usage: python -B -m tests.core.test_chattering_kind"""
 from __future__ import annotations
 
-from tests.support.numeric import finite_max
+import math
+
 import pwlsim as P  # noqa: E402
 
 
@@ -30,18 +31,15 @@ def _run(be):
     c.C('C1', 'a', '0', 1e-9)
     c.SW('S1', 'a', 'b', 1.0, 1e9, gate='g')
     c.R('R2', 'b', '0', 10.0)
-    sim = P.Simulator(c, 1e-5, {}, backend=be)
+    sim = P.Simulator(c, 1e-5, {})
     sim.add_trigger('up', 'v(a)', 'g', 1, direction=1, const=-1.0)
     sim.add_trigger('dn', 'v(a)', 'g', 0, direction=-1, const=-1.0)
     r = sim.transient(1e-5, nsamp=10)
-    other = 'cpp' if be == 'python' else 'python'
-    assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % be
     return r
 
 
 def test_sliding_segment():
-    out = {}
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         r = _run(be)
         sl = [e for e in r.events if e.get('kind') == 'sliding']
         assert len(sl) == 1 and 0.0 < sl[0]['t'] < 1e-5 and abs(sl[0]['t_end'] - 1e-5) <= 1e-15, (be, sl)
@@ -52,11 +50,14 @@ def test_sliding_segment():
             assert abs(v_ - lam) <= 1e-6 * lam, (be, sl, lam)
         va = r.value('v(a)', 'end')
         assert abs(va - 1.0) <= 1e-12, (be, va)
-        out[be] = (sl[0]['t'], va, r.avg('v(a)'))
-    d = finite_max(abs(a - b) for a, b in zip(out['python'], out['cpp']))
-    assert d <= 1e-12, out
-    print('[PASS] sliding comparator: one segment from t = %.6g s, v(a) = 1 V, lam = %.6g, backends agree (%.1e)'
-          % (out['cpp'][0], 9e-3 * 11.0, d))
+        # before it C1 charges through R1 beside the open path, to final with tau
+        G, Goff = 1e-3, 1.0 / (1e9 + 10.0)
+        final, tau = 10.0 * G / (G + Goff), 1e-9 / (G + Goff)
+        t1 = tau * math.log(final / (final - 1.0))
+        assert abs(sl[0]['t'] - t1) <= 1e-12 * 1e-5, (be, sl[0]['t'], t1)
+        mean = (final * t1 - tau * 1.0 + (1e-5 - t1) * 1.0) / 1e-5
+        assert abs(r.avg('v(a)') - mean) <= 1e-12, (be, r.avg('v(a)'), mean)
+    print('[PASS] sliding comparator: one segment from t = %.6g s, v(a) = 1 V, lam = %.6g' % (t1, lam))
 
 
 def main():

@@ -13,7 +13,7 @@ import re
 import types
 from unittest import mock
 
-from pwlsim import _core, _cpp_backend, errors
+from pwlsim import _core, engine, errors
 from tests.support import core_kernels
 from tests.support.paths import REPO
 
@@ -107,7 +107,7 @@ def raised(number):
     lib = types.SimpleNamespace(pwl_engine_error_details_json=lambda eng: json.dumps(
         dict(status=number, message='text')).encode())
     try:
-        _cpp_backend._raise_cpp_error(lib, None, number)
+        engine.check(lib, None, number)
     except errors.PWLError as error:
         return type(error).__name__
 

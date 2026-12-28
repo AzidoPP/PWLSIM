@@ -1,12 +1,12 @@
 """Benchmark set of the engine: transients and steady states of the main circuit classes, with deterministic work
 counts next to the process CPU time, and a paired comparison of two engines.
 
-  python -B -m tools.bench run   [--engine TREE] [--backend cpp|python|both] [--cases a,b] [--out FILE]
-  python -B -m tools.bench pair  --a TREE --b TREE [--pairs 6] [--backend ...] [--cases ...] [--core N] --out DIR
-  python -B -m tools.bench gate  [--backend ...] [--cases ...] [--baseline FILE] [--write]
+  python -B -m tools.bench run   [--engine TREE] [--cases a,b] [--out FILE]
+  python -B -m tools.bench pair  --a TREE --b TREE [--pairs 6] [--cases ...] [--core N] --out DIR
+  python -B -m tools.bench gate  [--cases ...] [--baseline FILE] [--write]
   python -B -m tools.bench list
 
-run: every case once in this process (the engine of TREE through a child process); one JSON line per case and backend
+run: every case once in this process (the engine of TREE through a child process); one JSON line per case
   with cpu_s (process CPU time of the case), wall_s, counts (work counts, deterministic) and values (results that
   identify the outcome: averages, multipliers, the stability class, event counts).
 pair: the two engines interleaved, one child process per arm and pair, the order of the arms alternating; with --core
@@ -14,7 +14,7 @@ pair: the two engines interleaved, one child process per arm and pair, the order
   interval and confidence (tools.paired_stats, at least six pairs), every count and every discrete value that differs
   and the largest relative difference of the continuous values.
 gate: the current engine against the stored rows of this platform (tools/bench_baseline.json, key
-  platform/case/backend, platform = operating system and machine, e.g. linux-aarch64).  It fails on another outcome (the
+  platform/case, platform = operating system and machine, e.g. linux-aarch64).  It fails on another outcome (the
   stability class, the error class of a refused case, a continuous value beyond VALUE_RTOL), on more work (a count above
   its row by more than the spread of that count over the platforms stored: rounding-level decisions such as two
   near-coincident events split or merged move counts between platforms), on another event structure (events per
@@ -67,10 +67,10 @@ NOT_WORK = ("screened",)
 CASES = {}
 
 
-def case(cls, quick=False):
-    """register a case of class cls; quick: part of the gate's Python-backend set (a few seconds there)"""
+def case(cls):
+    """register a case of class cls"""
     def register(fn):
-        CASES[fn.__name__] = dict(fn=fn, cls=cls, quick=quick)
+        CASES[fn.__name__] = dict(fn=fn, cls=cls)
         return fn
     return register
 
@@ -205,10 +205,10 @@ RESONANT_HV_PEAKS = ("Cs1.v", "Cs2.v", "Cr.v", "Q1.v", "Q2.v", "Lr.i", "Lp.i", "
 # ------------------------------------------------------------------------------------------------------------- cases
 
 @case("hard-switched transient")
-def buck_ccm_transient(P, be):
+def buck_ccm_transient(P):
     """buck, CCM, RC load: 400 periods of transient from rest"""
     T = 1e-5
-    sim = P.Simulator(_buck(P, 2.0), T, {"g": [(0.0, 0.3 * T)]}, backend=be)
+    sim = P.Simulator(_buck(P, 2.0), T, {"g": [(0.0, 0.3 * T)]})
     r = sim.transient(400 * T)
     return sim, [], dict(v_out=r.avg("v(o)"), events=len(r.events))
 
@@ -222,40 +222,40 @@ def _duty_ladder(P, sim, T, duties, out):
     return sim, res, dict(v_out=[r.avg(out) for r in res])
 
 
-@case("hard-switched steady state", quick=True)
-def buck_ccm_steady(P, be):
+@case("hard-switched steady state")
+def buck_ccm_steady(P):
     """buck, CCM, RC load: cold steady states at 8 duties"""
     T = 1e-5
-    sim = P.Simulator(_buck(P, 2.0), T, {"g": [(0.0, 0.3 * T)]}, backend=be)
+    sim = P.Simulator(_buck(P, 2.0), T, {"g": [(0.0, 0.3 * T)]})
     return _duty_ladder(P, sim, T, [0.2 + 0.06 * k for k in range(8)], "v(o)")
 
 
-@case("hard-switched steady state", quick=True)
-def buck_dcm_steady(P, be):
+@case("hard-switched steady state")
+def buck_dcm_steady(P):
     """buck, DCM, RC load: cold steady states at 8 duties"""
     T = 1e-5
-    sim = P.Simulator(_buck(P, 60.0), T, {"g": [(0.0, 0.2 * T)]}, backend=be)
+    sim = P.Simulator(_buck(P, 60.0), T, {"g": [(0.0, 0.2 * T)]})
     return _duty_ladder(P, sim, T, [0.1 + 0.04 * k for k in range(8)], "v(o)")
 
 
-@case("hard-switched steady state", quick=True)
-def boost_ccm_steady(P, be):
+@case("hard-switched steady state")
+def boost_ccm_steady(P):
     """boost, CCM, RC load: cold steady states at 8 duties"""
     T = 1e-5
-    sim = P.Simulator(_boost(P, 10.0), T, {"g": [(0.0, 0.5 * T)]}, backend=be)
+    sim = P.Simulator(_boost(P, 10.0), T, {"g": [(0.0, 0.5 * T)]})
     return _duty_ladder(P, sim, T, [0.3 + 0.05 * k for k in range(8)], "v(o)")
 
 
-@case("hard-switched steady state", quick=True)
-def boost_dcm_steady(P, be):
+@case("hard-switched steady state")
+def boost_dcm_steady(P):
     """boost, DCM, RC load: cold steady states at 8 duties"""
     T = 1e-5
-    sim = P.Simulator(_boost(P, 400.0, L=5e-6), T, {"g": [(0.0, 0.3 * T)]}, backend=be)
+    sim = P.Simulator(_boost(P, 400.0, L=5e-6), T, {"g": [(0.0, 0.3 * T)]})
     return _duty_ladder(P, sim, T, [0.1 + 0.05 * k for k in range(8)], "v(o)")
 
 
-@case("peak-current control", quick=True)
-def pcm_trigger_steady(P, be):
+@case("peak-current control")
+def pcm_trigger_steady(P):
     """peak-current buck with a gate and a delayed comparator trigger: cold steady states at 8 loads (duty about 0.4,
     stable orbits)"""
     T = 5e-6
@@ -267,7 +267,7 @@ def pcm_trigger_steady(P, be):
     c.R("RL", "o", "o2", 0.02)
     c.C("Co", "o2", "0", 20e-6)
     c.R("Rload", "o2", "0", 4.0)
-    sim = P.Simulator(c, T, {"g": [(0.0, 0.95 * T)]}, backend=be)
+    sim = P.Simulator(c, T, {"g": [(0.0, 0.95 * T)]})
     sim.add_trigger("peak", "L.i", "g", 0, direction=+1, const=-6.0, delay=50e-9)
     res = []
     for k in range(8):
@@ -276,13 +276,13 @@ def pcm_trigger_steady(P, be):
     return sim, res, dict(v_out=[r.avg("v(o2)") for r in res])
 
 
-@case("hard-switched steady state", quick=True)
-def buck_boundary_ladder(P, be):
+@case("hard-switched steady state")
+def buck_boundary_ladder(P):
     """buck across the CCM / DCM boundary (R_crit = 2 L f / (1 - D) = 5.7 ohm at D 0.3): warm-started steady states at
     8 loads 4.5 .. 7.5 ohm (orbits on and next to the border of the period map: the classification's work)"""
     T = 1e-5
     c = _buck(P, 4.5)
-    sim = P.Simulator(c, T, {"g": [(0.0, 0.3 * T)]}, backend=be)
+    sim = P.Simulator(c, T, {"g": [(0.0, 0.3 * T)]})
     res = []
     x = k = None
     for j in range(8):
@@ -294,7 +294,7 @@ def buck_boundary_ladder(P, be):
 
 
 @case("peak-current control")
-def pcm_newton_unstable(P, be):
+def pcm_newton_unstable(P):
     """latch peak-current buck without slope compensation at duty 0.6 / 0.7 (period-1 orbit unstable): route 'newton'
     with orbit='any' (the period-1 orbit) and nper=2 (the period-2 orbit), cold"""
     T, L, vin, i_ref = 1e-5, 22e-6, 12.0, 2.8
@@ -302,27 +302,27 @@ def pcm_newton_unstable(P, be):
     for D in (0.6, 0.7):
         vo = D * vin
         load = vo / (i_ref - vo * (1 - D) * T / L / 2)
-        sims.append(P.Simulator(_pcm_latch(P, T, R=load, i_ref=i_ref, hysteresis=1e-3), T, {}, backend=be))
+        sims.append(P.Simulator(_pcm_latch(P, T, R=load, i_ref=i_ref, hysteresis=1e-3), T, {}))
         res.append(sims[-1].steady_state(orbit="any"))
         res.append(sims[-1].steady_state(nper=2, orbit="any"))
     return sims, res, dict(i_avg=[r.avg("L1.i") for r in res])
 
 
 @case("peak-current control with sliding")
-def pcm_sliding_transient(P, be):
+def pcm_sliding_transient(P):
     """peak-current buck without hysteresis: 100 periods of transient with sliding segments"""
     T = 1e-5
-    sim = P.Simulator(_pcm_latch(P, T), T, {}, backend=be)
+    sim = P.Simulator(_pcm_latch(P, T), T, {})
     r = sim.transient(100 * T)
     return sim, [], dict(i_avg=r.avg("L1.i"), events=len(r.events))
 
 
 @case("peak-current control with sliding")
-def pcm_sliding_steady(P, be):
+def pcm_sliding_steady(P):
     """peak-current buck without hysteresis, sliding in the clock pulse: cold steady states at 4 loads"""
     T = 1e-5
     c = _pcm_latch(P, T)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     res = []
     for R in (4.0, 3.5, 3.0, 2.5):
         c.set("R1", R)
@@ -330,8 +330,8 @@ def pcm_sliding_steady(P, be):
     return sim, res, dict(i_avg=[r.avg("L1.i") for r in res])
 
 
-@case("peak-current control with sliding", quick=True)
-def pcm_slope_steady(P, be):
+@case("peak-current control with sliding")
+def pcm_slope_steady(P):
     """slope-compensated peak-current buck (the threshold is touched once per period, no sliding): cold steady
     states at duties 0.3 .. 0.75 (loads of the period-1 orbit)"""
     T, L, vin, i_ref = 1e-5, 22e-6, 12.0, 2.8
@@ -340,17 +340,17 @@ def pcm_slope_steady(P, be):
     for D in (0.3, 0.45, 0.6, 0.75):
         vo = D * vin
         load = vo / (i_ref - vo * (1 - D) * T / L / 2)
-        sims.append(P.Simulator(_pcm_latch(P, T, R=load, i_ref=i_ref + ma * D * T, slope=ma * T), T, {}, backend=be))
+        sims.append(P.Simulator(_pcm_latch(P, T, R=load, i_ref=i_ref + ma * D * T, slope=ma * T), T, {}))
         res.append(sims[-1].steady_state())
     return sims, res, dict(i_avg=[r.avg("L1.i") for r in res])
 
 
-@case("resonant converter", quick=True)
-def lcc_steady(P, be):
+@case("resonant converter")
+def lcc_steady(P):
     """full-bridge LCC with transformer, C_oss, full-bridge rectifier with C_j, voltage sink: cold steady states at
     3 input voltages"""
     ckt, gates, T, q = _lcc(P)
-    sim = P.Simulator(ckt, T, gates, steps=200, backend=be)
+    sim = P.Simulator(ckt, T, gates, steps=200)
     res = []
     for v in (40.0, 48.0, 56.0):
         ckt.set("Vin", v)
@@ -359,10 +359,10 @@ def lcc_steady(P, be):
 
 
 @case("resonant converter")
-def llc_steady(P, be):
+def llc_steady(P):
     """half-bridge LLC, centre-tapped rectifier, C_o || R: cold steady states at 3 frequencies"""
     ckt, T = _llc(P)
-    sim = P.Simulator(ckt, T, P.halfbridge(T, dead=150e-9), backend=be)
+    sim = P.Simulator(ckt, T, P.halfbridge(T, dead=150e-9))
     res = []
     for f in (85e3, 95e3, 110e3):
         T = 1.0 / f
@@ -372,12 +372,12 @@ def llc_steady(P, be):
 
 
 @case("resonant converter")
-def resonant_hv_peaks(P, be):
+def resonant_hv_peaks(P):
     """half-bridge series-resonant converter with transformer winding capacitances and a high-voltage rectifier: one
     cold steady state, then the exact peaks of 23 outputs with the 'search' output profile and exact peaks; the
     work of the peak queries is counted (peak_roots: root solves, peak_states: states composed inside a piece)"""
     ckt, T = _resonant_hv(P)
-    sim = P.Simulator(ckt, T, _resonant_hv_gates(P, T), steps=200, backend=be)
+    sim = P.Simulator(ckt, T, _resonant_hv_gates(P, T), steps=200)
     sim.set_extras("search", exact_peaks=True)
     res = sim.steady_state(nsamp=2000, tol=1e-9, orbit="any")
     peaks = [res.peak(e) for e in RESONANT_HV_PEAKS]
@@ -386,7 +386,7 @@ def resonant_hv_peaks(P, be):
                             p_out=res.power("Vo")), {"peak_" + k: v for k, v in work.items()}
 
 
-def _stiff_doubler(P, be, esr, precision='required'):
+def _stiff_doubler(P, esr, precision='required'):
     """the frozen full-bridge Greinacher doubler of tests/regression (1 mOhm with 13 pF, 0.7 mOhm switches with
     6.7 nF): one cold steady state; esr > 0 puts that resistance in series with C1, the loop C1 - esr - C_j"""
     import copy
@@ -402,7 +402,7 @@ def _stiff_doubler(P, be, esr, precision='required'):
     kw = dict(d["kw"])
     if precision != 'required':
         kw['precision'] = precision          # (the default also runs on an engine without the setting)
-    sim = P.Simulator(FX.load_circuit(d["circuit"], P), d["T"], FX.load_gates(d["gates"]), h=d["h"], backend=be,
+    sim = P.Simulator(FX.load_circuit(d["circuit"], P), d["T"], FX.load_gates(d["gates"]), h=d["h"],
                       **kw)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -411,36 +411,36 @@ def _stiff_doubler(P, be, esr, precision='required'):
 
 
 @case("stiff configurations")
-def stiff_doubler_steady(P, be):
+def stiff_doubler_steady(P):
     """stiff configurations whose binary64 tables meet the event tolerance by their structural error"""
-    return _stiff_doubler(P, be, 0.0)
+    return _stiff_doubler(P, 0.0)
 
 
 @case("stiff configurations")
-def stiff_doubler_steady_fast(P, be):
+def stiff_doubler_steady_fast(P):
     """stiff_doubler_steady with precision='fast' (binary64 only)"""
-    return _stiff_doubler(P, be, 0.0, 'fast')
+    return _stiff_doubler(P, 0.0, 'fast')
 
 
 @case("stiff configurations")
-def stiff_doubler_esr(P, be):
+def stiff_doubler_esr(P):
     """a 1 uOhm ESR with C_j: the binary64 tables miss the event tolerance; binary64 stepping on tables from the
     exact resistor stamps"""
-    return _stiff_doubler(P, be, 1e-6)
+    return _stiff_doubler(P, 1e-6)
 
 
 @case("stiff configurations")
-def stiff_doubler_esr_fast(P, be):
+def stiff_doubler_esr_fast(P):
     """stiff_doubler_esr with precision='fast': binary64 only, its error above the event tolerance (warned)"""
-    return _stiff_doubler(P, be, 1e-6, 'fast')
+    return _stiff_doubler(P, 1e-6, 'fast')
 
 
 @case("charge pump / multiplier")
-def multiplier_steady(P, be):
+def multiplier_steady(P):
     """3-stage Cockcroft-Walton multiplier driven by a half bridge: cold steady states at 3 loads"""
     from tests.support import circuits as CC
     ckt, gates, T, q = CC.greinacher(stages=3)
-    sim = P.Simulator(ckt, T, gates, steps=200, backend=be)
+    sim = P.Simulator(ckt, T, gates, steps=200)
     res = []
     for R in (100e3, 200e3, 400e3):
         ckt.set("Rload", R)
@@ -448,30 +448,30 @@ def multiplier_steady(P, be):
     return sim, res, dict(v_out=[r.avg("v(d3)") for r in res])
 
 
-@case("sampled-data loop", quick=True)
-def sampled_pi_steady(P, be):
+@case("sampled-data loop")
+def sampled_pi_steady(P):
     """clocked PI loop of a buck (sampled PID, sawtooth PWM): steady states at 6 references"""
     from tests.support import circuits as CC
     t = 0.1
     res, sims = [], []
     for ref in (0.3, 0.36, 0.42, 0.48, 0.54, 0.6):
-        sims.append(P.Simulator(CC.pi_buck(t, ref=ref), t, {}, backend=be))
+        sims.append(P.Simulator(CC.pi_buck(t, ref=ref), t, {}))
         res.append(sims[-1].steady_state(tol=1e-11))
     return sims, res, dict(v_out=[r.avg("C.v") for r in res])
 
 
 @case("sampled-data loop")
-def sampled_pi_transient(P, be):
+def sampled_pi_transient(P):
     """clocked PI loop of a buck: 300 sample periods of transient"""
     from tests.support import circuits as CC
     t = 0.1
-    sim = P.Simulator(CC.pi_buck(t), t, {}, backend=be)
+    sim = P.Simulator(CC.pi_buck(t), t, {})
     r = sim.transient(300 * t)
     return sim, [], dict(v_out=r.avg("C.v"), events=len(r.events))
 
 
-@case("segment elements", quick=True)
-def limiter_steady(P, be):
+@case("segment elements")
+def limiter_steady(P):
     """limiter on a square wave into an RC: steady states at 4 capacitances"""
     c = P.Circuit("limiter")
     c.V("Vs", "a", "0", P.Square(-2.0, 2.0, 1.0))
@@ -480,7 +480,7 @@ def limiter_steady(P, be):
     c.E("Eo", "s", "0", "lim.y0")
     c.R("R", "s", "o", 1.0)
     c.C("C", "o", "0", 0.25)
-    sim = P.Simulator(c, 1.0, {}, backend=be)
+    sim = P.Simulator(c, 1.0, {})
     res = []
     for cv in (0.1, 0.25, 0.5, 1.0):
         c.set("C", cv)
@@ -488,8 +488,8 @@ def limiter_steady(P, be):
     return sim, res, dict(v_out=[r.value("C.v", "start") for r in res])
 
 
-@case("segment elements", quick=True)
-def limiter_sine_transient(P, be):
+@case("segment elements")
+def limiter_sine_transient(P):
     """limiter on a sine into an RC: 100 periods of transient"""
     c = P.Circuit("limiter-sine")
     c.V("Vs", "a", "0", P.Sine(0.0, 3.0, 50.0))
@@ -498,13 +498,13 @@ def limiter_sine_transient(P, be):
     c.E("Eo", "s", "0", "lim.y0")
     c.R("R", "s", "o", 10.0)
     c.C("C", "o", "0", 1e-3)
-    sim = P.Simulator(c, 0.02, {}, backend=be)
+    sim = P.Simulator(c, 0.02, {})
     r = sim.transient(2.0)
     return sim, [], dict(v_out=r.avg("C.v"), events=len(r.events))
 
 
 @case("segment elements")
-def pwlmap_breakpoints(P, be):
+def pwlmap_breakpoints(P):
     """PWL map y = x^2 with 8, 16 and 32 breakpoints on one sine period (2 (n - 2) breakpoint crossings each):
     the cost per crossing against the number of segments"""
     import numpy as np
@@ -514,14 +514,14 @@ def pwlmap_breakpoints(P, be):
         c = P.Circuit("pwlmap%d" % n)
         c.V("v", "a", "0", P.Sine(1.2, 1e3))
         c.PWLMap("M", "v(a)", xs, xs ** 2)
-        sim = P.Simulator(c, 1e-3, {}, backend=be)
+        sim = P.Simulator(c, 1e-3, {})
         res.append((sim, sim.transient(1e-3, nsamp=50)))
     return [s for s, _ in res], [], dict(events=[len(r.events) for _, r in res],
                                          y_end=[float(r.value("M.y0", "end")) for _, r in res])
 
 
 @case("scaling family")
-def rc_ladder(P, be):
+def rc_ladder(P):
     """RC ladders of 25, 50 and 100 sections (R 1 ohm, C 1 nF) from a 1 V step, one configuration: the cost against
     the number of states"""
     sims, out = [], []
@@ -531,7 +531,7 @@ def rc_ladder(P, be):
         for i in range(m):
             c.R("R%d" % i, "n%d" % i, "n%d" % (i + 1), 1.0)
             c.C("C%d" % i, "n%d" % (i + 1), "0", 1e-9)
-        sim = P.Simulator(c, 1e-6, {}, backend=be)
+        sim = P.Simulator(c, 1e-6, {})
         r = sim.transient(1e-6, nsamp=10)
         sims.append(sim)
         out.append(float(r.value("v(n%d)" % m, "end")))
@@ -539,8 +539,7 @@ def rc_ladder(P, be):
 
 
 def _ac_case(P, c, out):
-    """pwlsim.ac_analysis of c: 20 single-point calls and one 1000-point sweep (AC is one Python analysis over the
-    compiled network on either backend); its work counts and the output phasors"""
+    """pwlsim.ac_analysis of c: 20 single-point calls and one 1000-point sweep; its work counts and the output phasors"""
     import numpy as np
     work, vals = {}, []
     for f in [[1e6]] * 20 + [list(np.geomspace(1e3, 1e8, 1000))]:
@@ -564,8 +563,8 @@ def _ac_ladder(P, m):
     return c
 
 
-@case("AC analysis", quick=True)
-def ac_rc(P, be):
+@case("AC analysis")
+def ac_rc(P):
     """AC of an RC low pass (1 state): 20 single points and a 1000-point sweep"""
     c = P.Circuit("rc")
     c.V("E", "a", "0", 0.0)
@@ -574,43 +573,43 @@ def ac_rc(P, be):
     return _ac_case(P, c, "o")
 
 
-@case("AC analysis", quick=True)
-def ac_ladder_50(P, be):
+@case("AC analysis")
+def ac_ladder_50(P):
     """AC of a 25-section RLC ladder (50 states): 20 single points and a 1000-point sweep"""
     return _ac_case(P, _ac_ladder(P, 25), "a25")
 
 
 @case("AC analysis")
-def ac_ladder_200(P, be):
+def ac_ladder_200(P):
     """AC of a 100-section RLC ladder (200 states): 20 single points and a 1000-point sweep"""
     return _ac_case(P, _ac_ladder(P, 100), "a100")
 
 
-@case("result evaluation", quick=True)
-def rc_samples(P, be):
+@case("result evaluation")
+def rc_samples(P):
     """one-piece RC transient with 1e5 output samples: the per-sample cost of the recorded result"""
     c = P.Circuit("rc")
     c.V("V1", "in", "0", 5.0)
     c.R("R1", "in", "out", 1e3)
     c.C("C1", "out", "0", 1e-6)
-    sim = P.Simulator(c, 2e-3, {}, backend=be)
+    sim = P.Simulator(c, 2e-3, {})
     r = sim.transient(2e-3, nsamp=100000)
     t, y = r.samples("v(out)")
     return sim, [], dict(n=len(t), v_end=float(y[-1]))
 
 
 @case("hard-switched transient")
-def buck_dcm_transient(P, be):
+def buck_dcm_transient(P):
     """buck in DCM: 1000 periods of transient (2 diode events per period) and its result: the per-event cost of the run
     and of the recorded result (averages, rms, peak)"""
     T = 1e-5
-    sim = P.Simulator(_buck(P, 60.0), T, {"g": [(0.0, 0.2 * T)]}, backend=be)
+    sim = P.Simulator(_buck(P, 60.0), T, {"g": [(0.0, 0.2 * T)]})
     r = sim.transient(1000 * T)
     return sim, [], dict(v_out=r.avg("v(o)"), i_rms=r.rms("L1.i"), events=len(r.events))
 
 
-@case("autonomous orbit", quick=True)
-def hysteretic_autonomous(P, be):
+@case("autonomous orbit")
+def hysteretic_autonomous(P):
     """hysteretic current control (autonomous orbit on the turn-off section) at 4 loads"""
     c = P.Circuit("hysteretic")
     c.V("Vin", "in", "0", 48.0)
@@ -620,7 +619,7 @@ def hysteretic_autonomous(P, be):
     c.R("RL", "o", "o2", 0.05)
     c.C("Co", "o2", "0", 10e-6, v0=20.0)
     c.R("Rload", "o2", "0", 8.0)
-    sim = P.Simulator(c, 10e-6, {"g": 1}, backend=be)
+    sim = P.Simulator(c, 10e-6, {"g": 1})
     sim.add_trigger("hi", "L.i", "g", 0, direction=+1, const=-3.0)
     sim.add_trigger("lo", "L.i", "g", 1, direction=-1, const=-2.0)
     res = []
@@ -631,10 +630,10 @@ def hysteretic_autonomous(P, be):
 
 
 @case("sweep / continuation ladder")
-def lcc_frequency_ladder(P, be):
+def lcc_frequency_ladder(P):
     """warm-started steady states over 10 frequencies (each from the previous orbit)"""
     ckt, gates, T, q = _lcc(P)
-    sim = P.Simulator(ckt, T, gates, steps=200, backend=be)
+    sim = P.Simulator(ckt, T, gates, steps=200)
     res = []
     x = k = None
     for f in [95e3 + 2e3 * j for j in range(10)]:
@@ -647,10 +646,10 @@ def lcc_frequency_ladder(P, be):
 
 
 @case("sweep / continuation ladder")
-def llc_load_ladder(P, be):
+def llc_load_ladder(P):
     """warm-started steady states of the LLC over 8 loads, light to heavy"""
     ckt, T = _llc(P)
-    sim = P.Simulator(ckt, T, P.halfbridge(T, dead=150e-9), backend=be)
+    sim = P.Simulator(ckt, T, P.halfbridge(T, dead=150e-9))
     res = []
     x = k = None
     for R in (12.0, 8.0, 5.0, 3.5, 2.5, 1.8, 1.4, 1.2):
@@ -661,12 +660,12 @@ def llc_load_ladder(P, be):
     return sim, res, dict(v_out=[r.avg("v(o)") - r.avg("v(ct)") for r in res])
 
 
-@case("sweep / continuation ladder", quick=True)
-def multiplier_continuation(P, be):
+@case("sweep / continuation ladder")
+def multiplier_continuation(P):
     """continuation of the 3-stage multiplier to a light load"""
     from tests.support import circuits as CC
     ckt, gates, T, q = CC.greinacher(stages=3)
-    sim = P.Simulator(ckt, T, gates, steps=200, backend=be)
+    sim = P.Simulator(ckt, T, gates, steps=200)
     r = P.continuation(sim, "Rload", 20e6)
     return sim, [r], dict(v_out=r.avg("v(d3)"), steps=len(r.info["continuation"]))
 
@@ -717,17 +716,17 @@ def compare_values(ref, cur):
     return disc, worst
 
 
-def run_case(name, be):
+def run_case(name):
     import pwlsim as P
+    from pwlsim._core import cpp_timers
     spec = CASES[name]
-    out = dict(case=name, cls=spec["cls"], backend=be)
-    sections = be == "cpp" and os.environ.get("PWLSIM_CPP_TIMERS") == "1"
+    out = dict(case=name, cls=spec["cls"])
+    sections = os.environ.get("PWLSIM_CPP_TIMERS") == "1"
     if sections:
-        import pwlsim._cpp_backend as CB
-        CB.cpp_timers(enable=True, reset=True)
+        cpp_timers(enable=True, reset=True)
     cpu0, wall0 = time.process_time(), time.perf_counter()
     try:
-        sim, results, values, *extra = spec["fn"](P, be)
+        sim, results, values, *extra = spec["fn"](P)
     except Exception as err:  # noqa: BLE001  (a refusal is an outcome of the case)
         out.update(cpu_s=time.process_time() - cpu0, wall_s=time.perf_counter() - wall0,
                    error="%s: %s" % (type(err).__name__, str(err)[:200]), counts={}, values=dict(error=type(err).__name__))
@@ -742,20 +741,14 @@ def run_case(name, be):
             counts[key] += int(st.get(name, 0))
     for more in extra:                       # counts a case measures itself (an analysis without a Simulator)
         counts.update(more)
-    sim = sims[-1] if sims else None
     for r in results:
         steady_counts(r.info, counts)
         fl = r.info.get("floquet") or {}
         values.setdefault("stability", []).append(fl.get("stability"))
         values.setdefault("mu_max", []).append(fl.get("mu_max"))
         values.setdefault("events_per_period", []).append(r.info.get("events_per_period"))
-    try:
-        bs = sim.backend_stats()
-        out["fallback"] = sum(bs.get("fallback", {}).values()) if isinstance(bs.get("fallback"), dict) else 0
-    except Exception:  # noqa: BLE001
-        pass
     if sections:
-        out["sections"] = {k: int(v[0]) for k, v in CB.cpp_timers().items() if v[0]}
+        out["sections"] = {k: int(v[0]) for k, v in cpp_timers().items() if v[0]}
     out["counts"] = counts
     out["values"] = values
     return out
@@ -769,10 +762,6 @@ def selected(spec):
     return names
 
 
-def backends(spec):
-    return ("cpp", "python") if spec == "both" else (spec,)
-
-
 def cmd_run(a):
     status = select("tools.bench", a.engine)
     if status is not None:
@@ -783,29 +772,22 @@ def cmd_run(a):
     import scipy.linalg  # noqa: F401
     import pwlsim  # noqa: F401
     # warm-up: the first steady state of a process pays library loads and first-call setup, not the first case
-    for be in backends(a.backend):
-        CASES["buck_ccm_steady"]["fn"](pwlsim, be)
-    rows = []
-    for be in backends(a.backend):
-        for name in selected(a.cases):
-            row = run_case(name, be)
-            rows.append(row)
-            line = json.dumps(row, default=float)
-            if a.out:
-                with open(a.out, "a") as f:
-                    f.write(line + "\n")
-            if not a.quiet:
-                print("%-24s %-6s cpu %7.3f s  %s%s" % (name, be, row["cpu_s"], row["counts"],
-                                                      ("  " + row["error"]) if row.get("error") else ""), flush=True)
+    CASES["buck_ccm_steady"]["fn"](pwlsim)
+    for name in selected(a.cases):
+        row = run_case(name)
+        if a.out:
+            with open(a.out, "a") as f:
+                f.write(json.dumps(row, default=float) + "\n")
+        if not a.quiet:
+            print("%-24s cpu %7.3f s  %s%s" % (name, row["cpu_s"], row["counts"],
+                                               ("  " + row["error"]) if row.get("error") else ""), flush=True)
     return 0
 
 
-def child(tree, a, out, core, backend=None, cases=None):
-    cmd = [sys.executable, "-B", "-m", "tools.bench", "run", "--backend", backend or a.backend, "--out", str(out),
-           "--quiet"]
-    cases = a.cases if cases is None else cases
-    if cases:
-        cmd += ["--cases", cases]
+def child(tree, a, out, core):
+    cmd = [sys.executable, "-B", "-m", "tools.bench", "run", "--out", str(out), "--quiet"]
+    if a.cases:
+        cmd += ["--cases", a.cases]
     if core is not None:
         cmd = ["taskset", "-c", str(core)] + cmd
     env = engine_environment(tree)
@@ -828,7 +810,7 @@ def cmd_pair(a):
     out.mkdir(parents=True, exist_ok=True)
     if a.pairs <= 0:
         raise ValueError("at least one pair is required")
-    expected = {(name, be) for name in selected(a.cases) for be in backends(a.backend)}
+    expected = set(selected(a.cases))
     arms = (("a", a.a), ("b", a.b))
     for k in range(a.pairs):
         order = arms if k % 2 == 0 else arms[::-1]
@@ -838,7 +820,7 @@ def cmd_pair(a):
                 raise FileExistsError(f"pair output already exists: {path}")
             rc = child(tree, a, path, a.core)
             rows = load(path) if path.exists() else []
-            got = {(r["case"], r["backend"]) for r in rows}
+            got = {r["case"] for r in rows}
             if rc or got != expected or len(rows) != len(expected):
                 print(f"FAIL arm {arm} pair {k}: exit {rc}, missing {sorted(expected-got)}, "
                       f"unexpected {sorted(got-expected)}, duplicates {len(rows)-len(got)}")
@@ -847,7 +829,7 @@ def cmd_pair(a):
 
 
 def report(out, pairs, inference):
-    """per case and backend: median CPU of each arm, the ratio b / a of the pairs (an arm whose run refused the case
+    """per case: median CPU of each arm, the ratio b / a of the pairs (an arm whose run refused the case
     or a missing pair is left out), counts and discrete values that differ, the largest continuous difference"""
     data = {}
     for arm in ("a", "b"):
@@ -855,16 +837,16 @@ def report(out, pairs, inference):
             p = out / ("%s_%d.jsonl" % (arm, k))
             if p.exists():
                 for row in load(p):
-                    data.setdefault((row["case"], row["backend"]), {}).setdefault(arm, {})[k] = row
-    print("%-24s %-6s %8s %8s  %-34s %s" % ("case", "backend", "cpu a s", "cpu b s",
+                    data.setdefault(row["case"], {}).setdefault(arm, {})[k] = row
+    print("%-24s %8s %8s  %-34s %s" % ("case", "cpu a s", "cpu b s",
                                             "b / a median [interval] confidence", "differences a -> b"))
     failed = not data
-    for (name, be), d in sorted(data.items()):
+    for name, d in sorted(data.items()):
         A, B = d.get("a", {}), d.get("b", {})
         ks = [k for k in sorted(set(A) & set(B)) if not A[k].get("error") and not B[k].get("error")
               and A[k]["cpu_s"] > 0 and B[k]["cpu_s"] > 0]
         if len(ks) != pairs:
-            print(f"FAIL {name} {be}: {len(ks)} usable pairs of {pairs}")
+            print(f"FAIL {name}: {len(ks)} usable pairs of {pairs}")
             failed = True
         if not ks:
             continue
@@ -889,36 +871,26 @@ def report(out, pairs, inference):
         failed |= bool(diff or disc or worst > VALUE_RTOL)
         note = ("counts %s" % diff if diff else "counts equal") + ("; values %s" % disc if disc else "") + \
             ("; continuous %.1e" % worst if worst else "")
-        print("%-24s %-6s %8.3f %8.3f  %-34s %s" % (
-            name, be, statistics.median(A[k]["cpu_s"] for k in ks),
+        print("%-24s %8.3f %8.3f  %-34s %s" % (
+            name, statistics.median(A[k]["cpu_s"] for k in ks),
             statistics.median(B[k]["cpu_s"] for k in ks), ci, note))
     return int(failed)
 
 
 def gate_runs(a):
-    """the gate's runs: every selected case on the C++ backend, the quick ones (all with --full) on the Python
-    backend; a.repeat times; (rows, failures of the child processes)"""
+    """the gate's runs: every selected case, a.repeat times; (rows, failures of the child processes)"""
     import tempfile
-    names = selected(a.cases)
-    plan = []
-    if a.backend in ("cpp", "both"):
-        plan.append(("cpp", names))
-    if a.backend in ("python", "both"):
-        py = [n for n in names if a.full or CASES[n]["quick"]]
-        if py:
-            plan.append(("python", py))
     rows, fails = [], []
     with tempfile.TemporaryDirectory() as d:
         for k in range(a.repeat):
-            for be, cases in plan:
-                p = Path(d) / ("gate_%s_%d.jsonl" % (be, k))
-                rc = child(None, a, p, a.core, backend=be, cases=",".join(cases))
-                run = load(p) if p.exists() else []
-                if rc:
-                    fails.append("%s run %d: exit code %d" % (be, k, rc))
-                got = set(r["case"] for r in run)
-                fails += ["%s/%s run %d: no result" % (c, be, k) for c in cases if c not in got]
-                rows.append(run)
+            p = Path(d) / ("gate_%d.jsonl" % k)
+            rc = child(None, a, p, a.core)
+            run = load(p) if p.exists() else []
+            if rc:
+                fails.append("run %d: exit code %d" % (k, rc))
+            got = set(r["case"] for r in run)
+            fails += ["%s run %d: no result" % (c, k) for c in selected(a.cases) if c not in got]
+            rows.append(run)
     return rows, fails
 
 
@@ -929,8 +901,8 @@ def platform_key():
 
 
 def judge(ref, cur, others):
-    """(failures, notes) of a current row against the row of this platform; others: the rows of the same case and
-    backend on every stored platform (the spread of each count over them is its platform-level allowance)"""
+    """(failures, notes) of a current row against the row of this platform; others: the rows of the same case
+    on every stored platform (the spread of each count over them is its platform-level allowance)"""
     fails, notes = [], []
     disc, worst = compare_values(ref.get("values", {}), cur["values"])
     outcome = [d for d in disc if d[0] not in STRUCTURE_VALUES]
@@ -962,7 +934,7 @@ def judge(ref, cur, others):
 
 
 def cmd_gate(a):
-    """outcomes, work and event structure against the rows of this platform (key platform/case/backend, judge());
+    """outcomes, work and event structure against the rows of this platform (key platform/case, judge());
     CPU time as ratios"""
     rows, fails = gate_runs(a)
     if not rows:
@@ -974,7 +946,7 @@ def cmd_gate(a):
     current = {}
     for k, run in enumerate(rows):
         for row in run:
-            key = "%s/%s/%s" % (plat, row["case"], row["backend"])
+            key = "%s/%s" % (plat, row["case"])
             cur = current.setdefault(key, dict(counts=row["counts"], values=row["values"], cpu_s=[]))
             cur["cpu_s"].append(row["cpu_s"])
             disc, worst = compare_values(cur["values"], row["values"])
@@ -986,15 +958,15 @@ def cmd_gate(a):
         for failure in fails:
             print("FAIL", failure)
         return 1
-    print("%-36s %8s %8s  %-22s %s" % ("platform/case/backend", "cpu s", "base s", "cpu / base [min max]",
+    print("%-36s %8s %8s  %-22s %s" % ("platform/case", "cpu s", "base s", "cpu / base [min max]",
                                        "outcome, work and event structure"))
     own_rows = any(k.startswith(plat + "/") for k in base)
     if not own_rows and not a.write:
         fails.append("no rows for platform %s (stored: %s): outcomes judged against the stored platforms, work and "
                      "event structure not judged; record the rows with --write" % (plat, ", ".join(stored) or "none"))
     for key, cur in sorted(current.items()):
-        _, name, be = key.split("/")
-        others = [base[p + "/" + name + "/" + be] for p in stored if p + "/" + name + "/" + be in base]
+        name = key.split("/")[1]
+        others = [base[p + "/" + name] for p in stored if p + "/" + name in base]
         ref = base.get(key)
         cpu = statistics.median(cur["cpu_s"])
         if ref is None:
@@ -1017,10 +989,7 @@ def cmd_gate(a):
     if not a.write:
         ran = set(current)
         fails += ["%s: in the baseline, not run" % k for k in sorted(base)
-                  if k.startswith(plat + "/") and k not in ran and k.split("/")[1] in selected(a.cases)
-                  and (k.endswith("/cpp") and a.backend in ("cpp", "both") or
-                       k.endswith("/python") and a.backend in ("python", "both")
-                       and (a.full or CASES[k.split("/")[1]]["quick"]))]
+                  if k.startswith(plat + "/") and k not in ran and k.split("/")[1] in selected(a.cases)]
     if a.write:
         new = dict(base)
         for key, cur in current.items():
@@ -1038,7 +1007,6 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("run", "pair", "gate", "list"):
         s = sub.add_parser(name)
-        s.add_argument("--backend", default="both", choices=("cpp", "python", "both"))
         s.add_argument("--cases", default="")
         if name == "run":
             s.add_argument("--engine", default=None)
@@ -1057,7 +1025,6 @@ def main(argv=None):
             s.add_argument("--repeat", type=int, default=1)
             s.add_argument("--core", type=int, default=None)
             s.add_argument("--write", action="store_true")
-            s.add_argument("--full", action="store_true", help="every case on the Python backend too")
     a = ap.parse_args(argv)
     if a.cmd == "list":
         for n, s in CASES.items():

@@ -19,15 +19,14 @@ import json
 import math
 import warnings
 
+import mpmath
 import numpy as np
 import pwlsim as P
-from pwlsim import precise
 
-from tests.support import internals
 from tests.support.bars import TOOL_RESOLUTION, assert_agree
 from tests.support.paths import REPO
 
-BACKENDS = ('cpp', 'python')
+BACKENDS = ('cpp',)
 V, F, PHASE, L, R, VF, RON, E = 8.287, 108.2e3, 131.9, 4.41e-9, 33e-3, 0.7, 20e-3, 2.486
 BALANCE = 1e-9
 
@@ -58,7 +57,7 @@ def bridge_current(times):
 def run(circuit, period, gates, backend, periods, nsamp):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        return P.Simulator(circuit, period, gates, backend=backend, precision='required').transient(periods * period, nsamp=nsamp)
+        return P.Simulator(circuit, period, gates, precision='required').transient(periods * period, nsamp=nsamp)
 
 
 def test_bridge():
@@ -95,13 +94,10 @@ def windings(data, rg):
 
 
 def test_windings():
-    # the resistances at which an instant of the circuit is decided behind its transients
-    python = {0: (1e7,), 1: (1e8,), 2: (1e10, 1e8), 3: (1e7,), 4: (3e9,), 5: (1e10,), 6: (), 7: (1e9,),
-              8: (1e7,)}
-    for k, data in enumerate(circuits()):
+    for data in circuits():
         reference, scales = np.array(data['values']), np.array(data['scales'])
         for backend in BACKENDS:
-            for rg in (1e10, 3e9, 1e9, 1e8, 1e7) if backend == 'cpp' else python[k]:
+            for rg in (1e10, 3e9, 1e9, 1e8, 1e7):
                 circuit, gates = windings(data, rg)
                 r = run(circuit, data['period'], gates, backend, 3, 37)
                 y = np.array([r.samples(name)[1][data['index']] for name in data['columns']]).T
@@ -127,22 +123,20 @@ def test_passed_transient():
         if load:
             c.R('R1', 'a', 0, load)
         c.D('D', 'b', 0, .7, .1, P.INF)
-        sim = P.Simulator(c, 1e-3, {}, backend='python', precision='required')
-        sim.transient(1e-3, x0={'C1': 0., 'C2': 0.}, nsamp=2)
-        cache = internals.python_cache(sim)
-        passage = cache.passage(cache.lookup((0,)), 1e-12)
-        state = precise.pair_state(np.zeros(sim.net.N))
-        state[0, :2], state[0, sim.net.n + sim.net.ic] = (.3 + 1e-9, .3), 1.
-        behind = passage.behind(state)
-        change = precise.pair_minus(behind[:, :2], state[:, :2])[0]
-        drop = precise.pair_minus(behind[:, :1], behind[:, 1:2])[0, 0]
+        # 1e-9 s: 20000 time constants of the transient, 1e-5 of the slow one through the load
+        r = P.Simulator(c, 1e-3, {}, precision='required').transient(1e-9, x0={'C1': .3 + 1e-9, 'C2': .3}, nsamp=2)
+        with mpmath.workdps(40):
+            g, gl, x0 = 1 / mpmath.mpf(1e-7), 1 / mpmath.mpf(load) if load else 0, mpmath.matrix([.3 + 1e-9, .3])
+            exact = mpmath.expm(mpmath.matrix([[-g - gl, g], [g, -g]]) * mpmath.mpf(1e-9) / mpmath.mpf(1e-6)) * x0
+            kept, expected = float(exact[0] + exact[1]), float(g * (exact[0] - exact[1]))
+        end = r.state('end')
+        assert abs(end['C1.v'] + end['C2.v'] - kept) < 1e-15, (load, end)
+        current = r.value('Rs.i', 'end')
         if load:
-            expected = -0.5 * 1e-7 * .3 / load       # half of the load current comes from C2
-            assert abs(drop / expected - 1.) < 1e-6, (drop, expected)
+            assert abs(current / expected - 1.) < 1e-6, (current, expected)
         else:
-            assert abs(change[0] + 5e-10) < 1e-16 and abs(change[0] + change[1]) < 1e-24, change
-            assert abs(drop) < 1e-24, drop
-    print('[PASS] behind a transient: charge kept, the slow voltage across the resistance %.6e V' % expected)
+            assert abs(end['C1.v'] - .3 - 5e-10) < 1e-16 and abs(current) < 1e-9, (end, current)
+    print('[PASS] behind a transient: charge kept, the slow current through the resistance %.6e A' % expected)
 
 
 def test_sensitivity():
@@ -152,7 +146,7 @@ def test_sensitivity():
     circuit, gates = windings(data, 1e10)
     period = data['period']
     for backend in BACKENDS:
-        sim = P.Simulator(circuit, period, gates, backend=backend, precision='required')
+        sim = P.Simulator(circuit, period, gates, precision='required')
         x = sim.transient(2 * period, nsamp=2).end_state.x
         o = sim.replay(x, 0.0, period, jac=True)
         assert not o['jac_bad']
@@ -167,7 +161,7 @@ def test_sensitivity():
 
 def test_orbit():
     for backend in BACKENDS:
-        sim = P.Simulator(bridge(1e10), 1.0 / F, {}, backend=backend, precision='required')
+        sim = P.Simulator(bridge(1e10), 1.0 / F, {}, precision='required')
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             orbit, later = sim.steady_state(nsamp=200), sim.transient(3.0 / F, nsamp=200)

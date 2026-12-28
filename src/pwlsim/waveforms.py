@@ -245,57 +245,8 @@ class GenSpec(object):
             k = max(k, 0)
         return propagate_blocks(self.blocks, self.vecs[k], r - self.knots[k])
 
-    def left(self, t, tol=0.0, width=0.0):
-        """left limit of the closed form at t: the piece before a knot in [t - width, t + tol] (a knot before t - width
-        belongs to the run that ended at t: its law holds).  A periodic law holds its value before the delay up to a
-        positive delay; one that starts at t = 0 or earlier has no such part and continues periodically (the value a
-        periodic orbit closes on)"""
-        K = len(self.knots)
-        if K == 0:
-            return self.before.copy()
-        if not self.periodic:
-            k = int(np.searchsorted(self.knots, t - width, side='left')) - 1
-            if k < 0:
-                return self.before.copy()
-            return propagate_blocks(self.blocks, self.vecs[k], t - self.knots[k])
-        if self.td > 0.0 and t - width <= self.td:
-            return self.before.copy()
-        if self.mode == 'F' or t + tol < self.td:
-            return self.anchor(t, tol)
-        j, r = self._local(t)
-        k = int(np.searchsorted(self.knots, r - tol, side='left')) - 1
-        while k + 1 < K and self.knots[k + 1] <= r and self.td + j * self.P + float(self.knots[k + 1]) < t - width:
-            k += 1
-        if k < 0:
-            return propagate_blocks(self.blocks, self.vecs[K - 1], self.P - self.knots[K - 1] + r)
-        return propagate_blocks(self.blocks, self.vecs[k], r - self.knots[k])
-
     def value(self, t, tol=0.0):
         return float(self.c @ self.anchor(t, tol))
-
-    def next_event(self, t, tol=0.0):
-        """(t_e, jump): the first knot instant t_e > t + tol (inf if none) and its jump flag"""
-        K = len(self.knots)
-        if K == 0:
-            return math.inf, False
-        if not self.periodic:
-            k = int(np.searchsorted(self.knots, t + tol, side='right'))
-            if k >= K:
-                return math.inf, False
-            return float(self.knots[k]), bool(self.jump[k])
-        if t + tol < self.td:
-            return self.td, self.act_jump
-        j, r = self._local(t)
-        k = int(np.searchsorted(self.knots, r + tol, side='right'))
-        for _ in range(4):
-            if k >= K:
-                j += 1
-                k = 0
-            te = self.td + j * self.P + float(self.knots[k]) if self.mode == 'P' else self.td + j / self.f
-            if te > t + tol:
-                return te, bool(self.jump[k]) if (j > 0 or k > 0) else self.act_jump
-            k += 1
-        return te, bool(self.jump[k % K])
 
     # ------------------------------------------------------------------ edits
     def scaled(self, a):
@@ -1092,65 +1043,10 @@ def orbit_plan(gen_list, T, nper=None, aperiodic='refuse', snap=None, t_hold=0.0
     return nper_eff, hold, snaps, info
 
 
-class SourceGroup(object):
-    """runtime of the generators of a compiled network: closed-form anchors and the merged event stream.  held: set of
-    generator indices that are held (zero states, no events; their value is in the source's u column)."""
+class SourceGroup:
+    """the generators of a compiled network for one run or solve: entries [(state offset, GenSpec)]; held: the indices of those
+    that are held (zero states, no events; their value is in the source's u column)"""
 
     def __init__(self, entries, held=()):
-        self.entries = entries          # [(offset, Generator)]
+        self.entries = entries
         self.held = frozenset(held)
-        self.active = [k for k in range(len(entries)) if k not in self.held]
-
-    def anchor_into(self, z, t, tol):
-        for k, (off, g) in enumerate(self.entries):
-            if k in self.held:
-                z[off:off + g.dim] = 0.0
-            else:
-                z[off:off + g.dim] = g.anchor(t, tol)
-
-    def left_into(self, z, t, tol, width):
-        """the generator states of z at their left limits at t (GenSpec.left; held: 0)"""
-        for k, (off, g) in enumerate(self.entries):
-            z[off:off + g.dim] = 0.0 if k in self.held else g.left(t, tol, width)
-
-    def cursor(self, t, tol):
-        return _SourceCursor(self, t, tol)
-
-
-class _SourceCursor(object):
-    """next event per generator of one run"""
-
-    def __init__(self, group, t, tol):
-        self.group = group
-        self.tol = tol
-        self.next = {}
-        for k in group.active:
-            self.next[k] = group.entries[k][1].next_event(t, tol)
-
-    def reopen(self, t, width, left, right):
-        """the knots at the start t of the run, up to width before it (GenSpec.left), are ahead too: those of the generators whose
-        states differ between the left and the right limit there"""
-        for k in self.next:
-            off, g = self.group.entries[k]
-            if not np.array_equal(left[off:off + g.dim], right[off:off + g.dim]):
-                self.next[k] = min(g.next_event(t - width - self.tol, self.tol)[0], t + self.tol), True
-
-    @property
-    def next_time(self):
-        return min((te for te, _ in self.next.values()), default=math.inf)
-
-    def jump_due(self, t, since=-math.inf):
-        """whether an event due at t (within tol), not before `since`, is a jump (a value step or a corner), not a pure
-        re-anchor"""
-        return any(jp for te, jp in self.next.values() if since <= te <= t + self.tol)
-
-    def apply(self, t, z):
-        """anchor every generator whose event is due at t (within tol) into z; returns whether any is a jump"""
-        jump = False
-        for k, (te, jp) in list(self.next.items()):
-            if te <= t + self.tol:
-                off, g = self.group.entries[k]
-                z[off:off + g.dim] = g.anchor(t, self.tol)
-                jump |= jp
-                self.next[k] = g.next_event(t, self.tol)
-        return jump

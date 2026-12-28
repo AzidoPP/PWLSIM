@@ -1,7 +1,6 @@
 import math
 import pickle
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
@@ -25,24 +24,18 @@ class IdealTopologyTests(unittest.TestCase):
         np.testing.assert_allclose(topology.constraint_residual(corrected, inputs), 0.0, atol=2e-15)
         np.testing.assert_allclose(px @ px, px, atol=2e-15)
 
-    def test_singular_topology_is_cached_until_generation_is_cleared(self):
-        from pwlsim import config
-
+    def test_singular_topology_is_refused_every_time(self):
         circuit = P.Circuit()
         circuit.L('L', 'x', 0, 1.0)
-        sim = P.Simulator(circuit, 1.0, reduce=False, backend='python')      # the Python builder is wrapped below
-        with patch.object(config, '_build_alg', wraps=config._build_alg) as build:
-            messages = []
-            for _ in range(2):
-                with self.assertRaises(P.SingularConfigError) as error:
-                    sim.configuration(())
-                messages.append(str(error.exception))
-            self.assertEqual(build.call_count, 1)
-            self.assertEqual(messages[0], messages[1])
-            sim.clear_cache()
-            with self.assertRaises(P.SingularConfigError):
+        sim = P.Simulator(circuit, 1.0, reduce=False)
+        messages = set()
+        for clear in (False, False, True):
+            if clear:
+                sim.clear_cache()
+            with self.assertRaises(P.SingularConfigError) as error:
                 sim.configuration(())
-            self.assertEqual(build.call_count, 2)
+            messages.add(str(error.exception))
+        self.assertEqual(len(messages), 1)
 
     def test_clamp_selection_checks_original_storage_state(self):
         for reverse in (False, True):
@@ -105,13 +98,13 @@ class FactoredMomentTests(unittest.TestCase):
             lambda r: self.assertAlmostEqual(r.integral('R.i') / charge, 1.0, places=12),
             lambda r: self.assertAlmostEqual(r.integral('1 - v(x)') / charge, 1.0, places=12)]
         totals = []
-        for backend in ('python', 'cpp'):
+        for backend in ('cpp',):
             for order in (checks, checks[::-1]):        # the totals do not depend on which query comes first
                 circuit = P.Circuit()
                 circuit.V('E', 's', 0, 1.0)
                 circuit.R('R', 's', 'x', 1.0)
                 circuit.C('C', 'x', 0, 0.5, v0=1.0 - drop)
-                result = P.Simulator(circuit, 1.0, steps=17, backend=backend).transient(1.0, nsamp=19)
+                result = P.Simulator(circuit, 1.0, steps=17).transient(1.0, nsamp=19)
                 for check in order:
                     check(result)
                 t, q = result.integral_wave('1 - v(x)')

@@ -20,7 +20,7 @@ inline constexpr double INF = std::numeric_limits<double>::infinity();
 inline constexpr double MACHINE_EPSILON = std::numeric_limits<double>::epsilon(); // 2.220446049250313e-16
 inline constexpr double TAYLOR_NORM_LIMIT = 0.25;
 // the module settings that user code may assign on the Python package (pwlsim._RTOL_G = ...):
-// runtime values of the process, set by pwl_set_tunables before every call (python: constants.CORE_TUNABLES, in
+// runtime values of the process, set by pwl_set_tunables before every call (src/pwlsim/constants.py CORE_TUNABLES, in
 // this order); the defaults are the package's
 inline double EVENT_RELATIVE_TOLERANCE = 1e-10;        // _RTOL_G
 inline double RESOLUTION_RELATIVE_TOLERANCE = 1e-9;    // _RTOL_R

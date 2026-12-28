@@ -1919,30 +1919,12 @@ int32_t pwl_result_load(const char* bytes, int64_t size, PwlResultHandle** out_r
     });
 }
 
-int32_t pwl_result_precise_ends(const PwlResultHandle* res, int32_t piece, double* out_start, double* out_end,
-                                int32_t* out_has_end) {
-    return wrap_res(res, [&]() -> int32_t {
-        const auto& p = piece_of<pwlsim::PrecisePiece>(*res->res, piece);
-        auto put = [](const pwlsim::PairState& z, double* to) {
-            std::copy(z.lo.begin(), z.lo.end(), std::copy(z.hi.begin(), z.hi.end(), to));
-        };
-        put(p.start, out_start);
-        put(p.end, out_end);
-        *out_has_end = p.end.empty() ? 0 : 1;
-        return PWL_STATUS_OK;
-    });
-}
-
-int32_t pwl_result_sliding_mode(const PwlResultHandle* res, int32_t piece, int32_t* out_k, int32_t* out_keys, double* out_C,
-                                double* out_scale, double* out_period) {
+int32_t pwl_result_sliding_keys(const PwlResultHandle* res, int32_t piece, int32_t* out_k, int32_t* out_keys) {
     return wrap_res(res, [&]() -> int32_t {
         const auto& p = piece_of<pwlsim::SlidingPiece>(*res->res, piece);
-        if (out_k) *out_k = p.mode.k;
+        *out_k = p.mode.k;
         if (out_keys)
             for (const auto& a : p.algs) out_keys = std::copy(a->key.vals.begin(), a->key.vals.end(), out_keys);
-        if (out_C) std::copy(p.mode.C.data.begin(), p.mode.C.data.end(), out_C);
-        if (out_scale) std::copy(p.mode.scale.begin(), p.mode.scale.end(), out_scale);
-        if (out_period) *out_period = p.mode.period;
         return PWL_STATUS_OK;
     });
 }

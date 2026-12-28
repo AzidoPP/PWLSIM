@@ -1,4 +1,4 @@
-"""C ABI declarations, library loading, backend selection and core identity."""
+"""C ABI declarations, library loading and core identity."""
 from __future__ import annotations
 
 import ctypes
@@ -446,7 +446,8 @@ def get_lib():
             return _LIB
         path = _dll_path()
         if not os.path.isfile(path):
-            raise FileNotFoundError(f'C++ core library not found: {path}')
+            raise FileNotFoundError('pwlsim: the C++ core %s is not there: build it with build.ps1 (Windows) or '
+                                    'build.sh (Linux) in the source tree' % path)
         lib = ctypes.CDLL(path)
         # the version first: a library of another interface may lack functions the binding names
         lib.pwl_abi_version.restype = ctypes.c_int32
@@ -501,26 +502,24 @@ def _bind_signatures(lib) -> None:
     lib.pwl_engine_update_cache_options.restype = ctypes.c_int32
     lib.pwl_engine_get_stats.argtypes = [c_voidp, c_i64p, c_dptr]
     lib.pwl_engine_get_stats.restype = ctypes.c_int32
-    if hasattr(lib, 'pwl_engine_get_lcp_stats'):
-        lib.pwl_engine_get_lcp_stats.argtypes = [c_voidp, c_i64p]
-        lib.pwl_engine_get_lcp_stats.restype = ctypes.c_int32
-        lib.pwl_engine_set_active_elements.argtypes = [c_voidp, ctypes.c_int32]
-        lib.pwl_engine_set_active_elements.restype = ctypes.c_int32
+    lib.pwl_engine_get_lcp_stats.argtypes = [c_voidp, c_i64p]
+    lib.pwl_engine_get_lcp_stats.restype = ctypes.c_int32
+    lib.pwl_engine_set_active_elements.argtypes = [c_voidp, ctypes.c_int32]
+    lib.pwl_engine_set_active_elements.restype = ctypes.c_int32
     lib.pwl_engine_get_scales.argtypes = [c_voidp, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p]
     lib.pwl_engine_get_scales.restype = ctypes.c_int32
 
     lib.pwl_engine_set_sources.argtypes = [c_voidp, c_dptr, ctypes.c_int32]
     lib.pwl_engine_set_sources.restype = ctypes.c_int32
-    if hasattr(lib, 'pwl_engine_set_generators'):
-        lib.pwl_engine_set_generators.argtypes = [
-            c_voidp, ctypes.c_int32,
-            c_i32p, c_i32p, c_i32p,
-            c_dptr, c_dptr, c_dptr,
-            c_i32p, c_i32p,
-            c_i32p, c_i32p, c_i32p, c_dptr, c_dptr,
-            c_i32p, c_dptr, c_i32p,
-            c_dptr, c_dptr]
-        lib.pwl_engine_set_generators.restype = ctypes.c_int32
+    lib.pwl_engine_set_generators.argtypes = [
+        c_voidp, ctypes.c_int32,
+        c_i32p, c_i32p, c_i32p,
+        c_dptr, c_dptr, c_dptr,
+        c_i32p, c_i32p,
+        c_i32p, c_i32p, c_i32p, c_dptr, c_dptr,
+        c_i32p, c_dptr, c_i32p,
+        c_dptr, c_dptr]
+    lib.pwl_engine_set_generators.restype = ctypes.c_int32
     i32 = ctypes.c_int32
     lib.pwl_engine_set_conservation_graph.argtypes = [
         c_voidp, i32, ctypes.c_char_p,
@@ -530,12 +529,10 @@ def _bind_signatures(lib) -> None:
     lib.pwl_engine_set_conservation_graph.restype = ctypes.c_int32
     lib.pwl_engine_set_held_registers.argtypes = [c_voidp, i32, c_i32p, ctypes.c_char_p]
     lib.pwl_engine_set_held_registers.restype = ctypes.c_int32
-    if hasattr(lib, 'pwl_engine_set_mode_blocks'):
-        lib.pwl_engine_set_mode_blocks.argtypes = [c_voidp, i32, c_i32p, c_dptr, ctypes.c_char_p]
-        lib.pwl_engine_set_mode_blocks.restype = ctypes.c_int32
-    if hasattr(lib, 'pwl_engine_set_discrete'):
-        lib.pwl_engine_set_discrete.argtypes = [c_voidp, c_i32p, ctypes.c_int32, c_dptr, ctypes.c_int32]
-        lib.pwl_engine_set_discrete.restype = ctypes.c_int32
+    lib.pwl_engine_set_mode_blocks.argtypes = [c_voidp, i32, c_i32p, c_dptr, ctypes.c_char_p]
+    lib.pwl_engine_set_mode_blocks.restype = ctypes.c_int32
+    lib.pwl_engine_set_discrete.argtypes = [c_voidp, c_i32p, ctypes.c_int32, c_dptr, ctypes.c_int32]
+    lib.pwl_engine_set_discrete.restype = ctypes.c_int32
     lib.pwl_engine_set_timing.argtypes = [
         c_voidp, ctypes.c_double, ctypes.c_double,
         c_i32p, ctypes.c_int32,
@@ -649,10 +646,8 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_save.restype = ctypes.c_int32
     lib.pwl_result_load.argtypes = [ctypes.c_char_p, ctypes.c_int64, c_voidpp]
     lib.pwl_result_load.restype = ctypes.c_int32
-    lib.pwl_result_precise_ends.argtypes = [c_voidp, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
-    lib.pwl_result_precise_ends.restype = ctypes.c_int32
-    lib.pwl_result_sliding_mode.argtypes = [c_voidp, ctypes.c_int32, c_i32p, c_i32p, c_dptr, c_dptr, c_dptr]
-    lib.pwl_result_sliding_mode.restype = ctypes.c_int32
+    lib.pwl_result_sliding_keys.argtypes = [c_voidp, ctypes.c_int32, c_i32p, c_i32p]
+    lib.pwl_result_sliding_keys.restype = ctypes.c_int32
     lib.pwl_result_pieces_meta.argtypes = [c_voidp, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr]
     lib.pwl_result_pieces_meta.restype = ctypes.c_int32
     lib.pwl_result_piece_keys.argtypes = [c_voidp, c_i32p]
@@ -690,9 +685,6 @@ def _bind_signatures(lib) -> None:
     lib.pwl_engine_steady_state_autonomous.restype = ctypes.c_int32
 
 
-_BACKEND = None
-
-
 def cpp_timers(enable=None, reset=False):
     """Section timers of the C++ core: {name: (calls, seconds)}.  enable=True/False switches them (also
     PWLSIM_CPP_TIMERS=1 in the environment before the library loads); reset=True zeroes them first."""
@@ -704,38 +696,3 @@ def cpp_timers(enable=None, reset=False):
         lib.pwl_timers_reset()
     d = json.loads(lib.pwl_timers_json().decode('utf-8'))
     return {k: (int(v[0]), v[1] * 1e-9) for k, v in d['sections'].items()}
-
-
-def get_backend() -> str:
-    """Return active global backend preference ('auto', 'cpp', or 'python'): set_backend(), else PWLSIM_BACKEND,
-    else PWLX_NATIVE=1 as the documented alias of the C++ backend (the compiled path), else 'auto'."""
-    if _BACKEND is not None:
-        return _BACKEND
-    env = (os.environ.get('PWLSIM_BACKEND') or '').strip().lower()
-    if not env:
-        env = 'cpp' if (os.environ.get('PWLX_NATIVE') or '').strip() == '1' else "auto"
-    return env if env in ('auto', 'cpp', 'python') else 'auto'
-
-
-def set_backend(name: str) -> str:
-    """Set global backend preference ('auto', 'cpp', or 'python') for subsequent/active calls."""
-    global _BACKEND
-    nm = str(name).strip().lower()
-    if nm not in ('auto', 'cpp', 'python'):
-        raise ValueError(f"Unknown pwlsim backend {name!r}; expected 'auto', 'cpp', or 'python'")
-    _BACKEND = nm
-    return _BACKEND
-
-
-def resolve_backend(backend: str | None = None) -> str:
-    """Resolve effective backend name ('cpp' or 'python')."""
-    mode = get_backend() if backend is None else str(backend).strip().lower()
-    if mode not in ('auto', 'cpp', 'python'):
-        raise ValueError(f"Unknown pwlsim backend {mode!r}; expected 'auto', 'cpp', or 'python'")
-    if mode == 'python':
-        return 'python'
-    if mode == 'cpp':
-        if not cpp_available():
-            raise RuntimeError('pwlsim C++ backend requested, but pwlsim_core failed to load')
-        return 'cpp'
-    return 'cpp' if cpp_available() else 'python'

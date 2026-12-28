@@ -130,7 +130,7 @@ def build(spec):
 
 
 def simulator(spec, backend, **kw):
-    return P.Simulator(build(spec), spec['T'], dict(spec['gates']), backend=backend, **kw)
+    return P.Simulator(build(spec), spec['T'], dict(spec['gates']), **kw)
 
 
 def scale_impedance(spec, k):

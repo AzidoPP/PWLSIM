@@ -1,9 +1,8 @@
 """Registered devices (pwlx.devices.library) against closed forms.
 
 Test template: a case is one deck with X cards naming registered devices, a stop time and the closed-form values of
-some outputs at the stop time. Every case runs four ways - the Python builder (add_device for each X card, the rest
-of the deck through the netlist's own build) and the netlist route (X card expanded by the elaborator), each on the
-Python and the C++ backend - and the worst relative deviation from the closed form is reported. Probes are top-level
+some outputs at the stop time. Every case runs both ways - the Python builder (add_device for each X card, the rest
+of the deck through the netlist's own build) and the netlist route (X card expanded by the elaborator) - and the worst relative deviation from the closed form is reported. Probes are top-level
 names, so both routes read the same outputs.
 """
 
@@ -13,7 +12,6 @@ import math
 
 import numpy as np
 import pwlsim as P
-from pwlsim import get_backend, set_backend
 
 import pwlx.netlist as N
 from pwlx.netlist.circuit import build
@@ -21,7 +19,7 @@ from pwlx.netlist.expression import evaluate
 from pwlx.netlist.syntax import Element
 from pwlx.devices.library import DEVICES, REQUIRED, add_device, describe, diode_count, subcircuit_text
 
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 TOL = 1e-10
 E1 = math.exp(-1.)
 
@@ -54,16 +52,9 @@ def values(text, probes, stop):
     out = {}
     for route, make in (("python", _python_route), ("netlist", _netlist_route)):
         for be in BACKENDS:
-            previous_backend = get_backend()
-            set_backend(be)
-            try:
-                sim = make(text, stop)
-                result = sim.transient(stop, nsamp=2)
-                st = sim.backend_stats()
-                assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
-                out[route, be] = [result.value(p, "end") for p in probes]
-            finally:
-                set_backend(previous_backend)
+            sim = make(text, stop)
+            result = sim.transient(stop, nsamp=2)
+            out[route, be] = [result.value(p, "end") for p in probes]
     return out
 
 
@@ -144,7 +135,7 @@ def test_mosfet_coss_card():
     beyond): the channel (ron 10 mOhm) opens at 1 us with v(d) = 100 ron / (100 + ron), then 100 V charges C_oss
     through 100 Ohm; segment k is crossed in R C_k ln((V - v_a) / (V - v_b)), on the last one v = V - 50 e^(-(t -
     t1 - t2) / (R C3)): 30 ns after the opening.  The ChargeCurve given as coss_curve (Python) stamps the same
-    elements (same samples on both backends); coss with the points, unpaired points and a curve without (0, 0) are
+    elements (same samples); coss with the points, unpaired points and a curve without (0, 0) are
     refused."""
     from pwlx.devices import ChargeCurve
     from pwlsim import InputError
@@ -161,7 +152,7 @@ def test_mosfet_coss_card():
             c.V("V1", "in", "0", 100.)
             c.R("R1", "in", "d", 100.)
             add_device(c, "mosfet", "M", "d", "0", "g", ron=.01, **params)
-            r = P.Simulator(c, 2e-6, {"g": ((0., 1e-6),)}, backend=be).transient(1.03e-6, nsamp=64)
+            r = P.Simulator(c, 2e-6, {"g": ((0., 1e-6),)}).transient(1.03e-6, nsamp=64)
             samples.append(r.samples("v(d)")[1])
         dev = finite_max(dev, float(np.max(np.abs(samples[0] - samples[1]))) / V)
     for bad, word in ((dict(coss=1e-9, coss_v1=0., coss_q1=0., coss_v2=1., coss_q2=1e-9), "one of"),

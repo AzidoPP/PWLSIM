@@ -1,16 +1,15 @@
-"""The matrices of one configuration, the two backends against each other: the augmented dynamics, outputs and guard
-rows, the constraint projector, the base step and its level tables, a singular configuration with the reduction off,
-and the factorizations an engine keeps when only storage values change.
-
-Two computations: bars.TOOL_RESOLUTION of each matrix's scale (tests/support/bars.py).
+"""The matrices of one configuration: the augmented dynamics and the outputs against the network equations G w = Sx x + Su u,
+x' = Dsel w + Ddir z solved in 40 digits, a loop and a cut-set against their closed form, the first level table against the
+matrix exponential, a singular configuration with the reduction off, and the factorizations an engine keeps when only storage
+values change.
 
     python -B -m tests.core.test_configuration_matrices"""
+import mpmath as mp
 import numpy as np
 import scipy.linalg as la
 
 import pwlsim as P
-from pwlsim.errors import SingularConfigError
-from pwlsim.kernels import project_propagator
+from pwlsim import mna
 from tests.support import bars, core_kernels, internals
 from tests.support.circuits import coupled_charge, greinacher, lcc_fb
 
@@ -20,45 +19,40 @@ def near(a, b, bar, what):
     assert rel < bar, (what, rel, bar)
 
 
+def exact_dynamics(net, key):
+    """state rows of M of a regular configuration"""
+    G, Sx, Su = mna.configuration_matrices(net, key)
+    Dsel, Ddir = mna.configuration_flow(net, key)
+    with mp.workdps(40):
+        w = mp.matrix(G.tolist()) ** -1 * mp.matrix(np.hstack((Sx, Su)).tolist())
+        M = mp.matrix(Dsel.tolist()) * w + mp.matrix(Ddir.tolist())
+        return np.array(M.tolist(), dtype=float)
+
+
 def check(name, sim, key):
-    """configuration `key` of `sim` on both backends, its exponentials also against scipy"""
-    n, N = sim.net.n, sim.net.N
-    try:
-        view = sim.configuration(key)
-        d = internals.dynamics(sim, key)
-    except SingularConfigError:
-        view = None
-    status, message, cpp = core_kernels.lookup_configuration(core_kernels.engine_handle(sim), key, sim.net)
-    if view is None:
-        assert status == 2, '%s %s: expected a singular configuration, status %d %s' % (name, key, status, message)
-        return
-    assert status == 0, '%s %s: status %d %s' % (name, key, status, message)
+    """configuration `key` of `sim`"""
+    net = sim.net
+    n, N = net.n, net.N
+    view, d = sim.configuration(key), internals.dynamics(sim, key)
     at = lambda what: '%s %s %s' % (name, key, what)  # noqa: E731
-    near(cpp['M'], view.M[:n], bars.TOOL_RESOLUTION, at('M'))
-    near(cpp['Y'], view.Y, bars.TOOL_RESOLUTION, at('Y'))
-    near(cpp['Cev'], view.Cev, bars.TOOL_RESOLUTION, at('Cev'))
+    near(d['M'], view.M[:n], 1e-15, at('M of the view'))
+    assert not np.any(view.M[n:]), at('inputs')
     if view.cons_x is None:
-        assert cpp['n_cons'] == 0, at('constraints')
+        near(view.M[:n], exact_dynamics(net, key), bars.TOOL_RESOLUTION, at('M'))
     else:
-        # the constraint rows are a basis: compare their projector, and each backend's rows with its own
-        assert cpp['n_cons'] == view.cons_x.shape[0], at('constraints')
-        near(cpp['cons_P'] @ cpp['cons_x'], view.cons_P @ view.cons_x, bars.TOOL_RESOLUTION, at('projector'))
-        assert la.norm(cpp['cons_x'] @ cpp['cons_P'] - np.eye(cpp['n_cons'])) < 1e-12, at('cons_x cons_P')
-    rel_h = abs(cpp['h'] - d.h) / max(1e-30, d.h)
-    assert rel_h < bars.TOOL_RESOLUTION, at('h %r against %r' % (cpp['h'], d.h))
-    assert abs(cpp['L'] - d.L) <= 1, at('L %d against %d' % (cpp['L'], d.L))
-    exact = max(1e-12, 1e-15 * float(np.linalg.norm(view.M * cpp['h'], 1)))
-    # the level tables are those of the configuration's minimal coordinates: G - I with G = Pi Phi Pi (Pi the
-    # W-orthogonal map onto its constraints; Phi itself without constraints)
-    manifold = internals.manifold(sim, key)
-    near(cpp['E0'], project_propagator(la.expm(view.M * cpp['h']) - np.eye(N), manifold)[:n], exact,
-         at('E0 against scipy'))
-    near(cpp['E0'], d.E[0, :n], max(bars.TOOL_RESOLUTION, 10.0 * rel_h), at('E0'))
+        assert la.norm(view.cons_x @ view.cons_P - np.eye(len(view.cons_x))) < 1e-12, at('cons_x cons_P')
+    # the first level table is the propagator of a base step, on states that satisfy the constraints
+    states = np.eye(N)
+    px, pu = view.state_projection()
+    states[:n] = np.hstack((px, pu))
+    step = la.expm(view.M * d['h']) @ states - states
+    near(d['E0'] @ states, step[:n], max(1e-12, 1e-15 * float(np.linalg.norm(view.M * d['h'], 1))), at('E0 against scipy'))
+    return view
 
 
-def ladder(backend='python'):
+def ladder():
     ckt, gates, T, _ = lcc_fb()
-    sim = P.Simulator(ckt, T, gates, steps=80, backend=backend)
+    sim = P.Simulator(ckt, T, gates, steps=80)
     net = sim.net
     on = (1, 0, 0, 1)
     keys = [(0,) * (net.nsw + net.nd + net.ncq), on + (0,) * (net.nd + net.ncq),
@@ -68,7 +62,7 @@ def ladder(backend='python'):
 
 def test_greinacher():
     ckt, gates, T, _ = greinacher(stages=2)
-    sim = P.Simulator(ckt, T, gates, steps=64, backend='python')
+    sim = P.Simulator(ckt, T, gates, steps=64)
     net = sim.net
     off = (0,) * (net.nsw + net.nd + net.ncq)
     alternating = tuple(int(i % 2 == 0) for i in range(net.nsw + net.nd)) + (0,) * net.ncq
@@ -85,31 +79,47 @@ def test_full_bridge():
 
 
 def test_coupled_charge():
-    sim = P.Simulator(coupled_charge(), 1e-5, {}, steps=50, backend='python')
+    sim = P.Simulator(coupled_charge(), 1e-5, {}, steps=50)
     for key in ((0, 0), (1, 0), (0, 2), (1, 2)):
         check('coupled charge', sim, key)
     print('[PASS] coupled inductors, stored charge, PWL capacitor and transformer')
 
 
 def test_ideal_loop_and_cut():
-    """a capacitor loop with the source and an inductor cut-set: reduced, or refused by both with the reduction off"""
+    """a capacitor loop with the source and an inductor cut-set: v1 = 10 V, one current i through L1 and L2,
+    C2 v2' = (v1 - v2) / R1 - i, (L1 + L2) i' = v2; refused with the reduction off"""
+    R1, C2, L1, L2 = 2.0, 2e-6, 1e-4, 2e-4
     ckt = P.Circuit('loop and cut')
     ckt.V('V1', 'n1', '0', 10.0)
     ckt.C('C1', 'n1', '0', 1e-6, v0=10.0)
-    ckt.R('R1', 'n1', 'n2', 2.0)
-    ckt.C('C2', 'n2', '0', 2e-6)
-    ckt.L('L1', 'n2', 'n3', 1e-4)
-    ckt.L('L2', 'n3', '0', 2e-4)
-    for reduce in (True, False):
-        check('loop and cut, reduce=%s' % reduce, P.Simulator(ckt, 1e-5, {}, steps=32, backend='python', reduce=reduce),
-              ())
+    ckt.R('R1', 'n1', 'n2', R1)
+    ckt.C('C2', 'n2', '0', C2)
+    ckt.L('L1', 'n2', 'n3', L1)
+    ckt.L('L2', 'n3', '0', L2)
+    sim = P.Simulator(ckt, 1e-5, {}, steps=32)
+    view = check('loop and cut', sim, ())
+    assert sorted(view.constraint_kinds) == ['cut', 'loop'], view.constraint_kinds
+    for v2, i in ((3.0, 0.0), (0.0, 0.5)):
+        x = {'C1.v': 10.0, 'C2.v': v2, 'L1.i': i, 'L2.i': i}
+        z = np.array([x[name] for name in sim.state_names] + [10.0, 1.0])
+        assert np.max(np.abs(view.constraint_residual(z[:4], z[4:]))) < 1e-12
+        rate = dict(zip(sim.state_names, view.M[:4] @ z))
+        want = {'C1.v': 0.0, 'C2.v': ((10.0 - v2) / R1 - i) / C2, 'L1.i': v2 / (L1 + L2), 'L2.i': v2 / (L1 + L2)}
+        for name, value in want.items():
+            bars.assert_agree(rate[name], value, name, scale=max(abs(value), 1.0))
+    try:
+        P.Simulator(ckt, 1e-5, {}, steps=32, reduce=False).configuration(())
+    except P.SingularConfigError:
+        pass
+    else:
+        raise AssertionError('not refused without reduction')
     print('[PASS] ideal loop and cut-set: the reduced matrices, the refusal without reduction')
 
 
 def test_factors_kept():
     """a change of C and L leaves the resistive matrix: the engine rebuilt for it keeps the three factorizations and
     builds no configuration ahead"""
-    sim, keys = ladder('cpp')
+    sim, keys = ladder()
     for key in keys:
         status, message, _ = core_kernels.lookup_configuration(core_kernels.engine_handle(sim), key, sim.net)
         assert status == 0, message
@@ -119,9 +129,11 @@ def test_factors_kept():
     handle = core_kernels.engine_handle(sim)
     stats = sim.cache_stats()
     assert stats['lu'] == 3 and stats['configs'] == 0, stats
-    status, message, cpp = core_kernels.lookup_configuration(handle, keys[1], sim.net)
-    assert status == 0, message
-    near(cpp['M'], sim.configuration(keys[1]).M[:sim.net.n], bars.TOOL_RESOLUTION, 'M after the change')
+    for key in keys:
+        status, message, cpp = core_kernels.lookup_configuration(handle, key, sim.net)
+        assert status == 0, message
+        fresh = P.Simulator(sim.ckt, sim.T, sim.gates, steps=80).configuration(key)
+        near(cpp['M'], fresh.M[:sim.net.n], bars.TOOL_RESOLUTION, 'M after the change')
     print('[PASS] factorizations kept across a change of C and L')
 
 

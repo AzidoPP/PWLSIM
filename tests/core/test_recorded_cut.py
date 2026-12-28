@@ -10,10 +10,9 @@ usage: python -B -m tests.core.test_recorded_cut"""
 import math
 
 import pwlsim as P
-from pwlsim.constants import EVENT_RELATIVE_TOLERANCE
 
 R, C = 1e3, 1e-9
-EXCESS = 4 * 2 * EVENT_RELATIVE_TOLERANCE         # of the charge at the breakpoint; the guard's terms are twice that charge
+EXCESS = 4 * 2 * P._RTOL_G         # of the charge at the breakpoint; the guard's terms are twice that charge
 
 
 def run(backend, steps_max, record):
@@ -21,14 +20,14 @@ def run(backend, steps_max, record):
     c.V('V', 'p', 0, 1.0 + EXCESS)
     c.R('R', 'p', 'a', R)
     c.CQ('X', 'a', 0, [(0.0, 0.0), (1.0, C), (2.0, 1.5 * C)], v0=0.0)
-    sim = P.Simulator(c, 40 * R * C, steps=400, backend=backend)
+    sim = P.Simulator(c, 40 * R * C, steps=400)
     if steps_max:
         sim.rec_steps_max = steps_max
     return sim.transient(40 * R * C, nsamp=8, record=record)
 
 
 def test_arming_over_a_cut():
-    for backend in ('python', 'cpp') if P.cpp_available() else ('python',):
+    for backend in ('cpp',):
         assert run(backend, None, False)['n_ev'] == 1, backend + ': the unrecorded run'
         whole, cut = run(backend, None, True), run(backend, 1, True)
         for r in (whole, cut):

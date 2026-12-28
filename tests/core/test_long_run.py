@@ -18,7 +18,7 @@ def tank(period, **settings):
     ckt = P.Circuit('LC')
     ckt.C('C1', 'n1', '0', C, v0=1.0)
     ckt.L('L1', 'n1', '0', L, i0=0.0)
-    return P.Simulator(ckt, period, {}, backend='cpp', **settings)
+    return P.Simulator(ckt, period, {}, **settings)
 
 
 def test_end_state():
@@ -26,7 +26,7 @@ def test_end_state():
     t_end = PERIODS * PERIOD
     out = sim.transient(t_end, record=False)
     error = abs(out['x'][sim.state_names.index('C1.v')] - math.cos(OMEGA * t_end))
-    assert sim.backend_stats()['python'] == 0 and error < 1e-6, error
+    assert error < 1e-6, error
     print('[PASS] %d periods, unrecorded: end voltage within %.1e of cos(w t)' % (PERIODS, error))
 
 
@@ -38,7 +38,7 @@ def test_sparse_record():
     t, v = result.samples('C1.v')
     error = float(np.max(np.abs(v - np.cos(OMEGA * t))))
     rms = abs(result.rms('C1.v') - 1.0 / math.sqrt(2.0))
-    assert sim.backend_stats()['python'] == 0 and len(t) >= 100 and error < 1e-6 and rms < 1e-8, (len(t), error, rms)
+    assert len(t) >= 100 and error < 1e-6 and rms < 1e-8, (len(t), error, rms)
     print('[PASS] %d periods, recorded on %d samples: voltage within %.1e, rms within %.1e'
           % (PERIODS, len(t), error, rms))
 

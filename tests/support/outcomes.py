@@ -1,6 +1,6 @@
 """The discrete outcome of a run or of a periodic solve, and its comparison.
 
-Two computations of one problem (two backends, two code paths, a run and its replay, two builds) must give the same
+Two computations of one problem (two code paths, a run and its replay, two builds) must give the same
 discrete outcome exactly:
 
 - a run: the events in order, each as its kind, what changed and what triggered it; the configuration of every recorded
@@ -18,7 +18,6 @@ import re
 import numpy as np
 
 from .bars import TOOL_RESOLUTION
-from .numeric import finite_max
 
 
 def _pairs(items):
@@ -42,8 +41,7 @@ def events_signature(result):
 def piece_keys(result):
     """the configuration key of every recorded piece that lasts, of a sliding segment its surfaces"""
     surfaces = {e['piece']: _pairs(e['surfaces']) for e in result.events if e['kind'] == 'sliding'}
-    return tuple(surfaces[k] if getattr(p, 'sliding', False) else _bits(result.piece_configuration(p).key)
-                 for k, p in enumerate(result.pieces) if p.tb > p.ta)
+    return tuple(surfaces[p.index] if p.sliding else p.key for p in result.pieces if p.tb > p.ta)
 
 
 def end_signature(result):
@@ -128,54 +126,6 @@ def assert_same_outcome(a, b, what='', rel=TOOL_RESOLUTION):
     if not worst <= rel:
         raise AssertionError('%s: event times differ by %.3g of the span > %.3g' % (what, worst, rel))
     return worst
-
-
-def compare_backends(run, what='', rel=TOOL_RESOLUTION):
-    """run(backend) -> result, or an error of the engine, on both backends: the same outcome or the same refusal.
-    Returns {backend: result or error}."""
-    import pwlsim
-    got = {}
-    for backend in ('python', 'cpp'):
-        try:
-            got[backend] = run(backend)
-        except pwlsim.PWLError as error:
-            got[backend] = error
-    a, b = got['python'], got['cpp']
-    if isinstance(a, Exception) or isinstance(b, Exception):
-        if type(a) is not type(b):
-            raise AssertionError('%s: python %s, cpp %s' % (what, _short(a), _short(b)))
-        return got
-    for backend, result in got.items():
-        used = result.sim.backend_stats() if getattr(result, 'sim', None) is not None else None
-        if used is not None and used.get('fallback'):
-            raise AssertionError('%s: the %s run fell back: %r' % (what, backend, used['fallback']))
-    assert_same_outcome(a, b, what, rel)
-    return got
-
-
-def assert_backends_kept(values, runs, rel):
-    """For a suite that runs every case on one backend after the other: values {name: {backend: array}} agree within
-    rel of the largest python magnitude, and runs {backend: [result, ...]}, both listed in one order, have the same
-    outcome pair by pair with event times within rel of the span.  Returns (quantities compared, their largest
-    relative difference)."""
-    worst, count = 0.0, 0
-    for name, by_backend in values.items():
-        if len(by_backend) < 2:
-            continue
-        a, b = by_backend['python'], by_backend['cpp']
-        difference = float(np.max(np.abs(a - b))) / max(float(np.max(np.abs(a))), 1e-300)
-        assert difference <= rel, (name, difference, a, b)
-        worst, count = finite_max(worst, difference), count + 1
-    python, cpp = runs.get('python', []), runs.get('cpp', [])
-    if python and cpp:
-        assert len(python) == len(cpp), ('runs', len(python), len(cpp))
-        for k, (a, b) in enumerate(zip(python, cpp)):
-            assert_same_outcome(a, b, 'run %d' % k, rel)
-    return count, worst
-
-
-def _short(value):
-    return '%s: %s' % (type(value).__name__, str(value)[:200]) if isinstance(value, Exception) else 'a result'
 
 
 def work_of_orbit(info):

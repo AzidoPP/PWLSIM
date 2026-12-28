@@ -18,7 +18,7 @@ import pwlsim as P
 from pwlx.smallsignal import Injection, Register, Source, floquet, linearize
 
 T, TAU, KP, KI = 1e-4, 3e-4, 0.4, 2000.0
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 
 
 def circuit(delay, ratio=1.0, fraction=0.0):
@@ -63,7 +63,7 @@ def characteristic_roots(delay, period=T):
 
 
 def _orbit(be, delay, ratio=1.0):
-    sim = P.Simulator(circuit(delay, ratio), T, {}, backend=be)
+    sim = P.Simulator(circuit(delay, ratio), T, {})
     return sim.steady_state(tol=1e-12)
 
 
@@ -160,7 +160,7 @@ def test_fractional_delay():
                                 np.polymul([1 - cc, cc - a], [KP + KI*T, -KP])))
     worst = 0.
     for be in BACKENDS:
-        sim = P.Simulator(circuit(0, fraction=delta), T, {}, backend=be)
+        sim = P.Simulator(circuit(0, fraction=delta), T, {})
         orbit = sim.steady_state(tol=1e-12)
         worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), np.sort_complex(roots)))
         model = linearize(orbit, {"digital": Register("pi.y0"), "analog": Source("Vi")},
@@ -205,7 +205,7 @@ def test_saturated_and_quantized():
         c.E("Eu", "u", "0", "pi.y0")
         c.R("R", "u", "out", 1.0)
         c.C("C", "out", "0", TAU)
-        orbit = P.Simulator(c, T, {}, backend=be).steady_state(tol=1e-12)
+        orbit = P.Simulator(c, T, {}).steady_state(tol=1e-12)
         model = linearize(orbit, {"digital": Register("pi.y0")}, {"out": "v(out)"})
         worst = finite_max(worst, float(np.max(abs(model.digital_loop_gain("digital", f)))))
         worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), [a]))
@@ -217,11 +217,11 @@ def test_saturated_and_quantized():
         q.E("Eu", "u", "0", "adc.y0")
         q.R("R", "u", "out", 1.0)
         q.C("C", "out", "0", TAU)
-        orbit = P.Simulator(q, T, {}, backend=be).steady_state(tol=1e-12)
+        orbit = P.Simulator(q, T, {}).steady_state(tol=1e-12)
         model = linearize(orbit, {"digital": Register("adc.y0"), "ref": Source("Vr")}, {"out": "v(out)"})
         worst = finite_max(worst, float(np.max(abs(model.transfer("ref", "out", f)))))
         q.set("Vr", 0.5 - 0.03 + 0.125)            # the sampled input on the decision level between 0.5 and 0.75
-        orbit = P.Simulator(q, T, {}, backend=be).steady_state(tol=1e-12)
+        orbit = P.Simulator(q, T, {}).steady_state(tol=1e-12)
         try:
             linearize(orbit, {"ref": Source("Vr")}, {"out": "v(out)"})
             raise AssertionError("a quantizer input on a decision level must be refused")
@@ -275,7 +275,7 @@ def test_register_write_and_mode_action():
         c.E("Eu", "u", "0", "ig.y0")
         c.R("R", "u", "out", 1.0)
         c.C("C", "out", "0", TAU)
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         sim.bisect_rtol = 1e-14
         orbit = sim.steady_state(tol=1e-12)
         held = [p.ta for p in orbit.pieces if relation(sim, orbit.piece_configuration(p)).held]
@@ -305,7 +305,7 @@ def test_quantizer_in_loop():
         c.E("Eu", "u", "0", "pi.y0")
         c.R("R", "u", "out", 1.0)
         c.C("C", "out", "0", TAU)
-        orbit = P.Simulator(c, T, {}, backend=be).steady_state(tol=1e-12)
+        orbit = P.Simulator(c, T, {}).steady_state(tol=1e-12)
         model = linearize(orbit, {"digital": Register("pi.y0")}, {"out": "v(out)"})
         worst = finite_max(worst, float(np.max(abs(model.digital_loop_gain("digital", f)))))
         worst = finite_max(worst, relative(_nonzero(floquet(orbit).multipliers), np.sort_complex([a, 1.])))
@@ -329,7 +329,7 @@ def test_comparator_clocked_write():
             c.E("Eu", "u", "0", "h.y0")
             c.R("R", "u", "out", 1.0)
             c.C("C", "out", "0", TAU)
-            sim = P.Simulator(c, T, {}, backend=be)
+            sim = P.Simulator(c, T, {})
             sim.bisect_rtol = 1e-14
             orbit = sim.steady_state(tol=1e-12)
             model = linearize(orbit, {"digital": Register("h.y0")}, {"out": "v(out)"})
@@ -355,7 +355,7 @@ def test_writes_through_an_inverter():
         c.E("Eu", "u", "0", "b.y0")
         c.R("R", "u", "out", 1.0)
         c.C("C", "out", "0", TAU)
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         orbit = sim.steady_state(tol=1e-12)
         model = linearize(orbit, {"digital": Register("b.y0")}, {"out": "v(out)"})
         errors = _period_map_check(sim, orbit, model)

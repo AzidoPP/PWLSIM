@@ -1,4 +1,4 @@
-"""Single decisions of the instantaneous solver (pwlsim.lcp), each on a small circuit that shows it, both backends.
+"""Single decisions of the instantaneous solver (cpp/src/lcp.cpp), each on a small circuit that shows it.
 
 - A nonlinear capacitor that starts on a breakpoint of its charge curve and is discharged leaves into the lower segment
   at the start itself: no segment event follows, and the charge is the closed form of an RC network.
@@ -12,7 +12,7 @@ import pwlsim as P
 from tests.support import bars
 
 T = 1e-3
-BACKENDS = ('python', 'cpp') if P.cpp_available() else ('python',)
+BACKENDS = ('cpp',)
 
 
 def test_charge_segment_left_at_the_start():
@@ -23,7 +23,7 @@ def test_charge_segment_left_at_the_start():
     c.R('R', 'a', 0, resistance)
     expected = capacitance * current * resistance * math.expm1(-T / (resistance * capacitance))
     for backend in BACKENDS:
-        r = P.Simulator(c, T, {}, backend=backend).transient(T, nsamp=8)
+        r = P.Simulator(c, T, {}).transient(T, nsamp=8)
         assert len(r.events) == 0, (backend, r.events)
         bars.assert_agree(r.x1[0], expected, backend + ' charge', scale=abs(expected))
     print('[PASS] a charge breakpoint is left at the start without an event')
@@ -40,7 +40,7 @@ def test_required_jump_is_named_beside_parallel_diodes():
     c.SW('S', 'c', 0, 0.0, P.INF, 'g')
     for backend in BACKENDS:
         try:
-            P.Simulator(c, T, {'g': [(.3 * T, .6 * T)]}, backend=backend).transient(T, nsamp=8)
+            P.Simulator(c, T, {'g': [(.3 * T, .6 * T)]}).transient(T, nsamp=8)
         except P.SingularConfigError as err:
             assert 'requires a state jump' in str(err), (backend, str(err))
         else:

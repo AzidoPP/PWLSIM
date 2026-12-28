@@ -1,6 +1,6 @@
 """Run the engine suites serially and print one machine-readable check row per suite.
 
-usage: python -B -m tests.integration.run_all [--engine <source tree>] [--suite NAME] [--native]"""
+usage: python -B -m tests.integration.run_all [--engine <source tree>] [--suite NAME]"""
 import os as _os
 # precision profile of this suite (pwlsim.options): 'full', whatever the caller's environment
 _os.environ["PWLSIM_EXTRAS"] = "full"
@@ -32,13 +32,11 @@ SUITES = (
     ("sweep", ("-m", "tests.sweep.run_all")),
     ("analysis", ("-m", "tests.analysis.run_all")),
     ("elements", ("-m", "tests.elements.run_elements")),
-    # backend selection, fallback reporting and missing-library behaviour of the compiled path (the C++ core)
-    ("native", ("-m", "tests.integration.test_backend_selection")),
-    # the post-allocation stamp hook of the Python backend
+    ("missing_core", ("-m", "tests.integration.test_missing_core")),
+    # the post-allocation stamp hook
     ("stamp_hook", ("-m", "tests.integration.test_stamp_hook")),
     ("views", ("-m", "tests.integration.test_views")),
     ("replay_views", ("-m", "tests.integration.test_replay_views")),
-    ("canonical_peaks", ("-m", "tests.integration.test_canonical_peaks")),
     ("analysis_rc", ("-m", "pwlx.analysis.examples.rc_generic")),
     # the reference examples of examples/, run as scripts of the installed package
     ("examples", ("-m", "tests.integration.test_examples")),
@@ -57,7 +55,6 @@ def _counts(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, help="source tree of the engine (default: the importable pwlsim)")
-    parser.add_argument("--native", action="store_true", help="PWLX_NATIVE=1: alias of the C++ backend")
     parser.add_argument("--suite", action="append", choices=[name for name, _ in SUITES])
     args = parser.parse_args()
     selected = set(args.suite or [name for name, _ in SUITES])
@@ -65,11 +62,8 @@ def main():
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         environment[name] = "1"
     environment["PYTHONIOENCODING"] = "utf-8"      # matches the decoding below
-    if args.native:
-        environment["PWLX_NATIVE"] = "1"
     rows = []
-    print("# profile %s (pwlsim.options, set by every suite), backend %s" % (
-        environment.get("PWLSIM_EXTRAS"), environment.get("PWLSIM_BACKEND") or ("cpp" if args.native else "auto")))
+    print("# profile %s (pwlsim.options, set by every suite)" % environment.get("PWLSIM_EXTRAS"))
     print("suite | exit | pass | fail | skip | seconds")
     print("---|---:|---:|---:|---:|---:")
     for name, spec in SUITES:

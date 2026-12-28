@@ -15,18 +15,19 @@ def refused(name, call):
 
 
 def test_arguments():
-    for be in ("python", "cpp"):
+    for be in ("cpp",):
         c = P.Circuit()
         c.V("V", "in", 0, 5.)
         c.R("R", "in", "x", 1000.)
         c.C("C", "x", 0, 1e-6)
-        sim = P.Simulator(c, .002, backend=be)
+        sim = P.Simulator(c, .002)
         result = sim.transient(sim.T)
         piece = result.pieces[0]
-        span = piece.tb - piece.ta
+        span = piece.duration
         for t in (0., span):
             np.testing.assert_allclose(result.state_at(piece, t)[0], -5.*math.expm1(-t/.001), rtol=1e-12)
-        for t in (math.nextafter(0., -1.), math.nextafter(span, math.inf), np.nan, [0.]):
+        np.testing.assert_allclose(result.state_at(piece, [0., span])[:, 0], [0., result.x1[0]], rtol=1e-12)
+        for t in (math.nextafter(0., -1.), math.nextafter(span, math.inf), np.nan, [0., -span], [[0.]], "0"):
             refused("tau", lambda: result.state_at(piece, t))
         for k in (-1, 2.5, np.nan):
             refused("nmax", lambda: result.fourier("v(x)", k))

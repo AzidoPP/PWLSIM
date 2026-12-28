@@ -230,36 +230,26 @@ def check_labels_and_keys(sim, orbit):
     return checks + 1
 
 
-def check_blocks(sim, key, kinds):
-    """blocks of the configuration's matrix G: left null vectors and free directions that span its null spaces"""
+def check_constraints(sim, key, kinds):
+    """a singular configuration: its constraints by kind, and free directions that span the null space of its matrix G"""
     net = sim.net
-    # as the small-signal adapter builds G for a key (switch / diode rows from the templates)
+    view = sim.configuration(key)
+    assert tuple(sorted(view.constraint_kinds)) == kinds, (view.constraint_kinds, kinds)
+    # G of the key (switch / diode rows from the templates)
     switching = tuple(key[:net.nsw + net.nd])
     g = net.G0.copy()
     if switching:
         g[net.sw_rows] = net.sw_tpl[np.arange(len(switching)), np.asarray(switching)]
-    blocks = P.reduction_blocks(net, g, key)
-    assert tuple(sorted(b[0] for b in blocks)) == kinds, (blocks, kinds)
     # rows and columns scaled to unit maximum, so that the rank does not depend on the units
     largest = np.abs(g).max(axis=1, keepdims=True)
     scaled = g / np.where(largest > 0., largest, 1.)
     largest = np.abs(scaled).max(axis=0, keepdims=True)
     scaled = scaled / np.where(largest > 0., largest, 1.)
-    assert sum(b[3].shape[1] for b in blocks) == len(g) - np.linalg.matrix_rank(scaled)
-    checks = 2
-    for _, rows, basis, full, free, dropped, _ in blocks:
-        count = full.shape[1]
-        assert np.all(np.abs(full.T @ g) <= 1e-12 * (np.abs(full).T @ np.abs(g)))
-        assert np.all(np.abs(g @ free) <= 1e-12 * (np.abs(g) @ np.abs(free)))
-        assert np.linalg.matrix_rank(full) == count and np.linalg.matrix_rank(free) == count
-        outside = np.delete(full, rows, axis=0)
-        assert np.array_equal(full[rows], basis) and not outside.any()
-        assert np.allclose(basis[dropped], np.eye(count), rtol=0., atol=1e-15)
-        checks += 5
-    kept = len(blocks)
-    blocks.append(None)
-    assert len(P.reduction_blocks(net, g, key)) == kept
-    return checks + 1
+    free = view.free_directions
+    assert free.shape == (len(g), len(g) - np.linalg.matrix_rank(scaled)) and free.shape[1] == len(kinds)
+    assert np.linalg.matrix_rank(free) == free.shape[1]
+    assert np.all(np.abs(g @ free) <= 1e-12 * (np.abs(g) @ np.abs(free)))
+    return 4
 
 
 def main():
@@ -269,7 +259,7 @@ def main():
     checks += check_labels_and_keys(osc, orbit)
     for circuit, kinds in ((capacitor_loop, ('loop',)), (inductor_cut, ('cut',)), (loop_and_cut, ('cut', 'loop'))):
         sim = circuit()
-        checks += check_blocks(sim, sim.transient(sim.T, nsamp=4).final_key, kinds)
+        checks += check_constraints(sim, sim.transient(sim.T, nsamp=4).final_key, kinds)
     print(f'PASS public replay views: {checks} checks')
     return 0
 

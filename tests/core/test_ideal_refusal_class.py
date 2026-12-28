@@ -29,7 +29,7 @@ def test_refusal_class():
     for seed in SEEDS:
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
-            outcome = soak.ideal_case(seed)          # asserts the same class on both backends
+            outcome = soak.ideal_case(seed)          # asserts the same class for the relabelled circuit
         assert outcome == 'SingularConfigError (jump)', (seed, outcome)
         out.append('%d: %s' % (seed, outcome))
     print('[PASS] refusal class of ideal instants equal on both backends: ' + '; '.join(out))

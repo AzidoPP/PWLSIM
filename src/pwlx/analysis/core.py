@@ -11,6 +11,7 @@ import math
 
 import numpy as np
 import pwlsim as P
+from pwlsim.netlist import _compile_gates
 
 from ._common import (ACResult, AnalysisResult, DCResult, DCSweepResult,
                       as_simulator, measure_result, named_measures, restored, switch_gates, switch_states)
@@ -50,7 +51,7 @@ def _measure_values(result, measures):
 def _static_gates(gates, period):
     """Reduce constant gate schedules to their bit assignments."""
     names = list(gates or {})
-    levels, edges = P._compile_gates(gates, period, names)
+    levels, edges = _compile_gates(gates, period, names)
     if edges:
         name = names[edges[0][1]]
         raise ValueError(f"DC requires a fixed switch state for {name!r}, got {gates[name]!r}")

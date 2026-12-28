@@ -5,7 +5,7 @@
 The hook must give the network rows of the same edits on the unedited network (exact) and the results of the circuit
 whose controlled source is an element (Circuit.E, Circuit.G; within bars.TOOL_RESOLUTION of the signal's scale,
 tests/support/bars.py) over two compilation generations (a structural edit between two runs), run exactly once per
-compilation, see a fresh cache generation, and leave a simulator without a hook unchanged (no instance attribute, same
+compilation, see the network the simulator is bound to, and leave a simulator without a hook unchanged (no instance attribute, same
 results as a no-op hook).
 """
 import os
@@ -17,7 +17,6 @@ for key in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
     os.environ[key] = '1'
 
 import numpy as np  # noqa: E402
-os.environ['PWLSIM_BACKEND'] = 'python'   # the checks read the Python backend's stamp-hook path
 import pwlsim as P  # noqa: E402
 from tests.support import bars  # noqa: E402
 from tests.support.circuits import greinacher  # noqa: E402
@@ -95,17 +94,16 @@ def run_two_generations(sim, c):
     return prints
 
 
-def test_native_hook():
+def test_stamped_rows_in_a_run():
     # A voltage stamp steps the capacitor through an RC with tau = 100 us.
     # A current stamp sinks 1 mA from 1 uF through 100 ohms for 100 us.
-    for be in ("python", "cpp"):
+    for be in ("cpp",):
         for stamp_kind, expected in (("e", (2., 2., 2.*(1.-np.exp(-1.)))),
                                      ("g", (-.1, -.2, -.1))):
             gain = 2. if stamp_kind == "e" else 1e-3
             controls = [("E", stamp_kind, ("a", "0"), None, gain)]
-            sim = P.Simulator(circuit(), 1e-4, {}, stamp_hook=Stamper(controls), backend=be)
+            sim = P.Simulator(circuit(), 1e-4, {}, stamp_hook=Stamper(controls))
             result = sim.transient(sim.T)
-            assert sim.backend_stats()[be] > 0 and not sim.backend_stats()["fallback"]
             np.testing.assert_allclose(
                 [result.value("v(b)"), result.value("v(b)", "end"), result.value("C.v", "end")],
                 expected, rtol=1e-12)
@@ -113,7 +111,7 @@ def test_native_hook():
 
 
 def main():
-    test_native_hook()
+    test_stamped_rows_in_a_run()
     checks = 0
     # 1. hook against the element, two compilation generations, also for a current-defined row (f / g)
     for controls, element in ((CONTROLS, lambda c: c.E('E', 'b', 0, '2*v(a)')),
@@ -131,30 +129,29 @@ def main():
         assert len(hook.calls) == 2 and hook.calls[0][0] != hook.calls[1][0], hook.calls
         assert new.net.version == c_new.version == hook.calls[1][0], hook.calls    # the hook saw the live network
         checks += 2
-    if True:
-        # 2. a source-only edit keeps the network: no new compilation, no hook call
-        c = circuit()
-        hook = Stamper(CONTROLS)
-        sim = P.Simulator(c, 1.e-4, {}, stamp_hook=hook)
-        sim.transient(sim.T, nsamp=12)
-        c.set('V', 1.5)
-        r = sim.transient(sim.T, nsamp=12)
-        assert len(hook.calls) == 1, hook.calls
-        assert abs(r.avg('v(b)') - 3.) < 1.e-9, r.avg('v(b)')
-        checks += 2
-        # 3. pickling carries the hook; unpickling does not call it again; results agree
-        copy = pickle.loads(pickle.dumps(sim))
-        assert len(copy.stamp_hook.calls) == 1 and len(hook.calls) == 1
-        r1, r2 = sim.transient(sim.T, nsamp=12), copy.transient(copy.T, nsamp=12)
-        assert agree(r1.x1, r2.x1) and agree(r1.wave('v(b)')[1], r2.wave('v(b)')[1])
-        checks += 2
+    # 2. a source-only edit keeps the network: no new compilation, no hook call
+    c = circuit()
+    hook = Stamper(CONTROLS)
+    sim = P.Simulator(c, 1.e-4, {}, stamp_hook=hook)
+    sim.transient(sim.T, nsamp=12)
+    c.set('V', 1.5)
+    r = sim.transient(sim.T, nsamp=12)
+    assert len(hook.calls) == 1, hook.calls
+    assert abs(r.avg('v(b)') - 3.) < 1.e-9, r.avg('v(b)')
+    checks += 2
+    # 3. pickling carries the hook; unpickling does not call it again; results agree
+    copy = pickle.loads(pickle.dumps(sim))
+    assert len(copy.stamp_hook.calls) == 1 and len(hook.calls) == 1
+    r1, r2 = sim.transient(sim.T, nsamp=12), copy.transient(copy.T, nsamp=12)
+    assert agree(r1.x1, r2.x1) and agree(r1.wave('v(b)')[1], r2.wave('v(b)')[1])
+    checks += 2
 
-    # 4. the hook runs after allocation, on the new network, before any configuration of the generation
+    # 4. the hook runs after allocation, on the network the simulator is bound to
     seen = []
 
     def probe(net):
         sim = holder[0] if holder else None
-        seen.append((net.version, net.N, None if sim is None else (sim.net is net, sim.configuration_count())))
+        seen.append((net.version, net.N, None if sim is None else sim.net is net))
     holder = []
     c = circuit()
     sim = P.Simulator(c, 1.e-4, {}, stamp_hook=probe)
@@ -163,7 +160,7 @@ def main():
     assert sim.configuration_count() > 0
     c.R('extra', 'c', 0, 1.e6)
     sim.transient(sim.T, nsamp=12)
-    assert len(seen) == 2 and seen[1][2] == (True, 0), seen       # bound network, empty new generation
+    assert len(seen) == 2 and seen[1][2] is True, seen
     checks += 2
 
     # 5. disabled path: no instance attribute, class default None, the same network rows and results as a no-op hook

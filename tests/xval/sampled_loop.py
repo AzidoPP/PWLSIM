@@ -91,24 +91,18 @@ def frequencies():
     return np.array([m * F0 for m in TONES])
 
 
-def engine(backend="cpp"):
+def engine(precision="required"):
     """{probe: T at the tone frequencies} from the engine's orbit and small-signal model, and the orbit"""
     import pwlx.netlist as N
-    from pwlsim import get_backend, set_backend
     from pwlx.smallsignal import Injection, Source, linearize
-    previous_backend = get_backend()
-    set_backend(backend)
-    try:
-        sim = N.simulator(N.elaborate(N.parse(deck_text())), steps=32)
-        sim.bisect_rtol = 1e-14
-        orbit = sim.steady_state(tol=1e-12)
-        model = linearize(orbit, {"analog": Source("vi"), "digital": Source("ve")},
-                          {"out": "v(out)", "sense": "v(sense)", "dn": "v(dn)", "x": "v(x)"})
-        f = frequencies()
-        return orbit, {"analog": model.loop_gain(Injection("analog", returned="out", driven="sense"), f),
-                       "digital": model.loop_gain(Injection("digital", returned="dn", driven="x"), f)}
-    finally:
-        set_backend(previous_backend)
+    sim = N.simulator(N.elaborate(N.parse(deck_text())), steps=32, precision=precision)
+    sim.bisect_rtol = 1e-14
+    orbit = sim.steady_state(tol=1e-12)
+    model = linearize(orbit, {"analog": Source("vi"), "digital": Source("ve")},
+                      {"out": "v(out)", "sense": "v(sense)", "dn": "v(dn)", "x": "v(x)"})
+    f = frequencies()
+    return orbit, {"analog": model.loop_gain(Injection("analog", returned="out", driven="sense"), f),
+                   "digital": model.loop_gain(Injection("digital", returned="dn", driven="x"), f)}
 
 
 def phasors(t, y, f, ta, tb):
@@ -309,17 +303,15 @@ def main():
     ap.add_argument("--tools", default="simplis,plecs,ngspice,time_fra")
     ap.add_argument("--probe", default="both")
     ap.add_argument("--work", default=None)
-    ap.add_argument("--backends", default="cpp,python", help="engine backend, then its second route")
     ap.add_argument("--amplitude", type=float, default=AMPLITUDE, help="V per tone of the transient injections")
     a = ap.parse_args()
-    backends = a.backends.split(",")
-    orbit, pred = engine(backends[0])
-    _, route = engine(backends[-1])
+    orbit, pred = engine()
+    _, route = engine("full")
     from tests.smallsignal.test_digital_buck import model as closed
     ref = closed(frequencies())
     closed_form = {"analog": ref["measured"], "digital": ref["L"]}
     print("engine against the closed form", {k: float(np.max(abs(pred[k]/closed_form[k] - 1))) for k in pred})
-    print("backends", {k: float(np.max(abs(pred[k] - route[k])/abs(pred[k]))) for k in pred})
+    print("second route", {k: float(np.max(abs(pred[k] - route[k])/abs(pred[k]))) for k in pred})
     work = Path(a.work or tempfile.mkdtemp(prefix="sampled-loop-"))
     handles = {}
     for tool in a.tools.split(","):

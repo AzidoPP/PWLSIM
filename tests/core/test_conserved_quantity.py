@@ -49,21 +49,18 @@ def parallel_inductors():
 
 
 def _solve(ckt, gates, be, x0, start=None, route=None):
-    sim = P.Simulator(ckt, T, gates, backend=be)
+    sim = P.Simulator(ckt, T, gates)
     if start is not None:
         sim.steady_start = start          # 'settled' / 'direct'
     r = sim.steady_state(tol=1e-9, x0=x0, route=route)
     if start is not None:
         assert r.info.get('start') == start, r.info.get('start')
-    other = 'cpp' if be == 'python' else 'python'
-    assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % be
     return sim, r
 
 
 def _check(name, ckt, gates, x0, weights, expect_label):
     """both backends: the same orbit, the quantity sum w_i x_i kept at its initial value and reported"""
-    xs = {}
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         sim, r = _solve(ckt, gates, be, x0)
         x = np.asarray(r.x0, float)
         idx = [sim.state_names.index(k) for k in weights]
@@ -75,11 +72,11 @@ def _check(name, ckt, gates, x0, weights, expect_label):
         held = r.info.get('conserved')
         assert held and held[0][0] == expect_label and abs(held[0][1] - q0) <= 1e-15 * scale, \
             '%s %s: info conserved %r' % (name, be, held)
-        xs[be] = x
-    sc = np.maximum(np.abs(xs['python']), 1e-3 * np.max(np.abs(xs['python'])))
-    d = float(np.max(np.abs(xs['cpp'] - xs['python']) / sc))
-    assert d <= 1e-9, '%s: backends differ by %.3e (python %r, cpp %r)' % (name, d, xs['python'], xs['cpp'])
-    print('[PASS] %s: quantity kept at %.6g on both backends (|cpp - py| %.1e)' % (name, q0, d))
+        # the circuit's own transient from the same start ends on the orbit
+        end = np.asarray(sim.transient(400 * T, x0=x0, nsamp=2).x1, float)
+        d = float(np.max(np.abs(end - x) / np.maximum(np.abs(x), 1e-3 * np.max(np.abs(x)))))
+        assert d <= 1e-6, '%s %s: orbit %r, transient end %r' % (name, be, x, end)
+    print('[PASS] %s: quantity kept at %.6g, the 400-period transient ends on the orbit (%.1e)' % (name, q0, d))
 
 
 def test_floating_charge():
@@ -98,16 +95,17 @@ def test_flux_loop():
 
 def test_structural_only():
     """node m grounded by an ideal switch (roff = inf) that closes for part of the period: it can conduct, nothing is
-    conserved, nothing held, both backends agree"""
-    xs = {}
-    for be in ('python', 'cpp'):
-        _, r = _solve(floating(True), {'clk': [(0.0, 0.5 * T)], 'g2': [(0.6 * T, 0.7 * T)]}, be,
+    conserved, nothing held"""
+    for be in ('cpp',):
+        sim, r = _solve(floating(True), {'clk': [(0.0, 0.5 * T)], 'g2': [(0.6 * T, 0.7 * T)]}, be,
                       {'C1.v': 1000.0, 'C2.v': 2000.0})
         assert r.info.get('conserved') == [], '%s: held %r' % (be, r.info.get('conserved'))
-        xs[be] = np.asarray(r.x0, float)
-    d = float(np.max(np.abs(xs['cpp'] - xs['python']) / np.maximum(np.abs(xs['python']), 1e-3)))
-    assert d <= 1e-9, d
-    print('[PASS] ideal ground switch: nothing held, backends agree (%.1e)' % d)
+        # C2 discharges through the closed switch in every period: m carries no charge on the orbit
+        q = C2 * r.state()['C2.v'] - C1 * r.state()['C1.v']
+        x = np.asarray(sim.transient(400 * T, x0={'C1.v': 1000.0, 'C2.v': 2000.0}, nsamp=2).x1, float)
+        d = float(np.max(np.abs(x - r.x0) / np.maximum(np.abs(r.x0), 1e-3)))
+        assert d <= 1e-6, (be, x, r.x0, q)
+    print('[PASS] ideal ground switch: nothing held, the 400-period transient ends on the orbit (%.1e)' % d)
 
 
 def test_orbit_conserved():
@@ -122,7 +120,7 @@ def test_orbit_conserved():
     x0 = {'C1.v': 1000.0, 'C2.v': 2000.0}
     q0 = C2 * 2000.0 - C1 * 1000.0
     xs = {}
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         for start, route in (('direct', None), ('settled', None), ('settled', 'newton')):
             sim, r = _solve(floating(True), {'clk': [(0.0, 0.5 * T)], 'g2': []}, be, x0, start=start, route=route)
             if route == 'newton':
@@ -139,11 +137,11 @@ def test_orbit_conserved():
         tr = sim.transient(300 * T, x0=x0, nsamp=2)
         d_tr = float(np.max(np.abs(np.asarray(tr.x1, float) - xs[(be, 'direct')]) / np.abs(xs[(be, 'direct')])))
         assert d_tr <= 1e-6, '%s: orbit %r, transient end %r' % (be, xs[(be, 'direct')], tr.x1)
-    ref = xs[('python', 'direct')]
+    ref = xs[('cpp', 'direct')]
     d = finite_max(float(np.max(np.abs(v - ref) / np.maximum(np.abs(ref), 1e-3))) for v in xs.values())
     assert d <= 1e-9, xs
     print('[PASS] ideal ground switch never closed: the default call (both start modes) and route newton with the '
-          'settled start hold the charge of m at %.6g (both backends agree to %.1e, the 300-period transient ends on '
+          'settled start hold the charge of m at %.6g (the three agree to %.1e, the 300-period transient ends on '
           'the orbit)' % (q0, d))
 
 

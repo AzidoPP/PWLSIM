@@ -209,56 +209,6 @@ def clear_permutation(state):
     state.permutation = None
 
 
-def permute_configuration(net, sym, key):
-    """configuration of the mirrored state: diode states and CQ segments exchanged with their
-    images (an involution: the same map in both directions), the ramps of an odd segment element
-    with the complementary state (d_flip); switch states follow the gates"""
-    nsw, nd = net.nsw, net.nd
-    k = list(key)
-    new = list(key)
-    flip = sym.get('d_flip')
-    for j in range(nsw):
-        new[sym['sw'][j]] = k[j]
-    for j in range(nd):
-        new[nsw + sym['d'][j]] = (1 - k[nsw + j]) if flip is not None and flip[j] else k[nsw + j]
-    for c in range(net.ncq):
-        new[nsw + nd + sym['cq'][c]] = k[nsw + nd + c]
-    return tuple(new)
-
-
-def check_half_trajectory(net, period, propagate, scale_vector, sym, x=None, nper=2):
-    """functional check of the declared symmetry: from a state x (default: after nper
-    transient periods from the element initial conditions) simulate [0, T/2] -> x1, and from
-    S x simulate [T/2, T] -> x2; a symmetry gives x2 = S x1.  Returns max |x2 - S x1| / scale
-    (scale = running maximum of each state, at least the engine's stored-energy / circuit scale of
-    that state, floored at 1e-6 of the largest state of its kind)."""
-    n = net.n
-    if n == 0:
-        return 0.0
-    T = period
-    S = sym['S']
-    if x is None:
-        x = net.x0_default.copy()
-        for _ in range(nper):
-            x = propagate(x, 0.0, T, None)['x']
-    o1 = propagate(x, 0.0, 0.5 * T, None)
-    x1 = o1['x']
-    o2 = propagate(S @ x, 0.5 * T, T, None)
-    x2 = o2['x']
-    sc = np.maximum(np.abs(x1), np.abs(x2))
-    sc = np.maximum(sc, np.abs(x))
-    sc = np.maximum(sc, scale_vector())    # running maxima, energy and floor scales
-    kinds = np.array(net.x_kind)
-    for k in set(net.x_kind):
-        sel = kinds == k
-        sc[sel] = np.maximum(sc[sel], 1e-6 * sc[sel].max() + 1e-300)
-    e = np.abs(x2 - S @ x1) / sc
-    i = int(np.argmax(e))
-    sym['check_worst'] = '%s: %.6g (mirrored run) vs %.6g (S x(T/2))' % (net.x_names[i], x2[i],
-                                                                      (S @ x1)[i])
-    return float(e.max())
-
-
 def check_half_schedule(period, edges, gate_names, values_at, sym):
     """gate_pi(g)(t + T/2) = gate_g(t) at the midpoints of all constant pieces"""
     T = period

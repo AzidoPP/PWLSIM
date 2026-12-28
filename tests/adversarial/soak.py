@@ -3,16 +3,14 @@ invariant checks of test_properties.py, an ideal-device variant whose refusals a
 states with their exact monodromy against central differences.
 
 Campaigns (fixed seed ranges; `python -B -m tests.adversarial.soak <campaign> [first count]`):
-  transient   seeds 1000..1999, finite ron / roff: both backends, impedance x 7.3, time x 1e3, renaming + reordering
-              (states within TOOL_RESOLUTION of their peaks, the backends with one discrete outcome and event times
-              within TOOL_RESOLUTION T: two computations of one result, tests/support/bars.py), energy balance (1e-9)
-  ideal       seeds 3000..3499, ron = 0 switches and diodes (roff finite): both backends must give the same outcome
-              (a verified switch loop or capacitor jump refused with the same elements named, or the same discrete
-              outcome and states within TOOL_RESOLUTION); outcomes counted by class, seeds listed per class
-  steady      seeds 5000..5199, finite ron / roff, no sine sources: test_properties.steady_case (steady state on both
-              backends at tol 1e-11, starts within TOOL_RESOLUTION, closure of a transient from the reported start 1e-9,
-              monodromy of the cpp core against central differences 1e-5; scales floored at 1e-3 of the circuit
-              scale)
+  transient   seeds 1000..1999, finite ron / roff: impedance x 7.3, time x 1e3, renaming + reordering (states within
+              TOOL_RESOLUTION of their peaks), energy balance (1e-9)
+  ideal       seeds 3000..3499, ron = 0 switches and diodes (roff finite): a run, or a refusal whose switch loop or
+              capacitor jump is verified in the circuit; the same outcome with the nodes renamed and the elements reordered
+              (states within TOOL_RESOLUTION); outcomes counted by class, seeds listed per class
+  steady      seeds 5000..5199, finite ron / roff, no sine sources: test_properties.steady_case (steady state at tol 1e-11,
+              closure of a transient from the reported start 1e-9, monodromy against central differences 1e-5; scales
+              floored at 1e-3 of the circuit scale)
 States are compared against max(their peak, 1e-3 x the circuit voltage / current scale) (test_properties.compare).
 
 The campaign prints its outcomes per class with the seeds; the results belong to a run's log, not here.
@@ -30,23 +28,13 @@ from . import _harness as H
 from . import randckt as RC
 from . import test_properties as TP
 from tests.support.bars import TOOL_RESOLUTION
-from tests.support.outcomes import refusal
 
 P = H.P
 CAMPAIGNS = {'transient': (1000, 1000), 'ideal': (3000, 500), 'steady': (5000, 200)}
-# ideal seeds whose refusal names other elements on the two backends: one class and one verified reason at one instant,
-# but the quoted diode configurations differ (and with them, where a conducting diode adds a loop, the constraint
-# named).  Their conducting ideal diodes lie off the path of the capacitor impulse, so their impulse charge is zero up
-# to a rounding residue; the sign of the residue, which is each backend's own, decides which of them stays on
-REFUSAL_NAMES_DIFFER = {3171, 23356, 3367}
-
 
 def transient_case(seed):
     spec = RC.generate(seed)
     _, ra, xa, pk = TP.run(spec, 'cpp')
-    _, rb, xb, _ = TP.run(spec, 'python')
-    TP.compare('backends', xa, xb, pk, spec, TOOL_RESOLUTION)
-    TP.same_outcome(ra, rb, spec, 'backends')
     b = ra.balance()
     assert b['rel'] <= 1e-9, ('balance', b['rel'])
     k = 7.3
@@ -123,20 +111,16 @@ def verify_refusal(spec, be, exc):
 
 def ideal_case(seed):
     spec = RC.generate(seed, ideal=True)
-    names = [e['name'] for e in spec['elements']]
-    out = {}
-    for be in ('cpp', 'python'):
+    out = []
+    for circuit in (spec, RC.relabel(spec, seed + 7)[0]):
         try:
-            out[be] = ('ok',) + TP.run(spec, be)[1:]
+            out.append(('ok',) + TP.run(circuit, 'cpp')[1:])
         except P.SingularConfigError as err:
-            out[be] = (f'{type(err).__name__} ({verify_refusal(spec, be, err)})', refusal(err, names))
-    a, b = out['cpp'], out['python']
+            out.append(('%s (%s)' % (type(err).__name__, verify_refusal(circuit, 'cpp', err)),))
+    a, b = out
     assert a[0] == b[0], ('outcome differs', a[0], b[0])
     if a[0] == 'ok':
-        TP.compare('backends', a[2], b[2], a[3], spec, TOOL_RESOLUTION)
-        TP.same_outcome(a[1], b[1], spec, 'backends')
-    elif seed not in REFUSAL_NAMES_DIFFER:
-        assert a[1] == b[1], ('refusal differs', a[1], b[1])
+        TP.compare('relabel', b[2], a[2], a[3], spec, TOOL_RESOLUTION)
     return a[0]
 
 
@@ -144,7 +128,7 @@ def steady_case(seed):
     spec = RC.generate(seed, sine=False)
     if not any(e['kind'] in ('C', 'L') for e in spec['elements']):
         return 'no states'
-    TP.steady_case(seed, ('cpp', 'python'))
+    TP.steady_case(seed)
     return 'ok'
 
 

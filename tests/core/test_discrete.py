@@ -29,7 +29,7 @@ the closed-form 2 x 2 Jacobian of the sampled PI buck (pwlx.control tests), trut
 usage: python -B -m tests.core.test_discrete"""
 from __future__ import annotations
 
-from tests.support import bars, internals
+from tests.support import internals
 from tests.support.circuits import pi_buck
 from tests.support.numeric import finite_max
 import math
@@ -41,13 +41,7 @@ import numpy as np
 
 import pwlsim as P  # noqa: E402
 
-BACKENDS = ('python', 'cpp')
-
-
-def _only(sim, be):
-    st = sim.backend_stats()
-    other = 'cpp' if be == 'python' else 'python'
-    assert st[other] == 0 and not st['fallback'], (be, st)
+BACKENDS = ('cpp',)
 
 
 def _check(be, what, got, ref, scale=None, rtol=1e-12):
@@ -95,9 +89,8 @@ def lowpass_step(be):
     c.DiscreteTF('F', 'v(u)', [1 - a], [1.0, -a], 'clk')
     c.DiscreteTF('G', 'v(u)', [0.0, 1 - a], [1.0, -a], 'clk', variable='z^-1')
     c.DiscreteLTI('L', ['v(u)'], [[a]], [[1.0]], [[1 - a]], [[0.0]], clock='clk')
-    sim = P.Simulator(c, Ts, {}, backend=be)
+    sim = P.Simulator(c, Ts, {})
     r = sim.transient(K * Ts, nsamp=8)
-    _only(sim, be)
     assert sim.state_kinds == ('H',) * 6, sim.state_kinds
     # difference equation: y[k] = a y[k-1] + (1 - a) u[k-1], ticks at k Ts (k = 0 ..), y = 0 before the first
     y, ref = 0.0, []
@@ -133,9 +126,8 @@ def fir_integrators(be):
         c.DiscreteTF('i' + form[0], 'v(k)', num, den, 'clk')
         num, den = P.differentiator_tf(form, Ts)
         c.DiscreteTF('d' + form[0], 'v(r)', num, den, 'clk')
-    sim = P.Simulator(c, Ts, {}, backend=be)
+    sim = P.Simulator(c, Ts, {})
     r = sim.transient(K * Ts, nsamp=4)
-    _only(sim, be)
     u = np.arange(K, dtype=float)
     up = lambda j: u[j] if j >= 0 else 0.0
     fir = [0.5 * up(k) + 0.25 * up(k - 1) + 0.25 * up(k - 2) for k in range(K)]
@@ -174,9 +166,8 @@ def zoh_delay_quantizer(be):
     c.UnitDelay('d', 'v(r)', 'clk', k=2)
     c.Quantizer('q', 'v(s)', 'clk', 0.5)
     c.ADC('adc', 'v(r)', 'clk', 3, 0.0, 8.0)
-    sim = P.Simulator(c, Ts, {}, backend=be)
+    sim = P.Simulator(c, Ts, {})
     r = sim.transient(K * Ts, nsamp=4)
-    _only(sim, be)
     k = np.arange(K, dtype=float)
     s = A * np.sin(2 * math.pi * f * k * Ts)
     e = _check(be, 'zoh', _mid(r, 'h.y0', Ts, K), s, scale=A, rtol=1e-13)
@@ -214,9 +205,8 @@ def pid_antiwindup(be):
     c.DiscretePID('pc', 'v(e)', 'clk', antiwindup='clamp', **kw)
     c.DiscretePID('pt', 'v(e)', 'clk', antiwindup='track', kt=200.0, **kw)
     c.DiscretePID('pn', 'v(e)', 'clk', antiwindup='none', **kw)
-    sim = P.Simulator(c, Ts, {}, backend=be)
+    sim = P.Simulator(c, Ts, {})
     r = sim.transient(K * Ts, nsamp=4)
-    _only(sim, be)
     e_seq = [2.0 if k * Ts < 11.5e-3 else -1.5 for k in range(K)]
     e = 0.0
     for nm, aw in (('pc', 'clamp'), ('pt', 'track'), ('pn', 'none')):
@@ -235,9 +225,8 @@ def delay_and_rates(be):
     c.Clock('c2', 2.5 * Ts, offset=0.5 * Ts)
     c.ZOH('z1', 'v(r)', 'c1', delay=d)
     c.ZOH('z2', 'z1.y0', 'c2')
-    sim = P.Simulator(c, Ts, {}, backend=be)
+    sim = P.Simulator(c, Ts, {})
     r = sim.transient(K * Ts, nsamp=7)
-    _only(sim, be)
     # z1 sampled at k Ts, visible from k Ts + d (the sample grid Ts / 7 avoids the event instants)
     ts, ys = r.samples('z1.y0')
     ref = np.where(ts < d, 0.0, np.floor((ts - d) / Ts))
@@ -263,7 +252,7 @@ def both_edges_delay(be):
             c.V('V', 's', '0', P.PWL([0, 100 * Ts], [0.0, 100.0]))
             c.Clock('ck', Ts, duty=duty)
             c.ZOH('z', 'v(s)', 'ck', edge='both', y0=-1.0, delay=d * Ts)
-            t, y = P.Simulator(c, Ts, {}, backend=be).transient(5 * Ts, nsamp=37).samples('z.y0')
+            t, y = P.Simulator(c, Ts, {}).transient(5 * Ts, nsamp=37).samples('z.y0')
             edges = np.array(sorted([k for k in range(5)] + [k + duty for k in range(5)]))
             for tk, yk in zip(t / Ts, y):
                 if np.min(np.abs(tk - d - edges)) < 1e-6:
@@ -288,12 +277,11 @@ def event_driven_sampling(be):
     c.C('C2', 'c2', '0', t2_)
     c.Comparator('cmp', 'v(c1)', 0.5)
     c.ZOH('h', 'v(c2)', 'cmp')
-    sim = P.Simulator(c, 2e-3, {}, backend=be)
+    sim = P.Simulator(c, 2e-3, {})
     names = sim.net.x_names
     x0 = np.zeros(len(names))
     x0[names.index('C1.v')], x0[names.index('C2.v')] = v10, v20
     o = sim.replay(x0, 0.0, 2e-3, jac=True, gv0=internals.gate_vector(sim, {'cmp': 0}))
-    _only(sim, be)
     assert not o['jac_bad']
     tau = t1_ * math.log((1 - v10) / 0.5)
     h = v20 * math.exp(-tau / t2_)
@@ -320,9 +308,8 @@ def sampled_before_the_switch(be):
         c.Comparator('pk', 's.i', 0.5)
         c.Latch('on', 'never', 'pk', init=1)
         c.ZOH('h', 's.i', clock, edge=edge)
-        sim = P.Simulator(c, 1.0, {'never': 0}, backend=be)
+        sim = P.Simulator(c, 1.0, {'never': 0})
         r = sim.transient(0.9)
-        _only(sim, be)
         _check(be, 'current held at the opening', [r.x1[sim.net.x_names.index('h.y0')]], [0.5], rtol=1e-9)
     c = P.Circuit('hold at an end')
     c.V('ramp', 'r', '0', P.PWL([0.0, 1.0], [0.0, 1.0]))
@@ -331,7 +318,7 @@ def sampled_before_the_switch(be):
     c.SW('s', 'a', 'b', 0.0, math.inf, 'g')
     c.R('rb', 'b', '0', 1.0)
     c.ZOH('h', 'v(b)', 'ck')
-    sim = P.Simulator(c, 1.0, {'g': 1, 'ck': 0}, backend=be)
+    sim = P.Simulator(c, 1.0, {'g': 1, 'ck': 0})
     sim.add_trigger('off', 'v(r)', 'g', 0, const=-0.5)
     tol = sim.timing.tolerance
     for end in (0.5 + 0.2 * tol, 0.6):
@@ -354,9 +341,8 @@ def clock_orbit(be):
     c.E('E1', 'x', '0', 'h.y0')
     c.R('R1', 'x', 'o', 1.0)
     c.C('C1', 'o', '0', 1e-4)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     op = sim.steady_state(tol=1e-12)
-    _only(sim, be)
     assert op.info['nper'] == 5 and abs(op.info['orbit_period'] - 5 * T) <= 1e-18, op.info
     # two samples per orbit: sin(0) = 0 and sin(pi) = 0: the ZOH output stays 0, the RC settles at 0
     tau = 1e-4
@@ -368,9 +354,8 @@ def sampled_pi_buck(be):
     """the clocked PI of pwlx/control/LOGIC.md: sampled output 0.42 V at the fixed point, duty
     d = 1 + tau / T ln(a + (1 - a) r), Jacobian [[a - b (kp + ki T), b], [-ki T, 1]] (b = T / tau e^-(1-d)T/tau)"""
     t, tau, ref, kp, ki = 0.1, 0.4, 0.42, 0.7, 1.6
-    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {}, backend=be)
+    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {})
     op = sim.steady_state(tol=1e-11)
-    _only(sim, be)
     a = math.exp(-t / tau)
     d = 1 + tau / t * math.log(a + (1 - a) * ref)
     b = t / tau * math.exp(-(1 - d) * t / tau)
@@ -395,7 +380,7 @@ def sampled_pi_tight(be):
     computed by cancellation) are judged by the rounding bound of their own map, not by tol x the signal scale, so
     the solve converges; the orbit as at 1e-11"""
     t, tau, ref, kp, ki = 0.1, 0.4, 0.42, 0.7, 1.6
-    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {}, backend=be)
+    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {})
     sim.bisect_rtol = 1e-14
     op = sim.steady_state(tol=1e-13)
     names = sim.net.x_names
@@ -415,11 +400,10 @@ def sampled_pi_event_tolerance(be):
     d = 1 + tau / t * math.log(math.exp(-t / tau) + (1 - math.exp(-t / tau)) * ref)
     e = 0.0
     for br, used in ((None, 1e-12), (1e-14, 1e-14)):
-        sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {}, backend=be)
+        sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {})
         if br is not None:
             sim.bisect_rtol = br
         op = sim.steady_state(tol=1e-12)
-        _only(sim, be)
         assert op.info['bisect_rtol'] == used, (be, br, op.info['bisect_rtol'])
         assert sim.bisect_rtol == (1e-10 if br is None else br), (be, sim.bisect_rtol)
         assert op.info['residual'] <= 1e-12, (be, br, op.info['residual'])
@@ -428,7 +412,7 @@ def sampled_pi_event_tolerance(be):
         e = finite_max(e, _check(be, 'pi orbit at tol 1e-12, bisect_rtol %s' % br,
                           [x[names.index('C.v')], x[names.index('pi.x0')]], [ref, d], rtol=1e-11))
     # a tol below the rounding unit: the events are located to eps, the convergence test reports the solve
-    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {}, backend=be)
+    sim = P.Simulator(pi_buck(t, tau, ref, kp, ki), t, {})
     try:
         sim.steady_state(tol=1e-300, max_iter=2, max_transient=0)
     except P.ConvergenceError:
@@ -452,9 +436,8 @@ def pwm_sampling(be):
     c.ZOH('mz', 'v(m)', 'clk')
     c.Comparator('nat', 'v(m)', 'car')
     c.Comparator('reg', 'mz.y0', 'car')
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(K * T, nsamp=4)
-    _only(sim, be)
     w = 2 * math.pi * f
     off_reg = [tt for tt, v in _edges(r, 'reg') if v == 0]
     ref_reg = [k * T + T * (m0 + m1 * math.sin(w * k * T)) for k in range(K)]
@@ -469,7 +452,7 @@ def pwm_sampling(be):
     c.R('Rn', 'pn', '0', 1.0)
     c.LogicSource('Lr', 'pr', '0', 'reg', 0.0, 1.0)
     c.R('Rr2', 'pr', '0', 1.0)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(100 * T, nsamp=4)
     amp_n = 2 * abs(r.fourier('Rn.v', 17)[17])           # the span is 17 command periods
     amp_r = 2 * abs(r.fourier('Rr2.v', 17)[17])
@@ -484,9 +467,8 @@ def pwm_sampling(be):
     c2.Clock('ck2', T / 2, duty=0.01)
     c2.ZOH('mz', 'v(m)', 'ck2')
     c2.Comparator('q', 'mz.y0', 'tri')
-    sim2 = P.Simulator(c2, T, {}, backend=be)
+    sim2 = P.Simulator(c2, T, {})
     r2 = sim2.transient(K * T, nsamp=4)
-    _only(sim2, be)
     ref = []
     for k in range(K):
         mv = m0 + m1 * math.sin(w * k * T)
@@ -523,9 +505,8 @@ def logic_gates(be):
     c.Logic('glut', 'lut', ['a', 'b'], table=[0, 1, 1, 1])
     bits = ['g' + op for op in tables] + ['gnot', 'gbuf', 'gmux', 'glut']
     _levels(c, bits)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(2 * T, nsamp=40)
-    _only(sim, be)
     for op, tab in tables.items():
         _check(be, op, [r.avg('Rg%s.v' % op)], [sum(tab) / 4.0], scale=1.0, rtol=1e-12)
     _check(be, 'not', [r.avg('Rgnot.v')], [0.5], scale=1.0, rtol=1e-12)
@@ -558,9 +539,8 @@ def sequential(be):
     c.FlipFlop('qs', 'd', 'ck', d='qd', set='cnt.b2', reset='cnt.b1')   # asynchronous levels dominate the data
     bits = ['qd', 'qjk', 'qt', 'qsr', 'cnt.b0', 'cnt.b1', 'cnt.b2', 'lat', 'qs']
     _levels(c, bits)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(K * T, nsamp=4)
-    _only(sim, be)
     got = {b: [int(round(_sample(r, 'R%s.v' % b, (k + 0.5) * T))) for k in range(K)] for b in bits}
     qd = [(k + 1) % 2 for k in range(K)]
     qt, q = [], 0
@@ -604,9 +584,8 @@ def timing_nodes(be):
     c.Logic('tr', 'buf', ['fast'], delay=0.1 * T)          # transport: reproduced
     c.Logic('in', 'buf', ['fast'], delay=0.1 * T, inertial=True)   # inertial: absorbed (pulse < delay)
     _levels(c, ['os', 'dt.hi', 'dt.lo', 'tr', 'in'])
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(3 * T, nsamp=4)
-    _only(sim, be)
     e1 = [(round(tt / T, 9), v) for tt, v in _edges(r, 'os')]
     assert e1[:4] == [(0.2, 0), (1.0, 1), (1.2, 0), (2.0, 1)] or e1[:4] == [(1.0, 1), (1.2, 0), (2.0, 1), (2.2, 0)], \
         (be, e1)
@@ -625,7 +604,7 @@ def logic_loop(be):
     c.Logic('x', 'and', ['ck', 'y'])
     c.Logic('y', 'not', ['x'])
     try:
-        P.Simulator(c, 1e-4, {}, backend=be)
+        P.Simulator(c, 1e-4, {})
     except P.LogicLoopError as e:
         assert set(e.nodes) >= {'x', 'y'}, e.nodes
     else:
@@ -635,9 +614,8 @@ def logic_loop(be):
     c2.Logic('x', 'and', ['ck', 'y'])
     c2.Logic('y', 'not', ['x'], delay=1e-6)                 # a delay breaks the loop: a ring oscillator
     _levels(c2, ['y'])
-    sim = P.Simulator(c2, 1e-4, {}, backend=be)
+    sim = P.Simulator(c2, 1e-4, {})
     r = sim.transient(1e-4, nsamp=4)
-    _only(sim, be)
     ys = [round(tt * 1e6, 6) for tt, v in _edges(r, 'y')]
     assert ys[:4] == [1.0, 2.0, 3.0, 4.0], (be, ys[:6])
     print('[PASS] %s: zero-delay logic loop refused (LogicLoopError), a delayed loop oscillates (1 us steps)' % be)
@@ -650,9 +628,8 @@ def comparator_hysteresis(be):
     c.V('Vr', 'r', '0', v0)
     c.R('Rr', 'r', '0', 1.0)
     c.Comparator('q', 'tri', 'v(r)', hysteresis=h)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(2 * T, nsamp=4)
-    _only(sim, be)
     # triangle -1 -> 1 on [0, T/2), 1 -> -1 on [T/2, T): rises through v0 + h/2, falls through v0 - h/2
     up = (v0 + h / 2 + 1) / 2 * (T / 2)
     dn = T / 2 + (1 - (v0 - h / 2)) / 2 * (T / 2)
@@ -666,7 +643,7 @@ def comparator_hysteresis(be):
     c2.V('Vr', 'r', '0', v0)
     c2.R('Rr', 'r', '0', 1.0)
     c2.Comparator('q', 'v(r)', 'tri', hysteresis=h)        # v0 - tri = 1.3 at t = 0: starts high
-    sim2 = P.Simulator(c2, T, {}, backend=be)
+    sim2 = P.Simulator(c2, T, {})
     r2 = sim2.transient(0.5 * T, nsamp=4)
     first = _edges(r2, 'q')
     t_fall = (v0 + h / 2 + 1) / 2 * (T / 2)
@@ -684,9 +661,8 @@ def logic_source_rc(be):
     c.R('R1', 'a', 'b', 9.0)
     c.C('C1', 'b', '0', 1e-5)
     c.R('RL', 'b', '0', 10.0)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     op = sim.steady_state(tol=1e-12)
-    _only(sim, be)
     _check(be, 'logic source', [op.avg('C1.v')], [5.0 * duty * 10.0 / 20.0], rtol=1e-10)
     print('[PASS] %s: LogicSource level drives an RC: mean output 5 V x duty x divider' % be)
 
@@ -704,9 +680,8 @@ def pcm_latch(be):
     c.Clock('ck', T, duty=0.02)
     c.Comparator('pk', 'L1.i + ramp', '4.0')
     c.Latch('q', 'ck', 'pk')
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     op = sim.steady_state(tol=1e-11)
-    _only(sim, be)
     # reference: the same converter with the switch set by the schedule at each period start and reset by a
     # trigger (the gate + trigger realisation)
     c = P.Circuit('pcm_ref')
@@ -717,7 +692,7 @@ def pcm_latch(be):
     c.C('C1', 'o', '0', 20e-6, v0=4.0)
     c.R('RL', 'o', '0', 2.0)
     c.Carrier('ramp', P.Sawtooth(0.0, 2.0, T))
-    ref = P.Simulator(c, T, {'q': [(0.0, 0.9 * T)]}, backend=be)
+    ref = P.Simulator(c, T, {'q': [(0.0, 0.9 * T)]})
     ref.add_trigger('off', 'L1.i + ramp', 'q', 0, direction=1, const=-4.0)
     oref = ref.steady_state(tol=1e-11)
     e = _check(be, 'pcm avg', [op.avg('C1.v'), op.avg('L1.i')], [oref.avg('C1.v'), oref.avg('L1.i')], rtol=1e-9)
@@ -734,12 +709,12 @@ def refusals(be):
     c.LogicSource('L1', 'a', '0', 'ck', 0.0, 1.0)
     c.R('R1', 'a', '0', 1.0)
     try:
-        P.Simulator(c, 1e-4, {'ck': 1}, backend=be)
+        P.Simulator(c, 1e-4, {'ck': 1})
     except P.InputError as e:
         assert 'discrete layer' in str(e)
     else:
         raise AssertionError('schedule of a clock bit accepted')
-    sim = P.Simulator(c, 1e-4, {}, backend=be)
+    sim = P.Simulator(c, 1e-4, {})
     try:
         sim.add_trigger('t', 'v(a)', 'ck', 1)
     except P.InputError:
@@ -800,10 +775,9 @@ def digital_buck_limit_cycle(be):
     c.Carrier('car', P.Sawtooth(0.0, 1.0, T))
     c.Comparator('q', 'd.y0', 'car')
     c.Logic('qn', 'not', ['q'])
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     K = 4000
     r = sim.transient(K * T, nsamp=4)
-    _only(sim, be)
     ts, ys = r.samples('v(out)')
     tail = ys[(ts >= (K - 600) * T - 1e-15) & ((np.round(ts / T, 9) % 1) == 0)]
     amp = 0.5 * (tail.max() - tail.min())
@@ -830,9 +804,8 @@ def integrator_reset(be):
     c.LogicSource('Lo', 'o', '0', 'g', 0.0, 1.0)
     c.R('Ro', 'o', 'x', 200.0)
     c.C('Co', 'x', '0', 1e-6)
-    sim = P.Simulator(c, 1 / f, {}, backend=be)
+    sim = P.Simulator(c, 1 / f, {})
     r = sim.transient(3.25 / f, nsamp=4)
-    _only(sim, be)
     ed = _edges(r, 'g')
     _check(be, 'reset instants', [t for t, _ in ed], [0.5 / f * k for k in range(1, 7)], scale=1 / f)
     assert [v for _, v in ed] == [0, 1] * 3, (be, ed)
@@ -857,9 +830,8 @@ def fresh_start_levels(be):
     c.Comparator('hi', 'v(u)', 0.5, init=0)
     c.FlipFlop('q', 'd', 'ck', d='hi')
     _levels(c, ['q'])
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(T, nsamp=4)
-    _only(sim, be)
     _check(be, 'fresh-start flip-flop', [r.avg('Rq.v')], [1.0], rtol=1e-12)
     print('[PASS] %s: a fresh start reads the comparator levels before the clock edge at t0' % be)
 
@@ -882,9 +854,8 @@ def instant_rules(be):
     c.Carrier('car', P.Sawtooth(0.0, 1.0, T))
     c.Comparator('cover', 'h.y0 + car', 1.0)
     c.DeadTime('dt', 'cover', 0.4 * T)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(2 * T, nsamp=4)
-    _only(sim, be)
     pos = _edges(r, 'pos')
     assert [v for _, v in pos] == [1], (be, pos)
     e = _check(be, 'register write over the threshold', [pos[0][0]], [T], scale=T, rtol=1e-12)
@@ -901,9 +872,8 @@ def logic_only(be):
     c = P.Circuit('logic')
     c.Clock('ck', T)
     c.Counter('n', 'ck', 2)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     r = sim.transient(4 * T, nsamp=2)
-    _only(sim, be)
     b1 = [(round(t / T, 9), v) for t, v in _edges(r, 'n.b1')]
     assert b1 == [(1.0, 1), (3.0, 0)], (be, b1)
     ss = sim.steady_state(nper=4)
@@ -931,7 +901,6 @@ def test_clock_groups():
 
 def main():
     test_clock_groups()
-    results = {}
     for be in BACKENDS:
         lowpass_step(be)
         fir_integrators(be)
@@ -942,7 +911,7 @@ def main():
         event_driven_sampling(be)
         sampled_before_the_switch(be)
         clock_orbit(be)
-        results[be] = sampled_pi_buck(be)
+        sampled_pi_buck(be)
         sampled_pi_tight(be)
         sampled_pi_event_tolerance(be)
         pwm_sampling(be)
@@ -959,10 +928,6 @@ def main():
         fresh_start_levels(be)
         instant_rules(be)
         logic_only(be)
-    Jp, Jc = results['python'][1], results['cpp'][1]
-    # two backends: bars.TOOL_RESOLUTION of the monodromy's largest entry (tests/support/bars.py)
-    e = _check('both', 'dual backend jacobian', Jc, Jp, rtol=bars.TOOL_RESOLUTION)
-    print('[PASS] dual backend: sampled PI monodromy agrees (%.1e)' % e)
     print('ALL DISCRETE TESTS PASSED.')
 
 

@@ -1,162 +1,128 @@
-"""What a recorded run answers: the queries of a Result are sums and extrema over its pieces (record.RecordedPiece)."""
-import itertools
+"""What a recorded run answers.  The core holds the record and answers every query about it; the pieces, samples and events are
+read from it at their first use.  A record never changes, so copies of a Result share it; a pickle carries it as bytes, which
+any process reads back into a record that gives the same answers."""
+import ctypes
+import json
 import math
-from collections import namedtuple
+import weakref
+from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
 
 from . import validate as _V
-from .config import ConfigurationView, _Dyn
-from .constants import (CIRCUIT_SCALE_FLOOR, EVENT_RELATIVE_TOLERANCE, FOURIER_RELATIVE_TOLERANCE, INF,
-                        NEAR_IDEAL_CURRENT_FRACTION, NEAR_IDEAL_NOISE_FACTOR)
+from ._core import Status, get_lib, number, pointer, raise_status
+from .configuration import ConfigurationView
 from .errors import InputError
-from .kernels import expm_e, near_ideal_knee, project_propagator
 from .netlist import linear_coefficients
 from .options import EXTRA_PROFILES
-from .record import Expression
+from .provenance import execution_stamp
+
+PIECE_KINDS = 'ordinary', 'stepped', 'precise', 'sliding'       # c_api.h, pwl_result_pieces_meta
 
 
-def _extrema_mesh(duration, eigenvalues):
-    """Resolve oscillations and the initial layer on the time scales of the flow."""
-    omega = np.max(np.abs(eigenvalues.imag), initial=0.0)
-    decay = np.max(-eigenvalues.real, initial=0.0)
-    width = duration if omega == 0.0 else min(duration, math.pi / (4.0 * omega))
-    step = width if decay == 0.0 else min(width, 0.25 / decay)
-    times = [0.0]
-    while times[-1] < duration:
-        end = min(duration, times[-1] + step)
-        if end <= times[-1]:
-            end = min(duration, np.nextafter(times[-1], np.inf))
-        times.append(end)
-        step = min(width, 2.0 * step)
-    return np.asarray(times)
+class CoreRecord:
+    """A record in the C++ core, released with the last reference to it."""
 
+    def __init__(self, handle):
+        self._hold(handle)
 
-class MeshGrids(object):
-    """The extrema meshes and their states per piece, kept for the peak queries of one Result (PeakSearch.grid);
-    pickled empty"""
+    def _hold(self, handle):
+        self.lib, self.handle = get_lib(), handle
+        weakref.finalize(self, self.lib.pwl_result_destroy, handle)
 
-    def __init__(self):
-        self.grids, self.nbytes = {}, 0
-
-    def keep(self, piece, entry, size, budget):
-        old = self.grids.pop(piece, None)
-        if old is not None:
-            self.nbytes -= old[1].nbytes + old[0].nbytes
-        if self.nbytes + size <= budget:
-            self.grids[piece] = entry
-            self.nbytes += size
+    def __deepcopy__(self, memo):
+        return self
 
     def __reduce__(self):
-        return (MeshGrids, ())
+        size = ctypes.c_int64()
+        self.call('save', None, ctypes.byref(size))
+        saved = ctypes.create_string_buffer(size.value)
+        self.call('save', saved, ctypes.byref(size))
+        return SavedRecord, (saved.raw,)
+
+    def call(self, query, *arguments):
+        """pwl_result_<query> of the record, arrays handed over as pointers; an error it reports is raised"""
+        status = getattr(self.lib, 'pwl_result_' + query)(
+            self.handle, *(pointer(a) if isinstance(a, np.ndarray) else a for a in arguments))
+        if status != Status.OK:
+            raise_status(status, self.lib.pwl_result_last_error(self.handle).decode('utf-8', errors='replace'), {})
+
+    def number(self, query, *arguments):
+        value = ctypes.c_double()
+        self.call(query, *arguments, ctypes.byref(value))
+        return value.value
+
+    def filled(self, query, *arguments, reals=0, integers=0):
+        """the last arguments of a query, that many doubles and int32, as it fills them"""
+        out = [ctypes.c_double() for _ in range(reals)] + [ctypes.c_int32() for _ in range(integers)]
+        self.call(query, *arguments, *map(ctypes.byref, out))
+        return [x.value for x in out]
 
 
-class PeakSearch:
-    """What the pieces take from their Result for the extrema of an output: the propagator tables and states of a
-    configuration (the steps two states share are composed once), the extrema mesh; roots, states: the work done"""
+class SavedRecord(CoreRecord):
+    """A record from its bytes, read by the core at the first query."""
 
-    def __init__(self, result):
-        self.result, self.memo, self.roots, self.states = result, {}, 0, 0
+    def __init__(self, saved):
+        self._saved = saved
 
-    def tables(self, piece):
-        return self.result._piece_tables(piece, self.memo)
+    def __getattr__(self, name):
+        if name not in ('lib', 'handle'):
+            raise AttributeError(name)
+        lib, handle = get_lib(), ctypes.c_void_p()
+        status = lib.pwl_result_load(self._saved, len(self._saved), ctypes.byref(handle))
+        if status != Status.OK:
+            raise_status(status, lib.pwl_last_error_message().decode('utf-8', errors='replace'), {})
+        self._hold(handle.value)
+        self._saved = None
+        return getattr(self, name)
 
-    def state(self, piece, offset):
-        self.states += 1
-        return piece.state(offset, self.tables, self.memo)
-
-    @staticmethod
-    def mesh(piece):
-        return _extrema_mesh(piece.duration, piece.configuration.eigenvalues)
-
-    def grid(self, piece):
-        """(mesh, states) of the extrema mesh of a piece, shared by the queries (C++ result.cpp mesh_grid): kept per
-        piece while the grids of the Result stay within the propagation cache budget (cache_mb) of its simulator;
-        under a canonical basis built per query each query composes its own"""
-        d, _ = self.tables(piece)
-        store = self.result._peak_grids
-        kept = store.grids.get(piece)
-        if kept is not None and kept[2] is d:
-            return kept[:2]
-        mesh = self.mesh(piece)
-        states = np.stack([piece.za, *(self.state(piece, t) for t in mesh[1:-1]), piece.zb])
-        if getattr(self.result.pieces, 'peak_basis', True) != 'per-query':
-            store.keep(piece, (mesh, states, d), states.nbytes + mesh.nbytes, self.result.sim.options.cache_mb * 2.0 ** 20)
-        return mesh, states
+    def __reduce__(self):
+        return super().__reduce__() if self._saved is None else (SavedRecord, (self._saved,))
 
 
-# of a Fourier query: the angular frequencies, the method, the error bound a coefficient may have
-FourierIntegrals = namedtuple('FourierIntegrals', 'kw method limit')
+@dataclass(frozen=True, eq=False)
+class Piece:
+    """One recorded interval [ta, tb]: a run of the circuit in one configuration, or a segment on which it slides along k
+    switching surfaces and 2^k configurations alternate (bit i of the index: surface i on its second side).
+
+    index     its place in Result.pieces
+    kind      the arithmetic it was propagated in: 'ordinary' binary64, 'stepped' binary64 on tables from the exact resistor
+              stamps, 'precise' the precise flow; 'sliding'
+    keys      the configuration keys, one or 2^k; key: the first
+    duration  its length (of a pulse shorter than the resolution of the clock more than tb - ta)
+    za, zb    the state z = [x; u] at both ends"""
+    index: int
+    kind: str
+    keys: tuple
+    ta: float
+    tb: float
+    duration: float
+    za: np.ndarray
+    zb: np.ndarray
+
+    @property
+    def key(self):
+        return self.keys[0]
+
+    @property
+    def sliding(self):
+        return self.kind == 'sliding'
 
 
 class ObservationLayout:
-    """Read-only port and energy layout for one generation of recorded samples."""
+    """Names and indices of the outputs, states and devices of one compiled network."""
     def __init__(self, ports, energy, devices):
-        (self.outputs, self.output_names, self.output_count, self.dimension, self.state_count,
-         self.constant_column, self.state_names) = ports
+        self.outputs, self.output_names, self.output_count, self.dimension, self.state_count, self.state_names = ports
         (self.state_elements, self.state_kinds, self.energy_weights, self.coupled_groups,
          self.coupled_inductors, self.state_indices, self.charge_capacitors, self.charge_energy) = energy
-        (self.switching_elements, self.diodes, self.switch_count, self.diode_count,
-         self.charge_indices, self.near_ideal_diodes, self.element_kinds) = devices
-        # the ports whose int v i dt is the energy of an element (its own, every winding of a transformer): owner, rows
-        ports = [(name, port) for name, kind in self.element_kinds.items() if kind != 'K'
-                 for port in (self._windings(name) if kind == 'XF' else (name,))]
-        self.port_elements = [name for name, _ in ports]
-        self.port_voltages = np.array([self.outputs[port + '.v'] for _, port in ports], dtype=int)
-        self.port_currents = np.array([self.outputs[port + '.i'] for _, port in ports], dtype=int)
-
-    def _windings(self, name):
-        return itertools.takewhile(lambda port: port + '.v' in self.outputs,
-                                   ('%s.w%d' % (name, j) for j in itertools.count()))
+        self.switching_elements, self.diodes, self.element_kinds = devices
 
     def coefficients(self, expression):
         return linear_coefficients(self.output_count, self.outputs, self.output_names, expression)
 
 
-def canonical_basis(inputs, aid, memo):
-    """Reconstruction basis of a configuration from its frozen inputs (PWLSIM_CANONICAL_PEAKS=1): fresh
-    dyadic levels and ordered powers of the base chunk width, shared within one query's memo."""
-    key = ('canonical_basis', aid)
-    d = memo.get(key) if memo is not None else None
-    if d is None:
-        M, h, L, width, projection = inputs[aid][:5]
-        d = _Dyn()
-        d.h, d.L = h, L
-        d.E = inputs[aid][5] if len(inputs[aid]) > 5 else project_propagator(expm_e(M, h, levels=L), projection)
-        d.start_powers(width)
-        d.powers(width)
-        if memo is not None:
-            memo[key] = d
-    return d
-
-
-class CanonicalBases(dict):
-    """Fresh canonical bases of one Result (PWLSIM_CANONICAL_PEAKS=1), by configuration id, least recently
-    used first; bounded by `budget` bytes (the newest entry is always kept). A copy or pickle starts empty: the
-    entries are a pure function of the frozen inputs and are rebuilt on demand."""
-
-    def __init__(self, budget):
-        super().__init__()
-        self.budget = budget
-        self.nbytes = 0
-
-    def __reduce__(self):
-        return (type(self), (self.budget,))
-
-    def basis(self, inputs, aid):
-        d = self.pop(aid, None)
-        if d is None:
-            d = canonical_basis(inputs, aid, None)
-            self.nbytes += d.E.nbytes + d.P.nbytes
-            while self and self.nbytes > self.budget:
-                old = self.pop(next(iter(self)))
-                self.nbytes -= old.E.nbytes + old.P.nbytes
-        self[aid] = d
-        return d
-
-
-class Result(object):
+class Result:
     """simulation result over [t0, t1] (one period for steady_state).
 
     y-expressions: output names 'R1.i', 'C3.v', 'T1.w1.i', 'D2.q', 'v(node)' or linear
@@ -164,124 +130,158 @@ class Result(object):
     Exact (Gramian) quantities: avg, rms, integral, mean_square, power, losses, balance, fourier.
     Sampled: wave (uniform samples plus both sides of every event), integral_wave."""
 
-    __slots__ = ('observations', 'diode_audit', 'canonical_store', '_peak_grids', '_peak_work', '__dict__', '__weakref__')
-
-    backend = 'python'  # whose queries answer, or answered where this is a copy of the result of the C++ core
-
     start_state = None  # the run_state.RunState an orbit, or a run with start=, began from
     extras = None       # output extras of the recording simulator when not all on (options.py), else None ('full')
+
+    def __init__(self, sim, handle, kind, info):
+        self.sim = sim
+        self.net = net = sim.net
+        self.observations = sim.compiled.observations
+        self.kind = kind
+        self.info = info
+        self._record = record = CoreRecord(handle)
+        self._coefficients, self._views = {}, {}
+        self.t0, self.t1, self.span, self.T, *self._sizes = record.filled('meta', reals=4, integers=4)
+        self.x0, self.x1, self.u = np.empty(net.n), np.empty(net.n), np.empty(net.m)
+        key0, key1, gv0 = (np.empty(n, dtype=np.int32) for n in (net.nkey, net.nkey, len(net.gate_names)))
+        record.call('states', self.x0, self.x1, self.u, key0, key1, gv0)
+        self.key0, self.key1 = tuple(key0.tolist()), tuple(key1.tolist())
+        self.gv0 = gv0.astype(np.int8)
+        self.el_names = [name for name, element in self.observations.element_kinds.items() if element != 'K']
+        flags = record.lib.pwl_result_get_extras(record.handle)
+        if flags != 7:
+            self.extras = {'exact_peaks': bool(flags & 1), 'refine_moments': bool(flags & 2),
+                           'refine_samples': bool(flags & 4)}
+
+    def __getstate__(self):
+        """what is read from the record again is left out"""
+        return dict({name: value for name, value in vars(self).items()
+                     if name not in ('events', 'pieces', 'samples_raw', '_vi')}, _coefficients={}, _views={})
 
     def extras_in_force(self):
         """{switch: bool} under which this Result evaluates its quantities (recorded at recording time)."""
         return dict(self.extras or EXTRA_PROFILES['full'])
 
-    def __init__(self, sim, rec, kind='transient', info=None):
-        ex = sim.extras()
-        if not all(ex.values()):
-            self.extras = ex
-        self.sim = sim
-        circuit = rec.pieces.circuit
-        self.diode_audit = rec.pieces.audit_scales, rec.pieces.near_ideal
-        self.net = circuit.net
-        self.observations = layout = circuit.observations
-        self.kind = kind
-        self.info = info or {}
-        self.t0, self.t1 = rec.t0, rec.t_end
-        self.span = self.t1 - self.t0
-        self.T = circuit.period
-        self.x0 = rec.z0[:layout.state_count].copy()
-        self.x1 = rec.z1[:layout.state_count].copy()
-        self.u = rec.z0[layout.state_count:].copy()
-        self.key0, self.key1 = rec.key0, rec.key1
-        self.gv0 = rec.gv0
-        self.pieces, self.samples_raw, self.events = rec.pieces, rec.samples, rec.events
-        self._peak_grids, self._peak_work = MeshGrids(), (0, 0)
-        self.el_names = [e.name for e in circuit.elements if e.kind != 'K']
-
-    # The totals of a record are computed at their first use, each in one vectorized pass over the pieces: the first
-    # moments alone, and the second moments of the outputs with the energies of the elements (one factor per piece).
-    @cached_property
-    def _I1(self):
-        """int y dt of every output"""
-        extras = self.extras_in_force()
-        return sum((p.integrals(extras) for p in self.pieces), np.zeros(self.observations.output_count))
-
-    @cached_property
-    def _products(self):
-        """(int y^2 dt of every output, {element: int v i dt}, the energy it absorbs)"""
-        layout, extras = self.observations, self.extras_in_force()
-        squares = np.zeros(layout.output_count)
-        energies = np.zeros(len(layout.port_elements))
-        for p in self.pieces:
-            own, ports = p.products(layout.port_voltages, layout.port_currents, extras)
-            squares += own
-            energies += ports
-        elements = {}
-        for name, energy in zip(layout.port_elements, energies):
-            elements[name] = elements.get(name, 0.0) + energy
-        return squares, elements
-
-    _I2 = property(lambda self: self._products[0])
-
-    @cached_property
-    def _vi(self):
-        return self._products[1]
-
     def code_stamp(self):
         """Return the package and execution identity used to produce this Result."""
-        from .provenance import execution_stamp
-        stamp = execution_stamp(self.sim, backend=self.backend,
-                                extras=self.extras or EXTRA_PROFILES['full'])
-        if self.extras:
-            # a record evaluated without some output extras says so (how its peaks / rms were computed)
-            off = ','.join(k for k, v in self.extras.items() if not v)
-            stamp = (stamp + ';extras-off=' + off) if isinstance(stamp, str) else dict(stamp, extras=dict(self.extras))
-        return stamp
+        return execution_stamp(self.sim, extras=self.extras_in_force())
 
-    # ------------------------------------------------------------------ exact integrals
+    # ------------------------------------------------------------------ outputs
+    def _coef(self, expr):
+        """(coefficients, constant), those of a text kept"""
+        known = self._coefficients.get(expr) if isinstance(expr, str) else None
+        if known is None:
+            c, c0 = self.observations.coefficients(expr)
+            known = np.ascontiguousarray(c, dtype=np.float64), float(c0)
+            if isinstance(expr, str):
+                self._coefficients[expr] = known
+        return known
+
     def output_coefficients(self, expr):
         """Output row of an expression over the recorded outputs: (coefficients, constant), y = c . Y z + c0.
         The coefficients are a new array."""
         c, c0 = self._coef(expr)
-        return np.array(c, dtype=float), c0
+        return c.copy(), c0
 
-    def piece_configuration(self, piece):
-        """Read-only realization (ConfigurationView) of the configuration a recorded piece belongs to; of a sliding piece
-        the one with every surface on its first side."""
-        return ConfigurationView(piece.configurations[0].alg)
+    # ------------------------------------------------------------------ the record in Python
+    @cached_property
+    def pieces(self):
+        """the recorded intervals in the order of time (Piece)"""
+        call, count, N = self._record.call, self._sizes[0], self.observations.dimension
+        kinds, keys = np.empty(count, dtype=np.int32), np.empty((count, self.net.nkey), dtype=np.int32)
+        ta, tb, durations = np.empty((3, count))
+        za, zb = np.empty((2, count, N))
+        call('pieces_meta', kinds, ta, tb, durations, za, zb)
+        call('piece_keys', keys)
+        za.flags.writeable = zb.flags.writeable = False
+        out = []
+        for i, (kind, key) in enumerate(zip(kinds.tolist(), map(tuple, keys.tolist()))):
+            sides = (key,)
+            if PIECE_KINDS[kind] == 'sliding':
+                k = ctypes.c_int32()
+                call('sliding_keys', i, ctypes.byref(k), None)
+                sides = np.empty((1 << k.value, self.net.nkey), dtype=np.int32)
+                call('sliding_keys', i, ctypes.byref(k), sides)
+                sides = tuple(map(tuple, sides.tolist()))
+            out.append(Piece(i, PIECE_KINDS[kind], sides, float(ta[i]), float(tb[i]), float(durations[i]), za[i], zb[i]))
+        return out
+
+    @cached_property
+    def samples_raw(self):
+        """the uniform samples as recorded, [(index of the piece, times, states)]"""
+        _, blocks, _, rows = self._sizes
+        owner, counts = np.empty((2, blocks), dtype=np.int32)
+        times, states = np.empty(rows), np.empty((rows, self.observations.dimension))
+        self._record.call('sample_meta', owner, counts)
+        self._record.call('sample_grid', times, states)
+        return [(ip, times[stop - n:stop], states[stop - n:stop])
+                for ip, n, stop in zip(owner.tolist(), counts.tolist(), np.cumsum(counts).tolist())]
+
+    @cached_property
+    def events(self):
+        count, ports = self._sizes[2], len(self.observations.switching_elements)
+        times, pieces = np.empty(count), np.empty(count, dtype=np.int32)
+        names = ('v_before', 'i_before', 'v_after', 'i_after', 'didt_before', 'dvdt_before')
+        values, text = np.empty((len(names), count, ports)), ctypes.c_char_p()
+        self._record.call('events_data', times, pieces, *values, ctypes.byref(text))
+        out = []
+        for i, data in enumerate(json.loads(text.value.decode('utf-8'))):
+            event = dict(t=float(times[i]), kind=data['k'], piece=int(pieces[i]),
+                         changes=[(name, old, new) for name, old, new in data['c']], triggered=[tuple(x) for x in data['tr']])
+            if data['k'] == 'sliding':
+                # a sliding segment: its end, surfaces and range of every lam, no port values
+                event.update(t_end=number(data['te']), surfaces=[tuple(x) for x in data['sf']],
+                             lam_min=[number(x) for x in data['lmin']], lam_max=[number(x) for x in data['lmax']],
+                             numeric=data['num'])
+            else:
+                event.update(zip(names, values[:, i]))
+            if data['qrr']:
+                event['qrr'] = {diode: dict(Qrr=number(charge), t_rr=number(time)) for diode, charge, time in data['qrr']}
+            out.append(event)
+        return out
+
+    def piece_configuration(self, piece, side=0):
+        """Read-only realization (ConfigurationView) of the configuration a recorded piece belongs to, as it was recorded; of a
+        sliding piece that of keys[side]."""
+        key = piece.keys[side]
+        if key not in self._views:
+            self._views[key] = ConfigurationView(
+                self.net, key, lambda out: self._record.call('configuration', piece.index, side, out))
+        return self._views[key]
 
     def state_at(self, piece, tau):
-        """Exact state z = [x; u] at time piece.ta + tau inside a recorded piece (dyadic composition)."""
-        tau = _V.real('Result.state_at', 'tau', tau, lo=0., hi=piece.tb - piece.ta)
-        return np.array(piece.state(tau, lambda p: self._piece_tables(p, None)))
+        """Exact state z = [x; u] at time piece.ta + tau inside a recorded piece, 0 <= tau <= piece.duration; of an array of
+        times a row per time."""
+        if np.ndim(tau) == 0:
+            offsets = np.array([_V.real('Result.state_at', 'tau', tau, lo=0., hi=piece.duration)])
+        else:
+            offsets = _V.array('Result.state_at', 'tau', tau, ndim=1)
+            if offsets.size and not (offsets.min() >= 0. and offsets.max() <= piece.duration):
+                _V.refuse('Result.state_at', 'tau', tau, 'must lie in [0, %r]' % piece.duration)
+        states = np.empty((len(offsets), self.observations.dimension))
+        self._record.call('piece_states', piece.index, offsets, len(offsets), states)
+        return states if np.ndim(tau) else states[0]
 
-    def _coef(self, expr):
-        if isinstance(expr, str) and expr in self.observations.outputs:
-            c = np.zeros(self.observations.output_count)
-            c[self.observations.outputs[expr]] = 1.0
-            return c, 0.0
-        return self.observations.coefficients(expr)
+    def values_at(self, piece, expr, tau, states=None):
+        """The output at an array of times piece.ta + tau inside a recorded piece.  states: state_at(piece, tau), where the
+        caller has them (for several outputs at the same times)."""
+        states = self.state_at(piece, np.atleast_1d(tau)) if states is None else np.ascontiguousarray(states, dtype=np.float64)
+        offsets = np.ascontiguousarray(np.atleast_1d(tau), dtype=np.float64)
+        out = np.empty(len(offsets))
+        self._record.call('piece_values', piece.index, *self._coef(expr), offsets, states, len(offsets), out)
+        return out
 
-    def expression(self, expr):
-        """The output expression as the pieces take it (record.Expression), evaluated with the output extras of this result."""
-        return Expression(*self._coef(expr), self.observations.constant_column, self.extras_in_force())
-
+    # ------------------------------------------------------------------ exact integrals
     def integral(self, expr):
         """exact int y dt over the span"""
-        if isinstance(expr, str) and expr in self.observations.outputs:
-            return self._I1[self.observations.outputs[expr]]
-        y = self.expression(expr)
-        return math.fsum(piece.linear(y) for piece in self.pieces)
+        return self._record.number('integral', *self._coef(expr))
 
     def avg(self, expr):
         return self.integral(expr) / self.span
 
     def integral_sq(self, expr):
         """exact int y^2 dt"""
-        if isinstance(expr, str) and expr in self.observations.outputs:
-            return self._I2[self.observations.outputs[expr]]
-        y = self.expression(expr)
-        return sum(p.product(y) for p in self.pieces)
+        return self._record.number('integral_sq', *self._coef(expr))
 
     def mean_square(self, expr):
         return self.integral_sq(expr) / self.span
@@ -291,8 +291,7 @@ class Result(object):
 
     def integral_prod(self, ea, eb):
         """exact int ya*yb dt"""
-        ya, yb = self.expression(ea), self.expression(eb)
-        return sum(p.product(ya, yb) for p in self.pieces)
+        return self._record.number('integral_prod', *self._coef(ea), *self._coef(eb))
 
     def power(self, name):
         """average power absorbed by an element (passive sign convention), exact."""
@@ -300,7 +299,16 @@ class Result(object):
 
     def energy(self, name):
         """energy absorbed by an element over the span (int v i dt), exact."""
-        return self._vi[name]
+        if name not in self.el_names:
+            raise KeyError(name)
+        return self._record.number('energy_element', name.encode('utf-8'))
+
+    @cached_property
+    def _vi(self):
+        """{element: int v i dt, the energy it absorbs}"""
+        energies = np.empty(len(self.el_names))
+        self._record.call('energies', energies)
+        return dict(zip(self.el_names, energies.tolist()))
 
     # ------------------------------------------------------------------ balance
     @staticmethod
@@ -374,22 +382,10 @@ class Result(object):
     def wave(self, expr, events=True):
         """sampled waveform: uniform samples plus the values just before/after every event.
         Returns (t, y) sorted by time (events appear twice)."""
-        y = self.expression(expr)
-        ts, ys, n_uniform = [np.zeros(0)], [np.zeros(0)], 0
-        for (_, tt, Zs, ip) in self.samples_raw:
-            ts.append(tt)
-            ys.append(self.pieces[ip].values(y, tt - self.pieces[ip].ta, Zs))
-            n_uniform += len(tt)
-        for p in self.pieces if events else ():
-            ts.append(np.array([p.ta, p.tb]))
-            ys.append(p.values(y, np.array([0.0, p.duration]), np.array([p.za, p.zb])))
-        t, y = np.concatenate(ts), np.concatenate(ys)
-        # at equal times the piece boundary points (left limit, then right limit) come before a uniform sample (a
-        # right limit): an output jump at a sample instant (a source step, a gate edge) stays a monotone pair
-        prio = np.ones(len(t), dtype=np.int8)
-        prio[n_uniform:] = 0
-        o = np.lexsort((prio, t))
-        return t[o], y[o]
+        pieces, _, _, rows = self._sizes
+        t, y = np.empty((2, rows + (2 * pieces if events else 0)))
+        self._record.call('wave', *self._coef(expr), int(events), t, y)
+        return t, y
 
     def samples(self, expr):
         """uniform samples only (t, y)"""
@@ -397,27 +393,17 @@ class Result(object):
 
     def integral_wave(self, expr):
         """exact cumulative integral int_t0^t y dt at the uniform sample times."""
-        y = self.expression(expr)
-        before = np.cumsum([0.0] + [p.linear(y) for p in self.pieces])
-        ts, ys = [np.zeros(0)], [np.zeros(0)]
-        for (_, tt, _, ip) in self.samples_raw:
-            ts.append(tt)
-            ys.append(before[ip] + self.pieces[ip].partial(y, tt - self.pieces[ip].ta))
-        return np.concatenate(ts), np.concatenate(ys)
+        t, y = np.empty((2, self._sizes[3]))
+        self._record.call('integral_wave', *self._coef(expr), t, y)
+        return t, y
 
     def split(self, name):
         """exact on-/off-state integrals of a switch or diode over the span:
         {'on': {t, int_i, int_i2, int_vi}, 'off': {...}} (int_vi = absorbed energy; for a diode
         on-state int_vi = vf int_i + ron int_i2).  Divide by res.span for averages."""
-        j, outputs = self._switch(name), self.observations.outputs
-        rv, ri = outputs[name + '.v'], outputs[name + '.i']
-        out = {s: dict(t=0.0, int_i=0.0, int_i2=0.0, int_vi=0.0) for s in ('on', 'off')}
-        for p in self.pieces:
-            for configuration, *integrals in p.parts(rv, ri, self.extras_in_force()):
-                o = out['on' if configuration.alg.key[j] else 'off']
-                for quantity, value in zip(o, integrals):
-                    o[quantity] += float(value)
-        return out
+        out = np.empty((2, 4))
+        self._record.call('split', self._switch(name), out)
+        return {state: dict(zip(('t', 'int_i', 'int_i2', 'int_vi'), row)) for state, row in zip(('on', 'off'), out.tolist())}
 
     def flux(self, expr, turns=1.0, remove_mean=True):
         """flux linkage / turns of a winding voltage expression: (1/N) int v dt at the sample
@@ -430,97 +416,32 @@ class Result(object):
             lam = lam - np.trapz(lam, t) / (t[-1] - t[0])
         return t, lam
 
-    def _canonical_basis(self, inputs, a, aid):
-        """Canonical basis of configuration a (PWLSIM_CANONICAL_PEAKS=1) and its chunk width. The live tables
-        are used when they are the canonical ones by construction: same frozen M, step h and level count, at
-        least the base width of ordered powers (rows 0..width-1 do not depend on later extension) - the same
-        functions on the same operands as canonical_basis. Otherwise a fresh basis is built once and kept with this
-        Result."""
-        M, h, L, width = inputs[aid][:4]
-        d = a.dyn
-        if (d is not None and (len(inputs[aid]) <= 5 or d.E is inputs[aid][5])
-                and d.h == h and d.L == L and d.width >= width
-                and np.array_equal(a.M, M)):
-            return d, width
-        store = getattr(self, 'canonical_store', None)     # a slot: outside vars(result), pickled empty
-        if store is None:
-            store = self.canonical_store = CanonicalBases(float(self.sim.options.cache_mb) * 2.0 ** 20)
-        return store.basis(inputs, aid), width
+    def value(self, expr, which='start'):
+        """value of an output at the start (t0+) or end (t1-) of the span; which: 'start' or 'end'"""
+        at_end = self._at_end('value', which)
+        return self._record.number('value', *self._coef(expr), int(at_end))
 
-    def _piece_tables(self, p, memo):
-        """(propagator tables, power width) that the states of piece p are composed with (OrdinaryPiece.state)"""
-        a = p.configuration.alg
-        inputs = getattr(self.pieces, 'peak_inputs', None)
-        if inputs is not None:
-            if getattr(self.pieces, 'peak_basis', True) == 'per-query':
-                d = canonical_basis(inputs, p.aid, memo)
-                return d, d.width
-            return self._canonical_basis(inputs, a, p.aid)
-        d = a.dyn
-        if d is None:                       # dropped by the bounded cache: rebuild (identical)
-            d = self.pieces.circuit.rebuild(a)
-        return d, d.width
+    def peak(self, expr, ncand=3, exact=None):
+        """Extrema from one-sided endpoints and stationary points of each flow.  exact=False (or the
+        simulator's exact_peaks switch off): the largest and smallest sampled values (uniform samples and both ends of every
+        piece), ncand candidates per side refined by bisection on the sign of the exact derivative between their neighbouring
+        sample times; extrema between samples can be missed."""
+        ncand = _V.integer('Result.peak', 'ncand', ncand, lo=1, hi=_V.SAMPLE_COUNT_MAX)
+        low, high, t_low, t_high, has_low, has_high = self._record.filled(
+            'peak', *self._coef(expr), -1 if exact is None else int(bool(exact)), ncand, reals=4, integers=2)
+        return {'min': low, 'max': high, 't_min': t_low if has_low else None, 't_max': t_high if has_high else None}
+
+    def extrema(self, expr):
+        """exact (min, max) of an output expression (see peak())"""
+        pk = self.peak(expr)
+        return pk['min'], pk['max']
 
     def peak_work(self):
         """Work of the peak queries on this Result so far: {'roots': root solves (a bisection of the sampled method
         counts as one), 'states': states composed inside a piece}; deterministic counts for benchmarks."""
-        return dict(zip(('roots', 'states'), self._peak_work))
-
-    def peak(self, expr, ncand=3, exact=None):
-        """Extrema from one-sided endpoints and stationary points of each flow.  exact=False (or the
-        simulator's exact_peaks switch off): the sampled method, _peak_sampled."""
-        ncand = _V.integer('Result.peak', 'ncand', ncand, lo=1, hi=_V.SAMPLE_COUNT_MAX)
-        if exact is None:
-            exact = self.extras_in_force()['exact_peaks']
-        y, search = self.expression(expr), PeakSearch(self)
-        found = {'min': INF, 'max': -INF, 't_min': None, 't_max': None}
-        for t, value in self._peak_exact(y, search) if exact else self._peak_sampled(y, search, ncand):
-            if value < found['min']:
-                found['min'], found['t_min'] = float(value), float(t)
-            if value > found['max']:
-                found['max'], found['t_max'] = float(value), float(t)
-        self._peak_work = self._peak_work[0] + search.roots, self._peak_work[1] + search.states
-        return found
-
-    def _peak_exact(self, y, search):
-        for piece in self.pieces:
-            search.memo.clear()
-            offsets, values = piece.extrema(y, search)
-            for i in (np.argmin(values), np.argmax(values)):
-                yield piece.ta + offsets[i], values[i]
-
-    def _peak_sampled(self, y, search, ncand):
-        """sampled peak: the largest / smallest sampled values (uniform samples and both ends of every piece)
-        are refined by bisection on the sign of the exact derivative between their neighbouring candidate
-        times inside their pieces (ncand candidates per side).  Misses extrema between samples."""
-        t, values, index = [], [], []
-        blocks = [(ip, ts, Zs) for _, ts, Zs, ip in self.samples_raw]
-        blocks += [(k, np.array([p.ta, p.tb]), np.stack([p.za, p.zb])) for k, p in enumerate(self.pieces)]
-        for k, ts, Zs in blocks:
-            p = self.pieces[k]
-            t.append(ts)
-            values.append(p.values(y, np.minimum(ts - p.ta, p.duration), Zs))
-            index.append(np.full(len(ts), k))
-        t, values, index = map(np.concatenate, (t, values, index))
-        for sign in (1.0, -1.0):
-            seen = set()
-            for j in np.argsort(-sign * values, kind='stable')[:max(4 * ncand, 8)]:
-                k = index[j]
-                tag = (k, round(t[j] / max(self.span, 1e-300), 6))
-                if tag in seen:
-                    continue
-                seen.add(tag)
-                if len(seen) > ncand:
-                    break
-                yield t[j], values[j]
-                p = self.pieces[k]
-                ts = np.unique(np.concatenate([t[index == k], [p.ta, p.tb]]))
-                ts = ts[(ts >= p.ta) & (ts <= p.tb)]
-                at = np.searchsorted(ts, t[j])
-                for lo, hi in ((ts[max(at - 1, 0)], t[j]), (t[j], ts[min(at + 1, len(ts) - 1)])):
-                    top = p.sampled_extremum(y, sign, lo - p.ta, hi - p.ta, search) if hi > lo else None
-                    if top is not None:
-                        yield p.ta + top[0], top[1]
+        counts = (ctypes.c_int64 * 2)()
+        self._record.call('peak_work', counts)
+        return dict(zip(('roots', 'states'), counts))
 
     def audit(self, rtol=1e-6):
         """complementarity audit of the recorded solution on the uniform samples and at the start
@@ -536,93 +457,16 @@ class Result(object):
         Returns dict(ok, worst (violation / allowed), v_excess, v_diode, v_t, i_negative, i_diode,
         i_t, reverse_charge, reverse_diode)."""
         rtol = _V.real('Result.audit', 'rtol', rtol, lo=0.0)
-        layout = self.observations
-        nsw, nd = layout.switch_count, layout.diode_count
-        out = dict(ok=True, worst=0.0, v_excess=0.0, v_diode=None, v_t=None, i_negative=0.0,
-                   i_diode=None, i_t=None, reverse_charge=0.0, reverse_diode=None)
-        if nd == 0:
-            return out
-        names = [e.name for e in layout.diodes]
-        sel = layout.charge_indices >= 0
-        sv, near_ideal = self.diode_audit
-        Vs = sv[0] if sv is not None else 1.0
-        Is = sv[1] if sv is not None else 1.0
-        # zero band of a stored charge: the absolute floor of the engine's q = 0 guard (QOFF rows,
-        # CIRCUIT_SCALE_FLOOR of the charge scale).  A conducting charge-controlled diode whose q is zero
-        # within it is charge-controlled (its turn-off is the q = 0 crossing, its current may be negative,
-        # e.g. the first femtoseconds after a simultaneous turn-on); deciding that by the sign of a q of
-        # +-1e-29 C (Newton / propagation round-off) made the verdict of the same record flip between builds
-        Qs = sv[2] if sv is not None and len(sv) > 2 else 1.0
-        tq = CIRCUIT_SCALE_FLOOR * Qs
-        band = 1e3 * EVENT_RELATIVE_TOLERANCE
-        # on-state current scale of every diode over the record, reverse / forward charge
-        Ij, rev, fwd = np.zeros(nd), np.zeros(nd), np.zeros(nd)
-        # what is audited, (times, states, readings of the diodes per configuration): the uniform samples and the start of
-        # every piece (resolved configuration); the end state of a piece that ends in a state event lies just after the
-        # crossing by construction and is not audited
-        audited = [(tt, Zs, self.pieces[ip].diode_readings(tt - self.pieces[ip].ta, Zs))
-                   for (_, tt, Zs, ip) in self.samples_raw if len(tt)]
-        ends = []
-        for p in self.pieces:
-            for configuration, q in p.conduction() if any(c.conducting.any() for c in p.configurations) else ():
-                on = configuration.conducting & ~sel             # reverse charge: diodes without stored charge only
-                rev += np.where(on, np.maximum(-q, 0.0), 0.0)
-                fwd += np.where(on, np.maximum(q, 0.0), 0.0)
-            ends.append(p.diode_readings((0., p.duration), np.array([p.za, p.zb])))
-            audited.append((np.array([p.ta]), p.za[None], [(configuration, values[:1]) for configuration, values in ends[-1]]))
-        for configuration, values in itertools.chain(*ends, *(readings for _, _, readings in audited)):
-            Ij = np.maximum(Ij, np.where(configuration.conducting, values.max(axis=0), 0.0))
-        ni = layout.near_ideal_diodes & (Ij > 0.0) if near_ideal else np.zeros(nd, dtype=bool)
-        ci = np.where(ni, NEAR_IDEAL_CURRENT_FRACTION * Ij, INF)
+        worst, v_excess, v_t, i_negative, i_t, reverse, ok, v_diode, i_diode, reverse_diode = self._record.filled(
+            'audit', rtol, reals=6, integers=4)
 
-        def allow(S, c, scale):
-            if c is None or not ni.any():
-                return np.maximum(rtol * scale, band * S)
-            return np.maximum(rtol * scale, 1e3 * near_ideal_knee(EVENT_RELATIVE_TOLERANCE * S, S, NEAR_IDEAL_NOISE_FACTOR, c))
-
-        for ts, Z, readings in audited:
-            for configuration, values in readings:
-                a, on = configuration.alg, configuration.conducting
-                tv = allow(np.abs(Z) @ a.Ydv_abs.T, None, Vs)        # off-diode voltages: classic allowance
-                ti = allow(np.abs(Z) @ a.Ydi_abs.T, ci, Is)
-                rec = np.zeros_like(values, dtype=bool)
-                rec[:, sel] = Z[:, layout.charge_indices[sel]] > -tq
-                v = np.where(on, -INF, values)
-                i = np.where(on & ~rec, -values, -INF)
-                k = np.unravel_index(int(np.argmax(v)), v.shape)
-                if v[k] > out['v_excess']:
-                    out.update(v_excess=float(v[k]), v_diode=names[k[1]], v_t=float(ts[k[0]]))
-                k = np.unravel_index(int(np.argmax(i)), i.shape)
-                if i[k] > out['i_negative']:
-                    out.update(i_negative=float(i[k]), i_diode=names[k[1]], i_t=float(ts[k[0]]))
-                out['worst'] = max(out['worst'], float(np.max(v / tv)), float(np.max(i / ti)))
-        with np.errstate(divide='ignore', invalid='ignore'):
-            rr = np.where(rev > 0.0, rev / np.maximum(fwd, 1e-300), 0.0)
-        if rr.size and rr.max() > 0.0:
-            k = int(np.argmax(rr))
-            out['reverse_charge'] = float(rr[k])
-            out['reverse_diode'] = names[k]
-        out['ok'] = out['worst'] <= 1.0 and out['reverse_charge'] <= 1e-6
-        return out
-
-    def extrema(self, expr):
-        """exact (min, max) of an output expression (see peak())"""
-        pk = self.peak(expr)
-        return pk['min'], pk['max']
-
-    def value(self, expr, which='start'):
-        """value of an output at the start (t0+) or end (t1-) of the span; which: 'start' or 'end'"""
-        at_end = self._at_end('value', which)
-        return self.pieces[-1 if at_end else 0].value(self.expression(expr), at_end)
+        def name(j):
+            return self.observations.diodes[j].name if j >= 0 else None
+        return dict(ok=bool(ok), worst=worst, v_excess=v_excess, v_diode=name(v_diode), v_t=v_t if v_diode >= 0 else None,
+                    i_negative=i_negative, i_diode=name(i_diode), i_t=i_t if i_diode >= 0 else None,
+                    reverse_charge=reverse, reverse_diode=name(reverse_diode))
 
     # ------------------------------------------------------------------ harmonics
-    def _fourier_arguments(self, nmax, T, method):
-        nmax = _V.integer('Result.fourier', 'nmax', nmax, lo=0, hi=_V.SAMPLE_COUNT_MAX - 1)
-        period = _V.real('Result.fourier', 'T', self.span if T is None else T, lo=0., lo_open=True)
-        if method not in ('auto', 'resolvent', 'eform'):
-            _V.refuse('Result.fourier', 'method', method, "must be 'auto', 'resolvent' or 'eform'")
-        return nmax, period
-
     def fourier(self, expr, nmax, T=None, method='auto', info=False):
         """exact complex Fourier coefficients c_k = (1/T) int y e^{-j k w t} dt, k = 0..nmax
         (w = 2 pi / T, T = span by default).  Per piece and harmonic two exact representations:
@@ -634,7 +478,7 @@ class Result(object):
                      error bound e_E = 0.1 eps |M|_1 tau S_piece (rounding of the doubling chain,
                      measured against 60-digit references; S_piece = tau |r| (|z_a| + |z_b|) / 2).
         A configuration on tables from the exact stamps takes M and r from them, S_piece from the output itself
-        (tau (|y_a| + |y_b|) / 2 + |int y|), and the doubling chain in pair arithmetic (precise.pair_transform): e_E
+        (tau (|y_a| + |y_b|) / 2 + |int y|), and the doubling chain in pair arithmetic : e_E
         is PAIR_UNIT |M - jkw| tau on the terms |r| |z| and the rounding of the result.
         The resolvent is used unless e_R > _FOURIER_RTOL S (S = sum of S_piece over the span: the
         coefficient scale) and e_E < e_R.
@@ -644,30 +488,18 @@ class Result(object):
         k of the summed error bounds of the chosen representations, relative to S), 'scale' (S / T;
         the absolute bound of c_k is error_bound * scale), 'parseval' (sum_k 2 |c_k|^2 / AC mean
         square, <= 1 up to rounding; only for T = span)."""
-        nmax, T = self._fourier_arguments(nmax, T, method)
-        kw = np.arange(1, nmax + 1) * (2 * math.pi / T)
-        y = self.expression(expr)
-        out = np.zeros(nmax + 1, complex)
-        out[0] = self.integral(expr) / T
-        pieces = [p for p in self.pieces if p.duration > 0]
-        S = float(sum(p.magnitude(y) for p in pieces))
-        fourier = FourierIntegrals(kw, method, FOURIER_RELATIVE_TOLERANCE * S)
-        bound, n_eform = np.zeros(nmax), 0
-        for p in pieces if nmax else ():
-            terms, error, eform = p.transform(y, fourier)
-            out[1:] += np.exp(-1j * kw * (p.ta - self.t0)) * terms
-            bound += error
-            n_eform += eform
-        out[1:] /= T
+        nmax = _V.integer('Result.fourier', 'nmax', nmax, lo=0, hi=_V.SAMPLE_COUNT_MAX - 1)
+        period = _V.real('Result.fourier', 'T', self.span if T is None else T, lo=0., lo_open=True)
+        if method not in ('auto', 'resolvent', 'eform'):
+            _V.refuse('Result.fourier', 'method', method, "must be 'auto', 'resolvent' or 'eform'")
+        out = np.empty(nmax + 1, dtype=complex)
+        bound, scale, parseval, eform, evaluations, has_bound, has_parseval = self._record.filled(
+            'fourier', *self._coef(expr), nmax, period, ('auto', 'resolvent', 'eform').index(method), out.view(np.float64),
+            reals=3, integers=4)
         if not info:
             return out
-        inf = dict(eform=n_eform, evaluations=len(pieces) * nmax,
-                   error_bound=(float(bound.max()) / S if nmax and S > 0 and method != 'resolvent'
-                                else None), scale=S / T, parseval=None)
-        if T == self.span:
-            ac = self.mean_square(expr) - self.avg(expr) ** 2
-            inf['parseval'] = 2.0 * float(np.sum(np.abs(out[1:]) ** 2)) / ac if ac > 0 else None
-        return out, inf
+        return out, dict(eform=eform, evaluations=evaluations, error_bound=bound if has_bound else None, scale=scale,
+                         parseval=parseval if has_parseval else None)
 
     def harmonic_rms(self, expr, nmax, method='auto'):
         """rms value of harmonic k (k = 1..nmax) and the dc value (index 0); method as fourier()"""
@@ -724,11 +556,8 @@ class Result(object):
                     out.append(d)
         return out
 
-    def _count(self):
-        return len(self.pieces), len(self.events)
-
     def summary(self, exprs=()):
-        lines = ['%s result: span %.6g s, %d pieces, %d events' % (self.kind, self.span, *self._count())]
+        lines = ['%s result: span %.6g s, %d pieces, %d events' % (self.kind, self.span, self._sizes[0], self._sizes[2])]
         for k, v in self.info.items():
             lines.append('  %s: %s' % (k, v))
         b = self.balance()

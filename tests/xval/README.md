@@ -16,7 +16,7 @@ python -B -m tests.xval.run_all --group periodic --case psfb-capacitor-input
 
 The engine and its layers (netlist writers, analytic, device and small-signal modules) are the importable package; `--engine <source tree>` runs the same command with that tree's `src` first on `PYTHONPATH`.
 
-Selection supports repeated `--group` and `--case`. Groups are `corpus`, `analytic`, `periodic`, `smallsignal`, `device`, `writer` and `general` (three-way cases of the general engine's sources, controlled sources and blocks). `--engine-route python` runs the engine only, on the Python backend, and stores its values as `engine_route_values.npz`: the engine's second route of the acceptance rule. The runner prints the unique scratch directory under `tmp/xval/`. It retains the actual decks, solver logs, raw plots, SIMPLIS bridge output, per-case status CSV, metrics CSV and small-signal complex-response evidence. `--label` sets a scratch-directory prefix. Regular batch completion produces a report even when a physical reference cannot be certified.
+Selection supports repeated `--group` and `--case`. Groups are `corpus`, `analytic`, `periodic`, `smallsignal`, `device`, `writer` and `general` (three-way cases of the general engine's sources, controlled sources and blocks). `--engine-route full` runs the engine only, with `precision='full'` (every configuration in pair arithmetic), and stores its values as `engine_route_values.npz`: the engine's second route of the acceptance rule. The runner prints the unique scratch directory under `tmp/xval/`. It retains the actual decks, solver logs, raw plots, SIMPLIS bridge output, per-case status CSV, metrics CSV and small-signal complex-response evidence. `--label` sets a scratch-directory prefix. Regular batch completion produces a report even when a physical reference cannot be certified.
 
 ## What the measurements mean
 
@@ -54,8 +54,8 @@ Every three-way table is judged by one function, `metrics.three_way_verdict`.
 * **Centre** m = c if a closed form exists, else the median of the tools (the mean of two).
 * **Spread** d_ref = max_i (|r_i - m| + e_i), floored at 1e-12 |m| and the print resolution of the coarsest tool.
 * **Verdict.** d_E = |E - m|. IN if d_E <= d_ref, NEAR if d_E <= 10 d_ref, OUT otherwise. IN and NEAR pass and are
-  counted separately. Three usable tools: the band is the verdict. Two: the engine's second route (the other backend,
-  `--engine-route python`) must agree with E within 10 d_ref, else ROUTE-OUT; NO-ROUTE when no second route was run.
+  counted separately. Three usable tools: the band is the verdict. Two: the engine's second route (`precision='full'`,
+  `--engine-route full`) must agree with E within 10 d_ref, else ROUTE-OUT; NO-ROUTE when no second route was run.
   One usable tool: SINGLE, not counted as passed. None: NOREF. An engine exception or invalid orbit while a tool ran:
   ENGINE-ERROR. Waveforms are judged pointwise on the 257 matched phases; complex values in magnitude (dB) and phase
   (degrees) separately; event sequences must equal the tools' majority (UNRESOLVED without one), event times then go

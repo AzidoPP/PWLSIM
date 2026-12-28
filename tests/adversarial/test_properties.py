@@ -1,5 +1,5 @@
 """Invariants on seeded random switched circuits (randckt.py: R, L, C, a coupled pair, switches on a schedule, diodes,
-DC and sine sources; finite ron / roff): the two backends agree, the energy balance closes by an independent
+DC and sine sources; finite ron / roff): the energy balance closes by an independent
 summation, impedance scaling and time scaling map the solution exactly, node renaming and element reordering change
 nothing, the linear subset superposes, and a sample of switch-only circuits agrees with ngspice inside ngspice's own
 resolution (two step settings).  The gate runs fixed seeds; soak.py runs the long campaign.
@@ -16,9 +16,8 @@ import numpy as np
 
 from . import _harness as H
 from . import randckt as RC
-from ._harness import BE, OTHER, P, Skip, check, quiet
+from ._harness import BE, P, Skip, check, quiet
 from tests.support.bars import TOOL_RESOLUTION
-from tests.support.outcomes import assert_same_outcome
 from pwlx import toolpaths as TP
 
 KNOWN_DEFECTS = {}
@@ -64,28 +63,6 @@ def compare(what, a, b, peak, spec, rtol, factor=None):
                 what, spec['seed'], nm, a[nm], ref, e, s))
         worst = max(worst, e)
     return worst
-
-
-def same_outcome(ra, rb, spec, what):
-    """two backends' runs of one circuit have the same discrete outcome, with event times within TOOL_RESOLUTION T;
-    returns the largest deviation of an event time relative to T"""
-    per_span = spec['T'] / (ra.t1 - ra.t0)
-    return assert_same_outcome(ra, rb, what, rel=TOOL_RESOLUTION * per_span) / per_span
-
-
-def backends_agree():
-    """transient over 3 T on both backends: states (TOOL_RESOLUTION of their peaks), the discrete outcome and event
-    times (TOOL_RESOLUTION T): two computations of one result (tests/support/bars.py)"""
-    worst = 0.0
-    nev = 0
-    for seed in SEEDS:
-        spec = RC.generate(seed)
-        _, ra, xa, pa = run(spec, BE)
-        _, rb, xb, _ = run(spec, OTHER)
-        worst = max(worst, compare('backends', xa, xb, pa, spec, TOOL_RESOLUTION))
-        worst = max(worst, same_outcome(ra, rb, spec, 'seed %d' % seed))
-        nev += len(ra.events)
-    return '%d circuits, %d events, worst %.1e' % (len(SEEDS), nev, worst)
 
 
 def energy_balance():
@@ -165,52 +142,40 @@ def superposition_linear():
 
 
 def steady_states_and_monodromy():
-    """periodic steady state of random circuits (no sine sources) on both backends: the starts agree (TOOL_RESOLUTION of the
-    state peaks, floored at 1e-3 of the circuit scale), the closure of a transient from the reported start is below
-    1e-9, the exact monodromy equals central differences of the period map (1e-5 of the scaled entries)"""
-    worst = {'backends': 0.0, 'closure': 0.0, 'monodromy': 0.0}
+    """periodic steady state of random circuits (no sine sources): the closure of a transient from the reported start is below
+    1e-9 of the state peaks (floored at 1e-3 of the circuit scale), the exact monodromy equals central differences of the
+    period map (1e-5 of the scaled entries)"""
+    worst = {'closure': 0.0, 'monodromy': 0.0}
     for seed in STEADY_SEEDS:
         for k, v in steady_case(seed).items():
             worst[k] = max(worst[k], v)
     return '%d circuits: ' % len(STEADY_SEEDS) + ', '.join('%s %.1e' % kv for kv in worst.items())
 
 
-def steady_case(seed, backends=(BE, OTHER)):
-    """one circuit of steady_states_and_monodromy: {'backends', 'closure', 'monodromy'} errors"""
-    worst = {'backends': 0.0, 'closure': 0.0, 'monodromy': 0.0}
+def steady_case(seed):
+    """one circuit of steady_states_and_monodromy: {'closure', 'monodromy'} errors"""
     spec = RC.generate(seed, sine=False)
     vs, is_ = circuit_scales(spec)
-    xs = {}
-    for be in backends:
-        sim = RC.simulator(spec, be)
-        r = quiet(sim.steady_state, tol=1e-11)
-        x0 = np.asarray(r.x0, float)
-        _, _, _, pk = run(spec, be, nper=1, nsamp=50)
-        sc = np.array([max(pk[n], 1e-3 * (vs if n.endswith('.v') else is_)) for n in sim.state_names])
-        tr = sim.transient(spec['T'], x0=r.x0, nsamp=2)
-        cl = float(np.max(np.abs(np.asarray(tr.x1) - x0) / sc))
-        assert cl <= 1e-9, (seed, be, cl)
-        worst['closure'] = max(worst['closure'], cl)
-        xs[be] = (x0, sc)
-        if be != backends[0]:
-            continue
-        J = np.asarray(sim.period_map(r.x0)[1], float)
-        Jfd = np.zeros_like(J)
-        for k in range(len(x0)):
-            h = 1e-6 * sc[k]
-            xp, xm = x0.copy(), x0.copy()
-            xp[k] += h
-            xm[k] -= h
-            Jfd[:, k] = (np.asarray(sim.transient(spec['T'], x0=xp, nsamp=2).x1)
-                         - np.asarray(sim.transient(spec['T'], x0=xm, nsamp=2).x1)) / (2 * h)
-        dj = float(np.max(np.abs((J - Jfd) * sc[None, :] / sc[:, None])))
-        assert dj <= 1e-5, (seed, dj)
-        worst['monodromy'] = max(worst['monodromy'], dj)
-    a, b = backends
-    d = float(np.max(np.abs(xs[a][0] - xs[b][0]) / xs[a][1]))
-    assert d <= TOOL_RESOLUTION, (seed, d)        # two backends' orbits: tests/support/bars.py
-    worst['backends'] = d
-    return worst
+    sim = RC.simulator(spec, BE)
+    r = quiet(sim.steady_state, tol=1e-11)
+    x0 = np.asarray(r.x0, float)
+    _, _, _, pk = run(spec, BE, nper=1, nsamp=50)
+    sc = np.array([max(pk[n], 1e-3 * (vs if n.endswith('.v') else is_)) for n in sim.state_names])
+    tr = sim.transient(spec['T'], x0=r.x0, nsamp=2)
+    cl = float(np.max(np.abs(np.asarray(tr.x1) - x0) / sc))
+    assert cl <= 1e-9, (seed, cl)
+    J = np.asarray(sim.period_map(r.x0)[1], float)
+    Jfd = np.zeros_like(J)
+    for k in range(len(x0)):
+        h = 1e-6 * sc[k]
+        xp, xm = x0.copy(), x0.copy()
+        xp[k] += h
+        xm[k] -= h
+        Jfd[:, k] = (np.asarray(sim.transient(spec['T'], x0=xp, nsamp=2).x1)
+                     - np.asarray(sim.transient(spec['T'], x0=xm, nsamp=2).x1)) / (2 * h)
+    dj = float(np.max(np.abs((J - Jfd) * sc[None, :] / sc[:, None])))
+    assert dj <= 1e-5, (seed, dj)
+    return {'closure': cl, 'monodromy': dj}
 
 
 def _ngspice(spec, t_end, maxstep, tr, names):
@@ -263,7 +228,7 @@ def ngspice_sample():
         len(NGSPICE_SEEDS), len(worst), max(worst))
 
 
-TESTS = [backends_agree, energy_balance, scalings_and_relabelling, superposition_linear, steady_states_and_monodromy,
+TESTS = [energy_balance, scalings_and_relabelling, superposition_linear, steady_states_and_monodromy,
          ngspice_sample]
 
 if __name__ == '__main__':

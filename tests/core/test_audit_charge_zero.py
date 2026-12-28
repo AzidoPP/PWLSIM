@@ -19,7 +19,6 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 
 from tests.support import frozen as F  # noqa: E402
-from tests.support.outcomes import assert_same_outcome  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'resonant_bridge_orbit.json')
 
@@ -30,7 +29,7 @@ def _case():
 
 def _record(be, x0):
     d = _case()
-    sim = P.Simulator(d['ckt'], d['T'], d['gates'], backend=be)
+    sim = P.Simulator(d['ckt'], d['T'], d['gates'])
     r = sim.transient(d['T'], x0=x0, key0=d['key0'], record=True, nsamp=d['nsamp'], gv0=d['gv0'])
     return sim, r
 
@@ -39,16 +38,14 @@ def test_recorded_orbit():
     """one period recorded from the returned state: the audit passes on both backends, same event count"""
     d = _case()
     runs = {}
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         sim, r = _record(be, d['x0'])
-        assert sim.backend_stats()['cpp' if be == 'python' else 'python'] == 0, '%s: other backend ran' % be
         au = r.audit()
         assert au['ok'], '%s: audit %r' % (be, au)
         runs[be] = r
         # the case is the one the test is about: Q3.bd turns on with zero stored charge inside the period
         assert any(ch[:3] == ('Q3.bd', 0, 1) for ev in r.events for ch in ev['changes']), \
             '%s: Q3.bd does not turn on in the period' % be
-    assert_same_outcome(runs['python'], runs['cpp'], 'backends')
     print('[PASS] recorded orbit audits ok on both backends (%d events)' % len(runs['cpp'].events))
 
 
@@ -56,7 +53,7 @@ def test_sign_symmetric():
     """every stored charge that is zero up to round-off (|q| < 1e-20 C) set to +1e-29 C or -1e-29 C: the same
     verdict (ok) on both backends"""
     d = _case()
-    sim0 = P.Simulator(d['ckt'], d['T'], d['gates'], backend='python')
+    sim0 = P.Simulator(d['ckt'], d['T'], d['gates'])
     names = list(sim0.state_names)
     iq = [i for i, nm in enumerate(names) if nm.endswith('.bd.q') or (nm.startswith('D') and nm.endswith('.q'))]
     zero_q = [i for i in iq if abs(d['x0'][i]) < 1e-20]
@@ -67,7 +64,7 @@ def test_sign_symmetric():
         x = np.array(d['x0'], float)
         for i in zero_q:
             x[i] = sgn * 1e-29
-        for be in ('python', 'cpp'):
+        for be in ('cpp',):
             _, r = _record(be, x)
             au = r.audit()
             verdicts[(be, sgn)] = (au['ok'], au['i_diode'])

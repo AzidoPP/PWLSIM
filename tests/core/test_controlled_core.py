@@ -26,17 +26,11 @@ import numpy as np
 import pwlsim as P  # noqa: E402
 from tests.support import bars  # noqa: E402
 
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def close(a, b, rtol=1e-12):
     return abs(a - b) <= rtol * max(abs(b), 1e-300)
-
-
-def _only(sim, be):
-    st = sim.backend_stats()
-    other = 'cpp' if be == 'python' else 'python'
-    assert st[other] == 0 and not st['fallback'], (be, st)
 
 
 def threeway_rows(be):
@@ -57,9 +51,8 @@ def threeway_rows(be):
             c.H('H', 'out', '0', 'Vsense', 3.0)
         else:
             c.F('F', 'out', '0', 'Vsense', 3.0)
-        sim = P.Simulator(c, 1e-3, {}, steps=32, backend=be)
+        sim = P.Simulator(c, 1e-3, {}, steps=32)
         v = float(sim.transient(1e-3, nsamp=8).value('v(out)', 'end'))
-        _only(sim, be)
         assert close(v, ref), (be, name, v, ref)
     print('[PASS] %s: the four THREEWAY rows through Circuit.E / G / H / F' % be)
 
@@ -76,9 +69,8 @@ def controlled_feedback(be):
     c.R('R4', 'fp', '0', 1.0)
     c.H('H1', 'hp', '0', 'V1', 2.0)
     c.R('R5', 'hp', '0', 10.0)
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     r = sim.transient(1e-3, nsamp=4)
-    _only(sim, be)
     v = 4.0 / 3.0
     vals = {'v(out)': v, 'v(cp)': -2 * v, 'E1.i': v / 2, 'v(fp)': -1.5 * v, 'v(hp)': -(4 - v)}
     for s, ref in vals.items():
@@ -100,9 +92,8 @@ def multi_input(be):
     c.R('Rh', 'h', '0', 1.0)
     c.F('F1', 'f', '0', 'L1', 2.0)
     c.R('Rf', 'f', '0', 3.0)
-    sim = P.Simulator(c, 1e-6, {}, backend=be)
+    sim = P.Simulator(c, 1e-6, {})
     r = sim.transient(1e-9, nsamp=2)
-    _only(sim, be)
     i1 = 1.5 / 3.0
     assert close(float(r.value('v(out)', 'end')), 2 * 1.5 - 3 * i1 + 0.5), (be, r.value('v(out)', 'end'))
     assert close(float(r.value('v(h)', 'end')), 4.0 * i1), (be, r.value('v(h)', 'end'))
@@ -122,7 +113,7 @@ def multi_input(be):
     print('[PASS] %s: E = 2 v(a) - 3 R1.i + 0.5, offset by set(), H / F on resistor / inductor currents' % be)
 
 
-def _converter(core, backend=None):
+def _converter(core):
     """Buck with a freewheel diode, plus E (driving an RC), G (from the RC), H (on the input source) and F (on
     the E source).  core=True: Circuit.E/G/F/H; False: zero-volt branches whose rows the stamp hook writes."""
     c = P.Circuit('conv-core' if core else 'conv-hook')
@@ -156,8 +147,8 @@ def _converter(core, backend=None):
     T = 10e-6
     gates = P.pwm(T, 0.4, hi='g', lo=None)
     if core:
-        return P.Simulator(c, T, gates, steps=50, backend=backend)
-    return b.simulator(T, gates, steps=50, backend=backend)
+        return P.Simulator(c, T, gates, steps=50)
+    return b.simulator(T, gates, steps=50)
 
 
 class _HookBuilder:
@@ -207,10 +198,9 @@ class _HookBuilder:
 def hook_equivalence(be):
     out = {}
     for core in (True, False):
-        sim = _converter(core, be)
+        sim = _converter(core)
         tr = sim.transient(40e-6, nsamp=16)
         ss = sim.steady_state(tol=1e-10)
-        _only(sim, be)
         out[core] = (tr.x1, tr.wave('v(g2)')[1], tr.wave('F1.i')[1], ss.x0, ss.wave('v(h)')[1],
                      ss.avg('E1.i'), bars.scale_of(ss.wave('E1.i')[1]), len(tr.events))
     # two code paths (core API, stamp hook): bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py);
@@ -232,7 +222,7 @@ def errors(be):
     c.E('E1', 'o', '0', '2*v(nowhere)')
     c.R('R2', 'o', '0', 1.0)
     try:
-        P.Simulator(c, 1e-3, {}, backend=be)
+        P.Simulator(c, 1e-3, {})
     except P.PWLError as e:
         assert "unknown output 'v(nowhere)'" in str(e), str(e)
     else:
@@ -241,7 +231,7 @@ def errors(be):
     c.V('V1', 'a', '0', 1.0)
     c.R('R1', 'a', 'o', 1.0)
     c.E('E1', 'o', '0', 'E1.v')
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     try:
         sim.transient(1e-3)
     except P.SingularConfigError as e:

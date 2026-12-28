@@ -27,7 +27,7 @@ def main():
     p.add_argument("--tool",action="append",choices=("ngspice","simplis","plecs"),help="restrict the external tools")
     p.add_argument("--group",action="append");p.add_argument("--case",action="append")
     p.add_argument("--label",default="run")
-    p.add_argument("--engine-route",choices=("python","cpp"),help="engine only, on this backend; values saved as "
+    p.add_argument("--engine-route",choices=("full",),help="engine only, at this precision; values saved as "
                    "engine_route_values.npz (the second engine route of the acceptance rule); no external tool runs")
     args=p.parse_args()
     if args.list_groups:
@@ -44,7 +44,7 @@ def main():
     tempfile.tempdir=str(root)
     for k in ("OMP_NUM_THREADS","MKL_NUM_THREADS","OPENBLAS_NUM_THREADS"):os.environ[k]="1"
     if args.engine_route:
-        os.environ["PWLSIM_BACKEND"]=args.engine_route
+        os.environ["PWLSIM_PRECISION"]=args.engine_route
     import pwlsim
     from tests.xval.cases import corpus,general,writer_checks
     from tests.xval.compare import compare,save
@@ -80,8 +80,7 @@ def main():
     print("output",output,flush=True)
     # tool and library NAMES and VERSIONS only (no path, tree or commit of this machine)
     import numpy, scipy
-    from pwlsim._cpp_backend import resolve_backend
-    meta=dict(engine_version=pwlsim.PACKAGE_VERSION,backend=resolve_backend(),
+    meta=dict(engine_version=pwlsim.PACKAGE_VERSION,
         python=sys.version.split()[0],numpy=numpy.__version__,scipy=scipy.__version__,
         ngspice_version=TP.version("ngspice",tools["ngspice"]) or "" if tools.get("ngspice") else "",
         simplis=TP.version("simplis",tools["simplis"]) or "" if tools.get("simplis") else "",

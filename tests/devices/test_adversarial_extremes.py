@@ -1,7 +1,7 @@
 """Every card parameter of every registered device pushed to 1e-6 and 1e6 times its working value on a fixed bench:
-the build is either refused with a ValueError, or all four runs (Python builder / netlist route on the Python /
-C++ backend) return the same finite numbers.  A silent NaN, a value that differs between the routes or an exception
-of another class is a defect (the references are the other backend and the other route, no closed form).
+the build is either refused with a ValueError, or both runs (Python builder / netlist route) return the same
+finite numbers.  A silent NaN, a value that differs between the routes or an exception of another class is a defect (the
+reference is the other route, no closed form).
 """
 
 from tests.support.numeric import finite_max
@@ -9,7 +9,6 @@ import math
 
 import numpy as np
 import pwlsim as P
-from pwlsim._cpp_backend import set_backend
 
 from pwlx.devices.library import DEVICES, REQUIRED
 from .test_library import values
@@ -70,7 +69,7 @@ def _card(kind, params):
 
 
 def _outcome(kind, params, drive):
-    """('refused', message) | ('ok', mean of the four runs, spread) for the bench with these parameters"""
+    """('refused', message) | ('ok', the probes of both runs) for the bench with these parameters"""
     deck, probes, _, _ = _BENCH[kind]
     text = deck.format(v=drive, card=_card(kind, params))
     try:

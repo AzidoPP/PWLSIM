@@ -18,7 +18,6 @@ import numpy as np
 
 from .checks import Skip, run
 import pwlsim as P
-from pwlsim import get_backend, set_backend
 import pwlx.netlist as N
 from pwlx import toolpaths as TP
 from pwlx.netlist.syntax import ExportError
@@ -205,34 +204,24 @@ def _tools():
 
 
 def three_way(name, text, probe, closed=None, stop=1e-3, quantity="end", work=None):
-    """(verdict, engine value on C++, engine value on Python, {tool: value}) of one deck"""
+    """(verdict, engine value, value of its second route precision='full', {tool: value}) of one deck"""
     from tests.xval.cases import Case
     from tests.xval.compare import compare
     from tests.xval.metrics import three_way_verdict
     deck = N.elaborate(N.parse(text + f"\n.tran {stop!r}"))
     case = Case("adversarial", name, deck, probe, {(probe, quantity): closed} if closed is not None else {}, names=(probe,))
     summary, rows = compare(case, _tools(), work / name)
-    vals = {}
-    for be in ("cpp", "python"):
-        previous_backend = get_backend()
-        set_backend(be)
-        try:
-            sim = N.simulator(deck, steps=32)
-            res = sim.transient(stop, nsamp=8)
-            st = sim.backend_stats()
-            assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
-            vals[be] = float(res.value(probe, quantity))
-        finally:
-            set_backend(previous_backend)
+    engine, route = (float(N.simulator(deck, steps=32, precision=precision).transient(stop, nsamp=8).value(probe, quantity))
+                     for precision in ("required", "full"))
     refs = {}
     for tool in ("ngspice", "simplis"):
         got = [r for r in rows if r["tool"] == tool and r["signal"] == probe and r["quantity"] == quantity]
         if got:
             refs[tool] = (float(got[0]["external"]), float(got[0]["bar"]) * float(got[0]["scale"]))
-    scale = abs(closed if closed is not None else vals["cpp"]) or 1.
+    scale = abs(closed if closed is not None else engine) or 1.
     floor = max([{"simplis": 1e-6, "ngspice": 3e-11}[k] * scale for k in refs] or [0.])
-    verdict = three_way_verdict(vals["cpp"], refs, closed, vals["python"], floor=floor)
-    return verdict, vals["cpp"], vals["python"], {k: v[0] for k, v in refs.items()}
+    verdict = three_way_verdict(engine, refs, closed, route, floor=floor)
+    return verdict, engine, route, {k: v[0] for k, v in refs.items()}
 
 
 _CARDS = [
@@ -263,14 +252,14 @@ def tools_agree_with_the_engine():
     """ngspice and standalone SIMPLIS on cards outside the element table (infinite resistances, zero resistance,
     negative sources, ground spellings, two-input POLY, integrator with IC, repeating PWL, damped delayed SIN, a
     second-order LAPLACE, three coupled windings, counters and one-shots whose first edge comes after the start):
-    the engine (C++ and Python backend) is inside the three-way band on every case."""
+    the engine is inside the three-way band on every case."""
     from tests.xval.metrics import PASS
     _tools()
     work = _scratch("adv-writers-")
     try:
         for name, text, probe, closed, stop in _CARDS:
-            verdict, cpp, py, refs = three_way(name, text, probe, closed, stop, work=work)
-            assert verdict["verdict"] in PASS, (name, verdict["verdict"], cpp, py, refs, closed)
+            verdict, engine, route, refs = three_way(name, text, probe, closed, stop, work=work)
+            assert verdict["verdict"] in PASS, (name, verdict["verdict"], engine, route, refs, closed)
     finally:
         remove_tree(work)
     return len(_CARDS)
@@ -317,8 +306,8 @@ def simplis_counts_the_start_edge():
         for name, text, closed, stop in (
                 ("counter_b0", "Ack CLOCK 1e-3\nAn COUNTER ack 2\nAl LSRC o 0 an.b0 0 1\nRo o 0 1k\n.period 1e-3", 1., .5e-3),
                 ("oneshot", "Ack CLOCK 1e-3\nAo ONESHOT ack 0.4e-3\nAl LSRC o 0 ao 0 1\nRo o 0 1k\n.period 1e-3", 1., .2e-3)):
-            verdict, cpp, py, refs = three_way(name, text, "v(o)", closed, stop, work=work)
-            assert verdict["verdict"] in PASS, (name, verdict["verdict"], cpp, refs)
+            verdict, engine, route, refs = three_way(name, text, "v(o)", closed, stop, work=work)
+            assert verdict["verdict"] in PASS, (name, verdict["verdict"], engine, refs)
     finally:
         remove_tree(work)
     return 0

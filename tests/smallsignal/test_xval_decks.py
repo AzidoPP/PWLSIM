@@ -1,14 +1,13 @@
 """Small-signal deck paths against the circuit equations of the sampled buck and mode blocks."""
 import numpy as np
 
-from pwlsim._cpp_backend import resolve_backend
 from tests.xval import sampled_loop, mode_blocks
 from . import test_digital_buck as buck
 from . import test_mode_blocks as blocks
 
 
 def test_sampled_loop_deck():
-    _, result = sampled_loop.engine(resolve_backend())
+    _, result = sampled_loop.engine()
     ref = buck.model(sampled_loop.frequencies())
     error = np.array([result["analog"] / ref["measured"] - 1., result["digital"] / ref["L"] - 1.])
     return np.max(abs(error)), 1e-12

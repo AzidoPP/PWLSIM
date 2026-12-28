@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pwlsim as P
-from pwlsim.segments import flow_rows
+from pwlsim.mna import configuration_flow
 from scipy.linalg import expm
 
 from . import modes
@@ -46,7 +46,7 @@ def check_orbit(orbit):
 def _check_controls(orbit):
     sim = orbit.sim
     # A public immutable control revision on Result would replace the guard/assignment comparison.
-    configs = {p.aid: orbit.piece_configuration(p) for p in orbit.pieces}
+    configs = {p.key: orbit.piece_configuration(p) for p in orbit.pieces}
     expected = {(j, sign) for j, tr in enumerate(sim.triggers) for sign in (1, -1)
                 if tr.direction*sign >= 0}
     for alg in configs.values():
@@ -96,7 +96,7 @@ def _check_controls(orbit):
     states = {key: [a.key[representative[gate_names[i]]] for i in switched] for key, a in configs.items()}
     position = {i: k for k, i in enumerate(switched)}
     commands = [(t, order, position[i], v) for t, order, i, v in commands if i in position]
-    verify_gate_trace(start[switched], [p.tb for p in orbit.pieces], [states[p.aid] for p in orbit.pieces],
+    verify_gate_trace(start[switched], [p.tb for p in orbit.pieces], [states[p.key] for p in orbit.pieces],
                       commands, max(2*sim.tol_t, 64*np.finfo(float).eps*orbit.span))
 
 
@@ -318,19 +318,8 @@ def _constraint_drive(sim, alg, source):
     if not np.any(abs(rhs) > 64*np.finfo(float).eps*(abs(alg.cons_u) @ abs(source))):
         return zero_x, zero_y
     # A public configuration.source_rate_rows() should expose these two linear maps.
-    key = tuple(alg.key[:net.nsw+net.nd])
-    struct = net.sd_cache.get(key, {}).get("struct")
-    if struct is None:
-        g = net.G0.copy()
-        if key:
-            g[net.sw_rows] = net.sw_tpl[np.arange(len(key)), np.asarray(key)]
-        struct = P.reduction_blocks(net, g, alg.key)
-    free = np.column_stack([block[4] for block in struct])
-    # the state rows of the configuration's modes: held integrators and rate limiters do not follow the network
-    velocity = flow_rows(net, alg.key)[0] @ free
-    for j, diode in enumerate(net.d_el):
-        if net.d_xq[j] >= 0 and alg.key[net.nsw+j]:
-            velocity[net.d_xq[j]] += free[net.nn+net.br[diode.name]]
+    free = alg.free_directions
+    velocity = configuration_flow(net, alg.key)[0] @ free
     system = alg.cons_x @ velocity
     if system.shape[0] != system.shape[1]:
         raise ValueError("constraint-rate currents or voltages are underdetermined")
@@ -752,12 +741,12 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
     size, captures, actions, keep, groups = timer_plan([p.tb for p in pieces], firings, n,
                                                      orbit.info["pending"], max(8*sim.tol_t, 2e-12*orbit.span))
     # A public variational itinerary should own per-piece dynamics, readouts and projections.
-    configs = {p.aid: orbit.piece_configuration(p) for p in pieces}
+    configs = {p.key: orbit.piece_configuration(p) for p in pieces}
     relations = {alg.key: modes.relation(sim, alg) for alg in configs.values()}
     readouts = {key: output_rows(orbit, alg, outputs.values()) for key, alg in configs.items()}
     m = len(inputs)
     source = drive[n:].copy()
-    first = configs[pieces[0].aid]
+    first = configs[pieces[0].key]
     lift, first_rates = _constraint_drive(sim, first, source)
     rate_cache = {first.key: first_rates}
     def rate_rows(alg):
@@ -798,8 +787,8 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
     for i, piece in enumerate(pieces):
         following = (i + 1) % count
         next_piece = pieces[following]
-        old, new = configs[piece.aid], configs[next_piece.aid]
-        before, after = readouts[piece.aid], readouts[next_piece.aid]
+        old, new = configs[piece.key], configs[next_piece.key]
+        before, after = readouts[piece.key], readouts[next_piece.key]
         events = by_boundary[following]
         scale = np.maximum(abs(piece.za[:n]), abs(piece.zb[:n]))
         if np.any((abs(piece.zb[:n] - next_piece.za[:n]) > 2e-8 * scale + 1e-13) & ~jumping):

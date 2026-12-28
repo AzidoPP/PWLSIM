@@ -19,7 +19,7 @@ EXTRA_ENV = {'exact_peaks': 'PWLSIM_EXACT_PEAKS', 'refine_moments': 'PWLSIM_REFI
              'refine_samples': 'PWLSIM_REFINE_SAMPLES'}
 
 
-# Simulator.precision: the arithmetic of stiff configurations (config.ConfigurationCache.arithmetic); there is no
+# Simulator.precision: the arithmetic of stiff configurations (cpp/src/config.cpp); there is no
 # default, the caller states one (Simulator(precision=...), else the environment PWLSIM_PRECISION)
 PRECISION_SETTINGS = ('required', 'fast', 'full')
 PRECISION_MEANING = (
@@ -99,12 +99,6 @@ class SolverOptions:
         self.overrides = overrides
         self.defaults = defaults
 
-    def propagation_parameters(self):
-        return self.h_base, self.n_osc, self.levels, self.chunk
-
-    def reduction_policy(self):
-        return self.reduce
-
     def arithmetic_setting(self):
         if 'precision' not in self.overrides:
             raise precision_unstated()
@@ -143,7 +137,6 @@ class SolverOptions:
         self.overrides['steady_start'] = value
 
     n_settle = override('n_settle')
-    canonical_peaks = override('canonical_peaks')
     track_gate_edits = override('track_gate_edits')
     exact_peaks = override('exact_peaks')
     refine_moments = override('refine_moments')

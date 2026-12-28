@@ -43,7 +43,7 @@ def _circuit():
 
 
 def _sim(be, alg_mb=128.0):
-    sim = P.Simulator(_circuit(), T, GATES_A, backend=be)
+    sim = P.Simulator(_circuit(), T, GATES_A)
     sim.options.overrides['alg_mb'] = alg_mb
     return sim
 
@@ -57,7 +57,6 @@ def _peaks(r):
 
 
 def _check_backend(be):
-    other = 'cpp' if be == 'python' else 'python'
     # (a) record A evaluated after a clear and another run
     sim = _sim(be, alg_mb=0.0)                       # every public call clears the configuration cache
     rA = sim.transient(3 * T, nsamp=20)
@@ -81,12 +80,11 @@ def _check_backend(be):
     xBr = np.asarray(ref.transient(3 * T, x0=xB0, nsamp=20).x1, float)
     db = float(np.max(np.abs(xB - xBr) / np.maximum(np.abs(xBr), 1e-9)))
     assert db <= 1e-12, '%s (b): run B after the evaluation of record A differs from a fresh run by %.3e' % (be, db)
-    assert sim.backend_stats()[other] == 0 and ref.backend_stats()[other] == 0, '%s: the other backend ran' % be
     return da, db
 
 
 def test_identity_across_clear():
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         da, db = _check_backend(be)
         print('[PASS] %s: record values after a cache clear unchanged (%.1e), run after an old record evaluation '
               'equal to a fresh run (%.1e)' % (be, da, db))
@@ -100,7 +98,7 @@ def test_identity_across_clear():
 def _trigger_sim(be):
     c = _circuit()
     c.SW('S2', 'o', '0', 1e6, 1e9, gate='g2')         # driven by the trigger only (never fires: v(o) < 100 V)
-    sim = P.Simulator(c, T, GATES_A, backend=be)
+    sim = P.Simulator(c, T, GATES_A)
     sim.options.overrides['alg_mb'] = 128.0           # no trim
     tr = sim.add_trigger('over', 'v(o)', gate='g2', value=1, direction=1, const=-1e4)
     return sim, tr
@@ -112,7 +110,6 @@ def _counts(sim):
 
 
 def _check_trigger_path(be):
-    other = 'cpp' if be == 'python' else 'python'
     xB0 = None
     # (a) record A evaluated after the trigger signature changed and another run
     sim, tr = _trigger_sim(be)
@@ -148,12 +145,11 @@ def _check_trigger_path(be):
     xBr = np.asarray(ref.transient(3 * T, x0=xB0, nsamp=20).x1, float)
     db = float(np.max(np.abs(xB - xBr) / np.maximum(np.abs(xBr), 1e-9)))
     assert db <= 1e-12, '%s (b): run B after the evaluation of record A differs from a fresh run by %.3e' % (be, db)
-    assert sim.backend_stats()[other] == 0 and ref.backend_stats()[other] == 0, '%s: the other backend ran' % be
     return da, db, c1
 
 
 def test_identity_across_trigger_change():
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         da, db, c = _check_trigger_path(be)
         print('[PASS] %s: after a trigger-signature change (counts trims / clears / trigger_clears %r): record peaks '
               'unchanged (%.1e), run after an old record evaluation equal to a fresh run (%.1e)'

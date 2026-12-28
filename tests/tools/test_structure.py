@@ -35,11 +35,11 @@ class StructureTest(unittest.TestCase):
         with work_directory(CLONE / "tmp") as base:
             pkg = base / "src/pwlsim"
             pkg.mkdir(parents=True)
-            (pkg / "__init__.py").write_text("from .events import Simulator\n")
+            (pkg / "__init__.py").write_text("from .netlist import Simulator\n")
             (pkg / "errors.py").write_text(
-                "from . import events as ev\nREGISTRY = {}\nREGISTRY.clear()\n"
+                "from . import netlist as ev\nREGISTRY = {}\nREGISTRY.clear()\n"
                 "def read(s: ev.Simulator):\n    alias = s\n    return alias._threshold\n")
-            (pkg / "events.py").write_text("from .errors import REGISTRY\nclass Simulator:\n"
+            (pkg / "netlist.py").write_text("from .errors import REGISTRY\nclass Simulator:\n"
                 "    def __init__(self):\n        self._threshold = 3\n")
             (pkg / "other.py").write_text("pass\n")
             consumer = base / "consumer.py"
@@ -52,7 +52,7 @@ class StructureTest(unittest.TestCase):
                 with (out / (filename + ".csv")).open(encoding="utf-8") as f:
                     return list(csv.DictReader(f))
             self.assertEqual(len(rows("cycles")), 1)
-            self.assertTrue(any(r["relation"] == "upward" and r["target"] == "pwlsim.events" for r in rows("imports")))
+            self.assertTrue(any(r["relation"] == "upward" and r["target"] == "pwlsim.netlist" for r in rows("imports")))
             self.assertTrue(any(r["layer"] == "unmapped" for r in rows("modules")))
             self.assertTrue(any(r["attribute"] == "_threshold" and r["classification"] == "foreign"
                                 for r in rows("attributes")))

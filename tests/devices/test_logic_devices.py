@@ -1,7 +1,6 @@
 """Devices on the core logic network (scr, triac, gto, relay, logic_comparator) against closed forms.
 
-Each case runs four ways: the Python builder (add_device) and the netlist route (an X card expanded to the device's
-A cards), each on the Python and the C++ backend.  References:
+Each case runs both ways: the Python builder (add_device) and the netlist route (an X card expanded to the device's A cards).  References:
   - scr, R load: half-wave phase control, mean load voltage R / (R + ron) Vm (1 + cos a) / (2 pi) plus the
     off-state leakage terms of the blocking resistances (exact);
   - scr, R-L load: conduction from the firing angle a to the extinction angle b of
@@ -18,12 +17,11 @@ import math
 
 import numpy as np
 import pwlsim as P
-from pwlsim import get_backend, set_backend
 
 import pwlx.netlist as N
 from pwlx.devices.library import add_device
 
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 F, VM = 50.0, 100.0
 W = 2 * math.pi * F
 T = 1 / F
@@ -47,27 +45,20 @@ def _schedule(name, spans):
 
 
 def _runs(build, gates, deck, period, analysis):
-    """[(route, bit prefix, result)] for the two routes on both backends; analysis(sim) runs the solve"""
+    """[(route, bit prefix, result)] for the two routes; analysis(sim) runs the solve"""
     out = []
     for be in BACKENDS:
         for route in ("python", "netlist"):
-            previous_backend = get_backend()
-            set_backend(be)
-            try:
-                if route == "python":
-                    c = P.Circuit()
-                    build(c)
-                    sim = P.Simulator(c, period, gates, steps=400)
-                    prefix = "{}."
-                else:
-                    sim = N.simulator(N.elaborate(N.parse(deck)), steps=400)
-                    prefix = "{}:a."
-                res = analysis(sim)
-                st = sim.backend_stats()
-                assert st["fallback"] == {} and st["python" if be == "cpp" else "cpp"] == 0, st
-                out.append((route, prefix, res))
-            finally:
-                set_backend(previous_backend)
+            if route == "python":
+                c = P.Circuit()
+                build(c)
+                sim = P.Simulator(c, period, gates, steps=400)
+                prefix = "{}."
+            else:
+                sim = N.simulator(N.elaborate(N.parse(deck)), steps=400)
+                prefix = "{}:a."
+            res = analysis(sim)
+            out.append((route, prefix, res))
     return out
 
 

@@ -1,4 +1,4 @@
-"""Segment elements (pwlsim.segments) against closed forms, both backends, and the two backends against each other.
+"""Segment elements (pwlsim.segments) against closed forms.
 
     python -B -m tests.core.test_segments
 
@@ -29,7 +29,7 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 from pwlsim.segments import RAMP_FORM_CONDITION, ramp_condition  # noqa: E402
 
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def _check(be, what, got, ref, tol, scale=1.0):
@@ -48,7 +48,7 @@ def pwl_map_and_limiter(be):
     c.R('Ro', 'o', '0', 1.0)
     c.E('Em', 'm', '0', 'map.y0')
     c.R('Rm', 'm', '0', 1.0)
-    sim = P.Simulator(c, 1.0, {}, backend=be)
+    sim = P.Simulator(c, 1.0, {})
     r = sim.transient(1.0, nsamp=400)
     t, y = r.samples('v(o)')
     u = 2.0 * np.sin(2.0 * np.pi * t)
@@ -76,7 +76,7 @@ def pwl_resistor_sweep(be):
     c.V('Vs', 'a', '0', P.PWL([0.0, 1.0], [-2.0, 2.0]))
     c.R('Rs', 'a', 'b', 0.5)
     c.PWLR('Rx', 'b', '0', vs, is_)
-    sim = P.Simulator(c, 1.0, {}, backend=be)
+    sim = P.Simulator(c, 1.0, {})
     r = sim.transient(1.0, nsamp=200)
     t, vb = r.samples('v(b)')
     t, ix = r.samples('Rx.i')
@@ -97,7 +97,7 @@ def clamped_integrator(be):
     c.Integrator('it', 'v(a)', gain=10.0, x0=0.0, lower=-0.5, upper=1.0)
     c.E('Ei', 'i', '0', 'it.y0')
     c.R('Ri', 'i', '0', 1.0)
-    sim = P.Simulator(c, 1.0, {}, backend=be)
+    sim = P.Simulator(c, 1.0, {})
     r = sim.transient(1.0, nsamp=1000)
     k = 10.0 / (2.0 * math.pi)
     t1 = math.acos(1.0 - 1.0 / k) / (2.0 * math.pi)          # free from 0 until x = 1
@@ -120,7 +120,7 @@ def rate_limiter(be):
     c.RateLimiter('rl', 'v(a)', rise=2.0, fall=3.0, y0=0.0)
     c.E('Er', 'r', '0', 'rl.y0')
     c.R('Rr', 'r', '0', 1.0)
-    sim = P.Simulator(c, 2.0, {}, backend=be)
+    sim = P.Simulator(c, 2.0, {})
     r = sim.transient(2.0, nsamp=200)
     t, y = r.samples('v(r)')
     u = np.interp(t, [0.0, 1e-9, 1.0, 1.0 + 1e-9], [0.0, 1.0, 1.0, -1.0])
@@ -136,7 +136,7 @@ def flux_inductor(be):
     c.V('Vs', 'a', '0', 2.0)
     c.R('R', 'a', 'b', 1.0)
     c.LQ('Ls', 'b', '0', [-2.0, -1.0, 1.0, 2.0], [-1.1, -1.0, 1.0, 1.1])
-    sim = P.Simulator(c, 1.0, {}, backend=be)
+    sim = P.Simulator(c, 1.0, {})
     r = sim.transient(2.0, nsamp=200)
     t1 = math.log(2.0)                                  # i = 2 (1 - e^-t) reaches 1 A
     t, i = r.samples('Ls.i')
@@ -155,7 +155,7 @@ def segment_steady_state(be):
     c.E('Eo', 's', '0', 'lim.y0')
     c.R('R', 's', 'o', R)
     c.C('C', 'o', '0', Cv)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         op = sim.steady_state(tol=1e-12)
@@ -198,7 +198,7 @@ def narrow_segment(be):
             c.PWLMap('m', 'v(a)', xs, ys)
             c.E('Eo', 'o', '0', 'm.y0')
             c.R('Ro', 'o', '0', 1.0)
-            r = P.Simulator(c, 1.0, {}, backend=be).transient(1.0, nsamp=400)
+            r = P.Simulator(c, 1.0, {}).transient(1.0, nsamp=400)
             t, y = r.samples('v(o)')
             ref = np.interp(A * np.sin(2 * np.pi * t), xs, ys)
             near = np.zeros(t.shape, bool)
@@ -227,19 +227,10 @@ def narrow_segment(be):
 
 
 def main():
-    res = {}
     for be in BACKENDS:
-        narrow_segment(be)
-        res[be] = [pwl_map_and_limiter(be), pwl_resistor_sweep(be), clamped_integrator(be), rate_limiter(be),
-                   flux_inductor(be), segment_steady_state(be)]
-    for name, rp, rc, expr in (('map', res['python'][0], res['cpp'][0], 'v(m)'),
-                               ('pwlr', res['python'][1], res['cpp'][1], 'Rx.i'),
-                               ('integrator', res['python'][2], res['cpp'][2], 'v(i)'),
-                               ('rate', res['python'][3], res['cpp'][3], 'v(r)'),
-                               ('inductor', res['python'][4], res['cpp'][4], 'Ls.i')):
-        e = _check('both', name, rc.samples(expr)[1], rp.samples(expr)[1], 1e-12)
-        assert [round(ev['t'], 12) for ev in rp.events] == [round(ev['t'], 12) for ev in rc.events], name
-    print('[PASS] dual backend: samples and event times agree')
+        for test in (narrow_segment, pwl_map_and_limiter, pwl_resistor_sweep, clamped_integrator, rate_limiter, flux_inductor,
+                     segment_steady_state):
+            test(be)
     print('ALL SEGMENT TESTS PASSED.')
 
 

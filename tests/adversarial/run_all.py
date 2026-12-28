@@ -1,5 +1,4 @@
-"""Gate runner of the adversarial core tests: every test module in its own process on the backend of
-`PWLSIM_BACKEND` (cross-backend tests run both), result lines passed through (PASS / FAIL / XFAIL / XPASS / SKIP, see
+"""Gate runner of the adversarial core tests: every test module in its own process, result lines passed through (PASS / FAIL / XFAIL / XPASS / SKIP, see
 _harness.py), exit code 1 when a module fails, crashes or reports an XPASS.  The long randomised campaign is
 soak.py (not part of the gate).
 

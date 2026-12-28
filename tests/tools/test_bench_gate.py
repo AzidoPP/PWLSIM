@@ -1,5 +1,4 @@
-"""Performance gate: the benchmark set (tools.bench) against the stored rows of this platform (every case on the C++
-backend, the quick cases on the Python backend): the same outcomes, no more work than the rows beyond the spread of the
+"""Performance gate: the benchmark set (tools.bench) against the stored rows of this platform: the same outcomes, no more work than the rows beyond the spread of the
 stored platforms, the same event structure (tools.bench judge); CPU time is reported as the ratio to the row's, not
 judged (machine load).  A change that does more work for the same circuits fails -- write new rows (python -B -m
 tools.bench gate --write) when that is intended, and say why.  A platform without rows is skipped here and fails the
@@ -18,14 +17,14 @@ from tools import bench
 
 class BenchGateTest(unittest.TestCase):
     def test_all_repeats_and_pairs(self):
-        a = argparse.Namespace(backend="cpp", cases="buck_ccm_steady", baseline=str(bench.BASELINE),
+        a = argparse.Namespace(cases="buck_ccm_steady", baseline=str(bench.BASELINE),
                               repeat=2, core=None, write=False, full=False, pairs=2, a="one", b="two")
-        row = dict(case=a.cases, backend=a.backend, cpu_s=1., values={"x": 1.}, counts={"runs": 1})
+        row = dict(case=a.cases, cpu_s=1., values={"x": 1.}, counts={"runs": 1})
         bad = dict(row, values={"x": float("nan")})
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             a.out = folder
             a.baseline = str(Path(folder) / "reference.json")
-            key = f"{bench.platform_key()}/{a.cases}/{a.backend}"
+            key = f"{bench.platform_key()}/{a.cases}"
             Path(a.baseline).write_text(json.dumps({key: row}))
             with patch.object(bench, "gate_runs", return_value=([[row], [bad]], [])):
                 self.assertEqual(bench.cmd_gate(a), 1)
@@ -59,35 +58,30 @@ class BenchGateTest(unittest.TestCase):
             fails, _ = bench.judge(row, dict(row, values=dict(row["values"], **values)), [row])
             self.assertTrue(any(f.startswith(prefix) for f in fails), (values, fails))
         # a platform without rows fails the gate
-        a = argparse.Namespace(backend="cpp", cases="buck_ccm_steady", repeat=1, core=None, write=False, full=False)
-        cur = dict(case=a.cases, backend="cpp", cpu_s=1., **row)
+        a = argparse.Namespace(cases="buck_ccm_steady", repeat=1, core=None, write=False, full=False)
+        cur = dict(case=a.cases, cpu_s=1., **row)
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             a.baseline = str(Path(folder) / "reference.json")
-            Path(a.baseline).write_text(json.dumps({f"elsewhere/{a.cases}/cpp": row}))
+            Path(a.baseline).write_text(json.dumps({f"elsewhere/{a.cases}": row}))
             with patch.object(bench, "gate_runs", return_value=([[cur]], [])):
                 self.assertEqual(bench.cmd_gate(a), 1)
 
     def test_section_counts(self):
-        import pwlsim
-        if not pwlsim.cpp_available():
-            self.skipTest("counting needs the C++ core")
-        import pwlsim._cpp_backend as CB
+        from pwlsim._core import cpp_timers
         with patch.dict("os.environ", {"PWLSIM_CPP_TIMERS": "1"}):
             try:
-                runs = [bench.run_case("buck_ccm_steady", "cpp") for _ in range(2)]
+                runs = [bench.run_case("buck_ccm_steady") for _ in range(2)]
                 self.assertTrue(runs[0]["sections"])
                 self.assertEqual(runs[0]["sections"], runs[1]["sections"])
             finally:
-                CB.cpp_timers(enable=False, reset=True)
+                cpp_timers(enable=False, reset=True)
 
     def test_counts_equal_the_baseline(self):
         base = json.loads(bench.BASELINE.read_text()) if bench.BASELINE.exists() else {}
         plat = bench.platform_key()
         if not any(k.startswith(plat + "/") for k in base):
             self.skipTest("no stored rows for platform %s: python -B -m tools.bench gate fails there" % plat)
-        import pwlsim
-        backend = "both" if pwlsim.cpp_available() else "python"
-        a = argparse.Namespace(backend=backend, cases="", baseline=str(bench.BASELINE), repeat=1, core=None,
+        a = argparse.Namespace(cases="", baseline=str(bench.BASELINE), repeat=1, core=None,
                                write=False, full=False)
         self.assertEqual(bench.cmd_gate(a), 0, "outcome, work or event structure differ from the rows (see the table above)")
 

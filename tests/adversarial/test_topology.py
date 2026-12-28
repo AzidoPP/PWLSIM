@@ -11,7 +11,7 @@ import mpmath as mp
 import numpy as np
 
 from . import _harness as H
-from ._harness import BE, INF, P, check, expect_error, quiet
+from ._harness import INF, P, check, expect_error, quiet
 
 mp.mp.dps = 50
 
@@ -25,7 +25,7 @@ def parallel_voltage_sources_refused():
         c.V('V2', 'a', '0', v2)
         c.R('R', 'a', '0', 1.0)
         err = expect_error('V || V (%g)' % v2, (P.SingularConfigError,),
-                           P.Simulator(c, 1e-3, backend=BE).transient, 1e-3, nsamp=4)
+                           P.Simulator(c, 1e-3).transient, 1e-3, nsamp=4)
         assert 'loop of voltage-defined branches' in str(err), str(err)
     return 'equal and unequal parallel ideal sources: SingularConfigError (voltage loop)'
 
@@ -37,7 +37,7 @@ def series_current_sources_refused():
     c.R('R', 'b', '0', 1.0)
     c.C('C', 'b', '0', 1e-6)
     err = expect_error('I in series with I', (P.SingularConfigError,),
-                       P.Simulator(c, 1e-3, backend=BE).transient, 1e-3, nsamp=4)
+                       P.Simulator(c, 1e-3).transient, 1e-3, nsamp=4)
     assert 'cut-set' in str(err) and "'a'" in str(err), str(err)
     return 'current sources in series: SingularConfigError naming the cut-set node'
 
@@ -49,7 +49,7 @@ def floating_subnetwork_refused():
     c.C('Cf', 'x', 'y', 1e-6, v0=2.0)
     c.R('Rf', 'x', 'y', 1e3)
     err = expect_error('floating RC', (P.SingularConfigError,),
-                       P.Simulator(c, 1e-3, backend=BE).transient, 1e-3, nsamp=4)
+                       P.Simulator(c, 1e-3).transient, 1e-3, nsamp=4)
     assert "floating node group ['x', 'y']" in str(err), str(err)
     return 'floating RC sub-network: SingularConfigError naming the group'
 
@@ -62,7 +62,7 @@ def capacitor_loop_start_charge():
     c.C('C1', 'a', '0', C1, v0=v1)
     c.C('C2', 'a', '0', C2, v0=v2)
     c.R('R', 'a', '0', R)
-    r = quiet(P.Simulator(c, 1e-3, backend=BE).transient, 1e-3, nsamp=4)
+    r = quiet(P.Simulator(c, 1e-3).transient, 1e-3, nsamp=4)
     v = (C1 * v1 + C2 * v2) / (C1 + C2)
     st = r.state('start')
     e1 = check('loop start', [st['C1.v'], st['C2.v']], [v, v], scale=abs(v1))
@@ -82,7 +82,7 @@ def inductor_cutset_start_flux():
     c.L('L1', 'a', 'b', L1, i0=i1)
     c.L('L2', 'b', '0', L2, i0=i2)
     c.R('R', 'a', '0', R)
-    r = quiet(P.Simulator(c, 1e-3, backend=BE).transient, 1e-3, nsamp=4)
+    r = quiet(P.Simulator(c, 1e-3).transient, 1e-3, nsamp=4)
     i = (L1 * i1 + L2 * i2) / (L1 + L2)
     st = r.state('start')
     e1 = check('cut-set start', [st['L1.i'], st['L2.i']], [i, i], scale=abs(i1))
@@ -97,7 +97,7 @@ def open_switch_interrupts_inductor():
     c.SW('S', 'a', 'x', 0.0, INF, gate='g')
     c.R('Rx', 'x', 'y', 1.0)
     c.L('Ly', 'y', '0', 1e-3, i0=0.5)
-    sim = P.Simulator(c, 1e-3, {'g': [(0.5e-3, 0.75e-3)]}, backend=BE)
+    sim = P.Simulator(c, 1e-3, {'g': [(0.5e-3, 0.75e-3)]})
     err = expect_error('interrupted inductor', (P.SingularConfigError,), sim.transient, 1e-3, nsamp=4)
     assert 't = 0.00075' in str(err) and 'Ly.i' in str(err), str(err)
     return 'SingularConfigError at the opening edge naming Ly.i'
@@ -112,7 +112,7 @@ def switch_closes_capacitor_loop():
     c.SW('S', 'a', 'b', 0.0, 1e6, 'g')
     c.C('C2', 'b', '0', 1e-6, v0=0.0)
     c.R('Rb', 'b', '0', 1e6)
-    sim = P.Simulator(c, 1e-3, {'g': [(0.5e-3, 1e-3)]}, backend=BE)
+    sim = P.Simulator(c, 1e-3, {'g': [(0.5e-3, 1e-3)]})
     err = expect_error('capacitor loop closed', (P.SingularConfigError,), sim.transient, 1e-3, nsamp=4)
     assert 't = 0.0005' in str(err) and 'C1.v' in str(err) and 'C2.v' in str(err), str(err)
     return 'SingularConfigError at the closing edge naming C1.v, C2.v'
@@ -131,7 +131,7 @@ def switch_loop_with_diode():
         c.R('R2', 'n2', '0', 1.0)
         if with_d:
             c.D('D', 'n2', '0', 0.3, 0.0, 1e6)
-        sim = P.Simulator(c, 1e-3, {'g1': [(0.2e-3, 0.8e-3)], 'g2': [(0.0, 0.9e-3)]}, backend=BE)
+        sim = P.Simulator(c, 1e-3, {'g1': [(0.2e-3, 0.8e-3)], 'g2': [(0.0, 0.9e-3)]})
         err = expect_error('S1 || S2 (diode %s)' % with_d, (P.SingularConfigError,), sim.transient, 1e-3, nsamp=4)
         assert "['S1', 'S2']" in str(err), str(err)
     return 'SingularConfigError naming S1, S2 with and without a diode'
@@ -144,7 +144,7 @@ def coupled_k1_refused():
     c.L('L2', 'b', '0', 1e-3)
     c.R('R', 'b', '0', 1.0)
     c.K('K', ['L1', 'L2'], [[1e-3, 1e-3], [1e-3, 1e-3]])
-    err = expect_error('k = 1', (P.PWLError,), lambda: P.Simulator(c, 1e-3, backend=BE).transient(1e-3, nsamp=4))
+    err = expect_error('k = 1', (P.PWLError,), lambda: P.Simulator(c, 1e-3).transient(1e-3, nsamp=4))
     assert 'positive definite' in str(err), str(err)
     return 'singular inductance matrix refused (positive definite)'
 
@@ -176,7 +176,7 @@ def _coupled_run(eps1, steps, indicator=False):
     try:
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter('always')
-            r = P.Simulator(c, 1e-3, steps=steps, backend=BE).transient(1e-3, nsamp=4)
+            r = P.Simulator(c, 1e-3, steps=steps).transient(1e-3, nsamp=4)
     finally:
         P._STIFF_WARN = threshold
     bound = cond = None
@@ -223,7 +223,7 @@ def zero_resistor_is_a_short():
     c.V('V1', 'a', '0', 1.0)
     c.R('R0', 'a', 'b', 0.0)
     c.R('R', 'b', '0', 2.0)
-    r = P.Simulator(c, 1e-3, backend=BE).transient(1e-3, nsamp=4)
+    r = P.Simulator(c, 1e-3).transient(1e-3, nsamp=4)
     e = check('R = 0', [r.value('v(b)', 'end'), r.value('R0.i', 'end')], [1.0, 0.5], scale=1.0)
     return 'R = 0 between two nodes: v and i exact (%.1e)' % e
 
@@ -242,7 +242,7 @@ def extreme_value_ratios():
         c.C('C2', 'c', '0', c2)
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter('always')
-            r = P.Simulator(c, 1.0, backend=BE).transient(1.0, nsamp=4)
+            r = P.Simulator(c, 1.0).transient(1.0, nsamp=4)
         tau2 = mp.mpf(r2 + r1) * c2
         ex = float(-mp.expm1(-1 / tau2))
         bound = 1e-6
@@ -268,7 +268,7 @@ def flyback_polarity():
     c.XF('X', [('in', 'p', 1.0), ('0', 's', N)])       # secondary reversed: v(0) - v(s) = N v(in, p)
     c.D('D', 's', 'o', vf, 0.0, INF)
     c.V('Vo', 'o', '0', Vo)
-    sim = P.Simulator(c, T, {'g': [(0.0, D * T)]}, backend=BE)
+    sim = P.Simulator(c, T, {'g': [(0.0, D * T)]})
     r = quiet(sim.transient, 2 * T, nsamp=20)
     ipk = Vin / Lm * D * T
     t_fall = ipk * N * Lm / (Vo + vf)

@@ -1,43 +1,29 @@
 import contextlib
 import copy
-from functools import partial
 import inspect
+import math
 import os
 
 import numpy as np
 
-from . import _cpp_backend as _cb
 from . import validate as _V
-from .config import ConfigurationCache, ConfigurationView
-from .constants import EVENT_NAMES, MACHINE_EPSILON, current_tunables
+from .constants import EV_CQDN, EV_CQUP, EV_TRIG, EVENT_NAMES, MACHINE_EPSILON, current_tunables
+from .engine import Engine
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
 from .homotopy import _continuation_core, _param_access
 from .instrument import Instrumentation, guarded
-from .integrate import (
-    RunContext, StateScales, TransientOperations, event_element_name, initial_state_vector, run_core, sample_times,
-    start_gates, state_name_list, suppressed_triggers, transient_run, warn_stiff,
-)
 from .mna import CompiledCircuit, CompiledNetwork
 from .netlist import (
-    GateTiming, TriggerRegistry, edges_at, gate_snapshot, gate_vector, gates_at, interior_edges,
-    pending_gates, pending_names,
+    Circuit, GateTiming, TriggerRegistry, edges_at, gate_snapshot, gate_vector, gates_at, interior_edges, pending_gates,
 )
 from .options import EXTRA_PROFILES, EXTRA_SWITCHES, SolverOptions, extras_from_environment, stated_precision
-from .periodic import (
-    DiscreteOrbit, HalfWaveShooting, OrbitOutput, ShootingSteps, autonomous_entry,
-    discrete_structure, least_squares, newton_correction, period_map,
-    shooting_scales, solve_driven_orbit, solve_section_orbit, structure_error,
-)
-from .record import RecordedCircuit, RecorderInputs, RecordingSession
-from .result import ObservationLayout, Result
+from .result import ObservationLayout
 from .run_state import RunState
-from .symmetry import (
-    SymmetryState, check_half_schedule, check_half_trajectory, clear_permutation,
-    declare_symmetry, permute_configuration, select_symmetry,
-)
+from .segments import MODE_EVENTS
+from .symmetry import SymmetryState, check_half_schedule, clear_permutation, declare_symmetry, select_symmetry
 
 
-PICKLE_LAYOUT = 5       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
+PICKLE_LAYOUT = 6       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
 
 
 def owned_field(group, name):
@@ -81,7 +67,7 @@ class Simulator:
                 ~50-200 kB each) and of the LU cache; above it the whole configuration cache is cleared at the
                 start of the next public call (steady_state, steady_state_autonomous, transient, period_map),
                 never inside one.  Default PWLSIM_ALG_MB or 256.
-    Results stay valid after either: they keep their own configuration list and rebuild dropped data lazily.
+    Results stay valid after either: they keep their configurations and dropped data is built again on demand.
     cache_stats() reports the state; clear_cache() empties everything.
 
     Post-allocation stamp hook (stamp_hook=f, default None: nothing is called; instance attribute stamp_hook):
@@ -99,8 +85,8 @@ class Simulator:
       return value is ignored. Unpickling does not call it (the stored network is already stamped); pickling a
       simulator pickles f (a module-level function or a bound method of a picklable object)."""
 
-    __slots__ = ('__dict__', '__weakref__', 'options', 'timing', 'compiled', 'trigger_registry', 'scales',
-                 'symmetry_state', 'instrument', 'sweep_state', '_cache', '_backend_pref', '_cpp_engine')
+    __slots__ = ('__dict__', '__weakref__', 'options', 'timing', 'compiled', 'trigger_registry',
+                 'symmetry_state', 'instrument', 'sweep_state', '_engine')
 
     reduce = owned_field('options', 'reduce')
     hump = owned_field('options', 'hump')
@@ -124,13 +110,11 @@ class Simulator:
     # Live class defaults can be changed between calls. Instance overrides have normal precedence.
     cache_mb = float(os.environ.get('PWLSIM_CACHE_MB', 384))
     alg_mb = float(os.environ.get('PWLSIM_ALG_MB', 256))
-    # C++ backend: cap of its propagator / power-table cache (MB), min(cache_mb, cpp_cache_mb).  On long steady-state
-    # ladders of a hard-switched converter the C++ cache filled the full 384 MB and the freed tables stayed committed
+    # cap of the core's propagator / power-table cache (MB), min(cache_mb, cpp_cache_mb).  On long steady-state
+    # ladders of a hard-switched converter the cache filled the full 384 MB and the freed tables stayed committed
     # in the CRT heap (a 1.5 GB process limit was reached); with 192 MB the same ladder peaks at 1.40 GB.
     cpp_cache_mb = float(os.environ.get('PWLSIM_CPP_CACHE_MB', 192))
     track_gate_edits = False
-    canonical_peaks = False     # PWLSIM_CANONICAL_PEAKS=1: state reconstruction independent of cache history
-                                # ('per-query': a fresh basis per peak()/state query)
     stamp_hook = None           # post-allocation stamp hook f(net), called at the end of every compilation
     exact_peaks = True          # output extras (options.py; PWLSIM_EXTRAS=full|search, PWLSIM_EXACT_PEAKS, ...)
     refine_moments = True
@@ -150,12 +134,8 @@ class Simulator:
 
     def __init__(self, ckt, T, gates=None, steps=200, h=None, n_osc=12, chunk=64, levels=50,
                  scan=True, tol_event=None, reduce=True, hump=True, cache_mb=None, alg_mb=None,
-                 stamp_hook=None, backend=None, precision=None):
+                 stamp_hook=None, precision=None):
         self._initialize_owners()
-        self._backend_pref = backend
-        if backend is not None:
-            _cb.resolve_backend(backend)
-        from .netlist import Circuit
         if not isinstance(ckt, Circuit):
             _V.refuse('Simulator', 'ckt', ckt, 'must be a pwlsim.Circuit')
         T = _V.real('Simulator', 'period', T, lo=0.0, lo_open=True)
@@ -175,11 +155,6 @@ class Simulator:
             self.stamp_hook = stamp_hook
         if os.environ.get('PWLSIM_TRACK_GATE_EDITS') == '1':
             self.track_gate_edits = True
-        canonical = os.environ.get('PWLSIM_CANONICAL_PEAKS')
-        if canonical == '1':
-            self.canonical_peaks = True
-        elif canonical == 'per-query':
-            self.canonical_peaks = 'per-query'
         for _name, _value in extras_from_environment().items():
             setattr(self, _name, _value)
         self.precision = stated_precision(precision)
@@ -198,15 +173,10 @@ class Simulator:
 
     # ------------------------------------------------------------------ setup / caches
     def _compile(self):
-        cache = ConfigurationCache() if self._cache is None else self._cache.new_generation()
-        self.net = CompiledNetwork(self.ckt, cache.factor_entries())
-        self._cache = cache
-        self._bind_output_layout()
-        self._bind_propagation_cache()
+        self.net = CompiledNetwork(self.ckt)
+        self.compiled.observations = ObservationLayout(*self.net.observation_inputs())
         # the comparators of the circuit are triggers ahead of the triggers added by add_trigger
         self.trigger_registry.set_circuit(self._parse, self.net.gate_names, self.net.circuit_triggers)
-        # scale class of the generator states (V / I source, carrier)
-        self.scales.generator_class = dict(self.net.g_class) if self.net.gen_list else None
         hook = self.stamp_hook
         if hook is not None:
             tail = self.net.G0_tail
@@ -223,13 +193,10 @@ class Simulator:
         self.timing = GateTiming()
         self.compiled = CompiledCircuit()
         self.trigger_registry = TriggerRegistry()
-        self.scales = StateScales()
         self.symmetry_state = SymmetryState()
         self.instrument = Instrumentation()
         self.sweep_state = None
-        self._cache = None
-        self._backend_pref = None
-        self._cpp_engine = None
+        self._engine = None
 
     def set_extras(self, profile=None, **switches):
         """Select the optional output extras of this simulator: a profile ('full' = all on, 'search' = all off)
@@ -252,43 +219,17 @@ class Simulator:
         """{switch: bool} of the optional output extras in force."""
         return self.options.extras()
 
-    def _use_cpp(self):
-        reason = self._python_reason()
-        counts = self.instrument.backend_counts
-        key = 'cpp' if reason is None else 'python:' + reason
-        counts[key] = counts.get(key, 0) + 1
-        return reason is None
-
-    def _python_reason(self):
-        """None when this call runs on the C++ backend, else why it runs on Python: 'selected' (backend
-        'python', or 'auto' without the library) or the condition that forces the fallback."""
-        if _cb.resolve_backend(self._backend_pref) != 'cpp':
-            return 'selected'
-        if self.canonical_peaks:
-            return 'canonical_peaks'
-        return None
-
-    def backend_stats(self):
-        """Which backend the calls of this simulator ran on: {'cpp': n, 'python': n, 'fallback': {reason: n}}.
-        Every backend decision counts (public calls and the internal ones they make); 'fallback' lists the
-        decisions where the C++ backend was selected but a condition forced Python ('selected' = Python chosen)."""
-        counts = self.instrument.backend_counts
-        py = {k[7:]: v for k, v in counts.items() if k.startswith('python:')}
-        return dict(cpp=counts.get('cpp', 0), python=sum(py.values()),
-                    fallback={k: v for k, v in py.items() if k != 'selected'})
-
-    def _get_cpp(self):
-        if self._cpp_engine is None:
-            self._cpp_engine = _cb.CppEngine(self)
+    def _synced_engine(self):
+        """the engine of the core, up to date with the circuit and the settings"""
+        if self._engine is None:
+            self._engine = Engine(self)
         else:
-            self._cpp_engine.sync(self)
-        return self._cpp_engine
+            self._engine.sync(self)
+        return self._engine
 
-    def _attach_shared_cpp(self, root_cpp_engine):
-        if self._cpp_engine is None:
-            self._cpp_engine = _cb.CppEngine(self, factor_donor=root_cpp_engine)
-        self._cpp_engine.attach_shared(root_cpp_engine, self)
-        return self._cpp_engine
+    def _attach_shared(self, root):
+        """share the configuration cache of another simulator's engine"""
+        self._synced_engine().attach_shared(root, self)
 
     def __reduce_ex__(self, protocol):
         return _unpickled, (type(self), PICKLE_LAYOUT), self.__getstate__()
@@ -299,44 +240,31 @@ class Simulator:
         for name, value in owners.items():
             setattr(self, name, value)
         self.options.overrides = vars(self)
-        self._bind_output_layout()
-        self._bind_propagation_cache()
 
     def __copy__(self):
         """another simulator of the same circuit, with settings and caches of its own"""
         return copy.deepcopy(self, {id(shared): shared for shared in (self.ckt, *self.ckt.elements)})
 
     def configuration_count(self):
-        if self._use_cpp() and self._cpp_engine is not None:
-            return max(len(self._cache), self._cpp_engine.configuration_count())
-        return len(self._cache)
+        return 0 if self._engine is None else self._engine.configuration_count()
 
     def clear_cache(self):
-        """Release all configuration data. Retained records keep their configuration identities."""
-        self._cache.clear()
-        if self._cpp_engine is not None:
-            self._cpp_engine.clear_cache()
+        """Release all configuration data. Retained records keep their configurations."""
+        if self._engine is not None:
+            self._engine.clear_cache()
 
     def cache_stats(self):
-        if self._use_cpp() and self._cpp_engine is not None:
-            return self._cpp_engine.cache_stats()
-        return self.instrument.cache_statistics(self._cache)
+        """configurations, propagators, factorizations, their bytes and budgets, evictions and clears of the core's cache"""
+        return (self._engine or self._synced_engine()).cache_stats()
 
     def prepare_public_call(self):
         # (compatibility) module-level settings assigned on the package take effect at the next solve
         self.timing.refresh_tolerance(self.options.tol_event)
         self._tunables_used = current_tunables()
-        self._trim_caches()
-        if self._use_cpp() and self._cpp_engine is not None:
+        if self._engine is not None:
             # Trim the existing cache only. Synchronization needs the new
             # generator layout built by _check after a source law change.
-            self._cpp_engine.trim_cache()
-
-    def _trim_caches(self):
-        self._cache.trim()
-
-    def _alg(self, key):
-        return self._cache.lookup(key)
+            self._engine.trim_cache()
 
     @property
     def state_kinds(self):
@@ -350,24 +278,10 @@ class Simulator:
     def configuration(self, key):
         """Read-only realization (ConfigurationView) of a physical configuration key; built and cached on
         first use, exactly as the engine does when it enters that configuration."""
-        return ConfigurationView(self._alg(key))
-
-    def _dyn(self, a):
-        return self._cache.propagate(a)
-
-    def _context(self):
-        """what a run of this simulator is given (integrate.RunContext)"""
-        return RunContext(self.net, self.ckt.elements, self._cache, self.timing, self.trigger_registry.items, self.options,
-                          self._u(), self._network_active(), self.scales, self.instrument)
+        self._check()
+        return self._synced_engine().configuration(self, key)
 
     def _check(self):
-        if self.canonical_peaks:
-            # A recorded reconstruction basis is keyed by configuration; numeric construction options that
-            # change a configuration's step or levels invalidate the live configurations.
-            numeric = (self.h_base, self.n_osc, self.levels, self.chunk, self.reduce)
-            if vars(self).get('_canonical_options', numeric) != numeric:
-                self.clear_cache()
-            self._canonical_options = numeric
         if self.ckt.version != self.net.version:
             self._compile()
             self.trigger_registry.rebind(self._parse, self.net.gate_names)
@@ -410,7 +324,7 @@ class Simulator:
     start_fire = True      # diode functions beyond threshold at an interval start are not suppressed
     near_ideal = True      # near-ideal diode tolerances (_NI_* constants); False: the plain _RTOL_G tolerances
     # precision (instance attribute, no class default): arithmetic of the stiff configurations
-    #   (config.ConfigurationCache.arithmetic): 'required', per configuration binary64 unless its computed criterion
+    #   (cpp/src/config.cpp, ConfigurationCache::dynamics): 'required', per configuration binary64 unless its computed criterion
     #   requires tables from the exact resistor stamps or the precise flow; 'fast', binary64 only (info['stiffness']
     #   and the warning report where that misses the event tolerance); 'full', the precise arithmetic for every
     #   configuration.  Stated by the constructor argument precision=, else the environment PWLSIM_PRECISION
@@ -471,58 +385,16 @@ class Simulator:
     def _pend_list(self, pending0):
         return pending_gates(self.net.gate_names, pending0)
 
-    def _pend_public(self, taus, pss):
-        return pending_names(self.net.gate_names, taus, pss)
-
     def _network_active(self):
         """active elements in the compiled network (core controlled sources, blocks): the instantaneous solver
         checks the alternative modes of ports that are not certified passive"""
-        net = self.net
-        flag = getattr(net, '_g3_active', None)
-        if flag is None:
-            flag = net._g3_active = bool(getattr(net, 'blocks', ())) or any(
-                e.kind in ('E', 'G') for e in self.compiled.circuit.elements)
-        return flag
+        return bool(self.net.blocks) or any(e.kind in ('E', 'G') for e in self.ckt.elements)
 
-    def _bind_propagation_cache(self):
-        self._cache.bind_generation(self.compiled.network, self.trigger_registry, self.options, self.instrument)
-
-    def _bind_output_layout(self):
-        self.compiled.observations = ObservationLayout(*self.net.observation_inputs())
-        self.compiled.event_ports = self.net.event_log_inputs()
-
-    def recording_context(self):
-        circuit = RecordedCircuit(self.net, self.timing.period, self.ckt.elements, self._cache.propagate,
-                                  self.compiled.observations, self.compiled.event_ports)
-        return RecorderInputs(circuit, self._alg, self._ev_elname, self.recorded_audit_settings, self.options)
-
-    def recorded_audit_settings(self):
-        return self.scales.viq, self.options.near_ideal
-
-    def _bind_recorder(self, recorder):
-        if recorder is None or isinstance(recorder, RecordingSession):
-            return recorder
-        return RecordingSession(recorder, self.recording_context())
-
-    def _state_scale_vec(self):
-        return self.scales.state_scale_vector(self.net)
-
-    def _kind_scale_vec(self):
-        return self.scales.kind_scale_vector(self.net)
-
-    def _run(self, x0, t0, t1, key0=None, jac=False, rec=None, gv0=None, section=None,
-             pending0=None, suppress0=None, nsec=1, border_log=None, left=False, armed=None, crossing=(),
-             x_low=None):
-        """one run (integrate.run_core); an unrecorded one on the chosen backend"""
+    def _run(self, x0, t0, t1, **request):
+        """one run that is not recorded (engine.Engine.run_raw)"""
         self._check()
         self._check_gates()
-        if rec is None and self._use_cpp():
-            return self._get_cpp().run_raw(
-                self, x0, t0, t1, key0=key0, jac=jac, gv0=gv0,
-                pending0=pending0, suppress0=suppress0, section=section, nsec=nsec, left=left, armed=armed,
-                crossing=crossing, x_low=x_low)
-        return run_core(self._context(), x0, t0, t1, key0, jac, self._bind_recorder(rec), gv0, section, pending0,
-                        suppress0, nsec, border_log, left, armed, crossing, x_low)
+        return self._synced_engine().run_raw(self, x0, t0, t1, **request)
 
     def _stated(self, owner, start, **given):
         """the RunState `start` of a public call, checked (of this circuit, and nothing of the start given beside it), and the
@@ -541,22 +413,50 @@ class Simulator:
             x[len(start.x):] = start.x_sources
         return start, x
 
-    def _ev_elname(self, kind, el):
-        return event_element_name(self.net, self.trigger_registry.items, kind, el)
-
     def _x_from(self, x0):
-        if isinstance(x0, dict) and self.net.gen_list:
-            ro = [k for k in x0 if k in self.net.x_names and self.net.x_kind[self.net.x_names.index(k)] == 'G']
-            if ro:
-                raise InputError('%s: generator states are read-only (anchored from the source law at every run '
-                                 'start)' % ro)
-        return initial_state_vector(self.net.n, self.net.x0_default, self.net.x_names, self.net.xi, x0)
+        """a state vector from a vector, {state or element name: value} over the initial conditions, or None (these)"""
+        net = self.net
+        if x0 is None:
+            return net.x0_default.copy()
+        if isinstance(x0, dict):
+            x = net.x0_default.copy()
+            for name, value in x0.items():
+                if name in net.x_names:
+                    i = net.x_names.index(name)
+                    if net.x_kind[i] == 'G':
+                        raise InputError('%s: generator states are read-only (anchored from the source law at every run '
+                                         'start)' % name)
+                elif name in net.xi:
+                    i = net.xi[name]
+                else:
+                    raise InputError('unknown state %r (states: %s)' % (name, net.x_names))
+                x[i] = _V.real('x0', name, value)
+            return x
+        x = _V.array('initial state', 'x0', x0).ravel()
+        if len(x) != net.n:
+            raise InputError('x0 must have %d entries %s' % (net.n, net.x_names))
+        return x
 
-    def _sample_times(self, t0, t1, nsamp, T=None):
-        return sample_times(self.timing.period, t0, t1, nsamp, T)
+    def _sample_times(self, t0, t1, nsamp):
+        dt = self.timing.period / nsamp
+        ts = np.arange(int(math.ceil(t0 / dt - 1e-9)), int(math.ceil(t1 / dt - 1e-9))) * dt
+        return ts[(ts >= t0) & (ts < t1)]
 
     def _supp_ids(self, names):
-        return suppressed_triggers(self.trigger_registry.items, names)
+        """trigger names (or event ids) -> set of trigger event ids: the guard rows the trigger's direction creates (a
+        falling-only trigger has no rising row; an id of a row that does not exist would never be released and would come
+        back as the trigger's name at the end, suppressing the real row of the next continued run)"""
+        out, triggers = set(), self.trigger_registry.items
+        known = [trigger.name for trigger in triggers]
+        for name in names or ():
+            if isinstance(name, tuple):
+                out.add(name)
+                continue
+            if name not in known:
+                raise InputError('unknown trigger %r' % name)
+            k = known.index(name)
+            out.update((EV_TRIG, k, sign) for sign in (1, -1) if triggers[k].direction * sign >= 0)
+        return frozenset(out)
 
     # ------------------------------------------------------------------ restart / replay views (public)
     # Today's values of the private calls above, with today's semantics; each returns a new container (or an
@@ -615,37 +515,38 @@ class Simulator:
         if start is not None:
             start, x0 = self._stated('replay', start, x0=x0, t0=t0, key0=key0, gv0=gv0, pending0=pending0, suppress0=suppress0)
             return self._run(x0, start.t, t1, jac=jac, section=section, nsec=nsec, **start.arguments)
-        return self._run(x0, t0, t1, key0, jac=jac, gv0=None if gv0 is None else self._gv_vec(gv0),
-                         pending0=pending0, suppress0=suppress0, section=section, nsec=nsec)
+        return self._run(x0, t0, t1, jac=jac, section=section, nsec=nsec, key0=key0, gv0=gv0, pending0=pending0,
+                         suppress0=suppress0)
 
-    def consistent_key(self, z, key, forced=()):
+    def consistent_key(self, z, key):
         """Consistent configuration key at the augmented state z = [x; u], starting from `key`: the
-        engine's right-limit resolution after an event (the instantaneous complementarity solver of lcp.py,
-        lexicographic in the derivatives, least-index criss-cross; CQ segments; `forced` is not used). Builds and
+        engine's right-limit resolution after an event (the instantaneous complementarity solver,
+        lexicographic in the derivatives, least-index criss-cross; CQ segments). Builds and
         caches the configurations it visits; raises PWLError when no consistent configuration exists
         (NonUniqueConfigError where an active network leaves it undecided)."""
-        return self._context().resolve(z, key)
+        self._check()
+        return self._synced_engine().consistent_key(z, key)
 
     def event_label(self, kind, element):
         """(event kind name, element name) of a guard id (kind, element, sign) of a configuration's ev_id - the
-        label Result.events[...]['triggered'] records (= (_EV_NAMES[kind], _ev_elname(kind, element)))."""
-        return EVENT_NAMES[kind], self._ev_elname(kind, element)
+        label Result.events[...]['triggered'] records."""
+        members = (self.trigger_registry.items if kind == EV_TRIG else self.net.cq_el if kind in (EV_CQUP, EV_CQDN)
+                   else self.net.seg if kind in MODE_EVENTS else self.net.d_el)
+        return EVENT_NAMES[kind], members[element].name
 
     def _start_gates(self, x0, gv0, t0):
-        """the gv0 of a periodic solve at t0 from x0 for a network with a discrete layer (integrate.start_gates):
+        """the gv0 of a periodic solve at t0 from x0 for a network with a discrete layer (pwl_engine_start_gates):
         gv0 None, the bits of a fresh start; given (the bits of an earlier orbit, a continuation step whose
         parameter changed), those bits with the comparator levels and combinational outputs of the left limit at
         x0.  Without a discrete layer gv0 is returned as it is (None: the schedule at t0+)"""
         if self.timing.discrete is None:
             return gv0
-        return start_gates(self._context(), self._x_from(x0), float(t0), None if gv0 is None else self._gv_vec(gv0))
+        return self._synced_engine().start_gates(self._x_from(x0), float(t0), None if gv0 is None else self._gv_vec(gv0),
+                                                 len(self.net.gate_names))
 
     @property
     def state_names(self):
-        return state_name_list(self.net.x_names)
-
-    def _warn_stiff(self, what, s):
-        return warn_stiff(what, s, self.options.precision)
+        return list(self.net.x_names)
 
     @guarded
     def transient(self, t_end, x0=None, t0=None, key0=None, record=True, nsamp=200, gv0=None,
@@ -682,14 +583,9 @@ class Simulator:
         nsamp = _V.sample_count('transient', 'nsamp', nsamp, self.net.n + 1)
         self._check_gates()
         given = start.arguments if start is not None else dict(
-            key0=key0, gv0=None if gv0 is None else self._gv_vec(gv0), suppress0=self._supp_ids(suppress0),
+            key0=key0, gv0=gv0, suppress0=suppress0,
             pending0=[(t0 + delay, gate, value) for delay, gate, value in self._pend_list(pending0)])
-        if self._use_cpp():
-            result = self._get_cpp().transient(self, t_end, x0, t0, record, nsamp, given)
-        else:
-            ops = TransientOperations(self._x_from, self._sample_times, self._run, self._edges_at, self._warn_stiff)
-            result = transient_run(ops, self.net.gate_names, self.trigger_registry.items,
-                                   partial(Result, self), t_end, x0, t0, record, nsamp, given)
+        result = self._synced_engine().transient(self, t_end, x0, t0, record, nsamp, given)
         if record and start is not None:
             result.start_state = start
         return result
@@ -723,20 +619,13 @@ class Simulator:
             self._sym_check_schedule, self._sym_check_traj, pairs, nodes, negate, keep, check)
 
     def clear_symmetry(self):
-        if self._cpp_engine is not None:
-            self._cpp_engine.clear_symmetry()
+        if self._engine is not None:
+            self._engine.clear_symmetry()
         return clear_permutation(self.symmetry_state)
 
-    def _sym_permute_key(self, sym, key):
-        return permute_configuration(self.net, sym, key)
-
-    def _sym_check_traj(self, sym, x=None, nper=2):
-        if self._use_cpp():
-            err, worst = self._get_cpp().check_symmetry_trajectory(self, x=x, nper=nper, sym_override=sym)
-            sym['check_worst'] = worst
-            return err
-        return check_half_trajectory(self.net, self.timing.period, self._run, self._state_scale_vec, sym,
-            x, nper)
+    def _sym_check_traj(self, sym):
+        error, sym['check_worst'] = self._synced_engine().check_symmetry_trajectory(self, sym)
+        return error
 
     def _sym_check_schedule(self, sym):
         return check_half_schedule(self.timing.period, self.timing.edges, self.net.gate_names,
@@ -754,25 +643,12 @@ class Simulator:
         its time."""
         if start is not None:
             start, x0 = self._stated('period_map', start, x0=x0, key0=key0)
-            return period_map(self._run, self.timing.period, self.compiled, x0, start.t, start.arguments, jac)
-        self._check()
-        return period_map(self._run, self.timing.period, self.compiled, self._x_from(x0), 0.0, dict(key0=key0), jac)
-
-    def _scales(self):
-        return shooting_scales(self.net, self.scales, self.timing.period)
-
-    def _newton_step(self, J, F, key_start, delta=None, sc=None, conserved=None, products=0, drift_components=None):
-        return newton_correction(self.net, self._alg, self._lstsq, J, F, key_start, delta, sc, conserved, products, drift_components)
-
-    @staticmethod
-    def _lstsq(A, b):
-        return least_squares(A, b)
-
-    def _struct_desc(self, gg, pss, sp):
-        return discrete_structure(self.net.gate_names, self.trigger_registry.items, gg, pss, sp)
-
-    def _structure_error(self, what, seq, descs, n_per, origin=None):
-        return structure_error(self.timing.period, what, seq, descs, n_per, origin)
+            t0, given = start.t, start.arguments
+        else:
+            self._check()
+            t0, x0, given = 0.0, self._x_from(x0), dict(key0=key0)
+        run = self._run(x0, t0, t0 + self.timing.period, jac=jac, **given)
+        return run['x'], run['Jz'][:self.net.n] if jac else None, run
 
     def steady_state_autonomous(self, section, x0=None, gv0=None, t_max=None, tol=1e-9,
                                 max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False,
@@ -801,32 +677,17 @@ class Simulator:
         if self.timing.clocks:
             raise InputError('steady_state_autonomous: the circuit has clocks (%s), which fix the time base: use '
                              'steady_state' % ', '.join(self.net.gate_names[c[0]] for c in self.timing.clocks))
+        given = dict(x0=x0, gv0=gv0, t_max=t_max, tol=tol, max_iter=max_iter, nsamp=nsamp, record=record, verbose=verbose,
+                     pending0=pending0, key0=key0, suppress0=suppress0, max_transient=max_transient, nper=nper, orbit=orbit)
+        previous = self._source_hold
         if self.net.gen_list:
             from .waveforms import orbit_plan
-            hold = orbit_plan(self.net.gen_list, self.timing.period, None, aperiodic, None, 0.0, autonomous=True)[1]
-            prev = self._source_hold
-            self._source_hold = hold
-            try:
-                return self._steady_state_autonomous_dispatch(section, x0, gv0, t_max, tol, max_iter, n_init, nsamp,
-                                                              record, verbose, pending0, key0, suppress0,
-                                                              max_transient, nper, orbit)
-            finally:
-                self._source_hold = prev
-        return self._steady_state_autonomous_dispatch(section, x0, gv0, t_max, tol, max_iter, n_init, nsamp, record,
-                                                      verbose, pending0, key0, suppress0, max_transient, nper, orbit)
-
-    def _steady_state_autonomous_dispatch(self, section, x0, gv0, t_max, tol, max_iter, n_init, nsamp, record,
-                                          verbose, pending0, key0, suppress0, max_transient, nper, orbit):
-        core = partial(self._steady_state_autonomous_core, orbit=orbit)
-        if self._use_cpp():
-            return core(
-                section, x0=x0, gv0=gv0, t_max=t_max, tol=tol, max_iter=max_iter,
-                n_init=n_init, nsamp=nsamp, record=record, verbose=verbose,
-                pending0=pending0, key0=key0, suppress0=suppress0,
-                max_transient=max_transient, nper=nper,
-            )
-        return autonomous_entry(core, section, x0, gv0, t_max, tol,
-            max_iter, n_init, nsamp, record, verbose, pending0, key0, suppress0, max_transient, nper)
+            self._source_hold = orbit_plan(self.net.gen_list, self.timing.period, None, aperiodic, None, 0.0,
+                                           autonomous=True)[1]
+        try:
+            return self._steady_state_autonomous_core(section, n_init=n_init, **given)
+        finally:
+            self._source_hold = previous
 
     def steady_state(self, *args, homotopy=None, **kw):
         """periodic steady state (arguments of _steady_state_core: x0, key0, tol, max_iter,
@@ -1005,7 +866,7 @@ class Simulator:
           it); the first acceptable orbit reached this way is the result, found long before the transient itself
           has decayed along its slow modes.  From a start next to an orbit (a warm start) the first local attempt
           converges at once; where several stable orbits coexist the result is the one the transient from that
-          start reaches, the same on both backends.
+          start reaches.
         - route='newton' (the default with orbit='any'): the globalised Newton iteration below runs from the
           start.  An acceptable orbit it converges to is the result; an orbit that is not acceptable is left: the
           start of a time evolution is the orbit displaced by 1e-3 (in the globalisation measure) along its growing
@@ -1014,10 +875,10 @@ class Simulator:
           this is depends on Newton's path (its basin of the start), not on the circuit's time evolution.
         - orbit='any': the orbit the route converges to whatever its stability (an unstable orbit is a legitimate
           object of analysis: boundaries, saddle-node points).
-        Acceptable (periodic.orbit_acceptable): stability 'stable' or 'neutral' (largest Floquet multiplier |mu| <= 1
+        Acceptable: stability 'stable' or 'neutral' (largest Floquet multiplier |mu| <= 1
         within the rounding bound of the monodromy), or 'grazing' with every side stable or neutral.  'grazing': the
         orbit lies on a border of the piecewise smooth period map (a fragile contact: a guard touching zero, a
-        zero-duration contact, simultaneous events whose order flips; periodic.classify_orbit), where only
+        zero-duration contact, simultaneous events whose order flips), where only
         one-sided monodromies exist; info['floquet']['sides'] lists them.
         No acceptable orbit within max_transient periods of evolution: UnstableOrbitError (a ConvergenceError; it
         carries the orbits left or met, the grazing ones named by their one-sided multipliers, and the period-k
@@ -1034,7 +895,7 @@ class Simulator:
         exact monodromy J, i.e. the distance to the orbit: along a slow Floquet mode
         mu ~ 1 - T/tau (large output capacitor with a bleeder) the residual is (1 - mu) times
         smaller than the error.  scale_i = max |x_i(t)| over the period, at least 1e-3 of the circuit
-        scale of its class (periodic.shooting_scales).  Converged when r <= tol and e <= tol.
+        scale of its class.  Converged when r <= tol and e <= tol.
         With conserved quantities held (info['conserved']) r is the residual of the equations the
         bordered Newton system solves: F / scale without its component along the held quantities (no step can
         change it; it is the period map's rounding along a multiplier-1 direction, reported as
@@ -1045,7 +906,7 @@ class Simulator:
         a step is accepted when the simplified correction (old Jacobian, trial residual) is at most 1 - lambda/4
         of the full one (restricted monotonicity), the damping factor is predicted from the previous step and
         corrected from the curvature estimate.  Every decision of the iteration is taken in the globalisation
-        measure (periodic.measure_scales: the RMS of the unknowns in the circuit scale of their class, without
+        measure (the RMS of the unknowns in the circuit scale of their class, without
         floors), so no constant of the convergence scales changes the path.  When Newton fails (event pattern
         changing with the state: border collisions, grazing contacts at light load) the solver switches to
         pseudo-transient continuation (I/delta - (J - I)) dx = F, which turns into Newton near the solution;
@@ -1105,25 +966,10 @@ class Simulator:
             gv0 = self._start_gates(x0, None, t_org)
         rho = self._steady_event_rtol(tol)
         with self._event_rtol(rho):
-            if self._use_cpp():
-                out = self._get_cpp().steady_state(
-                    self, x0=x0, key0=key0, tol=tol, max_iter=max_iter, n_init=n_init,
-                    nsamp=nsamp, record=record, verbose=verbose, jacobian=jacobian,
-                    max_transient=max_transient, gv0=gv0, pending0=pending0, symmetry=symmetry,
-                    origin=origin, suppress0=suppress0, nper=nper, orbit=orbit, route=route, left=left,
-                )
-            else:
-                shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
-                                      max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec)
-                discrete = DiscreteOrbit(self._gv_vec, self._pend_list, self._pend_public,
-                        self._supp_ids, self._struct_desc, self._structure_error)
-                outcomes = OrbitOutput(self._sample_times, self._warn_stiff, self.configuration_count)
-                half_wave = HalfWaveShooting(self._sym_get, self._sym_permute_key,
-                        self._steady_state_core, self._gates_at, self._edges_at)
-                out = solve_driven_orbit(self.net, self.timing, self.trigger_registry.items, self.options,
-                    self.scales, self.instrument, shoot, discrete, outcomes, half_wave, partial(Result, self),
-                    x0, key0, tol, max_iter, n_init, nsamp, record, verbose, jacobian, max_transient, gv0,
-                    pending0, symmetry, origin, suppress0, nper, orbit, route, left)
+            out = self._synced_engine().steady_state(
+                self, dict(x0=None if x0 is None else self._x_from(x0), key0=key0, gv0=gv0, pending0=pending0,
+                           suppress0=suppress0, left=left),
+                record, verbose, symmetry, origin, tol, max_iter, n_init, nsamp, jacobian, max_transient, nper, orbit, route)
         info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
         if isinstance(info, dict):
             info['bisect_rtol'] = rho
@@ -1141,7 +987,7 @@ class Simulator:
 
     @contextlib.contextmanager
     def _event_rtol(self, rho):
-        """bisect_rtol = rho for the duration of a solve (both backends read it at the solve's synchronisation)"""
+        """bisect_rtol = rho for the duration of a solve (the engine reads it at the solve's synchronisation)"""
         own = vars(self)
         had = 'bisect_rtol' in own
         prev = own.get('bisect_rtol')
@@ -1188,32 +1034,14 @@ class Simulator:
             raise InputError("steady_state_autonomous: orbit must be 'stable' or 'any'")
         rho = self._steady_event_rtol(float(tol))
         with self._event_rtol(rho):
-            if self._use_cpp():
-                out = self._get_cpp().steady_state_autonomous(
-                    self, section, x0=x0, gv0=gv0, t_max=t_max, tol=tol, max_iter=max_iter,
-                    n_init=n_init, nsamp=nsamp, record=record, verbose=verbose,
-                    pending0=pending0, key0=key0, suppress0=suppress0,
-                    max_transient=max_transient, nper=nper, orbit=orbit,
-                )
-            else:
-                shoot = ShootingSteps(self._x_from, self._run, self._scales, self._newton_step, self._alg,
-                                      max(1, int(round(self.timing.period / self.h_base))), self._kind_scale_vec)
-                discrete = DiscreteOrbit(self._gv_vec, self._pend_list, self._pend_public,
-                        self._supp_ids, self._struct_desc, self._structure_error)
-                outcomes = OrbitOutput(self._sample_times, self._warn_stiff, self.configuration_count)
-                out = solve_section_orbit(self.net, self.timing, self.trigger_registry.items, self.options,
-                    self.scales, self.instrument, shoot, discrete, outcomes, partial(Result, self), section, x0,
-                    gv0, t_max, tol, max_iter, n_init, nsamp, record, verbose, pending0, key0, suppress0,
-                    max_transient, nper, orbit)
+            out = self._synced_engine().steady_state_autonomous(
+                self, section, dict(x0=None if x0 is None else self._x_from(x0), key0=key0, gv0=gv0, pending0=pending0,
+                                    suppress0=suppress0),
+                record, verbose, t_max, tol, max_iter, n_init, nsamp, max_transient, nper, orbit)
         info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
         if isinstance(info, dict):
             info['bisect_rtol'] = rho
         return out
-
-
-def _fha_states(sim, r, bias):
-    from .ac import phasor_states
-    return phasor_states(sim.net.phasor_state_inputs(), r, bias)
 
 
 def fha_initial_state(sim, freq, drive, states=None, replace=None, bias=None, dc=None):

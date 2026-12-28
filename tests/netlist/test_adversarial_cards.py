@@ -13,11 +13,10 @@ import warnings
 import numpy as np
 
 from .checks import run
-from pwlsim import get_backend, set_backend
 import pwlx.netlist as N
 from pwlx.netlist.syntax import NetlistError
 
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 BASE = "V1 a 0 1\nR1 a 0 1k\n"
 INF = math.inf
 
@@ -176,7 +175,7 @@ def names_and_quotes():
 
 def card_order_independent():
     """Parameters, models, subcircuits, elements, initial conditions, gates and the analysis in 25 random orders
-    give the same result on both backends (definitions may follow their use)."""
+    give the same result (definitions may follow their use)."""
     cards = [".title \"order test\"", ".param rv=2k cv=1u", ".model dm D(vf=.7 ron=.1 roff=1meg)",
              ".model sm SW(ron=.5 roff=1meg)",
              ".subckt filt in out rtn PARAMS: r=1k c=1u\nRf in out {r}\nCf out rtn {c}\n.ends filt",
@@ -187,16 +186,10 @@ def card_order_independent():
         text = "\n".join(cards[i] for i in order)
         out = []
         for be in BACKENDS:
-            previous_backend = get_backend()
-            set_backend(be)
-            try:
-                res = N.simulate(N.elaborate(N.parse(text)), nsamp=4)
-                out.append((res.value("v(o)", "end"), res.value("v(p)", "end"), res.avg("v(o)")))
-            finally:
-                set_backend(previous_backend)
+            res = N.simulate(N.elaborate(N.parse(text)), nsamp=4)
+            out.append((res.value("v(o)", "end"), res.value("v(p)", "end"), res.avg("v(o)")))
         return np.array(out)
     base = run_order(range(len(cards)))
-    assert np.allclose(base[0], base[1], rtol=1e-9, atol=1e-12), base
     rng = random.Random(1)
     for _ in range(25):
         order = list(range(len(cards)))
@@ -210,7 +203,7 @@ def limits_empty_and_large():
     """Subcircuits nested 64 deep are fine and 65 are refused (the error names the instance path), the same for
     parameter chains and expression nesting; empty / comment-only / BOM-only text parses to an empty deck that
     cannot be simulated (ElaborationError); a 2000-section resistor ladder (4000 elements) against its continued
-    fraction on both backends."""
+    fraction."""
     def nest(n):
         lines = []
         for k in range(n, 0, -1):
@@ -252,12 +245,7 @@ def limits_empty_and_large():
         z = (1. + z) / (2. + z)
     ref = z / (1. + z)
     for be in BACKENDS:
-        previous_backend = get_backend()
-        set_backend(be)
-        try:
-            got = N.simulate(deck, nsamp=2).value("v(n1)", "end")
-        finally:
-            set_backend(previous_backend)
+        got = N.simulate(deck, nsamp=2).value("v(n1)", "end")
         assert abs(got - ref) < 1e-13, (be, got, ref)
     return 0
 
@@ -265,12 +253,7 @@ def limits_empty_and_large():
 # ------------------------------------------------------------------------------------------------ defects
 
 def _build(text, be):
-    previous_backend = get_backend()
-    set_backend(be)
-    try:
-        return N.simulate(N.elaborate(N.parse(BASE + text + "\n.tran 1m")), nsamp=4)
-    finally:
-        set_backend(previous_backend)
+    return N.simulate(N.elaborate(N.parse(BASE + text + "\n.tran 1m")), nsamp=4)
 
 
 def pwl_negative_repeat_refused():

@@ -100,7 +100,7 @@ def test_p1_precision():
         U.check_true('P1 R %.2e: switching sequence of the R -> 0 circuit' % R, seq == seq0,
                      '%d events vs %d, not in the R = 0 orbit: %s' % (len(seq), len(seq0), extra[:3]))
     U.check_true('P1 the reported error per base step stays within the event tolerance at every R',
-                 all(s_ <= P.constants.EVENT_RELATIVE_TOLERANCE + P.constants.MACHINE_EPSILON for s_ in sts),
+                 all(s_ <= P._RTOL_G + P.constants.MACHINE_EPSILON for s_ in sts),
                  str(['%.2e' % s_ for s_ in sts]))
     # direct check against a 60-digit exponential (tapped-primary converter, idle winding through 1e9 ohm)
     import mpmath as mp
@@ -131,13 +131,13 @@ def test_p1_precision():
     print('    tapped-primary converter R_off 1e9: longest piece (%.2f T): end state vs mpmath of the rounded generator '
           '%.2e of the scales (its rounding eps |lambda|max h = %.2e), info stiffness %.2e' % (tau / sim.T, err, rounding, st))
     U.check_true('P1 tapped-primary converter 1e9 ohm: reported error per base step %.1e within the event tolerance' % st,
-                 st <= P.constants.EVENT_RELATIVE_TOLERANCE + P.constants.MACHINE_EPSILON)
+                 st <= P._RTOL_G + P.constants.MACHINE_EPSILON)
     U.check_true('P1 tapped-primary converter 1e9 ohm: deviation %.1e from the rounded generator within its rounding '
                  'over the piece (%.1e)' % (err, rounding * tau / d['h']), err <= rounding * tau / d['h'])
 
 
 # ------------------------------------------------------------------ P2
-def cw_light(backend=None):
+def cw_light(backend="cpp"):
     """a voltage doubler with a light load (fast to solve)"""
     ckt = P.Circuit('dbl')
     ckt.V('Vin', 'p', '0', 100.0)
@@ -150,13 +150,13 @@ def cw_light(backend=None):
     ckt.C('Co', 'o', '0', 1e-6)
     ckt.R('RL', 'o', '0', 1e4)
     T = 1 / 50e3
-    return P.Simulator(ckt, T, P.halfbridge(T, dead=0.2e-6), backend=backend)
+    return P.Simulator(ckt, T, P.halfbridge(T, dead=0.2e-6))
 
 
 def test_p2_homotopy():
     print('P2 homotopy / continuation catch every failure class')
     results = {}
-    for be in ('python', 'cpp') if P.cpp_available() else ('python',):
+    for be in ('cpp',):
         # the time evolution of 25 periods is too short for the output capacitor at this load: the direct solve fails,
         # the march from a heavier load reaches the orbit by Newton steps from its neighbours
         direct = None
@@ -183,7 +183,7 @@ def test_p2_homotopy():
                      error is not None and 'homotopy in Rp failed too' in str(error) and error.engine_errors == 5
                      and error.last_engine_error.startswith('ConvergenceError')
                      and isinstance(error.__cause__, P.ConvergenceError), repr(error)[:160])
-    sim = cw_light('python')                   # an error no circuit raises on demand: injected into the Python solver
+    sim = cw_light()                           # an error no circuit raises on demand is injected
     ref = sim.steady_state()
     for be, value in results.items():
         U.check('P2 %s: homotopy result = the direct steady state (V_o)' % be, value, ref.avg('Co.v'), rtol=1e-8)

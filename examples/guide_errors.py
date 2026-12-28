@@ -19,7 +19,7 @@ def raises(kind, call):
 
 def refusals():
     # InputError (a PWLError and a ValueError): an invalid element, card, run argument or setting; raised where the
-    # input enters, before any solve, the same on both backends
+    # input enters, before any solve
     c = P.Circuit()
     err = raises(P.InputError, lambda: c.R("R1", "a", "0", -1.0))
     assert isinstance(err, ValueError) and isinstance(err, P.PWLError)
@@ -37,7 +37,6 @@ def refusals():
     assert "PWLSIM_PRECISION" in str(err) and all(name in str(err) for name in ("'required'", "'fast'", "'full'"))
     raises(P.InputError, lambda: P.Simulator(c, 1e-3, precision='required').transient(
         1e-3, x0=[1.0, 2.0]))                                                    # wrong state length
-    raises(ValueError, lambda: P.set_backend("gpu"))                       # backend names: auto, cpp, python
 
     # SingularConfigError: the network equations of a configuration have no unique solution
     s = P.Circuit()

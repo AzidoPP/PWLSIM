@@ -2,8 +2,8 @@
 
   python -B -m tests.run_all --tier stage      after a change: the golden check if a record exists (tools/golden.py),
                                                tests/core, tests/tools with the bench gate
-  python -B -m tests.run_all --tier merge      before a merge: stage, the integration suites and the regression scripts
-                                               on both backends, the soak campaigns
+  python -B -m tests.run_all --tier merge      before a merge: stage, the integration suites, the regression scripts, the
+                                               soak campaigns
   --jobs N        suites at a time, and worker processes of the golden check (default: all cores but four)
   --only PATTERN  suites whose name contains or matches PATTERN
   --tools         use ngspice, SIMPLIS and PLECS where they are installed, and run the three-way element baseline;
@@ -11,7 +11,7 @@
   --engine TREE   the engine of another source tree
 
 The suites are found by name (tests/core/test_*.py, tests/tools/test_*.py, tests/regression/test_*.py) or in the table of
-tests/integration/run_all.py.  A suite that runs both backends itself runs once.  They start longest first by the times
+tests/integration/run_all.py.  They start longest first by the times
 of the last run (local/gate_seconds.json), each only while the machine has room for it (tests/support/machine.py).
 The full output of a suite is out/gate/<suite>.log; a failed one is printed with its last lines.  Exit code 1 on any
 failure."""
@@ -37,11 +37,7 @@ SECONDS = REPO / 'local' / 'gate_seconds.json'
 TIMEOUT = 4 * 3600.0
 TAIL = 25
 
-# integration suites that choose their backends themselves
-SELF_BACKEND = ('native', 'stamp_hook')
 THREE_WAY = 'elements/three_way'            # the element baseline: nothing without the external tools
-HOURS = {'regression/test_near_ideal [python]': 'takes hours: PWLSIM_BACKEND=python python -B -m '
-                                                'tests.regression.run_all test_near_ideal'}
 TOOL_VARIABLES = ('NGSPICE_EXE', 'SIMPLIS_EXE', 'PLECS_RPC', 'PLECS_SERVER_EXE')
 TOOL_COMMANDS = ('ngspice_con', 'ngspice', 'simplis')
 
@@ -63,16 +59,12 @@ def suites(tier, jobs):
     if tier == 'stage':
         return out
     for name, command in SUITES:
-        for backend in (None,) if name in SELF_BACKEND else ('cpp', 'python'):
-            out.append(('integration/' + name + (' [%s]' % backend if backend else ''),
-                        python + ['-m', 'tests.integration.run_all', '--suite', name],
-                        dict(PWLSIM_BACKEND=backend) if backend else {}))
+        out.append(('integration/' + name, python + ['-m', 'tests.integration.run_all', '--suite', name], {}))
     for m in modules('regression'):
-        for backend in ('cpp', 'python'):
-            scratch = TMP / 'regression' / backend
-            scratch.mkdir(parents=True, exist_ok=True)
-            command, changes = regression_child(m, scratch)
-            out.append(('regression/%s [%s]' % (m, backend), python + command, dict(changes, PWLSIM_BACKEND=backend)))
+        scratch = TMP / 'regression'
+        scratch.mkdir(parents=True, exist_ok=True)
+        command, changes = regression_child(m, scratch)
+        out.append(('regression/' + m, python + command, changes))
     out += [('soak/' + campaign, python + ['-m', 'tests.adversarial.soak', campaign], {})
             for campaign in ('transient', 'ideal', 'steady')]
     out.append(('structure', python + ['-m', 'tools.structure', '--out', str(REPO / 'out' / 'structure')], {}))
@@ -90,14 +82,8 @@ def without_tools(env):
     return env
 
 
-def base(name):
-    return name.split(' [')[0]
-
-
 def left_out(name, tools):
     """why a suite is not started, or None"""
-    if name in HOURS:
-        return HOURS[name]
     if name == THREE_WAY and not (tools and shutil.which('powershell')):
         return 'needs ngspice, SIMPLIS and PLECS on Windows (--tools)'
 
@@ -126,8 +112,7 @@ def finish(run, seconds):
 
 def run_suites(plan, jobs, env, seconds):
     """run the suites, up to `jobs` at a time, and return the names of those that failed.  The golden check has worker
-    processes of its own and runs alone, before the others; two runs of one suite never overlap (they may share a scratch
-    folder)."""
+    processes of its own and runs alone, before the others."""
     waiting = sorted(plan, key=lambda s: (s[0] != 'golden', -seconds.get(s[0], 1e9)))
     running, failed, told = [], [], False
     try:
@@ -139,9 +124,8 @@ def run_suites(plan, jobs, env, seconds):
                 running.remove(run)
                 if finish(run, seconds):
                     failed.append(run['name'])
-            busy = {base(r['name']) for r in running}
-            ready = next((s for s in waiting if base(s[0]) not in busy), None)
-            if ready and len(running) < jobs and 'golden' not in busy and (ready[0] != 'golden' or not running):
+            ready = waiting[0] if waiting else None
+            if ready and len(running) < jobs and (not running or 'golden' not in (ready[0], running[0]['name'])):
                 if room() if running else free_gb() >= MIN_FREE_GB:
                     waiting.remove(ready)
                     running.append(start(ready[0], ready[1], dict(env, **ready[2])))

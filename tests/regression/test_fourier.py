@@ -22,7 +22,8 @@ import warnings
 
 import numpy as np
 
-from tests.support import bars, internals
+from tests.support import bars
+from tests.support.core_kernels import exponential
 from tests.support import util as U
 import pwlsim as P
 from tests.support import frozen as FX
@@ -39,35 +40,27 @@ def fourier_nowarn(res, expr, nmax, **kw):
 # ------------------------------------------------------------------ F1
 def test_f1_expm_e():
     print('F1 expm_e with complex input')
-    e = P.expm_e(np.array([[-1.0 - 2.0j]]), 1.0)[0, 0]
+    e = exponential(np.array([[-1.0 - 2.0j]]), 1.0)[0, 0]
     ref = np.exp(-1 - 2j) - 1
     U.check('F1 expm_e([[-1-2j]], 1) = e^(-1-2j) - 1', abs(e - ref), 0.0, atol=1e-15)
     # rotation generator with a decay: M = [[a, -b], [b, a]] -> e^{Mt} = e^{at} [[cos bt, -sin bt], [sin bt, cos bt]]
     a_, b_, t_ = -3.0e4, 2.0e5, 7.3e-5
     for shift in (0.0, 1.7e5):
         M = np.array([[a_, -b_], [b_, a_]]) - 1j * shift * np.eye(2)
-        E = P.expm_e(M, t_)
+        E = exponential(M, t_)
         R = math.exp(a_ * t_) * np.array([[math.cos(b_ * t_), -math.sin(b_ * t_)], [math.sin(b_ * t_), math.cos(b_ * t_)]])
         Ref = R * np.exp(-1j * shift * t_) - np.eye(2)
         U.check('F1 damped rotation, imaginary shift %.1e: max |E - closed form|' % shift, np.abs(E - Ref).max(), 0.0,
                 atol=2e-13)
-    # stacked input = individual calls
-    Ms = np.stack([np.array([[a_, -b_], [b_, a_]]) - 1j * s_ * np.eye(2) for s_ in (0.0, 1e5, 3e5)])
-    Es = P.expm_e(Ms, t_)
-    Ei = np.stack([P.expm_e(m_, t_) for m_ in Ms])
-    # stacked vs individual kernel calls, two computations: bars.TOOL_RESOLUTION of max |E| (tests/support/bars.py)
-    U.check('F1 stacked expm_e vs individual calls', np.abs(Es - Ei).max(), 0.0,
-            atol=bars.TOOL_RESOLUTION * np.abs(Ei).max())
     import mpmath as mp
-    from pwlsim.constants import TAYLOR_NORM_LIMIT
     rng = np.random.default_rng(3)
     for trial in range(4):
         M = rng.normal(size=(9, 9)) * 10.0 ** rng.integers(0, 8, size=(9, 9)) - np.diag(rng.uniform(1, 1e9, 9))
-        actual = P.expm_e(M, 1e-6)
+        actual = exponential(M, 1e-6)
         with mp.workdps(60):
             ref = np.array((mp.expm(mp.matrix(M.tolist()) * 1e-6) - mp.eye(len(M))).tolist(), float)
-        s = max(0, math.ceil(math.log2(np.abs(M).sum(axis=0).max() * 1e-6 / TAYLOR_NORM_LIMIT)))
-        # Taylor base n eps, then s doublings E <- 2E + E E, each doubling the incoming error (|I + E| <= 1) plus n eps.
+        s = max(0, math.ceil(math.log2(np.abs(M).sum(axis=0).max() * 1e-6 / 0.5)))
+        # Taylor base (norm below 1/2) n eps, then s doublings E <- 2E + E E, each doubling the incoming error (|I + E| <= 1) plus n eps.
         bar = 2.0 ** (s + 1) * len(M) * np.finfo(float).eps
         U.check('F1 real matrix %d vs 60-digit exponential (relative to max(1, max |E|))' % trial,
                 np.max(abs(actual - ref)) / max(1.0, np.max(abs(ref))), 0., atol=bar)
@@ -139,11 +132,19 @@ CASES = [
 ]
 
 
-def eform_count_range(res, expr, nmax):
+def solve(matrix, rhs):
+    """the solution, or NaN of a singular matrix (an undamped mode exactly at a harmonic)"""
+    try:
+        return np.linalg.solve(matrix, rhs)
+    except np.linalg.LinAlgError:
+        return np.full(len(rhs), np.nan)
+
+
+def eform_count_range(res, expr, nmax, scale):
     """(certain, possible): the number of (piece, harmonic) evaluations that take the E-form on every platform, and
     on some platform.  Result.fourier takes the E-form where the resolvent's computed bound
         e_R = |w| (|R| + g A) + g |r| |X|,  A = |M - jkw| |X| + |rhs| + |z_a| + |z_b|,  g = (N + 2) eps
-    exceeds the threshold max(_FOURIER_RTOL S, e_E) (or X, w are not finite).  The threshold is platform independent
+    exceeds the threshold max(_FOURIER_RTOL S, e_E), S = scale x span, (or X, w are not finite).  The threshold is platform independent
     (sums of absolute values; e_E = 0 on tables from the exact stamps, whose chain is always the better one); e_R is not: the residual R = rhs - (M - jkw) X of the computed solve is rounding, and X
     and the adjoint w = (M - jkw)^-T r carry the rounding of their solves.  The interval of e_R over all platforms
     follows from the backward error of an LU solve with partial pivoting, (Ms + dMs) X = rhs with
@@ -156,8 +157,8 @@ def eform_count_range(res, expr, nmax):
     its upper end is.  A non-finite solution (an undamped mode exactly at k w) counts as certain."""
     import scipy.linalg as sl
     eps = np.finfo(float).eps
-    y = res.expression(expr)
-    N = res.observations.dimension
+    c, c0 = res.output_coefficients(expr)
+    N = res.net.N
     kw = np.arange(1, nmax + 1) * (2 * math.pi / res.span)
     g = (N + 2) * eps
 
@@ -165,18 +166,23 @@ def eform_count_range(res, expr, nmax):
         return m * eps / (1 - m * eps)
     c_lu, c_r = math.sqrt(2) * gam(3 * N + 2), math.sqrt(2) * gam(N + 3)
     pieces = [p for p in res.pieces if p.duration > 0]
-    lim = P.constants.FOURIER_RELATIVE_TOLERANCE * sum(p.magnitude(y) for p in pieces)
+    lim = P._FOURIER_RTOL * scale * res.span
     certain = possible = 0
     I = np.eye(N)
     for p in pieces:
         if p.sliding:
             continue
         tau = p.duration
-        M, r, _, chain = internals.fourier_terms(p, y)
+        view = res.piece_configuration(p)
+        M, r = view.M, c @ view.Y
+        r[res.net.n + res.net.ic] += c0
+        magnitude = tau * 0.5 * float(np.abs(r) @ (np.abs(p.za) + np.abs(p.zb)))
+        chain = 0.1 * eps * float(np.abs(M).sum(axis=0).max()) * tau * magnitude if p.kind == 'ordinary' else 0.0
         thr = max(lim, chain)
         Ms = M[None, :, :] - 1j * kw[:, None, None] * I[None, :, :]
         rhs = np.exp(-1j * kw * tau)[:, None] * p.zb[None, :] - p.za[None, :]
-        X, Wa = internals.fourier_solve(Ms, rhs, r)
+        X, Wa = (np.array([solve(m, b) for m, b in zip(*pair)]) for pair in
+                 ((Ms, rhs), (np.transpose(Ms, (0, 2, 1)), np.broadcast_to(r, (len(kw), N)))))
         for k in range(len(kw)):
             if not (np.all(np.isfinite(X[k])) and np.all(np.isfinite(Wa[k]))):
                 certain += 1
@@ -232,7 +238,7 @@ def test_f3_study_circuits():
         U.check_true('F3 %s: auto (E-form %d of %d) = all E-form within the error bounds (%.1e <= %.1e)'
                      % (name, inf['eform'], inf['evaluations'], dev, bnd), dev <= bnd)
         # the decision count: within [the decisions that take the E-form on every platform, those that may on some]
-        lo, hi = eform_count_range(res, expr, nmax)
+        lo, hi = eform_count_range(res, expr, nmax, inf['scale'])
         U.check_true('F3 %s: E-form count %d within [%d, %d] (platform-independent margin)' % (
             name, inf['eform'], lo, hi), lo <= inf['eform'] <= hi)
         print('    fourier(%s, %d): %.3f s, E-form %d of %d, error bound %.2e of S, S/T %.4g'

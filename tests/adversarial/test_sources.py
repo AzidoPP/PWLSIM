@@ -11,7 +11,7 @@ import numpy as np
 from scipy.linalg import expm
 
 from . import _harness as H
-from ._harness import BE, INF, P, check, expect_error
+from ._harness import INF, P, check, expect_error
 
 KNOWN_DEFECTS = {}
 
@@ -28,7 +28,7 @@ def pwl_repeated_times():
         c.V('V', 's', '0', P.PWL(times, vals))
         c.R('R', 's', 'x', R)
         c.C('C', 'x', '0', C)
-        r = P.Simulator(c, 3e-3, backend=BE).transient(3e-3, nsamp=4)
+        r = P.Simulator(c, 3e-3).transient(3e-3, nsamp=4)
         # the source is constant between distinct times (the last value of a repeated time holds): exact exponentials
         v = 0.0
         t_prev = 0.0
@@ -52,7 +52,7 @@ def source_step_on_gate_edge():
     c.R('R', 'x', 'y', R)
     c.D('D', 'y', '0', 1.0, 0.0, INF)
     c.C('C', 'y', '0', C)
-    sim = P.Simulator(c, 1e-3, {'g': [(t1, 1e-3)]}, backend=BE)
+    sim = P.Simulator(c, 1e-3, {'g': [(t1, 1e-3)]})
     r = sim.transient(1e-3, nsamp=4)
     ev = H.events_of(r, 'D')
     e1 = check('clamp on', [t for t, _ in ev], [t1 + R * C * math.log(2.0)], scale=1e-3, rtol=1e-10)
@@ -68,7 +68,7 @@ def square_into_rl_steady_state():
     c.V('V', 's', '0', P.Square(lo, hi, T))
     c.R('R', 's', 'x', R)
     c.L('L', 'x', '0', L)
-    sim = P.Simulator(c, T, backend=BE)
+    sim = P.Simulator(c, T)
     r = sim.steady_state(tol=1e-12)
     a = math.exp(-T / 2 * R / L)
     # i0 -> after hi half: hi/R + (i0 - hi/R) a -> after lo half: lo/R + (. - lo/R) a = i0
@@ -106,7 +106,7 @@ def sine_commensurate_orbit():
     c.R('R1', 's', 'a', R1)
     c.C('C', 'a', '0', C)
     c.SW('S', 'a', '0', ron, roff, 'g')
-    sim = P.Simulator(c, T, {'g': [on]}, backend=BE)
+    sim = P.Simulator(c, T, {'g': [on]})
     r = sim.steady_state(tol=1e-12)
     v0 = _sine_rc_orbit(A, f, ph, R1, C, ron, roff, T, on, 7)
     e1 = check('orbit start', [H.state(sim, r.x0, 'C.v')], [v0], scale=A, rtol=1e-10)
@@ -127,7 +127,7 @@ def sine_incommensurate_refused():
         c.SW('S', 's', 'x', 1.0, 1e6, 'g')
         c.R('R', 'x', 'y', 1.0)
         c.C('C', 'y', '0', 1e-4)
-        sim = P.Simulator(c, 1e-3, {'g': [(0, 0.5e-3)]}, backend=BE)
+        sim = P.Simulator(c, 1e-3, {'g': [(0, 0.5e-3)]})
         expect_error('ratio %r' % ratio, (P.QuasiPeriodicError,), sim.steady_state, tol=1e-9)
         out.append('%.12g refused' % ratio)
     c = P.Circuit()
@@ -135,7 +135,7 @@ def sine_incommensurate_refused():
     c.SW('S', 's', 'x', 1.0, 1e6, 'g')
     c.R('R', 'x', 'y', 1.0)
     c.C('C', 'y', '0', 1e-4)
-    sim = P.Simulator(c, 1e-3, {'g': [(0, 0.5e-3)]}, backend=BE)
+    sim = P.Simulator(c, 1e-3, {'g': [(0, 0.5e-3)]})
     r = sim.steady_state(tol=1e-11)
     assert r.info.get('nper') == 1, r.info.get('nper')
     out.append('1 + 1e-13 solved over 1 period')

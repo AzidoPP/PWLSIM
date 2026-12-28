@@ -8,9 +8,7 @@
   another one (further DC branches), a copy and a pickle keep the setting of the simulator they come from;
 - `sim.precision = ...` after construction keeps working: a value outside the settings is refused when it is used;
 - the C++ core refuses a configuration's propagator, and a zeroed run-option struct, until a precision is stated, and
-  keeps the stated one when the cache options of an engine change.
-
-Both backends (the C++ part when the core is built)."""
+  keeps the stated one when the cache options of an engine change."""
 import contextlib
 import copy
 import ctypes
@@ -26,12 +24,12 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 import pwlx.analysis as A  # noqa: E402
 import pwlx.netlist as N  # noqa: E402
-from pwlsim import _cpp_backend as cb  # noqa: E402
+from pwlsim._core import PwlRunOptions  # noqa: E402
 from pwlsim.errors import InputError  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
 from tests.support import core_kernels  # noqa: E402
 
-BACKENDS = ('python', 'cpp') if P.cpp_available() else ('python',)
+BACKENDS = ('cpp',)
 VARIABLE = 'PWLSIM_PRECISION'
 SETTINGS = ('required', 'fast', 'full')
 DECK = """V1 in 0 PULSE(0 5 0 0 0 1 2)
@@ -77,24 +75,24 @@ def refused(call, *needles):
 def test_unstated_is_refused():
     for backend in BACKENDS:
         with environment(None):
-            text = refused(lambda: P.Simulator(rc_circuit(), 1e-3, backend=backend),
+            text = refused(lambda: P.Simulator(rc_circuit(), 1e-3),
                            'precision', VARIABLE, 'precision=', "'required'", "'fast'", "'full'")
             assert text.count('\n') >= 3                                  # one line for each of the three settings
             assert P.InputError is InputError and issubclass(InputError, ValueError)
-    print('[PASS] no statement: InputError naming the settings, the argument and %s (both backends)' % VARIABLE)
+    print('[PASS] no statement: InputError naming the settings, the argument and %s' % VARIABLE)
 
 
 def test_argument_and_environment():
     for backend in BACKENDS:
         for setting in SETTINGS:
             with environment(None):
-                assert P.Simulator(rc_circuit(), 1e-3, backend=backend, precision=setting).precision == setting
+                assert P.Simulator(rc_circuit(), 1e-3, precision=setting).precision == setting
             with environment(setting):
-                assert P.Simulator(rc_circuit(), 1e-3, backend=backend).precision == setting
+                assert P.Simulator(rc_circuit(), 1e-3).precision == setting
         other = {'required': 'full', 'fast': 'required', 'full': 'fast'}
         for setting in SETTINGS:
             with environment(other[setting]):
-                sim = P.Simulator(rc_circuit(), 1e-3, backend=backend, precision=setting)
+                sim = P.Simulator(rc_circuit(), 1e-3, precision=setting)
                 assert sim.precision == setting                              # the argument wins
                 assert sim.options.arithmetic_setting() == setting
     print('[PASS] the argument states the precision, so does %s; the argument wins over it' % VARIABLE)
@@ -104,13 +102,13 @@ def test_invalid_values():
     for backend in BACKENDS:
         for bad in ('exact', 'Fast', '', 1, True, ['fast']):
             with environment(None):
-                refused(lambda: P.Simulator(rc_circuit(), 1e-3, backend=backend, precision=bad), 'precision',
+                refused(lambda: P.Simulator(rc_circuit(), 1e-3, precision=bad), 'precision',
                         "'required'", "'fast'", "'full'")
         for bad in ('exact', 'FAST', ''):
             with environment(bad):
-                refused(lambda: P.Simulator(rc_circuit(), 1e-3, backend=backend), VARIABLE, "'required'")
+                refused(lambda: P.Simulator(rc_circuit(), 1e-3), VARIABLE, "'required'")
             with environment(bad):                                           # a valid argument does not read it
-                assert P.Simulator(rc_circuit(), 1e-3, backend=backend, precision='fast').precision == 'fast'
+                assert P.Simulator(rc_circuit(), 1e-3, precision='fast').precision == 'fast'
     print('[PASS] values outside the settings are refused, from the argument and from the variable')
 
 
@@ -119,7 +117,7 @@ def test_attribute_after_construction():
     elements, gates, period = case
     for backend in BACKENDS:
         with environment(None):
-            sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend=backend,
+            sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates,
                               precision='required')
             sim.precision = 'fast'
             assert sim.options.arithmetic_setting() == 'fast'
@@ -127,7 +125,7 @@ def test_attribute_after_construction():
                 warnings.simplefilter('always')
                 result = sim.transient(period, nsamp=8)
             assert any("precision='required'" in str(w.message) for w in caught), backend
-            assert result.info['stiffness'] > P.constants.EVENT_RELATIVE_TOLERANCE
+            assert result.info['stiffness'] > P._RTOL_G
             sim.precision = 'bogus'
             refused(lambda: sim.transient(period, nsamp=2), 'precision')
             sim.precision = 'required'
@@ -215,13 +213,10 @@ def test_derived_simulators_keep_the_setting():
 
 
 def test_core_refuses_unstated():
-    if 'cpp' not in BACKENDS:
-        print('[SKIP] C++ core not built')
-        return
     lib = core_kernels.library()
     elements, gates, period = circuits.share2d(1e-9)
     with environment('fast'):
-        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend='cpp')
+        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)
     key = tuple(0 for _ in range(sim.net.nsw + sim.net.nd))
     with core_kernels.bare_engine(sim) as engine:
         rc, message, _ = core_kernels.lookup_configuration(engine, key, sim.net)
@@ -231,7 +226,7 @@ def test_core_refuses_unstated():
             options.precision = bad
             assert lib.pwl_engine_set_run_options(engine, ctypes.byref(options)) != 0, bad
         assert 'precision' in lib.pwl_engine_last_error(engine).decode()
-        zeroed = cb.PwlRunOptions()
+        zeroed = PwlRunOptions()
         assert lib.pwl_engine_set_run_options(engine, ctypes.byref(zeroed)) != 0
         stated = core_kernels.run_options(sim)
         assert lib.pwl_engine_set_run_options(engine, ctypes.byref(stated)) == 0
@@ -242,11 +237,9 @@ def test_core_refuses_unstated():
 
 def test_core_keeps_the_stated_setting():
     """a change of the cache options of a running engine (base step, n_osc, ...) does not drop the stated precision"""
-    if 'cpp' not in BACKENDS:
-        return
     elements, gates, period = circuits.share2d(1e-9)
     with environment(None):
-        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, backend='cpp', precision='fast')
+        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision='fast')
         for n_osc in (12, 11, 13):
             sim.n_osc = n_osc
             with warnings.catch_warnings(record=True) as caught:

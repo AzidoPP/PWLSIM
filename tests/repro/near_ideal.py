@@ -25,7 +25,7 @@ from tests.support import frozen as FX
 from tests.support.outcomes import events_signature
 
 INF = float('inf')
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def _worst_state(o, ref):
@@ -38,7 +38,7 @@ def sweep(rs=(1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12)):
         el, g, T = circuits.share2d(r)
         ref = runner.ref_run(el, g, T)
         for be in BACKENDS:
-            o = runner.run_engine(P, el, g, T, be)
+            o = runner.run_engine(P, el, g, T)
             if 'error' in o:
                 print('sweep r %.0e %-6s: %s' % (r, be, o['error'][:150]))
                 continue
@@ -54,7 +54,7 @@ def small_resistor():
             el = [('C', 'C1', 'a', '0', 1e-6, 10.0), ('SW', 'S', 'a', 'b', 1e-9, INF, 'g'),
                   ('C', 'Cb', 'b', '0', 0.1e-6, 0.0), ('R', 'R2', 'b', 'c', r2), ('C', 'Cc', 'c', '0', 1e-6, 0.0),
                   ('R', 'Rl', 'c', '0', Rl)]
-            sim = P.Simulator(mp_reference.to_pwlsim(P, el), 1e-3, {'g': [(0.5e-3, 1e-3)]}, backend=be)
+            sim = P.Simulator(mp_reference.to_pwlsim(P, el), 1e-3, {'g': [(0.5e-3, 1e-3)]})
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
                 r = sim.transient(1e-3, nsamp=4)
@@ -68,7 +68,7 @@ def _clamp(k2, delta, be):
     r1 = 2.0 ** -30
     pk = float(circuits.dip2_peak(r1, r1 * k2)[0])
     el, g, T = circuits.dip2(r1, r1 * k2, pk * (1 - delta), r1)
-    return runner.run_engine(P, el, g, T, be), runner.ref_run(el, g, T)
+    return runner.run_engine(P, el, g, T), runner.ref_run(el, g, T)
 
 
 def short_clamp():
@@ -108,7 +108,7 @@ def pump(r=1e-9):
     el, gates, T = circuits.pump(r)
     _, reference = pump_reference(el, gates, T)
     for be in BACKENDS:
-        sim = P.Simulator(mp_reference.to_pwlsim(P, el, 'pump'), T, gates, backend=be)
+        sim = P.Simulator(mp_reference.to_pwlsim(P, el, 'pump'), T, gates)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             try:
@@ -124,7 +124,7 @@ def threshold():
     ref = runner.ref_run(el, g, T)
     for tol in (1e-11, 1.5e-11, 2e-11, 5e-11, 1e-10):
         for be in BACKENDS:
-            o = runner.run_engine(P, el, g, T, be, tol_event=tol)
+            o = runner.run_engine(P, el, g, T, tol_event=tol)
             if 'error' in o:
                 print('threshold %-6s tol_event %.1e: %s' % (be, tol, o['error'][:150]))
                 continue
@@ -141,8 +141,7 @@ def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7, 1e-8)):
 
     def mu(R, be):
         e = FX.with_esr(d, 'C1', R) if R > 0 else d
-        sim = P.Simulator(FX.load_circuit(e['circuit'], P), e['T'], FX.load_gates(e['gates']), h=e['h'],
-                          backend=be, **dict(e['kw']))
+        sim = P.Simulator(FX.load_circuit(e['circuit'], P), e['T'], FX.load_gates(e['gates']), h=e['h'], **dict(e['kw']))
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             return sim.steady_state(tol=1e-9).info['floquet']['mu_max']
@@ -185,7 +184,7 @@ def noise(rs=(0.0, 1e-2, 1e-4, 1e-6, 1e-7, 1e-8)):
     for be in BACKENDS:
         for label, (elements, gates, period) in cases:
             def make(e=elements, g=gates, p=period):
-                return P.Simulator(mp_reference.to_pwlsim(P, e), p, g, backend=be)
+                return P.Simulator(mp_reference.to_pwlsim(P, e), p, g)
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
                 x0 = make().transient(period, nsamp=2).state('start')
@@ -195,7 +194,7 @@ def noise(rs=(0.0, 1e-2, 1e-4, 1e-6, 1e-7, 1e-8)):
 
             def make(e=e):
                 return P.Simulator(FX.load_circuit(e['circuit'], P), e['T'], FX.load_gates(e['gates']),
-                                   h=e['h'], backend=be, **dict(e['kw']))
+                                   h=e['h'], **dict(e['kw']))
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore')
                 x0 = make().steady_state(tol=1e-9).state('start')

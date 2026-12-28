@@ -17,7 +17,7 @@ variables, tools.local.json (template tools.local.example.json), PATH. -Plecs ov
 found is a named SKIP in the step logs, not a failure.
 
 Run from a source tree whose C++ core is built (build.ps1).  Steps: xval runner per group (ngspice, SIMPLIS, PLECS), the
-second engine route (Python backend, engine only), the element three-way table, the engine-only element tests, the
+second engine route (precision='full', engine only), the element three-way table, the engine-only element tests, the
 judge (tests.xval.crosscheck), the tables and the diff (tests.elements.baseline).
 
 PLECS: a PLECS XML-RPC server already answering on the port is used and left running. If none answers,
@@ -127,7 +127,7 @@ try {
     }
     if (-not $SkipRoute) {
         foreach ($g in $routeGroups) {
-            $log = Invoke-Step "route-$g" @("-m", "tests.xval.run_all", "--group", $g, "--label", "route-$g", "--engine-route", "python") "engine only, Python backend"
+            $log = Invoke-Step "route-$g" @("-m", "tests.xval.run_all", "--group", $g, "--label", "route-$g", "--engine-route", "full") "engine only, precision full"
             $d = Get-OutputDir $log
             if ($d) { $runDirs += $d }
         }

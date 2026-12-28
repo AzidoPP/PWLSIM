@@ -22,11 +22,11 @@ from tools import golden
 CASE = 'instant/coincident_events'
 
 
-def ends(name, backend):
+def ends(name):
     os._exit(3)
 
 
-def never_returns(name, backend):
+def never_returns(name):
     time.sleep(1e6)
 
 
@@ -61,21 +61,19 @@ class GoldenExitCode(unittest.TestCase):
         check = 'check', '--against', str(self.file)
         self.assertEqual(self.golden(*check), 0)
         record = golden.load(self.file)
-        for by in record['cases'].values():
-            for got in by.values():
-                got['wall_s'] = 0.1
+        for got in record['cases'].values():
+            got['wall_s'] = 0.1
         self.write(record)
         for function, limit in ((ends, 180.0), (never_returns, 5.0)):
             with mock.patch.object(golden, 'run_case', function), mock.patch.object(golden, 'SHORTEST_LIMIT', limit):
                 self.assertEqual(self.golden(*check), 1)
                 self.assertEqual(self.golden('record', '--out', str(self.file) + '.new') if function is ends else 1, 1)
         self.assertFalse(Path(str(self.file) + '.new').exists())
-        record['cases'][CASE]['cpp']['entries'][0]['outcome']['events'].pop()
+        record['cases'][CASE]['entries'][0]['outcome']['events'].pop()
         self.write(record)
         self.assertEqual(self.golden(*check), 1)
-        del record['cases'][CASE]['cpp']
+        del record['cases'][CASE]
         self.write(record)
-        self.assertEqual(self.golden(*check, '--backend', 'python'), 0)
         self.assertEqual(self.golden(*check), 1)
         self.assertEqual(golden.main([*check, '--only', 'no such case']), 1)
 

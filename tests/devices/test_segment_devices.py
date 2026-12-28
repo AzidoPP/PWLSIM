@@ -10,7 +10,7 @@ import pwlsim as P
 import pwlx.netlist as N
 from pwlx.devices.library import add_device
 
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 
 
 def _sweep(be, kind, params, vgs, sign=1.):
@@ -20,7 +20,7 @@ def _sweep(be, kind, params, vgs, sign=1.):
     c.V("Vd", "a", "0", P.PWL([0., 1.], [-5., 5.]))
     c.R("Rd", "a", "d", 1e-3)
     add_device(c, kind, "Q", "d", "g", "0", **params)
-    r = P.Simulator(c, 1., {}, backend=be).transient(1., nsamp=200)
+    r = P.Simulator(c, 1., {}).transient(1., nsamp=200)
     return r.samples("v(d)")[1], r.samples("Q.i")[1]
 
 

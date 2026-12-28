@@ -30,7 +30,7 @@ import pwlsim as P
 from tests.support import bars
 
 T = 1e-5
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def events(*runs):
@@ -54,7 +54,7 @@ def converter(be, delay=.6, slow=False, ramp=.4):
         c.Clock('ck', 5 * T, duty=.4)
         c.LogicSource('ls', 'lv', '0', 'ck', 0.0, 2.0, rout=1.0)
         c.R('rl', 'lv', '0', 1e6)
-    sim = P.Simulator(c, T, {'g': [(0.0, .95 * T)]}, backend=be)
+    sim = P.Simulator(c, T, {'g': [(0.0, .95 * T)]})
     sim.add_trigger('peak', 'L.i + v(ra)' + ' + v(lv)' * slow, 'g', 0, const=-45.0, delay=delay * T)
     return sim
 
@@ -68,7 +68,7 @@ def oscillator(be):
     c.SW('s', 'bus', 'x', 0.0, 1e6, 'q')
     c.D('d', '0', 'x', 0.0, 0.0, 1e6)
     c.L('L', 'x', 'out', 1.0, i0=1.25)
-    sim = P.Simulator(c, 1.0, {'q': 0}, backend=be, steps=32)
+    sim = P.Simulator(c, 1.0, {'q': 0}, steps=32)
     sim.add_trigger('upper', 'L.i', 'q', 0, const=-2.0, delay=.125)
     sim.add_trigger('lower', 'L.i', 'q', 1, direction=-1, const=-1.0, delay=.125)
     return sim
@@ -156,7 +156,7 @@ def test_gate_moved_before_its_edge():
     for be in BACKENDS:
         c = ramped('moved gate')
         c.Counter('n', 'g', 3, edge='fall')
-        sim = P.Simulator(c, T, {'g': [(.5 * T, T)]}, backend=be)
+        sim = P.Simulator(c, T, {'g': [(.5 * T, T)]})
         sim.add_trigger('early', 'v(ra)', 'g', 0, const=-.8)
         for cuts in ([T], [2 * T], [.9 * T, T, 1.5 * T, 3 * T]):
             whole, cut = sim.transient(3.3 * T, nsamp=2), cut_run(sim, cuts, 3.3 * T)
@@ -164,7 +164,7 @@ def test_gate_moved_before_its_edge():
             assert counted(sim, whole) == counted(sim, cut[-1]) == 4, (be, cuts, whole.final_gv, cut[-1].final_gv)
         c = ramped('hold on a moved gate')
         c.ZOH('h', 'v(ra)', 'g', edge='fall')
-        sim = P.Simulator(c, T, {'g': [(.5 * T, T)]}, backend=be)
+        sim = P.Simulator(c, T, {'g': [(.5 * T, T)]})
         sim.add_trigger('early', 'v(ra)', 'g', 0, const=-.8)
         orbit = sim.steady_state(nsamp=2)
         held = sim.state_names.index('h.y0')
@@ -181,7 +181,7 @@ def test_cuts_beside_a_clock_edge():
         c.R('r', 'a', '0', 1.0)
         c.Clock('ck', T, offset=.375 * T, duty=.25)
         c.Counter('n', 'ck', 3)
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         for k in (0, 1, 3):
             edge = (k + .375) * T
             cut = cut_run(sim, [edge - 5e-14 * T, edge + 5e-14 * T], (k + .5) * T)
@@ -200,7 +200,7 @@ def test_duty_of_zero_at_a_reset():
         c.Comparator('pw', 'd.y0', 'v(ra)')
         c.Logic('npw', 'not', ['pw'])
         c.Counter('n', 'npw', 3)
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         whole = sim.transient(4.5 * T, nsamp=2)
         for cuts in ([T], [3 * T], [T, 2 * T, 3 * T, 4 * T]):
             cut = cut_run(sim, cuts, 4.5 * T)
@@ -220,7 +220,7 @@ def test_limit_at_an_edge():
         c.L('L', 'x', 'y', 1e-5)
         c.D('d', '0', 'x', .5, 0.0, float('inf'))
         c.V('vo', 'y', '0', .4)
-        sim = P.Simulator(c, T, {'g': [(p * T, .95 * T)]}, backend=be)
+        sim = P.Simulator(c, T, {'g': [(p * T, .95 * T)]})
         sim.add_trigger('on', 'v(ra)', 'g', 1, const=-.02)
         sim.add_trigger('lim', 's.i', 'g', 0, const=-.6 * (p - .02) * T / 1e-5)
         whole, cut = sim.transient(3.7 * T, nsamp=2), cut_run(sim, [(3 + p) * T], 3.7 * T)
@@ -239,7 +239,7 @@ def test_diode_at_a_corner():
         c.V('v', 's', '0', P.Triangle(0.0, 1.0, T))
         c.D('d', 's', 'k', 0.0, 1.0, float('inf'))
         c.V('vk', 'k', '0', 1.0 - 1e-9)
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         whole, cut = sim.transient(.9 * T, nsamp=2), cut_run(sim, [.5 * T], .9 * T)
         changed = [[e for r in runs for e in r.events if e['changes']] for runs in ([whole], cut)]
         assert changed == [[], []], (be, changed)
@@ -255,7 +255,7 @@ def test_crossing_with_an_action():
         c.SW('s', 'b', 'd', 1e3, 1e9, 'm')
         c.C('c', 'd', '0', 1e-9)
         c.R('rl', 'd', '0', 1e3)
-        sim = P.Simulator(c, T, {'m': 0}, backend=be)
+        sim = P.Simulator(c, T, {'m': 0})
         sim.add_trigger('up', 'v(ra)', 'm', 1, const=-.25, delay=.25 * T)
         sim.add_trigger('down', 'v(ra)', 'm', 0, const=-.5)
         whole = sim.transient(1.9 * T, nsamp=2)
@@ -269,7 +269,7 @@ def test_crossing_with_an_action():
 def test_drawn_circuits_at_their_events():
     from tests.core.test_start_instant import drawn
     cuts = 0
-    for be, count in (('cpp', 80), ('python', 6)):
+    for be, count in (('cpp', 80),):
         for seed in range(count):
             sim, _ = drawn(seed, be)
             end, rng = 2.6 * T, np.random.default_rng(seed)
@@ -300,7 +300,7 @@ def test_unrounded_state():
         c.R('rl', 'c', '0', 1e3)
         c.V('v2', 'k', '0', 10.0 - 2.0 ** -48)
         c.D('d2', 's', 'k', 0.0, 1e-12, float('inf'))
-        sim = P.Simulator(c, 2 * t1, {}, backend=be)
+        sim = P.Simulator(c, 2 * t1, {})
         whole = sim.transient(2 * t1, nsamp=2)
         for at in (t1, .5 * t1, 1.5 * t1):
             cut = cut_run(sim, [at], 2 * t1)
@@ -320,7 +320,7 @@ def test_threshold_ahead_of_a_start():
             c.V('v', 's', '0', P.PWL([0.0, .5 * T, T], [0.0, .5, 2.5]))
             c.D('d', 's', 'k', 0.0, 1.0, float('inf'))
             c.V('vk', 'k', '0', .5 + gap)
-            sim = P.Simulator(c, T, {}, backend=be)
+            sim = P.Simulator(c, T, {})
             a = sim.transient(.5 * T, nsamp=2)
             runs = dict(uncut=sim.transient(.9 * T, nsamp=2), cut=sim.transient(.9 * T, start=a.end_state, nsamp=2),
                         key=sim.transient(.9 * T, t0=a.t1, x0=a.x1, key0=a.final_key, nsamp=2),
@@ -348,7 +348,7 @@ def test_sensitivity_of_cut_runs():
         c.SW('so', 'e', 'o', 0.0, float('inf'), 'other')
         c.R('ro', 'o', 'q', 1.0)
         c.C('co', 'q', '0', 1.0)
-        sim = P.Simulator(c, 4.0, {'g': 0, 'other': [(edge, 3.0)]}, backend=be)
+        sim = P.Simulator(c, 4.0, {'g': 0, 'other': [(edge, 3.0)]})
         sim.add_trigger('t', 'v(a)', 'g', 1, const=-.5)
         first = sim.replay(np.zeros(3), 0.0, edge, jac=True)
         state = first['end_state']
@@ -357,7 +357,7 @@ def test_sensitivity_of_cut_runs():
         names, product = sim.state_names, second['Jz'][:3] @ first['Jz'][:3]
         bars.assert_agree(product, whole['Jz'][:3], '%s crossing beside an edge' % be)
         bars.assert_agree(product[names.index('cb.v'), names.index('c.v')], np.exp(-(2.0 - edge)), be)
-    for be, count in (('cpp', 40), ('python', 4)):
+    for be, count in (('cpp', 40),):
         for seed in range(count):
             sim, _ = drawn(seed, be)
             n, end = len(sim.state_names), 2.3 * T
@@ -388,7 +388,7 @@ def test_values_changed_between_two_runs():
         c.D('d', 'a', 'x', 0.0, 1.0, float('inf'))
         c.R('r', 'x', 'k', 1.0)
         c.V('vk', 'k', '0', 1.0)
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         state = sim.transient(T, nsamp=2).end_state
         assert state.key == (1,), (be, state)
         c.set('r', 3.0)
@@ -406,7 +406,7 @@ def test_another_source_law():
         c.V('v', 'a', '0', P.Sine(1.0, 1 / T, offset=.5))
         c.R('r', 'a', 'b', 1e3)
         c.C('c', 'b', '0', T / 1e3)
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         state = sim.transient(T, nsamp=2).end_state
         assert state.state_names == ('c.v',) and len(sim.state_names) > 1, (be, state)
         c.set('v', 3.0)
@@ -455,7 +455,7 @@ def test_object():
         c.V('v', 'a', '0', 1.0)
         c.R('r', 'a', 'b', 1.0)
         c.C('c', 'b', '0', 1.0)
-        refused(lambda: P.Simulator(c, T, {}, backend=be).transient(2 * T, start=state), 'states', 'L.i', 'c.v')
+        refused(lambda: P.Simulator(c, T, {}).transient(2 * T, start=state), 'states', 'L.i', 'c.v')
     print('[PASS] a RunState pickles, prints, does not change and is refused where it does not belong')
 
 

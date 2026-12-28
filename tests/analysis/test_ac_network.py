@@ -1,18 +1,17 @@
 """pwlsim.ac_analysis from the compiled network: closed forms of controlled sources and blocks, operating points of
-switched / segment / mode elements, the refusals, and the state-space realisation of the configuration on each backend.
+switched / segment / mode elements, the refusals, and the state-space realisation of the configuration.
 
-The AC is one Python analysis over the compiled network that both backends run (the C++ core receives the same
-compiled matrices); the backend enters through the operating point, which is found by a run on each backend.
+The AC is a Python analysis over the compiled network the core runs; the operating point is found by a run.
 References: closed forms or nodal equations written out by hand here, never the engine's matrices."""
 from tests.support import bars
-from tests.support.numeric import available_backends, finite_max
+from tests.support.numeric import finite_max
 import math
 import warnings
 
 import numpy as np
 import pwlsim as P
 
-BACKENDS = available_backends()
+BACKENDS = ('cpp',)
 F = np.geomspace(3.0, 3e5, 31)
 S = 2j * np.pi * F
 
@@ -412,16 +411,16 @@ def op_circuit():
     return c
 
 
-def test_operating_point_both_backends():
-    """DC operating point found by a run on each backend (diode on, switch on): AC at that configuration equals
-    the backend's own state-space realisation C (sI - A)^-1 B + D of the configuration; nodal closed form of the
+def test_operating_point_of_a_run():
+    """DC operating point found by a run (diode on, switch on): AC at that configuration equals
+    the core's state-space realisation C (sI - A)^-1 B + D of the configuration; nodal closed form of the
     output: v(o) / v(in) = Va Z / Zb, Va = (1/Rd) / (1/Rd + 1/Ra + 1/Zb), Zb = R1 + s L1 + Z,
     Z = 1 / (s C1 + 1/Rl + 1/(1 + Rx)), Rd = ron"""
     worst = 0.0
     keys = []
     for be in BACKENDS:
         c = op_circuit()
-        sim = P.Simulator(c, 1e-3, {'g': 1}, backend=be)
+        sim = P.Simulator(c, 1e-3, {'g': 1})
         res = sim.steady_state(nsamp=2)
         keys.append(tuple(res.final_key))
         r = P.ac_analysis(c, F, drive={'Vin': 1.0}, operating_point=res)
@@ -446,7 +445,7 @@ def test_operating_point_both_backends():
 
 
 def test_operating_point_definition():
-    """on each backend: a switching orbit's Result is no operating point (refused by name); a CQ resting on a
+    """a switching orbit's Result is no operating point (refused by name); a CQ resting on a
     breakpoint at a DC operating point takes the mean of the two slopes, as with bias= at that voltage; a rate limiter
     tracking its own output (a loop of gain 1) is refused with the transient's reason"""
     for be in BACKENDS:
@@ -457,13 +456,13 @@ def test_operating_point_definition():
         c.L('L', 'x', 'o', 1e-4)
         c.C('C', 'o', '0', 1e-5)
         c.R('R', 'o', '0', 5.0)
-        orbit = P.Simulator(c, 1e-5, P.pwm(1e-5, 0.4, hi='g', lo=None), backend=be).steady_state(nsamp=4)
+        orbit = P.Simulator(c, 1e-5, P.pwm(1e-5, 0.4, hi='g', lo=None)).steady_state(nsamp=4)
         refused('switching orbit', lambda: P.ac_analysis(c, [1e3], drive={'Vin': 1.0}, operating_point=orbit))
         c = P.Circuit()
         c.V('E', 'p', '0', 0.0)
         c.R('R', 'p', 'x', 2.0)
         c.CQ('Q', 'x', '0', [(-1.0, -2e-6), (0.0, 0.0), (1.0, 1e-6), (2.0, 1.5e-6)])
-        dc = P.Simulator(c, 1e-3, backend=be).steady_state(nsamp=2)
+        dc = P.Simulator(c, 1e-3).steady_state(nsamp=2)
         want = 1 / (1 + S * 2.0 * 1.5e-6)
         close('CQ on a breakpoint [%s]' % be, P.ac_analysis(c, F, drive={'E': 1.0}, operating_point=dc).v('x'), want)
         close('CQ bias on a breakpoint', P.ac_analysis(c, F, drive={'E': 1.0}, bias={'Q': 0.0}).v('x'), want)
@@ -494,7 +493,7 @@ def test_options():
 
 
 def test_runs_unaffected():
-    """on each backend: a transient and a steady state of a Simulator, repeated, then after a structural change of its
+    """a transient and a steady state of a Simulator, repeated, then after a structural change of its
     circuit, give the same results (within bars.TOOL_RESOLUTION of their scale) and the same work counts with AC calls on the circuit between them
     as without"""
     def buck():
@@ -523,7 +522,7 @@ def test_runs_unaffected():
         seq = []
         for with_ac in (True, False):
             c = buck()
-            sim = P.Simulator(c, T, gates, backend=be)
+            sim = P.Simulator(c, T, gates)
             got = [runs(sim)]
             if with_ac:
                 P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'S': 1})
@@ -566,7 +565,7 @@ def test_both_forms():
 
 TESTS = [test_rc_rlc, test_sallen_key, test_mfb_finite_gain, test_gyrator, test_coupled_leakage,
          test_type3_compensator, test_lti_loop, test_ideal_transformer_and_loops, test_refusals,
-         test_poles_and_scales, test_element_paths, test_mode_blocks_and_keys, test_operating_point_both_backends,
+         test_poles_and_scales, test_element_paths, test_mode_blocks_and_keys, test_operating_point_of_a_run,
          test_operating_point_definition, test_options, test_both_forms, test_runs_unaffected]
 
 

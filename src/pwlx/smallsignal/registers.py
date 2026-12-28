@@ -125,7 +125,7 @@ def write_rounds(orbit, configs):
         late = [bi for bi in clocked if bi not in early]
         piece, following = pieces[j-1], pieces[j]
         left = piece.zb.copy()
-        old = configs[piece.aid]
+        old = configs[piece.key]
         if early:
             rounds[j].append(Round(early, old, left))
         if late:

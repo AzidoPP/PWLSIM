@@ -46,7 +46,7 @@ def _pcm(be, D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
     c.Clock('ck', T, duty=0.01)
     c.Comparator('pk', 'L1.i', Ipk)
     c.Latch('q', 'ck', 'pk')
-    return P.Simulator(c, T, {}, backend=be)
+    return P.Simulator(c, T, {})
 
 
 def _pcm_map(D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
@@ -174,7 +174,7 @@ def _pcm_rc(be, hyst):
     c.Clock('ck', 1e-5, duty=0.5)
     c.Comparator('pk', 'L1.i', 2.8, hysteresis=hyst)
     c.Latch('q', 'ck', 'pk', dominant='reset')
-    return P.Simulator(c, 1e-5, {}, backend=be)
+    return P.Simulator(c, 1e-5, {})
 
 
 def pcm_wide_set_pulse():
@@ -229,7 +229,7 @@ def _boundary(be, Vo, i0):
     c.D('D1', '0', 'sw', 0.0, 0.0, INF)
     c.L('L1', 'sw', 'o', L, i0=i0)
     c.V('Vo', 'o', '0', Vo)
-    return P.Simulator(c, T, {'g': [(0.0, D * T)]}, backend=be)
+    return P.Simulator(c, T, {'g': [(0.0, D * T)]})
 
 
 def ccm_dcm_boundary():
@@ -280,7 +280,7 @@ def _tank(be, ratio):
     c.SW('S2', 'x', '0', 0.0, INF, 'gn')
     c.L('L', 'x', 'o', L)
     c.C('C', 'o', '0', C)
-    return P.Simulator(c, T, {'g': [(0, T / 2)], 'gn': [(T / 2, T)]}, backend=be), L, C, T
+    return P.Simulator(c, T, {'g': [(0, T / 2)], 'gn': [(T / 2, T)]}), L, C, T
 
 
 def _tiny_injection(be, Rinj, T=5e-6):
@@ -292,7 +292,7 @@ def _tiny_injection(be, Rinj, T=5e-6):
     c.V('V2', 'b', '0', 4.0)
     c.SW('S1', 'b', 'x', 0.1, 1e9, 'g')
     c.R('Rinj', 'x', 'n1', Rinj)
-    return P.Simulator(c, T, {'g': [(0.0, 0.3 * T)]}, backend=be)
+    return P.Simulator(c, T, {'g': [(0.0, 0.3 * T)]})
 
 
 def tiny_excursion_state():
@@ -324,7 +324,7 @@ def tiny_excursion_state():
     c.V('V1', 'n3', 's1', 1.212093586534707)
     c.V('V2', '0', 's2', 1.8590672224333717)
     c.I('I1', 'n1', 'n3', -0.733414956651411)
-    sim = P.Simulator(c, 5.771707917464751e-05, backend=BE)
+    sim = P.Simulator(c, 5.771707917464751e-05)
     r = sim.steady_state()
     check('C1 across L2', [H.state(sim, r.x0, 'C1.v')], [0.0], scale=2.0, rtol=1e-12)
     out.append('linear DC circuit: v(C1) = 0')
@@ -376,7 +376,7 @@ def relaxation_oscillator():
         c.C('C', 'x', '0', C, v0=0.3)
         c.Comparator('q', 'v(x)', 0.5, hysteresis=0.5)
         c.Logic('qn', 'not', ['q'])
-        sim = P.Simulator(c, 1e-3, {}, backend=BE)
+        sim = P.Simulator(c, 1e-3, {})
         sim.bisect_rtol = br
         r = sim.steady_state_autonomous('q.on', tol=max(br, 1e-13))
         assert r.info['bisect_rtol'] == br, (br, r.info['bisect_rtol'])
@@ -413,7 +413,7 @@ def burst_orbit():
     c.Logic('set', 'and', ['ck', 'en'])
     c.Comparator('pk', 'L1.i', 1.5)
     c.Latch('q', 'set', 'pk')
-    sim = P.Simulator(c, T, {}, backend=BE)
+    sim = P.Simulator(c, T, {})
     tr = sim.transient(2000 * T, nsamp=2)
     starts = sorted({round(e['t'] / T) for e in tr.events
                      for ch in e['changes'] if ch[0] == 'S1' and ch[2] == 1 and e['t'] > 1000 * T})
@@ -446,7 +446,7 @@ def _hardening_tank(be, amp=0.05, R=0.02, tiny=False):
     if tiny:
         c.R('Rt', 'b', 't', 1e9)
         c.C('Ct', 't', '0', 1e-6)
-    return P.Simulator(c, 1 / f, {}, backend=be)
+    return P.Simulator(c, 1 / f, {})
 
 
 def _settled_amplitude(sim, x0, periods=400):
@@ -563,7 +563,7 @@ def _hardening_bridge(be):
     c.R('R1', 'x', 'a', 0.02)
     c.L('L1', 'a', 'b', 1.0)
     c.CQ('Cq', 'b', '0', [(-3.0, -1.5), (-1.0, -1.0), (1.0, 1.0), (3.0, 1.5)])
-    return c, P.Simulator(c, T, {'g': [(0, T / 2)], 'gn': [(T / 2, T)]}, backend=be)
+    return c, P.Simulator(c, T, {'g': [(0, T / 2)], 'gn': [(T / 2, T)]})
 
 
 def hysteretic_walk():
@@ -628,18 +628,6 @@ def hysteretic_walk():
                                                               down[j_dn - 1][0], down[j_dn - 1][1], down[j_dn][0], worst))
 
 
-def floquet_non_finite_refused():
-    """a monodromy with a NaN or an infinite entry has no stability: ConvergenceError, not 'stable' (a NaN modulus
-    fails both comparisons of the classification)"""
-    from pwlsim.periodic import floquet_report
-    for bad in (np.nan, np.inf):
-        J = np.array([[0.5, bad], [0.0, 0.2]])
-        expect_error('monodromy with %s' % bad, (P.ConvergenceError,), floquet_report, J, np.ones(2), 1)
-    ok = floquet_report(np.array([[0.5, 1.0], [0.0, 0.2]]), np.ones(2), 1)
-    assert ok['stability'] == 'stable' and abs(ok['mu_max'] - 0.5) < 1e-15, ok
-    return 'NaN / inf refused, finite classified'
-
-
 def globalisation_floor_independence():
     """the iteration's decisions do not depend on the floor of the convergence scales (pwlsim._SHOOT_FLOOR): the
     hardening tank with a tiny-excursion branch (1 uF behind 1 GOhm from the tank node: its voltage stays ~1e-9 of
@@ -659,12 +647,9 @@ def globalisation_floor_independence():
             r = sim_().steady_state(x0={'Cq.q': 1.2, 'L1.i': 0.0}, tol=1e-10)
             runs[fl] = (list(r.info['modes']), np.asarray(r.x0, float))
         P._SHOOT_FLOOR = 0.0
-        e = None
-        if BE == 'cpp':
-            # the C++ period residual of that capacitor carries ~1e-17 V of rounding against its 1e-10 V swing
-            # (the Python backend's happens to stay below tol there)
-            e = expect_error('floor 0', (P.ConvergenceError,), _tiny_injection(BE, 4e9).steady_state, max_iter=60,
-                             max_transient=200)
+        # the period residual of that capacitor carries ~1e-17 V of rounding against its 1e-10 V swing
+        e = expect_error('floor 0', (P.ConvergenceError,), _tiny_injection(BE, 4e9).steady_state, max_iter=60,
+                         max_transient=200)
     finally:
         P._SHOOT_FLOOR = old
     m0, x0 = runs[1e-3]
@@ -673,12 +658,12 @@ def globalisation_floor_independence():
         assert m[:k] == m0[:k], (fl, m, m0)
         check('orbit floor %g' % fl, x, x0, scale=2.0, rtol=1e-9)
     return 'modes %s identical for floors 1e-3 / 1e-1 / 1e-5; floor 0: %s' % (
-        ''.join(c_[0] for c_ in m0), type(e).__name__ if e is not None else 'not checked on this backend')
+        ''.join(c_[0] for c_ in m0), type(e).__name__)
 
 
 TESTS = [pcm_above_half_duty, pcm_wide_set_pulse, pcm_period_two, ccm_dcm_boundary, drift_to_dcm, tiny_excursion_state,
          lossless_tank_orbit, resonant_lossless_tank_refused, relaxation_oscillator, burst_orbit, coexisting_orbits,
-         globalisation_floor_independence, floquet_non_finite_refused, hysteretic_walk]
+         globalisation_floor_independence, hysteretic_walk]
 
 if __name__ == '__main__':
     H.main(TESTS, KNOWN_DEFECTS)

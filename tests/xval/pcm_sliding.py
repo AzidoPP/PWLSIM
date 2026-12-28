@@ -35,8 +35,8 @@ means depend on every rounding of the run, and SIMPLIS and PLECS differ by 1e-2 
 themselves (on the periodic points by 1e-3 or less).
 
 Each tool runs a refinement ladder (tests/xval/README.md); its bar is 2 x the last refinement difference plus its
-print / round-off allowance, and the acceptance rule is metrics.three_way_verdict (engine: C++ backend, second
-route: Python backend).
+print / round-off allowance, and the acceptance rule is metrics.three_way_verdict (engine: precision='required',
+second route: precision='full').
 * h > 0: the tool's own ladder (ngspice: max step T/512 / 2^k, k < 5, with the xval tolerance and clock-edge ladder,
   the ideal switch and diode at R_ON_NGSPICE (2 uOhm, 20 uOhm where that stops; the conduction drop added to the
   bar), one trapezoidal retry, every repeating PWL written as its explicit
@@ -158,44 +158,36 @@ def deck(p, hyst=None, t_end=T_END):
 
 
 # ------------------------------------------------------------------------------------------------ engine
-def engine(p, backend, t_end=None, steady=None):
+def engine(p, precision='required', t_end=None, steady=None):
     """window quantities of the transient and (steady=True) the steady state, run seconds"""
     import pwlx.netlist as N
-    from pwlsim import get_backend, set_backend
     t_end = p["t_end"] if t_end is None else t_end
     steady = p["steady"] if steady is None else steady
-    previous_backend = get_backend()
-    set_backend(backend)
-    try:
-        sim = N.simulator(deck(p, t_end=t_end), steps=32)
+    sim = N.simulator(deck(p, t_end=t_end), steps=32, precision=precision)
+    t0 = time.perf_counter()
+    ta = t_end - p["window"] * T
+    r1 = sim.transient(ta, nsamp=2)
+    r2 = sim.transient(t_end, t0=ta, x0=r1.x1, key0=r1.final_key, gv0=r1.final_gv,
+                       pending0=r1.final_pending, suppress0=r1.final_suppress, nsamp=8)
+    out = dict(iL_end=r2.value("l1.i", "end"), vC_end=r2.value("c1.v", "end"), vo_avg=r2.avg("v(o)"),
+               iL_avg=r2.avg("l1.i"), iL_max=r2.peak("l1.i")["max"],
+               sliding=sum(1 for r in (r1, r2) for e in r.events if e.get("kind") == "sliding"),
+               seconds=time.perf_counter() - t0)
+    if steady:
         t0 = time.perf_counter()
-        ta = t_end - p["window"] * T
-        r1 = sim.transient(ta, nsamp=2)
-        r2 = sim.transient(t_end, t0=ta, x0=r1.x1, key0=r1.final_key, gv0=r1.final_gv,
-                           pending0=r1.final_pending, suppress0=r1.final_suppress, nsamp=8)
-        out = dict(iL_end=r2.value("l1.i", "end"), vC_end=r2.value("c1.v", "end"), vo_avg=r2.avg("v(o)"),
-                   iL_avg=r2.avg("l1.i"), iL_max=r2.peak("l1.i")["max"],
-                   sliding=sum(1 for r in (r1, r2) for e in r.events if e.get("kind") == "sliding"),
-                   seconds=time.perf_counter() - t0)
-        st = sim.backend_stats()
-        assert st["fallback"] == {}, st
-        if steady:
-            t0 = time.perf_counter()
-            try:
-                r = sim.steady_state()
-                att = r.info.get("attractor")
-                out["steady"] = dict(kind=att["kind"] if att else "period-1",
-                                     stability=r.info["floquet"]["stability"], vo_avg=r.avg("v(o)"),
-                                     iL_avg=r.avg("l1.i"), iL_max=r.peak("l1.i")["max"],
-                                     sliding=sum(1 for e in r.events if e.get("kind") == "sliding"))
-            except Exception as exc:          # an aperiodic attractor is named by UnstableOrbitError
-                out["steady"] = dict(kind=getattr(exc, "attractor", None) or type(exc).__name__,
-                                     aperiodic=getattr(exc, "attractor", None) is not None,
-                                     error=f"{type(exc).__name__}: {str(exc)[:160]}")
-            out["steady_seconds"] = time.perf_counter() - t0
-        return out
-    finally:
-        set_backend(previous_backend)
+        try:
+            r = sim.steady_state()
+            att = r.info.get("attractor")
+            out["steady"] = dict(kind=att["kind"] if att else "period-1",
+                                 stability=r.info["floquet"]["stability"], vo_avg=r.avg("v(o)"),
+                                 iL_avg=r.avg("l1.i"), iL_max=r.peak("l1.i")["max"],
+                                 sliding=sum(1 for e in r.events if e.get("kind") == "sliding"))
+        except Exception as exc:          # an aperiodic attractor is named by UnstableOrbitError
+            out["steady"] = dict(kind=getattr(exc, "attractor", None) or type(exc).__name__,
+                                 aperiodic=getattr(exc, "attractor", None) is not None,
+                                 error=f"{type(exc).__name__}: {str(exc)[:160]}")
+        out["steady_seconds"] = time.perf_counter() - t0
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ tools
@@ -523,12 +515,12 @@ def compare(p, tools, folder, t_end=None, budget=300., steady=None):
     steady = p["steady"] if steady is None else steady
     from .metrics import three_way_verdict
     eng, engine_error = {}, ""
-    for be in ("cpp", "python"):
+    for precision in ("required", "full"):
         try:
-            eng[be] = engine(p, be, t_end, steady=steady)
+            eng[precision] = engine(p, precision, t_end, steady=steady)
         except Exception as exc:  # noqa: BLE001 -- an engine failure is the row's ENGINE-ERROR
-            eng[be] = {}
-            engine_error += f"{be}: {type(exc).__name__}: {str(exc)[:240]} "
+            eng[precision] = {}
+            engine_error += f"{precision}: {type(exc).__name__}: {str(exc)[:240]} "
     refs, notes = {}, {}
     for tool, handle in tools.items():
         try:
@@ -542,14 +534,14 @@ def compare(p, tools, folder, t_end=None, budget=300., steady=None):
         except Exception as exc:  # noqa: BLE001 -- no POP orbit: the steady rows keep the transient window
             notes["simplis_pop"] = f"{type(exc).__name__}: {str(exc)[:300]}"
     rows = []
-    st = eng["cpp"].get("steady", {}) if steady else {}
+    st = eng["required"].get("steady", {}) if steady else {}
     keys = [(k, k) for k in QUANTITIES]
     if steady:                              # a steady state that failed is a row too (ENGINE-ERROR / APERIODIC)
         keys += [(k + "_steady", k) for k in STEADY]
     for key, base in keys:
         is_steady = key.endswith("_steady")
-        e = st.get(base) if is_steady else eng["cpp"].get(base)
-        route = eng["python"].get("steady", {}).get(base) if is_steady else eng["python"].get(base)
+        e = st.get(base) if is_steady else eng["required"].get(base)
+        route = eng["full"].get("steady", {}).get(base) if is_steady else eng["full"].get(base)
         here = dict(refs, simplis=pop) if is_steady and pop else refs
         used = {t: (r["values"][base], r["bar"][key]) for t, r in here.items()}
         floor = max([ALLOWANCE[t] * _scale(base, r["values"]) for t, r in here.items()] or [0.])
@@ -560,8 +552,8 @@ def compare(p, tools, folder, t_end=None, budget=300., steady=None):
                    engine_route=route, centre=None if v["centre"] is None else float(v["centre"]), d_ref=v["d_ref"],
                    d_E=v["d_E"], route_dev=v["route_dev"], refs=v["refs_used"], verdict=v["verdict"],
                    attractor=st.get("kind", ""), engine_error=engine_error.strip(),
-                   engine_sliding=eng["cpp"].get("sliding"), engine_seconds=eng["cpp"].get("seconds"),
-                   python_seconds=eng["python"].get("seconds"), steady_error=st.get("error", ""),
+                   engine_sliding=eng["required"].get("sliding"), engine_seconds=eng["required"].get("seconds"),
+                   route_seconds=eng["full"].get("seconds"), steady_error=st.get("error", ""),
                    simplis_pop=notes.get("simplis_pop", "") if is_steady else "")
         for t in ("ngspice", "simplis", "plecs"):
             r = here.get(t)

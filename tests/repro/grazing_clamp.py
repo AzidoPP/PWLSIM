@@ -26,12 +26,12 @@ def tank(L, C, be, clamp=True):
     if clamp:
         ck.D("D1", "a", "k", V0, 0.0, math.inf)
         ck.R("Rk", "k", "0", 1.0)
-    return P.Simulator(ck, 2 * math.pi * math.sqrt(L * C), backend=be)
+    return P.Simulator(ck, 2 * math.pi * math.sqrt(L * C))
 
 
 def main():
     warnings.simplefilter("ignore")
-    for be in ("python", "cpp"):
+    for be in ("cpp",):
         fired, drift = [], []
         for L in INDUCTANCES:
             for C in CAPACITANCES:

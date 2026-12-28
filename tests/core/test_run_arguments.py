@@ -26,7 +26,7 @@ def _buck(be, gates=None):
     c.L('L', 'sw', 'o', 10e-6)
     c.C('C', 'o', '0', 10e-6)
     c.R('R', 'o', '0', 5.0)
-    return P.Simulator(c, 1e-5, gates if gates is not None else {'g': [(0.0, 4e-6)]}, backend=be)
+    return P.Simulator(c, 1e-5, gates if gates is not None else {'g': [(0.0, 4e-6)]})
 
 
 def _refused(what, fn, *a, **kw):
@@ -38,7 +38,7 @@ def _refused(what, fn, *a, **kw):
 
 
 def main():
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         sim = _buck(be)
         m1 = _refused('max_iter 0', sim.steady_state, max_iter=0)
         assert 'max_iter' in m1, m1

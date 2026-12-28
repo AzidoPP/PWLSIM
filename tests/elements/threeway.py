@@ -1,4 +1,4 @@
-"""Element three-way table: closed form, engine (two backends), ngspice, SIMPLIS and PLECS on small DC / end-value
+"""Element three-way table: closed form, engine (two routes), ngspice, SIMPLIS and PLECS on small DC / end-value
 networks, judged by the acceptance rule (tests.xval.metrics.three_way_verdict).
 
 The cases are DATA: one row each in tests/elements/threeway_cases.csv (case, engine route, probe, quantity, closed form,
@@ -7,8 +7,8 @@ An empty closed form (closed loops with no closed solution) leaves the centre to
 a state (capacitor voltage, inductor current), the quantity the xval runner compares without a theory value.
 Engine route `netlist`: pwlx.netlist.simulator(deck) on the core API (Circuit.E / G / F / H, TF / Integrator blocks,
 source laws; X cards naming a registered device expand to its canonical network, pwlx.devices.library); the stop
-time is the row's `stop` (default 1 ms). Engine column: the C++ backend; second route: the Python backend (no
-fallback allowed). External tools: the xval
+time is the row's `stop` (default 1 ms). Engine column: precision='required'; second route: precision='full' (every
+configuration in pair arithmetic). External tools: the xval
 runner's own drivers (compare.compare) on the deck - each value with its measured error bar (2 x last refinement
 difference + print allowance, tests/xval/README.md); PLECS through the XML-RPC bridge when its port
 answers, otherwise the column says why it did not run.
@@ -34,7 +34,6 @@ for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(k, "1")
 
 import pwlsim  # noqa: E402
-from pwlsim import get_backend, set_backend  # noqa: E402
 
 from pwlx import toolpaths as TP  # noqa: E402
 
@@ -61,20 +60,13 @@ def deck_of(row):
     return N.elaborate(N.parse(row["text"] + f"\n.tran {row['stop']!r}"))
 
 
-def engine_value(row, backend):
-    previous_backend = get_backend()
-    set_backend(backend)
-    try:
-        import pwlx.netlist as N
-        if row["engine"] != "netlist":
-            raise ValueError(f"{row['case']}: unknown engine route {row['engine']!r}")
-        sim = N.simulator(deck_of(row), steps=32)
-        result = sim.transient(row["stop"], nsamp=8)
-        st = sim.backend_stats()
-        assert st["fallback"] == {} and st["python" if backend == "cpp" else "cpp"] == 0, st
-        return float(result.value(row["probe"], row["quantity"]))
-    finally:
-        set_backend(previous_backend)
+def engine_value(row, precision='required'):
+    import pwlx.netlist as N
+    if row["engine"] != "netlist":
+        raise ValueError(f"{row['case']}: unknown engine route {row['engine']!r}")
+    sim = N.simulator(deck_of(row), steps=32, precision=precision)
+    result = sim.transient(row["stop"], nsamp=8)
+    return float(result.value(row["probe"], row["quantity"]))
 
 
 def tools_available(plecs_url):
@@ -107,7 +99,7 @@ def run_cases(rows, plecs_url):
         theory = {(probe, quantity): closed} if closed is not None else {}
         case = Case("elements", name, deck_of(row), probe, theory, names=(probe,))
         summary, metric_rows = compare(case, tools, work / name)
-        eng, route = engine_value(row, "cpp"), engine_value(row, "python")
+        eng, route = engine_value(row), engine_value(row, "full")
         refs, rec = {}, dict(case=name, quantity=f"{probe} {quantity}", closed_form=closed, engine=eng,
                              engine_route=route, engine_netlist="")
         for t in ("ngspice", "simplis", "plecs"):

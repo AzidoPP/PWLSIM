@@ -44,16 +44,10 @@ from scipy.optimize import brentq
 
 import pwlsim as P  # noqa: E402
 
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 VALUE_RTOL = 1e-12       # closed-form waveforms, relative to the waveform scale
 STEADY_TOL = 1e-12       # Newton tolerance of the periodic steady states, and their check
 MONODROMY_RTOL = 1e-12   # the monodromy against its closed form, relative to its largest entry
-
-
-def _only(sim, be):
-    st = sim.backend_stats()
-    other = 'cpp' if be == 'python' else 'python'
-    assert st[other] == 0 and not st['fallback'], (be, st)
 
 
 def _check(be, what, got, ref, scale=None, rtol=VALUE_RTOL):
@@ -89,9 +83,8 @@ def integrator_limits(be):
     c = P.Circuit('clamp')
     _dc(c, 'Vu', 'u', P.PWL([0.0, 1.0, 3.0], [2.0, 2.0, -6.0]))
     c.Integrator('I', 'v(u)', gain=3.0, x0=0.0, lower=-1.0, upper=1.5)
-    sim = P.Simulator(c, 3.0, {}, backend=be)
+    sim = P.Simulator(c, 3.0, {})
     r = sim.transient(3.0, nsamp=600)
-    _only(sim, be)
     tol = sim.timing.tolerance
     t3 = 1.5 + math.sqrt(5.0 / 12.0)
     t, y = r.samples('I.y0')
@@ -111,7 +104,7 @@ def integrator_limits(be):
         c = P.Circuit('clamp2')
         _dc(c, 'Vu', 'u', u)
         c.Integrator('I', 'v(u)', gain=gain, x0=x0, lower=-1.0, upper=1.5)
-        sim = P.Simulator(c, 1.0, {}, backend=be)
+        sim = P.Simulator(c, 1.0, {})
         r2 = sim.transient(1.0, nsamp=200)
         t, y = r2.samples('I.y0')
         out.append(_check(be, 'clamp gain %g x0 %g u %g' % (gain, x0, u), y, ref_fn(t)))
@@ -126,9 +119,8 @@ def rate_limiter_ramp(be):
     tk, vk = [0.0, 1.0, 3.0, 4.0, 4.5, 6.0], [0.0, 5.0, 5.0, 4.0, -1.0, -1.0]
     _dc(c, 'Vu', 'u', P.PWL(tk, vk))
     c.RateLimiter('R', 'v(u)', rise=2.0, fall=3.0, y0=0.0)
-    sim = P.Simulator(c, 6.0, {}, backend=be)
+    sim = P.Simulator(c, 6.0, {})
     r = sim.transient(6.0, nsamp=1200)
-    _only(sim, be)
     tol = sim.timing.tolerance
     t4 = 4.0 + 5.0 / 3.0
     t, y = r.samples('R.y0')
@@ -175,9 +167,8 @@ def rate_limiter_sine(be):
     c = P.Circuit('sine')
     _dc(c, 'Vu', 'u', P.Sine(1.0, 1.0))
     c.RateLimiter('R', 'v(u)', rise=R, fall=R, y0=0.0)
-    sim = P.Simulator(c, 1.0, {}, backend=be)
+    sim = P.Simulator(c, 1.0, {})
     r = sim.transient(T_end, nsamp=500)
-    _only(sim, be)
     tol = sim.timing.tolerance
     phases = [ph for ph in _rate_limited_sine(R, T_end) if ph[0] < T_end]
     t, y = r.samples('R.y0')
@@ -205,9 +196,8 @@ def reset_coincident(be):
     c.Integrator('I', 'v(u)', gain=3.0, x0=0.0, lower=-1.0, upper=1.5)
     c.Clock('ck', 1.0, offset=0.25)
     c.Reset('rst', 'I', 'ck', value=0.0)
-    sim = P.Simulator(c, 1.0, {}, backend=be)
+    sim = P.Simulator(c, 1.0, {})
     r = sim.transient(2.4, nsamp=480)
-    _only(sim, be)
     t, y = r.samples('I.y0')
     ref = np.where(t < 0.25, 6.0 * t, np.minimum(6.0 * np.mod(t - 0.25, 1.0), 1.5))
     errs.append(_check(be, 'reset at the entry instant', y, ref))
@@ -219,9 +209,8 @@ def reset_coincident(be):
     c.RateLimiter('R', 'v(u)', rise=2.0, fall=3.0, y0=0.0)
     c.Clock('ck', 2.0, offset=0.5)
     c.Reset('rst', 'R', 'ck', value=-1.0)
-    sim = P.Simulator(c, 2.0, {}, backend=be)
+    sim = P.Simulator(c, 2.0, {})
     r2 = sim.transient(4.0, nsamp=400)
-    _only(sim, be)
     t, y = r2.samples('R.y0')
     ph = np.mod(t - 0.5, 2.0)
     ref = np.where(t < 0.5, 2.0 * t, np.minimum(-1.0 + 2.0 * ph, 1.0))
@@ -236,9 +225,8 @@ def reset_coincident(be):
     c.Reset('rst', 'I', 'ck', value=1.0)
     c.RateLimiter('R', 'v(u)', rise=8.0, fall=0.5, y0=2.0)
     c.Reset('rsr', 'R', 'ck', value=0.5)
-    sim = P.Simulator(c, 2.0, {}, backend=be)
+    sim = P.Simulator(c, 2.0, {})
     r3 = sim.transient(2.0, nsamp=400)
-    _only(sim, be)
     t, y = r3.samples('I.y0')
     ref = np.where(t <= 0.25, 6.0 * t, np.where(t < 1.0, 1.5, np.maximum(1.0 - 6.0 * (t - 1.0), -1.0)))
     errs.append(_check(be, 'reset with a source edge (clamp)', y, ref))
@@ -273,13 +261,12 @@ def _chain(be, block):
     c.E('Eb', 'b', '0', 'B.y0')
     c.R('Rv', 'b', 'v', 1.0)
     c.C('Cv', 'v', '0', tau)
-    sim = P.Simulator(c, T, {}, backend=be)
+    sim = P.Simulator(c, T, {})
     a = math.exp(-T / tau)
     v0 = _rc_integral(pieces, T, tau) / (1.0 - a)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         op = sim.steady_state(tol=STEADY_TOL)
-    _only(sim, be)
     e1 = _check(be, block + ' orbit', [op.value('Cv.v', 'start'), op.value('B.y0', 'start')], [v0, -1.0],
                 rtol=STEADY_TOL)
     fl = op.info['floquet']
@@ -316,9 +303,8 @@ def energy_and_kinds(be):
     _dc(c, 'Vu', 'u', P.Sine(1.0, 1.0))
     c.Integrator('I', 'v(u)', gain=10.0, lower=-0.5, upper=0.5)
     c.RateLimiter('R', 'v(u)', rise=3.0, fall=3.0)
-    sim = P.Simulator(c, 1.0, {}, backend=be)
+    sim = P.Simulator(c, 1.0, {})
     r = sim.transient(1.0, nsamp=100)
-    _only(sim, be)
     kinds = dict(zip(sim.state_names, sim.state_kinds))
     assert kinds.get('I.x0') == 'B' and kinds.get('R.x0') == 'B', (be, kinds)
     assert not any(n.startswith(('I.', 'R.')) and k != 'B' for n, k in kinds.items()), (be, kinds)
@@ -334,7 +320,7 @@ def validation(be):
         _dc(c, 'Vu', 'u', 1.0)
         try:
             build(c)
-            P.Simulator(c, 1.0, {}, backend=be).transient(1.0, nsamp=4)
+            P.Simulator(c, 1.0, {}).transient(1.0, nsamp=4)
         except P.InputError as err:
             msg = str(err)
             assert all(w in msg for w in words), (be, msg, words)
@@ -369,9 +355,8 @@ def adversarial(be):
     errs = []
 
     def run(c, T, t_end, nsamp):
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         r = sim.transient(t_end, nsamp=nsamp)
-        _only(sim, be)
         return sim, r
     # entry into the upper limit at the instant the input steps to -2 (0.25): released at once
     c = P.Circuit('a1')
@@ -454,20 +439,10 @@ def adversarial(be):
 
 
 def main():
-    res = {}
     for be in BACKENDS:
-        res[be] = [integrator_limits(be), rate_limiter_ramp(be), rate_limiter_sine(be), reset_coincident(be)]
-        periodic_chains(be)
-        energy_and_kinds(be)
-        validation(be)
-        adversarial(be)
-    for k, (name, expr) in enumerate((('clamp', 'I.y0'), ('ramp', 'R.y0'), ('sine', 'R.y0'), ('reset', 'I.y0'))):
-        rp, rc = res['python'][k], res['cpp'][k]
-        _check('both', name, rc.samples(expr)[1], rp.samples(expr)[1], scale=max(1.0, np.max(np.abs(rp.samples(expr)[1]))))
-        mp_, mc_ = _modes(rp, expr[0]), _modes(rc, expr[0])
-        assert [(o, n) for _, o, n in mp_] == [(o, n) for _, o, n in mc_], (name, mp_, mc_)
-        assert max([abs(a[0] - b[0]) for a, b in zip(mp_, mc_)] or [0.0]) <= 1e-12, (name, mp_, mc_)
-    print('[PASS] dual backend: samples and mode-change instants agree')
+        for test in (integrator_limits, rate_limiter_ramp, rate_limiter_sine, reset_coincident, periodic_chains,
+                     energy_and_kinds, validation, adversarial):
+            test(be)
     print('ALL SEGMENT BLOCK TESTS PASSED.')
 
 

@@ -27,7 +27,7 @@ from pwlx.smallsignal._engine_access import initial_vector
 
 T, VG, VREF, L, C, R = 1e-5, 12.0, 5.0, 20e-6, 20e-6, 2.0
 KP, KI, KD = 0.01, 300.0, 0.0
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 A = np.array([[0., -1/L], [1/C, -1/(R*C)]])
 B = np.array([1/L, 0.])
 c = np.array([0., 1.])
@@ -53,7 +53,7 @@ def circuit(every=1):
 
 
 def orbit(be, every=1):
-    sim = P.Simulator(circuit(every), T, {}, backend=be)
+    sim = P.Simulator(circuit(every), T, {})
     sim.bisect_rtol = 1e-14
     return sim.steady_state(tol=1e-12)
 
@@ -188,7 +188,7 @@ def test_double_update():
     worst = 0.
     f = np.array([60., 2500., 17000.])
     for be in BACKENDS:
-        sim = P.Simulator(circuit_double(), T, {}, backend=be)
+        sim = P.Simulator(circuit_double(), T, {})
         sim.bisect_rtol = 1e-14
         op = sim.steady_state(tol=1e-12)
         names = sim.net.x_names

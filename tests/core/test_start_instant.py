@@ -28,7 +28,7 @@ import pwlsim as P
 from tests.support import bars
 
 T = 1e-5
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def continued(sim, r, end, **kw):
@@ -62,7 +62,7 @@ def test_edge_undone_beside_a_source_step():
             c.V('v', 'in', '0', P.Square(6.0, 12.0, T, delay=step * T))
             c.SW('s', 'in', 'x', 0.0, float('inf'), 'g')
             c.R('r', 'x', '0', 1.0)
-            sim = P.Simulator(c, T, {'g': [(.25 * T, .75 * T)]}, backend=be)
+            sim = P.Simulator(c, T, {'g': [(.25 * T, .75 * T)]})
             sim.add_trigger('lim', 's.i', 'g', 0, direction=1, const=-5.0)
             r = sim.transient(.5 * T, nsamp=2)
             assert firings('lim', r) == [.25], (be, step, r.events)
@@ -83,7 +83,7 @@ def test_cut_where_a_source_begins():
         c.SW('s', 'b', 'd', 1e3, 1e9, 'm')
         c.C('c', 'd', '0', 1e-9)
         c.R('rl', 'd', '0', 1e3)
-        sim = P.Simulator(c, T, {'never': 0}, backend=be)
+        sim = P.Simulator(c, T, {'never': 0})
         whole = sim.transient(1.5 * T, nsamp=2)
         cut = parts(sim, [.875 * T], 1.5 * T)
         assert events(whole) == events(*cut) and firings('q.on', *cut) == [1.125], (be, events(whole), events(*cut))
@@ -104,7 +104,7 @@ def test_cut_beside_an_edge():
         for k in range(3):
             c.LogicSource('l%d' % k, 'y%d' % k, '0', 'n.b%d' % k, 0.0, 2.0 ** k, rout=1.0)
             c.R('r%d' % k, 'y%d' % k, '0', 1e9)
-        sim = P.Simulator(c, T, {'g': [(3 * (T / 8), 7 * (T / 8))]}, backend=be)
+        sim = P.Simulator(c, T, {'g': [(3 * (T / 8), 7 * (T / 8))]})
         for k in range(1, 6):
             for cut in ((k + .375) * T, k * T + 3 * (T / 8), (8 * k + 3) * T / 8, np.nextafter((k + .375) * T, 0.0),
                         np.nextafter((k + .375) * T, 1.0)):
@@ -127,7 +127,7 @@ def test_cut_beside_a_knot_or_an_action():
             c.V('w', 'b', '0', 1.0)
             c.SW('s', 'b', 'x', 1e3, 1e9, 'g')
             c.R('rl', 'x', '0', 1e3)
-            sim = P.Simulator(c, T, {'g': 0}, backend=be)
+            sim = P.Simulator(c, T, {'g': 0})
             sim.add_trigger('up', 'v(a)', 'g', 1, direction=1, const=-.5, delay=.25 * T)
             sim.add_trigger('down', 'v(a)', 'g', 0, direction=-1, const=-.5)
             whole = sim.transient((k + .9) * T, nsamp=2)
@@ -146,7 +146,7 @@ def limited(be, phase=0.0, delay=0.0, drive=None, **kw):
     c.R('r', 'x', '0', 1.0)
     c.R('r1', 'x', 'y', 3e3)
     c.C('c', 'y', '0', 1e-9)
-    sim = P.Simulator(c, T, {'g': [(phase * T, (phase + .5) * T)]}, backend=be, **kw)
+    sim = P.Simulator(c, T, {'g': [(phase * T, (phase + .5) * T)]}, **kw)
     sim.add_trigger('lim', 's.i', 'g', 0, direction=1, const=-5.0, delay=delay)
     return sim
 
@@ -232,7 +232,7 @@ def test_everything_at_one_start():
             c.V('w', 'b', '0', 1.0)
             c.SW('sm', 'b', 'd', 1e3, 1e9, 'm')
             c.R('rm', 'd', '0', 1e3)
-            sim = P.Simulator(c, T, dict(sim.gates, m=0), backend=be)
+            sim = P.Simulator(c, T, dict(sim.gates, m=0))
             sim.add_trigger('lim', 's.i', 'g', 0, direction=1, const=-5.0)
             if writes:
                 sim.add_trigger('late', 'v.v', 'm', 1, direction=-1, const=-8.0, delay=.5 * T)
@@ -259,7 +259,7 @@ def test_step_onto_a_threshold():
             c.R('rd', 'd', '0', 1.0)
             if discrete:
                 c.Logic('q', 'not', ['g'])
-            sim = P.Simulator(c, T, {'g': 0}, backend=be)
+            sim = P.Simulator(c, T, {'g': 0})
             sim.add_trigger('up', 'v(p)', 'g', 1, const=-2.8, delay=T / 4)
             whole, half = sim.transient(0.6 * T, nsamp=2), sim.transient(T / 2, nsamp=2)
             r = sim.transient(0.6 * T, t0=T / 2, x0=half.x1, gv0=half.final_gv, nsamp=2)
@@ -284,7 +284,7 @@ def test_sampled_duty_at_a_carrier_reset():
         c.Comparator('pw', 'd.y0', 'v(ca)')
         c.Logic('npw', 'not', ['pw'])
         c.Counter('n', 'npw', 3)
-        sim = P.Simulator(c, T, {}, backend=be)
+        sim = P.Simulator(c, T, {})
         whole = sim.transient(5.5 * T, nsamp=2)
         assert firings('pw.on', whole) == [2.0, 4.0], (be, events(whole))
         for keyed in (True, False):
@@ -313,7 +313,7 @@ def test_sample_of_a_switched_node():
             if i0:
                 c.L('L', 'x', '0', 1e-3, i0=i0)
                 c.SW('s', 'x', '0', 1.0, float('inf'), 'ck')
-            return P.Simulator(c, T, {}, backend=be)
+            return P.Simulator(c, T, {})
 
         def held(r):
             return float(r.x1[r.sim.state_names.index('h.y0')])
@@ -336,7 +336,7 @@ def test_pending_actions_in_any_order():
         c.SW('s', 'in', 'a', 0.0, float('inf'), 'g')
         c.R('r', 'a', 'o', 1.0)
         c.C('co', 'o', '0', T)
-        sim = P.Simulator(c, 5 * T, {'g': 0}, backend=be)
+        sim = P.Simulator(c, 5 * T, {'g': 0})
         sim.add_trigger('never', 'co.v', 'g', 0, const=-10.0)
         for actions in ([(T, 0, 1), (2 * T, 0, 0)], [(2 * T, 0, 0), (T, 0, 1)]):
             out = sim.replay([0.0], 0.0, 5 * T, pending0=actions)
@@ -353,7 +353,7 @@ def test_sensitivity_across_the_start():
         c.SW('sm', 'b', 'd', 1e3, 1e9, 'm')
         c.C('cm', 'd', '0', 1e-9)
         c.R('rm', 'd', '0', 3e3)
-        sim = P.Simulator(c, T, {'g': [(.25 * T, .75 * T)], 'm': 0}, backend=be)
+        sim = P.Simulator(c, T, {'g': [(.25 * T, .75 * T)], 'm': 0})
         sim.add_trigger('lim', 's.i', 'g', 0, direction=1, const=-5.0)
         a = sim.transient(1.25 * T, nsamp=2)
         for due in (.05 * T, 0.0):
@@ -405,7 +405,7 @@ def drawn(seed, be):
         c.Comparator('q', {'hi.i': 1.0, 'v(ra)': rng.uniform(0, 2)}, limit, delay=.02 * T)
         c.Latch('g', 'ck', 'q', dominant='reset')
         triggers.append(('over', 'hi.i', 'm', 0, 1, float(rng.choice([0.0, T / 8])), limit))
-    sim = P.Simulator(c, T, gates, backend=be)
+    sim = P.Simulator(c, T, gates)
     for name, expr, gate, value, direction, delay, level in triggers:
         sim.add_trigger(name, expr, gate, value, direction=direction, delay=delay, const=-level)
     cuts = sorted(set((rng.integers(1, 20, int(rng.integers(1, 5))) * T / 8).tolist()))
@@ -414,7 +414,7 @@ def drawn(seed, be):
 
 def test_drawn_circuits():
     fired = 0
-    for be, count in (('cpp', 150), ('python', 16)):
+    for be, count in (('cpp', 150),):
         for seed in range(count):
             sim, cuts = drawn(seed, be)
             whole = sim.transient(2.6 * T, nsamp=2)

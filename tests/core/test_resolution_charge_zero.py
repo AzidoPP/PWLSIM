@@ -35,24 +35,22 @@ def _circuit():
 
 
 def _run(be, q0):
-    sim = P.Simulator(_circuit(), 1e-6, {}, backend=be)
+    sim = P.Simulator(_circuit(), 1e-6, {})
     names = list(sim.state_names)
     x0 = [0.0] * len(names)
     x0[names.index('D1.q')] = q0
     x0[names.index('D2.q')] = 1e-9
     r = sim.transient(1e-6, x0=x0, key0=(1, 1), nsamp=10)
-    other = 'cpp' if be == 'python' else 'python'
-    assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % be
     return r
 
 
 def test_sign_independent():
     """q0 = +1e-29 and -1e-29: same events and final configuration, on both backends"""
     out = {}
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         for q0 in (1e-29, -1e-29):
             out[(be, q0)] = _run(be, q0)
-    ref = out[('python', 1e-29)]
+    ref = out[('cpp', 1e-29)]
     for case, r in out.items():
         assert_same_outcome(ref, r, '%s q0 = %g' % case)
     # D1 without stored charge and at -2.7 A does not conduct; D2 (1 nC, +1.3 A) keeps conducting

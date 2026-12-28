@@ -15,7 +15,7 @@ JUDGING RULE: the acceptance rule, metrics.three_way_verdict. Per (case, signal,
   centre       c if it exists, else the median of the tools (mean of two).
   spread       d_ref = max_i (|r_i - centre| + e_i), floored at 1e-12 |centre| and the print resolution.
   verdict      IN if |E - centre| <= d_ref, NEAR if <= 10 d_ref, OUT otherwise. IN and NEAR pass.
-               3 usable tools: the band is the verdict. 2 tools: the engine's second route (other backend,
+               3 usable tools: the band is the verdict. 2 tools: the engine's second route (precision='full',
                engine_route_values.npz) must also agree with E within 10 d_ref (else ROUTE-OUT; NO-ROUTE when the
                second route was not run). 1 tool: SINGLE (not passed). 0 tools: NOREF (not runnable).
                Engine exception / invalid orbit while a tool ran: ENGINE-ERROR.

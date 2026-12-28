@@ -13,7 +13,7 @@ Undetermined rows: from the saddle start every method that follows the time evol
 start is the unstable orbit to its printed digits; the side differs between platforms.  Those rows are stored with
 orbit 'undetermined'; the test checks what is determined there: the result is one of the two stable orbits and the
 plain solve, route='evolve' and the transient end on the same one.  Every other engine row must reproduce its
-stored orbit class (amplitude to 1e-3 V) on the C++ backend; the Python backend reproduces the C++ classes on A.
+stored orbit class (amplitude to 1e-3 V).
 
 usage: python -B -m tests.core.test_orbit_choice [--update]   (--update rewrites the engine rows)"""
 from __future__ import annotations
@@ -73,7 +73,7 @@ def _run(sim, method, x0):
     return float(r.peak('v(b)')['max']), note
 
 
-def recompute(backend, circuits=('A', 'B')):
+def recompute():
     """{(circuit, start, method): (amplitude, orbit class, note)} of the engine rows"""
     with open(TABLE, newline='', encoding='utf-8') as f:
         rows = list(csv.DictReader(f))
@@ -82,9 +82,7 @@ def recompute(backend, circuits=('A', 'B')):
         starts.setdefault((row['circuit'], row['start']), None)
     out = {}
     for circuit, start in starts:
-        if circuit not in circuits:
-            continue
-        sim = _hardening_tank(backend, R=ORBITS[circuit][0])
+        sim = _hardening_tank('cpp', R=ORBITS[circuit][0])
         x0 = _start(start)
         for method in METHODS + ('engine transient %d T' % (400 if circuit == 'A' else 4000),):
             with warnings.catch_warnings():
@@ -95,12 +93,8 @@ def recompute(backend, circuits=('A', 'B')):
 
 
 def test_orbit_choice(update=False):
-    rows, got = recompute('cpp')
-    _, got_py = recompute('python', ('A',))       # the Python backend on A (its 400-period transients)
+    rows, got = recompute()
     bad = []
-    for key, (amp, orbit, note) in got_py.items():
-        if got[key][1] != orbit:
-            bad.append(('backends', key, got[key][1], orbit))
     saddles = sorted({(c, s) for (c, s, _) in got if s.startswith('saddle (')})
     for c, s in saddles:
         tr = [k for k in got if k[0] == c and k[1] == s and k[2].startswith('engine transient')][0]
@@ -129,31 +123,11 @@ def test_orbit_choice(update=False):
             if got[key][1] != row['orbit']:
                 bad.append(('stored', key, row['orbit'], got[key][1]))
     assert not bad, bad
-    print('[PASS] orbit choice: %d engine rows reproduced (C++; A also on Python); %d saddle starts: one stable orbit for '
+    print('[PASS] orbit choice: %d engine rows reproduced; %d saddle starts: one stable orbit for '
           'the plain solve, route=evolve and the transient' % (len(got), len(saddles)))
 
 
-def test_transient_recurrence():
-    """A close return at the tail of a nonperiodic block cannot end the evolution."""
-    import numpy as np
-    from pwlsim.periodic import period_pattern
-
-    def identify(samples):
-        return period_pattern([(np.array([x]), bit) for x, bit in samples], np.ones(1), 1, 1e-10, evolving=True)
-
-    for k in range(2, 9):
-        block = [(j / k, 0) for j in range(k)]
-        nearby = [(v + 1e-5, bit) for v, bit in block]
-        # Distinct phases can approach closure gradually during the block.
-        initial = [(v + 5e-4, bit) for v, bit in block]
-        assert identify(initial + nearby + block)[0] == k
-        assert identify([(0., 0)] * k + nearby + block + nearby) is None
-        assert identify(block + nearby + block[:-1] + [(block[-1][0], 1)]) is None
-    print('[PASS] subharmonic detection throughout a block of states and gates')
-
-
 def main():
-    test_transient_recurrence()
     try:
         test_orbit_choice(update='--update' in sys.argv)
     except AssertionError as e:

@@ -1,4 +1,4 @@
-"""Release provenance checks for package/backend/options identity, and the switches a user library registers.
+"""Release provenance checks for package/core/options identity, and the switches a user library registers.
 
 usage: python -B -m tests.tools.test_release_provenance"""
 import json
@@ -26,7 +26,7 @@ def version_identities():
     from pwlsim.constants import PACKAGE_VERSION, PWLSIM_VERSION
     from pwlx import simplis_bridge
     assert re.fullmatch(r"\d+\.\d+\.\d+", PACKAGE_VERSION), PACKAGE_VERSION
-    stamp = json.loads(execution_stamp(backend='python').split(":", 2)[2])
+    stamp = json.loads(execution_stamp().split(":", 2)[2])
     pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     with (REPO / "tests" / "elements" / "baseline" / "environment.csv").open(encoding="utf-8", newline="") as fh:
         stored = [row["engine_version"] for row in csv.DictReader(fh)]
@@ -44,39 +44,33 @@ def version_identities():
 
 def run():
     version_identities()
-    saved = {name: os.environ.get(name) for name in (
-        "PWLSIM_CANONICAL_PEAKS", "PWLSIM_TEST_USER_SWITCH",
-    )}
+    saved = {name: os.environ.get(name) for name in ("PWLSIM_CREEP", "PWLSIM_TEST_USER_SWITCH")}
     try:
-        options = SimpleNamespace(
-            canonical_peaks=False, track_gate_edits=False,
-        )
-        pure = execution_stamp(options=options, backend='python')
-        compiled = execution_stamp(options=options, backend='cpp')
-        assert pure != compiled and '"core"' in compiled and '"core"' not in pure
-        options.canonical_peaks = True
-        canonical = execution_stamp(options=options, backend='python')
-        assert pure != canonical
-        assert canonical == execution_stamp(options=options, backend='python')
+        options = SimpleNamespace(track_gate_edits=False)
+        plain = execution_stamp(options=options)
+        assert '"core"' in plain
+        options.track_gate_edits = True
+        tracked = execution_stamp(options=options)
+        assert plain != tracked and tracked == execution_stamp(options=options)
         for name in saved:
             os.environ.pop(name, None)
         script = "from pwlsim.provenance import execution_stamp; print(execution_stamp())"
         first = subprocess.check_output([sys.executable, "-B", "-c", script], cwd=REPO, text=True).strip()
         second = subprocess.check_output([sys.executable, "-B", "-c", script], cwd=REPO, text=True).strip()
         assert first == second
-        print("PASS provenance identity: backend, option and repeated-process checks")
+        print("PASS provenance identity: core, option and repeated-process checks")
 
         # a user library's switch: stated in every stamp once registered (option attribute, else environment)
         engine = {name for name, _, _ in stamp_switches()}
-        assert 'user_switch' not in _options(execution_stamp(options=options, backend='python'))
+        assert 'user_switch' not in _options(execution_stamp(options=options))
         register_stamp_switch('user_switch', 'PWLSIM_TEST_USER_SWITCH')
         register_stamp_switch('user_switch', 'PWLSIM_TEST_USER_SWITCH')          # the same definition again
-        assert _options(execution_stamp(options=options, backend='python'))['user_switch'] == 'off'
+        assert _options(execution_stamp(options=options))['user_switch'] == 'off'
         os.environ['PWLSIM_TEST_USER_SWITCH'] = '1'
-        assert _options(execution_stamp(options=options, backend='python'))['user_switch'] == '1'
+        assert _options(execution_stamp(options=options))['user_switch'] == '1'
         options.user_switch = True
-        assert _options(execution_stamp(options=options, backend='python'))['user_switch'] == 'on'
-        for name, environment in (('user_switch', 'OTHER_VARIABLE'), ('canonical_peaks', 'OTHER_VARIABLE')):
+        assert _options(execution_stamp(options=options))['user_switch'] == 'on'
+        for name, environment in (('user_switch', 'OTHER_VARIABLE'), ('creep', 'OTHER_VARIABLE')):
             try:
                 register_stamp_switch(name, environment)
             except ValueError:

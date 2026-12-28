@@ -100,22 +100,21 @@ def test_stiff_vs_mpmath():
         err = np.max(np.abs(xs - xr) / np.array([abs(xr[0]) + 1e-3, V, V]))
         worst = finite_max(worst, err)
     # the same trajectory with scipy.linalg.expm steps of the same length (for comparison); the step length is
-    # that of the run's single configuration, realized on demand (the C++ backend keeps its configurations in
-    # its own cache, so the Python-side list of built configurations is empty there)
+    # that of the run's single configuration
     from scipy.linalg import expm as sexpm
-    d = internals.dynamics(sim, res.final_key)
+    h = internals.dynamics(sim, res.final_key)['h']
     Mn = np.zeros((4, 4))
     Mn[:3, :3] = A
     Mn[:3, 3] = b
-    Ph = sexpm(Mn * d.h)
-    nst = int(round(20 * T / d.h))
+    Ph = sexpm(Mn * h)
+    nst = int(round(20 * T / h))
     z = np.array([0.0, 0.0, 0.0, 1.0])
     for _ in range(nst):
         z = Ph @ z
-    E = mp.expm(Mm * (nst * d.h))
+    E = mp.expm(Mm * (nst * h))
     xr = np.array([float(E[i, 3]) for i in range(3)])
     err_scipy = np.max(np.abs(z[:3] - xr) / np.array([abs(xr[0]) + 1e-3, V, V]))
-    print('  %d steps of h = %.3g s: scipy.linalg.expm propagation error %.2e' % (nst, d.h, err_scipy))
+    print('  %d steps of h = %.3g s: scipy.linalg.expm propagation error %.2e' % (nst, h, err_scipy))
     U.check('stiff RLC (ratio %.1e) max rel. state error vs mpmath' %
             (np.abs(np.linalg.eigvals(A)).max() / np.abs(np.linalg.eigvals(A)).min()), worst, 0.0,
             atol=1e-9)

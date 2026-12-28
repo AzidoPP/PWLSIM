@@ -344,7 +344,7 @@ def theory_checks(case, eng):
 
 
 def compare(case,tools,folder,engine_tag="engine"):
-    """engine_tag != "engine": a second engine route (other backend); its values go to <tag>_values.npz and
+    """engine_tag != "engine": a second engine route (precision='full'); its values go to <tag>_values.npz and
     its status to summary[<tag>], so the primary engine record is untouched when run directories are merged."""
     folder.mkdir(parents=True,exist_ok=True)
     d=case.deck; ac=d.analysis.kind=="ac"

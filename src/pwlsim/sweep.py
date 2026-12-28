@@ -1,8 +1,13 @@
-from .netlist import gate_snapshot
 import math
-import numpy as np
 import time
+
+import numpy as np
+
 from .errors import PWLError
+from .netlist import gate_snapshot
+from .simulator import Simulator
+
+_SWEEP_W = {}           # state of a sweep worker process (context, functions, warm start)
 
 
 # =============================================================================================
@@ -342,10 +347,9 @@ class SweepPool(object):
 
     mode:
       'process' (default): independent worker processes (spawn).
-      'thread' : shared-cache C++ thread pool (zero spawn overhead; threads share one
-                 thread-safe C++ ConfigurationCache and FactorCache while keeping independent
-                 Python Circuit/Simulator instances).
-      'auto'   : 'thread' when workers > 1 and C++ backend is active, else 'process'."""
+      'thread' : threads that share one thread-safe configuration cache of the core (no spawn) while
+                 each keeps a Circuit and Simulator of its own.
+      'auto'   : 'thread' when workers > 1."""
 
     def __init__(self, build, workers=2, solve=None, measure=None, start_method='spawn', mode='process'):
         self.workers = max(1, int(workers))
@@ -360,8 +364,7 @@ class SweepPool(object):
             return
         resolved_mode = str(mode).strip().lower()
         if resolved_mode == 'auto':
-            from ._cpp_backend import resolve_backend
-            resolved_mode = 'thread' if resolve_backend() == 'cpp' else 'process'
+            resolved_mode = 'thread'
         if resolved_mode not in ('process', 'thread'):
             raise PWLError("SweepPool: mode must be 'process', 'thread', or 'auto', not %r" % (mode,))
         self.mode = resolved_mode
@@ -376,18 +379,15 @@ class SweepPool(object):
             q = queue.Queue()
             w0 = {}
             _sweep_setup(w0, build, solve, measure)
-            root_cpp = None
-            sim0 = _sweep_sim(w0.get('ctx'))
-            if sim0 is not None and sim0._use_cpp():
-                root_cpp = sim0._get_cpp()
-                self._root_sim = sim0
+            self._root_sim = _sweep_sim(w0.get('ctx'))
+            root = None if self._root_sim is None else self._root_sim._synced_engine()
             q.put(w0)
             for _ in range(self.workers - 1):
                 wk = {}
                 _sweep_setup(wk, build, solve, measure)
                 simk = _sweep_sim(wk.get('ctx'))
-                if root_cpp is not None and simk is not None and simk._use_cpp():
-                    simk._attach_shared_cpp(root_cpp)
+                if root is not None and simk is not None:
+                    simk._attach_shared(root)
                 q.put(wk)
             self._thread_queue = q
             self._ex = ThreadPoolExecutor(max_workers=self.workers)

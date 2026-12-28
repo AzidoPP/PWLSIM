@@ -502,15 +502,10 @@ PWL_API int32_t pwl_result_pieces_meta(
     int32_t* out_kind, double* out_ta, double* out_tb, double* out_duration,
     double* out_za, double* out_zb);
 
-// The pair states at the ends of a piece of kind 1 or 2, each N high words, then N low words; has_end 0: only the start.
-PWL_API int32_t pwl_result_precise_ends(const PwlResultHandle* res, int32_t piece, double* out_start, double* out_end,
-                                        int32_t* out_has_end);
+// the 2^k configuration keys of a piece of kind 3 on k surfaces (out_keys null: only k)
+PWL_API int32_t pwl_result_sliding_keys(const PwlResultHandle* res, int32_t piece, int32_t* out_k, int32_t* out_keys);
 
-// The motion of a piece of kind 3 on k surfaces: the keys of its 2^k configurations, the guard rows (k x N), the state scale
-// (N) and the period its construction takes (python: sliding.SlidingMode); each may be null.
-PWL_API int32_t pwl_result_sliding_mode(const PwlResultHandle* res, int32_t piece, int32_t* out_k, int32_t* out_keys,
-                                        double* out_C, double* out_scale, double* out_period);
-
+// the configuration key of every piece, of a sliding segment its first
 PWL_API int32_t pwl_result_piece_keys(
     const PwlResultHandle* res,
     int32_t* out_keys);

@@ -1,16 +1,12 @@
 """Shared harness of the adversarial core tests.
 
-Backend: `PWLSIM_BACKEND` (python / cpp / auto, auto = cpp when the core loads), resolved once as `BE`; tests that
-compare the two backends run both regardless.  `OTHER` is the backend not under test.
-
 Result lines (counted by tests/integration/run_all.py): `PASS <test>`, `FAIL <test>`, `XFAIL <test>` (a listed engine defect
 that still fails as recorded), `XPASS <test>` (a listed defect that no longer fails: a failure of the record, update
 the list and STATUS.md), `SKIP <test>: <reason>` (the test raised Skip: an external tool is not installed; counted as
-skipped, not as passed, exit code unaffected).  A test listed in a module's KNOWN_DEFECTS maps to (row, exception type, message pattern) or a backend dict of such triples; the test asserts the correct behaviour, so it fails while the defect is there.
+skipped, not as passed, exit code unaffected).  A test listed in a module's KNOWN_DEFECTS maps to (row, exception type, message pattern); the test asserts the correct behaviour, so it fails while the defect is there.
 """
 from __future__ import annotations
 
-from tests.support.numeric import available_backends
 import math
 import re
 import os
@@ -24,12 +20,9 @@ for _k in ("MKL_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
 
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
-from pwlsim._cpp_backend import resolve_backend  # noqa: E402
 
 INF = math.inf
-BE = resolve_backend(None)
-OTHER = 'python' if BE == 'cpp' else 'cpp'
-BOTH = available_backends()
+BE = 'cpp'
 
 
 class Mismatch(AssertionError):
@@ -79,13 +72,6 @@ def quiet(fn, *a, **kw):
         return fn(*a, **kw)
 
 
-def only(sim, be):
-    st = sim.backend_stats()
-    other = 'cpp' if be == 'python' else 'python'
-    if st[other] or st['fallback']:
-        raise Mismatch('backend %s: the other path ran %r' % (be, st))
-
-
 def events_of(r, element):
     """(t, new state) of every change of `element` in the record"""
     return [(e['t'], c[2]) for e in r.events for c in e['changes'] if c[0] == element]
@@ -108,8 +94,6 @@ def run_tests(tests, known=None, argv=None):
         if only_names and name not in only_names:
             continue
         row = known.get(name)
-        if isinstance(row, dict):           # a defect of one backend: {backend: STATUS row}
-            row = row.get(BE)
         t0 = time.perf_counter()
         try:
             note = test()
@@ -141,5 +125,4 @@ def run_tests(tests, known=None, argv=None):
 
 
 def main(tests, known=None):
-    print('backend under test: %s' % BE)
     raise SystemExit(1 if run_tests(tests, known) else 0)

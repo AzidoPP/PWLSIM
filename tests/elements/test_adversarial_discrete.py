@@ -24,7 +24,7 @@ import numpy as np
 
 import pwlsim as P  # noqa: E402
 
-BACKENDS = ("python", "cpp")
+BACKENDS = ("cpp",)
 TS = 1e-3
 
 
@@ -47,14 +47,8 @@ def expected_failure(row):
 
 
 def sim_of(circuit, be, period=TS, gates=None):
-    sim = P.Simulator(circuit, period, gates or {}, backend=be)
+    sim = P.Simulator(circuit, period, gates or {})
     return sim
-
-
-def finish(sim, be):
-    st = sim.backend_stats()
-    other = "cpp" if be == "python" else "python"
-    assert st[other] == 0 and not st["fallback"], (be, st)
 
 
 def dc(c, value=2.0, name="Vu", node="u"):
@@ -114,7 +108,6 @@ def run_both(build, check, ts=TS, nsamp=4, period=None):
         info = build(c)
         sim = sim_of(c, be, period or ts)
         r = sim.transient(info["stop"], nsamp=nsamp)
-        finish(sim, be)
         worst = finite_max(worst, check(be, r, c) or 0.)
     return worst
 
@@ -382,7 +375,6 @@ def check_counters():
         assert value(r, "bo", 3) == [(2 * j + 1) % 8 for j in range(K)], ("both", value(r, "bo", 3))
         return 0.
     return run_both(build, check, nsamp=8)
-
 
 
 def compare_bit(r, bit, ref_fn, boundaries, ts=TS, what=""):
@@ -682,7 +674,6 @@ def check_shift_register_chain():
     return run_both(build, check)
 
 
-
 def check_logic_loops():
     """Zero-delay loops are refused with LogicLoopError naming the nodes: through a gate pair, a self-loop, the set
     input of a latch, the clock / asynchronous inputs of a flip-flop, the clock / reset of a counter, a one-shot's
@@ -763,7 +754,6 @@ def check_delayed_self_inverter():
         assert len(ts) >= 15 and np.allclose(ts[:15], [(k + 1) * d for k in range(15)], rtol=0, atol=1e-9 * TS), ts
         return 0.
     return run_both(build, check, nsamp=10)
-
 
 
 def check_delay_beyond_period():
@@ -864,7 +854,6 @@ def check_coincident_clock_edges():
         build(c)
         sim = sim_of(c, be, 2 * TS, {"g": [(0., TS)]})
         r = sim.transient(K * TS, nsamp=4)
-        finish(sim, be)
         worst = finite_max(worst, check(be, r, c))
     return worst
 
@@ -1056,8 +1045,6 @@ def check_regular_sampled_pwm_at_duty_zero_and_one():
     return run_both(build, check, nsamp=8)
 
 
-
-
 def check_discrete_in_steady_state():
     """Dead time, a one-shot and a counter-divided clock as the gate drive of a diode-clamped buck stage: the periodic
     orbit at the period start against the exact monodromy of the phase sequence (matrix exponentials)."""
@@ -1100,9 +1087,8 @@ def check_discrete_in_steady_state():
             c.L("L1", "sw", "out", L)
             c.C("C1", "out", "0", C)
             c.R("RL", "out", "0", R)
-            sim = P.Simulator(c, T, {}, backend=be)
+            sim = P.Simulator(c, T, {})
             op = sim.steady_state(tol=1e-12)
-            finish(sim, be)
             x = np.array([op.value("L1.i", "start"), op.value("v(out)", "start")])
             err = float(np.max(np.abs(x - ref)) / np.max(np.abs(ref)))
             assert err < 1e-8, (be, name, x, ref)
@@ -1251,7 +1237,6 @@ def check_random_logic_networks():
             probe(c, *ref)
             sim = sim_of(c, be)
             r = sim.transient(K * TS, nsamp=32)
-            finish(sim, be)
             for name, hist in ref.items():
                 def at(t):
                     v = hist[0][1]
@@ -1264,7 +1249,6 @@ def check_random_logic_networks():
                        if abs((ti / TS * 16) % 1 - .5) < 1e-6 and int(round(yi)) != at(ti / TS)]
                 assert not bad, (seed, be, name, bad[:4], spec)
     return 0.
-
 
 
 def check_delayed_edge_with_coincident_data_change():
@@ -1296,7 +1280,6 @@ def check_delayed_edge_with_coincident_data_change():
         assert qa[1:] == [1] * (K - 1), qa
         assert qn[1:] == [0] * (K - 1), qn
     return run_both(build, check, nsamp=8)
-
 
 
 def main():

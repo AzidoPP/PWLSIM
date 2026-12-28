@@ -33,13 +33,13 @@ def scale(elements, gates, T, kt=1.0, kv=1.0, ki=1.0):
     return out, g2, T * kt
 
 
-def run_engine(P, elements, gates, T, backend, tol_event=None, t_end=None, nsamp=8, extra=None):
+def run_engine(P, elements, gates, T, tol_event=None, t_end=None, nsamp=8, extra=None):
     from .mp_reference import to_pwlsim
     c = to_pwlsim(P, elements)
     kw = {} if tol_event is None else dict(tol_event=tol_event)
-    out = dict(backend=backend)
+    out = {}
     try:
-        sim = P.Simulator(c, T, gates, backend=backend, **kw)
+        sim = P.Simulator(c, T, gates, **kw)
         if extra is not None:
             extra(sim)
         t0 = time.perf_counter()

@@ -78,12 +78,9 @@ def group_charge(sim, x):
 
 def test_floating_secondary():
     gates = {'g1': [(0.0, 0.5 * T)], 'g2': [(0.5 * T, T)]}
-    out = {}
-    for be in ('python', 'cpp'):
-        sim = P.Simulator(floating_secondary(), T, gates, backend=be)
+    for be in ('cpp',):
+        sim = P.Simulator(floating_secondary(), T, gates)
         r = sim.steady_state(tol=1e-9, nsamp=200)
-        other = 'cpp' if be == 'python' else 'python'
-        assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % be
         x = np.asarray(r.x0, float)
         q, s = group_charge(sim, x)
         held = r.info.get('conserved')
@@ -96,30 +93,25 @@ def test_floating_secondary():
         cs = r.info.get('conserved_rounding')      # its rounding scale; the check allows 30 x
         assert cs is not None and 0.0 < cs and cr <= 30.0 * cs, '%s: conserved_rounding %r' % (be, cs)
         pin = -r.power('Vp') - r.power('Vn')
-        out[be] = (x, pin, r.info['iterations'], cr, q / s)
-    (xp, pp, ip, cp, qp), (xc, pc, ic, cc, qc) = out['python'], out['cpp']
-    sc = np.maximum(np.abs(xp), 1e-3 * np.max(np.abs(xp)))
-    d = float(np.max(np.abs(xc - xp) / sc))
-    assert d <= 1e-8 and abs(pc / pp - 1) <= 1e-9, 'backends differ: states %.3e, power %.6g / %.6g' % (d, pp, pc)
-    print('[PASS] floating secondary: converged on both backends (iterations %d / %d), group charge held at 0 '
-          '(%.1e / %.1e of the plate charges), P_in %.6g W, |cpp - py| %.1e; conserved_residual %.2e / %.2e'
-          % (ip, ic, qp, qc, pp, d, cp, cc))
+        # what the sources deliver is dissipated: 16 digits of the states leave the difference of two large powers
+        loss = sum(r.losses().values())
+        assert abs(pin / loss - 1) <= 1e-9, '%s: P_in %.9g, dissipated %.9g' % (be, pin, loss)
+    print('[PASS] floating secondary: converged in %d iterations, group charge held at 0 (%.1e of the plate charges), '
+          'P_in %.6g W = losses, conserved_residual %.2e' % (r.info['iterations'], q / s, pin, cr))
 
 
 def _hide_leak(net_names=('s2', 'vb')):
     """conservation graph without the resistor between the two nodes: the group looks floating although it is not"""
-    import pwlsim.conserved as PC
-    import pwlsim.periodic as PP
-    orig = PC.conservation_graph
+    from pwlsim import engine
+    orig = engine.conservation_graph
 
     def lying(net):
         g = orig(net)
         a, b = (net.nid[nm] for nm in net_names)
         g['charge_edges'] = [ce for ce in g['charge_edges'] if not ({ce[0], ce[1]} == {a, b} and ce[2] < 0)]
         return g
-    PC.conservation_graph = lying           # C++ backend: _cpp_backend._set_conservation_graph imports it per engine
-    PP.conservation_graph = lying           # Python backend: bound in periodic at import
-    return lambda: (setattr(PC, 'conservation_graph', orig), setattr(PP, 'conservation_graph', orig))
+    engine.conservation_graph = lying
+    return lambda: setattr(engine, 'conservation_graph', orig)
 
 
 def test_unconserved_held_quantity():
@@ -133,11 +125,11 @@ def test_unconserved_held_quantity():
     gates = {'g1': [(0.0, 0.5 * T)], 'g2': [(0.5 * T, T)]}
     restore = _hide_leak()
     try:
-        for be in ('python', 'cpp'):
+        for be in ('cpp',):
             c = floating_secondary(ron=1.0)
             c.V('Vb', 'vb', '0', 100.0)
             c.R('RLEAK', 's2', 'vb', RLEAK)
-            sim = P.Simulator(c, T, gates, backend=be)
+            sim = P.Simulator(c, T, gates)
             try:
                 r = sim.steady_state(tol=1e-9, nsamp=200)
             except P.ConvergenceError as e:

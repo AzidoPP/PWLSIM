@@ -1,6 +1,6 @@
 """The Jacobian of the period map at simultaneous switchings.
 
-Simultaneous transitions at one instant are composed over all their orders (instant.compose_simultaneous): along
+Simultaneous transitions at one instant are composed over all their orders (cpp/src/instant.cpp): along
 each order the product of the single saltation matrices, each step's time gradient taken in the configuration it
 leaves.  Where the guards do not interact (switching one does not change the rate of the other's guard, and the flow
 changes add up) every order gives the same product: the derivative of the map.  Where they interact, the period map
@@ -11,7 +11,7 @@ inadmissible order, a tangent guard, an action without a time gradient).
 
 Case: the pump-orbit witness (three-stage charge pump, tests/witness/core.py pump; KCL fixes 1 mC per diode
 and period, the independent Radau reference gives a top crest of 11.7802217686 V).  Its orbit has simultaneous diode
-transitions whose guards interact (kappa up to 1e6): no finite-difference Jacobian on either backend, the same orbit.
+transitions whose guards interact (kappa up to 1e6): no finite-difference Jacobian.
 Further cases: a delayed action that starts where a state event moves its trigger's input by a jump, and one that is due where a
 source steps, against their closed forms.
 
@@ -29,7 +29,6 @@ for _v in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
 import numpy as np  # noqa: E402
 
 import pwlsim as P  # noqa: E402
-import pwlsim.instant as I  # noqa: E402
 
 INF = float('inf')
 CREST, CREST_TOL = 11.7802217686, 2e-8          # the witness target and tolerance
@@ -60,50 +59,22 @@ def pump():
     return c, gates, seed
 
 
-def _solve(backend):
-    c, gates, seed = pump()
-    sim = P.Simulator(c, 1., gates, steps=24, backend=backend)
-    # the direct Newton path (no settling phases): the Jacobian at the kinks
-    # is what is tested here, on the iterates both backends visit
-    if hasattr(sim, 'steady_start'):
-        sim.steady_start = 'direct'
-    r = sim.steady_state(x0=seed)
-    other = 'cpp' if backend == 'python' else 'python'
-    assert sim.backend_stats()[other] == 0, '%s: the other backend ran' % backend
-    return r
-
-
 def test_no_difference_jacobian():
-    """both backends: the orbit with its simultaneous transitions is solved with exact sensitivities only (no
-    finite-difference Jacobian), to the witness's crest and charge, the two backends on the same orbit; the Python
-    backend shows that the realized-order path was taken (compositions whose orders disagree)"""
-    seen = {'one-sided': 0}
-    orig = I.record_composition
-
-    def counting(run, Jz, status):
-        if status == 'one-sided':
-            seen['one-sided'] += 1
-        return orig(run, Jz, status)
-
-    I.record_composition = counting      # counts in the python run only: the C++ core has no such probe
-    try:
-        out = {}
-        for be in ('python', 'cpp'):
-            r = _solve(be)
-            info = r.info
-            crest = r.peak("v(s3)")["max"]
-            charge = r.integral("transfer3.i")
-            assert info.get('fd_jacobians') == 0, '%s: %r finite-difference Jacobian(s)' % (be, info.get('fd_jacobians'))
-            assert abs(crest - CREST) <= CREST_TOL, '%s: crest %r' % (be, crest)
-            assert abs(charge - CHARGE) <= CHARGE_TOL, '%s: charge %r' % (be, charge)
-            out[be] = (crest, info.get('iterations'))
-    finally:
-        I.record_composition = orig
-    assert seen['one-sided'] > 0, 'the case did not exercise a kink (no composition with disagreeing orders)'
-    assert abs(out['python'][0] - out['cpp'][0]) <= 1e-9 * CREST, out
-    print('[PASS] simultaneous transitions with a kink: no finite-difference Jacobian, crest %r / %r, iterations %r / %r'
-          ' (python / cpp), %d kink compositions' % (out['python'][0], out['cpp'][0], out['python'][1], out['cpp'][1],
-                                                    seen['one-sided']))
+    """the orbit with its simultaneous transitions is solved with exact sensitivities only (no finite-difference Jacobian), to
+    the witness's crest and charge; the sensitivity over the period from the seed, whose instants have a kink, says that it
+    is that of one side and is defined"""
+    c, gates, seed = pump()
+    sim = P.Simulator(c, 1., gates, steps=24)
+    sim.steady_start = 'direct'          # Newton without settling phases: the Jacobian at the kinks is what is tested here
+    r = sim.steady_state(x0=seed)
+    crest, charge = r.peak("v(s3)")["max"], r.integral("transfer3.i")
+    assert r.info['fd_jacobians'] == 0, r.info['fd_jacobians']
+    assert abs(crest - CREST) <= CREST_TOL, crest
+    assert abs(charge - CHARGE) <= CHARGE_TOL, charge
+    run = sim.replay([seed.get(name.split('.')[0], 0.) for name in sim.state_names], 0., 1., jac=True)
+    assert run['jac_nonsmooth'] and not run['jac_bad'], (run['jac_nonsmooth'], run['jac_bad'])
+    print('[PASS] simultaneous transitions with a kink: no finite-difference Jacobian, crest %r, %d iterations'
+          % (crest, r.info['iterations']))
 
 
 def test_delayed_sensed_action():
@@ -127,8 +98,8 @@ def test_delayed_sensed_action():
     rest = np.exp(-(span - start - delay))
     x = np.array([2. + (x1 - 2.) * decay, 1. + (x2 - 1.) * rest])
     J = np.array([[decay, 0.], [(x2 - 1.) * rest * -0.5 / (2. - x1), rest]])
-    for be in ('python', 'cpp'):
-        sim = P.Simulator(c, span, {"g1": 0, "g2": 0}, backend=be)
+    for be in ('cpp',):
+        sim = P.Simulator(c, span, {"g1": 0, "g2": 0})
         sim.add_trigger("A", "v(x)", "g1", 1, const=-1.)
         sim.add_trigger("B", "v(m)", "g2", 1, const=-1., delay=delay)
         end, got, out = sim.period_map([x1, x2])
@@ -143,7 +114,7 @@ def test_delayed_action_after_a_source_event():
     over 1 V, a fixed time: S closes at 0.35 s and C (1 F, from x) charges from 1 V through 1 ohm, d x(1) / d x = e^-0.65.
     At a corner of the source (2 V/s before, 1 V/s after 0.25 s) that crosses the voltage of a second capacitor there, the
     crossing time depends on that voltage, with another gradient on either side: the sensitivity is marked."""
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         for name, law, held in (("step", P.Steps([0.25], [2.], initial=0.), 1.),
                                 ("corner", P.PWL([0., 0.25, 1.], [0., 0.5, 1.25]), 0.5)):
             c = P.Circuit()
@@ -154,7 +125,7 @@ def test_delayed_action_after_a_source_event():
             c.SW("S", "b", "d", 0., INF, gate="g")
             c.R("R2", "d", "y", 1.)
             c.C("C", "y", 0, 1.)
-            sim = P.Simulator(c, 1., {"g": 0}, backend=be)
+            sim = P.Simulator(c, 1., {"g": 0})
             sim.add_trigger("up", {"v(p)": 1., "v(h)": -1.}, "g", 1, delay=0.1)
             x, J, out = sim.period_map({"C0.v": held, "C.v": 0.3})
             i, rest = sim.state_names.index("C.v"), np.exp(-0.65)
@@ -174,7 +145,7 @@ def test_delayed_action_at_a_source_step():
     smooth"""
     at = np.log(2.) + .25
     rest = np.exp(-(2. - at))
-    for be in ('python', 'cpp'):
+    for be in ('cpp',):
         for name, steps, other, want in (('at the action', [at], [at], 3.), ('elsewhere', [3.], [at], 1.),
                                          ('apart', [3.], [at + .1], 1.)):
             c = P.Circuit()
@@ -187,7 +158,7 @@ def test_delayed_action_at_a_source_step():
             c.SW("S", "w", "x", 0., INF, gate="g")
             c.R("Rx", "x", "b", 1.)
             c.C("Cb", "b", 0, 1.)
-            sim = P.Simulator(c, 4., {"g": 0}, backend=be)
+            sim = P.Simulator(c, 4., {"g": 0})
             sim.add_trigger("t", "v(a)", "g", 1, const=-.5, delay=.25)
             out = sim.replay(np.zeros(len(sim.state_names)), 0., 2., jac=True)
             i, j = sim.state_names.index("Cb.v"), sim.state_names.index("C.v")

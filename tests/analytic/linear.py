@@ -13,6 +13,7 @@ from pwlx.analytic import beating
 from pwlx.analytic.checks import Case
 from pwlx.analytic.normal_modes import ladder_modes, winding_group
 from pwlx.analytic.nonlinear_storage import charge_energy, discharge_arcs, storage_wave
+from tests.support.core_kernels import exponential
 from pwlx.analytic.reference import affine_map, scalar_response
 
 
@@ -423,12 +424,12 @@ def jordan_kernel(duration,check):
     shifts = -2j*np.pi*k
     stack = matrix[None,:,:] + shifts[:,None,None]*np.eye(2)
     for width in (duration,duration/13):
-        actual = P.expm_e(stack,width)
+        actual = [exponential(m,width) for m in stack]
         exponent = (shifts-1)*width
         ref = np.expm1(exponent)[:,None,None]*np.eye(2) + (width*np.exp(exponent))[:,None,None]*nilpotent
         for j in range(len(k)):
             check(f"complex E-form harmonic {int(k[j])}",actual[j],ref[j])
-    ladder = P.expm_e(matrix,duration,levels=9)
+    ladder = exponential(matrix,duration,levels=9)
     for j in (0,3,9):
         width = duration/2**j
         ref = np.expm1(-width)*np.eye(2)+width*np.exp(-width)*nilpotent
@@ -454,7 +455,7 @@ def stiff_kernel_basis(ratio,check):
     floor = np.finfo(float).eps*duration*(gm+2*gx)
     check("physical mixed endpoint",raw["x"],expected,rtol_floor=floor)
     start = np.array([3.,-1.])
-    measured = start+P.expm_e(mixed,duration)@start
+    measured = start+exponential(mixed,duration)@start
     # The two physical conductances share one rounded diagonal entry in the dense matrix.
     encoded_common = mixed[0,0]+mixed[0,1]
     encoded_diff = mixed[0,0]-mixed[0,1]
@@ -462,7 +463,7 @@ def stiff_kernel_basis(ratio,check):
     check("kernel error on supplied dense matrix",measured,[ec+2*ed,ec-2*ed],rtol_floor=floor)
     modal = np.diag([-gm,-(gm+2*gx)])
     amplitudes = np.array([1.,2.])
-    amp = amplitudes+P.expm_e(modal,duration)@amplitudes
+    amp = amplitudes+exponential(modal,duration)@amplitudes
     check("kernel in physical eigenbasis",[amp[0]+amp[1],amp[0]-amp[1]],expected)
 
 

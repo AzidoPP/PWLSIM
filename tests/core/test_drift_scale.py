@@ -9,7 +9,7 @@ def test_capacitor(be):
         c = P.Circuit()
         c.I("i", 0, "x", 1.)
         c.C("c", "x", 0, 1., v0=initial)
-        sim = P.Simulator(c, 1., backend=be)
+        sim = P.Simulator(c, 1.)
         # The delivered charge is 1 C even when the total voltage rounds to the initial value.
         np.testing.assert_allclose(sim.transient(1.).integral("c.i"), 1., rtol=1e-12)
         with np.testing.assert_raises(P.ConvergenceError):
@@ -26,13 +26,13 @@ def test_no_load(be):
     c.D("d", "x", "o", 0., 0., math.inf)
     c.C("co", "o", 0, 470e-6)
     for route in ("newton", "evolve"):
-        s = P.Simulator(c, 10e-6, {"g": [(0., 5e-6)]}, backend=be)
+        s = P.Simulator(c, 10e-6, {"g": [(0., 5e-6)]})
         with np.testing.assert_raises(P.ConvergenceError):
             s.steady_state(route=route, nsamp=2)
 
 
 if __name__ == "__main__":
-    for backend in ("python", "cpp"):
+    for backend in ("cpp",):
         test_capacitor(backend)
         test_no_load(backend)
         print("PASS", backend, "driven capacitor and unloaded boost")

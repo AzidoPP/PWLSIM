@@ -58,9 +58,8 @@ from scipy.sparse.linalg import splu
 
 from .constants import INF, MACHINE_EPSILON
 from .errors import PWLError
-from .kernels import factorize_cached
-from .mna import (CompiledNetwork, configuration_flow, configuration_matrices, normalized_constraints,
-                  reduction_structure, solve_configuration, state_space_rows)
+from .engine import check_configuration
+from .mna import CompiledNetwork, configuration_flow, configuration_matrices
 from .netlist import Circuit, _El, parse_linear_terms
 from .segments import CLAMP, RATE, clamp_mode
 from . import validate as V
@@ -122,6 +121,9 @@ class _AnalysisNetwork(object):
     @property
     def elements(self):
         return list(self._els)
+
+    def __getitem__(self, name):
+        return self._byname[name]
 
     def compilation_inputs(self):
         return self.version, list(self._els), MappingProxyType(self._byname)
@@ -249,15 +251,11 @@ def _configuration(net, named, states, bias, byname, voltage=None):
 
 
 def _tracking_check(net, key):
-    """a configuration with tracking rate limiters is first built as the transient builds it (mna.solve_configuration,
-    state_space_rows -> segments.tracking_rows): a tracking loop of gain 1, or a tracking state inside a loop / cut-set
-    constraint, is refused there with its reason (SingularConfigError naming the blocks)"""
-    if not any(sb.kind == RATE and key[net.moff + j] == 0 for j, sb in enumerate(net.seg)):
-        return
-    W, Wvf, cons, _ = solve_configuration(net, key, True, lambda k, G: factorize_cached(G, {}),
-                                          lambda fk, n_, G, k_: reduction_structure(n_, G, k_))
-    cons_x, _, cons_P, _, _ = normalized_constraints(net, key, cons)
-    state_space_rows(net, key, W, Wvf, cons_x, cons_P)
+    """a configuration with tracking rate limiters is first built by the core as a run builds it: a tracking loop of gain 1, or
+    a tracking state inside a loop / cut-set constraint, is refused there with its reason (SingularConfigError naming the
+    blocks)"""
+    if any(sb.kind == RATE and key[net.moff + j] == 0 for j, sb in enumerate(net.seg)):
+        check_configuration(net, key)
 
 
 def _pencil(net, key, slopes):
@@ -473,13 +471,13 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
     if named is not None:
         named = _named_key(els, ckt.blocks, named)
     work = dict(frequencies=len(f), compiled=0, structures=0, factorizations=0, residuals=0)
-    net = _compiled(ckt, els, replace, vac, work)
+    net, structures = _compiled(ckt, els, replace, vac, work)
     held = sorted({net.x_el[i].name for i in range(net.n) if net.x_kind[i] == 'H'})
     if held:
         raise PWLError('ac_analysis: sampled blocks %s: their small-signal response is a sampled-data (z-domain) '
                        'one, not a phasor of one configuration' % held)
     cfg, slopes = _configuration(net, named, states, bias, byname, voltage)
-    st = _structure(net, cfg, slopes, work)
+    st = _structure(net, structures, cfg, slopes, work)
     # the drive vector over the input columns (one row per frequency)
     nf = len(f)
     U = np.zeros((nf, net.m), complex)
@@ -519,32 +517,29 @@ def ac_analysis(ckt, freqs, drive=None, states=None, replace=None, bias=None, ke
     return res
 
 
-_NETWORKS = weakref.WeakKeyDictionary()        # circuit -> {variant: compiled network of its current version}
+# circuit -> {variant: (compiled network of its current version, {(key, slopes): _Structure})}
+_NETWORKS = weakref.WeakKeyDictionary()
 
 
 def _compiled(ckt, els, replace, vac, work):
     """the compiled network of the circuit (with the replacements and node-pair sources), compiled again only when
-    the circuit's structural version changes (as Simulator recompiles); its per-configuration data live in its
-    factor entries (net.sd_cache, keyed by the switch / diode states, as the transient's LU and reduction structure)"""
+    the circuit's structural version changes (as Simulator recompiles), and its per-configuration data"""
     variant = (tuple(sorted((nm, repr(rep)) for nm, rep in replace.items())),
                tuple((n1, n2) for (_, n1, n2, _) in vac))
     nets = _NETWORKS.setdefault(ckt, {})
-    net = nets.get(variant)
-    if net is None or net.version != ckt.version:
-        net = nets[variant] = CompiledNetwork(_network(ckt, els, replace, vac))
+    if variant not in nets or nets[variant][0].version != ckt.version:
+        nets[variant] = CompiledNetwork(_network(ckt, els, replace, vac)), {}
         work['compiled'] += 1
-    return net
+    return nets[variant]
 
 
-def _structure(net, key, slopes, work):
-    """the frequency-independent data of configuration key (cached in the network's factor entries)"""
-    entry = net.sd_cache.setdefault(tuple(int(v) for v in key[:net.nsw + net.nd]), {}).setdefault('ac', {})
+def _structure(net, structures, key, slopes, work):
+    """the frequency-independent data of configuration key"""
     ident = (tuple(key), slopes.tobytes())
-    st = entry.get(ident)
-    if st is None:
-        st = entry[ident] = _Structure(net, key, slopes)
+    if ident not in structures:
+        structures[ident] = _Structure(net, key, slopes)
         work['structures'] += 1
-    return st
+    return structures[ident]
 
 
 class _Structure(object):

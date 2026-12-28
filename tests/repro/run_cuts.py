@@ -26,7 +26,7 @@ def touching_trigger(be):
     c.V("v", "s", "0", P.PWL([0.0, 3 * T / 10, 4 * T / 10, T], [2.0, 1.0, 0.0, 5.0]))
     c.SW("sw", "s", "n", 0.0, INF, "g")
     c.R("r", "n", "0", 1.0)
-    sim = P.Simulator(c, T, {"g": 0}, backend=be, precision="required")
+    sim = P.Simulator(c, T, {"g": 0}, precision="required")
     sim.add_trigger("up", "v(s)", "g", 1)
     sim.add_trigger("down", "v(s)", "g", 0, direction=-1)
     return sim, 3 * T / 10, 4 * T / 10
@@ -41,12 +41,12 @@ def beside_threshold(be):
     c.R("rl", "c", "0", 100.0)
     c.V("vk", "k", "0", 3.0000000000000036)
     c.D("d2", "s", "k", 0.0, 1e-9, INF)
-    return P.Simulator(c, T, {}, backend=be, precision="required"), T / 2, 7 * T / 8
+    return P.Simulator(c, T, {}, precision="required"), T / 2, 7 * T / 8
 
 
 def main():
     for case in (touching_trigger, beside_threshold):
-        for be in ("python", "cpp"):
+        for be in ("cpp",):
             sim, cut, corner = case(be)
             whole = sim.transient(T, nsamp=2)
             first = sim.transient(cut, nsamp=2)

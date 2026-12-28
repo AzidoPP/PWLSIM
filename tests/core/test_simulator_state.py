@@ -1,4 +1,4 @@
-"""What a Simulator keeps between calls, on both backends: nothing derived from an earlier setting is used after the
+"""What a Simulator keeps between calls: nothing derived from an earlier setting is used after the
 setting changes, a simulator that has run is picklable, its copies keep the build values of a sweep and the settings of
 the simulator they come from, a start gate mapping is accepted wherever a start gate vector is,
 and every recorded piece names its configuration."""
@@ -10,10 +10,11 @@ import warnings
 import numpy as np
 
 import pwlsim as P
+from pwlsim._core import cpp_timers
 from tests.support.bars import assert_agree
 from tests.support.outcomes import assert_same_outcome
 
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 
 
 def ringing_buck(backend, precision, **settings):
@@ -32,22 +33,16 @@ def ringing_buck(backend, precision, **settings):
     c.R('rl', 'o', 0, 3.0)
     c.R('rf', 'o', 'f', 1e-9)
     c.C('cf', 'f', 0, 1e-9)
-    return P.Simulator(c, 10e-6, {'g': [(0.0, 4e-6)]}, backend=backend, precision=precision, **settings)
+    return P.Simulator(c, 10e-6, {'g': [(0.0, 4e-6)]}, precision=precision, **settings)
 
 
 def period(sim):
-    """(end state of one period from rest, the grids it stepped on: the base steps taken by the C++ core, the coarse
-    grids of the configurations on the Python backend)"""
-    from pwlsim._cpp_backend import cpp_timers
-    x0 = np.zeros(len(sim.state_names))
+    """(end state of one period from rest, the base steps taken)"""
     cpp_timers(enable=True, reset=True)
-    x = sim.period_map(x0, jac=False)[0]
+    x = sim.period_map(np.zeros(len(sim.state_names)), jac=False)[0]
     steps = cpp_timers()['interval.base_steps'][0]
     cpp_timers(enable=False, reset=True)
-    if steps:
-        return x, steps
-    tiers = [a.tiers[2] for a in sim._cache.configurations if getattr(a, 'tiers', None)]
-    return x, sorted(tuple(int(j) for j in t['stride']) for t in tiers if t is not None)
+    return x, steps
 
 
 def test_settings_change():
@@ -90,7 +85,7 @@ def divider(backend):
     c.R('R1', 'a', 'b', 100.0)
     c.R('R2', 'b', 0, 100.0)
     c.C('c', 'b', 0, 1e-9)
-    return P.Simulator(c, 1e-6, backend=backend, precision='required')
+    return P.Simulator(c, 1e-6, precision='required')
 
 
 def test_copy_after_a_sweep_point():
@@ -111,7 +106,7 @@ def test_copy_after_a_sweep_point():
 def test_settings_after_a_copy():
     """a setting assigned after a copy applies to the simulator it is assigned to and to no other"""
     for name, copied in COPIES.items():
-        sim = ringing_buck('python', 'fast')
+        sim = ringing_buck('cpp', 'fast')
         other = copied(sim)
         sim.precision = 'full'
         for owner, precision in ((sim, 'full'), (other, 'fast')):
@@ -141,7 +136,7 @@ def test_refusal_belongs_to_its_reduction_policy():
         c.V('v', 'a', 0, 1.0)
         c.L('l1', 'a', 'b', 1.0)
         c.L('l2', 'b', 0, 3.0)
-        sim = P.Simulator(c, 1.0, reduce=False, backend=backend)
+        sim = P.Simulator(c, 1.0, reduce=False)
         try:
             sim.transient(1.0)
         except P.SingularConfigError:
@@ -164,15 +159,21 @@ def test_start_gates():
 
 
 def test_sliding_piece_key():
-    """a sliding piece names the configuration with every surface on its first side"""
+    """a sliding piece names its two configurations, that on which the comparator has the switch off first, and gives both"""
     from tests.core import test_sliding
-    keys = {}
-    for backend in BACKENDS:
-        r = test_sliding.buck(backend).transient(7.29e-5, nsamp=2)
-        assert any(getattr(p, 'sliding', False) for p in r.pieces)
-        keys[backend] = [tuple(int(v) for v in r.piece_configuration(p).key) for p in r.pieces]
-    assert keys['python'] == keys['cpp'], keys
-    print('[PASS] configuration keys of %d pieces, sliding ones included, equal on both backends' % len(keys['cpp']))
+    r = test_sliding.buck('cpp').transient(7.29e-5, nsamp=2)
+    pieces = [p for p in r.pieces if p.sliding]
+    assert pieces and all(len(p.keys) == 1 for p in r.pieces if not p.sliding)
+    for p in pieces:
+        first, second = (r.piece_configuration(p, side) for side in (0, 1))
+        assert (first.key, second.key) == p.keys and p.key == first.key, p.keys
+        assert [i for i, (a, b) in enumerate(zip(*p.keys)) if a != b][0] == 0, ('the switch differs', p.keys)
+        # the averaged motion at the entry lies between those of the two sides
+        rates = [c.M @ p.za for c in (first, second)]
+        rate = (r.state_at(p, 1e-6 * p.duration) - p.za) / (1e-6 * p.duration)
+        i = r.sim.state_names.index('L1.i')
+        assert min(x[i] for x in rates) < rate[i] < max(x[i] for x in rates), (rates, rate)
+    print('[PASS] configuration keys of %d pieces, %d of them sliding' % (len(r.pieces), len(pieces)))
 
 
 if __name__ == '__main__':

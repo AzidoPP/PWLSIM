@@ -3,11 +3,11 @@ import copy
 import math
 import numpy as np
 import warnings
-from .constants import TOL_EVENT_ABS, TOL_EVENT_REL
-from .errors import InputError, PWLError
-from .elements import _El, control_terms, node_name, _parse_linear, _isnum, _split_mul
+from .errors import InputError
+from .elements import _El, control_terms, node_name, _parse_linear
 from .discrete import DiscreteElements, clock_edges, clock_level
 from .segments import SegmentElements
+from . import constants
 from . import validate as V
 
 
@@ -672,9 +672,8 @@ class GateTiming:
     def refresh_tolerance(self, tol_event):
         """the event-location tolerance: tol_event of the Simulator, else min(TOL_EVENT_ABS, TOL_EVENT_REL T) with the
         module values in force now -- called at every public call (Simulator.prepare_public_call), so that
-        pwlsim.TOL_EVENT_ABS / TOL_EVENT_REL = ... takes effect at the next solve, on both
-        backends (the C++ core receives it with the timing, _cpp_backend sync)"""
-        self.tolerance = tol_event if tol_event is not None else min(TOL_EVENT_ABS, TOL_EVENT_REL * self.period)
+        pwlsim.TOL_EVENT_ABS / TOL_EVENT_REL = ... takes effect at the next solve"""
+        self.tolerance = tol_event if tol_event is not None else min(constants.TOL_EVENT_ABS, constants.TOL_EVENT_REL * self.period)
 
     def check_driven(self, gate_names, switches, triggers):
         """refuse a bit that the discrete layer reads (a clock, a data or logic input) and that neither the discrete
@@ -749,8 +748,6 @@ class TriggerRegistry:
                 raise InputError('trigger %r: gate %r no longer exists' % (tr.name, tr.gate_name))
             tr.gate = gate_names.index(tr.gate_name)
 
-    def configuration_inputs(self):
-        return self.items
 
 def gates_at(T, initial, edges, t, clocks=()):
     """the gate vector at t+: the edges at t (within 1e-12 T, as edges_at) have acted"""
@@ -869,10 +866,6 @@ def pending_gates(gate_names, pending0):
         out.append((float(t_), int(g_), int(v_)))
     out.sort(key=lambda p: p[0])
     return out
-
-
-def pending_names(gate_names, taus, pss):
-    return [(float(t_), gate_names[gi], int(v)) for t_, (gi, v) in zip(taus, pss)]
 
 
 gate_snapshot = _gate_snapshot

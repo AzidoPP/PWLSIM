@@ -1,11 +1,9 @@
-import collections
 import functools
+import json
 import math
 import os
 import sys
 import time
-import itertools
-from .provenance import execution_stamp
 import warnings
 
 # single-threaded BLAS: OpenBLAS commits ~2.4 GB of private memory at the first numpy import
@@ -17,28 +15,6 @@ for _k in ('MKL_NUM_THREADS', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
     os.environ.setdefault(_k, '1')
 
 import numpy as np
-
-
-class _LazyLapack:
-    """scipy.linalg.lapack, imported on first use (scipy.linalg costs ~0.18 s of import time; the thread variables
-    above are set before it loads its OpenBLAS)"""
-    def __getattr__(self, name):
-        from scipy.linalg import lapack
-        return getattr(lapack, name)
-
-
-_lapack = _LazyLapack()
-
-__all__ = ['Circuit', 'Simulator', 'Result', 'RunState', 'PWLError', 'SingularConfigError', 'ChatteringError',
-           'EventDensityError',
-           'ConvergenceError', 'StructureError', 'SymmetryError', 'ConsistencyError', 'InputError',
-           'fullbridge',
-           'halfbridge',
-           'pushpull', 'pwm', 'qv_from_cv',
-           'expm_e', 'TOL_EVENT_ABS', 'TOL_EVENT_REL', 'INF', 'ac_analysis', 'ACResult',
-           'cq_capacitance', 'continuation', 'fha_initial_state', 'SweepPool', 'sweep',
-           'SweepFailure', 'blas_check', 'BLAS_INFO', 'set_phase_hook', 'register_stamp_switch',
-           'cpp_available', 'get_backend', 'set_backend']
 
 
 def blas_check(fix=True):
@@ -177,43 +153,20 @@ class Instrumentation:
         self.stats = dict(n_alg=0, n_dyn=0, t_alg=0.0, t_dyn=0.0, n_events=0, n_runs=0,
                           t_simulated=0.0, start_jumps=0, drift_max=0.0, near_ideal=0)
         self.busy = False               # inside a public call
-        self.density_abort = None       # the event density refusal that ends this call, whatever catches it on the way
-        self.backend_counts = {}   # backend decisions: 'cpp' / 'python:<reason>' -> count (Simulator.backend_stats)
 
-    def now(self):
-        return self.clock.now()
-
-    def counter_values(self):
-        return self.stats
-
-    def cache_statistics(self, cache):
-        return cache.statistics()
-
-    def refuse(self, err):
-        """an event density refusal of a run ends the public call it is part of"""
-        if self.busy:
-            self.density_abort = err
-
-    def run_public(self, trim, method, instance, args, kw):
+    def run_public(self, prepare, method, instance, args, kw):
         if self.busy:
             return method(instance, *args, **kw)
-        trim()
+        prepare()
         self.busy = True
-        self.density_abort = None
         try:
             return method(instance, *args, **kw)
-        except Exception as err:
-            abort = self.density_abort
-            if abort is not None and abort is not err:
-                raise abort from err
-            raise
         finally:
             self.busy = False
-            self.density_abort = None
 
 
 def guarded(method):
-    """Hold cache generations and sticky density diagnostics across nested public calls."""
+    """Prepare the simulator (Simulator.prepare_public_call) for the outermost of nested public calls."""
     @functools.wraps(method)
     def run(instance, *args, **kw):
         return instance.instrument.run_public(instance.prepare_public_call, method, instance, args, kw)
@@ -290,7 +243,6 @@ class ContinuationMonitor:
         if creep is None or not creep['log']:
             return
         try:
-            import json as _json
             rec = dict(param=str(pname), target=float(target), start=None if cst['u0'] is None else
                        (math.exp(cst['u0']) if cst['use_log'] else cst['u0']), use_log=cst['use_log'],
                        mode=creep['mode'], cap_s=creep['cap_s'], k=creep['k'], n_target=creep['n_target'],
@@ -300,6 +252,6 @@ class ContinuationMonitor:
                        path=[[float(p['value']), bool(p['ok']), round(float(p['cpu']), 4),
                               p.get('iterations')] for p in path])
             with open(creep['log'], 'a') as fh:
-                fh.write(_json.dumps(rec) + '\n')
+                fh.write(json.dumps(rec) + '\n')
         except Exception:  # noqa: BLE001  (diagnostic only)
             pass

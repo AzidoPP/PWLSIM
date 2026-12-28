@@ -3,7 +3,7 @@
 Circuit.LTI / TF / Integrator add block states (kind 'B', appended after the physical states) and signal columns
 (the block outputs '<blk>.y<k>', MNA unknowns with their own rows).  The block is part of z' = M z, so its responses
 are as exact as the circuit's.  References are closed forms or 40-digit mpmath matrix exponentials of an
-independent (unscaled) realisation; tolerance 1e-12 relative to the waveform scale, on both backends.
+independent (unscaled) realisation; tolerance 1e-12 relative to the waveform scale.
 
   - LTI 2nd order (complex poles) step response;
   - TF 1st-order low-pass driven by an exact sine (an undamped LC tank): closed form with its transient;
@@ -13,7 +13,7 @@ independent (unscaled) realisation; tolerance 1e-12 relative to the waveform sca
     block; a singular loop (I - D singular) raises SingularConfigError;
   - a capacitor directly across a source controlled by a block state (constraint with a block state,
     reduction right-hand side -Cx Ddir z): i_C = C dy/dt exactly; an inconsistent start moves only the capacitor;
-  - the neutrality assertion (Cx Ddir = 0 without blocks) on constraint circuits with stored-charge diodes;
+  - constraint circuits with stored-charge diodes: the flow keeps the capacitor loop and the inductor cut-set;
   - a trigger on a block output fires at the closed-form time;
   - periodic steady state with a block state as a Newton unknown (closed-form periodic orbit of a low-pass of a
     switched square wave);
@@ -35,16 +35,9 @@ import mpmath as mp
 
 
 import pwlsim as P  # noqa: E402
-from pwlsim import mna as _mna  # noqa: E402
 
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 mp.mp.dps = 40
-
-
-def _only(sim, be):
-    st = sim.backend_stats()
-    other = 'cpp' if be == 'python' else 'python'
-    assert st[other] == 0 and not st['fallback'], (be, st)
 
 
 def _at(r, expr, t):
@@ -95,9 +88,8 @@ def lti_step(be):
     c = P.Circuit('lti')
     _source(c, 2.0)
     c.LTI('S', ['v(u)'], A, B, C, D, x0=[0.1, -50.0])
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     r = sim.transient(1e-3, nsamp=8)
-    _only(sim, be)
     ts = [1.25e-4, 3.75e-4, 7.5e-4, 8.75e-4]
     ref = _lti_reference(A, B, C, D, [0.1, -50.0], [2.0], ts)
     got = np.array([[_at(r, 'S.y0', t), _at(r, 'S.y1', t)] for t in ts])
@@ -115,9 +107,8 @@ def tf_sine(be):
     c.C('Ct', 't', '0', Cc, v0=V0)
     c.L('Lt', 't', '0', L)
     c.TF('H', 'v(t)', [1.0], [1.0 / wc, 1.0])
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     r = sim.transient(1e-3, nsamp=8)
-    _only(sim, be)
     a = wc * wc / (wc * wc + w0 * w0)
     b = wc * w0 / (wc * wc + w0 * w0)
     ts = np.array([1.25e-4, 2.5e-4, 6.25e-4, 8.75e-4])
@@ -159,9 +150,8 @@ def tf_compensators(be):
         c = P.Circuit('tf')
         _source(c, 0.1)
         c.TF('H', 'v(u)', num, den)
-        sim = P.Simulator(c, 1e-4, {}, backend=be)
+        sim = P.Simulator(c, 1e-4, {})
         r = sim.transient(1e-3, nsamp=4)
-        _only(sim, be)
         A, B, C, D = _ccf(num, den)
         ts = [2.5e-5, 5e-5, 2.5e-4, 9.75e-4]
         ref = _lti_reference(A, B, C, D, [0.0] * len(A), [0.1], ts)[:, 0]
@@ -174,7 +164,7 @@ def tf_compensators(be):
     c = P.Circuit('tfx0')
     _source(c, 0.0)
     c.TF('H', 'v(u)', num, den, x0=x0)
-    sim = P.Simulator(c, 1e-4, {}, backend=be)
+    sim = P.Simulator(c, 1e-4, {})
     r = sim.transient(2e-4, nsamp=4)
     A, B, C, D = _ccf(num, den)
     ts = [0.0, 2.5e-5, 1e-4, 1.75e-4]
@@ -190,9 +180,8 @@ def algebraic_loops(be):
     _source(c, 2.0)
     c.LTI('K1', ['v(u)', 'K2.y0'], [], [], [], [[3.0, -3.0]])
     c.LTI('K2', ['K1.y0'], [], [], [], [[0.5]])
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     r = sim.transient(1e-3, nsamp=2)
-    _only(sim, be)
     _check(be, 'static loop', [r.value('K1.y0', 'end'), r.value('K2.y0', 'end')], [2.4, 1.2])
     # unity feedback around an integrator through a summing block: y = v (1 - exp(-k t))
     k = 5e3
@@ -200,7 +189,7 @@ def algebraic_loops(be):
     _source(c, 2.0)
     c.LTI('S', ['v(u)', 'I.y0'], [], [], [], [[1.0, -1.0]])
     c.Integrator('I', 'S.y0', gain=k)
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     r = sim.transient(1e-3, nsamp=8)
     ts = np.array([1.25e-4, 5e-4, 8.75e-4])
     _check(be, 'integrator loop', [_at(r, 'I.y0', t) for t in ts], 2.0 * (1 - np.exp(-k * ts)))
@@ -209,7 +198,7 @@ def algebraic_loops(be):
     _source(c, 2.0)
     c.LTI('K1', ['v(u)', 'K2.y0'], [], [], [], [[1.0, 1.0]])
     c.LTI('K2', ['K1.y0'], [], [], [], [[1.0]])
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     try:
         sim.transient(1e-3)
     except P.SingularConfigError as e:
@@ -228,13 +217,12 @@ def capacitor_on_block(be):
     c.Integrator('I', 'v(u)', gain=k)
     c.E('E1', 'o', '0', 'I.y0')
     c.C('C1', 'o', '0', Cv, v0=5.0)                          # inconsistent start: v_C jumps to x_I = 0
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter('always')
         r = sim.transient(1e-3, nsamp=4)
     assert any("capacitor-loop ['C1.v', 'I.x0']" in str(x.message) for x in w), (be, [str(x.message) for x in w])
     assert r.x0[0] == 0.0 and r.x0[1] == 0.0, (be, r.x0)       # C1 jumped to x_I = 0; x_I unchanged
-    _only(sim, be)
     ts = np.array([2.5e-4, 5e-4, 7.5e-4])
     _check(be, 'v_C', [_at(r, 'C1.v', t) for t in ts], k * ts)
     _check(be, 'i_C', [_at(r, 'C1.i', t) for t in ts], [Cv * k] * 3)
@@ -245,7 +233,7 @@ def capacitor_on_block(be):
     c.Integrator('I', 'v(u)', gain=k)
     c.E('E1', 'o', '0', 'I.y0')
     c.V('V2', 'o', '0', 1.0)
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     try:
         sim.transient(1e-3)
     except P.SingularConfigError:
@@ -256,29 +244,33 @@ def capacitor_on_block(be):
           'the capacitor; source || block-controlled source refused' % be)
 
 
-def neutrality():
-    """Cx Ddir = 0 on every reduced configuration of circuits without blocks (Python backend computes the
-    reduction the C++ core mirrors): capacitor loops and inductor cut-sets next to stored-charge diodes."""
-    _mna.CHECK_D1C[0], _mna.CHECK_D1C[1] = True, 0
-    try:
-        c = P.Circuit('loops')
-        c.V('V1', 'in', '0', 10.0)
-        c.SW('S1', 'in', 'a', 0.0, math.inf, gate='g')       # ideal switch: C loop with the source when on
-        c.C('C1', 'a', '0', 1e-6, v0=10.0)
-        c.C('C2', 'a', '0', 2e-6, v0=10.0)
-        c.D('D1', 'a', 'b', 0.6, 0.01, 1e6, tau=1e-6)
-        c.L('L1', 'b', 'k', 1e-4)
-        c.L('L2', 'k', '0', 2e-4)                            # L1, L2 in series: inductor cut-set at node k
-        c.R('R1', 'b', '0', 50.0)
-        c.SW('S2', 'b', '0', 1.0, 1e6, gate='h')
-        gates = {'g': 1, 'h': [(2e-6, 6e-6)]}
-        sim = P.Simulator(c, 1e-5, gates, backend='python')
-        sim.transient(5e-5, nsamp=4)
-    finally:
-        _mna.CHECK_D1C[0] = False
-    assert _mna.CHECK_D1C[1] > 0, 'no reduced configuration was checked'
-    print('[PASS] neutrality of D1 c: Cx Ddir = 0 on %d reduced constraint sets (C loops, L cut-sets, tau diode)'
-          % _mna.CHECK_D1C[1])
+def reduced_configurations_without_blocks():
+    """capacitor loops and inductor cut-sets next to a stored-charge diode: the forcing of the block states' rows does not
+    enter the constraints.  C1 and C2 follow the 10 V source while the ideal switch is on, L1 and L2 carry one current"""
+    c = P.Circuit('loops')
+    c.V('V1', 'in', '0', 10.0)
+    c.SW('S1', 'in', 'a', 0.0, math.inf, gate='g')       # ideal switch: C loop with the source when on
+    c.C('C1', 'a', '0', 1e-6, v0=10.0)
+    c.C('C2', 'a', '0', 2e-6, v0=10.0)
+    c.D('D1', 'a', 'b', 0.6, 0.01, 1e6, tau=1e-6)
+    c.L('L1', 'b', 'k', 1e-4)
+    c.L('L2', 'k', '0', 2e-4)                            # L1, L2 in series: inductor cut-set at node k
+    c.R('R1', 'b', '0', 50.0)
+    c.SW('S2', 'b', '0', 1.0, 1e6, gate='h')
+    sim = P.Simulator(c, 1e-5, {'g': 1, 'h': [(2e-6, 6e-6)]})
+    r = sim.transient(5e-5, nsamp=4)
+    kinds = {k for p in r.pieces for k in r.piece_configuration(p).constraint_kinds}
+    assert kinds == {'loop', 'cut'}, kinds
+    n, q = len(sim.state_names), sim.state_names.index('D1.q')
+    for p in r.pieces:
+        view = r.piece_configuration(p)
+        assert not np.any(view.cons_x[:, q]), ('the charge enters a constraint', view.cons_x)
+        rate = view.cons_x @ view.M[:n] @ p.za
+        size = np.abs(view.cons_x) @ np.abs(view.M[:n]) @ np.abs(p.za)
+        assert np.all(np.abs(rate) <= 1e-12 * size), ('the flow leaves the constraints', rate, size)
+        x = dict(zip(sim.state_names, p.zb))
+        assert abs(x['C1.v'] - 10.0) <= 1e-12 and abs(x['C2.v'] - 10.0) <= 1e-12 and abs(x['L1.i'] - x['L2.i']) <= 1e-12, x
+    print('[PASS] C loop and L cut-set beside a stored-charge diode: %d pieces on their constraints' % len(r.pieces))
 
 
 def trigger_on_block(be):
@@ -289,10 +281,9 @@ def trigger_on_block(be):
     c.V('V2', 'p', '0', 1.0)
     c.SW('S1', 'p', 'q', 1.0, 1e9, gate='g')
     c.R('R2', 'q', '0', 1.0)
-    sim = P.Simulator(c, 1e-3, {'g': 0}, backend=be)
+    sim = P.Simulator(c, 1e-3, {'g': 0})
     sim.add_trigger('on', 'I.y0', 'g', 1, direction=1, const=-0.7)
     r = sim.transient(1e-3, nsamp=4)
-    _only(sim, be)
     t_ev = [ev['t'] for ev in r.events]
     assert len(t_ev) == 1 and abs(t_ev[0] - 0.7 / k) <= 1e-12 * (0.7 / k), (be, t_ev)
     print('[PASS] %s: trigger on a block output at t = 0.7 / k (err %.1e s)' % (be, abs(t_ev[0] - 0.7 / k)))
@@ -308,9 +299,8 @@ def periodic_with_block(be):
     c.SW('S2', 'x', '0', 0.0, math.inf, gate='h')
     c.R('R1', 'x', '0', 1e3)
     c.TF('H', 'v(x)', [1.0], [1.0 / wc, 1.0])
-    sim = P.Simulator(c, T, P.pwm(T, D_, hi='g', lo='h'), backend=be)
+    sim = P.Simulator(c, T, P.pwm(T, D_, hi='g', lo='h'))
     op = sim.steady_state(tol=1e-12)
-    _only(sim, be)
     e1, e2 = math.exp(-wc * (1 - D_) * T), math.exp(-wc * T)
     ymin = U * (e1 - e2) / (1 - e2)                          # at t = 0 (start of the on-interval)
     ymax = U + (ymin - U) * math.exp(-wc * D_ * T)
@@ -323,7 +313,7 @@ def refusals(be):
     c = P.Circuit('sym')
     _source(c, 1.0)
     c.Integrator('I', 'v(u)')
-    sim = P.Simulator(c, 1e-3, {}, backend=be)
+    sim = P.Simulator(c, 1e-3, {})
     try:
         sim.set_symmetry(pairs=[], nodes=[])
     except P.SymmetryError as e:
@@ -363,7 +353,7 @@ def _buck(variant, be):
         feedback = 'amp.y0'
     command = linear((1, feedback), (q.reference_feedforward, 'reference.v'))
     drive = voltage_pwm(c, 'mod', q.period, command, 'hi', complement='lo')
-    return drive.simulator(c, q.period, steps=48, tol_event=q.period * 1e-13, backend=be)
+    return drive.simulator(c, q.period, steps=48, tol_event=q.period * 1e-13)
 
 
 def buck_lti_vs_physical(be):
@@ -371,7 +361,6 @@ def buck_lti_vs_physical(be):
     for variant in ('physical', 'lti'):
         sim = _buck(variant, be)
         op = sim.steady_state(tol=1e-11)
-        _only(sim, be)
         _, J, _ = sim.period_map(op.x0, key0=op.key0, jac=True)
         mu = np.linalg.eigvals(J)
         mu = mu[np.argsort(-np.abs(mu))]
@@ -419,7 +408,7 @@ def main():
         periodic_with_block(be)
         refusals(be)
         buck_lti_vs_physical(be)
-    neutrality()
+    reduced_configurations_without_blocks()
     print('ALL BLOCK TESTS PASSED.')
 
 

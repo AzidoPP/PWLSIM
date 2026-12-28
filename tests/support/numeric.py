@@ -16,11 +16,3 @@ def finite_max(first, *rest):
 
 def finite_min(first, *rest):
     return min(_finite((first, *rest) if rest else first))
-
-
-def available_backends():
-    import pwlsim
-    if pwlsim.cpp_available():
-        return ("python", "cpp")
-    print("SKIP cross-backend comparison: C++ core unavailable", flush=True)
-    return ("python",)

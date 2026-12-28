@@ -31,7 +31,7 @@ def _buck(be, ron=0.05, rd=0.02):
     c.R('RLs', 'x', 'o', 0.03)
     c.C('Co', 'o', '0', 47e-6)
     c.R('RL', 'o', '0', 6.0)
-    return P.Simulator(c, T, {'g': [(0.0, 0.3 * T)]}, backend=be)
+    return P.Simulator(c, T, {'g': [(0.0, 0.3 * T)]})
 
 
 def long_run():
@@ -69,7 +69,7 @@ def many_events_per_period():
     c.C('C', 'x', '0', RC_, v0=0.5)
     c.Comparator('q', 'v(x)', 0.5, hysteresis=0.5)
     c.Logic('qn', 'not', ['q'])
-    sim = P.Simulator(c, T, {}, backend=BE)
+    sim = P.Simulator(c, T, {})
     t0 = time.perf_counter()
     r = sim.transient(T, nsamp=4)
     dt = time.perf_counter() - t0
@@ -149,7 +149,7 @@ def event_tolerance_sweep():
         c.L('L1', 'a', '0', L, i0=i0)
         c.D('D1', '0', 'm', vf, 0.0, INF)
         c.R('R1', 'm', 'a', R)
-        sim = P.Simulator(c, 1e-3, backend=BE)
+        sim = P.Simulator(c, 1e-3)
         sim.bisect_rtol = br
         r = sim.transient(1e-3, nsamp=4)
         ev = H.events_of(r, 'D1')

@@ -1,19 +1,20 @@
-"""Border candidates that no probe can reach (periodic.screen_border_candidates, C++ screen_border_candidates).
+"""Border candidates that no probe can reach (cpp/src/periodic.cpp, screen_border_candidates).
 
 A half-bridge LLC with a centre-tapped two-diode rectifier: at every diode commutation (a state event) the guard of
 the diode's other side sits on zero and falls, a candidate of the orbit's record at the start of the interval the
 event opens.  With the event-time term its total gradient moves the guard by rounding only: the screen leaves these
 candidates out.  Checks, on a cold steady state and a warm one at another load:
-  - the screen leaves candidates out (border_screened > 0) and the classification runs drop;
-  - the stability report (class, largest multiplier, sides) is the one of the same solve without the screen (Python
-    backend, screen replaced by the identity: every candidate probed) -- the left-out probes would not have crossed;
-  - both backends leave out the same number of candidates and give the same class.
+  - the screen leaves candidates out (border_screened > 0);
+  - the orbit has no border the screen would have hidden: along every state the difference Jacobians of the period map on the two
+    sides agree with the exact monodromy, and its largest multiplier is the reported one, of a stable orbit.
 
 usage: python -B -m tests.core.test_border_screen"""
 from __future__ import annotations
 
+import numpy as np
+
 import pwlsim as P
-import pwlsim.periodic as PP
+from tests.support import internals
 
 
 def llc(be):
@@ -35,43 +36,48 @@ def llc(be):
     c.C("Co", "o", "ct", 200e-6, v0=12.0)
     c.R("Rload", "o", "ct", 1.2)
     c.R("Rgnd", "ct", "0", 1e6)
-    return c, P.Simulator(c, T, P.halfbridge(T, dead=150e-9), backend=be)
+    return c, P.Simulator(c, T, P.halfbridge(T, dead=150e-9))
+
+
+def check(k, sim, r):
+    search, floquet = r.info["orbit_search"], r.info["floquet"]
+    assert search["border_screened"] > 0, search
+    assert floquet["stability"] == "stable" and not floquet.get("sides"), floquet
+    start = dict(key0=r.key_start)
+    x, J, _ = sim.period_map(r.x0, **start)
+    mu = float(np.max(np.abs(np.linalg.eigvals(J))))
+    assert abs(mu - floquet["mu_max"]) <= 1e-9 * mu, (mu, floquet)
+    # one-sided differences on both sides of every state: at a border their distance from the monodromy keeps its size,
+    # inside one region it falls with the step (the curvature of the map)
+    scale, worst = internals.scales(sim), {}
+    for h in (1e-6, 1e-7):
+        off = 0.0
+        for q in range(len(x)):
+            for side in (1.0, -1.0):
+                step = np.zeros(len(x))
+                step[q] = side * h * scale[q]
+                column = (sim.period_map(r.x0 + step, jac=False, **start)[0] - x) / step[q]
+                off = max(off, float(np.max(np.abs(column - J[:, q]) * scale[q] / scale)))
+        worst[h] = off
+    assert worst[1e-7] <= 0.2 * worst[1e-6] and worst[1e-6] <= 0.1, worst
+    print("[PASS] solve %d: %d of %d candidates left out, %d classification runs, stable, mu %.9f; one-sided differences "
+          "of the map %.1e from the monodromy, %.1e at a tenth of the step" % (k, search["border_screened"], search["border_candidates"],
+                                                       search["classify_runs"], mu, *worst.values()))
 
 
 def solves(be):
+    """(simulator, its results): a cold steady state, then a warm one at another load"""
     c, sim = llc(be)
-    r1 = sim.steady_state()
+    first = sim.steady_state()
     c.set("Rload", 2.0)
-    r2 = sim.steady_state(x0=r1.x0, key0=r1.key_start)
-    return [r1, r2]
-
-
-def report(r):
-    fl = r.info["floquet"]
-    sides = [(s["side"], s["stability"], round(float(s["mu_max"]), 9)) for s in fl.get("sides", [])]
-    return fl["stability"], float(fl["mu_max"]), sides
+    return sim, [first, sim.steady_state(x0=first.x0, key0=first.key_start)]
 
 
 def test_screen():
-    got = {be: solves(be) for be in ("python", "cpp")}
-    keep = PP.screen_border_candidates
-    PP.screen_border_candidates = lambda log, cands, n, sc, rho: (list(cands), 0)
-    try:
-        ref = solves("python")          # the patch reaches the Python solver only
-    finally:
-        PP.screen_border_candidates = keep
-    for k in range(2):
-        sp, sc_, s0 = (got["python"][k].info["orbit_search"], got["cpp"][k].info["orbit_search"],
-                       ref[k].info["orbit_search"])
-        assert sp["border_screened"] > 0, sp
-        assert sp["border_screened"] == sc_["border_screened"], (sp, sc_)
-        assert sp["classify_runs"] < s0["classify_runs"], (sp, s0)
-        a, b, c = report(got["python"][k]), report(ref[k]), report(got["cpp"][k])
-        assert a[0] == b[0] and a[2] == b[2] and abs(a[1] - b[1]) <= 1e-12 * abs(b[1]), (a, b)
-        assert a[0] == c[0] and abs(a[1] - c[1]) <= 1e-9 * abs(a[1]), (a, c)
-        print("[PASS] solve %d: %d of %d candidates left out (C++ %d), classification runs %d -> %d, class %s mu %.9f "
-              "= without the screen" % (k, sp["border_screened"], sp["border_candidates"], sc_["border_screened"],
-                                       s0["classify_runs"], sp["classify_runs"], a[0], a[1]))
+    sim, results = solves("cpp")
+    for load, (k, r) in zip((1.2, 2.0), enumerate(results)):
+        sim.ckt.set("Rload", load)
+        check(k, sim, r)
 
 
 def main():

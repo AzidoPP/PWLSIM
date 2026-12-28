@@ -30,7 +30,7 @@ for k in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 
-BACKENDS = ('python', 'cpp')
+BACKENDS = ('cpp',)
 T = 1e-4
 SAME_ORBIT_RTOL = 1e-12     # symmetric and full-period solve: same orbit, relative to the waveform scale
 CHECK_LIMIT = 1e-8          # set_symmetry's functional check accepts a declaration up to this error
@@ -55,13 +55,7 @@ def bridge(be, v_pts=ODD_V, i_pts=ODD_I, flux_inductor=False):
     c.E('Eb', 'e', 'd', {'lim.y0': 2.0})
     c.PWLR('Rx', 'd', 'b', v_pts, i_pts)
     c.C('Cx', 'd', 'b', 2e-6)
-    return P.Simulator(c, T, P.pwm(T, 0.5, hi='p', lo='n'), backend=be)
-
-
-def _only(sim, be):
-    st = sim.backend_stats()
-    other = 'cpp' if be == 'python' else 'python'
-    assert st[other] == 0 and not st['fallback'], (be, st)
+    return P.Simulator(c, T, P.pwm(T, 0.5, hi='p', lo='n'))
 
 
 def odd_segments(be):
@@ -79,7 +73,6 @@ def odd_segments(be):
             assert sym['d'][ja] == jb and sym['d'][jb] == ja and sym['d_flip'][ja] == sym['d_flip'][jb] == 1, \
                 (be, a, b, sym['d'], sym['d_flip'])
         half = sim.steady_state(symmetry=True, tol=1e-12)
-    _only(sim, be)
     assert half.key_start == full.key_start, (be, 'start configuration', half.key_start, full.key_start)
     worst = 0.0
     for expr in WAVES:
@@ -93,7 +86,6 @@ def odd_segments(be):
     assert worst <= SAME_ORBIT_RTOL, (be, worst)
     print('[PASS] %s: odd limiter and PWLR under the half-period map: ramps exchanged and complemented, symmetric '
           'solve = full-period solve (%.1e), same start configuration %s' % (be, worst, half.key_start))
-    return half
 
 
 def _refused(be, what, build, declaration, *needles):
@@ -126,15 +118,9 @@ def refusals(be):
 
 
 def main():
-    halves = {}
     for be in BACKENDS:
-        halves[be] = odd_segments(be)
+        odd_segments(be)
         refusals(be)
-    scale = np.max(np.abs(np.vstack([halves['python'].samples(s)[1] for s in WAVES])))
-    e = finite_max(float(np.max(np.abs(halves['cpp'].samples(s)[1] - halves['python'].samples(s)[1]))) for s in WAVES)
-    assert e <= SAME_ORBIT_RTOL * scale, e
-    assert halves['cpp'].key_start == halves['python'].key_start
-    print('[PASS] dual backend: symmetric orbits agree (%.1e)' % (e / scale))
     print('ALL SEGMENT SYMMETRY TESTS PASSED.')
 
 

@@ -1,6 +1,6 @@
 """The cases of tools/golden.py: functions that run the engine through its public calls.
 
-A case takes the package P and runs on the backend set with P.set_backend; whatever its outermost calls (transient,
+A case takes the package P; whatever its outermost calls (transient,
 steady_state, steady_state_autonomous, continuation, period_map, replay, the constructor when it refuses) return or
 raise is recorded by the caller, so a case returns nothing and checks nothing.  Four sources:
 
@@ -18,19 +18,17 @@ import math
 import numpy as np
 
 INF = math.inf
-CASES = {}          # name -> (function(P), backends)
-BOTH = ('cpp', 'python')
-CPP = ('cpp',)      # minutes on the Python backend, whose paths other cases reach
+CASES = {}          # name -> function(P)
 
 
-def add(name, fn, backends=BOTH):
+def add(name, fn):
     assert name not in CASES, name
-    CASES[name] = (fn, backends)
+    CASES[name] = fn
 
 
-def case(name, backends=BOTH):
+def case(name):
     def register(fn):
-        add(name, fn, backends)
+        add(name, fn)
         return fn
     return register
 
@@ -73,9 +71,8 @@ def frozen(name, P):
     FX.load_sim(d, P).steady_state(nsamp=64, **kw)
 
 
-MINUTES_ON_PYTHON = ('src_triggered', 'src_xf_vf1e-03', 'src_xf_vf1e-04')
 for _name in FROZEN:
-    add('frozen/' + _name, partial(frozen, _name), CPP if _name in MINUTES_ON_PYTHON else BOTH)
+    add('frozen/' + _name, partial(frozen, _name))
 
 
 @case('frozen/current_fed_ninit')
@@ -108,12 +105,11 @@ BENCH = ('buck_ccm_transient', 'buck_ccm_steady', 'buck_dcm_steady', 'boost_ccm_
 
 def bench(name, P):
     from tools import bench as B
-    B.CASES[name]['fn'](P, P.get_backend())
+    B.CASES[name]['fn'](P)
 
 
 for _name in BENCH:
-    add('bench/' + _name, partial(bench, _name), CPP if _name in (
-        'pcm_newton_unstable', 'lcc_frequency_ladder', 'llc_load_ladder') else BOTH)
+    add('bench/' + _name, partial(bench, _name))
 
 
 # ---------------------------------------------------------------------------------------------------- random circuits
@@ -142,7 +138,7 @@ for _k in range(4):
 def suite(module, function, P):
     """a closed-form case function(backend) of a test module"""
     import importlib
-    getattr(importlib.import_module(module), function)(P.get_backend())
+    getattr(importlib.import_module(module), function)('cpp')
 
 
 for _module, _group, _functions in (
@@ -1177,7 +1173,7 @@ def several_periods(P):
 def coexisting(P):
     """a hardening resonance with two stable orbits: the one each start leads to, by either route"""
     from tests.adversarial.test_steady import _hardening_tank
-    sim = _hardening_tank(P.get_backend(), R=0.02)
+    sim = _hardening_tank('cpp', R=0.02)
     for x0 in ({'L1.i': 0.0, 'Cq.q': 0.0}, {'L1.i': 0.0, 'Cq.q': 1.8}):
         for kw in (dict(n_init=0), dict(n_init=3), dict(n_init=0, orbit='any')):
             sim.steady_state(x0=x0, nsamp=16, **kw)
@@ -1233,7 +1229,7 @@ def held_leak(P):
 def screened(P):
     """an LLC converter at two loads: borders near the orbit, most of them screened out before a probe run"""
     from tests.core import test_border_screen as BS
-    BS.solves(None)
+    BS.solves('cpp')
 
 
 @case('orbit/drift')
@@ -1259,7 +1255,7 @@ def left(P):
     resonance on either side, and to the period-6 attractor of a peak-current converter"""
     from tests.adversarial.test_steady import _hardening_tank
     from tests.core import test_orbit_border as OB
-    sim = _hardening_tank(P.get_backend(), R=0.02)
+    sim = _hardening_tank('cpp', R=0.02)
     unstable = sim.steady_state(x0={'L1.i': 0.0, 'Cq.q': 1.2}, orbit='any', route='newton', n_init=0, nsamp=16)
     for step in (-0.02, 0.02):
         sim.steady_state(x0=np.asarray(unstable.x0) * (1.0 + step), route='newton', n_init=0, nsamp=16)

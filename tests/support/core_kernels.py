@@ -5,9 +5,9 @@ import ctypes
 
 import numpy as np
 
-from pwlsim import _cpp_backend as cb
+from pwlsim import _core, engine
 
-_D, _I, _H = cb.c_dptr, cb.c_i32p, cb.c_voidp
+_D, _I, _H = _core.c_dptr, _core.c_i32p, _core.c_voidp
 _i, _f = ctypes.c_int32, ctypes.c_double
 
 # pwl_test_<name>: argument types (every one returns a status, 0 = success)
@@ -41,25 +41,38 @@ def declare(lib):
 
 
 def library():
-    return declare(cb.get_lib())
+    return declare(_core.get_lib())
+
+
+def exponential(matrix, width, levels=None):
+    """e^(M width) - 1 by the core's kernel, real or complex; with levels the list for width, width / 2, .. width / 2^levels"""
+    lib, n = library(), len(matrix)
+    if np.iscomplexobj(matrix):
+        parts, out = np.ascontiguousarray(matrix, dtype=complex).view(float), np.empty((n, 2 * n))
+        assert lib.pwl_test_expm_e_complex(_core.pointer(parts), n, width, _core.pointer(out)) == 0, lib.pwl_last_error_message()
+        return out.view(complex)
+    out = np.empty(((levels or 0) + 1, n, n))
+    assert lib.pwl_test_expm_e(_core.pointer(np.ascontiguousarray(matrix, dtype=float)), n, n, width, levels or 0,
+                               _core.pointer(out)) == 0, lib.pwl_last_error_message()
+    return out[0] if levels is None else out
 
 
 def engine_handle(sim):
     """the handle of the simulator's own C++ engine, brought up to date with its circuit and settings"""
     sim._check()
-    return sim._get_cpp().handle
+    return sim._synced_engine().handle
 
 
 def run_options(sim):
     """the run options the simulator states on its engine"""
-    return cb.PwlRunOptions(*sim._get_cpp()._run_opts_tuple(sim))
+    return _core.PwlRunOptions(*engine.Engine.run_options(sim))
 
 
 @contextlib.contextmanager
 def bare_engine(sim):
     """the handle of an engine that holds the network of `sim` and nothing else: no run options, no precision"""
     lib = library()
-    description, keep = cb.pack_net_desc(sim.net)
+    description, keep = engine.pack_net_desc(sim.net)
     handle = lib.pwl_engine_create(ctypes.byref(description), None)
     assert handle, lib.pwl_last_error_message()
     try:

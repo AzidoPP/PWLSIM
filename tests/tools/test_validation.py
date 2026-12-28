@@ -109,22 +109,6 @@ class Validation(unittest.TestCase):
                 self.assertEqual(baseline.main(["--run", folder, "--strict", "--csv-only"]), expected)
             self.assertEqual([f.name for f in Path(folder).iterdir()], ["RESULTS.csv"])
 
-    def test_backend_restored(self):
-        import pwlsim as P
-        from tests.devices import test_library
-        from tests.xval import sampled_loop
-        previous = P.get_backend()
-        try:
-            P.set_backend("python")
-            test_library.values("V1 a 0 1\nR1 a 0 1", ["v(a)"], 1e-3)
-            self.assertEqual(P.get_backend(), "python")
-            with patch.object(P.Simulator, "steady_state", side_effect=RuntimeError("failed")):
-                with self.assertRaisesRegex(RuntimeError, "failed"):
-                    sampled_loop.engine("cpp")
-            self.assertEqual(P.get_backend(), "python")
-        finally:
-            P.set_backend(previous)
-
     def test_steady_failure(self):
         from tests.adversarial import soak
         with patch.object(soak.P.Simulator, "steady_state", side_effect=soak.P.ConvergenceError("failed")):
@@ -147,7 +131,7 @@ class Validation(unittest.TestCase):
             case.theory = {k: 2*np.asarray(v) + 1 for k, v in case.theory.items()}
             return real(case, *args)
 
-        argv = ["xval", "--engine-route", "python", "--group", "analytic", "--case", "peak-resolved"]
+        argv = ["xval", "--engine-route", "full", "--group", "analytic", "--case", "peak-resolved"]
         with tempfile.TemporaryDirectory(dir=TMP) as folder, patch.object(run_all, "ROOT", Path(folder)), \
                 patch.object(sys, "argv", argv), patch.dict("os.environ"), patch.object(tempfile, "tempdir", folder), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -204,11 +188,11 @@ class Validation(unittest.TestCase):
 
     def test_stamp(self):
         from pwlsim.provenance import execution_stamp
-        stamp = execution_stamp(backend="python")
-        for name in ("PRECISION", "MAX_EVENTS_PERIOD", "REC_STEPS_MAX", "CHECK_D1C", "CREEP",
+        stamp = execution_stamp()
+        for name in ("PRECISION", "MAX_EVENTS_PERIOD", "REC_STEPS_MAX", "CREEP",
                      "CREEP_CAP_S", "CREEP_K", "CREEP_NTARGET"):
             with patch.dict("os.environ", {"PWLSIM_" + name: "changed"}):
-                self.assertNotEqual(stamp, execution_stamp(backend="python"), name)
+                self.assertNotEqual(stamp, execution_stamp(), name)
 
 
 if __name__ == "__main__":

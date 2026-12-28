@@ -270,18 +270,15 @@ def c2_bands():
     ck.D('D', 'a', '0', vf=0.7, ron=1e-3, roff=1e9)
     sim = P.Simulator(ck, 1e-6, {})
     net = sim.net
-    for delta in (1e-9, 1e-8, 1e-7):
+    res = sim.transient(1e-6, x0={'C.v': 0.0})
+    for delta in (1e-9, 1e-8, 1e-7):                       # in the scales of that run
         z = np.concatenate([[0.7 - delta], sim.source_vector()])
-        internals.set_state_scales(sim, z)
-        k_on = (1,)
-        i_on = sim.configuration(k_on).Y[net.out_index['D.i']] @ z
-        viol_on = internals.violations(sim, k_on, z)
-        k, err = attempt(sim.consistent_key, z, (0,))
+        i_on = sim.configuration((1,)).Y[net.out_index['D.i']] @ z
+        found = [attempt(sim.consistent_key, z, start) for start in ((0,), (1,))]
         true('C2 v_C = vf - %.0e V: on state (i = %.2e A, di/dt > 0) consistent; resolve -> %s'
-             % (delta, i_on, k if err is None else err[:60]), len(viol_on) == 0 and k == (1,))
+             % (delta, i_on, [k if err is None else err[:60] for k, err in found]), [k for k, _ in found] == [(1,), (1,)])
     # full transient through the threshold: turn-on time vs the closed form
     # v(t) = I R (1 - exp(-t / RC)) = vf  ->  t_on = -RC ln(1 - vf / (I R))
-    res = sim.transient(1e-6, x0={'C.v': 0.0})
     ton = [e['t'] for e in res.events if any(c[0] == 'D' and c[2] == 1 for c in e['changes'])]
     t_ex = -1e3 * 1e-9 * math.log(1 - 0.7 / 1e3)
     true('C2 transient through the threshold: one turn-on', len(ton) == 1, '%s' % ton)

@@ -1,20 +1,20 @@
-"""The C++ core's linear-algebra and exponential kernels against pwlsim.kernels and SciPy.
+"""The core's linear-algebra and exponential kernels against closed forms, 60-digit references and SciPy.
 
     python -B -m tests.core.test_core_kernels"""
 from __future__ import annotations
 
 import ctypes
 import os
-import time
+from fractions import Fraction
 
 # strip MinGW from PATH before numpy and the core are loaded: the library has no MinGW runtime dependency
 os.environ["PATH"] = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if "mingw" not in p.lower())
 
+import mpmath as mp  # noqa: E402
 import numpy as np  # noqa: E402
 import scipy.linalg as la  # noqa: E402
 
 from pwlsim import _core  # noqa: E402
-from pwlsim import kernels as pk  # noqa: E402
 from tests.support import bars, core_kernels  # noqa: E402
 
 
@@ -36,7 +36,6 @@ def test_increment_integrals(lib):
     flow = np.zeros((n+2, n+2))
     flow[:n, :n] = -np.diag(rates)
     flow[:n, -2] = rates
-    mean, root = pk.increment_moments(flow, 1.)
 
     def decay(k):
         return -np.expm1(-k)/k
@@ -45,46 +44,54 @@ def test_increment_integrals(lib):
     products = np.outer(expected, expected)
     products[:n, :n] = (1 - decay(rates)[:, None] - decay(rates)[None, :]
                           + decay(rates[:, None] + rates[None, :]))
-    np.testing.assert_allclose(mean, expected, atol=2e-14, rtol=0.)
-    np.testing.assert_allclose(root @ root.T, products, atol=2e-14, rtol=0.)
-    mean_cpp, root_cpp = np.empty_like(mean), np.empty_like(root, order="C")
-    assert root.shape == (n+2, n+2)
+    mean_cpp, root_cpp = np.empty(n+2), np.empty((n+2, n+2))
     _assert_ok(lib, lib.pwl_test_increment_moments(_dptr(flow)[0], n+2, 1., 1,
                                                    _dptr(mean_cpp)[0], _dptr(root_cpp)[0]))
     np.testing.assert_allclose(mean_cpp, expected, atol=2e-14, rtol=0.)
     np.testing.assert_allclose(root_cpp @ root_cpp.T, products, atol=2e-14, rtol=0.)
     matrix = np.array([[-1., 2.**80], [2.**-80, -1.]])
-    with np.errstate(invalid='raise'):
-        _, scale, linear = pk.balanced_flow(matrix)
+    count, active, scale, linear = balanced(lib, matrix)
+    assert count == 2 and list(active) == [0, 1]
     np.testing.assert_array_equal(linear, matrix * scale / scale[:, None])
+    assert np.abs(linear).max() <= 4., linear
     print('[PASS] exponential moment matrix and binary balance factors')
 
 
-def test_joint_products():
-    """Two almost equal capacitor discharges measured differentially and against either voltage."""
-    from types import SimpleNamespace
-    from pwlsim.options import EXTRA_PROFILES
-    from pwlsim.record import OrdinaryPiece, PieceConfiguration
-    gap = 2.**-12
-    rates = np.array([1., 1.+gap])
-    rows, none = np.array([[1., -1.], [1., 0.], [0., 1.], [1., -1.]]), np.zeros((0, 2))
-    alg = SimpleNamespace(key=(), M=-np.diag(rates), Y=rows, Ydi=none, Ydv=none, cons_x=None)
-    layout = SimpleNamespace(switch_count=0, diode_count=0, state_elements=())
-    piece = OrdinaryPiece(PieceConfiguration(0, alg, layout), 0., 1., np.ones(2), np.exp(-rates), 1.)
-    a = np.array([0, 2, 0])
-    b = np.array([1, 3, 3])
-    squares, products = piece.products(a, b, EXTRA_PROFILES['full'])
-    nodes, weights = np.polynomial.legendre.leggauss(32)
-    t = .5*(nodes + 1)
-    dc = -np.exp(-t)*np.expm1(-gap*t)
-    traces = np.array([dc, np.exp(-t), np.exp(-(1+gap)*t), dc])
-    np.testing.assert_allclose(squares, traces**2 @ (.5*weights), rtol=1e-10, atol=0.)
-    np.testing.assert_allclose(products, (traces[a]*traces[b]) @ (.5*weights), rtol=1e-10, atol=0.)
-    print('[PASS] repeated differential readouts and cross products')
+def balanced(lib, matrix):
+    """(number of changing states, their indices, balance scales, balanced linear part)"""
+    n = len(matrix)
+    count, active = ctypes.c_int32(0), np.empty(n, dtype=np.int32)
+    scale, linear = np.empty(n), np.empty(n * n)
+    _assert_ok(lib, lib.pwl_test_balanced_flow(_dptr(matrix)[0], n, ctypes.byref(count),
+                                               active.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)), _dptr(scale)[0], _dptr(linear)[0]))
+    k = count.value
+    return k, active[:k], scale[:k], linear[:k * k].reshape(k, k)
+
+
+def exact_moments(flow, duration):
+    """(mean, second moment) over the duration of y' = flow y from [0; 1; 1], time-normalized, in 60 digits: with the linear part
+    A = V diag(l) V^-1 and c = -A^-1 F [1; 1] the state is c - V diag(e^(l t)) V^-1 c"""
+    n = len(flow) - 2
+    with mp.workdps(60):
+        A = mp.matrix(flow[:n, :n].tolist()) * mp.mpf(duration)
+        F = mp.matrix([mp.mpf(float(a)) + mp.mpf(float(b)) for a, b in flow[:n, n:]]) * mp.mpf(duration)
+        rates, V = mp.eig(A)
+        c = -mp.lu_solve(A, F)
+        g = mp.lu_solve(V, c)
+        phi = lambda x: mp.expm1(x) / x
+        m = [mp.fsum(V[i, k] * g[k] * phi(rates[k]) for k in range(n)) for i in range(n)]
+        mean = [c[i] - m[i] for i in range(n)]
+        second = [[c[i] * c[j] - c[i] * m[j] - m[i] * c[j]
+                   + mp.fsum(V[i, k] * V[j, l] * g[k] * g[l] * phi(rates[k] + rates[l]) for k in range(n) for l in range(n))
+                   for j in range(n)] for i in range(n)]
+        real = lambda x: float(mp.re(x))
+        W = np.ones((n + 2, n + 2))
+        W[:n, :n] = [[real(x) for x in row] for row in second]
+        W[:n, n:] = W[n:, :n].T[:] = np.array([[real(x)] * 2 for x in mean])
+        return np.array([real(x) for x in mean] + [1.0, 1.0]), W
 
 
 def main():
-    test_joint_products()
     lib = core_kernels.library()
     assert lib.pwl_abi_version() == _core._ABI
     print("Loaded the core" + (" without MinGW on PATH." if os.name == "nt" else "."))
@@ -156,34 +163,27 @@ def main():
     fac_cpp = np.empty((dim, dim), dtype=np.float64)
     _assert_ok(lib, lib.pwl_test_increment_moments(_dptr(flow_sub)[0], dim, dur, 1, _dptr(mean_cpp)[0], _dptr(fac_cpp)[0]))
 
-    # Compare against Python kernels
-    bf_py = pk.balanced_flow(M_stiff)
-    _act_py, _scl_py, flow_py = pk.increment_flow(M_stiff, init, bf_py)
-    mean_py, fac_py = pk.increment_moments(flow_py, dur, square_root=True)
-    # C++ vs Python kernels, two computations: bars.TOOL_RESOLUTION of the result's scale (tests/support/bars.py)
-    assert la.norm(mean_cpp - mean_py) / max(1.0, la.norm(mean_py)) < bars.TOOL_RESOLUTION
-    W_cpp = fac_cpp @ fac_cpp.T
-    W_py = fac_py @ fac_py.T
-    assert la.norm(W_cpp - W_py) / max(1e-30, la.norm(W_py)) < bars.TOOL_RESOLUTION
-    print("[PASS] balanced_flow + increment_flow + increment_moments")
+    # the flow: the balanced linear part, and the initial derivative as two words whose sum is exact beyond binary64
+    count, active, scale, linear = balanced(lib, M_stiff)
+    assert dim == count + 2 and list(active) == [0, 1, 2]
+    np.testing.assert_array_equal(linear, M_stiff[:3, :3] * scale / scale[:, None])
+    np.testing.assert_array_equal(flow_sub[:3, :3], linear)
+    for i in range(3):
+        exact = sum(Fraction(float(a)) * Fraction(float(b)) for a, b in zip(M_stiff[i], init))
+        got = (Fraction(float(flow_sub[i, 3])) + Fraction(float(flow_sub[i, 4]))) * Fraction(float(scale[i]))
+        size = sum(abs(Fraction(float(a)) * Fraction(float(b))) for a, b in zip(M_stiff[i], init))
+        assert abs(got - exact) <= size * Fraction(2) ** -100, (i, float(got - exact))
+    mean, second = exact_moments(flow_sub, dur)
+    assert la.norm(mean_cpp - mean) / max(1.0, la.norm(mean)) < bars.TOOL_RESOLUTION
+    assert la.norm(fac_cpp @ fac_cpp.T - second) / la.norm(second) < bars.TOOL_RESOLUTION
+    print("[PASS] balanced_flow + increment_flow + increment_moments against 60 digits")
 
-    # Quad-precision __float128 vs Python Decimal refined_increment_mean
-    # Compare across stiff multi-scale step where double precision cancels
-    from decimal import Decimal
+    # the mean in pair arithmetic, where the slow component is a difference of terms 1e10 larger
     qmean_cpp = np.empty(dim, dtype=np.float64)
-    t0 = time.perf_counter()
-    for _ in range(200):
-        _assert_ok(lib, lib.pwl_test_refined_increment_mean(_dptr(flow_sub)[0], dim, dur, _dptr(qmean_cpp)[0]))
-    t_cpp_200 = time.perf_counter() - t0
-
-    flow_dec = np.array([[Decimal.from_float(float(v)) for v in row] for row in flow_sub], dtype=object)
-    t0 = time.perf_counter()
-    for _ in range(20):
-        qmean_py = np.array([float(v) for v in pk.refined_increment_mean(flow_dec, dur)], dtype=np.float64)
-    t_py_200 = (time.perf_counter() - t0) * 10.0
-    rel_q = la.norm(qmean_cpp - qmean_py) / max(1e-30, la.norm(qmean_py))
+    _assert_ok(lib, lib.pwl_test_refined_increment_mean(_dptr(flow_sub)[0], dim, dur, _dptr(qmean_cpp)[0]))
+    rel_q = float(np.max(np.abs(qmean_cpp / mean - 1.0)))
     assert rel_q < 1e-14, f"refined_increment_mean rel={rel_q}"
-    print(f"[PASS] refined_increment_mean (__float128 vs Decimal rel={rel_q:.2e}, ~{t_py_200/t_cpp_200:.0f}x faster)")
+    print(f"[PASS] refined_increment_mean, every component within {rel_q:.1e} of 60 digits")
 
     # 4. Linear algebra wrappers: LU, pivots_tiesafe, qr_pivoted, eigvals, sym_eigh, balance, lstsq, zlu
     G = rng.standard_normal((12, 12)) + 5.0 * np.diag(np.geomspace(1e-5, 1e5, 12))
@@ -205,7 +205,8 @@ def main():
     rk = ctypes.c_int32(0)
     _assert_ok(lib, lib.pwl_test_pivots_tiesafe(_dptr(B_tie)[0], 2, 4, 1e-9, pivs.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)), ctypes.byref(rk)))
     assert rk.value == 4 and np.linalg.matrix_rank(B_tie[:, pivs[:2]]) == 2
-    assert list(pivs) == list(pk.tied_pivots(B_tie))
+    # squared norms 1, 1, 1, 5: column 3; behind it 1/5, 1/5, 4/5: column 2; the tie of 0 and 1 to the first
+    assert list(pivs) == [3, 2, 0, 1], list(pivs)
 
     # qr_pivoted
     Q = np.empty((6, 6), dtype=np.float64)

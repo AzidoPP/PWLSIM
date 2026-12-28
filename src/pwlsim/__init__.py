@@ -39,7 +39,7 @@ Method:
     h 2^-L; a dyadic scan of the first step catches crossings inside stiff transients, and
     maxima of event functions between grid points are located on the exact derivative
     (excursions shorter than one step);
-  * the configuration at an instant from one complementarity solver (lcp.py): every diode is a
+  * the configuration at an instant from one complementarity solver (cpp/src/lcp.cpp): every diode is a
     complementarity pair judged lexicographically along the trajectory of the candidate configuration
     (value, then derivatives up to the state dimension, zero bands of the instant), jumps at a run
     start / source step only with impulses in the conducting direction, a least-index criss-cross in
@@ -58,123 +58,54 @@ Method:
     autonomous orbits on a Poincare section.
 """
 
-from .instrument import (
-    BLAS_INFO, _NUMPY_PRELOADED, __all__, _k, _lapack, blas_check, collections, functools, itertools, math, np, os,
-    sys, time, warnings,
-)
+import sys
+
+from .instrument import BLAS_INFO, blas_check, set_phase_hook       # first: it sets the BLAS thread variables before numpy loads
+from . import constants
 from .constants import (
-    EV_DON, EV_QOFF, EV_DOFF, EV_IRR, EV_CQUP, EV_CQDN, EV_TRIG, EV_HOLD, EV_RELEASE, EV_SLEW, EV_TRACK, _EV_NAMES,
-    INF, PACKAGE_VERSION, PWLSIM_VERSION, TOL_EVENT_ABS, TOL_EVENT_REL, _EPS, _FLOOR, _FOURIER_RTOL, _KTRIG,
-    _SHOOT_FLOOR,
-    _NI_KG, _NI_THG, _PIV_TIE, _RTOL_G, _RTOL_R, _STIFF_WARN, _THETA,
+    EV_CQDN, EV_CQUP, EV_DOFF, EV_DON, EV_HOLD, EV_IRR, EV_QOFF, EV_RELEASE, EV_SLEW, EV_TRACK, EV_TRIG, INF,
+    PACKAGE_VERSION, PWLSIM_VERSION, TOL_EVENT_ABS, TOL_EVENT_REL, _FLOOR, _FOURIER_RTOL, _KTRIG, _NI_KG, _NI_THG, _RTOL_G,
+    _RTOL_R, _SHOOT_FLOOR, _STIFF_WARN,
 )
-__version__ = PACKAGE_VERSION
-from .errors import (  # noqa: E402
-    ChatteringError, ConsistencyError, ConvergenceError, EventDensityError, InputError,
-    PWLError, SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
-)
-from .kernels import (
-    _bits, _equilibrate, _equilibrate_safe, _lu_cached, _lu_solve,
-    _pivots_tiesafe, _taylor_E, _try_solve, expm_e,
-)
-from .netlist import (
-    Circuit, _El, _Trigger, _compile_gates, _isnum, _parse_linear, _split_mul, fullbridge,
-    halfbridge, pushpull, pwm, qv_from_cv,
-)
-from .instrument import guarded as _cache_guard, set_phase_hook
-from .provenance import register_stamp_switch
-from .mna import _reduce_struct, _reduce, _cons_normalize, _diagnose, _branch_open
-from .mna import reduction_blocks
-from .netlist import gate_snapshot as _gate_snapshot
-from .mna import _Net, output_coefficients as _output_coefficients
-from .config import ConfigurationCache as _ConfigurationCache
-from .config import (
-    _Alg, _DYN_ARRAYS, _Dyn, _build_alg,
-    _nbytes_slots,
-)
-from .events import _Event, _first_cross, _tolg
-from .kernels import _ni_knee
-from .result import Result
-from .run_state import RunState
-from .periodic import _cycle_period
-from .homotopy import _continuation_core, _param_access
-from ._cpp_backend import cpp_available, get_backend, set_backend
-from .simulator import Simulator, continuation, fha_initial_state, _fha_states
-from .errors import QuasiPeriodicError
-from .errors import NonUniqueConfigError    # the configuration at an instant is not decided: reported
+from ._core import cpp_available
 from .discrete import (   # clocks, sampled blocks, logic network (Circuit methods); z-domain helpers
     LogicLoopError, differentiator_tf, integrator_tf, zinv_to_z, ztf_realisation,
 )
+from .errors import (
+    ChatteringError, ConsistencyError, ConvergenceError, EventDensityError, InputError, NonUniqueConfigError, PWLError,
+    QuasiPeriodicError, SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
+)
+from .netlist import Circuit, fullbridge, halfbridge, pushpull, pwm, qv_from_cv
+from .provenance import register_stamp_switch
+from .result import Result
+from .run_state import RunState
+from .simulator import Simulator, continuation, fha_initial_state
 from .waveforms import (   # time-varying source laws
     AM, DC, Cosine, Exp, ExpPoly, FM, Generator, PiecewisePoly, Pulse, PWL, Sawtooth, Sine, Square, Steps, Table,
     Tabulated, Triangle, Waveform,
 )
-
-
-_SWEEP_W = {}           # state of a sweep worker process (context, functions, warm start)
-
 from ._compat import install as _install
-from . import constants as _constants_module
 
-sys.modules[__package__ + '.homotopy'].continuation = continuation
-
-
-def _load_ac():
-    from .ac import ACResult
-    return sys.modules[ACResult.__module__]
-
-
-def _load_sweep():
-    from .sweep import SweepPool
-    return sys.modules[SweepPool.__module__]
+__version__ = PACKAGE_VERSION
+__all__ = ['Circuit', 'Simulator', 'Result', 'RunState', 'PWLError', 'SingularConfigError', 'ChatteringError',
+           'EventDensityError', 'ConvergenceError', 'StructureError', 'SymmetryError', 'ConsistencyError', 'InputError',
+           'fullbridge', 'halfbridge', 'pushpull', 'pwm', 'qv_from_cv', 'TOL_EVENT_ABS', 'TOL_EVENT_REL', 'INF',
+           'ac_analysis', 'ACResult', 'cq_capacitance', 'continuation', 'fha_initial_state', 'SweepPool', 'sweep',
+           'SweepFailure', 'blas_check', 'BLAS_INFO', 'set_phase_hook', 'register_stamp_switch', 'cpp_available']
 
 
-def _configure_ac(layer):
-    layer.fha_initial_state = fha_initial_state
-    layer._fha_states = _fha_states
+def _ac():
+    from .ac import ACResult, ac_analysis, cq_capacitance
+    return locals()
 
 
-def _configure_sweep(layer):
-    layer.Simulator = Simulator
-    layer._SWEEP_W = _SWEEP_W
+def _sweep():
+    from .sweep import SweepFailure, SweepPool, sweep
+    return locals()
 
 
-_install(sys.modules[__package__], {
-    'ac': (
-        'ACResult', 'ac_analysis', 'cq_capacitance',
-    ),
-    'sweep': (
-        'SweepFailure', 'SweepPool', '_sweep_apply', '_sweep_chain', '_sweep_copy',
-        '_sweep_default_solve', '_sweep_init', '_sweep_resolve', '_sweep_same', '_sweep_setup',
-        '_sweep_sim', '_sweep_task', 'sweep',
-    ),
-}, {'ac': _load_ac, 'sweep': _load_sweep}, {'ac': _configure_ac, 'sweep': _configure_sweep}, {
-    '_EPS': 'MACHINE_EPSILON',
-    '_EV_NAMES': 'EVENT_NAMES',
-    '_FLOOR': 'CIRCUIT_SCALE_FLOOR',
-    '_FOURIER_RTOL': 'FOURIER_RELATIVE_TOLERANCE',
-    '_SHOOT_FLOOR': 'SHOOTING_SCALE_FLOOR',
-    '_KTRIG': 'UNARMED_THRESHOLD_FACTOR',
-    '_NI_KG': 'NEAR_IDEAL_NOISE_FACTOR',
-    '_NI_THG': 'NEAR_IDEAL_CURRENT_FRACTION',
-    '_Net': 'CompiledNetwork',
-    '_PIV_TIE': 'PIVOT_TIE_TOLERANCE',
-    '_RTOL_G': 'EVENT_RELATIVE_TOLERANCE',
-    '_RTOL_R': 'RESOLUTION_RELATIVE_TOLERANCE',
-    '_Rec': 'Recorder',
-    '_STIFF_WARN': 'STIFFNESS_WARNING_THRESHOLD',
-    '_THETA': 'TAYLOR_NORM_LIMIT',
-    '_bits': 'dyadic_bits',
-    '_equilibrate': 'equilibrate',
-    '_equilibrate_safe': 'equilibrate_safe',
-    '_first_cross': 'first_crossing',
-    '_gate_snapshot': 'gate_snapshot',
-    '_lu_cached': 'factorize_cached',
-    '_lu_solve': 'solve_factored',
-    '_ni_knee': 'near_ideal_knee',
-    '_parse_linear': 'parse_linear_terms',
-    '_pivots_tiesafe': 'tied_pivots',
-    '_reduce_struct': 'reduction_structure',
-    '_tolg': 'event_tolerance',
-    '_try_solve': 'try_solve',
-}, fixed=_constants_module.FIXED, tunables=_constants_module.TUNABLES)
+# ac (scipy.sparse) and sweep are loaded at the first use of one of their names
+_install(sys.modules[__name__], {
+    ('ACResult', 'ac_analysis', 'cq_capacitance'): _ac,
+    ('SweepFailure', 'SweepPool', 'sweep'): _sweep,
+}, fixed=constants.FIXED, tunables=constants.TUNABLES)
