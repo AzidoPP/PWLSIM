@@ -190,5 +190,43 @@ def settings(owner, **given):
 
 
 def in_force(source, scope):
-    """{name: value} of the settings of a scope that the simulator source has, as the core takes them"""
+    """{name: value} of the settings of a scope that the simulator `source` has, as the core takes them"""
     return {option.name: option.number(source) for option in OPTIONS if option.scope == scope}
+
+
+@dataclass(frozen=True)
+class PeriodicOptions:
+    """What one periodic solve is asked for, checked and built once by the public method; a retry, a step of a continuation
+    and an orbit of more periods are the same options with other values (dataclasses.replace).
+
+    start  the arguments of Engine._pack_start: x0 (a state vector, a dict or None), key0, gv0, pending0, suppress0, left
+    From tol to route_evolve the fields of PwlPeriodicOptions (cpp/include/pwlsim/c_api.h); nper None: the common period of the
+    schedule, the sources and the clocks.  The others are used in Python:
+    section          the trigger of an autonomous orbit, None: a driven one
+    symmetry         as steady_state takes it
+    aperiodic, snap  what waveforms.orbit_plan does with sources that have no common period with the schedule
+    hold             {generator: time}: the sources held for the solve, as it planned them"""
+    start: dict
+    tol: float
+    max_iter: int
+    n_init: int
+    nsamp: int
+    record: bool
+    max_transient: int
+    nper: int
+    orbit_any: bool
+    steady_start: int
+    n_settle: int
+    jacobian_exact: bool = True
+    symmetry_mode: int = 0
+    origin_mode: int = 1
+    origin_s: float = 0.0
+    diagnose_subharmonics: bool = True
+    t_max: float = 0.0
+    route_evolve: bool = False
+    section: str = None
+    symmetry: object = False
+    aperiodic: str = 'refuse'
+    snap: object = None
+    hold: dict = None
+    verbose: bool = False

@@ -490,7 +490,7 @@ def hardening_multiplier():
 def coexisting_orbits():
     """the hardening tank (_hardening_tank) has two stable orbits (v(b) amplitude 0.0724 V and 3.2687 V, |mu|
     0.953) and an unstable one between them (3.1306 V, multipliers 1.3168 and 0.6895).  What steady_state returns
-    (Simulator._steady_state_core):
+    (Simulator.steady_state):
     - orbit='any' from a state next to the unstable orbit: the unstable orbit (Newton's own result, no warning);
     - route='newton' never returns it: from starts on either side of it along its unstable eigenvector (+-1e-2,
       +-3e-2) Newton reaches it, the solve leaves it on the side of the start (info['orbit_search'] side) and returns

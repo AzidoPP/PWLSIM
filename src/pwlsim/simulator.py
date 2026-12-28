@@ -1,21 +1,21 @@
-import contextlib
 import copy
 import inspect
 import math
+from dataclasses import replace
 
 import numpy as np
 
 from . import validate as _V
-from .constants import EV_CQDN, EV_CQUP, EV_TRIG, EVENT_NAMES, MACHINE_EPSILON, current_tunables
+from .constants import EV_CQDN, EV_CQUP, EV_TRIG, EVENT_NAMES, current_tunables
 from .engine import Engine
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError, UnstableOrbitError
-from .homotopy import _continuation_core, _param_access
+from .homotopy import _param_access, march, orbit_info
 from .instrument import Instrumentation, guarded
 from .mna import CompiledCircuit, CompiledNetwork
 from .netlist import (
     Circuit, GateTiming, TriggerRegistry, edges_at, gate_snapshot, gate_vector, gates_at, interior_edges, pending_gates,
 )
-from .options import EXTRA_PROFILES, EXTRA_SWITCHES, OPTIONS, in_force, settings
+from .options import EXTRA_PROFILES, EXTRA_SWITCHES, OPTIONS, PeriodicOptions, in_force, settings
 from .result import ObservationLayout
 from .run_state import RunState
 from .segments import MODE_EVENTS
@@ -177,13 +177,12 @@ class Simulator:
         """{switch: bool} of the optional output extras in force."""
         return {name: bool(getattr(self, name)) for name in EXTRA_SWITCHES}
 
-    def _synced_engine(self):
-        """the engine of the core, up to date with the circuit and the settings"""
-        if self._engine is None:
-            self._engine = Engine(self)
-        else:
-            self._engine.sync(self)
-        return self._engine
+    def _synced_engine(self, hold=None, symmetry=None):
+        """the engine of the core, up to date with the circuit and the settings; hold, symmetry: those of a periodic solve"""
+        engine = self._engine or Engine()
+        engine.sync(self, hold, symmetry)
+        self._engine = engine
+        return engine
 
     def __reduce_ex__(self, protocol):
         return _unpickled, (type(self), PICKLE_LAYOUT), self.__getstate__()
@@ -241,15 +240,14 @@ class Simulator:
             self.set_timing(self.T, self.gates)
         elif self.track_gate_edits and self.timing.compiled_inputs != gate_snapshot(self.gates, self.net.gate_names):
             self.set_timing(self.T, self.gates)
-        self.timing.sources = self._source_group()
 
-    def _source_group(self):
-        """runtime of the generators (closed-form anchors, merged event stream) for the live source laws, the
-        held generators of a steady-state solve excluded; None without time-varying sources"""
+    def _source_group(self, hold=None):
+        """runtime of the generators (closed-form anchors, merged event stream) for the live source laws, those of hold
+        ({generator: time}, of a periodic solve) excluded; None without time-varying sources"""
         net = self.net
         if not net.gen_list:
             return None
-        hold = self._source_hold or {}
+        hold = hold or {}
         sig = (net.version, self.ckt.src_version, tuple(sorted(hold.items())))
         grp = self._src_group
         if grp is None or grp[0] != sig:
@@ -259,8 +257,6 @@ class Simulator:
             self._src_group = grp
         return grp[1]
 
-    _ss_subharmonic = True  # a failed steady_state checks the transient for a period-k pattern
-    _source_hold = None    # {generator: hold time} during a steady-state solve that holds sources
     _src_group = None      # (signature, SourceGroup) of the live source laws
     _tunables_used = None  # module settings in force at the last public call
 
@@ -280,15 +276,13 @@ class Simulator:
             raise InputError('trigger %r: bit %r is written by the discrete layer of the circuit' % (name, gate))
         return self.trigger_registry.add(self._parse, self.net.gate_names, name, expr, gate, value, direction, delay, const)
 
-    def _u(self):
+    def _u(self, hold=None):
         u = self.net.source_vector(self.ckt)
-        hold = self._source_hold
-        if hold:
-            # a held generator (aperiodic='hold' / idle_in_steady_state): its value at the hold time joins the
-            # source's offset column for the solve; the generator itself is zero and has no events
-            for k, th in hold.items():
-                e, gi, off, g = self.net.gen_list[k]
-                u[self.net.ui[e.name]] += e.p['law'].gens[gi].value(th, self.timing.tolerance)
+        # a held generator (aperiodic='hold' / idle_in_steady_state): its value at the hold time joins the
+        # source's offset column for the solve; the generator itself is zero and has no events
+        for k, th in (hold or {}).items():
+            e, gi, off, g = self.net.gen_list[k]
+            u[self.net.ui[e.name]] += e.p['law'].gens[gi].value(th, self.timing.tolerance)
         return u
 
     def _parse(self, expr):
@@ -455,15 +449,18 @@ class Simulator:
                    else self.net.seg if kind in MODE_EVENTS else self.net.d_el)
         return EVENT_NAMES[kind], members[element].name
 
-    def _start_gates(self, x0, gv0, t0):
-        """the gv0 of a periodic solve at t0 from x0 for a network with a discrete layer (pwl_engine_start_gates):
-        gv0 None, the bits of a fresh start; given (the bits of an earlier orbit, a continuation step whose
-        parameter changed), those bits with the comparator levels and combinational outputs of the left limit at
-        x0.  Without a discrete layer gv0 is returned as it is (None: the schedule at t0+)"""
+    def _start_gates(self, options):
+        """the gates a periodic solve starts from (pwl_engine_start_gates).  Of a network with a discrete layer the given ones
+        (the bits of an earlier orbit, a continuation step whose parameter changed) with the comparator levels and
+        combinational outputs of the left limit at the start state, without given ones the bits of a fresh start; without a
+        discrete layer as given (None: the schedule)"""
+        self._check()
+        gv0 = options.start['gv0']
         if self.timing.discrete is None:
             return gv0
-        return self._synced_engine().start_gates(self._x_from(x0), float(t0), None if gv0 is None else self._gv_vec(gv0),
-                                                 len(self.net.gate_names))
+        return self._synced_engine(options.hold).start_gates(
+            self._x_from(options.start['x0']), options.origin_s, None if gv0 is None else self._gv_vec(gv0),
+            len(self.net.gate_names))
 
     @property
     def state_names(self):
@@ -543,7 +540,7 @@ class Simulator:
         clear_permutation(self.symmetry_state)
 
     def _sym_check_traj(self, sym):
-        error, sym['check_worst'] = self._synced_engine().check_symmetry_trajectory(self, sym)
+        error, sym['check_worst'] = self._synced_engine(symmetry=sym).check_symmetry_trajectory(self)
         return error
 
     def _sym_check_schedule(self, sym):
@@ -569,49 +566,13 @@ class Simulator:
         run = self._run(x0, t0, t0 + self.timing.period, jac=jac, **given)
         return run['x'], run['Jz'][:self.net.n] if jac else None, run
 
-    def steady_state_autonomous(self, section, x0=None, gv0=None, t_max=None, tol=1e-9,
-                                max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False,
-                                pending0=None, key0=None, suppress0=None, max_transient=3000,
-                                nper=1, start=None, **kw):
-        """autonomous periodic orbit (see _steady_state_autonomous_core for the method).  When a
-        start state x0 is given and the solve with n_init > 0 initial section-to-section periods
-        fails (e.g. after a parameter step of an unregulated self-oscillating converter the physical
-        transient collapses the oscillation: 'section trigger did not fire'), the solve is
-        repeated once from x0 without initial periods (Newton from the given state);
-        info['n_init_retry'] then holds the first error (if the retry fails too, the first error is
-        raised, with the retry's error as attribute n_init_retry_error).  For larger steps use
-        continuation(sim, param, target, start=..., x0=..., section=section, gv0=..., pending0=...).
-        time-varying sources: a periodic one is refused (it fixes the time base: use steady_state); aperiodic
-        ones are refused unless aperiodic='hold' (held at t = 0); idle_in_steady_state laws are held at t = 0.
-        start: a RunState (the start_state of a neighbouring orbit) in place of x0, key0, gv0, pending0 and suppress0."""
-        if start is not None:
-            start, x0 = self._stated('steady_state_autonomous', start, x0=x0, key0=key0, gv0=gv0, pending0=pending0,
-                                     suppress0=suppress0)
-            key0, gv0, pending0, suppress0 = start.key, start.gates, start.pending, start.fired
-        aperiodic = kw.pop('aperiodic', 'refuse')
-        orbit = kw.pop('orbit', 'stable')
-        if kw:
-            raise TypeError('steady_state_autonomous() got unexpected keyword arguments %s' % sorted(kw))
-        self._check()
-        if self.timing.clocks:
-            raise InputError('steady_state_autonomous: the circuit has clocks (%s), which fix the time base: use '
-                             'steady_state' % ', '.join(self.net.gate_names[c[0]] for c in self.timing.clocks))
-        given = dict(x0=x0, gv0=gv0, t_max=t_max, tol=tol, max_iter=max_iter, nsamp=nsamp, record=record, verbose=verbose,
-                     pending0=pending0, key0=key0, suppress0=suppress0, max_transient=max_transient, nper=nper, orbit=orbit)
-        previous = self._source_hold
-        if self.net.gen_list:
-            from .waveforms import orbit_plan
-            self._source_hold = orbit_plan(self.net.gen_list, self.timing.period, None, aperiodic, None, 0.0,
-                                           autonomous=True)[1]
-        try:
-            return self._steady_state_autonomous_core(section, n_init=n_init, **given)
-        finally:
-            self._source_hold = previous
+    def steady_state(self, *args, homotopy=None, attractor=True, **kw):
+        """periodic steady state x(T) = x(0) by shooting.  Arguments, in this order: x0=None, key0=None, tol=1e-9,
+        max_iter=300, n_init=3, nsamp=1000, record=True, verbose=False, jacobian='exact', max_transient=3000, gv0=None,
+        pending0=None, symmetry=False, origin='auto', suppress0=None, nper=None, orbit='stable', route=None; by name start=None,
+        aperiodic='refuse', snap=None.
 
-    def steady_state(self, *args, homotopy=None, **kw):
-        """periodic steady state (arguments of _steady_state_core: x0, key0, tol, max_iter,
-        n_init, nsamp, record, verbose, jacobian, max_transient, gv0, pending0, symmetry, origin,
-        suppress0, nper), or start: a RunState in place of x0, key0, gv0, pending0 and suppress0 (the
+        start: a RunState in place of x0, key0, gv0, pending0 and suppress0 (the
         start_state of a neighbouring orbit, the end_state of a run); its phase in the period is where the shooting
         interval begins (origin).  homotopy: element name, or dict(param=..., start=..., steps=...,
         target=...), for an automatic continuation in that parameter when the direct solve fails
@@ -624,156 +585,15 @@ class Simulator:
         both attempts (subharmonic: the direct solve's diagnosis) and is chained to the
         continuation's error.  The outermost call reports the phase 'warm' (x0 given) or
         'cold' to the registered phase hook (set_phase_hook; no effect on the solve).
-        Periodic attractor (no nper given, attractor=True, the default): when the time evolution leaves the unstable orbits of the base period and
+        nper: periods T that the orbit spans; None: the common period of the schedule, the sources and the clocks.
+        aperiodic, snap: sources without a common period with the schedule (waveforms.orbit_plan).
+        Periodic attractor (nper None, attractor=True, the default): when the time evolution leaves the unstable orbits of the base period and
         settles on a period-k pattern, the result is that period-k orbit, info['attractor'] names it
-        (_steady_state_attractor); with nper given, the orbit of that period or UnstableOrbitError naming the pattern;
+        (dict(kind='period-k' (k in periods T), periods=k, base_nper, left: the largest multipliers of the orbits of the
+        base period left on the way)); with nper given, the orbit of that period or UnstableOrbitError naming the pattern;
         an evolution that settles on no periodic pattern within max_transient periods raises UnstableOrbitError
         (aperiodic=True when no period-k pattern up to the pattern search's limit was found: the transient is the
-        analysis of such an attractor)."""
-        start = kw.pop('start', None)
-        if start is not None:
-            given = {name: kw.get(name) for name in ('x0', 'key0', 'gv0', 'pending0', 'suppress0', 'origin')}
-            start, x0 = self._stated('steady_state', start, **(dict(given, x0=args[0]) if args else given))
-            kw.update(x0=x0, **self._orbit_seed(start))
-        x0_ = kw['x0'] if 'x0' in kw else (args[0] if args else None)
-        # no period requested: the attractor's is taken (attractor=False: the base period only, e.g. on a
-        # continuation path, which follows one branch)
-        follow = kw.pop('attractor', True) and kw.get('nper') is None and len(args) <= 15
-        aperiodic = kw.pop('aperiodic', 'refuse')
-        snap = kw.pop('snap', None)
-        self._check()
-        src_info = None
-        restore = []
-        prev_hold = self._source_hold
-        clocks = [(self.net.gate_names[c[0]], c[1]) for c in self.timing.clocks]
-        if self.net.gen_list or clocks:
-            # the orbit spans the common period of the schedule, the sources and the clocks: nper=None (the
-            # default here) = the auto value; aperiodic sources refused or held; incommensurate refused or snapped
-            from .waveforms import orbit_plan
-            org = kw.get('origin', 'auto')
-            t_hold = float(org) if isinstance(org, (int, float)) else (
-                float(org[1]) if isinstance(org, tuple) and len(org) > 1 else 0.0)
-            nper_eff, hold, snaps, src_info = orbit_plan(self.net.gen_list, self.timing.period, kw.get('nper'),
-                                                         aperiodic, snap, t_hold, clocks=clocks)
-            kw['nper'] = nper_eff
-            for e, law in snaps:
-                restore.append((e, e.p['law']))
-                self.ckt._set_law(e, law)
-            if snaps:
-                self._check()
-                hold = orbit_plan(self.net.gen_list, self.timing.period, nper_eff, aperiodic, None, t_hold,
-                                  clocks=clocks)[1]
-            self._source_hold = hold
-        elif kw.get('nper') is None:
-            kw.pop('nper', None)
-        clock = self.instrument.clock
-        tok = clock.enter('cold' if x0_ is None else 'warm')
-        try:
-            out = self._steady_state_attractor(args, homotopy, kw) if follow else \
-                self._steady_state_entry(*args, homotopy=homotopy, **kw)
-        finally:
-            clock.leave(tok)
-            if src_info is not None:
-                self._source_hold = prev_hold
-                for e, law in restore:
-                    self.ckt._set_law(e, law)
-                if restore:
-                    self._check()
-        if src_info is not None:
-            info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
-            if isinstance(info, dict):
-                info.update(src_info)
-        # (compatibility) the event tolerance and the module settings this solve used
-        info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
-        if isinstance(info, dict):
-            info['tol_event'] = float(self.timing.tolerance)
-            info['settings'] = dict(self._tunables_used)
-        return out
-
-    def _orbit_seed(self, state):
-        """the arguments of _steady_state_core beside x0 for a solve that starts at a RunState"""
-        phase, period = state.t, self.timing.period
-        if abs(phase - period * round(phase / period)) <= 1e-12 * max(period, abs(phase)):
-            phase = period * round(phase / period)
-        return dict(key0=state.key, gv0=state.gates, left=True, pending0=state.pending, suppress0=state.fired,
-                    origin=('auto', phase))
-
-    def _steady_state_attractor(self, args, homotopy, kw):
-        """The orbit the plain call returns is the circuit's periodic attractor: when the time evolution from the
-        start leaves the unstable period-nper orbits and settles on a period-k pattern (k a multiple of nper,
-        UnstableOrbitError.subharmonic), the result is the period-k orbit, solved from the same start as an orbit of
-        k periods; info['attractor'] = dict(kind='period-k' (k in periods T), periods=k, base_nper, left (largest
-        multipliers of the period-nper orbits left on the way)).  Only when no nper was given (steady_state); with
-        orbit='any' and symmetry=True the orbit of the base period is solved."""
-        try:
-            return self._steady_state_entry(*args, homotopy=homotopy, **kw)
-        except UnstableOrbitError as err:
-            base = kw.get('nper') or 1
-            k = getattr(err, 'subharmonic', None)
-            if kw.get('orbit', 'stable') == 'any' or kw.get('symmetry') or not k or k <= base or k % base:
-                raise
-            left = [float(o_['mu_max']) for o_ in (getattr(err, 'unstable', None) or [])
-                    if isinstance(o_, dict) and 'mu_max' in o_]
-            try:
-                out = self._steady_state_entry(*args, homotopy=homotopy, **dict(kw, nper=int(k)))
-            except PWLError as err2:
-                raise err2 from err
-        info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
-        if isinstance(info, dict):
-            info['attractor'] = dict(kind='period-%d' % int(k), periods=int(k), base_nper=int(base), left=left)
-        return out
-
-    def _steady_state_entry(self, *args, homotopy=None, **kw):
-        """Try a direct solve, then an explicitly requested continuation."""
-        if homotopy is None:
-            return self._steady_state_core(*args, **kw)
-        import inspect
-        ba = inspect.signature(self._steady_state_core).bind(*args, **kw)
-        ka = dict(ba.arguments)
-        try:
-            return self._steady_state_core(*args, **kw)
-        except (SymmetryError, InputError, EventDensityError):
-            raise
-        except (PWLError, np.linalg.LinAlgError) as err:
-            # every failure class of the direct solve starts the homotopy (ConvergenceError,
-            # StructureError, ChatteringError, SingularConfigError, ConsistencyError, numpy
-            # LinAlgError)
-            spec = dict(homotopy) if isinstance(homotopy, dict) else dict(param=homotopy)
-            param = spec.pop('param')
-            get, set_ = _param_access(self, param)
-            target = spec.pop('target', get())
-            if target is None:
-                raise InputError('homotopy with a setter needs dict(param=setter, target=..., start=...)')
-            for k_ in ('gv0', 'left', 'pending0', 'suppress0'):
-                ka.pop(k_, None)
-            x0_ = ka.pop('x0', None)
-            key0_ = ka.pop('key0', None)
-            spec.setdefault('start', 'auto')
-            try:
-                return continuation(self, param, target, x0=x0_, key0=key0_, **spec, **ka)
-            except ConvergenceError as err2:
-                e3 = ConvergenceError('%s: %s -- homotopy in %s failed too: %s'
-                                      % (type(err).__name__, err, param, err2))
-                direct = isinstance(err, ConvergenceError)
-                e3.engine_errors = (getattr(err, 'engine_errors', 0) if direct else 1) + \
-                    getattr(err2, 'engine_errors', 0)
-                e3.last_engine_error = getattr(err2, 'last_engine_error', None) or (
-                    getattr(err, 'last_engine_error', None) if direct else
-                    '%s: %s' % (type(err).__name__, str(err)[:240]))
-                e3.subharmonic = getattr(err, 'subharmonic', None) or getattr(err2, 'subharmonic', None)
-                raise e3 from err2
-
-    def steady_state_continuation(self, param, target, **kw):
-        """steady state at param = target by continuation (see the module function
-        continuation(sim, param, target, ...))"""
-        return continuation(self, param, target, **kw)
-
-    @guarded
-    def _steady_state_core(self, x0=None, key0=None, tol=1e-9, max_iter=300, n_init=3, nsamp=1000,
-                           record=True, verbose=False, jacobian='exact', max_transient=3000,
-                           gv0=None, pending0=None, symmetry=False, origin='auto',
-                           suppress0=None, nper=1, orbit='stable', route=None, left=False):
-        """periodic steady state x(T) = x(0) by shooting.
+        analysis of such an attractor).
 
         What is returned.  A circuit can have several periodic orbits (a hardening resonance at one drive frequency,
         a converter on two branches of its load curve), stable ones and unstable ones between them.  From a start
@@ -865,65 +685,19 @@ class Simulator:
         info['origin_state'] = dict(x0, key0, gv0, pending0, suppress0) at t = s, the warm start
         of a nearby solve with origin=('auto', s), as continuation() does).
         Returns a Result (record=True) or (x0, key, info)."""
-        tol = _V.real('steady_state', 'tol', tol, lo=0.0, lo_open=True)
-        max_iter = _V.integer('steady_state', 'max_iter', max_iter, lo=1)
-        n_init = _V.integer('steady_state', 'n_init', n_init, lo=0)
-        nsamp = _V.sample_count('steady_state', 'nsamp', nsamp, self.net.n + 1)
-        max_transient = _V.integer('steady_state', 'max_transient', max_transient, lo=0)
-        nper = _V.integer('steady_state', 'nper', nper, lo=1)
-        if orbit not in ('stable', 'any'):
-            raise InputError("steady_state: orbit must be 'stable' or 'any'")
-        if route is None:
-            route = 'newton' if orbit == 'any' else 'evolve'
-        if route not in ('newton', 'evolve'):
-            raise InputError("steady_state: route must be 'newton' or 'evolve'")
-        self._check()
-        self._check_gates()
-        t_org = float(origin) if isinstance(origin, (int, float)) else (
-            float(origin[1]) if isinstance(origin, tuple) else 0.0)
-        if gv0 is None:
-            gv0 = self._start_gates(x0, None, t_org)
-        rho = self._steady_event_rtol(tol)
-        with self._event_rtol(rho):
-            out = self._synced_engine().steady_state(
-                self, dict(x0=None if x0 is None else self._x_from(x0), key0=key0, gv0=gv0, pending0=pending0,
-                           suppress0=suppress0, left=left),
-                record, verbose, symmetry, origin, tol, max_iter, n_init, nsamp, jacobian, max_transient, nper, orbit, route)
-        info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
-        if isinstance(info, dict):
-            info['bisect_rtol'] = rho
-        return out
-
-    def _steady_event_rtol(self, tol):
-        """the event-location tolerance of a steady-state solve at tol: bisect_rtol, at most tol, at least the
-        rounding unit eps.  Every located event leaves the period map with an error of up to bisect_rtol of the
-        scale of each state it moves (the event state is refined until no state changes by more across the bisection
-        bracket), and the residual of the map F = x(T) - x(0), judged in the same state scales, cannot be reduced
-        below that noise: a solve whose tol is below bisect_rtol stagnates at the event noise.  A relative state change
-        below eps is not representable, so the refinement stops there; a tol below what the map then resolves is
-        not refused but reported by the convergence test (ConvergenceError when r or e stays above tol)."""
-        return max(MACHINE_EPSILON, min(in_force(self, 'run')['bisect_rtol'], float(tol)))
-
-    @contextlib.contextmanager
-    def _event_rtol(self, rho):
-        """bisect_rtol = rho for the duration of a solve (the engine reads it at the solve's synchronisation)"""
-        own = vars(self)
-        had = 'bisect_rtol' in own
-        prev = own.get('bisect_rtol')
-        self.bisect_rtol = rho
+        options = self._driven_options(*args, **kw)
+        clock = self.instrument.clock
+        token = clock.enter('cold' if options.start['x0'] is None else 'warm')
         try:
-            yield
+            if homotopy is None:
+                return self._driven_orbit(options, attractor)
+            # the route of its steps is Newton unless the caller stated one
+            homotopy = dict(homotopy) if isinstance(homotopy, dict) else dict(param=homotopy)
+            return self._driven_orbit(options, attractor, homotopy, kw.get('route') == 'evolve')
         finally:
-            if had:
-                self.bisect_rtol = prev
-            else:
-                own.pop('bisect_rtol', None)
+            clock.leave(token)
 
-    @guarded
-    def _steady_state_autonomous_core(self, section, x0=None, gv0=None, t_max=None, tol=1e-9,
-                                      max_iter=40, n_init=5, nsamp=1000, record=True,
-                                      verbose=False, pending0=None, key0=None, suppress0=None,
-                                      max_transient=3000, nper=1, orbit='stable'):
+    def steady_state_autonomous(self, section, *args, **kw):
         """autonomous periodic orbit (no time-based gating): the period starts right after the
         trigger 'section' fired (its action applied; with a delay: its action pending) and ends
         when it fires again.  Newton on the Poincare map with the exact projected monodromy.
@@ -944,23 +718,177 @@ class Simulator:
         info: period, pending (at the section), gv0, suppress, key (configuration at the
         section), iterations, residual, error_estimate, history, error_history, picard_periods.
         Returns a Result (record=True; Result.key_start = configuration at the section) or
-        (x, period, info)."""
+        (x, period, info).
+
+        Arguments: section, then x0=None, gv0=None, t_max=None, tol=1e-9, max_iter=40, n_init=5, nsamp=1000, record=True,
+        verbose=False, pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1, start=None, orbit='stable',
+        aperiodic='refuse'.  When a
+        start state x0 is given and the solve with n_init > 0 initial section-to-section periods
+        fails (e.g. after a parameter step of an unregulated self-oscillating converter the physical
+        transient collapses the oscillation: 'section trigger did not fire'), the solve is
+        repeated once from x0 without initial periods (Newton from the given state);
+        info['n_init_retry'] then holds the first error (if the retry fails too, the first error is
+        raised, with the retry's error as attribute n_init_retry_error).  For larger steps use
+        continuation(sim, param, target, start=..., x0=..., section=section, gv0=..., pending0=...).
+        time-varying sources: a periodic one is refused (it fixes the time base: use steady_state); aperiodic
+        ones are refused unless aperiodic='hold' (held at t = 0); idle_in_steady_state laws are held at t = 0.
+        start: a RunState (the start_state of a neighbouring orbit) in place of x0, key0, gv0, pending0 and suppress0."""
+        return self._autonomous_orbit(self._section_options(section, *args, **kw))
+
+    def _driven_options(self, x0=None, key0=None, tol=1e-9, max_iter=300, n_init=3, nsamp=1000, record=True, verbose=False,
+                        jacobian='exact', max_transient=3000, gv0=None, pending0=None, symmetry=False, origin='auto',
+                        suppress0=None, nper=None, orbit='stable', route=None, start=None, aperiodic='refuse', snap=None):
+        """the PeriodicOptions of steady_state from its arguments"""
+        given = dict(x0=x0, key0=key0, gv0=gv0, pending0=pending0, suppress0=suppress0)
+        if start is not None:
+            start, given = self._start_of('steady_state', start, given, origin=None if origin == 'auto' else origin)
+            phase, period = start.t, self.timing.period
+            if abs(phase - period * round(phase / period)) <= 1e-12 * max(period, abs(phase)):
+                phase = period * round(phase / period)
+            origin = 'auto', phase
+        if route not in (None, 'newton', 'evolve'):
+            raise InputError("steady_state: route must be 'newton' or 'evolve'")
+        mode, at = (0, 0.0) if origin == 'auto' else (2, origin[1]) if isinstance(origin, (tuple, list)) else (1, origin)
+        return self._periodic_options(
+            'steady_state', given, tol, max_iter, n_init, nsamp, max_transient, nper, orbit, record=record, verbose=verbose,
+            jacobian_exact=jacobian != 'fd', symmetry=symmetry, symmetry_mode=2 if symmetry == 'fallback' else 1 if symmetry else 0,
+            origin_mode=mode, origin_s=float(at), route_evolve=route == 'evolve' or route is None and orbit != 'any',
+            aperiodic=aperiodic, snap=snap)
+
+    def _section_options(self, section, x0=None, gv0=None, t_max=None, tol=1e-9, max_iter=40, n_init=5, nsamp=1000, record=True,
+                         verbose=False, pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1, start=None,
+                         orbit='stable', aperiodic='refuse'):
+        """the PeriodicOptions of steady_state_autonomous from its arguments"""
+        given = dict(x0=x0, key0=key0, gv0=gv0, pending0=pending0, suppress0=suppress0)
+        if start is not None:
+            start, given = self._start_of('steady_state_autonomous', start, given)
+        return self._periodic_options(
+            'steady_state_autonomous', given, tol, max_iter, n_init, nsamp, max_transient, nper, orbit, record=record,
+            verbose=verbose, section=section, t_max=0.0 if t_max is None else float(t_max), aperiodic=aperiodic)
+
+    def _start_of(self, owner, start, given, **more):
+        """(the RunState of a solve, the start it states), nothing given beside it"""
+        start, x0 = self._stated(owner, start, **given, **more)
+        return start, dict(x0=x0, key0=start.key, gv0=start.gates, left=True, pending0=start.pending, suppress0=start.fired)
+
+    def _periodic_options(self, owner, start, tol, max_iter, n_init, nsamp, max_transient, nper, orbit, **more):
+        self._check()
+        if orbit not in ('stable', 'any'):
+            raise InputError("%s: orbit must be 'stable' or 'any'" % owner)
+        return PeriodicOptions(
+            start=start, tol=_V.real(owner, 'tol', tol, lo=0.0, lo_open=True), max_iter=_V.integer(owner, 'max_iter', max_iter, lo=1),
+            n_init=_V.integer(owner, 'n_init', n_init, lo=0), nsamp=_V.sample_count(owner, 'nsamp', nsamp, self.net.n + 1),
+            max_transient=_V.integer(owner, 'max_transient', max_transient, lo=0),
+            nper=None if nper is None else _V.integer(owner, 'nper', nper, lo=1), orbit_any=orbit == 'any',
+            **in_force(self, 'periodic'), **more)
+
+    def _driven_orbit(self, options, follow=False, homotopy=None, evolve=False):
+        """The orbit over the common period of the schedule, the sources and the clocks, where options.nper is None; aperiodic
+        sources refused or held, incommensurate ones refused or snapped for the solve.
+        follow: when the time evolution leaves the unstable orbits of that period and settles on a period-k pattern
+        (UnstableOrbitError.subharmonic), the period-k orbit from the same start, unless options.nper, orbit='any' or a symmetry
+        states the period.
+        homotopy: dict(param, start, steps, target) of a continuation that a failed solve starts; evolve: by the route 'evolve'"""
+        self._check()
+        clocks = [(self.net.gate_names[c[0]], c[1]) for c in self.timing.clocks]
+        follow = follow and options.nper is None and not options.orbit_any and not options.symmetry
+        planned, own_laws = {}, []
+        try:
+            if self.net.gen_list or clocks:
+                from .waveforms import orbit_plan
+
+                def plan(nper, snap):
+                    return orbit_plan(self.net.gen_list, self.timing.period, nper, options.aperiodic, snap, options.origin_s,
+                                      clocks=clocks)
+                nper, hold, snaps, planned = plan(options.nper, options.snap)
+                for element, law in snaps:
+                    own_laws.append((element, element.p['law']))
+                    self.ckt._set_law(element, law)
+                if snaps:
+                    self._check()
+                    hold = plan(nper, None)[1]
+                options = replace(options, nper=nper, hold=hold, snap=None)
+            elif options.nper is None:
+                options = replace(options, nper=1)
+            try:
+                orbit = self._solve_or_march(options, homotopy, evolve)
+            except UnstableOrbitError as err:
+                k, base = err.subharmonic, options.nper
+                if not follow or not k or k <= base or k % base:
+                    raise
+                left = [float(o['mu_max']) for o in err.unstable or () if 'mu_max' in o]
+                try:
+                    orbit = self._solve_or_march(replace(options, nper=int(k)), homotopy, evolve)
+                except PWLError as err2:
+                    raise err2 from err
+                orbit_info(orbit)['attractor'] = dict(kind='period-%d' % k, periods=int(k), base_nper=int(base), left=left)
+        finally:
+            for element, law in own_laws:
+                self.ckt._set_law(element, law)
+            if own_laws:
+                self._check()
+        orbit_info(orbit).update(planned)
+        return orbit
+
+    def _solve_or_march(self, options, homotopy, evolve):
+        """one solve; every failure class of it but a refusal starts the homotopy, when there is one"""
+        try:
+            return self._solve_orbit(options)
+        except (SymmetryError, InputError, EventDensityError):
+            raise
+        except (PWLError, np.linalg.LinAlgError) as err:
+            if homotopy is None:
+                raise
+            spec = dict(dict(start='auto'), **homotopy)
+            param = spec.pop('param')
+            target = spec.pop('target', _param_access(self, param)[0]())
+            if target is None:
+                raise InputError('homotopy with a setter needs dict(param=setter, target=..., start=...)')
+            begin = dict(options.start, gv0=None, left=False, pending0=None, suppress0=None)
+            try:
+                return _march(self, param, target, replace(options, start=begin, route_evolve=evolve), **spec)
+            except ConvergenceError as err2:
+                e3 = ConvergenceError('%s: %s -- homotopy in %s failed too: %s'
+                                      % (type(err).__name__, err, param, err2))
+                direct = isinstance(err, ConvergenceError)
+                e3.engine_errors = (err.engine_errors if direct else 1) + err2.engine_errors
+                e3.last_engine_error = err2.last_engine_error or (
+                    err.last_engine_error if direct else '%s: %s' % (type(err).__name__, str(err)[:240]))
+                e3.subharmonic = getattr(err, 'subharmonic', None) or err2.subharmonic
+                raise e3 from err2
+
+    def _autonomous_orbit(self, options):
+        """the orbit on the section of a trigger; time-varying sources refused or held at t = 0"""
+        self._check()
+        if self.timing.clocks:
+            raise InputError('steady_state_autonomous: the circuit has clocks (%s), which fix the time base: use '
+                             'steady_state' % ', '.join(self.net.gate_names[c[0]] for c in self.timing.clocks))
+        if self.net.gen_list:
+            from .waveforms import orbit_plan
+            options = replace(options, hold=orbit_plan(self.net.gen_list, self.timing.period, None, options.aperiodic, None, 0.0,
+                                                       autonomous=True)[1])
+        return self._solve_orbit(options)
+
+    @guarded
+    def _solve_orbit(self, options):
+        """one periodic solve of the core with these options, whose sources are planned"""
         self._check()
         self._check_gates()
-        if gv0 is None:
-            gv0 = self._start_gates(x0, None, 0.0)
-        if orbit not in ('stable', 'any'):
-            raise InputError("steady_state_autonomous: orbit must be 'stable' or 'any'")
-        rho = self._steady_event_rtol(float(tol))
-        with self._event_rtol(rho):
-            out = self._synced_engine().steady_state_autonomous(
-                self, section, dict(x0=None if x0 is None else self._x_from(x0), key0=key0, gv0=gv0, pending0=pending0,
-                                    suppress0=suppress0),
-                record, verbose, t_max, tol, max_iter, n_init, nsamp, max_transient, nper, orbit)
-        info = out.info if hasattr(out, 'info') else (out[2] if isinstance(out, tuple) and len(out) > 2 else None)
-        if isinstance(info, dict):
-            info['bisect_rtol'] = rho
-        return out
+        start = dict(options.start)
+        if start['gv0'] is None:
+            start['gv0'] = self._start_gates(options)
+        if start['x0'] is not None:
+            start['x0'] = self._x_from(start['x0'])
+        engine = self._synced_engine(options.hold, self._sym_get(options.symmetry))
+        orbit = engine.periodic(self, replace(options, start=start))
+        # (compatibility) the event tolerance and the module settings this solve used
+        orbit_info(orbit).update(tol_event=float(self.timing.tolerance), settings=dict(self._tunables_used))
+        return orbit
+
+    def steady_state_continuation(self, param, target, **kw):
+        """steady state at param = target by continuation (see the module function
+        continuation(sim, param, target, ...))"""
+        return continuation(self, param, target, **kw)
 
 
 for _option in OPTIONS:             # the class attribute of a setting: its default, or what asks the environment first
@@ -983,23 +911,28 @@ def fha_initial_state(sim, freq, drive, states=None, replace=None, bias=None, dc
     return initial_phasor_readout(sim.net.phasor_state_inputs(), r, bias, dc)
 
 
+def _march(sim, param, target, options, **how):
+    """homotopy.march, the phase 'homotopy' of the registered phase hook (set_phase_hook)"""
+    clock = sim.instrument.clock
+    token = clock.enter('homotopy', force=True)
+    try:
+        return march(sim, param, target, options, **how)
+    finally:
+        clock.leave(token)
+
+
 def continuation(sim, param, target, start=None, x0=None, key0=None, steps=None, scale='auto',
                  max_halvings=10, record=True, verbose=False, section=None, **kw):
-    """steady state at param = target by natural-parameter continuation (see _continuation_core);
-    the period-k diagnosis of failed solves (Simulator._ss_subharmonic) is off during the march,
-    whose failed steps are halved.  reports the phase 'homotopy' to the registered phase hook (set_phase_hook)"""
-    had = '_ss_subharmonic' in sim.__dict__
-    old = sim.__dict__.get('_ss_subharmonic')
-    sim._ss_subharmonic = False
-    clock = sim.instrument.clock
-    tok = clock.enter('homotopy', force=True)
-    try:
-        return _continuation_core(sim, param, target, start=start, x0=x0, key0=key0, steps=steps,
-                                  scale=scale, max_halvings=max_halvings, record=record,
-                                  verbose=verbose, section=section, _instrument_clock=clock, **kw)
-    finally:
-        clock.leave(tok)
-        if had:
-            sim._ss_subharmonic = old
-        else:
-            del sim._ss_subharmonic
+    """steady state at param = target by natural-parameter continuation: homotopy.march, with the arguments start, steps, scale,
+    max_halvings and verbose described there.  x0, key0, record and kw: arguments of steady_state for every step, x0, key0,
+    gv0, pending0 and suppress0 those of the first; route 'newton' unless given (a step follows the branch by Newton from the
+    previous orbit; orbit acceptance as in steady_state).  section: the trigger of an autonomous orbit, kw arguments of
+    steady_state_autonomous, n_init 0 unless given."""
+    kw.pop('attractor', None)           # a march follows one branch, whose period does not change
+    if section is None:
+        options = sim._driven_options(x0=x0, key0=key0, record=record, **dict(dict(route='newton'), **kw))
+        probe = {name: n for name, n in (('max_iter', 80), ('max_transient', 200)) if name not in kw}
+    else:
+        options, probe = sim._section_options(section, x0=x0, key0=key0, record=record, **dict(dict(n_init=0), **kw)), {}
+    return _march(sim, param, target, options, probe=probe, start=start, steps=steps, scale=scale, max_halvings=max_halvings,
+                  verbose=verbose)

@@ -36,22 +36,23 @@ struct OriginStateSnapshot {
     std::vector<int32_t> suppress_trig_indices;
 };
 
+// What a periodic solve is asked for (pwlsim/options.py, PeriodicOptions)
 struct PeriodicOptions {
-    double tol = 1e-9;
-    int32_t max_iter = 300;
-    int32_t n_init = 3;
-    int32_t nsamp = 1000;
-    bool record = true;
-    bool jacobian_exact = true; // true: exact saltation, false: fd
-    int32_t max_transient = 3000;
-    int32_t nper = 1;
+    double tol = 0.0;
+    int32_t max_iter = 0;
+    int32_t n_init = 0;
+    int32_t nsamp = 0;
+    bool record = false;
+    bool jacobian_exact = false; // true: exact saltation, false: fd
+    int32_t max_transient = 0;
+    int32_t nper = 0;
     int32_t symmetry_mode = 0;  // 0=False, 1=True, 2='fallback'
     int32_t origin_mode = 0;    // 0='auto', 1=fixed s, 2=('auto', s)
     double origin_s = 0.0;
-    bool diagnose_subharmonics = true;
+    bool diagnose_subharmonics = false;
     double t_max = 0.0;         // for autonomous (<= 0 means default 10 * period)
-    bool settle = false;        // Newton from a settled switching pattern: Simulator.steady_start = 'settled'
-    int32_t n_settle = 25;      // plain periods of one settling phase at most (Simulator.n_settle)
+    bool steady_start = false;  // Newton from a settled switching pattern: Simulator.steady_start = 'settled'
+    int32_t n_settle = 0;       // plain periods of one settling phase at most (Simulator.n_settle)
     bool orbit_any = false;     // orbit='any': the orbit Newton reaches whatever its stability (else 'stable')
     bool route_evolve = false;  // route='evolve': time evolution with local Newton attempts (else 'newton')
 
@@ -84,6 +85,7 @@ struct PeriodicInfo {
     int32_t picard_periods = 0;
     int32_t structure_changes = 0;
     double tol_event_core = 0.0;     // (compatibility) the event tolerance of the timing the core used
+    double bisect_rtol = 0.0;        // the event-location tolerance of the solve
     int32_t settle_periods = 0;      // plain periods of the settling phases
     int32_t pattern_changes = 0;     // accepted iterates that changed the switching pattern
     bool settle_mode = false;        // info['start'] 'settled' (else 'direct')

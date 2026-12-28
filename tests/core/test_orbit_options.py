@@ -2,7 +2,8 @@
 symmetry with its refusal and fallback, origin='auto' with a gate action pending at the origin, and an autonomous orbit.  Every
 orbit is the state its transient returns to after a period, and its averages are those of the transient's last period.  The raw
 run dict of the period map is that of replay() over the period, with the energies of its source steps and times that are not
-finite.
+finite.  A continuation holds the sources that the solve it replaces held and reads the comparators on the circuit of each
+step; no solve assigns a setting.
 
     python -B -m tests.core.test_orbit_options"""
 import math
@@ -10,6 +11,7 @@ import math
 import numpy as np
 
 import pwlsim as P
+from pwlsim.options import OPTIONS
 from tests.support import bars, internals
 from tests.support.circuits import coupled_charge, greinacher, hysteretic_buck, lcc_fb
 
@@ -195,9 +197,74 @@ def test_autonomous():
     print('[PASS] autonomous orbit: period %.6e s with and without a record' % r.T)
 
 
+def failed_direct_solve(law, build=P.Simulator):
+    """a two-stage multiplier with a load current of this law, whose direct solve needs more than the 8 iterations it is given
+    and whose continuation in the load does not"""
+    ckt, gates, T, _ = greinacher(stages=2)
+    ckt.I('Ia', ckt['Rload'].n1, ckt['Rload'].n2, law)
+    sim = build(ckt, T, gates, steps=64)
+    return sim, sim.steady_state(aperiodic='hold', homotopy=dict(param='Rload', start=2e3), max_iter=8, max_transient=0, n_init=0,
+                                 route='newton')
+
+
+def test_homotopy_keeps_the_held_sources():
+    """an aperiodic load current held at its value at t = 0, 1 mA: the homotopy reaches the orbit with 1 mA dc"""
+    (_, want), (_, got) = (failed_direct_solve(law) for law in (1e-3, P.Exp(1e-3, 5e-3, 0.0, 1e-4, 1.0, 1e-4)))
+    for r in (want, got):
+        assert r.info['continuation'][-1]['ok'] and len(r.info['continuation']) > 1, r.info['continuation']
+    assert got.info['held_sources'] == [('Ia', 'aperiodic', 0.0)], got.info['held_sources']
+    bars.assert_agree([got.avg('Rload.v'), got.avg('Ia.i')], [want.avg('Rload.v'), 1e-3], 'orbit with a held source')
+    print('[PASS] steady_state(aperiodic=\'hold\', homotopy=...) holds the source at every step')
+
+
+def test_gates_of_a_continuation_step():
+    """a comparator goes high from one step to the next, by its divider (another network) or by its reference (the same one):
+    its level is read again on the circuit of the step, which is no clock edge for the flip-flop behind it"""
+    for param, start, target in (('R', 500.0, 2000.0), ('Vr', 5.0, 3.0)):
+        c = P.Circuit()
+        c.V('V', 'a', 0, 10.0)
+        c.R('R1', 'a', 'm', 1e3)
+        c.R('R', 'm', 0, 500.0)
+        c.V('Vr', 'r', 0, 5.0)
+        c.Comparator('cmp', 'v(m)', 'v(r)')
+        c.Logic('low', 'not', ['cmp'])
+        c.Logic('one', 'or', ['cmp', 'low'])
+        c.FlipFlop('q', 'd', 'cmp', d='one')
+        c.LogicSource('out', 'h', 0, 'q', 0.0, 1.0)
+        c.R('Rh', 'h', 'x', 1e3)
+        c.C('Cx', 'x', 0, 1e-8)
+        r = P.continuation(P.Simulator(c, 1e-3), param, target, start=start, steps=1, scale='lin')
+        assert (r.info['gv0']['cmp'], r.info['gv0']['q']) == (1, 0), (param, r.info['gv0'])
+    print('[PASS] a continuation step reads the comparators on its own circuit')
+
+
+def test_a_solve_writes_no_setting():
+    """a periodic solve with a tolerance below bisect_rtol, held sources and a homotopy assigns no setting of the simulator"""
+    written = []
+
+    class Watched(P.Simulator):
+        def __setattr__(self, name, value):
+            written.append(name)
+            super().__setattr__(name, value)
+
+    def build(*args, **kw):
+        sim = Watched(*args, **kw)
+        written.clear()
+        return sim
+    sim, r = failed_direct_solve(P.Exp(1e-3, 5e-3, 0.0, 1e-4, 1.0, 1e-4), build)
+    before = {option.name: getattr(sim, option.name) for option in OPTIONS}
+    fine = sim.steady_state(x0=r.x0, key0=r.key_start, aperiodic='hold', tol=1e-11)
+    assert fine.info['bisect_rtol'] == 1e-11 and r.info['bisect_rtol'] == sim.bisect_rtol == 1e-10
+    kept = {'_engine', '_src_group', '_tunables_used', 'net'}       # what the simulator derives from its circuit
+    assert set(written) <= kept, set(written) - kept
+    assert before == {option.name: getattr(sim, option.name) for option in OPTIONS}
+    print('[PASS] periodic solves assign no setting of their simulator')
+
+
 def main():
     for test in (test_period_map_and_unrecorded, test_raw_run_dict, test_symmetry, test_broken_symmetry,
-                 test_coupled_charge, test_origin_auto, test_autonomous):
+                 test_coupled_charge, test_origin_auto, test_autonomous,
+                 test_homotopy_keeps_the_held_sources, test_gates_of_a_continuation_step, test_a_solve_writes_no_setting):
         test()
     print('ALL ORBIT-OPTION TESTS PASSED.')
 

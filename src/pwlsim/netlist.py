@@ -644,7 +644,7 @@ def linear_coefficients(n_out, out_index, out_names, expr):
 class GateTiming:
     """One period, ordered edge schedule, the clock streams and the discrete layer of the network, and the
     schedule's consistency-check state."""
-    __slots__ = ('period', 'gates', 'initial', 'edges', 'tolerance', 'checked', 'compiled_inputs', 'sources',
+    __slots__ = ('period', 'gates', 'initial', 'edges', 'tolerance', 'checked', 'compiled_inputs',
                  'clocks', 'discrete')
 
 

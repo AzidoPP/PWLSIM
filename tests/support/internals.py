@@ -1,6 +1,8 @@
 """The engine internals that tests read, in one place: a change inside the engine is followed here and not in the
 tests.  What the public API gives (configuration(), piece_configuration(), replay(), source_vector(),
 consistent_key(), ...) is taken from the public API."""
+from dataclasses import replace
+
 import numpy as np
 
 import pwlsim as P
@@ -55,7 +57,8 @@ def piece_kinds(result):
 # ---------------------------------------------------------------- switches without a public name
 def no_subharmonic_diagnosis(sim):
     """a failed steady_state of `sim` does not search the transient for a period-k pattern"""
-    sim._ss_subharmonic = False
+    solve = sim._solve_orbit
+    sim._solve_orbit = lambda options: solve(replace(options, diagnose_subharmonics=False))
 
 
 def element_names(circuit):

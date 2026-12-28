@@ -150,15 +150,6 @@ def guarded(method):
     return run
 
 
-def with_continuation_clock(solve):
-    """Supply the default clock and keep the continuation entry on the clock's module."""
-    @functools.wraps(solve)
-    def run(*args, _instrument_clock=None, **kwargs):
-        clock = process_clock if _instrument_clock is None else _instrument_clock
-        return solve(*args, _instrument_clock=clock, **kwargs)
-    return run
-
-
 class ContinuationMonitor:
     """Progress observations and optional stop decision for one continuation march.  settings: those of the creep stop
     (options.py, 'continuation')"""

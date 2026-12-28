@@ -672,10 +672,11 @@ struct PublicRunGuard {
     ~PublicRunGuard() { call.leave(); }
 };
 // what the runs of an engine are given
-pwlsim::RunContext run_context(PwlEngineHandle& eng) {
-    return {*eng.net, eng.cache(), eng.cache()->triggers(), eng.timing, eng.run_opts,
+pwlsim::RunContext run_context(PwlEngineHandle& eng, const pwlsim::RunOptions& opts) {
+    return {*eng.net, eng.cache(), eng.cache()->triggers(), eng.timing, opts,
             eng.u_vec.empty() ? nullptr : eng.u_vec.data(), eng.scales, eng.stats, eng.call};
 }
+pwlsim::RunContext run_context(PwlEngineHandle& eng) { return run_context(eng, eng.run_opts); }
 
 // the triggers and settings of a cache of a network with n_out outputs
 std::pair<std::vector<pwlsim::TriggerDef>, pwlsim::CacheOptions> read_cache_settings(const PwlCacheSettings& s, int32_t n_out) {
@@ -2032,9 +2033,19 @@ int32_t pwl_result_events_data(
 // ============================================================================
 namespace {
 
+// The run options of a periodic solve at tol: it locates events to bisect_rtol, at most tol, at least the rounding unit.
+// Every located event leaves the period map with an error of up to bisect_rtol of the scale of each state it moves, and the
+// residual of the map, judged in the same scales, cannot be reduced below that noise: a solve whose tol is below bisect_rtol
+// would stagnate at it.  A tol below what the map then resolves is reported by the convergence test.
+pwlsim::RunOptions periodic_run_options(const PwlEngineHandle& eng, double tol) {
+    pwlsim::RunOptions opts = eng.run_opts;
+    opts.bisect_rtol = std::max(pwlsim::MACHINE_EPSILON, std::min(opts.bisect_rtol, tol));
+    return opts;
+}
+
 pwlsim::PeriodicOptions unpack_periodic_opts(const PwlEngineHandle& eng, const PwlPeriodicOptions* p) {
+    if (!p) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null PwlPeriodicOptions");
     pwlsim::PeriodicOptions o;
-    if (!p) return o;
     o.tol = p->tol;
     o.max_iter = p->max_iter;
     o.n_init = p->n_init;
@@ -2048,7 +2059,7 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const PwlEngineHandle& eng, const P
     o.origin_s = p->origin_s;
     o.diagnose_subharmonics = (p->diagnose_subharmonics != 0);
     o.t_max = p->t_max;
-    o.settle = (p->steady_start != 0);
+    o.steady_start = (p->steady_start != 0);
     o.n_settle = p->n_settle;
     o.orbit_any = (p->orbit_any != 0);
     o.route_evolve = (p->route_evolve != 0);
@@ -2139,6 +2150,8 @@ std::string serialize_periodic_info_json(
     os << ",\"structure_changes\":" << info.structure_changes;
     os << ",\"tol_event_core\":";
     write_json_num(os, info.tol_event_core);
+    os << ",\"bisect_rtol\":";
+    write_json_num(os, info.bisect_rtol);
     os << ",\"settle_periods\":" << info.settle_periods;
     os << ",\"pattern_changes\":" << info.pattern_changes;
     os << ",\"start\":\"" << (info.settle_mode ? "settled" : "direct") << "\"";
@@ -2440,8 +2453,10 @@ int32_t pwl_engine_steady_state(
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_STEADY);
     return wrap_eng(eng, [&]() -> int32_t {
         PublicRunGuard guard(eng->call);
+        const auto popts = unpack_periodic_opts(*eng, popts_in);
+        const auto opts = periodic_run_options(*eng, popts.tol);
         auto orbit = pwlsim::solve_driven_orbit(
-            run_context(*eng), eng->symmetry.active ? &eng->symmetry : nullptr, unpack_periodic_opts(*eng, popts_in));
+            run_context(*eng, opts), eng->symmetry.active ? &eng->symmetry : nullptr, popts);
         write_orbit(*eng, orbit, false, out_res, out_x0, out_key, out_info_json);
         return PWL_STATUS_OK;
     });
@@ -2455,8 +2470,10 @@ int32_t pwl_engine_steady_state_autonomous(
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_STEADY_AUTO);
     return wrap_eng(eng, [&]() -> int32_t {
         PublicRunGuard guard(eng->call);
+        const auto popts = unpack_periodic_opts(*eng, popts_in);
+        const auto opts = periodic_run_options(*eng, popts.tol);
         auto orbit = pwlsim::solve_section_orbit(
-            run_context(*eng), section_idx, section_name ? section_name : "", unpack_periodic_opts(*eng, popts_in));
+            run_context(*eng, opts), section_idx, section_name ? section_name : "", popts);
         write_orbit(*eng, orbit, true, out_res, out_x0, out_key, out_info_json);
         if (out_period) *out_period = orbit.period;
         return PWL_STATUS_OK;

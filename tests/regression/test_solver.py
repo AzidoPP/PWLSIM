@@ -184,29 +184,29 @@ def test_p2_homotopy():
     sim = cw_light()                           # an error no circuit raises on demand is injected
     ref = sim.steady_state()
     U.check('P2: homotopy result = the direct steady state (V_o)', by_homotopy, ref.avg('Co.v'), rtol=1e-8)
-    core = sim._steady_state_core
+    core = sim._solve_orbit
     calls = dict(n=0)
 
-    def failing_core(*a, **k):
+    def failing_core(options):
         calls['n'] += 1
         if calls['n'] == 1:
             raise np.linalg.LinAlgError('SVD did not converge in Linear Least Squares (forced)')
-        return core(*a, **k)
-    sim._steady_state_core = failing_core
+        return core(options)
+    sim._solve_orbit = failing_core
     res = sim.steady_state(homotopy='RL')
     U.check_true('P2 direct solve raised LinAlgError, the homotopy took over (%d solves)' % calls['n'], calls['n'] > 1)
     U.check('P2 homotopy result = the direct steady state (V_o)', res.avg('Co.v'), ref.avg('Co.v'), rtol=1e-8)
     # a failing intermediate continuation step (ConsistencyError) is halved
     sim2 = cw_light()
-    ss = sim2.steady_state
+    ss = sim2._solve_orbit
     bad = dict(n=0)
 
-    def ss_fail(*a, **k):
+    def ss_fail(options):
         if abs(sim2.ckt['RL'].val - 10 ** 3.5) / 10 ** 3.5 < 1e-9:
             bad['n'] += 1
             raise P.ConsistencyError('forced failure of one step')
-        return ss(*a, **k)
-    sim2.steady_state = ss_fail
+        return ss(options)
+    sim2._solve_orbit = ss_fail
     out = P.continuation(sim2, 'RL', 1e4, start=1e3, steps=2)
     path = out.info['continuation']
     U.check_true('P2 continuation halved the failing step and reached the target (path %s)'

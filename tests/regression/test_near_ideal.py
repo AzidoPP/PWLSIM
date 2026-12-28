@@ -643,7 +643,7 @@ def test_a1_attributes():
         raise err
     # an error with these attributes, injected (errors of real solves: test_solver P2)
     s = FX.load_sim(d, P)
-    s._steady_state_core = forced
+    s._solve_orbit = forced
     try:
         quiet(s.steady_state, homotopy='Vin')
         e = None
@@ -654,7 +654,7 @@ def test_a1_attributes():
                  e is not None and e.engine_errors >= 3 and e.subharmonic == 2 and e.last_engine_error is not None
                  and isinstance(e.__cause__, P.ConvergenceError), repr(e)[:160] if e else 'no error')
     s = FX.load_sim(d, P)
-    s.steady_state = forced
+    s._solve_orbit = forced
     try:
         quiet(P.continuation, s, 'Vin', 40.0, start=48.0, max_halvings=2)
         e = None

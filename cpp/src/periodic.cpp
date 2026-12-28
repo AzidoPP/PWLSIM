@@ -1304,7 +1304,7 @@ struct DrivenCtx {
     }
 
     // Newton from a settled switching pattern
-    bool settle_mode = false;        // popts.settle
+    bool settle_mode = false;        // popts.steady_start
     bool gave_up = false;            // a settling phase ended without a repeat: no pattern control for this solve
     bool has_sig = false;            // the settled pattern is known
     PatternSig sig_settled{};
@@ -3338,7 +3338,7 @@ PeriodicOutput solve_driven_orbit(
     ConfigKey key;
     ctx.x_user = popts.has_x0 ? popts.x0 : net.x0_default;
     ctx.x_user.resize(static_cast<size_t>(n));
-    ctx.settle_mode = popts.settle;
+    ctx.settle_mode = popts.steady_start;
     if (!popts.has_x0) {
         X = net.x0_default;
         for (const auto& pa : pend) X.push_back(pa.t);
@@ -3817,6 +3817,7 @@ PeriodicOutput solve_driven_orbit(
     info.transient_periods = ctx.cnt_transient;
     info.structure_changes = ctx.cnt_struct;
     info.tol_event_core = timing.tolerance;   // (compatibility) the event tolerance the core used
+    info.bisect_rtol = run.opts.bisect_rtol;
     info.settle_periods = ctx.cnt_settle;
     info.pattern_changes = ctx.cnt_resettle;
     info.settle_mode = ctx.settle_mode;
@@ -4557,6 +4558,7 @@ PeriodicOutput solve_section_core(
     info.gv0 = o.gv0;
     info.structure_changes = cnt_struct;
     info.tol_event_core = timing.tolerance;   // (compatibility) the event tolerance the core used
+    info.bisect_rtol = run.opts.bisect_rtol;
     info.conserved.assign(held_sec.begin(), held_sec.end());
     info.conserved_residual = o.r_held;          // not part of r (held_residual)
     // ... and it must be rounding (else ConvergenceError); its rounding scale

@@ -72,12 +72,12 @@ def _set_sources(lib, handle, sim, value):
     return lib.pwl_engine_set_sources(handle, pointer(u), u.size)
 
 
-def _cache(sim, symmetry):
+def _cache(sim, hold=None, symmetry=None):
     return (*_SCOPES['cache'](sim), sim.cpp_cache_mb,
             *((t.name, t.const, t.direction, t.gate, t.value, t.delay, t.coef.tobytes()) for t in sim.triggers))
 
 
-def _timing(sim, symmetry):
+def _timing(sim, hold, symmetry):
     timing = sim.timing
     return timing.period, timing.tolerance, timing.initial.tobytes(), tuple(timing.edges)
 
@@ -98,19 +98,20 @@ def _set_symmetry(lib, handle, sim, symmetry):
     return lib.pwl_engine_set_symmetry(handle, *map(pointer, maps))
 
 
-# What the core holds of a simulator beside its network: (name, read(sim, symmetry), upload(lib, handle, sim, value)).  A tuple is
-# uploaded again when its values differ from the ones uploaded last, another object when it is not the same one
+# What the core holds of a simulator beside its network: (name, read(sim, hold, symmetry), upload(lib, handle, sim,
+# value)); hold, symmetry: the held sources and the half-period map of a periodic solve.  A tuple is uploaded again when its values
+# differ from the ones uploaded last, another object when it is not the same one
 SECTIONS = (
-    ('sources', lambda sim, symmetry: (sim._u().tobytes(),), _set_sources),
-    ('generators', lambda sim, symmetry: sim._source_group(), _set_generators),
+    ('sources', lambda sim, hold, symmetry: (sim._u(hold).tobytes(),), _set_sources),
+    ('generators', lambda sim, hold, symmetry: sim._source_group(hold), _set_generators),
     ('cache', _cache, lambda lib, handle, sim, value: lib.pwl_engine_set_cache(
         handle, ctypes.byref(cache_settings(sim, sim.triggers)))),
-    ('run', lambda sim, symmetry: _SCOPES['run'](sim), lambda lib, handle, sim, value: lib.pwl_engine_set_run_options(
+    ('run', lambda sim, hold, symmetry: _SCOPES['run'](sim), lambda lib, handle, sim, value: lib.pwl_engine_set_run_options(
         handle, ctypes.byref(PwlRunOptions(**in_force(sim, 'run'))))),
     ('timing', _timing, _set_timing),
-    ('extras', lambda sim, symmetry: _SCOPES['extras'](sim), lambda lib, handle, sim, value: lib.pwl_engine_set_extras(
+    ('extras', lambda sim, hold, symmetry: _SCOPES['extras'](sim), lambda lib, handle, sim, value: lib.pwl_engine_set_extras(
         handle, sum(on << bit for bit, on in enumerate(in_force(sim, 'extras').values())))),
-    ('symmetry', lambda sim, symmetry: symmetry or sim.symmetry_state.permutation, _set_symmetry),
+    ('symmetry', lambda sim, hold, symmetry: symmetry or sim.symmetry_state.permutation, _set_symmetry),
 )
 
 _core_tunables = attrgetter(*constants.CORE_TUNABLES)
@@ -497,13 +498,12 @@ INSTANT_COUNTERS = ('solves', 'pivots', 'exchanges', 'exact', 'window', 'max_lev
 class Engine:
     """The engine handle of one Simulator, brought up to date with its circuit and settings before every call (sync)."""
 
-    def __init__(self, sim):
+    def __init__(self):
         self.lib = get_lib()
         self.handle = None
         self._network = None        # the version of the network the handle was built from
         self._uploaded = {}         # {section: value}
         self._stats_last = [0] * 9, [0.0] * 4, [0] * 9      # the counters already added to sim.stats
-        self.sync(sim)
 
     def __del__(self):
         if getattr(self, 'handle', None):
@@ -522,18 +522,18 @@ class Engine:
         self._check(self.lib.pwl_engine_share_cache(self.handle, other.handle))
         self._stats_last = self._read_stats()       # those of the cache count for all its engines
 
-    def sync(self, sim, symmetry=None):
+    def sync(self, sim, hold=None, symmetry=None):
         """hand over what differs from the last call: the network, and what SECTIONS lists"""
         lib, uploaded = self.lib, self._uploaded
         if sim.net.version != self._network:
-            value = _cache(sim, symmetry)
+            value = _cache(sim)
             handle = create_engine(sim.net, cache_settings(sim, sim.triggers), self.handle, sim._network_active())
             if self.handle:
                 lib.pwl_engine_destroy(self.handle)
             self.handle, self._network, self._uploaded = handle, sim.net.version, {'cache': value}
             uploaded = self._uploaded
         for name, read, upload in SECTIONS:
-            value = read(sim, symmetry)
+            value = read(sim, hold, symmetry)
             if name in uploaded:
                 last = uploaded[name]
                 if last is value or type(value) is tuple and last == value:
@@ -699,29 +699,33 @@ class Engine:
         res.end_state = run['end_state']
         return res
 
-    def check_symmetry_trajectory(self, sim, symmetry, x=None, nper=2):
-        """(largest deviation of the declared half-period symmetry in the state scales, the state that deviates)"""
-        self.sync(sim, symmetry)
-        x = None if x is None else np.ascontiguousarray(sim._x_from(x), dtype=np.float64)
+    def check_symmetry_trajectory(self, sim):
+        """(largest deviation of the symmetry the engine holds in the state scales after two periods, the state that deviates)"""
         error, worst = ctypes.c_double(), ctypes.c_char_p()
-        status = self.lib.pwl_engine_check_symmetry_trajectory(self.handle, pointer(x), int(nper), ctypes.byref(error),
-                                                               ctypes.byref(worst))
+        status = self.lib.pwl_engine_check_symmetry_trajectory(self.handle, None, 2, ctypes.byref(error), ctypes.byref(worst))
         self.sync_stats(sim)
         self._check(status)
         return float(error.value), (worst.value or b'').decode('utf-8')
 
     # ------------------------------------------------------------------ periodic solves
-    def _orbit(self, sim, call, options, start, record, verbose, kind, given):
-        """One periodic solve: call(options, output handles) of the core with the options of PwlPeriodicOptions and the start
-        of _pack_start.  given: the route and orbit asked for, of a driven orbit.  A Result, or (x0, key, info) of record=False"""
-        net = sim.net
-        start, _keep = self._pack_start(sim, **start)
-        options = PwlPeriodicOptions(record=1 if record else 0, start=start,
-                                     diagnose_subharmonics=1 if sim._ss_subharmonic else 0,
-                                     **in_force(sim, 'periodic'), **options)
+    def periodic(self, sim, options):
+        """One periodic solve with options.PeriodicOptions, the engine up to date with its held sources and its symmetry.  A
+        Result, or with record=False (x0, key, info), of an autonomous orbit (x0, period, info)"""
+        net, section, period = sim.net, options.section, ctypes.c_double()
+        start, _keep = self._pack_start(sim, **options.start)
+        numbers = PwlPeriodicOptions(start=start, **{name: getattr(options, name) for name, _ in PwlPeriodicOptions._fields_
+                                                     if name != 'start'})
         handle, text = c_voidp(), ctypes.c_char_p()
         x0, key = np.empty(net.n), np.empty(net.nkey, dtype=np.int32)
-        status = call(ctypes.byref(options), ctypes.byref(handle), pointer(x0), pointer(key), ctypes.byref(text))
+        out = ctypes.byref(numbers), ctypes.byref(handle), pointer(x0), pointer(key)
+        if section is None:
+            status = self.lib.pwl_engine_steady_state(self.handle, *out, ctypes.byref(text))
+        else:
+            names = [trigger.name for trigger in sim.triggers]
+            if section not in names:
+                raise InputError('unknown trigger %r' % (section,))
+            status = self.lib.pwl_engine_steady_state_autonomous(self.handle, names.index(section), section.encode('utf-8'), *out,
+                                                                 ctypes.byref(period), ctypes.byref(text))
         self.sync_stats(sim)
         self._check(status)
         info = json.loads(text.value.decode('utf-8'))
@@ -729,54 +733,20 @@ class Engine:
         for warning in info.pop('warnings', ()):
             warnings.warn(warning['message'], RuntimeWarning if warning.get('category') == 'RuntimeWarning' else UserWarning,
                           stacklevel=5)
-        _read_info(info, given)
-        if verbose:
+        _read_info(info, dict(route='evolve' if options.route_evolve else 'newton', orbit='any' if options.orbit_any else 'stable'))
+        if options.verbose:
             modes = info.get('modes') or ['newton'] * len(info.get('history', ()))
             for i, (mode, r, e) in enumerate(zip(modes, info.get('history', ()), info.get('error_history', ()))):
                 print('  %-6s %3d  residual %.3e  error %.3e' % (mode, i, r, e))
         key = tuple(key.tolist())
-        if not record:
-            return x0, key, info
-        res = Result(sim, handle.value, kind, info)
+        if not options.record:
+            return x0, key if section is None else float(period.value), info
+        res = Result(sim, handle.value, 'steady_state' if section is None else 'autonomous', info)
         # the configuration at the start of the shooting interval, before the edges at its origin; key0 of the record is the
         # one after them
         res.key_start, res.final_key = key, res.key1
         res.start_state, res.end_state = states
         return res
-
-    def steady_state(self, sim, start, record, verbose, symmetry, origin, tol, max_iter, n_init, nsamp, jacobian, max_transient,
-                     nper, orbit, route):
-        self.sync(sim, sim._sym_get(symmetry) if symmetry else None)
-        if origin == 'auto':
-            origin_mode, origin = 0, 0.0
-        elif isinstance(origin, (tuple, list)):
-            origin_mode, origin = 2, origin[1]
-        else:
-            origin_mode = 1
-        options = dict(tol=float(tol), max_iter=int(max_iter), n_init=int(n_init), nsamp=int(nsamp),
-                       jacobian_exact=0 if jacobian == 'fd' else 1, max_transient=int(max_transient), nper=int(nper),
-                       symmetry_mode=2 if symmetry == 'fallback' else 1 if symmetry else 0, origin_mode=origin_mode,
-                       origin_s=float(origin), orbit_any=1 if orbit == 'any' else 0, route_evolve=1 if route == 'evolve' else 0)
-        return self._orbit(sim, lambda *args: self.lib.pwl_engine_steady_state(self.handle, *args), options, start, record,
-                           verbose, 'steady_state', dict(route=route, orbit=orbit))
-
-    def steady_state_autonomous(self, sim, section, start, record, verbose, t_max, tol, max_iter, n_init, nsamp, max_transient,
-                                nper, orbit):
-        """as steady_state; (x0, period, info) of record=False"""
-        names = [trigger.name for trigger in sim.triggers]
-        if section not in names:
-            raise InputError('unknown trigger %r' % (section,))
-        period = ctypes.c_double()
-
-        def call(options, handle, x0, key, text):
-            return self.lib.pwl_engine_steady_state_autonomous(self.handle, names.index(section), section.encode('utf-8'),
-                                                               options, handle, x0, key, ctypes.byref(period), text)
-        options = dict(tol=float(tol), max_iter=int(max_iter), n_init=int(n_init), nsamp=int(nsamp), jacobian_exact=1,
-                       max_transient=int(max_transient), nper=int(nper), origin_mode=1,
-                       t_max=0.0 if t_max is None else float(t_max), orbit_any=1 if orbit == 'any' else 0)
-        out = self._orbit(sim, call, options, start, record, verbose, 'autonomous', {})
-        return out if record else (out[0], float(period.value), out[2])
-
 
 def _read_info(info, given):
     """the info of a periodic solve from the core's text, in place: nan for null, tuples and arrays"""

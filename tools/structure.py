@@ -523,7 +523,7 @@ def inspect(lib, layerfile, out):
             ({"_FLOOR","_KTRIG","_NI_THG","_RTOL_G","_RTOL_R","_THETA","_tolg"}, "explicit numerical tolerance settings or diagnostic query"),
             ({"_m1_cache","_m1_limited","_m1_order"}, "driver-owned cache state keyed by simulator"),
             ({"_fourier_eform","_fourier_solve","_coef"}, "Result.fourier or a read-only Fourier diagnostic interface"),
-            ({"_settle","_steady_state_core","_ss_subharmonic","_violations"}, "solver option or diagnostic callback on the public analysis"),
+            ({"_solve_orbit"}, "solver option or diagnostic callback on the public analysis"),
             ({"_state_scale_vec","__dict__"}, "typed read-only state and scaling diagnostics"),
             ({"__init__"}, "construction through a caller-provided simulator or result factory"),
         ]
