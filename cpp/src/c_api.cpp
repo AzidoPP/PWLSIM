@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 15;   // the interface of c_api.h; a binding checks it before any other call
+    return 16;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -1154,42 +1154,18 @@ int32_t pwl_engine_set_active_elements(PwlEngineHandle* eng, int32_t active) {
     });
 }
 
-int32_t pwl_engine_get_lcp_stats(const PwlEngineHandle* eng, int64_t* out_i64_9) {
-    if (!eng || !out_i64_9) return PWL_STATUS_ERR_INTERNAL;
-    const auto& l = eng->stats.lcp;
-    out_i64_9[0] = l.solves;
-    out_i64_9[1] = l.pivots;
-    out_i64_9[2] = l.exchanges;
-    out_i64_9[3] = l.exact;
-    out_i64_9[4] = l.window;
-    out_i64_9[5] = l.max_level;
-    out_i64_9[6] = l.jumps;
-    out_i64_9[7] = l.checks;
-    out_i64_9[8] = l.searched;
-    return PWL_STATUS_OK;
-}
-
-int32_t pwl_engine_get_stats(
-    const PwlEngineHandle* eng, int64_t* out_i64_9, double* out_f64_4) {
-    if (!eng) return PWL_STATUS_ERR_INTERNAL;
-    const auto& cc = eng->cache()->counters();
-    if (out_i64_9) {
-        out_i64_9[0] = cc.n_alg.load(std::memory_order_relaxed);
-        out_i64_9[1] = cc.n_dyn.load(std::memory_order_relaxed);
-        out_i64_9[2] = eng->stats.n_events;
-        out_i64_9[3] = eng->stats.n_runs;
-        out_i64_9[4] = eng->stats.start_jumps;
-        out_i64_9[5] = eng->stats.near_ideal;
-        out_i64_9[6] = static_cast<int64_t>(eng->cache()->config_count());
-        out_i64_9[7] = static_cast<int64_t>(eng->cache()->factor_count());
-        out_i64_9[8] = static_cast<int64_t>(eng->cache()->dyn_count());
-    }
-    if (out_f64_4) {
-        out_f64_4[0] = static_cast<double>(cc.t_alg_ns.load(std::memory_order_relaxed)) * 1e-9;
-        out_f64_4[1] = static_cast<double>(cc.t_dyn_ns.load(std::memory_order_relaxed)) * 1e-9;
-        out_f64_4[2] = eng->stats.t_simulated;
-        out_f64_4[3] = eng->stats.drift_max;
-    }
+int32_t pwl_engine_get_stats(const PwlEngineHandle* eng, PwlStats* out) {
+    if (!eng || !out) return PWL_STATUS_ERR_INTERNAL;
+    const auto& cache = eng->cache()->counters();
+    const auto& run = eng->stats;
+    const auto& lcp = run.lcp;
+    *out = {.n_alg = cache.n_alg, .n_dyn = cache.n_dyn, .n_events = run.n_events, .n_runs = run.n_runs,
+            .start_jumps = run.start_jumps, .near_ideal = run.near_ideal,
+            .configs = static_cast<int64_t>(eng->cache()->config_count()),
+            .t_alg = static_cast<double>(cache.t_alg_ns) * 1e-9, .t_dyn = static_cast<double>(cache.t_dyn_ns) * 1e-9,
+            .t_simulated = run.t_simulated, .drift_max = run.drift_max,
+            .solves = lcp.solves, .pivots = lcp.pivots, .exchanges = lcp.exchanges, .exact = lcp.exact, .window = lcp.window,
+            .max_level = lcp.max_level, .jumps = lcp.jumps, .checks = lcp.checks, .searched = lcp.searched};
     return PWL_STATUS_OK;
 }
 

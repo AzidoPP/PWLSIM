@@ -643,8 +643,7 @@ class Simulator:
         and the delayed trigger actions still pending at t = T.  The times of the pending actions
         are unknowns of the shooting problem next to the states (augmented Newton system with
         the exact time sensitivities); gv0 / pending0 = [(t, gate, value), ...] give their
-        initial values (default: schedule at 0+, none); left: gv0 holds the gates before the scheduled edges at the
-        origin, as a RunState does.
+        initial values (default: schedule at 0+, none).
         symmetry=True: shooting over T/2 with x(T/2) = S x(0) (declared by set_symmetry());
         the recorded Result still covers the full period, info['symmetry_residual'] is
         max |x(T) - x(0)| / scale of that full period and info['symmetry_error'] the distance of

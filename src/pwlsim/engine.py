@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from . import constants
-from ._core import (PwlCacheSettings, PwlNetDesc, PwlPeriodicOptions, PwlRunOptions, PwlRunOutput, PwlRunStart, Status,
+from ._core import (PwlCacheSettings, PwlNetDesc, PwlPeriodicOptions, PwlRunOptions, PwlRunOutput, PwlRunStart, PwlStats, Status,
                     c_dptr, c_i32p, c_u8p, c_voidp, get_lib, number, pointer, raise_status)
 from .configuration import ConfigurationView
 from .conserved import conservation_graph
@@ -503,7 +503,7 @@ class Engine:
         self.handle = None
         self._network = None        # the version of the network the handle was built from
         self._uploaded = {}         # {section: value}
-        self._stats_last = [0] * 9, [0.0] * 4, [0] * 9      # the counters already added to sim.stats
+        self._stats_last = PwlStats()       # the counters already added to sim.stats
 
     def __del__(self):
         if getattr(self, 'handle', None):
@@ -542,28 +542,22 @@ class Engine:
             uploaded[name] = value
         push_core_tunables(lib)
     # ------------------------------------------------------------------ counters, cache
-    _STAT_COUNTS = ('n_alg', 'n_dyn', 'n_events', 'n_runs', 'start_jumps', 'near_ideal')
-    _STAT_SUMS = ('t_alg', 't_dyn', 't_simulated')
-
     def _read_stats(self):
-        counts, sums, instant = (ctypes.c_int64 * 9)(), (ctypes.c_double * 4)(), (ctypes.c_int64 * 9)()
-        self._check(self.lib.pwl_engine_get_stats(self.handle, counts, sums))
-        self._check(self.lib.pwl_engine_get_lcp_stats(self.handle, instant))
-        return list(counts), list(sums), list(instant)
+        stats = PwlStats()
+        self._check(self.lib.pwl_engine_get_stats(self.handle, ctypes.byref(stats)))
+        return stats
 
     def sync_stats(self, sim):
         """Add the counters accumulated since the last call to sim.stats."""
-        current, last = self._read_stats(), self._stats_last
-        stats = sim.stats
-        for name, now, before in zip(self._STAT_COUNTS, current[0], last[0]):
-            stats[name] += now - before
-        for name, now, before in zip(self._STAT_SUMS, current[1], last[1]):
-            stats[name] += now - before
-        stats['drift_max'] = max(stats['drift_max'], current[1][3])
-        instant = stats.setdefault('lcp', dict.fromkeys(INSTANT_COUNTERS, 0))
-        for name, now, before in zip(INSTANT_COUNTERS, current[2], last[2]):
-            instant[name] = max(instant[name], now) if name == 'max_level' else instant[name] + now - before
-        self._stats_last = current
+        now, last = self._read_stats(), self._stats_last
+        self._stats_last = now
+        instant = sim.stats.setdefault('lcp', dict.fromkeys(INSTANT_COUNTERS, 0))
+        for name, _ in PwlStats._fields_:
+            owner, value = instant if name in INSTANT_COUNTERS else sim.stats, getattr(now, name)
+            if name in ('max_level', 'drift_max'):
+                owner[name] = max(owner[name], value)
+            elif name != 'configs':
+                owner[name] += value - getattr(last, name)
 
     def trim_cache(self):
         self._check(self.lib.pwl_engine_trim_cache(self.handle))
@@ -572,7 +566,7 @@ class Engine:
         self._check(self.lib.pwl_engine_clear_cache(self.handle))
 
     def configuration_count(self):
-        return self._read_stats()[0][6]
+        return self._read_stats().configs
 
     def cache_stats(self):
         text = ctypes.c_char_p()

@@ -12,7 +12,7 @@ extern "C" {
   #define PWL_API __attribute__((visibility("default")))
 #endif
 
-// Status codes matching pwlsim::PwlStatus
+// Status codes (pwlsim::PwlStatus takes its values from them)
 #define PWL_STATUS_OK             0
 #define PWL_STATUS_ERR_PWL        1
 #define PWL_STATUS_ERR_SINGULAR   2
@@ -243,12 +243,33 @@ PWL_API const char*      pwl_engine_error_details_json(const PwlEngineHandle* en
 PWL_API int32_t          pwl_engine_clear_cache(PwlEngineHandle* eng);
 PWL_API int32_t          pwl_engine_trim_cache(PwlEngineHandle* eng);
 PWL_API int32_t          pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json);
-PWL_API int32_t          pwl_engine_get_stats(
-    const PwlEngineHandle* eng, int64_t* out_i64_9, double* out_f64_4);
 /* active elements (core controlled sources, blocks): the instantaneous solver checks non-uniqueness */
 PWL_API int32_t          pwl_engine_set_active_elements(PwlEngineHandle* eng, int32_t active);
-/* solver counters: solves, pivots, exchanges, exact, window, max_level, jumps, checks, searched */
-PWL_API int32_t          pwl_engine_get_lcp_stats(const PwlEngineHandle* eng, int64_t* out_i64_9);
+// The counters of an engine: configurations and propagators built (by all engines of its cache), events and runs, the times
+// [s] they took, the configurations its cache holds; then those of the instantaneous solver
+typedef struct PwlStats {
+    int64_t n_alg;
+    int64_t n_dyn;
+    int64_t n_events;
+    int64_t n_runs;
+    int64_t start_jumps;
+    int64_t near_ideal;
+    int64_t configs;
+    double  t_alg;
+    double  t_dyn;
+    double  t_simulated;
+    double  drift_max;
+    int64_t solves;
+    int64_t pivots;
+    int64_t exchanges;
+    int64_t exact;
+    int64_t window;
+    int64_t max_level;
+    int64_t jumps;
+    int64_t checks;
+    int64_t searched;
+} PwlStats;
+PWL_API int32_t          pwl_engine_get_stats(const PwlEngineHandle* eng, PwlStats* out);
 PWL_API int32_t          pwl_engine_get_scales(
     const PwlEngineHandle* eng, double* out_max_n, double* out_viq_4,
     double* out_energy, int32_t* out_has_max, int32_t* out_has_viq);

@@ -15,7 +15,7 @@ from .errors import (
     SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
 )
 
-_ABI = 15                                # the core interface this binding is written for (pwl_abi_version)
+_ABI = 16                                # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -251,6 +251,16 @@ class PwlRunOptions(ctypes.Structure):
     ]
 
 
+class PwlStats(ctypes.Structure):
+    """the counters of an engine; from solves on those of the instantaneous solver"""
+    _fields_ = [
+        *((name, ctypes.c_int64) for name in ('n_alg', 'n_dyn', 'n_events', 'n_runs', 'start_jumps', 'near_ideal', 'configs')),
+        *((name, ctypes.c_double) for name in ('t_alg', 't_dyn', 't_simulated', 'drift_max')),
+        *((name, ctypes.c_int64) for name in ('solves', 'pivots', 'exchanges', 'exact', 'window',
+                                              'max_level', 'jumps', 'checks', 'searched')),
+    ]
+
+
 class PwlRunStart(ctypes.Structure):
     """the start of a run or of a periodic solve; a null pointer or a zero count: not given"""
     _fields_ = [
@@ -430,11 +440,7 @@ def core_identity() -> dict:
         import json
         with open(path, 'rb') as f:
             digest = hashlib.sha256(f.read()).hexdigest()
-        build = None
-        fn = getattr(lib, 'pwl_build_info', None)
-        if fn is not None:
-            fn.restype = ctypes.c_char_p
-            build = json.loads(fn().decode('utf-8'))
+        build = json.loads(lib.pwl_build_info().decode('utf-8'))
         _CORE_IDENTITY[key] = {'image': os.path.basename(path), 'sha256': digest, 'build': build}
     return dict(_CORE_IDENTITY[key])
 
@@ -466,216 +472,94 @@ def get_lib():
         return _LIB
 
 
+# The functions of cpp/include/pwlsim/c_api.h: their argument types, and the return type of those that return no status
+_i, _f, _S, _P = ctypes.c_int32, ctypes.c_double, ctypes.c_char_p, ctypes.POINTER
+_H, _D, _I, _L = c_voidp, c_dptr, c_i32p, c_i64p
+_HH, _SS = _P(c_voidp), _P(ctypes.c_char_p)
+SIGNATURES = dict(
+    pwl_build_info=[],
+    pwl_abi_version=[],
+    pwl_last_error_message=[],
+    pwl_init_blas=[_S],
+    pwl_blas_is_ilp64=[],
+    pwl_blas_loaded_path=[],
+    pwl_timers_enable=[_i],
+    pwl_timers_reset=[],
+    pwl_timers_json=[],
+    pwl_engine_create=[_P(PwlNetDesc), _P(PwlCacheSettings), _H],
+    pwl_engine_set_cache=[_H, _P(PwlCacheSettings)],
+    pwl_engine_share_cache=[_H, _H],
+    pwl_engine_destroy=[_H],
+    pwl_engine_last_error=[_H],
+    pwl_engine_error_details_json=[_H],
+    pwl_engine_clear_cache=[_H],
+    pwl_engine_trim_cache=[_H],
+    pwl_engine_cache_stats_json=[_H, _SS],
+    pwl_engine_get_stats=[_H, _P(PwlStats)],
+    pwl_engine_set_active_elements=[_H, _i],
+    pwl_engine_get_scales=[_H, _D, _D, _D, _I, _I],
+    pwl_engine_set_sources=[_H, _D, _i],
+    pwl_engine_set_generators=[_H, _i, _I, _I, _I, _D, _D, _D, _I, _I, _I, _I, _I, _D, _D, _I, _D, _I, _D, _D],
+    pwl_engine_set_conservation_graph=[_H, _i, _S, _i, _I, _I, _I, _I, _i, _I, _I, _I, _D, _i, _I, _I, _I, _I, _I, _I, _D,
+                                       _S],
+    pwl_engine_set_held_registers=[_H, _i, _I, _S],
+    pwl_engine_set_mode_blocks=[_H, _i, _I, _D, _S],
+    pwl_engine_set_discrete=[_H, _I, _i, _D, _i],
+    pwl_engine_set_timing=[_H, _f, _f, _I, _i, _D, _I, _I, _i],
+    pwl_engine_set_run_options=[_H, _P(PwlRunOptions)],
+    pwl_engine_run_raw=[_H, _P(PwlRunStart), _f, _f, _i, _i, _i, _P(PwlRunOutput)],
+    pwl_engine_configuration=[_H, _I, _i, _P(PwlConfiguration)],
+    pwl_engine_consistent_key=[_H, _D, _I, _i, _I],
+    pwl_engine_start_gates=[_H, _D, _f, _I, _I],
+    pwl_engine_run_recorded=[_H, _P(PwlRunStart), _f, _f, _D, _i, _HH, _P(PwlRunOutput)],
+    pwl_result_destroy=[_H],
+    pwl_result_last_error=[_H],
+    pwl_result_meta=[_H, _D, _D, _D, _D, _I, _I, _I, _I],
+    pwl_result_states=[_H, _D, _D, _D, _I, _I, _I],
+    pwl_result_integral=[_H, _D, _f, _D],
+    pwl_result_integral_sq=[_H, _D, _f, _D],
+    pwl_result_integral_prod=[_H, _D, _f, _D, _f, _D],
+    pwl_result_energy_element=[_H, _S, _D],
+    pwl_result_energies=[_H, _D],
+    pwl_result_wave=[_H, _D, _f, _i, _D, _D],
+    pwl_result_integral_wave=[_H, _D, _f, _D, _D],
+    pwl_result_value=[_H, _D, _f, _i, _D],
+    pwl_result_peak=[_H, _D, _f, _i, _i, _D, _D, _D, _D, _I, _I],
+    pwl_result_get_extras=[_H],
+    pwl_result_peak_work=[_H, _L],
+    pwl_engine_set_extras=[_H, _i],
+    pwl_set_tunables=[_D, _i],
+    pwl_get_tunables=[_D, _i],
+    pwl_result_fourier=[_H, _D, _f, _i, _f, _i, _D, _D, _D, _D, _I, _I, _I, _I],
+    pwl_result_audit=[_H, _f, _D, _D, _D, _D, _D, _D, _I, _I, _I, _I],
+    pwl_result_split=[_H, _i, _D],
+    pwl_result_configuration=[_H, _i, _i, _P(PwlConfiguration)],
+    pwl_result_piece_states=[_H, _i, _D, _i, _D],
+    pwl_result_piece_values=[_H, _i, _D, _f, _D, _D, _i, _D],
+    pwl_result_save=[_H, _S, _L],
+    pwl_result_load=[_S, ctypes.c_int64, _HH],
+    pwl_result_sliding_keys=[_H, _i, _I, _I],
+    pwl_result_pieces_meta=[_H, _I, _D, _D, _D, _D, _D],
+    pwl_result_piece_keys=[_H, _I],
+    pwl_result_sample_meta=[_H, _I, _I],
+    pwl_result_sample_grid=[_H, _D, _D],
+    pwl_result_events_data=[_H, _D, _I, _D, _D, _D, _D, _D, _D, _SS],
+    pwl_engine_set_symmetry=[_H, _D, _I, _I, _I, _I, _I, _I],
+    pwl_engine_clear_symmetry=[_H],
+    pwl_engine_check_symmetry_trajectory=[_H, _D, _i, _D, _SS],
+    pwl_engine_steady_state=[_H, _P(PwlPeriodicOptions), _HH, _D, _I, _SS],
+    pwl_engine_steady_state_autonomous=[_H, _i, _S, _P(PwlPeriodicOptions), _HH, _D, _I, _D, _SS],
+)
+RETURNS = dict(pwl_build_info=_S,
+               pwl_last_error_message=_S, pwl_blas_loaded_path=_S, pwl_timers_enable=None, pwl_timers_reset=None,
+               pwl_timers_json=_S, pwl_engine_create=_H, pwl_engine_destroy=None, pwl_engine_last_error=_S,
+               pwl_engine_error_details_json=_S, pwl_result_destroy=None, pwl_result_last_error=_S)
+
+
 def _bind_signatures(lib) -> None:
-    lib.pwl_abi_version.restype = ctypes.c_int32
-    lib.pwl_last_error_message.restype = ctypes.c_char_p
-    lib.pwl_init_blas.argtypes = [ctypes.c_char_p]
-    lib.pwl_init_blas.restype = ctypes.c_int32
-    lib.pwl_blas_is_ilp64.restype = ctypes.c_int32
-    lib.pwl_blas_loaded_path.restype = ctypes.c_char_p
-    lib.pwl_timers_enable.argtypes = [ctypes.c_int32]
-    lib.pwl_timers_enable.restype = None
-    lib.pwl_timers_reset.argtypes = []
-    lib.pwl_timers_reset.restype = None
-    lib.pwl_timers_json.argtypes = []
-    lib.pwl_timers_json.restype = ctypes.c_char_p
-
-    lib.pwl_engine_create.argtypes = [ctypes.POINTER(PwlNetDesc), ctypes.POINTER(PwlCacheSettings), c_voidp]
-    lib.pwl_engine_create.restype = c_voidp
-    lib.pwl_engine_set_cache.argtypes = [c_voidp, ctypes.POINTER(PwlCacheSettings)]
-    lib.pwl_engine_set_cache.restype = ctypes.c_int32
-    lib.pwl_engine_share_cache.argtypes = [c_voidp, c_voidp]
-    lib.pwl_engine_share_cache.restype = ctypes.c_int32
-    lib.pwl_engine_destroy.argtypes = [c_voidp]
-    lib.pwl_engine_destroy.restype = None
-    lib.pwl_engine_last_error.argtypes = [c_voidp]
-    lib.pwl_engine_last_error.restype = ctypes.c_char_p
-    lib.pwl_engine_error_details_json.argtypes = [c_voidp]
-    lib.pwl_engine_error_details_json.restype = ctypes.c_char_p
-    lib.pwl_engine_clear_cache.argtypes = [c_voidp]
-    lib.pwl_engine_clear_cache.restype = ctypes.c_int32
-    lib.pwl_engine_trim_cache.argtypes = [c_voidp]
-    lib.pwl_engine_trim_cache.restype = ctypes.c_int32
-    lib.pwl_engine_cache_stats_json.argtypes = [c_voidp, ctypes.POINTER(ctypes.c_char_p)]
-    lib.pwl_engine_cache_stats_json.restype = ctypes.c_int32
-
-    lib.pwl_engine_get_stats.argtypes = [c_voidp, c_i64p, c_dptr]
-    lib.pwl_engine_get_stats.restype = ctypes.c_int32
-    lib.pwl_engine_get_lcp_stats.argtypes = [c_voidp, c_i64p]
-    lib.pwl_engine_get_lcp_stats.restype = ctypes.c_int32
-    lib.pwl_engine_set_active_elements.argtypes = [c_voidp, ctypes.c_int32]
-    lib.pwl_engine_set_active_elements.restype = ctypes.c_int32
-    lib.pwl_engine_get_scales.argtypes = [c_voidp, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p]
-    lib.pwl_engine_get_scales.restype = ctypes.c_int32
-
-    lib.pwl_engine_set_sources.argtypes = [c_voidp, c_dptr, ctypes.c_int32]
-    lib.pwl_engine_set_sources.restype = ctypes.c_int32
-    lib.pwl_engine_set_generators.argtypes = [
-        c_voidp, ctypes.c_int32,
-        c_i32p, c_i32p, c_i32p,
-        c_dptr, c_dptr, c_dptr,
-        c_i32p, c_i32p,
-        c_i32p, c_i32p, c_i32p, c_dptr, c_dptr,
-        c_i32p, c_dptr, c_i32p,
-        c_dptr, c_dptr]
-    lib.pwl_engine_set_generators.restype = ctypes.c_int32
-    i32 = ctypes.c_int32
-    lib.pwl_engine_set_conservation_graph.argtypes = [
-        c_voidp, i32, ctypes.c_char_p,
-        i32, c_i32p, c_i32p, c_i32p, c_i32p,
-        i32, c_i32p, c_i32p, c_i32p, c_dptr,
-        i32, c_i32p, c_i32p, c_i32p, c_i32p, c_i32p, c_i32p, c_dptr, ctypes.c_char_p]
-    lib.pwl_engine_set_conservation_graph.restype = ctypes.c_int32
-    lib.pwl_engine_set_held_registers.argtypes = [c_voidp, i32, c_i32p, ctypes.c_char_p]
-    lib.pwl_engine_set_held_registers.restype = ctypes.c_int32
-    lib.pwl_engine_set_mode_blocks.argtypes = [c_voidp, i32, c_i32p, c_dptr, ctypes.c_char_p]
-    lib.pwl_engine_set_mode_blocks.restype = ctypes.c_int32
-    lib.pwl_engine_set_discrete.argtypes = [c_voidp, c_i32p, ctypes.c_int32, c_dptr, ctypes.c_int32]
-    lib.pwl_engine_set_discrete.restype = ctypes.c_int32
-    lib.pwl_engine_set_timing.argtypes = [
-        c_voidp, ctypes.c_double, ctypes.c_double,
-        c_i32p, ctypes.c_int32,
-        c_dptr, c_i32p, c_i32p, ctypes.c_int32,
-    ]
-    lib.pwl_engine_set_timing.restype = ctypes.c_int32
-
-    lib.pwl_engine_set_run_options.argtypes = [c_voidp, ctypes.POINTER(PwlRunOptions)]
-    lib.pwl_engine_set_run_options.restype = ctypes.c_int32
-    c_voidpp = ctypes.POINTER(c_voidp)
-    c_charpp = ctypes.POINTER(ctypes.c_char_p)
-    lib.pwl_engine_run_raw.argtypes = [
-        c_voidp, ctypes.POINTER(PwlRunStart), ctypes.c_double, ctypes.c_double,
-        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(PwlRunOutput),
-    ]
-    lib.pwl_engine_run_raw.restype = ctypes.c_int32
-
-    lib.pwl_engine_configuration.argtypes = [c_voidp, c_i32p, ctypes.c_int32, ctypes.POINTER(PwlConfiguration)]
-    lib.pwl_engine_configuration.restype = ctypes.c_int32
-    lib.pwl_engine_consistent_key.argtypes = [c_voidp, c_dptr, c_i32p, ctypes.c_int32, c_i32p]
-    lib.pwl_engine_consistent_key.restype = ctypes.c_int32
-    lib.pwl_engine_start_gates.argtypes = [c_voidp, c_dptr, ctypes.c_double, c_i32p, c_i32p]
-    lib.pwl_engine_start_gates.restype = ctypes.c_int32
-
-    # Layer 4 Recorded Transient & SimResult API
-    lib.pwl_engine_run_recorded.argtypes = [
-        c_voidp, ctypes.POINTER(PwlRunStart), ctypes.c_double, ctypes.c_double, c_dptr, ctypes.c_int32,
-        c_voidpp, ctypes.POINTER(PwlRunOutput),
-    ]
-    lib.pwl_engine_run_recorded.restype = ctypes.c_int32
-
-    lib.pwl_result_destroy.argtypes = [c_voidp]
-    lib.pwl_result_destroy.restype = None
-    lib.pwl_result_last_error.argtypes = [c_voidp]
-    lib.pwl_result_last_error.restype = ctypes.c_char_p
-
-    lib.pwl_result_meta.argtypes = [
-        c_voidp, c_dptr, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p, c_i32p, c_i32p,
-    ]
-    lib.pwl_result_meta.restype = ctypes.c_int32
-
-    lib.pwl_result_states.argtypes = [
-        c_voidp, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p, c_i32p,
-    ]
-    lib.pwl_result_states.restype = ctypes.c_int32
-
-    for fn in (lib.pwl_result_integral, lib.pwl_result_integral_sq):
-        fn.argtypes = [c_voidp, c_dptr, ctypes.c_double, c_dptr]
-        fn.restype = ctypes.c_int32
-
-    lib.pwl_result_integral_prod.argtypes = [
-        c_voidp, c_dptr, ctypes.c_double, c_dptr, ctypes.c_double, c_dptr,
-    ]
-    lib.pwl_result_integral_prod.restype = ctypes.c_int32
-
-    lib.pwl_result_energy_element.argtypes = [c_voidp, ctypes.c_char_p, c_dptr]
-    lib.pwl_result_energy_element.restype = ctypes.c_int32
-    lib.pwl_result_energies.argtypes = [c_voidp, c_dptr]
-    lib.pwl_result_energies.restype = ctypes.c_int32
-
-    lib.pwl_result_wave.argtypes = [c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, c_dptr, c_dptr]
-    lib.pwl_result_wave.restype = ctypes.c_int32
-    lib.pwl_result_integral_wave.argtypes = [c_voidp, c_dptr, ctypes.c_double, c_dptr, c_dptr]
-    lib.pwl_result_integral_wave.restype = ctypes.c_int32
-    lib.pwl_result_value.argtypes = [c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, c_dptr]
-    lib.pwl_result_value.restype = ctypes.c_int32
-
-    lib.pwl_result_peak.argtypes = [
-        c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, ctypes.c_int32,
-        c_dptr, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p,
-    ]
-    lib.pwl_result_peak.restype = ctypes.c_int32
-    lib.pwl_result_get_extras.argtypes = [c_voidp]
-    lib.pwl_result_get_extras.restype = ctypes.c_int32
-    lib.pwl_result_peak_work.argtypes = [c_voidp, ctypes.POINTER(ctypes.c_int64)]
-    lib.pwl_result_peak_work.restype = ctypes.c_int32
-    lib.pwl_engine_set_extras.argtypes = [c_voidp, ctypes.c_int32]
-    lib.pwl_engine_set_extras.restype = ctypes.c_int32
-    lib.pwl_set_tunables.argtypes = [c_dptr, ctypes.c_int32]
-    lib.pwl_set_tunables.restype = ctypes.c_int32
-    lib.pwl_get_tunables.argtypes = [c_dptr, ctypes.c_int32]
-    lib.pwl_get_tunables.restype = ctypes.c_int32
-
-    lib.pwl_result_fourier.argtypes = [
-        c_voidp, c_dptr, ctypes.c_double, ctypes.c_int32, ctypes.c_double, ctypes.c_int32,
-        c_dptr, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p, c_i32p, c_i32p,
-    ]
-    lib.pwl_result_fourier.restype = ctypes.c_int32
-
-    lib.pwl_result_audit.argtypes = [
-        c_voidp, ctypes.c_double, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_i32p, c_i32p, c_i32p, c_i32p,
-    ]
-    lib.pwl_result_audit.restype = ctypes.c_int32
-
-    lib.pwl_result_split.argtypes = [c_voidp, ctypes.c_int32, c_dptr]
-    lib.pwl_result_split.restype = ctypes.c_int32
-
-    lib.pwl_result_configuration.argtypes = [c_voidp, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(PwlConfiguration)]
-    lib.pwl_result_configuration.restype = ctypes.c_int32
-    lib.pwl_result_piece_states.argtypes = [c_voidp, ctypes.c_int32, c_dptr, ctypes.c_int32, c_dptr]
-    lib.pwl_result_piece_states.restype = ctypes.c_int32
-    lib.pwl_result_piece_values.argtypes = [
-        c_voidp, ctypes.c_int32, c_dptr, ctypes.c_double, c_dptr, c_dptr, ctypes.c_int32, c_dptr,
-    ]
-    lib.pwl_result_piece_values.restype = ctypes.c_int32
-    lib.pwl_result_save.argtypes = [c_voidp, ctypes.c_char_p, c_i64p]
-    lib.pwl_result_save.restype = ctypes.c_int32
-    lib.pwl_result_load.argtypes = [ctypes.c_char_p, ctypes.c_int64, c_voidpp]
-    lib.pwl_result_load.restype = ctypes.c_int32
-    lib.pwl_result_sliding_keys.argtypes = [c_voidp, ctypes.c_int32, c_i32p, c_i32p]
-    lib.pwl_result_sliding_keys.restype = ctypes.c_int32
-    lib.pwl_result_pieces_meta.argtypes = [c_voidp, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr]
-    lib.pwl_result_pieces_meta.restype = ctypes.c_int32
-    lib.pwl_result_piece_keys.argtypes = [c_voidp, c_i32p]
-    lib.pwl_result_piece_keys.restype = ctypes.c_int32
-    lib.pwl_result_sample_meta.argtypes = [c_voidp, c_i32p, c_i32p]
-    lib.pwl_result_sample_meta.restype = ctypes.c_int32
-    lib.pwl_result_sample_grid.argtypes = [c_voidp, c_dptr, c_dptr]
-    lib.pwl_result_sample_grid.restype = ctypes.c_int32
-    lib.pwl_result_events_data.argtypes = [
-        c_voidp, c_dptr, c_i32p, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_dptr, c_charpp,
-    ]
-    lib.pwl_result_events_data.restype = ctypes.c_int32
-
-    # Layer 5 Periodic Shooting & Symmetry API
-    lib.pwl_engine_set_symmetry.argtypes = [
-        c_voidp, c_dptr, c_i32p, c_i32p, c_i32p, c_i32p, c_i32p, c_i32p,
-    ]
-    lib.pwl_engine_set_symmetry.restype = ctypes.c_int32
-    lib.pwl_engine_clear_symmetry.argtypes = [c_voidp]
-    lib.pwl_engine_clear_symmetry.restype = ctypes.c_int32
-    lib.pwl_engine_check_symmetry_trajectory.argtypes = [
-        c_voidp, c_dptr, ctypes.c_int32, c_dptr, c_charpp,
-    ]
-    lib.pwl_engine_check_symmetry_trajectory.restype = ctypes.c_int32
-    lib.pwl_engine_steady_state.argtypes = [
-        c_voidp, ctypes.POINTER(PwlPeriodicOptions), c_voidpp, c_dptr, c_i32p, c_charpp,
-    ]
-    lib.pwl_engine_steady_state.restype = ctypes.c_int32
-    lib.pwl_engine_steady_state_autonomous.argtypes = [
-        c_voidp, ctypes.c_int32, ctypes.c_char_p, ctypes.POINTER(PwlPeriodicOptions),
-        c_voidpp, c_dptr, c_i32p, c_dptr, c_charpp,
-    ]
-    lib.pwl_engine_steady_state_autonomous.restype = ctypes.c_int32
+    for name, arguments in SIGNATURES.items():
+        function = getattr(lib, name)
+        function.argtypes, function.restype = arguments, RETURNS.get(name, _i)
 
 
 def cpp_timers(enable=None, reset=False):

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pwlsim/c_api.h"
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -273,18 +275,18 @@ struct EventIdHash {
 // Structured Errors & Warnings
 // ============================================================================
 enum PwlStatus : int32_t {
-    PWL_OK = 0,
-    PWL_ERR_PWL = 1,
-    PWL_ERR_SINGULAR = 2,
-    PWL_ERR_CHATTERING = 3,
-    PWL_ERR_EVENT_DENSITY = 4,
-    PWL_ERR_INPUT = 5,
-    PWL_ERR_CONVERGENCE = 6,
-    PWL_ERR_STRUCTURE = 7,
-    PWL_ERR_SYMMETRY = 8,
-    PWL_ERR_CONSISTENCY = 9,
-    PWL_ERR_INTERNAL = 10,
-    PWL_ERR_NONUNIQUE = 11      // the configuration at an instant is not decided (NonUniqueConfigError)
+    PWL_OK = PWL_STATUS_OK,
+    PWL_ERR_PWL = PWL_STATUS_ERR_PWL,
+    PWL_ERR_SINGULAR = PWL_STATUS_ERR_SINGULAR,
+    PWL_ERR_CHATTERING = PWL_STATUS_ERR_CHATTERING,
+    PWL_ERR_EVENT_DENSITY = PWL_STATUS_ERR_EV_DENSITY,
+    PWL_ERR_INPUT = PWL_STATUS_ERR_INPUT,
+    PWL_ERR_CONVERGENCE = PWL_STATUS_ERR_CONVERGE,
+    PWL_ERR_STRUCTURE = PWL_STATUS_ERR_STRUCTURE,
+    PWL_ERR_SYMMETRY = PWL_STATUS_ERR_SYMMETRY,
+    PWL_ERR_CONSISTENCY = PWL_STATUS_ERR_CONSIST,
+    PWL_ERR_INTERNAL = PWL_STATUS_ERR_INTERNAL,
+    PWL_ERR_NONUNIQUE = PWL_STATUS_ERR_NONUNIQUE      // the configuration at an instant is not decided (NonUniqueConfigError)
 };
 
 struct ErrorInfo {
