@@ -87,7 +87,8 @@ def _set_timing(lib, handle, sim, value):
     initial = np.ascontiguousarray(sim.timing.initial, dtype=np.int32)
     times = np.array([e[0] for e in edges], dtype=np.float64)
     gates, values = (np.array([e[k] for e in edges], dtype=np.int32) for k in (1, 2))
-    return lib.pwl_engine_set_timing(handle, period, tolerance, pointer(initial), initial.size, *map(pointer, (times, gates, values)), len(edges))
+    return lib.pwl_engine_set_timing(handle, period, tolerance, pointer(initial), initial.size,
+                                     *map(pointer, (times, gates, values)), len(edges))
 
 
 def _set_symmetry(lib, handle, sim, symmetry):

@@ -569,8 +569,8 @@ class Simulator:
         'cold' to the registered phase hook (set_phase_hook; no effect on the solve).
         nper: periods T that the orbit spans; None: the common period of the schedule, the sources and the clocks.
         aperiodic, snap: sources without a common period with the schedule (waveforms.orbit_plan).
-        Periodic attractor (nper None, attractor=True, the default): when the time evolution leaves the unstable orbits of the base period and
-        settles on a period-k pattern, the result is that period-k orbit, info['attractor'] names it
+        Periodic attractor (nper None, attractor=True, the default): when the time evolution leaves the unstable
+        orbits of the base period and settles on a period-k pattern, the result is that period-k orbit, info['attractor'] names it
         (dict(kind='period-k' (k in periods T), periods=k, base_nper, left: the largest multipliers of the orbits of the
         base period left on the way)); with nper given, the orbit of that period or UnstableOrbitError naming the pattern;
         an evolution that settles on no periodic pattern within max_transient periods raises UnstableOrbitError

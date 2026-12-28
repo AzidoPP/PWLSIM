@@ -15,12 +15,9 @@ when a trigger is edited in place, and the records keep the one they were comput
 usage: python -B -m tests.core.test_config_identity"""
 from __future__ import annotations
 
-import os
-import sys
+import numpy as np
 
-
-import numpy as np  # noqa: E402
-import pwlsim as P  # noqa: E402
+import pwlsim as P
 
 T = 10e-6
 GATES_A = {'g1': [(0.0, 0.4 * T)]}
