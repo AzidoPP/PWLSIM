@@ -1,25 +1,21 @@
 #include "pwlsim/periodic.hpp"
-#include "pwlsim/pyfmt.hpp"
-#include <complex>
-#include <functional>
-#include "pwlsim/timers.hpp"
+
 #include "pwlsim/blas_lapack.hpp"
-#include "pwlsim/events.hpp"
-#include "pwlsim/segments.hpp"
-#include "pwlsim/small_linalg.hpp"
+#include "pwlsim/pyfmt.hpp"
+#include "pwlsim/timers.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
+#include <complex>
 #include <cstring>
-#include <iomanip>
+#include <initializer_list>
+#include <memory>
 #include <numeric>
-#include <map>
+#include <optional>
 #include <set>
-#include <tuple>
-#include <unordered_map>
 #include <sstream>
+#include <tuple>
 
 namespace pwlsim {
 
@@ -272,13 +268,17 @@ const char* status_type_name(PwlStatus st) noexcept {
 // 'Type: message' of an engine error
 std::string named(const ErrorInfo& err) { return std::string(status_type_name(err.status)) + ": " + err.message.substr(0, 240); }
 
-// The trial runs of a solve that raised an engine error: such a trial is rejected, except one beyond the event limit, which
-// ends the solve
+// A solve goes on behind an engine error of one of its runs, except behind one beyond the event limit
+void pass_over(const PwlException& err) {
+    if (err.info.status == PWL_ERR_EVENT_DENSITY) throw err;
+}
+
+// The trial runs of a solve that raised an engine error
 struct TrialFailures {
     int32_t count = 0;
     std::string last{};
     void add(const PwlException& err) {
-        if (err.info.status == PWL_ERR_EVENT_DENSITY) throw err;
+        pass_over(err);
         ++count;
         last = named(err.info);
     }
@@ -321,7 +321,7 @@ void build_stiff_warning(const char* what, double s, int32_t precision, std::vec
 }
 
 // ============================================================================
-// Driven Orbit Internal State
+// The scales of the states and the Newton correction
 // ============================================================================
 // the running maximum of each state floored at 1e-3 of the circuit scale of its
 // class (viq: V for capacitor voltages and generator states, A for inductor currents, C for charges; the signal
@@ -698,7 +698,8 @@ struct ReturnMap {
     std::optional<HeldQuantities> conserved{};    // set before the first evaluation
     PeriodicInfo info{};                      // of the solve
 
-    ReturnMap(const RunContext& run_, const PeriodicOptions& options_, const SymmetrySpec* symmetry_, bool exact_, RouteRules rules_)
+    ReturnMap(const RunContext& run_, const PeriodicOptions& options_, const SymmetrySpec* symmetry_, bool exact_,
+              RouteRules rules_)
         : run(run_), net(run_.net), options(options_), n(run_.net.n),
           products(std::max<int32_t>(
               1, static_cast<int32_t>(std::lround(run_.timing.period / run_.cache->options().h_base)))),
@@ -708,7 +709,8 @@ struct ReturnMap {
     // log: the run adds its record for the border test
     virtual MapStep step(const OrbitState& from, bool jac, std::vector<BorderEntry>* log = nullptr) const = 0;
     virtual double time_scale(const MapStep& m) const = 0;       // of the pending times
-    virtual ErrorInfo unsettled(const std::vector<DiscreteState>& seen) const = 0;    // no start with a discrete state that returns
+    // no start whose discrete state returns; seen: those of the maps
+    virtual ErrorInfo unsettled(const std::vector<DiscreteState>& seen) const = 0;
     virtual std::vector<EventId> surface() const { return {}; }  // the guards that a start stands on
     // changes of a start before its evaluation goes on (DrivenMap)
     virtual bool moves_origin(OrbitState&) { return false; }
@@ -955,7 +957,7 @@ MapProbe ReturnMap::probe(const Evaluation& o, const std::vector<double>& x, boo
     try {
         m = step({x, o.start.key, o.start.discrete}, jac);
     } catch (const PwlException& err) {
-        if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
+        pass_over(err);
         return out;
     }
     out.ok = true;
@@ -983,7 +985,7 @@ const Floquet& ReturnMap::stability(Evaluation& o) {
         try {
             step(o.start, true, &record);
         } catch (const PwlException& err) {
-            if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
+            pass_over(err);
             record.clear();
         }
     }
@@ -1264,7 +1266,8 @@ struct SectionMap final : ReturnMap {
         const RunRequest request{.jac = jac, .section = section, .nsec = options.nper, .border_log = log};
         RunOutput oo = run_from(from, 0.0, limit, request);      // applies the section's own action
         if (!oo.has_sec_hit)
-            throw PwlException(PWL_ERR_PWL, "section trigger '" + name + "' did not fire within t_max = " + pyfmt::g(limit, 6) + " s");
+            throw PwlException(PWL_ERR_PWL,
+                               "section trigger '" + name + "' did not fire within t_max = " + pyfmt::g(limit, 6) + " s");
         const double t = oo.t;
         MapStep m = taken(from, std::move(oo), t);
         for (int32_t i = 0; i < n; ++i) m.raw[i] = m.image.x[i] - m.start.x[i];
@@ -1434,7 +1437,8 @@ struct DrivenSolve : OrbitSolve<DrivenMap> {
     int32_t picard_stall = 0;
 
     explicit DrivenSolve(DrivenMap& m) : OrbitSolve(m, "steady state") {
-        map.conserved.emplace(map.net, options.has_x0 ? options.x0 : map.net.x0_default, map.symmetry ? &map.symmetry->S : nullptr);
+        map.conserved.emplace(map.net, options.has_x0 ? options.x0 : map.net.x0_default,
+                              map.symmetry ? &map.symmetry->S : nullptr);
     }
 
     const Pattern* along() const { return settled ? &*settled : nullptr; }
@@ -1931,7 +1935,8 @@ struct DrivenSolve : OrbitSolve<DrivenMap> {
             }
             Subharmonic pattern;
             if (seen.size() >= 16)
-                pattern = map.period_pattern(seen, last ? std::vector(last->sc.begin(), last->sc.begin() + n) : map.shooting(), true);
+                pattern = map.period_pattern(
+                    seen, last ? std::vector(last->sc.begin(), last->sc.begin() + n) : map.shooting(), true);
             if (used >= budget || pattern.found) {
                 info.search_evolve_periods += used;
                 if (!pattern.found) pattern = map.find_pattern(last ? map.starts_from({&*last}) : std::vector{from_rest()});
@@ -2025,6 +2030,7 @@ struct DrivenSolve : OrbitSolve<DrivenMap> {
         }
         return true;
     }
+
     std::string drift_text(const std::vector<OrbitState>& seen, const std::vector<double>& sc) const {
         std::vector<double> increment(n);
         for (int32_t i = 0; i < n; ++i) increment[i] = seen.back().x[i] - seen[seen.size() - 2].x[i];
@@ -2249,8 +2255,9 @@ struct DrivenSolve : OrbitSolve<DrivenMap> {
                                      pyfmt::e(residual, 2) + ")";
         if (error <= std::max(1e3 * tol, 1e-6)) {
             if (error > std::max(1e2 * tol, 1e-7))
-                info.warnings.push_back({"UserWarning", "steady state with half-period symmetry: the symmetric solution is " + distance +
-                                                            ": the declared map holds only approximately at this operating point"});
+                info.warnings.push_back({"UserWarning",
+                                         "steady state with half-period symmetry: the symmetric solution is " + distance +
+                                             ": the declared map holds only approximately at this operating point"});
             return std::nullopt;
         }
         const std::string refusal = "the declared half-period symmetry does not hold at this operating point: the symmetric "
@@ -2444,7 +2451,7 @@ struct SectionSolve : OrbitSolve<SectionMap> {
         try {
             map.jacobian(o);
         } catch (const PwlException& err) {
-            if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
+            pass_over(err);
         }
         if (o.J) {
             // the Poincare map's monodromy (the phase direction is projected out by the section)
@@ -2602,7 +2609,8 @@ PeriodicOutput solve_section_orbit(
     try {
         return solve(options);
     } catch (const PwlException& err) {
-        if (err.info.status == PWL_ERR_INPUT || err.info.status == PWL_ERR_EVENT_DENSITY || !options.has_x0 || options.n_init == 0)
+        if (err.info.status == PWL_ERR_INPUT || err.info.status == PWL_ERR_EVENT_DENSITY || !options.has_x0 ||
+            options.n_init == 0)
             throw;
         PeriodicOptions again = options;
         again.n_init = 0;
