@@ -660,7 +660,7 @@ class DiscreteNet(object):
                     out.append(('%s.%s' % (b.name, b.regs[i]), b.off + i))
         return out
 
-    # ------------------------------------------------------------------ C++ upload
+    # ------------------------------------------------------------------ upload to the core
     def pack(self):
         """(int32 array, float64 array) in the layout of pwl_engine_set_discrete (cpp/src/discrete.cpp)"""
         I, R = [len(self.clocks), len(self.nodes), len(self.blocks), self.ic_col], []

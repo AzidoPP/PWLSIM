@@ -1,5 +1,5 @@
-"""The engine handle of the C++ core that a Simulator owns: what the Python side hands over (the compiled network, sources,
-schedule, triggers, options), its runs and periodic solves, and what they return."""
+"""The engine handle of the C++ core that a Simulator owns: what it is given (the compiled network, sources, schedule,
+triggers, options), its runs and periodic solves, and what they return."""
 from __future__ import annotations
 
 import ctypes

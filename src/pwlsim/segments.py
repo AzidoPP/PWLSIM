@@ -2,13 +2,13 @@
 and the two mode blocks (clamped integrator, rate limiter) whose modes are positions of the configuration key.
 
 Breakpoint elements.  Every breakpoint of a segment element is one complementarity pair of the configuration solver at
-an instant (lcp.py / lcp.cpp): the ramp lambda_k = max(0, u - u_k) of the element's input u at its breakpoint u_k,
+an instant (cpp/src/lcp.cpp): the ramp lambda_k = max(0, u - u_k) of the element's input u at its breakpoint u_k,
 realised as the current of an ideal pair (an ideal diode: on-state current >= 0, off-state margin >= 0, product 0) behind
 1 ohm driven by a voltage source equal to u - u_k.  The instantaneous solver decides which ramps are active (one
 configuration key position per breakpoint), the event search locates where a ramp starts or ends (the pair's guard
 crossing zero), and the periodic solver, saltation matrices, conserved quantities and the small-signal linearisation
-treat a segment change as the configuration change it is.  Both backends run the same compiled network: the elements
-add no mechanism of their own.
+treat a segment change as the configuration change it is.  The elements are part of the compiled network and add no
+mechanism of their own.
 
     PWLMap(name, input, xs, ys)               y = f(u), f through the points (xs strictly increasing), end segments
                                               continued with their slopes; output '<name>.y0'
@@ -39,8 +39,8 @@ configuration change handles a mode change (cache, event search, saltation of th
         m = 0 tracking:       x = u, x' = u' (the input's derivative, a row of the state derivative over z)
         m = 1 / 2 slewing:    x' = rise / -fall
 
-Rows of a configuration (mna.state_space_rows, flow_rows, tracking_rows): the free integrator's row is the block row
-gain B u of the network; a held integrator's row is 0; a slewing rate limiter's row is the constant +-rate; the rows
+Rows of a configuration (flow_rows here; mode_flow_rows and tracking_rows of cpp/src/segments.cpp): the free
+integrator's row is the block row gain B u of the network; a held integrator's row is 0; a slewing rate limiter's row is the constant +-rate; the rows
 x_T' of the tracking set T solve x_T' = R_T (dz/dt) with R the input rows u = R z of the configuration ((I - R_TT) x_T'
 = R_T,other z'_other: chained or fed-back rate limiters; a loop of gain 1 is a SingularConfigError).  A loop or cut-set
 constraint of the network that contains a tracking rate limiter's state is refused (its derivative u' is not a row of
@@ -51,9 +51,9 @@ Guards (event rows over z; an event when a row crosses 0 upward; the event id's 
     held integrator         -gain u (EV_RELEASE, +1) at the upper limit, gain u (EV_RELEASE, -1) at the lower limit
     tracking rate limiter   u' - rise (EV_SLEW, +1),  -u' - fall (EV_SLEW, -1)
     slewing rate limiter    x - u (EV_TRACK, +1) slewing up,  u - x (EV_TRACK, -1) slewing down
-A crossing sets the mode it names (instant.apply_state_actions); the instantaneous solver then decides the instant.
+A crossing sets the mode it names (cpp/src/instant.cpp apply_state_actions); the instantaneous solver then decides the instant.
 
-Instant (lcp.solve_instant).  A clamped integrator's mode starts from its position: at a limit (within
+Instant (cpp/src/lcp.cpp solve_instant).  A clamped integrator's mode starts from its position: at a limit (within
 CLAMP_POSITION_RTOL of it, the CQ segment band) the held mode, else free.  In every configuration the solver visits, a
 mode block departs to the mode a guard names when that guard is resolved positive: beyond the arithmetic bound
 4 N eps sum |c||z|, or within it and its first resolved Lie derivative (the CQ segment ladder) positive.  A tracking
@@ -62,7 +62,7 @@ rate limiter first checks its position: x - u beyond the band of the instant RTO
 instant) starts slewing towards u.  The departures alternate with the pair pivots (as the CQ segments); a mode set that
 recurs at one instant is a ChatteringError naming the blocks.
 
-Anchors (anchor, at the start of every interval of a run): a held integrator's state is its limit, a tracking rate
+Anchors (cpp/src/segments.cpp anchor_modes, at the start of every interval of a run): a held integrator's state is its limit, a tracking rate
 limiter's state is its input (the tracking set's input equations solved together); the Jacobian rows follow (0, the
 input rows applied to the Jacobian) - the saltation of the entry event gives the same rows, the anchor removes the
 event-location error of the state.  An anchor that moves a state is followed by the projection onto the
@@ -352,7 +352,7 @@ class SegmentElements(object):
                                 ('Integrator', gain, lower, upper))
 
     def _mode_block(self, name, input, gain, x0, segment, origin):
-        """the one-state block x' = gain u, y = x of the mode block (the rows of its other modes: mna.state_space_rows)"""
+        """the one-state block x' = gain u, y = x of the mode block (the rows of its other modes: flow_rows)"""
         r = self.LTI(name, [input], [[0.0]], [[gain]], [[1.0]], [[0.0]], [x0])
         p = self._byname[name].p
         p['segment'] = segment

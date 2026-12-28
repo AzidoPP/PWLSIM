@@ -22,18 +22,18 @@ MACHINE_EPSILON = float(np.finfo(float).eps)
 # tolerance used is t0 = _RTOL_G sum |c z| where t0 <= th I_j (sum |c z| <= 1e5 I_j: every circuit whose
 # diodes are not near-ideal at their operating current, bit-identical), else max(K eps sum |c z|,
 # (th I_j)^2 / t0): continuous at t0 = th I_j, falling to the noise floor as the cancellation grows, never
-# wider than t0.  The consistency bands of the configuration resolution keep their classic values (README
-# sec. 3.4: narrowing them as well made degenerate contacts of near-ideal devices unresolvable)
+# wider than t0.  The consistency bands of the configuration resolution are not narrowed: narrower ones leave
+# degenerate contacts of near-ideal devices unresolvable
 _NI_KG = 1e2               # event tolerance floor: 1e2 x eps sum |c z|
 _NI_THG = 1e-5             # event tolerance knee: 1e-5 of I_j (an unarmed turn-off fires at 1e-3 I_j)
 _STIFF_WARN = 1e-6         # steady_state / transient warn when the propagation error per base step of the
-                           # arithmetic used (info['stiffness'], pwlsim.config) exceeds this
+                           # arithmetic used (info['stiffness'], cpp/src/config.cpp) exceeds this
 _FOURIER_RTOL = 1e-10      # Result.fourier: a piece's resolvent harmonic is accepted when its error
                            # bound is <= this fraction of the span's coefficient scale int |r||z| dt
 _SHOOT_FLOOR = 1e-3        # periodic steady state, convergence test: each state's scale is at least this fraction
-                           # of the circuit scale of its class (periodic.shooting_scales; a state whose own excursion is
+                           # of the circuit scale of its class (cpp/src/periodic.cpp shooting_scales; a state whose own excursion is
                            # ~0 is judged against the quantities it is computed from).  The iteration's decisions do
-                           # not use it (periodic: globalisation measure)
+                           # not use it (periodic.cpp: globalisation measure)
 PACKAGE_VERSION = '0.9.0'        # the one version of the package (pyproject.toml reads it)
 PWLSIM_VERSION = 'pwlsim ' + PACKAGE_VERSION
 

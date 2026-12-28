@@ -18,8 +18,8 @@ as accurate as after one).  Before the first knot (or the delay) the states hold
 knot carries a flag 'jump': the anchored vector differs from the left limit of the previous piece (a value step or a
 derivative corner); knots without it (the period anchors of a sine) are pure re-anchors that only remove rounding.
 
-The C++ core implements the same anchor / next-event algorithm (cpp/src/generators.cpp) from the same uploaded
-schedule; both evaluate the closed forms, never a stored trajectory."""
+During a run the core re-anchors the generators at these knots from the uploaded schedule (cpp/src/generators.cpp).
+The closed forms are evaluated, never a stored trajectory."""
 import math
 import numpy as np
 

@@ -1,4 +1,4 @@
-"""What a run hands to the run that continues it (C++ integrate.hpp RunState)."""
+"""What a run hands to the run that continues it (cpp/include/pwlsim/integrate.hpp, RunState)."""
 import numpy as np
 
 from . import validate as _V
@@ -78,7 +78,7 @@ class RunState:
 
     @property
     def arguments(self):
-        """the arguments of a run that starts from this state (integrate.run_core), its time apart"""
+        """the arguments of a run of the core that starts from this state, its time apart"""
         return dict(key0=self.key, gv0=self.gates, suppress0=self.fired, left=True, armed=self.armed,
                     crossing=self.crossing, x_low=self.x_low,
                     pending0=[(self.t + delay, self.gate_names.index(gate), value) for delay, gate, value in self.pending])

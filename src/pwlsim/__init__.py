@@ -18,6 +18,10 @@ state-triggered gating: Simulator.add_trigger().
     res = sim.steady_state()                     # periodic steady state (shooting)
     res.avg('L1.i'), res.rms('L1.i'), res.power('R1'), res.wave('L1.i'), res.events ...
 
+The engine is the C++ core (sources in cpp/), built once with build.ps1 (Windows) or build.sh (Linux).  Circuits, netlists
+and simulators are built without it; the first run without the library raises FileNotFoundError naming its path and
+the build command (cpp_available() tells whether it loads).
+
 Method:
   * every configuration (switch states, diode states, CQ segments) is a linear circuit;
     modified nodal analysis with capacitors as voltage sources and inductors as current

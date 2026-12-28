@@ -1,7 +1,7 @@
 """The value rules of the engine's inputs: every element, card, device parameter and run argument is checked by these
 functions where it enters its layer (Circuit element methods and Circuit._add for names and nodes, Simulator
 construction and the public run calls, pwlx.devices Device.resolve, the pwlx.netlist elaborator), so that the same input
-is refused the same way on both backends.
+is refused the same way wherever it enters.
 
 A refusal is an InputError (a PWLError and a ValueError) whose message names the owner (element, device instance,
 card or call), the parameter and the value: '<owner>: <parameter> = <value> <reason>'.  The netlist elaborator adds the
