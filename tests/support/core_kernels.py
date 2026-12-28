@@ -65,7 +65,7 @@ def engine_handle(sim):
 
 def run_options(sim):
     """the run options the simulator states on its engine"""
-    return _core.PwlRunOptions(*engine.Engine.run_options(sim))
+    return _core.PwlRunOptions(**engine.Engine.run_options(sim))
 
 
 @contextlib.contextmanager

@@ -40,7 +40,8 @@ res = sim.steady_state(); vout = res.avg("v(out)")        # Newton on the period
 ## Core calls
 
 `Circuit` -> `Simulator` -> `transient` / `steady_state` -> `Result`. Arguments and settings: [circuit.md](circuit.md), [runs.md](runs.md); reading the `Result`: [results.md](results.md).
-`precision` has no default: every `Simulator` states it ([The precision setting](#the-precision-setting)).
+`precision` has no default: every `Simulator` states it ([The precision setting](#the-precision-setting)). The other defaults of
+`Simulator` are those of its settings where neither the class nor the environment states one ([switches](#environment-switches-and-module-constants)).
 
 ```python
 Circuit(title='')
@@ -179,10 +180,13 @@ Example: `examples/guide_errors.py` (also for the precision modes).
 
 ## Environment switches and module constants
 
-Read at every `Simulator` construction: `PWLSIM_PRECISION` ([precision](#the-precision-setting)), `PWLSIM_TRACK_GATE_EDITS`, `PWLSIM_EXTRAS`, `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`,
-`PWLSIM_REFINE_SAMPLES` ([results.md](results.md)). Read at import: `PWLSIM_CACHE_MB`, `PWLSIM_CPP_CACHE_MB`, `PWLSIM_ALG_MB`, `PWLSIM_MAX_EVENTS_PERIOD` (20000, `0` = no limit),
-`PWLSIM_REC_STEPS_MAX`. Read when the C++ core is loaded: `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB`. Tool locations: `PWLSIM_TOOLS_CONFIG`, `NGSPICE_EXE`,
-`SIMPLIS_EXE`, `PLECS_RPC`, `PLECS_SERVER_EXE`. The opt-in switches that change only how a result is computed are in `README.md`.
+Read at every `Simulator` construction, each the default of the attribute named in brackets where it differs; an unreadable value raises
+`InputError`: `PWLSIM_PRECISION` ([precision](#the-precision-setting)), `PWLSIM_CACHE_MB`, `PWLSIM_CPP_CACHE_MB`, `PWLSIM_ALG_MB`,
+`PWLSIM_MAX_EVENTS_PERIOD`, `PWLSIM_REC_STEPS_MAX`, `PWLSIM_TRACK_GATE_EDITS` ([runs.md](runs.md#simulator)), `PWLSIM_EXTRAS` (all of the next
+three), `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`, `PWLSIM_REFINE_SAMPLES` ([results.md](results.md)), `PWLSIM_CREEP`, `PWLSIM_CREEP_CAP_S`,
+`PWLSIM_CREEP_K`, `PWLSIM_CREEP_NTARGET`, `PWLSIM_CREEP_LOG`, `PWLSIM_CREEP_TAG` (`README.md`). The argument, then an assigned class attribute
+(`Simulator.max_events = ...`) win over the variable. Read when the C++ core is loaded: `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB`. Tool locations:
+`PWLSIM_TOOLS_CONFIG`, `NGSPICE_EXE`, `SIMPLIS_EXE`, `PLECS_RPC`, `PLECS_SERVER_EXE`.
 `pwlsim.TOL_EVENT_ABS` (`1e-12` s), `TOL_EVENT_REL` (`1e-9`) may be assigned (effect at the next solve); `INF`, `PACKAGE_VERSION`,
 `PWLSIM_VERSION`, `BLAS_INFO` raise `AttributeError` on assignment.
 
@@ -202,5 +206,5 @@ does not show. The docstrings in the code hold the detail beyond these listings.
 Public: names in a package's `__all__` or in the `__init__` of a `pwlx` sub-package, or used as public API by an example or test, or named in
 the docstring of a public name; class members without a leading underscore that belong to the documented interface (including the read-only
 views named in the root `README.md`, "Public engine views for add-on modules"). Left out: underscore names, submodules (`pwlsim.engine`,
-`.mna`, ...), the settings machinery (`Simulator.options`, `.timing`, `.compiled`,
+`.mna`, ...), the owners of a simulator's state (`Simulator.timing`, `.compiled`,
 `.symmetry_state`, `.sweep_state`, `.instrument`, `.trigger_registry`), and helpers imported from numpy and the standard library.

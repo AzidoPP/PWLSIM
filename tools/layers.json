@@ -1,8 +1,8 @@
 {
   "conserved": 0, "constants": 0, "errors": 0, "instrument": 0,
   "_compat": 1, "_core": 1, "validate": 1, "waveforms": 1,
-  "configuration": 2, "elements": 2, "homotopy": 2, "options": 2,
-  "discrete": 3, "provenance": 3, "segments": 3,
+  "configuration": 2, "elements": 2, "options": 2,
+  "discrete": 3, "homotopy": 3, "provenance": 3, "segments": 3,
   "netlist": 4, "run_state": 4,
   "mna": 5, "result": 5, "symmetry": 5,
   "engine": 6,

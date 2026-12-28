@@ -3,6 +3,7 @@ import numpy as np
 from .constants import INF
 from .errors import ConvergenceError, EventDensityError, InputError, PWLError, SymmetryError
 from .instrument import ContinuationMonitor, with_continuation_clock
+from .options import in_force
 
 
 # =============================================================================================
@@ -162,7 +163,7 @@ def _continuation_core(sim, param, target, start=None, x0=None, key0=None, steps
             ws['suppress0'] = info['suppress']
         return ws, info
 
-    monitor = ContinuationMonitor(clock, pname, target, t_all, path, INF)
+    monitor = ContinuationMonitor(clock, in_force(sim, 'continuation'), pname, target, t_all, path, INF)
 
     def fail(msg):
         monitor.log('fail', msg)

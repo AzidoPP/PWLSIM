@@ -151,12 +151,13 @@ Read-only properties: `T`, `ckt`, `net`, `gates`, `g0`, `edges`, `h_base`, `step
 `'H'` register), `stats` (counters `n_alg`, `n_dyn`, `n_events`, `n_runs`, `t_alg`, `t_dyn`, `t_simulated`,
 `start_jumps`, `drift_max`, `near_ideal`, `lcp`), `triggers`.
 
-Settings assignable between calls (`sim.name = value`):
+Settings assignable between calls (`sim.name = value`; a value the setting does not have raises `InputError` at its next use). On the
+class (`pwlsim.Simulator.name = value`) they are the defaults of the simulators built from then on:
 
 | Attribute | Default | Meaning |
 |---|---|---|
 | `precision` | the stated setting | arithmetic of stiff configurations |
-| `cache_mb`, `alg_mb`, `cpp_cache_mb`, `chunk_max` | 384, 256, 192, 512 | memory budgets [MB]; largest chunk width |
+| `cache_mb`, `alg_mb`, `cpp_cache_mb` | 384, 256, 192 | memory budgets [MB] |
 | `max_events`, `max_events_period` | 200000, 20000 | state events per run / per period before `EventDensityError` (`0` = no limit) |
 | `max_same`, `max_cascade` | 60, 20000 | re-entries of a configuration within one event cluster / events per cluster before `ChatteringError` |
 | `bisect_rtol` | `1e-10` | relative state change ending event-time refinement; a steady-state solve uses `max(eps, min(bisect_rtol, tol))` |
@@ -165,7 +166,8 @@ Settings assignable between calls (`sim.name = value`):
 | `steady_start`, `n_settle` | `'direct'`, 25 | start mode of `route='newton'` (`'direct'` or `'settled'`); periods of the settling phase |
 | `rec_steps_max` | 20000 | a recorded interval is split after this many standard steps (`0` = never) |
 | `exact_peaks`, `refine_moments`, `refine_samples` | `True` | output extras (`set_extras`) |
-| `track_gate_edits` | off | opt-in switch of `README.md` |
+| `track_gate_edits` | `False` | opt-in switch of `README.md` |
+| `creep`, `creep_cap_s`, `creep_k`, `creep_ntarget`, `creep_log`, `creep_tag` | `'off'`, 0, 20, 5, `''`, `''` | creep stop of `continuation` (`README.md`) |
 
 Methods:
 

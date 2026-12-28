@@ -2103,7 +2103,7 @@ pwlsim::PeriodicOptions unpack_periodic_opts(const PwlEngineHandle& eng, const P
     o.origin_s = p->origin_s;
     o.diagnose_subharmonics = (p->diagnose_subharmonics != 0);
     o.t_max = p->t_max;
-    o.settle = (p->start_settled != 0);
+    o.settle = (p->steady_start != 0);
     o.n_settle = p->n_settle;
     o.orbit_any = (p->orbit_any != 0);
     o.route_evolve = (p->route_evolve != 0);

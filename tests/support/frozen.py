@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIXDIR = os.path.join(os.path.dirname(HERE), 'regression', 'frozen')
 
 _SIM_KW = ('steps', 'n_osc', 'chunk', 'levels', 'scan', 'tol_event', 'reduce', 'hump')
-_SIM_ATTR = ('max_same', 'max_cascade', 'max_events', 'chunk_max', 'bisect_rtol')
+_SIM_ATTR = ('max_same', 'max_cascade', 'max_events', 'bisect_rtol')
 
 
 def _plain(v):

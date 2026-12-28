@@ -91,7 +91,6 @@ def test_argument_and_environment():
         with environment(other[setting]):
             sim = P.Simulator(rc_circuit(), 1e-3, precision=setting)
             assert sim.precision == setting                              # the argument wins
-            assert sim.options.arithmetic_setting() == setting
     print('[PASS] the argument states the precision, so does %s; the argument wins over it' % VARIABLE)
 
 
@@ -115,7 +114,6 @@ def test_attribute_after_construction():
         sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates,
                           precision='required')
         sim.precision = 'fast'
-        assert sim.options.arithmetic_setting() == 'fast'
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             result = sim.transient(period, nsamp=8)
@@ -200,7 +198,7 @@ def test_derived_simulators_keep_the_setting():
             P.Simulator.__init__ = original
         assert len(branches.solutions) == 4 and built == ['full'] * 4, (len(branches.solutions), built)
         for dumped in (pickle.loads(pickle.dumps(sim)), copy.deepcopy(sim), copy.copy(sim)):
-            assert dumped.precision == 'full' and dumped.options.arithmetic_setting() == 'full'
+            assert dumped.precision == 'full'
         result = sim.steady_state()
         assert result.sim.precision == 'full'
         assert pickle.loads(pickle.dumps(result)).sim.precision == 'full'

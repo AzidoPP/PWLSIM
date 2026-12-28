@@ -181,14 +181,14 @@ of `constants.py` are the defaults of `types.hpp` and go to the core before ever
 
 | Name | Where | Value | Decides | Result depends? | Class |
 |---|---|---|---|---|---|
-| `alg_mb` / `PWLSIM_ALG_MB` | simulator.py, config.cpp `trim` | 256 MB (the `CacheOptions` default 128 MB is overwritten from the Simulator) | when the configuration cache is cleared at a public call | time / memory only (configuration numbers stay unique across clears) | budget |
-| `cache_mb` / `PWLSIM_CACHE_MB`, `cpp_cache_mb` / `PWLSIM_CPP_CACHE_MB` | simulator.py, config.cpp `evict_dyn_locked` | 384 / 192 MB | propagator (Dyn) eviction | no (a Dyn is rebuilt identically) | budget |
-| `max_same` | simulator.py, integrate.cpp `state_event` | 60 | re-entries of a configuration within one event cluster before ChatteringError (the message says whether the cluster is one instant or advancing times) | only whether a run errors | diag |
+| `alg_mb` / `PWLSIM_ALG_MB` | options.py, config.cpp `trim` | 256 MB | when the configuration cache is cleared at a public call | time / memory only (configuration numbers stay unique across clears) | budget |
+| `cache_mb` / `PWLSIM_CACHE_MB`, `cpp_cache_mb` / `PWLSIM_CPP_CACHE_MB` | options.py, config.cpp `evict_dyn_locked` | 384 / 192 MB | propagator (Dyn) eviction | no (a Dyn is rebuilt identically) | budget |
+| `max_same` | options.py, integrate.cpp `state_event` | 60 | re-entries of a configuration within one event cluster before ChatteringError (the message says whether the cluster is one instant or advancing times) | only whether a run errors | diag |
 | cluster width | run.hpp `EventCluster` | 4 x timing tolerance | which consecutive events form one "instant" for max_same / max_cascade | only whether a run errors | tol |
-| `max_cascade` | simulator.py | 20000 | events per cluster | only whether a run errors | diag |
-| `max_events`, `max_events_period` | simulator.py | 200000 / 20000 per period | state events of a run; the edges of each clock in a run (checked before they are generated) | only whether a run errors (EventDensityError) | diag |
+| `max_cascade` | options.py | 20000 | events per cluster | only whether a run errors | diag |
+| `max_events`, `max_events_period` | options.py | 200000 / 20000 per period | state events of a run; the edges of each clock in a run (checked before they are generated) | only whether a run errors (EventDensityError) | diag |
 | `TOL_EVENT_ABS`, `TOL_EVENT_REL` | constants.py | 1e-12 s, 1e-9 T | width of "same instant" (simultaneous events, consistency band of the instantaneous solver) | grouping of near-simultaneous events; not isolated event times | param |
-| `bisect_rtol` | simulator.py | 1e-10; a steady-state solve (`steady_state`, `steady_state_autonomous`) uses max(eps, min(bisect_rtol, tol)) (info['bisect_rtol']) | event-time refinement | event times to this relative state change | param |
+| `bisect_rtol` | options.py | 1e-10; a steady-state solve (`steady_state`, `steady_state_autonomous`) uses max(eps, min(bisect_rtol, tol)) (info['bisect_rtol']) | event-time refinement | event times to this relative state change | param |
 | `_RTOL_G` (`EVENT_RELATIVE_TOLERANCE`) | constants.py, types.hpp | 1e-10 | arming band of event functions (armed below -tol) | which near-zero contacts fire | tol |
 | `_KTRIG` (`UNARMED_THRESHOLD_FACTOR`) | constants.py, types.hpp | 100 | an unarmed function fires only above 100 tol; a diode function beyond it at an interval start fires (start_fire) | whether a contact that starts within rounding fires | tol |
 | `_RTOL_R` (`RESOLUTION_RELATIVE_TOLERANCE`) | constants.py, types.hpp | 1e-9 | rounding band of the instantaneous solver (level 0 and the derivative levels of lcp.cpp, events.cpp `constraint_bands`) | configuration at an instant | tol |
@@ -205,7 +205,7 @@ of `constants.py` are the defaults of `types.hpp` and go to the core before ever
 | `cq.segment` band | lcp.cpp `solve_instant`, start key | 1e-12 x max(abs q, max abs q_bp) | a CQ keeps its segment within this charge band of its boundaries | segment at an instant within the band | tol |
 | charge-departure bound | lcp.cpp `charge_departures` | 4 N eps sum abs(c z) (value and each Lie derivative) | a CQ at a breakpoint leaves by the first resolved derivative | segment choice at a breakpoint | arith |
 | jump allowance | integrate.cpp `jump_allowance` | 1e-8 relative + floor + bracket change | a transition without an impulsive jump | SingularConfigError vs projection | tol |
-| `loop_jump_rtol` | simulator.py | 1e-6 | capacitor-loop violations projected instead of raised | error vs jump | tol |
+| `loop_jump_rtol` | options.py | 1e-6 | capacitor-loop violations projected instead of raised | error vs jump | tol |
 | `SIMULTANEOUS_STEP_LIMIT` | types.hpp, instant.cpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
 | `sqrt(eps)` time-gradient grouping | instant.cpp `join_equal_times` | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
 | `TANGENT_RTOL` (tangent guard) | events.hpp, events.cpp `crossing_time_gradient` | abs(c f) <= 1e-12 sum abs | a crossing that defines no time: the Jacobian is marked undefined, a delayed action or logic output fired by it and a section on it have no time gradient, a border of the period map takes no time from it | Jacobian validity | tol |
@@ -214,7 +214,7 @@ of `constants.py` are the defaults of `types.hpp` and go to the core before ever
 | `PIVOT_TIE_TOLERANCE` | types.hpp, mna.cpp | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |
 | rank decision of the reduction | mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |
 | line-search gates | periodic.cpp | 1 and 10 state scales | large-step acceptance | Newton path | tol |
-| `n_settle` | simulator.py | 25 | periods of a settling phase | Newton start (option 'settled') | param |
+| `n_settle` | options.py | 25 | periods of a settling phase | Newton start (option 'settled') | param |
 | near-ideal knees `_NI_KG`, `_NI_THG` | constants.py, types.hpp | 1e2 eps, 1e-5 I_j | event tolerance of near-ideal diode currents | turn-off timing of near-ideal diodes | tol (tunable) |
 | `HELD_DIRECTION_FLOOR` | periodic.cpp `held_residual` | 1e-6 (of a unit held row) | a held row whose remainder after the constraint normals / earlier rows is below it removes no direction from r | which part of F counts in r (only for (near-)dependent held rows) | arith |
 | `HELD_ROUNDING_FACTOR` | periodic.cpp `check_conserved_residual` | 30 x eps \|lambda\|max T of the map | conserved_residual above max(tol, 30 x conserved_rounding) is a ConvergenceError | only whether a solve with held quantities errors (measured ratio <= 5.2) | diag |

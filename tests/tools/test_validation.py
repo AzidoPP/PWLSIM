@@ -189,9 +189,9 @@ class Validation(unittest.TestCase):
     def test_stamp(self):
         from pwlsim.provenance import execution_stamp
         stamp = execution_stamp()
-        for name in ("PRECISION", "MAX_EVENTS_PERIOD", "REC_STEPS_MAX", "CREEP",
-                     "CREEP_CAP_S", "CREEP_K", "CREEP_NTARGET"):
-            with patch.dict("os.environ", {"PWLSIM_" + name: "changed"}):
+        for name, text in dict(PRECISION="full", MAX_EVENTS_PERIOD="7", REC_STEPS_MAX="7", CREEP="stop",
+                               CREEP_CAP_S="7", CREEP_K="7", CREEP_NTARGET="7").items():
+            with patch.dict("os.environ", {"PWLSIM_" + name: text}):
                 self.assertNotEqual(stamp, execution_stamp(), name)
 
 

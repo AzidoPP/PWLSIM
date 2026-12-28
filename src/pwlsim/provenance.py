@@ -1,8 +1,8 @@
 """Stable release identity for one pwlsim execution context.
 
 The stamp excludes paths, process IDs, host names and clocks.  It states the hashes of the Python layers and of the core
-image with the build info that image carries, the output extras and the BLAS thread request.  It does not state a git commit: a hash of what ran is
-also right for an uncommitted tree.
+image with the build info that image carries, the settings in force that options.py marks as stamped, the output extras and
+the BLAS thread request.  It does not state a git commit: a hash of what ran is also right for an uncommitted tree.
 """
 import hashlib
 import json
@@ -13,15 +13,7 @@ import numpy as np
 
 from ._core import core_identity
 from .constants import PACKAGE_VERSION
-from .options import EXTRA_PROFILES, extras_from_environment
-
-
-def _value(simulator, options, name, environment, default):
-    if options is not None and hasattr(options, name):
-        return getattr(options, name)
-    if simulator is not None and hasattr(simulator, name):
-        return getattr(simulator, name)
-    return os.environ.get(environment, default)
+from .options import OPTIONS
 
 
 _LAYERS = {}
@@ -43,18 +35,8 @@ def python_layers_digest():
     return _LAYERS[key]
 
 
-# option switches stated in every stamp: (stamp name, environment variable, default); the engine's own below, a user
-# library adds its switches with register_stamp_switch
-_SWITCHES = [
-    ('precision', 'PWLSIM_PRECISION', None),     # no default: a stamp without a simulator or statement shows null
-    ('max_events_period', 'PWLSIM_MAX_EVENTS_PERIOD', 20000),
-    ('rec_steps_max', 'PWLSIM_REC_STEPS_MAX', 20000),
-    ('creep', 'PWLSIM_CREEP', 'off'),
-    ('creep_cap_s', 'PWLSIM_CREEP_CAP_S', '0'),
-    ('creep_k', 'PWLSIM_CREEP_K', '20'),
-    ('creep_ntarget', 'PWLSIM_CREEP_NTARGET', '5'),
-    ('track_gate_edits', 'PWLSIM_TRACK_GATE_EDITS', 'off'),
-]
+_STAMPED = [option for option in OPTIONS if option.stamped]
+_REGISTERED = []        # the switches of user libraries: (stamp name, environment variable, default)
 
 
 def register_stamp_switch(name, environment, default='off'):
@@ -63,41 +45,36 @@ def register_stamp_switch(name, environment, default='off'):
     Registering the same (name, environment, default) again changes nothing; another definition under a registered
     name (the engine's included) raises ValueError."""
     entry = (str(name), str(environment), str(default))
-    for known in _SWITCHES:
+    for known in stamp_switches():
         if known[0] == entry[0]:
             if known != entry:
                 raise ValueError('stamp switch %r is already defined as %r' % (entry[0], known))
             return
-    _SWITCHES.append(entry)
+    _REGISTERED.append(entry)
 
 
 def stamp_switches():
     """the switches every execution stamp states: tuple of (name, environment variable, default)"""
-    return tuple(_SWITCHES)
-
-
-def _extras_of(simulator):
-    if simulator is not None and hasattr(simulator, 'extras'):
-        return dict(simulator.extras())
-    return dict(EXTRA_PROFILES['full'], **extras_from_environment())
+    return (*((option.name, *option.environment, option.default) for option in _STAMPED), *_REGISTERED)
 
 
 def execution_stamp(simulator=None, options=None, extras=None):
     """Return a deterministic identity of what computed a result: package version and a hash of its Python layers,
-    the core image's sha256 and the build info it carries (compiler, options, hash of the compiled sources), the output extras, the
-    option switches (the engine's and those registered with register_stamp_switch) and the BLAS thread request."""
-    if simulator is not None:
-        options = getattr(simulator, 'options', options)
+    the core image's sha256 and the build info it carries (compiler, options, hash of the compiled sources), the output extras,
+    the stamped settings, the switches registered with register_stamp_switch and the BLAS thread request.  The settings are
+    those of the simulator, else of `options`, an object with some of them as attributes; one that neither has is that of a
+    simulator built now."""
+    source = options if simulator is None else simulator
+
+    def in_force(option):
+        return getattr(source, option.name) if hasattr(source, option.name) else option.__get__(None)
     if extras is None:
-        extras = _extras_of(simulator)
-    values = {}
-    for name, environment, default in _SWITCHES:
-        value = _value(simulator, options, name, environment, default)
-        if value is True:
-            value = 'on'
-        elif value is False or value is None:
-            value = 'off' if default == 'off' else default
-        values[name] = value
+        extras = {option.name: in_force(option) for option in OPTIONS if option.scope == 'extras'}
+    values = {option.name: in_force(option) for option in _STAMPED}
+    for name, environment, default in _REGISTERED:
+        value = getattr(source, name, os.environ.get(environment, default))
+        values[name] = default if value is None or value is False else value
+    values = {name: {True: 'on', False: 'off'}[value] if isinstance(value, bool) else value for name, value in values.items()}
     payload = {
         'package': 'pwlsim',
         'version': PACKAGE_VERSION,

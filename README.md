@@ -168,27 +168,35 @@ pickle keep the setting of the one they come from. `sim.precision = ...` changes
 
 ## Environment switches
 
-The opt-in switches (off by default):
+Every setting of a `Simulator` is one row of the table `OPTIONS` of `src/pwlsim/options.py`. Its value is resolved when the
+simulator is built: the constructor argument, else the class attribute where one was assigned (`Simulator.max_events = ...`),
+else the environment variable, else the default. From then on it is an attribute of the simulator (`sim.max_events_period`)
+that can be assigned. A text or value the setting does not have raises `InputError` that names it; switches are read as `1` / `0`
+(also `true` / `false`, `on` / `off`, `yes` / `no`), an empty variable as not set. The settings marked * are stated in every
+execution stamp (`pwlsim.provenance`) with the value in force, the core library by its hash, `PWLSIM_BLAS_LIB` not. Test:
+`tests/core/test_settings.py`.
 
-| Switch | Effect | Test |
+| Variable | Effect |
+|---|---|
+| `PWLSIM_PRECISION` * | [Precision](#precision) |
+| `PWLSIM_CACHE_MB` (384), `PWLSIM_CPP_CACHE_MB` (192), `PWLSIM_ALG_MB` (256) | memory budgets of the configuration cache [MB] |
+| `PWLSIM_MAX_EVENTS_PERIOD` * | state events allowed per period T of a run before `EventDensityError` (20000; 0 = no limit) |
+| `PWLSIM_REC_STEPS_MAX` * | a recorded interval is split after this many standard steps (20000; 0 = never) |
+| `PWLSIM_EXTRAS=full` / `search` *; `PWLSIM_EXACT_PEAKS` *, `PWLSIM_REFINE_MOMENTS` *, `PWLSIM_REFINE_SAMPLES` * = 0 / 1 (`sim.set_extras`) | output refinements, all on by default (`full`): stationary points on the extrema mesh, refined moments and samples of cancelling outputs; `search` turns them off (peaks from samples refined by bisection, plain products); the trajectory does not depend on them |
+| `PWLSIM_TRACK_GATE_EDITS=1` * | gate-edit tracking (off) |
+| `PWLSIM_CREEP=observe` / `stop` * (off), `PWLSIM_CREEP_CAP_S` * (0), `PWLSIM_CREEP_K` * (20), `PWLSIM_CREEP_NTARGET` * (5), `PWLSIM_CREEP_LOG`, `PWLSIM_CREEP_TAG` (attributes `creep`, `creep_cap_s`, ...) | creep stop of `continuation()`: `stop` ends a march with a 'creep stop' ConvergenceError when the time to the target at the rate of its last two steps exceeds K x the cap time left, or after NTARGET failed attempts at the target; `observe` only logs the decisions (JSON lines, each with the tag) |
+
+Read when the library is loaded:
+
+| Variable | Effect | Test |
 |---|---|---|
-| `PWLSIM_TRACK_GATE_EDITS=1` | gate-edit tracking | - |
-| `PWLSIM_CREEP=observe` / `stop`, `PWLSIM_CREEP_CAP_S`, `PWLSIM_CREEP_K` (20), `PWLSIM_CREEP_NTARGET` (5), `PWLSIM_CREEP_LOG`, `PWLSIM_CREEP_TAG` | creep stop of `continuation()`, read at every call: `stop` ends a march with a 'creep stop' ConvergenceError when the time to the target at the rate of its last two steps exceeds K x the cap time left, or after NTARGET failed attempts at the target; `observe` only logs the decisions (JSON lines) | - |
-
-Switches with a default that change results when set (stated in every execution stamp, `pwlsim.provenance`, as is `PWLSIM_PRECISION`; the core library by its hash, `PWLSIM_BLAS_LIB` not):
-
-| Switch | Effect | Test |
-|---|---|---|
-| `PWLSIM_EXTRAS=full` / `search`; `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`, `PWLSIM_REFINE_SAMPLES` = 0 / 1 (`sim.set_extras`) | output refinements, all on by default (`full`): stationary points on the extrema mesh, refined moments and samples of cancelling outputs; `search` turns them off (peaks from samples refined by bisection, plain products); the trajectory does not depend on them | - |
-| `PWLSIM_MAX_EVENTS_PERIOD=N` (`Simulator.max_events_period`) | state events allowed per period T of a run before `EventDensityError` (default 20000; 0 = no limit); read when `pwlsim` is imported | - |
-| `PWLSIM_REC_STEPS_MAX=N` (`Simulator.rec_steps_max`) | a recorded interval is split after N standard steps (default 20000; 0 = never); read when `pwlsim` is imported | - |
 | `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB` | path of the BLAS / LAPACK library the core binds (default: the OpenBLAS NumPy loaded) and of the core library (default: `pwlsim/_native`); another library can change values at rounding level | `tests/integration/test_missing_core.py` (`PWLSIM_CORE_LIB`) |
 
 ## Extension points for user libraries
 
 - `pwlsim.register_stamp_switch(name, environment_variable, default='off')`: a switch of a user library is stated in
   every execution stamp (`pwlsim.provenance.execution_stamp`): the simulator / options attribute `name`, else the
-  environment variable. `pwlsim.provenance.stamp_switches()` lists the switches in force.
+  environment variable. `pwlsim.provenance.stamp_switches()` lists the switches it states.
 - `pwlsim.set_phase_hook(hook)`: a timing hook receives the solve phases: `hook('cold' | 'warm')` when the outermost
   steady-state solve starts, `hook('homotopy')` when `continuation()` starts, and `hook(previous)` with the phase it
   returned when the call ends. Names only; its result or errors never reach a solve.

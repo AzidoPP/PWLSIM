@@ -64,7 +64,7 @@ def _show(value):
 
 
 def _is_real(value):
-    return isinstance(value, (numbers.Real, np.floating, np.integer)) and not isinstance(value, (bool, np.bool_))
+    return type(value) in (float, int) or isinstance(value, (numbers.Real, np.floating, np.integer)) and not isinstance(value, (bool, np.bool_))
 
 
 def real(owner, param, value, lo=None, hi=None, lo_open=False, hi_open=False, infinite=False):

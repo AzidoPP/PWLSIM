@@ -1,147 +1,193 @@
-"""Numerical settings and the existing class/instance override rules."""
+"""The settings of a Simulator, each defined once: its name, default, admitted values, environment variables and place.
+
+A simulator takes the value of a setting when it is built: the constructor argument, else the class attribute if one was
+assigned (Simulator.max_events = ...), else the environment variable, else the default.  It is an attribute of the simulator
+from then on and can be assigned; a value outside the admitted ones raises InputError, an assigned one at its next use."""
+import os
+from dataclasses import dataclass
+
+from . import validate as _V
+from .errors import InputError
+
+INT32_MAX = 2 ** 31 - 1
 
 
-# Optional output extras (cost only when the quantity is queried; the trajectory never depends on them).
-#   exact_peaks     Result.peak / extrema: stationary points on the extrema mesh (True) or, off, the sampled method:
-#                   largest sampled values (uniform samples and both piece ends) refined by bisection on the
-#                   derivative between their neighbouring sample times.
-#   refine_moments  integrals / rms / mean / products / element energies of outputs that cancel (|terms| > 32 x
-#                   value): refined in rotated coordinates (rotated moments, extended-precision mean) (True) or,
-#                   off, the plain product with the piece moments.
-#   refine_samples  waveform samples / values / peak values of cancelling outputs: refined by the exponential in
-#                   rotated coordinates (True) or, off, the plain row . state product.
-# Profiles: 'full' (default, all on) and 'search' (all off).  Environment: PWLSIM_EXTRAS=full|search, then
-# PWLSIM_EXACT_PEAKS / PWLSIM_REFINE_MOMENTS / PWLSIM_REFINE_SAMPLES = 0|1 for single switches; per simulator:
-# sim.set_extras('search', exact_peaks=True) or sim.exact_peaks = False; per call: Result.peak(expr, exact=...).
-EXTRA_SWITCHES = ('exact_peaks', 'refine_moments', 'refine_samples')
-EXTRA_PROFILES = {'full': dict.fromkeys(EXTRA_SWITCHES, True), 'search': dict.fromkeys(EXTRA_SWITCHES, False)}
-EXTRA_ENV = {'exact_peaks': 'PWLSIM_EXACT_PEAKS', 'refine_moments': 'PWLSIM_REFINE_MOMENTS',
-             'refine_samples': 'PWLSIM_REFINE_SAMPLES'}
+def _number(rule, **limits):
+    """the values that a rule of validate.py admits, a text for its number"""
+    def read(name, value):
+        if isinstance(value, str):
+            try:
+                value = float(value)
+            except ValueError:
+                pass                                    # refused by the rule
+        return rule('Simulator', name, value, **limits)
+    return read
 
 
-# Simulator.precision: the arithmetic of stiff configurations (cpp/src/config.cpp); there is no
-# default, the caller states one (Simulator(precision=...), else the environment PWLSIM_PRECISION)
-PRECISION_SETTINGS = ('required', 'fast', 'full')
-PRECISION_MEANING = (
-    ('required', "binary64 per configuration, the precise arithmetic where a computed criterion of the configuration "
-                 "requires it"),
-    ('fast', "binary64 only; where that misses the event tolerance the run reports it (info['stiffness']) and warns"),
-    ('full', "the precise arithmetic for every configuration"),
+def _optional(read):
+    return lambda name, value: None if value is None else read(name, value)
+
+
+def _switch(name, value):
+    known = {'0': False, 'false': False, 'off': False, 'no': False, '1': True, 'true': True, 'on': True, 'yes': True}
+    given = known.get(value.lower()) if isinstance(value, str) else value
+    if given not in (False, True):
+        _V.refuse('Simulator', name, value, 'must be True or False (in the environment 1 or 0)')
+    return bool(given)
+
+
+def _one_of(*choices):
+    def read(name, value):
+        if value not in choices:
+            _V.refuse('Simulator', name, value, 'must be one of %s' % ', '.join(map(repr, choices)))
+        return value
+    return read
+
+
+def _text(name, value):
+    return str(value)
+
+
+# the profiles of the output extras: the value of all of them
+EXTRA_PROFILES = {'full': True, 'search': False}
+
+
+def _profile(name, value):
+    return EXTRA_PROFILES[_one_of(*sorted(EXTRA_PROFILES))(name, value.lower())]
+
+
+PRECISION_SETTINGS = {
+    'required': "binary64 per configuration, the precise arithmetic where a computed criterion of the configuration "
+                "requires it",
+    'fast': "binary64 only; where that misses the event tolerance the run reports it (info['stiffness']) and warns",
+    'full': "the precise arithmetic for every configuration",
+}
+
+
+def _precision(name, value):
+    if value is None:
+        raise InputError('Simulator: precision is not stated; state it with the argument precision=... or the environment '
+                         'variable PWLSIM_PRECISION (the argument wins over the variable), one of:\n%s'
+                         % '\n'.join('  %r: %s' % item for item in PRECISION_SETTINGS.items()))
+    return _one_of(*PRECISION_SETTINGS)(name, value)
+
+
+@dataclass(frozen=True)
+class Option:
+    """One setting.
+
+    name         the attribute of the Simulator
+    default      its value where nothing states one
+    read         read(name, value): the value admitted and converted, or InputError
+    scope        what it belongs to: 'cache', 'run', 'periodic' (structs of the core, a field of the same name each), 'extras'
+                 (the output extras), 'continuation' or 'simulator' (used in Python)
+    environment  {variable: how its text is read}, the first one that is set counts
+    stamped      stated in every execution stamp (provenance.py)
+    codes        the numbers of the core for the values, where these are not numbers
+
+    As a class attribute of Simulator it gives the value of a simulator built now without a statement."""
+    name: str
+    default: object
+    read: object
+    scope: str
+    environment: object = ()
+    stamped: bool = False
+    codes: object = None
+
+    def __get__(self, simulator, owner=None):
+        for variable in self.environment:
+            text = os.environ.get(variable, '').strip()
+            if text:
+                return self.environment[variable](variable, text)
+        return self.default
+
+    def number(self, source):
+        """the value of `source`, a simulator, as the core takes it"""
+        value = self.read(self.name, getattr(source, self.name))
+        return value if self.codes is None else self.codes[value]
+
+
+def _option(name, default, read, scope, variable=None, stamped=False, codes=None, more=()):
+    environment = dict([(variable, read)] if variable else [], **dict(more))
+    return Option(name, default, read, scope, environment, stamped, codes)
+
+
+_POSITIVE, _FRACTION = _number(_V.real, lo=0.0, lo_open=True), _number(_V.real, lo=0.0)
+_COUNT, _LIMIT = _number(_V.integer, lo=1, hi=INT32_MAX), _number(_V.integer, lo=0, hi=INT32_MAX)
+_SEARCH = dict(PWLSIM_EXTRAS=_profile)
+
+OPTIONS = (
+    # ---- what the configurations and their propagators depend on, and the budgets of their cache
+    # the arithmetic of the stiff configurations (cpp/src/config.cpp ConfigurationCache::dynamics): no default, 0 is not stated
+    _option('precision', None, _precision, 'cache', 'PWLSIM_PRECISION', True, {'required': 1, 'fast': 2, 'full': 3}),
+    _option('reduce', True, _switch, 'cache'),              # constrained configurations in minimal coordinates
+    _option('h_base', None, _optional(_POSITIVE), 'cache'),     # standard step [s]; argument h, none given: T / steps
+    _option('n_osc', 12, _POSITIVE, 'cache'),
+    _option('levels', 50, _COUNT, 'cache'),
+    _option('chunk', 64, _COUNT, 'cache'),
+    _option('cache_mb', 384.0, _FRACTION, 'cache', 'PWLSIM_CACHE_MB'),
+    _option('alg_mb', 256.0, _FRACTION, 'cache', 'PWLSIM_ALG_MB'),
+    # the propagators of the core hold at most min(cache_mb, cpp_cache_mb): the heap keeps what a full cache has freed, a
+    # ladder of steady states of a hard-switched converter peaks at 1.40 GB with 192 MB and passes 1.5 GB with 384 MB
+    _option('cpp_cache_mb', 192.0, _FRACTION, 'simulator', 'PWLSIM_CPP_CACHE_MB'),
+    # ---- a run
+    _option('hump', True, _switch, 'run'),                  # maxima of event functions between grid points
+    _option('scan', True, _switch, 'run'),                  # dyadic scan of the first step
+    _option('start_fire', True, _switch, 'run'),            # diode functions beyond threshold at an interval start fire
+    _option('near_ideal', True, _switch, 'run'),            # tolerances of near-ideal diodes (constants._NI_*), else _RTOL_G
+    _option('max_same', 60, _LIMIT, 'run'),                 # re-entries of a visited configuration at one instant
+    # events at one instant: a monotone cascade through distinct configurations is legitimate (a C_oss that relaxes through
+    # its breakpoints within femtoseconds)
+    _option('max_cascade', 20000, _LIMIT, 'run'),
+    _option('max_events', 200000, _LIMIT, 'run'),           # state events of a run
+    _option('max_events_period', 20000, _LIMIT, 'run', 'PWLSIM_MAX_EVENTS_PERIOD', True),       # ... per period T, 0: no limit
+    # a recorded interval, whose step states are held to its end, is split after this many standard steps; 0: never
+    _option('rec_steps_max', 20000, _LIMIT, 'run', 'PWLSIM_REC_STEPS_MAX', True),
+    _option('loop_jump_rtol', 1e-6, _FRACTION, 'run'),      # capacitor-loop violations up to this are projected, not raised
+    # an event is located until every state changes by less than this fraction of its scale across the bracket
+    _option('bisect_rtol', 1e-10, _FRACTION, 'run'),
+    # ---- a periodic solve
+    # route 'newton': at once, or from a settled switching pattern (plain periods until two consecutive ones visit the same
+    # configurations in the same order, at most n_settle of them; quantities conserved along that pattern are held).
+    # 'direct' is the default: ladders of converter solves take 9-17 % more steady-state CPU with 'settled'
+    _option('steady_start', 'direct', _one_of('direct', 'settled'), 'periodic', codes={'direct': 0, 'settled': 1}),
+    _option('n_settle', 25, _LIMIT, 'periodic'),
+    # ---- output extras: cost and effect only where the quantity is queried, never on the trajectory
+    # stationary points on the extrema mesh; off: the largest samples and piece ends refined by bisection on the derivative
+    _option('exact_peaks', True, _switch, 'extras', 'PWLSIM_EXACT_PEAKS', more=_SEARCH),
+    # integrals of outputs that cancel (|terms| > 32 x value) in rotated coordinates; off: product with the piece moments
+    _option('refine_moments', True, _switch, 'extras', 'PWLSIM_REFINE_MOMENTS', more=_SEARCH),
+    # samples and values of such outputs by the exponential in rotated coordinates; off: row . state
+    _option('refine_samples', True, _switch, 'extras', 'PWLSIM_REFINE_SAMPLES', more=_SEARCH),
+    # ---- used in Python
+    _option('steps', 200, _COUNT, 'simulator'),             # standard steps per period of construction
+    _option('tol_event', None, _optional(_POSITIVE), 'simulator'),      # [s]; None: min(TOL_EVENT_ABS, TOL_EVENT_REL T)
+    _option('track_gate_edits', False, _switch, 'simulator', 'PWLSIM_TRACK_GATE_EDITS', True),
+    # the creep stop of continuation(): 'observe' logs its decisions, 'stop' ends the march with a ConvergenceError that names
+    # the criterion: the time to the target at the rate of the last two steps exceeds creep_k times what is left of
+    # creep_cap_s [s] (0: not judged), or creep_ntarget attempts at the target failed (0: not judged)
+    _option('creep', 'off', lambda name, value: _one_of('off', 'observe', 'stop')(name, str(value).lower()), 'continuation',
+            'PWLSIM_CREEP', True),
+    _option('creep_cap_s', 0.0, _FRACTION, 'continuation', 'PWLSIM_CREEP_CAP_S', True),
+    _option('creep_k', 20.0, _FRACTION, 'continuation', 'PWLSIM_CREEP_K', True),
+    _option('creep_ntarget', 5, _LIMIT, 'continuation', 'PWLSIM_CREEP_NTARGET', True),
+    _option('creep_log', '', _text, 'continuation', 'PWLSIM_CREEP_LOG'),       # JSON-lines file, one line per march
+    _option('creep_tag', '', _text, 'continuation', 'PWLSIM_CREEP_TAG'),       # copied into every line
 )
+EXTRA_SWITCHES = tuple(option.name for option in OPTIONS if option.scope == 'extras')
 
 
-def precision_code(setting):
-    """The number the C++ core carries for a setting: 1 'required', 2 'fast', 3 'full' (0 is not stated)."""
-    return PRECISION_SETTINGS.index(setting) + 1
-
-
-def precision_unstated(owner='Simulator'):
-    """The refusal of a simulator built without a precision statement."""
-    from .errors import InputError
-    return InputError('%s: precision is not stated; state it with the argument precision=... or the environment '
-                      'variable PWLSIM_PRECISION (the argument wins over the variable), one of:\n%s'
-                      % (owner, '\n'.join("  %r: %s" % item for item in PRECISION_MEANING)))
-
-
-def stated_precision(argument=None, environ=None):
-    """The precision a caller states: the argument, else the environment variable PWLSIM_PRECISION; InputError when
-    neither is present or the value is not one of PRECISION_SETTINGS."""
-    from . import validate as _V
-    if argument is not None:
-        name, value = 'precision', argument
-    else:
-        import os
-        value = (os.environ if environ is None else environ).get('PWLSIM_PRECISION')
+def settings(owner, **given):
+    """{name: value} of a new simulator of the class `owner`; given: the constructor arguments, None for one not given"""
+    values = {}
+    for option in OPTIONS:
+        value = given.get(option.name)
         if value is None:
-            raise precision_unstated()
-        name = 'PWLSIM_PRECISION'
-    if value not in PRECISION_SETTINGS:
-        _V.refuse('Simulator', name, value, 'must be one of %s' % ', '.join(map(repr, PRECISION_SETTINGS)))
-    return value
+            value = getattr(owner, option.name)
+        values[option.name] = value if value is option.default is not None else option.read(option.name, value)
+    return values
 
 
-def extras_from_environment(environ=None):
-    """Switch values requested by the environment (only those it sets)."""
-    import os
-    env = os.environ if environ is None else environ
-    out = {}
-    prof = (env.get('PWLSIM_EXTRAS') or '').strip().lower()
-    if prof:
-        if prof not in EXTRA_PROFILES:
-            raise ValueError('PWLSIM_EXTRAS must be one of %s, got %r' % (sorted(EXTRA_PROFILES), prof))
-        out.update(EXTRA_PROFILES[prof])
-    for name, var in EXTRA_ENV.items():
-        v = env.get(var)
-        if v is not None and v.strip() != '':
-            out[name] = v.strip().lower() not in ('0', 'false', 'off', 'no')
-    return out
-
-
-def override(name):
-    def read(settings):
-        if name in settings.overrides:
-            return settings.overrides[name]
-        return getattr(settings.defaults, name)
-
-    def write(settings, value):
-        settings.overrides[name] = value
-
-    return property(read, write)
-
-
-class SolverOptions:
-    """Constructor inputs and live overrides used by numerical services."""
-    __slots__ = ('overrides', 'defaults', 'reduce', 'hump', 'steps', 'h_base', 'n_osc',
-                 'chunk', 'levels', 'scan', 'tol_event')
-
-    def __init__(self, overrides, defaults):
-        # A few callers inspect, assign and pop optional overrides through vars(sim).
-        self.overrides = overrides
-        self.defaults = defaults
-
-    def arithmetic_setting(self):
-        if 'precision' not in self.overrides:
-            raise precision_unstated()
-        value = self.overrides['precision']
-        if value not in PRECISION_SETTINGS:
-            from .errors import InputError
-            raise InputError('Simulator.precision must be one of %s, got %r'
-                             % (', '.join(map(repr, PRECISION_SETTINGS)), value))
-        return value
-
-    cache_mb = override('cache_mb')
-    alg_mb = override('alg_mb')
-    max_same = override('max_same')
-    max_cascade = override('max_cascade')
-    max_events = override('max_events')
-    max_events_period = override('max_events_period')
-    chunk_max = override('chunk_max')
-    loop_jump_rtol = override('loop_jump_rtol')
-    rec_steps_max = override('rec_steps_max')
-    bisect_rtol = override('bisect_rtol')
-    start_fire = override('start_fire')
-    near_ideal = override('near_ideal')
-    precision = override('precision')
-    diagnose_subharmonics = override('_ss_subharmonic')
-
-    @property
-    def steady_start(self):
-        value = self.overrides.get('steady_start', self.defaults.steady_start)
-        if value not in ('direct', 'settled'):
-            from .errors import InputError
-            raise InputError("Simulator.steady_start must be 'direct' or 'settled', got %r" % value)
-        return value
-
-    @steady_start.setter
-    def steady_start(self, value):
-        self.overrides['steady_start'] = value
-
-    n_settle = override('n_settle')
-    track_gate_edits = override('track_gate_edits')
-    exact_peaks = override('exact_peaks')
-    refine_moments = override('refine_moments')
-    refine_samples = override('refine_samples')
-
-    def extras(self):
-        """{switch: bool} of the optional output extras now in force."""
-        return {k: bool(getattr(self, k)) for k in EXTRA_SWITCHES}
+def in_force(source, scope):
+    """{name: value} of the settings of a scope that the simulator source has, as the core takes them"""
+    return {option.name: option.number(source) for option in OPTIONS if option.scope == scope}

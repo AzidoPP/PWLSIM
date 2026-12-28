@@ -308,7 +308,7 @@ class PwlPeriodicOptions(ctypes.Structure):
         ('diagnose_subharmonics', ctypes.c_int32),
         ('t_max', ctypes.c_double),
         ('start', PwlRunStart),                # pending times relative to the start
-        ('start_settled', ctypes.c_int32),     # Simulator.steady_start == 'settled'
+        ('steady_start', ctypes.c_int32),     # Simulator.steady_start == 'settled'
         ('n_settle', ctypes.c_int32),          # Simulator.n_settle
         ('orbit_any', ctypes.c_int32),         # steady_state(orbit='any')
         ('route_evolve', ctypes.c_int32),      # steady_state(route='evolve')

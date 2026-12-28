@@ -16,7 +16,7 @@ from .configuration import ConfigurationView
 from .conserved import conservation_graph
 from .constants import INF
 from .errors import InputError
-from .options import precision_code
+from .options import in_force
 from .result import Result
 from .run_state import RunState
 
@@ -498,17 +498,15 @@ class Engine:
 
     @staticmethod
     def _cache_options(sim):
-        return dict(reduce=bool(sim.reduce), h_base=float(sim.h_base), n_osc=float(sim.n_osc), levels=int(sim.levels),
-                    chunk=int(sim.chunk), chunk_max=int(sim.chunk_max), cache_mb=float(min(sim.cache_mb, sim.cpp_cache_mb)),
-                    alg_mb=float(sim.alg_mb))
+        numbers = in_force(sim, 'cache')
+        numbers['cache_mb'] = min(numbers['cache_mb'], sim.cpp_cache_mb)
+        return {name: numbers[name] for name in ('reduce', 'h_base', 'n_osc', 'levels', 'chunk', 'cache_mb', 'alg_mb')}
 
     @staticmethod
     def run_options(sim):
-        """the PwlRunOptions fields of a simulator"""
-        return (1 if sim.reduce else 0, 1 if sim.hump else 0, 1 if sim.scan else 0, 1 if sim.start_fire else 0,
-                1 if sim.near_ideal else 0, int(sim.max_same), int(sim.max_cascade), int(sim.max_events),
-                int(sim.max_events_period), int(sim.rec_steps_max), float(sim.loop_jump_rtol), float(sim.bisect_rtol),
-                precision_code(sim.options.arithmetic_setting()))
+        """the fields of PwlRunOptions from a simulator"""
+        cache = in_force(sim, 'cache')
+        return dict(in_force(sim, 'run'), reduce=cache['reduce'], precision=cache['precision'])
 
     def sync(self, sim, symmetry=None):
         """hand over what changed since the last call: network, sources, triggers, options, schedule, symmetry"""
@@ -548,12 +546,14 @@ class Engine:
             self._trig_sig = trigger_sig
 
         if options != self._cache_opts_sig:
-            self._check(lib.pwl_engine_update_cache_options(self.handle, *options.values()))
+            self._check(lib.pwl_engine_update_cache_options(
+                self.handle, *(options[name] for name in ('reduce', 'h_base', 'n_osc', 'levels', 'chunk')), 512, options['cache_mb'],
+                options['alg_mb']))
             self._cache_opts_sig = options
 
         run_options = self.run_options(sim)
         if run_options != self._run_opts_sig:
-            self._check(lib.pwl_engine_set_run_options(self.handle, ctypes.byref(PwlRunOptions(*run_options))))
+            self._check(lib.pwl_engine_set_run_options(self.handle, ctypes.byref(PwlRunOptions(**run_options))))
             self._run_opts_sig = run_options
 
         timing = sim.timing
@@ -567,8 +567,7 @@ class Engine:
                                                   pointer(times), pointer(gates), pointer(values), len(edges)))
             self._timing_sig = timing_sig
 
-        extras = sim.options.extras()
-        flags = sum(bit for bit, name in ((1, 'exact_peaks'), (2, 'refine_moments'), (4, 'refine_samples')) if extras[name])
+        flags = sum(on << bit for bit, on in enumerate(in_force(sim, 'extras').values()))
         if flags != self._extras_sig:
             self._check(lib.pwl_engine_set_extras(self.handle, flags))
             self._extras_sig = flags
@@ -748,7 +747,7 @@ class Engine:
         run = self._run(sim, self.lib.pwl_engine_run_recorded, self._pack_start(sim, x0, **start), t0, t_end, pointer(ts),
                         int(ts.size), ctypes.byref(handle))
         _warn_start_jump(run['start_jump_energy'])
-        warn_stiff('transient', run['stiffness'], sim.options.precision)
+        warn_stiff('transient', run['stiffness'], sim.precision)
         info = dict(cpu_s=time.perf_counter() - started, events=run['n_ev'], start_jumps=run['start_jumps'],
                     start_jump_energy=run['start_jump_energy'], stiffness=run['stiffness'],
                     source_jumps=run['source_jumps'])
@@ -777,9 +776,8 @@ class Engine:
         net = sim.net
         start, _keep = self._pack_start(sim, **start)
         options = PwlPeriodicOptions(record=1 if record else 0, start=start,
-                                     diagnose_subharmonics=1 if sim.options.diagnose_subharmonics else 0,
-                                     start_settled=1 if sim.options.steady_start == 'settled' else 0,
-                                     n_settle=int(sim.options.n_settle), **options)
+                                     diagnose_subharmonics=1 if sim._ss_subharmonic else 0,
+                                     **in_force(sim, 'periodic'), **options)
         handle, text = c_voidp(), ctypes.c_char_p()
         x0, key = np.empty(net.n), np.empty(net.nkey, dtype=np.int32)
         status = call(ctypes.byref(options), ctypes.byref(handle), pointer(x0), pointer(key), ctypes.byref(text))

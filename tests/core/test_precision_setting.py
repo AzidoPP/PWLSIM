@@ -66,7 +66,7 @@ def test_setting_values():
     sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision='required')
     assert sim.precision == 'required'
     sim.precision = 'fast'
-    assert sim.options.arithmetic_setting() == 'fast'
+    assert sim.precision == 'fast'
     sim.precision = 'bogus'
     try:
         sim.transient(period, nsamp=2)

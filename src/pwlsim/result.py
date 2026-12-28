@@ -16,7 +16,7 @@ from ._core import Status, get_lib, number, pointer, raise_status
 from .configuration import ConfigurationView
 from .errors import InputError
 from .netlist import linear_coefficients
-from .options import EXTRA_PROFILES
+from .options import EXTRA_SWITCHES
 from .provenance import execution_stamp
 
 PIECE_KINDS = 'ordinary', 'stepped', 'precise', 'sliding'       # c_api.h, pwl_result_pieces_meta
@@ -153,9 +153,8 @@ class Result:
         self.gv0 = gv0.astype(np.int8)
         self.el_names = [name for name, element in self.observations.element_kinds.items() if element != 'K']
         flags = record.lib.pwl_result_get_extras(record.handle)
-        if flags != 7:
-            self.extras = {'exact_peaks': bool(flags & 1), 'refine_moments': bool(flags & 2),
-                           'refine_samples': bool(flags & 4)}
+        if flags != (1 << len(EXTRA_SWITCHES)) - 1:
+            self.extras = {name: bool(flags >> bit & 1) for bit, name in enumerate(EXTRA_SWITCHES)}
 
     def __getstate__(self):
         """what is read from the record again is left out"""
@@ -164,7 +163,7 @@ class Result:
 
     def extras_in_force(self):
         """{switch: bool} under which this Result evaluates its quantities (recorded at recording time)."""
-        return dict(self.extras or EXTRA_PROFILES['full'])
+        return dict(self.extras or dict.fromkeys(EXTRA_SWITCHES, True))
 
     def code_stamp(self):
         """Return the package and execution identity used to produce this Result."""

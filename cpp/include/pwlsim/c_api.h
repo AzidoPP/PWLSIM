@@ -544,7 +544,7 @@ typedef struct PwlPeriodicOptions {
     double  t_max;
 
     PwlRunStart    start;            // pending times relative to the start
-    int32_t        start_settled;    // 1: Newton from a settled switching pattern; 0: at once ('direct')
+    int32_t        steady_start;    // 1: Newton from a settled switching pattern; 0: at once ('direct')
     int32_t        n_settle;         // plain periods of one settling phase at most
     int32_t        orbit_any;        // 1: orbit='any' (whatever its stability); 0: 'stable'
     int32_t        route_evolve;     // 1: route='evolve' (time evolution with local Newton); 0: 'newton'

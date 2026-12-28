@@ -43,7 +43,7 @@ def _circuit():
 
 def _sim(alg_mb=128.0):
     sim = P.Simulator(_circuit(), T, GATES_A)
-    sim.options.overrides['alg_mb'] = alg_mb
+    sim.alg_mb = alg_mb
     return sim
 
 
@@ -71,7 +71,7 @@ def _check_clear():
     rA = sim.transient(3 * T, nsamp=20)
     sim.set_timing(T, GATES_B)
     sim.transient(1e-9, x0=xB0, nsamp=2)             # a public call that clears; one configuration is built
-    sim.options.overrides['alg_mb'] = 128.0          # the next calls keep this generation
+    sim.alg_mb = 128.0          # the next calls keep this generation
     _peaks(rA)                                       # A's propagators enter the cache of the new generation
     xB = np.asarray(sim.transient(3 * T, x0=xB0, nsamp=20).x1, float)
     ref = _sim()
@@ -97,7 +97,7 @@ def _trigger_sim():
     c = _circuit()
     c.SW('S2', 'o', '0', 1e6, 1e9, gate='g2')         # driven by the trigger only (never fires: v(o) < 100 V)
     sim = P.Simulator(c, T, GATES_A)
-    sim.options.overrides['alg_mb'] = 128.0           # no trim
+    sim.alg_mb = 128.0           # no trim
     tr = sim.add_trigger('over', 'v(o)', gate='g2', value=1, direction=1, const=-1e4)
     return sim, tr
 

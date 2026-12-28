@@ -2,7 +2,6 @@ import contextlib
 import copy
 import inspect
 import math
-import os
 
 import numpy as np
 
@@ -16,14 +15,14 @@ from .mna import CompiledCircuit, CompiledNetwork
 from .netlist import (
     Circuit, GateTiming, TriggerRegistry, edges_at, gate_snapshot, gate_vector, gates_at, interior_edges, pending_gates,
 )
-from .options import EXTRA_PROFILES, EXTRA_SWITCHES, SolverOptions, extras_from_environment, stated_precision
+from .options import EXTRA_PROFILES, EXTRA_SWITCHES, OPTIONS, in_force, settings
 from .result import ObservationLayout
 from .run_state import RunState
 from .segments import MODE_EVENTS
 from .symmetry import SymmetryState, check_half_schedule, clear_permutation, declare_symmetry, select_symmetry
 
 
-PICKLE_LAYOUT = 6       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
+PICKLE_LAYOUT = 7       # what a pickled Simulator (a Result holds its Simulator) contains; raised with every change
 
 
 def owned_field(group, name):
@@ -45,7 +44,7 @@ def _unpickled(cls, layout):
 class Simulator:
     """exact PWL simulator of a Circuit with periodic time-based gating.
 
-    Simulator(ckt, T, gates, steps=200, h=None, n_osc=12, chunk=64, levels=50, precision=...)
+    Simulator(ckt, T, gates, steps=200, h=T/steps, n_osc=12, chunk=64, levels=50, precision=...)
       precision  the arithmetic of the stiff configurations, always stated by the caller: the argument, else the
              environment variable PWLSIM_PRECISION, else InputError.  'required': binary64 per configuration, the
              precise arithmetic where a computed criterion requires it; 'fast': binary64 only (reported and warned
@@ -56,6 +55,8 @@ class Simulator:
       steps  standard step h = T/steps (fixed at construction so that the exponential cache
              survives changes of T); h is further limited per configuration to 1/(2 n_osc) of the
              period of every oscillatory mode that does not decay within a step
+      The other settings, their defaults and the environment variables that state them: options.py.  All are resolved at
+      construction and are attributes of the simulator from then on.
     Changing V/I values (ckt.set) or the timing (set_timing) keeps all caches.
 
     Memory : the per-configuration caches are bounded.
@@ -85,18 +86,9 @@ class Simulator:
       return value is ignored. Unpickling does not call it (the stored network is already stamped); pickling a
       simulator pickles f (a module-level function or a bound method of a picklable object)."""
 
-    __slots__ = ('__dict__', '__weakref__', 'options', 'timing', 'compiled', 'trigger_registry',
+    __slots__ = ('__dict__', '__weakref__', 'timing', 'compiled', 'trigger_registry',
                  'symmetry_state', 'instrument', 'sweep_state', '_engine')
 
-    reduce = owned_field('options', 'reduce')
-    hump = owned_field('options', 'hump')
-    steps = owned_field('options', 'steps')
-    h_base = owned_field('options', 'h_base')
-    n_osc = owned_field('options', 'n_osc')
-    chunk = owned_field('options', 'chunk')
-    levels = owned_field('options', 'levels')
-    scan = owned_field('options', 'scan')
-    tol_event = owned_field('options', 'tol_event')
     T = owned_field('timing', 'period')
     gates = owned_field('timing', 'gates')
     g0 = owned_field('timing', 'initial')
@@ -107,18 +99,7 @@ class Simulator:
     triggers = owned_field('trigger_registry', 'items')
     stats = owned_field('instrument', 'stats')
 
-    # Live class defaults can be changed between calls. Instance overrides have normal precedence.
-    cache_mb = float(os.environ.get('PWLSIM_CACHE_MB', 384))
-    alg_mb = float(os.environ.get('PWLSIM_ALG_MB', 256))
-    # cap of the core's propagator / power-table cache (MB), min(cache_mb, cpp_cache_mb).  On long steady-state
-    # ladders of a hard-switched converter the cache filled the full 384 MB and the freed tables stayed committed
-    # in the CRT heap (a 1.5 GB process limit was reached); with 192 MB the same ladder peaks at 1.40 GB.
-    cpp_cache_mb = float(os.environ.get('PWLSIM_CPP_CACHE_MB', 192))
-    track_gate_edits = False
     stamp_hook = None           # post-allocation stamp hook f(net), called at the end of every compilation
-    exact_peaks = True          # output extras (options.py; PWLSIM_EXTRAS=full|search, PWLSIM_EXACT_PEAKS, ...)
-    refine_moments = True
-    refine_samples = True
 
     def __new__(cls, *args, **kw):
         if not args and not kw:
@@ -132,42 +113,21 @@ class Simulator:
                                  % (cls.__name__, ' and '.join(missing)))
         return super().__new__(cls)
 
-    def __init__(self, ckt, T, gates=None, steps=200, h=None, n_osc=12, chunk=64, levels=50,
-                 scan=True, tol_event=None, reduce=True, hump=True, cache_mb=None, alg_mb=None,
+    def __init__(self, ckt, T, gates=None, steps=None, h=None, n_osc=None, chunk=None, levels=None,
+                 scan=None, tol_event=None, reduce=None, hump=None, cache_mb=None, alg_mb=None,
                  stamp_hook=None, precision=None):
         self._initialize_owners()
         if not isinstance(ckt, Circuit):
             _V.refuse('Simulator', 'ckt', ckt, 'must be a pwlsim.Circuit')
         T = _V.real('Simulator', 'period', T, lo=0.0, lo_open=True)
-        steps = _V.integer('Simulator', 'steps', steps, lo=1)
-        if h is not None:
-            h = _V.real('Simulator', 'h', h, lo=0.0, lo_open=True)
-        n_osc = _V.real('Simulator', 'n_osc', n_osc, lo=0.0, lo_open=True)
-        chunk = _V.integer('Simulator', 'chunk', chunk, lo=1)
-        levels = _V.integer('Simulator', 'levels', levels, lo=1)
-        if tol_event is not None:
-            tol_event = _V.real('Simulator', 'tol_event', tol_event, lo=0.0, lo_open=True)
-        if cache_mb is not None:
-            self.cache_mb = float(cache_mb)
-        if alg_mb is not None:
-            self.alg_mb = float(alg_mb)
+        vars(self).update(settings(type(self), steps=steps, h_base=h, n_osc=n_osc, chunk=chunk, levels=levels, scan=scan,
+                                   tol_event=tol_event, reduce=reduce, hump=hump, cache_mb=cache_mb, alg_mb=alg_mb,
+                                   precision=precision))
+        if self.h_base is None:
+            self.h_base = T / self.steps
         if stamp_hook is not None:
             self.stamp_hook = stamp_hook
-        if os.environ.get('PWLSIM_TRACK_GATE_EDITS') == '1':
-            self.track_gate_edits = True
-        for _name, _value in extras_from_environment().items():
-            setattr(self, _name, _value)
-        self.precision = stated_precision(precision)
         self.ckt = ckt
-        self.reduce = reduce
-        self.hump = hump
-        self.steps = int(steps)
-        self.h_base = float(h) if h is not None else float(T) / self.steps
-        self.n_osc = n_osc
-        self.chunk = int(chunk)
-        self.levels = int(levels)
-        self.scan = scan
-        self.tol_event = tol_event
         self._compile()
         self.set_timing(T, gates)
 
@@ -189,7 +149,6 @@ class Simulator:
                     self.net.G0_tail = None
 
     def _initialize_owners(self):
-        self.options = SolverOptions(vars(self), type(self))
         self.timing = GateTiming()
         self.compiled = CompiledCircuit()
         self.trigger_registry = TriggerRegistry()
@@ -206,18 +165,17 @@ class Simulator:
         if profile is not None:
             if profile not in EXTRA_PROFILES:
                 raise InputError('extras profile must be one of %s' % sorted(EXTRA_PROFILES))
-            values.update(EXTRA_PROFILES[profile])
+            values.update(dict.fromkeys(EXTRA_SWITCHES, EXTRA_PROFILES[profile]))
         for name, value in switches.items():
             if name not in EXTRA_SWITCHES:
                 raise InputError('unknown extras switch %r (switches: %s)' % (name, ', '.join(EXTRA_SWITCHES)))
             values[name] = bool(value)
-        for name, value in values.items():
-            setattr(self, name, value)
+        vars(self).update(values)
         return self.extras()
 
     def extras(self):
         """{switch: bool} of the optional output extras in force."""
-        return self.options.extras()
+        return {name: bool(getattr(self, name)) for name in EXTRA_SWITCHES}
 
     def _synced_engine(self):
         """the engine of the core, up to date with the circuit and the settings"""
@@ -239,7 +197,6 @@ class Simulator:
         vars(self).update(fields)
         for name, value in owners.items():
             setattr(self, name, value)
-        self.options.overrides = vars(self)
 
     def __copy__(self):
         """another simulator of the same circuit, with settings and caches of its own"""
@@ -259,7 +216,7 @@ class Simulator:
 
     def prepare_public_call(self):
         # (compatibility) module-level settings assigned on the package take effect at the next solve
-        self.timing.refresh_tolerance(self.options.tol_event)
+        self.timing.refresh_tolerance(self.tol_event)
         self._tunables_used = current_tunables()
         if self._engine is not None:
             # Trim the existing cache only. Synchronization needs the new
@@ -306,35 +263,7 @@ class Simulator:
             self._src_group = grp
         return grp[1]
 
-    max_same = 60          # re-entries of an already visited configuration allowed at
-                           # (numerically) one instant (chattering = cycling between configurations)
-    max_cascade = 20000    # events allowed at one instant in total (monotone cascades through
-                           # distinct configurations, e.g. a C_oss relaxing through its CQ
-                           # breakpoints within femtoseconds, are legitimate)
-    max_events = 200000    # events allowed per run
-    max_events_period = int(os.environ.get('PWLSIM_MAX_EVENTS_PERIOD', 20000))
-                           # state events allowed per period T of a run (EventDensityError); 0 = off
-    chunk_max = 512        # largest stepping chunk (configurations with oscillation-limited steps)
-    loop_jump_rtol = 1e-6  # capacitor-loop violations up to this relative size are projected, not raised
-    rec_steps_max = int(os.environ.get('PWLSIM_REC_STEPS_MAX', 20000))
-                           # a recorded interval is split after this many standard steps (the step states
-                           # of an interval are held until it ends); 0 = off
-    bisect_rtol = 1e-10    # an event state is refined until every state changes by less than this
-                           # fraction of its scale across the bisection bracket
-    start_fire = True      # diode functions beyond threshold at an interval start are not suppressed
-    near_ideal = True      # near-ideal diode tolerances (_NI_* constants); False: the plain _RTOL_G tolerances
-    # precision (instance attribute, no class default): arithmetic of the stiff configurations
-    #   (cpp/src/config.cpp, ConfigurationCache::dynamics): 'required', per configuration binary64 unless its computed criterion
-    #   requires tables from the exact resistor stamps or the precise flow; 'fast', binary64 only (info['stiffness']
-    #   and the warning report where that misses the event tolerance); 'full', the precise arithmetic for every
-    #   configuration.  Stated by the constructor argument precision=, else the environment PWLSIM_PRECISION
     _ss_subharmonic = True  # a failed steady_state checks the transient for a period-k pattern
-    steady_start = 'direct'  # steady_state route 'newton': 'settled' = Newton from a settled switching pattern (plain
-                           # periods until two consecutive periods visit the same configurations in the same order,
-                           # again when an accepted iterate changes the pattern; quantities conserved along the
-                           # settled pattern are held); 'direct' = Newton at once (the default: production ladders of
-                           # converter solves are 9-17 % slower in steady-state CPU with 'settled')
-    n_settle = 25          # plain periods of one settling phase at most (then Newton from where it is)
     _source_hold = None    # {generator: hold time} during a steady-state solve that holds sources
     _src_group = None      # (signature, SourceGroup) of the live source laws
     _tunables_used = None  # module settings in force at the last public call
@@ -342,8 +271,7 @@ class Simulator:
     def set_timing(self, T, gates=None):
         """Compile a new period and gate schedule, retaining configuration data."""
         T = _V.real('set_timing', 'period', T, lo=0.0, lo_open=True)
-        self.timing.configure(T, gates, self.net.gate_names, self.options.tol_event, self.options.track_gate_edits,
-                              self.net.discrete)
+        self.timing.configure(T, gates, self.net.gate_names, self.tol_event, self.track_gate_edits, self.net.discrete)
 
     def _check_gates(self):
         self.timing.check_driven(self.net.gate_names, self.net.sw_el, self.trigger_registry.items)
@@ -983,7 +911,7 @@ class Simulator:
         below that noise: a solve whose tol is below bisect_rtol stagnates at the event noise.  A relative state change
         below eps is not representable, so the refinement stops there; a tol below what the map then resolves is
         not refused but reported by the convergence test (ConvergenceError when r or e stays above tol)."""
-        return max(MACHINE_EPSILON, min(float(self.bisect_rtol), float(tol)))
+        return max(MACHINE_EPSILON, min(in_force(self, 'run')['bisect_rtol'], float(tol)))
 
     @contextlib.contextmanager
     def _event_rtol(self, rho):
@@ -1042,6 +970,10 @@ class Simulator:
         if isinstance(info, dict):
             info['bisect_rtol'] = rho
         return out
+
+
+for _option in OPTIONS:
+    setattr(Simulator, _option.name, _option)
 
 
 def fha_initial_state(sim, freq, drive, states=None, replace=None, bias=None, dc=None):

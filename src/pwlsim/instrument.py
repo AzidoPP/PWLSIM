@@ -73,7 +73,7 @@ if not BLAS_INFO['ok']:
 # or 'cold', continuation() reports 'homotopy' (its inner solves report nothing); the previous phase is restored on
 # return.  Without a registered hook nothing happens; a hook that raises is ignored.  No number is touched.
 class PhaseClock:
-    """Run-clock hooks and environment-backed continuation observations for one engine."""
+    """The clock of the public calls and its phase hook."""
     def __init__(self):
         self.depth = 0
         self.hook = None
@@ -81,10 +81,6 @@ class PhaseClock:
     @staticmethod
     def now():
         return time.perf_counter()
-
-    @staticmethod
-    def creep_tag():
-        return os.environ.get('PWLSIM_CREEP_TAG', '')
 
     def enter(self, name, force=False):
         self.depth += 1
@@ -109,25 +105,6 @@ class PhaseClock:
             except Exception:  # noqa: BLE001
                 pass
 
-    @staticmethod
-    def creep_settings():
-        """OPT-IN creep stop of continuation(), read from the environment at every call:
-          PWLSIM_CREEP        off (default: no effect) | observe (decisions logged, never acted on)
-                              | stop (the march fails with a 'creep stop' ConvergenceError naming the criterion)
-          PWLSIM_CREEP_CAP_S  wall-clock cap of the caller's solve [s] (the driver's watchdog, e.g. 480 / 900); 0: the
-                              projection criterion is off
-          PWLSIM_CREEP_K      projection factor (default 20): stop when the time the march needs to reach
-                              the target at the progress rate of its last two successful steps exceeds K x the cap time left
-          PWLSIM_CREEP_NTARGET  stop after this many failed attempts AT the target value (default 5; 0 = off)
-          PWLSIM_CREEP_LOG    JSON-lines file: one line per march (path, decisions, outcome) in observe and stop mode
-          PWLSIM_CREEP_TAG    free text copied into every log line (the driver's '<job id>|<point key>')"""
-        mode = (os.environ.get('PWLSIM_CREEP') or 'off').strip().lower()
-        if mode not in ('observe', 'stop'):
-            return None
-        return dict(mode=mode, cap_s=float(os.environ.get('PWLSIM_CREEP_CAP_S') or 0.0),
-                    k=float(os.environ.get('PWLSIM_CREEP_K') or 20.0),
-                    n_target=int(os.environ.get('PWLSIM_CREEP_NTARGET') or 5),
-                    log=os.environ.get('PWLSIM_CREEP_LOG') or None)
 
 # A driver can nest a solve on a second simulator inside one phase.
 process_clock = PhaseClock()
@@ -183,10 +160,11 @@ def with_continuation_clock(solve):
 
 
 class ContinuationMonitor:
-    """Progress observations and optional stop decision for one continuation march."""
-    def __init__(self, clock, parameter, target, started, path, infinity):
+    """Progress observations and optional stop decision for one continuation march.  settings: those of the creep stop
+    (options.py, 'continuation')"""
+    def __init__(self, clock, settings, parameter, target, started, path, infinity):
         self.clock = clock
-        self.settings = clock.creep_settings()
+        self.settings = None if settings['creep'] == 'off' else settings
         self.parameter = parameter
         self.target = target
         self.started = started
@@ -214,25 +192,25 @@ class ContinuationMonitor:
         if last:
             cst['n_tf'] += 1
         why = None
-        if creep['cap_s'] > 0.0 and len(sc_) >= 3:
+        if creep['creep_cap_s'] > 0.0 and len(sc_) >= 3:
             ta, ua = sc_[-3]
             ub = sc_[-1][1]
             rate = abs(ub - ua) / max(t_now - ta, 1e-9)
             r_left = abs(u1 - ub)
-            t_left = creep['cap_s'] - t_now
+            t_left = creep['creep_cap_s'] - t_now
             t_proj = r_left / rate if rate > 0.0 else self.infinity
             ratio = t_proj / t_left if t_left > 0.0 else self.infinity
-            if ratio > creep['k'] and 'P' not in cst['trig']:
+            if ratio > creep['creep_k'] and 'P' not in cst['trig']:
                 cst['trig']['P'] = dict(att=n_att, t=round(t_now, 3), t_proj=t_proj, t_left=t_left,
                                         ratio=ratio, at=math.exp(ub) if use_log else ub)
                 why = ('projection: %.3g s to the target at the rate of the last two steps > %g x %.3g s '
-                       'left of the %g s cap' % (t_proj, creep['k'], t_left, creep['cap_s']))
-        if creep['n_target'] > 0 and cst['n_tf'] >= creep['n_target'] and 'T' not in cst['trig']:
+                       'left of the %g s cap' % (t_proj, creep['creep_k'], t_left, creep['creep_cap_s']))
+        if creep['creep_ntarget'] > 0 and cst['n_tf'] >= creep['creep_ntarget'] and 'T' not in cst['trig']:
             cst['trig']['T'] = dict(att=n_att, t=round(t_now, 3), n_tf=cst['n_tf'])
             why = why or ('the step to the target failed %d times' % cst['n_tf'])
-        if why is not None and creep['mode'] == 'observe':
+        if why is not None and creep['creep'] == 'observe':
             self.log('trigger', why)        # a watchdog may end the process before the march ends
-        if why is not None and creep['mode'] == 'stop':
+        if why is not None and creep['creep'] == 'stop':
             return ('creep stop (%s; PWLSIM_CREEP) at %g after %d steps, %.1f s'
                     % (why, math.exp(u) if use_log else u, n_att, t_now))
         return None
@@ -240,18 +218,18 @@ class ContinuationMonitor:
     def log(self, outcome, msg=''):
         creep, cst = self.settings, self.progress
         clock, t_all, pname, target, path = self.clock, self.started, self.parameter, self.target, self.path
-        if creep is None or not creep['log']:
+        if creep is None or not creep['creep_log']:
             return
         try:
             rec = dict(param=str(pname), target=float(target), start=None if cst['u0'] is None else
                        (math.exp(cst['u0']) if cst['use_log'] else cst['u0']), use_log=cst['use_log'],
-                       mode=creep['mode'], cap_s=creep['cap_s'], k=creep['k'], n_target=creep['n_target'],
+                       mode=creep['creep'], cap_s=creep['creep_cap_s'], k=creep['creep_k'], n_target=creep['creep_ntarget'],
                        march0=cst['march0'], outcome=outcome, msg=str(msg)[:300],
                        t_total=clock.now() - t_all, trig=cst['trig'], pid=os.getpid(),
-                       tag=clock.creep_tag(),
+                       tag=creep['creep_tag'],
                        path=[[float(p['value']), bool(p['ok']), round(float(p['cpu']), 4),
                               p.get('iterations')] for p in path])
-            with open(creep['log'], 'a') as fh:
+            with open(creep['creep_log'], 'a') as fh:
                 fh.write(json.dumps(rec) + '\n')
         except Exception:  # noqa: BLE001  (diagnostic only)
             pass

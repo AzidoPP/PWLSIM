@@ -106,7 +106,7 @@ def test_settings_after_a_copy():
         other = copied(sim)
         sim.precision = 'full'
         for owner, precision in ((sim, 'full'), (other, 'fast')):
-            assert owner.precision == owner.options.arithmetic_setting() == precision, (name, precision)
+            assert owner.precision == precision, (name, precision)
     print('[PASS] a setting assigned after a copy takes effect on its own simulator')
 
 
