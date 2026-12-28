@@ -206,6 +206,8 @@ public:
     void transform(const Expression& y, double at, FourierIntegrals& query) const override;
     void parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const override;
     void conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const override;
+    // the matrix M of z' = M z that its states follow
+    virtual const Matrix& generator() const { return alg->M; }
 
     const std::shared_ptr<const Alg>& alg;         // its configuration, algs[0]
     double h;
@@ -217,14 +219,13 @@ protected:
     // y' at an offset, in increment coordinates where it is a coordinate itself (formed in quadruple precision: that
     // coordinate is a difference of terms |M| times those of y)
     virtual std::function<double(double)> slope_reader(const Expression& y) const;
-    // of the Fourier integrals: the generator, the row of y on its state, the integrals at the frequencies w by the doubling
+    // of the Fourier integrals: the row of y on its state, the integrals at the frequencies w by the doubling
     // chain of the exponential with the bounds of their errors, and what an error bound of the resolvent must exceed for the
     // chain to be the better one
     struct Chained {
         std::vector<std::complex<double>> terms;
         std::vector<double> bounds;
     };
-    virtual const Matrix& generator() const { return alg->M; }
     virtual const std::vector<double>& output(const Expression& y) const { return y.row(*alg); }
     virtual Chained chain(const Expression& y, const std::vector<double>& w) const;
     virtual double chain_bound(const Expression& y) const;
@@ -289,6 +290,8 @@ public:
     void diode_readings(const double* offsets, const double* states, int32_t count, std::vector<Diodes>& out) const override;
     // from y itself at the ends and its mean: the terms of an output that cancels are no scale of it
     double magnitude(const Expression& y) const override;
+    // that of the exact stamps, rounded once
+    const Matrix& generator() const override { return M_->rows.hi; }
 
     const PairState start, end;
     const bool extended;          // the state was carried as a pair (the precise flow)
@@ -298,9 +301,8 @@ protected:
     const Expression::Slopes& slopes(const Expression& y) const override;
     // on the pair trajectory
     std::function<double(double)> slope_reader(const Expression& y) const override;
-    // the generator and the row from the exact stamps, rounded once; the chain in pair arithmetic from the pair start.  The
+    // the row from the exact stamps, rounded once; the chain in pair arithmetic from the pair start.  The
     // rounding of a solve in binary64 is never below that of the chain's result
-    const Matrix& generator() const override { return M_->rows.hi; }
     const std::vector<double>& output(const Expression& y) const override { return y.pair_row(*Y_).hi; }
     Chained chain(const Expression& y, const std::vector<double>& w) const override;
     double chain_bound(const Expression&) const override { return 0.0; }

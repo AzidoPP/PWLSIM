@@ -13,6 +13,7 @@ import pwlsim as P
 from tests.core import test_constraint_rounding as constraint_rounding
 from tests.repro import circuits, mp_reference
 from tests.support import frozen
+from tests.support.bars import TOOL_RESOLUTION
 from tests.support.circuits import lcc_fb
 
 BAR = 1e-10        # of the scale of the output; the sums of 40 Gauss points per panel below are exact to rounding
@@ -237,6 +238,61 @@ def test_coefficients_of_a_stiff_tank():
     print('[PASS] coefficients of an undamped tank with a mode of 1e18 / s')
 
 
+def slow_maximum(L, shunt, load):
+    """a capacitor of 2 V that charges a second one over 10 ohm: a maximum after 0.19 us, read behind an inductance L in series
+    with a shunt and a large load, whose current settles within L / load.  (circuit, v(x) at a time, time of its maximum), the
+    last two of the state equations in 60 digits"""
+    import mpmath as mp
+    C1, C2, R1, R2, V = 10e-9, 10e-9, 10.0, 100.0, 2.0
+    c = P.Circuit()
+    c.C('C1', 's', '0', C1, v0=V)
+    c.R('R1', 's', 'a', R1)
+    c.C('C2', 'a', '0', C2)
+    c.R('R2', 'a', '0', R2)
+    c.L('L', 'a', 'x', L)
+    c.R('Rs', 'x', 'n', shunt)
+    c.R('Rl', 'n', '0', load)
+    with mp.workdps(60):
+        c1, c2, g1, g2, l, r = (mp.mpf(C1), mp.mpf(C2), 1 / mp.mpf(R1), 1 / mp.mpf(R2), mp.mpf(L), mp.mpf(shunt) + mp.mpf(load))
+        rates, modes = mp.eig(mp.matrix([[-g1 / c1, g1 / c1, 0], [g1 / c2, -(g1 + g2) / c2, -1 / c2], [0, 1 / l, -r / l]]))
+        shares = mp.lu_solve(modes, mp.matrix([V, 0, 0]))
+        terms = [(r * modes[2, k] * shares[k], rates[k]) for k in range(3)]
+
+        def output(t, order=0):
+            with mp.workdps(60):
+                return mp.re(mp.fsum(a * rate ** order * mp.exp(rate * t) for a, rate in terms))
+        turn = mp.findroot(lambda t: output(t, 1), (mp.mpf(1e-9), mp.mpf(1e-6)), solver='anderson', tol=1e-40)
+    return c, output, turn
+
+
+# inductance, shunt and load, and the kind of the piece with precision='full'
+FAST_BRANCHES = (2.5e-6, 0.05, 1.6e8, 'precise'), (2.5e-6, 0.43, 1e9, 'precise'), (2.5e-6, 1e-6, 2.5e5, 'stepped'), \
+                (2.5e-5, 1e-7, 2.5e5, 'stepped')
+
+
+def test_slow_maximum_behind_a_fast_branch():
+    """the slope of the voltage at a branch of 1e10 .. 1e15 / s is a difference of terms 1e5 .. 1e9 times itself: the states between
+    the ends of the piece have to follow the generator that its rows belong to.  Values, maximum and minimum, by the exact and
+    by the sampled method, against the state equations in 60 digits"""
+    T = 1e-5
+    for L, shunt, load, kind in FAST_BRANCHES:
+        c, output, turn = slow_maximum(L, shunt, load)
+        want = float(output(turn))
+        for precision, bar in (('full', 1e-13), ('required', TOOL_RESOLUTION)):
+            result = P.Simulator(c, T, precision=precision).transient(T, nsamp=2000)
+            piece, = result.pieces
+            assert precision == 'required' or piece.kind == kind, (L, load, piece.kind)
+            offsets = np.geomspace(1e-20, T, 60)
+            error = np.abs(result.values_at(piece, 'v(x)', offsets) - [float(output(t)) for t in offsets]).max()
+            assert error <= bar * want, (L, shunt, load, precision, error)
+            for exact in (True, False):
+                up, down = result.peak('v(x)', exact=exact), result.peak({'v(x)': -1.0}, exact=exact)
+                assert abs(up['max'] - want) <= bar * want and abs(down['min'] + want) <= bar * want, (
+                    L, shunt, load, precision, exact, up, down, want)
+                assert abs(up['t_max'] - turn) <= 1e-2 * turn, (L, shunt, load, precision, exact, up, turn)
+    print('[PASS] slow maximum behind a fast branch')
+
+
 def test_extrema_behind_a_fast_transient():
     """outputs that turn a few fs after an edge and then drift slowly: the slope of the drift is 1e-12 of the terms it is the
     difference of, below the error of the binary64 generator.  The extrema against the outputs at 400 geometrically spaced
@@ -325,6 +381,7 @@ if __name__ == '__main__':
     test_products_of_almost_equal_outputs()
     test_sampled_peak_of_a_cancelling_output()
     test_coefficients_of_a_stiff_tank()
+    test_slow_maximum_behind_a_fast_branch()
     test_extrema_behind_a_fast_transient()
     test_extrema_of_a_small_part_of_a_large_output()
     test_peak_of_an_output_that_is_zero()

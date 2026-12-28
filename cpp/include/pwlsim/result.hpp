@@ -138,23 +138,23 @@ public:
 private:
     mutable std::atomic<int64_t> peak_roots_{0};
     mutable std::atomic<int64_t> peak_states_{0};
-    // peak(): one-step propagators E(s) = e^{M s} - I (top n rows) of the extrema mesh, per configuration and
+    // peak(): one-step propagators E(s) = e^{M s} - I (top n rows) of the extrema mesh, per generator and
     // nominal mesh step (the same few steps recur on every piece of a configuration and in every query)
     struct StepKey {
-        const Alg* alg = nullptr;
+        const Matrix* generator = nullptr;
         uint64_t step_bits = 0;
-        bool operator==(const StepKey& o) const noexcept { return alg == o.alg && step_bits == o.step_bits; }
+        bool operator==(const StepKey& o) const noexcept { return generator == o.generator && step_bits == o.step_bits; }
     };
     struct StepKeyHash {
         size_t operator()(const StepKey& k) const noexcept {
-            return std::hash<const void*>()(k.alg) ^ (std::hash<uint64_t>()(k.step_bits) * 0x9E3779B97F4A7C15ULL);
+            return std::hash<const void*>()(k.generator) ^ (std::hash<uint64_t>()(k.step_bits) * 0x9E3779B97F4A7C15ULL);
         }
     };
     mutable std::mutex step_mtx_;
     mutable std::unordered_map<StepKey, std::shared_ptr<const Matrix>, StepKeyHash> step_cache_;
-    std::shared_ptr<const Matrix> mesh_step(const Alg& alg, double step) const;
+    std::shared_ptr<const Matrix> mesh_step(const Matrix& generator, double step) const;
     // fills mesh_step's cache with the dyadic chain top 2^-l, l = 0 .. levels (one exponential)
-    void mesh_chain(const Alg& alg, double top, int32_t levels) const;
+    void mesh_chain(const Matrix& generator, double top, int32_t levels) const;
     mutable std::mutex grid_mtx_;
     mutable std::unordered_map<const OrdinaryPiece*, std::shared_ptr<const PeakSearch::Grid>> grid_cache_;
     mutable size_t grid_bytes_ = 0;

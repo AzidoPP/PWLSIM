@@ -108,7 +108,7 @@ struct Dyn {
     // Compact E_top[0..L], each matrix is (n x N), representing exp(M * h * 2^-j) - I.  Entries Lm+1..L are empty
     // until ensure_fine() (read them through E(l)).
     mutable std::vector<Matrix> E_top;
-    Matrix M_src;       // N x N state matrix, for the on-demand fine levels
+    Matrix M_src;       // N x N state matrix the levels are of, for the on-demand fine ones (that of precise_M rounded, if set)
     // map onto the configuration's constraint manifold: every table is that of the minimal coordinates
     // (levels Pi Phi Pi - I; kernels.hpp project_top); invalid without constraints
     std::shared_ptr<const ManifoldMap> proj;

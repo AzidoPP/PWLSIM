@@ -226,30 +226,30 @@ double SimResult::value(const double* coef, double c0, bool at_end) const {
     return (at_end ? pieces.back() : pieces.front())->value(Expression(*net, coef, c0, extras), at_end);
 }
 
-std::shared_ptr<const Matrix> SimResult::mesh_step(const Alg& alg, double step) const {
+std::shared_ptr<const Matrix> SimResult::mesh_step(const Matrix& generator, double step) const {
     StepKey key;
-    key.alg = &alg;
+    key.generator = &generator;
     std::memcpy(&key.step_bits, &step, sizeof(double));
     {
         std::lock_guard<std::mutex> lk(step_mtx_);
         auto it = step_cache_.find(key);
         if (it != step_cache_.end()) return it->second;
     }
-    auto Es = expm_e_top(alg.M, net->n, step);
+    auto Es = expm_e_top(generator, net->n, step);
     auto E = std::make_shared<const Matrix>(std::move(Es[0]));
     std::lock_guard<std::mutex> lk(step_mtx_);
     return step_cache_.emplace(key, std::move(E)).first->second;
 }
 
-void SimResult::mesh_chain(const Alg& alg, double top, int32_t levels) const {
+void SimResult::mesh_chain(const Matrix& generator, double top, int32_t levels) const {
     StepKey key;
-    key.alg = &alg;
+    key.generator = &generator;
     std::memcpy(&key.step_bits, &top, sizeof(double));
     {
         std::lock_guard<std::mutex> lk(step_mtx_);
         if (step_cache_.count(key)) return;
     }
-    auto chain = expm_e_top(alg.M, net->n, top, levels);
+    auto chain = expm_e_top(generator, net->n, top, levels);
     std::lock_guard<std::mutex> lk(step_mtx_);
     for (int32_t l = 0; l <= levels; ++l) {
         const double step = std::ldexp(top, -l);
@@ -264,14 +264,14 @@ std::shared_ptr<const PeakSearch::Grid> SimResult::mesh_grid(const OrdinaryPiece
         auto it = grid_cache_.find(&piece);
         if (it != grid_cache_.end()) return it->second;
     }
-    const Alg& a = *piece.alg;
+    const Matrix& generator = piece.generator();
     const int32_t n = net->n;
     const int32_t N = net->N;
     const auto& bl = BlasLapack::instance();
     auto g = std::make_shared<PeakSearch::Grid>();
     std::vector<double> nominal{0.0};   // the step that produced each mesh point (0: not a plain step)
     g->mesh.push_back(0.0);
-    for (const auto& [end, used] : extrema_mesh(a, piece.duration())) {
+    for (const auto& [end, used] : extrema_mesh(*piece.alg, piece.duration())) {
         g->mesh.push_back(end);
         nominal.push_back(used);
     }
@@ -286,7 +286,7 @@ std::shared_ptr<const PeakSearch::Grid> SimResult::mesh_grid(const OrdinaryPiece
         int e = 0;
         if (std::frexp(nominal[i] / first, &e) == 0.5) top = std::max(top, nominal[i]);
     }
-    if (top > first) mesh_chain(a, top, std::ilogb(top / first));
+    if (top > first) mesh_chain(generator, top, std::ilogb(top / first));
     std::memcpy(g->states.data(), piece.za.data(), static_cast<size_t>(N) * sizeof(double));
     std::memcpy(g->states.data() + (nm - 1) * N, piece.zb.data(), static_cast<size_t>(N) * sizeof(double));
     // Mesh states by stepping: z(t_i) = z(t_{i-1}) + E(s_i) z(t_{i-1}), E(s) = e^{M s} - I for the nominal step s_i
@@ -297,7 +297,7 @@ std::shared_ptr<const PeakSearch::Grid> SimResult::mesh_grid(const OrdinaryPiece
     std::vector<double> inc(static_cast<size_t>(std::max(n, 1)));
     for (size_t i = 1; i + 1 < nm; ++i) {
         if (nominal[i] > 0.0 && n > 0) {
-            auto E = mesh_step(a, nominal[i]);
+            auto E = mesh_step(generator, nominal[i]);
             bl.gemv(false, n, N, 1.0, E->ptr(), zc.data(), 0.0, inc.data());
             for (int32_t q = 0; q < n; ++q) zc[q] += inc[q];
         } else {

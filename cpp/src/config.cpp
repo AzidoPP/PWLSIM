@@ -1497,12 +1497,13 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         L = std::max(L, s + std::numeric_limits<double>::digits);
         Lm = std::max(Lm, std::min(L, s + 2));
     }
-    {
-        // the levels of the minimal coordinates, Pi Phi Pi - I
+    // the levels lowest .. Lm of the minimal coordinates, Pi Phi Pi - I
+    auto levels_of = [&](const Matrix& generator, int32_t lowest) {
         timers::Scoped tm_l(timers::DYN_LEVELS);
-        E_top = expm_e_top(alg->M, n, h, Lm, 0, map.get());
-    }
+        return expm_e_top(generator, n, h, Lm, lowest, map.get());
+    };
     if (physical && !extended && opts_.precision == PRECISION_REQUIRED) {
+        E_top = levels_of(alg->M, 0);
         timers::Scoped tm_m(timers::DYN_STRUCTURE);
         const double structural = structural_error(*net_, alg->M, h, E_top[0], L, &alg->slow_bounds);
         if (structural <= EVENT_RELATIVE_TOLERANCE) {
@@ -1517,10 +1518,14 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         precise_M = std::move(rows.first);
         precise_Y = std::move(rows.second);
         // the pair tables: levels 0 .. s + 2 (the Taylor level, |M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) in pair
-        // arithmetic, rounded once per level for binary64 stepping; at a finer level l the generator's rounding
-        // contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so the binary64 levels serve there
+        // arithmetic, rounded once per level for binary64 stepping; at a finer level l the rounding of the same
+        // generator contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so binary64 levels of it serve there
+        // (those of alg->M do not: its entries carry the condition of the configuration's solve)
         precise_top = std::min(L, s + 2);
         precise_E = physical_levels(precise_M->rows, n, h, precise_top);
+        E_top.clear();
+        if (Lm > precise_top) E_top = levels_of(precise_M->rows.hi, precise_top + 1);
+        E_top.resize(static_cast<size_t>(L + 1));
         // binary64 stepping: the pair levels rounded once and projected; the pair stepping projects them on first use
         // (Dyn::precise_table)
         for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) {
@@ -1535,6 +1540,8 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         } else {
             table_error = PAIR_UNIT * nrmh;
         }
+    } else if (E_top.empty()) {
+        E_top = levels_of(alg->M, 0);
     }
     E_top.resize(static_cast<size_t>(L + 1));
 
@@ -1544,7 +1551,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->h = h;
     d->L = L;
     d->Lm = Lm;
-    d->M_src = alg->M;
+    d->M_src = precise_M ? precise_M->rows.hi : alg->M;
     d->precise_M = std::move(precise_M);
     d->precise_Y = std::move(precise_Y);
     d->precise_E = std::move(precise_E);
