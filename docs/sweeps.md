@@ -8,7 +8,7 @@ Example: `examples/guide_sweep_stats.py`. Conventions: [start.md](start.md#conve
 returns the `Simulator`. A point is `{element: value, 'T': period, 'gates': schedule, 'kw': steady_state arguments}`, absolute with respect
 to the circuit `build` returned (elements changed by an earlier point and not listed are restored first); chains are warm started; a failed
 point is a falsy `pwlsim.SweepFailure`. `workers=1` runs in the calling process; `mode='process'` spawns workers (functions must be
-importable; guard the entry point), `'thread'` shares one C++ cache. `pwlx.sweep`: `Parameter` / `ParameterSpace`, a solver `solve(point)`
+importable; guard the entry point), `'thread'` shares one cache of the core. `pwlx.sweep`: `Parameter` / `ParameterSpace`, a solver `solve(point)`
 returning `{'result':..., 'quantities': {...}}`, studies (`sweep_1d`, `map_2d`, `monte_carlo`, `corner_search`, ...), `SweepRunner` with
 warm starts, mode-boundary bracketing and a SQLite `ResultStore` (resume, CSV). `pwlx.stats`: `PeriodicModel` from a `Parameters` object, a
 builder returning a `Simulator` for absolute values and named measures (`Result -> number`); `sensitivities` (fixed-point tangent with event
@@ -25,7 +25,7 @@ budget = propagate(s.point, s.value, s.dvalue, Tolerances([Uniform(2.97, 3.03), 
 ### pwlsim.sweep and SweepPool
 
 `SweepPool(build, workers=2, solve=None, measure=None, start_method='spawn', mode='process')` keeps one `Simulator` per
-worker; `mode` `'process'`, `'thread'` (shared C++ cache), `'auto'`; `workers == 1` runs in the calling process; context
+worker; `mode` `'process'`, `'thread'` (shared cache of the core), `'auto'`; `workers == 1` runs in the calling process; context
 manager. `map(points, groups=None, warm=True, chunk=None, info=False)` returns results in point order (`info=True`: also
 per-point dicts `pid`, `cpu_s`, `configs_built`, `cache`, `t_build`, `worker_points`); `warm` `True`, `'carry'` or `False`;
 `close(cancel=False)`. `build`, `solve`, `measure` are callables, `(path, name)` or `'path.py:name'`.

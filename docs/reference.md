@@ -1,16 +1,17 @@
 # pwlsim engine reference
 
 Numerical method, settings and limits of the engine package; the layers of `pwlx` document themselves in
-`src/pwlx/<layer>/README.md`.
+`src/pwlx/<layer>/README.md`. Algorithms are named by their place in `cpp/` (sources in `cpp/src/`, headers in
+`cpp/include/pwlsim/`); a name ending in `.py` is a module of `src/pwlsim/`.
 
-## The engine (`pwlsim/`)
+## The engine
 
 `pwlsim` simulates piecewise-linear circuits exactly: inside an interval of fixed configuration the state follows
 z' = M z with the exact matrix exponential; state events are located on the exact solution; integrals, averages,
-rms values, Fourier coefficients and peaks are exact per piece.  Two backends with the same rules: the Python layers
-(`pwlsim/*.py`) and the C++ core (`pwlsim/_native/pwlsim_core.dll` / `libpwlsim_core.so`, sources `cpp/`, built by `build.ps1` / `build.sh`); the
-backend is chosen per Simulator (`backend='cpp' | 'python'`, `PWLSIM_BACKEND`), `sim.backend_stats()` reports a
-Python path taken.
+rms values, Fourier coefficients and peaks are exact per piece.  The engine is the C++ core (`cpp/`, built by
+`build.ps1` / `build.sh` into `pwlsim/_native/pwlsim_core.dll` / `libpwlsim_core.so`); `pwlsim/*.py` is its Python
+interface: circuits and netlists, the compiled description handed to the core, the queries of its records, AC
+analysis, continuation and sweeps.  Every run needs the core: without the library it raises `FileNotFoundError`.
 
 - Elements: R, L, C, PWL capacitors q(v) (`CQ`), ideal transformers, ideal switches with gate schedules, diodes
   (vf, ron, roff; optional stored charge tau), MOSFET macro (`Circuit.mosfet`), core controlled sources E / G / F / H
@@ -23,7 +24,7 @@ Python path taken.
   the PWL FETs 'nmos_sat' / 'pmos_sat' / 'njfet' / 'pjfet' in pwlx.devices.library: ramps of v_gs for the saturation
   current, the channel a resistor in series with two current-limiting ideal pairs).  Mode blocks: `RateLimiter` and
   `Integrator(..., lower, upper)` are block states whose modes (tracking / slewing, free / at a limit) are positions
-  of the configuration key, decided by the instantaneous solver, located by the event search (both backends); X cards
+  of the configuration key, decided by the instantaneous solver, located by the event search; X cards
   'ratelimiter', 'clampint', netlist cards SLEW and INTEG with LO / HI (the tool writers: PLECS Rate Limiter /
   Integrator with limits, a relaxed state for ngspice and SIMPLIS).  Small signal (`pwlx.smallsignal` floquet,
   linearize, sampled models): each configuration's mode relation (held deviation 0, tracking deviation = the input's)
@@ -39,7 +40,7 @@ Python path taken.
   logic loop is refused (`LogicLoopError`).  One instant applies its scheduled changes (source events, edges,
   delayed actions, the register writes they clock) together before the comparators and the logic act on them;
   what the logic causes follows as later rounds of the instant (module docstring of `pwlsim/discrete.py`).
-- The configuration at an instant (`lcp.py`, `cpp/src/lcp.cpp`): every diode is a complementarity pair; a candidate
+- The configuration at an instant (`lcp.cpp`; the formulation in `lcp.hpp`): every diode is a complementarity pair; a candidate
   configuration is consistent when each pair's basic variable (on-state current, or vf - v off) is lexicographically
   non-negative along the candidate's own trajectory (value, then derivatives up to the state dimension, with the zero
   bands of the instant); a least-index criss-cross in configuration space finds it; state jumps (impulsive charge /
@@ -50,7 +51,7 @@ Python path taken.
   constraint manifold); conserved quantities (floating node groups, inductor loops) are held at the user's value in
   periodic steady state (`info['conserved']`).
 - AC (`pwlsim.ac_analysis`, module docstring of `pwlsim/ac.py`): the phasors of one configuration from the compiled
-  network every run uses (the configuration rows of `mna.configuration_matrices` / `configuration_flow`), so every
+  network every run uses (the configuration rows of `mna.py` `configuration_matrices` / `configuration_flow`), so every
   element has its AC: passives, coupled groups (without the inverse inductance matrix), ideal transformers, E / G / F /
   H, LTI / TF / Integrator blocks, segment elements and mode blocks in the configuration's segment / mode.  The
   descriptor pencil (s E + P0) z = B U over [states; MNA unknowns] is solved at every frequency (equilibrated LU,
@@ -68,8 +69,8 @@ Python path taken.
   the two slopes at a breakpoint).  Refused: a switching orbit as operating point, a pole at f = 0 that the drive
   excites, a pencil singular at a requested frequency (an exactly zero pivot, or the refinement does not converge:
   eps cond >= 1/2, an undamped pole there), a gain-1 tracking loop (the transient's reason), sampled blocks (a
-  sampled-data response) and unbalanced current into a floating node group.  Python only (one analysis over the
-  compiled matrices both backends share; the backend enters through the operating point).  A switching orbit's
+  sampled-data response) and unbalanced current into a floating node group.  Solved in Python over the compiled
+  network; the core is needed only for an operating point that comes from a run.  A switching orbit's
   small signal is `pwlx.smallsignal`'s.
 - Periodic steady state: Newton shooting with the exact monodromy (simultaneous transitions composed over their
   orders).  `route` decides which orbit is returned: `'evolve'` (default with `orbit='stable'`) the orbit the circuit's
@@ -87,7 +88,7 @@ Python path taken.
   periodic) are held at their declared values like conserved quantities (`info['conserved']`, 'register ...').
 - Sliding: a zero-hysteresis comparator whose action reverses its own input at the threshold (a reset-dominant latch
   whose set input is still asserted, a bang-bang loop without delay) is integrated as a Filippov sliding segment
-  (`pwlsim.sliding`), entered after two alternating firings of the comparator's triggers adjacent in time (the state
+  (`sliding_watch.cpp`, `sliding.cpp`), entered after two alternating firings of the comparator's triggers adjacent in time (the state
   still between them: its rate times the dwell within 1e-6 of its scale; a threshold touched once per period is not
   sliding): the guard is held at zero with z' = (1 - lam) f_A + lam f_B, lam = c f_A / (c f_A - c f_B);
   exact linear flow where the two configurations differ by source terms only, error-controlled numerical integration
@@ -152,8 +153,8 @@ Python path taken.
   switching no longer moves the surface the run sets `jac_bad` and the orbit solvers take differences.
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
-  element, card, device parameter or run argument: the rules of `pwlsim/validate.py`, applied where the input enters
-  its layer, the same on both backends; a `ValueError` as well).
+  element, card, device parameter or run argument: the rules of `validate.py`, applied where the input enters its
+  layer; a `ValueError` as well).
 - Open engine items: `STATUS.md` at the source tree root.
 
 ## Precision profiles of the output extras
@@ -174,62 +175,63 @@ cases that need them (relative to the case scale):
 Classes: **arith** = arithmetic error bound (k eps x a computed magnitude), derived; **tol** = tolerance on a value or a
 time (a band inside which two cases are treated alike), a result can move with it; **param** = documented model /
 solver parameter the caller can set (Simulator attribute or package tunable); **budget** = resource limit (memory,
-count), changes time or memory only; **diag** = diagnostic limit that turns a run into an error. Named constants that
-exist in both backends have equal values (tests/core/test_constants_twins.py).
+count), changes time or memory only; **diag** = diagnostic limit that turns a run into an error. The module settings
+of `constants.py` are the defaults of `types.hpp` and go to the core before every call
+(tests/core/test_module_settings.py).
 
-| Name | Where (Python / C++) | Value | Decides | Result depends? | Class |
+| Name | Where | Value | Decides | Result depends? | Class |
 |---|---|---|---|---|---|
-| `alg_mb` / `PWLSIM_ALG_MB` | simulator.py, config.cpp `trim` | 256 MB (the C++ `CacheOptions` default 128 MB is overwritten from the Simulator) | when the configuration cache is cleared at a public call | time / memory only (configuration numbers stay unique across clears) | budget |
+| `alg_mb` / `PWLSIM_ALG_MB` | simulator.py, config.cpp `trim` | 256 MB (the `CacheOptions` default 128 MB is overwritten from the Simulator) | when the configuration cache is cleared at a public call | time / memory only (configuration numbers stay unique across clears) | budget |
 | `cache_mb` / `PWLSIM_CACHE_MB`, `cpp_cache_mb` / `PWLSIM_CPP_CACHE_MB` | simulator.py, config.cpp `evict_dyn_locked` | 384 / 192 MB | propagator (Dyn) eviction | no (a Dyn is rebuilt identically) | budget |
-| `max_same` | simulator.py, integrate.py / integrate.cpp state_event | 60 | re-entries of a configuration within one event cluster before ChatteringError (the message says whether the cluster is one instant or advancing times) | only whether a run errors | diag |
-| cluster width | integrate.py / integrate.cpp `EventCluster` | 4 x timing tolerance | which consecutive events form one "instant" for max_same / max_cascade | only whether a run errors | tol |
+| `max_same` | simulator.py, integrate.cpp `state_event` | 60 | re-entries of a configuration within one event cluster before ChatteringError (the message says whether the cluster is one instant or advancing times) | only whether a run errors | diag |
+| cluster width | run.hpp `EventCluster` | 4 x timing tolerance | which consecutive events form one "instant" for max_same / max_cascade | only whether a run errors | tol |
 | `max_cascade` | simulator.py | 20000 | events per cluster | only whether a run errors | diag |
 | `max_events`, `max_events_period` | simulator.py | 200000 / 20000 per period | state events of a run; the edges of each clock in a run (checked before they are generated) | only whether a run errors (EventDensityError) | diag |
 | `TOL_EVENT_ABS`, `TOL_EVENT_REL` | constants.py | 1e-12 s, 1e-9 T | width of "same instant" (simultaneous events, consistency band of the instantaneous solver) | grouping of near-simultaneous events; not isolated event times | param |
 | `bisect_rtol` | simulator.py | 1e-10; a steady-state solve (`steady_state`, `steady_state_autonomous`) uses max(eps, min(bisect_rtol, tol)) (info['bisect_rtol']) | event-time refinement | event times to this relative state change | param |
-| `_RTOL_G` = EVENT_RELATIVE_TOLERANCE | constants.py | 1e-10 | arming band of event functions (armed below -tol) | which near-zero contacts fire | tol |
-| `_KTRIG` = UNARMED_THRESHOLD_FACTOR | constants.py | 100 | an unarmed function fires only above 100 tol; a diode function beyond it at an interval start fires (start_fire) | whether a contact that starts within rounding fires | tol |
-| `_RTOL_R` = RESOLUTION_RELATIVE_TOLERANCE | constants.py | 1e-9 | rounding band of the instantaneous solver (level 0 and the derivative levels of lcp.py, events.constraint_bands) | configuration at an instant | tol |
-| `_FLOOR` = CIRCUIT_SCALE_FLOOR | constants.py | 1e-12 x circuit V / I / Q scale | absolute zero of event functions and of the resolution bands | sign decisions of values within the floor | tol |
-| `OBSERVED_STEPS` | integrate.py `observed_steps`, types.hpp | 64 | of an interval without guards, the base steps whose states enter the running state maximum (`StateScales`): the first 64 and the 2^j-th after them; in an interval with guards every step passed does | scales of the event tolerances, the jump allowance and the shooting solver | param |
-| band caps | events.py / events.cpp `constraint_bands` | 1e-6 x circuit V / I scale | the time-tolerance part of the level-0 band of the instant | configuration in stiff relaxations | tol |
-| `LCP_ARITH_FACTOR` | lcp.py / lcp.cpp | 4 (bound 4 N eps sum abs(c) abs(.)) | resolution 'exact' of a pair that cycles under the bands | configuration at a cycling instant | arith |
-| `LCP_WINDOW_FACTOR` | lcp.py / lcp.cpp | 1e3 event-time tolerances | resolution 'window': a violation needing more to leave its band counts as resting | configuration at a cycling instant | tol |
-| `PASSAGE`, `PASSAGE_ORDER` | precise.py, precise_flow.hpp | 8 event-time tolerances, 4 | time given to the transients that are over within the time resolution (a mode counts when its time constant is below one tolerance), and the states they are extrapolated back from: a slow mode of rate s keeps 1 - (8 s tol_t)^4 of itself | configuration and state at an instant with such transients | tol |
-| `PASSAGE_CONTENT` | integrate.py, types.hpp | 1e-9 of the amplitude that holds the stored energy | the most that such transients may hold of a state for the instant to stand behind them, where the state as it stands decides no configuration; what the bracket of a located event leaves open always passes | configuration and state at an instant with such transients | tol |
-| `LCP_CONSTRAINT_RTOL` | lcp.py / lcp.cpp `constraints_violated` | 1e-10 relative | a configuration's constraints hold at z without a projection | admissible configurations; intermediate steps of simultaneous transitions | tol |
-| `LCP_SEARCH_PAIRS` | lcp.py / lcp.cpp | 12 pairs (2^12 keys) | last-stage search of the cycling pairs | ConsistencyError beyond it | budget |
-| `pivot_budget` | lcp.py / lcp.cpp | 8 m + 64 pivots per criss-cross pass | diagnostic limit of one pass (the method is finite) | only whether an instant errors | diag |
-| `cq.segment` band | lcp.py / lcp.cpp start key | 1e-12 x max(abs q, max abs q_bp) | a CQ keeps its segment within this charge band of its boundaries | segment at an instant within the band | tol |
-| charge-departure bound | lcp.py `charge_departures`, lcp.cpp | 4 N eps sum abs(c z) (value and each Lie derivative) | a CQ at a breakpoint leaves by the first resolved derivative | segment choice at a breakpoint | arith |
-| jump allowance | integrate.py, integrate.cpp `jump_allowance` | 1e-8 relative + floor + bracket change | a transition without an impulsive jump | SingularConfigError vs projection | tol |
+| `_RTOL_G` (`EVENT_RELATIVE_TOLERANCE`) | constants.py, types.hpp | 1e-10 | arming band of event functions (armed below -tol) | which near-zero contacts fire | tol |
+| `_KTRIG` (`UNARMED_THRESHOLD_FACTOR`) | constants.py, types.hpp | 100 | an unarmed function fires only above 100 tol; a diode function beyond it at an interval start fires (start_fire) | whether a contact that starts within rounding fires | tol |
+| `_RTOL_R` (`RESOLUTION_RELATIVE_TOLERANCE`) | constants.py, types.hpp | 1e-9 | rounding band of the instantaneous solver (level 0 and the derivative levels of lcp.cpp, events.cpp `constraint_bands`) | configuration at an instant | tol |
+| `_FLOOR` (`CIRCUIT_SCALE_FLOOR`) | constants.py, types.hpp | 1e-12 x circuit V / I / Q scale | absolute zero of event functions and of the resolution bands | sign decisions of values within the floor | tol |
+| `OBSERVED_STEPS` | integrate.hpp `observed_step`, types.hpp | 64 | of an interval without guards, the base steps whose states enter the running state maximum (`StateScales`): the first 64 and the 2^j-th after them; in an interval with guards every step passed does | scales of the event tolerances, the jump allowance and the shooting solver | param |
+| band caps | events.cpp `constraint_bands` | 1e-6 x circuit V / I scale | the time-tolerance part of the level-0 band of the instant | configuration in stiff relaxations | tol |
+| `LCP_ARITH_FACTOR` | lcp.hpp, lcp.cpp | 4 (bound 4 N eps sum abs(c) abs(.)) | resolution 'exact' of a pair that cycles under the bands | configuration at a cycling instant | arith |
+| `LCP_WINDOW_FACTOR` | lcp.hpp, lcp.cpp | 1e3 event-time tolerances | resolution 'window': a violation needing more to leave its band counts as resting | configuration at a cycling instant | tol |
+| `PASSAGE`, `PASSAGE_ORDER` | precise_flow.hpp | 8 event-time tolerances, 4 | time given to the transients that are over within the time resolution (a mode counts when its time constant is below one tolerance), and the states they are extrapolated back from: a slow mode of rate s keeps 1 - (8 s tol_t)^4 of itself | configuration and state at an instant with such transients | tol |
+| `PASSAGE_CONTENT` | types.hpp, integrate.cpp | 1e-9 of the amplitude that holds the stored energy | the most that such transients may hold of a state for the instant to stand behind them, where the state as it stands decides no configuration; what the bracket of a located event leaves open always passes | configuration and state at an instant with such transients | tol |
+| `LCP_CONSTRAINT_RTOL` | lcp.cpp `constraints_violated` | 1e-10 relative | a configuration's constraints hold at z without a projection | admissible configurations; intermediate steps of simultaneous transitions | tol |
+| `LCP_SEARCH_PAIRS` | lcp.hpp, lcp.cpp | 12 pairs (2^12 keys) | last-stage search of the cycling pairs | ConsistencyError beyond it | budget |
+| `lcp_pivot_budget` | lcp.hpp | 8 m + 64 pivots per criss-cross pass | diagnostic limit of one pass (the method is finite) | only whether an instant errors | diag |
+| `cq.segment` band | lcp.cpp `solve_instant`, start key | 1e-12 x max(abs q, max abs q_bp) | a CQ keeps its segment within this charge band of its boundaries | segment at an instant within the band | tol |
+| charge-departure bound | lcp.cpp `charge_departures` | 4 N eps sum abs(c z) (value and each Lie derivative) | a CQ at a breakpoint leaves by the first resolved derivative | segment choice at a breakpoint | arith |
+| jump allowance | integrate.cpp `jump_allowance` | 1e-8 relative + floor + bracket change | a transition without an impulsive jump | SingularConfigError vs projection | tol |
 | `loop_jump_rtol` | simulator.py | 1e-6 | capacitor-loop violations projected instead of raised | error vs jump | tol |
-| `SIMULTANEOUS_STEP_LIMIT` | instant.py, types.hpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
-| `sqrt(eps)` time-gradient grouping | instant.py, instant.cpp | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
-| `TANGENT_RTOL` (tangent guard) | events.py `crossing_time_gradient`, events.hpp | abs(c f) <= 1e-12 sum abs | a crossing that defines no time: the Jacobian is marked undefined, a delayed action or logic output fired by it and a section on it have no time gradient, a border of the period map takes no time from it | Jacobian validity | tol |
-| field continuity | instant.py `field_continuous`, instant.cpp | abs(f_new - f_old) <= 4 N eps (sum abs(M_old z) + sum abs(M_new z)) per state | a transition without gate writes where the vector field does not jump: saltation = identity, no tangent test (a diode turning off at rounding-level current) | Jacobian validity | arith |
-| `_THETA` = TAYLOR_NORM_LIMIT | constants.py | 0.25 | Taylor base of the propagator tables | round-off level only | arith |
-| `_PIV_TIE` | constants.py | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |
-| rank decision of the reduction | mna.py, mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |
-| line-search gates | periodic.py `line_search_accepts` / `large_step_ok`, periodic.cpp | 1 and 10 state scales | large-step acceptance | Newton path | tol |
+| `SIMULTANEOUS_STEP_LIMIT` | types.hpp, instant.cpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
+| `sqrt(eps)` time-gradient grouping | instant.cpp `join_equal_times` | sqrt(eps) relative | crossings composed as one step | Jacobian composition | arith |
+| `TANGENT_RTOL` (tangent guard) | events.hpp, events.cpp `crossing_time_gradient` | abs(c f) <= 1e-12 sum abs | a crossing that defines no time: the Jacobian is marked undefined, a delayed action or logic output fired by it and a section on it have no time gradient, a border of the period map takes no time from it | Jacobian validity | tol |
+| field continuity | instant.cpp `field_continuous` | abs(f_new - f_old) <= 4 N eps (sum abs(M_old z) + sum abs(M_new z)) per state | a transition without gate writes where the vector field does not jump: saltation = identity, no tangent test (a diode turning off at rounding-level current) | Jacobian validity | arith |
+| `TAYLOR_NORM_LIMIT` | types.hpp | 0.25 | Taylor base of the propagator tables | round-off level only | arith |
+| `PIVOT_TIE_TOLERANCE` | types.hpp, mna.cpp | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |
+| rank decision of the reduction | mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |
+| line-search gates | periodic.cpp | 1 and 10 state scales | large-step acceptance | Newton path | tol |
 | `n_settle` | simulator.py | 25 | periods of a settling phase | Newton start (option 'settled') | param |
-| near-ideal knees `_NI_KG`, `_NI_THG` | constants.py | 1e2 eps, 1e-5 I_j | event tolerance of near-ideal diode currents | turn-off timing of near-ideal diodes | tol (tunable) |
-| `HELD_DIRECTION_FLOOR` | periodic.py held_residual, periodic.cpp | 1e-6 (of a unit held row) | a held row whose remainder after the constraint normals / earlier rows is below it removes no direction from r | which part of F counts in r (only for (near-)dependent held rows) | arith |
-| `HELD_ROUNDING_FACTOR` | periodic.py check_conserved_residual, periodic.cpp | 30 x eps \|lambda\|max T of the map | conserved_residual above max(tol, 30 x conserved_rounding) is a ConvergenceError | only whether a solve with held quantities errors (measured ratio <= 5.2) | diag |
-| block-only constraint bound | mna.py `_cons_normalize`, mna.cpp `normalize_constraints` | max\|Cx[r, physical]\| <= 1e-13 max\|Cx[r]\| | a loop / cut-set constraint without a physical state is a SingularConfigError | only whether such a configuration errors | arith |
-| shooting floor | periodic.py `shooting_scales`, periodic.cpp | 1e-3 x the circuit scale of the state's class (V for capacitor voltages and generator states, A for inductor currents, C for charges, the signal scale for block states and registers); inductors also 1e-6 V T / L | Newton / convergence scale of a state whose own running maximum is below it | convergence measure only | tol |
+| near-ideal knees `_NI_KG`, `_NI_THG` | constants.py, types.hpp | 1e2 eps, 1e-5 I_j | event tolerance of near-ideal diode currents | turn-off timing of near-ideal diodes | tol (tunable) |
+| `HELD_DIRECTION_FLOOR` | periodic.cpp `held_residual` | 1e-6 (of a unit held row) | a held row whose remainder after the constraint normals / earlier rows is below it removes no direction from r | which part of F counts in r (only for (near-)dependent held rows) | arith |
+| `HELD_ROUNDING_FACTOR` | periodic.cpp `check_conserved_residual` | 30 x eps \|lambda\|max T of the map | conserved_residual above max(tol, 30 x conserved_rounding) is a ConvergenceError | only whether a solve with held quantities errors (measured ratio <= 5.2) | diag |
+| block-only constraint bound | mna.cpp `normalize_constraints` | max\|Cx[r, physical]\| <= 1e-13 max\|Cx[r]\| | a loop / cut-set constraint without a physical state is a SingularConfigError | only whether such a configuration errors | arith |
+| shooting floor | periodic.cpp `shooting_scales` | 1e-3 x the circuit scale of the state's class (V for capacitor voltages and generator states, A for inductor currents, C for charges, the signal scale for block states and registers); inductors also 1e-6 V T / L | Newton / convergence scale of a state whose own running maximum is below it | convergence measure only | tol |
 | TF frequency scaling w_ref | netlist.py `tf_realisation` | largest \|root\| of den (else of num, else 1) | the realisation of Circuit.TF (states xi_k = w_ref^(n-k) x_k of the canonical form) | rounding only | param (fixed choice) |
-| `JUMP_RTOL` (knot is a jump) | waveforms.py `GenSpec._flags` (flag passed to C++) | 1e-13 x largest knot / before value of the generator | a knot equal to the left limit of the previous piece to this size is a pure re-anchor | only whether the event path of a knot runs | tol |
-| instant width | schedule.py / schedule.hpp `Schedule` (source cursor, due edges and pending actions) | the timing tolerance tol_t | a source event, gate / clock edge or pending delayed write due within tol_t of an instant (a gate edge, a pending action, a state event, the run end) is applied at that instant; a knot at a run start (from 1e-12 T before it to tol_t after it) is part of that start (left limit from `GenSpec.left`) | instants of scheduled changes closer than tol_t to other events | tol |
+| `JUMP_RTOL` (knot is a jump) | waveforms.py `GenSpec._flags` (the flag goes to the core) | 1e-13 x largest knot / before value of the generator | a knot equal to the left limit of the previous piece to this size is a pure re-anchor | only whether the event path of a knot runs | tol |
+| instant width | schedule.hpp `Schedule` (source cursor, due edges and pending actions) | the timing tolerance tol_t | a source event, gate / clock edge or pending delayed write due within tol_t of an instant (a gate edge, a pending action, a state event, the run end) is applied at that instant; a knot at a run start (from 1e-12 T before it to tol_t after it) is part of that start (left limit from `GenSpec.left`) | instants of scheduled changes closer than tol_t to other events | tol |
 | clock / schedule simultaneity | netlist.py `interior_edges` / `edges_at`, integrate.cpp `GateTiming` | 1e-12 T | a clock edge within it of a schedule edge (or another clock edge) is the same instant | instants of nearly coincident clock and schedule edges | tol |
-| `BOUNDARY_RTOL` | instant.py / instant.hpp, `Run`; netlist.py `interior_edges` / `gates_at`, integrate.cpp `GateTiming` | 1e-12 T | a gate edge, source knot or delayed action this near the end of a run belongs to the start of the next one | which of two runs applies a change at their common time | tol |
+| `BOUNDARY_RTOL` | instant.hpp, `Run`; netlist.py `interior_edges` / `gates_at`, integrate.cpp `GateTiming` | 1e-12 T | a gate edge, source knot or delayed action this near the end of a run belongs to the start of the next one | which of two runs applies a change at their common time | tol |
 | commensurability `COMMENSURATE_RTOL`, `COMMENSURATE_QMAX` | waveforms.py `rational_approx`, `orbit_plan` | 1e-12 relative, q <= 1e4 | a source or clock period ratio P / T counts as p / q (orbit nper = lcm(p)); none: QuasiPeriodicError | whether a steady state is solved or refused; the orbit length | tol / param |
 | snap defaults | waveforms.py `orbit_plan` | rtol 1e-3, q_max 1e4 (snap=True) | how far a source period may move to the nearest commensurate one when the caller asks for snapping (never a clock) | the snapped frequency (info['snapped_sources']) | param |
-| `SOURCE_JUMP_REPORT_RTOL` | instant.py / instant.cpp | 1e-12 of the constraint's rounding scale | a constraint residual at an input jump (source step, register write) above it is reported in info['source_jumps'] (the projection always runs) | a report only | diag |
+| `SOURCE_JUMP_REPORT_RTOL` | instant.cpp | 1e-12 of the constraint's rounding scale | a constraint residual at an input jump (source step, register write) above it is reported in info['source_jumps'] (the projection always runs) | a report only | diag |
 | generator equilibrium / periodicity checks | waveforms.py `GenSpec.__init__`, `_settled`, `_custom` | 1e-13 (S before = 0), 1e-13 (settled last piece), 1e-12 (e^{S P} w0 = w0) | whether a law is accepted / whether a one-shot law counts as constant from the orbit start | accept / refuse, settled classification | tol |
 | Generator(S) block form | waveforms.py `Generator` | complex if \|Im lam\| > 1e-12 \|lam\|max; cond(Q) <= 1e10; residual of Q^-1 S Q <= 1e-10 | real block form of a user S; refusal of defective / ill-conditioned S | accept / refuse; rounding of the transformed law | tol |
 | Tabulated control | waveforms.py `Tabulated` | 16 start segments, 4 Gauss-Legendre points per segment, rtol / atol (default 1e-6 / 0), max_segments 2e5, central-difference step eps^(1/3) x span | the tabulation of a user function: segment count and the stated error | the source law (to the stated error) | param / budget / arith |
-| neutral-direction floor | periodic.py `newton_correction`, periodic.cpp | (T / h_base) x eps x max\|J_s\| (scaled monodromy); a drift beyond max(30 x eps \|lambda\|max T, (T / h_base) eps) | singular values of the scaled Newton system treated as multiplier 1 (no step along them); a residual along them beyond rounding sends the solve to plain periods and, at the end of the budget, into the ConvergenceError | only whether / how a solve without an orbit in its pattern ends | arith |
+| neutral-direction floor | periodic.cpp `newton_correction` | (T / h_base) x eps x max\|J_s\| (scaled monodromy); a drift beyond max(30 x eps \|lambda\|max T, (T / h_base) eps) | singular values of the scaled Newton system treated as multiplier 1 (no step along them); a residual along them beyond rounding sends the solve to plain periods and, at the end of the budget, into the ConvergenceError | only whether / how a solve without an orbit in its pattern ends | arith |
 | AC floating groups / conserved quantities | ac.py `_floating`, `_conserved`, `_structural_rank` | structure: exactly opposite stamp pairs, a maximum matching of rows to columns | which node groups are pinned; how many quantities P0 conserves at s = 0 | pins; f = 0 limit / refusal | arith |
 | AC zero tests | ac.py `_zero_sum`, excitation of conserved quantities, pin current | N eps x the absolute sum of the terms | a row sum over a group vanishes; an input excites a conserved quantity; a pin carries current | grouping, refusal of a pole at f = 0 / unbalanced injection | arith |
 | AC refinement stop | ac.py `_Solver.solve` | every correction within one unit in the last place of its component; corrections that stop halving above eps max abs(y) | iterative refinement with exact residuals (Dekker products, Rump extraction) | rounding of the phasors; refusal of a pencil singular to working precision (eps cond >= 1/2) | arith |
@@ -237,18 +239,16 @@ exist in both backends have equal values (tests/core/test_constants_twins.py).
 | AC dense / sparse form `DENSE_UNKNOWNS` | ac.py | 64 unknowns of the pencil | dense form (batched inverse of every frequency's matrix in one LAPACK call) up to it, sparse form (SuperLU per frequency, the configuration's column order kept) above: the measured cost per frequency of a 1000-point sweep (RLC ladders, one core) crosses between 63 and 73 unknowns (dense / sparse in us: 43 unknowns 307 / 434, 63: 630 / 663, 73: 1563 / 810, 83: 884 / 655, 123: 2124 / 1141; a second run 43: 488 / 760, 63: 1051 / 1118) | time only; both forms pass the same tests | budget |
 | quantizer level limits | discrete.py `Quantizer` | 1e-12 (of a step) slack when the limits are turned into level indices; +-2^62 without a limit | the lowest / highest quantization level inside [lower, upper] | levels exactly on a limit | tol |
 
-Not listed: constants of result.py / result.cpp (extrema mesh, Fourier, refine thresholds), record.cpp, kernels
-(chunk ramps), homotopy and sweep modules.
+Not listed: constants of result.cpp (extrema mesh, Fourier, refine thresholds), record.cpp, kernels.cpp (chunk ramps),
+homotopy.py and sweep.py.
 
 ## Caches and records
 
-`sim.cache_stats()` reports configuration residency, budgets and cache activity. A recorded `Result` retains its compiled readouts and configuration handles across `sim.clear_cache()`. The run records states, waveform samples and events; the exact integrals are computed when a query first needs them.  A piece builds its first moments alone for linear integrals (averages, integrals, the diode audit's charges) and its second-moment factor at its first quadratic query (rms, products); the first moments are the same values either way.
+`sim.cache_stats()` reports configuration residency, budgets and cache activity. A recorded `Result` keeps the configurations of its pieces across `sim.clear_cache()`. The run records states, waveform samples and events; the exact integrals are computed when a query first needs them.  A piece builds its first moments alone for linear integrals (averages, integrals, the diode audit's charges) and its second-moment factor at its first quadratic query (rms, products); the first moments are the same values either way.
 
 `PWLSIM_TRACK_GATE_EDITS=1` at simulator construction, or `sim.track_gate_edits = True`, enables in-place gate-edit tracking and exact restoration of omitted sweep inputs. Default off.
 
 The ordered powers of a configuration's standard step are filled as far as a chunk of steps first needs them, each from its predecessor, and charged to the cache as they grow.
-
-`PWLSIM_CANONICAL_PEAKS=1` at simulator construction (or `sim.canonical_peaks = True`) makes exact state queries (`Result.peak`, `Result._state_at`) independent of cache history: the recorder freezes each configuration's dynamics, step, level count and base chunk width, and a query rebuilds that basis instead of using the live, possibly extended or evicted, tables. Values can differ from the default path at round-off level (measured on a gate of fixed circuits: 71 of 25 553 quantities, at most 3.96e-11 absolute). Default off.
 
 ## Memory of an engine process
 
@@ -281,11 +281,11 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
 ## Known limits (engine)
 
 - Arithmetic of stiff configurations, `Simulator.precision` (no default: constructor argument `precision=`, also through
-  `pwlx.netlist.simulator(deck, precision=...)`, else environment `PWLSIM_PRECISION`, else `InputError`; same on both
-  backends; the C++ core refuses a configuration's propagator while none is stated, its numbers are 1 `'required'`,
-  2 `'fast'`, 3 `'full'`, 0 not stated):
+  `pwlx.netlist.simulator(deck, precision=...)`, else environment `PWLSIM_PRECISION`, else `InputError`; the core
+  refuses a configuration's propagator while none is stated, its numbers are 1 `'required'`, 2 `'fast'`, 3 `'full'`,
+  0 not stated):
   - `'required'`: per configuration, binary64 unless its computed criterion requires the precise arithmetic
-    (`config.ConfigurationCache.arithmetic`, `config.cpp dynamics`).  (1) eps |M|_1 h, the first-order effect of the
+    (`config.cpp`, `ConfigurationCache::dynamics`).  (1) eps |M|_1 h, the first-order effect of the
     generator's rounding per base step h, within the event tolerance `_RTOL_G`: binary64.  (2) Above it, the structural
     error of the binary64 tables: sqrt(L + 2) eps h |P| |M| |P| in energy coordinates (sqrt of the stored-energy
     weights, per unit of an energy-weighted initial state, per unit of its own effect for the other columns), P the
@@ -298,13 +298,13 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     power-of-two equilibration), its exponential levels 0 .. s + 2 in pair arithmetic rounded once per level (finer
     levels in binary64: there the generator's rounding contributes eps |M| h 2^-l <= eps / 16 per use), binary64
     stepping; moments of its recorded pieces from that generator in pair arithmetic (the means of the state and of its
-    outer product over the piece from its pair start, `precise.pair_mean` / `pair_gramian`: Taylor terms on a step of
-    norm 1/4, then equal halves joined; the same operations on both backends); samples, values and peaks from the binary64 states
+    outer product over the piece from its pair start, `precise_flow.cpp` `pair_mean` / `pair_gramian`: Taylor terms on a
+    step of norm 1/4, then equal halves joined); samples, values and peaks from the binary64 states
     and the output rows of that generator where the output does not cancel (|terms| <= 32 |value|), on the pair
     trajectory from the piece's start where it does.  At a state event of such a configuration the instantaneous
     solver reads the Lie derivatives of a stiff candidate (eps |M|_1 h above `_RTOL_G` with its own base step, decided
-    from the candidate alone, also for a configuration that is only evaluated: `config.ConfigurationCache.
-    field_generator`, `config.cpp field_generator`) with that candidate's generator from the exact stamps on the pair
+    from the candidate alone, also for a configuration that is only evaluated: `config.cpp` `field_generator`) with that
+    candidate's generator from the exact stamps on the pair
     state of the crossing (the interval replayed in pair arithmetic from its binary64 start): read from a binary64
     state, the rounding eps |z| along the fast modes, carried through the stiff generator, exceeds the field of the
     surviving modes.  (4) In a configuration with eps |M|_1 h above `_RTOL_G`: a diode current read from capacitive
@@ -312,7 +312,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     off diode of finite r_on starts to carry at its turn-on (its voltage guard over r_on; the turn-on can fall inside
     a fast transient of the configuration): a binary64 state carries a voltage to eps |v| and the current to eps |v|
     |c|, against C |v| / h; the configuration takes the precise flow (below).
-  - `'fast'`: binary64 for every configuration (the cost and the results of the plain binary64 engine); the reported
+  - `'fast'`: binary64 for every configuration (the cost and the results of plain binary64); the reported
     error is eps |M|_1 h, or the current criterion of (4) where larger, and the warning names `precision='required'`
     when it exceeds `_RTOL_G` (event times and the switching sequence may then be wrong).
   - `'full'`: the precise flow wherever eps |M|_1 h exceeds `_RTOL_G`, tables from the exact stamps everywhere else
@@ -320,8 +320,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     tests/core/test_precision_setting.py).
 - Interval grid: the base step h resolves every oscillatory mode that survives a step (`n_osc` steps per half period).
   A run that does not record (Newton evaluations, probes, period maps) leaves that grid once those modes have decayed
-  (`integrate.choose_stride`, `integrate.cpp choose_stride`).  The modes are taken in clusters
-  (`config.decay_clusters`, `config.ConfigurationCache.step_tiers`, `config.cpp step_tiers`, once per configuration):
+  (`integrate.cpp` `choose_stride`).  The modes are taken in clusters
+  (`config.cpp` `decay_clusters`, `step_tiers`, once per configuration):
   on the complex Schur form Q T Q^H of the balanced state matrix A_b = D^-1 A D (its real Schur form, dgees, with the
   2 x 2 block of every complex pair made upper triangular by the unitary rotation whose first row is the block's
   eigenvector of the eigenvalue with Im > 0), a cluster is a set of
@@ -331,7 +331,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   nearest eigenvalue joins it if the joined subspace is better separated (a larger sep): equal modes of decoupled
   copies (interleaved phases) and close modes of weakly coupled ones form one cluster.  With R from
   T11 R - R T22 = T12 (ztrsyl) the computed left map is W = [I R] Q^H; one refinement step takes its residuals
-  res_l = W A_b - T11 W and A_b Q1 - Q1 T11 in compensated dot products (Dot2, `precise.pair_matmul`, `pair_dot`), the
+  res_l = W A_b - T11 W and A_b Q1 - Q1 T11 in compensated dot products (Dot2, `pair_matmul`, `pair_dot`), the
   correction Y on the complement from T11 Y - Y T22 = (res_l Q1) R - res_l Q2 and the cluster's matrix
   Tr = T11 + res_l Q1: W_r = W - Y Q2^H, and the cluster's part of the state's deviation from its constant-input
   equilibrium is w = W_r D^-1 x + Tr^-1 (W - Y Q2^H) D^-1 B u, the input product compensated on the pair
@@ -351,21 +351,21 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   A cluster that is not separated from the remaining eigenvalues, or does not decay, ends
   the tiers.  An interval no longer than the tiers' cost in its base steps, MODE_TIER_COST n^3 / (2 (n + 3 n_ev) N)
   (the Schur form with vectors, its reordering and the coarse step's criterion against a base step,
-  `integrate.tier_cost_steps`), keeps the base grid and builds no
+  `integrate.cpp` `tier_cost_steps`), keeps the base grid and builds no
   tiers.  From the interval start z, once the K tiers' parts are each below `MODE_CONTENT_MARGIN` / K (1e-3 / K) times
-  every guard's event tolerance at z (`events.GuardReading`, the tolerance of the interval's event search,
-  near-ideal knees included) for all later times (`integrate.decay_time`: the bound decreases from (m - 1) / sigma on),
+  every guard's event tolerance at z (`events.hpp` `GuardReading`, the tolerance of the interval's event search,
+  near-ideal knees included) for all later times (`integrate.cpp` `decay_time`: the bound decreases from (m - 1) / sigma on),
   the interval steps on 2^j base steps, j the largest with 2^j h at or below the next cluster's step and `h_base` where
   the configuration's arithmetic criterion above still gives binary64 tables (searched from the step where the base
   table error scaled by the step ratio reaches `_RTOL_G`; the structural error of a step whose slow selection a
-  configuration met before reuses that selection's |P| |M| |P|, `precise.structural_error`, `SlowBounds`).  The decay
+  configuration met before reuses that selection's |P| |M| |P|, `structural_error`, `SlowBounds`).  The decay
   time is rounded up to a whole number of coarse steps, so the coarse grid and its dyadic levels are points of the base
   grid; of the possible grids the one with the fewest steps (a later start costs L steps) is taken; the arming at the
-  end of the base part carries into the coarse part (`instant.Carry`).  The coarse grid's own levels are j
+  end of the base part carries into the coarse part (`instant.hpp` `Carry`).  The coarse grid's own levels are j
   doublings of level 0 (`Dyn::doubled`, kept with the base propagator), its finer levels are the base propagator's
-  (`Dyn::stride`, `ConfigurationCache.stride`).  Recorded runs (results, transients) step on the same grids: an
-  interval whose base part continues on the coarse grid is one piece (`Recorder::on_piece`, `record._Rec.piece`,
-  continued), whose moments and state queries are those of the base propagator from the piece's start; its uniform
+  (`Dyn::stride`).  Recorded runs (results, transients) step on the same grids: an
+  interval whose base part continues on the coarse grid is one piece (`record.cpp` `Recorder::on_piece`, continued),
+  whose moments and state queries are those of the base propagator from the piece's start; its uniform
   samples are read from the grid states of the part they fall into and that grid's levels.  Only configurations
   stepped in binary64 take it.
 - `info['stiffness']` is the relative error per base step of the propagated state in the arithmetic used (per step
@@ -377,14 +377,14 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   of held conserved quantities) is the largest rounding rate of the configurations propagated times the span of the
   run: eps |lambda|max for binary64 tables (the doubling chain's rounding of a conserved quantity), the error per base
   step over h otherwise.
-- The precise flow carries the state as a pair (hi, lo) of binary64 words between intervals.  Both backends perform
-  the same pair operations in the same order (products exact by Dekker's algorithm on Veltkamp's split, no fused
-  multiply-add, so that every build gives the same values; the accurate pair sum; a row times a vector as the running sum of the exact products with the two-sum error of every
-  step; tests/core/test_pair_arithmetic.py compares them bit for bit); their binary64 inputs from the reduction (the
-  reduced equations, the constraint normals and projector of a constrained configuration) and the base step (from the
-  eigenvalues) are each backend's own results and can differ by rounding.  PAIR_UNIT bounds the relative error of each
-  elementary pair operation (pwlsim.precise: the sum 3 u^2, products 7 u^2 and 1.5 u^2, quotients 3.5 u^2 and
-  4.5 u^2, u = 2^-53).  Steps on the pair step tables of levels 0 .. s + 2, each Pi (I + E) Pi - I (projected when first
+- The precise flow carries the state as a pair (hi, lo) of binary64 words between intervals (`pair.hpp`: products
+  exact by Dekker's algorithm on Veltkamp's split, no fused multiply-add, so that every build gives the same values;
+  the accurate pair sum; a row times a vector as the running sum of the exact products with the two-sum error of every
+  step; tests/core/test_pair_arithmetic.py compares them with exact and 80-digit arithmetic).  Their binary64 inputs
+  from the reduction (the reduced equations, the constraint normals and projector of a constrained configuration) and
+  the base step (from the eigenvalues) are rounded and can differ between platforms and BLAS builds.  PAIR_UNIT bounds
+  the relative error of each elementary pair operation (the sum 3 u^2, products 7 u^2 and 1.5 u^2, quotients 3.5 u^2
+  and 4.5 u^2, u = 2^-53).  Steps on the pair step tables of levels 0 .. s + 2, each Pi (I + E) Pi - I (projected when first
   used; the stepped state on the constraint manifold), and inside a tile of the Taylor level (|M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) the Taylor
   series of the generator (16 terms; the rest is below `PAIR_UNIT`).  The first block of an interval is read at the
   ends of tiles doubling away from the opening, from the opening state; a tile whose end has crossed, or whose
@@ -411,12 +411,12 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   physical current and blocking voltage of a precise piece on its pair trajectory.  Cost per interval: one product for
   the opening's tile ends (s + 3 of them), one per base step, one per level of a crossing's descent to the Taylor
   level, and one Taylor series (16 products) per resolved tile.
-- A configuration with constraints keeps the map onto them as pairs (`config._Alg.onto`, C++ `Alg::onto`): the rows from the
+- A configuration with constraints keeps the map onto them as pairs (`Alg::onto`): the rows from the
   null vectors of the exact stamps, in which a winding that its diodes block stands alone.  The step tables, the projection
   at an instant and the precise flow read it, so that the current of such a winding is zero and not the rounding of the
   other currents of its cut-set (across 1e10 ohm 5e-18 A are 5e-8 V).
-- Transients that are over within the event-time tolerance belong to the instant (`precise.Passage`,
-  `RunContext.passage`, `InstantProblem.follow`; precision settings `'required'` and `'full'`).  A bridge on a winding that
+- Transients that are over within the event-time tolerance belong to the instant (`precise_flow.hpp` `Passage`,
+  `RunContext::passage`, `lcp.cpp` `follow`; precision settings `'required'` and `'full'`).  A bridge on a winding that
   only 1e10 ohm tie to ground keeps, at a located turn-off or as leakage current of the configuration before, a current whose
   product with that resistance is a voltage of the circuit's size, for L / R = 1e-18 s.  The configuration is sought at the
   state as it stands, passing only what the bracket of the located event leaves open.  Where the pivoting cycles there, or
@@ -427,13 +427,13 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   fluxes and inputs that a configuration conserves are the same before and after; the sensitivity passes with the state.  A
   transient that holds more runs its course, its crossings located by the event functions.
 - A rejected binary64 factorization can represent a finite resistance between nearly constrained nodes.
-  `precise.certified_solve` (C++ `certified_solve`, the same operations) inverts the physical matrix (the stamp sums and
+  `precise_flow.cpp` `certified_solve` inverts the physical matrix (the stamp sums and
   their low words, scaled by powers of two) in pair arithmetic and certifies full rank when every row sum of a bound of
   I - A X (the pair residual, the componentwise bound of the pair product, the uncertainty of the stored conductance
   coefficients) is below 1/2 (the bound's own binary64 rounding keeps the true sums below one); the solution is refined
   with exactly computed residuals (correctly rounded exact sums of the split products) until every correction is within
-  `PAIR_UNIT` of its column's largest entry (at most 8 refinements); the same decision and solution on both backends (tests/core/
-  test_pair_arithmetic.py: a resistance of 1e-12 .. 1e-40 ohm between two capacitor nodes).  An exact loop of voltage
+  `PAIR_UNIT` of its column's largest entry (at most 8 refinements; tests/core/test_pair_arithmetic.py: a resistance
+  of 1e-12 .. 1e-40 ohm between two capacitor nodes).  An exact loop of voltage
   equations or a matrix without a certified inverse goes through the configured singular-network handling.
 
 - For a conducting diode in an interval of the precise flow, `near_ideal=True` arms its current zero
@@ -466,8 +466,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   period on x86-64, 10 on ARM64).  The orbit, its outputs and its stability agree to the event tolerance either way;
   event counts and `info['events_per_period']` are compared on one platform only (`tools.bench gate`).
 - The constraint rows of loops and cut-sets come from an elimination of the network's equations in pair arithmetic on the
-  exact stamps (`precise.null_spaces`): they are exact to the rounding of their own coefficients, whatever the ratio of the
+  exact stamps (`precise_flow.cpp` `null_spaces`): they are exact to the rounding of their own coefficients, whatever the ratio of the
   conductances, so a loop or cut-set two configurations both hold is the same row in both.  The jump allowance of the
-  strict projection (`integrate.jump_allowance`) is `1e-8` of the constrained states' scale, the change across the event
+  strict projection (`integrate.cpp` `jump_allowance`) is `1e-8` of the constrained states' scale, the change across the event
   bracket and the circuit floor; a violation beyond them is refused as a state jump.
 - Further open engine items: `STATUS.md`.

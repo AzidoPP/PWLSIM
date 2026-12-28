@@ -45,7 +45,7 @@ The third column gives each device's number of ideal diodes with its default par
 | `tl431` | k a r | 3–5 | i_k = gm (v(r, a) − vref) / (1 + s / 2π fp) clamped to [0, i_max], sunk k → a while v(k, a) ≥ v_min + ron i_k, saturated below; optional reverse diode |
 | `gyrator` | p1 n1 p2 n2 | 0 | i(p1) = g v(p2, n2), i(p2) = −g v(p1, n1) |
 
-A new device is one `register(Device(...))` call: pins, `Param` rows, a `network(params)` function returning `Prim` rows, writer notes and limits; its checks are rows of the case table in [test_library.py](../../../tests/devices/test_library.py) (one deck per case, both routes and both backends against the closed form) and, for the external tools, rows of `tests/elements/threeway_cases.csv`.
+A new device is one `register(Device(...))` call: pins, `Param` rows, a `network(params)` function returning `Prim` rows, writer notes and limits; its checks are rows of the case table in [test_library.py](../../../tests/devices/test_library.py) (one deck per case, both routes against the closed form) and, for the external tools, rows of `tests/elements/threeway_cases.csv`.
 
 ## Fit an output capacitance and predict ZVS
 

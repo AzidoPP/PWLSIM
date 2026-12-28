@@ -1,9 +1,9 @@
 # pwlsim
 
 An exact piecewise-linear circuit engine for switched converters (`pwlsim`: networks, events, periodic steady state,
-transients, exact integrals, AC, continuation, sweeps; Python backend and a C++ core) and its layers (`pwlx`: devices,
-netlists and their ngspice / SIMPLIS writers, the SIMPLIS bridge, control, analysis, small signal, statistics, sweeps,
-analytic references, tool locations).
+transients, exact integrals, AC, continuation, sweeps; a C++ core with its Python interface) and its layers (`pwlx`:
+devices, netlists and their ngspice / SIMPLIS writers, the SIMPLIS bridge, control, analysis, small signal, statistics,
+sweeps, analytic references, tool locations).
 
 ## Branches
 
@@ -16,10 +16,10 @@ analytic references, tool locations).
 
 | Path | Content |
 |---|---|
-| `src/pwlsim/` | the engine package; `src/pwlsim/_native/` holds the built C++ core |
+| `src/pwlsim/` | the engine package: the Python interface of the core; `src/pwlsim/_native/` holds the built core |
 | `src/pwlx/` | the add-on layers; `pwlx.simplis_bridge` and `pwlx.toolpaths` are the tool layer next to the netlist writers |
 | `cpp/` | the C++ core sources (`include/`, `src/`, `build_info.cmake`) |
-| `tests/` | one test tree, run as modules from this folder, `run_all.py` runs the whole gate: `core/` (engine and C++ core), `adversarial/` (incl. the soak campaign), `integration/` (suite runner, options, views, examples), `elements/` (element table and the three-way baseline with ngspice / SIMPLIS / PLECS), `xval/` (the three-way cross-validation runner), `regression/` (converter regression scripts and frozen circuits), `witness/`, `repro/` (numerical reproductions with independent references), `analytic/`, `devices/`, `control/`, `netlist/`, `smallsignal/`, `stats/`, `sweep/`, `analysis/`, `tools/`; shared helpers in `tests/support/` |
+| `tests/` | one test tree, run as modules from this folder, `run_all.py` runs the whole gate: `core/` (the engine), `adversarial/` (incl. the soak campaign), `integration/` (suite runner, options, views, examples), `elements/` (element table and the three-way baseline with ngspice / SIMPLIS / PLECS), `xval/` (the three-way cross-validation runner), `regression/` (converter regression scripts and frozen circuits), `witness/`, `repro/` (numerical reproductions with independent references), `analytic/`, `devices/`, `control/`, `netlist/`, `smallsignal/`, `stats/`, `sweep/`, `analysis/`, `tools/`; shared helpers in `tests/support/` |
 | `tools/` | gate tools: benchmark set, golden record of outcomes, paired timing statistics, structure audit, metamorphic checks, differential campaign |
 | `examples/` | reference usage of the installed package, each a script with its own checks |
 | `docs/reference.md` | engine reference: numerical constants, precision profiles, module overview, arguments, limits |
@@ -32,7 +32,7 @@ Read [docs/start.md](docs/start.md) first; [docs/README.md](docs/README.md) list
 
 ## Build and install
 
-The C++ core is optional (without it the Python backend runs) and is built into the package folder:
+Every run goes through the C++ core, so it has to be built once; the build puts it into the package folder:
 
 ~~~powershell
 .\build.ps1 [-Clean]          # Windows: CMake + MinGW -> src\pwlsim\_native\pwlsim_core.dll
@@ -49,6 +49,10 @@ pip install -e . --no-build-isolation --no-index          # offline, with setupt
 Without setuptools a one-line `.pth` file in the environment's site-packages naming the absolute path of `src`
 gives the same import. `import pwlsim, pwlx` then works from any folder.
 
+Without the built library circuits, netlists and simulators are built, and the first run raises `FileNotFoundError`
+naming the library's path and the build command (`pwlsim.cpp_available()` tells whether it loads). A library of another
+interface version raises `RuntimeError`: build again after every change under `cpp/`.
+
 ## Tests and gates
 
 Every command runs from the source tree root (the tests are the package `tests`, run with `python -m`), with one BLAS
@@ -62,14 +66,14 @@ python -B -m tests.run_all --tier merge                # before a merge: everyth
 ~~~
 
 `stage` runs the golden check, `tests/core` and `tests/tools` with the benchmark gate; `merge` adds the integration
-suites and the regression scripts on both backends, the soak campaigns and the structure audit. Every suite is a process
+suites and the regression scripts, the soak campaigns and the structure audit. Every suite is a process
 of its own, `--jobs` of them at a time (default: all cores but four), each started while the
 machine has 3 GB of memory and four cores to spare. One line per suite is printed, the tail of a failed one too; the full outputs are in
 `out/gate/`. `--only PATTERN` selects suites, `--tools` uses ngspice, SIMPLIS and PLECS and adds the three-way element
 baseline. The parts alone:
 
 ~~~sh
-python -B -m tests.core.test_discrete                  # one engine or C++ core test: any module of tests/core, tests/tools
+python -B -m tests.core.test_discrete                  # one engine test: any module of tests/core, tests/tools
 python -B -m tests.integration.run_all                 # the integration suites, one row per suite; --suite NAME
 python -B -m tests.regression.run_all                  # converter regression scripts (logs in tmp/regression); [names]
 python -B -m tests.adversarial.soak transient 1000 2000 # soak campaigns: transient / ideal / steady [first count]
@@ -85,16 +89,16 @@ JSON file named by `PWLSIM_TOOLS_CONFIG`, else `tools.local.json` at the source 
 ### Golden record: what changed between two builds
 
 `tools/golden.py` records the outcomes of about 170 small cases (stored converters, the benchmark circuits, random
-circuits, and one named circuit per engine path) on both backends and compares another build with the record. It detects
+circuits, and one named circuit per engine path) and compares another build with the record. It detects
 changes and says nothing about correctness, so the record belongs to one platform and is not part of the source tree.
 
 ~~~sh
 python -B -m tools.golden record                       # local/golden/<platform>.json.gz: before a change
-python -B -m tools.golden check                        # after it; --backend cpp|python|both, --only PATTERN
+python -B -m tools.golden check                        # after it; --only PATTERN, --jobs N
 python -B -m tools.golden diff <record> <record>       # two records; `list` names the cases
 ~~~
 
-The discrete outcome (events, configurations, stability class, refusal, backend that ran) must be equal, times and values
+The discrete outcome (events, configurations, stability class, refusal) must be equal, times and values
 within 1e-6 of their scale; the largest deviation of each case and changed work counters are printed. A change that is
 meant to alter outcomes records again in the same step.
 
@@ -103,8 +107,8 @@ meant to alter outcomes records again in the same step.
 `tools/bench.py` runs transients and steady states of the main circuit classes (hard-switched buck / boost in CCM and
 DCM, peak-current control with and without sliding, resonant LCC / LLC with rectifiers, a resonant high-voltage
 converter with transformer winding capacitances and peak queries, a Cockcroft-Walton multiplier, a sampled-data PI
-loop, segment elements, an autonomous hysteretic converter, frequency / load ladders and a continuation) on both
-backends.  Each case reports its process CPU time and its work counts: `runs` (propagated runs of any kind),
+loop, segment elements, an autonomous hysteretic converter, frequency / load ladders and a continuation).  Each case
+reports its process CPU time and its work counts: `runs` (propagated runs of any kind),
 `events`, `configs` (configurations built), `propagators` (interval propagator sets built), of the periodic solves
 `newton` (Newton and local Newton steps), `periods` (plain periods of the time evolution and of transient blocks),
 `local` (local Newton attempts), `classify` (runs of the stability classification), and of the peak queries
@@ -115,8 +119,8 @@ and its load.
 
 ~~~sh
 python -B -m tools.bench list                                    # the cases and their classes
-python -B -m tools.bench run --backend both --out out/bench.jsonl # one line per case and backend
-python -B -m tools.bench pair --a <tree> --b <tree> --pairs 6 --core 3 --out out/pair   # two engines interleaved
+python -B -m tools.bench run --out out/bench.jsonl               # one line per case
+python -B -m tools.bench pair --a <tree> --b <tree> --pairs 6 --core 3 --out out/pair   # two builds interleaved
 python -B -m tools.bench gate                                    # against the rows of tools/bench_baseline.json
 python -B -m tests.tools.test_bench_gate                         # the same as a test
 ~~~
@@ -127,8 +131,8 @@ small add up across a release.
 
 `pair` runs one child process per arm and pair, alternating the order of the arms, pinned to one core with `--core`
 (taskset, Linux); it prints per case the median CPU ratio b / a with its distribution-free 95 % interval
-(`tools/paired_stats.py`, at least six pairs) and every count that differs.  `gate` runs every case on the C++ backend,
-the quick cases on the Python backend (`--full` all of them) and judges each against the stored row of this platform
+(`tools/paired_stats.py`, at least six pairs) and every count that differs.  `gate` runs every case and judges each
+against the stored row of this platform
 (`tools/bench_baseline.json`, platform = operating system and machine, e.g. `windows-amd64`, `linux-aarch64`); it
 fails on
 - another outcome: the stability class, the error class of a refused case, or a continuous value (average, power,
@@ -142,12 +146,6 @@ fails on
 Less work passes and is reported.  CPU time is reported as the ratio to the row's with the spread of `--repeat` runs,
 not judged.  `--write` stores the current rows of this platform (a change of the work the engine does, stated in its
 commit).
-
-## Backend selection
-
-`Simulator(backend=...)`, `pwlsim.set_backend()`, else `PWLSIM_BACKEND` (`auto`, `cpp`, `python`), else
-`PWLX_NATIVE=1` as an alias of `cpp`; `auto` uses the C++ core when `pwlsim/_native` loads, else Python.
-`tests/integration/test_backend_selection.py` checks selection, fallback reporting and the missing-library case.
 
 ## Precision
 
@@ -174,9 +172,7 @@ The opt-in switches (off by default):
 
 | Switch | Effect | Test |
 |---|---|---|
-| `PWLSIM_CANONICAL_PEAKS=1` (`sim.canonical_peaks = True`) | Python backend (a C++ selection falls back, `backend_stats()`): state and peak queries independent of the cache history; `=per-query` builds a basis per query | `tests/integration/test_canonical_peaks.py` |
 | `PWLSIM_TRACK_GATE_EDITS=1` | gate-edit tracking | - |
-| `PWLSIM_CHECK_D1C=1` | Python backend: asserts C_x D_dir = 0 on every reduced configuration of a circuit without blocks (a check: a run that violates it raises AssertionError, values are unchanged); read when `pwlsim` is imported | - |
 | `PWLSIM_CREEP=observe` / `stop`, `PWLSIM_CREEP_CAP_S`, `PWLSIM_CREEP_K` (20), `PWLSIM_CREEP_NTARGET` (5), `PWLSIM_CREEP_LOG`, `PWLSIM_CREEP_TAG` | creep stop of `continuation()`, read at every call: `stop` ends a march with a 'creep stop' ConvergenceError when the time to the target at the rate of its last two steps exceeds K x the cap time left, or after NTARGET failed attempts at the target; `observe` only logs the decisions (JSON lines) | - |
 
 Switches with a default that change results when set (stated in every execution stamp, `pwlsim.provenance`, as is `PWLSIM_PRECISION`; the core library by its hash, `PWLSIM_BLAS_LIB` not):
@@ -186,7 +182,7 @@ Switches with a default that change results when set (stated in every execution 
 | `PWLSIM_EXTRAS=full` / `search`; `PWLSIM_EXACT_PEAKS`, `PWLSIM_REFINE_MOMENTS`, `PWLSIM_REFINE_SAMPLES` = 0 / 1 (`sim.set_extras`) | output refinements, all on by default (`full`): stationary points on the extrema mesh, refined moments and samples of cancelling outputs; `search` turns them off (peaks from samples refined by bisection, plain products); the trajectory does not depend on them | - |
 | `PWLSIM_MAX_EVENTS_PERIOD=N` (`Simulator.max_events_period`) | state events allowed per period T of a run before `EventDensityError` (default 20000; 0 = no limit); read when `pwlsim` is imported | - |
 | `PWLSIM_REC_STEPS_MAX=N` (`Simulator.rec_steps_max`) | a recorded interval is split after N standard steps (default 20000; 0 = never); read when `pwlsim` is imported | - |
-| `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB` | path of the BLAS / LAPACK library the C++ core binds (default: the OpenBLAS NumPy loaded) and of the C++ core library (default: `pwlsim/_native`); another library can change values at rounding level | `tests/integration/test_backend_selection.py` (`PWLSIM_CORE_LIB`) |
+| `PWLSIM_BLAS_LIB`, `PWLSIM_CORE_LIB` | path of the BLAS / LAPACK library the core binds (default: the OpenBLAS NumPy loaded) and of the core library (default: `pwlsim/_native`); another library can change values at rounding level | `tests/integration/test_missing_core.py` (`PWLSIM_CORE_LIB`) |
 
 ## Extension points for user libraries
 
@@ -205,7 +201,7 @@ From a start state (`x0`, else the default state after `n_init` plain periods):
 - `route='evolve'` (the default): the orbit the circuit's own transient from the start settles to -- time evolution
   with a local Newton attempt (full steps that each contract the correction by half) before every block of 25
   periods, the first one before any period, so that a warm start converges at once.  Where several stable orbits
-  coexist the result is the one the transient from that start reaches, on both backends.
+  coexist the result is the one the transient from that start reaches.
 - `route='newton'` (the default with `orbit='any'`): globalised Newton (affine covariant damping, every decision in a
   floor-free measure: the unknowns in the circuit scale of their class).  An acceptable orbit it reaches is the
   result; another one is left: displaced by 1e-3 along its growing eigenvector on the side of the start, then the
@@ -237,10 +233,10 @@ that is not acceptable (`orbit='any'` returns it).
 
 ## Public engine views for add-on modules
 
-Read-only views (`Result.output_coefficients`, `Result.piece_configuration`, `Result.state_at`,
+Read-only views (`Result.pieces`, `output_coefficients`, `piece_configuration`, `state_at`, `values_at`,
 `Simulator.configuration`), the post-allocation stamp hook `Simulator(..., stamp_hook=f)` and the restart / replay
 views (`Simulator.replay`, `pending_actions`, `suppressed_guards`, `consistent_key`, `event_label`, `source_vector`,
-`gate_edges`, `gate_edges_at`, `pwlsim.reduction_blocks`) return the values of the private calls behind them.
+`gate_edges`, `gate_edges_at`) return what the core computes and records.
 Contracts: docstrings in `src/pwlsim/simulator.py`; tests `tests/integration/test_views.py`, `test_stamp_hook.py`,
 `test_replay_views.py`.
 

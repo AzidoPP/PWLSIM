@@ -60,7 +60,7 @@ Rload out 0 4
 .measure vout AVG V(out)
 .measure eta EFFICIENCY rload vin
 """
-    points = N.run(N.parse(text))          # one OperatingPoint(parameters, result, measures) per step value
+    points = N.run(N.parse(text), precision='required')          # one OperatingPoint(parameters, result, measures) per step value
     for p in points:
         if isinstance(p, P.SweepFailure):
             raise RuntimeError(p.message)

@@ -83,7 +83,7 @@ a jump of the conduction pattern. `pwlsim.fha_initial_state` gives a start state
 ### Which orbit
 
 `route='evolve'` returns the orbit the circuit's own evolution from the start settles to (plain periods, with a local Newton attempt before
-each block of 25); where several stable orbits coexist it is the one the transient reaches, the same on both backends. `route='newton'` runs
+each block of 25); where several stable orbits coexist it is the one the transient reaches. `route='newton'` runs
 a globalised Newton iteration; an unacceptable orbit it reaches is left along its growing direction; which stable orbit results follows
 Newton's basin, not the transient's. `orbit='any'` returns an unstable orbit (boundary and saddle-node analysis). With no acceptable orbit
 within `max_transient` periods `UnstableOrbitError` is raised, with `subharmonic = k` when the evolution approaches a period-k pattern.
@@ -123,9 +123,8 @@ to 35 states) and factorizations; count `sim.stats['n_alg']`); **events** (about
 **records** (`nsamp` costs time and memory; `record=False`; a `Result` keeps its circuit, pieces, samples and the
 `Simulator`: extract numbers, drop it); **cold starts** (a warm start usually needs one iteration). Reuse one `Simulator` per circuit
 structure and change values only: a changed `V` / `I` or controlled-source offset keeps every cache, any passive, switch or diode
-change rebuilds at the next call. Budgets `cache_mb` (384; C++ caps its propagator cache at `cpp_cache_mb` = 192) and `alg_mb` (256); a
-cache smaller than one orbit's configurations thrashes; plan up to about 1 GB per process; `sim.clear_cache()` releases it. C++ is
-faster; Python is the reference for debugging. Benchmarks: `python -B -m tools.bench list | run | gate | pair` (`tools/bench.py`).
+change rebuilds at the next call. Budgets `cache_mb` (384; the propagator cache is capped at `cpp_cache_mb` = 192) and `alg_mb` (256); a
+cache smaller than one orbit's configurations thrashes; plan up to about 1 GB per process; `sim.clear_cache()` releases it. Benchmarks: `python -B -m tools.bench list | run | gate | pair` (`tools/bench.py`).
 
 ## Interface
 
@@ -145,7 +144,6 @@ Constructor signature: [start.md](start.md#core-calls).
 | `reduce` | reduce constrained configurations to minimal coordinates | bool |
 | `cache_mb`, `alg_mb` | budgets [MB] of propagation data / algebraic structures; beyond them data is dropped and rebuilt with identical results | defaults `PWLSIM_CACHE_MB` (384), `PWLSIM_ALG_MB` (256) |
 | `stamp_hook` | `f(net)` called after every compilation; may edit `net.G0`, `net.rowV0`, `net.el_kind` in place | callable or `None` |
-| `backend` | `'cpp'`, `'python'`, `'auto'`, `None` (process preference) | else `ValueError` |
 | `precision` | `'required'`, `'fast'`, `'full'`; no default: the argument, else `PWLSIM_PRECISION`, else `InputError`; [start.md](start.md#the-precision-setting) | else `InputError` |
 
 Read-only properties: `T`, `ckt`, `net`, `gates`, `g0`, `edges`, `h_base`, `steps`, `n_osc`, `chunk`, `levels`, `scan`,
@@ -167,7 +165,7 @@ Settings assignable between calls (`sim.name = value`):
 | `steady_start`, `n_settle` | `'direct'`, 25 | start mode of `route='newton'` (`'direct'` or `'settled'`); periods of the settling phase |
 | `rec_steps_max` | 20000 | a recorded interval is split after this many standard steps (`0` = never) |
 | `exact_peaks`, `refine_moments`, `refine_samples` | `True` | output extras (`set_extras`) |
-| `canonical_peaks`, `track_gate_edits` | off | opt-in switches of `README.md` |
+| `track_gate_edits` | off | opt-in switch of `README.md` |
 
 Methods:
 
@@ -182,15 +180,14 @@ Methods:
 | `set_symmetry(pairs=(), nodes=(), negate=(), keep=(), check=True)`, `clear_symmetry()` | declare `x(T/2) = S x(0)`; returns the symmetry data dict; `PWLError` for an undetermined image |
 | `period_map(x0=None, key0=None, jac=True, start=None)` | `start=res.start_state` (or `key0=res.key_start`) for the map of an orbit (without either a fresh start); the period begins at the time of `start`. `(x(T), exact monodromy dx(T)/dx(0) (None with jac=False), raw run dict of replay())` |
 | `set_extras(profile=None, **switches)`, `extras()` | profile `'full'` or `'search'`; switches `exact_peaks`, `refine_moments`, `refine_samples`; `extras()` returns `{switch: bool}` |
-| `backend_stats()` | `{'cpp': n, 'python': n, 'fallback': {reason: n}}` |
-| `cache_stats()`, `configuration_count()`, `clear_cache()` | residency and counters of the configuration cache (fields count differently on the two backends); number of configurations; release all configuration data (results stay valid) |
+| `cache_stats()`, `configuration_count()`, `clear_cache()` | residency and counters of the configuration cache; number of configurations; release all configuration data (results stay valid) |
 
 Engine views (read-only; contracts in the docstrings, `tests/integration/test_views.py`, `test_replay_views.py`):
 
 | Signature | Returns |
 |---|---|
 | `configuration(key)` | read-only `ConfigurationView` of a physical configuration key |
-| `consistent_key(z, key, forced=())` | consistent key at `z = [x; u]` starting from `key` (instantaneous complementarity solver); `PWLError` (`NonUniqueConfigError`) when none |
+| `consistent_key(z, key)` | consistent key at `z = [x; u]` starting from `key` (instantaneous complementarity solver); `PWLError` (`NonUniqueConfigError`) when none |
 | `event_label(kind, element)` | `(event kind name, element name)` of a guard id |
 | `gate_edges(t0, t1)`, `gate_edges_at(t)` | scheduled gate changes strictly inside `(t0, t1)` as `[(t, [(gate index, value), ...]), ...]`; at the instant `t` (mod `T`, within `1e-12 T`) as `[(gate index, value), ...]` |
 | `pending_actions(pending)`, `suppressed_guards(names)` | `[(t, gate index, value)]` sorted by `t` (`InputError` for an unknown gate); trigger names to `frozenset` of guard ids |
@@ -209,6 +206,4 @@ is re-raised at once.
 | Name | Meaning |
 |---|---|
 | `set_phase_hook(hook)` | `hook(name)` called with `'cold'` / `'warm'` at the start of the outermost steady-state solve, `'homotopy'` at `continuation`, and with the previous phase at the end; returns the hook it replaces; never affects a solve |
-| `expm_e(M, tau, levels=0, theta=0.25)` | `e^{M tau} - I` by Taylor expansion at `tau 2^-s` and doublings; `levels > 0`: the stack of `tau 2^-j`; accepts complex and stacked matrices |
 | `TOL_EVENT_ABS = 1e-12`, `TOL_EVENT_REL = 1e-9` | event tolerance constants, assignable; effect at the next solve |
-| `reduction_blocks(net, G, key)` | structural part of the index reduction of the MNA matrix `G` of configuration `key`: per loop / cut-set group a block `[kind, row indices, left null basis on those rows, the same basis on all rows, free directions, positions of the redundant rows, low words of the null basis]`, kind `'loop'`, `'cut'`, `'mixed'` |

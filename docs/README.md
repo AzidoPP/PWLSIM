@@ -2,7 +2,7 @@
 
 | File | Content; read when |
 |---|---|
-| [start.md](start.md) | what the engine is, install and backends, conventions, core calls, choosing a model, precision modes, exceptions, environment switches; read first |
+| [start.md](start.md) | what the engine is, install, conventions, core calls, choosing a model, precision modes, exceptions, environment switches; read first |
 | [circuit.md](circuit.md) | `Circuit`: network elements, sources and waveform laws, blocks, segment elements, `set`; when building a circuit |
 | [control.md](control.md) | gate schedules, triggers, discrete layer, sliding, `pwlx.control`; when a switch needs a driver or a control law |
 | [runs.md](runs.md) | `Simulator` settings, transient and continued runs, periodic steady state, continuation, performance; when running a circuit |
