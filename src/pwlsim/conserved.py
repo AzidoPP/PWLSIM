@@ -15,7 +15,8 @@ elements has are found from the circuit graph, for the set of configurations an 
 
 This is a structural fact of the circuit (which elements can conduct / short), not a rank decision.  The periodic solvers
 receive the graph (engine.py: pwl_engine_set_conservation_graph) and hold the quantities conserved in every configuration,
-which every path from the user's initial state keeps, at that state's value (cpp/src/periodic.cpp, conserved_quantities)."""
+which every path from the user's initial state keeps, at that state's value, and those conserved along a settled switching
+pattern at the value of the iterate (cpp/src/conserved.cpp, HeldQuantities)."""
 import numpy as np
 
 

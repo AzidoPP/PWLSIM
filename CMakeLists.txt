@@ -30,6 +30,7 @@ add_library(pwlsim_core SHARED
     cpp/src/record.cpp
     cpp/src/result.cpp
     cpp/src/result_io.cpp
+    cpp/src/conserved.cpp
     cpp/src/periodic.cpp
     cpp/src/c_api.cpp
 )

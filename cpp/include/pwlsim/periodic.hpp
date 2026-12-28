@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pwlsim/conserved.hpp"
 #include "pwlsim/integrate.hpp"
 #include "pwlsim/result.hpp"
 #include "pwlsim/types.hpp"
@@ -185,42 +186,15 @@ std::vector<double> sample_times(double period, double t0, double t1, double nsa
 
 std::vector<double> shooting_scales(const CompiledNet& net, const StateScales& scales, double period);
 
-// conserved quantities of the configurations an orbit visits (conserved_quantities):
-// [(label, c over the n states)]; held quantities of a Newton step: C (p x n) and g = C x_user - C x
-// every_state: each switching element in both states (quantities conserved in every configuration)
-std::vector<std::pair<std::string, std::vector<double>>> conserved_quantities(
-    const ConservationGraph& graph, const std::vector<ConfigKey>& configs, int32_t n, bool every_state = false);
-
-struct HeldQuantities {
-    Matrix C;                 // p x n
-    std::vector<double> g;    // p
-};
-
 // products > 0 (the Newton step): singular values of the scaled system below
 // products x eps x max |J_s| are directions of multiplier 1 to the rounding of J; the step has no component along
 // them and *drift (when given) receives the largest component of the scaled residual along them (0 without any)
 std::vector<double> newton_correction(
-    const CompiledNet& net, ConfigurationCache& cache,
+    ConfigurationCache& cache,
     const Matrix& J, const std::vector<double>& F,
     const ConfigKey& key_start, bool has_delta, double delta,
-    const std::vector<double>& sc, const HeldQuantities* held = nullptr, int32_t products = 0,
+    const std::vector<double>& sc, const HeldRows& held, int32_t products = 0,
     double* drift = nullptr, std::vector<double>* drift_components = nullptr);
-
-// {r, r_held} of a residual F in the scales sc when quantities are held
-// (held null: {max |F_i| / sc_i, 0}): F / sc without its component along the directions no Newton step can change
-// (each held row C_k sc, normalised, without its part in the span of the scaled constraint normals of key_start,
-// orthonormalised), and max |g_k| / |C_k sc|; r_held = max of the removed component.
-std::pair<double, double> held_residual(
-    const CompiledNet& net, ConfigurationCache& cache, const std::vector<double>& F, const std::vector<double>& sc,
-    const HeldQuantities* held, const ConfigKey& key_start);
-
-// the parts of held_residual -- F / sc without its components along the held
-// directions (Fr), the largest distance of a held quantity to its value (rg), the removed component (Fp, empty
-// without held quantities); an unknown with sc_i = 0 enters with 0
-void held_projection(
-    const CompiledNet& net, ConfigurationCache& cache, const std::vector<double>& F, const std::vector<double>& sc,
-    const HeldQuantities* held, const ConfigKey& key_start, std::vector<double>& Fr, double& rg,
-    std::vector<double>& Fp);
 
 void check_half_schedule(const GateTiming& timing, const std::vector<std::string>& gate_names,
                          const SymmetrySpec& sym);

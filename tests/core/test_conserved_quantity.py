@@ -4,7 +4,7 @@ initial state.
 The period map of a circuit with a node group no element can carry current into (in the configurations the orbit
 visits) keeps the group's charge: it has a multiplier exactly 1 and every charge has its own periodic orbit, so the
 plain Newton system is singular there.  The conserved quantities are found from the circuit graph (conserved.py,
-periodic.cpp conserved_quantities), held by a bordered Newton system and reported in info['conserved'].
+conserved.cpp conserved_quantities), held by a bordered Newton system and reported in info['conserved'].
 
 Cases: floating node m between C1 and C2 behind a switch (charge); two inductors in parallel (flux of their loop);
 node m grounded by an ideal switch (roff = inf) -- it can conduct, so nothing is conserved in every configuration

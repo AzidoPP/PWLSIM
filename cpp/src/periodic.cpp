@@ -37,8 +37,7 @@ struct FloquetSummary {
     Matrix J_worst;
 };
 FloquetSummary floquet_summary(const Matrix& J, const std::vector<double>& sc, int32_t products, bool half_wave,
-                               const HeldQuantities* held = nullptr);
-Matrix deflate_held(const Matrix& Js, const Matrix& C, const std::vector<double>& s, Matrix& Q);
+                               const HeldRows* held = nullptr);
 void floquet_report(const FloquetSummary& f, PeriodicInfo& info);
 
 // the border test of an orbit (classify_orbit)
@@ -926,36 +925,6 @@ std::string fmt_g(double v, int prec = 6) {
     return buf;
 }
 
-// (arith) a held row below this remainder removes no direction from r; (diag) the factor of the rounding scale above
-// which a held quantity counts as not conserved
-constexpr double HELD_DIRECTION_FLOOR = 1e-6;
-constexpr double HELD_ROUNDING_FACTOR = 30.0;
-
-// the part of F removed from r (held_residual) must be
-// rounding, r_held <= max(tol, HELD_ROUNDING_FACTOR x eps |lambda|max T of the solution's period map, the run's
-// stiffness_span); else a held quantity is not conserved by the orbit and the converged state would not be periodic:
-// ConvergenceError
-void check_conserved_residual(double r_held, double span, double tol,
-                              const std::map<std::string, double>& held, const char* what) {
-    if (held.empty() || !(r_held > tol)) return;
-    const double bound = std::max(tol, HELD_ROUNDING_FACTOR * span);
-    if (r_held <= bound) return;
-    std::string names;
-    for (const auto& [k, v] : held) {
-        (void)v;
-        if (!names.empty()) names += ", ";
-        names += k;
-    }
-    throw PwlException(
-        PWL_ERR_CONVERGENCE,
-        std::string(what) + ": the residual along the held conserved quantities (" + names + ") is " +
-            fmt_e(r_held, 2) + ", above rounding (bound " + fmt_e(bound, 2) + " = max(tol, " +
-            fmt_g(HELD_ROUNDING_FACTOR) + " x eps |lambda|max T = " + fmt_e(span, 2) +
-            ")): a held quantity is not conserved by this orbit (a conduction path the conservation graph does not "
-            "contain, or an orbit outside the configurations it was found for) -- the converged state would not be "
-            "periodic");
-}
-
 void write_json_s(std::ostringstream& os, const std::string& s) {
     os << '"';
     for (unsigned char c : s) {
@@ -1164,12 +1133,6 @@ void build_stiff_warning(const char* what, double s, int32_t precision, std::vec
 // ============================================================================
 // Driven Orbit Internal State
 // ============================================================================
-std::shared_ptr<HeldQuantities> held_quantities(
-    const ConservationGraph& graph, const std::vector<double>& x, const std::vector<double>& x_user, int32_t n,
-    std::map<std::string, double>& report, std::vector<std::pair<std::string, std::vector<double>>>& fixed,
-    bool& fixed_ready, bool at_value, const SymmetrySpec* sym,
-    const std::vector<std::pair<std::string, std::vector<double>>>* orbit);
-
 // ============================================================================
 // The map from one start state of an orbit to the next
 // ============================================================================
@@ -1483,7 +1446,7 @@ struct Evaluation : MapStep {
     double r_held = 0.0;                    // residual component along the held quantities (not in r)
     bool has_J = false;
     Matrix J;
-    std::shared_ptr<HeldQuantities> hold;   // conserved quantities held in the Newton steps of this orbit
+    HeldRows held;                          // conserved quantities held in the Newton steps of this orbit
     bool has_floquet = false;               // classify_orbit of this evaluation (once)
     FloquetSummary floquet;
     // the border log of the evaluated run (the last evaluation keeps it)
@@ -1546,7 +1509,8 @@ struct DrivenCtx {
     DrivenCtx(const RunContext& run_, const PeriodicOptions& options, const SymmetrySpec* symmetry)
         : run(run_), net(run_.net), cache(*run_.cache), triggers(run_.triggers), timing(run_.timing), scales(run_.scales),
           stats(run_.stats), popts(options), map(run_, options, symmetry), sym(symmetry), n(run_.net.n),
-          T(run_.timing.period), use_exact(options.jacobian_exact) {}
+          T(run_.timing.period), use_exact(options.jacobian_exact),
+          conserved(net, options.has_x0 ? options.x0 : net.x0_default, symmetry ? &symmetry->S : nullptr) {}
 
     int32_t cnt_fd = 0;
     int32_t cnt_ptc = 0;
@@ -1559,37 +1523,23 @@ struct DrivenCtx {
     int32_t eng_n = 0;
     std::string eng_last{};
 
-    // conserved quantities: value in the user's initial state
-    std::vector<double> x_user{};
-    std::map<std::string, double> held_vals{};
+    HeldQuantities conserved;
 
-    std::vector<std::pair<std::string, std::vector<double>>> fixed_q{};
-    bool fixed_ready = false;
-
-    std::shared_ptr<HeldQuantities> make_hold(const RunOutput& oo, bool at_value) {
-        return held_quantities(net.cgraph, oo.x_start, x_user, n, held_vals, fixed_q, fixed_ready, at_value, sym,
-                               settled_on ? &orbit_q : nullptr);
-    }
-
-    // the held quantities of an evaluation and r of the
-    // equations the bordered system solves (held_residual)
-    void rehold(Evaluation& ev) {
-        ev.hold = make_hold(ev.run, true);
-        auto [r_, rh_] = held_residual(net, cache, ev.F, ev.sc, ev.hold.get(), ev.run.key_start);
-        ev.r = r_;
-        ev.r_held = rh_;
+    // the quantities held at an evaluation, along a settled pattern (null: none), and r of the equations the bordered system
+    // solves (held_residual)
+    void rehold(Evaluation& ev, const Pattern* along) {
+        ev.held = conserved.rows(ev.run.x_start, along ? &along->configurations : nullptr);
+        std::tie(ev.r, ev.r_held) = held_residual(cache, ev.run.key_start, ev.F, ev.sc, ev.held);
     }
 
     // the period residual in the globalisation measure (scales s), held components
     // removed: RMS, or the largest distance of a held quantity if larger
     double global_residual(const Evaluation& ev, const std::vector<double>& s) {
         if (ev.F.empty()) return 0.0;
-        std::vector<double> Fr, Fp;
-        double rg = 0.0;
-        held_projection(net, cache, ev.F, s, ev.hold.get(), ev.run.key_start, Fr, rg, Fp);
+        const HeldProjection parts = held_projection(cache, ev.run.key_start, ev.F, s, ev.held);
         double acc = 0.0;
-        for (double v : Fr) acc += v * v;
-        return std::max(std::sqrt(acc / static_cast<double>(Fr.size())), rg);
+        for (double v : parts.rest) acc += v * v;
+        return std::max(std::sqrt(acc / static_cast<double>(parts.rest.size())), parts.distance);
     }
 
     // class scales: StateScales::kind_scale_vector, with half-wave symmetry
@@ -1613,27 +1563,10 @@ struct DrivenCtx {
     // Newton from a settled switching pattern
     bool settle_mode = false;        // popts.steady_start
     bool gave_up = false;            // a settling phase ended without a repeat: no pattern control for this solve
-    bool has_sig = false;            // the settled pattern is known
-    Pattern sig_settled{};
-    bool settled_on = false;         // its quantities are held (orbit_q)
-    std::vector<std::pair<std::string, std::vector<double>>> orbit_q{};
+    std::optional<Pattern> settled{};    // the settled pattern, whose quantities are held
     int32_t cnt_settle = 0, cnt_resettle = 0;
 
-    void mark(const Pattern& s_) {
-        sig_settled = s_;
-        has_sig = true;
-        std::vector<ConfigKey> cfg = s_.configurations;
-        std::sort(cfg.begin(), cfg.end(), [](const ConfigKey& a, const ConfigKey& b) { return a.vals < b.vals; });
-        cfg.erase(std::unique(cfg.begin(), cfg.end()), cfg.end());
-        orbit_q = conserved_quantities(net.cgraph, cfg, n, false);
-        settled_on = true;
-    }
-
-    void unmark() {
-        has_sig = false;
-        settled_on = false;
-        orbit_q.clear();
-    }
+    const Pattern* along() const { return settled ? &*settled : nullptr; }
 
     // plain maps until two consecutive ones have the same signature (prev: that of the map that ended in XX), at least
     // at_least, at most max(n_settle, at_least) and budget; returns the maps run
@@ -1650,7 +1583,7 @@ struct DrivenCtx {
             Pattern sg = pattern_of(m);
             state = std::move(m.image);
             if (prev && sg == *prev && k >= at_least) {
-                mark(sg);
+                settled = std::move(sg);
                 break;
             }
             prev = std::move(sg);
@@ -1679,7 +1612,7 @@ struct DrivenCtx {
         eng_last = std::string(status_type_name(err.info.status)) + ": " + err.info.message.substr(0, 240);
     }
 
-    Evaluation evaluate(OrbitState state) {
+    Evaluation evaluate(OrbitState state, const Pattern* along) {
         std::vector<DiscreteState> seq;
         for (int32_t step_i = 0; step_i < 40; ++step_i) {
             if (step_i == 8 && map.origin_moves && map.shifts < 4) {
@@ -1710,7 +1643,7 @@ struct DrivenCtx {
                 ev.ms = class_scales_sym();
                 ev.ms.resize(ev.F.size(), T);
                 ev.xm = scales.maximum;
-                rehold(ev);
+                rehold(ev, along);
                 return ev;
             }
             ++cnt_struct;
@@ -1775,7 +1708,7 @@ struct DrivenCtx {
     }
 
     bool motion_closed(const Evaluation& ev) const {
-        return held_residual(net, cache, ev.F, motion_scales(ev), ev.hold.get(), ev.run.key_start).first <= popts.tol;
+        return held_residual(cache, ev.run.key_start, ev.F, motion_scales(ev), ev.held).first <= popts.tol;
     }
 
     // at: the trial whose residual F is (simplified correction of the line search): its conserved values
@@ -1784,8 +1717,7 @@ struct DrivenCtx {
                                                       const Evaluation* at = nullptr, double* drift_out = nullptr) const {
         double drift = 0.0;
         std::vector<double> components;
-        auto dxn = newton_correction(net, cache, J, F, oo.run.key_start, false, 0.0, oo.sc,
-                                     (at ? at : &oo)->hold.get(), map.products, &drift, &components);
+        auto dxn = newton_correction(cache, J, F, oo.run.key_start, false, 0.0, oo.sc, (at ? at : &oo)->held, map.products, &drift, &components);
         if (drift_out) {
             if (drift > 0.) {
                 const auto scale = motion_scales(oo);
@@ -1937,7 +1869,7 @@ struct DrivenCtx {
         const int64_t runs0 = stats.n_runs;
         const bool half = sym != nullptr;
         auto report = [&](const Matrix& J_) {
-            return floquet_summary(J_, oo.sc, map.products, half, oo.hold.get());
+            return floquet_summary(J_, oo.sc, map.products, half, &oo.held);
         };
         const bool exact = use_exact && !oo.run.jac_bad && gradients_known(oo);
         const Matrix& J0 = ensure_jac(oo);
@@ -1953,7 +1885,7 @@ struct DrivenCtx {
         std::vector<std::pair<double, std::vector<double>>> rest_guards;
         const Matrix* cons = start_rows(*a, z0, n, fixed, &rest_guards);
         tracking_margins(net, *a, z0, n, timing.tolerance, rest_guards);
-        const Matrix* held = (oo.hold && oo.hold->C.rows > 0) ? &oo.hold->C : nullptr;
+        const Matrix* held = oo.held.C.rows > 0 ? &oo.held.C : nullptr;
         // the borders near the orbit from its own record: the evaluated run's border log, else one
         // run with it
         std::vector<BorderEntry> blog;
@@ -2017,7 +1949,7 @@ struct DrivenCtx {
     // one Newton step with affine covariant damping (restricted monotonicity theta <= 1 - lam / 4 of the simplified
     // correction in the measure s; lam -> min(lam / 2, 1 / h)); local: the full step only, theta <= 1/2
     TrialOut newton_trial(Evaluation& o, const std::vector<double>& X, const std::vector<double>& dxN,
-                          const std::vector<double>& s, double lam0, bool local) {
+                          const std::vector<double>& s, double lam0, bool local, const Pattern* along) {
         TrialOut out;
         const double nN = wnorm(dxN, s);
         // a null correction (J - I singular with the residual outside its range) cannot reduce the residual
@@ -2030,7 +1962,7 @@ struct DrivenCtx {
             try {
                 auto Xtry = X;
                 for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += lam * dxN[i];
-                ot = evaluate(o.from(std::move(Xtry)));
+                ot = evaluate(o.from(std::move(Xtry)), along);
                 if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
             } catch (const PwlException& err) {
                 record_err(err);
@@ -2061,7 +1993,7 @@ struct DrivenCtx {
     // pattern quantities not when its switching pattern differs from that of the iterate it polishes
     void polish_step(std::vector<double>& X, Evaluation& o, const std::vector<double>& dxN, double& eN,
                      const std::vector<double>& s, std::vector<double>& hist, std::vector<double>& ehist,
-                     std::vector<std::string>& modes) {
+                     std::vector<std::string>& modes, const Pattern* along) {
         if (!(eN > 1e-3 * popts.tol)) return;
         // the trial keeps its own border log beside the iterate's: a rejected trial leaves the iterate its log
         logged_.reset();
@@ -2075,12 +2007,11 @@ struct DrivenCtx {
         try {
             auto Xtry = X;
             for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dxN[i];
-            auto ot = evaluate(o.from(std::move(Xtry)));
+            auto ot = evaluate(o.from(std::move(Xtry)), along);
             const Matrix& Jt = ensure_jac(ot);
             double drift_t = 0.0;
             auto [dxt, et] = correction(ot, Jt, ot.F, nullptr, &drift_t);
-            const bool same = !settled_on ||
-                              pattern_of(ot) == pattern_of(o);
+            const bool same = !along || pattern_of(ot) == pattern_of(o);
             if (ot.F.size() == o.F.size() && ot.r <= popts.tol && et <= popts.tol && !(drift_t > 0.0) &&
                 wnorm(dxt, s) <= wnorm(dxN, s) && same) {
                 X = ot.start.x;
@@ -2098,7 +2029,7 @@ struct DrivenCtx {
     // Newton from the evaluated iterate with full steps only, each contracting the correction by LOCAL_CONTRACTION;
     // the convergence test and polish of the main iteration; false when a step does not contract, raises, changes
     // the structure, or the residual drifts along a neutral direction
-    bool local_newton(Evaluation o, std::vector<double>& X_out, Evaluation& o_out, double& eN_out,
+    bool local_newton(Evaluation o, const Pattern* along, std::vector<double>& X_out, Evaluation& o_out, double& eN_out,
                       std::vector<double>& hist, std::vector<double>& ehist, std::vector<std::string>& modes) {
         ++cnt_local;
         timers::Scoped tm_(timers::SS_LOCAL);
@@ -2114,13 +2045,13 @@ struct DrivenCtx {
             const auto s = measure_scales(o.ms, dxN);
             if (o.r <= popts.tol && eN <= popts.tol) {
                 double e_ = eN;
-                polish_step(X, o, dxN, e_, s, hist, ehist, modes);
+                polish_step(X, o, dxN, e_, s, hist, ehist, modes, along);
                 X_out = X;
                 o_out = std::move(o);
                 eN_out = e_;
                 return true;
             }
-            auto tr = newton_trial(o, X, dxN, s, 1.0, true);
+            auto tr = newton_trial(o, X, dxN, s, 1.0, true, along);
             if (!tr.ok) {
                 // local Newton: the residual meets tol and the full step no longer contracts: the iterate is the
                 // orbit to the resolution of the map
@@ -2153,8 +2084,8 @@ struct DrivenCtx {
             for (int32_t c = 0; c < N_; ++c) Jm(i, c) = J(i, c) * (s[c] / s[i]);
         }
         Matrix Q;
-        const bool defl = o.hold && o.hold->C.rows > 0;
-        if (defl) Jm = deflate_held(Jm, o.hold->C, s, Q);
+        const bool defl = o.held.C.rows > 0;
+        if (defl) Jm = deflate_held(Jm, o.held.C, s, Q);
         const int32_t m = Jm.rows;
         std::vector<std::complex<double>> mu;
         Matrix VR;
@@ -2330,7 +2261,7 @@ struct DrivenCtx {
                 bool ok = false;
                 Evaluation o;
                 try {
-                    o = evaluate(state);
+                    o = evaluate(state, along());
                     ok = true;
                 } catch (const PwlException& err) {
                     record_err(err);
@@ -2344,26 +2275,10 @@ struct DrivenCtx {
                     double er = 0.0;
                     // the attempt holds the quantities conserved along the evaluated period's
                     // switching pattern at the iterate's value (the time evolution keeps them), whatever the start
-                    // mode; the previous pattern state is restored afterwards
-                    const bool sv_has = has_sig, sv_on = settled_on;
-                    const Pattern sv_sig = sig_settled;
-                    const auto sv_q = orbit_q;
-                    mark(pattern_of(o));
-                    rehold(o);
-                    bool converged = false;
-                    try {
-                        converged = local_newton(o, Xr, orr, er, hist, ehist, modes);
-                    } catch (...) {
-                        has_sig = sv_has;
-                        settled_on = sv_on;
-                        sig_settled = sv_sig;
-                        orbit_q = sv_q;
-                        throw;
-                    }
-                    has_sig = sv_has;
-                    settled_on = sv_on;
-                    sig_settled = sv_sig;
-                    orbit_q = sv_q;
+                    // mode
+                    const Pattern own = pattern_of(o);
+                    rehold(o, &own);
+                    const bool converged = local_newton(o, &own, Xr, orr, er, hist, ehist, modes);
                     if (converged) {
                         const auto fl = stability(orr);
                         if (popts.orbit_any || orbit_acceptable(fl)) {
@@ -2499,70 +2414,11 @@ std::vector<double> shooting_scales(const CompiledNet& net, const StateScales& s
     return sc;
 }
 
-namespace {
-
-struct UnionFind {
-    std::vector<int32_t> p;
-    explicit UnionFind(int32_t n) : p(static_cast<size_t>(n)) { std::iota(p.begin(), p.end(), 0); }
-    int32_t find(int32_t i) {
-        while (p[i] != i) {
-            p[i] = p[p[i]];
-            i = p[i];
-        }
-        return i;
-    }
-    bool join(int32_t i, int32_t j) {
-        int32_t ri = find(i), rj = find(j);
-        if (ri == rj) return false;
-        if (rj < ri) std::swap(ri, rj);
-        p[rj] = ri;                     // the root is the lowest index of the set
-        return true;
-    }
-};
-
-// states (0 / 1) that switching element j takes in the configurations
-std::pair<bool, bool> visited_states(const std::vector<ConfigKey>& configs, int32_t j) {
-    bool s0 = false, s1 = false;
-    for (const auto& k : configs) {
-        if (k[j]) s1 = true; else s0 = true;
-    }
-    return {s0, s1};
-}
-
-} // namespace
-
 // the stability of a converged orbit from its monodromy J (multipliers = eigenvalues
 // of J over the Newton unknowns; half_wave: those of G^2), against the rounding bound products x eps x max |J_s| of the
 // scaled J
-// Js restricted to the invariant subspace C v = 0 of the held
-// quantities (scaled rows C diag(s)): Q (N x (N - p)) an orthonormal basis of their null space, returns Q^T Js Q
-Matrix deflate_held(const Matrix& Js, const Matrix& C, const std::vector<double>& s, Matrix& Q) {
-    const int32_t N_ = Js.rows, p = C.rows;
-    Matrix Cs(p, N_, 0.0);
-    for (int32_t k = 0; k < p; ++k) {
-        for (int32_t j = 0; j < C.cols && j < N_; ++j) Cs(k, j) = C(k, j) * s[j];
-    }
-    Matrix U, Vt;
-    std::vector<double> sv;
-    if (!BlasLapack::instance().svd(Cs, true, true, &U, &sv, &Vt)) {
-        throw PwlException(PWL_ERR_CONVERGENCE, "steady state: SVD of the held quantities failed");
-    }
-    const int32_t m = N_ - p;
-    Q.resize(N_, m);
-    for (int32_t i = 0; i < N_; ++i) {
-        for (int32_t c = 0; c < m; ++c) Q(i, c) = Vt(p + c, i);
-    }
-    Matrix JQ(N_, m, 0.0), B(m, m, 0.0);
-    const auto& bl = BlasLapack::instance();
-    if (m > 0) {
-        bl.gemm(false, false, N_, m, N_, 1.0, Js.ptr(), N_, Q.ptr(), m, 0.0, JQ.ptr(), m);
-        bl.gemm(true, false, m, m, N_, 1.0, Q.ptr(), m, JQ.ptr(), m, 0.0, B.ptr(), m);
-    }
-    return B;
-}
-
 FloquetSummary floquet_summary(const Matrix& J, const std::vector<double>& sc, int32_t products, bool half_wave,
-                               const HeldQuantities* held) {
+                               const HeldRows* held) {
     FloquetSummary f;
     const int32_t N_ = J.rows;
     if (N_ == 0) {
@@ -2626,196 +2482,11 @@ void register_residual(std::vector<double>& F, const std::vector<double>& rr, in
     }
 }
 
-std::vector<std::pair<std::string, std::vector<double>>> conserved_quantities(
-    const ConservationGraph& g, const std::vector<ConfigKey>& configs, int32_t n, bool every_state) {
-    std::vector<std::pair<std::string, std::vector<double>>> out;
-    if (!g.valid) return out;
-    const int32_t ground = g.ground;
-    auto states = [&](int32_t j) {
-        return every_state ? std::pair<bool, bool>{true, true} : visited_states(configs, j);
-    };
-    auto any_state = [&](int32_t j, int32_t mask) {
-        auto [s0, s1] = states(j);
-        return (s0 && (mask & 1)) || (s1 && (mask & 2));
-    };
-    auto all_states = [&](int32_t j, int32_t mask) {
-        auto [s0, s1] = states(j);
-        return (!s0 || (mask & 1)) && (!s1 || (mask & 2));
-    };
-    // ---- charges of isolated node groups
-    UnionFind u(ground + 1);
-    for (size_t e = 0; e < g.ce_a.size(); ++e) {
-        if (g.ce_sw[e] < 0 || any_state(g.ce_sw[e], g.ce_mask[e])) u.join(g.ce_a[e], g.ce_b[e]);
-    }
-    const int32_t groot = u.find(ground);
-    std::set<int32_t> root_set;
-    for (int32_t i = 0; i < ground; ++i) root_set.insert(u.find(i));
-    root_set.erase(groot);
-    std::vector<int32_t> roots(root_set.begin(), root_set.end());
-    std::unordered_map<int32_t, std::vector<double>> vec;
-    for (int32_t r : roots) vec[r].assign(static_cast<size_t>(n), 0.0);
-    UnionFind isl(ground + 1);
-    for (size_t e = 0; e < g.cap_a.size(); ++e) {
-        int32_t ra = u.find(g.cap_a[e]), rb = u.find(g.cap_b[e]);
-        if (ra == rb) continue;
-        if (ra != groot) vec[ra][g.cap_x[e]] += g.cap_coef[e];
-        if (rb != groot) vec[rb][g.cap_x[e]] -= g.cap_coef[e];
-        isl.join(ra, rb);
-    }
-    std::unordered_map<int32_t, int32_t> first;
-    for (int32_t r : roots) first.emplace(isl.find(r), r);
-    const int32_t gisl = isl.find(groot);
-    for (int32_t r : roots) {
-        const int32_t island = isl.find(r);
-        if (island != gisl && first[island] == r) continue;
-        const auto& c = vec[r];
-        if (std::none_of(c.begin(), c.end(), [](double v) { return v != 0.0; })) continue;
-        std::string lab = "charge of node group [";
-        bool fst = true;
-        for (int32_t i = 0; i < ground; ++i) {
-            if (u.find(i) != r) continue;
-            if (!fst) lab += ", ";
-            lab += g.nodes[i];
-            fst = false;
-        }
-        out.emplace_back(lab + "]", c);
-    }
-    // ---- fluxes of loops of inductors and shorts
-    UnionFind t(ground + 1);
-    std::unordered_map<int32_t, std::vector<std::tuple<int32_t, int32_t, int32_t>>> adj;
-    auto add_row = [&](std::vector<double>& c, int32_t k, double sgn) {
-        for (int32_t q = g.fe_ofs[k]; q < g.fe_ofs[k + 1]; ++q) c[g.fe_lx[q]] += sgn * g.fe_lc[q];
-    };
-    for (int32_t k = 0; k < static_cast<int32_t>(g.fe_a.size()); ++k) {
-        if (g.fe_sw[k] >= 0 && !all_states(g.fe_sw[k], g.fe_mask[k])) continue;
-        const int32_t a = g.fe_a[k], b = g.fe_b[k];
-        if (t.join(a, b)) {
-            adj[a].emplace_back(b, k, 1);
-            adj[b].emplace_back(a, k, -1);
-            continue;
-        }
-        // loop: edge k from a to b, then the forest path from b back to a (breadth first, adjacency order)
-        std::unordered_map<int32_t, std::tuple<int32_t, int32_t, int32_t>> prev;   // node -> (from, edge, sign)
-        std::set<int32_t> seen{b};
-        std::vector<int32_t> queue{b};
-        for (size_t qi = 0; qi < queue.size(); ++qi) {
-            int32_t v = queue[qi];
-            if (v == a) break;
-            auto it = adj.find(v);
-            if (it == adj.end()) continue;
-            for (const auto& [w, k2, sg] : it->second) {
-                if (seen.insert(w).second) {
-                    prev[w] = {v, k2, sg};
-                    queue.push_back(w);
-                }
-            }
-        }
-        std::vector<std::pair<int32_t, int32_t>> path;
-        for (int32_t v = a; v != b;) {
-            auto [pv, k2, sg] = prev.at(v);
-            path.emplace_back(k2, sg);
-            v = pv;
-        }
-        std::reverse(path.begin(), path.end());
-        std::vector<double> c(static_cast<size_t>(n), 0.0);
-        add_row(c, k, 1.0);
-        std::string lab = "flux of loop [" + g.fe_name[k];
-        for (const auto& [k2, sg] : path) {
-            add_row(c, k2, static_cast<double>(sg));
-            lab += ", " + g.fe_name[k2];
-        }
-        if (std::any_of(c.begin(), c.end(), [](double v) { return v != 0.0; })) out.emplace_back(lab + "]", c);
-    }
-    // circulating registers: kept by every configuration
-    for (size_t k = 0; k < g.reg_x.size(); ++k) {
-        std::vector<double> c(static_cast<size_t>(n), 0.0);
-        c[g.reg_x[k]] = 1.0;
-        out.emplace_back("register " + g.reg_name[k], c);
-    }
-    return out;
-}
-
-namespace {
-
-// (C, g) of a Newton step at the orbit start x: the quantities conserved
-// in every configuration, held at the user's value (g = C x_user - C x; at_value false: g = 0).  Quantities conserved
-// only along one orbit's configurations are not held (the visited set of a Newton iterate is not the solution's).
-// orbit: the quantities conserved along a settled switching pattern (conserved_quantities with its
-// configurations), or null.  They span the structural ones: held are the orbit's,
-// a structural one (same label) at the user's value, the others at the iterate's value (g = 0, labels
-// '... (along the orbit)'); a structural quantity split into orbit parts is reported and held through them.
-std::shared_ptr<HeldQuantities> held_quantities(
-    const ConservationGraph& graph, const std::vector<double>& x, const std::vector<double>& x_user, int32_t n,
-    std::map<std::string, double>& report, std::vector<std::pair<std::string, std::vector<double>>>& fixed,
-    bool& fixed_ready, bool at_value, const SymmetrySpec* sym,
-    const std::vector<std::pair<std::string, std::vector<double>>>* orbit) {
-    if (!fixed_ready) {
-        fixed = conserved_quantities(graph, {}, n, true);
-        fixed_ready = true;
-    }
-    auto kept = [&](const std::vector<double>& c) -> bool {
-        if (!sym) return true;
-        // only the quantities the symmetry map keeps (c S = c, exact: S is a signed permutation)
-        for (int32_t j = 0; j < n; ++j) {
-            double v = 0.0;
-            for (int32_t i = 0; i < n; ++i) v += c[i] * sym->S(i, j);
-            if (v != c[j]) return false;
-        }
-        return true;
-    };
-    struct Item { std::string label; const std::vector<double>* c; bool structural; };
-    std::vector<Item> q;
-    if (!orbit) {
-        for (const auto& item : fixed) q.push_back({item.first, &item.second, true});
-    } else {
-        std::set<std::string> flab, olab;
-        for (const auto& item : fixed) flab.insert(item.first);
-        for (const auto& item : *orbit) {
-            olab.insert(item.first);
-            const bool st = flab.count(item.first) > 0;
-            q.push_back({st ? item.first : item.first + " (along the orbit)", &item.second, st});
-        }
-        for (const auto& item : fixed) {
-            if (olab.count(item.first) || !kept(item.second)) continue;
-            double vu = 0.0;
-            for (int32_t i = 0; i < n; ++i) vu += item.second[i] * x_user[i];
-            report[item.first] = vu;                 // reported, held through its parts
-        }
-    }
-    std::vector<const Item*> qk;
-    for (const auto& it : q) {
-        if (kept(*it.c)) qk.push_back(&it);
-    }
-    if (qk.empty()) return nullptr;
-    auto h = std::make_shared<HeldQuantities>();
-    const int32_t pq = static_cast<int32_t>(qk.size());
-    h->C.resize(pq, n);
-    h->g.assign(static_cast<size_t>(pq), 0.0);
-    for (int32_t k = 0; k < pq; ++k) {
-        const auto& c = *qk[k]->c;
-        std::memcpy(h->C.row(k), c.data(), static_cast<size_t>(n) * sizeof(double));
-        double vu = 0.0, vx = 0.0;
-        for (int32_t i = 0; i < n; ++i) {
-            vu += c[i] * x_user[i];
-            vx += c[i] * x[i];
-        }
-        if (qk[k]->structural) {
-            report[qk[k]->label] = vu;
-            if (at_value) h->g[k] = vu - vx;
-        } else {
-            report[qk[k]->label] = vx;
-        }
-    }
-    return h;
-}
-
-} // namespace
-
 std::vector<double> newton_correction(
-    const CompiledNet& net, ConfigurationCache& cache,
+    ConfigurationCache& cache,
     const Matrix& J, const std::vector<double>& F,
     const ConfigKey& key_start, bool has_delta, double delta,
-    const std::vector<double>& sc, const HeldQuantities* held, int32_t products, double* drift, std::vector<double>* drift_components) {
+    const std::vector<double>& sc, const HeldRows& held, int32_t products, double* drift, std::vector<double>* drift_components) {
     const int32_t N_ = static_cast<int32_t>(F.size());
     if (drift) *drift = 0.0;
     if (N_ == 0) return {};
@@ -2827,9 +2498,8 @@ std::vector<double> newton_correction(
     }
     // held conserved quantities: bordered system [[A, w], [w^T, 0]] [y; mu] = [b; g], w = (C sc)^T
     // (newton_correction)
-    const int32_t p = (held && held->C.rows > 0) ? held->C.rows : 0;
+    const int32_t p = held.C.rows;
     const int32_t M_ = N_ + p;
-    const int32_t n = net.n;
 
     Matrix Am(N_, N_);
     std::vector<double> b(N_);
@@ -2853,11 +2523,11 @@ std::vector<double> newton_correction(
     Matrix As(M_, M_, 0.0);
     Matrix bs(M_, 1, 0.0);
     for (int32_t i = 0; i < N_; ++i) {
-        double si = sc.empty() ? 1.0 : sc[i];
+        double si = sc[i];
         const double* ar = Am.row(i);
         double* asr = As.row(i);
         for (int32_t j = 0; j < N_; ++j) {
-            double sj = sc.empty() ? 1.0 : sc[j];
+            double sj = sc[j];
             asr[j] = ar[j] * (sj / si);
         }
         bs(i, 0) = b[i] / si;
@@ -2865,20 +2535,20 @@ std::vector<double> newton_correction(
     // each border row normalised, w_k = C_k sc / |C_k sc|, g_k / |C_k sc|: the same equations; C_k sc
     // is a charge / flux in circuit units (1e-8 C) against the O(1) scaled A, and the solve traded the held row away
     for (int32_t q = 0; q < p; ++q) {
-        const double* cr = held->C.row(q);
+        const double* cr = held.C.row(q);
         double nw2 = 0.0;
-        for (int32_t j = 0; j < n; ++j) {
-            const double w = cr[j] * (sc.empty() ? 1.0 : sc[j]);
+        for (int32_t j = 0; j < held.C.cols; ++j) {
+            const double w = cr[j] * sc[j];
             nw2 += w * w;
         }
         double nw = std::sqrt(nw2);
         if (nw == 0.0) nw = 1.0;
-        for (int32_t j = 0; j < n; ++j) {
-            double w = cr[j] * (sc.empty() ? 1.0 : sc[j]) / nw;
+        for (int32_t j = 0; j < held.C.cols; ++j) {
+            double w = cr[j] * sc[j] / nw;
             As(N_ + q, j) = w;
             As(j, N_ + q) = w;
         }
-        bs(N_ + q, 0) = held->g[q] / nw;
+        bs(N_ + q, 0) = held.g[q] / nw;
     }
 
     const auto& bl = BlasLapack::instance();
@@ -2891,8 +2561,8 @@ std::vector<double> newton_correction(
         Matrix Cs_T(M_, r, 0.0);
         for (int32_t i = 0; i < r; ++i) {
             const double* cx = a->cons.x.row(i);
-            for (int32_t j = 0; j < n; ++j) {
-                double sj = sc.empty() ? 1.0 : sc[j];
+            for (int32_t j = 0; j < a->cons.x.cols; ++j) {
+                double sj = sc[j];
                 Cs_T(j, i) = cx[j] * sj;
             }
         }
@@ -2950,9 +2620,9 @@ std::vector<double> newton_correction(
             if (cons) {
                 std::vector<double> full(M_, 0.0);
                 bl.gemv(false, M_, nul, 1.0, Nn.ptr(), y.data(), 0.0, full.data());
-                for (int32_t i = 0; i < N_; ++i) out[i] = (sc.empty() ? 1.0 : sc[i]) * full[i];
+                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * full[i];
             } else {
-                for (int32_t i = 0; i < N_; ++i) out[i] = (sc.empty() ? 1.0 : sc[i]) * y[i];
+                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * y[i];
             }
             return out;
         }
@@ -2965,7 +2635,7 @@ std::vector<double> newton_correction(
         std::vector<double> y(M_, 0.0);
         bl.gemv(false, M_, nul, 1.0, Nn.ptr(), u_sol.ptr(), 0.0, y.data());
         y.resize(N_);
-        for (int32_t i = 0; i < N_; ++i) y[i] *= (sc.empty() ? 1.0 : sc[i]);
+        for (int32_t i = 0; i < N_; ++i) y[i] *= sc[i];
         return y;
     }
 
@@ -2991,7 +2661,7 @@ std::vector<double> newton_correction(
             }
             if (ok_lu) {
                 std::vector<double> out(N_);
-                for (int32_t i = 0; i < N_; ++i) out[i] = (sc.empty() ? 1.0 : sc[i]) * colB[i];
+                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * colB[i];
                 return out;
             }
         }
@@ -3001,104 +2671,8 @@ std::vector<double> newton_correction(
         throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: least-squares solve failed");
     }
     std::vector<double> out(N_);
-    for (int32_t i = 0; i < N_; ++i) out[i] = (sc.empty() ? 1.0 : sc[i]) * y(i, 0);
+    for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * y(i, 0);
     return out;
-}
-
-std::pair<double, double> held_residual(
-    const CompiledNet& net, ConfigurationCache& cache, const std::vector<double>& F, const std::vector<double>& sc,
-    const HeldQuantities* held, const ConfigKey& key_start) {
-    if (F.empty()) return {0.0, 0.0};
-    std::vector<double> Fr, Fp;
-    double rg = 0.0;
-    held_projection(net, cache, F, sc, held, key_start, Fr, rg, Fp);
-    double rr = 0.0, rh = 0.0;
-    for (double v : Fr) rr = std::max(rr, std::abs(v));
-    for (double v : Fp) rh = std::max(rh, std::abs(v));
-    return {std::max(rr, rg), rh};
-}
-
-void held_projection(
-    const CompiledNet& net, ConfigurationCache& cache, const std::vector<double>& F, const std::vector<double>& sc,
-    const HeldQuantities* held, const ConfigKey& key_start, std::vector<double>& Fr, double& rg,
-    std::vector<double>& Fp) {
-    const int32_t N_ = static_cast<int32_t>(F.size());
-    std::vector<double> Fs(static_cast<size_t>(N_), 0.0);
-    for (int32_t i = 0; i < N_; ++i) {
-        if (sc[i] > 0.0) Fs[i] = F[i] / sc[i];
-    }
-    rg = 0.0;
-    Fp.clear();
-    if (!held || held->C.rows == 0 || N_ == 0) {
-        Fr = std::move(Fs);
-        return;
-    }
-    const int32_t n = net.n;
-    const int32_t p = held->C.rows;
-    // orthonormal basis of the scaled constraint normals of the start configuration
-    Matrix Qn;
-    int32_t r = 0;
-    auto a = cache.lookup(key_start);
-    if (a->cons.any()) {
-        r = a->cons.x.rows;
-        Matrix Cs_T(N_, r, 0.0);
-        for (int32_t i = 0; i < r; ++i) {
-            const double* cx = a->cons.x.row(i);
-            for (int32_t j = 0; j < n; ++j) Cs_T(j, i) = cx[j] * sc[j];
-        }
-        Matrix R;
-        if (!BlasLapack::instance().qr_full(Cs_T, Qn, R)) {
-            throw PwlException(PWL_ERR_CONVERGENCE, "held residual: QR of the constraint normals failed");
-        }
-    }
-    std::vector<std::vector<double>> basis;
-    for (int32_t k = 0; k < p; ++k) {
-        const double* cr = held->C.row(k);
-        std::vector<double> w(static_cast<size_t>(N_), 0.0);
-        double nw2 = 0.0;
-        for (int32_t j = 0; j < n; ++j) {
-            w[j] = cr[j] * sc[j];
-            nw2 += w[j] * w[j];
-        }
-        const double nw = std::sqrt(nw2);
-        if (nw == 0.0) continue;
-        rg = std::max(rg, std::abs(held->g[k]) / nw);
-        for (auto& v : w) v /= nw;
-        if (r > 0) {
-            std::vector<double> c(static_cast<size_t>(r), 0.0);
-            for (int32_t m = 0; m < r; ++m) {
-                double s_ = 0.0;
-                for (int32_t i = 0; i < N_; ++i) s_ += Qn(i, m) * w[i];
-                c[m] = s_;
-            }
-            for (int32_t i = 0; i < N_; ++i) {
-                double s_ = 0.0;
-                for (int32_t m = 0; m < r; ++m) s_ += Qn(i, m) * c[m];
-                w[i] -= s_;
-            }
-        }
-        for (const auto& q : basis) {           // modified Gram-Schmidt over the held directions
-            double d = 0.0;
-            for (int32_t i = 0; i < N_; ++i) d += q[i] * w[i];
-            for (int32_t i = 0; i < N_; ++i) w[i] -= d * q[i];
-        }
-        double nq2 = 0.0;
-        for (double v : w) nq2 += v * v;
-        const double nq = std::sqrt(nq2);
-        // a row in the span of the normals / earlier rows (to rounding) adds no direction
-        if (nq > HELD_DIRECTION_FLOOR) {
-            for (auto& v : w) v /= nq;
-            basis.push_back(std::move(w));
-        }
-    }
-    Fp.assign(static_cast<size_t>(N_), 0.0);
-    for (const auto& q : basis) {
-        double d = 0.0;
-        for (int32_t i = 0; i < N_; ++i) d += q[i] * Fs[i];
-        for (int32_t i = 0; i < N_; ++i) Fp[i] += d * q[i];
-    }
-    Fr.resize(static_cast<size_t>(N_));
-    for (int32_t i = 0; i < N_; ++i) Fr[i] = Fs[i] - Fp[i];
 }
 
 void check_half_schedule(const GateTiming& timing, const std::vector<std::string>& gate_names,
@@ -3223,14 +2797,12 @@ PeriodicOutput solve_driven_orbit(
 
     DrivenCtx ctx(run, popts, sym);
     OrbitState state = ctx.map.asked(popts.has_x0 ? popts.x0 : net.x0_default, ctx.map.first_gates());
-    ctx.x_user = popts.has_x0 ? popts.x0 : net.x0_default;
-    ctx.x_user.resize(static_cast<size_t>(n));
     ctx.settle_mode = popts.steady_start;
     if (!popts.has_x0) {
         if (ctx.settle_mode) {
             // the n_init initial periods continue until the switching pattern repeats (n_settle at most)
             ctx.settle(state, nullptr, popts.n_init, -1);
-            ctx.gave_up = !ctx.has_sig;
+            ctx.gave_up = !ctx.settled;
         } else {
             for (int32_t i = 0; i < popts.n_init; ++i) state = ctx.map.step(state, false).image;
         }
@@ -3251,7 +2823,7 @@ PeriodicOutput solve_driven_orbit(
         ctx.evolve(state, popts.max_transient, false, search, X, o, eN, hist, ehist, modes);
         has_eN = true;
     } else {
-    o = ctx.evaluate(state);
+    o = ctx.evaluate(state, ctx.along());
     X = o.start.x;
 
     std::string mode = "newton";
@@ -3277,8 +2849,7 @@ PeriodicOutput solve_driven_orbit(
     bool has_pred = false;
     std::vector<double> pred_dx, pred_dxbar;
     double pred_lam = 1.0;
-    bool has_prev_sig = ctx.has_sig;                 // settled by the seed periods
-    Pattern prev_sig = ctx.sig_settled;
+    std::optional<Pattern> prev_sig = ctx.settled;    // settled by the seed periods
 
     while (true) {
         if (ctx.settle_mode && !ctx.gave_up && mode != "transient") {
@@ -3286,33 +2857,32 @@ PeriodicOutput solve_driven_orbit(
             // the one before: the same -> settled (its own conserved quantities held); changed -> plain maps from it
             // until the pattern repeats (at most n_settle; no repeat ends the pattern control for this solve)
             Pattern sg = pattern_of(o);
-            if (has_prev_sig && !(sg == prev_sig)) {
-                ctx.unmark();
+            if (prev_sig && !(sg == *prev_sig)) {
+                ctx.settled.reset();
                 ++ctx.cnt_resettle;
                 if (tr_left > 0) {
                     OrbitState from = o.image;
                     try {
                         const int32_t k = ctx.settle(from, &sg, 0, tr_left);
                         tr_left -= k;
-                        if (!ctx.has_sig) ctx.gave_up = true;
-                        o = ctx.evaluate(from);
+                        if (!ctx.settled) ctx.gave_up = true;
+                        o = ctx.evaluate(from, ctx.along());
                         X = o.start.x;
                         sg = pattern_of(o);
-                        if (ctx.has_sig && !(sg == ctx.sig_settled)) ctx.unmark();
+                        if (ctx.settled && !(sg == *ctx.settled)) ctx.settled.reset();
                     } catch (const PwlException& err) {
                         ctx.record_err(err);
-                        ctx.unmark();
+                        ctx.settled.reset();
                         ctx.gave_up = true;
                     }
                 } else {
                     ctx.gave_up = true;
                 }
-            } else if (!ctx.has_sig) {
-                ctx.mark(sg);
+            } else if (!ctx.settled) {
+                ctx.settled = sg;
             }
-            ctx.rehold(o);
+            ctx.rehold(o, ctx.along());
             prev_sig = std::move(sg);
-            has_prev_sig = true;
         }
         double r = o.r;
         std::vector<double> dxN;
@@ -3352,7 +2922,7 @@ PeriodicOutput solve_driven_orbit(
         if (r <= popts.tol && (!has_eN || eN <= popts.tol) && !drifting) {
             if (has_eN && refine < 8 && polish) {
                 polish = false;
-                ctx.polish_step(X, o, dxN, eN, s_k, hist, ehist, modes);
+                ctx.polish_step(X, o, dxN, eN, s_k, hist, ehist, modes, ctx.along());
             }
             break;
         }
@@ -3442,7 +3012,7 @@ PeriodicOutput solve_driven_orbit(
                     ++ctx.cnt_transient;
                 }
                 tr_left -= blk;
-                o = ctx.evaluate(from);
+                o = ctx.evaluate(from, ctx.along());
             } catch (const PwlException& err) {
                 ctx.record_err(err);
                 tr_left = 0;
@@ -3451,7 +3021,7 @@ PeriodicOutput solve_driven_orbit(
             }
             X = o.start.x;
             mode = "newton";
-            has_prev_sig = false;              // the pattern is compared from this iterate on
+            prev_sig.reset();                  // the pattern is compared from this iterate on
             continue;
         }
 
@@ -3463,7 +3033,7 @@ PeriodicOutput solve_driven_orbit(
                 if (den > 0.0) lam0 = std::min(1.0, pred_lam * wnorm(pred_dx, s_k) * wnorm(pred_dxbar, s_k) / den);
             }
             DrivenCtx::TrialOut tr;
-            if (has_eN) tr = ctx.newton_trial(o, X, dxN, s_k, lam0, false);
+            if (has_eN) tr = ctx.newton_trial(o, X, dxN, s_k, lam0, false, ctx.along());
             if (tr.ok) {
                 ++ctx.cnt_newton;
                 has_pred = true;
@@ -3532,9 +3102,9 @@ PeriodicOutput solve_driven_orbit(
                 try {
                     Evaluation ot;
                     if (ic < cands.size()) {
-                        ot = ctx.evaluate(o.from(cands[ic]));
+                        ot = ctx.evaluate(o.from(cands[ic]), ctx.along());
                     } else {
-                        ot = ctx.evaluate(o.image);
+                        ot = ctx.evaluate(o.image, ctx.along());
                         use_plain = true;
                     }
                     if (ctx.global_residual(ot, s_g) < 2.0 * pic_best || ic + 1 == n_try) {
@@ -3572,13 +3142,13 @@ PeriodicOutput solve_driven_orbit(
         // PTC
         ++ctx.cnt_ptc;
         const Matrix& Jp = ctx.ensure_jac(o);
-        auto dx = newton_correction(net, *cache, Jp, o.F, o.run.key_start, true, delta, o.sc, o.hold.get());
+        auto dx = newton_correction(*cache, Jp, o.F, o.run.key_start, true, delta, o.sc, o.held);
         bool has_ot = false;
         Evaluation ot;
         try {
             auto Xtry = X;
             for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dx[i];
-            ot = ctx.evaluate(o.from(std::move(Xtry)));
+            ot = ctx.evaluate(o.from(std::move(Xtry)), ctx.along());
             if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
             has_ot = true;
         } catch (const PwlException& err) {
@@ -3624,7 +3194,7 @@ PeriodicOutput solve_driven_orbit(
             L.stability = fl.stability;
             search.search_left.push_back(std::move(L));
             if (ctx.settle_mode) {
-                ctx.unmark();
+                ctx.settled.reset();
                 ctx.gave_up = true;
             }
             int32_t side = 0;
@@ -3640,17 +3210,17 @@ PeriodicOutput solve_driven_orbit(
 
     // an orbit reached by the time evolution holds the quantities of its own
     // switching pattern (info pattern_settled keeps the settling phase's verdict)
-    const bool pattern_settled = ctx.settled_on;
+    const bool pattern_settled = ctx.settled.has_value();
     if (popts.route_evolve || !search.search_left.empty()) {
-        ctx.mark(pattern_of(o));
+        ctx.settled = pattern_of(o);
     }
 
     // a solution reached where the pattern is not compared
     // (a transient block) may have left the settled pattern; the quantities held along it are then not conserved on
     // the solution's orbit: hold the structural ones only, and the solution stands only if r stays <= tol
-    if (ctx.settled_on && !(pattern_of(o) == ctx.sig_settled)) {
-        ctx.unmark();
-        ctx.rehold(o);
+    if (ctx.settled && !(pattern_of(o) == *ctx.settled)) {
+        ctx.settled.reset();
+        ctx.rehold(o, nullptr);
         if (o.r > popts.tol) {
             throw PwlException(PWL_ERR_CONVERGENCE,
                                "steady state: the solution left the settled switching pattern and its residual "
@@ -3683,13 +3253,12 @@ PeriodicOutput solve_driven_orbit(
     info.pattern_changes = ctx.cnt_resettle;
     info.settle_mode = ctx.settle_mode;
     info.pattern_settled = pattern_settled;
-    ctx.held_vals.clear();                       // only the quantities held at the solution
-    ctx.make_hold(o.run, true);
-    info.conserved.assign(ctx.held_vals.begin(), ctx.held_vals.end());
+    HeldRows held = ctx.conserved.rows(o.run.x_start, ctx.settled ? &ctx.settled->configurations : nullptr);
+    info.conserved.assign(held.values.begin(), held.values.end());
     info.conserved_residual = o.r_held;          // not part of r (held_residual)
     // ... and it must be rounding (else ConvergenceError); its rounding scale
     info.conserved_rounding = o.run.stiffness_span;
-    check_conserved_residual(o.r_held, info.conserved_rounding, popts.tol, ctx.held_vals, "steady state");
+    check_conserved_residual(o.r_held, info.conserved_rounding, popts.tol, held, "steady state");
     info.start_jumps = stats.start_jumps - sj0;
     info.cpu_s = now_s() - t_start;
     info.configs = static_cast<int64_t>(cache->config_count());
@@ -3730,8 +3299,8 @@ PeriodicOutput solve_driven_orbit(
             for (int32_t r = 0; r < n; ++r) std::memcpy(JG.row(r), J_.row(r), static_cast<size_t>(n) * sizeof(double));
             BlasLapack::instance().gemm(false, false, n, n, n, 1.0, JG.ptr(), n, JG.ptr(), n, 0.0, JT.ptr(), n);
         }
-        auto hold_f = ctx.make_hold(o.run, false);
-        auto dxf = newton_correction(net, *cache, JT, Ff, o.run.key_start, false, 0.0, sc_, hold_f.get());
+        std::fill(held.g.begin(), held.g.end(), 0.0);
+        auto dxf = newton_correction(*cache, JT, Ff, o.run.key_start, false, 0.0, sc_, held);
         double sr = 0.0, se = 0.0;
         for (int32_t i = 0; i < n; ++i) {
             sr = std::max(sr, std::abs(Ff[i]) / sc_[i]);
@@ -3885,14 +3454,7 @@ PeriodicOutput solve_section_core(
 
     // conserved quantities held at their value in the seed (the user's state after transient periods,
     // which conserve them)
-    const std::vector<double> x_user_sec(state.x.begin(), state.x.begin() + n);
-    std::map<std::string, double> held_sec;
-    std::vector<std::pair<std::string, std::vector<double>>> fixed_sec;
-    bool fixed_sec_ready = false;
-    auto make_hold_sec = [&](const RunOutput& oo) -> std::shared_ptr<HeldQuantities> {
-        return held_quantities(net.cgraph, oo.x_start, x_user_sec, n, held_sec, fixed_sec, fixed_sec_ready, true,
-                               nullptr, nullptr);
-    };
+    HeldQuantities conserved(net, {state.x.begin(), state.x.begin() + n});
 
     scales.tracking = true;
     struct ClearTrack { bool& f; ~ClearTrack() { f = false; } } clr_trk{scales.tracking};
@@ -3914,8 +3476,8 @@ PeriodicOutput solve_section_core(
                 se.sc = shooting_scales(net, scales, timing.period);
                 se.sc.resize(se.F.size(), std::max(se.run.t, 1e-300));
                 // r of the equations the bordered system solves (held_residual)
-                se.hold = make_hold_sec(se.run);
-                std::tie(se.r, se.r_held) = held_residual(net, *cache, se.F, se.sc, se.hold.get(), se.run.key_start);
+                se.held = conserved.rows(se.run.x_start, nullptr);
+                std::tie(se.r, se.r_held) = held_residual(*cache, se.run.key_start, se.F, se.sc, se.held);
                 if (!se.run.jac_bad && gradients_known(se)) {       // a kink keeps the realized order's sensitivity
                     se.J = run_jacobian(se, nullptr);
                     se.has_J = true;
@@ -3956,8 +3518,7 @@ PeriodicOutput solve_section_core(
 
     auto corr_sec = [&](const Evaluation& oo, const Matrix& J, const std::vector<double>& F,
                         const Evaluation* at = nullptr) -> std::pair<std::vector<double>, double> {
-        auto dx = newton_correction(net, *cache, J, F, oo.run.key_start, false, 0.0, oo.sc,
-                                    (at ? at : &oo)->hold.get());
+        auto dx = newton_correction(*cache, J, F, oo.run.key_start, false, 0.0, oo.sc, (at ? at : &oo)->held);
         double e = 0.0;
         for (size_t i = 0; i < dx.size(); ++i) e = std::max(e, std::abs(dx[i]) / oo.sc[i]);
         return {std::move(dx), e};
@@ -4147,7 +3708,7 @@ PeriodicOutput solve_section_core(
                     auto ot = ev_sec(o.from(std::move(Xtry)));
                     if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
                     // held_residual
-                    const double r_base = held_residual(net, *cache, ot.F, o.sc, ot.hold.get(), ot.run.key_start).first;
+                    const double r_base = held_residual(*cache, ot.run.key_start, ot.F, o.sc, ot.held).first;
                     auto [_d, es] = corr_sec(o, *J_ptr, ot.F, &ot);
                     bool allow_big = (lam * e <= 10.0 || (r_base <= 0.5 * r && es <= (1.0 - 0.25 * lam) * e));
                     if (allow_big && (!has_best || ot.r < best.r)) { best = ot; best_lam = lam; has_best = true; }
@@ -4242,11 +3803,11 @@ PeriodicOutput solve_section_core(
     info.structure_changes = cnt_struct;
     info.tol_event_core = timing.tolerance;   // (compatibility) the event tolerance the core used
     info.bisect_rtol = run.opts.bisect_rtol;
-    info.conserved.assign(held_sec.begin(), held_sec.end());
+    info.conserved.assign(o.held.values.begin(), o.held.values.end());
     info.conserved_residual = o.r_held;          // not part of r (held_residual)
     // ... and it must be rounding (else ConvergenceError); its rounding scale
     info.conserved_rounding = o.run.stiffness_span;
-    check_conserved_residual(o.r_held, info.conserved_rounding, popts.tol, held_sec, "autonomous steady state");
+    check_conserved_residual(o.r_held, info.conserved_rounding, popts.tol, o.held, "autonomous steady state");
     info.picard_periods = cnt_picard;
     info.fd_jacobians = cnt_fd;
     info.newton_steps = cnt_newton;
