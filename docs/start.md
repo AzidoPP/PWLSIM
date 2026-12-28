@@ -127,8 +127,8 @@ same circuit: an edit of the circuit reaches both, settings and caches are its o
 `res.info['stiffness']` is the relative error per base step (at least machine epsilon); a warning above `1e-6` (`'fast'`: above the event
 tolerance). Criteria: `reference.md`. `'full'` is the second route by which a result of `'required'` is checked.
 
-A rectifier on a floating source or winding needs a ground path of at most about 1e7 Ohm: with a larger one its waveforms can be wrong
-without a message, or the run is refused (`STATUS.md`).
+A rectifier on a floating source or winding needs a ground path of at most about 1e7 Ohm: with a larger one about 1 run in 100 is
+refused with an error (`STATUS.md`).
 
 The current of a small resistance is the difference of two voltages over it. Voltages in binary64 resolve it to about `2e-16 V / R` with
 `'required'` and `'fast'` (ngspice shows the same): 2e-6 A for 1e-9 Ohm at 10 V, nothing for 1 mOhm. Where a current of that size matters,
@@ -202,5 +202,5 @@ does not show. The docstrings in the code hold the detail beyond these listings.
 Public: names in a package's `__all__` or in the `__init__` of a `pwlx` sub-package, or used as public API by an example or test, or named in
 the docstring of a public name; class members without a leading underscore that belong to the documented interface (including the read-only
 views named in the root `README.md`, "Public engine views for add-on modules"). Left out: underscore names, submodules (`pwlsim.engine`,
-`.mna`, ...), the settings machinery (`Simulator.options`, `.timing`, `.compiled`, `.scales`,
+`.mna`, ...), the settings machinery (`Simulator.options`, `.timing`, `.compiled`,
 `.symmetry_state`, `.sweep_state`, `.instrument`, `.trigger_registry`), and helpers imported from numpy and the standard library.

@@ -118,7 +118,7 @@ def run_cases(rows, plecs_url):
         scale = abs(closed if closed is not None else eng)
         floor = max([{"simplis": 1e-6, "ngspice": 3e-11, "plecs": 1e-12}[t] * scale for t in refs] or [0.])
         v = three_way_verdict(eng, refs, closed, route, floor=floor)
-        rec.update(centre=float(v["centre"]), d_ref=v["d_ref"], d_E=v["d_E"], route_dev=v["route_dev"],
+        rec.update(centre=None if v["centre"] is None else float(v["centre"]), d_ref=v["d_ref"], d_E=v["d_E"], route_dev=v["route_dev"],
                    n_refs=v["n_refs"], refs=v["refs_used"], flagged=v["flagged"], band=v["band"], verdict=v["verdict"])
         out.append(rec)
         print(name, v["verdict"], f"dE={v['d_E']:.3g} dref={v['d_ref']:.3g}", v["refs_used"], flush=True)
