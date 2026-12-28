@@ -450,10 +450,7 @@ struct RecordedEvent {
 
 class Recorder : public RecorderSink {
 public:
-    Recorder(std::shared_ptr<const CompiledNet> net,
-             std::shared_ptr<ConfigurationCache> cache,
-             std::vector<TriggerDef> triggers,
-             std::vector<double> sample_times);
+    Recorder(std::shared_ptr<ConfigurationCache> cache, std::vector<double> sample_times);
 
     void set_audit_info(const std::vector<double>& viq, bool has_viq, bool near_ideal);
 
@@ -482,7 +479,6 @@ public:
 
     std::shared_ptr<const CompiledNet> net;
     std::shared_ptr<ConfigurationCache> cache;
-    std::vector<TriggerDef> triggers;
     std::vector<double> ts;
     size_t ip = 0;
 

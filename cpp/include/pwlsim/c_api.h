@@ -124,7 +124,6 @@ typedef struct PwlNetDesc {
     int32_t n_out;
     int32_t num_kgroups;
     int32_t num_diag_elements;
-    int32_t num_triggers;
 
     const double*  G0;       // dim * dim
     const double*  G0_tail;  // dim * dim or null: the two-sum low words of the G0 stamp sums
@@ -179,14 +178,6 @@ typedef struct PwlNetDesc {
     const int32_t* k_lm_offsets;   // num_kgroups + 1
     const double*  k_lm_flat;
 
-    // Triggers
-    const double*  trig_coefs;     // num_triggers * n_out
-    const double*  trig_consts;    // num_triggers
-    const int32_t* trig_dirs;      // num_triggers
-    const int32_t* trig_gates;     // num_triggers
-    const int32_t* trig_values;    // num_triggers
-    const double*  trig_delays;    // num_triggers
-
     // Diagnostics
     const int32_t* diag_kind;       // num_diag_elements
     const int32_t* diag_swl_idx;
@@ -215,33 +206,45 @@ typedef struct PwlNetDesc {
     const char* diag_names_z;
     const char* diag_n1_z;
     const char* diag_n2_z;
-    const char* trig_names_z;
+} PwlNetDesc;
 
-    // Cache options
+// What the configurations of an engine depend on beside its network, and the budgets of their cache: the settings of the
+// scope 'cache' (pwlsim/options.py) and the triggers
+typedef struct PwlCacheSettings {
+    int32_t precision;             // 1 'required', 2 'fast', 3 'full'; another value is refused
     int32_t reduce;
     double  h_base;
     double  n_osc;
     int32_t levels;
     int32_t chunk;
-    int32_t chunk_max;
     double  cache_mb;
     double  alg_mb;
-} PwlNetDesc;
 
-PWL_API PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from);
-PWL_API PwlEngineHandle* pwl_engine_clone_shared(const PwlEngineHandle* src);
+    int32_t num_triggers;
+    const double*  trig_coefs;     // num_triggers * n_out
+    const double*  trig_consts;    // num_triggers
+    const int32_t* trig_dirs;      // num_triggers
+    const int32_t* trig_gates;     // num_triggers
+    const int32_t* trig_values;    // num_triggers
+    const double*  trig_delays;    // num_triggers
+    const char*    trig_names_z;
+} PwlCacheSettings;
+
+// donor: an engine (or null) whose factors are taken over where the matrices are the same, and whose counters go on
+PWL_API PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlCacheSettings* settings,
+                                           const PwlEngineHandle* donor);
+// settings equal to those in force change nothing; others give the engine a cache of its own
+PWL_API int32_t          pwl_engine_set_cache(PwlEngineHandle* eng, const PwlCacheSettings* settings);
+// the engine takes the cache of another one of the same network, triggers and settings; else it keeps its own
+PWL_API int32_t          pwl_engine_share_cache(PwlEngineHandle* eng, const PwlEngineHandle* other);
 PWL_API void             pwl_engine_destroy(PwlEngineHandle* eng);
 PWL_API const char*      pwl_engine_last_error(const PwlEngineHandle* eng);
 PWL_API const char*      pwl_engine_error_details_json(const PwlEngineHandle* eng);
 PWL_API int32_t          pwl_engine_clear_cache(PwlEngineHandle* eng);
 PWL_API int32_t          pwl_engine_trim_cache(PwlEngineHandle* eng);
 PWL_API int32_t          pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json);
-PWL_API int32_t          pwl_engine_update_cache_options(
-    PwlEngineHandle* eng, int32_t reduce, double h_base, double n_osc,
-    int32_t levels, int32_t chunk, int32_t chunk_max,
-    double cache_mb, double alg_mb);
 PWL_API int32_t          pwl_engine_get_stats(
-    const PwlEngineHandle* eng, int64_t* out_i64_9, double* out_f64_5);
+    const PwlEngineHandle* eng, int64_t* out_i64_9, double* out_f64_4);
 /* active elements (core controlled sources, blocks): the instantaneous solver checks non-uniqueness */
 PWL_API int32_t          pwl_engine_set_active_elements(PwlEngineHandle* eng, int32_t active);
 /* solver counters: solves, pivots, exchanges, exact, window, max_level, jumps, checks, searched */
@@ -297,7 +300,6 @@ PWL_API int32_t pwl_test_certified_solve(PwlEngineHandle* eng, const int32_t* ke
 // Runtime Configuration Updates & Layer 2-3 Simulation
 // ============================================================================
 typedef struct PwlRunOptions {
-    int32_t reduce;
     int32_t hump;
     int32_t scan;
     int32_t start_fire;
@@ -309,7 +311,6 @@ typedef struct PwlRunOptions {
     int32_t rec_steps_max;
     double  loop_jump_rtol;
     double  bisect_rtol;
-    int32_t precision;     // Simulator.precision: 1 'required', 2 'fast', 3 'full' (config.hpp PRECISION_*); 0 refused
 } PwlRunOptions;
 
 // circuit graph of the structural conserved quantities (pwlsim.conserved.conservation_graph builds it)
@@ -350,11 +351,6 @@ PWL_API int32_t pwl_engine_set_timing(
     const int32_t* init_gv, int32_t num_gates,
     const double* edge_t, const int32_t* edge_gate, const int32_t* edge_val, int32_t num_edges);
 
-PWL_API int32_t pwl_engine_set_triggers(
-    PwlEngineHandle* eng, int32_t num_triggers,
-    const double* trig_coefs, const double* trig_consts, const int32_t* trig_dirs,
-    const int32_t* trig_gates, const int32_t* trig_values, const double* trig_delays,
-    const char* trig_names_z);
 
 PWL_API int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* opts);
 

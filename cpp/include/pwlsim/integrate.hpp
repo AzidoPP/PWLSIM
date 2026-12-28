@@ -69,19 +69,19 @@ struct GateTiming {
     void append_clock_edges_at(double tm, double eps, std::vector<std::pair<int32_t, int32_t>>& out) const;
 };
 
+// the settings of a run (pwlsim/options.py, scope 'run')
 struct RunOptions {
-    bool reduce = true;
-    bool hump = true;
-    bool scan = true;
-    bool start_fire = true;
-    bool near_ideal = true;
-    int32_t max_same = 60;
-    int32_t max_cascade = 20000;
-    int32_t max_events = 200000;
-    int32_t max_events_period = 20000;
-    int32_t rec_steps_max = 20000;
-    double loop_jump_rtol = 1e-6;
-    double bisect_rtol = 1e-10;
+    bool hump = false;
+    bool scan = false;
+    bool start_fire = false;
+    bool near_ideal = false;
+    int32_t max_same = 0;
+    int32_t max_cascade = 0;
+    int32_t max_events = 0;
+    int32_t max_events_period = 0;
+    int32_t rec_steps_max = 0;
+    double loop_jump_rtol = 0.0;
+    double bisect_rtol = 0.0;
 };
 
 // maximum: per state, the largest |x_i| over the start of the run, the ends of its intervals, the states after its jumps

@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 13;   // the interface of c_api.h; a binding checks it before any other call
+    return 14;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -586,12 +586,20 @@ std::string serialize_error_info_json(const pwlsim::ErrorInfo& err) {
 
 } // namespace
 
+// A cache as its engines hold it.  Results hold the cache itself and fetch propagators from it on demand; its propagators go
+// when the last engine leaves it, so that retained results do not hold a full budget each
+struct EngineCache {
+    const std::shared_ptr<pwlsim::ConfigurationCache> cache;
+    explicit EngineCache(std::shared_ptr<pwlsim::ConfigurationCache> c) : cache(std::move(c)) {}
+    EngineCache(const EngineCache&) = delete;
+    EngineCache& operator=(const EngineCache&) = delete;
+    ~EngineCache() { cache->clear_dyns(); }
+};
+
 struct PwlEngineHandle {
     int32_t extras = pwlsim::EXTRAS_FULL;   // output extras copied into every result of this engine
-    bool shared_clone = false;              // pwl_engine_clone_shared: the cache belongs to the source engine
     std::shared_ptr<pwlsim::CompiledNet> net;
-    std::shared_ptr<pwlsim::ConfigurationCache> cache;
-    std::vector<pwlsim::TriggerDef> triggers;
+    std::shared_ptr<const EngineCache> held;
     pwlsim::GateTiming timing;
     pwlsim::RunOptions run_opts;
     std::vector<double> u_vec;
@@ -603,6 +611,8 @@ struct PwlEngineHandle {
     std::string last_error_json;
     // the text an endpoint returns, one per kind; each holds until the next call of its kind
     std::string run_json, orbit_json, cache_json, symmetry_worst;
+
+    const std::shared_ptr<pwlsim::ConfigurationCache>& cache() const { return held->cache; }
 };
 
 struct PwlResultHandle {
@@ -663,8 +673,21 @@ struct PublicRunGuard {
 };
 // what the runs of an engine are given
 pwlsim::RunContext run_context(PwlEngineHandle& eng) {
-    return {*eng.net, eng.cache, eng.triggers, eng.timing, eng.run_opts, eng.u_vec.empty() ? nullptr : eng.u_vec.data(),
-            eng.scales, eng.stats, eng.call};
+    return {*eng.net, eng.cache(), eng.cache()->triggers(), eng.timing, eng.run_opts,
+            eng.u_vec.empty() ? nullptr : eng.u_vec.data(), eng.scales, eng.stats, eng.call};
+}
+
+// the triggers and settings of a cache of a network with n_out outputs
+std::pair<std::vector<pwlsim::TriggerDef>, pwlsim::CacheOptions> read_cache_settings(const PwlCacheSettings& s, int32_t n_out) {
+    const auto names = unpack_zstrings(s.trig_names_z, s.num_triggers);
+    std::vector<pwlsim::TriggerDef> triggers;
+    for (int32_t t = 0; t < s.num_triggers; ++t) {
+        const double* coef = s.trig_coefs + static_cast<size_t>(t) * n_out;
+        triggers.push_back({names[t], {coef, coef + n_out}, s.trig_consts[t], s.trig_dirs[t], s.trig_gates[t], s.trig_values[t],
+                            s.trig_delays[t]});
+    }
+    return {std::move(triggers), {.precision = s.precision, .reduce = s.reduce != 0, .h_base = s.h_base, .n_osc = s.n_osc,
+                                  .levels = s.levels, .chunk = s.chunk, .cache_mb = s.cache_mb, .alg_mb = s.alg_mb}};
 }
 
 struct RunStart {
@@ -862,10 +885,10 @@ PwlResultHandle* make_result_handle(const PwlEngineHandle& eng, std::shared_ptr<
 
 extern "C" {
 
-PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle* reuse_factors_from) {
+PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlCacheSettings* settings, const PwlEngineHandle* donor) {
     pwlsim::timers::Scoped _timer(pwlsim::timers::API_ENGINE_CREATE);
-    if (!desc) {
-        set_tls_error("Null PwlNetDesc");
+    if (!desc || !settings) {
+        set_tls_error("Null PwlNetDesc or PwlCacheSettings");
         return nullptr;
     }
     try {
@@ -1019,67 +1042,44 @@ PwlEngineHandle* pwl_engine_create(const PwlNetDesc* desc, const PwlEngineHandle
 
         net->finalize_derived();
 
-        std::vector<pwlsim::TriggerDef> triggers;
-        auto tnames = unpack_zstrings(desc->trig_names_z, desc->num_triggers);
-        triggers.resize(static_cast<size_t>(std::max(0, desc->num_triggers)));
-        for (int32_t t = 0; t < desc->num_triggers; ++t) {
-            triggers[t].name = tnames[t];
-            triggers[t].coef.assign(desc->trig_coefs + static_cast<size_t>(t) * net->n_out,
-                                    desc->trig_coefs + static_cast<size_t>(t + 1) * net->n_out);
-            triggers[t].cnst = desc->trig_consts[t];
-            triggers[t].direction = desc->trig_dirs[t];
-            if (desc->trig_gates) triggers[t].gate = desc->trig_gates[t];
-            if (desc->trig_values) triggers[t].value = desc->trig_values[t];
-            if (desc->trig_delays) triggers[t].delay = desc->trig_delays[t];
-        }
-
-        pwlsim::CacheOptions opts;
-        opts.reduce = (desc->reduce != 0);
-        opts.h_base = desc->h_base;
-        opts.n_osc = desc->n_osc;
-        opts.levels = desc->levels;
-        opts.chunk = desc->chunk;
-        opts.chunk_max = desc->chunk_max;
-        opts.cache_mb = desc->cache_mb;
-        opts.alg_mb = desc->alg_mb;
-
-        auto eng = new PwlEngineHandle();
+        auto [triggers, options] = read_cache_settings(*settings, net->n_out);
+        auto eng = std::make_unique<PwlEngineHandle>();
         eng->net = net;
-        eng->triggers = triggers;
         eng->u_vec = net->u0;
-        eng->run_opts.reduce = opts.reduce;
-        if (reuse_factors_from && reuse_factors_from->cache) {
-            eng->cache = reuse_factors_from->cache->new_generation(net, std::move(triggers), opts);
-        } else {
-            eng->cache = std::make_shared<pwlsim::ConfigurationCache>(net, std::move(triggers), opts);
-        }
-        return eng;
+        if (donor) eng->stats = donor->stats;
+        eng->held = std::make_shared<EngineCache>(
+            donor ? donor->cache()->new_generation(net, std::move(triggers), options)
+                  : std::make_shared<pwlsim::ConfigurationCache>(net, std::move(triggers), options));
+        return eng.release();
     } catch (const std::exception& e) {
         set_tls_error(e.what());
         return nullptr;
     }
 }
 
-PwlEngineHandle* pwl_engine_clone_shared(const PwlEngineHandle* src) {
-    if (!src) return nullptr;
-    auto eng = new PwlEngineHandle();
-    eng->net = src->net;
-    eng->cache = src->cache;
-    eng->triggers = src->triggers;
-    eng->timing = src->timing;
-    eng->run_opts = src->run_opts;
-    eng->u_vec = src->u_vec;
-    eng->symmetry = src->symmetry;
-    eng->extras = src->extras;
-    eng->shared_clone = true;
-    return eng;
+int32_t pwl_engine_set_cache(PwlEngineHandle* eng, const PwlCacheSettings* settings) {
+    return wrap_eng(eng, [&]() -> int32_t {
+        if (!settings) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null PwlCacheSettings");
+        auto [triggers, options] = read_cache_settings(*settings, eng->net->n_out);
+        const auto& cache = eng->cache();
+        if (triggers != cache->triggers() || !(options == cache->options()))
+            eng->held = std::make_shared<EngineCache>(cache->new_generation(eng->net, std::move(triggers), options));
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_engine_share_cache(PwlEngineHandle* eng, const PwlEngineHandle* other) {
+    return wrap_eng(eng, [&]() -> int32_t {
+        if (!other) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null PwlEngineHandle");
+        const auto &own = eng->cache(), &theirs = other->cache();
+        if (own->triggers() == theirs->triggers() && own->options() == theirs->options() &&
+            pwlsim::same_network(*eng->net, *theirs->net()))
+            eng->held = other->held;
+        return PWL_STATUS_OK;
+    });
 }
 
 void pwl_engine_destroy(PwlEngineHandle* eng) {
-    // Results recorded by this engine keep its cache object alive (they fetch propagators from it on demand).
-    // When the engine goes (a parameter change replaces it), drop the cache's propagators / power tables so
-    // that retained results do not hold a full cache budget each; a later query rebuilds what it needs.
-    if (eng && eng->cache && !eng->shared_clone) eng->cache->clear_dyns();
     delete eng;
     release_heap();
 }
@@ -1097,7 +1097,7 @@ const char* pwl_engine_error_details_json(const PwlEngineHandle* eng) {
 
 int32_t pwl_engine_clear_cache(PwlEngineHandle* eng) {
     return wrap_eng(eng, [&]() -> int32_t {
-        if (eng->cache) eng->cache->clear();
+        eng->cache()->clear();
         release_heap();
         eng->scales = pwlsim::StateScales{};
         return PWL_STATUS_OK;
@@ -1106,14 +1106,16 @@ int32_t pwl_engine_clear_cache(PwlEngineHandle* eng) {
 
 int32_t pwl_engine_trim_cache(PwlEngineHandle* eng) {
     return wrap_eng(eng, [&]() -> int32_t {
-        if (eng->cache) eng->cache->trim();
+        eng->cache()->trim();
         return PWL_STATUS_OK;
     });
 }
 
 int32_t pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json) {
-    if (!eng || !eng->cache) return PWL_STATUS_ERR_INTERNAL;
-    auto s = eng->cache->stats_snapshot();
+    if (!eng) return PWL_STATUS_ERR_INTERNAL;
+    const auto s = eng->cache()->stats_snapshot();
+    const auto& options = eng->cache()->options();
+    const auto& counters = eng->cache()->counters();
     auto megabytes = [](size_t bytes) { return std::round(static_cast<double>(bytes) / 1048576.0 * 10.0) / 10.0; };
     std::ostringstream os;
     os << "{\"configs\":" << s.configs << ",\"alg_mb\":";
@@ -1121,15 +1123,14 @@ int32_t pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json)
     os << ",\"dyn\":" << s.dyn_count << ",\"dyn_mb\":";
     write_json_num(os, megabytes(s.active_bytes));
     os << ",\"lu\":" << s.factor_count << ",\"cache_mb\":";
-    write_json_num(os, s.cache_mb);
+    write_json_num(os, options.cache_mb);
     os << ",\"alg_budget_mb\":";
-    write_json_num(os, s.alg_mb);
-    os << ",\"dyn_evicted\":" << s.dyn_evicted
-       << ",\"dyn_rebuilt\":" << s.dyn_rebuilt
-       << ",\"trims\":" << s.trims
-       << ",\"clears\":" << s.clears
-       << ",\"trigger_clears\":" << s.trigger_clears
-       << ",\"configs_built\":" << s.configs_built
+    write_json_num(os, options.alg_mb);
+    os << ",\"dyn_evicted\":" << counters.dyn_evicted
+       << ",\"dyn_rebuilt\":" << counters.dyn_rebuilt
+       << ",\"trims\":" << counters.trims
+       << ",\"clears\":" << counters.clears
+       << ",\"configs_built\":" << counters.n_alg
        << ",\"payload_bytes\":{\"algebraic\":" << s.alg_bytes
        << ",\"lu\":" << s.lu_bytes
        << ",\"reduction\":" << s.structure_bytes
@@ -1143,28 +1144,6 @@ int32_t pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json)
     return PWL_STATUS_OK;
 }
 
-int32_t pwl_engine_update_cache_options(
-    PwlEngineHandle* eng, int32_t reduce, double h_base, double n_osc,
-    int32_t levels, int32_t chunk, int32_t chunk_max,
-    double cache_mb, double alg_mb) {
-    return wrap_eng(eng, [&]() -> int32_t {
-        pwlsim::CacheOptions opts;
-        opts.reduce = (reduce != 0);
-        opts.h_base = h_base;
-        opts.n_osc = n_osc;
-        opts.levels = levels;
-        opts.chunk = chunk;
-        opts.chunk_max = chunk_max;
-        opts.cache_mb = cache_mb;
-        opts.alg_mb = alg_mb;
-        eng->run_opts.reduce = opts.reduce;
-        if (eng->cache) {
-            opts.precision = eng->cache->options().precision;   // stated by pwl_engine_set_run_options
-            eng->cache->update_options(opts);
-        }
-        return PWL_STATUS_OK;
-    });
-}
 
 int32_t pwl_engine_set_active_elements(PwlEngineHandle* eng, int32_t active) {
     return wrap_eng(eng, [&]() -> int32_t {
@@ -1190,9 +1169,9 @@ int32_t pwl_engine_get_lcp_stats(const PwlEngineHandle* eng, int64_t* out_i64_9)
 }
 
 int32_t pwl_engine_get_stats(
-    const PwlEngineHandle* eng, int64_t* out_i64_9, double* out_f64_5) {
-    if (!eng || !eng->cache) return PWL_STATUS_ERR_INTERNAL;
-    const auto& cc = eng->cache->counters();
+    const PwlEngineHandle* eng, int64_t* out_i64_9, double* out_f64_4) {
+    if (!eng) return PWL_STATUS_ERR_INTERNAL;
+    const auto& cc = eng->cache()->counters();
     if (out_i64_9) {
         out_i64_9[0] = cc.n_alg.load(std::memory_order_relaxed);
         out_i64_9[1] = cc.n_dyn.load(std::memory_order_relaxed);
@@ -1200,16 +1179,15 @@ int32_t pwl_engine_get_stats(
         out_i64_9[3] = eng->stats.n_runs;
         out_i64_9[4] = eng->stats.start_jumps;
         out_i64_9[5] = eng->stats.near_ideal;
-        out_i64_9[6] = static_cast<int64_t>(eng->cache->config_count());
-        out_i64_9[7] = static_cast<int64_t>(eng->cache->factor_count());
-        out_i64_9[8] = static_cast<int64_t>(eng->cache->dyn_count());
+        out_i64_9[6] = static_cast<int64_t>(eng->cache()->config_count());
+        out_i64_9[7] = static_cast<int64_t>(eng->cache()->factor_count());
+        out_i64_9[8] = static_cast<int64_t>(eng->cache()->dyn_count());
     }
-    if (out_f64_5) {
-        out_f64_5[0] = static_cast<double>(cc.t_alg_ns.load(std::memory_order_relaxed)) * 1e-9;
-        out_f64_5[1] = static_cast<double>(cc.t_dyn_ns.load(std::memory_order_relaxed)) * 1e-9;
-        out_f64_5[2] = eng->stats.t_simulated;
-        out_f64_5[3] = eng->stats.drift_max;
-        out_f64_5[4] = static_cast<double>(cc.configs_built.load(std::memory_order_relaxed));
+    if (out_f64_4) {
+        out_f64_4[0] = static_cast<double>(cc.t_alg_ns.load(std::memory_order_relaxed)) * 1e-9;
+        out_f64_4[1] = static_cast<double>(cc.t_dyn_ns.load(std::memory_order_relaxed)) * 1e-9;
+        out_f64_4[2] = eng->stats.t_simulated;
+        out_f64_4[3] = eng->stats.drift_max;
     }
     return PWL_STATUS_OK;
 }
@@ -1234,7 +1212,7 @@ int32_t pwl_engine_get_scales(
 
 int32_t pwl_engine_configuration(PwlEngineHandle* eng, const int32_t* key, int32_t key_len, PwlConfiguration* out) {
     return wrap_eng(eng, [&]() -> int32_t {
-        put_configuration(*eng->cache, *eng->cache->lookup(config_key(*eng->net, key, key_len)), *out);
+        put_configuration(*eng->cache(), *eng->cache()->lookup(config_key(*eng->net, key, key_len)), *out);
         return PWL_STATUS_OK;
     });
 }
@@ -1265,8 +1243,8 @@ int32_t pwl_test_lookup_config(
     return wrap_eng(eng, [&]() -> int32_t {
         pwlsim::ConfigKey ck;
         if (key && key_len > 0) ck.vals.assign(key, key + key_len);
-        auto alg = eng->cache->lookup(ck);
-        auto dyn = eng->cache->dynamics(alg);
+        auto alg = eng->cache()->lookup(ck);
+        auto dyn = eng->cache()->dynamics(alg);
         if (out_alg_id) *out_alg_id = alg->id;
         if (out_rcond) *out_rcond = alg->rcond;
         if (out_M_top) copy_mat_to_raw(alg->M_top, out_M_top);
@@ -1331,7 +1309,7 @@ int32_t pwl_engine_set_mode_blocks(PwlEngineHandle* eng, int32_t count, const in
                                    const char* names_z) {
     return wrap_eng(eng, [&]() -> int32_t {
         if (count < 0) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "pwl_engine_set_mode_blocks: count < 0");
-        if (eng->cache && eng->cache->config_count() > 0) {
+        if (eng->cache()->config_count() > 0) {
             throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT,
                                        "pwl_engine_set_mode_blocks: configurations were built before the mode blocks");
         }
@@ -1510,34 +1488,10 @@ int32_t pwl_engine_set_timing(
     });
 }
 
-int32_t pwl_engine_set_triggers(
-    PwlEngineHandle* eng, int32_t num_triggers,
-    const double* trig_coefs, const double* trig_consts, const int32_t* trig_dirs,
-    const int32_t* trig_gates, const int32_t* trig_values, const double* trig_delays,
-    const char* trig_names_z) {
-    return wrap_eng(eng, [&]() -> int32_t {
-        auto tnames = unpack_zstrings(trig_names_z, num_triggers);
-        std::vector<pwlsim::TriggerDef> trgs(static_cast<size_t>(std::max(0, num_triggers)));
-        for (int32_t t = 0; t < num_triggers; ++t) {
-            trgs[t].name = tnames[t];
-            trgs[t].coef.assign(trig_coefs + static_cast<size_t>(t) * eng->net->n_out,
-                                trig_coefs + static_cast<size_t>(t + 1) * eng->net->n_out);
-            trgs[t].cnst = trig_consts[t];
-            trgs[t].direction = trig_dirs[t];
-            trgs[t].gate = trig_gates[t];
-            trgs[t].value = trig_values[t];
-            trgs[t].delay = trig_delays[t];
-        }
-        eng->triggers = trgs;
-        eng->cache->update_triggers(std::move(trgs));
-        return PWL_STATUS_OK;
-    });
-}
 
 int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* opts) {
     return wrap_eng(eng, [&]() -> int32_t {
         if (!opts) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null PwlRunOptions");
-        eng->run_opts.reduce = (opts->reduce != 0);
         eng->run_opts.hump = (opts->hump != 0);
         eng->run_opts.scan = (opts->scan != 0);
         eng->run_opts.start_fire = (opts->start_fire != 0);
@@ -1549,15 +1503,6 @@ int32_t pwl_engine_set_run_options(PwlEngineHandle* eng, const PwlRunOptions* op
         eng->run_opts.rec_steps_max = opts->rec_steps_max;
         eng->run_opts.loop_jump_rtol = opts->loop_jump_rtol;
         eng->run_opts.bisect_rtol = opts->bisect_rtol;
-        auto co = eng->cache->options();
-        co.reduce = eng->run_opts.reduce;
-        if (opts->precision == pwlsim::PRECISION_UNSET)
-            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT,
-                                       "PwlRunOptions.precision is not stated: 1 'required', 2 'fast' or 3 'full'");
-        if (opts->precision < pwlsim::PRECISION_REQUIRED || opts->precision > pwlsim::PRECISION_FULL)
-            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "PwlRunOptions.precision out of range");
-        co.precision = opts->precision;
-        eng->cache->update_options(co);
         return PWL_STATUS_OK;
     });
 }
@@ -1618,7 +1563,7 @@ int32_t pwl_engine_run_recorded(
     return wrap_eng(eng, [&]() -> int32_t {
         if (!out_res) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "Null out_res");
         *out_res = nullptr;
-        pwlsim::Recorder rec(eng->net, eng->cache, eng->triggers, std::vector<double>(ts, ts + num_ts));
+        pwlsim::Recorder rec(eng->cache(), std::vector<double>(ts, ts + num_ts));
         run_engine(*eng, start, t0, t1, false, -1, 1, &rec, out);
         rec.set_audit_info({eng->scales.viq.begin(), eng->scales.viq.end()}, eng->scales.has_viq,
                            eng->run_opts.near_ideal);
@@ -2429,7 +2374,7 @@ void write_orbit(PwlEngineHandle& eng, pwlsim::PeriodicOutput& orbit, bool auton
     orbit.x0.resize(static_cast<size_t>(eng.net->n));
     copy_out(orbit.x0, out_x0);
     copy_out(orbit.key.vals, out_key);
-    eng.orbit_json = serialize_periodic_info_json(*eng.net, eng.triggers, orbit.info, autonomous);
+    eng.orbit_json = serialize_periodic_info_json(*eng.net, eng.cache()->triggers(), orbit.info, autonomous);
     if (out_info_json) *out_info_json = eng.orbit_json.c_str();
 }
 

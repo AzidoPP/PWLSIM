@@ -15,7 +15,7 @@ from .errors import (
     SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
 )
 
-_ABI = 13                                # the core interface this binding is written for (pwl_abi_version)
+_ABI = 14                                # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -132,7 +132,6 @@ class PwlNetDesc(ctypes.Structure):
         ('n_out', ctypes.c_int32),
         ('num_kgroups', ctypes.c_int32),
         ('num_diag_elements', ctypes.c_int32),
-        ('num_triggers', ctypes.c_int32),
 
         ('G0', c_dptr),
         ('G0_tail', c_dptr),
@@ -185,13 +184,6 @@ class PwlNetDesc(ctypes.Structure):
         ('k_lm_offsets', c_i32p),
         ('k_lm_flat', c_dptr),
 
-        ('trig_coefs', c_dptr),
-        ('trig_consts', c_dptr),
-        ('trig_dirs', c_i32p),
-        ('trig_gates', c_i32p),
-        ('trig_values', c_i32p),
-        ('trig_delays', c_dptr),
-
         ('diag_kind', c_i32p),
         ('diag_swl_idx', c_i32p),
         ('diag_br_idx', c_i32p),
@@ -218,22 +210,33 @@ class PwlNetDesc(ctypes.Structure):
         ('diag_names_z', ctypes.c_char_p),
         ('diag_n1_z', ctypes.c_char_p),
         ('diag_n2_z', ctypes.c_char_p),
-        ('trig_names_z', ctypes.c_char_p),
+    ]
 
+
+class PwlCacheSettings(ctypes.Structure):
+    """the settings of the scope 'cache' and the triggers"""
+    _fields_ = [
+        ('precision', ctypes.c_int32),
         ('reduce', ctypes.c_int32),
         ('h_base', ctypes.c_double),
         ('n_osc', ctypes.c_double),
         ('levels', ctypes.c_int32),
         ('chunk', ctypes.c_int32),
-        ('chunk_max', ctypes.c_int32),
         ('cache_mb', ctypes.c_double),
         ('alg_mb', ctypes.c_double),
+        ('num_triggers', ctypes.c_int32),
+        ('trig_coefs', c_dptr),
+        ('trig_consts', c_dptr),
+        ('trig_dirs', c_i32p),
+        ('trig_gates', c_i32p),
+        ('trig_values', c_i32p),
+        ('trig_delays', c_dptr),
+        ('trig_names_z', ctypes.c_char_p),
     ]
 
 
 class PwlRunOptions(ctypes.Structure):
     _fields_ = [
-        ('reduce', ctypes.c_int32),
         ('hump', ctypes.c_int32),
         ('scan', ctypes.c_int32),
         ('start_fire', ctypes.c_int32),
@@ -245,7 +248,6 @@ class PwlRunOptions(ctypes.Structure):
         ('rec_steps_max', ctypes.c_int32),
         ('loop_jump_rtol', ctypes.c_double),
         ('bisect_rtol', ctypes.c_double),
-        ('precision', ctypes.c_int32),        # options.precision_code: 1 required, 2 fast, 3 full; 0 refused
     ]
 
 
@@ -478,10 +480,12 @@ def _bind_signatures(lib) -> None:
     lib.pwl_timers_json.argtypes = []
     lib.pwl_timers_json.restype = ctypes.c_char_p
 
-    lib.pwl_engine_create.argtypes = [ctypes.POINTER(PwlNetDesc), c_voidp]
+    lib.pwl_engine_create.argtypes = [ctypes.POINTER(PwlNetDesc), ctypes.POINTER(PwlCacheSettings), c_voidp]
     lib.pwl_engine_create.restype = c_voidp
-    lib.pwl_engine_clone_shared.argtypes = [c_voidp]
-    lib.pwl_engine_clone_shared.restype = c_voidp
+    lib.pwl_engine_set_cache.argtypes = [c_voidp, ctypes.POINTER(PwlCacheSettings)]
+    lib.pwl_engine_set_cache.restype = ctypes.c_int32
+    lib.pwl_engine_share_cache.argtypes = [c_voidp, c_voidp]
+    lib.pwl_engine_share_cache.restype = ctypes.c_int32
     lib.pwl_engine_destroy.argtypes = [c_voidp]
     lib.pwl_engine_destroy.restype = None
     lib.pwl_engine_last_error.argtypes = [c_voidp]
@@ -494,12 +498,7 @@ def _bind_signatures(lib) -> None:
     lib.pwl_engine_trim_cache.restype = ctypes.c_int32
     lib.pwl_engine_cache_stats_json.argtypes = [c_voidp, ctypes.POINTER(ctypes.c_char_p)]
     lib.pwl_engine_cache_stats_json.restype = ctypes.c_int32
-    lib.pwl_engine_update_cache_options.argtypes = [
-        c_voidp, ctypes.c_int32, ctypes.c_double, ctypes.c_double,
-        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
-        ctypes.c_double, ctypes.c_double,
-    ]
-    lib.pwl_engine_update_cache_options.restype = ctypes.c_int32
+
     lib.pwl_engine_get_stats.argtypes = [c_voidp, c_i64p, c_dptr]
     lib.pwl_engine_get_stats.restype = ctypes.c_int32
     lib.pwl_engine_get_lcp_stats.argtypes = [c_voidp, c_i64p]
@@ -539,11 +538,7 @@ def _bind_signatures(lib) -> None:
         c_dptr, c_i32p, c_i32p, ctypes.c_int32,
     ]
     lib.pwl_engine_set_timing.restype = ctypes.c_int32
-    lib.pwl_engine_set_triggers.argtypes = [
-        c_voidp, ctypes.c_int32,
-        c_dptr, c_dptr, c_i32p, c_i32p, c_i32p, c_dptr, ctypes.c_char_p,
-    ]
-    lib.pwl_engine_set_triggers.restype = ctypes.c_int32
+
     lib.pwl_engine_set_run_options.argtypes = [c_voidp, ctypes.POINTER(PwlRunOptions)]
     lib.pwl_engine_set_run_options.restype = ctypes.c_int32
     c_voidpp = ctypes.POINTER(c_voidp)

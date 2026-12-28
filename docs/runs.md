@@ -123,7 +123,8 @@ to 35 states) and factorizations; count `sim.stats['n_alg']`); **events** (about
 **records** (`nsamp` costs time and memory; `record=False`; a `Result` keeps its circuit, pieces, samples and the
 `Simulator`: extract numbers, drop it); **cold starts** (a warm start usually needs one iteration). Reuse one `Simulator` per circuit
 structure and change values only: a changed `V` / `I` or controlled-source offset keeps every cache, any passive, switch or diode
-change rebuilds at the next call. Budgets `cache_mb` (384; the propagator cache is capped at `cpp_cache_mb` = 192) and `alg_mb` (256); a
+change, and one of a trigger, a budget or a setting the configurations depend on (`precision`, `reduce`, `h_base`, `n_osc`, `levels`,
+`chunk`), rebuilds at the next call. Budgets `cache_mb` (384; the propagator cache is capped at `cpp_cache_mb` = 192) and `alg_mb` (256); a
 cache smaller than one orbit's configurations thrashes; plan up to about 1 GB per process; `sim.clear_cache()` releases it. Benchmarks: `python -B -m tools.bench list | run | gate | pair` (`tools/bench.py`).
 
 ## Interface
@@ -177,7 +178,7 @@ Methods:
 | `steady_state` (signature: [start.md](start.md#core-calls)) | periodic steady state; `args` / `kw` are `x0, key0, tol=1e-9, max_iter=300, n_init=3, nsamp=1000, record=True, verbose=False, jacobian='exact', max_transient=3000, gv0=None, pending0=None, symmetry=False, origin='auto', suppress0=None, nper=1, orbit='stable', route=None` plus the wrapper arguments `start=None` (a `RunState` in place of `x0, key0, gv0, pending0, suppress0, origin`), `attractor=True`, `aperiodic='refuse'`, `snap=None` (meanings: [Driven orbits](#driven-orbits)). `Result`, or `(x0, key, info)` when `record=False`. Raises `ConvergenceError` (`UnstableOrbitError`, `StructureError`), `QuasiPeriodicError`, `SymmetryError`, `InputError`, `SingularConfigError`, `ChatteringError` |
 | `steady_state_autonomous(section, x0=None, gv0=None, t_max=None, tol=1e-09, max_iter=40, n_init=5, nsamp=1000, record=True, verbose=False, pending0=None, key0=None, suppress0=None, max_transient=3000, nper=1, start=None, **kw)` | free-running orbit on the section of the trigger `section`; `kw`: `aperiodic` (`'refuse'`, `'hold'`), `orbit`; other keywords raise `TypeError`; a circuit with clocks raises `InputError` |
 | `steady_state_continuation(param, target, **kw)` | `pwlsim.continuation(self, param, target, **kw)` |
-| `add_trigger(name, expr, gate, value, direction=1, delay=0.0, const=0.0)` | `direction` `+1`, `-1`, `0`; returns the trigger; clears caches; `InputError` for an unknown gate or one written by the discrete layer |
+| `add_trigger(name, expr, gate, value, direction=1, delay=0.0, const=0.0)` | `direction` `+1`, `-1`, `0`; returns the trigger; the configurations are built again; `InputError` for an unknown gate or one written by the discrete layer |
 | `set_timing(T, gates=None)` | another period and schedule, keeping configuration data |
 | `set_symmetry(pairs=(), nodes=(), negate=(), keep=(), check=True)`, `clear_symmetry()` | declare `x(T/2) = S x(0)`; returns the symmetry data dict; `PWLError` for an undetermined image |
 | `period_map(x0=None, key0=None, jac=True, start=None)` | `start=res.start_state` (or `key0=res.key_start`) for the map of an orbit (without either a fresh start); the period begins at the time of `start`. `(x(T), exact monodromy dx(T)/dx(0) (None with jac=False), raw run dict of replay())` |

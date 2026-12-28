@@ -348,7 +348,8 @@ class SweepPool(object):
     mode:
       'process' (default): independent worker processes (spawn).
       'thread' : threads that share one thread-safe configuration cache of the core (no spawn) while
-                 each keeps a Circuit and Simulator of its own.
+                 each keeps a Circuit and Simulator of its own; one that differs in its network,
+                 triggers or settings from the first has a cache of its own.
       'auto'   : 'thread' when workers > 1."""
 
     def __init__(self, build, workers=2, solve=None, measure=None, start_method='spawn', mode='process'):
@@ -387,7 +388,7 @@ class SweepPool(object):
                 _sweep_setup(wk, build, solve, measure)
                 simk = _sweep_sim(wk.get('ctx'))
                 if root is not None and simk is not None:
-                    simk._attach_shared(root)
+                    simk._synced_engine().share_cache(root)
                 q.put(wk)
             self._thread_queue = q
             self._ex = ThreadPoolExecutor(max_workers=self.workers)

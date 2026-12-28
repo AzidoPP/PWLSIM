@@ -18,12 +18,6 @@ namespace pwlsim {
 
 namespace {
 
-inline uint64_t double_bits(double v) noexcept {
-    uint64_t b = 0;
-    std::memcpy(&b, &v, sizeof(v));
-    return b;
-}
-
 void build_guard_rows(const CompiledNet& net, Alg& a, const std::vector<TriggerDef>& triggers) {
     const int32_t nsw = net.nsw;
     const int32_t nd = net.nd;
@@ -386,14 +380,20 @@ size_t Dyn::resident_bytes() const {
 // ============================================================================
 ConfigurationCache::ConfigurationCache(std::shared_ptr<const CompiledNet> net,
                                        std::vector<TriggerDef> triggers,
-                                       CacheOptions opts)
-    : net_(std::move(net)), triggers_(std::move(triggers)), opts_(opts) {}
+                                       const CacheOptions& opts)
+    : net_(std::move(net)), triggers_(std::move(triggers)), opts_(opts) {
+    if (opts.precision < PRECISION_REQUIRED || opts.precision > PRECISION_FULL)
+        throw PwlException(PWL_ERR_INPUT,
+                           "Simulator.precision is not stated: the arithmetic of the stiff configurations is "
+                           "'required', 'fast' or 'full'");
+}
 
 std::shared_ptr<ConfigurationCache> ConfigurationCache::new_generation(
     std::shared_ptr<const CompiledNet> new_net,
     std::vector<TriggerDef> triggers,
-    CacheOptions opts) const {
+    const CacheOptions& opts) const {
     auto next = std::make_shared<ConfigurationCache>(std::move(new_net), std::move(triggers), opts);
+    next->counters_.continue_from(counters_);
     if (net_ && next->net_ && net_->g_fingerprint == next->net_->g_fingerprint && net_->dim == next->net_->dim) {
         std::shared_lock<std::shared_mutex> lk(mtx_);
         next->factors_ = factors_;
@@ -403,38 +403,11 @@ std::shared_ptr<ConfigurationCache> ConfigurationCache::new_generation(
     return next;
 }
 
-void ConfigurationCache::update_triggers(std::vector<TriggerDef> triggers) {
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    triggers_ = std::move(triggers);
-    // the guard rows depend on the triggers, the factors do not
-    clear_configurations_locked();
-    counters_.trigger_clears.fetch_add(1, std::memory_order_relaxed);   // cache_stats()['trigger_clears']
-}
-
-void ConfigurationCache::update_options(const CacheOptions& opts) {
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    bool clear_dyn = (opts.h_base != opts_.h_base || opts.n_osc != opts_.n_osc ||
-                      opts.levels != opts_.levels);
-    const bool reduction = opts.reduce != opts_.reduce;
-    opts_ = opts;
-    if (reduction) {
-        clear_configurations_locked();
-    } else if (clear_dyn) {
-        detach_dyns_locked();
-        dyn_lru_.clear();
-        dyn_map_.clear();
-        active_bytes_ = 0;
-    }
-}
 
 void ConfigurationCache::clear_locked() {
     factors_.clear();
     lu_bytes_ = 0;
     structure_bytes_ = 0;
-    clear_configurations_locked();
-}
-
-void ConfigurationCache::clear_configurations_locked() {
     by_key_.clear();
     sing_lru_.clear();
     sing_map_.clear();
@@ -482,14 +455,6 @@ ConfigurationCache::StatsSnapshot ConfigurationCache::stats_snapshot() const {
     s.active_bytes = active_bytes_;
     s.lu_bytes = lu_bytes_;
     s.structure_bytes = structure_bytes_;
-    s.cache_mb = opts_.cache_mb;
-    s.alg_mb = opts_.alg_mb;
-    s.dyn_evicted = counters_.dyn_evicted.load(std::memory_order_relaxed);
-    s.dyn_rebuilt = counters_.dyn_rebuilt.load(std::memory_order_relaxed);
-    s.trims = counters_.trims.load(std::memory_order_relaxed);
-    s.clears = counters_.clears.load(std::memory_order_relaxed);
-    s.trigger_clears = counters_.trigger_clears.load(std::memory_order_relaxed);
-    s.configs_built = counters_.configs_built.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -556,7 +521,7 @@ void ConfigurationCache::limit_algebraic_locked(size_t budget) {
     }
 }
 
-void ConfigurationCache::evict_dyn_locked(const DynKey* keep_key) {
+void ConfigurationCache::evict_dyn_locked(int32_t keep) {
     size_t budget = static_cast<size_t>(std::max(0.0, opts_.cache_mb * 1048576.0));
     // resident accounting: bytes charged at insertion plus the tables the cached Dyns built since
     auto collect = [&]() {
@@ -567,7 +532,7 @@ void ConfigurationCache::evict_dyn_locked(const DynKey* keep_key) {
     collect();
     while (active_bytes_ > budget && dyn_lru_.size() > 1) {
         auto it = dyn_lru_.begin();
-        if (keep_key && it->first == *keep_key) {
+        if (it->first == keep) {
             dyn_lru_.splice(dyn_lru_.end(), dyn_lru_, it);
             continue;
         }
@@ -781,8 +746,7 @@ std::shared_ptr<const Alg> ConfigurationCache::lookup_impl(const ConfigKey& key,
     if (it != by_key_.end()) return it->second;
 
     size_t budget = static_cast<size_t>(std::max(0.0, opts_.alg_mb * 1048576.0));
-    SingKey sk{key, opts_.reduce};
-    auto sit = sing_map_.find(sk);
+    auto sit = sing_map_.find(key);
     if (sit != sing_map_.end()) {
         sing_lru_.splice(sing_lru_.end(), sing_lru_, sit->second);
         if (policy == SingularPolicy::ReturnNull) return nullptr;
@@ -799,7 +763,7 @@ std::shared_ptr<const Alg> ConfigurationCache::lookup_impl(const ConfigKey& key,
     } catch (const PwlException& e) {
         if (e.info.status == PWL_ERR_SINGULAR) {
             size_t sz = 256 + 8 * key.size() + e.info.message.size();
-            sing_lru_.push_back({sk, {e.info.message, sz}});
+            sing_lru_.push_back({key, {e.info.message, sz}});
             auto lrit = std::prev(sing_lru_.end());
             sing_map_[lrit->first] = lrit;
             singular_bytes_ += sz;
@@ -819,7 +783,6 @@ std::shared_ptr<const Alg> ConfigurationCache::lookup_impl(const ConfigKey& key,
     configurations_.push_back(alg);
     alg_bytes_ += alg->nbytes;
     limit_algebraic_locked(budget);
-    counters_.configs_built.fetch_add(1, std::memory_order_relaxed);
     counters_.n_alg.fetch_add(1, std::memory_order_relaxed);
     counters_.t_alg_ns.fetch_add(
         static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
@@ -1041,12 +1004,9 @@ void subspace_residuals(const Matrix& Ab, const std::vector<cd>& Wb, const std::
 
 const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) const {
     std::lock_guard<std::mutex> lk(alg.tier_mtx);
-    const DynKey built_for = propagator_key(alg);
-    if (alg.has_tiers && alg.tiers.h0 == d0.h && alg.tiers.built_for == built_for) return alg.tiers;
+    if (alg.has_tiers) return alg.tiers;
     timers::Scoped tm_t(timers::DYN_TIERS);
     StepTiers t;
-    t.h0 = d0.h;
-    t.built_for = built_for;
     const int32_t n = net_->n;
     const int32_t N = net_->N;
     const int32_t nev = alg.Cev.rows;
@@ -1340,34 +1300,29 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
 }
 
 std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Alg& alg) {
-    // the decision is kept with what it depends on (the precision setting and the base step) and taken again when
-    // they change
-    const int32_t precision = stated_precision();
-    const double h = base_step(alg);
     {
         std::shared_lock<std::shared_mutex> lk(mtx_);
         const auto it = fields_.find(alg.id);
-        if (it != fields_.end() && it->second.precision == precision && it->second.h == h) return it->second.generator;
+        if (it != fields_.end()) return it->second;
     }
     std::shared_ptr<const PairOperator> generator;
-    if (precision != PRECISION_FAST && MACHINE_EPSILON * alg.M_top.norm1() * h > EVENT_RELATIVE_TOLERANCE)
+    if (opts_.precision != PRECISION_FAST &&
+        MACHINE_EPSILON * alg.M_top.norm1() * base_step(alg) > EVENT_RELATIVE_TOLERANCE)
         generator = precise_rows(alg).first;
     std::unique_lock<std::shared_mutex> lk(mtx_);
-    fields_[alg.id] = FieldDecision{precision, h, generator};
+    fields_[alg.id] = generator;
     return generator;
 }
 
 std::shared_ptr<const Passage> ConfigurationCache::passage(const Alg& alg, double tolerance) {
-    const int32_t precision = stated_precision();
     {
         std::shared_lock<std::shared_mutex> lk(mtx_);
         const auto it = passages_.find(alg.id);
-        if (it != passages_.end() && it->second.precision == precision && it->second.tolerance == tolerance)
-            return it->second.passage;
+        if (it != passages_.end() && it->second.tolerance == tolerance) return it->second.passage;
     }
     std::shared_ptr<const Passage> passage;
     // the norm bounds the rates; their computation is left to the configurations it does not decide
-    if (precision != PRECISION_FAST && alg.M_top.norm1() * tolerance > 1.0) {
+    if (opts_.precision != PRECISION_FAST && alg.M_top.norm1() * tolerance > 1.0) {
         alg.ensure_eigvals();
         if (alg.eig_rho * tolerance > 1.0) {
             const PreciseRows rows = precise_rows(alg);
@@ -1376,7 +1331,7 @@ std::shared_ptr<const Passage> ConfigurationCache::passage(const Alg& alg, doubl
     }
     std::unique_lock<std::shared_mutex> lk(mtx_);
     if (passage) alg_bytes_ += passage->nbytes();
-    passages_[alg.id] = PassageDecision{precision, tolerance, passage};
+    passages_[alg.id] = PassageDecision{tolerance, passage};
     return passage;
 }
 
@@ -1426,28 +1381,14 @@ std::shared_ptr<const PairOperator> Dyn::pair_power(int32_t b) const {
     return pair_powers[static_cast<size_t>(b)];
 }
 
-int32_t ConfigurationCache::stated_precision() const {
-    const int32_t precision = opts_.precision;
-    if (precision < PRECISION_REQUIRED || precision > PRECISION_FULL)
-        throw PwlException(PWL_ERR_INPUT,
-                           "Simulator.precision is not stated: the arithmetic of the stiff configurations is "
-                           "'required', 'fast' or 'full'");
-    return precision;
-}
-
-DynKey ConfigurationCache::propagator_key(const Alg& alg) const {
-    return DynKey{alg.id, double_bits(opts_.h_base), double_bits(opts_.n_osc), opts_.levels, opts_.chunk,
-                  stated_precision()};
-}
 
 std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
     if (alg->solved) return dynamics(alg->solved);
     timers::Scoped tm_(timers::DYN_LOOKUP);
-    const DynKey dk = propagator_key(*alg);
 
     {
         std::shared_lock<std::shared_mutex> lk(mtx_);
-        auto it = dyn_map_.find(dk);
+        auto it = dyn_map_.find(alg->id);
         if (it != dyn_map_.end()) {
             // Note: we avoid mutating list under shared_lock; fast read path without contention
             return it->second->second.first;
@@ -1455,7 +1396,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     }
 
     std::unique_lock<std::shared_mutex> lk(mtx_);
-    auto it = dyn_map_.find(dk);
+    auto it = dyn_map_.find(alg->id);
     if (it != dyn_map_.end()) {
         dyn_lru_.splice(dyn_lru_.end(), dyn_lru_, it->second);
         return it->second->second.first;
@@ -1611,11 +1552,11 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
 
     d->sink = dyn_grown_;
     size_t res_nb = d->resident_bytes();
-    dyn_lru_.push_back({dk, {d, res_nb}});
+    dyn_lru_.push_back({alg->id, {d, res_nb}});
     auto dit = std::prev(dyn_lru_.end());
     dyn_map_[dit->first] = dit;
     active_bytes_ += res_nb;
-    evict_dyn_locked(&dk);
+    evict_dyn_locked(alg->id);
 
     auto t1 = std::chrono::steady_clock::now();
     counters_.n_dyn.fetch_add(1, std::memory_order_relaxed);

@@ -6,17 +6,18 @@ import ctypes
 import json
 import time
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 
 from . import constants
-from ._core import (PwlNetDesc, PwlPeriodicOptions, PwlRunOptions, PwlRunOutput, PwlRunStart, Status, c_dptr, c_i32p,
-                    c_u8p, c_voidp, get_lib, number, pointer, raise_status)
+from ._core import (PwlCacheSettings, PwlNetDesc, PwlPeriodicOptions, PwlRunOptions, PwlRunOutput, PwlRunStart, Status,
+                    c_dptr, c_i32p, c_u8p, c_voidp, get_lib, number, pointer, raise_status)
 from .configuration import ConfigurationView
 from .conserved import conservation_graph
 from .constants import INF
 from .errors import InputError
-from .options import in_force
+from .options import OPTIONS, in_force
 from .result import Result
 from .run_state import RunState
 
@@ -131,10 +132,8 @@ def _set_mode_blocks(lib, handle, net):
                                                       ctypes.c_char_p(names)))
 
 
-def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
-                  levels=4, chunk=64, chunk_max=512, cache_mb=256.0,
-                  alg_mb=128.0):
-    """Serialize a post-hook CompiledNetwork + triggers + cache options into PwlNetDesc."""
+def pack_net_desc(net):
+    """(PwlNetDesc, the arrays it points to) of a compiled network after its stamp hook"""
     keep = []
 
     def arr_f64(x):
@@ -173,8 +172,6 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
     desc.num_kgroups = len(net.kgroups)
     els = list(net.ckt.elements)
     desc.num_diag_elements = len(els)
-    trgs = list(triggers)
-    desc.num_triggers = len(trgs)
 
     desc.G0 = arr_f64(net.G0)
     if net.G0_tail is not None:
@@ -282,26 +279,6 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
     desc.k_lm_offsets = arr_i32(k_lm_offs)
     desc.k_lm_flat = arr_f64(np.concatenate(k_lm_parts) if k_lm_parts else np.zeros(0))
 
-    # Triggers
-    if trgs:
-        t_coefs = np.vstack([np.asarray(t.coef, dtype=np.float64) for t in trgs])
-        t_consts = [float(t.const) for t in trgs]
-        t_dirs = [int(t.direction) for t in trgs]
-        t_gates = [int(t.gate) for t in trgs]
-        t_vals = [int(t.value) for t in trgs]
-        t_delays = [float(t.delay) for t in trgs]
-        t_names = [t.name for t in trgs]
-    else:
-        t_coefs = np.zeros(0)
-        t_consts, t_dirs, t_gates, t_vals, t_delays, t_names = [], [], [], [], [], []
-    desc.trig_coefs = arr_f64(t_coefs)
-    desc.trig_consts = arr_f64(t_consts)
-    desc.trig_dirs = arr_i32(t_dirs)
-    desc.trig_gates = arr_i32(t_gates)
-    desc.trig_values = arr_i32(t_vals)
-    desc.trig_delays = arr_f64(t_delays)
-    desc.trig_names_z = zbuf(t_names)
-
     # Diagnostics
     swl_map = {id(e): i for i, e in enumerate(net.swl)}
     dk, dswl, dbr = [], [], []
@@ -357,17 +334,22 @@ def pack_net_desc(net, triggers=(), *, reduce=True, h_base=1e-6, n_osc=16.0,
     desc.diag_n1_z = zbuf(d_n1)
     desc.diag_n2_z = zbuf(d_n2)
 
-    # Options
-    desc.reduce = 1 if reduce else 0
-    desc.h_base = float(h_base)
-    desc.n_osc = float(n_osc)
-    desc.levels = int(levels)
-    desc.chunk = int(chunk)
-    desc.chunk_max = int(chunk_max)
-    desc.cache_mb = float(cache_mb)
-    desc.alg_mb = float(alg_mb)
-
     return desc, keep
+
+
+def cache_settings(source, triggers=()):
+    """the PwlCacheSettings of a simulator; it holds the arrays it points to"""
+    numbers = in_force(source, 'cache')
+    numbers['cache_mb'] = min(numbers['cache_mb'], source.cpp_cache_mb)
+
+    def column(name, dtype):
+        return np.array([getattr(t, name) for t in triggers], dtype=dtype)
+    arrays = dict(coefs=column('coef', np.float64), consts=column('const', np.float64), dirs=column('direction', np.int32),
+                  gates=column('gate', np.int32), values=column('value', np.int32), delays=column('delay', np.float64))
+    settings = PwlCacheSettings(num_triggers=len(triggers), trig_names_z=_pack_zstrings([t.name for t in triggers]),
+                                **{'trig_' + name: pointer(a) for name, a in arrays.items()}, **numbers)
+    settings.arrays = arrays
+    return settings
 
 
 def check(lib, handle, status):
@@ -380,13 +362,13 @@ def check(lib, handle, status):
     raise_status(int(data.get('status', status)), message, data)
 
 
-def create_engine(net, triggers=(), donor=None, active=False, **options):
-    """a new engine handle of a compiled network with its mode blocks, conservation graph and discrete layer; donor: an engine
-    whose factorizations it takes where the matrices are the same; active: Simulator._network_active; options: those of
-    pack_net_desc"""
+def create_engine(net, settings, donor=None, active=False):
+    """a new engine handle of a compiled network with its mode blocks, conservation graph and discrete layer; settings:
+    PwlCacheSettings; donor: an engine whose factorizations it takes where the matrices are the same and whose counters it goes
+    on with; active: Simulator._network_active"""
     lib = get_lib()
-    description, _keep = pack_net_desc(net, triggers, **options)
-    handle = lib.pwl_engine_create(ctypes.byref(description), donor)
+    description, _keep = pack_net_desc(net)
+    handle = lib.pwl_engine_create(ctypes.byref(description), ctypes.byref(settings), donor)
     if not handle:
         raise RuntimeError('pwl_engine_create failed: %s' % lib.pwl_last_error_message().decode('utf-8', errors='replace'))
     try:
@@ -404,7 +386,8 @@ def create_engine(net, triggers=(), donor=None, active=False, **options):
 
 def check_configuration(net, key):
     """refuse a configuration of a network that has no unique solution (SingularConfigError with its reason)"""
-    lib, handle = get_lib(), create_engine(net)
+    source = SimpleNamespace(**dict({option.name: option.default for option in OPTIONS}, precision='required', h_base=1.0))
+    lib, handle = get_lib(), create_engine(net, cache_settings(source))
     try:
         ConfigurationView(net, key, _configuration_reader(lib, handle, key))
     finally:
@@ -463,14 +446,13 @@ class Engine:
         self._net_version = -1
         self._u_bytes = None
         self._timing_sig = None
-        self._trig_sig = None
         self._run_opts_sig = None
-        self._cache_opts_sig = None
+        self._cache_sig = None      # settings and triggers of the cache
         self._sym_sig = None
         self._extras_sig = None
         self._gen_sig = None        # (network version, id of the group), the group itself kept in _gen_keep
         self._gen_keep = None
-        self._stats_last = None     # the counters already added to sim.stats
+        self._stats_last = [0] * 9, [0.0] * 4, [0] * 9      # the counters already added to sim.stats
         self.sync(sim)
 
     def __del__(self):
@@ -484,44 +466,25 @@ class Engine:
     def _check(self, status):
         check(self.lib, self.handle, status)
 
-    def attach_shared(self, root, sim):
-        """share the thread-safe configuration cache of another simulator's engine of the same network version"""
-        if sim.net.version == root._net_version:
-            handle = self.lib.pwl_engine_clone_shared(root.handle)
-            self.lib.pwl_engine_destroy(self.handle)
-            self.handle = handle
-            self._stats_baseline()
-            for name in ('_net_version', '_u_bytes', '_timing_sig', '_trig_sig', '_run_opts_sig', '_cache_opts_sig',
-                         '_sym_sig', '_extras_sig', '_gen_sig', '_gen_keep'):
-                setattr(self, name, getattr(root, name))
-        self.sync(sim)
-
-    @staticmethod
-    def _cache_options(sim):
-        numbers = in_force(sim, 'cache')
-        numbers['cache_mb'] = min(numbers['cache_mb'], sim.cpp_cache_mb)
-        return {name: numbers[name] for name in ('reduce', 'h_base', 'n_osc', 'levels', 'chunk', 'cache_mb', 'alg_mb')}
-
-    @staticmethod
-    def run_options(sim):
-        """the fields of PwlRunOptions from a simulator"""
-        cache = in_force(sim, 'cache')
-        return dict(in_force(sim, 'run'), reduce=cache['reduce'], precision=cache['precision'])
+    def share_cache(self, other):
+        """take the configuration cache of another engine, which threads may use at once, where its network, triggers and
+        settings are those of this one"""
+        self._check(self.lib.pwl_engine_share_cache(self.handle, other.handle))
+        self._stats_last = self._read_stats()       # those of the cache count for all its engines
 
     def sync(self, sim, symmetry=None):
         """hand over what changed since the last call: network, sources, triggers, options, schedule, symmetry"""
         net, lib = sim.net, self.lib
-        options = self._cache_options(sim)
         triggers = sim.triggers
-        trigger_sig = tuple((t.name, float(t.const), int(t.direction), int(t.gate), int(t.value), float(t.delay),
-                             np.asarray(t.coef, dtype=np.float64).tobytes()) for t in triggers)
+        cache_sig = (in_force(sim, 'cache'), sim.cpp_cache_mb, *(
+            (t.name, float(t.const), int(t.direction), int(t.gate), int(t.value), float(t.delay),
+             np.asarray(t.coef, dtype=np.float64).tobytes()) for t in triggers))
         if self.handle is None or net.version != self._net_version:
-            handle = create_engine(net, triggers, self.handle, sim._network_active(), **options)
+            handle = create_engine(net, cache_settings(sim, triggers), self.handle, sim._network_active())
             if self.handle:
                 lib.pwl_engine_destroy(self.handle)
             self.handle = handle
-            self._stats_baseline()
-            self._net_version, self._cache_opts_sig, self._trig_sig = net.version, options, trigger_sig
+            self._net_version, self._cache_sig = net.version, cache_sig
             self._u_bytes = net.source_vector(sim.ckt).tobytes()
             self._timing_sig = self._run_opts_sig = self._sym_sig = self._extras_sig = None
 
@@ -537,21 +500,11 @@ class Engine:
             self._gen_sig, self._gen_keep = (self._net_version, id(group)), group
 
         # add_trigger appends to the list in place
-        if trigger_sig != self._trig_sig:
-            arrays = [np.array([t.coef for t in triggers], dtype=np.float64), np.array([t.const for t in triggers], dtype=np.float64),
-                      *(np.array([getattr(t, name) for t in triggers], dtype=np.int32) for name in ('direction', 'gate', 'value')),
-                      np.array([t.delay for t in triggers], dtype=np.float64)]
-            self._check(lib.pwl_engine_set_triggers(self.handle, len(triggers), *map(pointer, arrays),
-                                                    _pack_zstrings([t.name for t in triggers])))
-            self._trig_sig = trigger_sig
+        if cache_sig != self._cache_sig:
+            self._check(lib.pwl_engine_set_cache(self.handle, ctypes.byref(cache_settings(sim, triggers))))
+            self._cache_sig = cache_sig
 
-        if options != self._cache_opts_sig:
-            self._check(lib.pwl_engine_update_cache_options(
-                self.handle, *(options[name] for name in ('reduce', 'h_base', 'n_osc', 'levels', 'chunk')), 512, options['cache_mb'],
-                options['alg_mb']))
-            self._cache_opts_sig = options
-
-        run_options = self.run_options(sim)
+        run_options = in_force(sim, 'run')
         if run_options != self._run_opts_sig:
             self._check(lib.pwl_engine_set_run_options(self.handle, ctypes.byref(PwlRunOptions(**run_options))))
             self._run_opts_sig = run_options
@@ -596,18 +549,13 @@ class Engine:
     _STAT_SUMS = ('t_alg', 't_dyn', 't_simulated')
 
     def _read_stats(self):
-        counts, sums, instant = (ctypes.c_int64 * 9)(), (ctypes.c_double * 5)(), (ctypes.c_int64 * 9)()
+        counts, sums, instant = (ctypes.c_int64 * 9)(), (ctypes.c_double * 4)(), (ctypes.c_int64 * 9)()
         self._check(self.lib.pwl_engine_get_stats(self.handle, counts, sums))
         self._check(self.lib.pwl_engine_get_lcp_stats(self.handle, instant))
         return list(counts), list(sums), list(instant)
 
-    def _stats_baseline(self):
-        """Counters of a freshly created / attached handle: later calls add only what this handle did."""
-        self._stats_last = self._read_stats()
-
     def sync_stats(self, sim):
-        """Add the counters accumulated since the last call to sim.stats, which are cumulative over the simulator's life: a
-        network change replaces the handle and restarts its counters."""
+        """Add the counters accumulated since the last call to sim.stats."""
         current, last = self._read_stats(), self._stats_last
         stats = sim.stats
         for name, now, before in zip(self._STAT_COUNTS, current[0], last[0]):

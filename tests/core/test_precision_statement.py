@@ -24,7 +24,8 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 import pwlx.analysis as A  # noqa: E402
 import pwlx.netlist as N  # noqa: E402
-from pwlsim._core import PwlRunOptions  # noqa: E402
+from pwlsim._core import PwlCacheSettings  # noqa: E402
+from pwlsim.engine import cache_settings  # noqa: E402
 from pwlsim.errors import InputError  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
 from tests.support import core_kernels  # noqa: E402
@@ -211,22 +212,18 @@ def test_core_refuses_unstated():
     with environment('fast'):
         sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)
     key = tuple(0 for _ in range(sim.net.nsw + sim.net.nd))
-    with core_kernels.bare_engine(sim) as engine:
-        rc, message, _ = core_kernels.lookup_configuration(engine, key, sim.net)
-        assert rc != 0 and 'precision is not stated' in message, (rc, message)
-        options = core_kernels.run_options(sim)
-        for bad in (0, 4, -1):
-            options.precision = bad
-            assert lib.pwl_engine_set_run_options(engine, ctypes.byref(options)) != 0, bad
-        assert 'precision' in lib.pwl_engine_last_error(engine).decode()
-        zeroed = PwlRunOptions()
-        assert lib.pwl_engine_set_run_options(engine, ctypes.byref(zeroed)) != 0
-        stated = core_kernels.run_options(sim)
-        assert lib.pwl_engine_set_run_options(engine, ctypes.byref(stated)) == 0
+    settings = cache_settings(sim)
+    for bad in (0, 4, -1):
+        settings.precision = bad
+        with core_kernels.bare_engine(sim, settings) as engine:
+            assert not engine and 'precision is not stated' in lib.pwl_last_error_message().decode(), bad
+    with core_kernels.bare_engine(sim, cache_settings(sim)) as engine:
+        for refused_settings in (settings, PwlCacheSettings()):
+            assert lib.pwl_engine_set_cache(engine, ctypes.byref(refused_settings)) != 0
+            assert 'precision is not stated' in lib.pwl_engine_last_error(engine).decode()
         rc, message, _ = core_kernels.lookup_configuration(engine, key, sim.net)
         assert rc == 0, message
-    print('[PASS] core: no propagator and no zeroed run options before a precision is stated')
-
+    print('[PASS] core: no engine and no change of its settings without a stated precision')
 
 def test_core_keeps_the_stated_setting():
     """a change of the cache options of a running engine (base step, n_osc, ...) does not drop the stated precision"""

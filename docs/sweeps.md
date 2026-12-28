@@ -25,7 +25,7 @@ budget = propagate(s.point, s.value, s.dvalue, Tolerances([Uniform(2.97, 3.03), 
 ### pwlsim.sweep and SweepPool
 
 `SweepPool(build, workers=2, solve=None, measure=None, start_method='spawn', mode='process')` keeps one `Simulator` per
-worker; `mode` `'process'`, `'thread'` (shared cache of the core), `'auto'`; `workers == 1` runs in the calling process; context
+worker; `mode` `'process'`, `'thread'` (shared cache of the core; a worker whose circuit, triggers or settings differ has its own), `'auto'`; `workers == 1` runs in the calling process; context
 manager. `map(points, groups=None, warm=True, chunk=None, info=False)` returns results in point order (`info=True`: also
 per-point dicts `pid`, `cpu_s`, `configs_built`, `cache`, `t_build`, `worker_points`); `warm` `True`, `'carry'` or `False`;
 `close(cancel=False)`. `build`, `solve`, `measure` are callables, `(path, name)` or `'path.py:name'`.

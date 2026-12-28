@@ -9,10 +9,8 @@ engine, never reused, so a propagator key names exactly one configuration:
       run's end state unchanged).
 A shared number would show as (a) changed exact peaks of record A and (b) a changed end state of run B.
 
-test_identity_across_trigger_change: the third path that empties the configuration list,
-ConfigurationCache::update_triggers() (run by Engine.sync when the trigger signature changed, e.g. a trigger edited
-in place -- no clear_cache, no trim), is covered by the same running number; the cache_stats() counters 'clears' and
-'trigger_clears' next to 'trims' show that exactly this path emptied the cache.
+test_identity_across_trigger_change: the triggers and settings of a cache never change; the simulator takes a new cache
+when a trigger is edited in place, and the records keep the one they were computed with.
 
 usage: python -B -m tests.core.test_config_identity"""
 from __future__ import annotations
@@ -88,11 +86,6 @@ def test_identity_across_clear():
           'equal to a fresh run (%.1e)' % (da, db))
 
 
-# ---- the third path that empties the configuration list: ConfigurationCache::update_triggers(), run by
-# Engine.sync when the trigger signature changed (a trigger object edited in place: no clear_cache, no trim).  The
-# running configuration number covers it; checked here with the trims / clears / trigger_clears counters of cache_stats()
-# showing that this path, and only this one, emptied the cache.
-
 def _trigger_sim():
     c = _circuit()
     c.SW('S2', 'o', '0', 1e6, 1e9, gate='g2')         # driven by the trigger only (never fires: v(o) < 100 V)
@@ -102,40 +95,26 @@ def _trigger_sim():
     return sim, tr
 
 
-def _counts(sim):
-    s = sim.cache_stats()
-    return s.get('trims'), s.get('clears'), s.get('trigger_clears')     # None on a core without these counters
-
-
 def _check_trigger_path():
-    xB0 = None
-    # (a) record A evaluated after the trigger signature changed and another run
+    # (a) record A evaluated after a change of the trigger and another run
     sim, tr = _trigger_sim()
     rA = sim.transient(3 * T, nsamp=20)
     pA0 = _peaks(rA)
     xB0 = 0.3 * np.asarray(rA.x1, float)
-    c0 = _counts(sim)
-    tr.const = -2e4                                   # trigger signature changes (in place: no clear_cache)
+    tr.const = -2e4                                   # in place: no add_trigger, no clear_cache
     sim.set_timing(T, GATES_B)
     sim.transient(3 * T, x0=xB0, nsamp=20)
-    c1 = _counts(sim)
-    if c0[2] is not None:
-        assert c1[0] == c0[0] and c1[1] == c0[1] and c1[2] == c0[2] + 1, \
-            'expected exactly one trigger clear, counts (trims, clears, trigger_clears) %r -> %r' % (c0, c1)
     pA1 = _peaks(rA)
     da = float(np.max(np.abs(pA1 - pA0) / np.maximum(np.abs(pA0), 1e-30)))
     assert da <= 1e-12, '(a): record A changed by %.3e after a trigger change and run B' % da
-    # (b) record A evaluated after the trigger change, then a run in the same generation
+    # (b) record A evaluated after the trigger change, then a run
     sim, tr = _trigger_sim()
     rA = sim.transient(3 * T, nsamp=20)
     tr.const = -2e4
     sim.set_timing(T, GATES_B)
-    c0 = _counts(sim)
-    sim.transient(1e-9, x0=xB0, nsamp=2)             # a public call: the sync empties the cache (update_triggers)
-    c1 = _counts(sim)
-    if c0[2] is not None:
-        assert c1 == (c0[0], c0[1], c0[2] + 1), '(b): counts %r -> %r' % (c0, c1)
-    _peaks(rA)                                       # A's propagators enter the cache of the new generation
+    sim.transient(1e-9, x0=xB0, nsamp=2)
+    assert sim.configuration_count() == 1, sim.configuration_count()       # a new cache
+    _peaks(rA)
     xB = np.asarray(sim.transient(3 * T, x0=xB0, nsamp=20).x1, float)
     ref, rtr = _trigger_sim()
     rtr.const = -2e4
@@ -143,15 +122,12 @@ def _check_trigger_path():
     xBr = np.asarray(ref.transient(3 * T, x0=xB0, nsamp=20).x1, float)
     db = float(np.max(np.abs(xB - xBr) / np.maximum(np.abs(xBr), 1e-9)))
     assert db <= 1e-12, '(b): run B after the evaluation of record A differs from a fresh run by %.3e' % db
-    return da, db, c1
+    return da, db
 
 
 def test_identity_across_trigger_change():
-    da, db, c = _check_trigger_path()
-    print('[PASS] after a trigger-signature change (counts trims / clears / trigger_clears %r): record peaks '
-          'unchanged (%.1e), run after an old record evaluation equal to a fresh run (%.1e)'
-          % (c, da, db))
-
+    print('[PASS] after a change of a trigger: record peaks unchanged (%.1e), run after an old record evaluation equal to a '
+          'fresh run (%.1e)' % _check_trigger_path())
 
 def main():
     failed = 0

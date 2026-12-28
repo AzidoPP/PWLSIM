@@ -63,18 +63,13 @@ def engine_handle(sim):
     return sim._synced_engine().handle
 
 
-def run_options(sim):
-    """the run options the simulator states on its engine"""
-    return _core.PwlRunOptions(**engine.Engine.run_options(sim))
-
-
 @contextlib.contextmanager
-def bare_engine(sim):
-    """the handle of an engine that holds the network of `sim` and nothing else: no run options, no precision"""
+def bare_engine(sim, settings):
+    """the handle of an engine that holds the network of `sim` and a cache with these PwlCacheSettings, or None where the
+    core refuses them"""
     lib = library()
     description, keep = engine.pack_net_desc(sim.net)
-    handle = lib.pwl_engine_create(ctypes.byref(description), None)
-    assert handle, lib.pwl_last_error_message()
+    handle = lib.pwl_engine_create(ctypes.byref(description), ctypes.byref(settings), None)
     try:
         yield handle
     finally:

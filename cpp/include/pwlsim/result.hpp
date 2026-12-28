@@ -112,8 +112,7 @@ public:
 
     std::shared_ptr<const CompiledNet> net;
     std::shared_ptr<ConfigurationCache> cache;
-    std::vector<TriggerDef> triggers;       // and the options of the cache, as they were at the recording
-    CacheOptions options;
+
     std::vector<std::shared_ptr<RecordedPiece>> pieces;
     std::vector<SampleBlock> samples;
     std::vector<RecordedEvent> events;

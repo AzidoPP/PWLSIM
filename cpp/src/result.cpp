@@ -79,8 +79,6 @@ void PeakSearch::state(const OrdinaryPiece& piece, double offset, std::vector<do
 SimResult::SimResult(Recorder&& rec, double period)
     : net(std::move(rec.net)),
       cache(std::move(rec.cache)),
-      triggers(std::move(rec.triggers)),
-      options(cache->options()),
       pieces(std::move(rec.pieces)),
       samples(std::move(rec.samples)),
       events(std::move(rec.events)),
@@ -306,7 +304,7 @@ std::shared_ptr<const PeakSearch::Grid> SimResult::mesh_grid(const OrdinaryPiece
         std::memcpy(g->states.data() + i * N, zc.data(), static_cast<size_t>(N) * sizeof(double));
     }
     const size_t bytes = (g->states.size() + nm) * sizeof(double);
-    const double budget = cache ? cache->options().cache_mb * 1048576.0 : 0.0;
+    const double budget = cache->options().cache_mb * 1048576.0;
     std::lock_guard<std::mutex> lk(grid_mtx_);
     if (static_cast<double>(grid_bytes_ + bytes) <= budget && grid_cache_.emplace(&piece, g).second) grid_bytes_ += bytes;
     return g;

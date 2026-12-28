@@ -21,6 +21,8 @@ struct TriggerDef {
     int32_t gate = 0;
     int32_t value = 0;
     double delay = 0.0;
+
+    bool operator==(const TriggerDef&) const = default;
 };
 
 struct KGroup {
@@ -199,9 +201,13 @@ struct CompiledNet {
     void finalize_derived();
     std::vector<uint8_t> row_types(const ConfigKey& key) const;
     std::string describe_key(const ConfigKey& key) const;
+
     void metric(const ConfigKey& key, Matrix& Wi, Matrix& Wih, Matrix& Wh) const;
     void compute_g_fingerprint();
 };
+
+// whether the configurations of the one are those of the other: the same elements and stamps (result_io.cpp)
+bool same_network(const CompiledNet& one, const CompiledNet& other);
 
 struct ReduceBlock {
     int32_t kind = 0; // 0=loop, 1=cut, 2=mixed

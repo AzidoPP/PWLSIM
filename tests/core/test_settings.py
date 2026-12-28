@@ -131,12 +131,12 @@ def test_documents():
 
 def test_fields_of_the_core():
     """every setting of a scope that the core has a struct for is a field of it"""
-    structs = dict(run=_core.PwlRunOptions, periodic=_core.PwlPeriodicOptions)
+    structs = dict(cache=_core.PwlCacheSettings, run=_core.PwlRunOptions, periodic=_core.PwlPeriodicOptions)
     for scope, struct in structs.items():
         fields = {name for name, *_ in struct._fields_}
         names = {option.name for option in OPTIONS if option.scope == scope}
         assert names <= fields, (scope, names - fields)
-    print('[PASS] the settings of a run and of a periodic solve are fields of the structs of the core')
+    print('[PASS] the settings of the cache, a run and a periodic solve are fields of the structs of the core')
 
 
 def test_stamp():

@@ -8,7 +8,7 @@
 
 namespace pwlsim {
 
-static constexpr int32_t RECORD_FORMAT = 1;         // raised with every change of the fields below
+static constexpr int32_t RECORD_FORMAT = 2;         // raised with every change of the fields below
 
 template <class A>
 void fields(A& a, TriggerDef& t) {
@@ -48,9 +48,22 @@ void fields(A& a, CompiledNet& net) {
     io(a, net.row_owner_kind, net.row_owner_name, net.col_owner_kind, net.col_owner_name, net.diag_elements);
 }
 
+bool same_network(const CompiledNet& one, const CompiledNet& other) {
+    auto bytes = [](const CompiledNet& net) {
+        auto& read = const_cast<CompiledNet&>(net);   // a Writer only reads what it is given
+        Writer count(nullptr);
+        fields(count, read);
+        std::string out(count.size, '\0');
+        Writer writer(out.data());
+        fields(writer, read);
+        return out;
+    };
+    return bytes(one) == bytes(other);
+}
+
 template <class A>
 void fields(A& a, CacheOptions& o) {
-    io(a, o.reduce, o.h_base, o.n_osc, o.levels, o.chunk, o.chunk_max, o.cache_mb, o.alg_mb, o.precision);
+    io(a, o.precision, o.reduce, o.h_base, o.n_osc, o.levels, o.chunk, o.cache_mb, o.alg_mb);
 }
 
 template <class A>
@@ -160,7 +173,9 @@ size_t SimResult::save(char* out) const {
     Writer a(out);
     int32_t format = RECORD_FORMAT;
     auto& self = const_cast<SimResult&>(*this);       // a Writer only reads what it is given
-    io(a, format, const_cast<CompiledNet&>(*net), self.triggers, self.options, self.T, self.extras);
+    auto triggers = cache->triggers();
+    auto options = cache->options();
+    io(a, format, const_cast<CompiledNet&>(*net), triggers, options, self.T, self.extras);
     record_fields(a, self);
     int64_t count = static_cast<int64_t>(pieces.size());
     field(a, count);
@@ -184,8 +199,8 @@ std::shared_ptr<SimResult> SimResult::load(const char* from, size_t size) {
     int32_t extras = EXTRAS_FULL;
     io(a, *net, triggers, options, period, extras);
     net->finalize_derived();
-    auto cache = std::make_shared<ConfigurationCache>(net, triggers, options);
-    Recorder record(net, cache, std::move(triggers), {});
+    auto cache = std::make_shared<ConfigurationCache>(net, std::move(triggers), options);
+    Recorder record(cache, {});
     record_fields(a, record);
     int64_t count = 0;
     field(a, count);

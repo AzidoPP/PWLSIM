@@ -1741,14 +1741,8 @@ void SlidingPiece::transform(const Expression& output, double at, FourierIntegra
 // ============================================================================
 // Recorder
 // ============================================================================
-Recorder::Recorder(std::shared_ptr<const CompiledNet> net_,
-                   std::shared_ptr<ConfigurationCache> cache_,
-                   std::vector<TriggerDef> triggers_,
-                   std::vector<double> sample_times)
-    : net(std::move(net_)),
-      cache(std::move(cache_)),
-      triggers(std::move(triggers_)),
-      ts(std::move(sample_times)) {}
+Recorder::Recorder(std::shared_ptr<ConfigurationCache> cache_, std::vector<double> sample_times)
+    : net(cache_->net()), cache(std::move(cache_)), ts(std::move(sample_times)) {}
 
 void Recorder::set_audit_info(const std::vector<double>& viq, bool has_viq, bool near_ideal_) {
     viq_audit = viq;
@@ -1971,8 +1965,8 @@ void Recorder::on_event(
             if (ke.second >= 0 && ke.second < net->ncq) ename = net->cq_els[ke.second].name;
         } else if (is_mode_event(ke.first)) {
             if (ke.second >= 0 && ke.second < net->nmode()) ename = net->seg[ke.second].name;
-        } else if (ke.second >= 0 && ke.second < static_cast<int32_t>(triggers.size())) {
-            ename = triggers[ke.second].name;
+        } else if (ke.second >= 0 && ke.second < static_cast<int32_t>(cache->triggers().size())) {
+            ename = cache->triggers()[ke.second].name;
         }
         ev.triggered.emplace_back(event_kind_name(ke.first), std::move(ename));
     }

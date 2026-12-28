@@ -3975,7 +3975,7 @@ PeriodicOutput solve_driven_orbit(
     }
 
     auto ts = sample_times(T, 0.0, Tp, static_cast<double>(popts.nsamp), 0.0);
-    Recorder rec(cache->net(), cache, triggers, std::move(ts));
+    Recorder rec(cache, std::move(ts));
     auto spr_s = canon_suppressed(spr);
     timers::Scoped tm_rec(timers::SS_RECORD_RUN);
     auto ofin = run_core(run, {.x0 = x.data(), .t0 = 0.0, .t1 = Tp, .key0 = &kr, .rec = &rec,
@@ -4689,7 +4689,7 @@ PeriodicOutput solve_section_core(
     }
 
     auto ts = sample_times(timing.period, 0.0, Tp, static_cast<double>(popts.nsamp), Tp);
-    Recorder rec(cache->net(), cache, triggers, std::move(ts));
+    Recorder rec(cache, std::move(ts));
     std::vector<PendingAction> p0 = info.pending;
     auto sp0_s = canon_suppressed(o.sp0);
     auto ofin = run_core(run, {.x0 = X.data(), .t0 = 0.0, .t1 = t_max, .key0 = &o.key, .rec = &rec,

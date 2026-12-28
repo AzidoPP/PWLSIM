@@ -185,9 +185,6 @@ class Simulator:
             self._engine.sync(self)
         return self._engine
 
-    def _attach_shared(self, root):
-        """share the configuration cache of another simulator's engine"""
-        self._synced_engine().attach_shared(root, self)
 
     def __reduce_ex__(self, protocol):
         return _unpickled, (type(self), PICKLE_LAYOUT), self.__getstate__()
@@ -282,10 +279,7 @@ class Simulator:
         disc = self.net.discrete
         if disc is not None and gate in self.net.gate_names and self.net.gate_names.index(gate) in disc.driven:
             raise InputError('trigger %r: bit %r is written by the discrete layer of the circuit' % (name, gate))
-        trigger = self.trigger_registry.add(self._parse, self.net.gate_names, name, expr, gate, value,
-                                            direction, delay, const)
-        self.clear_cache()
-        return trigger
+        return self.trigger_registry.add(self._parse, self.net.gate_names, name, expr, gate, value, direction, delay, const)
 
     def _u(self):
         u = self.net.source_vector(self.ckt)

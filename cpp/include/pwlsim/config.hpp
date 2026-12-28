@@ -24,48 +24,24 @@ class PreciseFlow;
 // the generator (N x N, rows n.. zero, kept with its transpose) and the output rows from the exact stamps
 using PreciseRows = std::pair<std::shared_ptr<const PairOperator>, std::shared_ptr<const PairMatrix>>;
 
-// Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics)
-// Not stated (also a zeroed option struct): no configuration is propagated and no run option is accepted with it.
-constexpr int32_t PRECISION_UNSET = 0;
+// Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics); 0, not stated, has no cache
 constexpr int32_t PRECISION_REQUIRED = 1;   // binary64 unless the configuration's criterion requires the precise arithmetic
 constexpr int32_t PRECISION_FAST = 2;       // binary64 only
 constexpr int32_t PRECISION_FULL = 3;       // the precise arithmetic for every configuration
 
+// The settings a cache is built with (pwlsim/options.py, scope 'cache'): what its configurations and propagators depend on,
+// and its budgets
 struct CacheOptions {
-    bool reduce = true;
-    double h_base = 1e-6;
-    double n_osc = 16.0;
-    int32_t levels = 4;
-    int32_t chunk = 64;
-    int32_t chunk_max = 512;
-    double cache_mb = 256.0;
-    double alg_mb = 128.0;
-    int32_t precision = PRECISION_UNSET;
-};
-
-struct DynKey {
-    int32_t alg_id = -1;
-    uint64_t h_base_bits = 0;
-    uint64_t n_osc_bits = 0;
+    int32_t precision = 0;
+    bool reduce = false;
+    double h_base = 0.0;
+    double n_osc = 0.0;
     int32_t levels = 0;
     int32_t chunk = 0;
-    int32_t precision = PRECISION_UNSET;
+    double cache_mb = 0.0;
+    double alg_mb = 0.0;
 
-    bool operator==(const DynKey& o) const noexcept {
-        return alg_id == o.alg_id && h_base_bits == o.h_base_bits &&
-               n_osc_bits == o.n_osc_bits && levels == o.levels && chunk == o.chunk && precision == o.precision;
-    }
-};
-
-struct DynKeyHash {
-    size_t operator()(const DynKey& k) const noexcept {
-        uint64_t h = static_cast<uint64_t>(static_cast<uint32_t>(k.alg_id));
-        h = (h * 1315423911ULL) ^ k.h_base_bits;
-        h = (h * 1315423911ULL) ^ k.n_osc_bits;
-        h = (h * 1315423911ULL) ^ (static_cast<uint64_t>(k.levels) << 32) ^ static_cast<uint32_t>(k.chunk);
-        h = (h * 1315423911ULL) ^ static_cast<uint64_t>(k.precision);
-        return static_cast<size_t>(h);
-    }
+    bool operator==(const CacheOptions&) const = default;
 };
 
 struct PowerBlock {
@@ -200,8 +176,6 @@ struct Dyn {
 // 2^stride[k] base steps once tiers 0..k have decayed (0: no coarser grid).  Empty for a configuration that is not
 // stepped in binary64 or whose fastest cluster does not decay or is not separated.
 struct StepTiers {
-    double h0 = 0.0;                 // the base step they belong to
-    DynKey built_for;                // the configuration and the settings they belong to
     int32_t K = 0;
     std::vector<double> rate;        // sigma = -max Re lambda over the cluster > 0
     std::vector<int32_t> size;       // m
@@ -298,28 +272,36 @@ struct CacheCounters {
     std::atomic<int64_t> dyn_evicted{0};
     std::atomic<int64_t> dyn_rebuilt{0};
     std::atomic<int64_t> trims{0};
-    std::atomic<int64_t> clears{0};           // explicit clear() (Simulator.clear_cache, add_trigger, ...)
-    std::atomic<int64_t> trigger_clears{0};   // update_triggers(): the trigger signature changed at a sync
-    std::atomic<int64_t> configs_built{0};
-    std::atomic<int64_t> n_alg{0};
+    std::atomic<int64_t> clears{0};           // explicit clear() (Simulator.clear_cache)
+    std::atomic<int64_t> n_alg{0};            // configurations built
     std::atomic<int64_t> n_dyn{0};
     std::atomic<uint64_t> t_alg_ns{0};
     std::atomic<uint64_t> t_dyn_ns{0};
+
+    void continue_from(const CacheCounters& o) {
+        for (auto counter : {&CacheCounters::dyn_evicted, &CacheCounters::dyn_rebuilt, &CacheCounters::trims,
+                             &CacheCounters::clears, &CacheCounters::n_alg, &CacheCounters::n_dyn})
+            (this->*counter).store((o.*counter).load(std::memory_order_relaxed), std::memory_order_relaxed);
+        for (auto counter : {&CacheCounters::t_alg_ns, &CacheCounters::t_dyn_ns})
+            (this->*counter).store((o.*counter).load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
 };
 
+// The configurations of one network under one set of triggers and settings, which never change: an engine whose triggers or
+// settings change takes the next generation, and the others that share the cache, and the results that query it, keep theirs.
 class ConfigurationCache {
 public:
+    // PwlException (PWL_ERR_INPUT) without a stated precision
     ConfigurationCache(std::shared_ptr<const CompiledNet> net,
-                       std::vector<TriggerDef> triggers = {},
-                       CacheOptions opts = {});
+                       std::vector<TriggerDef> triggers,
+                       const CacheOptions& opts);
 
+    // an empty cache that goes on counting where this one stands and takes over its factors where they are of the same matrix
     std::shared_ptr<ConfigurationCache> new_generation(
         std::shared_ptr<const CompiledNet> new_net,
         std::vector<TriggerDef> triggers,
-        CacheOptions opts) const;
+        const CacheOptions& opts) const;
 
-    void update_triggers(std::vector<TriggerDef> triggers);
-    void update_options(const CacheOptions& opts);
     void clear();
     void trim();
     void clear_dyns();
@@ -334,14 +316,6 @@ public:
         size_t active_bytes = 0;
         size_t lu_bytes = 0;
         size_t structure_bytes = 0;
-        double cache_mb = 0.0;
-        double alg_mb = 0.0;
-        int64_t dyn_evicted = 0;
-        int64_t dyn_rebuilt = 0;
-        int64_t trims = 0;
-        int64_t clears = 0;
-        int64_t trigger_clears = 0;
-        int64_t configs_built = 0;
     };
     StatsSnapshot stats_snapshot() const;
 
@@ -370,35 +344,17 @@ public:
     size_t dyn_count() const;
     size_t factor_count() const;
     std::shared_ptr<const CompiledNet> net() const { return net_; }
-    CacheOptions options() const {
-        std::shared_lock<std::shared_mutex> lk(mtx_);
-        return opts_;
-    }
-    // the stated precision setting; PwlException (PWL_ERR_INPUT) while none is stated
-    int32_t stated_precision() const;
-    // what the propagator and the decay tiers of alg depend on: the configuration and the settings in force
-    DynKey propagator_key(const Alg& alg) const;
+    const std::vector<TriggerDef>& triggers() const { return triggers_; }
+    const CacheOptions& options() const { return opts_; }
     const CacheCounters& counters() const { return counters_; }
 
 private:
     enum class SingularPolicy { Raise, ReturnNull };
     std::shared_ptr<const Alg> lookup_impl(const ConfigKey& key, SingularPolicy policy);
-    struct SingKey {
-        ConfigKey key;
-        bool reduce = true;
-        bool operator==(const SingKey& o) const noexcept {
-            return reduce == o.reduce && key == o.key;
-        }
-    };
-    struct SingKeyHash {
-        size_t operator()(const SingKey& s) const noexcept {
-            return ConfigKeyHash{}(s.key) ^ (s.reduce ? 0x55555555ULL : 0ULL);
-        }
-    };
 
-    std::shared_ptr<const CompiledNet> net_;
-    std::vector<TriggerDef> triggers_;
-    CacheOptions opts_;
+    const std::shared_ptr<const CompiledNet> net_;
+    const std::vector<TriggerDef> triggers_;
+    const CacheOptions opts_;
     CacheCounters counters_;
 
     mutable std::shared_mutex mtx_;
@@ -409,8 +365,8 @@ private:
     size_t structure_bytes_ = 0;
 
     // Singular negative cache (LRU)
-    std::list<std::pair<SingKey, std::pair<std::string, size_t>>> sing_lru_;
-    std::unordered_map<SingKey, decltype(sing_lru_)::iterator, SingKeyHash> sing_map_;
+    std::list<std::pair<ConfigKey, std::pair<std::string, size_t>>> sing_lru_;
+    std::unordered_map<ConfigKey, decltype(sing_lru_)::iterator, ConfigKeyHash> sing_map_;
     size_t singular_bytes_ = 0;
 
     // Algebraic realizations
@@ -423,21 +379,14 @@ private:
     int32_t next_uid_ = 0;
 
     // Dynamic propagation payloads (LRU)
-    std::list<std::pair<DynKey, std::pair<std::shared_ptr<Dyn>, size_t>>> dyn_lru_;
-    std::unordered_map<DynKey, decltype(dyn_lru_)::iterator, DynKeyHash> dyn_map_;
+    std::list<std::pair<int32_t, std::pair<std::shared_ptr<Dyn>, size_t>>> dyn_lru_;      // by configuration id
+    std::unordered_map<int32_t, decltype(dyn_lru_)::iterator> dyn_map_;
     size_t active_bytes_ = 0;
     std::shared_ptr<std::atomic<int64_t>> dyn_grown_ = std::make_shared<std::atomic<int64_t>>(0);
     void detach_dyns_locked();
     std::unordered_map<int32_t, int32_t> alg_dyn_builds_;
-    // field_generator: the decision by configuration id, with the precision setting and base step it was taken for
-    struct FieldDecision {
-        int32_t precision = PRECISION_UNSET;
-        double h = 0.0;
-        std::shared_ptr<const PairOperator> generator;
-    };
-    std::unordered_map<int32_t, FieldDecision> fields_;
+    std::unordered_map<int32_t, std::shared_ptr<const PairOperator>> fields_;    // field_generator, by configuration id
     struct PassageDecision {
-        int32_t precision = PRECISION_UNSET;
         double tolerance = 0.0;
         std::shared_ptr<const Passage> passage;
     };
@@ -447,9 +396,8 @@ private:
     FactorEntry& get_or_build_lu_locked(const ConfigKey& fkey, const Matrix& G);
     const ReduceStruct& get_or_build_struct_locked(const ConfigKey& fkey, const Matrix& G, const ConfigKey& key);
     void clear_locked();
-    void clear_configurations_locked();      // all but the factors
     void limit_algebraic_locked(size_t budget);
-    void evict_dyn_locked(const DynKey* keep_key = nullptr);
+    void evict_dyn_locked(int32_t keep);
     std::shared_ptr<const Alg> build_alg_locked(const ConfigKey& key, int32_t uid);
 
     void assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const;
