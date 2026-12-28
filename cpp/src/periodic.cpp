@@ -968,14 +968,13 @@ void write_json_s(std::ostringstream& os, const std::string& s) {
     os << '"';
 }
 
-struct DiscreteSig {
-    std::vector<std::pair<int32_t, int32_t>> pss;
-    std::vector<int32_t> gv;
-    std::vector<EventId> sp; // sorted unique
-
-    bool operator==(const DiscreteSig& o) const noexcept {
-        return pss == o.pss && gv == o.gv && sp == o.sp;
-    }
+// The discrete part of a start state: (gate, value) of the pending actions, the gates, the triggers that fired and wait for
+// their function to come back to zero (sorted, each once)
+struct DiscreteState {
+    std::vector<std::pair<int32_t, int32_t>> pending{};
+    std::vector<int32_t> gates{};
+    std::vector<EventId> suppressed{};
+    bool operator==(const DiscreteState&) const = default;
 };
 
 std::vector<EventId> canon_suppressed(std::vector<EventId> sp) {
@@ -986,21 +985,21 @@ std::vector<EventId> canon_suppressed(std::vector<EventId> sp) {
 
 std::string describe_discrete_readable(
     const CompiledNet& net, const std::vector<TriggerDef>& triggers,
-    const DiscreteSig& ds) {
+    const DiscreteState& ds) {
     std::ostringstream os;
     os << "gates {";
-    for (size_t i = 0; i < net.gate_names.size() && i < ds.gv.size(); ++i) {
+    for (size_t i = 0; i < net.gate_names.size() && i < ds.gates.size(); ++i) {
         if (i > 0) os << ", ";
-        os << "'" << net.gate_names[i] << "': " << ds.gv[i];
+        os << "'" << net.gate_names[i] << "': " << ds.gates[i];
     }
     os << "}, pending [";
-    for (size_t i = 0; i < ds.pss.size(); ++i) {
+    for (size_t i = 0; i < ds.pending.size(); ++i) {
         if (i > 0) os << ", ";
-        os << "('" << net.gate_names[ds.pss[i].first] << "', " << ds.pss[i].second << ")";
+        os << "('" << net.gate_names[ds.pending[i].first] << "', " << ds.pending[i].second << ")";
     }
     os << "], suppressed [";
     std::set<std::string> sset;
-    for (const auto& f : ds.sp) {
+    for (const auto& f : ds.suppressed) {
         if (f.el >= 0 && f.el < static_cast<int32_t>(triggers.size())) sset.insert(triggers[f.el].name);
     }
     bool first = true;
@@ -1015,28 +1014,28 @@ std::string describe_discrete_readable(
 
 std::string build_structures_json(
     const CompiledNet& net, const std::vector<TriggerDef>& triggers,
-    const std::vector<DiscreteSig>& seq) {
+    const std::vector<DiscreteState>& seq) {
     std::ostringstream os;
     os << "[";
     for (size_t k = 0; k < seq.size(); ++k) {
         if (k > 0) os << ",";
         const auto& ds = seq[k];
         os << "{\"gates\":{";
-        for (size_t i = 0; i < net.gate_names.size() && i < ds.gv.size(); ++i) {
+        for (size_t i = 0; i < net.gate_names.size() && i < ds.gates.size(); ++i) {
             if (i > 0) os << ",";
             write_json_s(os, net.gate_names[i]);
-            os << ":" << ds.gv[i];
+            os << ":" << ds.gates[i];
         }
         os << "},\"pending\":[";
-        for (size_t i = 0; i < ds.pss.size(); ++i) {
+        for (size_t i = 0; i < ds.pending.size(); ++i) {
             if (i > 0) os << ",";
             os << "[";
-            write_json_s(os, net.gate_names[ds.pss[i].first]);
-            os << "," << ds.pss[i].second << "]";
+            write_json_s(os, net.gate_names[ds.pending[i].first]);
+            os << "," << ds.pending[i].second << "]";
         }
         os << "],\"suppress\":[";
         std::set<std::string> sset;
-        for (const auto& f : ds.sp) {
+        for (const auto& f : ds.suppressed) {
             if (f.el >= 0 && f.el < static_cast<int32_t>(triggers.size())) sset.insert(triggers[f.el].name);
         }
         bool first = true;
@@ -1051,7 +1050,7 @@ std::string build_structures_json(
     return os.str();
 }
 
-int32_t detect_cycle_period(const std::vector<DiscreteSig>& seq, int32_t pmax = 8) {
+int32_t detect_cycle_period(const std::vector<DiscreteState>& seq, int32_t pmax = 8) {
     for (int32_t p = 1; p <= pmax; ++p) {
         if (seq.size() >= static_cast<size_t>(2 * p)) {
             bool ok = true;
@@ -1070,7 +1069,7 @@ int32_t detect_cycle_period(const std::vector<DiscreteSig>& seq, int32_t pmax = 
 ErrorInfo make_structure_error(
     const CompiledNet& net, const std::vector<TriggerDef>& triggers,
     double period, const char* what,
-    const std::vector<DiscreteSig>& seq, int32_t n_per,
+    const std::vector<DiscreteState>& seq, int32_t n_per,
     bool has_origin, double origin_val) {
     int32_t p = detect_cycle_period(seq, 8);
     std::ostringstream os;
@@ -1171,362 +1170,204 @@ std::shared_ptr<HeldQuantities> held_quantities(
     bool& fixed_ready, bool at_value, const SymmetrySpec* sym,
     const std::vector<std::pair<std::string, std::vector<double>>>* orbit);
 
-// the switching pattern of one map: its configurations in the order visited and the discrete state it starts
-// from
-struct PatternSig {
-    std::vector<ConfigKey> pattern;
-    std::vector<std::pair<int32_t, int32_t>> pss;
-    std::vector<int32_t> gv;
-    std::vector<EventId> sp;
-    bool operator==(const PatternSig& o) const {
-        return pattern == o.pattern && pss == o.pss && gv == o.gv && sp == o.sp;
+// ============================================================================
+// The map from one start state of an orbit to the next
+// ============================================================================
+// A start state: x holds the states of the network and, after them, the times of the pending actions behind the start; key the
+// configuration before the changes due there (none: the run resolves it from the gates)
+struct OrbitState {
+    std::vector<double> x{};
+    std::optional<ConfigKey> key{};
+    DiscreteState discrete{};
+};
+
+// One map: its run, the start state as the run took it and the start state it leads to
+struct MapStep {
+    RunOutput run{};
+    OrbitState start{}, image{};
+    std::vector<PendingAction> pending{};     // the actions of the image, their times behind it, with the gradients of the run
+    std::vector<double> raw{};                // image - start; the entries of the pending times 0 where not regular
+    bool closed = false;                      // the image has the discrete state of the start
+    bool regular = false;                     // image - start and the sensitivity are defined for the pending times
+
+    // image - x of a start state x that the run took as start
+    std::vector<double> displacement(const std::vector<double>& x) const {
+        std::vector<double> d(raw);
+        for (size_t i = 0; i < d.size(); ++i) d[i] += start.x[i] - x[i];
+        return d;
     }
 };
 
-struct DrivenEval {
-    int64_t number = 0;          // of the evaluations of its solve: copies of one share it
-    RunOutput oo;
-    std::vector<double> X_start; // n + npd
-    std::vector<double> F;       // n + npd
-    std::vector<double> X_end;   // n + npd
-    std::vector<std::pair<int32_t, int32_t>> pss;
-    std::vector<int32_t> gv0;
-    ConfigKey key_next;
-    std::vector<int32_t> gv_next;
-    std::vector<PendingAction> pend_end; // shifted times (tp - (s + Tm)), optionally sym-permuted
-    std::vector<EventId> sp0;
-    std::vector<EventId> sp_next;
-    std::vector<double> sc;      // n + npd (convergence test)
-    std::vector<double> ms;      // n + npd: class scales of the globalisation measure
-    std::vector<double> xm;      // tracked max n
-    double r = 0.0;
-    double r_held = 0.0;                    // residual component along the held quantities (not in r)
-    bool has_J = false;
-    Matrix J;
-    std::shared_ptr<HeldQuantities> hold;   // conserved quantities held in the Newton steps of this orbit
-    bool has_floquet = false;               // classify_orbit of this evaluation (once)
-    FloquetSummary floquet;
-    // the border log of the evaluated run (the last evaluation keeps it)
-    std::shared_ptr<std::vector<BorderEntry>> blog;
-};
-
-// the signature of one map for the border test (pattern, key, gates and pending actions at its end)
-struct BorderSig {
-    std::vector<ConfigKey> pattern;
-    ConfigKey key;
-    std::vector<int32_t> gv;
-    std::vector<std::pair<int32_t, int32_t>> psn;
-    bool operator==(const BorderSig& o) const {
-        return pattern == o.pattern && key == o.key && gv == o.gv && psn == o.psn;
-    }
-};
-
-struct DrivenCtx {
+struct ReturnMap {
     const RunContext& run;
     const CompiledNet& net;
-    ConfigurationCache& cache;
-    const std::vector<TriggerDef>& triggers;
+    const PeriodicOptions& options;
+    const int32_t n;
+    const int32_t products;                   // step matrices composed in one base period: the scale of the rounding of a map
+
+    // What a displaced start whose pending actions change means for a difference of the map.  Refused: no derivative, and any other
+    // change of the discrete state leaves the pending times comparable.  Else their entries of the residual count as 0, at every
+    // change of the discrete state
+    bool refuses_change = false;
+
+    ReturnMap(const RunContext& run_, const PeriodicOptions& options_)
+        : run(run_), net(run_.net), options(options_), n(run_.net.n),
+          products(std::max<int32_t>(
+              1, static_cast<int32_t>(std::lround(run_.timing.period / run_.cache->options().h_base)))) {}
+    virtual ~ReturnMap() = default;
+
+    // log: the run adds its record for the border test
+    virtual MapStep step(const OrbitState& from, bool jac, std::vector<BorderEntry>* log = nullptr) const = 0;
+
+    // the start state x with these gates and the discrete state asked for
+    OrbitState asked(std::vector<double> x, std::vector<int32_t> gates) const {
+        std::vector<PendingAction> pending = options.pending0;
+        std::stable_sort(pending.begin(), pending.end(),
+                         [](const PendingAction& a, const PendingAction& b) { return a.t < b.t; });
+        OrbitState s;
+        s.x = std::move(x);
+        if (options.has_key0) s.key = options.key0;
+        for (const auto& action : pending) {
+            s.x.push_back(action.t);
+            s.discrete.pending.emplace_back(action.gate, action.value);
+        }
+        s.discrete.gates = std::move(gates);
+        s.discrete.suppressed = canon_suppressed(options.suppress0);
+        return s;
+    }
+
+    // the pending actions of a state at t
+    std::vector<PendingAction> actions(const OrbitState& s, double t) const {
+        std::vector<PendingAction> out;
+        for (size_t k = 0; k < s.discrete.pending.size(); ++k)
+            out.push_back({t + s.x[n + k], s.discrete.pending[k].first, s.discrete.pending[k].second, false, {}});
+        return out;
+    }
+
+    // the state that a run reached at t
+    OrbitState reached(const RunOutput& oo, double t) const {
+        OrbitState s{oo.x, oo.key, {{}, oo.gv, canon_suppressed(oo.suppress)}};
+        for (const auto& action : oo.pending) {
+            s.x.push_back(action.t - t);
+            s.discrete.pending.emplace_back(action.gate, action.value);
+        }
+        return s;
+    }
+
+    // the run from a state at t0 to t1; more: what else it is asked for
+    RunOutput run_from(const OrbitState& from, double t0, double t1, RunRequest more = {}) const {
+        const std::vector<PendingAction> pending = actions(from, t0);
+        const std::vector<int32_t>& gates = from.discrete.gates;
+        more.x0 = from.x.data();
+        more.t0 = t0;
+        more.t1 = t1;
+        more.key0 = from.key ? &*from.key : nullptr;
+        more.gv0 = gates.empty() ? nullptr : gates.data();
+        more.pending0 = &pending;
+        more.suppress0 = &from.discrete.suppressed;
+        return run_core(run, more);
+    }
+
+protected:
+    // the step of a run that ended at t: the image as the run reached it, without raw
+    MapStep taken(const OrbitState& from, RunOutput oo, double t) const {
+        MapStep m;
+        m.start = from;
+        std::copy(oo.x_start.begin(), oo.x_start.end(), m.start.x.begin());
+        m.start.discrete.suppressed = canon_suppressed(oo.suppress_start);
+        m.image = reached(oo, t);
+        m.pending = oo.pending;
+        for (auto& action : m.pending) action.t -= t;
+        m.run = std::move(oo);
+        m.raw.assign(m.start.x.size(), 0.0);
+        return m;
+    }
+
+    // the verdicts on the discrete state of the image and raw for the pending times
+    void compare(MapStep& m) const {
+        m.closed = m.image.discrete == m.start.discrete;
+        m.regular = m.closed || (refuses_change && m.image.discrete.pending == m.start.discrete.pending);
+        for (size_t i = static_cast<size_t>(n); m.regular && i < m.raw.size(); ++i) m.raw[i] = m.image.x[i] - m.start.x[i];
+    }
+};
+
+// The map of a given period, nper base periods, or of its half with the half-wave symmetry, from an origin in it
+struct DrivenMap final : ReturnMap {
     const GateTiming& timing;
-    StateScales& scales;
-    IntegrateStats& stats;
-    const SymmetrySpec* sym = nullptr;
-    const PeriodicOptions& popts;
-
-    int32_t n = 0;
-    double T = 0.0;
-    double Tp = 0.0;
-    double Tm = 0.0;
-    bool use_exact = true;
-
-    double s = 0.0;
-    bool auto_origin = true;
+    const SymmetrySpec* const symmetry;       // null: none
+    const double period, span;                // of the orbit, of the map
+    double origin = 0.0;
+    bool origin_moves = true;                 // delayed actions that straddle the origin move it (move_origin)
     int32_t shifts = 0;
 
-    int32_t cnt_fd = 0;
-    int32_t cnt_ptc = 0;
-    int32_t cnt_picard = 0;
-    int32_t cnt_newton = 0;
-    int32_t cnt_newton_fail = 0;
-    int32_t cnt_transient = 0;
-    int32_t cnt_struct = 0;
-
-    int32_t eng_n = 0;
-    std::string eng_last{};
-
-    // conserved quantities: value in the user's initial state
-    std::vector<double> x_user{};
-    std::map<std::string, double> held_vals{};
-
-    std::vector<std::pair<std::string, std::vector<double>>> fixed_q{};
-    bool fixed_ready = false;
-
-    std::shared_ptr<HeldQuantities> make_hold(const RunOutput& oo, bool at_value) {
-        return held_quantities(net.cgraph, oo.x_start, x_user, n, held_vals, fixed_q, fixed_ready, at_value, sym,
-                               settled_on ? &orbit_q : nullptr);
+    DrivenMap(const RunContext& run_, const PeriodicOptions& options_, const SymmetrySpec* symmetry_)
+        : ReturnMap(run_, options_), timing(run_.timing), symmetry(symmetry_), period(options_.nper * run_.timing.period),
+          span(symmetry_ ? 0.5 * run_.timing.period : period), origin_moves(options_.origin_mode != 1) {
+        if (options.origin_mode != 0) origin = wrap_mod(options.origin_s, period);
     }
 
-    // the held quantities of an evaluation and r of the
-    // equations the bordered system solves (held_residual)
-    void rehold(DrivenEval& ev) {
-        ev.hold = make_hold(ev.oo, true);
-        auto [r_, rh_] = held_residual(net, cache, ev.F, ev.sc, ev.hold.get(), ev.oo.key_start);
-        ev.r = r_;
-        ev.r_held = rh_;
+    // the gates of a start state are those before the changes at the origin; without a configuration (the first run of a solve)
+    // the run is given those after them, from which it resolves it
+    OrbitState given(const OrbitState& from) const {
+        OrbitState s = from;
+        if (!s.key) s.discrete.gates = timing.gates_after(origin, std::move(s.discrete.gates));
+        return s;
     }
 
-    // the period residual in the globalisation measure (scales s), held components
-    // removed: RMS, or the largest distance of a held quantity if larger
-    double global_residual(const DrivenEval& ev, const std::vector<double>& s) {
-        if (ev.F.empty()) return 0.0;
-        std::vector<double> Fr, Fp;
-        double rg = 0.0;
-        held_projection(net, cache, ev.F, s, ev.hold.get(), ev.oo.key_start, Fr, rg, Fp);
-        double acc = 0.0;
-        for (double v : Fr) acc += v * v;
-        return std::max(std::sqrt(acc / static_cast<double>(Fr.size())), rg);
-    }
-
-    // class scales: StateScales::kind_scale_vector, with half-wave symmetry
-    // max(cs, |S| cs)
-    std::vector<double> class_scales_sym() const {
-        std::vector<double> cs;
-        scales.kind_scale_vector(net, cs);
-        if (sym && sym->active && n > 0) {
-            std::vector<double> Scs(n, 0.0);
-            for (int32_t i = 0; i < n; ++i) {
-                const double* srow = sym->S.row(i);
-                double acc = 0.0;
-                for (int32_t j = 0; j < n; ++j) acc += std::abs(srow[j]) * cs[j];
-                Scs[i] = std::max(cs[i], acc);
-            }
-            return Scs;
+    MapStep step(const OrbitState& from, bool jac, std::vector<BorderEntry>* log = nullptr) const override {
+        const double end = origin + span;
+        const RunRequest request{.jac = jac, .left = from.key.has_value(), .border_log = log};
+        MapStep m = taken(from, run_from(given(from), origin, end, request), end);
+        const std::vector<double>& x = m.run.x_start;
+        if (!symmetry) {
+            std::copy(m.run.dx.begin(), m.run.dx.end(), m.raw.begin());
+        } else if (n > 0) {
+            const auto& bl = BlasLapack::instance();
+            std::vector<double> Sdx(n, 0.0), Sx(n, 0.0);
+            bl.gemv(false, n, n, 1.0, symmetry->St.ptr(), m.run.dx.data(), 0.0, Sdx.data());
+            bl.gemv(false, n, n, 1.0, symmetry->St.ptr(), x.data(), 0.0, Sx.data());
+            for (int32_t i = 0; i < n; ++i) m.raw[i] = Sdx[i] + (Sx[i] - x[i]);
         }
-        return cs;
-    }
-
-    // Newton from a settled switching pattern
-    bool settle_mode = false;        // popts.steady_start
-    bool gave_up = false;            // a settling phase ended without a repeat: no pattern control for this solve
-    bool has_sig = false;            // the settled pattern is known
-    PatternSig sig_settled{};
-    bool settled_on = false;         // its quantities are held (orbit_q)
-    std::vector<std::pair<std::string, std::vector<double>>> orbit_q{};
-    int32_t cnt_settle = 0, cnt_resettle = 0;
-
-    static PatternSig signature(const RunOutput& oo, const std::vector<std::pair<int32_t, int32_t>>& pss,
-                                const std::vector<int32_t>& gv, const std::vector<EventId>& sp) {
-        return PatternSig{oo.pattern, pss, gv, canon_suppressed(sp)};
-    }
-
-    void mark(const PatternSig& s_) {
-        sig_settled = s_;
-        has_sig = true;
-        std::vector<ConfigKey> cfg = s_.pattern;
-        std::sort(cfg.begin(), cfg.end(), [](const ConfigKey& a, const ConfigKey& b) { return a.vals < b.vals; });
-        cfg.erase(std::unique(cfg.begin(), cfg.end()), cfg.end());
-        orbit_q = conserved_quantities(net.cgraph, cfg, n, false);
-        settled_on = true;
-    }
-
-    void unmark() {
-        has_sig = false;
-        settled_on = false;
-        orbit_q.clear();
-    }
-
-    // plain maps until two consecutive ones have the same signature (prev: that of the map that ended in XX), at least
-    // at_least, at most max(n_settle, at_least) and budget; returns the maps run
-    int32_t settle(std::vector<double>& XX, bool& has_k, ConfigKey& kk, std::vector<int32_t>& gg,
-                   std::vector<std::pair<int32_t, int32_t>>& pss, std::vector<EventId>& sp,
-                   const PatternSig* prev_in, int32_t at_least, int32_t budget) {
-        int32_t limit = std::max(popts.n_settle, at_least);
-        if (budget >= 0) limit = std::min(limit, budget);
-        bool has_prev = prev_in != nullptr;
-        PatternSig prev = has_prev ? *prev_in : PatternSig{};
-        int32_t k = 0;
-        while (k < limit) {
-            RunOutput oo;
-            std::vector<double> Xs, Fx, Ft, Xe;
-            bool has_Ft = false;
-            ConfigKey kn;
-            std::vector<int32_t> gn;
-            std::vector<PendingAction> pe;
-            std::vector<std::pair<int32_t, int32_t>> psn;
-            std::vector<EventId> spn;
-            run_map(XX, has_k ? &kk : nullptr, gg, pss, false, sp, oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn);
-            ++cnt_settle;
-            ++k;
-            PatternSig sg = signature(oo, pss, gg, oo.suppress_start);
-            XX = std::move(Xe);
-            kk = std::move(kn);
-            has_k = true;
-            gg = std::move(gn);
-            pss = std::move(psn);
-            sp = canon_suppressed(std::move(spn));
-            if (has_prev && sg == prev && k >= at_least) {
-                mark(sg);
-                break;
-            }
-            prev = std::move(sg);
-            has_prev = true;
+        if (symmetry) {
+            const std::vector<int32_t> gates = m.image.discrete.gates;
+            for (size_t i = 0; i < gates.size(); ++i) m.image.discrete.gates[i] = gates[symmetry->gperm[i]];
+            for (size_t k = 0; k < m.pending.size(); ++k)
+                m.image.discrete.pending[k].first = m.pending[k].gate = symmetry->ginv[m.pending[k].gate];
+            m.image.key = symmetry->permute_key(net, *m.image.key);
         }
-        return k;
-    }
-
-    std::vector<double> shooting_scales_sym() const {
-        auto sc = shooting_scales(net, scales, T);
-        if (sym && sym->active && n > 0) {
-            std::vector<double> Ssc(n, 0.0);
-            for (int32_t i = 0; i < n; ++i) {
-                const double* srow = sym->S.row(i);
-                double acc = 0.0;
-                for (int32_t j = 0; j < n; ++j) acc += std::abs(srow[j]) * sc[j];
-                Ssc[i] = std::max(sc[i], acc);
-            }
-            return Ssc;
-        }
-        return sc;
-    }
-
-    void record_err(const PwlException& err) {
-        if (err.info.status == PWL_ERR_EVENT_DENSITY) throw err;
-        ++eng_n;
-        eng_last = std::string(status_type_name(err.info.status)) + ": " + err.info.message.substr(0, 240);
-    }
-
-    std::tuple<ConfigKey, std::vector<int32_t>, std::vector<PendingAction>,
-               std::vector<std::pair<int32_t, int32_t>>, std::vector<EventId>>
-    advance(const RunOutput& oo) const {
-        const double t_end = s + Tm;
-        std::vector<int32_t> gvn = oo.gv;
-        std::vector<PendingAction> pe = oo.pending;
-        for (auto& pa : pe) pa.t -= t_end;
-        ConfigKey kk = oo.key;
-        if (sym && sym->active) {
-            std::vector<int32_t> gperm_v(gvn.size(), 0);
-            for (size_t i = 0; i < sym->gperm.size() && i < gvn.size(); ++i) {
-                gperm_v[i] = gvn[sym->gperm[i]];
-            }
-            gvn.swap(gperm_v);
-            for (auto& pa : pe) pa.gate = sym->ginv[pa.gate];
-            kk = sym->permute_key(net, kk);
-        }
-        std::vector<std::pair<int32_t, int32_t>> psn;
-        psn.reserve(pe.size());
-        for (const auto& pa : pe) psn.emplace_back(pa.gate, pa.value);
-        return {std::move(kk), std::move(gvn), std::move(pe), std::move(psn),
-                canon_suppressed(oo.suppress)};
-    }
-
-    // the gates a run from the origin is given: those before the changes there; without a configuration kk (the first run of a
-    // solve) those after them, from which the run resolves it
-    std::vector<int32_t> origin_gates(const ConfigKey* kk, const std::vector<int32_t>& gg) const {
-        return kk ? gg : timing.gates_after(s, gg);
+        for (int32_t i = 0; i < n; ++i) m.image.x[i] = x[i] + m.raw[i];
+        compare(m);
+        return m;
     }
 
     // the gates before the changes at the origin that a solve starts with
-    std::vector<int32_t> seed_gates() const {
-        std::vector<int32_t> gates = popts.has_gv0 ? popts.gv0 : timing.gates_at(s);
-        if (popts.left) return gates;
-        for (const auto& [gate, value] : timing.edges_at(s)) {
+    std::vector<int32_t> first_gates() const {
+        std::vector<int32_t> gates = options.has_gv0 ? options.gv0 : timing.gates_at(origin);
+        if (options.left) return gates;
+        for (const auto& [gate, value] : timing.edges_at(origin)) {
             gates[gate] = 1 - value;
-            for (int32_t j = net.nsw - 1; popts.has_key0 && j >= 0; --j)       // of several switches the first one counts
-                if (net.sw_gate[j] == gate) gates[gate] = popts.key0[j];
+            for (int32_t j = net.nsw - 1; options.has_key0 && j >= 0; --j)       // of several switches the first one counts
+                if (net.sw_gate[j] == gate) gates[gate] = options.key0[j];
         }
         return gates;
     }
 
-    void run_map(const std::vector<double>& XX, const ConfigKey* kk_or_null,
-                 const std::vector<int32_t>& gg, const std::vector<std::pair<int32_t, int32_t>>& pss,
-                 bool jac_, const std::vector<EventId>& sp,
-                 RunOutput& oo, std::vector<double>& Xs, std::vector<double>& Fx,
-                 bool& has_Ft, std::vector<double>& Ft, std::vector<double>& Xe,
-                 ConfigKey& kn, std::vector<int32_t>& gn, std::vector<PendingAction>& pe,
-                 std::vector<std::pair<int32_t, int32_t>>& psn, std::vector<EventId>& spn,
-                 std::vector<BorderEntry>* border_log = nullptr) {
-        std::vector<PendingAction> p0;
-        p0.reserve(pss.size());
-        for (size_t k = 0; k < pss.size(); ++k) {
-            PendingAction pa;
-            pa.t = s + XX[n + k];
-            pa.gate = pss[k].first;
-            pa.value = pss[k].second;
-            p0.push_back(std::move(pa));
-        }
-        auto sp_sorted = canon_suppressed(sp);
-        const auto gates = origin_gates(kk_or_null, gg);
-        oo = run_core(run, {.x0 = XX.data(), .t0 = s, .t1 = s + Tm, .key0 = kk_or_null, .jac = jac_,
-                            .gv0 = gates.empty() ? nullptr : gates.data(), .left = kk_or_null != nullptr,
-                            .pending0 = &p0, .suppress0 = &sp_sorted, .border_log = border_log});
-        std::tie(kn, gn, pe, psn, spn) = advance(oo);
-
-        Fx.resize(n);
-        if (!sym || !sym->active) {
-            Fx = oo.dx;
-        } else {
-            const auto& bl = BlasLapack::instance();
-            std::vector<double> Sdx(n, 0.0), Sxs(n, 0.0);
-            if (n > 0) {
-                bl.gemv(false, n, n, 1.0, sym->St.ptr(), oo.dx.data(), 0.0, Sdx.data());
-                bl.gemv(false, n, n, 1.0, sym->St.ptr(), oo.x_start.data(), 0.0, Sxs.data());
-            }
-            for (int32_t i = 0; i < n; ++i) Fx[i] = Sdx[i] + (Sxs[i] - oo.x_start[i]);
-        }
-
-        Xs.resize(XX.size());
-        std::copy(oo.x_start.begin(), oo.x_start.end(), Xs.begin());
-        std::copy(XX.begin() + n, XX.end(), Xs.begin() + n);
-
-        Xe.resize(n + pe.size());
-        for (int32_t i = 0; i < n; ++i) Xe[i] = oo.x_start[i] + Fx[i];
-        for (size_t k = 0; k < pe.size(); ++k) Xe[n + k] = pe[k].t;
-        register_residual(Fx, oo.register_rounding, n);
-
-        if (psn == pss && spn == canon_suppressed(oo.suppress_start) && gn == gg) {
-            has_Ft = true;
-            Ft.resize(pe.size());
-            for (size_t k = 0; k < pe.size(); ++k) Ft[k] = pe[k].t - XX[n + k];
-        } else {
-            has_Ft = false;
-            Ft.clear();
-        }
+    // whether m, the map of a start without the configuration before the changes at the origin, completes that start: the end of
+    // the run gives it with the levels of their gates, the state being kept
+    bool completes(OrbitState& s, const MapStep& m) const {
+        if (s.key || run.triggers.empty() || timing.edges_at(origin).empty()) return false;
+        s.key = m.image.key;
+        for (const auto& [gate, value] : timing.edges_at(origin)) s.discrete.gates[gate] = m.image.discrete.gates[gate];
+        s.discrete.suppressed = m.start.discrete.suppressed;
+        return true;
     }
 
-    void plain_step(std::vector<double>& XX, bool& has_k, ConfigKey& kk,
-                    std::vector<int32_t>& gg, std::vector<std::pair<int32_t, int32_t>>& pss,
-                    std::vector<EventId>& sp) {
-        RunOutput oo;
-        std::vector<double> Xs, Fx, Ft, Xe;
-        bool has_Ft = false;
-        ConfigKey kn;
-        std::vector<int32_t> gn;
-        std::vector<PendingAction> pe;
-        std::vector<std::pair<int32_t, int32_t>> psn;
-        std::vector<EventId> spn;
-        run_map(XX, has_k ? &kk : nullptr, gg, pss, false, sp,
-                oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn);
-        XX = std::move(Xe);
-        kk = std::move(kn);
-        has_k = true;
-        gg = std::move(gn);
-        pss = std::move(psn);
-        sp = canon_suppressed(std::move(spn));
-    }
-
-    bool choose_origin(std::vector<double>& XX, bool& has_k, ConfigKey& kk,
-                       std::vector<int32_t>& gg, std::vector<std::pair<int32_t, int32_t>>& pss,
-                       std::vector<EventId>& sp) {
-        double s0 = s;
-        std::vector<PendingAction> p0;
-        for (size_t k = 0; k < pss.size(); ++k) {
-            p0.push_back({s0 + XX[n + k], pss[k].first, pss[k].second, false, {}});
-        }
-        double span = Tm;
-        auto sp_sorted = canon_suppressed(sp);
-        const auto gates = origin_gates(has_k ? &kk : nullptr, gg);
-        auto oo = run_core(run, {.x0 = XX.data(), .t0 = s0, .t1 = s0 + 2.0 * span, .key0 = has_k ? &kk : nullptr,
-                                 .gv0 = gates.empty() ? nullptr : gates.data(), .left = has_k, .pending0 = &p0,
-                                 .suppress0 = &sp_sorted});
+    // moves the origin, and the state on it, to a place in the period that no delayed action straddles; false: it stays
+    bool move_origin(OrbitState& s) {
+        const double s0 = origin;
+        const RunRequest left{.left = s.key.has_value()};
+        const OrbitState from = given(s);
+        const RunOutput oo = run_from(from, s0, s0 + 2.0 * span, left);
         std::vector<std::pair<double, double>> busy;
         for (const auto& [tf, tdue] : oo.delayed) {
             if (tdue - tf >= span) return false;
@@ -1557,7 +1398,7 @@ struct DrivenCtx {
             return d_;
         };
         std::set<int32_t> tg;
-        for (const auto& tr : triggers) tg.insert(tr.gate);
+        for (const auto& tr : run.triggers) tg.insert(tr.gate);
         std::set<double> cand_set;
         for (const auto& ed : timing.edges) {
             if (tg.count(ed.gate)) cand_set.insert(wrap_mod(ed.t - s0, span));
@@ -1591,103 +1432,294 @@ struct DrivenCtx {
         }
         if (rel == 0.0) return false;
 
-        double s_new = s0 + rel;
-        auto o2 = run_core(run, {.x0 = XX.data(), .t0 = s0, .t1 = s_new, .key0 = has_k ? &kk : nullptr,
-                                 .gv0 = gates.empty() ? nullptr : gates.data(), .left = has_k, .pending0 = &p0,
-                                 .suppress0 = &sp_sorted});
-        std::vector<std::pair<int32_t, int32_t>> new_pss;
-        XX = o2.x;
-        for (const auto& pa : o2.pending) {
-            XX.push_back(pa.t - s_new);
-            new_pss.emplace_back(pa.gate, pa.value);
-        }
-        s = wrap_mod(s_new, Tp);
+        const double s_new = s0 + rel;
+        s = reached(run_from(from, s0, s_new, left), s_new);
+        origin = wrap_mod(s_new, period);
         ++shifts;
-        kk = std::move(o2.key);
-        has_k = true;
-        gg = std::move(o2.gv);
-        pss = std::move(new_pss);
-        sp = canon_suppressed(std::move(o2.suppress));
         return true;
     }
+};
 
-    DrivenEval evaluate(std::vector<double> XX, bool has_k, ConfigKey kk,
-                        std::vector<int32_t> gg, std::vector<std::pair<int32_t, int32_t>> pss,
-                        std::vector<EventId> sp) {
-        std::vector<DiscreteSig> seq;
-        DrivenEval ev;
+// The map from one firing of a trigger, the section, to the nper-th one after it
+struct SectionMap final : ReturnMap {
+    const int32_t section;
+    const std::string& name;
+    const double limit;                       // the longest time of one map
+
+    SectionMap(const RunContext& run_, const PeriodicOptions& options_, int32_t section_, const std::string& name_)
+        : ReturnMap(run_, options_), section(section_), name(name_),
+          limit((options_.t_max > 0.0 ? options_.t_max : 10.0 * run_.timing.period) * static_cast<double>(options_.nper)) {
+        refuses_change = true;
+    }
+
+    MapStep step(const OrbitState& from, bool jac, std::vector<BorderEntry>* log = nullptr) const override {
+        const RunRequest request{.jac = jac, .section = section, .nsec = options.nper, .border_log = log};
+        RunOutput oo = run_from(from, 0.0, limit, request);      // applies the section's own action
+        if (!oo.has_sec_hit)
+            throw PwlException(PWL_ERR_PWL, "section trigger '" + name + "' did not fire within t_max = " + fmt_g(limit, 6) + " s");
+        const double t = oo.t;
+        MapStep m = taken(from, std::move(oo), t);
+        for (int32_t i = 0; i < n; ++i) m.raw[i] = m.image.x[i] - m.start.x[i];
+        compare(m);
+        return m;
+    }
+};
+
+// the switching pattern of one map: its configurations in the order visited and the discrete state it starts from
+struct Pattern {
+    std::vector<ConfigKey> configurations{};
+    DiscreteState start{};
+    bool operator==(const Pattern&) const = default;
+};
+Pattern pattern_of(const MapStep& m) { return {m.run.pattern, m.start.discrete}; }
+
+struct Evaluation : MapStep {
+    int64_t number = 0;          // of the evaluations of its solve: copies of one share it
+    std::vector<double> F;       // the residual: raw without the rounding of the register writes
+    std::vector<double> sc;      // n + npd (convergence test)
+    std::vector<double> ms;      // n + npd: class scales of the globalisation measure
+    std::vector<double> xm;      // tracked max n
+    double r = 0.0;
+    double r_held = 0.0;                    // residual component along the held quantities (not in r)
+    bool has_J = false;
+    Matrix J;
+    std::shared_ptr<HeldQuantities> hold;   // conserved quantities held in the Newton steps of this orbit
+    bool has_floquet = false;               // classify_orbit of this evaluation (once)
+    FloquetSummary floquet;
+    // the border log of the evaluated run (the last evaluation keeps it)
+    std::shared_ptr<std::vector<BorderEntry>> blog;
+
+    // the start x in the discrete state of this evaluation
+    OrbitState from(std::vector<double> x) const { return {std::move(x), image.key, start.discrete}; }
+};
+
+// the signature of one map for the border test (pattern, key, gates and pending actions at its end)
+struct BorderSig {
+    std::vector<ConfigKey> pattern;
+    ConfigKey key;
+    std::vector<int32_t> gv;
+    std::vector<std::pair<int32_t, int32_t>> psn;
+    bool operator==(const BorderSig&) const = default;
+};
+bool gradients_known(const MapStep& m) {
+    return std::all_of(m.pending.begin(), m.pending.end(), [&](const PendingAction& pa) {
+        return pa.has_dtdx && pa.dtdx.size() == m.start.x.size();
+    });
+}
+
+// the sensitivity of the map from that of its run
+Matrix run_jacobian(const MapStep& m, const SymmetrySpec* sym) {
+    const int32_t n = static_cast<int32_t>(m.run.x_start.size());
+    const int32_t N_ = static_cast<int32_t>(m.start.x.size());
+    Matrix J(N_, N_);
+    if (sym && n > 0) {
+        // St (n x n) @ Jz[:n, :N_] (n x N_)
+        BlasLapack::instance().gemm(false, false, n, N_, n, 1.0, sym->St.ptr(), n, m.run.Jz.ptr(), m.run.Jz.cols, 0.0,
+                                    J.ptr(), N_);
+    } else {
+        for (int32_t r = 0; r < n; ++r) std::copy_n(m.run.Jz.row(r), N_, J.row(r));
+    }
+    for (size_t k = 0; k < m.pending.size(); ++k)
+        std::copy_n(m.pending[k].dtdx.data(), N_, J.row(n + static_cast<int32_t>(k)));
+    return J;
+}
+
+BorderSig border_signature(const MapStep& m) {
+    return {m.run.pattern, *m.image.key, m.image.discrete.gates, m.image.discrete.pending};
+}
+
+struct DrivenCtx {
+    const RunContext& run;
+    const CompiledNet& net;
+    ConfigurationCache& cache;
+    const std::vector<TriggerDef>& triggers;
+    const GateTiming& timing;
+    StateScales& scales;
+    IntegrateStats& stats;
+    const PeriodicOptions& popts;
+    DrivenMap map;
+    const SymmetrySpec* const sym;
+    const int32_t n;
+    const double T;
+    const bool use_exact;
+
+    DrivenCtx(const RunContext& run_, const PeriodicOptions& options, const SymmetrySpec* symmetry)
+        : run(run_), net(run_.net), cache(*run_.cache), triggers(run_.triggers), timing(run_.timing), scales(run_.scales),
+          stats(run_.stats), popts(options), map(run_, options, symmetry), sym(symmetry), n(run_.net.n),
+          T(run_.timing.period), use_exact(options.jacobian_exact) {}
+
+    int32_t cnt_fd = 0;
+    int32_t cnt_ptc = 0;
+    int32_t cnt_picard = 0;
+    int32_t cnt_newton = 0;
+    int32_t cnt_newton_fail = 0;
+    int32_t cnt_transient = 0;
+    int32_t cnt_struct = 0;
+
+    int32_t eng_n = 0;
+    std::string eng_last{};
+
+    // conserved quantities: value in the user's initial state
+    std::vector<double> x_user{};
+    std::map<std::string, double> held_vals{};
+
+    std::vector<std::pair<std::string, std::vector<double>>> fixed_q{};
+    bool fixed_ready = false;
+
+    std::shared_ptr<HeldQuantities> make_hold(const RunOutput& oo, bool at_value) {
+        return held_quantities(net.cgraph, oo.x_start, x_user, n, held_vals, fixed_q, fixed_ready, at_value, sym,
+                               settled_on ? &orbit_q : nullptr);
+    }
+
+    // the held quantities of an evaluation and r of the
+    // equations the bordered system solves (held_residual)
+    void rehold(Evaluation& ev) {
+        ev.hold = make_hold(ev.run, true);
+        auto [r_, rh_] = held_residual(net, cache, ev.F, ev.sc, ev.hold.get(), ev.run.key_start);
+        ev.r = r_;
+        ev.r_held = rh_;
+    }
+
+    // the period residual in the globalisation measure (scales s), held components
+    // removed: RMS, or the largest distance of a held quantity if larger
+    double global_residual(const Evaluation& ev, const std::vector<double>& s) {
+        if (ev.F.empty()) return 0.0;
+        std::vector<double> Fr, Fp;
+        double rg = 0.0;
+        held_projection(net, cache, ev.F, s, ev.hold.get(), ev.run.key_start, Fr, rg, Fp);
+        double acc = 0.0;
+        for (double v : Fr) acc += v * v;
+        return std::max(std::sqrt(acc / static_cast<double>(Fr.size())), rg);
+    }
+
+    // class scales: StateScales::kind_scale_vector, with half-wave symmetry
+    // max(cs, |S| cs)
+    std::vector<double> class_scales_sym() const {
+        std::vector<double> cs;
+        scales.kind_scale_vector(net, cs);
+        if (sym && n > 0) {
+            std::vector<double> Scs(n, 0.0);
+            for (int32_t i = 0; i < n; ++i) {
+                const double* srow = sym->S.row(i);
+                double acc = 0.0;
+                for (int32_t j = 0; j < n; ++j) acc += std::abs(srow[j]) * cs[j];
+                Scs[i] = std::max(cs[i], acc);
+            }
+            return Scs;
+        }
+        return cs;
+    }
+
+    // Newton from a settled switching pattern
+    bool settle_mode = false;        // popts.steady_start
+    bool gave_up = false;            // a settling phase ended without a repeat: no pattern control for this solve
+    bool has_sig = false;            // the settled pattern is known
+    Pattern sig_settled{};
+    bool settled_on = false;         // its quantities are held (orbit_q)
+    std::vector<std::pair<std::string, std::vector<double>>> orbit_q{};
+    int32_t cnt_settle = 0, cnt_resettle = 0;
+
+    void mark(const Pattern& s_) {
+        sig_settled = s_;
+        has_sig = true;
+        std::vector<ConfigKey> cfg = s_.configurations;
+        std::sort(cfg.begin(), cfg.end(), [](const ConfigKey& a, const ConfigKey& b) { return a.vals < b.vals; });
+        cfg.erase(std::unique(cfg.begin(), cfg.end()), cfg.end());
+        orbit_q = conserved_quantities(net.cgraph, cfg, n, false);
+        settled_on = true;
+    }
+
+    void unmark() {
+        has_sig = false;
+        settled_on = false;
+        orbit_q.clear();
+    }
+
+    // plain maps until two consecutive ones have the same signature (prev: that of the map that ended in XX), at least
+    // at_least, at most max(n_settle, at_least) and budget; returns the maps run
+    int32_t settle(OrbitState& state, const Pattern* prev_in, int32_t at_least, int32_t budget) {
+        int32_t limit = std::max(popts.n_settle, at_least);
+        if (budget >= 0) limit = std::min(limit, budget);
+        std::optional<Pattern> prev;
+        if (prev_in) prev = *prev_in;
+        int32_t k = 0;
+        while (k < limit) {
+            MapStep m = map.step(state, false);
+            ++cnt_settle;
+            ++k;
+            Pattern sg = pattern_of(m);
+            state = std::move(m.image);
+            if (prev && sg == *prev && k >= at_least) {
+                mark(sg);
+                break;
+            }
+            prev = std::move(sg);
+        }
+        return k;
+    }
+
+    std::vector<double> shooting_scales_sym() const {
+        auto sc = shooting_scales(net, scales, T);
+        if (sym && n > 0) {
+            std::vector<double> Ssc(n, 0.0);
+            for (int32_t i = 0; i < n; ++i) {
+                const double* srow = sym->S.row(i);
+                double acc = 0.0;
+                for (int32_t j = 0; j < n; ++j) acc += std::abs(srow[j]) * sc[j];
+                Ssc[i] = std::max(sc[i], acc);
+            }
+            return Ssc;
+        }
+        return sc;
+    }
+
+    void record_err(const PwlException& err) {
+        if (err.info.status == PWL_ERR_EVENT_DENSITY) throw err;
+        ++eng_n;
+        eng_last = std::string(status_type_name(err.info.status)) + ": " + err.info.message.substr(0, 240);
+    }
+
+    Evaluation evaluate(OrbitState state) {
+        std::vector<DiscreteState> seq;
         for (int32_t step_i = 0; step_i < 40; ++step_i) {
-            if (step_i == 8 && auto_origin && shifts < 4) {
-                if (choose_origin(XX, has_k, kk, gg, pss, sp)) seq.clear();
+            if (step_i == 8 && map.origin_moves && map.shifts < 4) {
+                if (map.move_origin(state)) seq.clear();
             }
             scales.maximum.resize(n);
-            for (int32_t i = 0; i < n; ++i) scales.maximum[i] = std::abs(XX[i]);
-
-            RunOutput oo;
-            std::vector<double> Xs, Fx, Ft, Xe;
-            bool has_Ft = false;
-            ConfigKey kn;
-            std::vector<int32_t> gn;
-            std::vector<PendingAction> pe;
-            std::vector<std::pair<int32_t, int32_t>> psn;
-            std::vector<EventId> spn;
+            for (int32_t i = 0; i < n; ++i) scales.maximum[i] = std::abs(state.x[i]);
             // with exact sensitivities the evaluated run records its border log
             std::shared_ptr<std::vector<BorderEntry>> log;
             if (use_exact) log = std::make_shared<std::vector<BorderEntry>>();
-            run_map(XX, has_k ? &kk : nullptr, gg, pss, use_exact, sp,
-                    oo, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn, log.get());
-            sp = canon_suppressed(oo.suppress_start);
-            if (!has_k && !triggers.empty() && !timing.edges_at(s).empty()) {
-                // a start without the configuration before the edges at the origin: the end of the run gives it with the levels
-                // of their gates, the state being kept
-                kk = std::move(kn);
-                for (const auto& [gate, _] : timing.edges_at(s)) gg[gate] = gn[gate];
-                has_k = true;
-                continue;
-            }
-            if (has_Ft) {
+            MapStep m = map.step(state, use_exact, log.get());
+            if (map.completes(state, m)) continue;
+            if (m.closed) {
+                Evaluation ev;
+                static_cast<MapStep&>(ev) = std::move(m);
                 if (log && !log->empty()) {
                     // one evaluation at a time keeps its log
                     if (auto last = logged_.lock()) std::vector<BorderEntry>().swap(*last);
                     logged_ = log;
                     ev.blog = std::move(log);
                 }
-                scales.track(oo.x.data());
+                scales.track(ev.run.x.data());
                 ev.number = ++evaluations;
-                ev.oo = std::move(oo);
-                ev.X_start = std::move(Xs);
-                ev.F.reserve(n + Ft.size());
-                ev.F.insert(ev.F.end(), Fx.begin(), Fx.end());
-                ev.F.insert(ev.F.end(), Ft.begin(), Ft.end());
-                ev.X_end = std::move(Xe);
-                ev.pss = std::move(pss);
-                ev.gv0 = std::move(gg);
-                ev.key_next = std::move(kn);
-                ev.gv_next = std::move(gn);
-                ev.pend_end = std::move(pe);
-                ev.sp0 = canon_suppressed(std::move(sp));
-                ev.sp_next = std::move(spn);
+                ev.F = ev.raw;
+                register_residual(ev.F, ev.run.register_rounding, n);
                 ev.sc = shooting_scales_sym();
-                for (size_t k = 0; k < ev.pss.size(); ++k) ev.sc.push_back(T);
+                ev.sc.resize(ev.F.size(), T);
                 ev.ms = class_scales_sym();
-                for (size_t k = 0; k < ev.pss.size(); ++k) ev.ms.push_back(T);
+                ev.ms.resize(ev.F.size(), T);
                 ev.xm = scales.maximum;
-                ev.has_J = false;
                 rehold(ev);
                 return ev;
             }
             ++cnt_struct;
-            seq.push_back({pss, gg, canon_suppressed(sp)});
-            XX = std::move(Xe);
-            kk = std::move(kn);
-            has_k = true;
-            gg = std::move(gn);
-            pss = std::move(psn);
-            sp = canon_suppressed(std::move(spn));
+            seq.push_back(m.start.discrete);
+            state = std::move(m.image);
         }
-        seq.push_back({pss, gg, canon_suppressed(sp)});
-        auto err = make_structure_error(net, triggers, T, "at the end of the period", seq, 40, true, s);
-        if ((!sym || !sym->active) && err.cycle >= 2) {
+        seq.push_back(state.discrete);
+        auto err = make_structure_error(net, triggers, T, "at the end of the period", seq, 40, true, map.origin);
+        if (!sym && err.cycle >= 2) {
             err.subharmonic = err.cycle * popts.nper;
             err.message += "; the attracting period-" + std::to_string(err.subharmonic) +
                            " pattern itself: steady_state(nper=" + std::to_string(err.subharmonic) + ")";
@@ -1695,72 +1727,26 @@ struct DrivenCtx {
         throw PwlException(std::move(err));
     }
 
-    // the configuration before the edges at the origin the run oo was given: every further run of its evaluation starts
-    // from it
-    static const ConfigKey* given_key(const RunOutput& oo) { return oo.has_key0 ? &oo.key0 : nullptr; }
-
-    Matrix fd_jac(const DrivenEval& oo) {
-        const auto& XX = oo.X_start;
-        const int32_t N_ = static_cast<int32_t>(XX.size());
+    Matrix fd_jac(const Evaluation& oo) {
+        const int32_t N_ = static_cast<int32_t>(oo.start.x.size());
         Matrix J = Matrix::eye(N_);
         scales.maximum = oo.xm;
         for (int32_t j = 0; j < N_; ++j) {
-            double dxj = 1e-7 * oo.sc[j];
-            auto Xp = XX;
-            Xp[j] += dxj;
-            RunOutput op;
-            std::vector<double> Xs, Fx, Ft, Xe;
-            bool has_Ft = false;
-            ConfigKey kn;
-            std::vector<int32_t> gn;
-            std::vector<PendingAction> pe;
-            std::vector<std::pair<int32_t, int32_t>> psn;
-            std::vector<EventId> spn;
-            run_map(Xp, given_key(oo.oo), oo.gv0, oo.pss, false, oo.sp0,
-                    op, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn, spn);
-            if (!has_Ft) Ft.assign(N_ - n, 0.0);
-            for (int32_t i = 0; i < n; ++i) {
-                double Fpi = Fx[i] + (op.x_start[i] - Xp[i]);
-                J(i, j) += (Fpi - oo.F[i]) / dxj;
-            }
-            for (int32_t i = n; i < N_; ++i) {
-                J(i, j) += (Ft[i - n] - oo.F[i]) / dxj;
-            }
+            const double dxj = 1e-7 * oo.sc[j];
+            OrbitState at = oo.start;
+            at.x[j] += dxj;
+            const std::vector<double> d = map.step(at, false).displacement(at.x);
+            for (int32_t i = 0; i < N_; ++i) J(i, j) += (d[i] - oo.raw[i]) / dxj;
         }
         return J;
     }
 
-    const Matrix& ensure_jac(DrivenEval& oo) {
+    const Matrix& ensure_jac(Evaluation& oo) {
         if (oo.has_J) return oo.J;
-        const int32_t npd = static_cast<int32_t>(oo.pss.size());
-        bool pend_grad_ok = true;
-        for (const auto& pa : oo.pend_end) {
-            if (!pa.has_dtdx || static_cast<int32_t>(pa.dtdx.size()) != n + npd) {
-                pend_grad_ok = false;
-                break;
-            }
-        }
         // a kink (jac_nonsmooth: simultaneous transitions whose orders disagree) keeps the exact sensitivity
         // of the realized order; differences only where none exists (jac_bad)
-        bool good = use_exact && !oo.oo.jac_bad && pend_grad_ok;
-        if (good) {
-            const int32_t N_ = n + npd;
-            oo.J.resize(N_, N_);
-            if (sym && sym->active) {
-                if (n > 0) {
-                    const auto& bl = BlasLapack::instance();
-                    // St (n x n) @ Jz[:n, :N_] (n x N_)
-                    bl.gemm(false, false, n, N_, n, 1.0, sym->St.ptr(), n,
-                            oo.oo.Jz.ptr(), oo.oo.Jz.cols, 0.0, oo.J.ptr(), N_);
-                }
-            } else {
-                for (int32_t r = 0; r < n; ++r) {
-                    std::memcpy(oo.J.row(r), oo.oo.Jz.row(r), static_cast<size_t>(N_) * sizeof(double));
-                }
-            }
-            for (int32_t k = 0; k < npd; ++k) {
-                std::memcpy(oo.J.row(n + k), oo.pend_end[k].dtdx.data(), static_cast<size_t>(N_) * sizeof(double));
-            }
+        if (use_exact && !oo.run.jac_bad && gradients_known(oo)) {
+            oo.J = run_jacobian(oo, sym);
         } else {
             oo.J = fd_jac(oo);
             ++cnt_fd;
@@ -1770,12 +1756,12 @@ struct DrivenCtx {
     }
 
     // T max_config |M| max_t |z| measures the drive of each continuous state over the period.
-    std::vector<double> motion_scales(const DrivenEval& ev) const {
+    std::vector<double> motion_scales(const Evaluation& ev) const {
         auto sc = ev.sc;
-        std::vector<double> peak(ev.oo.z), drive(n, 0.0);
+        std::vector<double> peak(ev.run.z), drive(n, 0.0);
         for (auto& x : peak) x = std::abs(x);
         for (int i = 0; i < n; ++i) peak[i] = std::max(peak[i], ev.xm[i]);
-        for (const auto& key : ev.oo.pattern) {
+        for (const auto& key : ev.run.pattern) {
             auto a = cache.lookup(key);
             for (int i = 0; i < n; ++i) {
                 double rate = 0.;
@@ -1784,31 +1770,30 @@ struct DrivenCtx {
             }
         }
         for (int i = 0; i < n; ++i)
-            if (drive[i] > 0.) sc[i] = std::min(sc[i], Tm * drive[i]);
+            if (drive[i] > 0.) sc[i] = std::min(sc[i], map.span * drive[i]);
         return sc;
     }
 
-    bool motion_closed(const DrivenEval& ev) const {
-        return held_residual(net, cache, ev.F, motion_scales(ev), ev.hold.get(), ev.oo.key_start).first <= popts.tol;
+    bool motion_closed(const Evaluation& ev) const {
+        return held_residual(net, cache, ev.F, motion_scales(ev), ev.hold.get(), ev.run.key_start).first <= popts.tol;
     }
 
     // at: the trial whose residual F is (simplified correction of the line search): its conserved values
     // the neutral drift of oo's own residual (at null) beyond rounding goes to *drift_out
-    std::pair<std::vector<double>, double> correction(const DrivenEval& oo, const Matrix& J, const std::vector<double>& F,
-                                                      const DrivenEval* at = nullptr, double* drift_out = nullptr) const {
+    std::pair<std::vector<double>, double> correction(const Evaluation& oo, const Matrix& J, const std::vector<double>& F,
+                                                      const Evaluation* at = nullptr, double* drift_out = nullptr) const {
         double drift = 0.0;
-        const int32_t products = std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache.options().h_base)));
         std::vector<double> components;
-        auto dxn = newton_correction(net, cache, J, F, oo.oo.key_start, false, 0.0, oo.sc,
-                                     (at ? at : &oo)->hold.get(), products, &drift, &components);
+        auto dxn = newton_correction(net, cache, J, F, oo.run.key_start, false, 0.0, oo.sc,
+                                     (at ? at : &oo)->hold.get(), map.products, &drift, &components);
         if (drift_out) {
             if (drift > 0.) {
                 const auto scale = motion_scales(oo);
                 for (size_t i = 0; i < components.size(); ++i)
                     drift = std::max(drift, std::abs(components[i]) * (oo.sc[i] / scale[i]));
             }
-            const double bound = std::max(HELD_ROUNDING_FACTOR * oo.oo.stiffness_span,
-                                          static_cast<double>(products) * std::numeric_limits<double>::epsilon());
+            const double bound = std::max(HELD_ROUNDING_FACTOR * oo.run.stiffness_span,
+                                          static_cast<double>(map.products) * std::numeric_limits<double>::epsilon());
             *drift_out = drift > bound ? drift : 0.0;
         }
         double mx = 0.0;
@@ -1829,6 +1814,9 @@ struct DrivenCtx {
         std::vector<std::pair<int32_t, int32_t>> pss;
         std::vector<int32_t> gv;
     };
+    PatternEntry entry(const OrbitState& s) const {
+        return {std::vector<double>(s.x.begin(), s.x.begin() + n), s.discrete.pending, s.discrete.gates};
+    }
 
     // the period-end states of an evolution block advance by one increment per period
     // (every scaled increment within 1/10 of the last one's largest component, same gates, at least two increments)
@@ -1877,7 +1865,7 @@ struct DrivenCtx {
             // Closure on the last cycle, phase separation over the full block during evolution.
             const double dp = pattern_distance(seq, pp, sc_);
             // tol, at least the rounding of the composed map
-            const double res_ = std::max(popts.tol, static_cast<double>(products()) *
+            const double res_ = std::max(popts.tol, static_cast<double>(map.products) *
                                                         std::numeric_limits<double>::epsilon());
             if (dp <= std::max(1e3 * popts.tol, 1e-4)) {
                 const double spread = evolving ? pattern_distance(seq, pp, sc_, true) : dp;
@@ -1888,37 +1876,16 @@ struct DrivenCtx {
         return {};
     }
 
-    SubharmRes diagnose_subharmonic(const DrivenEval* oo_or_null) {
-        if (!popts.diagnose_subharmonics || (sym && sym->active)) return {};
+    SubharmRes diagnose_subharmonic(const Evaluation* oo_or_null) {
+        if (!popts.diagnose_subharmonics || sym) return {};
         std::vector<PatternEntry> seq;
         std::vector<double> sc_;
         try {
-            std::vector<double> XX;
-            bool has_k = false;
-            ConfigKey kk;
-            std::vector<int32_t> gg;
-            std::vector<std::pair<int32_t, int32_t>> pss;
-            std::vector<EventId> sp;
-            if (!oo_or_null) {
-                XX = net.x0_default;
-                for (const auto& p : popts.pending0) { XX.push_back(p.t); pss.emplace_back(p.gate, p.value); }
-                has_k = popts.has_key0;
-                if (has_k) kk = popts.key0;
-                gg = seed_gates();
-                sp = canon_suppressed(popts.suppress0);
-                sc_ = shooting_scales_sym();
-            } else {
-                XX = oo_or_null->X_end;
-                has_k = true;
-                kk = oo_or_null->key_next;
-                gg = oo_or_null->gv_next;
-                for (const auto& pa : oo_or_null->pend_end) pss.emplace_back(pa.gate, pa.value);
-                sp = oo_or_null->sp_next;
-                sc_.assign(oo_or_null->sc.begin(), oo_or_null->sc.begin() + n);
-            }
+            OrbitState state = oo_or_null ? oo_or_null->image : map.asked(net.x0_default, map.first_gates());
+            sc_ = oo_or_null ? std::vector<double>(oo_or_null->sc.begin(), oo_or_null->sc.begin() + n) : shooting_scales_sym();
             for (int32_t j = 0; j < 48; ++j) {
-                plain_step(XX, has_k, kk, gg, pss, sp);
-                seq.push_back({std::vector<double>(XX.begin(), XX.begin() + n), pss, gg});
+                state = map.step(state, false).image;
+                seq.push_back(entry(state));
                 if (j == 23) {
                     double md = INF;
                     for (int32_t pp = 2; pp <= 8; ++pp) md = std::min(md, pattern_distance(seq, pp, sc_));
@@ -1936,27 +1903,15 @@ struct DrivenCtx {
         return {};
     }
 
-    int32_t products() const {
-        return std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache.options().h_base)));
-    }
-
     // signature and Jacobian of the map at XX from the discrete start of oo; the run
     // does not move the running state maxima of the solve
-    BorderProbe<BorderSig> probe_map(const DrivenEval& oo, const std::vector<double>& XX, bool jac_) {
+    BorderProbe<BorderSig> probe_map(const Evaluation& oo, const std::vector<double>& XX, bool jac_) {
         timers::Scoped tm_(timers::SS_BORDER_PROBE);
         BorderProbe<BorderSig> out;
         const std::vector<double> saved = scales.maximum;
-        RunOutput op;
-        std::vector<double> Xs, Fx, Ft, Xe;
-        bool has_Ft = false;
-        ConfigKey kn;
-        std::vector<int32_t> gn;
-        std::vector<PendingAction> pe;
-        std::vector<std::pair<int32_t, int32_t>> psn;
-        std::vector<EventId> spn;
+        MapStep m;
         try {
-            run_map(XX, given_key(oo.oo), oo.gv0, oo.pss, jac_, oo.sp0, op, Xs, Fx, has_Ft, Ft, Xe, kn, gn, pe, psn,
-                    spn);
+            m = map.step({XX, oo.start.key, oo.start.discrete}, jac_);
         } catch (const PwlException& err) {
             scales.maximum = saved;
             if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
@@ -1964,59 +1919,32 @@ struct DrivenCtx {
         }
         scales.maximum = saved;
         out.ok = true;
-        out.sig = BorderSig{op.pattern, kn, gn, psn};
-        {
-            // the image of XX under the map (its residual added back, as fd_jac)
-            const size_t NX = XX.size();
-            out.G = XX;
-            for (int32_t i = 0; i < n; ++i) out.G[i] += Fx[i] + (op.x_start[i] - XX[i]);
-            for (size_t i = static_cast<size_t>(n); i < NX; ++i) out.G[i] += has_Ft ? Ft[i - n] : 0.0;
-            out.has_G = true;
-        }
-        bool grads = true;
-        for (const auto& pa : pe) {
-            if (!pa.has_dtdx || pa.dtdx.size() != XX.size()) grads = false;
-        }
-        if (!jac_ || op.jac_bad || !has_Ft || !grads) return out;
-        const int32_t N_ = static_cast<int32_t>(XX.size());
-        out.J.resize(N_, N_);
-        if (sym && sym->active) {
-            if (n > 0) {
-                BlasLapack::instance().gemm(false, false, n, N_, n, 1.0, sym->St.ptr(), n, op.Jz.ptr(), op.Jz.cols, 0.0,
-                                            out.J.ptr(), N_);
-            }
-        } else {
-            for (int32_t r = 0; r < n; ++r) std::memcpy(out.J.row(r), op.Jz.row(r), static_cast<size_t>(N_) * sizeof(double));
-        }
-        for (size_t k = 0; k < pe.size(); ++k) {
-            std::memcpy(out.J.row(n + static_cast<int32_t>(k)), pe[k].dtdx.data(), static_cast<size_t>(N_) * sizeof(double));
-        }
+        out.sig = border_signature(m);
+        out.G = XX;
+        const std::vector<double> d = m.displacement(XX);
+        for (size_t i = 0; i < d.size(); ++i) out.G[i] += d[i];
+        out.has_G = true;
+        if (!jac_ || m.run.jac_bad || !m.regular || !gradients_known(m)) return out;
+        out.J = run_jacobian(m, sym);
         out.has_J = true;
         return out;
     }
 
     // classify_orbit of the evaluation (once per evaluation)
-    FloquetSummary stability(DrivenEval& oo) {
+    FloquetSummary stability(Evaluation& oo) {
         if (oo.has_floquet) return oo.floquet;
         timers::Scoped tm_(timers::SS_CLASSIFY);
         const int64_t runs0 = stats.n_runs;
-        const bool half = sym && sym->active;
+        const bool half = sym != nullptr;
         auto report = [&](const Matrix& J_) {
-            return floquet_summary(J_, oo.sc, products(), half, oo.hold.get());
+            return floquet_summary(J_, oo.sc, map.products, half, oo.hold.get());
         };
-        bool exact = use_exact && !oo.oo.jac_bad;
-        for (const auto& pa : oo.pend_end) {
-            if (!pa.has_dtdx || static_cast<int32_t>(pa.dtdx.size()) != n + static_cast<int32_t>(oo.pss.size())) {
-                exact = false;
-            }
-        }
+        const bool exact = use_exact && !oo.run.jac_bad && gradients_known(oo);
         const Matrix& J0 = ensure_jac(oo);
-        std::vector<std::pair<int32_t, int32_t>> ps0;
-        for (const auto& pa : oo.pend_end) ps0.emplace_back(pa.gate, pa.value);
-        const BorderSig sig0{oo.oo.pattern, oo.key_next, oo.gv_next, ps0};
-        auto a = cache.lookup(oo.oo.key_start);
-        std::vector<double> z0(oo.oo.z);
-        for (int32_t i = 0; i < n; ++i) z0[i] = oo.X_start[i];
+        const BorderSig sig0 = border_signature(oo);
+        auto a = cache.lookup(oo.run.key_start);
+        std::vector<double> z0(oo.run.z);
+        for (int32_t i = 0; i < n; ++i) z0[i] = oo.start.x[i];
         std::vector<char> fixed(static_cast<size_t>(n), 0);
         for (int32_t i = 0; i < n && i < static_cast<int32_t>(net.x_kind_code.size()); ++i) {
             fixed[i] = net.x_kind_code[i] == 6 ? 1 : 0;      // generator states
@@ -2038,16 +1966,7 @@ struct DrivenCtx {
             timers::Scoped tm_b(timers::SS_BORDER_LOG);
             const std::vector<double> saved = scales.maximum;
             try {
-                RunOutput op;
-                std::vector<double> Xs, Fx, Ft, Xe;
-                bool has_Ft = false;
-                ConfigKey kn;
-                std::vector<int32_t> gn;
-                std::vector<PendingAction> pe;
-                std::vector<std::pair<int32_t, int32_t>> psn;
-                std::vector<EventId> spn;
-                run_map(oo.X_start, given_key(oo.oo), oo.gv0, oo.pss, true, oo.sp0, op, Xs, Fx, has_Ft, Ft, Xe, kn, gn,
-                        pe, psn, spn, &blog);
+                map.step(oo.start, true, &blog);
                 have_log = true;
             } catch (const PwlException& err) {
                 scales.maximum = saved;
@@ -2072,7 +1991,7 @@ struct DrivenCtx {
                 use_cands = true;
             }
         }
-        oo.floquet = classify_orbit(J0, exact, oo.oo.jac_nonsmooth, sig0, oo.X_start, n, oo.sc, popts.tol, report,
+        oo.floquet = classify_orbit(J0, exact, oo.run.jac_nonsmooth, sig0, oo.start.x, n, oo.sc, popts.tol, report,
                                     [&](const std::vector<double>& XX, bool j_) { return probe_map(oo, XX, j_); },
                                     cons, held, fixed, use_cands ? &cands : nullptr);
         oo.has_floquet = true;
@@ -2091,13 +2010,13 @@ struct DrivenCtx {
     struct TrialOut {
         double lam = 1.0;
         bool ok = false;
-        DrivenEval acc;
+        Evaluation acc;
         std::vector<double> dxbar;
     };
 
     // one Newton step with affine covariant damping (restricted monotonicity theta <= 1 - lam / 4 of the simplified
     // correction in the measure s; lam -> min(lam / 2, 1 / h)); local: the full step only, theta <= 1/2
-    TrialOut newton_trial(DrivenEval& o, const std::vector<double>& X, const std::vector<double>& dxN,
+    TrialOut newton_trial(Evaluation& o, const std::vector<double>& X, const std::vector<double>& dxN,
                           const std::vector<double>& s, double lam0, bool local) {
         TrialOut out;
         const double nN = wnorm(dxN, s);
@@ -2107,11 +2026,11 @@ struct DrivenCtx {
         double lam = local ? 1.0 : std::max(std::min(1.0, lam0), NEWTON_LAMBDA_MIN);
         const int32_t trials = local ? 1 : NEWTON_TRIALS;
         for (int32_t t = 0; t < trials; ++t) {
-            DrivenEval ot;
+            Evaluation ot;
             try {
                 auto Xtry = X;
                 for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += lam * dxN[i];
-                ot = evaluate(Xtry, true, o.key_next, o.gv0, o.pss, o.sp0);
+                ot = evaluate(o.from(std::move(Xtry)));
                 if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
             } catch (const PwlException& err) {
                 record_err(err);
@@ -2140,7 +2059,7 @@ struct DrivenCtx {
     // one more full Newton step from a converged iterate when the correction is above 1e-3 tol: taken when the new
     // iterate passes the convergence test and its correction is not larger in the measure (scales s); with held
     // pattern quantities not when its switching pattern differs from that of the iterate it polishes
-    void polish_step(std::vector<double>& X, DrivenEval& o, const std::vector<double>& dxN, double& eN,
+    void polish_step(std::vector<double>& X, Evaluation& o, const std::vector<double>& dxN, double& eN,
                      const std::vector<double>& s, std::vector<double>& hist, std::vector<double>& ehist,
                      std::vector<std::string>& modes) {
         if (!(eN > 1e-3 * popts.tol)) return;
@@ -2148,7 +2067,7 @@ struct DrivenCtx {
         logged_.reset();
         struct KeepLog {
             DrivenCtx& c;
-            DrivenEval& o;
+            Evaluation& o;
             ~KeepLog() {
                 if (o.blog) c.logged_ = o.blog;
             }
@@ -2156,15 +2075,15 @@ struct DrivenCtx {
         try {
             auto Xtry = X;
             for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dxN[i];
-            auto ot = evaluate(Xtry, true, o.key_next, o.gv0, o.pss, o.sp0);
+            auto ot = evaluate(o.from(std::move(Xtry)));
             const Matrix& Jt = ensure_jac(ot);
             double drift_t = 0.0;
             auto [dxt, et] = correction(ot, Jt, ot.F, nullptr, &drift_t);
             const bool same = !settled_on ||
-                              signature(ot.oo, ot.pss, ot.gv0, ot.sp0) == signature(o.oo, o.pss, o.gv0, o.sp0);
+                              pattern_of(ot) == pattern_of(o);
             if (ot.F.size() == o.F.size() && ot.r <= popts.tol && et <= popts.tol && !(drift_t > 0.0) &&
                 wnorm(dxt, s) <= wnorm(dxN, s) && same) {
-                X = ot.X_start;
+                X = ot.start.x;
                 o = std::move(ot);
                 hist.push_back(o.r);
                 ehist.push_back(et);
@@ -2179,11 +2098,11 @@ struct DrivenCtx {
     // Newton from the evaluated iterate with full steps only, each contracting the correction by LOCAL_CONTRACTION;
     // the convergence test and polish of the main iteration; false when a step does not contract, raises, changes
     // the structure, or the residual drifts along a neutral direction
-    bool local_newton(DrivenEval o, std::vector<double>& X_out, DrivenEval& o_out, double& eN_out,
+    bool local_newton(Evaluation o, std::vector<double>& X_out, Evaluation& o_out, double& eN_out,
                       std::vector<double>& hist, std::vector<double>& ehist, std::vector<std::string>& modes) {
         ++cnt_local;
         timers::Scoped tm_(timers::SS_LOCAL);
-        std::vector<double> X = o.X_start;
+        std::vector<double> X = o.start.x;
         for (int32_t k = 0; k < std::max(1, popts.max_iter); ++k) {
             const Matrix& J = ensure_jac(o);
             double drift = 0.0;
@@ -2214,7 +2133,7 @@ struct DrivenCtx {
                 return false;
             }
             ++cnt_local_steps;
-            X = tr.acc.X_start;
+            X = tr.acc.start.x;
             o = std::move(tr.acc);
         }
         return false;
@@ -2223,7 +2142,7 @@ struct DrivenCtx {
     // the start beside an unstable orbit: X + side ESCAPE_DISPLACEMENT d, d the unstable direction (eigenvector of the
     // largest multiplier, real part after the phase that makes its largest measure component real positive), unit in
     // the measure; side towards X_seed (+1 when orthogonal)
-    std::vector<double> escape_start(DrivenEval& o, const std::vector<double>& X, const std::vector<double>& X_seed,
+    std::vector<double> escape_start(Evaluation& o, const std::vector<double>& X, const std::vector<double>& X_seed,
                                      int32_t& side, const Matrix* J_side = nullptr) {
         const Matrix& J = J_side ? *J_side : ensure_jac(o);
         const int32_t N_ = J.rows;
@@ -2281,7 +2200,7 @@ struct DrivenCtx {
     // (kind 'drift' | 'aperiodic', text) the evidence of an evolution that settles on
     // no periodic pattern within its budget
     std::pair<std::string, std::string> aperiodic_note(const std::vector<PatternEntry>& seq,
-                                                       const DrivenEval* last) const {
+                                                       const Evaluation* last) const {
         if (seq.size() < 4 || last == nullptr || n == 0) return {"aperiodic", ""};
         const size_t L = seq.size();
         if (steady_drift(seq, last->sc)) {
@@ -2398,22 +2317,20 @@ struct DrivenCtx {
     // EVOLVE_BLOCK (first_block: after the first block); the first stable or neutral orbit (any orbit with
     // orbit_any) is the result; an unstable one met is passed by; the budget spent or a period-k pattern (k >= 2)
     // settled: UnstableOrbitError
-    void evolve(std::vector<double> X, bool has_k, ConfigKey key, std::vector<int32_t> gv,
-                std::vector<std::pair<int32_t, int32_t>> pss, std::vector<EventId> sp, int32_t budget,
-                bool first_block, const PeriodicInfo& search, std::vector<double>& X_out, DrivenEval& o_out,
+    void evolve(OrbitState state, int32_t budget, bool first_block, const PeriodicInfo& search, std::vector<double>& X_out, Evaluation& o_out,
                 double& eN_out, std::vector<double>& hist, std::vector<double>& ehist,
                 std::vector<std::string>& modes) {
         int32_t used = 0;
         bool has_last = false;
-        DrivenEval last;
+        Evaluation last;
         std::vector<PatternEntry> seq;
         bool attempt = !first_block;
         while (true) {
             if (attempt) {
                 bool ok = false;
-                DrivenEval o;
+                Evaluation o;
                 try {
-                    o = evaluate(X, has_k, key, gv, pss, sp);
+                    o = evaluate(state);
                     ok = true;
                 } catch (const PwlException& err) {
                     record_err(err);
@@ -2423,15 +2340,15 @@ struct DrivenCtx {
                     last = o;
                     has_last = true;
                     std::vector<double> Xr;
-                    DrivenEval orr;
+                    Evaluation orr;
                     double er = 0.0;
                     // the attempt holds the quantities conserved along the evaluated period's
                     // switching pattern at the iterate's value (the time evolution keeps them), whatever the start
                     // mode; the previous pattern state is restored afterwards
                     const bool sv_has = has_sig, sv_on = settled_on;
-                    const PatternSig sv_sig = sig_settled;
+                    const Pattern sv_sig = sig_settled;
                     const auto sv_q = orbit_q;
-                    mark(signature(o.oo, o.pss, o.gv0, o.sp0));
+                    mark(pattern_of(o));
                     rehold(o);
                     bool converged = false;
                     try {
@@ -2462,12 +2379,7 @@ struct DrivenCtx {
                             note_grazing(search_grazing_orbits, fl);
                         }
                     }
-                    X = o.X_end;
-                    key = o.key_next;
-                    gv = o.gv_next;
-                    sp = o.sp_next;
-                    pss.clear();
-                    for (const auto& pa : o.pend_end) pss.emplace_back(pa.gate, pa.value);
+                    state = o.image;
                 }
             }
             attempt = true;
@@ -2489,7 +2401,7 @@ struct DrivenCtx {
             const int32_t blk = std::min(EVOLVE_BLOCK, budget - used);
             for (int32_t b = 0; b < blk; ++b) {
                 try {
-                    plain_step(X, has_k, key, gv, pss, sp);
+                    state = map.step(state, false).image;
                 } catch (const PwlException& err) {
                     if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
                     record_err(err);
@@ -2509,7 +2421,7 @@ struct DrivenCtx {
                     raise_unstable_msg(search, used, os.str());
                 }
                 ++used;
-                seq.push_back({std::vector<double>(X.begin(), X.begin() + n), pss, gv});
+                seq.push_back(entry(state));
             }
             modes.push_back("evolve");
         }
@@ -2842,7 +2754,7 @@ std::shared_ptr<HeldQuantities> held_quantities(
         fixed_ready = true;
     }
     auto kept = [&](const std::vector<double>& c) -> bool {
-        if (!(sym && sym->active)) return true;
+        if (!sym) return true;
         // only the quantities the symmetry map keeps (c S = c, exact: S is a signed permutation)
         for (int32_t j = 0; j < n; ++j) {
             double v = 0.0;
@@ -3306,80 +3218,41 @@ PeriodicOutput solve_driven_orbit(
 
     const int32_t n = net.n;
     const double T = timing.period;
-    const double Tp = static_cast<double>(popts.nper) * T;
-    const double Tm = (sym && sym->active) ? (0.5 * T) : Tp;
     const double t_start = now_s();
     const int64_t sj0 = stats.start_jumps;
 
-    DrivenCtx ctx{run, net, *cache, triggers, timing, scales, stats, sym, popts};
-    ctx.n = n;
-    ctx.T = T;
-    ctx.Tp = Tp;
-    ctx.Tm = Tm;
-    ctx.use_exact = popts.jacobian_exact;
-    if (popts.origin_mode == 0) {
-        ctx.s = 0.0;
-        ctx.auto_origin = true;
-    } else if (popts.origin_mode == 2) {
-        ctx.s = wrap_mod(popts.origin_s, Tp);
-        ctx.auto_origin = true;
-    } else {
-        ctx.s = wrap_mod(popts.origin_s, Tp);
-        ctx.auto_origin = false;
-    }
-
-    // Seed orbit
-    std::vector<int32_t> gv = ctx.seed_gates();
-    std::vector<PendingAction> pend = popts.pending0;
-    std::stable_sort(pend.begin(), pend.end(), [](const PendingAction& a, const PendingAction& b) { return a.t < b.t; });
-    std::vector<std::pair<int32_t, int32_t>> pss;
-    for (const auto& pa : pend) pss.emplace_back(pa.gate, pa.value);
-    std::vector<EventId> sp = canon_suppressed(popts.suppress0);
-
-    std::vector<double> X;
-    bool has_k = false;
-    ConfigKey key;
+    DrivenCtx ctx(run, popts, sym);
+    OrbitState state = ctx.map.asked(popts.has_x0 ? popts.x0 : net.x0_default, ctx.map.first_gates());
     ctx.x_user = popts.has_x0 ? popts.x0 : net.x0_default;
     ctx.x_user.resize(static_cast<size_t>(n));
     ctx.settle_mode = popts.steady_start;
     if (!popts.has_x0) {
-        X = net.x0_default;
-        for (const auto& pa : pend) X.push_back(pa.t);
-        if (popts.has_key0) { has_k = true; key = popts.key0; }
         if (ctx.settle_mode) {
             // the n_init initial periods continue until the switching pattern repeats (n_settle at most)
-            ctx.settle(X, has_k, key, gv, pss, sp, nullptr, popts.n_init, -1);
+            ctx.settle(state, nullptr, popts.n_init, -1);
             ctx.gave_up = !ctx.has_sig;
         } else {
-            for (int32_t i = 0; i < popts.n_init; ++i) {
-                ctx.plain_step(X, has_k, key, gv, pss, sp);
-            }
+            for (int32_t i = 0; i < popts.n_init; ++i) state = ctx.map.step(state, false).image;
         }
-    } else {
-        X = popts.x0;
-        for (const auto& pa : pend) X.push_back(pa.t);
-        if (popts.has_key0) { has_k = true; key = popts.key0; }
     }
-    if (!pss.empty() && ctx.auto_origin) {
-        ctx.choose_origin(X, has_k, key, gv, pss, sp);
-    }
-
+    if (!state.discrete.pending.empty() && ctx.map.origin_moves) ctx.map.move_origin(state);
     scales.tracking = true;
     struct ClearTrack { bool& f; ~ClearTrack() { f = false; } } clr_trk{scales.tracking};
 
     std::vector<double> hist, ehist;
     std::vector<std::string> modes;
     PeriodicInfo search;                 // the orbit search (info['orbit_search'])
+    std::vector<double> X = state.x;
     const std::vector<double> X_seed = X;
-    DrivenEval o;
+    Evaluation o;
     bool has_eN = false;
     double eN = std::numeric_limits<double>::quiet_NaN();
     if (popts.route_evolve) {
-        ctx.evolve(X, has_k, key, gv, pss, sp, popts.max_transient, false, search, X, o, eN, hist, ehist, modes);
+        ctx.evolve(state, popts.max_transient, false, search, X, o, eN, hist, ehist, modes);
         has_eN = true;
     } else {
-    o = ctx.evaluate(X, has_k, key, gv, pss, sp);
-    X = o.X_start;
+    o = ctx.evaluate(state);
+    X = o.start.x;
 
     std::string mode = "newton";
     double g_retry = INF;
@@ -3393,7 +3266,7 @@ PeriodicOutput solve_driven_orbit(
     int32_t refine = 0;
     int32_t it = 0;
     double best_g = INF, best_e = INF;   // in the globalisation measure
-    DrivenEval o_best = o;
+    Evaluation o_best = o;
     int32_t best_it = 0;
     double drift_last = 0.0;    // the neutral drift of the last iterate with a Newton correction
     bool polish = true;
@@ -3405,32 +3278,26 @@ PeriodicOutput solve_driven_orbit(
     std::vector<double> pred_dx, pred_dxbar;
     double pred_lam = 1.0;
     bool has_prev_sig = ctx.has_sig;                 // settled by the seed periods
-    PatternSig prev_sig = ctx.sig_settled;
+    Pattern prev_sig = ctx.sig_settled;
 
     while (true) {
         if (ctx.settle_mode && !ctx.gave_up && mode != "transient") {
             // the pattern of the accepted iterate against that of
             // the one before: the same -> settled (its own conserved quantities held); changed -> plain maps from it
             // until the pattern repeats (at most n_settle; no repeat ends the pattern control for this solve)
-            PatternSig sg = DrivenCtx::signature(o.oo, o.pss, o.gv0, o.sp0);
+            Pattern sg = pattern_of(o);
             if (has_prev_sig && !(sg == prev_sig)) {
                 ctx.unmark();
                 ++ctx.cnt_resettle;
                 if (tr_left > 0) {
-                    auto XX = o.X_end;
-                    bool hk = true;
-                    ConfigKey kk = o.key_next;
-                    auto gg = o.gv_next;
-                    std::vector<std::pair<int32_t, int32_t>> ps_;
-                    for (const auto& pa : o.pend_end) ps_.emplace_back(pa.gate, pa.value);
-                    auto sp_ = o.sp_next;
+                    OrbitState from = o.image;
                     try {
-                        const int32_t k = ctx.settle(XX, hk, kk, gg, ps_, sp_, &sg, 0, tr_left);
+                        const int32_t k = ctx.settle(from, &sg, 0, tr_left);
                         tr_left -= k;
                         if (!ctx.has_sig) ctx.gave_up = true;
-                        o = ctx.evaluate(XX, hk, kk, gg, ps_, sp_);
-                        X = o.X_start;
-                        sg = DrivenCtx::signature(o.oo, o.pss, o.gv0, o.sp0);
+                        o = ctx.evaluate(from);
+                        X = o.start.x;
+                        sg = pattern_of(o);
                         if (ctx.has_sig && !(sg == ctx.sig_settled)) ctx.unmark();
                     } catch (const PwlException& err) {
                         ctx.record_err(err);
@@ -3568,27 +3435,21 @@ PeriodicOutput solve_driven_orbit(
         ++it;
         if (mode == "transient") {
             int32_t blk = std::min(25, tr_left);
-            auto XX = o.X_end;
-            bool hk = true;
-            ConfigKey kk = o.key_next;
-            auto gg = o.gv_next;
-            std::vector<std::pair<int32_t, int32_t>> ps_;
-            for (const auto& pa : o.pend_end) ps_.emplace_back(pa.gate, pa.value);
-            auto sp_ = o.sp_next;
+            OrbitState from = o.image;
             try {
                 for (int32_t j = 0; j < blk; ++j) {
-                    ctx.plain_step(XX, hk, kk, gg, ps_, sp_);
+                    from = ctx.map.step(from, false).image;
                     ++ctx.cnt_transient;
                 }
                 tr_left -= blk;
-                o = ctx.evaluate(XX, hk, kk, gg, ps_, sp_);
+                o = ctx.evaluate(from);
             } catch (const PwlException& err) {
                 ctx.record_err(err);
                 tr_left = 0;
                 tr_fail = true;
                 continue;
             }
-            X = o.X_start;
+            X = o.start.x;
             mode = "newton";
             has_prev_sig = false;              // the pattern is compared from this iterate on
             continue;
@@ -3611,7 +3472,7 @@ PeriodicOutput solve_driven_orbit(
                 pred_lam = tr.lam;
                 weak = (tr.lam < 0.25) ? (weak + 1) : 0;
                 if (r <= popts.tol) ++refine;
-                X = tr.acc.X_start;
+                X = tr.acc.start.x;
                 o = std::move(tr.acc);
                 if (weak < 3) continue;
             }
@@ -3664,18 +3525,16 @@ PeriodicOutput solve_driven_orbit(
                 }
             }
             bool use_plain = false;
-            DrivenEval acc;
+            Evaluation acc;
             bool has_acc = false;
             const size_t n_try = cands.size() + 1;
             for (size_t ic = 0; ic < n_try; ++ic) {
                 try {
-                    DrivenEval ot;
+                    Evaluation ot;
                     if (ic < cands.size()) {
-                        ot = ctx.evaluate(cands[ic], true, o.key_next, o.gv0, o.pss, o.sp0);
+                        ot = ctx.evaluate(o.from(cands[ic]));
                     } else {
-                        std::vector<std::pair<int32_t, int32_t>> ps_;
-                        for (const auto& pa : o.pend_end) ps_.emplace_back(pa.gate, pa.value);
-                        ot = ctx.evaluate(o.X_end, true, o.key_next, o.gv_next, ps_, o.sp_next);
+                        ot = ctx.evaluate(o.image);
                         use_plain = true;
                     }
                     if (ctx.global_residual(ot, s_g) < 2.0 * pic_best || ic + 1 == n_try) {
@@ -3695,7 +3554,7 @@ PeriodicOutput solve_driven_orbit(
                 ptc_stall = 0;
                 continue;
             }
-            X = acc.X_start;
+            X = acc.start.x;
             o = std::move(acc);
             const double ga = ctx.global_residual(o, s_g);
             if (ga < 0.9 * pic_best) { pic_best = ga; pic_stall = 0; }
@@ -3713,13 +3572,13 @@ PeriodicOutput solve_driven_orbit(
         // PTC
         ++ctx.cnt_ptc;
         const Matrix& Jp = ctx.ensure_jac(o);
-        auto dx = newton_correction(net, *cache, Jp, o.F, o.oo.key_start, true, delta, o.sc, o.hold.get());
+        auto dx = newton_correction(net, *cache, Jp, o.F, o.run.key_start, true, delta, o.sc, o.hold.get());
         bool has_ot = false;
-        DrivenEval ot;
+        Evaluation ot;
         try {
             auto Xtry = X;
             for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dx[i];
-            ot = ctx.evaluate(Xtry, true, o.key_next, o.gv0, o.pss, o.sp0);
+            ot = ctx.evaluate(o.from(std::move(Xtry)));
             if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
             has_ot = true;
         } catch (const PwlException& err) {
@@ -3735,7 +3594,7 @@ PeriodicOutput solve_driven_orbit(
             double q = g / std::max(gt, 1e-300);
             delta = delta * ((q >= 1.0) ? std::clamp(q, 2.0, 10.0) : std::max(q, 0.5));
             delta = std::clamp(delta, 1e-2, 1e15);
-            X = ot.X_start;
+            X = ot.start.x;
             o = std::move(ot);
             if (gt < 0.9 * ptc_best) { ptc_best = gt; ptc_stall = 0; }
             else ++ptc_stall;
@@ -3759,7 +3618,7 @@ PeriodicOutput solve_driven_orbit(
             PeriodicInfo::LeftOrbit L;
             L.mu_max = fl.mu_max;
             L.mu_top = fl.mu_top;
-            L.origin = ctx.s;
+            L.origin = ctx.map.origin;
             L.x0.assign(X.begin(), X.begin() + n);
             L.iterations = static_cast<int32_t>(hist.size()) - 1;
             L.stability = fl.stability;
@@ -3772,8 +3631,7 @@ PeriodicOutput solve_driven_orbit(
             // a grazing orbit is left along the growing direction of its worst side
             auto Xd = ctx.escape_start(o, X, X_seed, side, fl.has_J_worst ? &fl.J_worst : nullptr);
             search.search_side = side;
-            DrivenEval o_ = o;
-            ctx.evolve(Xd, true, o_.key_next, o_.gv0, o_.pss, o_.sp0, popts.max_transient - ctx.cnt_transient, true,
+            ctx.evolve(o.from(std::move(Xd)), popts.max_transient - ctx.cnt_transient, true,
                        search, X, o, eN, hist, ehist, modes);
             has_eN = true;
         }
@@ -3784,13 +3642,13 @@ PeriodicOutput solve_driven_orbit(
     // switching pattern (info pattern_settled keeps the settling phase's verdict)
     const bool pattern_settled = ctx.settled_on;
     if (popts.route_evolve || !search.search_left.empty()) {
-        ctx.mark(DrivenCtx::signature(o.oo, o.pss, o.gv0, o.sp0));
+        ctx.mark(pattern_of(o));
     }
 
     // a solution reached where the pattern is not compared
     // (a transient block) may have left the settled pattern; the quantities held along it are then not conserved on
     // the solution's orbit: hold the structural ones only, and the solution stands only if r stays <= tol
-    if (ctx.settled_on && !(DrivenCtx::signature(o.oo, o.pss, o.gv0, o.sp0) == ctx.sig_settled)) {
+    if (ctx.settled_on && !(pattern_of(o) == ctx.sig_settled)) {
         ctx.unmark();
         ctx.rehold(o);
         if (o.r > popts.tol) {
@@ -3826,21 +3684,19 @@ PeriodicOutput solve_driven_orbit(
     info.settle_mode = ctx.settle_mode;
     info.pattern_settled = pattern_settled;
     ctx.held_vals.clear();                       // only the quantities held at the solution
-    ctx.make_hold(o.oo, true);
+    ctx.make_hold(o.run, true);
     info.conserved.assign(ctx.held_vals.begin(), ctx.held_vals.end());
     info.conserved_residual = o.r_held;          // not part of r (held_residual)
     // ... and it must be rounding (else ConvergenceError); its rounding scale
-    info.conserved_rounding = o.oo.stiffness_span;
+    info.conserved_rounding = o.run.stiffness_span;
     check_conserved_residual(o.r_held, info.conserved_rounding, popts.tol, ctx.held_vals, "steady state");
     info.start_jumps = stats.start_jumps - sj0;
     info.cpu_s = now_s() - t_start;
     info.configs = static_cast<int64_t>(cache->config_count());
-    info.events_per_period = (sym && sym->active) ? (2 * o.oo.n_ev) : o.oo.n_ev;
-    for (size_t k = 0; k < o.pss.size(); ++k) {
-        info.pending.push_back({X[n + k], o.pss[k].first, o.pss[k].second, false, {}});
-    }
-    info.gv0 = timing.gates_after(ctx.s, o.gv0);
-    info.symmetry = (sym && sym->active);
+    info.events_per_period = sym ? 2 * o.run.n_ev : o.run.n_ev;
+    info.pending = ctx.map.actions(o.start, 0.0);
+    info.gv0 = timing.gates_after(ctx.map.origin, o.start.discrete.gates);
+    info.symmetry = sym != nullptr;
     info.nper = popts.nper;
     if (has_eN && eN > std::max(1e3 * popts.tol, 1e-6)) {
         info.warnings.push_back({"UserWarning", "steady state: residual " + fmt_e(info.residual, 2) +
@@ -3874,8 +3730,8 @@ PeriodicOutput solve_driven_orbit(
             for (int32_t r = 0; r < n; ++r) std::memcpy(JG.row(r), J_.row(r), static_cast<size_t>(n) * sizeof(double));
             BlasLapack::instance().gemm(false, false, n, n, n, 1.0, JG.ptr(), n, JG.ptr(), n, 0.0, JT.ptr(), n);
         }
-        auto hold_f = ctx.make_hold(o.oo, false);
-        auto dxf = newton_correction(net, *cache, JT, Ff, o.oo.key_start, false, 0.0, sc_, hold_f.get());
+        auto hold_f = ctx.make_hold(o.run, false);
+        auto dxf = newton_correction(net, *cache, JT, Ff, o.run.key_start, false, 0.0, sc_, hold_f.get());
         double sr = 0.0, se = 0.0;
         for (int32_t i = 0; i < n; ++i) {
             sr = std::max(sr, std::abs(Ff[i]) / sc_[i]);
@@ -3912,12 +3768,12 @@ PeriodicOutput solve_driven_orbit(
         fb_opts.x0.resize(n);
         for (int32_t i = 0; i < n; ++i) fb_opts.x0[i] = x_org[i] + dxf[i];
         fb_opts.has_key0 = true;
-        fb_opts.key0 = o.key_next;
+        fb_opts.key0 = *o.image.key;
         fb_opts.has_gv0 = true;
-        fb_opts.gv0 = o.gv0;
+        fb_opts.gv0 = o.start.discrete.gates;
         fb_opts.left = true;
-        fb_opts.origin_mode = (ctx.s == 0.0) ? 0 : (ctx.auto_origin ? 2 : 1);
-        fb_opts.origin_s = ctx.s;
+        fb_opts.origin_mode = (ctx.map.origin == 0.0) ? 0 : (ctx.map.origin_moves ? 2 : 1);
+        fb_opts.origin_s = ctx.map.origin;
         fb_out = solve_driven_orbit(run, nullptr, fb_opts);
         fb_out.info.warnings.push_back({"UserWarning", "steady state: " + msg + " -- solved over the full period"});
         fb_out.info.has_sym_fallback = true;
@@ -3929,62 +3785,45 @@ PeriodicOutput solve_driven_orbit(
         return true;
     };
 
-    if (sym && sym->active && (!popts.record || ctx.s != 0.0)) {
-        auto of_ = run_core(run, {.x0 = x_org.data(), .t0 = ctx.s, .t1 = ctx.s + T, .key0 = &o.key_next,
-                                  .gv0 = o.gv0.empty() ? nullptr : o.gv0.data(), .left = true});
+    const OrbitState at_origin = o.from(X);
+    if (sym && (!popts.record || ctx.map.origin != 0.0)) {
+        const auto of_ = ctx.map.run_from(at_origin, ctx.map.origin, ctx.map.origin + T, {.left = true});
         bool fb = false;
         PeriodicOutput fb_out;
         if (sym_reject(sym_verdict(of_.dx), fb, fb_out)) return fb_out;
     }
 
-    info.origin = ctx.s;
+    info.origin = ctx.map.origin;
     info.has_origin_state = true;
     info.origin_state.x0 = x_org;
-    info.origin_state.key0 = o.key_next;
+    info.origin_state.key0 = *at_origin.key;
     info.origin_state.gv0 = info.gv0;
     info.origin_state.pending0 = info.pending;
-    for (const auto& f : o.sp0) info.origin_state.suppress_trig_indices.push_back(f.el);
+    for (const auto& f : at_origin.discrete.suppressed) info.origin_state.suppress_trig_indices.push_back(f.el);
 
-    std::vector<double> x = x_org;
-    ConfigKey kr = o.key_next;
-    std::vector<int32_t> gr = o.gv0;
-    std::vector<PendingAction> p0 = info.pending;
-    std::vector<EventId> spr = o.sp0;
-    if (ctx.s != 0.0) {
-        double s0 = ctx.s;
-        std::vector<PendingAction> p0_abs = p0;
-        for (auto& pa : p0_abs) pa.t += s0;
-        auto spr_s = canon_suppressed(spr);
-        auto o2 = run_core(run, {.x0 = x.data(), .t0 = s0, .t1 = Tp, .key0 = &kr,
-                                 .gv0 = gr.empty() ? nullptr : gr.data(), .left = true, .pending0 = &p0_abs,
-                                 .suppress0 = &spr_s});
-        x = std::move(o2.x);
-        kr = std::move(o2.key);
-        gr = std::move(o2.gv);
-        p0 = std::move(o2.pending);
-        for (auto& pa : p0) pa.t -= Tp;
-        spr = std::move(o2.suppress);
-        info.pending = p0;
-        info.gv0 = timing.gates_after(Tp, gr);
+    OrbitState begin = at_origin;             // the orbit's state at t = 0
+    if (ctx.map.origin != 0.0) {
+        const double Tp = ctx.map.period;
+        begin = ctx.map.reached(ctx.map.run_from(at_origin, ctx.map.origin, Tp, {.left = true}), Tp);
+        info.pending = ctx.map.actions(begin, 0.0);
+        info.gv0 = timing.gates_after(Tp, begin.discrete.gates);
         info.cpu_transfer_s = now_s() - t1;
     }
-    for (const auto& f : canon_suppressed(spr)) info.suppress_trig_indices.push_back(f.el);
-    info.stiffness = o.oo.stiffness;
+    for (const auto& f : begin.discrete.suppressed) info.suppress_trig_indices.push_back(f.el);
+    std::vector<double> x(begin.x.begin(), begin.x.begin() + n);
+    info.stiffness = o.run.stiffness;
 
     if (!popts.record) {
         build_stiff_warning("steady state", info.stiffness, cache->options().precision, info.warnings);
         res_out.x0 = std::move(x);
-        res_out.key = std::move(kr);
+        res_out.key = *begin.key;
         return res_out;
     }
 
-    auto ts = sample_times(T, 0.0, Tp, static_cast<double>(popts.nsamp), 0.0);
+    auto ts = sample_times(T, 0.0, ctx.map.period, static_cast<double>(popts.nsamp), 0.0);
     Recorder rec(cache, std::move(ts));
-    auto spr_s = canon_suppressed(spr);
     timers::Scoped tm_rec(timers::SS_RECORD_RUN);
-    auto ofin = run_core(run, {.x0 = x.data(), .t0 = 0.0, .t1 = Tp, .key0 = &kr, .rec = &rec,
-                               .gv0 = gr.empty() ? nullptr : gr.data(), .left = true, .pending0 = &p0,
-                               .suppress0 = &spr_s});
+    auto ofin = ctx.map.run_from(begin, 0.0, ctx.map.period, {.rec = &rec, .left = true});
     rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
 
     info.cpu_record_s = now_s() - t1;
@@ -3995,7 +3834,7 @@ PeriodicOutput solve_driven_orbit(
     info.stiffness = ofin.stiffness;
     build_stiff_warning("steady state", info.stiffness, cache->options().precision, info.warnings);
 
-    if (sym && sym->active && ctx.s == 0.0) {
+    if (sym && ctx.map.origin == 0.0) {
         bool fb = false;
         PeriodicOutput fb_out;
         if (sym_reject(sym_verdict(ofin.dx), fb, fb_out)) return fb_out;
@@ -4010,10 +3849,10 @@ PeriodicOutput solve_driven_orbit(
 
     res_out.result = std::move(sim_res);
     info.end_state = ofin.end_state;
-    info.start_state = {0.0, x, kr, gr, p0, ofin.end_state.fired};
+    info.start_state = {0.0, x, *begin.key, begin.discrete.gates, info.pending, ofin.end_state.fired};
     if (ofin.end_state.crossing.empty()) info.start_state->armed = ofin.end_state.armed;
     res_out.x0 = std::move(x);
-    res_out.key = std::move(kr);
+    res_out.key = *begin.key;
     return res_out;
 }
 
@@ -4035,96 +3874,18 @@ PeriodicOutput solve_section_core(
         throw PwlException(PWL_ERR_INPUT, "steady_state_autonomous: nper must be a positive integer");
     }
     const int32_t n = net.n;
-    const double t_max = ((popts.t_max > 0.0) ? popts.t_max : (10.0 * timing.period)) *
-                         static_cast<double>(popts.nper);
+    const SectionMap map(run, popts, section_idx, section_name);
     const double t_start = now_s();
     const int64_t sj0 = stats.start_jumps;
 
-    std::vector<int32_t> gv = popts.has_gv0 ? popts.gv0 : timing.initial;
-    std::vector<PendingAction> pend = popts.pending0;
-    std::stable_sort(pend.begin(), pend.end(), [](const PendingAction& a, const PendingAction& b) { return a.t < b.t; });
-    std::vector<std::pair<int32_t, int32_t>> pss;
-    for (const auto& pa : pend) pss.emplace_back(pa.gate, pa.value);
-    std::vector<EventId> sp = canon_suppressed(popts.suppress0);
-
-    bool has_k = popts.has_key0;
-    ConfigKey key = popts.has_key0 ? popts.key0 : ConfigKey{};
-
     int32_t cnt_struct = 0, cnt_picard = 0, cnt_fd = 0, cnt_newton = 0, cnt_newton_fail = 0;
 
-    auto run_sec = [&](const std::vector<double>& XX, bool hk, const ConfigKey& kk,
-                       const std::vector<int32_t>& gg,
-                       const std::vector<std::pair<int32_t, int32_t>>& ps_,
-                       bool jac_, const std::vector<EventId>& sp_in,
-                       RunOutput& oo, std::vector<double>& Xe, ConfigKey& kn,
-                       std::vector<int32_t>& gn, std::vector<std::pair<int32_t, int32_t>>& psn,
-                       std::vector<PendingAction>& pe, std::vector<EventId>& spn) {
-        std::vector<PendingAction> p0;
-        for (size_t k = 0; k < ps_.size(); ++k) {
-            p0.push_back({XX[n + k], ps_[k].first, ps_[k].second, false, {}});
-        }
-        auto sp_s = canon_suppressed(sp_in);
-        oo = run_core(run, {.x0 = XX.data(), .t0 = 0.0, .t1 = t_max, .key0 = hk ? &kk : nullptr, .jac = jac_,
-                            .gv0 = gg.empty() ? nullptr : gg.data(), .section = section_idx, .pending0 = &p0,
-                            .suppress0 = &sp_s, .nsec = popts.nper});
-        if (!oo.has_sec_hit) {
-            throw PwlException(PWL_ERR_PWL, "section trigger '" + section_name +
-                                            "' did not fire within t_max = " + fmt_g(t_max, 6) + " s");
-        }
-        double ts_v = oo.t;
-        gn = oo.gv;            // the section's own action is applied by the run at the section
-        pe = oo.pending;
-        for (auto& pa : pe) pa.t -= ts_v;
-        psn.clear();
-        for (const auto& pa : pe) psn.emplace_back(pa.gate, pa.value);
-        Xe = oo.x;
-        for (const auto& pa : pe) Xe.push_back(pa.t);
-        kn = oo.key;
-        spn = canon_suppressed(oo.suppress);
-    };
-
-    std::vector<double> X = popts.has_x0 ? popts.x0 : net.x0_default;
-    for (const auto& pa : pend) X.push_back(pa.t);
-
-    for (int32_t i = 0; i < popts.n_init; ++i) {
-        RunOutput oo;
-        std::vector<double> Xe;
-        ConfigKey kn;
-        std::vector<int32_t> gn;
-        std::vector<std::pair<int32_t, int32_t>> psn;
-        std::vector<PendingAction> pe;
-        std::vector<EventId> spn;
-        run_sec(X, has_k, key, gv, pss, false, sp, oo, Xe, kn, gn, psn, pe, spn);
-        X = std::move(Xe);
-        key = std::move(kn);
-        has_k = true;
-        gv = std::move(gn);
-        pss = std::move(psn);
-        sp = std::move(spn);
-    }
-
-    struct SecEval {
-        int64_t number = 0;                     // of the evaluations of the solve: copies of one share it
-        RunOutput oo;
-        std::vector<double> X_start;
-        std::vector<double> X_end;
-        std::vector<double> F;
-        std::vector<std::pair<int32_t, int32_t>> pss;
-        std::vector<int32_t> gv0;
-        std::vector<PendingAction> pe;
-        std::vector<EventId> sp0;
-        ConfigKey key;
-        std::vector<double> sc;
-        double r = 0.0;
-        double r_held = 0.0;                    // residual component along the held quantities
-        std::shared_ptr<HeldQuantities> hold;   // held quantities of this evaluation
-        bool has_J = false;
-        Matrix J;
-    };
+    OrbitState state = map.asked(popts.has_x0 ? popts.x0 : net.x0_default, popts.has_gv0 ? popts.gv0 : timing.initial);
+    for (int32_t i = 0; i < popts.n_init; ++i) state = map.step(state, false).image;
 
     // conserved quantities held at their value in the seed (the user's state after transient periods,
     // which conserve them)
-    const std::vector<double> x_user_sec(X.begin(), X.begin() + n);
+    const std::vector<double> x_user_sec(state.x.begin(), state.x.begin() + n);
     std::map<std::string, double> held_sec;
     std::vector<std::pair<std::string, std::vector<double>>> fixed_sec;
     bool fixed_sec_ready = false;
@@ -4137,74 +3898,35 @@ PeriodicOutput solve_section_core(
     struct ClearTrack { bool& f; ~ClearTrack() { f = false; } } clr_trk{scales.tracking};
 
     int64_t evaluations = 0;
-    auto ev_sec = [&](std::vector<double> XX, bool hk, ConfigKey kk,
-                      std::vector<int32_t> gg, std::vector<std::pair<int32_t, int32_t>> ps_,
-                      std::vector<EventId> sp_) -> SecEval {
-        std::vector<DiscreteSig> seq;
+    auto ev_sec = [&](OrbitState from) -> Evaluation {
+        std::vector<DiscreteState> seq;
         for (int32_t s_ = 0; s_ < 40; ++s_) {
             scales.maximum.resize(n);
-            for (int32_t i = 0; i < n; ++i) scales.maximum[i] = std::abs(XX[i]);
-            RunOutput oo;
-            std::vector<double> Xe;
-            ConfigKey kn;
-            std::vector<int32_t> gn;
-            std::vector<std::pair<int32_t, int32_t>> psn;
-            std::vector<PendingAction> pe;
-            std::vector<EventId> spn;
-            run_sec(XX, hk, kk, gg, ps_, true, sp_, oo, Xe, kn, gn, psn, pe, spn);
-            auto sp_sorted = canon_suppressed(oo.suppress_start);
-            sp_ = sp_sorted;
-            if (psn == ps_ && gn == gg && spn == sp_sorted) {
-                scales.track(oo.x.data());
-                SecEval se;
+            for (int32_t i = 0; i < n; ++i) scales.maximum[i] = std::abs(from.x[i]);
+            MapStep m = map.step(from, true);
+            if (m.closed) {
+                Evaluation se;
+                static_cast<MapStep&>(se) = std::move(m);
+                scales.track(se.run.x.data());
                 se.number = ++evaluations;
-                se.X_start.reserve(n + XX.size() - n);
-                se.X_start.insert(se.X_start.end(), oo.x_start.begin(), oo.x_start.end());
-                se.X_start.insert(se.X_start.end(), XX.begin() + n, XX.end());
-                se.X_end = std::move(Xe);
-                const size_t N_ = se.X_start.size();
-                se.F.resize(N_);
-                for (size_t i = 0; i < N_; ++i) se.F[i] = se.X_end[i] - se.X_start[i];
-                register_residual(se.F, oo.register_rounding, n);
-                se.pss = std::move(ps_);
-                se.gv0 = std::move(gg);
-                se.pe = std::move(pe);
-                se.sp0 = std::move(sp_sorted);
-                se.key = std::move(kn);
+                se.F = se.raw;
+                register_residual(se.F, se.run.register_rounding, n);
                 se.sc = shooting_scales(net, scales, timing.period);
-                double ts_safe = std::max(oo.t, 1e-300);
-                for (size_t k = 0; k < se.pss.size(); ++k) se.sc.push_back(ts_safe);
+                se.sc.resize(se.F.size(), std::max(se.run.t, 1e-300));
                 // r of the equations the bordered system solves (held_residual)
-                se.hold = make_hold_sec(oo);
-                std::tie(se.r, se.r_held) = held_residual(net, *cache, se.F, se.sc, se.hold.get(), oo.key_start);
-
-                bool pend_ok = true;
-                for (const auto& pa : se.pe) {
-                    if (!pa.has_dtdx || pa.dtdx.size() != N_) { pend_ok = false; break; }
-                }
-                if (!oo.jac_bad && pend_ok) {       // a kink keeps the realized order's sensitivity
-                    se.J.resize(static_cast<int32_t>(N_), static_cast<int32_t>(N_));
-                    for (int32_t r = 0; r < n; ++r) {
-                        std::memcpy(se.J.row(r), oo.Jz.row(r), N_ * sizeof(double));
-                    }
-                    for (size_t k = 0; k < se.pe.size(); ++k) {
-                        std::memcpy(se.J.row(n + static_cast<int32_t>(k)), se.pe[k].dtdx.data(), N_ * sizeof(double));
-                    }
+                se.hold = make_hold_sec(se.run);
+                std::tie(se.r, se.r_held) = held_residual(net, *cache, se.F, se.sc, se.hold.get(), se.run.key_start);
+                if (!se.run.jac_bad && gradients_known(se)) {       // a kink keeps the realized order's sensitivity
+                    se.J = run_jacobian(se, nullptr);
                     se.has_J = true;
                 }
-                se.oo = std::move(oo);
                 return se;
             }
             ++cnt_struct;
-            seq.push_back({ps_, gg, canon_suppressed(sp_)});
-            XX = std::move(Xe);
-            kk = std::move(kn);
-            hk = true;
-            gg = std::move(gn);
-            ps_ = std::move(psn);
-            sp_ = std::move(spn);
+            seq.push_back(m.start.discrete);
+            from = std::move(m.image);
         }
-        seq.push_back({ps_, gg, canon_suppressed(sp_)});
+        seq.push_back(from.discrete);
         auto err = make_structure_error(net, triggers, timing.period, "at the section", seq, 40, false, 0.0);
         if (err.cycle >= 2) {
             err.subharmonic = err.cycle * popts.nper;
@@ -4214,27 +3936,17 @@ PeriodicOutput solve_section_core(
         throw PwlException(std::move(err));
     };
 
-    auto ensure_sec_jac = [&](SecEval& oo) -> const Matrix& {
+    auto ensure_sec_jac = [&](Evaluation& oo) -> const Matrix& {
         if (oo.has_J) return oo.J;
-        const int32_t N_ = static_cast<int32_t>(oo.X_start.size());
+        const int32_t N_ = static_cast<int32_t>(oo.start.x.size());
         Matrix J(N_, N_, 0.0);
         for (int32_t j = 0; j < N_; ++j) {
-            double dxj = 1e-7 * oo.sc[j];
-            auto Xp = oo.X_start;
-            Xp[j] += dxj;
-            RunOutput op;
-            std::vector<double> Xe;
-            ConfigKey kn;
-            std::vector<int32_t> gn;
-            std::vector<std::pair<int32_t, int32_t>> psn;
-            std::vector<PendingAction> pe;
-            std::vector<EventId> spn;
-            run_sec(Xp, oo.oo.has_key0, oo.oo.key0, oo.gv0, oo.pss, false, oo.sp0,
-                    op, Xe, kn, gn, psn, pe, spn);
-            if (psn != oo.pss) {
-                throw PwlException(PWL_ERR_PWL, "structure change in the finite-difference Jacobian");
-            }
-            for (int32_t i = 0; i < N_; ++i) J(i, j) = (Xe[i] - oo.X_end[i]) / dxj;
+            const double dxj = 1e-7 * oo.sc[j];
+            OrbitState at = oo.start;
+            at.x[j] += dxj;
+            const MapStep m = map.step(at, false);
+            if (!m.regular) throw PwlException(PWL_ERR_PWL, "structure change in the finite-difference Jacobian");
+            for (int32_t i = 0; i < N_; ++i) J(i, j) = (m.image.x[i] - oo.image.x[i]) / dxj;
         }
         oo.J = std::move(J);
         oo.has_J = true;
@@ -4242,9 +3954,9 @@ PeriodicOutput solve_section_core(
         return oo.J;
     };
 
-    auto corr_sec = [&](const SecEval& oo, const Matrix& J, const std::vector<double>& F,
-                        const SecEval* at = nullptr) -> std::pair<std::vector<double>, double> {
-        auto dx = newton_correction(net, *cache, J, F, oo.oo.key_start, false, 0.0, oo.sc,
+    auto corr_sec = [&](const Evaluation& oo, const Matrix& J, const std::vector<double>& F,
+                        const Evaluation* at = nullptr) -> std::pair<std::vector<double>, double> {
+        auto dx = newton_correction(net, *cache, J, F, oo.run.key_start, false, 0.0, oo.sc,
                                     (at ? at : &oo)->hold.get());
         double e = 0.0;
         for (size_t i = 0; i < dx.size(); ++i) e = std::max(e, std::abs(dx[i]) / oo.sc[i]);
@@ -4260,13 +3972,13 @@ PeriodicOutput solve_section_core(
     };
 
     std::vector<double> hist, ehist;
-    SecEval o = ev_sec(X, has_k, key, gv, pss, sp);
-    SecEval o_best = o;
+    Evaluation o = ev_sec(state);
+    Evaluation o_best = o;
     bool has_o_phys = false;
-    SecEval o_phys;
-    const SecEval o_start = o;
+    Evaluation o_phys;
+    const Evaluation o_start = o;
     bool moved = false;           // o is a Newton point, not on the transient from the start state
-    X = o.X_start;
+    std::vector<double> X = o.start.x;
     int32_t it = 0, refine = 0, weak = 0;
     bool polish = true;
     int32_t tr_left = popts.max_transient, blk = 25;
@@ -4275,19 +3987,15 @@ PeriodicOutput solve_section_core(
     auto raise_sec_err = [&](const char* what) -> void {
         struct SubRes { bool found = false; int32_t p = 0; double res = 0.0; int32_t len = 0; } sub;
         if (popts.diagnose_subharmonics) {
-            std::vector<const SecEval*> cands;
+            std::vector<const Evaluation*> cands;
             if (has_o_phys) cands.push_back(&o_phys);
-            for (const SecEval* c_ : {&std::as_const(o_best), &std::as_const(o)})
-                if (std::none_of(cands.begin(), cands.end(), [&](const SecEval* s_) { return s_->number == c_->number; }))
+            for (const Evaluation* c_ : {&std::as_const(o_best), &std::as_const(o)})
+                if (std::none_of(cands.begin(), cands.end(), [&](const Evaluation* s_) { return s_->number == c_->number; }))
                     cands.push_back(c_);
-            for (const SecEval* oo_p : cands) {
-                auto XX = oo_p->X_end;
-                ConfigKey kk = oo_p->key;
-                auto gg = oo_p->gv0;
-                auto ps_ = oo_p->pss;
-                auto sp_ = oo_p->sp0;
+            for (const Evaluation* oo_p : cands) {
+                OrbitState at = oo_p->image;
                 std::vector<double> sc_(oo_p->sc.begin(), oo_p->sc.begin() + n);
-                struct Entry { std::vector<double> x; DiscreteSig sig; };
+                struct Entry { std::vector<double> x; DiscreteState sig; };
                 std::vector<Entry> seq;
                 auto dist_p = [&](int32_t pp) -> double {
                     bool same = true;
@@ -4301,9 +4009,7 @@ PeriodicOutput solve_section_core(
                     return same ? d_ : INF;
                 };
                 // tol, at least the rounding of the composed map
-                const double res_ = std::max(popts.tol, static_cast<double>(std::max<int32_t>(
-                    1, static_cast<int32_t>(std::lround(timing.period / cache->options().h_base)))) *
-                    std::numeric_limits<double>::epsilon());
+                const double res_ = std::max(popts.tol, map.products * std::numeric_limits<double>::epsilon());
                 auto found_fn = [&](int32_t& emerging_out) -> bool {
                     double d1 = dist_p(1);
                     emerging_out = 0;
@@ -4324,20 +4030,8 @@ PeriodicOutput solve_section_core(
                 int32_t emerging = 0;
                 try {
                     for (int32_t j = 0; j < 192; ++j) {
-                        RunOutput oo_;
-                        std::vector<double> Xe;
-                        ConfigKey kn;
-                        std::vector<int32_t> gn;
-                        std::vector<std::pair<int32_t, int32_t>> psn;
-                        std::vector<PendingAction> pe;
-                        std::vector<EventId> spn;
-                        run_sec(XX, true, kk, gg, ps_, false, sp_, oo_, Xe, kn, gn, psn, pe, spn);
-                        XX = std::move(Xe);
-                        kk = std::move(kn);
-                        gg = std::move(gn);
-                        ps_ = std::move(psn);
-                        sp_ = std::move(spn);
-                        seq.push_back({std::vector<double>(XX.begin(), XX.begin() + n), {ps_, gg, sp_}});
+                        at = map.step(at, false).image;
+                        seq.push_back({std::vector<double>(at.x.begin(), at.x.begin() + n), at.discrete});
                         if (j == 23) {
                             double md = INF;
                             for (int32_t pp = 2; pp <= 8; ++pp) md = std::min(md, dist_p(pp));
@@ -4417,13 +4111,13 @@ PeriodicOutput solve_section_core(
                 try {
                     auto Xtry = X;
                     for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dx[i];
-                    auto ot = ev_sec(Xtry, true, o.key, o.gv0, o.pss, o.sp0);
+                    auto ot = ev_sec(o.from(std::move(Xtry)));
                     if (ot.F.size() == o.F.size()) {
                         const Matrix& Jt = ensure_sec_jac(ot);
                         auto [_d, et] = corr_sec(ot, Jt, ot.F);
                         if (ot.r <= r && et <= e) {
                             o = std::move(ot);
-                            X = o.X_start;
+                            X = o.start.x;
                             e = et;
                             hist.push_back(o.r);
                             ehist.push_back(et);
@@ -4441,19 +4135,19 @@ PeriodicOutput solve_section_core(
 
         double lam = 1.0;
         bool has_acc = false;
-        SecEval acc;
+        Evaluation acc;
         if (has_dx && J_ptr) {
             bool has_best = false;
-            SecEval best;
+            Evaluation best;
             double best_lam = 1.0;
             for (int ls = 0; ls < 12; ++ls) {
                 try {
                     auto Xtry = X;
                     for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += lam * dx[i];
-                    auto ot = ev_sec(Xtry, true, o.key, o.gv0, o.pss, o.sp0);
+                    auto ot = ev_sec(o.from(std::move(Xtry)));
                     if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
                     // held_residual
-                    const double r_base = held_residual(net, *cache, ot.F, o.sc, ot.hold.get(), ot.oo.key_start).first;
+                    const double r_base = held_residual(net, *cache, ot.F, o.sc, ot.hold.get(), ot.run.key_start).first;
                     auto [_d, es] = corr_sec(o, *J_ptr, ot.F, &ot);
                     bool allow_big = (lam * e <= 10.0 || (r_base <= 0.5 * r && es <= (1.0 - 0.25 * lam) * e));
                     if (allow_big && (!has_best || ot.r < best.r)) { best = ot; best_lam = lam; has_best = true; }
@@ -4482,7 +4176,7 @@ PeriodicOutput solve_section_core(
             if (r <= popts.tol) ++refine;
             o = std::move(acc);
             moved = true;
-            X = o.X_start;
+            X = o.start.x;
             if (weak < 3) continue;
             if (o.r <= popts.tol) {
                 try {
@@ -4504,29 +4198,13 @@ PeriodicOutput solve_section_core(
         if (tr_left <= 0) raise_sec_err("transient budget");
         int32_t nb = std::min(blk, tr_left);
         // nb plain periods from an evaluation, and the evaluation after them
-        auto plain_periods = [&](const SecEval& from) {
-            auto XX = from.X_end;
-            ConfigKey kk = from.key;
-            auto gg = from.gv0;
-            auto ps_ = from.pss;
-            auto sp_ = from.sp0;
+        auto plain_periods = [&](const Evaluation& from) {
+            OrbitState at = from.image;
             for (int32_t j = 0; j < nb; ++j) {
-                RunOutput oo_;
-                std::vector<double> Xe;
-                ConfigKey kn;
-                std::vector<int32_t> gn;
-                std::vector<std::pair<int32_t, int32_t>> psn;
-                std::vector<PendingAction> pe;
-                std::vector<EventId> spn;
-                run_sec(XX, true, kk, gg, ps_, false, sp_, oo_, Xe, kn, gn, psn, pe, spn);
-                XX = std::move(Xe);
-                kk = std::move(kn);
-                gg = std::move(gn);
-                ps_ = std::move(psn);
-                sp_ = std::move(spn);
+                at = map.step(at, false).image;
                 ++cnt_picard;
             }
-            return ev_sec(XX, true, kk, gg, ps_, sp_);
+            return ev_sec(std::move(at));
         };
         try {
             o = plain_periods(o);
@@ -4542,12 +4220,12 @@ PeriodicOutput solve_section_core(
         blk *= 2;
         o_phys = o;
         has_o_phys = true;
-        X = o.X_start;
+        X = o.start.x;
     }
 
     scales.tracking = false;
 
-    const double Tp = o.oo.t;
+    const double Tp = o.run.t;
     PeriodicOutput res_out;
     PeriodicInfo& info = res_out.info;
     info.iterations = static_cast<int32_t>(hist.size()) - 1;
@@ -4559,34 +4237,31 @@ PeriodicOutput solve_section_core(
     info.error_history = std::move(ehist);
     info.cpu_s = now_s() - t_start;
     info.configs = static_cast<int64_t>(cache->config_count());
-    for (size_t k = 0; k < o.pss.size(); ++k) {
-        info.pending.push_back({X[n + k], o.pss[k].first, o.pss[k].second, false, {}});
-    }
-    info.gv0 = o.gv0;
+    info.pending = map.actions(o.start, 0.0);
+    info.gv0 = o.start.discrete.gates;
     info.structure_changes = cnt_struct;
     info.tol_event_core = timing.tolerance;   // (compatibility) the event tolerance the core used
     info.bisect_rtol = run.opts.bisect_rtol;
     info.conserved.assign(held_sec.begin(), held_sec.end());
     info.conserved_residual = o.r_held;          // not part of r (held_residual)
     // ... and it must be rounding (else ConvergenceError); its rounding scale
-    info.conserved_rounding = o.oo.stiffness_span;
+    info.conserved_rounding = o.run.stiffness_span;
     check_conserved_residual(o.r_held, info.conserved_rounding, popts.tol, held_sec, "autonomous steady state");
     info.picard_periods = cnt_picard;
     info.fd_jacobians = cnt_fd;
     info.newton_steps = cnt_newton;
     info.newton_failures = cnt_newton_fail;
-    info.key = o.key;
-    for (const auto& f : canon_suppressed(o.sp0)) info.suppress_trig_indices.push_back(f.el);
+    info.key = *o.image.key;
+    for (const auto& f : o.start.discrete.suppressed) info.suppress_trig_indices.push_back(f.el);
     info.start_jumps = stats.start_jumps - sj0;
     info.nper = popts.nper;
-    info.stiffness = o.oo.stiffness;
+    info.stiffness = o.run.stiffness;
     if (std::isfinite(e) && e > std::max(1e3 * popts.tol, 1e-6)) {
         info.warnings.push_back({"UserWarning", "autonomous steady state: residual " + fmt_e(info.residual, 2) +
                                                 " converged but the Newton error estimate is " + fmt_e(e, 2) +
                                                 " (non-smooth Poincare map)"});
     }
-    bool exact_sec = !o.oo.jac_bad;
-    for (const auto& pa : o.pe) if (!pa.has_dtdx || pa.dtdx.size() != o.X_start.size()) exact_sec = false;
+    const bool exact_sec = !o.run.jac_bad && gradients_known(o);
     const Matrix* J0_sec = nullptr;
     try {
         J0_sec = &ensure_sec_jac(o);
@@ -4595,20 +4270,13 @@ PeriodicOutput solve_section_core(
     }
     if (J0_sec) {
         // the Poincare map's monodromy (the phase direction is projected out by the section), with the border test
-        const int32_t products = std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache->options().h_base)));
-        auto report = [&](const Matrix& J_) { return floquet_summary(J_, o.sc, products, false); };
+        auto report = [&](const Matrix& J_) { return floquet_summary(J_, o.sc, map.products, false); };
         auto probe = [&](const std::vector<double>& XX, bool jac_) {
             BorderProbe<BorderSig> out;
             const std::vector<double> saved = scales.maximum;
-            RunOutput op;
-            std::vector<double> Xe;
-            ConfigKey kn;
-            std::vector<int32_t> gn;
-            std::vector<std::pair<int32_t, int32_t>> psn;
-            std::vector<PendingAction> pe;
-            std::vector<EventId> spn;
+            MapStep m;
             try {
-                run_sec(XX, o.oo.has_key0, o.oo.key0, o.gv0, o.pss, jac_, o.sp0, op, Xe, kn, gn, psn, pe, spn);
+                m = map.step({XX, o.start.key, o.start.discrete}, jac_);
             } catch (const PwlException& err) {
                 scales.maximum = saved;
                 if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
@@ -4616,29 +4284,19 @@ PeriodicOutput solve_section_core(
             }
             scales.maximum = saved;
             out.ok = true;
-            out.sig = BorderSig{op.pattern, kn, gn, psn};
-            if (psn == o.pss) {
-                out.G = Xe;
-                out.has_G = true;
-            }
-            bool grads = true;
-            for (const auto& pa : pe) if (!pa.has_dtdx || pa.dtdx.size() != XX.size()) grads = false;
-            if (!jac_ || op.jac_bad || psn != o.pss || !grads) return out;
-            const int32_t N_ = static_cast<int32_t>(XX.size());
-            out.J.resize(N_, N_);
-            for (int32_t r = 0; r < n; ++r) std::memcpy(out.J.row(r), op.Jz.row(r), static_cast<size_t>(N_) * sizeof(double));
-            for (size_t k = 0; k < pe.size(); ++k) {
-                std::memcpy(out.J.row(n + static_cast<int32_t>(k)), pe[k].dtdx.data(), static_cast<size_t>(N_) * sizeof(double));
-            }
+            out.sig = border_signature(m);
+            if (!m.regular) return out;
+            out.G = m.image.x;
+            out.has_G = true;
+            if (!jac_ || m.run.jac_bad || !gradients_known(m)) return out;
+            out.J = run_jacobian(m, nullptr);
             out.has_J = true;
             return out;
         };
-        std::vector<std::pair<int32_t, int32_t>> ps0;
-        for (const auto& pa : o.pe) ps0.emplace_back(pa.gate, pa.value);
-        const BorderSig sig0{o.oo.pattern, o.key, o.oo.gv, ps0};
-        auto a0 = cache->lookup(o.oo.key_start);
-        std::vector<double> z0(o.oo.z);
-        for (int32_t i = 0; i < n; ++i) z0[i] = o.X_start[i];
+        const BorderSig sig0 = border_signature(o);
+        auto a0 = cache->lookup(o.run.key_start);
+        std::vector<double> z0(o.run.z);
+        for (int32_t i = 0; i < n; ++i) z0[i] = o.start.x[i];
         std::vector<char> fixed(static_cast<size_t>(n), 0);
         for (int32_t i = 0; i < n && i < static_cast<int32_t>(net.x_kind_code.size()); ++i) {
             fixed[i] = net.x_kind_code[i] == 6 ? 1 : 0;      // generator states
@@ -4660,7 +4318,7 @@ PeriodicOutput solve_section_core(
                 for (int32_t j = 0; j < n; ++j) cons_sec(r0 + static_cast<int32_t>(k), j) = sec_rows[k][j];
             cons = &cons_sec;
         }
-        const auto fl = classify_orbit(*J0_sec, exact_sec, o.oo.jac_nonsmooth, sig0, o.X_start, n, o.sc, popts.tol,
+        const auto fl = classify_orbit(*J0_sec, exact_sec, o.run.jac_nonsmooth, sig0, o.start.x, n, o.sc, popts.tol,
                                        report, probe, cons, nullptr, fixed);
         floquet_report(fl, info);
         if (!popts.orbit_any && !orbit_acceptable(fl)) {
@@ -4693,17 +4351,13 @@ PeriodicOutput solve_section_core(
     if (!popts.record) {
         res_out.x0.assign(X.begin(), X.begin() + n);
         res_out.period = Tp;
-        res_out.key = o.key;
+        res_out.key = *o.image.key;
         return res_out;
     }
 
     auto ts = sample_times(timing.period, 0.0, Tp, static_cast<double>(popts.nsamp), Tp);
     Recorder rec(cache, std::move(ts));
-    std::vector<PendingAction> p0 = info.pending;
-    auto sp0_s = canon_suppressed(o.sp0);
-    auto ofin = run_core(run, {.x0 = X.data(), .t0 = 0.0, .t1 = t_max, .key0 = &o.key, .rec = &rec,
-                               .gv0 = o.gv0.empty() ? nullptr : o.gv0.data(), .section = section_idx, .pending0 = &p0,
-                               .suppress0 = &sp0_s, .nsec = popts.nper});
+    const auto ofin = map.run_from(o.from(X), 0.0, map.limit, {.rec = &rec, .section = section_idx, .nsec = popts.nper});
     rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
     info.stiffness = ofin.stiffness;
     build_stiff_warning("autonomous steady state", info.stiffness, cache->options().precision, info.warnings);
@@ -4714,7 +4368,7 @@ PeriodicOutput solve_section_core(
     res_out.period = Tp;
     res_out.key = ofin.key_start;
     info.end_state = ofin.end_state;
-    info.start_state = {0.0, res_out.x0, o.key, o.gv0, p0, ofin.end_state.fired};
+    info.start_state = {0.0, res_out.x0, *o.image.key, o.start.discrete.gates, info.pending, ofin.end_state.fired};
     return res_out;
 }
 
