@@ -235,6 +235,42 @@ def test_extrema_behind_a_fast_transient():
     print('[PASS] extrema behind a transient of a few fs, both backends')
 
 
+def test_extrema_of_a_small_part_of_a_large_output():
+    """two capacitors joined by a few 10 uohm and charged from 25 V through 2 ohm beside an inductive load: the current of
+    the first starts at 12.5 A and ends in a shallow minimum of -5 mA, where its slope is a difference of terms 1 / (r Ca) of
+    the voltages and stands below their rounding.  The minimum against the root of the slope of the same circuit in 60
+    digits, and against its own waveform"""
+    import mpmath as mp
+    V, Rs, Ca, Cb, L, Rl, T = 25.0, 2.0, 6e-8, 2e-7, 3e-4, 50.0, 1e-5
+    largest = V / Rs
+    for r in (4e-5, 2e-5):
+        c = P.Circuit()
+        c.V('V', 's', '0', V)
+        c.R('Rs', 's', 'a', Rs)
+        c.C('Ca', 'a', '0', Ca)
+        c.R('R', 'a', 'b', r)
+        c.C('Cb', 'b', '0', Cb)
+        c.L('L', 'b', 'm', L)
+        c.R('Rl', 'm', '0', Rl)
+        with mp.workdps(60):
+            v, rs, ca, cb, l, rl, g = (mp.mpf(x) for x in (V, Rs, Ca, Cb, L, Rl, 1))
+            g /= mp.mpf(r)
+            M = mp.matrix([[-(g + 1 / rs) / ca, g / ca, 0, v / rs / ca], [g / cb, -g / cb, -1 / cb, 0], [0, 1 / l, -rl / l, 0],
+                           [0, 0, 0, 0]])
+            z0, row = mp.matrix([0, 0, 0, 1]), ca * M[0, :]
+            t = mp.findroot(lambda t: (row * M * mp.expm(M * t) * z0)[0], (mp.mpf(2e-6), mp.mpf(9e-6)), solver='anderson',
+                            tol=1e-40)
+            want = float((row * mp.expm(M * t) * z0)[0])
+        for backend in ('python', 'cpp'):
+            result = P.Simulator(c, T, {}, backend=backend, precision='required', steps=200).transient(T, nsamp=3000)
+            assert all(type(p) is OrdinaryPiece for p in result.pieces), (backend, r)
+            peak = result.peak('Ca.i')
+            assert abs(peak['max'] - largest) <= 1e-12 * largest, (backend, r, peak)
+            assert abs(peak['min'] - want) <= 1e-12 * largest, (backend, r, peak, want)
+            assert peak['min'] <= min(result.wave('Ca.i')[1]) + 1e-12 * largest, (backend, r, peak)
+    print('[PASS] extrema of a small part of a large output, both backends')
+
+
 def test_peak_of_an_output_that_is_zero():
     """the output of a converter whose secondary reaches ground through one 100 Mohm resistor alone: no current returns
     through it and its node stands at 0 V, while the diodes of 10 uohm beside it carry the load"""
@@ -255,4 +291,5 @@ if __name__ == '__main__':
     test_sampled_peak_of_a_cancelling_output()
     test_coefficients_of_a_stiff_tank()
     test_extrema_behind_a_fast_transient()
+    test_extrema_of_a_small_part_of_a_large_output()
     test_peak_of_an_output_that_is_zero()

@@ -2,7 +2,7 @@ from functools import cached_property, partial
 from decimal import Decimal, localcontext
 import math
 import numpy as np
-from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, MACHINE_EPSILON, PAIR_UNIT
+from .constants import EV_IRR, EV_QOFF, EVENT_NAMES, EVENT_RELATIVE_TOLERANCE, MACHINE_EPSILON, PAIR_UNIT
 from .options import EXTRA_PROFILES
 from .precise import (PairRows, PreciseFlow, _product_error, _running_sums, exact_product, pair_gramian, pair_matmul,
                       pair_mean, pair_mul, pair_row_dots, pair_state, pair_times, pair_transform)
@@ -436,6 +436,32 @@ class OrdinaryPiece(RecordedPiece):
         """the rows of y' and of y'' on the binary64 state"""
         return y.slopes(self.configuration.alg)
 
+    def _slope_reader(self, y):
+        """y' at offsets, in increment coordinates where it is a coordinate itself (_output_basis, formed in more digits:
+        that coordinate is a difference of terms |M| times those of y)"""
+        flow, output, _ = self._output_basis(self._observe(y.row(self.configuration.alg)), True)
+        rate = output @ flow
+
+        def read(offsets):
+            increments = expm_e(flow[None] * np.asarray(offsets)[:, None, None], 1.0)[:, :, -2:].sum(axis=2)
+            return increments @ rate + rate[-2:].sum()
+        return read
+
+    def _rough(self, y, slope, mesh, grid, rates):
+        """the cells of the mesh in which the rounding of y' = slope . z matters: it reaches the sign of y' at an end or y'
+        has a root there, and it moves the stationary value by more of y than binary64 is taken to hold (the criterion of a
+        configuration's arithmetic).  An error d of a slope that goes from r0 to r1 in a cell of width h moves it by
+        h d^2 / (|r0| + |r1|), at most h d"""
+        noise, size, rising = MACHINE_EPSILON * (np.abs(grid) @ np.abs(slope)), np.abs(rates), rates > 0
+        hidden = 32 * noise > size
+        i = np.flatnonzero(hidden[:-1] | hidden[1:] | (rising[:-1] != rising[1:]))
+        if not len(i):
+            return i
+        largest = np.maximum(noise[i], noise[i + 1])
+        moved = (mesh[i + 1] - mesh[i]) * largest * (largest / (size[i] + size[i + 1] + largest + np.finfo(float).tiny))
+        row = self._propagation(y)[1]
+        return i[moved > EVENT_RELATIVE_TOLERANCE * np.maximum(np.abs(grid[i] @ row), np.abs(grid[i + 1] @ row))]
+
     def extrema(self, y, search):
         """both ends and the stationary points: the roots of y' between the points of a mesh that resolves the time scales
         of the flow"""
@@ -445,7 +471,14 @@ class OrdinaryPiece(RecordedPiece):
             times, states = np.array([0.0, duration]), np.stack([self.za, self.zb])
             return times, self.values(y, times, states)
         mesh, grid = search.grid(self)
-        rates = grid @ slope
+        rates, read = grid @ slope, None
+        rough = np.zeros(len(mesh) - 1, dtype=bool)
+        cells = self._rough(y, slope, mesh, grid, rates) if y.extras['refine_samples'] else ()
+        if len(cells):
+            rough[cells] = True
+            nodes = np.union1d(cells, cells + 1)
+            read = self._slope_reader(y)
+            rates[nodes] = read(mesh[nodes])
         # A turning point of the derivative can separate two
         # stationary points even when the end slopes agree.
         second = grid @ curvature
@@ -456,16 +489,18 @@ class OrdinaryPiece(RecordedPiece):
             lo, hi = mesh[i:i + 2]
             offset, z = self._turning_point(grid[i], hi - lo, curvature, second[i] < 0.0, search)
             if lo < lo + offset < hi:
-                split.append((i + 1, lo + offset, slope @ z))
+                split.append((i + 1, lo + offset, read([lo + offset])[0] if rough[i] else slope @ z, rough[i]))
         if split:
-            indices, new_times, new_rates = zip(*split)
+            indices, new_times, new_rates, new_rough = zip(*split)
             mesh = np.insert(mesh, indices, new_times)
             rates = np.insert(rates, indices, new_rates)
+            rough = np.insert(rough, indices, new_rough)
         roots = list(mesh[1:-1][rates[1:-1] == 0.0])
         for i in np.flatnonzero(((rates[:-1] < 0.0) & (rates[1:] > 0.0)) | ((rates[:-1] > 0.0) & (rates[1:] < 0.0))):
             ends = {mesh[i]: rates[i], mesh[i + 1]: rates[i + 1]}
+            rate = (lambda t: read([t])[0]) if rough[i] else (lambda t: slope @ search.state(self, t))
             search.roots += 1
-            roots.append(brentq(lambda t: ends[t] if t in ends else slope @ search.state(self, t), mesh[i], mesh[i + 1],
+            roots.append(brentq(lambda t: ends[t] if t in ends else rate(t), mesh[i], mesh[i + 1],
                                 xtol=max(np.spacing(duration), np.finfo(float).tiny)))
         times = np.array([0.0, *sorted(roots), duration])
         return times, self.values(y, times, np.stack([self.za, *(search.state(self, t) for t in times[1:-1]), self.zb]))
@@ -703,6 +738,10 @@ class PrecisePiece(OrdinaryPiece):
             return super()._slopes(y)
         slope, curvature = y.pair_slopes(self.flow)
         return slope[0], curvature[0]
+
+    def _slope_reader(self, y):
+        """on the pair trajectory"""
+        return lambda offsets: self._pair_values(y.pair_slopes(self.flow)[0][:, None], offsets)[:, 0]
 
     def _hidden(self, y, search):
         """whether the output cancels at an end of the piece, or the rounding of the state reaches the sign of y' at a point of

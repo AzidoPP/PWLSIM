@@ -207,6 +207,9 @@ public:
 protected:
     // the rows of y' and of y'' on the binary64 state
     virtual const Expression::Slopes& slopes(const Expression& y) const { return y.slopes(*alg); }
+    // y' at an offset, in increment coordinates where it is a coordinate itself (formed in quadruple precision: that
+    // coordinate is a difference of terms |M| times those of y)
+    virtual std::function<double(double)> slope_reader(const Expression& y) const;
     // of the Fourier integrals: the generator, the row of y on its state, the integrals at the frequencies w by the doubling
     // chain of the exponential with the bounds of their errors, and what an error bound of the resolvent must exceed for the
     // chain to be the better one
@@ -285,6 +288,8 @@ public:
 protected:
     // those from the exact stamps: the binary64 generator of a stiff configuration carries the condition of its solve
     const Expression::Slopes& slopes(const Expression& y) const override;
+    // on the pair trajectory
+    std::function<double(double)> slope_reader(const Expression& y) const override;
     // the generator and the row from the exact stamps, rounded once; the chain in pair arithmetic from the pair start.  The
     // rounding of a solve in binary64 is never below that of the chain's result
     const Matrix& generator() const override { return M_->rows.hi; }

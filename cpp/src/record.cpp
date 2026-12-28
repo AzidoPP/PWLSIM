@@ -577,6 +577,17 @@ static std::vector<int32_t> cancelling(const std::vector<double>& row, const dou
     return found;
 }
 
+// w(dt) = (e^{F dt} - I) v on the top rows, v = e_{k-2} + e_{k-1}: the increments of a flow in dt
+static void increments(const Matrix& flow, double dt, std::vector<double>& w) {
+    const int32_t k = flow.rows, top = k - 2;
+    w.assign(static_cast<size_t>(top), 0.0);
+    if (dt <= 0.0 || top == 0) return;
+    Matrix scaled = flow;
+    for (double& entry : scaled.data) entry *= dt;
+    const Matrix E = std::move(expm_e_top(scaled, top, 1.0)[0]);
+    for (int32_t r = 0; r < top; ++r) w[r] = E(r, k - 2) + E(r, k - 1);
+}
+
 void OrdinaryPiece::values(const Expression& y, const double* offsets, const double* states, int32_t count, double* out) const {
     const std::vector<double>& row = y.row(*alg);
     if (!y.refine_samples()) {
@@ -653,14 +664,7 @@ void OrdinaryPiece::values(const Expression& y, const double* offsets, const dou
                 stepped = true;
             }
         }
-        if (!stepped) {
-            if (dt > 0.0) {
-                Matrix E_top = exp_top(dt);
-                for (int32_t r = 0; r < n_top; ++r) w[r] = E_top(r, k - 2) + E_top(r, k - 1);
-            } else {
-                std::fill(w.begin(), w.end(), 0.0);
-            }
-        }
+        if (!stepped) increments(flow_rot, dt, w);
         dt_prev = dt;
         double acc = aligned[k - 2];
         for (int32_t r = 0; r < n_top; ++r) {
@@ -750,6 +754,26 @@ std::vector<std::pair<double, double>> extrema_mesh(const Alg& alg, double durat
     return points;
 }
 
+std::function<double(double)> OrdinaryPiece::slope_reader(const Expression& y) const {
+    const int32_t k = static_cast<int32_t>(alg->get_balanced_flow().active.size()) + 2;
+    std::vector<double> observed(k), output;
+    observe(y.row(*alg).data(), observed.data());
+    std::vector<CoordTransform> transforms;
+    Matrix flow;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        flow = output_basis_locked(observed.data(), k, true, output, transforms);
+    }
+    std::vector<double> rate(k, 0.0);
+    for (int32_t r = 0; r < k; ++r)
+        if (output[r] != 0.0)
+            for (int32_t c = 0; c < k; ++c) rate[c] += output[r] * flow(r, c);
+    return [flow = std::move(flow), rate = std::move(rate), k, w = std::vector<double>()](double offset) mutable {
+        increments(flow, offset, w);
+        return dot_n(k - 2, rate.data(), w.data()) + (rate[k - 2] + rate[k - 1]);
+    };
+}
+
 void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector<double>& times,
                             std::vector<double>& found) const {
     const int32_t n = net->n, N = net->N;
@@ -777,6 +801,39 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
             rates[i] = dot_n(N, rd.data(), grid.data() + i * N);
             second[i] = dot_n(N, curvature.data(), grid.data() + i * N);
         }
+        // The cells in which the rounding of y' = rd . z matters: it reaches the sign of y' at an end or y' has a root there,
+        // and it moves the stationary value by more of y than binary64 is taken to hold (the criterion of a configuration's
+        // arithmetic).  An error d of a slope that goes from r0 to r1 in a cell of width h moves it by h d^2 / (|r0| + |r1|),
+        // at most h d.  The slope is read by the reader there (python: _rough)
+        std::vector<char> rough(nm - 1, 0);
+        std::function<double(double)> read;
+        if (y.refine_samples()) {
+            const std::vector<double>& row = output(y);
+            std::vector<double> noise(nm), size(nm);
+            for (size_t i = 0; i < nm; ++i) {
+                noise[i] = MACHINE_EPSILON * abs_dot_n(N, rd.data(), grid.data() + i * N);
+                size[i] = std::abs(rates[i]);
+            }
+            auto sign = [](double v) { return (v > 0.0) - (v < 0.0); };
+            bool any = false;
+            for (size_t i = 0; i + 1 < nm; ++i) {
+                if (!(32.0 * noise[i] > size[i] || 32.0 * noise[i + 1] > size[i + 1] || sign(rates[i]) != sign(rates[i + 1])))
+                    continue;
+                const double largest = std::max(noise[i], noise[i + 1]);
+                const double moved = (mesh[i + 1] - mesh[i]) * largest *
+                                     (largest / (size[i] + size[i + 1] + largest + std::numeric_limits<double>::min()));
+                const double value = std::max(std::abs(dot_n(N, row.data(), grid.data() + i * N)),
+                                              std::abs(dot_n(N, row.data(), grid.data() + (i + 1) * N)));
+                if (!(moved > EVENT_RELATIVE_TOLERANCE * value)) continue;
+                rough[i] = 1;
+                any = true;
+            }
+            if (any) {
+                read = slope_reader(y);
+                for (size_t i = 0; i < nm; ++i)
+                    if ((i + 1 < nm && rough[i]) || (i > 0 && rough[i - 1])) rates[i] = read(mesh[i]);
+            }
+        }
         timers::Scoped tm_roots(timers::PEAK_ROOTS);
         std::vector<double> roots;
         for (size_t i = 1; i + 1 < nm; ++i) {
@@ -788,10 +845,11 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
         auto opposite = [](double a, double b) {
             return (a < 0. && b > 0.) || (a > 0. && b < 0.);
         };
-        auto solve = [&](double lo, double hi, double left, double right) {
+        auto solve = [&](double lo, double hi, double left, double right, bool in_rough) {
             auto evaluate = [&](double t) -> double {
                 if (t == lo) return left;
                 if (t == hi) return right;
+                if (in_rough) return read(t);
                 search.state(*this, t, z_tmp);
                 return dot_n(N, rd.data(), z_tmp.data());
             };
@@ -832,7 +890,7 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
         for (size_t i = 0; i + 1 < nm; ++i) {
             const double lo = mesh[i], hi = mesh[i+1], left = rates[i], right = rates[i+1];
             if (opposite(left, right)) {
-                roots.push_back(solve(lo, hi, left, right));
+                roots.push_back(solve(lo, hi, left, right, rough[i]));
             } else if ((second[i] < 0. && second[i+1] > 0. && left >= 0. && right >= 0.) ||
                        (second[i] > 0. && second[i+1] < 0. && left <= 0. && right <= 0.)) {
                 // A derivative extremum can separate two stationary points: the derivative there, at the turning
@@ -840,9 +898,10 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
                 double mid, slope;
                 turning_point(i, mid, slope);
                 if (mid <= lo || mid >= hi) continue;
+                if (rough[i]) slope = read(mid);
                 if (slope == 0.) roots.push_back(mid);
-                if (opposite(left, slope)) roots.push_back(solve(lo, mid, left, slope));
-                if (opposite(slope, right)) roots.push_back(solve(mid, hi, slope, right));
+                if (opposite(left, slope)) roots.push_back(solve(lo, mid, left, slope, rough[i]));
+                if (opposite(slope, right)) roots.push_back(solve(mid, hi, slope, right, rough[i]));
             }
         }
         std::sort(roots.begin(), roots.end());
@@ -1254,6 +1313,11 @@ void PrecisePiece::diode_readings(const double* offsets, const double* states, i
 
 const Expression::Slopes& PrecisePiece::slopes(const Expression& y) const {
     return y.refine_samples() ? y.pair_slopes(*Y_, M_->rows).rounded : OrdinaryPiece::slopes(y);
+}
+
+std::function<double(double)> PrecisePiece::slope_reader(const Expression& y) const {
+    const PairState& rate = y.pair_slopes(*Y_, M_->rows).first;
+    return [&rate, sampler = std::make_shared<Sampler>(*this)](double offset) { return row_dot(rate, sampler->state(offset)).hi; };
 }
 
 bool PrecisePiece::hidden(const Expression& y, PeakSearch& search) const {
