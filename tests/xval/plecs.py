@@ -42,8 +42,17 @@ class _Transport(xmlrpc.client.Transport):
         self.timeout = timeout
 
     def make_connection(self, host):
+        """an open connection; one that the machine does not answer is tried three times, before anything was sent"""
         conn = super().make_connection(host)
         conn.timeout = self.timeout
+        for left in (2, 1, 0) if conn.sock is None else ():
+            try:
+                conn.connect()
+                break
+            except OSError:
+                if not left:
+                    raise
+                time.sleep(2.)
         return conn
 
 
